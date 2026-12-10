@@ -42,15 +42,18 @@ pub struct Call {
 }
 
 /// One variable token the render printed: its spelling and where it begins.
-/// `storage` is the program-data address the render resolved the token to when
-/// it printed it as a named global, and `None` for any other token, which a
-/// batch never takes to be a global's access. The record does not say what a
-/// batch does with a token.
+/// `storage` and `declaration` are what the render resolved when it printed the
+/// token as a named global: the program-data address, and the declaration
+/// (`short mode`) of the type that access was emitted at. `None` is missing
+/// evidence, never proof that the token is not a global: a path that prints a
+/// global without resolving it (a `PTRSUB` offset, a byte-array read) records
+/// none. The record does not say what a batch does with a token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Name {
     pub text: String,
     pub position: Position,
     pub storage: Option<u64>,
+    pub declaration: Option<String>,
 }
 
 /// Facts from the same successful render as the function's code. A prototype

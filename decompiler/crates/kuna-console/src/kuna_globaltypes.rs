@@ -6,37 +6,46 @@
 //! print it at two types (libtiff's `tiffcp` reads `compression` as `short` in
 //! one function and `unsigned short` in another), no declaration is right for
 //! both, so the header declared none, and every access failed to compile. This
-//! pass picks the type most of those functions use and rewrites each access of
-//! a function that used another type `T` as `(*(T *)&name)`: the same bytes,
-//! read or written at the type that function printed, so nothing it computes
+//! pass picks the type most of those functions use and rewrites each access
+//! that was printed at another type `T` as `(*(T *)&name)`: the same bytes,
+//! read or written at the type that access printed, so nothing it computes
 //! changes. Its `globals` then name the chosen declaration, and the header
 //! declares the global once.
 //!
-//! The cast is an lvalue of another type over the declared object, which C
-//! defines only for a type of the same rank that differs in signedness
-//! (C11 6.5p7: `short` and `unsigned short`, `int` and `unsigned int`) or for
-//! the character types, so those are the only pairs reconciled. Two types of
-//! one width that C does not let alias (`float` and `unsigned int`, `long` and
-//! `long long`, a pointer and an integer) leave the global undeclared, with the
-//! header's comment naming both: a value conversion would change the bits a
-//! reader sees, and a `memcpy` through a local would need statement-level
-//! rewrites of every store, so neither is attempted.
+//! The pairs this pass reconciles are the exporter's allowlist, a subset of
+//! what C11 6.5p7 lets alias: a signed and an unsigned variant of one integer
+//! type (`short`, `int`, `long`, `long long`) and the character types. Qualified
+//! types, which 6.5p7 also permits, are not on it. Two types of one width off
+//! the list (`float` and `unsigned int`, `long` and `long long`, a pointer and
+//! an integer) leave the global undeclared, with the header's comment naming
+//! both: a value conversion would change the bits a reader sees, and a
+//! `memcpy` through a local would need statement-level rewrites of every
+//! store, so neither is attempted.
+//!
+//! One layout decides what the header declares and what this pass rewrites
+//! ([`crate::project::GlobalLayout`], computed once per batch from the same
+//! facts the header reads): a global whose address the header will omit, for
+//! another global's extent over it or for an alias at its address, is left
+//! alone. The extents are the header's: it drops an agnostic integer
+//! placeholder only where a typed integer fact shares its address, and so does
+//! the layout, while a wide store merged from adjacent fields still counts.
 //!
 //! The accesses are the variable tokens the render recorded
 //! ([`kuna_decomp::kuna_pointerargs::Name`]). A token is an access of the
-//! global only when the render resolved it to the global's own address; the
-//! text is then checked to spell the name as a whole identifier before any
-//! edit. A global is left as it was, undeclared, when a function uses it at
-//! two types, when two functions use it at two widths (a wide store gcc merged
-//! from adjacent fields), when it is an array, when another global's extent
-//! overlaps it (the header omits such a declaration, and a cast around an
-//! undeclared name would only hide the diagnostic), when any function that uses
-//! it, cast or not, has no record of an access, or when a recorded token that
-//! spells its name does not resolve to its address or no longer spells it. That
-//! is a check of the tokens the render recorded, not proof that it recorded
-//! every access. A function's agnostic integer placeholder yields to the typed
-//! reads, as `global_declarations` has it, so a global with one typed
-//! declaration is left to that rule and gets no casts.
+//! global only when the render resolved it to the global's own address, and
+//! its cast type is the declaration the render emitted that token at, never the
+//! function's summary: a token with no emitted type declines, unless its
+//! function's only facts are an agnostic placeholder, which any integer of its
+//! width serves. The recorded text is then checked to spell the name as a whole
+//! identifier before any edit. A global is left as it was, undeclared, when a
+//! function uses it at two types, when two functions use it at two widths, when
+//! it is an array, when the layout omits it, when any function that uses it,
+//! cast or not, has no recorded token for it, or when a recorded token that
+//! spells its name does not resolve to its address, has no emitted type, or no
+//! longer spells it. That checks the tokens the render recorded; it is not
+//! proof that the render recorded every access. A function's agnostic integer
+//! placeholder yields to the typed reads, as `global_declarations` has it, so
+//! a global with one typed declaration is left to that rule and gets no casts.
 
 use std::collections::BTreeMap;
 
@@ -53,6 +62,7 @@ struct Wrap {
 }
 
 pub(crate) fn reconcile(results: &mut [FuncResult]) {
+    let layout = crate::project::GlobalLayout::of(results);
     let mut by_name: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
     for (r, result) in results.iter().enumerate() {
         for (g, global) in result.globals.iter().enumerate() {
@@ -68,10 +78,10 @@ pub(crate) fn reconcile(results: &mut [FuncResult]) {
         let Some((declared, cast)) = choose(results, uses) else {
             continue;
         };
-        if overlapped(results, name, &declared) {
+        if layout.omits(declared.address) {
             continue;
         }
-        match plan(results, uses, name, &declared, &cast) {
+        match plan(results, uses, name, &declared) {
             Some(planned) if !planned.is_empty() => {
                 for (r, wrap) in planned {
                     wraps.entry(r).or_default().push(wrap);
@@ -95,50 +105,46 @@ pub(crate) fn reconcile(results: &mut [FuncResult]) {
     }
 }
 
-/// The wraps that cast every access of `name` in the results that must cast,
-/// or `None` when a function that uses it, cast or not, has no access the
-/// render resolved to its storage, or a cast cannot be spelled.
+/// The wraps that cast each validated site of `name` printed at a type other
+/// than `declared`'s, or `None` when a function that uses it has no validated
+/// site, or a site's cast cannot be spelled or is not on the allowlist. A site
+/// with no emitted type declines, unless its function's facts are all an
+/// agnostic placeholder, which needs no cast.
 fn plan(
     results: &[FuncResult],
     uses: &[(usize, usize)],
     name: &str,
     declared: &GlobalInfo,
-    cast: &[usize],
 ) -> Option<Vec<(usize, Wrap)>> {
+    let rank = alias_rank(&declared.declaration, name)?;
     let mut planned = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for &(r, g) in uses {
         if !seen.insert(r) {
             continue;
         }
-        let found = sites(&results[r], name, declared.address)?;
-        if !cast.contains(&r) {
-            continue;
-        }
-        let prefix = format!(
-            "(*({})&",
-            pointer_to(&results[r].globals[g].declaration, name)?
-        );
-        planned.extend(found.into_iter().map(|at| {
-            let wrap = Wrap {
-                at,
-                len: name.len(),
-                prefix: prefix.clone(),
+        for site in sites(&results[r], name, declared.address)? {
+            let Some(emitted) = site.declaration else {
+                if results[r].globals[g].unknown {
+                    continue;
+                }
+                return None;
             };
-            (r, wrap)
-        }));
+            if emitted == declared.declaration {
+                continue;
+            }
+            if alias_rank(&emitted, name) != Some(rank) {
+                return None;
+            }
+            let wrap = Wrap {
+                at: site.at,
+                len: name.len(),
+                prefix: format!("(*({})&", pointer_to(&emitted, name)?),
+            };
+            planned.push((r, wrap));
+        }
     }
     Some(planned)
-}
-
-/// True when another global's extent overlaps `declared`'s, whose declaration
-/// the header then omits.
-fn overlapped(results: &[FuncResult], name: &str, declared: &GlobalInfo) -> bool {
-    let end = |g: &GlobalInfo| g.address.saturating_add(g.size.max(1) as u64);
-    results
-        .iter()
-        .flat_map(|r| &r.globals)
-        .any(|g| g.name != name && g.address < end(declared) && declared.address < end(g))
 }
 
 /// The rank of a plain integer declaration `ty name`, the same for the types
@@ -232,10 +238,17 @@ fn choose(results: &[FuncResult], uses: &[(usize, usize)]) -> Option<(GlobalInfo
     Some((declared.clone(), cast))
 }
 
-/// The byte offsets in `result`'s text where the render printed `name`, every
-/// one of them resolved to the global at `address` and checked to spell the
-/// name as a whole identifier.
-fn sites(result: &FuncResult, name: &str, address: u64) -> Option<Vec<usize>> {
+/// One validated site: where the render printed the name, and the declaration
+/// it emitted that token at, if it recorded one.
+struct Site {
+    at: usize,
+    declaration: Option<String>,
+}
+
+/// The sites in `result`'s text where the render printed `name`, every one of
+/// them resolved to the global at `address` and checked to spell the name as a
+/// whole identifier.
+fn sites(result: &FuncResult, name: &str, address: u64) -> Option<Vec<Site>> {
     let code = result.code.as_deref()?;
     let record = result.pointerargs.as_ref()?;
     let starts = line_starts(code);
@@ -251,7 +264,10 @@ fn sites(result: &FuncResult, name: &str, address: u64) -> Option<Vec<usize>> {
         if !spelled {
             return None;
         }
-        out.push(at);
+        out.push(Site {
+            at,
+            declaration: site.declaration.clone(),
+        });
     }
     (!out.is_empty()).then_some(out)
 }

@@ -199,27 +199,59 @@ fn an_export_that_calls_imports_through_their_got_slots_compiles() {
     }
 }
 
-/// A global two functions read at two types is declared once, at the type
-/// most of them use, and a function that used the other one reads the same
-/// bytes at its own type. `twotype_global_x86_64`'s `mode` is a `short` to
-/// `quarter`, which divides it, and an `unsigned short` to `scaled` and
-/// `set_mode`: without this the header declared no `mode` at all.
-#[test]
-fn a_global_read_at_two_types_is_declared_once_and_cast_where_it_differs() {
-    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
-        eprintln!("a_global_read_at_two_types_is_declared_once_and_cast_where_it_differs: skipping (no `cc`)");
-        return;
-    }
+/// `decompile-project` on `fixture` into a scratch directory, with `args` after
+/// the fixed ones and `env` set for the run.
+fn export_with(fixture: &str, args: &[&str], env: &[(&str, &str)]) -> PathBuf {
+    let dir = common::scratch_file(fixture, "kuna");
+    let specs = common::repo_root().join("specs");
+    let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .args(["decompile-project", &common::fixture(fixture), "-o", dir.to_str().unwrap()])
+        .args(["--sleighpath", specs.to_str().unwrap()])
+        .args(args)
+        .envs(env.iter().copied())
+        .output()
+        .expect("spawn kuna");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "kuna decompile-project {fixture}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    dir
+}
+
+fn ensure(ok: bool, message: impl FnOnce() -> String) -> Result<(), String> {
+    ok.then_some(()).ok_or_else(message)
+}
+
+/// What the export of `twotype_global_x86_64` in `dir` must show: `mode`, a
+/// `short` to `quarter` and an `unsigned short` to `scaled` and `set_mode`,
+/// declared once at the type most use and read by `quarter` through casts; the
+/// unit compiles; and linked with a driver that declares the three functions
+/// exactly as the unit defines them, it computes at `-O0` and `-O2` what the
+/// fixture source computes, written here and not taken from the export.
+fn check_two_type_export(dir: &std::path::Path) -> Result<(), String> {
     let fixture = "twotype_global_x86_64";
-    let dir = export(fixture);
     let c = dir.join(format!("{fixture}.c"));
     let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
     let body = std::fs::read_to_string(&c).unwrap();
-    assert!(header.lines().any(|line| line == "extern unsigned short mode;"), "{fixture}'s header:\n{header}");
-    assert!(!header.contains("read at two types"), "{fixture}'s header:\n{header}");
+    ensure(header.lines().any(|line| line == "extern unsigned short mode;"), || {
+        format!("{fixture}'s header does not declare mode:\n{header}")
+    })?;
+    ensure(!header.contains("read at two types"), || format!("{fixture}'s header:\n{header}"))?;
     let quarter = body.split("// Function: ").find(|f| f.starts_with("quarter")).unwrap_or_default();
-    assert!(quarter.contains("(*(short *)&mode)"), "quarter reads mode as a short:\n{body}");
-    assert!(!quarter.replace("(*(short *)&mode)", "").contains("mode"), "every read is cast:\n{body}");
+    ensure(quarter.contains("(*(short *)&mode)"), || format!("quarter does not read mode as a short:\n{body}"))?;
+    ensure(!quarter.replace("(*(short *)&mode)", "").contains("mode"), || format!("a read is not cast:\n{body}"))?;
+    let defined = |name: &str| -> Result<String, String> {
+        let line = header
+            .lines()
+            .find(|line| line.contains(&format!(" {name}(")) && line.ends_with(';') && !line.starts_with("extern"))
+            .ok_or_else(|| format!("{fixture}'s header has no prototype of {name}:\n{header}"))?;
+        let definition = line.trim_end_matches(';');
+        ensure(body.lines().any(|l| l == definition), || format!("{fixture} does not define {definition}:\n{body}"))?;
+        Ok(line.to_string())
+    };
+    let (quarter, scaled, set_mode) = (defined("quarter")?, defined("scaled")?, defined("set_mode")?);
     for standard in ["-std=c11", "-std=c2x"] {
         let out = Command::new("cc")
             .args([standard, "-fsyntax-only"])
@@ -228,39 +260,36 @@ fn a_global_read_at_two_types_is_declared_once_and_cast_where_it_differs() {
             .arg(&c)
             .capped_output()
             .expect("spawn cc");
-        assert!(
-            out.status.success(),
-            "{fixture}'s export failed cc {standard}:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        ensure(out.status.success(), || {
+            format!("{fixture}'s export failed cc {standard}:\n{}", String::from_utf8_lossy(&out.stderr))
+        })?;
     }
-    // Link and run it: a driver defines `mode` as the header declares it, stores
-    // through `set_mode` and compares both readers with what the fixture source
-    // computes (`mode / 4` as a short, `(unsigned short)mode / 4`), where a
-    // reader that took the other signedness differs at every negative value.
-    // Under -O2, where an access through an unrelated type could be reordered.
     let driver = dir.join("twotype_driver.c");
     std::fs::write(
         &driver,
-        r#"
+        format!(
+            r#"
 #include <stdio.h>
 unsigned short mode;
-void quarter(), scaled(), set_mode();
-int main(void) {
-  static const short VAL[] = {-32768, -32767, -8, -5, -4, -1, 0, 1, 3, 4, 5, 8, 32767};
+{quarter}
+{scaled}
+{set_mode}
+int main(void) {{
+  static const short VAL[] = {{-32768, -32767, -8, -5, -4, -1, 0, 1, 3, 4, 5, 8, 32767}};
   int bad = 0;
-  for (unsigned i = 0; i < sizeof VAL / sizeof VAL[0]; i++) {
+  for (unsigned i = 0; i < sizeof VAL / sizeof VAL[0]; i++) {{
     short v = VAL[i];
-    ((void (*)(unsigned short))(void (*)(void))set_mode)((unsigned short)v);
-    int q = ((int (*)(void))(void (*)(void))quarter)();
-    unsigned s = ((unsigned (*)(void))(void (*)(void))scaled)();
-    if (mode != (unsigned short)v) { printf("set_mode(%d) left mode %u\n", v, mode); bad++; }
-    if (q != v / 4) { printf("quarter after %d: %d, want %d\n", v, q, v / 4); bad++; }
-    if (s != (unsigned short)v / 4u) { printf("scaled after %d: %u, want %u\n", v, s, (unsigned short)v / 4u); bad++; }
-  }
+    set_mode((unsigned short)v);
+    long long q = quarter();
+    long long s = scaled();
+    if (mode != (unsigned short)v) {{ printf("set_mode(%d) left mode %u\n", v, mode); bad++; }}
+    if (q != v / 4) {{ printf("quarter after %d: %lld, want %d\n", v, q, v / 4); bad++; }}
+    if (s != (unsigned short)v / 4) {{ printf("scaled after %d: %lld, want %d\n", v, s, (unsigned short)v / 4); bad++; }}
+  }}
   return bad != 0;
-}
-"#,
+}}
+"#
+        ),
     )
     .unwrap();
     let executable = dir.join("twotype_run.exe");
@@ -271,7 +300,7 @@ int main(void) {
                 .args([opt, "-std=gnu11", "-c", "-Dmain=exported_main", "-D_start=exported_start", "-DKUNA_DECLARE_HELPERS"])
                 .args(common::CC_GCC15_DEMOTE)
                 .arg("-I")
-                .arg(&dir)
+                .arg(dir)
                 .arg(&c)
                 .arg("-o")
                 .arg(&object),
@@ -283,6 +312,50 @@ int main(void) {
             std::time::Duration::from_millis(10),
         )
         .expect("run the export");
-        assert!(run.status.success(), "{fixture} at {opt}:\n{}", String::from_utf8_lossy(&run.stdout));
+        ensure(run.status.success(), || format!("{fixture} at {opt}:\n{}", String::from_utf8_lossy(&run.stdout)))?;
     }
+    Ok(())
+}
+
+/// A global two functions read at two types is declared once, at the type
+/// most of them use, and a function that used the other one reads the same
+/// bytes at its own type. `twotype_global_x86_64`'s `mode` is a `short` to
+/// `quarter`, which divides it, and an `unsigned short` to `scaled` and
+/// `set_mode`: without this the header declared no `mode` at all.
+#[test]
+fn a_global_read_at_two_types_is_declared_once_and_cast_where_it_differs() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("a_global_read_at_two_types_is_declared_once_and_cast_where_it_differs: skipping (no `cc`)");
+        return;
+    }
+    let dir = export_with("twotype_global_x86_64", &[], &[]);
+    check_two_type_export(&dir).unwrap();
+}
+
+/// The same check on an export whose functions several workers decompile: the
+/// pool's finalizer must run the global pass over the workers' records, which
+/// is the only place the functions of one export are all in view.
+#[test]
+fn a_pooled_export_declares_and_casts_a_global_read_at_two_types() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("a_pooled_export_declares_and_casts_a_global_read_at_two_types: skipping (no `cc`)");
+        return;
+    }
+    let dir = export_with("twotype_global_x86_64", &["--jobs", "2"], &[]);
+    check_two_type_export(&dir).unwrap();
+}
+
+/// The seeded variant of the pooled check: with the pool told to reconcile only
+/// the calls (`KUNA_JOBS_FAULT=reconcile:calls`), the check fails, on the
+/// header that leaves `mode` undeclared. A pool that lost its global pass would
+/// be caught by the check above for the same reason.
+#[test]
+fn a_pooled_export_without_the_global_pass_fails_the_two_type_check() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("a_pooled_export_without_the_global_pass_fails_the_two_type_check: skipping (no `cc`)");
+        return;
+    }
+    let dir = export_with("twotype_global_x86_64", &["--jobs", "2"], &[("KUNA_JOBS_FAULT", "reconcile:calls")]);
+    let failure = check_two_type_export(&dir).expect_err("the check passes with no global pass in the pool");
+    assert!(failure.contains("does not declare mode"), "{failure}");
 }

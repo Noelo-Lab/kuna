@@ -102,7 +102,8 @@ const RUN_RERUN_FAILURES: usize = 16;
 /// refused allocation does, before the worker reaches its first chunk,
 /// `synth:serial` names synthesized structures by the one-worker serial path,
 /// `synth:force` renames no function and `synth:noinstall` makes a worker
-/// refuse the replayed structures.  `<addr>` is a byte address (`0x` hex or
+/// refuse the replayed structures, `reconcile:calls` has the pool reconcile only
+/// the calls and not an export's global types.  `<addr>` is a byte address (`0x` hex or
 /// decimal), or `*` for every target.
 pub(crate) const JOBS_FAULT_ENV: &str = "KUNA_JOBS_FAULT";
 
@@ -1805,6 +1806,10 @@ pub(crate) struct Faults {
     /// `synth:noinstall`: a worker refuses the replayed structures, which is
     /// what a field type it cannot rebuild would do to it.
     synth_noinstall: bool,
+    /// `reconcile:calls`: the pool reconciles only the calls' pointer
+    /// arguments, as it did before an export's global types, so a test can
+    /// show that the pool's global pass is what it checks.
+    calls_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1816,6 +1821,11 @@ enum Fault {
 }
 
 impl Faults {
+    /// Whether the pool skips its export's global-type pass (`reconcile:calls`).
+    pub(crate) fn calls_only(&self) -> bool {
+        self.calls_only
+    }
+
     pub(crate) fn from_env() -> Faults {
         std::env::var(JOBS_FAULT_ENV).map(|raw| Faults::parse(&raw).0).unwrap_or_default()
     }
@@ -1858,6 +1868,10 @@ impl Faults {
                     }
                     "synth" if arg == "noinstall" => {
                         faults.synth_noinstall = true;
+                        return Some(());
+                    }
+                    "reconcile" if arg == "calls" => {
+                        faults.calls_only = true;
                         return Some(());
                     }
                     "panic" => Fault::Panic,
@@ -2272,6 +2286,7 @@ mod tests {
                 text: "mode".into(),
                 position: kuna_decomp::kuna_pointerargs::Position { line: 4, column: 2 },
                 storage: Some(0x5000),
+                declaration: Some("unsigned short mode".into()),
             }],
         });
         let warning = |address, text: &str, line| {
@@ -2853,6 +2868,9 @@ mod tests {
         let (f, rejected) = Faults::parse("synth:serial,synth:force,synth:noinstall,synth:other");
         assert!(f.synth_serial && f.synth_force && f.refuses_synth_install());
         assert_eq!(rejected, vec!["synth:other"]);
+        let (f, rejected) = Faults::parse("reconcile:calls,reconcile:all");
+        assert!(f.calls_only() && !Faults::default().calls_only());
+        assert_eq!(rejected, vec!["reconcile:all"]);
 
         let dir = ScratchDir::create().unwrap();
         Faults::default().before_target(dir.path(), 0x1000);

@@ -706,6 +706,13 @@ fn put_pointerargs(out: &mut Vec<u8>, record: Option<&kuna_decomp::kuna_pointera
             }
             None => out.push(0),
         }
+        match &name.declaration {
+            Some(declaration) => {
+                out.push(1);
+                put_str(out, declaration);
+            }
+            None => out.push(0),
+        }
     }
 }
 
@@ -776,6 +783,11 @@ fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_point
             storage: match r.u8()? {
                 0 => None,
                 1 => Some(r.u64()?),
+                _ => return None,
+            },
+            declaration: match r.u8()? {
+                0 => None,
+                1 => Some(r.string()?),
                 _ => return None,
             },
         });

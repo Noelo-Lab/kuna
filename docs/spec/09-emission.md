@@ -1338,16 +1338,19 @@ function printed, so a signed compare or a division computes what it did. That
 function's `globals` then name the chosen declaration, so
 `global_declarations` declares the global once.
 
-The rewrite is an lvalue of another type over the declared object, which C
-(C11 6.5p7) defines only for a signed or unsigned variant of one integer type
-and for the character types, so only those pairs are reconciled: `short` with
+The rewrite is an lvalue of another type over the declared object. The pairs
+reconciled are the exporter's allowlist, a subset of what C11 6.5p7 permits (a
+qualified version of a compatible type is also permitted, and stays rejected):
+a signed or unsigned variant of one integer type, and the character types, which
+may access any object. They are `short` with
 `unsigned short`, `int` with `unsigned int`, `long` with `unsigned long`,
 `long long` with `unsigned long long`, and `char`, `signed char` and `unsigned
 char`. Any other pair of one width (a `float` and an `unsigned int`, a `long`
 and a `long long`, distinct types even where, as on LP64, they share a width (C11 6.2.5p14), a pointer and an
 integer) leaves the global undeclared with the header's comment naming both
 types. Equal width is not enough, and this rewrite does not rely on
-`-fno-strict-aliasing`: every pair it makes is one C defines. Two other
+`-fno-strict-aliasing`: every pair it makes is one C defines (and one on the
+allowlist). Two other
 rewrites were weighed and not taken: a value conversion (`(T)name`) changes the
 bits a `float` reader sees, and a `memcpy` through a local would need every
 store, compound assignment and address-of rewritten as statements. The refusal
@@ -1356,20 +1359,33 @@ keeps what the header did before.
 The accesses are found from the same records: in a render for an export the
 printer records every variable token it emits, with where it begins and, for a
 token it printed as a named global, the program-data address it resolved the
-token to (`kuna_pointerargs::Record::names`). The `--jobs` wire carries them
-and a worker's structure rename moves them. A token is an access of the global
-only when that address is the global's own, and each site must still spell the
-name as a whole identifier. Every function that uses the global, whether or
-not it needs casts, must have such a record; that checks the recorded tokens
-and does not prove the render recorded every access. A function that uses the
+token to and the declaration of the type that access was emitted at
+(`kuna_pointerargs::Record::names`). A `None` there is missing evidence, not
+proof that the token is no global: a path that prints a global without
+resolving it, such as a `PTRSUB` offset or a byte-array read, records none. The
+`--jobs` wire carries the records and a worker's structure rename moves them. A
+token is an access of the global only when that address is the global's own, and
+each validated site must still spell the name as a whole identifier. Its cast
+type is the declaration emitted at that site, never the function's summary: a
+site with no emitted type declines the global, unless its function's only facts
+are an agnostic placeholder. Every function that uses the global, whether or not
+it needs casts, must have such a record; that checks the recorded tokens and
+does not prove the render recorded every access. A function that uses the
 global at two types, functions that use it at two widths (a wide store gcc
-merged from adjacent fields, which the overlap guard below must still see), a
+merged from adjacent fields, which the layout below must still see), a
 function whose render recorded none of its accesses, a token that spells the
-name but was not resolved to its address, a site that no longer spells the
-name, an aggregate, an array, a name two addresses share, or a global whose
-extent another global overlaps (the header omits such a declaration, so a cast
-around it would only hide the diagnostic) leaves the global and every
-function's text as before, undeclared with its comment. A function's agnostic
+name but was not resolved to its address, a site with no emitted type or one off
+the allowlist, a site that no longer spells the name, an aggregate, an array, a
+name two addresses share, or a global the header will omit (another global's
+extent covers it, or a second name shares its address) leaves the global and
+every function's text as before, undeclared with its comment. What the header
+will omit is not decided twice: one layout (`project.rs`, `GlobalLayout`), made
+once per batch from the facts the header reads, gives both the header's
+omission and this pass's guard. Its extents are the header's: an agnostic
+integer placeholder is dropped only where a typed integer fact shares its
+address, so a placeholder alone keeps its extent and blocks a pair beyond it,
+while a typed `int` at its address lets the pair through; a wide store merged
+from adjacent fields is a typed fact and always counts. A function's agnostic
 integer placeholder yields to the typed reads first, as in the declarations, so
 a global with one typed declaration is declared by that rule and gets no casts.
 The calls' recorded sites move with the rewritten text, so a cast argument that

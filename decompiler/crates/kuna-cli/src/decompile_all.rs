@@ -981,7 +981,7 @@ pub(crate) fn decompile_targets_pooled(
     cfg.elem_objects = targets.len() <= 1;
     cfg.want_pointer_arguments = true;
     let mut pooled = jobs::run_pool(&cfg, &specs, &inventory)?;
-    if want_types {
+    if want_types && !jobs::Faults::from_env().calls_only() {
         kuna_console::project::reconcile_export(&mut pooled.results);
     } else {
         kuna_console::project::reconcile_pointer_arguments(&mut pooled.results);

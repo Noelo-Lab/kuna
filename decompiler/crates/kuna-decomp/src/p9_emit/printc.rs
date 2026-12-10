@@ -2504,11 +2504,18 @@ impl PrintC {
                 let n = n.as_ref().unwrap_or(&atom.name);
                 if self.options.header_carries_types {
                     if let (PrintEmit::NoMarkup(emit), Some(record)) = (&mut self.emit, self.pointer_record.as_mut()) {
-                        let storage = match atom.data {
+                        let site = match atom.data {
                             crate::printlanguage::AtomData::Vn(key) => self.named_globals.site(key),
                             _ => None,
                         };
-                        record.names.push(crate::kuna_pointerargs::Name { text: n.clone(), position: emit.position(), storage });
+                        record.names.push(crate::kuna_pointerargs::Name {
+                            text: n.clone(),
+                            position: emit.position(),
+                            storage: site.map(|(address, _)| *address),
+                            declaration: site
+                                .and_then(|(_, ty)| ty.as_ref())
+                                .map(|ty| declaration_text(ty, n, self.rt_ctx.clone())),
+                        });
                     }
                 }
                 self.emit.tag_variable(n, to_emit_hl(atom.highlight), &markup)
@@ -12508,9 +12515,9 @@ impl PrintC {
                 }
                 if self.out_lang == crate::kuna_lang::OutLang::C {
                     let write = fd.obank().get(op).and_then(|o| o.get_out()) == Some(vn);
-                    self.named_globals.record_named(fd, arch, vn, write, &name);
-                    if self.options.header_carries_types {
-                        self.named_globals.note_site(vn_key(vn), fd, arch, vn);
+                    let site = self.named_globals.record_named(fd, arch, vn, write, &name);
+                    if let Some(site) = site.filter(|_| self.options.header_carries_types) {
+                        self.named_globals.note_site(vn_key(vn), site);
                     }
                 }
                 // Symbol-mapped struct/union member access (C++ `PrintC::
@@ -13308,7 +13315,7 @@ impl PrintC {
                 if let Some(address) = spacebase_unnamed_address(arch, fd, op, &ct, in1const, ptr_size) {
                     match ptrsub_value_access(fd, op, valueon && !arrayvalue) {
                         Some((value, write)) => {
-                            self.named_globals.record_access(fd, arch, &address, value, write, !write, &name)
+                            self.named_globals.record_access(fd, arch, &address, value, write, !write, &name);
                         }
                         None => self.named_globals.record(fd, arch, &address, &name),
                     }
