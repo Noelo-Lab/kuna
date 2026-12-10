@@ -2202,6 +2202,10 @@ funcsym stream:
   and match the *decoded* GOT target against the map — self-correcting, since PLT0
   and IRELATIVE/IFUNC stubs jump to non-symbol-bearing slots and fall out
   automatically. `.plt.sec`/`.plt.got` outrank `.plt` so the CET call target wins.
+  An AArch64 entry that opens with `bti c` (GNU ld writes one into each PLT entry of
+  a BTI non-PIE executable) is named at the `bti c`, where callers branch, and not
+  at the `adrp` after it
+  (`decompiler/crates/kuna-analysis/src/loader/elf_plt.rs (decode_aarch64)`).
   On SPARC the stub and the key coincide (`R_SPARC_JMP_SLOT`'s offset is the PLT
   entry itself), so a `sethi %g1`-headed word that is a relocation key is named
   when a complete entry fits behind it: 12 bytes for ELF32 (SPARC, SPARC32Plus),
