@@ -63,6 +63,14 @@
 //!   The map's index must be scaled by exactly the entry width, and a map the
 //!   code sign-extends is not followed: either reads other entries than the
 //!   checked ones.
+//! * **A bound held in a register.** Where the range check compares the
+//!   table index against a register rather than a constant (MSVC keeps the
+//!   last case in `r12d` when case bodies set the selector from it: `mov
+//!   r12d,8; ...; cmp ecx,r12d; ja default`), the register's constant is the
+//!   bound when every decoded path into the comparison carries that one
+//!   constant ([`held_constant`]). The read waits until the dispatching body's
+//!   walk has drained, so those paths are all decoded but the ones only
+//!   unread tables reach.
 
 use std::rc::Rc;
 
@@ -73,8 +81,8 @@ use kuna_sleigh::translate::Translate;
 
 use super::kuna_poolref::PoolImage;
 use super::kuna_switchtable::{
-    falls_through, fold_slice, is_constant, key_of, keys_overlap, leaves_registers_unknown, previous, survives, Fold,
-    Key, Val, MAX_GUARD_INSNS,
+    falls_through, fold_slice, is_constant, key_of, keys_overlap, leaves_registers_unknown, mask, previous, survives,
+    Fold, Key, Val, MAX_GUARD_INSNS,
 };
 use super::xrefs::{decode, FullCapture, FullOp};
 
@@ -472,6 +480,166 @@ pub(super) fn copied_above(
         ends_at = cur;
     }
     false
+}
+
+/// How many instructions [`held_constant`] reads over every path it follows.
+const MAX_HELD_INSNS: usize = 256;
+
+/// What one instruction's p-code does to a register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sets {
+    /// Leaves it as it was.
+    Keeps,
+    /// Sets it to this constant.
+    To(u64),
+    /// Anything else: another value, part of it, or a call that may.
+    Changes,
+}
+
+/// What `ops` leave in register `key`: the last write that overlaps it
+/// decides. A wider register set to a constant holds it in its low part
+/// (`mov r12d, 8` lifts to `r12 = 8`), `xor r, r` sets zero, and `rcx =
+/// zext(ecx)` after a 32-bit write leaves `ecx` alone.
+pub(super) fn sets(ops: &[FullOp], key: Key, data: Option<&Rc<AddrSpace>>, preserved: &[(u64, u64)]) -> Sets {
+    let big = data.is_some_and(|d| d.is_big_endian());
+    let Key::Reg(off, size) = key else { return Sets::Changes };
+    for op in ops.iter().rev() {
+        if leaves_registers_unknown(op.opcode) && !survives(key, preserved) {
+            return Sets::Changes;
+        }
+        let Some(out) = op.out.as_ref().and_then(|vn| key_of(vn, data)) else { continue };
+        if !keys_overlap(out, key) {
+            continue;
+        }
+        let input = op.ins.first();
+        if op.opcode == OpCode::CPUI_INT_ZEXT && input.and_then(|vn| key_of(vn, data)) == Some(key) {
+            continue;
+        }
+        let Key::Reg(o, s) = out else { return Sets::Changes };
+        let low = if big { o.checked_add(u64::from(s.saturating_sub(size))) == Some(off) } else { o == off };
+        if !low || s < size {
+            return Sets::Changes;
+        }
+        return match op.opcode {
+            OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT => match input.filter(|vn| is_constant(vn)) {
+                Some(c) => Sets::To(c.offset & mask(c.size) & mask(size)),
+                None => Sets::Changes,
+            },
+            OpCode::CPUI_INT_XOR if op.ins.first() == op.ins.get(1) => Sets::To(0),
+            _ => Sets::Changes,
+        };
+    }
+    Sets::Keeps
+}
+
+/// The constant register `key` holds at the comparison in the instruction at
+/// `at` (whose ops ahead of the comparison are `before`) on every decoded path
+/// into it.
+///
+/// The register is followed up the straight run above `at` to the instruction
+/// that sets it to a constant `c`. From there down to the jump at `from` it
+/// holds `c` until an instruction writes it, and every decoded branch into the
+/// run between the set and the comparison must arrive with `c` as well: its
+/// source is followed back the same way, through the branches into what it
+/// passes, to a set to `c`, to an instruction already known to hold `c`, or
+/// around a loop that never writes the register. Any other write, a call the
+/// calling convention does not preserve it across, a function entry, an
+/// address several branches enter, or code no decoded path reaches declines.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn held_constant(
+    translate: &dyn Translate,
+    code_space: &Rc<AddrSpace>,
+    data: Option<&Rc<AddrSpace>>,
+    decoded: &dyn Fn(u64) -> bool,
+    entered: &dyn Fn(u64) -> Entry,
+    preserved: &[(u64, u64)],
+    at: u64,
+    before: &[FullOp],
+    key: Key,
+    from: u64,
+) -> Option<u64> {
+    if !matches!(key, Key::Reg(..)) || sets(before, key, data, preserved) != Sets::Keeps {
+        return None;
+    }
+    let mut cap = FullCapture::default();
+    // Up the straight run to the set: `run` is the comparison and what lies
+    // between, `held` the instructions after which the register holds `c`.
+    let mut run: Vec<u64> = vec![at];
+    let mut ends_at = at;
+    let (set, c) = loop {
+        if run.len() > MAX_FAR_GUARD_INSNS {
+            return None;
+        }
+        let cur = previous(decoded, ends_at)?;
+        let len = decode(translate, cur, code_space, &mut cap)?;
+        if cur.wrapping_add(u64::from(len)) != ends_at || !falls_through(cap.ops()) {
+            return None;
+        }
+        match sets(cap.ops(), key, data, preserved) {
+            Sets::Keeps => run.push(cur),
+            Sets::To(c) => break (cur, c),
+            Sets::Changes => return None,
+        }
+        ends_at = cur;
+    };
+    // The joins between the set and the comparison.
+    let mut pending: Vec<u64> = Vec::new();
+    for &x in &run {
+        match entered(x) {
+            Entry::Unentered => {}
+            Entry::One(src) => pending.push(src),
+            _ => return None,
+        }
+    }
+    let mut held: Vec<u64> = run[1..].to_vec();
+    held.push(set);
+    // The comparison and below it, down to the jump or the first write.
+    let mut cur = at;
+    while held.len() <= 2 * MAX_FAR_GUARD_INSNS {
+        let len = decode(translate, cur, code_space, &mut cap)?;
+        if sets(cap.ops(), key, data, preserved) != Sets::Keeps {
+            break;
+        }
+        held.push(cur);
+        cur = cur.wrapping_add(u64::from(len));
+        if cur > from {
+            break;
+        }
+    }
+    let mut visited: Vec<u64> = Vec::new();
+    let mut budget = MAX_HELD_INSNS;
+    while let Some(src) = pending.pop() {
+        let mut cur = src;
+        loop {
+            if held.contains(&cur) || visited.contains(&cur) {
+                break;
+            }
+            visited.push(cur);
+            budget = budget.checked_sub(1)?;
+            decode(translate, cur, code_space, &mut cap)?;
+            match sets(cap.ops(), key, data, preserved) {
+                Sets::Keeps => {}
+                Sets::To(v) if v == c => break,
+                _ => return None,
+            }
+            let entry = entered(cur);
+            match entry {
+                Entry::Unentered => {}
+                Entry::One(branch) => pending.push(branch),
+                _ => return None,
+            }
+            let above = previous(decoded, cur).filter(|&p| {
+                decode(translate, p, code_space, &mut cap)
+                    .is_some_and(|len| p.wrapping_add(u64::from(len)) == cur && falls_through(cap.ops()))
+            });
+            match above {
+                Some(p) => cur = p,
+                None if entry == Entry::Unentered => return None,
+                None => break,
+            }
+        }
+    }
+    Some(c)
 }
 
 #[cfg(test)]

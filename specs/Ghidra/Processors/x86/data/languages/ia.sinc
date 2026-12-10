@@ -653,6 +653,12 @@ define token sib (8)
   ymm_vsib_x	= (3,5)
   zmm_vsib		= (3,5)
   zmm_vsib_x	= (3,5)
+  xmm_vsib_v	= (3,5)
+  xmm_vsib_vx	= (3,5)
+  ymm_vsib_v	= (3,5)
+  ymm_vsib_vx	= (3,5)
+  zmm_vsib_v	= (3,5)
+  zmm_vsib_vx	= (3,5)
   base			= (0,2)
   base_x		= (0,2)
   base64		= (0,2)
@@ -662,6 +668,8 @@ define token sib (8)
 define token I8 (8)
   Xmm_imm8_7_4=(4,7)
   Ymm_imm8_7_4=(4,7)
+  Xmm_imm8_6_4=(4,6)
+  Ymm_imm8_6_4=(4,6)
   imm8_7=(7,7)
   imm8_6=(6,6)
   imm8_6_7=(6,7)
@@ -716,13 +724,17 @@ attach variables [ xmmreg xmmreg1 xmmreg2 xmm_vsib ] [ XMM0 XMM1 XMM2 XMM3 XMM4 
 
 attach variables [ xmmreg_x xmmreg1_x xmmreg2_b xmm_vsib_x ] [ XMM8 XMM9 XMM10 XMM11 XMM12 XMM13 XMM14 XMM15 ];
 
-attach variables [ xmmreg1_r xmmreg2_x ] [ XMM16 XMM17 XMM18 XMM19 XMM20 XMM21 XMM22 XMM23 ];
+attach variables [ xmmreg1_r xmmreg2_x xmm_vsib_v ] [ XMM16 XMM17 XMM18 XMM19 XMM20 XMM21 XMM22 XMM23 ];
 
-attach variables [ xmmreg1_rx xmmreg2_bx ] [ XMM24 XMM25 XMM26 XMM27 XMM28 XMM29 XMM30 XMM31 ];
+attach variables [ xmmreg1_rx xmmreg2_bx xmm_vsib_vx ] [ XMM24 XMM25 XMM26 XMM27 XMM28 XMM29 XMM30 XMM31 ];
 
 attach variables [ vexVVVV_XmmReg Xmm_imm8_7_4 ] [ XMM0 XMM1 XMM2 XMM3 XMM4 XMM5 XMM6 XMM7 XMM8 XMM9 XMM10 XMM11 XMM12 XMM13 XMM14 XMM15 ];
 
 attach variables [ vexVVVV_YmmReg Ymm_imm8_7_4 ] [ YMM0 YMM1 YMM2 YMM3 YMM4 YMM5 YMM6 YMM7 YMM8 YMM9 YMM10 YMM11 YMM12 YMM13 YMM14 YMM15 ];
+
+attach variables [ Xmm_imm8_6_4 ] [ XMM0 XMM1 XMM2 XMM3 XMM4 XMM5 XMM6 XMM7 ];
+
+attach variables [ Ymm_imm8_6_4 ] [ YMM0 YMM1 YMM2 YMM3 YMM4 YMM5 YMM6 YMM7 ];
 
 attach variables [ vexVVVV_ZmmReg ] [ ZMM0  ZMM1  ZMM2  ZMM3  ZMM4  ZMM5  ZMM6  ZMM7  ZMM8  ZMM9  ZMM10 ZMM11 ZMM12 ZMM13 ZMM14 ZMM15 ];
 
@@ -746,13 +758,13 @@ attach variables [ evexOpmask opmaskreg opmaskrm evexVopmask ] [ K0  K1  K2  K3 
 
 attach variables [ ymmreg ymmreg1 ymmreg2 ymm_vsib ]			[ YMM0 YMM1  YMM2  YMM3  YMM4  YMM5  YMM6  YMM7 ];
 attach variables [ ymmreg_x ymmreg1_x ymmreg2_b ymm_vsib_x ]	[ YMM8 YMM9 YMM10 YMM11 YMM12 YMM13 YMM14 YMM15 ];
-attach variables [ ymmreg1_r ymmreg2_x ]						[ YMM16 YMM17  YMM18  YMM19  YMM20  YMM21  YMM22  YMM23 ];
-attach variables [ ymmreg1_rx ymmreg2_bx ]						[ YMM24 YMM25  YMM26  YMM27  YMM28  YMM29  YMM30  YMM31 ];
+attach variables [ ymmreg1_r ymmreg2_x ymm_vsib_v ]			[ YMM16 YMM17  YMM18  YMM19  YMM20  YMM21  YMM22  YMM23 ];
+attach variables [ ymmreg1_rx ymmreg2_bx ymm_vsib_vx ]			[ YMM24 YMM25  YMM26  YMM27  YMM28  YMM29  YMM30  YMM31 ];
 
 attach variables [ zmmreg zmmreg1 zmmreg2 zmm_vsib ]			[ ZMM0 ZMM1  ZMM2  ZMM3  ZMM4  ZMM5  ZMM6  ZMM7 ];
 attach variables [ zmmreg_x zmmreg1_x zmmreg2_b zmm_vsib_x ]	[ ZMM8 ZMM9 ZMM10 ZMM11 ZMM12 ZMM13 ZMM14 ZMM15 ];
-attach variables [ zmmreg1_r zmmreg2_x ]						[ ZMM16 ZMM17  ZMM18  ZMM19  ZMM20  ZMM21  ZMM22  ZMM23 ];
-attach variables [ zmmreg1_rx zmmreg2_bx ]						[ ZMM24 ZMM25  ZMM26  ZMM27  ZMM28  ZMM29  ZMM30  ZMM31 ];
+attach variables [ zmmreg1_r zmmreg2_x zmm_vsib_v ]			[ ZMM16 ZMM17  ZMM18  ZMM19  ZMM20  ZMM21  ZMM22  ZMM23 ];
+attach variables [ zmmreg1_rx zmmreg2_bx zmm_vsib_vx ]			[ ZMM24 ZMM25  ZMM26  ZMM27  ZMM28  ZMM29  ZMM30  ZMM31 ];
 
 attach variables [ bnd1 bnd2 ]       [ BND0 BND1 BND2 BND3 _ _ _ _ ];
 attach variables [ bnd1_lb bnd2_lb ] [ BND0_LB BND1_LB BND2_LB BND3_LB _ _ _ _ ];
@@ -890,12 +902,19 @@ ZmmReg2:  zmmreg2_b is rexBprefix=1 & zmmreg2_b                         { export
 ZmmReg2:  zmmreg2_x is rexBprefix=0 & rexXprefix=1 & zmmreg2_x          { export zmmreg2_x; }
 ZmmReg2:  zmmreg2_bx is rexBprefix=1 & rexXprefix=1 & zmmreg2_bx        { export zmmreg2_bx; }
 
-Xmm_vsib:  xmm_vsib       is rexXprefix=0 & xmm_vsib                             { export xmm_vsib; }
-Xmm_vsib:  xmm_vsib_x     is rexXprefix=1 & xmm_vsib_x                           { export xmm_vsib_x; }
-Ymm_vsib:  ymm_vsib       is rexXprefix=0 & ymm_vsib                             { export ymm_vsib; }
-Ymm_vsib:  ymm_vsib_x     is rexXprefix=1 & ymm_vsib_x                           { export ymm_vsib_x; }
-Zmm_vsib:  zmm_vsib       is rexXprefix=0 & zmm_vsib                             { export zmm_vsib; }
-Zmm_vsib:  zmm_vsib_x     is rexXprefix=1 & zmm_vsib_x                           { export zmm_vsib_x; }
+# EVEX.V' is bit 4 of a VSIB index register
+Xmm_vsib:  xmm_vsib       is evexVp=0 & rexXprefix=0 & xmm_vsib                  { export xmm_vsib; }
+Xmm_vsib:  xmm_vsib_x     is evexVp=0 & rexXprefix=1 & xmm_vsib_x                { export xmm_vsib_x; }
+Xmm_vsib:  xmm_vsib_v     is evexVp=1 & rexXprefix=0 & xmm_vsib_v                { export xmm_vsib_v; }
+Xmm_vsib:  xmm_vsib_vx    is evexVp=1 & rexXprefix=1 & xmm_vsib_vx               { export xmm_vsib_vx; }
+Ymm_vsib:  ymm_vsib       is evexVp=0 & rexXprefix=0 & ymm_vsib                  { export ymm_vsib; }
+Ymm_vsib:  ymm_vsib_x     is evexVp=0 & rexXprefix=1 & ymm_vsib_x                { export ymm_vsib_x; }
+Ymm_vsib:  ymm_vsib_v     is evexVp=1 & rexXprefix=0 & ymm_vsib_v                { export ymm_vsib_v; }
+Ymm_vsib:  ymm_vsib_vx    is evexVp=1 & rexXprefix=1 & ymm_vsib_vx               { export ymm_vsib_vx; }
+Zmm_vsib:  zmm_vsib       is evexVp=0 & rexXprefix=0 & zmm_vsib                  { export zmm_vsib; }
+Zmm_vsib:  zmm_vsib_x     is evexVp=0 & rexXprefix=1 & zmm_vsib_x                { export zmm_vsib_x; }
+Zmm_vsib:  zmm_vsib_v     is evexVp=1 & rexXprefix=0 & zmm_vsib_v                { export zmm_vsib_v; }
+Zmm_vsib:  zmm_vsib_vx    is evexVp=1 & rexXprefix=1 & zmm_vsib_vx               { export zmm_vsib_vx; }
 @else
 Reg8:   reg8        is reg8                              { export reg8; }
 Reg16:  reg16       is reg16                             { export reg16; }
@@ -954,6 +973,23 @@ evexDisp8N: offs is evexD8Type=0 & evexBType=1 & evexB=1 & rexWprefix=0  [ offs 
 evexDisp8N: offs is evexD8Type=0 & evexBType=1 & evexB=0 & evexL=0       [ offs = 3; evexDisp8=offs; ] { export *[const]:1 offs; }
 evexDisp8N: offs is evexD8Type=0 & evexBType=1 & evexB=0 & evexL=1       [ offs = 4; evexDisp8=offs; ] { export *[const]:1 offs; }
 evexDisp8N: offs is evexD8Type=0 & evexBType=1 & evexB=0 & evexL=2       [ offs = 5; evexDisp8=offs; ] { export *[const]:1 offs; }
+
+# AVX512-FP16 forms broadcast a 16-bit element, so N is 2 under EVEX.b. Their evexTType keeps evexBType as its
+# low bit, so without EVEX.b the Full and Half rows above apply.
+# A broadcast operand reads evexDisp8N twice, and the first read sets evexTType's top three bits to log2(N).
+# Every row must give the same N when read again; the last two rows serve the Quarter re-reads.
+# TupleType                 | evexTType | N (b=0, VL=128/256/512) | N (b=1)
+# Full, 16-bit broadcast    |     2     |     16 / 32 / 64        |    2
+# Half, 16-bit broadcast    |     3     |      8 / 16 / 32        |    2
+# Quarter, 16-bit broadcast |     6     |      4 /  8 / 16        |    2
+evexDisp8N: offs is evexD8Type=0 & evexTType=2 & evexB=1 & rexWprefix=0  [ offs = 1; evexDisp8=offs; ] { export *[const]:1 offs; }
+evexDisp8N: offs is evexD8Type=0 & evexTType=3 & evexB=1 & rexWprefix=0  [ offs = 1; evexDisp8=offs; ] { export *[const]:1 offs; }
+evexDisp8N: offs is evexD8Type=0 & evexTType=6 & evexB=1 & rexWprefix=0  [ offs = 1; evexDisp8=offs; ] { export *[const]:1 offs; }
+evexDisp8N: offs is evexD8Type=0 & evexTType=6 & evexB=0 & evexL=0       [ offs = 2; evexDisp8=offs; ] { export *[const]:1 offs; }
+evexDisp8N: offs is evexD8Type=0 & evexTType=6 & evexB=0 & evexL=1       [ offs = 3; evexDisp8=offs; ] { export *[const]:1 offs; }
+evexDisp8N: offs is evexD8Type=0 & evexTType=6 & evexB=0 & evexL=2       [ offs = 4; evexDisp8=offs; ] { export *[const]:1 offs; }
+evexDisp8N: offs is evexD8Type=0 & evexTType=4 & evexB=0 & evexL=0       [ offs = 2; evexDisp8=offs; ] { export *[const]:1 offs; }
+evexDisp8N: offs is evexD8Type=0 & evexTType=8 & evexB=0 & evexL=2       [ offs = 4; evexDisp8=offs; ] { export *[const]:1 offs; }
 
 # Table 2-35:
 # TupleType       | InputSize | EVEX.W | N (VL=128) | N (VL=256) | N (VL=512) | evexTType
@@ -1167,6 +1203,11 @@ m128: "xmmword ptr" Mem	is Mem      { export *:16 Mem; }
 m256: "ymmword ptr" Mem	is Mem      { export *:32 Mem; }
 m512: "zmmword ptr" Mem is Mem      { export *:64 Mem; }
 
+# The address of a vector memory operand, for a store of only some of its elements
+m128addr: "xmmword ptr" Mem	is Mem      { export Mem; }
+m256addr: "ymmword ptr" Mem	is Mem      { export Mem; }
+m512addr: "zmmword ptr" Mem is Mem      { export Mem; }
+
 m32fp: "float ptr" Mem              is Mem      { export *:4 Mem; }
 m64fp: "double ptr" Mem             is Mem      { export *:8 Mem; }
 m80fp: "extended double ptr" Mem    is Mem      { export *:10 Mem; }
@@ -1177,119 +1218,115 @@ m80fp: "extended double ptr" Mem    is Mem      { export *:10 Mem; }
 
 vaddr32x: [Base + Xmm_vsib*ss]					is mod=0 & r_m=4; Xmm_vsib & Base & ss					{ local tmp=zext(Base)+Xmm_vsib*ss; export tmp; }
 vaddr32x: [Xmm_vsib*ss + simm32_32]				is mod=0 & r_m=4; Xmm_vsib & base=5 & ss;	simm32_32	{ local tmp=zext(simm32_32)+Xmm_vsib*ss; export tmp; }
-vaddr32x: [Base + Xmm_vsib*ss + simm8_32]		is mod=1 & r_m=4; Xmm_vsib & Base & ss;		simm8_32	{ local tmp=zext(Base)+zext(simm8_32)+Xmm_vsib*ss; export tmp; }
-vaddr32x: [Base + Xmm_vsib*ss + simm32_32]		is mod=2 & r_m=4; Xmm_vsib & Base & ss;		simm32_32	{ local tmp=zext(Base)+zext(simm32_32)+Xmm_vsib*ss; export tmp; }
+vaddr32x: [Base + Xmm_vsib*ss + simm8_32]		is mod=1 & r_m=4; Xmm_vsib & Base & ss;		simm8_32	{ local tmp=zext(Base)+sext(simm8_32)+Xmm_vsib*ss; export tmp; }
+vaddr32x: [Base + Xmm_vsib*ss + simm32_32]		is mod=2 & r_m=4; Xmm_vsib & Base & ss;		simm32_32	{ local tmp=zext(Base)+sext(simm32_32)+Xmm_vsib*ss; export tmp; }
 
 vaddr32y: [Base + Ymm_vsib*ss]					is mod=0 & r_m=4; Ymm_vsib & Base & ss					{ local tmp=zext(Base)+Ymm_vsib*ss; export tmp; }
 vaddr32y: [Ymm_vsib*ss + simm32_32]				is mod=0 & r_m=4; Ymm_vsib & base=5 & ss;	simm32_32	{ local tmp=zext(simm32_32)+Ymm_vsib*ss; export tmp; }
-vaddr32y: [Base + Ymm_vsib*ss + simm8_32]		is mod=1 & r_m=4; Ymm_vsib & Base & ss;		simm8_32	{ local tmp=zext(Base)+zext(simm8_32)+Ymm_vsib*ss; export tmp; }
-vaddr32y: [Base + Ymm_vsib*ss + simm32_32]		is mod=2 & r_m=4; Ymm_vsib & Base & ss;		simm32_32	{ local tmp=zext(Base)+zext(simm32_32)+Ymm_vsib*ss; export tmp; }
+vaddr32y: [Base + Ymm_vsib*ss + simm8_32]		is mod=1 & r_m=4; Ymm_vsib & Base & ss;		simm8_32	{ local tmp=zext(Base)+sext(simm8_32)+Ymm_vsib*ss; export tmp; }
+vaddr32y: [Base + Ymm_vsib*ss + simm32_32]		is mod=2 & r_m=4; Ymm_vsib & Base & ss;		simm32_32	{ local tmp=zext(Base)+sext(simm32_32)+Ymm_vsib*ss; export tmp; }
 
 vaddr32z: [Base + Zmm_vsib*ss]					is mod=0 & r_m=4; Zmm_vsib & Base & ss					{ local tmp=zext(Base)+Zmm_vsib*ss; export tmp; }
 vaddr32z: [Zmm_vsib*ss + simm32_32]				is mod=0 & r_m=4; Zmm_vsib & base=5 & ss;	simm32_32	{ local tmp=zext(simm32_32)+Zmm_vsib*ss; export tmp; }
-vaddr32z: [Base + Zmm_vsib*ss + simm8_32]		is mod=1 & r_m=4; Zmm_vsib & Base & ss;		simm8_32	{ local tmp=zext(Base)+zext(simm8_32)+Zmm_vsib*ss; export tmp; }
-vaddr32z: [Base + Zmm_vsib*ss + simm32_32]		is mod=2 & r_m=4; Zmm_vsib & Base & ss;		simm32_32	{ local tmp=zext(Base)+zext(simm32_32)+Zmm_vsib*ss; export tmp; }
+vaddr32z: [Base + Zmm_vsib*ss + simm8_32]		is mod=1 & r_m=4; Zmm_vsib & Base & ss;		simm8_32	{ local tmp=zext(Base)+sext(simm8_32)+Zmm_vsib*ss; export tmp; }
+vaddr32z: [Base + Zmm_vsib*ss + simm32_32]		is mod=2 & r_m=4; Zmm_vsib & Base & ss;		simm32_32	{ local tmp=zext(Base)+sext(simm32_32)+Zmm_vsib*ss; export tmp; }
 
 @ifdef IA64
 vaddr64x: [Base64 + Xmm_vsib*ss]				is mod=0 & r_m=4; Xmm_vsib & Base64 & ss				{ local tmp=zext(Base64)+Xmm_vsib*ss; export tmp; }
 vaddr64x: [Xmm_vsib*ss + simm32_64]				is mod=0 & r_m=4; Xmm_vsib & base64=5 & ss;	simm32_64	{ local tmp=zext(simm32_64)+Xmm_vsib*ss; export tmp; }
-vaddr64x: [Base64 + Xmm_vsib*ss + simm8_64]		is mod=1 & r_m=4; Xmm_vsib & Base64 & ss;	simm8_64	{ local tmp=zext(Base64)+zext(simm8_64)+Xmm_vsib*ss; export tmp; }
-vaddr64x: [Base64 + Xmm_vsib*ss + simm32_64]	is mod=2 & r_m=4; Xmm_vsib & Base64 & ss;	simm32_64	{ local tmp=zext(Base64)+zext(simm32_64)+Xmm_vsib*ss; export tmp; }
+vaddr64x: [Base64 + Xmm_vsib*ss + simm8_64]		is mod=1 & r_m=4; Xmm_vsib & Base64 & ss;	simm8_64	{ local tmp=zext(Base64)+sext(simm8_64)+Xmm_vsib*ss; export tmp; }
+vaddr64x: [Base64 + Xmm_vsib*ss + simm32_64]	is mod=2 & r_m=4; Xmm_vsib & Base64 & ss;	simm32_64	{ local tmp=zext(Base64)+sext(simm32_64)+Xmm_vsib*ss; export tmp; }
 
 vaddr64y: [Base64 + Ymm_vsib*ss]				is mod=0 & r_m=4; Ymm_vsib & Base64 & ss				{ local tmp=zext(Base64)+Ymm_vsib*ss; export tmp; }
 vaddr64y: [Ymm_vsib*ss + simm32_64]				is mod=0 & r_m=4; Ymm_vsib & base64=5 & ss;	simm32_64	{ local tmp=zext(simm32_64)+Ymm_vsib*ss; export tmp; }
-vaddr64y: [Base64 + Ymm_vsib*ss + simm8_64]		is mod=1 & r_m=4; Ymm_vsib & Base64 & ss;	simm8_64	{ local tmp=zext(Base64)+zext(simm8_64)+Ymm_vsib*ss; export tmp; }
-vaddr64y: [Base64 + Ymm_vsib*ss + simm32_64]	is mod=2 & r_m=4; Ymm_vsib & Base64 & ss;	simm32_64	{ local tmp=zext(Base64)+zext(simm32_64)+Ymm_vsib*ss; export tmp; }
+vaddr64y: [Base64 + Ymm_vsib*ss + simm8_64]		is mod=1 & r_m=4; Ymm_vsib & Base64 & ss;	simm8_64	{ local tmp=zext(Base64)+sext(simm8_64)+Ymm_vsib*ss; export tmp; }
+vaddr64y: [Base64 + Ymm_vsib*ss + simm32_64]	is mod=2 & r_m=4; Ymm_vsib & Base64 & ss;	simm32_64	{ local tmp=zext(Base64)+sext(simm32_64)+Ymm_vsib*ss; export tmp; }
 
 vaddr64z: [Base64 + Zmm_vsib*ss]				is mod=0 & r_m=4; Zmm_vsib & Base64 & ss				{ local tmp=zext(Base64)+Zmm_vsib*ss; export tmp; }
 vaddr64z: [Zmm_vsib*ss + simm32_64]				is mod=0 & r_m=4; Zmm_vsib & base64=5 & ss;	simm32_64	{ local tmp=zext(simm32_64)+Zmm_vsib*ss; export tmp; }
-vaddr64z: [Base64 + Zmm_vsib*ss + simm8_64]		is mod=1 & r_m=4; Zmm_vsib & Base64 & ss;	simm8_64	{ local tmp=zext(Base64)+zext(simm8_64)+Zmm_vsib*ss; export tmp; }
-vaddr64z: [Base64 + Zmm_vsib*ss + simm32_64]	is mod=2 & r_m=4; Zmm_vsib & Base64 & ss;	simm32_64	{ local tmp=zext(Base64)+zext(simm32_64)+Zmm_vsib*ss; export tmp; }
+vaddr64z: [Base64 + Zmm_vsib*ss + simm8_64]		is mod=1 & r_m=4; Zmm_vsib & Base64 & ss;	simm8_64	{ local tmp=zext(Base64)+sext(simm8_64)+Zmm_vsib*ss; export tmp; }
+vaddr64z: [Base64 + Zmm_vsib*ss + simm32_64]	is mod=2 & r_m=4; Zmm_vsib & Base64 & ss;	simm32_64	{ local tmp=zext(Base64)+sext(simm32_64)+Zmm_vsib*ss; export tmp; }
 @endif
 
 
 vMem32x: segWide^vaddr32x	is addrsize=1 & segWide; vaddr32x					{ export vaddr32x; }
-vMem32x: segWide^vaddr32x	is addrsize=1 & segWide & highseg=1; vaddr32x		{ export vaddr32x; }
+vMem32x: segWide^vaddr32x	is addrsize=1 & segWide & highseg=1; vaddr32x		{ local tmp:16 = zext(segWide) + vaddr32x; export tmp; }
 
 vMem32y: segWide^vaddr32y	is addrsize=1 & segWide; vaddr32y					{ export vaddr32y; }
-vMem32y: segWide^vaddr32y	is addrsize=1 & segWide & highseg=1; vaddr32y		{ export vaddr32y; }
+vMem32y: segWide^vaddr32y	is addrsize=1 & segWide & highseg=1; vaddr32y		{ local tmp:32 = zext(segWide) + vaddr32y; export tmp; }
 
 vMem32z: segWide^vaddr32z	is addrsize=1 & segWide; vaddr32z					{ export vaddr32z; }
-vMem32z: segWide^vaddr32z	is addrsize=1 & segWide & highseg=1; vaddr32z 		{ export vaddr32z; }
+vMem32z: segWide^vaddr32z	is addrsize=1 & segWide & highseg=1; vaddr32z 		{ local tmp:64 = zext(segWide) + vaddr32z; export tmp; }
+
+# A qword VSIB index is valid outside 64-bit mode as well
+vMem64x: segWide^vaddr32x	is addrsize=1 & segWide; vaddr32x 					{ export vaddr32x; }
+vMem64x: segWide^vaddr32x	is addrsize=1 & segWide & highseg=1; vaddr32x		{ local tmp:16 = zext(segWide) + vaddr32x; export tmp; }
+
+vMem64y: segWide^vaddr32y	is addrsize=1 & segWide; vaddr32y 					{ export vaddr32y; }
+vMem64y: segWide^vaddr32y	is addrsize=1 & segWide & highseg=1; vaddr32y		{ local tmp:32 = zext(segWide) + vaddr32y; export tmp; }
+
+vMem64z: segWide^vaddr32z	is addrsize=1 & segWide; vaddr32z 					{ export vaddr32z; }
+vMem64z: segWide^vaddr32z	is addrsize=1 & segWide & highseg=1; vaddr32z		{ local tmp:64 = zext(segWide) + vaddr32z; export tmp; }
 
 @ifdef IA64
-#      GAS always inserts a 0x67 prefix before a VSIB instruction with a 32-bit base.
-#      Behavior is coded to match Binutils; exceeds what the manual indicates is possible.
 vMem32x: segWide^vaddr64x	is addrsize=2 & segWide; vaddr64x             		{ export vaddr64x; }
-vMem32x: segWide^vaddr64x	is addrsize=2 & segWide & highseg=1; vaddr64x 		{ export vaddr64x; }
+vMem32x: segWide^vaddr64x	is addrsize=2 & segWide & highseg=1; vaddr64x 		{ local tmp:16 = zext(segWide) + vaddr64x; export tmp; }
 
-#      GAS always inserts a 0x67 prefix before a VSIB instruction with a 32-bit base.
-#      Behavior is coded to match Binutils; exceeds what the manual indicates is possible.
 vMem32y: segWide^vaddr64y	is addrsize=2 & segWide; vaddr64y             		{ export vaddr64y; }
-vMem32y: segWide^vaddr64y	is addrsize=2 & segWide & highseg=1; vaddr64y 		{ export vaddr64y; }
+vMem32y: segWide^vaddr64y	is addrsize=2 & segWide & highseg=1; vaddr64y 		{ local tmp:32 = zext(segWide) + vaddr64y; export tmp; }
 
-#      GAS always inserts a 0x67 prefix before a VSIB instruction with a 32-bit base.
-#      Behavior is coded to match Binutils; exceeds what the manual indicates is possible.
 vMem32z: segWide^vaddr64z	is addrsize=2 & segWide; vaddr64z             		{ export vaddr64z; }
-vMem32z: segWide^vaddr64z	is addrsize=2 & segWide & highseg=1; vaddr64z 		{ export vaddr64z;}
-
-#      GAS always inserts a 0x67 prefix before a VSIB instruction with a 32-bit base.
-#      Behavior is coded to match Binutils; exceeds what the manual indicates is possible.
-vMem64x: segWide^vaddr32x	is addrsize=1 & segWide; vaddr32x 					{ export vaddr32x; }
-vMem64x: segWide^vaddr32x	is addrsize=1 & segWide & highseg=1; vaddr32x		{ export vaddr32x; }
+vMem32z: segWide^vaddr64z	is addrsize=2 & segWide & highseg=1; vaddr64z 		{ local tmp:64 = zext(segWide) + vaddr64z; export tmp; }
 
 vMem64x: segWide^vaddr64x	is addrsize=2 & segWide; vaddr64x             		{ export vaddr64x; }
-vMem64x: segWide^vaddr64x	is addrsize=2 & segWide & highseg=1; vaddr64x 		{ export vaddr64x; }
-
-#      GAS always inserts a 0x67 prefix before a VSIB instruction with a 32-bit base.
-#      Behavior is coded to match Binutils; exceeds what the manual indicates is possible.
-vMem64y: segWide^vaddr32y	is addrsize=1 & segWide; vaddr32y 					{ export vaddr32y; }
-vMem64y: segWide^vaddr32y	is addrsize=1 & segWide & highseg=1; vaddr32y		{ export vaddr32y; }
+vMem64x: segWide^vaddr64x	is addrsize=2 & segWide & highseg=1; vaddr64x 		{ local tmp:16 = zext(segWide) + vaddr64x; export tmp; }
 
 vMem64y: segWide^vaddr64y	is addrsize=2 & segWide; vaddr64y             		{ export vaddr64y; }
-vMem64y: segWide^vaddr64y	is addrsize=2 & segWide & highseg=1; vaddr64y 		{ export vaddr64y; }
-
-#      GAS always inserts a 0x67 prefix before a VSIB instruction with a 32-bit base.
-#      Behavior is coded to match Binutils; exceeds what the manual indicates is possible.
-vMem64z: segWide^vaddr32z	is addrsize=1 & segWide; vaddr32z 					{ export vaddr32z; }
-vMem64z: segWide^vaddr32z	is addrsize=1 & segWide & highseg=1; vaddr32z		{ export vaddr32z; }
+vMem64y: segWide^vaddr64y	is addrsize=2 & segWide & highseg=1; vaddr64y 		{ local tmp:32 = zext(segWide) + vaddr64y; export tmp; }
 
 vMem64z: segWide^vaddr64z	is addrsize=2 & segWide; vaddr64z             		{ export vaddr64z; }
-vMem64z: segWide^vaddr64z	is addrsize=2 & segWide & highseg=1; vaddr64z 		{ export vaddr64z; }
+vMem64z: segWide^vaddr64z	is addrsize=2 & segWide & highseg=1; vaddr64z 		{ local tmp:64 = zext(segWide) + vaddr64z; export tmp; }
 @endif
 
-
-d_vm32x: "dword ptr "^vMem32x is vMem32x { }
-d_vm32y: "dword ptr "^vMem32y is vMem32y { }
-# not used d_vm32z: "dword ptr "^vMem32z is vMem32z { }
-
-@ifdef IA64
-d_vm64x: "dword ptr "^vMem64x is vMem64x { }
-d_vm64y: "dword ptr "^vMem64y is vMem64y { }
-# not used d_vm64z: "dword ptr "^vMem64z is vMem64z { }
-@endif
-
+# VSIB operands print their element size, and export the base plus the scaled index vector
+d_vm32x: "dword ptr "^vMem32x is vMem32x { export vMem32x; }
+d_vm32y: "dword ptr "^vMem32y is vMem32y { export vMem32y; }
+d_vm32z: "dword ptr "^vMem32z is vMem32z { export vMem32z; }
+d_vm64x: "dword ptr "^vMem64x is vMem64x { export vMem64x; }
+d_vm64y: "dword ptr "^vMem64y is vMem64y { export vMem64y; }
+d_vm64z: "dword ptr "^vMem64z is vMem64z { export vMem64z; }
 
 q_vm32x: "qword ptr "^vMem32x is vMem32x { export vMem32x; }
-# not used q_vm32y: "qword ptr "^vMem32y is vMem32y { }
-# not used q_vm32z: "qword ptr "^vMem32z is vMem32z { }
-
-@ifdef IA64
+q_vm32y: "qword ptr "^vMem32y is vMem32y { export vMem32y; }
 q_vm64x: "qword ptr "^vMem64x is vMem64x { export vMem64x; }
 q_vm64y: "qword ptr "^vMem64y is vMem64y { export vMem64y; }
 q_vm64z: "qword ptr "^vMem64z is vMem64z { export vMem64z; }
+
+# The parts of a VSIB operand a scatter computes each element's address from: the
+# index register, the scale, the base plus displacement, and the mask that wraps a
+# sum to the address size. An element's address is
+# ((vsibBase + index * vsibScale) & vsibWrap) + segWide. Only EVEX scatters use them. An
+# 8-bit displacement takes the N its VSIB operand already set, since reading
+# evexDisp8N a second time can change N.
+vsibIdxX: is r_m=4; Xmm_vsib	{ export Xmm_vsib; }
+vsibIdxY: is r_m=4; Ymm_vsib	{ export Ymm_vsib; }
+vsibIdxZ: is r_m=4; Zmm_vsib	{ export Zmm_vsib; }
+vsibScale: is r_m=4; ss			{ export *[const]:$(SIZE) ss; }
+
+vsibBase: is addrsize=1 & mod=0 & r_m=4; Base					{ local tmp:$(SIZE) = zext(Base); export tmp; }
+vsibBase: is addrsize=1 & mod=0 & r_m=4; base=5; simm32_32		{ local tmp:$(SIZE) = zext(simm32_32); export tmp; }
+vsibBase: d8 is addrsize=1 & mod=1 & r_m=4; Base; simm8 [ d8 = simm8 << evexDisp8; ]	{ local tmp:$(SIZE) = zext(Base + d8); export tmp; }
+vsibBase: is addrsize=1 & mod=2 & r_m=4; Base; simm32_32		{ local tmp:$(SIZE) = zext(Base + simm32_32); export tmp; }
+@ifdef IA64
+vsibBase: is addrsize=2 & mod=0 & r_m=4; Base64					{ export Base64; }
+vsibBase: is addrsize=2 & mod=0 & r_m=4; base64=5; simm32_64	{ export simm32_64; }
+vsibBase: d8 is addrsize=2 & mod=1 & r_m=4; Base64; simm8 [ d8 = simm8 << evexDisp8; ]	{ local tmp:8 = Base64 + d8; export tmp; }
+vsibBase: is addrsize=2 & mod=2 & r_m=4; Base64; simm32_64		{ local tmp:8 = Base64 + simm32_64; export tmp; }
 @endif
 
-x_vm32x: "xmmword ptr "^vMem32x is vMem32x { export vMem32x; }
-y_vm32y: "ymmword ptr "^vMem32y is vMem32y { export vMem32y; }
-z_vm32z: "zmmword ptr "^vMem32z is vMem32z { export vMem32z; }
-
+vsibWrap: is addrsize=1		{ export 0xffffffff:$(SIZE); }
 @ifdef IA64
-x_vm64x: "xmmword ptr "^vMem64x is vMem64x { export vMem64x; }
-y_vm64y: "ymmword ptr "^vMem64y is vMem64y { export vMem64y; }
-z_vm64z: "zmmword ptr "^vMem64z is vMem64z { export vMem64z; }
-@else
-z_vm64z: "zmmword ptr "^vMem32z is vMem32z { export vMem32z; }
+vsibWrap: is addrsize=2		{ export 0xffffffffffffffff:8; }
 @endif
 
 Reg32_m8:     Rmr32     is mod=3 & Rmr32                     { export Rmr32; }
@@ -1512,7 +1549,7 @@ check_Rmr32_dest:	is rexBprefix=1 & r32_x & r64_x 	{ r64_x = zext(r32_x); }
 check_rm32_dest:	is mod=3 & check_Rmr32_dest		{ build check_Rmr32_dest; }
 check_EAX_dest:		is epsilon									{ RAX = zext(EAX); }
 check_EDX_dest:     is epsilon                                  { RDX = zext(EDX); }   
-check_vexVVVV_r32_dest: is bit64=1 & vexVVVV_r64 & vexVVVV_r32  { vexVVVV_r64 = zext(vexVVVV_r32);}
+check_vexVVVV_r32_dest: is vexVVVV_r64 & vexVVVV_r32  { vexVVVV_r64 = zext(vexVVVV_r32);}
 @else 
 check_Reg32_dest:	is epsilon	{ }
 check_Rmr32_dest:	is epsilon	{ }
@@ -1594,6 +1631,14 @@ lockx: 		                    is epsilon { }
 #"unlock" constructor is used to pair every LOCK pcodeop with a matching UNLOCK pcodeop
 unlock:		is lockprefx=1 { UNLOCK(); }
 unlock:		is epsilon { }
+
+# The is4 register in imm8[7:4]; outside 64-bit mode the CPU ignores imm8[7]
+@ifdef IA64
+XmmIs4: Xmm_imm8_7_4 is $(LONGMODE_ON) & Xmm_imm8_7_4 { export Xmm_imm8_7_4; }
+YmmIs4: Ymm_imm8_7_4 is $(LONGMODE_ON) & Ymm_imm8_7_4 { export Ymm_imm8_7_4; }
+@endif
+XmmIs4: Xmm_imm8_6_4 is $(LONGMODE_OFF) & Xmm_imm8_6_4 { export Xmm_imm8_6_4; }
+YmmIs4: Ymm_imm8_6_4 is $(LONGMODE_OFF) & Ymm_imm8_6_4 { export Ymm_imm8_6_4; }
 
 KReg_reg: opmaskreg is opmaskreg { export opmaskreg; }
 KReg_rm:  opmaskrm  is opmaskrm  { export opmaskrm; }
@@ -1712,6 +1757,8 @@ YmmOpMask8: AVXOpMask^YmmMaskMode is AVXOpMask & YmmMaskMode {
 	conditionalAssign(YmmResult[216,8], mask[27,1], YmmResult[216,8], YmmMask[216,8]);
 	conditionalAssign(YmmResult[224,8], mask[28,1], YmmResult[224,8], YmmMask[224,8]);
 	conditionalAssign(YmmResult[232,8], mask[29,1], YmmResult[232,8], YmmMask[232,8]);
+	conditionalAssign(YmmResult[240,8], mask[30,1], YmmResult[240,8], YmmMask[240,8]);
+	conditionalAssign(YmmResult[248,8], mask[31,1], YmmResult[248,8], YmmMask[248,8]);
 }
 
 YmmOpMask8: is evexOpmask=0 {
@@ -2485,38 +2532,41 @@ macro fucompe(val1, val2) {
                          evexRp=~evex_rp; evexVp=~evex_vp; evexLp=evex_lp; vexL=evex_l; evexZ=evex_z; evexB=evex_b; evexAAA=evex_aaa; prefix_f2=1; ] {}
 @endif
 
+# Outside 64-bit mode the CPU ignores VEX.B, EVEX.B and EVEX.R', and uses only the low three bits of vvvv
+# (an instruction that does not use vvvv still needs 1111b); EVEX.V'=0 is #UD.  VEX.R/X and EVEX.R/X must be 1,
+# or the bytes are LES, LDS or BOUND.
 # 32-bit 3-byte VEX
 :^instruction is $(LONGMODE_OFF) & instrPhase=0 & vexMode=0 & rexprefix=0 & mandover=0 & byte=0xC4; vex_r=1 & vex_x=1 & vex_b & vex_mmmmm; vex_w & vex_vvvv & vex_l & vex_pp=0; instruction
-                       [ instrPhase=1; vexMode=1; rexBprefix=~vex_b; vexMMMMM=vex_mmmmm; rexWprefix=vex_w;  vexVVVV=~vex_vvvv; vexL=vex_l; ] {}
+                       [ instrPhase=1; vexMode=1; vexMMMMM=vex_mmmmm; rexWprefix=vex_w;  vexVVVV=~vex_vvvv & 7; vexL=vex_l; ] {}
 :^instruction is $(LONGMODE_OFF) & instrPhase=0 & vexMode=0 & rexprefix=0 & mandover=0 & byte=0xC4; vex_r=1 & vex_x=1 & vex_b & vex_mmmmm; vex_w & vex_vvvv & vex_l & vex_pp=1; instruction
-                       [ instrPhase=1; vexMode=1; rexBprefix=~vex_b; vexMMMMM=vex_mmmmm; rexWprefix=vex_w;  vexVVVV=~vex_vvvv; vexL=vex_l; prefix_66=1; ] {}
+                       [ instrPhase=1; vexMode=1; vexMMMMM=vex_mmmmm; rexWprefix=vex_w;  vexVVVV=~vex_vvvv & 7; vexL=vex_l; prefix_66=1; ] {}
 :^instruction is $(LONGMODE_OFF) & instrPhase=0 & vexMode=0 & rexprefix=0 & mandover=0 & byte=0xC4; vex_r=1 & vex_x=1 & vex_b & vex_mmmmm; vex_w & vex_vvvv & vex_l & vex_pp=2; instruction
-                       [ instrPhase=1; vexMode=1; rexBprefix=~vex_b; vexMMMMM=vex_mmmmm; rexWprefix=vex_w;  vexVVVV=~vex_vvvv; vexL=vex_l; prefix_f3=1; ] {}
+                       [ instrPhase=1; vexMode=1; vexMMMMM=vex_mmmmm; rexWprefix=vex_w;  vexVVVV=~vex_vvvv & 7; vexL=vex_l; prefix_f3=1; ] {}
 :^instruction is $(LONGMODE_OFF) & instrPhase=0 & vexMode=0 & rexprefix=0 & mandover=0 & byte=0xC4; vex_r=1 & vex_x=1 & vex_b & vex_mmmmm; vex_w & vex_vvvv & vex_l & vex_pp=3; instruction
-                       [ instrPhase=1; vexMode=1; rexBprefix=~vex_b; vexMMMMM=vex_mmmmm; rexWprefix=vex_w;  vexVVVV=~vex_vvvv; vexL=vex_l; prefix_f2=1; ] {}
+                       [ instrPhase=1; vexMode=1; vexMMMMM=vex_mmmmm; rexWprefix=vex_w;  vexVVVV=~vex_vvvv & 7; vexL=vex_l; prefix_f2=1; ] {}
 
 # 32-bit 2-byte VEX
 :^instruction is $(LONGMODE_OFF) & instrPhase=0 & vexMode=0 & rexprefix=0 & mandover=0 & byte=0xC5; vex_r=1 & vex_x=1 & vex_vvvv & vex_l & vex_pp=0; instruction
-                       [ instrPhase=1; vexMode=1; vexVVVV=~vex_vvvv; vexL=vex_l; vexMMMMM=0x1; ] {}
+                       [ instrPhase=1; vexMode=1; vexVVVV=~vex_vvvv & 7; vexL=vex_l; vexMMMMM=0x1; ] {}
 :^instruction is $(LONGMODE_OFF) & instrPhase=0 & vexMode=0 & rexprefix=0 & mandover=0 & byte=0xC5; vex_r=1 & vex_x=1 & vex_vvvv & vex_l & vex_pp=1; instruction
-                       [ instrPhase=1; vexMode=1; vexVVVV=~vex_vvvv; vexL=vex_l; vexMMMMM=0x1; prefix_66=1; ] {}
+                       [ instrPhase=1; vexMode=1; vexVVVV=~vex_vvvv & 7; vexL=vex_l; vexMMMMM=0x1; prefix_66=1; ] {}
 :^instruction is $(LONGMODE_OFF) & instrPhase=0 & vexMode=0 & rexprefix=0 & mandover=0 & byte=0xC5; vex_r=1 & vex_x=1 & vex_vvvv & vex_l & vex_pp=2; instruction
-                       [ instrPhase=1; vexMode=1; vexVVVV=~vex_vvvv; vexL=vex_l; vexMMMMM=0x1; prefix_f3=1; ] {}
+                       [ instrPhase=1; vexMode=1; vexVVVV=~vex_vvvv & 7; vexL=vex_l; vexMMMMM=0x1; prefix_f3=1; ] {}
 :^instruction is $(LONGMODE_OFF) & instrPhase=0 & vexMode=0 & rexprefix=0 & mandover=0 & byte=0xC5; vex_r=1 & vex_x=1 & vex_vvvv & vex_l & vex_pp=3; instruction
-                       [ instrPhase=1; vexMode=1; vexVVVV=~vex_vvvv; vexL=vex_l; vexMMMMM=0x1; prefix_f2=1; ] {}
+                       [ instrPhase=1; vexMode=1; vexVVVV=~vex_vvvv & 7; vexL=vex_l; vexMMMMM=0x1; prefix_f2=1; ] {}
 
 :^instruction is $(LONGMODE_OFF) & instrPhase=0 & vexMode=0 & rexprefix=0 & mandover & byte=0x62; vex_r=1 & vex_x=1 & vex_b & evex_rp & evex_res=0 & evex_mmm;
-                 vex_w & vex_vvvv & evex_res2=1 & vex_pp=0; evex_z & evex_lp & evex_l & evex_b & evex_vp & evex_aaa; instruction
-                       [ instrPhase=1; vexMode=2; vexVVVV=~vex_vvvv; rexBprefix=~vex_b; rexWprefix=vex_w; evexRp=~evex_rp; evexVp=~evex_vp;  evexLp=evex_lp; vexL=evex_l; evexZ=evex_z; evexB=evex_b; evexAAA=evex_aaa; vexMMMMM=evex_mmm; ] {}
+                 vex_w & vex_vvvv & evex_res2=1 & vex_pp=0; evex_z & evex_lp & evex_l & evex_b & evex_vp=1 & evex_aaa; instruction
+                       [ instrPhase=1; vexMode=2; vexVVVV=~vex_vvvv & 7; rexWprefix=vex_w; evexLp=evex_lp; vexL=evex_l; evexZ=evex_z; evexB=evex_b; evexAAA=evex_aaa; vexMMMMM=evex_mmm; ] {}
 :^instruction is $(LONGMODE_OFF) & instrPhase=0 & vexMode=0 & rexprefix=0 & mandover & byte=0x62; vex_r=1 & vex_x=1 & vex_b & evex_rp & evex_res=0 & evex_mmm;
-                 vex_w & vex_vvvv & evex_res2=1 & vex_pp=1; evex_z & evex_lp & evex_l & evex_b & evex_vp & evex_aaa; instruction
-                       [ instrPhase=1; vexMode=2; vexVVVV=~vex_vvvv; rexBprefix=~vex_b; rexWprefix=vex_w; evexRp=~evex_rp; evexVp=~evex_vp; evexLp=evex_lp; vexL=evex_l; evexZ=evex_z; evexB=evex_b; evexAAA=evex_aaa; vexMMMMM=evex_mmm; prefix_66=1; ] {}
+                 vex_w & vex_vvvv & evex_res2=1 & vex_pp=1; evex_z & evex_lp & evex_l & evex_b & evex_vp=1 & evex_aaa; instruction
+                       [ instrPhase=1; vexMode=2; vexVVVV=~vex_vvvv & 7; rexWprefix=vex_w; evexLp=evex_lp; vexL=evex_l; evexZ=evex_z; evexB=evex_b; evexAAA=evex_aaa; vexMMMMM=evex_mmm; prefix_66=1; ] {}
 :^instruction is $(LONGMODE_OFF) & instrPhase=0 & vexMode=0 & rexprefix=0 & mandover & byte=0x62; vex_r=1 & vex_x=1 & vex_b & evex_rp & evex_res=0 & evex_mmm;
-                 vex_w & vex_vvvv & evex_res2=1 & vex_pp=2; evex_z & evex_lp & evex_l & evex_b & evex_vp & evex_aaa; instruction
-                       [ instrPhase=1; vexMode=2; vexVVVV=~vex_vvvv; rexBprefix=~vex_b; rexWprefix=vex_w; evexRp=~evex_rp; evexVp=~evex_vp; evexLp=evex_lp; vexL=evex_l; evexZ=evex_z; evexB=evex_b; evexAAA=evex_aaa; vexMMMMM=evex_mmm; prefix_f3=1; ] {}
+                 vex_w & vex_vvvv & evex_res2=1 & vex_pp=2; evex_z & evex_lp & evex_l & evex_b & evex_vp=1 & evex_aaa; instruction
+                       [ instrPhase=1; vexMode=2; vexVVVV=~vex_vvvv & 7; rexWprefix=vex_w; evexLp=evex_lp; vexL=evex_l; evexZ=evex_z; evexB=evex_b; evexAAA=evex_aaa; vexMMMMM=evex_mmm; prefix_f3=1; ] {}
 :^instruction is $(LONGMODE_OFF) & instrPhase=0 & vexMode=0 & rexprefix=0 & mandover & byte=0x62; vex_r=1 & vex_x=1 & vex_b & evex_rp & evex_res=0 & evex_mmm;
-                 vex_w & vex_vvvv & evex_res2=1 & vex_pp=3; evex_z & evex_lp & evex_l & evex_b & evex_vp & evex_aaa; instruction
-                       [ instrPhase=1; vexMode=2; vexVVVV=~vex_vvvv; rexBprefix=~vex_b; rexWprefix=vex_w; evexRp=~evex_rp; evexVp=~evex_vp; evexLp=evex_lp; vexL=evex_l; evexZ=evex_z; evexB=evex_b; evexAAA=evex_aaa; vexMMMMM=evex_mmm; prefix_f2=1; ] {}
+                 vex_w & vex_vvvv & evex_res2=1 & vex_pp=3; evex_z & evex_lp & evex_l & evex_b & evex_vp=1 & evex_aaa; instruction
+                       [ instrPhase=1; vexMode=2; vexVVVV=~vex_vvvv & 7; rexWprefix=vex_w; evexLp=evex_lp; vexL=evex_l; evexZ=evex_z; evexB=evex_b; evexAAA=evex_aaa; vexMMMMM=evex_mmm; prefix_f2=1; ] {}
 
 # Many of the multimedia instructions have a "mandatory" prefix, either 0x66, 0xf2 or 0xf3
 # where the prefix really becomes part of the encoding.  We collect the three possible prefixes of this

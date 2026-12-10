@@ -1691,6 +1691,9 @@ pub struct PrintC {
     /// The helpers and user-defined operations this function's C calls. See
     /// [`crate::kuna_unitcalls`].
     unit_calls: crate::kuna_unitcalls::Calls,
+    /// The registers this function's C names as variables. See
+    /// [`crate::kuna_unitregisters`].
+    unit_registers: crate::kuna_unitregisters::Registers,
     /// Per-body spelling of a goto-target leaf whose address label another
     /// printed label already uses (see [`assign_label_names`](PrintC::assign_label_names)).
     label_names: std::collections::BTreeMap<BlockId, String>,
@@ -1768,6 +1771,7 @@ impl PrintC {
             named_globals: crate::kuna_namedglobals::References::default(),
             mmio_masks: Default::default(),
             unit_calls: crate::kuna_unitcalls::Calls::default(),
+            unit_registers: crate::kuna_unitregisters::Registers::default(),
             label_names: std::collections::BTreeMap::new(),
             range_entry: None,
             range_chain_head: None,
@@ -2911,6 +2915,7 @@ impl PrintC {
         self.rt_ctx = RealTypeCtx::for_function(fd, arch, self.out_lang);
         self.named_globals = crate::kuna_namedglobals::References::default();
         self.unit_calls = crate::kuna_unitcalls::Calls::default();
+        self.unit_registers = crate::kuna_unitregisters::Registers::default();
         self.globalref = crate::kuna_globalref::plan(
             fd,
             arch,
@@ -12252,6 +12257,7 @@ impl PrintC {
         };
         let regname = arch.translate().get_register_name(spc, vaddr.get_offset(), size);
         let name = if !regname.is_empty() {
+            self.unit_registers.record(&regname, size, v.get_type(), self.rt_ctx.clone());
             regname
         } else if kuna_global_naming(spc) {
             kuna_global_data_name(arch.kuna_name_style(), vaddr.get_offset())
@@ -12790,6 +12796,11 @@ impl PrintC {
             Some(n) => n,
             None => return,
         };
+        let register = stack_pointer_storage
+            || loc.get_space().is_some_and(|s| !arch.translate().get_register_name(s, loc.get_offset(), size).is_empty());
+        if register {
+            self.unit_registers.record(&name, size, v.get_type(), self.rt_ctx.clone());
+        }
         self.push_atom(&Atom::with_op_vn(
             name,
             TagType::VarToken,
@@ -12958,6 +12969,11 @@ impl PrintC {
     /// The helpers and user-defined operations the last function printed calls.
     pub fn unit_calls(&self) -> &crate::kuna_unitcalls::Calls {
         &self.unit_calls
+    }
+
+    /// The registers the last function printed names as variables.
+    pub fn unit_registers(&self) -> &crate::kuna_unitregisters::Registers {
+        &self.unit_registers
     }
 
     fn push_member_base_ir(

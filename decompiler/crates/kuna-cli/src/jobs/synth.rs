@@ -145,9 +145,8 @@ pub(super) fn name_structs_serially(
     // target order.
     let mut again: Vec<(usize, FuncResult)> = Vec::new();
     let mut leftover: Vec<(usize, bool)> = Vec::new();
-    for i in (0..run.results.len())
-        .filter(|&i| kuna_console::project::names_any_type(&run.results[i], &plan.stale))
-    {
+    let stale = kuna_console::project::TypeNames::new(&plan.stale);
+    for i in (0..run.results.len()).filter(|&i| stale.named_by(&run.results[i])) {
         if asked[i].is_empty() {
             continue;
         }
