@@ -10,7 +10,8 @@
 //! prints `f`'s body in place of the call, or, when the slot names an extern
 //! with no bytes, `halt_missing();` with the call's arguments gone.
 //!
-//! This module adds two cases where the tail call loses nothing:
+//! This module adds two cases where the tail call loses nothing, and a third
+//! whose destination is certain but whose call is not:
 //!
 //! * the destination has no bytes: following the table can only reach
 //!   `halt_missing()`, and the call keeps the arguments the caller set;
@@ -18,7 +19,16 @@
 //!   [`callable`] filed: it takes and returns nothing, or it stated its
 //!   recovered prototype for its callers (`protoorder`), from which
 //!   `passthrough` gives the call the registers the caller forwards and the
-//!   caller the callee's return value.
+//!   caller the callee's return value;
+//! * a PLT stub the image binds to its own export (`kuna_pltlocal`): the loader
+//!   has filled the stub's slot with the export, so the destination is known.
+//!   That is evidence of the destination and nothing more. The tail call is
+//!   taken, but what it passes and returns is only as proven as in the cases
+//!   above: [`record`] runs the same argument and return check on it, and
+//!   [`note_unproven`] warns at a call that the callee's statement, with
+//!   `passthrough` on, does not account for, so the C names the export and says
+//!   its arguments are unknown. It never prints the export's body or an
+//!   argument list nobody recovered.
 //!
 //! The reference walk behind decompile-all's callee-first plan does not see
 //! these jumps (a MIPS `$gp` slot is not a constant it reads), so the callee is
@@ -74,6 +84,10 @@ pub struct Ledger {
     /// `(caller, callee)` tail calls [`callable`] allowed in a decompile
     /// [`record`] has not yet checked.
     pub taken: RefCell<BTreeSet<(Key, Key)>>,
+    /// `(stub, export)` tail calls of a PLT stub bound to its export in a
+    /// decompile [`record`] has not yet checked. A loss is no refusal: the
+    /// destination is certain, and refusing would copy the export's body.
+    pub bound: RefCell<BTreeSet<(Key, Key)>>,
     /// `(caller, destination)` one-destination tables a flow followed in a
     /// decompile [`record`] has not yet filed. `RuleSwitchSingle` drops such a
     /// table, so the finished function no longer shows it.
@@ -86,17 +100,21 @@ pub struct Ledger {
     pub seen: BTreeSet<Key>,
 }
 
-/// Does a tail call from `data` to `dest` lose nothing? It does where `data` is a
-/// PLT stub the image's relocations bind to `dest` (`kuna_pltlocal`): the loader
-/// has filled the stub's slot with `dest`, and following that table would print
-/// `dest`'s body at the stub's address. Elsewhere it depends on what this run
-/// recorded. A callee that returns a value hands it back only where every
-/// return of the caller is a tail call: passthrough takes no tail call's
-/// result beside a return of the caller's own.
+/// Is a tail call from `data` to `dest` taken? It is where `data` is a PLT stub
+/// the image's relocations bind to `dest` (`kuna_pltlocal`): the loader has
+/// filled the stub's slot with `dest`, and following that table would print
+/// `dest`'s body at the stub's address. That match is evidence of the
+/// destination only; what the call passes and returns is checked by [`record`]
+/// and [`note_unproven`]. Elsewhere the tail call loses nothing, which depends
+/// on what this run recorded. A callee that returns a value hands it back only
+/// where every return of the caller is a tail call: passthrough takes no tail
+/// call's result beside a return of the caller's own.
 pub fn callable(arch: &Architecture, data: &Funcdata, dest: &Address) -> bool {
-    if crate::p4_calls::kuna_pltlocal::target_of(&arch.plt_local, data.get_address().get_offset())
-        == Some(dest.get_offset())
-    {
+    if bound_target(arch, data) == Some(dest.get_offset()) {
+        let ledger = &arch.kuna_gottailcall;
+        if let (true, Some(k), Some(own)) = (ledger.recording, key(dest), key(data.get_address())) {
+            ledger.bound.borrow_mut().insert((own, k));
+        }
         return true;
     }
     let ledger = &arch.kuna_gottailcall;
@@ -127,6 +145,42 @@ pub fn followed(arch: &Architecture, data: &Funcdata, dest: &Address) {
     }
     if let (Some(k), Some(own)) = (key(dest), key(data.get_address())) {
         ledger.followed.borrow_mut().insert((own, k));
+    }
+}
+
+/// The export the image binds the function `data` to, when it is a PLT stub.
+fn bound_target(arch: &Architecture, data: &Funcdata) -> Option<uintb> {
+    crate::p4_calls::kuna_pltlocal::target_of(&arch.plt_local, data.get_address().get_offset())
+}
+
+/// Warn at each tail call of a PLT stub to its bound export whose arguments and
+/// return nothing accounts for. The destination is certain; the signature is
+/// proven only when `passthrough` is on and the export's statement
+/// (`protoorder`) names no input the call lacks (a stack argument is never
+/// forwarded) and no return the stub does not hand back. Otherwise the C keeps
+/// the call to the export, says its arguments are unknown, and shows no
+/// argument list it did not recover.
+pub(crate) fn note_unproven(arch: &Architecture, data: &mut Funcdata) {
+    let Some(dest) = bound_target(arch, data) else { return };
+    let own_returns =
+        data.get_func_proto().get_output_type().is_some_and(|t| t.get_metatype() != type_metatype::TYPE_VOID);
+    let sites: Vec<Address> = (0..data.num_calls())
+        .filter_map(|i| {
+            let fc = data.get_call_specs(i);
+            let op = data.obank().get(fc.get_op()).filter(|o| !o.is_dead())?;
+            let callee = fc.get_entry_address();
+            if key(callee) != key(data.get_address()).map(|(space, _)| (space, dest)) {
+                return None;
+            }
+            let proven = arch.pass_through
+                && data.kuna_protoorder_types(callee).is_some_and(|s| {
+                    op.num_input() - 1 >= s.inputs.len() as int4 && (s.output.is_none() || own_returns)
+                });
+            (!proven).then(|| op.get_addr().clone())
+        })
+        .collect();
+    for site in sites {
+        data.warning("gottailcall: arguments of this tail call are unknown", &site);
     }
 }
 
@@ -161,12 +215,19 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
         t.retain(|(c, _)| *c != own);
         mine
     };
+    let bound: Vec<Key> = {
+        let mut b = arch.kuna_gottailcall.bound.borrow_mut();
+        let mine: Vec<Key> = b.iter().filter(|(c, _)| *c == own).map(|(_, k)| *k).collect();
+        b.retain(|(c, _)| *c != own);
+        mine
+    };
+    let bound_lost = bound.iter().any(|k| loses(arch, data, *k));
     let lost: Vec<Key> = taken.into_iter().filter(|k| loses(arch, data, *k)).collect();
     for k in &lost {
         arch.kuna_gottailcall.refused.insert((own, *k));
         arch.kuna_gottailcall.waiting.entry(*k).or_default().insert(own);
     }
-    match callable_by_recovery(arch, entry, data).filter(|_| lost.is_empty()) {
+    match callable_by_recovery(arch, entry, data).filter(|_| lost.is_empty() && !bound_lost) {
         Some(stated) => arch.kuna_gottailcall.callable.insert(own, stated),
         None => arch.kuna_gottailcall.callable.remove(&own),
     };

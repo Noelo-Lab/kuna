@@ -1400,8 +1400,17 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   linked `-z now` has the loader fill the stub's read-only slot with the
   destination, so the table has that one entry, and following it would print
   the destination's whole body at the stub's own address. The stub is a tail
-  call, `export_it(a0); // tail-call`, as it already was where the destination
-  stated a prototype.
+  call to the destination, `export_it(a0); // tail-call`, as it already was
+  where the destination stated a prototype. The binding is evidence of the
+  destination and nothing more: the call is not filed as one that loses
+  nothing. `record` runs the argument and return check on it, and
+  `kuna_gottailcall.rs (note_unproven)` warns,
+  `gottailcall: arguments of this tail call are unknown`, at a call that the
+  destination's statement does not account for: `passthrough` off, a stated
+  parameter the call lacks (a stack argument is never forwarded), or a stated
+  return the stub does not hand back. The C then names the destination and
+  prints the arguments it recovered, none when none were, and never the
+  destination's body.
 
 After each function of a callee-first run, `kuna_gottailcall.rs (record)`
 files it when a call to it loses nothing a copied-in body would show. A

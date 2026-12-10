@@ -89,3 +89,42 @@ fn a_lazily_bound_plt_stub_stays_a_jump_through_its_slot() {
     let stub = function(&out, "export_it", "0x14c0");
     assert!(stub.contains("(*dat_35e8)(); // jump-as-call") && !stub.contains("printf"), "{stub}");
 }
+
+/// The stub's call to `export`, whose arguments nothing proves: its line names the export, says
+/// the arguments are unknown, and the text holds neither the export's body nor `unproven`.
+fn assert_stub_says_arguments_are_unknown(stub: &str, export: &str, unproven: &[&str]) {
+    let call = stub
+        .lines()
+        .find(|line| line.contains(&format!("{export}(")))
+        .unwrap_or_else(|| panic!("a call to {export}: {stub}"));
+    assert!(
+        call.contains("// tail-call") && call.contains("gottailcall: arguments of this tail call are unknown"),
+        "{call}\n{stub}"
+    );
+    assert!(!stub.contains("printf") && !stub.contains("exported") && !stub.contains("stacked"), "{stub}");
+    for argument in unproven {
+        assert!(!stub.contains(argument), "an argument nobody recovered, {argument}: {stub}");
+    }
+}
+
+#[test]
+fn a_bound_stub_whose_arguments_nothing_proves_names_its_export_and_says_so() {
+    let out = decompile_all("pltstub_bindnow_x86_64.so", &["--option", "passthrough", "off"]);
+    let stub = function(&out, "export_it", "0x1430");
+    assert_stub_says_arguments_are_unknown(stub, "export_it", &["a0"]);
+}
+
+#[test]
+fn a_bound_stub_of_an_export_with_a_stack_argument_says_its_arguments_are_unknown() {
+    let out = decompile_all("pltstub_stack_x86_64.so", &[]);
+    let stub = function(&out, "export_stack", "0x1470");
+    assert_stub_says_arguments_are_unknown(stub, "export_stack", &["a6"]);
+    assert!(function(&out, "export_stack", "0x13d0").contains("stacked %d"), "{out}");
+}
+
+#[test]
+fn a_real_jump_table_of_one_entry_stays_a_table() {
+    let out = decompile_all("jumptable_one_x86_64", &[]);
+    let text = function(&out, "one_entry", "0x100113b");
+    assert!(text.contains("switch(") && text.contains("case 0x100114f:") && !text.contains("tail-call"), "{text}");
+}
