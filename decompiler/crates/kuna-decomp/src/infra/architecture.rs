@@ -453,6 +453,10 @@ pub struct Architecture {
     /// through as `T **` when the address family reads as an array of
     /// pointers.  See [`kuna_ptrptr`](crate::p5_types::kuna_ptrptr).
     pub ptr_ptr: bool,
+    /// (kuna `framepointee`) Keep a frame object's element type off a pointer
+    /// a compare relates to other storage, and off an address moved below the
+    /// object. See [`kuna_framepointee`](crate::p5_types::kuna_framepointee).
+    pub frame_pointee: bool,
     /// (kuna `calltargettype`) Give an indirect call's target the
     /// function-pointer type the call states (`kuna_calltargettype`).
     pub call_target_type: bool,
@@ -543,6 +547,10 @@ pub struct Architecture {
     /// every direct call site in the image sets it; see
     /// [`crate::p4_calls::kuna_calleereginputs`].
     pub callee_reginputs_custom: bool,
+    /// (kuna `calleereginputs usercall`) Also recover EAX, ECX and EDX as custom
+    /// arguments by the same two-sided rule; see
+    /// [`crate::p4_calls::kuna_calleereginputs`].
+    pub callee_reginputs_usercall: bool,
     /// (kuna `returnbranch`) Flow a RETURN with a proven constant target as an
     /// indirect branch; see [`crate::context::ArchContext::return_branch`].
     pub return_branch: bool,
@@ -1545,6 +1553,11 @@ pub struct Architecture {
         (int4, uintb),
         std::rc::Rc<crate::kuna_protoorder::RecoveredTypes>,
     >,
+    /// (kuna `passthrough`) The return value a single-function drive's
+    /// returned callee states (`call f; ret`), for `passthrough` alone: its
+    /// parameters stay the call site's own.  Copied per function by
+    /// `kuna_passthrough::seed_returned_outputs`.
+    pub kuna_returned_outputs: crate::p4_calls::kuna_passthrough::ReturnedOutputs,
     /// (kuna `protoorder`) A batch drive with no callee-first order behind it
     /// (a narrowed `decompile-all`, `kuna decompile --json`) states its tail
     /// callees first as a single-function drive does.  Driver state, not an
@@ -2628,6 +2641,7 @@ impl Architecture {
             rodata_string: false, // (kuna) option rodatastring; reset_defaults sets the shipped default
             ptrdepthcap: false, // (kuna) option ptrdepthcap; reset_defaults sets the shipped default
             ptr_ptr: false, // (kuna) option ptrptr; reset_defaults sets the shipped default
+            frame_pointee: false, // (kuna) option framepointee; reset_defaults sets the shipped default
             call_target_type: false, // (kuna) option calltargettype; reset_defaults sets the shipped default
             float_globals: true, // (kuna) option floatglobals; reset_defaults sets the shipped default
             kuna_float_scan: None,
@@ -2656,6 +2670,7 @@ impl Architecture {
             vcall_this: false, // (kuna) option vcallthis; reset_defaults sets the shipped default
             callee_reginputs: true, // (kuna) option calleereginputs; default on, inert off x86-32 Windows
             callee_reginputs_custom: false, // (kuna) option calleereginputs `custom`; reset_defaults sets the shipped default
+            callee_reginputs_usercall: false, // (kuna) option calleereginputs `usercall`
             return_branch: false, // (kuna) option returnbranch; reset_defaults sets the shipped default
             v850_indirect_branch: false,
             int3_pad: crate::kuna_int3pad::Int3PadMode::Off, // (kuna) option int3pad; reset_defaults sets the shipped default
@@ -2870,6 +2885,7 @@ impl Architecture {
             kuna_swift_self_first_cache: std::collections::HashMap::new(),
             kuna_callee_forward_cache: std::collections::HashMap::new(),
             kuna_protoorder_types: std::collections::HashMap::new(),
+            kuna_returned_outputs: std::collections::HashMap::new(),
             kuna_tail_callee_batch: false,
             kuna_vfp_variadic: RefCell::new(None),
             kuna_callee_reginputs: RefCell::new(std::collections::HashMap::new()),
@@ -3225,6 +3241,7 @@ impl Architecture {
         self.call_target_type = true; // (kuna) option calltargettype default-on; acts only with `ctypes` on, and `option calltargettype off` keeps the upstream `code *` spellings
         self.ptrdepthcap = false; // (kuna) DIV-108: default-OFF in the catalog because it changes INFERRED types and the datatest corpus pins the upstream spellings; ON in the `aggressive` preset, which `auto` selects under 500 KiB, so the cap is the default rendering for every real binary
         self.ptr_ptr = true; // (kuna) option ptrptr default-on: see the phases.toml row
+        self.frame_pointee = true; // (kuna) option framepointee default-on: see the phases.toml row
         self.bool_byte = true; // (kuna) option boolbyte default-on: measured 0/675 datatest assertions moved, stages PARITY OK, decbench type_match improved with none worse, speed within budget; docs/features/boolbyte/record.json carries the evidence
         self.arm_constant_shift = crate::p9_emit::kuna_armconstantshift::ConstShiftMode::Off;
         self.arm_shift_guard = crate::p9_emit::kuna_armshiftguard::ShiftGuardMode::Wide; // (kuna) option armshiftguard default `wide`: only the counts of a lowered double-word shift keep the guard; `needed` adds every count not proven below 32, `always` every guard
@@ -3251,6 +3268,7 @@ impl Architecture {
         self.callbacktype = crate::kuna_callbacktype::CallbackTypeMode::On; // (kuna) option callbacktype default `on`: a function whose address reaches exactly one kind of declared callback slot takes that slot's prototype; evidence in docs/features/callbacktype/default-on-evaluation.md
         self.callee_reginputs = true; // (kuna) option calleereginputs default-on: only x86-32 Windows (x86win.cspec) decodes a callee; 0/675 datatest assertions move
         self.callee_reginputs_custom = crate::p4_calls::kuna_calleereginputs::CUSTOM_DEFAULT; // (kuna) option calleereginputs `custom`: callee-saved EBX/ESI/EDI custom args; see the module and docs/spec chapter 04
+        self.callee_reginputs_usercall = false; // (kuna) option calleereginputs `usercall`: EAX/ECX/EDX custom args too
         self.caller_ptr = true; // (kuna) option callerptr default-on: inert without a callee-first pass, so 0/675 datatest assertions move; on the 444-slice decbench sweep 244 decisions gain and 1 is lost
         self.vcall_this = true; // (kuna) option vcallthis default-on: 0/675 datatest and 0 stage assertions move; on stripped -O2 x86-64 sqlite3 18 functions gain a receiver (17 through sqlite3_io_methods, one through an sqlite3_module), none contradicted
         self.calleevote = crate::kuna_calleevote::CalleeVoteMode::Fields; // (kuna) option calleevote default `fields`: on a whole-binary run a parameter every known caller passes the same committed pointer to takes it, and a closed function's lone field is a record field; inert without a callee-first pass
@@ -3984,6 +4002,7 @@ impl Architecture {
         ctx.rodata_string = self.rodata_string; // (kuna) rodatastring
         ctx.ptrdepthcap = self.ptrdepthcap; // (kuna) ptrdepthcap
         ctx.ptr_ptr = self.ptr_ptr; // (kuna) ptrptr
+        ctx.frame_pointee = self.frame_pointee; // (kuna) framepointee
         ctx.call_target_type = self.call_target_type && self.ctypes; // (kuna) calltargettype: only C's own spelling needs it
         ctx.call_target_c = ctx.call_target_type && self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) calltargettype
         ctx.call_ret_void_c = self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) callrettype
@@ -4077,6 +4096,7 @@ impl Architecture {
         ctx.x64_float_lane = self.archid.starts_with("x86:LE:64:");
         ctx.x86_32_slots = self.archid.starts_with("x86:LE:32:");
         ctx.zext_word_writes = self.archid.starts_with("x86:LE:64:") || self.archid.starts_with("AARCH64:");
+        ctx.stack_args_from_registers = crate::p4_calls::kuna_passthrough::stores_registers_as_arguments(&self.archid);
         ctx.syscall_regs = self.syscall_regs.fires(self.image_os_userland); // (kuna) syscallregs
         ctx.syscall_regs_family = crate::kuna_syscallregs::SyscallFamily::from_archid(&self.archid);
         ctx.syscall_regs_userops =

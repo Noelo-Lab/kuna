@@ -2315,6 +2315,37 @@ fn kuna_qualify_global_name(
     out
 }
 
+/// (kuna) The name a global Symbol prints under in `data`'s body: its
+/// [`kuna_qualify_global_name`] spelling, or its whole path when that shorter
+/// spelling is a keyword, a type name, or a spelling another mapped symbol
+/// could print under, so one spelling names one object across an output.
+pub(crate) fn kuna_global_print_name(data: &Funcdata, base: &str, scope_path: &[String]) -> String {
+    let func_ns_path = kuna_function_namespace_path(data.get_display_name());
+    let name_used = |nm: &str| data.get_scope_local().is_some_and(|lm| lm.local_name_used(nm));
+    let depth = crate::kuna_namespaces::resolution_depth(base, scope_path, &func_ns_path, &|nm, _| name_used(nm));
+    if depth >= scope_path.len() {
+        return kuna_qualify_global_name(base, scope_path, &func_ns_path, &name_used);
+    }
+    let shown = &scope_path[..depth];
+    let arch = data.get_arch();
+    let ambiguous = (depth == 0
+        && (crate::kuna_namespaces::keyword(base)
+            || arch.types().is_some_and(|t| t.find_by_name(base).ok().flatten().is_some())))
+        || arch.global_name_scope().is_some_and(|globals| {
+            globals.scope_paths_named(base).any(|path| path != scope_path && path.starts_with(shown))
+        });
+    if !ambiguous {
+        return kuna_qualify_global_name(base, scope_path, &func_ns_path, &name_used);
+    }
+    let mut out = String::new();
+    for scope in scope_path.iter().rev() {
+        out.push_str(scope);
+        out.push_str("::");
+    }
+    out.push_str(base);
+    out
+}
+
 /// The current function's namespace path (outermost first, global excluded), parsed
 /// from its `::`-qualified display name — `a::b::assign_vals` -> `["a","b"]`, a bare
 /// `main` -> `[]`.  This stands in for the `curscope` (the function's local scope)
@@ -3085,12 +3116,7 @@ fn name_local_highs_angr(data: &mut Funcdata) {
                 // name collides with a local/parameter gets a `::` prefix; a Symbol in
                 // a namespace gets its `ns::` path.  Non-colliding globals are
                 // unchanged (`scope_path` empty and no local collision -> bare name).
-                let func_ns_path = kuna_function_namespace_path(data.get_display_name());
-                let name_used = |nm: &str| {
-                    data.get_scope_local().map(|lm| lm.local_name_used(nm)).unwrap_or(false)
-                };
-                let qualified =
-                    kuna_qualify_global_name(&sym_name, &scope_path, &func_ns_path, &name_used);
+                let qualified = kuna_global_print_name(data, &sym_name, &scope_path);
                 if let Some(h) = data.high_bank_mut().get_mut(high) {
                     h.set_kuna_name(qualified);
                     h.set_symbol_offset(sym_off);

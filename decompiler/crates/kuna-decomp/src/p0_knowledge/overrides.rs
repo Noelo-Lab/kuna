@@ -261,6 +261,9 @@ pub struct Override {
     /// `msvc_cookie_calls`; survives a decompilation restart like every other
     /// override, which is what lets a client discovered mid-flow stick.
     outputtypelock: BTreeMap<Address, std::rc::Rc<crate::dtype::Datatype>>,
+    /// (kuna `latereaddelay`) The function runs with upstream's one dead-code
+    /// bump: a raised delay would have cost a call its guard.
+    late_reads_declined: bool,
 }
 
 impl Override {
@@ -285,6 +288,7 @@ impl Override {
         self.persist_calls_off = false;
         self.tail_merge_apart.clear();
         self.outputtypelock.clear();
+        self.late_reads_declined = false;
     }
 
     /// Generate the \e warning message related to a dead-code delay
@@ -412,6 +416,18 @@ impl Override {
     /// persistent global at every call?
     pub fn persist_calls_off(&self) -> bool {
         self.persist_calls_off
+    }
+
+    /// (kuna `latereaddelay`) Raise no dead-code delay for a late argument
+    /// read from the next re-flow on.
+    pub fn decline_late_reads(&mut self) {
+        self.late_reads_declined = true;
+    }
+
+    /// (kuna `latereaddelay`) Has a re-flow been asked to keep upstream's one
+    /// dead-code bump?
+    pub fn late_reads_declined(&self) -> bool {
+        self.late_reads_declined
     }
 
     /// (kuna `tailmerge on`) Keep the tail calls to `callee` apart from the

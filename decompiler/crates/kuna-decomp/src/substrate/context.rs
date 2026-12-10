@@ -181,6 +181,9 @@ pub struct GlobalQuery {
     space_props: crate::kuna_spaceprops::SpaceProps,
     /// Every entry's symbol name, built on first use by [`GlobalQuery::has_symbol_name`].
     symbol_name_set: std::cell::OnceCell<std::collections::BTreeSet<Box<str>>>,
+    /// The entries carrying each symbol name, built on first use by
+    /// [`GlobalQuery::scope_paths_named`].
+    name_entries: std::cell::OnceCell<std::collections::HashMap<Box<str>, Vec<usize>>>,
     /// Whether any entry carries a parked `func_extra_pop`.
     has_extra_pop: bool,
 }
@@ -314,6 +317,7 @@ impl GlobalQuery {
             flagbase,
             space_props: Default::default(),
             symbol_name_set: std::cell::OnceCell::new(),
+            name_entries: std::cell::OnceCell::new(),
             has_extra_pop,
         }
     }
@@ -359,6 +363,19 @@ impl GlobalQuery {
         self.symbol_name_set
             .get_or_init(|| self.symbol_names().map(Box::from).collect())
             .contains(name)
+    }
+
+    /// The scope chain (innermost first) of each mapped piece of every symbol
+    /// named `name`, the function symbols included.
+    pub fn scope_paths_named<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a [String]> + 'a {
+        let index = self.name_entries.get_or_init(|| {
+            let mut index: std::collections::HashMap<Box<str>, Vec<usize>> = std::collections::HashMap::new();
+            for (i, entry) in self.entries.iter().enumerate() {
+                index.entry(Box::from(entry.symbol_name.as_str())).or_default().push(i);
+            }
+            index
+        });
+        index.get(name).into_iter().flatten().map(|&i| self.entries[i].scope_path.as_slice())
     }
 
     /// The entry of the last function symbol at or before `offset` in
@@ -937,6 +954,9 @@ pub struct ArchContext {
     /// Read by `propagate_load_store` (`coreaction_infertypes`); the rule lives
     /// in `kuna_ptrptr`.
     pub ptr_ptr: bool,
+    /// (kuna `framepointee`) Keep a frame object's element type off pointers
+    /// that only address other storage; the rule lives in `kuna_framepointee`.
+    pub frame_pointee: bool,
     /// (kuna `calltargettype`) Give an indirect call's target the
     /// function-pointer type the call states; set only when `ctypes` is on too.
     /// Read by
@@ -1310,6 +1330,9 @@ pub struct ArchContext {
     /// general register's low 32 bits zeroes the rest
     /// (`p4_calls/kuna_wordreturn.rs`).
     pub zext_word_writes: bool,
+    /// (kuna) The target passes a stack argument only as a register it stores
+    /// (`p4_calls/kuna_passthrough.rs`, `stores_registers_as_arguments`).
+    pub stack_args_from_registers: bool,
     /// (kuna) The user-op indices the `SYSCALL` constructor emits, resolved once
     /// per program because the boundary `ArchContext` carries no userop table.
     /// A user-op a compiler spec specialized with its own `<callotherfixup>` is
@@ -1845,6 +1868,7 @@ impl ArchContext {
             rodata_string: false,        // (kuna) rodatastring
             ptrdepthcap: false,          // (kuna) option ptrdepthcap
             ptr_ptr: false,              // (kuna) option ptrptr
+            frame_pointee: false,        // (kuna) option framepointee
             call_target_type: false,     // (kuna) option calltargettype
             call_target_c: false,        // (kuna) option calltargettype, C output
             call_ret_void_c: false,      // (kuna) option callrettype, C output
@@ -1951,6 +1975,7 @@ impl ArchContext {
             x64_float_lane: false,
             x86_32_slots: false,
             zext_word_writes: false,
+            stack_args_from_registers: false,
             x64_syscall_userops: Vec::new(),
             octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode::Off,
             octeon_memory_userops: Vec::new(),

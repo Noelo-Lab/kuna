@@ -557,6 +557,108 @@ pub fn accept(data: &Funcdata, active: &mut ParamActive, return_ops: &[OpId]) ->
     None
 }
 
+/// Return a call's result alone when the second register of its pair holds
+/// only the unused word of a widening multiply.
+///
+/// Upstream scores each return register on its own, so once the first register
+/// is a call's result the function hands back (the call's output, or a claimed
+/// `passthrough` result), any value the function leaves in the second one
+/// joins it: `bl g32s; smull r1,r3,r2,r4; ...; pop {r4,pc}` returned
+/// `CONCAT44(junk,g32s(a0))` from the dead low word of the `smull`. The second
+/// register is dropped only when, at every RETURN, it is such a word
+/// ([`dead_multiply_word`]). Any other value stays: a pair load (`ldrd r2,r1`,
+/// AArch64 `ldp x3,x1`) writes two registers too, and its second word is as
+/// likely the high half the function returns. A second register that is
+/// itself a call's result (a callee's own pair) is left alone.
+pub fn drop_stray_second(data: &Funcdata, active: &mut ParamActive, return_ops: &[OpId]) {
+    let rets: Vec<OpId> = return_ops
+        .iter()
+        .copied()
+        .filter(|&r| data.obank().get(r).is_some_and(|o| !o.is_dead() && o.get_halt_type() == 0))
+        .collect();
+    if rets.is_empty() || !data.get_func_proto().has_model() || data.get_func_proto().is_output_locked() {
+        return;
+    }
+    let pair: Vec<i32> = (0..active.get_num_trials()).filter(|&i| active.get_trial(i).is_active()).collect();
+    let [a, b] = pair[..] else { return };
+    let (ta, tb) = (active.get_trial(a), active.get_trial(b));
+    if ta.get_size() != tb.get_size()
+        || ta.get_address().is_big_endian()
+        || !is_register(ta.get_address())
+        || !is_register(tb.get_address())
+    {
+        return;
+    }
+    let manager = data.get_arch().manage.clone();
+    let used_alone = |keep: i32| {
+        let mut probe = active.clone();
+        probe.get_trial_mut(if keep == a { b } else { a }).mark_inactive();
+        data.get_func_proto().derive_output_map(&mut probe, &manager).is_err()
+            || (0..probe.get_num_trials()).any(|k| probe.get_trial(k).is_used())
+    };
+    let (first, second) = match (used_alone(a), used_alone(b)) {
+        (true, false) => (a, b),
+        (false, true) => (b, a),
+        _ => return,
+    };
+    let value_at = |r: OpId, slot: i32| data.obank().get(r).and_then(|o| o.get_in(slot));
+    let (first_slot, second_slot) = (active.get_trial(first).get_slot(), active.get_trial(second).get_slot());
+    let firsts: Option<Vec<VarnodeId>> = rets.iter().map(|&r| value_at(r, first_slot)).collect();
+    let seconds: Option<Vec<(OpId, VarnodeId)>> =
+        rets.iter().map(|&r| value_at(r, second_slot).map(|vn| (r, vn))).collect();
+    let (Some(firsts), Some(seconds)) = (firsts, seconds) else { return };
+    if !firsts.iter().all(|&vn| call_output(data, vn, MAX_DEPTH))
+        || seconds.iter().all(|&(_, vn)| call_output(data, vn, MAX_DEPTH))
+    {
+        return;
+    }
+    if seconds.iter().all(|&(_, vn)| dead_multiply_word(data, vn)) {
+        active.get_trial_mut(second).mark_inactive();
+    }
+}
+
+/// Is `vn` the word of a widening multiply nothing but a RETURN reads: written
+/// by an instruction whose p-code multiplies into a product twice its width
+/// and that also writes another register the function reads (`smull
+/// r1,r3,r2,r4`, which keeps the high word `r3`)?
+fn dead_multiply_word(data: &Funcdata, vn: VarnodeId) -> bool {
+    let Some(v) = data.vbank().get(vn) else { return false };
+    let Some(op) = v.get_def().and_then(|d| data.obank().get(d)) else { return false };
+    if matches!(op.code(), OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT) {
+        return false;
+    }
+    let (pc, size) = (op.get_addr().clone(), v.get_size());
+    let widening = data.obank().iter_at(&pc).any(|(_, o)| {
+        data.obank().get(o).is_some_and(|o| {
+            o.code() == OpCode::CPUI_INT_MULT
+                && o.get_out().and_then(|w| data.vbank().get(w)).is_some_and(|w| w.get_size() == 2 * size)
+        })
+    });
+    let returned_only =
+        v.descend_iter().all(|d| data.obank().get(d).is_some_and(|o| o.code() == OpCode::CPUI_RETURN));
+    widening && returned_only && writes_elsewhere(data, &pc, v.get_addr(), size)
+}
+
+/// Is `vn` a call's result: its output, its INDIRECT creation
+/// ([`is_call_result`]), or a phi of such values?
+fn call_output(data: &Funcdata, vn: VarnodeId, depth: u32) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    if is_call_result(data, vn, depth) {
+        return true;
+    }
+    let Some(op) = data.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| data.obank().get(d)) else {
+        return false;
+    };
+    match op.code() {
+        OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => true,
+        OpCode::CPUI_MULTIEQUAL => (0..op.num_input())
+            .all(|k| op.get_in(k).is_some_and(|i| i != vn && call_output(data, i, depth - 1))),
+        _ => false,
+    }
+}
+
 /// Classify the first register's value `vn` at the RETURN `ret`, or `None`
 /// when some value it merges is not one the function produced or was handed.
 fn first_kind(

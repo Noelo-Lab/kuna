@@ -735,6 +735,7 @@ kuna_options! { self, p1;
     },
     "ptrdepthcap" => on_off!(ptrdepthcap, "inferred pointer-nesting cap"),
     "ptrptr" => on_off!(ptr_ptr, "pointer-to-pointer typing through loads and stores"),
+    "framepointee" => on_off!(frame_pointee, "frame object element types kept off other storage"),
     "calltargettype" => on_off!(call_target_type, "indirect-call target types"),
     "floatglobals" => on_off!(float_globals, "float typing of globals moved only through float registers"),
     "boolbyte" => on_off!(bool_byte, "truth-valued byte typing"),
@@ -766,17 +767,19 @@ kuna_options! { self, p1;
     },
     "callerptr" => on_off!(caller_ptr, "Caller pointer-class parameter typing"),
     "calleereginputs" => {
-        let (on, custom) = match p1.trim().to_ascii_lowercase().as_str() {
-            "custom" => (true, true),
-            "" | "on" => (true, false),
-            "off" => (false, false),
-            _ => return Err(KunaError::parse("Must specify off, on or custom")),
+        let (on, custom, usercall) = match p1.trim().to_ascii_lowercase().as_str() {
+            "usercall" => (true, true, true),
+            "custom" => (true, true, false),
+            "" | "on" => (true, false, false),
+            "off" => (false, false, false),
+            _ => return Err(KunaError::parse("Must specify off, on, custom or usercall")),
         };
         self.callee_reginputs = on;
         self.callee_reginputs_custom = custom;
+        self.callee_reginputs_usercall = usercall;
         Ok(format!(
             "Callee register-input call models set to {}",
-            if custom { "custom" } else if on { "on" } else { "off" }
+            if usercall { "usercall" } else if custom { "custom" } else if on { "on" } else { "off" }
         ))
     },
     "callbacktype" => {

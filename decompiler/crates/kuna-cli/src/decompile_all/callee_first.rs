@@ -104,10 +104,14 @@ pub(crate) fn decompile_callee_first(
     };
     // (kuna `calleereginputs custom`) Each eligible callee's call sites, listed
     // while the graph is alive; decided after the first pass.
-    let custom_plan = match &graph {
+    let mut custom_plan = match &graph {
         Ok(graph) => super::custom_reg_callers::analyze(prog, graph, &args.binary, args.slice_pref()),
         _ => super::custom_reg_callers::CustomRegPlan::empty(),
     };
+    // A selection knows the reads of its own functions only.
+    if !args.addrs.is_empty() || args.names.is_some() {
+        custom_plan.limit_to(targets.iter().map(|t| t.addr.get_offset()).collect());
+    }
     let previous_settling = std::mem::replace(&mut prog.arch_mut().kuna_settle_caller_reads, graph.is_ok());
     drop(graph);
     crate::kuna_allocrelease::after_analysis();
@@ -348,8 +352,9 @@ fn caller_args_round(
 /// with the callee reads the first pass recorded, and decompile again every
 /// function the decision changes: each decided callee (now a parameter) together
 /// with all its callers (now an argument). A callee is admitted with its whole
-/// group, shortest first, within [`CALLER_ARGS_BUDGET_PCT`] of what the first
-/// pass printed (bodies of at most [`CALLEE_VOTE_MAX_LINES`] lines are free); a
+/// group, those whose every site writes in the call's own block first, then
+/// shortest first, within [`CALLER_ARGS_BUDGET_PCT`] of what the first pass
+/// printed (bodies of at most [`CALLEE_VOTE_MAX_LINES`] lines are free); a
 /// callee whose group does not fit states nothing, so a callee and its callers
 /// never disagree about the argument.
 fn custom_reg_round(
@@ -360,50 +365,68 @@ fn custom_reg_round(
     base: &kuna_console::project::DecompileOptions,
     slots: &mut ResultStore,
 ) {
-    let decision = super::custom_reg_callers::decide(prog, custom_plan);
-    if decision.is_empty() {
-        return;
-    }
-    let lines: BTreeMap<u64, usize> = plan
-        .iter()
-        .filter_map(|&(index, _)| vote_key(&targets[index]).map(|k| (k.1, slots.lines(index))))
-        .collect();
-    let charge = |members: &BTreeSet<u64>, admitted: &BTreeSet<u64>| -> usize {
-        members
-            .iter()
-            .filter(|m| !admitted.contains(m))
-            .filter_map(|m| lines.get(m).copied())
-            .filter(|&l| l > CALLEE_VOTE_MAX_LINES)
-            .sum()
-    };
-    let mut groups: Vec<(usize, u64, BTreeSet<u64>)> = decision
-        .groups()
-        .map(|(callee, members)| (charge(&members, &BTreeSet::new()), callee, members))
-        .collect();
-    groups.sort_unstable();
     let mut budget = slots.printed() * CALLER_ARGS_BUDGET_PCT / 100;
-    let mut admitted = BTreeSet::new();
-    let mut kept = BTreeSet::new();
-    for (_, callee, members) in groups {
-        let cost = charge(&members, &admitted);
-        if cost <= budget {
-            budget -= cost;
-            admitted.extend(members);
-            kept.insert(callee);
+    let mut keys: BTreeMap<u64, u16> = BTreeMap::new();
+    // (`usercall`) A second round decides a callee that only hands its EAX, ECX
+    // or EDX on to a callee the first round gave that register.
+    let rounds = if custom_plan.usercall() { CUSTOM_REG_ROUNDS } else { 1 };
+    for _ in 0..rounds {
+        let decision = super::custom_reg_callers::decide(prog, custom_plan);
+        if decision.is_empty() {
+            return;
         }
-    }
-    decision.install(prog, &kept);
-    for &(index, park) in plan {
-        if !vote_key(&targets[index]).is_some_and(|k| admitted.contains(&k.1)) {
-            continue;
+        let lines: BTreeMap<u64, usize> = plan
+            .iter()
+            .filter_map(|&(index, _)| vote_key(&targets[index]).map(|k| (k.1, slots.lines(index))))
+            .collect();
+        let charge = |members: &BTreeSet<u64>, admitted: &BTreeSet<u64>| -> usize {
+            members
+                .iter()
+                .filter(|m| !admitted.contains(m))
+                .filter_map(|m| lines.get(m).copied())
+                .filter(|&l| l > CALLEE_VOTE_MAX_LINES)
+                .sum()
+        };
+        // Groups whose every site writes in the call's own block go first, so the
+        // wider evidence only spends what they leave.
+        // (`usercall`) The callees `custom` alone decides go first, in its order.
+        let mut groups: Vec<(bool, bool, usize, u64, BTreeSet<u64>)> = decision
+            .groups()
+            .filter(|(callee, _, _, _)| !keys.contains_key(callee))
+            .map(|(callee, members, near, first)| (!first, !near, charge(&members, &BTreeSet::new()), callee, members))
+            .collect();
+        groups.sort_unstable();
+        let mut admitted = BTreeSet::new();
+        let mut kept = BTreeSet::new();
+        for (_, _, _, callee, members) in groups {
+            let cost = charge(&members, &admitted);
+            if cost <= budget {
+                budget -= cost;
+                admitted.extend(members);
+                kept.insert(callee);
+            }
         }
-        let again = decompile_planned(prog, &targets[index], park, base);
-        match slots.get(index) {
-            Some(first) if !kuna_console::project::redo_replaces(&first, &again) => {}
-            _ => slots.put(index, again),
+        if kept.is_empty() {
+            return;
+        }
+        keys.extend(kept.iter().filter_map(|&c| decision.key(c).map(|k| (c, k))));
+        super::custom_reg_callers::install(prog, &keys);
+        for &(index, park) in plan {
+            if !vote_key(&targets[index]).is_some_and(|k| admitted.contains(&k.1)) {
+                continue;
+            }
+            let again = decompile_planned(prog, &targets[index], park, base);
+            match slots.get(index) {
+                Some(first) if !kuna_console::project::redo_replaces(&first, &again) => {}
+                _ => slots.put(index, again),
+            }
         }
     }
 }
+
+/// (`usercall`) Decision rounds: the second takes the callees the first
+/// round's redos show handing a register on.
+const CUSTOM_REG_ROUNDS: usize = 2;
 
 /// (kuna `calleevote`) How many times the callers' statements are decided and
 /// the functions they name decompiled again: a forwarding wrapper passes on the
@@ -811,10 +834,11 @@ fn converge_callee_first(
     if stale.is_empty() {
         return;
     }
+    let names = kuna_console::project::TypeNames::new(&stale);
     let naming: BTreeSet<usize> = plan
         .iter()
         .map(|&(index, _)| index)
-        .filter(|&index| slots.get(index).is_some_and(|r| kuna_console::project::names_any_type(&r, &stale)))
+        .filter(|&index| slots.get(index).is_some_and(|r| names.named_by(&r)))
         .collect();
     let queue = naming
         .iter()

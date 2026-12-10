@@ -1929,7 +1929,12 @@ the document names. `build_header` passes the type block through
 definition only when a prototype, a body, an exported variable row or a field of
 another kept definition names it. The test reads names and never needs a body,
 so it also holds for streamed records, whose `code` is already `None` by the
-time the header is built.
+time the header is built. It reads the document once: every result's text and
+every kept definition's members are split into identifiers and looked up among
+the minted names, so its cost follows the text rather than the text times the
+number of minted names, which no longer has a cap. The sweep's own scan for
+results naming a superseded structure hashes those names once in the same way
+(`project.rs (TypeNames)`).
 
 (kuna) **The worker pool.** The per-function loop is ~96% of a whole-binary run's
 wall clock, and the engine is structurally single-threaded: a `Funcdata` holds
@@ -2947,7 +2952,8 @@ question is asked, which is how a caller says the fragment is meant.
 (kuna #2122) The inventory is the one the decompiling load holds, and a load
 that skips discovery for latency holds fewer entries than `kuna functions`
 lists. The text `decompile` leaves out the non-x86-64 discovery bundle, and an
-address selection turns `fast_funcdisc` off, which in `--mode fast` drops the
+address selection turns `fast_funcdisc` off (unless `calleereginputs custom` or
+`usercall` is named on an image it can act on), which in `--mode fast` drops the
 discovery walk entirely. The entry in front then reached over functions that
 load never found, so a function `kuna functions` lists was called interior to
 the one before it, at an offset equal to that one's size. The owner is kept only
