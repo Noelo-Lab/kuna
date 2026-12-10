@@ -9,7 +9,7 @@
 //! many bytes, the spelling the prelude already uses for `undefined32`.
 //!
 //! The scan reads tokens, not C, so what it finds is evidence, not a resolved
-//! type. [`uses`] collects every word `undefinedN` that stands where a type
+//! type. `uses` collects every word `undefinedN` that stands where a type
 //! could go (see there): a width the printer never emitted is not declared,
 //! and a value spelled like a width can still be collected, which is why a
 //! collected width gets its typedef unless the header declares an object of
@@ -91,6 +91,7 @@ fn blank(out: &mut String, span: &str) {
 /// `__attribute__((...))` group. This is a candidate set: `consume(undefined9)`
 /// and `consume(undefined9 * scale)` are collected too, being as good as a type
 /// to the token scan.
+#[cfg(test)]
 pub(crate) fn uses(text: &str) -> BTreeSet<u32> {
     uses_kinds(text, &mut BTreeMap::new(), Context::Body)
 }
@@ -106,7 +107,7 @@ pub(crate) enum Context {
     Body,
 }
 
-/// As [`uses`], recording for each width whether some use is certainly a type:
+/// As `uses`, recording for each width whether some use is certainly a type:
 /// the grammar admits nothing else there. In a [`Context::Declaration`] text
 /// that is a declarator after the word (`undefined9 x`, `undefined9 *p`,
 /// `undefined9 (*f)`). In a [`Context::Body`] text it is only a use that no

@@ -128,9 +128,11 @@ pub struct GlobalAliasNames {
 impl GlobalAliasNames {
     /// Retain what `result` says before a streamed export releases its body.
     /// This is the one place the per-function text is scanned for `undefinedN`
-    /// widths: the prototype, call declarations, variable types and type
-    /// definitions as declarations, the body as a body. The header scans only
-    /// the text it composes itself, and any record not observed here.
+    /// widths: the prototype, call declarations and type definitions as
+    /// declarations, the body as a body. The variable list is not read: a
+    /// variable the C declares is in the body, and the rest name widths no
+    /// emitted text uses. The header scans only the text it composes itself,
+    /// and any record not observed here.
     pub fn observe(&mut self, result: &crate::project::FuncResult) {
         self.seen.insert((result.byte_address, result.name.clone()));
         if result.code.is_some() {
@@ -146,18 +148,12 @@ impl GlobalAliasNames {
             .proto
             .iter()
             .chain(&result.call_declarations)
-            .chain(result.variables.iter().map(|variable| &variable.type_name))
             .chain(result.types.iter().map(|ty| &ty.definition));
         for text in declarations {
             uses_kinds(text, &mut self.widths, Context::Declaration);
         }
-        for text in &result.code {
+        if let Some(text) = &result.code {
             uses_kinds(text, &mut self.widths, Context::Body);
-        }
-        for variable in &result.variables {
-            for width in crate::kuna_undefinedwidths::uses(&variable.type_name) {
-                self.widths.insert(width, true);
-            }
         }
         reserve(result.proto.as_deref().unwrap_or(""));
         for declaration in &result.call_declarations {

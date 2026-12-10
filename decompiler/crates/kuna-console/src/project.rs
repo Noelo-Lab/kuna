@@ -2518,12 +2518,29 @@ mod tests {
     /// and reported.
     #[test]
     fn a_function_named_like_a_used_width_gives_way_to_the_type() {
-        let mut named = streamed("int undefined9(void);", "undefined9");
+        let mut named = streamed("int undefined9(undefined9 a0);", "undefined9");
         named.emitted_c_name = Some("undefined9".into());
         let header = super::build_header("sample", "", "", std::slice::from_ref(&named)).unwrap();
         assert!(header.contains("} undefined9;"), "{header}");
         assert!(header.contains("`sub_1000` is a type name above; prototype omitted"), "{header}");
         assert!(header.contains("conflicts with a data or type declaration"), "{header}");
+    }
+
+    /// A width only the variable list names (a stack object the C does not
+    /// declare) is no use of the type: it gets no typedef, and a global of
+    /// that name is declared, not refused.
+    #[test]
+    fn a_width_only_the_variable_list_names_is_not_declared() {
+        let mut result = streamed("void sample(int a0);", "int");
+        result.variables[0].type_name = "undefined20".into();
+        result.variables[0].name = "local_1c".into();
+        result.code = Some("void sample(int a0) { consume(a0); }".into());
+        let header = super::build_header("sample", "", "", std::slice::from_ref(&result)).unwrap();
+        assert!(!header.contains("undefined20"), "{header}");
+        result.globals = vec![width_global(0x5000, "undefined20", "int undefined20", true)];
+        let header = super::build_header("sample", "", "", std::slice::from_ref(&result)).unwrap();
+        assert!(header.contains("extern int undefined20;") && !header.contains("} undefined20;"), "{header}");
+        compiles(&header);
     }
 
     /// An enumerator named like a width, or an omitted global's name in a
