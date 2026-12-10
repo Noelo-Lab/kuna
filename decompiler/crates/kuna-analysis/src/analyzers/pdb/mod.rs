@@ -121,7 +121,7 @@ impl AnalysisPass for PdbPass {
         //    extent lies in executable code, so a record pointing into data or
         //    past its section names no function.
         let globals = walk::walk_functions(&mut pdb, image_base);
-        let named: std::collections::HashSet<u64> =
+        let named: std::collections::BTreeSet<u64> =
             globals.iter().filter(|f| !f.name.is_empty()).map(|f| f.vma).collect();
         let code = executable_ranges(ctx.file);
         let procedures = walk::walk_procedure_names(&mut pdb, image_base, &code)
