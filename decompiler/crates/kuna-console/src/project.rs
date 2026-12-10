@@ -1365,15 +1365,41 @@ fn declarator_name(decl: &str) -> String {
     }
 }
 
-/// Whether `declaration` declares `name` as an object, not a function: the name
-/// is not followed by a parameter list.
+/// Whether `declaration` declares `name` as an object, not a function. Only the
+/// declarator's own name counts: the `feed` of `struct feed *feed(void);` is a
+/// tag, and the declaration declares a function. Walks in from the right as
+/// [`declarator_name`] does, and notes a parameter list met before the name, so
+/// `int f(void)` is a function and `int (*f)(void)` and `int t[4]` are objects.
 fn declares_object(declaration: &str, name: &str) -> bool {
-    let text = declaration.trim().trim_end_matches(';');
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    text.match_indices(name).any(|(at, _)| {
-        let after = text[at + name.len()..].chars().next();
-        !text[..at].chars().next_back().is_some_and(word) && !after.is_some_and(word) && after != Some('(')
-    })
+    let mut text = declaration.trim().trim_end_matches(';').trim_end();
+    let mut parameters = false;
+    loop {
+        let found: String = text
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || !c.is_ascii())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if !found.is_empty() {
+            return found == name && !parameters;
+        }
+        let (open, close) = match text.chars().last() {
+            Some(']') => ('[', ']'),
+            Some(')') => ('(', ')'),
+            _ => return false,
+        };
+        let Some(start) = matching_open(text, open, close) else { return false };
+        let inner = text[start + 1..text.len() - 1].trim();
+        if close == ')' && (inner.starts_with('*') || inner.starts_with('(')) {
+            text = inner;
+            parameters = false;
+        } else {
+            parameters |= close == ')';
+            text = text[..start].trim_end();
+        }
+    }
 }
 
 /// The byte offset of the `open` matching the `close` that ends `text`, or
@@ -2309,6 +2335,30 @@ mod tests {
         }
     }
 
+    /// `source` compiles as C11 with the `cc` flags `flags`, where a `cc` is installed.
+    fn compiles_with(header: &str, flags: &[&str]) {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        let mut cc = match Command::new("cc")
+            .args(["-std=c11", "-fsyntax-only"])
+            .args(flags)
+            .args(["-x", "c", "-"])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(cc) => cc,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipping the compile check: no `cc`");
+                return;
+            }
+            Err(e) => panic!("`cc` is installed but did not start: {e}"),
+        };
+        cc.stdin.take().unwrap().write_all(header.as_bytes()).unwrap();
+        let out = cc.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}\n{header}", String::from_utf8_lossy(&out.stderr));
+    }
+
     #[test]
     fn complete_project_checks_actual_c_names_after_bodies_are_streamed() {
         let conflicts = |types: &str, records: &[FuncResult]| {
@@ -2385,6 +2435,36 @@ mod tests {
         assert!(!header.contains("extern char **environ;") && !header.contains("extern int environ(KUNA_ANY_ARGS);"), "{header}");
         assert!(header.contains("/* Call target declarations disagree: char **environ; int environ(KUNA_ANY_ARGS); */"), "{header}");
         assert!(header.contains("extern long opterr(KUNA_ANY_ARGS);"), "{header}");
+    }
+
+    /// A struct tag spelled like a function is no object: `struct feed *feed(void);`
+    /// declares a function, so the import fallback `extern int feed(KUNA_ANY_ARGS);`
+    /// does not turn it into a disagreement, and a caller compiles against the
+    /// typed prototype.
+    #[test]
+    fn a_struct_tag_named_like_a_function_does_not_make_it_an_object() {
+        for (declaration, name, object) in [
+            ("struct feed *feed(void);", "feed", false),
+            ("union feed feed(void);", "feed", false),
+            ("enum feed feed(int);", "feed", false),
+            ("struct feed feed;", "feed", true),
+            ("struct feed *feed;", "feed", true),
+            ("struct feed *feed;", "other", false),
+            ("int (*feed)(void);", "feed", true),
+            ("int feed[4];", "feed", true),
+            ("char **environ;", "environ", true),
+            ("int (*feed(int))(void);", "feed", false),
+        ] {
+            assert_eq!(super::declares_object(declaration, name), object, "{declaration} / {name}");
+        }
+        let mut result = streamed("int caller(void);", "int");
+        result.call_declarations = vec!["struct feed *feed(void);".into(), "extern int feed(KUNA_ANY_ARGS);".into()];
+        let prelude = "#define KUNA_ANY_ARGS\n";
+        let header = super::build_header("fresh", prelude, "", &[result]).unwrap();
+        assert!(header.lines().any(|line| line == "extern struct feed *feed(void);"), "{header}");
+        assert!(!header.contains("Call target declarations disagree"), "{header}");
+        let unit = format!("{header}\nstruct feed *use(void) {{ return feed(); }}\n");
+        compiles_with(&unit, &["-Werror=implicit-function-declaration", "-DKUNA_DECLARE_HELPERS"]);
     }
 
     #[test]

@@ -4642,8 +4642,12 @@ identifier. The printer now records each data import it names through its slot
 (`printc.rs (import_data_declarations)`) at every type it reads the import at,
 since the body's casts were printed against those types; an import whose
 address the function only takes is recorded at the type that address points
-to, unless a load names a type. A function that reads one import at two types
-records both, so the header sees the disagreement. The function's call
+to, unless a load names a type, and only where that pointee has a positive size
+(a `void *` parameter points to no sized type, so the address is no candidate and
+the body prints `&name` with no declaration behind it: the import stays
+undeclared and the unit does not compile until its use is typed). A function
+that reads one import at two types, or takes its address at two sized types,
+records both, so the header sees the disagreement, as it does across functions. The function's call
 declarations take one `T name;` per recorded type, and the header declares the
 name with the other call targets, `extern unsigned long stderr;`, only when
 every function that names it declares the same type. A name that is read at
@@ -4659,7 +4663,12 @@ import's is not declared this way, so a function import keeps its
 (an ELF import whose symbol type is unknown) can be read as an object and
 called through with no known prototype; the header then keeps both
 declarations in the disagreement comment, and does not let the object hide the
-call's. Code that includes a C library header declaring the import
+call's. Only the declarator's own name counts as an object: `struct feed *feed(void);`
+declares a function, and its tag does not make it one. An import whose name is a
+macro of the recompile prelude (`NULL`, `KUNA_ANY_ARGS`, `bool`; read from the
+prelude's own text) cannot be declared, since `extern void *NULL;` would expand
+the macro, so the export refuses every function that reads it, with a reason that
+names the macro; a rename of the import in the engine would lift it. Code that includes a C library header declaring the import
 (`<stdio.h>`'s `extern FILE *stderr;`) gets two declarations that disagree, as
 for an import the code calls, and a function the program exports under an
 import's name drops the data declaration.

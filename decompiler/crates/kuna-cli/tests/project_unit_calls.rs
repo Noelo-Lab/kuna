@@ -184,9 +184,30 @@ fn assert_declared_width(dir: &std::path::Path, fixture: &str, name: &str, size:
     assert!(out.status.success(), "{fixture}'s header declares {name} at the wrong width:\n{}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// `cc -std=c11 -fsyntax-only` on the export of `fixture` in `dir`, with `flags`.
+fn compile_export(dir: &std::path::Path, fixture: &str, flags: &[&str]) -> std::process::Output {
+    Command::new("cc")
+        .args(["-std=c11", "-fsyntax-only"])
+        .args(common::CC_GCC15_DEMOTE)
+        .args(flags)
+        .arg(dir.join(format!("{fixture}.c")))
+        .capped_output()
+        .expect("spawn cc")
+}
+
+/// Lines of the header that declare `name` as an object: `extern T name;`.
+fn object_lines<'h>(header: &'h str, name: &str) -> Vec<&'h str> {
+    header
+        .lines()
+        .filter(|line| line.starts_with("extern ") && !line.contains('(') && line.ends_with(&format!("{name};")))
+        .collect()
+}
+
 /// A data import the code only takes the address of, `wait(&imported_counter)`,
 /// is declared at the type that address points to: nothing reads the object, so
-/// the declaration comes from the address alone.
+/// the declaration comes from the address alone. The whole unit compiles with
+/// `wait(int *)` declared and incompatible pointer types an error, so a
+/// declaration at another type, `extern float imported_counter;` too, fails it.
 #[test]
 fn an_export_declares_a_data_import_whose_address_is_all_it_takes() {
     for fixture in ["elf_gotaddr_x86_64.so", "elf_gotaddr_aarch64.so"] {
@@ -194,12 +215,89 @@ fn an_export_declares_a_data_import_whose_address_is_all_it_takes() {
         let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
         let body = std::fs::read_to_string(dir.join(format!("{fixture}.c"))).unwrap();
         assert!(body.contains("(&imported_counter)"), "{fixture} does not take the address:\n{body}");
-        let object = |line: &str| {
-            line.starts_with("extern ") && !line.contains('(') && line.ends_with("imported_counter;")
-        };
-        assert!(header.lines().any(object), "{fixture}'s header does not declare imported_counter:\n{header}");
+        assert!(
+            body.lines().any(|line| line.starts_with("int wait(int *")),
+            "{fixture} does not define wait(int *):\n{body}"
+        );
+        assert!(!object_lines(&header, "imported_counter").is_empty(), "{fixture}'s header does not declare imported_counter:\n{header}");
         if process::optional_output(Command::new("cc").arg("--version")).is_some() {
             assert_declared_width(&dir, fixture, "imported_counter", 4);
+            let out = compile_export(
+                &dir,
+                fixture,
+                &["-Werror=incompatible-pointer-types", "-Werror=implicit-function-declaration", "-Werror=undef", "-DKUNA_DECLARE_HELPERS"],
+            );
+            assert!(out.status.success(), "{fixture}'s export failed cc:\n{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+}
+
+/// An address that points to no sized type (`free(&imported_blob)`, a `void *`
+/// parameter) is no candidate for a declaration, and two sized pointee types
+/// for one import in one function (`getline((char **)&imported_pair, ...)` and
+/// `wait(&imported_pair)`) are two candidates that disagree. The header never
+/// declares an import at a guess: with no candidate it declares nothing, so the
+/// unit fails to compile on the name, and with candidates that disagree it
+/// leaves a comment and no `extern`; if the engine types both uses alike, the
+/// one declaration it makes has to compile against both calls.
+#[test]
+fn an_export_does_not_guess_the_type_of_an_import_whose_address_is_untyped_or_typed_twice() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("an_export_does_not_guess_the_type_of_an_import_whose_address_is_untyped_or_typed_twice: skipping (no `cc`)");
+        return;
+    }
+    for fixture in ["elf_gotedge_x86_64.so", "elf_gotedge_aarch64.so"] {
+        let dir = export(fixture);
+        let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+        let body = std::fs::read_to_string(dir.join(format!("{fixture}.c"))).unwrap();
+        assert!(body.contains("&imported_blob"), "{fixture} does not take imported_blob's address:\n{body}");
+        assert!(body.contains("&imported_pair"), "{fixture} does not take imported_pair's address:\n{body}");
+        assert!(object_lines(&header, "imported_blob").is_empty(), "{fixture} declares imported_blob at a guess:\n{header}");
+        let out = compile_export(
+            &dir,
+            fixture,
+            &["-Werror=incompatible-pointer-types", "-Werror=implicit-function-declaration", "-DKUNA_DECLARE_HELPERS"],
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains("imported_blob"), "{fixture} compiles with no type for imported_blob:\n{stderr}");
+        let declared = object_lines(&header, "imported_pair");
+        if declared.is_empty() {
+            assert!(
+                header.lines().any(|line| line.starts_with("/* Call target declarations disagree:") && line.contains("imported_pair")),
+                "{fixture}'s header neither declares imported_pair nor reports that its types disagree:\n{header}"
+            );
+        } else {
+            assert!(
+                !stderr.lines().any(|line| line.contains("imported_pair") && line.contains("rror")),
+                "{fixture} declares imported_pair as {declared:?}, which a use does not compile against:\n{stderr}"
+            );
+        }
+    }
+}
+
+/// An import named like a macro of the recompile prelude, `NULL` here, cannot be
+/// declared, since the preprocessor would rewrite `extern void *NULL;`. The
+/// export refuses the function that reads it, with a reason that names the prelude macro,
+/// and still compiles: the header never declares the name, and the function that
+/// reads an ordinary import is exported as before.
+#[test]
+fn an_export_refuses_a_function_that_reads_a_data_import_named_like_a_prelude_macro() {
+    for fixture in ["elf_gotnull_x86_64.so", "elf_gotnull_aarch64.so"] {
+        let dir = export(fixture);
+        let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+        let body = std::fs::read_to_string(dir.join(format!("{fixture}.c"))).unwrap();
+        let refusal = body
+            .lines()
+            .find(|line| line.starts_with("// Function: get_null @") && line.contains("(error:"))
+            .unwrap_or_else(|| panic!("{fixture} does not refuse get_null:\n{body}"));
+        assert!(refusal.contains("`NULL`") && refusal.contains("macro of the recompile prelude"), "{refusal}");
+        assert!(!body.contains("return (void *)NULL"), "{fixture} still reads NULL:\n{body}");
+        assert!(!header.lines().any(|line| line.starts_with("extern") && line.contains("NULL")), "{fixture}'s header declares NULL:\n{header}");
+        assert!(body.contains("return imported_counter;"), "{fixture} lost get_counter:\n{body}");
+        assert!(!object_lines(&header, "imported_counter").is_empty(), "{fixture}'s header does not declare imported_counter:\n{header}");
+        if process::optional_output(Command::new("cc").arg("--version")).is_some() {
+            let out = compile_export(&dir, fixture, &["-Werror=implicit-function-declaration", "-Werror=undef", "-DKUNA_DECLARE_HELPERS"]);
+            assert!(out.status.success(), "{fixture}'s export failed cc:\n{}", String::from_utf8_lossy(&out.stderr));
         }
     }
 }

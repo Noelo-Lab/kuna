@@ -1825,6 +1825,51 @@ SHA-256: `elf_gotaddr_x86_64.so` `95a074d9e9878b0deaaf4cc1237f028b059f829408d713
 `reap`@`0x1360` (x86-64) and `0x1034c` (AArch64); GOT slots `imported_counter`@`0x24b0`
 and `0x204a0`. The export prints `pid = wait(&imported_counter);`.
 
+### `elf_gotedge_x86_64.so` / `elf_gotedge_aarch64.so` — an import's address with no sized type, or two
+
+Two `-fPIC` shared objects (4072 and 4288 bytes) built from `elf_gotedge.c` at `-O0`, for the
+project export's refusal to guess a data import's declaration
+(`kuna-cli/tests/project_unit_calls.rs`). `drop` calls `free(&imported_blob)`, whose
+parameter is a `void *`, so the address points to no sized type. `both` calls
+`getline((char **)&imported_pair, 0, 0)` and `wait(&imported_pair)`, two imported
+functions whose parameters point to different types, and `-O0` loads the address from the
+import's `R_*_GLOB_DAT` slot once for each. Each is linked against a stub library built from
+`elf_gotedge_stub.c`, so the imports are `STT_OBJECT` and `STT_FUNC`; the stub is not
+committed. Built with zig 0.16.0; a rebuild is byte-identical:
+
+```
+for t in x86_64 aarch64; do
+  zig cc -target $t-linux-gnu -O0 -fPIC -shared -nostdlib -fdebug-compilation-dir=. -Wl,--build-id=none \
+         -Wl,-soname,libgotedge_stub.so -o libgotedge_stub_$t.so elf_gotedge_stub.c
+  zig cc -target $t-linux-gnu -O0 -fPIC -shared -nostdlib -fdebug-compilation-dir=. -Wno-free-nonheap-object \
+         -Wl,--build-id=none -o elf_gotedge_$t.so elf_gotedge.c libgotedge_stub_$t.so
+done
+```
+
+SHA-256: `elf_gotedge_x86_64.so` `cdc814d5abca25bb2e60a14d4bc29e80bc924d5418dd972e84dc352aa9f43f80`,
+`elf_gotedge_aarch64.so` `8fd4a153c322be91104ec2c05cb70659a28c616bcfc3339e01d97858ef0f8e39`.
+
+### `elf_gotnull_x86_64.so` / `elf_gotnull_aarch64.so` — a data import named like a prelude macro
+
+Two `-fPIC` shared objects (3304 and 3464 bytes) built from `elf_gotnull.c` at `-O1`, for the
+project export's refusal of a data import whose name the recompile prelude defines as a
+macro (`kuna-cli/tests/project_unit_calls.rs`). `get_null` reads an imported object named
+`NULL` through its `R_*_GLOB_DAT` slot, and `get_counter` reads `imported_counter`. Each is
+linked against a stub library built from `elf_gotnull_stub.c`, which defines both as objects;
+the stub is not committed. Built with zig 0.16.0; a rebuild is byte-identical:
+
+```
+for t in x86_64 aarch64; do
+  zig cc -target $t-linux-gnu -O1 -fPIC -shared -nostdlib -fdebug-compilation-dir=. -Wl,--build-id=none \
+         -Wl,-soname,libgotnull_stub.so -o libgotnull_stub_$t.so elf_gotnull_stub.c
+  zig cc -target $t-linux-gnu -O1 -fPIC -shared -nostdlib -fdebug-compilation-dir=. -Wl,--build-id=none \
+         -o elf_gotnull_$t.so elf_gotnull.c libgotnull_stub_$t.so
+done
+```
+
+SHA-256: `elf_gotnull_x86_64.so` `d2e98d599d5516d5d92bf668e7530be10f4e3df344e2068a8cb9295a1cd654b3`,
+`elf_gotnull_aarch64.so` `3defcd1d2559851cec1a2bb3c35cd2e94bb2bb52a3b7e9c9ea85ec2e49d9b1c0`.
+
 ### `macho_objc_meta_arm64` — categories, a protocol, ivars
 
 `macho_objc_meta_arm64` (arm64, ~51 KB) is the fixture for the ObjC category /

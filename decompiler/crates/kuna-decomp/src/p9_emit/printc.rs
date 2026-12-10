@@ -1721,12 +1721,13 @@ impl Default for PrintC {
 }
 
 /// The types one function reads a data import at (`PrintC::import_data_names`):
-/// each distinct type of a load through the import's GOT slot, and the type an
-/// address of the import points to, which counts only where no load names one.
+/// each distinct type of a load through the import's GOT slot, and each distinct
+/// sized type an address of the import points to, which counts only where no
+/// load names a type.
 #[derive(Default)]
 struct ImportDataTypes {
     loads: Vec<std::rc::Rc<crate::dtype::Datatype>>,
-    address: Option<std::rc::Rc<crate::dtype::Datatype>>,
+    addresses: Vec<std::rc::Rc<crate::dtype::Datatype>>,
 }
 
 impl PrintC {
@@ -12476,7 +12477,10 @@ impl PrintC {
         if let Some((name, data)) = arch.import_data.then(|| import_slot_address(fd, arch, vn, op)).flatten() {
             if data {
                 if let Some(object) = v.get_type().get_ptr_to().filter(|t| t.get_size() > 0) {
-                    self.import_data_names.entry(name.clone()).or_default().address.get_or_insert(object);
+                    let addresses = &mut self.import_data_names.entry(name.clone()).or_default().addresses;
+                    if !addresses.iter().any(|seen| std::rc::Rc::ptr_eq(seen, &object)) {
+                        addresses.push(object);
+                    }
                 }
                 self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
             }
@@ -12948,18 +12952,43 @@ impl PrintC {
     /// casts were printed against those types, and a declaration at one of two
     /// could silently change what the other read computes, so a function that
     /// reads an import at two types declares both and leaves the header to
-    /// report that they disagree, as it does for two functions. An address the
-    /// function only takes is declared at the type it points to, when no load
-    /// names a type. Names that are no C identifier are left out.
-    pub fn import_data_declarations(&self, rt: RealTypeCtx) -> Vec<String> {
+    /// report that they disagree, as it does for two functions.
+    ///
+    /// An address the function only takes is a candidate at each sized type it
+    /// points to (a pointee of positive size), and counts only when no load
+    /// names a type. Two sized pointees are two candidates, so they disagree
+    /// the same way. An address whose pointee has no positive size, a
+    /// `void *` parameter, is no candidate: the body still prints `&name`, and
+    /// an import with no candidate stays undeclared, so the unit does not
+    /// compile until its use is typed, instead of compiling at a guess.
+    ///
+    /// Names that are no C identifier are left out. A name that `macros`
+    /// returns is a macro of the recompile prelude, whose `extern T name;` the
+    /// preprocessor would rewrite, so it is refused (`Err`), and the function
+    /// with it.
+    pub fn import_data_declarations(
+        &self,
+        rt: RealTypeCtx,
+        macros: impl FnOnce() -> std::collections::BTreeSet<String>,
+    ) -> Result<Vec<String>, String> {
+        let names: Vec<_> =
+            self.import_data_names.iter().filter(|(name, _)| crate::kuna_unitcalls::declarable(name)).collect();
+        let prelude = if names.is_empty() { Default::default() } else { macros() };
         let mut declarations = std::collections::BTreeSet::new();
-        for (name, types) in self.import_data_names.iter().filter(|(name, _)| crate::kuna_unitcalls::declarable(name)) {
-            let named = if types.loads.is_empty() { types.address.as_slice() } else { types.loads.as_slice() };
+        for (name, types) in names {
+            if prelude.contains(name.as_str()) {
+                return Err(format!(
+                    "data import `{name}` is also a macro of the recompile prelude, so its declaration \
+                     cannot be emitted and every use of it would expand as the macro; the engine does not \
+                     rename an import yet"
+                ));
+            }
+            let named = if types.loads.is_empty() { types.addresses.as_slice() } else { types.loads.as_slice() };
             for ty in named {
                 declarations.insert(format!("{};", declaration_text(ty, name, rt.clone())));
             }
         }
-        declarations.into_iter().collect()
+        Ok(declarations.into_iter().collect())
     }
 
     fn push_member_base_ir(
