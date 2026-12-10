@@ -1535,6 +1535,9 @@ pub fn build_header_with_names(
     let mut out = String::new();
     out.push_str(&format!("#ifndef {guard}\n#define {guard}\n\n"));
     out.push_str(prelude);
+    if names.stdarg() {
+        out.push_str("#include <stdarg.h>\n");
+    }
     if !types.is_empty() {
         out.push_str("\n/* user-defined types */\n");
         out.push_str(types);
@@ -2262,6 +2265,22 @@ mod tests {
             let missing = super::build_header("sample", "", "", std::slice::from_ref(&result)).unwrap();
             assert!(!missing.contains("#define part"), "{missing}");
         }
+    }
+
+    #[test]
+    fn stdarg_is_included_only_for_an_export_with_a_folded_va_start() {
+        let mut result = streamed("int va_start(int flag);", "int");
+        result.code = Some("int va_start(int flag)\n{\n  return flag;\n}\n".into());
+        let plain = super::build_header("sample", "", "", std::slice::from_ref(&result)).unwrap();
+        assert!(!plain.contains("<stdarg.h>"), "{plain}");
+        result.code = Some("void report(int a0,...)\n{\n  va_start(*(va_list *)v1,a0);\n}\n".into());
+        let folded = super::build_header("sample", "#include <stdbool.h>\n", "", std::slice::from_ref(&result)).unwrap();
+        assert!(folded.contains("#include <stdbool.h>\n#include <stdarg.h>\n"), "{folded}");
+        // A streamed export keeps the evidence after the body is released.
+        let names = super::GlobalAliasNames::from_results(std::slice::from_ref(&result));
+        result.code = None;
+        let streamed = super::build_header_with_names("sample", "", "", std::slice::from_ref(&result), &names).unwrap();
+        assert!(streamed.contains("#include <stdarg.h>\n"), "{streamed}");
     }
 
     #[test]

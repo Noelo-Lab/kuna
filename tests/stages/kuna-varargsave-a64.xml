@@ -79,8 +79,10 @@
     fold no longer writes. The op defines the 32 bytes of the object, so the
     copy that carries the list to vsink is kept (#3), and the prototype holds
     the named registers the layout proves, so a recompiled va_start rebuilds the
-    offsets. The count bounds it to report, scaled and tagged: no refused control and
-    not the option-off report prints one. The cast pins the compiling form:
+    offsets. It is an aggregate count of four across the output, with twosink among
+    the four (report, scaled and tagged are the others); it does not say which
+    function printed which. No refused control and not the option-off report
+    prints one. The cast pins the compiling form:
     va_start takes a va_list, which the object's own printed type is not.
     A va_list handed to a callee that reads it (report to vsink) is still folded
     on purpose: the `...` stands for what va_start saved, as on System V. The
@@ -105,6 +107,25 @@
     to a helper that reads the slot below it (#21, x7 is a parameter again). gcc
     stores the top with an `stp`, so the register the helper gets is a copy and
     not the stored value, and it is refused for that reason too.
+    #23-#31 cover what the second review found. Each of the first six is a
+    function whose matched prologue the fold must refuse, and each prints
+    without `...` and keeps all eight parameters (a7 is the last), as the other
+    controls do. overlapwrite and readat24 (hand-assembled from report's gcc
+    code, in a separate chunk at 0x101000 beside the gcc 14.2 -O2
+    -fno-inline -fno-stack-protector functions below; calls to vsink and peek
+    resolved at link) put a one-byte store at ap+25, or a load of the word at
+    ap+24, between the first and the last of the five field stores, where the
+    rewrite moves them (#23, #24); unresolvedwrite stores through the stack
+    pointer plus a register there (#25). ninth names nine double parameters and
+    an int, so __stack is the entry stack pointer plus 8 and the prototype would
+    not account for the named stack argument (#26). store99 overwrites the saved
+    x2 slot at the entry stack pointer minus 48 with 99 after a call (#27).
+    rawtop3 reloads __gr_top, stores the value into a volatile and passes the
+    same register to peek, which reads below it (#28). A function named
+    va_start is refused with a stated reason, since the export would include
+    <stdarg.h> beside it (#29). lockedrep has the bytes of report and a locked
+    fixed-arity prototype (`map prototype`): the fold keeps the stores and does
+    not print va_start (#30, #30b, with its reason in #31).
     A top held in a general argument register at a call (libtiff's x3 holding
     __vr_top above the list in x2) is exempt only where the call is direct and
     its callee's recovered prototype is arity-sound with no parameter at that
@@ -170,6 +191,35 @@ ea1300f9e9230529e08703ade28f04ade49705ade69f06ade18b0fa9e1430091
 e39310a9e59b11a9e79700f9e9ffff97e06b40b9e12b40f98000f837200040f9
 fd7bd3a8c0035fd61f1c00318affff54e12f40f921c0208b200040f9fd7bd3a8
 c0035fd6
+</bytechunk>
+<bytechunk space="ram" offset="0x101000">
+fd7bb7a9e9068012fd030091ea630291e8430191ea1b00f9ea430291ea1f00f9
+e82300f908000090e97f0929fe0fc03de18b05a9e2430091ff13c03d01810d91
+e39306a9feff00ade59b07a9e74700f920fcff97fd7bc9a8c0035fd61f2003d5
+fd7baea9e9058012e80f8012fd030091eac30391f35301a9f4430191eb830491
+f55b02a9f3c30091f503002aeb2f05a9f60301aaea3300f9e9230d29e01f803d
+9e7e40ade10b04ade31305adfeff01ade51b06ade73b803de20f0fa9e20313aa
+e41710a9e61f11a902fcff97630c80d29e7e40ade203002ae10316aaf403022a
+e003152ae20313aafeff01ade37b00f9f8fbff97f55b42a98002000bf35341a9
+fd7bd2a8c0035fd6fd7bada9ea068012e90f8012fd030091ebc30491e8c30391
+eb2f05a9e83300f908000090ea270d29f30b00f9feff42ade08703ade28f04ad
+fe7f01ade49705ade69f06ade18b0fa9e283009101810d91e39310a9e59b11a9
+e79700f9dbfbff97f303002ae02f40f9e02700f9dffcff9700c0338bf30b40f9
+fd7bd3a8c0035fd6fd7bb0a9e9058012e80f8012fd030091ea430391eb030491
+eb2f03a9ea2300f9e9230929e08702adfeff41ade28f03ade49704adfeff00ad
+e69f05ade20f0da9e2430091e4170ea9e61f0fa9bffbff97fd7bd0a8c0035fd6
+fd7bb0a9e9058012e80f8012fd030091ea430391eb030491eb2f03a9ea2300f9
+e9230929e08702adfeff41ade28f03ade49704adfeff00ade69f05ade20f0da9
+e2430091e4170ea9e61f0fa9a9fbff97fd7bd0a8c0035fd61f2003d51f2003d5
+fd7bb0a9e9058012e80f8012fd030091ea430391eb030491eb2f03a9ea2300f9
+ff270139e9230929e08702adfeff41ade28f03ade49704adfeff00ade69f05ad
+e20f0da9e2430091e4170ea9e61f0fa990fbff97fd7bd0a8c0035fd61f2003d5
+fd7bb0a9e9058012e80f8012fd030091ea430391eb030491eb2f03a9ea2300f9
+e04b40b9e9230929e08702adfeff41ade28f03ade49704adfeff00ade69f05ad
+e20f0da9e2430091e4170ea9e61f0fa978fbff97fd7bd0a8c0035fd61f2003d5
+fd7bb0a9e9058012e80f8012fd030091ea430391eb030491eb2f03a9ea2300f9
+ff6b2c38e9230929e08702adfeff41ade28f03ade49704adfeff00ade69f05ad
+e20f0da9e2430091e4170ea9e61f0fa960fbff97fd7bd0a8c0035fd61f2003d5
 </bytechunk>
 <bytechunk space="ram" offset="0x7cc">
 fd7bb0a9ea058012e90f8012fd030091e8030491e1430391e82303a9e8430091
@@ -266,6 +316,14 @@ fd7bbfa9020080d2010080d2fd030091000080d200000094020080d2010080d2
 <symbol space="ram" offset="0x1009a0" name="leftindirect"/>
 <symbol space="ram" offset="0x100a20" name="leftreads"/>
 <symbol space="ram" offset="0x100aa0" name="leftvariadic"/>
+<symbol space="ram" offset="0x101000" name="ninth"/>
+<symbol space="ram" offset="0x101060" name="store99"/>
+<symbol space="ram" offset="0x101108" name="rawtop3"/>
+<symbol space="ram" offset="0x101188" name="va_start"/>
+<symbol space="ram" offset="0x1011e0" name="lockedrep"/>
+<symbol space="ram" offset="0x101240" name="overlapwrite"/>
+<symbol space="ram" offset="0x1012a0" name="readat24"/>
+<symbol space="ram" offset="0x101300" name="unresolvedwrite"/>
 </binaryimage>
 <script>
   <com>lo fu report</com>
@@ -328,6 +386,31 @@ fd7bbfa9020080d2010080d2fd030091000080d200000094020080d2010080d2
   <com>lo fu leftvariadic</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu overlapwrite</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu readat24</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu unresolvedwrite</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu ninth</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu store99</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu rawtop3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu va_start</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map prototype lockedrep int lockedrep(int tag,char *fmt);</com>
+  <com>lo fu lockedrep</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>option varargsave off</com>
   <com>lo fu report</com>
   <com>decompile</com>
@@ -335,9 +418,9 @@ fd7bbfa9020080d2010080d2fd030091000080d200000094020080d2010080d2
 </script>
 <stringmatch name="varargsave-a64 #1: report is variadic after its two named parameters" min="1" max="1">report\([^,()]*a0,[^,()]*a1,\.\.\.\)</stringmatch>
 <stringmatch name="varargsave-a64 #15: report, scaled, tagged and twosink start their va_list with va_start after their last named parameter, no other function does" min="4" max="4">va_start\(\*\(va_list \*\)[^,]+,a1\);</stringmatch>
-<stringmatch name="varargsave-a64 #2: scaled keeps its named double, the vector save starts at q1" min="1" max="1">scaled\([^,()]*a0,[^,()]*a1,\.\.\.\)</stringmatch>
+<stringmatch name="varargsave-a64 #2: scaled keeps its named double, the vector save starts at q1" min="1" max="1">scaled\(float8 a0,[^,()]*a1,\.\.\.\)</stringmatch>
 <stringmatch name="varargsave-a64 #3: report and scaled pass their named parameters and their 32-byte va_list copy on" min="2" max="2">vsink\([^,]*a0,a1,v[0-9]+\);</stringmatch>
-<stringmatch name="varargsave-a64 #3b: with the option off report passes the address of its hand-built va_list" min="1" max="1">vsink\([^,]*a0,a1,&amp;v[0-9]+\);</stringmatch>
+<stringmatch name="varargsave-a64 #3b: with the option off report passes the address of its hand-built va_list (and so do the four refused controls that call vsink with their first two parameters: overlapwrite, unresolvedwrite, store99 and va_start)" min="5" max="5">vsink\([^,]*a0,a1,&amp;v[0-9]+\);</stringmatch>
 <stringmatch name="varargsave-a64 #4: firstd reads its saved q0 slot itself and is not folded" min="1" max="1">firstd\([^.)]*\)</stringmatch>
 <stringmatch name="varargsave-a64 #5: lsum adds __gr_offs to __gr_top itself and is not folded" min="1" max="1">lsum\([^.)]*\)</stringmatch>
 <stringmatch name="varargsave-a64 #6: first0 reloads __gr_top from its va_list and is not folded" min="1" max="1">first0\([^.)]*\)</stringmatch>
@@ -354,6 +437,23 @@ fd7bbfa9020080d2010080d2fd030091000080d200000094020080d2010080d2
 <stringmatch name="varargsave-a64 #18: the va_list object and the copy handed on are each one 32-byte variable (report, scaled, tagged, twosink: three)" min="9" max="9">uint8 v[0-9]+ \[4\];</stringmatch>
 <stringmatch name="varargsave-a64 #19: the copy reads the words va_start wrote, not frame slots nothing writes" min="6" max="6">v[0-9]+\[3\] = v[0-9]+\[3\];</stringmatch>
 <stringmatch name="varargsave-a64 #20: twosink hands both of its calls a decayed 32-byte copy, each refilled from the list or its va_copy" min="2" max="2">sink2\([^,]*,a1,v[0-9]+\);</stringmatch>
+<stringmatch name="varargsave-a64 #20b: twosink's second call gets the temporary after it is refilled from the va_copy, word by word" min="1" max="1">v2\[1\] = v4\[1\];
+v2\[0\] = v4\[0\];
+v2\[2\] = v4\[2\];
+v2\[3\] = v4\[3\];
+return v3 \+ sink2\([^,]*,a1,v2\);</stringmatch>
 <stringmatch name="varargsave-a64 #21: rawtop2 passes the stored __gr_top to a helper that reads below it and is not folded" min="1" max="1">rawtop2\([^.)]*a7\)</stringmatch>
 <stringmatch name="varargsave-a64 #22: with no recovered callee prototype (one function per image here), a stale top above the list is unproven and leftdirect, leftindirect, leftreads and leftvariadic are not folded" min="4" max="4">left(direct|indirect|reads|variadic)\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #23: overlapwrite stores into the list between its field stores and is not folded" min="1" max="1">overlapwrite\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #24: readat24 reads the list's word at ap+24 between its field stores and is not folded" min="1" max="1">readat24\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #25: unresolvedwrite stores through the stack pointer plus a register between its field stores and is not folded" min="1" max="1">unresolvedwrite\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #26: ninth's __stack is above the entry stack pointer (a named stack argument) and it is not folded" min="1" max="1">ninth\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #27: store99 overwrites its saved x2 slot with a constant and is not folded" min="1" max="1">store99\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #28: rawtop3 passes a reloaded, also stored __gr_top to a helper that reads below it and is not folded" min="1" max="1">rawtop3\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #29: a function named va_start is not folded, since the export would include stdarg.h beside it" min="1" max="1">va_start\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #29b: the refusal names the reason" min="1" max="1">Did not fold the va_start register saves: the function is named `va_start`, which &lt;stdarg.h&gt; defines</stringmatch>
+<stringmatch name="varargsave-a64 #30: lockedrep's locked fixed-arity prototype keeps the field stores" min="1" max="1">v4 = v1;
+v5 = 0xffffff80ffffffd0;</stringmatch>
+<stringmatch name="varargsave-a64 #30b: lockedrep keeps the locked fixed-arity signature" min="1" max="1">lockedrep\(int4 tag,char \*fmt\)</stringmatch>
+<stringmatch name="varargsave-a64 #31: the locked prototype is the stated reason" min="1" max="1">Did not fold the va_start register saves: its prototype is locked without `\.\.\.`</stringmatch>
 </decompilertest>

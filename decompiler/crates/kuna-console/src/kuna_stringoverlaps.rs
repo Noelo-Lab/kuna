@@ -121,10 +121,12 @@ fn array_view<'a>(
 pub struct GlobalAliasNames {
     occupied: BTreeSet<String>,
     observed: BTreeSet<(u64, String)>,
+    stdarg: bool,
 }
 
 impl GlobalAliasNames {
     pub fn observe(&mut self, result: &crate::project::FuncResult) {
+        self.stdarg |= result.code.as_deref().is_some_and(|code| code.contains("(va_list *)"));
         if result.code.is_some() {
             self.observed
                 .insert((result.byte_address, result.name.clone()));
@@ -178,6 +180,11 @@ impl GlobalAliasNames {
                     .observed
                     .contains(&(result.byte_address, result.name.clone()))
         })
+    }
+
+    /// Whether an observed body holds a folded `va_start`, which names `va_list`.
+    pub(crate) fn stdarg(&self) -> bool {
+        self.stdarg
     }
 
     pub(crate) fn occupied(&self) -> &BTreeSet<String> {
