@@ -55,6 +55,8 @@ pub struct PendingCallFixup {
     pub pass_through: Option<crate::p4_calls::kuna_passthrough::PendingPassThrough>,
     /// The callee-read extension candidate (`calleereadarg`).
     pub read_arg: Option<crate::p4_calls::kuna_calleereadarg::PendingReadArg>,
+    /// The tested-argument extension candidate (`importtestedarg`).
+    pub import_arg: Option<crate::p4_calls::kuna_importtestedarg::PendingImportArg>,
 }
 
 /// C++ `FuncCallSpecs::checkInputTrialUse` (`fspec.cc:5592`).
@@ -137,7 +139,8 @@ pub fn check_input_trial_use(
                 v.get_space().clone(),
                 v.get_offset(),
                 v.get_size(),
-                v.is_input(),
+                // (kuna `gostringargs`) a word of the function's own joined string input reads as that input
+                v.is_input() || crate::p3_dataflow::kuna_gostringpiece::own_string_word(data, vn).is_some(),
             )
         };
         let is_spacebase = vn_space.get_type() == spacetype::IPTR_SPACEBASE;
@@ -193,7 +196,14 @@ pub fn check_input_trial_use(
                     realistic,
                     solid,
                 );
-                if realistic || solid {
+                if (realistic || solid)
+                    && crate::p4_calls::kuna_varargstale::is_tail_trial(data, idx, trial_start)
+                    && crate::p4_calls::kuna_varargstale::stale(data, vn)
+                {
+                    // (kuna) `varargstale`: an earlier call's argument left in a
+                    // variadic call's tail slot is not this call's.
+                    data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_no_use();
+                } else if realistic || solid {
                     // Clone the trial across `ancestor_op_use` (it needs `&mut
                     // data`, and its walk reads the populated qlst); write the
                     // mutated trial back afterward.
@@ -552,6 +562,9 @@ pub fn build_input_from_trials(
     // (kuna) `calleearityfwd` / `calleearitylive`: capture the retry candidate
     // while the trials and the CALL's pre-rewrite inputs are both still there.
     let read_arg = crate::p4_calls::kuna_calleereadarg::capture(fc, data);
+    // (kuna `importtestedarg`) And the register an undeclared import takes that
+    // the caller also tests.
+    let import_arg = crate::p4_calls::kuna_importtestedarg::capture(fc, data);
     // (kuna `swiftcall`) A call passing only a Swift `self` is, for the
     // callee-body rule, one that recovered nothing.
     let only_self = newparam.len() == 2 && {
@@ -567,6 +580,7 @@ pub fn build_input_from_trials(
             body: crate::p4_calls::kuna_calleearitybody::capture_lone_call(fc, data),
             pass_through,
             read_arg,
+            import_arg,
         }
     } else if only_self {
         PendingCallFixup {
@@ -575,6 +589,7 @@ pub fn build_input_from_trials(
             body: crate::p4_calls::kuna_calleearitybody::capture_lone_call(fc, data),
             pass_through,
             read_arg,
+            import_arg,
         }
     } else {
         PendingCallFixup {
@@ -583,8 +598,10 @@ pub fn build_input_from_trials(
             body: None,
             pass_through,
             read_arg,
+            import_arg,
         }
     };
+    crate::p4_calls::kuna_importtestedarg::note_offered(data, op);
     let _ = data.op_set_all_input(op, &newparam);
     // (kuna) `calleearity`: remember WHERE each recovered argument lived before
     // the trials are dropped -- `newparam` holds values, not locations.

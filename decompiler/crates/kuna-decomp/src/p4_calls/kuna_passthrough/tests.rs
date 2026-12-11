@@ -485,3 +485,18 @@ fn a_settled_list_is_extended_past_a_float_gap_only_in_order() {
     let got = extension_past_gaps(&regs(&sp, &[RDI]), &stated, &regs(&sp, &[XMM0, RSI]), |k| files[k], |_| true);
     assert_eq!(got, vec![1], "xmm0 cannot follow a settled rdi; rsi still can");
 }
+
+#[test]
+fn a_register_the_body_only_stores_in_a_pair_ends_its_run() {
+    // gcc's AArch64 variadic save: x0 read, `stp x1, x2` .. `stp x5, x6`, then `str x7`.
+    let sp = reg_space();
+    let x: Vec<(Address, int4)> = (0..8).map(|i| (Address::new(Rc::clone(&sp), 0x4000 + 8 * i), 8)).collect();
+    let mut dead = facts((0..8).map(|i| (REG, 0x4000 + 8 * i, 8)).collect());
+    assert!(taken_run(&dead, None, &x, false).is_empty(), "a run of the whole file is no list");
+    for i in 1..7 {
+        dead = dead.with_paired_byte(0x4000 + 8 * i);
+    }
+    dead = dead.with_stored_byte(0x4000 + 56);
+    assert_eq!(taken_run(&dead, None, &x, false), x[..1].to_vec());
+    assert!(dead.reads_low_byte(&x[1].0, 8, false, true), "a pair is still a read to every other reader");
+}

@@ -53,5 +53,5 @@ afbf001c0c100066240400033c0400418ca500008fbf001c27bd002003e00008ac85028027bdffe0
 <stringmatch name="CALLEERETPRESERVES-MIPSBE #1: $v1 is never a pointer local nothing assigns" min="0" max="0">^  unsigned int \*v1; // v1$</stringmatch>
 <stringmatch name="CALLEERETPRESERVES-MIPSBE #2: the callers never lose the parameter" min="0" max="0">^void after(store2|branch)\(void\)$</stringmatch>
 <stringmatch name="CALLEERETPRESERVES-MIPSBE #3: the store reads p" min="3" max="3">dat_410280 = \*a0;</stringmatch>
-<stringmatch name="CALLEERETPRESERVES-MIPSBE #4: the callers take p" min="2" max="2">^void after(store2|branch)\(unsigned int \*a0\)$</stringmatch>
+<stringmatch name="CALLEERETPRESERVES-MIPSBE #4: the callers take p" min="2" max="2">^int4 after(store2|branch)\(unsigned int \*a0\)$</stringmatch>
 </decompilertest>

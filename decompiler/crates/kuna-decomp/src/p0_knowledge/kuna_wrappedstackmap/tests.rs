@@ -1,5 +1,5 @@
 use super::*;
-use crate::p0_knowledge::kuna_wrappedstackmap::{is_wrapped_join, pieces};
+use crate::p0_knowledge::kuna_wrappedstackmap::{is_wrapped_address, is_wrapped_join, pieces};
 use kuna_base::marshal::{Decoder, IdRegistry, XmlDecode, XmlEncode};
 use kuna_base::space::{
     addrspace_flags, spacetype, AddrSpace, AddrSpaceManager, ConstantSpace, JoinSpace,
@@ -410,5 +410,49 @@ fn nonstack_and_word_addressed_wraps_keep_the_existing_rejection() {
         let addr = Address::new(Rc::clone(&stack), stack.get_highest() - 3);
         assert_eq!(pieces(&addr, 8).is_some(), word == 1);
         assert!(pieces(&Address::new(stack, 0x100), 8).is_none());
+    }
+}
+
+/// A dynamic (hash-mapped) local has no storage address: its SymbolEntry
+/// address is the invalid sentinel, whose space must not be dereferenced.
+/// Ghidra sends such locals for any function whose `unique` temporaries the
+/// user renamed; encoding the result used to panic in `is_join()`.
+#[test]
+fn dynamic_entries_are_not_wrapped_and_encode_beside_a_wrapped_map() {
+    assert!(!is_wrapped_address(&Address::new_invalid()));
+    for with_wrapped in [false, true] {
+        let (manage, stack) = manager(false);
+        let (mut db, local) = local_db();
+        let wrapped_id = with_wrapped.then(|| {
+            let wrapped = joined(&manage, &stack, 16);
+            let (sym, _) = db
+                .add_symbol_mapped(
+                    local,
+                    "wrapped",
+                    Rc::new(Datatype::new(72, type_metatype::TYPE_STRUCT)),
+                    &wrapped,
+                    &Address::new_invalid(),
+                )
+                .unwrap();
+            db.symbol(sym).get_id()
+        });
+        let dynamic = db
+            .add_dynamic_symbol(
+                local,
+                "renamed_temp",
+                Rc::new(Datatype::new(4, type_metatype::TYPE_UNKNOWN)),
+                &Address::new_invalid(),
+                0x5fc299a12f,
+            )
+            .unwrap();
+        assert!(db.entry(local, db.symbol(dynamic).mapentry[0]).is_dynamic());
+        let expected: Vec<_> = wrapped_id.map(|id| (id, 72)).into_iter().collect();
+        assert_eq!(db.wrapped_stack_wire_specs(local), expected);
+        let mut xml = Vec::new();
+        db.encode_scope_with_storage(local, &[], &BTreeMap::new(), &mut XmlEncode::new(&mut xml))
+            .unwrap();
+        let text = String::from_utf8(xml).unwrap();
+        assert!(text.contains("renamed_temp"), "{text}");
+        assert!(text.contains("<hash"), "{text}");
     }
 }

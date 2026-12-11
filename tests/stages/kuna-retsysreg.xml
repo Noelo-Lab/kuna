@@ -50,8 +50,9 @@
 
     The fix: a second return register whose value is handed to a system
     register is not returned.  comp, compm, raise_bp and lock_prim return
-    the 32-bit value; keepc and keepc_t return nothing, as a bare
-    bl g; pop {r11,pc} does until a caller reads the result.  callhi (the
+    the 32-bit value; keepc and keepc_t return g's result alone, which g's
+    own body states (a single-function run decompiles a callee whose result
+    it hands back first, kuna_passthrough.rs).  callhi (the
     high word of g64's own result) and mcrr_ret (both words written to one
     64-bit register) keep the pair, and so do pk, pk_t, cln, inv and pli: a
     preload or a cache op takes an address, which the high word can be, and
@@ -150,7 +151,7 @@
 <stringmatch name="RETSYSREG #7: comp and raise_bp never return the pair" min="0" max="0">return CONCAT44\((0x3000000,a0 \* 3|0x50,v1)\);</stringmatch>
 <stringmatch name="RETSYSREG #2: a value computed in r0 is returned alone" min="2" max="2">(int4|int) (comp|compm)\((int4|int) a0\)</stringmatch>
 <stringmatch name="RETSYSREG #3: the old BASEPRI and PRIMASK are returned alone" min="2" max="2">(uint4|unsigned int) (raise_bp|lock_prim)\(void\)</stringmatch>
-<stringmatch name="RETSYSREG #4: a call's untouched result beside an fpscr write is not returned" min="2" max="2">void (keepc|keepc_t)\(void\)</stringmatch>
+<stringmatch name="RETSYSREG #4: a call's untouched result beside an fpscr write is returned alone" min="2" max="2">(int4|int) (keepc|keepc_t)\(void\)</stringmatch>
 <stringmatch name="RETSYSREG #5: the high word of a call's own result keeps the pair" min="1" max="1">return g64\(\) \| 0xff00000000;</stringmatch>
 <stringmatch name="RETSYSREG #6: both words written to one 64-bit register keep the pair" min="1" max="1">(uint8|unsigned long long) mcrr_ret\(</stringmatch>
 <stringmatch name="RETSYSREG #8: a preload or cache op on the high word keeps the pair" min="5" max="5">(uint8|unsigned long long) (pk|pk_t|cln|inv|pli)\(</stringmatch>

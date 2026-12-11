@@ -27,6 +27,7 @@ pub mod kuna_calleestackargs; // (kuna `calleeargs`) the stack-argument bytes an
 pub mod kuna_calleepurge; // (kuna) an x86-32 callee's stack purge read off its RET
 pub mod kuna_stackcookie; // (kuna) the frame cookie MSVC stores on the stack is no argument
 pub mod kuna_slotargs; // (kuna) a call through an import slot takes the declared parameters its caller's writes back
+pub mod kuna_varargstale; // (kuna) a variadic call's tail slot is an argument only when written for that call
 pub mod kuna_slotdeindirect; // (kuna) a call through a register loaded from an import slot takes the import's declaration on de-indirection
 pub mod kuna_declaredpop; // (kuna) a declared pop on a call through a pointer is the solver's equation, not an early INT_ADD
 pub mod kuna_calleeprotostack; // (kuna) a declared callee's prototype states its stack contract
@@ -56,6 +57,7 @@ pub mod kuna_spillargtrial;
 pub mod kuna_stackaddrargtrial;
 pub mod kuna_calleefilledarg; // (kuna) a register the callee loads itself is no slot, and no evidence about the slots after it
 pub mod kuna_copiedconst; // (kuna) a constant an undeclared import takes in two argument registers
+pub mod kuna_importtestedarg; // (kuna) an argument an undeclared import takes that the caller also tests
 pub mod kuna_zeroidiomuse; // (kuna) a self-cancelling `xor r,r` is not a competing use of the value it eats
 pub mod kuna_varargstackargs; // (kuna) the variadic call's stack tail is its own fillinMap section
 pub mod kuna_argclobber; // (kuna) drop a trailing register argument a previous call's clobber put there

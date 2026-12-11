@@ -1163,7 +1163,16 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
         return Err("--base requires --raw-image".into());
     }
 
-    if json || apply_rust_signatures.is_some() {
+    // (kuna `calleereginputs custom`, `usercall`) The decision reads the call
+    // graph the in-process driver holds, so the text surface takes it too, on
+    // an image the value can act on.
+    let custom = options
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "calleereginputs")
+        .and_then(|(_, value)| decompile_all::custom_value(value))
+        .filter(|_| decompile_all::custom_may_apply(&binary, slice.as_deref(), bfd_target.as_deref()));
+    if json || apply_rust_signatures.is_some() || custom.is_some() {
         if !json && record_flag.is_some() {
             return Err("--omit and --no-vars require --json".into());
         }
@@ -1177,7 +1186,12 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
             ("--decomp-dbg", decomp_dbg.is_some()),
         ] {
             if requested {
-                let request = if apply_rust_signatures.is_some() { "--apply-rust-signatures" } else { "--json" };
+                let request = match custom {
+                    _ if apply_rust_signatures.is_some() => "--apply-rust-signatures".to_string(),
+                    _ if json => "--json".to_string(),
+                    Some(value) => format!("--option calleereginputs {value}"),
+                    None => "--json".to_string(),
+                };
                 return Err(format!("{flag} is not supported with {request}"));
             }
         }
@@ -1477,7 +1491,7 @@ fn decompile_one(
         return Err((message, declared));
     }
 
-    let funcs = decompile_all::decompile_entries(&mut prog, args, targets, false, true);
+    let funcs = decompile_all::decompile_selected(&mut prog, args, targets, false, true);
     let assertions = prog.assertion_outcomes();
     let mut failure = funcs.iter().find_map(|f| {
         f.error.as_ref().map(|reason| {

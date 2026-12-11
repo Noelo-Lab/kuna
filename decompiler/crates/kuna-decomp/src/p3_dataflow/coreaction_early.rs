@@ -406,6 +406,7 @@ impl Action for ActionHeritage {
         // first heritage (`kuna_repframecopy.rs`).
         crate::p3_dataflow::kuna_repframecopy::expand_all(data);
         crate::kuna_unoptimized::detect(data);
+        crate::kuna_framealign::record(data);
         crate::p8_structure::kuna_o0returns::record(data);
         crate::p8_structure::kuna_o0select::record(data);
         crate::p2_lift::kuna_o0switch::record(data);

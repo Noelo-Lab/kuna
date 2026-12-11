@@ -681,14 +681,26 @@ pub(super) const LIBC_EXT: &[(&str, Sig)] = &[
 const BOUNDS_CHECKED: &[&str] =
     &["memcpy_s", "memmove_s", "memset_s", "sprintf_s", "strcat_s", "strcpy_s", "strncat_s", "strncpy_s"];
 
-/// (kuna `armfloatreturn`) The C99 `<math.h>` functions (and glibc's `sincos`)
-/// a hard-float ARM image imports, laid out by the widened VFP model once the
-/// option applies: a `double` in `d0`, a `float` in `s0`, `long` 4 bytes. Seeded
-/// on ARM only, into [`AnalysisOutput::arm_float_prototypes`], so a caller reads
-/// `log`'s `double` on its first decompile instead of after the return-recovery
-/// redo of the PLT stub and of every reader. `double *` slots are `void *`, as
-/// in `modf`.
-pub(super) const LIBM_VFP: &[(&str, Sig)] = &[
+/// `double difftime(time_t, time_t)`. The `difftime` symbol takes a pointer-width
+/// `time_t`: glibc's `_TIME_BITS=64` and musl's time64 headers redirect a 64-bit
+/// `time_t` on a 32-bit target to `__difftime64`, and msvcrt's `time_t` is 8 bytes
+/// on 64-bit Windows and 4 on 32-bit (UCRT exports only `_difftime32`/`64`).
+/// Seeded with [`LIBM`] on x86 and AArch64 only: parked on hard-float ARM, a
+/// caller that compares the result and returns the verdict in `r0` (findutils'
+/// `pred_anewer`) is recovered as `void`, as one comparing a parked `strtod` is.
+const DIFFTIME: (&str, Sig) = ("difftime", Sig { ret: Ty::Double, params: &[Ty::Long, Ty::Long], vararg: -1 });
+
+/// The C99 `<math.h>` functions (and glibc's `sincos`), each checked against
+/// `gcc -aux-info` over glibc's `<math.h>`; `double *` slots are `void *`, as in
+/// `modf`. Seeded with the float rows of [`LIBC_EXT`]: on x86 and AArch64 at
+/// load, where the default model returns a `double` whole (`xmm0`, `ST0`, `d0`)
+/// and a `float` in the same register; on ARM into
+/// [`AnalysisOutput::arm_float_prototypes`], for `armfloatreturn` to park on a
+/// hard-float image. Without a row the PLT stub reads nothing, so every call
+/// printed `fmod()` and the stub `double fmod(void)`. On an LLP64 image (64-bit
+/// PE or COFF) `long` is 4 bytes, so the rows returning one (`lrint`, `lround`)
+/// are left out there ([`libm_rows`]).
+pub(super) const LIBM: &[(&str, Sig)] = &[
     ("acos", Sig { ret: Ty::Double, params: &[Ty::Double], vararg: -1 }),
     ("acosf", Sig { ret: Ty::Float, params: &[Ty::Float], vararg: -1 }),
     ("acosh", Sig { ret: Ty::Double, params: &[Ty::Double], vararg: -1 }),
@@ -825,6 +837,12 @@ impl AnalysisPass for LibcSigsPass {
         seed_named_prototypes(&mut out, &imported, &complex, types, word_size, super::L);
         seed_resolved_prototypes(&mut out, &resolved, &complex, types, word_size, super::L);
         let arm = ctx.arch.archid.starts_with("ARM:");
+        let libm = libm_rows(ctx.file);
+        if !arm && kuna_typedcallabi::returns_doubles_whole(ctx.arch) {
+            let rows: Vec<_> = libm.iter().copied().chain([DIFFTIME]).collect();
+            seed_named_prototypes(&mut out, &imported, &rows, types, word_size, super::L);
+            seed_resolved_prototypes(&mut out, &resolved, &rows, types, word_size, super::L);
+        }
         if arm || !kuna_typedcallabi::returns_doubles_whole(ctx.arch) {
             let (float, kept): (Vec<_>, Vec<_>) =
                 std::mem::take(&mut out.prototypes).into_iter().partition(kuna_typedcallabi::declares_a_float);
@@ -834,16 +852,26 @@ impl AnalysisPass for LibcSigsPass {
                 .partition(|(_, p)| kuna_typedcallabi::declares_a_float(p));
             out.prototypes_at = kept_at;
             if arm {
-                let mut libm = AnalysisOutput::default();
-                seed_named_prototypes(&mut libm, &imported, LIBM_VFP, types, word_size, super::L);
-                seed_resolved_prototypes(&mut libm, &resolved, LIBM_VFP, types, word_size, super::L);
-                let float = float.into_iter().chain(libm.prototypes).map(|p| (None, p));
-                let float_at = float_at.into_iter().chain(libm.prototypes_at).map(|(at, p)| (Some(at), p));
+                let mut parked = AnalysisOutput::default();
+                seed_named_prototypes(&mut parked, &imported, &libm, types, word_size, super::L);
+                seed_resolved_prototypes(&mut parked, &resolved, &libm, types, word_size, super::L);
+                let float = float.into_iter().chain(parked.prototypes).map(|p| (None, p));
+                let float_at = float_at.into_iter().chain(parked.prototypes_at).map(|(at, p)| (Some(at), p));
                 out.arm_float_prototypes.extend(float.chain(float_at));
             }
         }
         out
     }
+}
+
+/// The [`LIBM`] rows `file` can take: all of them, except on an LLP64 image
+/// (64-bit PE or COFF), where `long` is 4 bytes and [`Ty::Long`] the pointer's 8.
+fn libm_rows(file: &object::File) -> Vec<(&'static str, Sig)> {
+    let llp64 = matches!(file.format(), object::BinaryFormat::Pe | object::BinaryFormat::Coff) && file.is_64();
+    LIBM.iter()
+        .filter(|(_, sig)| !(llp64 && std::iter::once(&sig.ret).chain(sig.params).any(|t| matches!(t, Ty::Long))))
+        .copied()
+        .collect()
 }
 
 #[cfg(test)]
@@ -853,11 +881,30 @@ mod tests {
 
     #[test]
     fn libm_table_is_disjoint_and_declares_a_float() {
-        for (name, sig) in LIBM_VFP {
+        for (name, sig) in LIBM {
             assert!(!super::super::LIBC.iter().chain(LIBC_EXT).any(|(n, _)| n == name), "{name}");
             assert!(matches!(sig.ret, Ty::Float | Ty::Double) || sig.params.iter().any(|p| matches!(p, Ty::Float | Ty::Double)), "{name}");
         }
-        assert!(LIBM_VFP.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(LIBM.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(!super::super::LIBC.iter().chain(LIBC_EXT).chain(LIBM).any(|(n, _)| *n == DIFFTIME.0));
+    }
+
+    #[test]
+    fn an_llp64_image_takes_no_libm_row_returning_long() {
+        let rows = |name: &str| {
+            let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+            let bytes = std::fs::read(path).unwrap();
+            let file = object::File::parse(bytes.as_slice()).unwrap();
+            libm_rows(&file).iter().map(|(n, _)| *n).collect::<Vec<_>>()
+        };
+        let pe64 = rows("crtmain_x86_64.exe");
+        assert!(pe64.contains(&"fmod") && pe64.contains(&"frexp"), "{pe64:?}");
+        for long in ["lrint", "lrintf", "lround", "lroundf"] {
+            assert!(!pe64.contains(&long), "{long}");
+        }
+        for name in ["ftolsig_pe_i386.exe", "libmprotos_x64.so", "libmprotos_i386.so"] {
+            assert_eq!(rows(name).len(), LIBM.len(), "{name}");
+        }
     }
 
     #[test]

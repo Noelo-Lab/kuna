@@ -180,9 +180,9 @@ define pcodeop vpavgw_avx2 ;
 
 # PBLENDVB 4-234 PAGE 1354 LINE 70300
 define pcodeop vpblendvb_avx2 ;
-:VPBLENDVB YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x4C; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; Ymm_imm8_7_4
+:VPBLENDVB YmmReg1, vexVVVV_YmmReg, YmmReg2_m256, YmmIs4 is $(VEX_NDS) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F3A) & $(VEX_W0) & vexVVVV_YmmReg; byte=0x4C; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256; YmmIs4
 {
-	local tmp:32 = vpblendvb_avx2( vexVVVV_YmmReg, YmmReg2_m256, Ymm_imm8_7_4 );
+	local tmp:32 = vpblendvb_avx2( vexVVVV_YmmReg, YmmReg2_m256, YmmIs4 );
 	ZmmReg1 = zext(tmp);
 }
 

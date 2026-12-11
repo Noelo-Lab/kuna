@@ -107,3 +107,42 @@ int main(int argc, char **argv) {{
     }
     std::fs::remove_dir_all(project).unwrap();
 }
+
+/// A namespaced C++ object keeps its symbol-table spelling in a project: the
+/// one name its header can declare it under. Serial and sharded runs agree.
+#[test]
+fn namespaced_data_keeps_its_linkage_name_in_a_project() {
+    let binary = common::repo_root().join("tests/fixtures/data-symbol-names/names-cxx");
+    for jobs in ["1", "2"] {
+        let project = common::scratch_file("project-linkage-names", "project");
+        let (out, err, status) = common::run_kuna(&[
+            "decompile-project",
+            binary.to_str().unwrap(),
+            "--jobs",
+            jobs,
+            "-o",
+            project.to_str().unwrap(),
+        ]);
+        assert_eq!(status, 0, "{out}\n{err}");
+        let header = std::fs::read_to_string(project.join("names-cxx.h")).unwrap();
+        let body = std::fs::read_to_string(project.join("names-cxx.c")).unwrap();
+        for name in [
+            "_ZN2ns7counterE",
+            "_ZN2ns3Foo4svalE",
+            "_ZN12_GLOBAL__N_16hiddenE",
+            "_ZZ10get_staticiE7guarded",
+            "_ZGVZ10get_staticiE7guarded",
+        ] {
+            let declared = format!(" {name};");
+            assert!(
+                header.lines().any(|line| line.starts_with("extern ") && line.ends_with(&declared)),
+                "--jobs {jobs}: {name} undeclared\n{header}"
+            );
+            assert!(body.contains(name), "--jobs {jobs}: {name} unused\n{body}");
+        }
+        for qualified in ["ns::counter", "Foo::sval", "anonymous_namespace::", "get_static::"] {
+            assert!(!body.contains(qualified), "--jobs {jobs}: {qualified}\n{body}");
+        }
+        std::fs::remove_dir_all(project).unwrap();
+    }
+}

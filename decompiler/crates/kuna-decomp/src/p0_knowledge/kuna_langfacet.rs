@@ -52,7 +52,13 @@ pub enum LangFacet {
     GoPairResults { signed: [bool; 2] },
     /// An amd64 Go int result followed by an error's separate table and data words.
     GoIntErrorResults,
+    /// A verified amd64 Go `string` argument: a byte pointer and a signed
+    /// length. Its bytes are arbitrary; nothing implies UTF-8 or a terminator.
+    GoStringArgument,
 }
+
+/// The reserved name of the [`LangFacet::GoStringArgument`] layout.
+pub const GO_STRING_NAME: &str = "__kuna_go_string";
 
 impl LangFacet {
     /// `true` for the facets whose pointed-at bytes are text (a bounded
@@ -84,6 +90,37 @@ impl LangFacet {
             }
         }
         Some(fields.map(|field| std::rc::Rc::clone(&field.field_type)))
+    }
+
+    /// Validate the exact `{str *uint8; len int64}` layout of a string argument.
+    pub fn go_string_fields(&self, ty: &crate::dtype::Datatype) -> Option<[std::rc::Rc<crate::dtype::Datatype>; 2]> {
+        use crate::dtype::{type_metatype, DatatypeKind};
+        if *self != Self::GoStringArgument || ty.get_metatype() != type_metatype::TYPE_STRUCT
+            || ty.get_size() != 16 || ty.get_alignment() != 8 || ty.is_incomplete()
+            || ty.has_bitfields() || ty.num_depend() != 2
+            || !matches!(&ty.kind, DatatypeKind::Struct { bitfield, .. } if bitfield.is_empty())
+            || crate::kuna_typequal::is_volatile(ty)
+        {
+            return None;
+        }
+        let fields = [ty.get_field(0)?, ty.get_field(1)?];
+        for (index, field) in fields.iter().enumerate() {
+            let field_type = &field.field_type;
+            if field.offset != index as i32 * 8 || field.name != ["str", "len"][index]
+                || field_type.get_size() != 8 || field_type.is_incomplete()
+                || crate::kuna_typequal::is_volatile(field_type)
+            {
+                return None;
+            }
+        }
+        let DatatypeKind::Pointer { ptrto, spaceid: None, truncate: None, wordsize: 1 } = &fields[0].field_type.kind else {
+            return None;
+        };
+        (fields[0].field_type.get_metatype() == type_metatype::TYPE_PTR
+            && ptrto.get_metatype() == type_metatype::TYPE_UINT && ptrto.get_size() == 1
+            && !crate::kuna_typequal::is_volatile(ptrto)
+            && fields[1].field_type.get_metatype() == type_metatype::TYPE_INT)
+            .then(|| fields.map(|field| std::rc::Rc::clone(&field.field_type)))
     }
 
     /// Validate the integer and both interface words without conflating typed nil with nil.
@@ -138,6 +175,7 @@ mod tests {
         assert!(!LangFacet::GoIface { eface: true }.is_text());
         assert!(!LangFacet::GoPairResults { signed: [true, false] }.is_text());
         assert!(!LangFacet::GoIntErrorResults.is_text());
+        assert!(!LangFacet::GoStringArgument.is_text());
     }
 
     #[test]
@@ -252,6 +290,77 @@ mod tests {
                     }
                 }
                 assert!(LangFacet::GoIntErrorResults.go_int_error_fields(&carrier).is_none(), "field {index}, mutation {change}");
+            }
+        }
+    }
+
+    fn string_argument() -> crate::dtype::Datatype {
+        use crate::dtype::{type_metatype::*, Datatype, DatatypeKind, TypeField};
+        use std::rc::Rc;
+        let mut pointer = Datatype::new_with_align(8, 8, TYPE_PTR);
+        pointer.kind = DatatypeKind::Pointer {
+            ptrto: Rc::new(Datatype::new_with_align(1, 1, TYPE_UINT)),
+            spaceid: None, truncate: None, wordsize: 1,
+        };
+        let mut string = Datatype::new_with_align(16, 8, TYPE_STRUCT);
+        string.set_struct_fields(vec![
+            TypeField::new(0, 0, "str", Rc::new(pointer)),
+            TypeField::new(1, 8, "len", Rc::new(Datatype::new_with_align(8, 8, TYPE_INT))),
+        ], Vec::new(), 16, 8);
+        string
+    }
+
+    #[test]
+    fn string_argument_metadata_requires_the_exact_header() {
+        use crate::dtype::{flags, type_metatype::*, Datatype, DatatypeKind};
+        use std::rc::Rc;
+        let valid = string_argument();
+        assert!(LangFacet::GoStringArgument.go_string_fields(&valid).is_some());
+        assert!(LangFacet::GoPairResults { signed: [false, true] }.go_string_fields(&valid).is_none());
+        assert!(LangFacet::GoString.go_string_fields(&valid).is_none());
+        assert!(LangFacet::GoStringArgument.go_pair_fields(&valid).is_none());
+        for change in 0..8 {
+            let mut string = string_argument();
+            match change {
+                0 => string.size = 24,
+                1 => string.alignment = 4,
+                2 => string.metatype = TYPE_UNION,
+                3 => string.flags |= flags::type_incomplete,
+                4 => string.flags |= flags::has_bitfields,
+                5 => string.qualifiers = crate::kuna_typequal::VOLATILE,
+                6 => string.kind = DatatypeKind::Base,
+                _ => {
+                    let DatatypeKind::Struct { field, .. } = &mut string.kind else { unreachable!() };
+                    field.pop();
+                }
+            }
+            assert!(LangFacet::GoStringArgument.go_string_fields(&string).is_none(), "mutation {change}");
+        }
+        for index in 0..2 {
+            for change in 0..10 {
+                let mut string = string_argument();
+                let DatatypeKind::Struct { field, .. } = &mut string.kind else { unreachable!() };
+                let member = &mut field[index];
+                let ty = Rc::make_mut(&mut member.field_type);
+                match change {
+                    0 => member.offset = 8 - member.offset,
+                    1 => member.name = ["data", "size"][index].into(),
+                    2 => ty.size = 4,
+                    3 => ty.metatype = if index == 0 { TYPE_INT } else { TYPE_UINT },
+                    4 => ty.flags |= flags::type_incomplete,
+                    5 => ty.qualifiers = crate::kuna_typequal::VOLATILE,
+                    _ if index == 1 => continue,
+                    _ => {
+                        let DatatypeKind::Pointer { ptrto, wordsize, .. } = &mut ty.kind else { unreachable!() };
+                        match change {
+                            6 => *ptrto = Rc::new(Datatype::new_with_align(1, 1, TYPE_INT)),
+                            7 => *ptrto = Rc::new(Datatype::new_with_align(2, 2, TYPE_UINT)),
+                            8 => Rc::make_mut(ptrto).qualifiers = crate::kuna_typequal::VOLATILE,
+                            _ => *wordsize = 2,
+                        }
+                    }
+                }
+                assert!(LangFacet::GoStringArgument.go_string_fields(&string).is_none(), "field {index}, mutation {change}");
             }
         }
     }

@@ -291,7 +291,7 @@ c3
 <stringmatch name="CALLEEREGINPUTS #14: default, drift passes the local to obj_init" min="1" max="1">^  sub_401010\(&amp;[A-Za-z0-9_]+\);</stringmatch>
 <stringmatch name="CALLEEREGINPUTS #15: default, fastcaller passes ECX and EDX" min="1" max="1">= sub_401020\(1,2\);</stringmatch>
 <stringmatch name="CALLEEREGINPUTS #16: no call loses its stack arguments to a register the callee reads" min="0" max="0">sub_401000\(\);|sub_4010e0\(\);|FooBar\(\);|sub_401110\(\);</stringmatch>
-<stringmatch name="CALLEEREGINPUTS #17: both, a callee that sets CX before reading ECX takes no register" min="2" max="2">^  sub_401110\(a0\);</stringmatch>
+<stringmatch name="CALLEEREGINPUTS #17: both, a callee that sets CX before reading ECX takes no register" min="2" max="2">^  return sub_401110\(a0\);</stringmatch>
 <stringmatch name="CALLEEREGINPUTS #18: off, the virtual call gets no receiver" min="1" max="1">\(\*a0 \+ 8\)\)\(5\);</stringmatch>
 <stringmatch name="CALLEEREGINPUTS #19: default, the virtual call gets the object in ECX as this" min="2" max="2">\(\*a0 \+ 8\)\)\(a0,5\);</stringmatch>
 <stringmatch name="CALLEEREGINPUTS #20: the COM call keeps its pushed interface in both passes" min="2" max="2">\(\*a0 \+ 0xc\)\)\(a0,7\);</stringmatch>

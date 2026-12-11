@@ -136,10 +136,12 @@ fn a_comparison_and_its_complement() {
 fn the_option_parses_its_values() {
     use crate::p8_structure::kuna_dedupitetail::OptionDedupIteTail;
     let latch = OptionDedupIteTail.apply("latch").unwrap();
-    assert!(latch.0 && latch.1);
+    assert!(latch.0 && latch.1 && !latch.2);
+    let thread = OptionDedupIteTail.apply("thread").unwrap();
+    assert!(thread.0 && thread.1 && thread.2);
     let on = OptionDedupIteTail.apply("on").unwrap();
-    assert!(on.0 && !on.1);
+    assert!(on.0 && !on.1 && !on.2);
     let off = OptionDedupIteTail.apply("off").unwrap();
-    assert!(!off.0 && !off.1);
+    assert!(!off.0 && !off.1 && !off.2);
     assert!(OptionDedupIteTail.apply("sideways").is_err());
 }

@@ -141,7 +141,7 @@
 <stringmatch name="stackstruct #3: off, clang -O0 splits the memset record into unrelated scalars" min="1" max="1">int2 v4; // ax \| stack - 0x24</stringmatch>
 <stringmatch name="stackstruct #4: partialaccess prints the short field as a typed pointer access" min="1" max="1">if \(\(\(int2 \*\)&amp;v1\)\[2\] != 3\)</stringmatch>
 <stringmatch name="stackstruct #5: partialaccess prints the byte fields as byte accesses" min="1" max="1">report_gcc_o0\(\(uint1\)\(\(char \*\)&amp;v1\)\[6\],\(uint1\)\(\(char \*\)&amp;v1\)\[7\],v5\);</stringmatch>
-<stringmatch name="stackstruct #6: bytes out of a byte array take its byte subscript, and the unknown of their width" min="1" max="1">if \(\*\(unsigned short \*\)&amp;v5\[4\] == 3\)</stringmatch>
+<stringmatch name="stackstruct #6: bytes out of a byte array take its byte subscript, and the unknown of their width" min="1" max="1">if \(\*\(unsigned short \*\)&amp;v5\[4\] [!=]= 3\)</stringmatch>
 <stringmatch name="stackstruct #7: stackstruct declares exactly the four header records, and neither control" min="4" max="4">struct_[0-9]+ v[0-9]+; //</stringmatch>
 <stringmatch name="stackstruct #8: the version test names its member" min="4" max="4">if \(v[0-9]+\.field_0x4 [!=]= 3\)</stringmatch>
 <stringmatch name="stackstruct #9: the byte fields name their members" min="4" max="4">report_[a-z0-9_]+\(\(uint1\)v[0-9]+\.field_0x6,\(uint1\)v[0-9]+\.field_0x7,</stringmatch>
@@ -156,7 +156,9 @@
 <stringmatch name="stackstruct #12: the vector zero store's lanes put the count in the gcc -O2 record" min="1" max="1">if \(v5\.field_0x8\)</stringmatch>
 <stringmatch name="stackstruct #13: memset's byte count puts the data pointer in the clang -O0 record" min="1" max="1">v1\.field_0x10 \+ \(uint8\)v2</stringmatch>
 <stringmatch name="stackstruct #14: one 8-byte word stays a scalar with the options off and on" min="4" max="4">return \(v1 &gt;&gt; 0x20\) \+ \(v1 &amp; 0xffffffff\);</stringmatch>
-<stringmatch name="stackstruct #15: a string built in place stays text, its byte read typed" min="1" max="1">report_gcc_o2\(\(int4\)\(char\)v1,\(int4\)\(\(char \*\)&amp;v1\)\[1\],0\);</stringmatch>
+<stringmatch name="stackstruct #15: a string built in place stays text, its byte read typed" min="1" max="1">v2 = \(int4\)\(\(char \*\)&amp;v1\)\[1\];
+v3 = \(int4\)\(char\)v1;
+return report_gcc_o2\(v3,v2,0\);</stringmatch>
 <stringmatch name="stackstruct #16: partialaccess is a discoverable P9 default" min="1" max="1">"option": "partialaccess", "values": \["on", "off"\], "default": "on", "current": "on", "destructive_as_default": false, "phase": "P9"</stringmatch>
 <stringmatch name="stackstruct #17: stackstruct is a discoverable P6 opt-in" min="1" max="1">"option": "stackstruct", "values": \["on", "off"\], "default": "off", "current": "on", "destructive_as_default": false, "phase": "P6"</stringmatch>
 <stringmatch name="stackstruct #18: a 16-byte zero store into a byte array is a memset of its 16 bytes" min="1" max="1">memset\(&amp;v5,0,0x10\);</stringmatch>

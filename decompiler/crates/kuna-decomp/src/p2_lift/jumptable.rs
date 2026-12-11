@@ -1761,7 +1761,7 @@ pub(crate) fn circlerange_pull_back(
 
     if usenzmask {
         let mut nzrange = CircleRange::new_empty();
-        let nz = fd.vbank().get(res).unwrap().get_nz_mask();
+        let nz = JumpBasic::switch_nz_mask(fd, res);
         let sz = fd.vbank().get(res).unwrap().get_size();
         if !nzrange.set_nz_mask(nz, sz) {
             return Some(res);
@@ -1819,7 +1819,7 @@ impl JumpBasic {
     /// Get the step/stride associated with the Varnode
     /// (C++ `JumpBasic::getStride`, `jumptable.cc:450`).
     pub fn get_stride(fd: &Funcdata, vn: VarnodeId) -> int4 {
-        let mut mask = fd.vbank().get(vn).unwrap().get_nz_mask();
+        let mut mask = Self::switch_nz_mask(fd, vn);
         if (mask & 0x3f) == 0 {
             // Limit the maximum stride we can return
             return 32;
@@ -1830,6 +1830,37 @@ impl JumpBasic {
             stride <<= 1;
         }
         stride
+    }
+
+    /// (kuna) The non-zero mask of `vn` as a switch value: all ones for an
+    /// `x ^ x` not yet folded to zero ([`Self::is_self_xor`]), whose mask is its
+    /// operand's, such as the stack address an x86 `xor eax,eax` clears, and
+    /// says nothing of the values the switch variable steps through.
+    pub(crate) fn switch_nz_mask(fd: &Funcdata, vn: VarnodeId) -> uintb {
+        let v = fd.vbank().get(vn).unwrap();
+        if Self::is_self_xor(fd, vn) {
+            kuna_base::address::calc_mask(v.get_size())
+        } else {
+            v.get_nz_mask()
+        }
+    }
+
+    /// (kuna) Is `vn` an `x ^ x` not yet folded to zero, through copies?
+    fn is_self_xor(fd: &Funcdata, mut vn: VarnodeId) -> bool {
+        for _ in 0..8 {
+            let Some(op) = fd.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d)) else {
+                return false;
+            };
+            match op.code() {
+                OpCode::CPUI_INT_XOR => return op.get_in(0).is_some() && op.get_in(0) == op.get_in(1),
+                OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT => match op.get_in(0) {
+                    Some(src) => vn = src,
+                    None => return false,
+                },
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Get maximum value associated with the given Varnode

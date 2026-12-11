@@ -19,6 +19,7 @@
     0F 18 NOP group, and the eight VGATHERPF constructors use the vsib
     operand tables (vm32z/vm64z/vm32y) like VSCATTERPF already did, so the
     user-op receives the gather address, not a dword loaded through a GPR.
+    The prefetch prints its element size (dword ptr), as objdump does.
 -->
 <bytechunk space="ram" offset="0x1000">
 f30fc7f70f183d4000000062f27d49c60c88c3
@@ -37,7 +38,7 @@ f30f01ecf30f01edf30f01eef30f01ef
 </script>
 <stringmatch name="GH1627 #1: f3 0f c7 /6 reg-form is SENDUIPI r64" min="1" max="1">^0x0+1000: SENDUIPI +RDI</stringmatch>
 <stringmatch name="GH1627 #2: RIP-relative 0f 18 /7 is PREFETCHIT0" min="1" max="1">^0x0+1004: PREFETCHIT0 *byte ptr \[0x104b\]</stringmatch>
-<stringmatch name="GH1627 #3: VGATHERPF0DPS indexes with the ZMM register" min="1" max="1">^0x0+100b: VGATHERPF0DPS *zmmword ptr \[RAX \+ ZMM1\*0x4\]\{K1\}</stringmatch>
+<stringmatch name="GH1627 #3: VGATHERPF0DPS indexes with the ZMM register" min="1" max="1">^0x0+100b: VGATHERPF0DPS *dword ptr \[RAX \+ ZMM1\*0x4\]\{K1\}</stringmatch>
 <stringmatch name="GH1627 #4a: UIRET decodes" min="1" max="1">^0x0+1013: UIRET</stringmatch>
 <stringmatch name="GH1627 #4b: TESTUI decodes" min="1" max="1">^0x0+1017: TESTUI</stringmatch>
 <stringmatch name="GH1627 #4c: f3 0f 01 ee is CLUI, not RDPKRU" min="1" max="1">^0x0+101b: CLUI</stringmatch>

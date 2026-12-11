@@ -1,0 +1,163 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    A frame realigned by an AND keeps its locals when its addresses meet the
+    caller's frame in a choice, a comparison or a difference of two objects,
+    and when the AND realigns a register that is then copied to esp.
+
+        void use(void *p, int n);
+        int pick(int a, int b) {          // clang -m32 -O2
+            _Alignas(32) int loc[4];
+            int *p = a ? &b : loc;
+            use(loc, a); use(p, a);
+            return *p + loc[1];
+        }
+        long diff(int a) {                // gcc -m32 -O2
+            _Alignas(32) char loc[16];
+            use(loc, a);
+            return (char *)&a - loc;
+        }
+        int cmp(int a) {                  // gcc -m32 -O2
+            _Alignas(32) char loc[16];
+            use(loc, a);
+            return (char *)&a > loc;
+        }
+
+    regalign is clang-cl's shape, realigning through edi:
+
+        0x1000c0  push ebp; mov ebp,esp; push edi
+        0x1000c4  mov edi,esp; and edi,-16; mov esp,edi
+        0x1000cb  sub esp,0x20; ... call use; ... lea esp,[ebp-4]
+
+    Refusing the realigned reading for any phi, comparison or difference of
+    the two frames printed these with every local and stack argument read
+    through the masked esp, and the copy into esp was gone by the time the
+    AND rules ran, so regalign lost its frame too.
+
+    statemachine is MSVC's size-optimized state loop: the state moves
+    through push imm / pop eax and dispatches through a table of 12 cases.
+    eax held a stack address before xor eax,eax zeroed it:
+
+        0x10020c  lea eax,[ebp-0x5c]; push 1; mov [ebp-0xc],eax
+        0x100214  xor eax,eax; pop edx; ...
+        0x10021d  cmp eax,0xb; ja ...; jmp [eax*4+table]
+
+    Jump-table recovery reads the xor's non-zero mask before it folds to
+    zero. Taken as the OR of its operands, that mask was the stack
+    address's, which is now only 4-aligned, so the table kept every
+    fourth case.
+
+    round16 rounds a frame address to 16 in gcc's model, whose calls keep
+    esp 16-aligned, so esp + 4 is at entry:
+
+        0x100300  push ebp; mov ebp,esp; sub esp,0x28
+        0x100306  lea eax,[esp+0x1f]; and eax,-0x10; mov [esp],eax; call use
+
+    entry - 0xd rounds down to entry - 0x1c. Upstream said entry - 0x10, and
+    reading entry + 4 as the multiple of 16 said entry - 0x14.
+
+    pad8 pads a frame address up to 8 (gcc -O2 -fno-pic):
+
+        char buf[64]; char *p = buf + 2;
+        use(p + (-(unsigned long)p & 7), n);
+
+        0x100340  sub esp,0x54; push [esp+0x58]; lea eax,[esp+0xe]
+        0x10034b  mov edx,eax; neg edx; and edx,7; add eax,edx; push eax
+
+    p is entry - 0x4a and entry is 4 mod 8, so the pad is 6 and use gets
+    entry - 0x44. Upstream kept the pad.
+
+    midsym is a block that only a jne inside its caller's frame reaches
+    (by hand):
+
+        0x100395  sub esp,0x20; lea eax,[esp+0x17]; and eax,-16; ...
+        0x1003af  mov ebx,[ebp-4]; leave; ret
+
+    Its leave takes esp from the entry value of ebp, so no call enters it,
+    and its buffer is esp itself, entry - 0x10. Read as called, it was
+    entry - 0xc.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+5589e5575683e4e083ec208b7d0885ff89e08d750c0f44f083ec085750e8
+ce00000083c4085756e8c400000083c4108b44240403068d65f85e5f5dc3
+669066908d4c240483e4e0ff71fc5589e556538d75c889cb5183ec34ff31
+56e89000000083c4108d65f489d85929f05b5e5d8d61fcc38db426000000
+008db426000000008d4c240483e4e0ff71fc5589e556538d75c889cb5183
+ec34ff3156e85000000083c41031c039f30f97c08d65f4595b5e5d8d61fc
+c366906690669066906690905589e55789e783e7f089fc83ec208b450889
+4424148d4c24105051e81000000083c4088b4424180345088d65fc5f5dc3
+c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100200" readonly="true">
+5589e583ec5c5356578b7d108d45a46a018945f431c05a8955e88a1f4783
+f80b7736ff24856802100080fb317c046a03eb026a0558ebe36a014f58eb
+dd6a0258ebd880fb397f056a0b58ebce8b452085c0740c6a0758ebc283f8
+0a7402ebbb8b45e85f5e5bc9c39029021000370210003d02100042021000
+29021000370210003d0210004202100029021000370210003d0210004202
+1000
+</bytechunk>
+<bytechunk space="ram" offset="0x100300" readonly="true">
+5589e583ec288d44241f83e0f0890424e8dbfdffffc9c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100340" readonly="true">
+83ec54ff7424588d44240e89c2f7da83e20701d050e896fdffff0fbe44241183c45cc3
+</bytechunk>
+<bytechunk space="ram" offset="0x100380" readonly="true">
+5589e55383ec148b5d0885db750731c08b5dfcc9c383ec208d44241783e0
+f0c7000700000083ec085350e841fdffff8b5dfcc9c3
+</bytechunk>
+</binaryimage>
+<script>
+  <com>parse line extern int4 pick(int4 a,int4 b);</com>
+  <com>parse line extern int4 diff(int4 a);</com>
+  <com>parse line extern int4 cmp(int4 a);</com>
+  <com>parse line extern int4 regalign(int4 n);</com>
+  <com>parse line extern void use(void *p,int4 n);</com>
+  <com>map function r0x100000 pick</com>
+  <com>map function r0x100040 diff</com>
+  <com>map function r0x100080 cmp</com>
+  <com>map function r0x1000c0 regalign</com>
+  <com>map function r0x1000f0 use</com>
+  <com>map function r0x100200 statemachine</com>
+  <com>lo fu pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu diff</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu cmp</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu regalign</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu statemachine</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map function r0x100300 round16</com>
+  <com>lo fu round16</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map function r0x100340 pad8</com>
+  <com>lo fu pad8</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map function r0x100395 midsym</com>
+  <com>lo fu midsym</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Stack align i386 #1: a choice between an argument and a local passes the local" min="1" max="1">^  use\(&amp;v1,a\);$</stringmatch>
+<stringmatch name="Stack align i386 #2: the chosen pointer is passed" min="1" max="1">^  use\(p,a\);$</stringmatch>
+<stringmatch name="Stack align i386 #3: a difference of an argument and a local keeps both objects" min="1" max="1">^  return \(int4\)&amp;a - \(int4\)v1;$</stringmatch>
+<stringmatch name="Stack align i386 #4: a comparison of an argument and a local keeps both objects" min="1" max="1">^  return \(uint4\)\(v1 &lt; .a\);$</stringmatch>
+<stringmatch name="Stack align i386 #5: diff and cmp pass their local" min="2" max="2">^  use\(v1,a\);$</stringmatch>
+<stringmatch name="Stack align i386 #6: a frame realigned through edi keeps its local" min="1" max="1">^  use\(v1,n\);$</stringmatch>
+<stringmatch name="Stack align i386 #7: no frame is read through a masked stack pointer" min="0" max="0">0xffffffe0|0xfffffff0</stringmatch>
+<stringmatch name="Stack align i386 #8: a state loop keeps every case of its table" min="12" max="12">^ *case (0x)?[0-9a-f]+:$</stringmatch>
+<stringmatch name="Stack align i386 #9: the odd states are cases" min="1" max="1">^ *case 0xb:$</stringmatch>
+<stringmatch name="Stack align i386 #10: a rounding to 16 lands where gcc's calls put it" min="1" max="1">^  char v1 \[24\]; // stack - 0x1c$</stringmatch>
+<stringmatch name="Stack align i386 #11: a pad up to 8 lands where gcc's calls put it" min="1" max="1">^  char v1 \[68\]; // stack - 0x44$</stringmatch>
+<stringmatch name="Stack align i386 #12: a block that leaves through its caller's frame rounds from the body's stack pointer" min="1" max="1">^  unsigned int v2 \[4\]; // stack - 0x10$</stringmatch>
+</decompilertest>

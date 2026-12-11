@@ -95,6 +95,7 @@ pub mod kuna_structdefs;
 pub mod kuna_namedglobals;
 pub mod kuna_globalref; // (kuna) a constant address used as a pointer prints as its global
 pub mod kuna_unitcalls; // (kuna) the helpers and user-defined operations a function's C calls
+pub mod kuna_unitregisters; // (kuna) the registers a function's C names as variables
 pub mod kuna_namespaces; // (kuna) which namespaces print in front of a name
 pub mod kuna_funcptrnames;
 pub(crate) mod kuna_rustfuncptr;
@@ -103,6 +104,7 @@ pub mod kuna_langtypes; // (kuna) the type-spelling seam (TypeSpeller + SpellCtx
 pub(crate) mod kuna_gopairreturns;
 mod kuna_gozerorecord;
 mod kuna_gostringindex;
+pub(crate) mod kuna_gostringargs;
 pub(crate) mod kuna_goatomicreturn;
 pub mod kuna_langc; // (kuna) the c-language policy objects (CSpeller)
 pub mod kuna_rustfmt;

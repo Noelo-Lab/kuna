@@ -1411,6 +1411,16 @@ fn element_access(data: &Funcdata, op: OpId, w: int4, off: intb, variable: bool,
     for r in readers {
         let Some(ro) = data.obank().get(r) else { continue };
         let rslot = ro.get_slot(val);
+        // (kuna `gostringargs`) A string argument reads the element as its
+        // field, as a call taking the word on its own does.
+        if let Some(field) = crate::kuna_gostringtypes::moved_word_type(data, r, val) {
+            match field.get_metatype() {
+                type_metatype::TYPE_PTR => ev.address += 1,
+                type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_BOOL => ev.number += 1,
+                _ => {}
+            }
+            continue;
+        }
         let other_const = || {
             ro.get_in(if rslot == 0 { 1 } else { 0 })
                 .and_then(|x| data.vbank().get(x))

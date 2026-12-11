@@ -1,6 +1,7 @@
 //! A stack object spanning entry SP=0 has two physical ranges in one symbol.
 
 use kuna_base::address::Address;
+use kuna_base::space::spacetype;
 use kuna_base::types::int4;
 use std::rc::Rc;
 
@@ -45,12 +46,15 @@ pub(crate) fn is_wrapped_join(join: &kuna_base::space::JoinRecord) -> bool {
     })
 }
 
+/// A dynamic SymbolEntry's address is the invalid sentinel, so the space is
+/// checked before `is_join` would dereference it.
 pub(crate) fn is_wrapped_address(addr: &Address) -> bool {
-    addr.is_join()
-        && addr
-            .get_space()
-            .and_then(|space| space.find_join(addr.get_offset()).ok())
-            .is_some_and(|join| is_wrapped_join(&join))
+    addr.get_space().is_some_and(|space| {
+        space.get_type() == spacetype::IPTR_JOIN
+            && space
+                .find_join(addr.get_offset())
+                .is_ok_and(|join| is_wrapped_join(&join))
+    })
 }
 
 pub(crate) fn is_wrapped_in_space(addr: &Address, index: usize) -> bool {

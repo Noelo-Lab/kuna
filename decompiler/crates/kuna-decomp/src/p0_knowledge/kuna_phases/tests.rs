@@ -56,13 +56,13 @@ fn surface_count_is_101() {
 }
 
 #[test]
-fn settable_count_is_263() {
-    assert_eq!(kuna_num_settables(), 263);
-    assert_eq!(SETTABLE_TABLE.len(), 263);
+fn settable_count_is_272() {
+    assert_eq!(kuna_num_settables(), 272);
+    assert_eq!(SETTABLE_TABLE.len(), 272);
 }
 
 #[test]
-fn tier_counts_are_52_core_145_transform_66_analysis() {
+fn tier_counts_are_54_core_151_transform_67_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_52_core_145_transform_66_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (52, 145, 66));
+    assert_eq!((core, transform, analysis), (54, 151, 67));
 }
 
 #[test]
@@ -461,6 +461,9 @@ fn option_values_live_value_present_for_78() {
         // from the `KUNA_MACHO_ARM64E` env var, so it too has no codegen live_value.
         "macho-arm64e",
         "godwarfsig",
+        // (kuna) Go string-argument grouping, read inside the godwarfsig
+        // importer and by the Go printer; no codegen live reader.
+        "gostringargs",
         // (kuna) Demangled C++ signature application — an analysis-tier gate read
         // at the analysis COMMIT boundary (console-side via kuna_live_value), like
         // `cppproto` above. Three-valued, default `proven`.
@@ -502,6 +505,7 @@ fn option_values_live_value_present_for_78() {
                             | "regionlooprefine"
                             | "loopcontinue"
                             | "regionedgeorder"
+                            | "regionfalseclause"
                             | "condfold"
                             // (kuna) `condstmts` takes `off` or an INTEGER cap;
                             // its live value is `Architecture::cond_stmts`.
@@ -530,9 +534,18 @@ fn option_values_live_value_present_for_78() {
                             | "iteboolean"
                             | "returndup"
                             | "rettriangle"
+                            // (kuna) `exitjoin` takes `off|keep|on`; its live
+                            // value is `Architecture::exit_join`.
+                            | "exitjoin"
                             // (kuna) `guardfold` refines `returndup auto`; its
                             // live value is `Architecture::ret_shape.guard_fold`.
                             | "guardfold"
+                            // (kuna) `armtail` refines `returndup auto`; its
+                            // live value is `Architecture::ret_shape.arm_tail`.
+                            | "armtail"
+                            // (kuna) `errtail` refines `returndup auto`; its
+                            // live value is `Architecture::ret_shape.err_tail`.
+                            | "errtail"
                             | "earlyreturn"
                             | "switchreturn"
                             | "loopbreak_recovery"
@@ -595,10 +608,10 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `callbacktype` is an enum field the same
                             // way; its live value is `Architecture::callbacktype`.
                             | "callbacktype"
-                            // (kuna `calleereginputs`) three-valued
-                            // (`off|on|custom`), so its live value is read
-                            // console-side from its two engine flags, not a
-                            // single codegen `live_field`.
+                            // (kuna `calleereginputs`) four-valued
+                            // (`off|on|custom|usercall`), so its live value is
+                            // read console-side from its three engine flags,
+                            // not a single codegen `live_field`.
                             | "calleereginputs"
                             // (kuna `castwiden`) takes a MODE
                             // (`off|on|literal`) over an enum field, for the
@@ -622,7 +635,7 @@ fn option_values_live_value_present_for_78() {
                             // over a printer enum; its live value is
                             // `PrintCOptions::chain_assoc`.
                             | "chainassoc"
-                            // (kuna) `loopexitcond` takes a MODE (`off|on`)
+                            // (kuna) `loopexitcond` takes a MODE (`off|on|tail|alltail`)
                             // over a printer enum; its live value is
                             // `PrintCOptions::loop_exit_cond`.
                             | "loopexitcond"
@@ -943,7 +956,11 @@ fn option_values_live_value_present_for_78() {
     // +1 for `stackalloc` (live_field = stack_alloc).
     // +1 for `storesink` (live_field = store_sink).
     // +1 for `retpop` (live_field = kuna_retpop).
-    assert_eq!(with_live, 97);
+    // +1 for `importtestedarg` (live_field = import_tested_arg).
+    // +1 for `framepointee` (live_field = frame_pointee).
+    // +1 for `testsink` (live_field = test_sink).
+    // +1 for `stdiomacro` (live_field = stdio_macro).
+    assert_eq!(with_live, 101);
 }
 
 #[test]
@@ -1215,7 +1232,12 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `guardfold`; its P8 row sits after `rettriangle`.
     // +1 for `stackalloc`; its P3 row sits after `panicloc` in phases.toml.
     // +1 for `storesink`; its P8 row sits before `iteboolean`.
-    assert_eq!(json.matches("},\n").count(), 262);
+    // +1 for `framepointee`; its P5 row sits after `charbyte`.
+    // +1 for `regionfalseclause`; its P8 row sits before `regionedgeorder`.
+    // +1 for `armtail`; its P8 row sits after `tailform`.
+    // +1 for `exitjoin`; its P8 row sits after `rettriangle`.
+    // +1 for `errtail`; its P8 row sits after `guardfold`.
+    assert_eq!(json.matches("},\n").count(), 271);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

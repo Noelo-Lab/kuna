@@ -34,6 +34,26 @@
 //! * A `do` loop whose body is exactly `if (t) break;` followed by the bottom
 //!   test `b`, both printing only their tests, prints `while (!t && b) {}`.
 //!
+//! `tail` (the default) also folds the exit tests that END a `do` loop's body
+//! in a function compiled without optimization.  An unoptimizing compiler
+//! lays `do { c = f(); } while (c != '\n' && c != -1);` out as the body, a test
+//! that leaves the loop and the bottom test, which kuna structured as
+//! `do { c = f(); if (c == 10) break; } while (c != -1);`.  `tail` prints the
+//! body, then `while (!t && ... && b);`:
+//!
+//! * The folded `if (t) break;` statements are the last of the body, and only
+//!   the first of them may print statements before its test; those stay the
+//!   last statements of the body.  Each later test and the bottom test print
+//!   only their tests, and each is reached only from the test before it, so
+//!   no `continue` or `goto` enters the condition between two of its tests.
+//!   `&&` then evaluates every test on exactly the paths that reached it, in
+//!   the same order, after the same statements.
+//! * A body that is only exit tests prints `while (!t && b) {}`, as above.
+//!
+//! An optimizing compiler leaves the same shape from a rotated `while` loop
+//! whose body ends in `if (t) break;`, so `tail` leaves optimized code as
+//! structured; `alltail` folds there too.
+//!
 //! Every test keeps its own expression; only the `!` of a negated test is
 //! added, absorbed into a comparison where the printer can.  C output only.
 
@@ -54,8 +74,24 @@ pub enum LoopExitCond {
     /// Print the loops as structured: `while( true )` and `do { if (t) break; } while (b);`.
     Off,
     /// Print the opening exit tests as the loop condition.
-    #[default]
     On,
+    /// `On`, and fold the exit tests that end a `do` loop's body into its
+    /// condition in a function compiled without optimization.
+    #[default]
+    Tail,
+    /// `Tail` in every function.
+    AllTail,
+}
+
+impl LoopExitCond {
+    /// Whether the exit tests that end a `do` loop's body fold in `fd`.
+    pub(crate) fn folds_tail(self, fd: &Funcdata) -> bool {
+        match self {
+            LoopExitCond::Off | LoopExitCond::On => false,
+            LoopExitCond::Tail => crate::p3_dataflow::kuna_unoptimized::is_unoptimized(fd),
+            LoopExitCond::AllTail => true,
+        }
+    }
 }
 
 /// The `loopexitcond` option parser.
@@ -66,9 +102,19 @@ impl OptionLoopExitCond {
 
     pub fn apply(&self, p1: &str) -> KunaResult<(LoopExitCond, String)> {
         match p1 {
-            "on" | "" => Ok((LoopExitCond::On, "Loop exit tests print as the loop condition".to_string())),
+            "tail" | "" => Ok((
+                LoopExitCond::Tail,
+                "Loop exit tests print as the loop condition, also at the end of an unoptimized do loop".to_string(),
+            )),
+            "on" => Ok((LoopExitCond::On, "Loop exit tests that open a loop print as its condition".to_string())),
+            "alltail" => Ok((
+                LoopExitCond::AllTail,
+                "Loop exit tests print as the loop condition, also at the end of a do loop".to_string(),
+            )),
             "off" => Ok((LoopExitCond::Off, "Loop exit tests print where they are structured".to_string())),
-            other => Err(KunaError::parse(format!("Unknown loopexitcond value: {other} (expected off|on)"))),
+            other => Err(KunaError::parse(format!(
+                "Unknown loopexitcond value: {other} (expected off|on|tail|alltail)"
+            ))),
         }
     }
 }
@@ -82,6 +128,18 @@ pub(crate) struct Fold {
     pub tests: Vec<(BlockId, bool)>,
     /// The body statements left after the folded tests.
     pub rest: Vec<BlockId>,
+}
+
+/// How a `do` loop prints with the exit tests that end its body as its condition.
+pub(crate) struct TailFold {
+    /// The body blocks before the folded tests.
+    pub body: Vec<BlockId>,
+    /// The leaf of the first folded test when it prints statements before its
+    /// test: they end the body.
+    pub head: Option<BlockId>,
+    /// The condition's tests, as in [`Fold`]: the folded exit tests, negated,
+    /// and the bottom test.
+    pub tests: Vec<(BlockId, bool)>,
 }
 
 impl PrintC {
@@ -134,11 +192,89 @@ impl PrintC {
         Some(Fold { embed: None, tests: vec![(cond, true), (*latch, false)], rest: Vec::new() })
     }
 
+    /// The fold of `BlockDoWhile` `dw` whose body ends in one or more
+    /// `if (t) break;` before the bottom test, if it has one (`tail`).
+    pub(crate) fn do_while_tail_fold(&self, fd: &Funcdata, dw: BlockId) -> Option<TailFold> {
+        let sb = fd.sblocks_ref();
+        let body = sb.block(dw).get_block(0);
+        if sb.block(body).get_type() != BlockType::Ls {
+            return None;
+        }
+        // The body in order, nested lists opened from the end as far as needed.
+        let mut seq = sb.block(body).get_list().to_vec();
+        let latch = seq.pop()?;
+        if sb.block(latch).get_type() != BlockType::Copy || self.exit_leaf(fd, latch)? != 1 {
+            return None;
+        }
+        // The trailing exit tests, last first; only the first may print statements.
+        let mut tests = vec![(latch, false)];
+        let mut head = None;
+        // An `if (t) break;` whose condition is a list was opened: the leaf
+        // ending that list is its test.
+        let mut opened = false;
+        while let Some(&last) = seq.last() {
+            let node = sb.block(last);
+            let cond = match node.get_type() {
+                BlockType::Ls => {
+                    seq.pop();
+                    seq.extend_from_slice(node.get_list());
+                    continue;
+                }
+                BlockType::Copy if opened => last,
+                _ if opened => return None,
+                BlockType::If => match self.break_if(fd, last) {
+                    Some(cond) if sb.block(cond).get_type() == BlockType::Ls => {
+                        seq.pop();
+                        seq.extend_from_slice(sb.block(cond).get_list());
+                        opened = true;
+                        continue;
+                    }
+                    Some(cond) if sb.block(cond).get_type() == BlockType::Copy => cond,
+                    _ => break,
+                },
+                _ => break,
+            };
+            let Some(printed) = self.exit_leaf(fd, cond) else {
+                if opened {
+                    return None;
+                }
+                break;
+            };
+            seq.pop();
+            opened = false;
+            tests.push((cond, true));
+            if printed > 1 {
+                head = Some(cond);
+                break;
+            }
+        }
+        if tests.len() < 2 {
+            return None;
+        }
+        tests.reverse();
+        // Each test after the first is reached only from the test before it.
+        let basic = |leaf: BlockId| sb.block(leaf).get_copy();
+        for pair in tests.windows(2) {
+            let (prev, next) = (basic(pair[0].0)?, basic(pair[1].0)?);
+            let bb = fd.bblocks_ref().block(next);
+            if bb.size_in() != 1 || bb.get_in(0) != prev {
+                return None;
+            }
+        }
+        Some(TailFold { body: seq, head, tests })
+    }
+
     /// The test block of `if (t) break;` node `blk`: a one-arm `if` whose arm is
     /// a `break` and whose condition is a leaf printing only its test.
     fn break_test(&self, fd: &Funcdata, blk: BlockId) -> Option<BlockId> {
-        let sb = fd.sblocks_ref();
-        let node = sb.block(blk);
+        let cond = self.break_if(fd, blk)?;
+        (fd.sblocks_ref().block(cond).get_type() == BlockType::Copy && self.exit_leaf(fd, cond)? == 1).then_some(cond)
+    }
+
+    /// The condition component of `blk` when it is a one-arm `if` whose arm
+    /// prints as `break`.
+    fn break_if(&self, fd: &Funcdata, blk: BlockId) -> Option<BlockId> {
+        let node = fd.sblocks_ref().block(blk);
         if node.get_type() != BlockType::If
             || node.get_size() != 1
             || node.get_if_goto_target().is_none()
@@ -148,9 +284,14 @@ impl PrintC {
         {
             return None;
         }
-        let cond = node.get_block(0);
+        Some(node.get_block(0))
+    }
+
+    /// How many statements leaf `cond` prints, its closing test included, when
+    /// it ends in its test and no `goto` targets it.
+    fn exit_leaf(&self, fd: &Funcdata, cond: BlockId) -> Option<usize> {
         let ops = self.leaf_printed_ops(fd, cond)?;
-        (ops.len() == 1 && !sb.block(cond).is_unstructured_target()).then_some(cond)
+        (!fd.sblocks_ref().block(cond).is_unstructured_target()).then_some(ops.len())
     }
 
     /// `while (tests) { rest }` for the overflow `BlockWhileDo` or the
@@ -180,6 +321,48 @@ impl PrintC {
         self.context.pop_mod();
     }
 
+    /// `do { body } while (tests);` for the `BlockDoWhile` `blk`, or
+    /// `while (tests) {}` when the body is only its tests.
+    pub(crate) fn emit_tail_fold_loop(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId, fold: TailFold) {
+        if fold.body.is_empty() && fold.head.is_none() {
+            self.emit_exit_fold_loop(fd, arch, blk, Fold { embed: None, tests: fold.tests, rest: Vec::new() });
+            return;
+        }
+        self.context.push_mod();
+        self.context.unset_mod(modifiers::NO_BRANCH | modifiers::ONLY_BRANCH);
+        self.emit_any_label_statement(fd, blk);
+        self.emit.tag_line();
+        self.emit.print(self.lang().kw_do, SyntaxHighlight::KeywordColor);
+        let indent = self.emit.open_brace_indent(self.lang().kw_open_curly, self.output_brace(self.options.brace_loop));
+        self.context.push_mod();
+        let id = self.emit.begin_block(0);
+        self.context.set_mod(modifiers::NO_BRANCH);
+        if !fold.body.is_empty() {
+            self.emit_block_list(fd, arch, &fold.body);
+        }
+        if let Some(head) = fold.head {
+            self.emit_block(fd, arch, head);
+        }
+        for &(t, _) in &fold.tests {
+            if Some(t) != fold.head {
+                self.emit_comment_block_tree(fd, t);
+            }
+        }
+        self.emit.end_block(id);
+        self.context.pop_mod();
+        self.emit.close_brace_indent(self.lang().kw_close_curly, indent);
+        self.emit.spaces(1, 0);
+        self.emit.tag_op(self.lang().kw_while, SyntaxHighlight::KeywordColor, &MarkupRef::none());
+        self.emit.spaces(1, 0);
+        let paren = self.emit.open_paren(crate::printlanguage::OPEN_PAREN, 0);
+        self.context.set_mod(modifiers::ONLY_BRANCH);
+        self.emit_exit_tests(fd, arch, &Fold { embed: None, tests: fold.tests, rest: Vec::new() });
+        self.emit.close_paren(crate::printlanguage::CLOSE_PAREN, paren);
+        self.emit.print(self.lang().kw_semicolon, SyntaxHighlight::NoColor);
+        self.flush_eol_warnings();
+        self.context.pop_mod();
+    }
+
     /// The tests of `fold` joined by `&&`, each grouped as a chain clause.
     fn emit_exit_tests(&mut self, fd: &Funcdata, arch: &Architecture, fold: &Fold) {
         let chain = fold.tests.len() > 1;
@@ -191,7 +374,11 @@ impl PrintC {
             } else {
                 self.context.unset_mod(modifiers::FALSEBRANCH);
             }
-            self.mark_chain_operand(fd, t);
+            if chain {
+                self.mark_chain_operand(fd, t);
+            } else {
+                self.context.unset_mod(modifiers::CHAIN_OPERAND);
+            }
             if i > 0 {
                 let pol = ReversePolish { tok: &tokens::BOOLEAN_AND, visited: 1, paren: false, op: None, id: 0, id2: 0 };
                 self.emit_op(&pol);

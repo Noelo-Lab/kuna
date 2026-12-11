@@ -50,7 +50,7 @@ pub(crate) struct Start {
     relaxed: BTreeSet<Address>,
     any: bool,
     given_up: bool,
-    gate: (bool, u32),
+    gate: (u8, u32),
 }
 
 impl Start {

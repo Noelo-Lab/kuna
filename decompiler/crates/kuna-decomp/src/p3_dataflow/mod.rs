@@ -36,6 +36,7 @@ pub mod kuna_globalcallstore;
 pub mod kuna_intfloatround;
 pub mod kuna_floatquiet;
 pub mod kuna_mulblob; // (kuna) keep a widened multiply operand a value, not an aggregate
+pub mod kuna_gostringpiece; // (kuna) a Go string argument built from two words stays one value
 pub mod kuna_booleanmask;
 pub mod kuna_ovlesssimplify;
 pub mod kuna_flagcompare;
@@ -48,6 +49,7 @@ pub mod kuna_calloverlap;
 pub(crate) mod kuna_multiregargs;
 pub mod kuna_indexaliasguard;
 pub mod kuna_stackeffects;
+pub(crate) mod kuna_framealign;
 pub mod kuna_calleememory;
 mod kuna_calleeflags;
 pub(crate) mod kuna_calleehomes;
@@ -76,6 +78,7 @@ pub mod kuna_wideslice;
 pub mod kuna_devectorize;
 pub mod kuna_strlenscan;
 pub mod kuna_repstring;
+pub mod kuna_stdiomacro;
 pub mod kuna_narrowload; // (kuna) a narrow LOAD keeps its own width
 pub mod kuna_regnarrow;
 pub mod kuna_flagwidth;
@@ -88,3 +91,4 @@ pub(crate) mod kuna_stackreadscope;
 pub(crate) mod kuna_inputrefinement;
 pub(crate) mod kuna_revisitrefine;
 pub(crate) mod kuna_wrapsplit;
+pub(crate) mod kuna_latereaddelay;

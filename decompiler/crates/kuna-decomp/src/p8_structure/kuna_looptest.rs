@@ -87,6 +87,11 @@ pub enum Guard {
     /// `if (G) { pre; do … while (f); } else { S }`: print the condition's statements
     /// and the arm (1 or 2) that holds the loop.
     Arm(i32),
+    /// The guard is the last test of a short-circuit condition, `if (A && G) { pre;
+    /// do … while (f); }` or `if (A || !G) return K;` ahead of the loop: print `if (A)`
+    /// with its arm and the guard's statements, inside the arm (`true`) or after the
+    /// `if` (`false`).  Holds the condition's first part and the guard's part.
+    Split(BlockId, BlockId, bool),
 }
 
 /// The print plan of one function.
@@ -108,6 +113,8 @@ pub struct LoopTests {
     pub respell: BTreeMap<BlockId, (OpId, &'static OpToken)>,
     /// The re-spelling of the condition being printed.
     pub active_respell: Option<(OpId, &'static OpToken)>,
+    /// Implied varnodes that print as another wherever they print.
+    pub global: Vec<(VarnodeId, VarnodeId)>,
 }
 
 impl LoopTests {
@@ -124,7 +131,7 @@ impl LoopTests {
     /// The carried variable a leaf or an implied expression of the condition being
     /// printed prints as, when the plan substitutes it.
     pub fn printed_as(&self, vn: VarnodeId) -> Option<VarnodeId> {
-        self.active.iter().find(|(from, _)| *from == vn).map(|&(_, to)| to)
+        self.active.iter().chain(&self.global).find(|(from, _)| *from == vn).map(|&(_, to)| to)
     }
 }
 
@@ -155,8 +162,10 @@ pub fn loop_tests(fd: &Funcdata, root: BlockId, mode: LoopTestMode, decl: DeclTy
         stack.extend(b.get_list().iter().copied());
     }
     for dw in loops {
-        if let Ok(top) = plan_loop(fd, &leaves, dw, mode, decl) {
+        let verdict = plan_loop(fd, &leaves, dw, mode, decl);
+        if let Ok(top) = verdict {
             plan.top.insert(dw);
+            plan.global.extend(top.global);
             if !top.subst.is_empty() {
                 plan.subst.insert(dw, top.subst);
             }
@@ -176,6 +185,8 @@ pub fn loop_tests(fd: &Funcdata, root: BlockId, mode: LoopTestMode, decl: DeclTy
 }
 
 struct Top {
+    /// Varnodes printed as another wherever they print (a bound's wrapped end index).
+    global: Vec<(VarnodeId, VarnodeId)>,
     guard: Option<(BlockId, Guard)>,
     hidden: Option<(BlockId, OpId, OpId)>,
     subst: Vec<(VarnodeId, VarnodeId)>,
@@ -195,7 +206,7 @@ fn plan_loop(
 ) -> Verdict {
     let verdict = plan_tested(fd, leaves, dw, mode, decl);
     if verdict.is_err() && empty_body(fd, dw) {
-        return Ok(Top { guard: None, hidden: None, subst: Vec::new(), respell: None });
+        return Ok(Top { global: Vec::new(), guard: None, hidden: None, subst: Vec::new(), respell: None });
     }
     verdict
 }
@@ -234,41 +245,51 @@ fn plan_tested(
     }
     let cont = lp.entry_cond(&BTreeSet::new());
     if cont.as_ref().is_some_and(|c| c.lit == Lit::True && !c.neg) {
-        return Ok(Top { guard: None, hidden: None, subst, respell: None });
+        return Ok(Top { global: Vec::new(), guard: None, hidden: None, subst, respell: None });
     }
     let guard = lp.guard(fd);
     let mut proven = guard.as_ref().is_some_and(|g| g.cond.is_some());
     let mut respell = None;
     let mut why = "guard differs";
     if !proven && lp.dominating_fact(cont.as_ref()) {
-        return Ok(Top { guard: None, hidden: None, subst, respell: None });
+        return Ok(Top { global: Vec::new(), guard: None, hidden: None, subst, respell: None });
     }
-    if !proven {
+    let mut subst = subst;
+    let mut global = Vec::new();
+    for unwrap in [true, false] {
+        if proven {
+            break;
+        }
         let fresh = guard.as_ref().map(|g| g.fresh.clone()).unwrap_or_default();
-        match lp.respell(&fresh, decl) {
+        match lp.respell(&fresh, decl, unwrap) {
             Ok(r) => {
                 if guard.as_ref().and_then(|g| g.enter.as_ref()) == Some(&r.entry) {
                     proven = true;
                     respell = Some((r.op, r.tok));
-                } else if !r.entry.has_load() && lp.dominating_fact(Some(&r.entry)) {
-                    return Ok(Top { guard: None, hidden: None, subst, respell: Some((r.op, r.tok)) });
+                    if let Some((w, n, g)) = r.wrap {
+                        if g { global.push((w, n)) } else { subst.push((w, n)) }
+                    }
+                } else if !unwrap && !r.entry.has_load() && lp.dominating_fact(Some(&r.entry)) {
+                    // A wrapped end only replaces the bound when it lets a guard go.
+                    return Ok(Top { global, guard: None, hidden: None, subst, respell: Some((r.op, r.tok)) });
                 } else {
                     why = "respelled guard differs";
                 }
             }
+            Err(_) if unwrap => {}
             Err(w) => why = w,
         }
     }
     if !proven {
         return match mode {
-            LoopTestMode::Assume => Ok(Top { guard: None, hidden: None, subst, respell: None }),
+            LoopTestMode::Assume => Ok(Top { global: Vec::new(), guard: None, hidden: None, subst, respell: None }),
             _ => Err(if guard.is_some() { why } else { "no guard" }),
         };
     }
     let g = guard.expect("proven implies a guard");
     match g.droppable(&lp, leaves) {
-        Ok((node, form, hidden)) => Ok(Top { guard: Some((node, form)), hidden, subst, respell }),
-        Err(_) if mode == LoopTestMode::Assume => Ok(Top { guard: None, hidden: None, subst, respell: None }),
+        Ok((node, form, hidden)) => Ok(Top { global, guard: Some((node, form)), hidden, subst, respell }),
+        Err(_) if mode == LoopTestMode::Assume => Ok(Top { global: Vec::new(), guard: None, hidden: None, subst, respell: None }),
         Err(why) => Err(why),
     }
 }
@@ -484,7 +505,7 @@ impl<'a> Loop<'a> {
     /// memory.  The test can print that variable instead.
     fn recomputed(&self, vn: VarnodeId) -> Option<VarnodeId> {
         let none = BTreeSet::new();
-        let b = Builder { fd: self.fd, subst: None, body: &none, fresh: &BTreeSet::new() };
+        let b = Builder { fd: self.fd, subst: None, body: &none, fresh: &BTreeSet::new(), repl: None };
         let mut budget = 64;
         let e = b.build(vn, 0, &mut budget)?;
         if e.has_load() || matches!(e, Expr::Leaf(..) | Expr::Const { .. }) {
@@ -518,7 +539,7 @@ impl<'a> Loop<'a> {
             merged = self.latch_inputs.iter().chain(rename).map(|(&a, &b)| (a, b)).collect::<BTreeMap<_, _>>();
             &merged
         };
-        let b = Builder { fd: self.fd, subst: Some(subst), body: &self.body, fresh: &BTreeSet::new() };
+        let b = Builder { fd: self.fd, subst: Some(subst), body: &self.body, fresh: &BTreeSet::new(), repl: None };
         let mut budget = 128;
         Some(with_fact(b.build(vn, 0, &mut budget)?, fact))
     }
@@ -558,7 +579,7 @@ impl<'a> Loop<'a> {
     /// `vn` as the skip path computes it.
     fn skip_value(&self, vn: VarnodeId, fact: Option<&(Expr, Expr)>) -> Option<Expr> {
         let none = BTreeSet::new();
-        let builder = Builder { fd: self.fd, subst: None, body: &none, fresh: &BTreeSet::new() };
+        let builder = Builder { fd: self.fd, subst: None, body: &none, fresh: &BTreeSet::new(), repl: None };
         let mut budget = 128;
         Some(with_fact(builder.build(vn, 0, &mut budget)?, fact))
     }
@@ -686,7 +707,7 @@ impl<'a> Loop<'a> {
     /// The continue condition evaluated at loop entry, as the top test would; LOADs in
     /// `fresh` read the memory the header sees.
     fn entry_cond(&self, fresh: &BTreeSet<OpId>) -> Option<Cond> {
-        let b = Builder { fd: self.fd, subst: Some(&self.latch_inputs), body: &self.body, fresh };
+        let b = Builder { fd: self.fd, subst: Some(&self.latch_inputs), body: &self.body, fresh, repl: None };
         let mut budget = 128;
         let e = b.build(self.cond_vn(), 0, &mut budget)?;
         Some(cond_of(&e).negate_if(self.cont_neg))
@@ -699,7 +720,7 @@ impl<'a> Loop<'a> {
     /// never passes it, so `x != b` and `x < b` (`x > b` when `s` is negative) agree on
     /// every value `x` takes, and the arithmetic cannot wrap.  Returns the comparison op,
     /// the token it prints with, and the entry test `x_entry < b` the guard must equal.
-    fn respell(&self, fresh: &BTreeSet<OpId>, decl: DeclType) -> Result<Respelled, &'static str> {
+    fn respell(&self, fresh: &BTreeSet<OpId>, decl: DeclType, unwrap: bool) -> Result<Respelled, &'static str> {
         let fd = self.fd;
         let cvn = self.cond_vn();
         let cv = fd.vbank().get(cvn).ok_or("stale")?;
@@ -739,9 +760,19 @@ impl<'a> Loop<'a> {
         } else if order_class(fd, b, decl) != Some(order) {
             return Err("bound type");
         }
-        let builder = Builder { fd, subst: None, body: &self.body, fresh };
+        let builder = Builder { fd, subst: None, body: &self.body, fresh, repl: None };
         let mut budget = 128;
         let ex = builder.build(*self.latch_inputs.get(&x).ok_or("entry")?, 0, &mut budget).ok_or("build")?;
+        let mut wrap = None;
+        let mut repl = BTreeMap::new();
+        if unwrap {
+            let (w, n, code, global) = self.wrap_end(b, decl).ok_or("no wrapped end")?;
+            let size = fd.vbank().get(w).ok_or("stale")?.get_size();
+            let en = builder.build(n, 0, &mut budget).ok_or("build")?;
+            repl.insert(w, Expr::Op { code, size, args: vec![en] });
+            wrap = Some((w, n, global));
+        }
+        let builder = Builder { repl: Some(&repl), ..builder };
         let eb = builder.build(b, 0, &mut budget).ok_or("build")?;
         let k = step.unsigned_abs();
         let exact = if step > 0 { multiple_of(&eb, &ex, k) } else { multiple_of(&ex, &eb, k) };
@@ -758,7 +789,80 @@ impl<'a> Loop<'a> {
             (false, true) => &tokens::GREATER_EQUAL,
             (false, false) => &tokens::LESS_EQUAL,
         };
-        Ok(Respelled { op: def, tok, entry })
+        Ok(Respelled { op: def, tok, entry, wrap })
+    }
+
+    /// The index `(n - 1) + 1`, widened between the two steps, of an end pointer
+    /// `&p[(ulong)(n - 1) + 1]` the printed bound `b` computes, with `n` and the extension
+    /// that agrees with the index whenever `n` is positive: `n` extended as its printed
+    /// type extends it (`&p[n]`).  Under a guard `n != 0` (unsigned `n`) or `n > 0`
+    /// (signed `n`) the two indices are equal.  The index is an implied PTRADD index that
+    /// prints in the loop condition, or in the one statement outside the loop that sets a
+    /// bound only the condition reads (the returned flag), so `&p[n]` is all that changes.
+    fn wrap_end(&self, b: VarnodeId, decl: DeclType) -> Option<(VarnodeId, VarnodeId, OpCode, bool)> {
+        let fd = self.fd;
+        let implied_def = |vn: VarnodeId| {
+            let v = fd.vbank().get(vn)?;
+            if !v.is_implied() || !v.is_written() {
+                return None;
+            }
+            fd.obank().get(v.get_def()?)
+        };
+        let konst = |vn: VarnodeId, k: u64| {
+            fd.vbank().get(vn).is_some_and(|v| v.is_constant() && v.get_offset() & calc_mask(v.get_size()) == k & calc_mask(v.get_size()))
+        };
+        // A bound held in a variable the condition alone reads: the index prints in its
+        // defining statement, outside the loop.
+        let bv = fd.vbank().get(b)?;
+        let global = !bv.is_implied();
+        let first = fd.obank().get(bv.get_def()?)?;
+        if global && (first.get_parent().is_none_or(|p| self.body.contains(&p)) || bv.num_descend() != 1) {
+            return None;
+        }
+        let mut stack = vec![first];
+        let mut budget = 32;
+        while let Some(op) = stack.pop() {
+            budget -= 1;
+            if budget < 0 {
+                return None;
+            }
+            if !pure_value_op(op.code()) || op.code() == OpCode::CPUI_LOAD {
+                continue;
+            }
+            if op.code() == OpCode::CPUI_PTRADD {
+                if let Some(w) = op.get_in(1) {
+                    if let Some(add) = implied_def(w).filter(|o| o.code() == OpCode::CPUI_INT_ADD) {
+                        let (a0, a1) = (add.get_in(0)?, add.get_in(1)?);
+                        let ext = if konst(a1, 1) { a0 } else if konst(a0, 1) { a1 } else { continue };
+                        // Every step is implied, so `n` is read where the condition prints.
+                        let Some(x) = implied_def(ext).filter(|x| x.code() == OpCode::CPUI_INT_ZEXT) else { continue };
+                        let mut m = x.get_in(0).and_then(implied_def);
+                        while let Some(c) = m.filter(|c| c.code() == OpCode::CPUI_CAST) {
+                            m = c.get_in(0).and_then(implied_def);
+                        }
+                        let Some(m) = m else { continue };
+                        let n = match m.code() {
+                            OpCode::CPUI_INT_SUB if m.get_in(1).is_some_and(|c| konst(c, 1)) => m.get_in(0)?,
+                            OpCode::CPUI_INT_ADD if m.get_in(1).is_some_and(|c| konst(c, u64::MAX)) => m.get_in(0)?,
+                            _ => continue,
+                        };
+                        let nv = fd.vbank().get(n)?;
+                        if nv.is_constant() || !self.invariant(n, 0) {
+                            continue;
+                        }
+                        let class = if nv.is_implied() { class_of(nv.get_type()) } else { order_class(fd, n, decl) };
+                        let code = match class {
+                            Some(Order::Signed) => OpCode::CPUI_INT_SEXT,
+                            Some(Order::Unsigned) => OpCode::CPUI_INT_ZEXT,
+                            _ => continue,
+                        };
+                        return Some((w, n, code, global));
+                    }
+                }
+            }
+            stack.extend((0..op.num_input()).filter_map(|i| op.get_in(i)).filter_map(implied_def));
+        }
+        None
     }
 
     /// Is `vn` the same value on every iteration: defined before the loop, or an implied
@@ -880,7 +984,7 @@ impl<'a> Loop<'a> {
                                 continue;
                             }
                             let neg = if side == 1 { o.is_boolean_flip() } else { !o.is_boolean_flip() };
-                            let b = Builder { fd, subst: None, body: &self.body, fresh: &BTreeSet::new() };
+                            let b = Builder { fd, subst: None, body: &self.body, fresh: &BTreeSet::new(), repl: None };
                             let mut budget = 128;
                             let Some(vn) = o.get_in(1) else { continue };
                             if let Some(e) = b.build(vn, 0, &mut budget) {
@@ -925,7 +1029,7 @@ impl GuardSite {
         let fd = lp.fd;
         let bb = fd.bblocks_ref();
         let none = BTreeSet::new();
-        let b = Builder { fd, subst: None, body: &lp.body, fresh: &none };
+        let b = Builder { fd, subst: None, body: &lp.body, fresh: &none, repl: None };
         let addr = |o: &crate::op::PcodeOp, size: i32| {
             let mut budget = 64;
             let e = b.build(o.get_in(1)?, 0, &mut budget)?;
@@ -988,7 +1092,7 @@ impl GuardSite {
         }
         let gvn = fd.obank().get(self.cbranch)?.get_in(1)?;
         let mut budget = 128;
-        let gb = Builder { fd, subst: None, body: &lp.body, fresh: &fresh };
+        let gb = Builder { fd, subst: None, body: &lp.body, fresh: &fresh, repl: None };
         let ge = gb.build(gvn, 0, &mut budget)?;
         let gc = cond_of(&ge).negate_if(self.enter_neg);
         self.enter = Some(gc.clone());
@@ -1037,7 +1141,8 @@ impl GuardSite {
             if !same {
                 return Err("returns differ");
             }
-            if bb.block(self.skip).size_in() != 1 {
+            // A return shared beyond the `if (A || !G)` that both reach is checked below.
+            if bb.block(self.skip).size_in() > 2 {
                 return Err("shared skip return");
             }
             rets = Some((a, b));
@@ -1082,7 +1187,9 @@ impl GuardSite {
         for &b in &self.pre {
             for o in block_ops(fd, b) {
                 let p = fd.obank().get(o).ok_or("stale op")?;
-                if has_side_effect(p.code()) || p.is_call() || p.code() == OpCode::CPUI_LOAD {
+                let locator = locator_call(fd, o)
+                    || p.code() == OpCode::CPUI_LOAD && p.get_in(1).is_some_and(|a| locates(fd, a));
+                if !locator && (has_side_effect(p.code()) || p.is_call() || p.code() == OpCode::CPUI_LOAD) {
                     return Err("pre not pure");
                 }
                 if p.not_printed() {
@@ -1117,11 +1224,26 @@ impl GuardSite {
         let sb = fd.sblocks_ref();
         let gleaf = *leaves.get(&self.block).ok_or("no guard leaf")?;
         let mut cond = gleaf;
+        let mut split = None;
         let ifn = loop {
             let parent = sb.block(cond).get_parent().ok_or("guard has no parent")?;
             let pb = sb.block(parent);
             match pb.get_type() {
                 BlockType::Ls if pb.get_block(pb.get_size() - 1) == cond => cond = parent,
+                // The guard tests last in `A && G` (the loop's arm) or `A || !G` (the
+                // return's arm): the arm is entered only through the guard (the header
+                // has one way in), so `A`'s other edge goes where the guard skips to.
+                BlockType::Condition if split.is_none() && pb.get_size() == 2 && pb.get_block(1) == cond => {
+                    let and = matches!(pb.get_condition_opcode(), Some(OpCode::CPUI_BOOL_AND | OpCode::CPUI_INT_AND));
+                    let or = matches!(pb.get_condition_opcode(), Some(OpCode::CPUI_BOOL_OR | OpCode::CPUI_INT_OR));
+                    let inside = match form {
+                        Guard::Wrapped if and => true,
+                        Guard::Return if or => false,
+                        _ => return Err("guard is not an if condition"),
+                    };
+                    split = Some((pb.get_block(0), cond, inside));
+                    cond = parent;
+                }
                 BlockType::If if pb.get_block(0) == cond => break parent,
                 _ => return Err("guard is not an if condition"),
             }
@@ -1151,6 +1273,9 @@ impl GuardSite {
         if let Some(e) = e_blk {
             loop_seq.push(leaf_of(e)?);
         }
+        if form == Guard::Return && bb.block(self.skip).size_in() != 1 && !split.is_some_and(|(_, _, inside)| !inside) {
+            return Err("shared skip return");
+        }
         if let Guard::Arm(_) = form {
             let s = leaf_of(s_blk.ok_or("no skip block")?)?;
             let (a1, a2) = (flatten(fd, ib.get_block(1)), flatten(fd, ib.get_block(2)));
@@ -1164,11 +1289,12 @@ impl GuardSite {
             return Ok((ifn, form, None));
         }
         let then = flatten(fd, ib.get_block(1));
+        let split_form = |f: Guard| split.map_or(f, |(a, g, inside)| Guard::Split(a, g, inside));
         if form == Guard::Wrapped {
             if then != loop_seq {
                 return Err("guard body is not the loop");
             }
-            return Ok((ifn, form, None));
+            return Ok((ifn, split_form(form), None));
         }
         let skip_leaf = *leaves.get(&self.skip).ok_or("no skip leaf")?;
         let exit_leaf = *leaves.get(&lp.exit).ok_or("no exit leaf")?;
@@ -1190,7 +1316,10 @@ impl GuardSite {
             if !follows(&loop_seq) {
                 return Err("guard not followed by the loop");
             }
-            return Ok((ifn, Guard::Return, None));
+            return Ok((ifn, split_form(Guard::Return), None));
+        }
+        if split.is_some() {
+            return Err("guard is not an if condition");
         }
         if then == loop_seq && follows(&[skip_leaf]) {
             let (a, b) = rets.ok_or("no returns")?;
@@ -1205,6 +1334,9 @@ struct Respelled {
     op: OpId,
     tok: &'static OpToken,
     entry: Cond,
+    /// A wrapped end index, the count it prints as, and whether it prints outside the
+    /// condition (see [`Loop::wrap_end`]).
+    wrap: Option<(VarnodeId, VarnodeId, bool)>,
 }
 
 /// How C orders values of a varnode's printed type.
@@ -1241,20 +1373,29 @@ fn class_of(ty: &Datatype) -> Option<Order> {
     }
 }
 
-/// Is `hi` structurally `lo + n * k`: a pointer `&lo[n]` over `k`-byte elements (C pointer
-/// arithmetic does not wrap), or `lo + n * k` / `lo + (n << j)` with `k` a power of two
+/// Is `hi` structurally `lo + n * k`: a pointer `&lo[n]` over elements whose size is a
+/// multiple of `k`, or `&lo[c * n]` with `c` times that size one (C pointer arithmetic does
+/// not wrap), or `lo + n * k` / `lo + (n << j)` with `k` a power of two
 /// (then the difference is a multiple of `k` modulo the word, hence exactly)?
 fn multiple_of(hi: &Expr, lo: &Expr, k: u64) -> bool {
     if let (Expr::Op { code: OpCode::CPUI_PTRADD, args: h, .. }, Expr::Op { code: OpCode::CPUI_PTRADD, args: l, .. }) =
         (hi, lo)
     {
-        if h.len() == 3 && l.len() == 3 && h[0] == l[0] && h[2] == l[2] && h[2].konst() == Some(k) {
+        if h.len() == 3 && l.len() == 3 && h[0] == l[0] && h[2] == l[2] && h[2].konst().is_some_and(|e| k != 0 && e % k == 0) {
             return true;
         }
     }
     let Expr::Op { code, args, .. } = hi else { return false };
     match code {
-        OpCode::CPUI_PTRADD if args.len() == 3 => &args[0] == lo && args[2].konst() == Some(k),
+        OpCode::CPUI_PTRADD if args.len() == 3 && &args[0] == lo && k != 0 => {
+            let Some(e) = args[2].konst() else { return false };
+            let scale = match &args[1] {
+                Expr::Op { code: OpCode::CPUI_INT_MULT, args: m, .. } if m.len() == 2 => m[0].konst().unwrap_or(1),
+                _ => 1,
+            };
+            // A small element-times-scale keeps the byte distance of a 32-bit count exact.
+            e % k == 0 || scale.checked_mul(e).is_some_and(|b| b <= 1 << 32 && b % k == 0)
+        }
         OpCode::CPUI_INT_ADD if args.len() == 2 && k.is_power_of_two() => {
             let scaled = if &args[0] == lo { &args[1] } else if &args[1] == lo { &args[0] } else { return false };
             match scaled {
@@ -1423,7 +1564,7 @@ fn same_return(fd: &Funcdata, a: OpId, b: OpId) -> bool {
         return true;
     }
     let none = BTreeSet::new();
-    let b = Builder { fd, subst: None, body: &none, fresh: &BTreeSet::new() };
+    let b = Builder { fd, subst: None, body: &none, fresh: &BTreeSet::new(), repl: None };
     let (mut ba, mut bb) = (64, 64);
     match (b.build(va, 0, &mut ba), b.build(vb, 0, &mut bb)) {
         (Some(x), Some(y)) => x == y,
@@ -1456,6 +1597,34 @@ fn printed_pure(fd: &Funcdata, cbranch: OpId) -> bool {
         }
     }
     true
+}
+
+/// The C library's thread-local locators: each returns the same valid address on every
+/// call and changes nothing, so a guard may stop skipping one, or a read through it.
+const LOCATORS: &[&str] = &["__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc", "__errno_location"];
+
+/// Is `o` a direct call to one of the [`LOCATORS`]?
+fn locator_call(fd: &Funcdata, o: OpId) -> bool {
+    fd.obank().get(o).is_some_and(|p| p.code() == OpCode::CPUI_CALL)
+        && fd.get_call_specs_index(o).is_some_and(|i| LOCATORS.contains(&fd.get_call_specs(i).get_name()))
+}
+
+/// Is `vn` the address a locator call returns (through copies)?
+fn locates(fd: &Funcdata, vn: VarnodeId) -> bool {
+    let mut vn = vn;
+    for _ in 0..4 {
+        let Some(def) = fd.vbank().get(vn).and_then(|v| v.get_def()) else { return false };
+        let Some(p) = fd.obank().get(def) else { return false };
+        match p.code() {
+            OpCode::CPUI_CALL => return locator_call(fd, def),
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST => vn = match p.get_in(0) {
+                Some(v) => v,
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+    false
 }
 
 fn has_side_effect(code: OpCode) -> bool {
@@ -1523,6 +1692,8 @@ struct Builder<'a> {
     subst: Option<&'a BTreeMap<VarnodeId, VarnodeId>>,
     body: &'a BTreeSet<BlockId>,
     fresh: &'a BTreeSet<OpId>,
+    /// Varnodes read as a given expression.
+    repl: Option<&'a BTreeMap<VarnodeId, Expr>>,
 }
 
 impl Builder<'_> {
@@ -1532,6 +1703,9 @@ impl Builder<'_> {
             return None;
         }
         let vn = self.subst.and_then(|m| m.get(&vn).copied()).unwrap_or(vn);
+        if let Some(e) = self.repl.and_then(|m| m.get(&vn)) {
+            return Some(e.clone());
+        }
         let fd = self.fd;
         let v = fd.vbank().get(vn)?;
         let size = v.get_size();
@@ -1970,6 +2144,23 @@ fn lts(a: Expr, b: Expr) -> Cond {
     if let Some((c, x)) = narrowed(&b, &a, OpCode::CPUI_INT_SEXT, true).map(|(x, c)| (c, x)) {
         return lts(c, x);
     }
+    // A zero extension is never negative, so against a constant it fits it orders as unsigned.
+    if let Some((x, c)) = narrowed(&a, &b, OpCode::CPUI_INT_ZEXT, false) {
+        return ltu(x, c);
+    }
+    if let Some((c, x)) = narrowed(&b, &a, OpCode::CPUI_INT_ZEXT, false).map(|(x, c)| (c, x)) {
+        return ltu(c, x);
+    }
+    // `c * x < 0` and `c * x < 1` with `c >= 1` and no wrap-around are `x < 0` and `x < 1`.
+    if let (Expr::Op { code: OpCode::CPUI_INT_MULT, size, args }, Some(k @ (0 | 1))) = (&a, b.konst()) {
+        if args.len() == 2 {
+            if let (Some(c), x) = (args[0].konst(), &args[1]) {
+                if c >= 1 && c >> 31 == 0 && narrow_enough(x, *size, c) {
+                    return lts(x.clone(), konst(*size, k));
+                }
+            }
+        }
+    }
     let size = a.size().max(b.size());
     match (a.konst(), b.konst()) {
         (Some(x), Some(y)) if size > 0 => Cond::of_bool(sext(x, size) < sext(y, size)),
@@ -2016,6 +2207,10 @@ impl PrintC {
 
     /// A planned guard `BlockIf`: its condition's statements, then (wrapped form) its body.
     pub(crate) fn emit_dropped_guard(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId, form: Guard) {
+        if let Guard::Split(first, g, inside) = form {
+            self.emit_split_guard(fd, arch, blk, first, g, inside);
+            return;
+        }
         let cond = fd.sblocks_ref().block(blk).get_block(0);
         self.context.push_mod();
         self.context.unset_mod(modifiers::ONLY_BRANCH | modifiers::PENDING_BRACE);
@@ -2027,6 +2222,55 @@ impl PrintC {
             let id = self.emit.begin_block(0);
             self.emit_block(fd, arch, fd.sblocks_ref().block(blk).get_block(arm));
             self.emit.end_block(id);
+        }
+        self.context.pop_mod();
+    }
+}
+
+impl PrintC {
+    /// A guard `if` whose condition is `first` joined with the dropped guard `g`: `if
+    /// (first) { g's statements; arm }` (`inside`) or `if (first) arm; g's statements`.
+    fn emit_split_guard(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId, first: BlockId, g: BlockId, inside: bool) {
+        let arm = fd.sblocks_ref().block(blk).get_block(1);
+        self.context.push_mod();
+        self.context.unset_mod(modifiers::NO_BRANCH | modifiers::ONLY_BRANCH | modifiers::PENDING_BRACE);
+        self.context.push_mod();
+        self.context.set_mod(modifiers::NO_BRANCH);
+        // The statements the condition block holds ahead of the short-circuit test.
+        let sb = fd.sblocks_ref();
+        let test = sb.block(first).get_parent();
+        let mut c = sb.block(blk).get_block(0);
+        while Some(c) != test && sb.block(c).get_type() == BlockType::Ls {
+            let list = sb.block(c).get_list().to_vec();
+            for &s in &list[..list.len() - 1] {
+                self.emit_block(fd, arch, s);
+            }
+            c = list[list.len() - 1];
+        }
+        self.emit_block(fd, arch, first);
+        self.context.pop_mod();
+        self.emit_comment_block_tree(fd, first);
+        self.emit.tag_line();
+        self.emit.tag_op(self.lang().kw_if, SyntaxHighlight::KeywordColor, &MarkupRef::none());
+        self.emit.spaces(1, 0);
+        self.context.push_mod();
+        self.context.set_mod(modifiers::ONLY_BRANCH);
+        self.emit_block(fd, arch, first);
+        self.context.pop_mod();
+        self.context.set_mod(modifiers::NO_BRANCH);
+        let id = self.emit.open_brace_indent(self.lang().kw_open_curly, self.output_brace(self.options.brace_ifelse));
+        self.flush_eol_warnings();
+        let id1 = self.emit.begin_block(0);
+        if inside {
+            self.emit_block(fd, arch, g);
+            self.emit_comment_block_tree(fd, g);
+        }
+        self.emit_block(fd, arch, arm);
+        self.emit.end_block(id1);
+        self.emit.close_brace_indent(self.lang().kw_close_curly, id);
+        if !inside {
+            self.emit_block(fd, arch, g);
+            self.emit_comment_block_tree(fd, g);
         }
         self.context.pop_mod();
     }

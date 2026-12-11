@@ -151,7 +151,8 @@ c3
 <stringmatch name="REPFRAMECOPY #1: fill takes the copied struct and b" min="1" max="1">sub_401070\(v[0-9]+ \+ v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+\)</stringmatch>
 <stringmatch name="REPFRAMECOPY #2: paint keeps its three arguments" min="1" max="1">sub_401050\(a0,a1,3\)</stringmatch>
 <stringmatch name="REPFRAMECOPY #3: no pushed return address is printed as a value" min="0" max="0">= 0x4010(18|85|8e|9b|a8|b2);</stringmatch>
-<stringmatch name="REPFRAMECOPY #4: src's eight dwords and b reach fill8 through a frame pointer" min="1" max="1">sub_401000\(\*a0,a0\[1\],a0\[2\],a0\[3\],a0\[4\],a0\[5\],a0\[6\],a0\[7\],a1\);</stringmatch>
+<stringmatch name="REPFRAMECOPY #4: src's eight dwords and b reach fill8 through a frame pointer" min="1" max="1">v8 = a0\[7\];
+return sub_401000\(v1,v2,v3,v4,v5,v6,v7,v8,a1\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #5: a by-value parameter is passed on whole" min="1" max="1">sub_401000\(a0,a1,a2,a3,a4,a5,a6,a7,7\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #6: a global table passed by value" min="1" max="1">sub_401130\(dat_402000,dat_402004,dat_402008,dat_40200c,dat_402010,dat_402014,dat_402018,dat_40201c\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #7: the entry's other calls keep their pushed arguments" min="1" max="1">sub_401070\(0x402000,2,0\);</stringmatch>
@@ -165,9 +166,11 @@ c3
 <stringmatch name="REPFRAMECOPY #14: a block reusing an earlier call's pushes reaches a method whose pop the walk cannot settle" min="1" max="1">sub_401040\(v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #15: a caller's cleanup is not a __cdecl callee's pop, so the caller still reads its own parameter" min="1" max="1">sub_401170\([^)]*\) \+ a1;</stringmatch>
 <stringmatch name="REPFRAMECOPY #16: a local copied before an unrelated call is read back as the local" min="1" max="1">sub_401190\(1\) \+ v[0-9]+\[1\];</stringmatch>
-<stringmatch name="REPFRAMECOPY #17: the call between a block's copy and its call takes only its own push" min="1" max="1">sub_401190\(0\)\)</stringmatch>
+<stringmatch name="REPFRAMECOPY #17: the call between a block's copy and its call takes only its own push" min="1" max="1">v1 = sub_401190\(0\);
+return sub_4011b0\(v1\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #18: a ret the walk reaches past a call that does not return is not the callee's pop" min="1" max="1">sub_401200\([^)]*\) \+ a1;</stringmatch>
-<stringmatch name="REPFRAMECOPY #19: a pop proven by a no-return name holds only while noreturn_known is on" min="1" max="1">sub_401260\(\*a0,a0\[1\],a0\[2\],a0\[3\],a0\[4\],a0\[5\],a0\[6\],a0\[7\]\);</stringmatch>
+<stringmatch name="REPFRAMECOPY #19: a pop proven by a no-return name holds only while noreturn_known is on" min="1" max="1">v8 = a0\[7\];
+return sub_401260\(v1,v2,v3,v4,v5,v6,v7,v8\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #20: once a stated pop settles every call, an earlier call's proven pop is stated too" min="1" max="1">sub_401040\(\*a0,a0\[1\],a0\[2\],a0\[3\],a0\[4\],a0\[5\],a0\[6\],a0\[7\]\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #21: a block whose stated pop would leave an earlier call's pop a guess is not expanded through the misplaced frame" min="0" max="0">sub_401040\(v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+\) \+ a0;</stringmatch>
 <stringmatch name="REPFRAMECOPY #22: with retpop on, an earlier call whose ret 4 states its pop leaves the block where the copy put it, and the caller adds its own k" min="1" max="1">^  return sub_401040\(v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+\) \+ a1;</stringmatch>

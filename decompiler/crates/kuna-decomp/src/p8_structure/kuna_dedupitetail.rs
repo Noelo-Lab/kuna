@@ -591,10 +591,10 @@ fn callee_op_equiv(data: &Funcdata, oa: crate::context::OpId, ob: crate::context
 }
 
 //===========================================================================
-// Option parse (`dedupitetail off|on|latch`).
+// Option parse (`dedupitetail off|on|latch|thread`).
 //===========================================================================
 
-/// The `dedupitetail off|on|latch` ArchOption (angr structurer ITE region-dedup;
+/// The `dedupitetail off|on|latch|thread` ArchOption (angr structurer ITE region-dedup;
 /// `latch` also joins duplicated loop latches, [`crate::p8_structure::kuna_latchjoin`]).
 pub struct OptionDedupIteTail;
 
@@ -602,14 +602,23 @@ impl OptionDedupIteTail {
     /// The option name.
     pub const NAME: &'static str = "dedupitetail";
 
-    /// Parse `off`/`on`/`latch`, returning whether if/else tails are merged,
-    /// whether loop latches are joined, and a confirmation message.
-    pub fn apply(&self, p1: &str) -> KunaResult<(bool, bool, String)> {
+    /// Parse `off`/`on`/`latch`/`thread`, returning whether if/else tails are
+    /// merged, whether loop latches are joined, whether a latch test the compiler
+    /// threaded past is put back first, and a confirmation message.
+    pub fn apply(&self, p1: &str) -> KunaResult<(bool, bool, bool, String)> {
         if p1 == "latch" {
-            return Ok((true, true, "If/else tail and loop latch deduplication turned on".to_string()));
+            return Ok((true, true, false, "If/else tail and loop latch deduplication turned on".to_string()));
+        }
+        if p1 == "thread" {
+            return Ok((
+                true,
+                true,
+                true,
+                "If/else tail and loop latch deduplication turned on, threaded latch tests restored".to_string(),
+            ));
         }
         let val = on_or_off(p1)?;
         let prop = if val { "on" } else { "off" };
-        Ok((val, false, format!("If/else tail deduplication turned {prop}")))
+        Ok((val, false, false, format!("If/else tail deduplication turned {prop}")))
     }
 }
