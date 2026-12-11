@@ -34,6 +34,12 @@ back edge runs the copy ahead of the test, becomes a do-while and prints as
 node, a loop whose header also exits, and an outer step that follows an inner
 loop's bottom test (an assembly function) keep their form under both values.
 
+`kuna-voidtailloop.xml` checks option `voidtailreturn` (default `break`) on gcc
+-O2 x86-64: a loop that leaves through its body for the end of a void function,
+in the middle of the body or at the top, prints that exit as `break;` where the
+source wrote it; under `option voidtailreturn on` both print `return;`. A loop
+followed by a store keeps its `return;` under both values.
+
 `kuna-typemerge.xml` checks option `typemerge` (default `evident`) on x86-64: a
 gcc -O2 function with two counting loops and a sum, all `int`, and a gcc -O0
 function that keeps two call results in one frame slot. Under

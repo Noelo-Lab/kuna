@@ -288,6 +288,12 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         "looptest" => conf.loop_test.as_str(),
         "switchsharedcase" => on_off(conf.switch_shared_case),
         "realtypes" => on_off(conf.realtypes),
+        // (kuna `voidtailreturn`) Valued `on|off|break` over two flags.
+        "voidtailreturn" => match (conf.voidtailreturn, conf.voidtailbreak) {
+            (false, _) => "off",
+            (true, false) => "on",
+            (true, true) => "break",
+        },
         // (kuna `calloverlap`) Report the selected overlap policy.
         "calloverlap" => match conf.call_overlap {
             kuna_decomp::kuna_calloverlap::LEVEL_OFF => "off",
