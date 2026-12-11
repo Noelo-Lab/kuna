@@ -21,7 +21,7 @@ use kuna_num::opcodes::OpCode;
 
 use crate::action::{ActionGroupList, Rule};
 use crate::constseq::{recover_heap_rodata, ArraySequence, WriteNode};
-use crate::context::{OpId, VarnodeId};
+use crate::context::{BlockId, OpId, VarnodeId};
 use crate::dtype::TypeFactory;
 use crate::funcdata::Funcdata;
 
@@ -32,11 +32,21 @@ const PROV_DEPTH: u32 = 64;
 pub struct RuleHeapRodataString {
     pub enabled: bool,
     group: String,
+    /// Cached STORE-op set for the block currently being swept. The op *set*
+    /// only changes on insert/destroy (tracked by `optree_epoch`); values are
+    /// still re-read on every use, so in-place input edits stay visible.
+    block_stores: Option<BlockStoreList>,
+}
+
+struct BlockStoreList {
+    epoch: u64,
+    block: BlockId,
+    stores: Vec<OpId>,
 }
 
 impl RuleHeapRodataString {
     pub fn new(enabled: bool) -> Self {
-        Self { enabled, group: "constsequence".to_string() }
+        Self { enabled, group: "constsequence".to_string(), block_stores: None }
     }
 }
 
@@ -52,11 +62,17 @@ impl Rule for RuleHeapRodataString {
         Some(Box::new(RuleHeapRodataString::new(self.enabled)))
     }
 
+    fn reset(&mut self, _data: &mut Funcdata) {
+        self.block_stores = None;
+    }
+
     fn apply_op(&mut self, op: OpId, data: &mut Funcdata) -> int4 {
         if !self.enabled && !data.get_arch().heap_rodata_string {
             return 0;
         }
-        if attempt_recover(data, op).is_ok() {
+        if attempt_recover(data, op, &mut self.block_stores).is_ok() {
+            // The rewrite inserts/destroys ops; drop the cached op set.
+            self.block_stores = None;
             1
         } else {
             0
@@ -356,7 +372,11 @@ struct StoreFact {
 
 /// Validate `root` as a member of a heap STORE run copying one read-only
 /// string, and replace the whole run with a `builtin_strncpy` CALLOTHER.
-fn attempt_recover(data: &mut Funcdata, root: OpId) -> Result<(), &'static str> {
+fn attempt_recover(
+    data: &mut Funcdata,
+    root: OpId,
+    block_stores: &mut Option<BlockStoreList>,
+) -> Result<(), &'static str> {
     let root_op = data.obank().get(root).ok_or("no-root-op")?;
     let block = root_op.get_parent().ok_or("no-block")?;
     let op_addr = root_op.get_addr().clone();
@@ -417,9 +437,28 @@ fn attempt_recover(data: &mut Funcdata, root: OpId) -> Result<(), &'static str> 
         }
     }
 
-    // Gather every same-block STORE anchored to the same heap base.
+    // Gather every same-block STORE anchored to the same heap base. The block's
+    // STORE-op set is cached per optree epoch so the large block is scanned
+    // once instead of once per image-bearing root (the witness has hundreds
+    // of candidate stores in one ~23k-op block).
+    let epoch = data.obank().optree_epoch();
+    let stores: &[OpId] = match block_stores {
+        Some(c) if c.block == block && c.epoch == epoch => c.stores.as_slice(),
+        _ => {
+            let mut list = Vec::new();
+            for op in data.bb_ops(block) {
+                if let Some(o) = data.obank().get(op) {
+                    if o.code() == OpCode::CPUI_STORE {
+                        list.push(op);
+                    }
+                }
+            }
+            *block_stores = Some(BlockStoreList { epoch, block, stores: list });
+            block_stores.as_ref().unwrap().stores.as_slice()
+        }
+    };
     let mut facts: Vec<StoreFact> = Vec::new();
-    for op in data.bb_ops(block) {
+    for &op in stores {
         let Some(o) = data.obank().get(op) else { continue };
         if o.code() != OpCode::CPUI_STORE {
             continue;
