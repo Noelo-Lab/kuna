@@ -508,6 +508,69 @@ fn a_frame_buffer_two_libc_records_share_compiles_at_each_call() {
     }
 }
 
+/// (kuna `libctypes`) `libctypes_handoff_x86_64` is stripped of debug info.
+/// `touch` builds a `timespec` pair for `set_times`, a function of the program,
+/// in the slot `fstat` fills, and `get_one` tests a byte of its stream's
+/// `_flags` before handing it to `next_char`. The pair prints at byte offsets,
+/// not as `stat` members, and `get_one` takes the `FILE *` its callee does, so
+/// both compile against the export's header (tar's `set_stat`, join's
+/// `get_line`).
+#[test]
+fn a_libc_record_handed_to_a_function_of_the_program_compiles() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("a_libc_record_handed_to_a_function_of_the_program_compiles: skipping (no `cc`)");
+        return;
+    }
+    let dir = project("libctypes_handoff_x86_64", "handoff");
+    let (c, h, _asm, _r) = artifacts(&dir, "libctypes_handoff_x86_64");
+    let body = std::fs::read_to_string(&c).unwrap();
+    let text_of = |name: &str| {
+        body.split("// Function: ")
+            .find(|chunk| chunk.starts_with(&format!("{name} @")))
+            .unwrap_or_else(|| panic!("the export has no `{name}`:\n{body}"))
+    };
+    let touch = text_of("touch");
+    assert!(
+        !touch.contains("buf.st_"),
+        "tar set_stat: the timespec pair built in fstat's slot for a function of the program names no `stat` member:\n{touch}"
+    );
+    assert!(
+        !text_of("set_times").contains("stat *"),
+        "and the helper the pair is handed to does not take the record:\n{}",
+        text_of("set_times")
+    );
+    let get_one = text_of("get_one");
+    assert!(
+        get_one.contains("get_one(FILE *a0)"),
+        "join get_line: a byte test of `_flags` leaves the stream a `FILE *`:\n{get_one}"
+    );
+    for name in ["touch", "get_one"] {
+        let stub = dir.join(format!("fn_{name}.c"));
+        std::fs::write(
+            &stub,
+            format!("#include \"{}\"\n// Function: {}\n", common::linux_host::c_path(&h), text_of(name)),
+        )
+        .unwrap();
+        // gcc 14 makes this an error by default.
+        let out = Command::new("cc")
+            .args([
+                "-std=gnu11",
+                "-fsyntax-only",
+                "-Werror=incompatible-pointer-types",
+                "-DNULL=((void *)0)",
+                stub.to_str().unwrap(),
+            ])
+            .capped_output()
+            .expect("spawn cc");
+        assert!(
+            out.status.success(),
+            "`{name}` does not compile against the export's header:\n{}\n{}",
+            text_of(name),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
 #[test]
 fn arm_thumb_project_smoke() {
     let dir = project("arm_thumb_linked_le32", "arm");

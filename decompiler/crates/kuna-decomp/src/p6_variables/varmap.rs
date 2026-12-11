@@ -2997,6 +2997,12 @@ pub struct MapState {
     /// (kuna `libctypes`) Per signed offset, the struct a call takes that frame
     /// address as, and whether that parameter came with the layouts.
     libc_claims: Vec<(intb, Rc<Datatype>, bool)>,
+    /// (kuna `libctypes`) The signed offsets a call hands to a parameter
+    /// nothing types.
+    libc_untyped: Vec<intb>,
+    /// (kuna `libctypes`) The frame bytes `[lo, hi)` the function's own ops
+    /// write.
+    libc_writes: Vec<(intb, intb)>,
     /// (kuna `libctypes`) The slots given back a record, by this pass and the
     /// ones before it: (signed offset, record name).
     pub(crate) libc_released: Vec<(intb, String)>,
@@ -3032,6 +3038,8 @@ impl MapState {
             reaches: Vec::new(),
             libc_records: None,
             libc_claims: Vec::new(),
+            libc_untyped: Vec::new(),
+            libc_writes: Vec::new(),
             libc_released: Vec::new(),
         }
     }
@@ -3192,6 +3200,8 @@ impl MapState {
             crate::p6_variables::kuna_libcslot::release_shared(
                 &mut self.maplist,
                 &self.libc_claims,
+                &self.libc_untyped,
+                &self.libc_writes,
                 &mut self.libc_released,
                 &self.default_type,
                 types.as_ref(),
@@ -3336,12 +3346,30 @@ impl MapState {
     /// pointer to the struct `pointee`, through a parameter the tables gained
     /// with their layouts or not.
     pub(crate) fn add_libc_claim(&mut self, st: uintb, pointee: Rc<Datatype>, gained: bool) {
+        let sst = self.signed_frame_offset(st);
+        self.libc_claims.push((sst, pointee, gained));
+    }
+
+    /// (kuna `libctypes`) Record that a call hands the frame address `st` to a
+    /// parameter nothing types.
+    pub(crate) fn add_libc_untyped(&mut self, st: uintb) {
+        let sst = self.signed_frame_offset(st);
+        self.libc_untyped.push(sst);
+    }
+
+    /// (kuna `libctypes`) Record that one of the function's own ops writes the
+    /// `size` frame bytes at `st`.
+    pub(crate) fn add_libc_write(&mut self, st: uintb, size: int4) {
+        let sst = self.signed_frame_offset(st);
+        self.libc_writes.push((sst, sst.saturating_add(size.max(1) as intb)));
+    }
+
+    fn signed_frame_offset(&self, st: uintb) -> intb {
         let word_size = self.spaceid.get_word_size();
         let addr_size = self.spaceid.get_addr_size();
         let mut sst: intb = AddrSpace::byte_to_address(st, word_size) as intb;
         sst = sign_extend(sst, (addr_size as int4) * 8 - 1);
-        sst = AddrSpace::address_to_byte_int(sst, word_size);
-        self.libc_claims.push((sst, pointee, gained));
+        AddrSpace::address_to_byte_int(sst, word_size)
     }
 
     /// (kuna `arraysize`) Where the accesses through each escaped address land.

@@ -481,6 +481,13 @@ const CALLER_PTR_BUDGET_PCT: usize = 2;
 /// there is no such budget.
 const HEADLESS_VOTE_BUDGET_PCT: usize = 2;
 
+/// (kuna `libctypes`) The same for a statement new only in pointers to libc
+/// records `libctypes glibc` laid out, which no other layout makes. Those
+/// redos come after every other queue of the round and then take what the
+/// main budget has left, so they never take a redo from a statement the
+/// binary would get without the layouts.
+const LIBC_VOTE_BUDGET_PCT: usize = 2;
+
 /// (kuna `calleevote`) What redoing this function is charged: the lines its
 /// first decompile printed.
 pub(super) fn redo_charge(code: Option<&str>) -> usize {
@@ -650,6 +657,7 @@ fn callee_vote_rounds(
     let mut pointer_budget = printed * CALLER_PTR_BUDGET_PCT / 100;
     let mut headless_budget =
         if prog.arch().struct_headless.fires() { printed * HEADLESS_VOTE_BUDGET_PCT / 100 } else { 0 };
+    let mut libc_budget = printed * LIBC_VOTE_BUDGET_PCT / 100;
     let opening = budget;
     let mut spent = 0usize;
     let mut redone = 0usize;
@@ -684,6 +692,8 @@ fn callee_vote_rounds(
             .partition(|(_, key)| caller_ptr && prog.arch().kuna_calleevote.pointers_only(*key));
         let (headless_only, queue): (Vec<_>, Vec<_>) =
             queue.into_iter().partition(|(_, key)| prog.arch().kuna_calleevote.headless_only(*key));
+        let (libc_only, queue): (Vec<_>, Vec<_>) =
+            queue.into_iter().partition(|(_, key)| prog.arch().kuna_calleevote.libc_only(*key));
         let (mut admitted, mut declined) = admit_within_budget(queue, &mut budget, &mut spent);
         let (more, refused) = admit_within_budget(pointers_only, &mut pointer_budget, &mut spent);
         admitted.extend(more);
@@ -691,6 +701,11 @@ fn callee_vote_rounds(
         let (more, refused) = admit_within_budget(headless_only, &mut headless_budget, &mut spent);
         admitted.extend(more);
         let (more, mut declined) = admit_within_budget(declined, &mut headless_budget, &mut spent);
+        admitted.extend(more);
+        declined.extend(refused);
+        let (more, refused) = admit_within_budget(libc_only, &mut libc_budget, &mut spent);
+        admitted.extend(more);
+        let (more, refused) = admit_within_budget(refused, &mut budget, &mut spent);
         admitted.extend(more);
         declined.extend(refused);
         for (charge, key) in declined {

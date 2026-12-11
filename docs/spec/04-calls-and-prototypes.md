@@ -7580,7 +7580,15 @@ is refused outright wherever the caller holds evidence the fold cannot weigh
   members or part of one, refuses it: a 4-byte load over four byte members
   printed as four piece assignments (`v6._0_1_ = a4[1].field_0x0; ...`), and an
   8-byte struct copy over an `int` and a `float` was split into two 4-byte
-  stores. An access landing on a float element or member is then held to the
+  stores. One read inside a member is allowed: the low bytes of an integer
+  member of a libc record `libctypes glibc` laid out
+  (`kuna_libcfit::tests_a_member`), a test of its flags that prints as the
+  member. `join`'s `get_line` inlines `ferror_unlocked`, one byte of `FILE`'s
+  `_flags`, and kept `unsigned char *` for its stream, which it then hands to
+  `readlinebuffer_delim`, declared with `FILE *` in the export. The vote now
+  holds, as the fieldless `FILE` of `opaque` let it hold before the layouts,
+  and the test prints `*(unsigned char *)&a0->_flags & 0x20`. An access
+  landing on a float element or member is then held to the
   float-vote rule one level down: the value stored there, or the value loaded
   from there, is refused if any integer op computes with it, if it is a NaN
   constant or a caller parameter in a register no float arrives in, if it is
@@ -10517,6 +10525,19 @@ tar, bash, openssh, dpkg, e2fsck, betaflight at the three levels) the batch
 without that step declined three functions `off` admits and admitted 29 it
 declines; with it, one and 45 (dpkg -O0's `0x23e57`, a statement of pointer
 votes alone in the third round, after the leftover went to earlier rounds).
+
+A statement whose new committed types are all pointers to libc records
+`libctypes glibc` laid out from its own table (`CallerTypes::libc_only`, set
+in `decide` from `kuna_libcfit::laid_out`) is charged to a fourth budget,
+`LIBC_VOTE_BUDGET_PCT` (2) percent, admitted after the other three queues and
+their leftover step; what it refuses then takes what the 5% has left, shortest
+first. Without the layouts such a record is a fieldless shell, no
+commitment, so those votes are new with the layouts; charged to the 5%, three
+of them (a `FILE *`, a `passwd *`, a `stat *`) left gpasswd stripped of debug
+info 6 lines for the 101 of `commonio_update`, whose callers pass `char **`,
+and the export declared it with `unsigned long` and no longer compiled. A
+record the image's DWARF defined is a commitment under any layout and stays in
+the 5% queue.
 
 What it changes in a body is the parameter's spelling and what follows from it.
 An integer use of the value prints its cast (`p[1] = (unsigned long)a0;`,

@@ -28,7 +28,10 @@
 //! [`crate::kuna_libctypes::RECORD_PAIR_PARAMS`]): another struct, unless each
 //! of a program struct's members sits on the record's ([`takes`]), or a
 //! declared scalar where no member of that kind and width starts (`pipe`'s
-//! `int *`). A slot one pass released stays released in the passes after it.
+//! `int *`), or a call hands an address inside it to a parameter nothing types
+//! while the function's own ops write its bytes ([`Claim::Untyped`]: tar's
+//! `set_stat` builds a `timespec` pair for gnulib's `fdutimensat` in the slot
+//! `fstat` fills). A slot one pass released stays released in the passes after it.
 //! A record of an older name that the image's DWARF or the program
 //! defined held its slots before the layouts and keeps them, so what shares one
 //! with it is released and the upstream merge settles the slot as before
@@ -96,9 +99,11 @@ fn fits_by(
 /// laid out, any libc record under a name new to the tables, and a record of an
 /// older name that only a parameter the tables gained with their layouts hands
 /// the slot (`select`'s `timeval *`), is released when a hint overlapping it
-/// does not sit on its members or a call takes an address inside it as
+/// does not sit on its members, a call takes an address inside it as
 /// something no member there is (`claims`: signed offset, pointee, and whether
-/// the parameter came with the layouts). Every such record overlapping a
+/// the parameter came with the layouts), or a call hands an address inside it
+/// to a parameter nothing types (`untyped`) while one of the function's own
+/// ops writes its bytes (`writes`, `[lo, hi)`). Every such record overlapping a
 /// released one goes too, so neither is picked over the other. A record the
 /// image's DWARF or the program defined under an older name held its slots
 /// before the layouts and keeps them. A type-locked hint is never touched.
@@ -111,6 +116,8 @@ fn fits_by(
 pub(crate) fn release_shared(
     hints: &mut [RangeHint],
     claims: &[(i64, Rc<Datatype>, bool)],
+    untyped: &[i64],
+    writes: &[(i64, i64)],
     released_before: &mut Vec<(i64, String)>,
     unknown: &Rc<Datatype>,
     types: &dyn TypeFactory,
@@ -153,8 +160,15 @@ pub(crate) fn release_shared(
                 pointee.get_name() != rec.get_name() && lo <= *at && *at < hi && !takes(&h.type_, rec, *at - lo, pointee)
             })
         };
+        // An address inside the record handed to a parameter nothing types, in
+        // a slot the function's own ops write, is an object the program builds
+        // there for that callee: tar's `set_stat` builds the `timespec` pair for
+        // gnulib's `fdutimensat` in the slot `fstat` fills.
+        let built = || {
+            untyped.iter().any(|&at| lo <= at && at < hi) && writes.iter().any(|&w| overlaps(w, (lo, hi)))
+        };
         let before = || released_before.iter().any(|(at, name)| *at == h.sstart && name == rec.get_name());
-        if before() || misfit() || claimed() {
+        if before() || misfit() || claimed() || built() {
             released.push(i);
         }
     }
@@ -245,10 +259,20 @@ pub(crate) fn passes_as_its_record(req: &Datatype, cur: &Datatype) -> bool {
         && r.get_size() == c.get_size()
 }
 
+/// What a call takes a frame address as.
+pub(crate) enum Claim {
+    /// A pointer to this struct or declared scalar, and whether the declared
+    /// parameter came with the layouts ([`claimed_pointee`]).
+    As(Rc<Datatype>, bool),
+    /// A parameter nothing types: not declared, and the callee's own decompile
+    /// states no pointer to a struct there.
+    Untyped,
+}
+
 /// What the calls `base`, a frame address, is handed to take it as: a
 /// declared parameter's pointee, or the struct the callee's own decompile
 /// states (`protoorder`). Copies and casts of the address are followed.
-pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> Vec<(Rc<Datatype>, bool)> {
+pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> Vec<Claim> {
     use kuna_num::opcodes::OpCode;
     let mut out = Vec::new();
     let mut seen: crate::kuna_fasthash::FxHashSet<VarnodeId> = Default::default();
@@ -312,8 +336,9 @@ fn bare(mut t: Rc<Datatype>) -> Rc<Datatype> {
 /// tables gained with their layouts
 /// ([`crate::kuna_libctypes::OLDER_RECORDS_GAINED_WITH_LAYOUTS`]). A `void *`
 /// that takes a pair of records claims their record
-/// ([`crate::kuna_libctypes::RECORD_PAIR_PARAMS`]).
-fn claimed_pointee(data: &Funcdata, op: OpId, slot: int4) -> Option<(Rc<Datatype>, bool)> {
+/// ([`crate::kuna_libctypes::RECORD_PAIR_PARAMS`]). A parameter neither
+/// declared nor stated as a pointer to a struct is [`Claim::Untyped`].
+fn claimed_pointee(data: &Funcdata, op: OpId, slot: int4) -> Option<Claim> {
     let fc = data.get_call_specs(data.get_call_specs_index(op)?);
     let declared = fc.proto().get_param(slot - 1).filter(|p| p.is_type_locked()).and_then(|p| p.get_type().map(Rc::clone));
     let gained = declared.is_some()
@@ -326,15 +351,15 @@ fn claimed_pointee(data: &Funcdata, op: OpId, slot: int4) -> Option<(Rc<Datatype
         .find(|&&(name, at, _)| name == fc.get_name() && at as int4 == slot - 1);
     if let Some(&(_, _, record)) = pair {
         let rec = data.get_arch().types()?.find_by_name(record).ok()??;
-        return (rec.get_metatype() == type_metatype::TYPE_STRUCT && rec.get_size() > 0).then_some((rec, false));
+        return (rec.get_metatype() == type_metatype::TYPE_STRUCT && rec.get_size() > 0).then_some(Claim::As(rec, false));
     }
-    let ct = declared.or_else(|| crate::kuna_protoorder::stated_type_at(data, op, slot))?;
-    if ct.get_metatype() != type_metatype::TYPE_PTR {
-        return None;
-    }
-    let pointee = bare(ct.get_ptr_to()?);
+    let untyped = (!locked).then_some(Claim::Untyped);
+    let Some(ct) = declared.or_else(|| crate::kuna_protoorder::stated_type_at(data, op, slot)) else { return untyped };
+    let Some(pointee) = ct.get_ptr_to().filter(|_| ct.get_metatype() == type_metatype::TYPE_PTR).map(bare) else {
+        return untyped;
+    };
     match pointee.get_metatype() {
-        type_metatype::TYPE_STRUCT => (pointee.get_size() > 0).then_some((pointee, gained)),
+        type_metatype::TYPE_STRUCT => (pointee.get_size() > 0).then_some(Claim::As(pointee, gained)),
         // A declared pointer to a scalar wider than a byte (`pipe`'s `int *`)
         // says what the object there is; a byte pointer views any object.
         type_metatype::TYPE_INT
@@ -344,9 +369,9 @@ fn claimed_pointee(data: &Funcdata, op: OpId, slot: int4) -> Option<(Rc<Datatype
         | type_metatype::TYPE_PTR
             if locked && pointee.get_size() > 1 =>
         {
-            Some((pointee, false))
+            Some(Claim::As(pointee, false))
         }
-        _ => None,
+        _ => untyped,
     }
 }
 

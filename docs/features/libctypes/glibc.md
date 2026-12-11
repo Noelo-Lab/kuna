@@ -672,22 +672,37 @@ What still goes wrong, all of it outside the tables:
   wrong ones fed by the merge above (coreutils `copy_attr`'s path parameters
   become `stat *`).
 - **A slot the record shares with an object only the program describes.**
-  `tar`'s `set_stat` and `dump_file0` (stripped of debug info) hand the
-  `timespec` pair in their `stat`'s slot to gnulib's `fdutimensat` and
-  `set_file_atime`, functions of the program whose parameter kuna cannot type,
-  so nothing claims the slot and the times are stored as `buf.st_dev` and
-  `buf.st_ino`, where `opaque` printed offsets. A libc call that takes the pair
-  directly claims it (`RECORD_PAIR_PARAMS`).
-- **A byte test of `_flags` votes against `FILE *`.** `join`'s `get_line` and
+  Stripped of debug info, `tar`'s `set_stat` builds the `timespec` pair for
+  gnulib's `fdutimensat` in the slot `fstat` fills, and `dump_file0` builds
+  the key it hands `hash_lookup` there. Neither callee's parameter is typed, so
+  no call claims the slot, and the stores printed as `buf.st_dev = ...;
+  buf.st_ino = ...`. A call that hands an address inside the record to a
+  parameter nothing types now releases it when the function's own ops write
+  the record's bytes (chapter 06), and the slot prints at byte offsets as under
+  `opaque`. A record a call filled and the function only reads keeps its
+  members when it is handed on. A libc call that takes the pair directly claims
+  it (`RECORD_PAIR_PARAMS`). The rule cannot tell such an object from the
+  record itself when the function also writes the record's members, so those
+  print at byte offsets as under `opaque` too: libbsd's `getentropy_fallback`
+  hashes the `timespec` it gives `nanosleep`, coreutils `do_copy` clears
+  `st_mode` before handing its `stat` to a helper, and `sftp_server_main`'s
+  `pollfd` pair has its address in a register an `sshfatal` call reads.
+- **A byte test of `_flags` voted against `FILE *`.** `join`'s `get_line` and
   `getseq` inline `ferror_unlocked`, a one-byte read inside the `int` at offset
-  0, and `protoorder` takes a read inside a member as evidence against the
-  record, so the stream stays `unsigned char *`. Stripped of debug info,
-  `get_line` then passes it to `readlinebuffer_delim`, which the export
-  declares with `FILE *`, and no longer compiles.
-- **`shadow`'s `commonio_update` loses its record pointer.** Stripped of debug
-  info, `gpasswd`'s `commonio_update` takes `unsigned long` where `opaque` gave
-  it the `char **` its callers pass, so `gr_update` and `sgr_update` no longer
-  compile (`-Wint-conversion`).
+  0, and `protoorder` took a read inside a member as evidence against the
+  record, so the stream stayed `unsigned char *`. Stripped of debug info,
+  `get_line` then passed it to `readlinebuffer_delim`, which the export
+  declares with `FILE *`, and no longer compiled. A read of the low bytes of an
+  integer member of a laid-out record is now a test of that member
+  (`kuna_libcfit::tests_a_member`), and the vote holds as it did under
+  `opaque`.
+- **The new votes took a redo `commonio_update` needed.** The `FILE *`,
+  `passwd *` and `stat *` votes the layouts made possible were charged to
+  `calleevote`'s redo budget, and stripped of debug info `gpasswd` had 6 lines
+  left for the 101 of `commonio_update`: it kept `unsigned long` where its
+  callers pass `char **`, and `gr_update` and `sgr_update` no longer compiled
+  (`-Wint-conversion`). Such a statement now has a budget of its own (chapter
+  04), so it never takes a redo from one the binary gets without the layouts.
 - **gcc -O2 vector zeroing still splits a record.** `struct msghdr m = {0}` and
   a memset `addrinfo` hints record stored with 16-byte moves split at offset
   0x10, and the `addrinfo` case prints a `._4_12_` piece on a `char[16]`.

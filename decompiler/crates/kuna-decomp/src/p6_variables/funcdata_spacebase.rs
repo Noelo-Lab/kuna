@@ -967,6 +967,9 @@ impl Funcdata {
                 None => continue,
             };
             let opc = self.obank().get(op).map(|o| o.code());
+            if state.libc_records.is_some() && self.writes_the_frame(op, space) {
+                state.add_libc_write(offset, v.get_size());
+            }
             match opc {
                 Some(OpCode::CPUI_INDIRECT) => {
                     let invn = self.obank().get(op).and_then(|o| o.get_in(0));
@@ -1086,6 +1089,23 @@ impl Funcdata {
         }
     }
 
+    /// (kuna `libctypes`) Does `op`, the definition of a frame Varnode, write
+    /// a value of the function's own there? A call's effect and a join do not,
+    /// nor does a piece or a truncation of what the frame already held.
+    fn writes_the_frame(&self, op: OpId, space: &Rc<kuna_base::space::AddrSpace>) -> bool {
+        let Some(o) = self.obank().get(op) else { return false };
+        let outside = |slot: int4| {
+            o.get_in(slot).and_then(|iv| self.vbank().get(iv)).and_then(|x| x.get_addr().get_space().map(|s| s.get_index()))
+                != Some(space.get_index())
+        };
+        match o.code() {
+            OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL => false,
+            OpCode::CPUI_SUBPIECE => outside(0),
+            OpCode::CPUI_PIECE => outside(0) || outside(1),
+            _ => true,
+        }
+    }
+
     /// C++ `MapState::isReadActive` (`varmap.cc:1088`): does this Varnode have a
     /// descendant that reads it as an active (non-marker, non-same-storage) use?
     fn is_read_active(&self, vn: VarnodeId) -> bool {
@@ -1174,8 +1194,11 @@ impl Funcdata {
         let base_offsets: Vec<uintb> = addbase.iter().map(|&(offset, _, _)| offset).collect();
         for (offset, index, base) in addbase {
             if state.libc_records.is_some() && index.is_none() {
-                for (pointee, gained) in super::kuna_libcslot::claims(self, base) {
-                    state.add_libc_claim(offset, pointee, gained);
+                for claim in super::kuna_libcslot::claims(self, base) {
+                    match claim {
+                        super::kuna_libcslot::Claim::As(pointee, gained) => state.add_libc_claim(offset, pointee, gained),
+                        super::kuna_libcslot::Claim::Untyped => state.add_libc_untyped(offset),
+                    }
                 }
             }
             // ct = base->getType(); if PTR -> getPtrTo, strip arrays; else None.

@@ -417,6 +417,27 @@ pub(crate) fn laid_out(t: &Datatype, types: &dyn TypeFactory) -> bool {
         && types.kuna_libc_layout(t.get_name())
 }
 
+/// Is a read of `size` bytes `at` bytes into `record`, a record the table laid
+/// out, the low bytes of an integer member: a test of its flags? `join`'s
+/// `get_line` inlines `ferror_unlocked`, one byte of `FILE`'s `_flags`, and
+/// prints `*(unsigned char *)&a0->_flags & 0x20`; the fieldless `FILE` of
+/// `opaque` split no member, so the vote for `FILE *` held there too.
+pub(crate) fn tests_a_member(data: &Funcdata, record: &Rc<Datatype>, mut at: i64, size: int4) -> bool {
+    let Some(types) = data.get_arch().types().filter(|_| data.get_arch().libctypes) else { return false };
+    if !laid_out(record, types) {
+        return false;
+    }
+    let mut cur = Rc::clone(record);
+    while cur.get_metatype() == type_metatype::TYPE_STRUCT {
+        let Ok((Some(next), rest)) = cur.get_sub_type(at) else { return false };
+        cur = next;
+        at = rest;
+    }
+    at == 0
+        && matches!(cur.get_metatype(), type_metatype::TYPE_INT | type_metatype::TYPE_UINT)
+        && (size as i64) < cur.get_size() as i64
+}
+
 /// Is `t` a libc record `libctypes` names but gives no members (an incomplete type)?
 pub(crate) fn incomplete(t: &Datatype) -> bool {
     t.get_metatype() == type_metatype::TYPE_STRUCT

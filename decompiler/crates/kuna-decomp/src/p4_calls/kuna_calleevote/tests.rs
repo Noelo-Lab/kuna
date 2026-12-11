@@ -278,7 +278,7 @@ fn a_declined_function_keeps_the_statement_its_kept_body_used() {
     l.keep(CALLEE);
     // A later round decides something else about it, and the budget is gone.
     let second = ptr_to(record("struct_9"));
-    l.stated.insert(CALLEE, Rc::new(CallerTypes { inputs: vec![typed(&reg(), 0x38, &second)], pointers_only: false, new_headless: false, headless_only: false }));
+    l.stated.insert(CALLEE, Rc::new(CallerTypes { inputs: vec![typed(&reg(), 0x38, &second)], pointers_only: false, new_headless: false, headless_only: false, libc_only: false }));
     l.decline(CALLEE);
     let kept = l.stated.get(&CALLEE).expect("the statement its body was printed with");
     assert!(Rc::ptr_eq(&kept.at(&at(&reg(), 0x38), 8).expect("stated").ct, &first));
@@ -345,7 +345,7 @@ fn only_the_input_naming_a_superseded_record_is_forgotten() {
     let mut l = Ledger::default();
     l.stated.insert(
         CALLEE,
-        Rc::new(CallerTypes { inputs: vec![typed(&r, 0x38, &rec), typed(&r, 0x30, &text)], pointers_only: false, new_headless: false, headless_only: false }),
+        Rc::new(CallerTypes { inputs: vec![typed(&r, 0x38, &rec), typed(&r, 0x30, &text)], pointers_only: false, new_headless: false, headless_only: false, libc_only: false }),
     );
     l.forget_naming(&["struct_2".to_string()]);
     let kept = l.stated.get(&CALLEE).expect("the character pointer is still stated");
@@ -618,4 +618,35 @@ fn filing_calls_matches_the_scan_of_every_recorded_call() {
             assert_eq!(shape(&l.sites), shape(&reference), "round {round} step {step}");
         }
     }
+}
+
+#[test]
+fn a_statement_new_only_in_libc_layouts_is_told_apart() {
+    let types = crate::dtype::TypeFactoryImpl::new();
+    types.kuna_mark_libc_layout("passwd");
+    let mut l = Ledger::default();
+    let r = reg();
+    let unknown = Rc::new(Datatype::new(8, type_metatype::TYPE_UNKNOWN));
+    l.own.insert(CALLEE, vec![typed(&r, 0x38, &unknown), typed(&r, 0x30, &unknown)]);
+    let stated = |inputs: Vec<Typed>| CallerTypes {
+        inputs,
+        pointers_only: false,
+        new_headless: false,
+        headless_only: false,
+        libc_only: false,
+    };
+    let laid = ptr_to(lone("passwd"));
+    let only = stated(vec![typed(&r, 0x38, &laid)]);
+    assert!(
+        new_only_in_libc_layouts(&l, CALLEE, &only, &types),
+        "gpasswd: a `passwd *` vote exists only because the table laid the record out"
+    );
+    let text = ptr_to(ptr_to(plain_char()));
+    let mixed = stated(vec![typed(&r, 0x38, &laid), typed(&r, 0x30, &text)]);
+    assert!(!new_only_in_libc_layouts(&l, CALLEE, &mixed, &types), "a new `char **` beside it is a statement without the layouts too");
+    let dwarf = stated(vec![typed(&r, 0x38, &ptr_to(lone("group")))]);
+    assert!(!new_only_in_libc_layouts(&l, CALLEE, &dwarf, &types), "a record the image defined is a commitment under any layout");
+    l.stated.insert(CALLEE, Rc::new(stated(vec![typed(&r, 0x30, &text)])));
+    let again = stated(vec![typed(&r, 0x38, &laid), typed(&r, 0x30, &text)]);
+    assert!(new_only_in_libc_layouts(&l, CALLEE, &again, &types), "the `char **` the last statement held repeats it");
 }

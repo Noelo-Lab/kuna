@@ -49,7 +49,7 @@
     (#12, #13) and takes the field's SIGNED type with it, so the `-1` sentinel
     stops printing as `0xffffffffffffffff` (#14).
 
-    The script ends on the default (`glibc`, pass 21): the gate is a process
+    The script ends on the default (`glibc`, pass 22): the gate is a process
     environment variable, and the corpus runs in one process, so a stale `off`
     would silently disable the table for every later test in the file.
 
@@ -197,8 +197,17 @@
     `install` takes the same spelling for `sigaction` (#64). `ctl_len` stores
     through and reads through `msghdr::msg_control`, a `void *` member: in both
     passes each access is cast to the pointer it dereferences (#67, #68), and no
-    `void *` member is dereferenced bare anywhere in the file (#69). Pass 21
-    leaves the option at its default for the tests after this file.
+    `void *` member is dereferenced bare anywhere in the file (#69).
+
+    Pass 22 (`glibc`) loads `libctypes_handoff_x86_64`, whose `touch` gives a
+    `struct stat` that `fstat` fills and the `timespec` pair it builds for
+    `set_times`, a function of the program, one slot (tar's `set_stat` and
+    gnulib's `fdutimensat`). Nothing types `set_times`'s parameter, so no call
+    claimed the slot and the times were stored into `buf.st_dev`; an address
+    handed to a parameter nothing types, in a slot the function's own ops
+    write, now gives the slot back, so the pair is stored at byte offsets
+    (#82) and #81 holds for it too. Passes 21 and 22 leave the option at its
+    default for the tests after this file.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -546,6 +555,13 @@ c3
   <com>load function ctl_len</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_handoff_x86_64</com>
+  <com>option returndup record</com>
+  <com>read symbols</com>
+  <com>load function touch</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="LIBCTYPES #1: off, the stream parameter is an opaque void *" min="1" max="1">int4 fclose\(void \*a0\)</stringmatch>
@@ -629,4 +645,5 @@ return sink\(v1\);</stringmatch>
 <stringmatch name="LIBCTYPES #79: glibc, stamp hands utimensat the slot of the fieldless stat it shares and keeps the result out of st_gid" min="1" max="1">\(\(uint4 \*\)&amp;buf\)\[8\] = utimensat\(-100,a0,&amp;buf,0\);</stringmatch>
 <stringmatch name="LIBCTYPES #80: glibc, journal writes the inode at byte offsets, not into st_dev" min="1" max="1">\(\(unsigned int \*\)&amp;buf\)\[1\] = SUB84\(strlen\(a0\),0\);</stringmatch>
 <stringmatch name="LIBCTYPES #81: and no timespec or inode word is stored into a stat member anywhere in this file" min="0" max="0">buf\.st_(dev|ino|nlink|mode|uid|gid)\)?(\[1\])? = </stringmatch>
+<stringmatch name="LIBCTYPES #82: glibc, touch builds the timespec pair for set_times at byte offsets in the slot fstat fills" min="1" max="1">\*\(uint8 \*\)&amp;buf = a1;</stringmatch>
 </decompilertest>

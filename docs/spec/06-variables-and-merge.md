@@ -2071,7 +2071,21 @@ parameter's pointee, the pointee the callee's own decompile states through
 the times it hands `utimensat` into `buf.st_dev`), or a declared parameter takes it as a scalar wider than a byte
 where no member of that kind and width starts (`takes`: dash's `redirect`
 hands the `stat64` buffer to `pipe`, whose `int *` is two descriptors, not
-`st_dev`). A struct of the program's that a callee states is the record seen
+`st_dev`). A call that hands an address inside the record to a parameter
+nothing types (`Claim::Untyped`: not declared, and the callee's own decompile
+states no pointer to a struct there) releases it when the function's own ops
+also write the record's bytes (`MapState::libc_writes`, gathered in
+`gather_varnodes`: a frame Varnode defined by anything but a call's indirect
+effect, a join, or a piece or truncation of what the frame already held). The
+program then builds an object there for that callee, not a record libc
+fills: stripped of debug info, tar's `set_stat` builds the `timespec` pair for
+gnulib's `fdutimensat` in the slot `fstat` fills, which printed as
+`buf.st_dev = ...; buf.st_ino = ...`, and `dump_file0` builds the key it
+hands `hash_lookup` there. A record a call filled and the function only reads
+keeps its members when it is handed on to such a callee. A record the function
+fills member by member and hands to such a callee is released too, since
+nothing here tells the two apart (libbsd's `getentropy_fallback` hashes the
+`timespec` it gives `nanosleep`), and prints as before the layouts. A struct of the program's that a callee states is the record seen
 through the callee when each of its members sits on the record's (`lays_on`:
 gnulib's `mktime_z` hands its `tm` to `save_abbr`, which the callee's decompile
 types as a struct of its own), and claims nothing. A hint sits on the members when it starts where a member

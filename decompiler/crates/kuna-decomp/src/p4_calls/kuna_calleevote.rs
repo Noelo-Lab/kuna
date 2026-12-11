@@ -34,7 +34,7 @@ use kuna_base::types::{int4, uintb};
 use kuna_num::opcodes::OpCode;
 
 use crate::context::VarnodeId;
-use crate::dtype::{type_metatype, Datatype};
+use crate::dtype::{type_metatype, Datatype, TypeFactory};
 use crate::funcdata::Funcdata;
 use crate::infra::architecture::Architecture;
 
@@ -141,6 +141,11 @@ pub struct CallerTypes {
     /// (`structheadless`) Every committed type in the statement that is new is
     /// such a record: `structheadless off` would state nothing new.
     pub headless_only: bool,
+    /// (`libctypes`) Every committed type in the statement that is new is a
+    /// pointer to a record `libctypes glibc` laid out from its own table:
+    /// without the layouts that record is a fieldless shell, no commitment, and
+    /// nothing new would be stated ([`decide`]).
+    pub libc_only: bool,
 }
 
 impl CallerTypes {
@@ -260,6 +265,12 @@ impl Ledger {
         self.stated.get(&key).is_some_and(|s| s.headless_only)
     }
 
+    /// (`libctypes`) Is the statement about the function at `key` new in
+    /// pointers to libc records the table laid out and in nothing else?
+    pub fn libc_only(&self, key: (int4, uintb)) -> bool {
+        self.stated.get(&key).is_some_and(|s| s.libc_only)
+    }
+
     /// [`forget_statements_naming`] over the ledger.
     pub fn forget_naming(&mut self, names: &[String]) {
         if names.is_empty() {
@@ -273,7 +284,8 @@ impl Ledger {
                 let new_headless = stated.new_headless
                     && inputs.iter().any(|t| crate::kuna_structsynth::points_at_headless_record(&t.ct));
                 let headless_only = stated.headless_only && new_headless;
-                *stated = Rc::new(CallerTypes { inputs, pointers_only, new_headless, headless_only });
+                let libc_only = stated.libc_only;
+                *stated = Rc::new(CallerTypes { inputs, pointers_only, new_headless, headless_only, libc_only });
             }
         }
         self.stated.retain(|_, stated| !stated.inputs.is_empty());
@@ -516,10 +528,32 @@ pub fn decide(
     let pointers = crate::kuna_callerptr::void_pointer(arch);
     let decided = decide_ledger_with(&arch.kuna_calleevote, ptr_size, headless, pointers.as_ref(), expected);
     let changed = decided.iter().map(|(k, _)| *k).collect();
-    for (key, stated) in decided {
+    for (key, mut stated) in decided {
+        stated.libc_only = new_only_in_libc_layouts(&arch.kuna_calleevote, key, &stated, arch.types());
         arch.kuna_calleevote.stated.insert(key, Rc::new(stated));
     }
     changed
+}
+
+/// (`libctypes`) Is every committed type `stated` holds that the function's
+/// own recovery and its previous statement lack a pointer to a record the
+/// table laid out? Those votes exist only because `libctypes glibc` made the
+/// record a commitment, so the driver charges their redos to a budget of their
+/// own and they never take one from a statement the binary would get without
+/// the layouts (gpasswd's `commonio_update`, whose callers pass `char **`).
+fn new_only_in_libc_layouts(ledger: &Ledger, key: (int4, uintb), stated: &CallerTypes, types: &dyn TypeFactory) -> bool {
+    if stated.pointers_only || stated.headless_only {
+        return false;
+    }
+    let own = ledger.own.get(&key);
+    let old = ledger.stated.get(&key);
+    let repeats = |t: &Typed| {
+        own.is_some_and(|own| own.iter().any(|p| p.addr == t.addr && p.size == t.size && same_type(&p.ct, &t.ct)))
+            || old.is_some_and(|old| old.inputs.iter().any(|o| o.addr == t.addr && o.frame == t.frame && same_type(&o.ct, &t.ct)))
+    };
+    let mut new = stated.inputs.iter().filter(|t| !t.by_class && !repeats(t)).peekable();
+    new.peek().is_some()
+        && new.all(|t| t.ct.get_ptr_to().is_some_and(|r| crate::kuna_libcfit::laid_out(&r, types)))
 }
 
 /// [`decide`] over a ledger: the statements that are new or changed.
@@ -665,7 +699,7 @@ pub fn decide_ledger_with(
             let headless = |t: &Typed| !t.by_class && crate::kuna_structsynth::points_at_headless_record(&t.ct);
             let new_headless = !pointers_only && inputs.iter().any(|t| headless(t) && !repeats(t));
             let headless_only = new_headless && inputs.iter().filter(|t| !t.by_class && !repeats(t)).all(headless);
-            decided.push((*key, CallerTypes { inputs, pointers_only, new_headless, headless_only }));
+            decided.push((*key, CallerTypes { inputs, pointers_only, new_headless, headless_only, libc_only: false }));
         }
     }
     decided

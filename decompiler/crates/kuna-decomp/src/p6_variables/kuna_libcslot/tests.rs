@@ -235,7 +235,7 @@ fn a_slot_a_hint_contradicts_gives_up_its_record() {
     let unknown = base(&f, 1, type_metatype::TYPE_UNKNOWN);
     let st = stat(&f);
     let mut hints = vec![hint(-0x40, &st, RangeType::Open), hint(-0x38, &charptr(&f), RangeType::Fixed)];
-    release_shared(&mut hints, &[], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut hints, &[], &[], &[], &mut Vec::new(), &unknown, &f);
     assert!(released(&hints[0], 32), "man2html: the argv array's slot loses the record's members");
     assert!(shell_of(&hints[0], "stat") && !Rc::ptr_eq(&hints[0].type_, &st), "the fieldless stat the tables declared before");
     assert_eq!(f.find_by_name("stat").unwrap().map(|t| t.num_depend()), Some(5), "the name still finds the laid-out record");
@@ -243,7 +243,7 @@ fn a_slot_a_hint_contradicts_gives_up_its_record() {
 
     let word = base(&f, 8, type_metatype::TYPE_UINT);
     let mut agree = vec![hint(-0x40, &st, RangeType::Open), hint(-0x38, &word, RangeType::Fixed)];
-    release_shared(&mut agree, &[], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut agree, &[], &[], &[], &mut Vec::new(), &unknown, &f);
     assert_eq!(agree[0].type_.get_name(), "stat", "st_ino itself agrees with the record");
 }
 
@@ -254,19 +254,48 @@ fn a_call_taking_the_slot_as_another_struct_releases_it() {
     let (act, set) = sigaction(&f);
     let other = program_record(&f, "struct_9", 32, vec![TypeField::new(0, 0, "a", base(&f, 8, type_metatype::TYPE_INT))]);
     let mut hints = vec![hint(-0xd8, &act, RangeType::Open), hint(-0xd0, &set, RangeType::Open)];
-    release_shared(&mut hints, &[(-0xd8, Rc::clone(&other), false)], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut hints, &[(-0xd8, Rc::clone(&other), false)], &[], &[], &mut Vec::new(), &unknown, &f);
     assert!(
         released(&hints[0], 32) && released(&hints[1], 16),
         "dd: ifstat(1, &act) takes the sigaction's slot as a struct stat, and the member record goes too"
     );
 
     let mut own = vec![hint(-0xd8, &act, RangeType::Open)];
-    release_shared(&mut own, &[(-0xd8, Rc::clone(&act), false), (-0xd0, set, false)], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut own, &[(-0xd8, Rc::clone(&act), false), (-0xd0, set, false)], &[], &[], &mut Vec::new(), &unknown, &f);
     assert_eq!(own[0].type_.get_name(), "sigaction", "sigaction(2, &act, 0) and sigemptyset(&act.sa_mask)");
 
     let mut beside = vec![hint(-0xd8, &act, RangeType::Open)];
-    release_shared(&mut beside, &[(-0xb8, other, false)], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut beside, &[(-0xb8, other, false)], &[], &[], &mut Vec::new(), &unknown, &f);
     assert_eq!(beside[0].type_.get_name(), "sigaction", "a claim past the record's end is a neighbour's");
+}
+
+#[test]
+fn an_object_the_program_builds_for_an_untyped_callee_releases_the_slot() {
+    let f = factory();
+    let unknown = base(&f, 1, type_metatype::TYPE_UNKNOWN);
+    let st = stat(&f);
+    let word = base(&f, 8, type_metatype::TYPE_UINT);
+    let shared = || vec![hint(-0xd8, &st, RangeType::Open), hint(-0xd0, &word, RangeType::Fixed)];
+    let writes = [(-0xd8, -0xd0), (-0xd0, -0xc8)];
+    let mut built = shared();
+    release_shared(&mut built, &[], &[-0xd8], &writes, &mut Vec::new(), &unknown, &f);
+    assert!(
+        released(&built[0], 32) && shell_of(&built[0], "stat"),
+        "tar set_stat: the timespec pair written into fstat's slot for fdutimensat is no st_dev/st_ino"
+    );
+
+    let mut filled = shared();
+    release_shared(&mut filled, &[], &[-0xd8], &[], &mut Vec::new(), &unknown, &f);
+    assert_eq!(filled[0].type_.get_name(), "stat", "fstat(fd, &st) then a helper reading it keeps the record");
+    assert_eq!(filled[0].type_.num_depend(), 5);
+
+    let mut kept = shared();
+    release_shared(&mut kept, &[], &[], &writes, &mut Vec::new(), &unknown, &f);
+    assert_eq!(kept[0].type_.num_depend(), 5, "a member the program writes, with no untyped callee, stays a member");
+
+    let mut beside = shared();
+    release_shared(&mut beside, &[], &[-0xb8], &writes, &mut Vec::new(), &unknown, &f);
+    assert_eq!(beside[0].type_.num_depend(), 5, "an untyped address past the record's end is a neighbour's");
 }
 
 /// A `struct utsname` cut to 32 bytes: two eight-byte strings, then a word.
@@ -303,12 +332,12 @@ fn a_record_of_an_older_name_the_image_defined_keeps_its_slot() {
     let dwarf = program_record(&f, "stat", 32, vec![TypeField::new(0, 0, "st_dev", Rc::clone(&word))]);
     let program = program_record(&f, "struct_9", 32, vec![TypeField::new(0, 0, "a", Rc::clone(&word))]);
     let mut hints = vec![hint(-0x11d8, &dwarf, RangeType::Open), hint(-0x11d0, &charptr(&f), RangeType::Fixed)];
-    release_shared(&mut hints, &[(-0x11d8, program, false)], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut hints, &[(-0x11d8, program, false)], &[], &[], &mut Vec::new(), &unknown, &f);
     assert_eq!(hints[0].type_.get_name(), "stat", "cp: a pointer or a program struct beside DWARF's stat changes nothing");
 
     let uts = utsname(&f, true);
     let mut shared = vec![hint(-0x11d8, &dwarf, RangeType::Open), hint(-0x11d8, &uts, RangeType::Open)];
-    release_shared(&mut shared, &[(-0x11d8, Rc::clone(&uts), false)], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut shared, &[(-0x11d8, Rc::clone(&uts), false)], &[], &[], &mut Vec::new(), &unknown, &f);
     assert!(Rc::ptr_eq(&shared[0].type_, &dwarf), "kmod do_modinfo: stat(modname, &buf) keeps DWARF's stat, as before");
     assert!(
         Rc::ptr_eq(&shared[1].type_, &unknown) && shared[1].size == 1,
@@ -317,13 +346,13 @@ fn a_record_of_an_older_name_the_image_defined_keeps_its_slot() {
 
     let rusage = program_record(&f, "rusage", 144, vec![TypeField::new(0, 0, "ru_utime", Rc::clone(&dwarf))]);
     let mut filled = vec![hint(-0x398, &dwarf, RangeType::Open)];
-    release_shared(&mut filled, &[(-0x398, rusage, false)], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut filled, &[(-0x398, rusage, false)], &[], &[], &mut Vec::new(), &unknown, &f);
     assert!(Rc::ptr_eq(&filled[0].type_, &dwarf), "bash time_command: getrusage(0, &v29) leaves DWARF's record");
 
     let spwd = program_record(&f, "spwd", 72, vec![TypeField::new(0, 0, "sp_namp", charptr(&f))]);
     let passwd = program_record(&f, "passwd", 48, vec![TypeField::new(0, 0, "pw_name", charptr(&f))]);
     let mut met_before = vec![hint(-0x20e8, &spwd, RangeType::Open)];
-    release_shared(&mut met_before, &[(-0x20e8, passwd, false)], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut met_before, &[(-0x20e8, passwd, false)], &[], &[], &mut Vec::new(), &unknown, &f);
     assert_eq!(met_before[0].type_.get_name(), "spwd", "newusers main: two names the tables had before");
 }
 
@@ -347,19 +376,19 @@ fn a_record_only_a_parameter_gained_with_the_layouts_hands_over_is_asked_about()
     let select = (-0xb8, Rc::clone(&timeval), true);
     let setrlimit = (-0xb8, Rc::clone(&rlimit), false);
     let mut hints = vec![hint(-0xb8, &timeval, RangeType::Open), hint(-0xb8, &rlimit, RangeType::Open)];
-    release_shared(&mut hints, &[select.clone(), setrlimit.clone()], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut hints, &[select.clone(), setrlimit.clone()], &[], &[], &mut Vec::new(), &unknown, &f);
     assert!(
         hints.iter().all(|h| Rc::ptr_eq(&h.type_, &unknown) && h.size == 1),
         "init segv_handler: select(.., &timeout) and setrlimit(4, &timeout) share it, and both took a void * before"
     );
 
     let mut alone = vec![hint(-0xb8, &timeval, RangeType::Open), hint(-0xb8, &word, RangeType::Fixed)];
-    release_shared(&mut alone, &[select.clone()], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut alone, &[select.clone()], &[], &[], &mut Vec::new(), &unknown, &f);
     assert!(Rc::ptr_eq(&alone[0].type_, &timeval), "a slot select alone takes keeps the record");
 
     let gettimeofday = (-0xb8, Rc::clone(&timeval), false);
     let mut before = vec![hint(-0xb8, &timeval, RangeType::Open), hint(-0xb8, &rlimit, RangeType::Open)];
-    release_shared(&mut before, &[select, gettimeofday, setrlimit], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut before, &[select, gettimeofday, setrlimit], &[], &[], &mut Vec::new(), &unknown, &f);
     assert!(Rc::ptr_eq(&before[0].type_, &timeval), "a call that declared it before still hands DWARF's record over");
     assert!(Rc::ptr_eq(&before[1].type_, &unknown), "and the new name gives it up");
 }
@@ -378,7 +407,7 @@ fn a_declared_scalar_pointer_claims_only_a_member_of_its_kind_and_width() {
     );
     let mut hints =
         vec![hint(-0xd8, &stat64, RangeType::Open), hint(-0xd8, &int, RangeType::Fixed), hint(-0xd4, &int, RangeType::Fixed)];
-    release_shared(&mut hints, &[(-0xd8, Rc::clone(&int), false)], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut hints, &[(-0xd8, Rc::clone(&int), false)], &[], &[], &mut Vec::new(), &unknown, &f);
     assert!(
         Rc::ptr_eq(&hints[0].type_, &unknown),
         "dash redirect: pipe(&buf) takes the stat64's bytes as two ints, not as st_dev"
@@ -386,7 +415,7 @@ fn a_declared_scalar_pointer_claims_only_a_member_of_its_kind_and_width() {
     assert_eq!(hints[2].type_.get_metatype(), type_metatype::TYPE_INT, "the second descriptor is untouched");
 
     let mut own = vec![hint(-0xd8, &stat64, RangeType::Open)];
-    release_shared(&mut own, &[(-0xd0, Rc::clone(&word), false)], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut own, &[(-0xd0, Rc::clone(&word), false)], &[], &[], &mut Vec::new(), &unknown, &f);
     assert_eq!(own[0].type_.get_name(), "stat64", "a call handed &st.st_ino as a word takes the member itself");
 }
 
@@ -404,7 +433,7 @@ fn a_program_struct_a_callee_states_keeps_the_record_only_on_its_members() {
         vec![TypeField::new(0, 0, "field_0x0", Rc::clone(&word)), TypeField::new(1, 24, "field_0x18", Rc::clone(&id))],
     );
     let mut hints = vec![hint(-0x68, &st, RangeType::Open)];
-    release_shared(&mut hints, &[(-0x68, Rc::clone(&same), false)], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut hints, &[(-0x68, Rc::clone(&same), false)], &[], &[], &mut Vec::new(), &unknown, &f);
     assert!(Rc::ptr_eq(&hints[0].type_, &st), "diffutils mktime_z: save_abbr states the same record as struct_6");
 
     let half = base(&f, 2, type_metatype::TYPE_UINT);
@@ -415,7 +444,7 @@ fn a_program_struct_a_callee_states_keeps_the_record_only_on_its_members() {
         vec![TypeField::new(0, 0, "field_0x0", Rc::clone(&half)), TypeField::new(1, 2, "field_0x2", half)],
     );
     let mut shared = vec![hint(-0x68, &st, RangeType::Open)];
-    release_shared(&mut shared, &[(-0x68, inode, false)], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut shared, &[(-0x68, inode, false)], &[], &[], &mut Vec::new(), &unknown, &f);
     assert!(shell_of(&shared[0], "stat"), "e2fsck: an inode with a uint16_t two bytes into st_dev");
 }
 
@@ -427,15 +456,15 @@ fn a_slot_an_earlier_pass_gave_back_stays_given_back() {
     let four = base(&f, 4, type_metatype::TYPE_UNKNOWN);
     let mut first = vec![hint(-0xa8, &st, RangeType::Open), hint(-0xa4, &four, RangeType::Fixed)];
     let mut released = Vec::new();
-    release_shared(&mut first, &[], &mut released, &unknown, &f);
+    release_shared(&mut first, &[], &[], &[], &mut released, &unknown, &f);
     assert!(shell_of(&first[0], "stat"), "journal: an inode word four bytes into st_dev");
     assert_eq!(released, vec![(-0xa8, "stat".to_string())]);
     // Mapped to the shell, the inode's words are its pieces and no longer hints.
     let mut later = vec![hint(-0xa8, &st, RangeType::Open)];
-    release_shared(&mut later, &[], &mut released, &unknown, &f);
+    release_shared(&mut later, &[], &[], &[], &mut released, &unknown, &f);
     assert!(shell_of(&later[0], "stat"), "the next pass gives the slot back again");
     let mut elsewhere = vec![hint(-0x40, &st, RangeType::Open)];
-    release_shared(&mut elsewhere, &[], &mut released, &unknown, &f);
+    release_shared(&mut elsewhere, &[], &[], &[], &mut released, &unknown, &f);
     assert!(Rc::ptr_eq(&elsewhere[0].type_, &st), "another slot keeps its record");
 }
 
@@ -445,7 +474,7 @@ fn a_record_under_a_new_name_is_asked_about_wherever_it_came_from() {
     let unknown = base(&f, 1, type_metatype::TYPE_UNKNOWN);
     let four = base(&f, 4, type_metatype::TYPE_UINT);
     let mut hints = vec![hint(-0x1c8, &utsname(&f, false), RangeType::Open), hint(-0x1c4, &four, RangeType::Fixed)];
-    release_shared(&mut hints, &[], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut hints, &[], &[], &[], &mut Vec::new(), &unknown, &f);
     assert!(
         Rc::ptr_eq(&hints[0].type_, &unknown) && hints[0].size == 1,
         "e2fsck ext2fs_get_device_size2: DWARF's utsname gives up the slot, and the address uname takes is untyped again"
@@ -470,13 +499,13 @@ fn a_fixed_or_locked_record_hint_is_released_to_its_width_or_kept() {
     );
     let double = base(&f, 8, type_metatype::TYPE_FLOAT);
     let mut hints = vec![hint(0x10, &pollfd, RangeType::Fixed), hint(0x10, &double, RangeType::Fixed)];
-    release_shared(&mut hints, &[], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut hints, &[], &[], &[], &mut Vec::new(), &unknown, &f);
     assert!(released(&hints[0], 8), "tail: the double's word");
     assert_eq!(hints[0].type_.get_metatype(), type_metatype::TYPE_UNKNOWN, "pollfd is a name the tables gained");
 
     let mut locked = vec![hint(0x10, &pollfd, RangeType::Fixed), hint(0x10, &double, RangeType::Fixed)];
     locked[0].flags = crate::varmap::TYPELOCK;
-    release_shared(&mut locked, &[], &mut Vec::new(), &unknown, &f);
+    release_shared(&mut locked, &[], &[], &[], &mut Vec::new(), &unknown, &f);
     assert_eq!(locked[0].type_.get_name(), "pollfd", "a type lock is the user's");
 }
 
