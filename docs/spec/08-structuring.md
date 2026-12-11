@@ -2931,14 +2931,13 @@ same rewrites, shown here with the size rule:
 A guard `if` that the `looptest` plan (§8.3 looptest) drops in front of a loop
 belongs to that plan: the pass computes the plan on the tree it is editing
 (`kuna_tailform.rs (claimed_guards)`) and does not merge, wrap or guard such an
-`if` or give it the no-return form, nor move a tail or body that holds one, so
-`while (p) { ... }` is not turned back into
-`if (!p) return; do { ... } while (p);`. The one exception is the guard clause
-for a tail wrapped in `if (c) { S }`: when `S` holds a claimed guard the pass
-may still print `if (!c) return; S`, because the claimed `if` keeps its own
-block and the plan is computed again on the edited tree (the printer's plan
-decides, so a guard the new tree no longer lets go stays printed). With
-`option looptest binary` there is no plan and the pass decides those tails too.
+`if` or give it the no-return form, so `while (p) { ... }` is not turned back
+into `if (!p) return; do { ... } while (p);`. A tail, body or arm that only
+holds such an `if` is edited like any other: the claimed `if` keeps its own
+block when the statements around it move, and the printer plans the edited
+tree again, so a guard the new tree no longer lets go stays printed
+(`if (lo > hi) return; do { i = 0; while (i < n) ...; } while (...);` prints
+as `if (lo <= hi) { do { ... } while (...); }`). With `option looptest binary` there is no plan and the pass decides those tails too.
 
 No edit moves a tail, body or arm that holds a truncated flow
 (`kuna_tailform.rs (truncated)`): a decode-failure or `halt` return, or a

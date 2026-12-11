@@ -1,0 +1,38 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `tailform` around a loop guard that `looptest` drops: a tail, arm or
+    body that only holds such a guard is rewritten like any other.  The pass
+    still leaves the claimed `if` itself alone (so `while (p) { ... }` never
+    turns back into `if (!p) return; do { ... } while (p);`), but the guard
+    keeps its own block when the statements around it move, and the printer
+    plans the edited tree again.
+    Stage / sub-stage: P8 "goto-quality", part of `option tailform`.
+    The image is decompiler/crates/kuna-analysis/tests/fixtures/
+    tailclaim_gcc_O2_x86_64 (tailclaim.c, gcc 11.4 -O2 -fno-inline
+    -fno-tree-vectorize), loaded whole.  assign_codes is two nested counted
+    loops behind `if (lo <= hi)`; the inner loop's `n > 0` guard is dropped.
+    Pass 1 (default): the outer guard prints wrapped around the outer
+    do-while, as the source nests it, and the inner loop tests at the top.
+    Pass 2 (`option tailform off`): the binary's guard clause
+    `if (a3 < (int)a2) return;` prints instead.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/tailclaim_gcc_O2_x86_64</com>
+  <com>read symbols</com>
+  <com>load function assign_codes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option tailform off</com>
+  <com>load function assign_codes</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="tailform claimed #1: default, the outer guard wraps the loop nest" min="1" max="1">^  if \(a3 &gt;= \(int4\)a2\) \{$</stringmatch>
+<stringmatch name="tailform claimed #2: the inner loop tests at the top in both passes" min="2" max="2">^ *while \(a4 &gt; .*\) \{$</stringmatch>
+<stringmatch name="tailform claimed #3: tailform off, the binary's guard clause" min="1" max="1">^  if \(a3 &lt; \(int4\)a2\)$</stringmatch>
+</decompilertest>

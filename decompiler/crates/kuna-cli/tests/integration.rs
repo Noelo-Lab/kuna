@@ -412,6 +412,8 @@ mod argkeep_round_trip;
 
 #[path = "tailform_round_trip.rs"]
 mod tailform_round_trip;
+#[path = "tailclaim_round_trip.rs"]
+mod tailclaim_round_trip;
 
 #[path = "tailform_noreturn_round_trip.rs"]
 mod tailform_noreturn_round_trip;

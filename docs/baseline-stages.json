@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6991,
-    6991
+    6994,
+    6994
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -6639,6 +6639,9 @@
     "data:tailform #7: off, a long void body is wrapped",
     "data:tailform #8: on, the long body follows a guard clause",
     "data:tailform #9: two different return values are left alone in both passes",
+    "data:tailform claimed #1: default, the outer guard wraps the loop nest",
+    "data:tailform claimed #2: the inner loop tests at the top in both passes",
+    "data:tailform claimed #3: tailform off, the binary's guard clause",
     "data:tailform model #1: default, the tail follows a guard clause",
     "data:tailform model #2: default, the one-call tail is wrapped",
     "data:tailform model #3: on, the four-line tail stays wrapped",
