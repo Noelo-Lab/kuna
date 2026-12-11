@@ -1096,6 +1096,9 @@ pub struct Architecture {
     /// jump statements the raw block graph records keep their tests apart
     /// ([`crate::p8_structure::kuna_o0jumps`]).
     pub loop_continue_record: bool,
+    /// (kuna) `loopcontinue auto` (not `autolatch`): the recorded jump
+    /// statements also keep tests into a loop head apart.
+    pub loop_continue_heads: bool,
     /// (kuna `postinc`) A pointer step after its dereference prints as `*p++`.
     pub post_increment: bool,
     /// (kuna) Region structurer cyclic loop-successor refinement: when
@@ -2823,6 +2826,7 @@ impl Architecture {
             guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode::Off, // (kuna) option guardarm; reset_defaults sets the shipped default
             loop_continue: true,
             loop_continue_record: false, // (kuna) option loopcontinue auto; reset_defaults sets the shipped default
+            loop_continue_heads: false, // (kuna) option loopcontinue auto
             post_increment: true,
             loop_cond_hoist: crate::p8_structure::kuna_loopcond::LoopCondHoist::Off, // (kuna) option loopcondhoist; reset_defaults sets the shipped default
             region_loop_refine: false,
@@ -3192,6 +3196,7 @@ impl Architecture {
         self.region_structure = true; // (kuna) DIV-12 default-on (region-based Phoenix/SAILR structurer; primary structuring path, falls back to CollapseStructure on irreducible code)
         self.loop_continue = true;
         self.loop_continue_record = true; // (kuna) `loopcontinue auto` default: in unoptimized functions the recorded jump statements keep their tests apart
+        self.loop_continue_heads = true; // (kuna) `loopcontinue auto` default: tests into a loop head too
         self.post_increment = true;
         self.region_loop_refine = true; // (kuna) DIV-13 default-on (region structurer multi-exit/irreducible loop-successor refinement; 0/675 ablation)
         self.region_edge_order = false; // (kuna) SAILR P2 default-OFF opt-in (H2 post-dominator + dominance-tiered edge-virtualization ordering; only reorders which goto is chosen when virtualizing, so OFF is byte-identical)
@@ -4093,6 +4098,7 @@ impl Architecture {
         ctx.guard_arm = self.guard_arm; // guardarm
         ctx.loop_continue = self.loop_continue;
         ctx.loop_continue_record = self.loop_continue_record; // loopcontinue auto
+        ctx.loop_continue_heads = self.loop_continue_heads; // loopcontinue auto
         ctx.do_while_continue =
             self.print.out_lang().profile().forms.do_while != crate::kuna_lang::DoWhileForm::RustLoopBreakIf;
         ctx.goto_next = self.goto_next; // gotonext
