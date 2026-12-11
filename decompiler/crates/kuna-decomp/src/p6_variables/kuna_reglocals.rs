@@ -26,9 +26,11 @@ use crate::funcdata::Funcdata;
 use crate::infra::architecture::Architecture;
 use crate::printc::{DeclaredLocal, PrintC};
 
-/// Is `high` a frame object: bound to a stack Symbol, stack storage only (or
-/// none but the address constants of a frame object), or a stack instance
-/// inside a reported frame row?
+/// Is `high` a frame object: bound to a stack Symbol, a stack instance inside a
+/// reported frame row, or no storage but the address constants of a frame
+/// object? A stack instance no row covers (the slot at the stack pointer on
+/// entry) is not one: [`stack_homes_only`] decides whether such a declaration
+/// is reported.
 fn frame_object(
     fd: &Funcdata,
     high: HighVariableId,
@@ -44,14 +46,14 @@ fn frame_object(
             return true;
         }
     }
-    let mut off_stack = false;
+    let mut outside_rows = false;
     for i in 0..h.num_instances() {
         let Some(v) = fd.vbank().get(h.get_instance(i)) else { continue };
         if v.is_constant() {
             continue;
         }
         let Some(stack) = stack_space.filter(|_| in_stack(v.get_addr())) else {
-            off_stack = true;
+            outside_rows = true;
             continue;
         };
         let lo = crate::decompile_drive::signed_space_offset(stack, v.get_offset());
@@ -59,8 +61,9 @@ fn frame_object(
         if rows.iter().any(|&(a, b)| a < hi && lo < b) {
             return true;
         }
+        outside_rows = true;
     }
-    !off_stack
+    !outside_rows
 }
 
 /// Does every storage home the declaration's comment lists (`highs` are the

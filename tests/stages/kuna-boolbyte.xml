@@ -98,6 +98,8 @@
 <symbol space="ram" offset="0x100100" name="truncflag"/>
 </binaryimage>
 <script>
+  <!-- iteexpr (default on) would print this test's computed-arm if/else as a select; the test pins the if/else -->
+  <com>option iteexpr off</com>
   <com>option castnarrow off</com>
   <com>option boolbyte off</com>
   <com>lo fu flagparam</com>

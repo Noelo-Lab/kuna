@@ -44,6 +44,7 @@ pub mod kuna_pdecode;
 pub mod kuna_dosexit;
 pub mod kuna_mzsweep;
 pub mod kuna_rawdiscover;
+mod kuna_rawarmdiscover;
 pub mod kuna_rawextent;
 pub mod kuna_tailcallentry;
 pub mod kuna_falseentry;
@@ -57,12 +58,14 @@ pub(crate) mod kuna_decodereuse;
 mod kuna_pcform;
 mod kuna_picbase;
 mod kuna_picpool;
+mod kuna_ppcgotbase;
 pub(crate) mod kuna_poolref;
 mod kuna_gotcall;
 mod kuna_regcarry;
 mod kuna_ppclocalentry;
 mod kuna_pltstub;
 mod kuna_a64switch;
+mod kuna_switchchain;
 mod kuna_switchextent;
 mod kuna_switchflow;
 mod kuna_switchtable;
@@ -182,6 +185,96 @@ pub struct Listing {
     /// The MIPS lazy-binding stub transfers the loader proved, `(site, end)`;
     /// kept so a resumed walk ends them as the first walk did.
     mips_transfers: Vec<(u64, u64)>,
+    /// The no-return seeds that name no discovered function: an import's GOT
+    /// slot, which a memory-indirect call reads its target from.
+    noreturn_slots: BTreeSet<u64>,
+}
+
+/// The loaded ranges and immutable table bytes available to FID's switch proof.
+/// FID inspects these only at a computed jump in the body it is fingerprinting.
+pub(crate) struct BoundedSwitches {
+    pool: kuna_poolref::PoolImage<'static>,
+    exec: Vec<(u64, u64)>,
+    max_entries: usize,
+}
+
+impl BoundedSwitches {
+    pub(crate) fn from_loader(arch: &Architecture, code_space: &AddrSpace) -> Option<Self> {
+        use kuna_sleigh::loadimage::{section_flags as flags, LoadImageSection};
+
+        let loader = arch.translate().loader_rc();
+        let loader = loader.borrow();
+        let loaded = loader.shared_bytes()?;
+        let mut exec = Vec::new();
+        let mut ro = Vec::new();
+        let mut record = |lo: u64, size: u64, bits: u32| {
+            let Some(hi) = lo.checked_add(size).filter(|&hi| hi > lo) else { return };
+            if bits & (flags::UNALLOC | flags::NOLOAD) == 0 {
+                if bits & flags::CODE != 0 {
+                    exec.push((lo, hi));
+                }
+                if bits & flags::READONLY != 0 {
+                    ro.push((lo, hi));
+                }
+            }
+        };
+        loader.open_section_info();
+        let mut has_sections = false;
+        loop {
+            let mut section = LoadImageSection::default();
+            let more = loader.get_next_section(&mut section);
+            if section.size != 0 {
+                has_sections = true;
+                record(section.address.get_offset(), section.size, section.flags);
+            }
+            if !more {
+                break;
+            }
+        }
+        loader.close_section_info();
+        if !has_sections {
+            for (lo, size, bits) in loader.get_segments() {
+                record(lo, size, bits);
+            }
+        }
+        drop(loader);
+
+        exec.sort_unstable();
+        let data_space = arch.manage().get_default_data_space().map_or(code_space, Rc::as_ref);
+        let ptr = data_space.get_addr_size();
+        if exec.is_empty() || !matches!(ptr, 4 | 8) {
+            return None;
+        }
+        Some(Self {
+            pool: kuna_poolref::PoolImage::from_loaded(ro, loaded, ptr, !data_space.is_big_endian())?,
+            exec,
+            max_entries: match arch.max_jumptable_size {
+                0 => kuna_switchtable::DEFAULT_MAX_ENTRIES,
+                n => n as usize,
+            },
+        })
+    }
+
+    /// A proven table with every entry read, plus the only permitted entry to
+    /// the contiguous proof chain ending at `dispatch`.
+    pub(crate) fn prove_targets(
+        &self,
+        arch: &Architecture,
+        translate: &dyn Translate,
+        code_space: &Rc<AddrSpace>,
+        decoded: &std::collections::HashSet<u64>,
+        dispatch: u64,
+    ) -> Option<(u64, Vec<u64>)> {
+        // Other Listing solvers discover candidates, but do not prove that
+        // their counts bound a dispatch on all paths. Do not fall back to them.
+        if !arch.archid.starts_with("x86:LE:64:") {
+            return None;
+        }
+        let data = arch.manage().get_default_data_space()?;
+        kuna_switchtable::proof::targets(
+            translate, code_space, data, decoded, dispatch, &self.pool, &self.exec, self.max_entries,
+        )
+    }
 }
 
 impl Listing {
@@ -251,6 +344,7 @@ impl Listing {
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
+            noreturn_slots: BTreeSet::new(),
         }
     }
 
@@ -457,6 +551,7 @@ impl Listing {
                     a32_extents: Vec::new(),
                     x86_switch_rebuild: false,
                     mips_transfers: Vec::new(),
+                    noreturn_slots: BTreeSet::new(),
                 };
             }
         };
@@ -555,6 +650,7 @@ impl Listing {
             a32_extents: painter.a32_extents().to_vec(),
             x86_switch_rebuild: x86_tables.is_some(),
             mips_transfers,
+            noreturn_slots: BTreeSet::new(),
         }
     }
 
@@ -577,6 +673,21 @@ impl Listing {
         exec_ranges: &[(u64, u64)],
         seeds: &[u64],
         detail: ListingDetail,
+    ) -> Listing {
+        Self::build_raw_resuming(arch, translate, code_space, exec_ranges, seeds, detail, None)
+    }
+
+    /// Continue a raw partition for private evidence. Previously decoded
+    /// instructions keep their ordinary partition records.
+    #[allow(clippy::too_many_arguments)]
+    fn build_raw_resuming(
+        arch: &Architecture,
+        translate: &dyn Translate,
+        code_space: &Rc<AddrSpace>,
+        exec_ranges: &[(u64, u64)],
+        seeds: &[u64],
+        detail: ListingDetail,
+        resumed: Option<walk::WalkState>,
     ) -> Listing {
         let coverage = ExecutableCoverage::from_ranges(exec_ranges.to_vec());
         let seed_funcs: BTreeMap<u64, DiscoveredFunction> = seeds
@@ -611,7 +722,7 @@ impl Listing {
             /* want_stack_callbacks = */ false,
             &WalkPlan::serial(),
             None,
-            None,
+            resumed,
             None,
             None,
             None,
@@ -631,6 +742,7 @@ impl Listing {
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
+            noreturn_slots: BTreeSet::new(),
         }
     }
 
@@ -652,6 +764,7 @@ impl Listing {
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
+            noreturn_slots: BTreeSet::new(),
         }
     }
 
@@ -674,6 +787,7 @@ impl Listing {
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
+            noreturn_slots: BTreeSet::new(),
         }
     }
 
@@ -692,13 +806,17 @@ impl Listing {
     ///
     /// Consumes and returns `self` (a builder-style post-build refinement): the
     /// keystone walk does not know the Known/fixup facts (they come from sibling
-    /// passes), so they are layered on after `build`. A seed VMA with no matching
-    /// `DiscoveredFunction` is ignored (additive, never fails).
+    /// passes), so they are layered on after `build`. A no-return seed VMA with
+    /// no matching `DiscoveredFunction` is kept in [`Self::noreturn_slots`] (an
+    /// import's GOT slot carries one); a call-fixup seed without one is ignored.
     #[must_use]
     pub fn with_noreturn_seeds(mut self, noreturn: &[u64], callfixup: &[u64]) -> Listing {
         for &addr in noreturn {
-            if let Some(f) = self.funcs.get_mut(&addr) {
-                f.has_no_return = true;
+            match self.funcs.get_mut(&addr) {
+                Some(f) => f.has_no_return = true,
+                None => {
+                    self.noreturn_slots.insert(addr);
+                }
             }
         }
         for &addr in callfixup {
@@ -710,6 +828,12 @@ impl Listing {
             }
         }
         self
+    }
+
+    /// The no-return seeds that name no discovered function (see
+    /// [`Self::with_noreturn_seeds`]).
+    pub fn noreturn_slots(&self) -> &BTreeSet<u64> {
+        &self.noreturn_slots
     }
 
     // ---- instruction model ----
@@ -1021,6 +1145,7 @@ mod tests {
             a32_extents: Vec::new(),
             x86_switch_rebuild: false,
             mips_transfers: Vec::new(),
+            noreturn_slots: BTreeSet::new(),
         };
         let addrs = |start, end| {
             listing
@@ -1091,5 +1216,15 @@ mod tests {
                 assert_eq!(resumed.refs, fresh.refs);
             }
         }
+    }
+
+    #[test]
+    fn a_noreturn_seed_with_no_function_is_kept_as_a_slot() {
+        use crate::listing::model::DiscoveredFunction;
+        let func = DiscoveredFunction { entry: 0x10, name: None, from_symbol: true, has_no_return: false, call_fixup: None };
+        let listing = Listing::from_model_for_test(Vec::new(), vec![func], Vec::new(), vec![(0, 0x100)])
+            .with_noreturn_seeds(&[0x10, 0x3fd8], &[0x3fe0]);
+        assert!(listing.function_at(0x10).is_some_and(|f| f.has_no_return));
+        assert_eq!(listing.noreturn_slots().iter().copied().collect::<Vec<_>>(), vec![0x3fd8]);
     }
 }

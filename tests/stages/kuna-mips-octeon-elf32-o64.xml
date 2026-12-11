@@ -7,6 +7,8 @@
 <script>
   <com>clear architecture</com>
   <com>load file tests/fixtures/octeon-elf32/o64.elf</com>
+  <!-- iteexpr (default on) would print this test's computed-arm if/else as a select; the test pins the if/else after each load -->
+  <com>option iteexpr off</com>
   <com>read symbols</com>
   <com>load function crc16</com>
   <com>decompile</com>
@@ -16,6 +18,7 @@
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file tests/fixtures/octeon-elf32/noabi.elf</com>
+  <com>option iteexpr off</com>
   <com>read symbols</com>
   <com>load function crc16</com>
   <com>decompile</com>
@@ -25,18 +28,25 @@
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file tests/fixtures/octeon-elf32/bare.elf</com>
+  <com>option iteexpr off</com>
   <com>read symbols</com>
   <com>load function describe</com>
   <com>decompile</com>
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file tests/fixtures/octeon-elf32/cop2.elf</com>
+  <com>option iteexpr off</com>
   <com>read symbols</com>
   <com>load function load</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>closefile</com>
+  <com>load file tests/fixtures/mips-weak-imports/identity-n32-le-got-only.o</com>
+  <com expecterror="true">read symbols</com>
   <com>quit</com>
 </script>
+<stringmatch name="Rejected N32 ELF identifies its machine field and ABI extension" min="1" max="1">MIPS ELF machine field 0x008b0000 \(octeon\), e_flags 0x808b0027; ABI record declares octeon \(ISA extension 5\)</stringmatch>
 <stringmatch name="Declared and undeclared O64 Octeon images test the CRC's bit 15" min="2" max="2">if \(v1 &gt;&gt; 0xf\)</stringmatch>
 <stringmatch name="Declared and undeclared O64 Octeon images keep the shift without the polynomial" min="2" max="2">v1 = \(v1 &amp; 0x7fff\) &lt;&lt; 1;</stringmatch>
 <stringmatch name="Every O64 Octeon image passes describe's five arguments to emit" min="3" max="3">emit\(a0,0x40,0x[0-9a-f]+,a1 &gt;&gt; 0x23 &amp; 0x3ff,\(uint4\)\(a1 &gt;&gt; 3\) &amp; 7\)</stringmatch>

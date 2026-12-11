@@ -175,6 +175,14 @@ pub struct RecoveredTypes {
     /// The part of [`Self::reads`] the body reads only by handing the register
     /// on, to a declared parameter or a callee that reads it.
     pub passes: Vec<(Address, int4)>,
+    /// (`structheadless`) The pointer type each parameter in [`Self::inputs`]
+    /// that is a headless record had before the record: what the callee states
+    /// to a caller that refuses the record.
+    pub priors: Vec<(Address, int4, Rc<Datatype>)>,
+    /// (`ptrptr`) The positions in [`Self::inputs`] whose pointer to a pointer
+    /// the callee holds only because `ptrptr` built it
+    /// ([`crate::kuna_ptrptr::introduced`]).
+    pub made: Vec<bool>,
 }
 
 impl RecoveredTypes {
@@ -194,6 +202,20 @@ impl RecoveredTypes {
         }
         Some(ct)
     }
+
+    /// Did `ptrptr` alone give the callee's parameter `index` its type?
+    pub fn made_at(&self, index: usize) -> bool {
+        self.made.get(index).copied().unwrap_or(false)
+    }
+}
+
+/// Does the callee of `fc` state a pointer to a pointer for argument `slot`
+/// that it holds without `ptrptr`?
+pub(crate) fn stated_without_ptrptr(data: &Funcdata, fc: &FuncCallSpecs, slot: int4) -> bool {
+    stated_argument_type(data, fc, slot).is_some_and(|ct| {
+        crate::kuna_ptrptr::pointer_to_pointer_type(&ct)
+            && !data.kuna_protoorder_types(fc.get_entry_address()).is_some_and(|s| s.made_at((slot - 1) as usize))
+    })
 }
 
 /// The callee's recovered type for argument `slot` of the call `op`, offered to
@@ -224,7 +246,14 @@ pub fn call_argument_vote(
     if vote_holds(data, op, fc, slot, arg_size, ct)? {
         return Some(Rc::clone(ct));
     }
-    let bare = crate::kuna_structheadless::bare_pointer_for(data, ct)?;
+    let headless_bare = || {
+        let (addr, size) = fc.final_input_storage().get((slot - 1) as usize)?;
+        let prior = data.kuna_protoorder_types(fc.get_entry_address()).and_then(|t| {
+            t.priors.iter().find(|(a, s, _)| a == addr && s == size).map(|(_, _, p)| Rc::clone(p))
+        });
+        crate::kuna_structheadless::bare_pointer_for(data, ct, prior)
+    };
+    let bare = headless_bare().or_else(|| crate::kuna_ptrptr::word_pointer_for(data, ct))?;
     vote_holds(data, op, fc, slot, arg_size, &bare)?.then_some(bare)
 }
 
@@ -251,6 +280,8 @@ fn vote_holds(
             || (class_of(ct) == Some(Class::Pointer) && points_into_code(data, op, vn))
             || (class_of(ct) == Some(Class::Float) && !prints_exactly_as_a_float(data, vn))
             || family_refuses(data, vn, Reading::Argument(op, slot), ct)
+            || (data.kuna_protoorder_types(fc.get_entry_address()).is_some_and(|s| s.made_at((slot - 1) as usize))
+                && crate::kuna_ptrptr::received_record(data, &value_family(data, vn), ct))
             || crate::kuna_structheadless::yields_to_a_declared_pointer(data, vn, ct)),
     )
 }
@@ -283,6 +314,12 @@ fn points_into_code(data: &Funcdata, op: OpId, vn: VarnodeId) -> bool {
             })
         })
     })
+}
+
+/// The type the callee of the call `op` states for its argument `slot`.
+pub(crate) fn stated_type_at(data: &Funcdata, op: OpId, slot: int4) -> Option<Rc<Datatype>> {
+    let fc = data.get_call_specs(data.get_call_specs_index(op)?);
+    stated_argument_type(data, fc, slot).cloned()
 }
 
 fn stated_argument_type<'a>(data: &'a Funcdata, fc: &FuncCallSpecs, slot: int4) -> Option<&'a Rc<Datatype>> {
@@ -740,6 +777,12 @@ fn family_refuses(data: &Funcdata, vn: VarnodeId, reading: Reading, ct: &Datatyp
                 _ if matches!(reading, Reading::Signed) && o.get_in(0) == Some(v) && sign_manipulation(data, r) => {
                     float_seen = true
                 }
+                // (kuna `gostringargs`) A word of a string argument is read as its field.
+                OpCode::CPUI_PIECE | OpCode::CPUI_INT_ZEXT if string_word_class(data, r, v).is_some() => {
+                    if string_word_class(data, r, v) != class {
+                        return true;
+                    }
+                }
                 code => match read_class(code) {
                     Some(Class::Float) => float_seen = true,
                     Some(Class::Integer) => integer_seen = true,
@@ -802,6 +845,7 @@ fn a_float_can_arrive_in(data: &Funcdata, node: &crate::varnode::Varnode) -> boo
         input_storage: Vec::new(),
         kuna_library_names: None,
         kuna_library_table: false,
+        void_prototype_source: None,
     };
     let mut fp = FuncProto::new();
     if fp.seed_locked_from_pieces(&pieces, Rc::clone(dfp), void_ty, types, arch.manage()).is_err() {
@@ -1209,7 +1253,7 @@ fn pointee_refuses(data: &Funcdata, family: &[VarnodeId], ct: &Datatype, depth: 
             return true;
         }
         let off = if float || a.stride != 0 { at.rem_euclid(size) } else { at };
-        if off < 0 || off + a.size as i64 > size {
+        if off < 0 || off + a.size as i64 > size || crate::kuna_structheadless::reads_filler(data, ct, off, a.size) {
             return true;
         }
         match member_at(&pointee, off, a.size) {
@@ -1383,6 +1427,12 @@ fn reader_class(data: &Funcdata, call: OpId, slot: int4) -> Option<Class> {
         }
     }
     stated_argument_type(data, fc, slot).and_then(|t| class_of(t))
+}
+
+/// The class of the string field the PIECE (or zero extension) `piece` reads
+/// `word` as, when it builds a Go string argument.
+fn string_word_class(data: &Funcdata, piece: OpId, word: VarnodeId) -> Option<Class> {
+    crate::kuna_gostringtypes::string_word_type(data, piece, word).and_then(|t| class_of(&t))
 }
 
 /// The class a call reads its argument `slot` as, when the parameter is declared.
@@ -1607,6 +1657,7 @@ pub fn recovered_pieces(
         input_storage: Vec::new(),
         kuna_library_names: None,
         kuna_library_table: false,
+        void_prototype_source: None,
     };
     let mut storage: Vec<(Address, int4)> = Vec::new();
     for i in 0..nparams {
@@ -1873,7 +1924,15 @@ pub fn park_recovered(
             }
             _ => (Vec::new(), Vec::new()),
         };
-        let stated = Stated { arity_sound, output, result, vararg_tail, reads, passes };
+        let priors = data.kuna_headless_priors().to_vec();
+        let made = storage
+            .iter()
+            .zip(pieces.intypes.iter())
+            .map(|((addr, size), ct)| {
+                data.vbank().find_input(*size, addr).is_some_and(|vn| crate::kuna_ptrptr::introduced(data, vn, ct))
+            })
+            .collect();
+        let stated = Stated { priors, made, arity_sound, output, result, vararg_tail, reads, passes };
         return state_recovered_types(arch, entry, pieces, storage, stated);
     }
     let mut trimmed = 0usize;
@@ -1989,6 +2048,8 @@ fn arity_claim_sound(
 
 /// What [`park_recovered`] states beside the parameter types.
 struct Stated {
+    priors: Vec<(Address, int4, Rc<Datatype>)>,
+    made: Vec<bool>,
     arity_sound: bool,
     output: Option<(Address, int4, Rc<Datatype>)>,
     result: Option<(Address, int4)>,
@@ -2061,7 +2122,7 @@ fn state_recovered_types(
     storage: Vec<(Address, int4)>,
     stated: Stated,
 ) -> Result<Recovered, Decline> {
-    let Stated { arity_sound, output, result, vararg_tail, reads, passes } = stated;
+    let Stated { priors, made, arity_sound, output, result, vararg_tail, reads, passes } = stated;
     let inputs: Vec<(Address, int4, Rc<Datatype>)> = storage
         .iter()
         .zip(pieces.intypes.iter())
@@ -2075,7 +2136,7 @@ fn state_recovered_types(
         return Err(Decline::InvalidStorage);
     };
     arch.kuna_protoorder_types
-        .insert(key, Rc::new(RecoveredTypes { inputs, arity_sound, output, result, vararg_tail, reads, passes }));
+        .insert(key, Rc::new(RecoveredTypes { inputs, arity_sound, output, result, vararg_tail, reads, passes, priors, made }));
     Ok(Recovered { pieces, trimmed: 0 })
 }
 

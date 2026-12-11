@@ -449,9 +449,10 @@ pub struct PrintCOptions {
     /// `option truthycond`).  Float compares, enum-typed and equate-named
     /// zeros are excluded; value contexts (`v = (x != 0)`) never normalize.
     pub truthy_cond: bool,
-    /// (kuna `truthycond ptrchain`) Under `truthy_cond`, a bare pointer variable
-    /// that is an operand of `&&`/`||` keeps its comparison (`p != NULL`).
-    pub truthy_ptr_chain: bool,
+    /// (kuna `truthycond ptrchain|valuechain`) Under `truthy_cond`, which bare
+    /// variables that are operands of `&&`/`||` keep their comparison
+    /// (`p != NULL`, `n != 0`); see `PrintC::chain_keeps_comparison`.
+    pub truthy_chain: crate::kuna_truthycond::TruthyCond,
     /// (kuna) A single-statement if-body drops its braces and prints the
     /// statement indented on the next line (DIV-38, `option braceelide`).
     /// Copy-leaf single-statement bodies only; labels/comments keep braces.
@@ -476,10 +477,13 @@ pub struct PrintCOptions {
     /// (kuna) A pointer-typed constant that addresses program data prints as
     /// `&dat_<addr>` rather than `(T *)0x<addr>` (`option globalref`).  See
     /// [`crate::kuna_globalref`].
-    pub global_ref: bool,
+    pub global_ref: crate::kuna_globalref::GlobalRefMode,
     /// (kuna `chainassoc`) Whether a same-operator right operand of `&&`/`||`
     /// keeps its parentheses. See [`crate::kuna_chainassoc`].
     pub chain_assoc: crate::kuna_chainassoc::ChainAssoc,
+    /// (kuna `loopexitcond`) Whether the exit tests that open a loop print as
+    /// its condition. See [`crate::kuna_loopexitcond`].
+    pub loop_exit_cond: crate::kuna_loopexitcond::LoopExitCond,
     /// How function-declaration braces are formatted (C++ `option_brace_func`).
     pub brace_func: BraceStyle,
     /// How if/else-block braces are formatted (C++ `option_brace_ifelse`).
@@ -518,7 +522,7 @@ impl PrintCOptions {
             unplaced: false,
             array_notation: true, // (kuna) DIV-2 default-on (GH-558)
             truthy_cond: true, // (kuna) DIV-37; no upstream equivalent
-            truthy_ptr_chain: true,
+            truthy_chain: crate::kuna_truthycond::TruthyCond::ValueChain,
             brace_elide: true, // (kuna) DIV-38; no upstream equivalent
             inf_loop_top: true,
             warn_inline: true, // (kuna) DIV-39; no upstream equivalent
@@ -526,8 +530,9 @@ impl PrintCOptions {
             partial_access: true, // (kuna) `option partialaccess off` restores `name._<off>_<size>_`
             header_carries_types: false,
             struct_defs: false,      // (kuna) no upstream equivalent; opt-in
-            global_ref: true,        // (kuna) no upstream equivalent
+            global_ref: crate::kuna_globalref::GlobalRefMode::Views, // (kuna) no upstream equivalent
             chain_assoc: crate::kuna_chainassoc::ChainAssoc::Flat, // (kuna) option chainassoc
+            loop_exit_cond: crate::kuna_loopexitcond::LoopExitCond::Tail, // (kuna) option loopexitcond
             brace_func: BraceStyle::NextLine,   // (kuna) DIV-34; upstream Emit::skip_line
             brace_ifelse: BraceStyle::SameLine, // Emit::same_line
             brace_loop: BraceStyle::SameLine,   // Emit::same_line
@@ -575,7 +580,7 @@ impl PrintCOptions {
     pub fn set_truthy_mode(&mut self, mode: crate::kuna_truthycond::TruthyCond) {
         use crate::kuna_truthycond::TruthyCond;
         self.truthy_cond = mode != TruthyCond::Off;
-        self.truthy_ptr_chain = mode == TruthyCond::PtrChain;
+        self.truthy_chain = mode;
     }
     /// (kuna) Toggle single-statement if-body brace elision (`option
     /// braceelide`, DIV-38).
@@ -596,11 +601,11 @@ impl PrintCOptions {
         self.struct_defs
     }
     /// (kuna `globalref`) Name constant addresses as the globals they point at.
-    pub fn set_global_ref(&mut self, val: bool) {
+    pub fn set_global_ref(&mut self, val: crate::kuna_globalref::GlobalRefMode) {
         self.global_ref = val;
     }
-    /// (kuna `globalref`) Current constant-address naming flag.
-    pub fn global_ref(&self) -> bool {
+    /// (kuna `globalref`) Current constant-address naming mode.
+    pub fn global_ref(&self) -> crate::kuna_globalref::GlobalRefMode {
         self.global_ref
     }
     /// (kuna) Toggle inline warning style (`option warnstyle`, DIV-39).
@@ -710,6 +715,8 @@ pub fn warning_slug(text: &str) -> String {
         xn("outlined")
     } else if body.starts_with("returndup:") {
         xn("return-dupe")
+    } else if body.starts_with("exitjoin:") {
+        xn("exit-joined")
     } else if body.starts_with("earlyreturn:") {
         xn("early-return")
     } else if body.starts_with("switchreturn:") {
@@ -1595,16 +1602,22 @@ pub struct PrintC {
     /// (kuna `iteregion auto`) The condition leaves' assignments the selects
     /// being emitted print as their `:` values.
     select_skip: Vec<OpId>,
+    /// (kuna `storesink`) The stores printed in both arms of the select they
+    /// follow, planned per function before its declarations.
+    store_sinks: Vec<crate::p8_structure::kuna_storesink::StoreSink>,
+    /// (kuna `storesink`) The store being printed in place of an arm's
+    /// assignment, and that assignment, whose value the store prints.
+    sink_value: Option<(OpId, OpId)>,
     /// (kuna `voidtailreturn`) The `default:` arm (switch, case index) of the
     /// switch a void function ends with, when that arm only returns.
     void_tail_default: Option<(BlockId, usize)>,
     /// (kuna `gotonext`) The gotos left out or printed as `break;`, and the labels
     /// only they reached.  Computed per function at the top of
     /// [`emit_function_body`](PrintC::emit_function_body).
-    goto_rewrites: crate::p8_structure::kuna_gotonext::GotoRewrites,
+    pub(crate) goto_rewrites: crate::p8_structure::kuna_gotonext::GotoRewrites,
     /// (kuna `switchmerge`) The printed arms of each C `switch` whose arms differ
     /// from its own cases.  Computed per function with `goto_rewrites`.
-    switch_plans: crate::p8_structure::kuna_switchmerge::SwitchPlans,
+    pub(crate) switch_plans: crate::p8_structure::kuna_switchmerge::SwitchPlans,
     /// (kuna `looptest`) The loops printed top-tested and the guards dropped.
     pub(crate) loop_tests: crate::p8_structure::kuna_looptest::LoopTests,
     /// (kuna) Resolved `realtypes` rendering context for the function currently
@@ -1681,6 +1694,9 @@ pub struct PrintC {
     /// The helpers and user-defined operations this function's C calls. See
     /// [`crate::kuna_unitcalls`].
     unit_calls: crate::kuna_unitcalls::Calls,
+    /// The registers this function's C names as variables. See
+    /// [`crate::kuna_unitregisters`].
+    unit_registers: crate::kuna_unitregisters::Registers,
     /// Per-body spelling of a goto-target leaf whose address label another
     /// printed label already uses (see [`assign_label_names`](PrintC::assign_label_names)).
     label_names: std::collections::BTreeMap<BlockId, String>,
@@ -1696,6 +1712,9 @@ pub struct PrintC {
     /// (kuna `chainassoc`) The slot of the chain clause printing, armed at its
     /// branch.
     pub(crate) chain_clause: Option<crate::kuna_chainassoc::ChainSlot>,
+    /// (kuna `loopexitcond`) The head statement printing as an assignment in
+    /// place of the next read of its variable, and that variable.
+    pub(crate) exit_embed: Option<(OpId, VarnodeId)>,
 }
 
 impl Default for PrintC {
@@ -1723,6 +1742,8 @@ impl PrintC {
             void_tail_return: None,
             tailform_skip: None,
             select_skip: Vec::new(),
+            store_sinks: Vec::new(),
+            sink_value: None,
             void_tail_default: None,
             goto_rewrites: Default::default(),
             switch_plans: Default::default(),
@@ -1753,11 +1774,13 @@ impl PrintC {
             named_globals: crate::kuna_namedglobals::References::default(),
             mmio_masks: Default::default(),
             unit_calls: crate::kuna_unitcalls::Calls::default(),
+            unit_registers: crate::kuna_unitregisters::Registers::default(),
             label_names: std::collections::BTreeMap::new(),
             range_entry: None,
             range_chain_head: None,
             chain_slot: None,
             chain_clause: None,
+            exit_embed: None,
         }
     }
 
@@ -2128,6 +2151,8 @@ impl PrintC {
         self.warnings.clear();
         self.void_tail_return = None;
         self.void_tail_default = None;
+        self.store_sinks.clear();
+        self.sink_value = None;
         self.stmt_op = None;
         self.label_names.clear();
         self.local_name_overrides.clear();
@@ -2456,6 +2481,9 @@ impl PrintC {
         // problem has to be fixed rather than tolerated. Off for C, so the corpus
         // cannot move.
         let ident = |p: &PrintC, n: &String| -> Option<String> {
+            if !p.lang().sanitize_identifiers {
+                return None;
+            }
             let s = if p.out_lang == crate::kuna_lang::OutLang::Go {
                 if atom.highlight == crate::printlanguage::SyntaxHighlight::const_color { return None; }
                 let qualified = n.replace("::", ".");
@@ -2467,7 +2495,7 @@ impl PrintC {
             } else {
                 crate::kuna_rusttypes::sanitize_path(n)
             };
-            (p.lang().sanitize_identifiers && &s != n).then_some(s)
+            (&s != n).then_some(s)
         };
         match atom.tag {
             TagType::Syntax => self.emit.print(&atom.name, to_emit_hl(atom.highlight)),
@@ -2869,6 +2897,7 @@ impl PrintC {
         self.rt_ctx = RealTypeCtx::for_function(fd, arch, self.out_lang);
         self.named_globals = crate::kuna_namedglobals::References::default();
         self.unit_calls = crate::kuna_unitcalls::Calls::default();
+        self.unit_registers = crate::kuna_unitregisters::Registers::default();
         self.globalref = crate::kuna_globalref::plan(
             fd,
             arch,
@@ -2933,6 +2962,7 @@ impl PrintC {
             self.emit_go_atomic_return(fd, arch, &plan);
             self.emit_comment_group(fd, None);
         } else {
+            self.store_sinks = self.plan_store_sinks(fd, arch);
             let _emitted_decls = self.emit_local_var_decls(fd, arch);
             self.emit_indirect_input_aliases(fd);
             for (name, value) in &mmio_definitions {
@@ -2957,6 +2987,7 @@ impl PrintC {
                 self.emit.print(&text, SyntaxHighlight::CommentColor);
                 self.record_warning(crate::kuna_functionwarnings::Warning::new(None, &warning), &text);
             }
+            self.store_sinks.clear();
         }
         // (kuna warnstyle, DIV-39) drain any slug still pending from a
         // construct with no closer flush point onto the last body line, so no
@@ -3565,6 +3596,10 @@ impl PrintC {
                 None => continue,
             };
             seen.insert(high);
+            // (kuna storesink) A select printed as stores in its arms is no longer read.
+            if self.store_sinks.iter().any(|sink| sink.high == high) {
+                continue;
+            }
             // A `&symbol` reference's offset is a CONSTANT operand of the PTRSUB
             // markup, not a scope Symbol.  When a constant-only reference high
             // SHADOWS a real local that is already declared from its own storage —
@@ -4574,11 +4609,16 @@ impl PrintC {
 
     /// C++ `PrintC::emitBlockGraph` (printc.cc:2895): emit each component block.
     fn emit_block_graph(&mut self, fd: &Funcdata, arch: &Architecture, graph: BlockId) {
+        let scope = (fd.sblocks_ref().block(graph).get_flags() & crate::block::block_flags::f_stack_scope != 0)
+            .then(|| self.emit.open_brace_indent("{", EmitBraceStyle::NextLine));
         let list: Vec<BlockId> = fd.sblocks_ref().block(graph).get_list().to_vec();
         for blk in list {
             let id = self.emit.begin_block(0);
             self.emit_block(fd, arch, blk);
             self.emit.end_block(id);
+        }
+        if let Some(scope) = scope {
+            self.emit.close_brace_indent("}", scope);
         }
     }
 
@@ -4691,6 +4731,14 @@ impl PrintC {
         // to an enclosing loop head (`isLabelBumpUp`).
         self.emit_any_label_statement(fd, blk);
         if let Some(under) = fd.sblocks_ref().block(blk).get_copy() {
+            // (kuna `boolbranch tree`) A return leaf that is an operand of a
+            // folded return prints its value; it has no statement.
+            if let Some(ret) = crate::p8_structure::kuna_boolret::value_leaf(fd, blk) {
+                if self.context.is_set(modifiers::ONLY_BRANCH) || self.context.is_set(modifiers::COMMA_SEPARATE) {
+                    self.emit_return_value(fd, arch, ret);
+                }
+                return;
+            }
             // (kuna tailform) A leaf that prints only its return.
             if let Some(ret) = crate::p8_structure::kuna_tailform::only_return(fd, blk) {
                 self.emit.tag_line();
@@ -4960,7 +5008,7 @@ impl PrintC {
         self.emit_block_list(fd, arch, &list);
     }
 
-    fn emit_block_list(&mut self, fd: &Funcdata, arch: &Architecture, list: &[BlockId]) {
+    pub(crate) fn emit_block_list(&mut self, fd: &Funcdata, arch: &Architecture, list: &[BlockId]) {
         if self.context.is_set(modifiers::ONLY_BRANCH) {
             if let Some(&last) = list.last() {
                 self.emit_block(fd, arch, last);
@@ -5038,6 +5086,11 @@ impl PrintC {
         }
         let size = fd.sblocks_ref().block(blk).get_size();
         let cond_block = fd.sblocks_ref().block(blk).get_block(0);
+        // (kuna nullelse) The null default printed last in the condition leaf
+        // moves to an `else` arm.
+        let null_else = crate::p8_structure::kuna_nullelse::matched(fd, blk)
+            .map(|m| m.default_op)
+            .filter(|&op| !self.needs_storage_assignment(fd, op));
 
         // When *this* BlockIf is the else-clause of a parent if, the parent set
         // the pending_brace mod; register a brace that opens lazily so a real
@@ -5062,7 +5115,11 @@ impl PrintC {
         // Emit the condition block's statements (no_branch) ...
         self.context.push_mod();
         self.context.set_mod(modifiers::NO_BRANCH);
+        self.select_skip.extend(null_else);
         self.emit_block(fd, arch, cond_block);
+        if null_else.is_some() {
+            self.select_skip.pop();
+        }
         self.context.pop_mod();
         // emitCommentBlockTree(condBlock): emit any comments under the condition
         // subtree before deciding `else if` vs `else {` — a comment forces the
@@ -5161,6 +5218,9 @@ impl PrintC {
             self.emit_block(fd, arch, body);
             self.emit.end_block(id1);
             self.emit.stop_indent(id);
+            if let Some(op) = null_else {
+                self.emit_null_else(fd, arch, op);
+            }
             if size == 3 {
                 if self.out_lang == crate::kuna_lang::OutLang::Go { self.emit.print(" ", SyntaxHighlight::NoColor); } else { self.emit.tag_line(); }
                 self.emit.print(self.lang().kw_else, SyntaxHighlight::KeywordColor);
@@ -5195,6 +5255,9 @@ impl PrintC {
             self.emit_block(fd, arch, fd.sblocks_ref().block(blk).get_block(1));
             self.emit.end_block(id1);
             self.emit.close_brace_indent(self.lang().kw_close_curly, id);
+            if let Some(op) = null_else {
+                self.emit_null_else(fd, arch, op);
+            }
 
             // Optional else.
             if size == 3 {
@@ -5229,6 +5292,25 @@ impl PrintC {
         if my_pending_indent >= 0 {
             self.emit.close_brace_indent(self.lang().kw_close_curly, my_pending_indent);
         }
+    }
+
+    /// (kuna nullelse) The `else` arm holding the one statement `op`, the null
+    /// default [`crate::p8_structure::kuna_nullelse`] moved out of the condition.
+    fn emit_null_else(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) {
+        use crate::prettyprint::Emit;
+        if self.out_lang == crate::kuna_lang::OutLang::Go {
+            self.emit.print(" ", SyntaxHighlight::NoColor);
+        } else {
+            self.emit.tag_line();
+        }
+        self.emit.print(self.lang().kw_else, SyntaxHighlight::KeywordColor);
+        let id = self.emit.open_brace_indent(self.lang().kw_open_curly, self.output_brace(self.options.brace_ifelse));
+        let id1 = self.emit.begin_block(0);
+        self.emit.tag_line();
+        self.emit_statement(fd, arch, op);
+        self.flush_eol_warnings();
+        self.emit.end_block(id1);
+        self.emit.close_brace_indent(self.lang().kw_close_curly, id);
     }
 
     /// (kuna braceelide, DIV-38) Does this if-body render braceless?  True when
@@ -5508,6 +5590,16 @@ impl PrintC {
         self.emit.print(self.lang().kw_semicolon, SyntaxHighlight::NoColor);
         self.flush_eol_warnings();
         self.context.pop_mod();
+    }
+
+    /// (kuna `boolbranch tree`) The value `RETURN` `ret` hands back, as the
+    /// last operand of a folded `&&`/`||` return (the chain printer puts it in
+    /// parentheses).
+    fn emit_return_value(&mut self, fd: &Funcdata, arch: &Architecture, ret: OpId) {
+        self.chain_clause = None;
+        if let Some(vn) = fd.obank().get(ret).and_then(|o| o.get_in(1)) {
+            self.push_vn_ir(fd, arch, vn, ret);
+        }
     }
 
     /// (kuna) Emit an `iteregion`-selected assignment diamond as a single ternary
@@ -6334,6 +6426,13 @@ impl PrintC {
             self.emit_for_loop(fd, arch, blk);
             return;
         }
+        if let Some(fold) = (self.options.loop_exit_cond != crate::kuna_loopexitcond::LoopExitCond::Off)
+            .then(|| self.while_exit_fold(fd, blk))
+            .flatten()
+        {
+            self.emit_exit_fold_loop(fd, arch, blk, fold); // (kuna loopexitcond)
+            return;
+        }
         // whiledo block NEVER prints the final branch.
         self.context.push_mod();
         self.context.unset_mod(modifiers::NO_BRANCH | modifiers::ONLY_BRANCH);
@@ -6405,6 +6504,17 @@ impl PrintC {
     fn emit_block_do_while_c(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId) {
         if self.loop_tests.top.contains(&blk) {
             self.emit_block_do_while_top(fd, arch, blk); // (kuna looptest)
+            return;
+        }
+        if let Some(fold) = self.options.loop_exit_cond.folds_tail(fd).then(|| self.do_while_tail_fold(fd, blk)).flatten() {
+            self.emit_tail_fold_loop(fd, arch, blk, fold); // (kuna loopexitcond tail)
+            return;
+        }
+        if let Some(fold) = (self.options.loop_exit_cond != crate::kuna_loopexitcond::LoopExitCond::Off)
+            .then(|| self.do_while_exit_fold(fd, blk))
+            .flatten()
+        {
+            self.emit_exit_fold_loop(fd, arch, blk, fold); // (kuna loopexitcond)
             return;
         }
         // dowhile block NEVER prints the final branch.
@@ -6557,6 +6667,42 @@ impl PrintC {
         branch
     }
 
+    /// (kuna `loopexitcond`) The ops leaf `blk` prints, in order, when the last
+    /// is its CBRANCH: the walk of [`chain_leaf_branch`](Self::chain_leaf_branch).
+    pub(crate) fn leaf_printed_ops(&self, fd: &Funcdata, blk: BlockId) -> Option<Vec<OpId>> {
+        let node = fd.sblocks_ref().block(blk);
+        if node.get_type() != crate::block::BlockType::Copy || self.loop_tests.hidden.contains(&blk) {
+            return None;
+        }
+        let mut ops = Vec::new();
+        let mut cur = fd.bb_op_head(node.get_copy()?);
+        while let Some(inst) = cur {
+            cur = fd.bb_op_next(inst);
+            let Some(o) = fd.obank().get(inst) else { continue };
+            if self.is_suppressed_statement(fd, inst)
+                || Some(inst) == self.void_tail_return
+                || Some(inst) == self.tailform_skip
+                || self.select_skip.contains(&inst)
+                || o.code() == OpCode::CPUI_BRANCH
+            {
+                continue;
+            }
+            if o.get_out().is_some_and(|out| {
+                fd.vbank().get(out).is_some_and(|v| v.is_implied())
+                    && !(self.out_lang == crate::kuna_lang::OutLang::C
+                        && crate::kuna_stackbytes::assignment(fd, inst).is_some())
+            }) {
+                continue;
+            }
+            if ops.last().is_some_and(|&l| fd.obank().get(l).is_some_and(|p| p.code() == OpCode::CPUI_CBRANCH)) {
+                return None;
+            }
+            ops.push(inst);
+        }
+        ops.last().and_then(|&l| fd.obank().get(l)).filter(|o| o.code() == OpCode::CPUI_CBRANCH)?;
+        Some(ops)
+    }
+
     fn emit_basic_block_ops(
         &mut self,
         fd: &Funcdata,
@@ -6610,8 +6756,15 @@ impl PrintC {
             // and a structural divergence.  Elided only when
             // `elidable_void_tail_return` proved it is the LAST statement of a void
             // function reached on exactly one structured path.
-            if Some(inst) == self.void_tail_return || Some(inst) == self.tailform_skip || self.select_skip.contains(&inst) {
+            if Some(inst) == self.void_tail_return
+                || Some(inst) == self.tailform_skip
+                || self.select_skip.contains(&inst)
+                || self.store_sinks.iter().any(|sink| sink.store == inst)
+            {
                 continue;
+            }
+            if self.exit_embed.is_some_and(|(stmt, _)| stmt == inst) {
+                continue; // (kuna loopexitcond) printed inside the test
             }
             if o.is_branch() {
                 if self.context.is_set(modifiers::NO_BRANCH) {
@@ -6625,7 +6778,8 @@ impl PrintC {
             if let Some(out) = o.get_out() {
                 if fd.vbank().get(out).map(|v| v.is_implied()).unwrap_or(false)
                     && !(self.out_lang == crate::kuna_lang::OutLang::C
-                        && crate::kuna_stackbytes::assignment(fd, inst).is_some())
+                        && (crate::kuna_stackbytes::assignment(fd, inst).is_some()
+                            || crate::p3_dataflow::kuna_stackalloc::is_scoped_allocation(fd, inst)))
                 {
                     continue;
                 }
@@ -6651,6 +6805,11 @@ impl PrintC {
             }
             if let Some(last) = self.emit_rust_array_init(fd, arch, inst) {
                 cur = fd.bb_op_next(last);
+            } else if let Some(store) = self.store_sinks.iter().find(|sink| sink.arms.contains(&inst)).map(|sink| sink.store) {
+                // (kuna storesink) The arm stores its own value.
+                self.sink_value = Some((store, inst));
+                self.emit_statement(fd, arch, store);
+                self.sink_value = None;
             } else {
                 self.emit_statement(fd, arch, inst);
             }
@@ -6679,6 +6838,27 @@ impl PrintC {
 
     /// C++ `PrintC::emitStatement` (printc.cc:2361).
     fn emit_statement(&mut self, fd: &Funcdata, arch: &Architecture, inst: OpId) {
+        if crate::p3_dataflow::kuna_stackalloc::is_scoped_allocation(fd, inst) {
+            let name = self.stack_scope_array_name(fd, inst);
+            let markup = self.op_markup(fd, inst);
+            let declaration = self.emit.begin_statement(&markup);
+            self.emit.print("_Alignas(__BIGGEST_ALIGNMENT__) unsigned char ", SyntaxHighlight::TypeColor);
+            self.emit.print(&name, SyntaxHighlight::VarColor);
+            self.emit.print("[(", SyntaxHighlight::NoColor);
+            let count = fd.obank().get(inst).unwrap().get_in(1).unwrap();
+            self.push_stack_alloc_count_ir(fd, arch, count, inst);
+            self.recurse();
+            // GNU ?: evaluates the request once and avoids introducing VLA UB
+            // for a native zero-size reservation. Backing bytes are not bounds.
+            self.emit.print(") ?: 1];", SyntaxHighlight::NoColor);
+            self.emit.end_statement(declaration);
+            self.emit.tag_line();
+            if fd.obank().get(inst).and_then(|op| op.get_out())
+                .and_then(|out| fd.vbank().get(out)).is_some_and(|node| node.is_implied())
+            {
+                return;
+            }
+        }
         if fd.obank().get(inst).is_some_and(|o| o.code() == OpCode::CPUI_RETURN) {
             if let Some((None, sel, two)) = self.select_site(fd, arch, inst) {
                 if self.emit_select_return(fd, arch, inst, sel, two) {
@@ -6932,7 +7112,6 @@ impl PrintC {
                 _ => {}
             }
         }
-        let outvn = fd.obank().get(op).and_then(|o| o.get_out());
         if let Some((Some(out), sel, _)) = self.select_site(fd, arch, op) {
             let cast = !self.options.nocasts
                 && crate::p9_emit::kuna_pointerstorecast::target(fd, op, || self.partial_piece_type(fd, arch, out, op, -1))
@@ -6941,6 +7120,13 @@ impl PrintC {
                 return;
             }
         }
+        self.push_assignment_ir(fd, arch, op);
+    }
+
+    /// The generic `out = expression` push of `op` (`expression` alone for an
+    /// op with no output).
+    pub(crate) fn push_assignment_ir(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) {
+        let outvn = fd.obank().get(op).and_then(|o| o.get_out());
         if let Some(out) = outvn {
             self.push_op(&tokens::ASSIGNMENT, Some(op_key(op)));
             self.push_vn_explicit_ir(fd, arch, out, op);
@@ -6968,9 +7154,9 @@ impl PrintC {
                 }
             }
         }
-        self.stmt_op = outvn.map(|_| op);
+        let saved_stmt = std::mem::replace(&mut self.stmt_op, outvn.map(|_| op));
         self.op_push_ir(fd, arch, op, None);
-        self.stmt_op = None;
+        self.stmt_op = saved_stmt;
         if let Some(target) = &storage_cast { self.push_cast_close(target); }
     }
 
@@ -7073,6 +7259,10 @@ impl PrintC {
                     self.chain_slot = self.chain_clause.take();
                 }
                 let mut booleanflip = fd.obank().get(op).map(|o| o.is_boolean_flip()).unwrap_or(false);
+                // C++ opCbranch: `falsebranch` prints the condition of the false edge.
+                if self.context.is_set(modifiers::FALSEBRANCH) {
+                    booleanflip = !booleanflip;
+                }
                 let in1 = fd.obank().get(op).and_then(|o| o.get_in(1));
                 let id = if yesparen {
                     self.emit.open_paren(crate::printlanguage::OPEN_PAREN, 0)
@@ -7216,8 +7406,10 @@ impl PrintC {
             // SUBPIECE (printc.cc:863 opSubpiece): a field-extraction special-print
             // (`symbol.field`) or the cast/functional dispatch.
             OpCode::CPUI_SUBPIECE if self.rt_ctx.go_pair_types.is_some() && self.push_go_pair_extract(fd, arch, op) => {},
+            OpCode::CPUI_SUBPIECE if self.rt_ctx.go_string_types.is_some() && self.push_go_string_projection(fd, arch, op) => {},
             OpCode::CPUI_SUBPIECE => self.op_subpiece_ir(fd, arch, op, read_op),
             OpCode::CPUI_PIECE if self.rt_ctx.go_pair_types.is_some() && self.push_go_pair_piece(fd, arch, op) => {},
+            OpCode::CPUI_PIECE if self.rt_ctx.go_string_types.is_some() && self.push_go_string_piece(fd, arch, op) => {},
             OpCode::CPUI_PIECE if self.op_partial_concat_ir(fd, arch, op) => {},
             // SEGMENTOP (printc.cc:1169 opSegmentOp): only the near pointer in
             // slot 2 prints; slot 0 is the space and slot 1 the segment.
@@ -7385,9 +7577,7 @@ impl PrintC {
             // not a condition in a language without implicit bool conversion.
             if self.options.truthy_cond && self.lang().caps.implicit_bool_conditions {
                 if let Some(other) = self.truthy_other_operand(fd, op).filter(|&other| {
-                    !(chain_operand
-                        && self.options.truthy_ptr_chain
-                        && self.bare_pointer_variable(fd, other, op))
+                    !(chain_operand && self.chain_keeps_comparison(fd, other, op))
                 }) {
                     if tok.print1 == "==" {
                         self.push_op(&tokens::BOOLEAN_NOT, Some(op_key(op)));
@@ -7414,10 +7604,7 @@ impl PrintC {
             if let Some(v) = fd.obank().get(op).and_then(|o| o.get_in(slot)) {
                 if boolean_operands {
                     self.context.push_mod();
-                    self.context.set_mod(modifiers::CONDITION_CONTEXT);
-                    if !self.context.is_set(modifiers::LOOP_CONDITION) {
-                        self.context.set_mod(modifiers::CHAIN_OPERAND);
-                    }
+                    self.context.set_mod(modifiers::CONDITION_CONTEXT | modifiers::CHAIN_OPERAND);
                     self.push_vn_ir(fd, arch, v, op);
                     self.context.pop_mod();
                 } else if !self.push_mmio_mask(op, v) {
@@ -7869,6 +8056,34 @@ impl PrintC {
             Some(v) => fd.vbank().get(v).map(|vn| vn.get_offset()).unwrap_or(0),
             None => 0,
         };
+        if in0_off == crate::userop::BUILTIN_STACK_ALLOC as u64 && fd.get_arch().stack_alloc {
+            let out = fd.obank().get(op).and_then(|o| o.get_out());
+            let width = out.and_then(|v| fd.vbank().get(v)).map(|v| v.get_size())
+                .unwrap_or(arch.types().get_size_of_pointer());
+            // A pointer result takes the storage as is (`void *` from alloca,
+            // the array's address otherwise); anything else views it as a word.
+            let pointer = out.map(|v| fd.vn_type_def_facing(v))
+                .filter(|ty| ty.get_metatype() == crate::dtype::type_metatype::TYPE_PTR);
+            let scoped = crate::p3_dataflow::kuna_stackalloc::is_scoped_allocation(fd, op);
+            let cast = match pointer {
+                Some(ty) => scoped.then_some(ty),
+                None => Some(arch.types().get_base(width, crate::dtype::type_metatype::TYPE_UINT).unwrap()),
+            };
+            if let Some(ty) = &cast { self.push_cast_open(ty, op); }
+            if scoped {
+                self.push_atom(&Atom::with_op(self.stack_scope_array_name(fd, op), TagType::VarToken,
+                    crate::printlanguage::SyntaxHighlight::var_color, op_key(op)));
+            } else {
+                self.push_op(&tokens::FUNCTION_CALL, Some(op_key(op)));
+                self.push_atom(&Atom::with_op("__builtin_alloca", TagType::OpToken,
+                    crate::printlanguage::SyntaxHighlight::funcname_color, op_key(op)));
+                if let Some(count) = fd.obank().get(op).and_then(|o| o.get_in(1)) {
+                    self.push_stack_alloc_count_ir(fd, arch, count, op);
+                }
+            }
+            if let Some(ty) = &cast { self.push_cast_close(ty); }
+            return;
+        }
         let rust = self.out_lang == crate::kuna_lang::OutLang::Rust;
         let userop = if rust {
             u32::try_from(in0_off)
@@ -8002,6 +8217,28 @@ impl PrintC {
             }
         }
     }
+    fn push_stack_alloc_count_ir(
+        &mut self, fd: &Funcdata, arch: &Architecture, count: VarnodeId, op: OpId,
+    ) {
+        let width = fd.vbank().get(count).unwrap().get_size();
+        let ty = arch.types().get_base(width, crate::dtype::type_metatype::TYPE_UINT).unwrap();
+        self.push_cast_open(&ty, op);
+        self.push_vn_ir(fd, arch, count, op);
+        self.push_cast_close(&ty);
+    }
+
+    fn stack_scope_array_name(&self, fd: &Funcdata, op: OpId) -> String {
+        let mut name = format!("__kuna_stack_{:x}", op_key(op));
+        let globals = fd.get_arch().global_name_scope();
+        while self.declared_locals.iter().any(|local| local.name == name)
+            || self.signature_param_names.values().any(|parameter| parameter == &name)
+            || globals.as_ref().is_some_and(|globals| globals.has_symbol_name(&name))
+        {
+            name.push('_');
+        }
+        name
+    }
+
 
     /// C++ `PrintC::opFloatInt2Float` (printc.cc:850): the integer→float
     /// conversion prints as a `(floatN)input` type-cast.  The input is the
@@ -9906,7 +10143,11 @@ impl PrintC {
         };
         if implied {
             if let Some(to) = self.loop_tests.printed_as(vn) {
-                self.push_vn_explicit_ir(fd, arch, to, op); // (kuna looptest)
+                if fd.vbank().get(to).is_some_and(|t| t.is_implied()) {
+                    self.push_vn_ir_body(fd, arch, to, op); // (kuna looptest)
+                } else {
+                    self.push_vn_explicit_ir(fd, arch, to, op); // (kuna looptest)
+                }
                 return;
             }
             // C++ `PrintLanguage::recurse` (printlanguage.cc:533): an implied
@@ -9938,6 +10179,13 @@ impl PrintC {
                 if leaves_index {
                     self.context.set_mod(modifiers::ABSOLUTE_INDEX);
                 }
+                return;
+            }
+        }
+        if let Some((stmt, x)) = self.exit_embed {
+            if x == vn {
+                self.exit_embed = None;
+                self.push_embedded_assignment(fd, arch, stmt); // (kuna loopexitcond)
                 return;
             }
         }
@@ -10192,7 +10440,7 @@ impl PrintC {
         let val = fd.obank().get(op).and_then(|o| o.get_in(2));
         if self.push_post_increment(fd, arch, op, ptr) {
             if let Some(val) = val {
-                self.push_vn_ir_m(fd, arch, val, op, mods);
+                self.push_store_value(fd, arch, val, op, mods);
             }
             return;
         }
@@ -10221,8 +10469,48 @@ impl PrintC {
             {
                 return;
             }
-            self.push_vn_ir_m(fd, arch, val, op, mods);
+            self.push_store_value(fd, arch, val, op, mods);
         }
+    }
+
+    /// The value a store writes: its variable, or under `storesink` the value
+    /// the arm being printed assigns it.
+    fn push_store_value(&mut self, fd: &Funcdata, arch: &Architecture, val: VarnodeId, op: OpId, mods: uint4) {
+        let Some((_, arm)) = self.sink_value.filter(|&(store, _)| store == op) else {
+            self.push_vn_ir_m(fd, arch, val, op, mods);
+            return;
+        };
+        let save = self.context.mods();
+        self.context.set_mods(mods);
+        self.op_push_ir(fd, arch, arm, Some(op));
+        self.context.set_mods(save);
+    }
+
+    /// (kuna `storesink`) The stores of this function printed in both arms of
+    /// the `if` they follow ([`crate::p8_structure::kuna_storesink`]): C
+    /// output, arms that print as plain assignments, and not a `0`/`1` select
+    /// printed as a boolean.
+    fn plan_store_sinks(&self, fd: &Funcdata, arch: &Architecture) -> Vec<crate::p8_structure::kuna_storesink::StoreSink> {
+        if self.out_lang != crate::kuna_lang::OutLang::C || !arch.store_sink || fd.sblocks_get_size() == 0 {
+            return Vec::new();
+        }
+        let mut sinks = Vec::new();
+        let mut stack = vec![fd.sblocks_root()];
+        while let Some(id) = stack.pop() {
+            let node = fd.sblocks_ref().block(id);
+            stack.extend((0..node.get_size()).map(|i| node.get_block(i)));
+            if node.get_type() != crate::block::BlockType::If || node.get_size() != 3 {
+                continue;
+            }
+            let Some(sink) = crate::p8_structure::kuna_storesink::matched(fd, id) else { continue };
+            if self.ite_boolean_match(fd, id).is_some()
+                || sink.arms.iter().any(|&op| self.needs_storage_assignment(fd, op) || self.converts_storage_load(fd, arch, op))
+            {
+                continue;
+            }
+            sinks.push(sink);
+        }
+        sinks
     }
 
     /// Converts a pointer compound initializer whose rendered operand is not
@@ -11952,6 +12240,7 @@ impl PrintC {
         };
         let regname = arch.translate().get_register_name(spc, vaddr.get_offset(), size);
         let name = if !regname.is_empty() {
+            self.unit_registers.record(&regname, size, v.get_type(), self.rt_ctx.clone());
             regname
         } else if kuna_global_naming(spc) {
             kuna_global_data_name(arch.kuna_name_style(), vaddr.get_offset())
@@ -12116,7 +12405,7 @@ impl PrintC {
                     return;
                 }
                 if !v.is_synthetic_literal() && self.out_lang == crate::kuna_lang::OutLang::C
-                    && self.options.global_ref
+                    && self.options.global_ref != crate::kuna_globalref::GlobalRefMode::Off
                     && ct.get_metatype() == crate::dtype::type_metatype::TYPE_PTR
                     && ct.get_word_size() == Some(1)
                     && ct.get_size() == arch.types().get_size_of_pointer()
@@ -12138,8 +12427,11 @@ impl PrintC {
                         return;
                     }
                 }
-                if let Some(addr) = (!v.is_synthetic_literal()).then(|| self.globalref.decide(fd, arch, vn, op, off, &ct)).flatten() {
+                if let Some((addr, cast)) = (!v.is_synthetic_literal()).then(|| self.globalref.decide(fd, arch, vn, op, off, &ct)).flatten() {
+                    let cast = cast && !self.options.nocasts;
+                    if cast { self.push_cast_open(&ct, op); }
                     self.push_global_ref_ir(arch, addr, op, vn);
+                    if cast { self.push_cast_close(&ct); }
                     return;
                 }
                 if self.out_lang == crate::kuna_lang::OutLang::Go {
@@ -12190,8 +12482,10 @@ impl PrintC {
             );
             return;
         }
-        if let Some(name) = arch.import_data.then(|| import_slot_address(fd, arch, vn, op)).flatten() {
-            self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
+        if let Some((name, data)) = arch.import_data.then(|| import_slot_address(fd, arch, vn, op)).flatten() {
+            if data {
+                self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
+            }
             self.push_atom(&Atom::with_op_vn(
                 name,
                 TagType::VarToken,
@@ -12241,6 +12535,11 @@ impl PrintC {
                 // it fires only when the type walk genuinely yields a member token,
                 // so a non-partial-cover read (the common case) is byte-unchanged
                 // and falls straight through to the bare-name render below.
+                if let Some(st) = sym_type.as_ref().filter(|_| self.rt_ctx.go_string_types.is_some()) {
+                    if self.push_go_string_word(fd, arch, &name, st, sym_off, vn, op) {
+                        return;
+                    }
+                }
                 if let Some(st) = &sym_type {
                     let mt = st.get_metatype();
                     // C++ `pushSymbolDetail` (printlanguage.cc:256-258) routes EVERY
@@ -12480,6 +12779,11 @@ impl PrintC {
             Some(n) => n,
             None => return,
         };
+        let register = stack_pointer_storage
+            || loc.get_space().is_some_and(|s| !arch.translate().get_register_name(s, loc.get_offset(), size).is_empty());
+        if register {
+            self.unit_registers.record(&name, size, v.get_type(), self.rt_ctx.clone());
+        }
         self.push_atom(&Atom::with_op_vn(
             name,
             TagType::VarToken,
@@ -12650,6 +12954,11 @@ impl PrintC {
         &self.unit_calls
     }
 
+    /// The registers the last function printed names as variables.
+    pub fn unit_registers(&self) -> &crate::kuna_unitregisters::Registers {
+        &self.unit_registers
+    }
+
     fn push_member_base_ir(
         &mut self,
         fd: &Funcdata,
@@ -12735,6 +13044,18 @@ impl PrintC {
                 }
             }
             let suboff_bytes = AddrSpace::address_to_byte_int(suboff, word_size);
+            // (kuna `gostringargs`) Go strings have no fields; read them through
+            // the equivalent header struct.
+            if self.rt_ctx.go_string_types.is_some()
+                && !is_rel
+                && word_size == 1
+                && self.push_go_string_member(
+                    fd, arch, op, in0, &ct, suboff_bytes, valueon,
+                    flex.then_some(m | modifiers::PRINT_LOAD_VALUE),
+                )
+            {
+                return;
+            }
             let (fieldname, fieldtype, fieldid) =
                 if metameta == crate::dtype::type_metatype::TYPE_UNION {
                     // TYPE_UNION arm (printc.cc:1000-1014).  A non-zero offset is the
@@ -13006,6 +13327,57 @@ impl PrintC {
                 }
             }
 
+            // Saved virtual stack pointers address words through their byte view;
+            // only a function with a recovered allocation has them.
+            if fd.stack_alloc_on()
+                && self.out_lang == crate::kuna_lang::OutLang::C
+                && fd.obank().iter_alive().any(|id| fd.obank().get(id).is_some_and(|o|
+                    o.code() == kuna_num::opcodes::OpCode::CPUI_CALLOTHER
+                        && o.get_in(0).and_then(|v| fd.vbank().get(v)).is_some_and(|v| v.is_constant()
+                            && v.get_offset() == crate::p3_dataflow::kuna_stackalloc::BUILTIN_STACK_ALLOC as u64)))
+                && !valueon
+                && sym_off <= 0
+            {
+                let byte_pointer = |p: &std::rc::Rc<crate::dtype::Datatype>| {
+                    p.get_ptr_to().is_some_and(|t| {
+                        t.get_size() == 1
+                            && matches!(
+                                t.get_metatype(),
+                                crate::dtype::type_metatype::TYPE_INT
+                                    | crate::dtype::type_metatype::TYPE_UINT
+                                    | crate::dtype::type_metatype::TYPE_UNKNOWN
+                            )
+                    })
+                };
+                if let Some(out) = fd.obank().get(op).and_then(|o| o.get_out()) {
+                    let mut pointer = Some(fd.vn_type_def_facing(out)).filter(byte_pointer);
+                    if pointer.is_none() {
+                        pointer = crate::printc::declared_variable_type(fd, out)
+                            .filter(byte_pointer);
+                    }
+                    if pointer.is_none() {
+                        pointer = fd
+                            .vbank()
+                            .get(out)
+                            .into_iter()
+                            .flat_map(|v| v.descend_iter())
+                            .find_map(|user| {
+                                let copy = fd.obank().get(user)?;
+                                if copy.code() != OpCode::CPUI_COPY {
+                                    return None;
+                                }
+                                crate::printc::declared_variable_type(
+                                    fd,
+                                    copy.get_out()?,
+                                )
+                                .filter(byte_pointer)
+                            });
+                    }
+                    if let Some(pointer) = pointer {
+                        self.push_cast_open(&pointer, op);
+                    }
+                }
+            }
             if !valueon {
                 // EMIT  &name  (printc.cc:1095)
                 let tok = self.lang_token(&tokens::ADDRESSOF);
@@ -13756,20 +14128,23 @@ fn import_slot_name(fd: &Funcdata, mut vn: VarnodeId) -> Option<String> {
     fd.get_arch().query_function(v.get_addr()).map(|(name, _, _)| name)
 }
 
-/// The import whose address `op` reads when `vn` is the slot of a data import
-/// itself, not a pointer through it: the loader fills the slot with the import's
-/// address, so a read of the whole value it was loaded with, before or after a
-/// call, is `&import`. An operator C does not apply to a pointer (a mask, a
-/// shift, a multiply) keeps the slot name.
-fn import_slot_address(fd: &Funcdata, arch: &Architecture, vn: VarnodeId, op: OpId) -> Option<String> {
-    if arch.data_import_slots.is_empty() {
+/// The import whose address `op` reads when `vn` is an import slot itself, not
+/// a pointer through it, and whether the import is data: the loader fills the
+/// slot with the import's address, so a read of the whole value it was loaded
+/// with, before or after a call, is `&import` for a data object and `import`
+/// for a function. An operator C does not apply to a pointer (a mask, a shift,
+/// a multiply) keeps the slot name.
+fn import_slot_address(fd: &Funcdata, arch: &Architecture, vn: VarnodeId, op: OpId) -> Option<(String, bool)> {
+    if arch.data_import_slots.is_empty() && arch.function_import_slots.is_empty() {
         return None;
     }
     let v = fd.vbank().get(vn)?;
     let slot = v.get_addr();
     let space = slot.get_space()?;
+    let key = (space.get_index(), slot.get_offset());
+    let data = arch.data_import_slots.contains(&key);
     let reader = fd.obank().get(op)?;
-    if !(v.is_persist() && arch.data_import_slots.contains(&(space.get_index(), slot.get_offset())))
+    if !(v.is_persist() && (data || arch.function_import_slots.contains(&key)))
         || v.get_size() as u32 != space.get_addr_size()
         || reader.get_out() == Some(vn)
         || integer_only_operator(reader.code())
@@ -13777,7 +14152,7 @@ fn import_slot_address(fd: &Funcdata, arch: &Architecture, vn: VarnodeId, op: Op
     {
         return None;
     }
-    fd.get_arch().query_function(v.get_addr()).map(|(name, _, _)| name)
+    fd.get_arch().query_function(v.get_addr()).map(|(name, _, _)| (name, data))
 }
 
 /// An operator whose C spelling rejects a pointer operand.
@@ -14549,6 +14924,7 @@ impl RealTypeCtx {
             go_package: None,
             go_pair_types: (lang == crate::kuna_lang::OutLang::Go
                 && arch.analysis_godwarfsig).then(|| arch.types_rc()),
+            go_string_types: (lang == crate::kuna_lang::OutLang::Go).then(|| arch.types_rc()),
         }
     }
 }

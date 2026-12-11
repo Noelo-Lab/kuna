@@ -1,0 +1,255 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A pointer rounded up to an alignment inside the frame keeps its rounding.
+    part_test is U-Boot's ALLOC_CACHE_ALIGN_BUFFER shape (clang -O2):
+
+        char raw[ROUND(d->blksz, 512) + 64 - 1];
+        buffer = (unsigned char *)(((unsigned long)raw + 63) & ~63UL);
+
+        0x100019  mov rcx,rsp           ; entry rsp - 0x18
+        0x100028  lea rbx,[rcx + rax]   ; minus the allocation
+        0x10002c  add rbx,0x3f
+        0x100030  and rbx,-0x40
+
+    The entry stack pointer was taken to be 256-aligned, so the add and the
+    mask folded into the frame offset and kuna printed &Stack0 - n, which is
+    the machine's address only when entry rsp is a multiple of 64 (never on
+    x86-64, where it is 8 mod 16). realigned is the control: its prologue
+    realigns rsp itself (and rsp,-0x40), and its 64-byte local stays a frame
+    variable.
+
+    distance returns the gap between the frame before and after realigning:
+
+        0x100100  push rbp; mov rbp,rsp; and rsp,-0x20; sub rsp,0x20
+        0x10010c  mov rax,rbp; sub rax,rsp; leave; ret
+
+    It is 0x20 or 0x30 by the entry rsp. Reading the realigned rsp as
+    entry rsp - 0x20 printed return 0x38; a function that subtracts one
+    stack pointer from the other keeps the mask.
+
+    vsum is gcc -O2's va_arg over a realigned frame (sink has no declared
+    prototype):
+
+        int vsum(int n, ...) {
+            _Alignas(32) char b[8];
+            va_list ap; va_start(ap, n);
+            int s = 0;
+            for (int i = 0; i < n; i++) s += va_arg(ap, int);
+            va_end(ap);
+            sink(b, s);
+            return s + b[2];
+        }
+
+    Its argument pointer merges the register save area in the realigned
+    frame with the caller's frame (rbp + 0x10). That merge keeps its meaning
+    under the realigned reading; refusing the reading for it printed the
+    stores of a1..a5 into the save area after the loop that reads them.
+
+    fpalign is MSVC's shape for an over-aligned frame, which realigns rbp
+    while rsp keeps its own value:
+
+        0x1002d0  push rbp; sub rsp,0x60
+        0x1002d5  lea rbp,[rsp+0x20]; and rbp,-0x20
+        0x1002dd  mov [rbp+0x10],edi; lea rdi,[rbp]; ... call use
+
+    statemachine is the same state loop in x86-64, its table relative:
+    eax held a stack address (lea rax,[rsp+0x8]) before xor eax,eax, and
+    reading the xor's mask as the address's kept every eighth case.
+
+    salloca rounds a constant-size alloca to 16 (gcc 11 -O2
+    -fno-stack-protector -fno-stack-clash-protection -fcf-protection=none):
+
+        struct pair { long a; char *b; };
+        long salloca(char *s, int n) {
+            struct pair *q = __builtin_alloca(sizeof *q);
+            q->a = n; q->b = s; use(q, n);
+            return q->a + q->b[0];
+        }
+
+        0x100610  push rbp; movsxd rax,esi; mov rbp,rsp; push rbx; sub rsp,0x28
+        0x10061c  lea rbx,[rsp+0xf]; and rbx,-0x10
+
+    The ABI calls with rsp 16-aligned, so rsp + 8 is at entry and the
+    rounding lands exactly on entry - 0x38. Keeping its mask lost the types
+    of q's fields and of s.
+
+    goalign is the same rounding in Go's shape for runtime.preemptM's
+    16-aligned context buffer:
+
+        0x100700  sub rsp,0x48; lea rdi,[rsp+0x17]; and rdi,-0x10; call use
+
+    Go's internal ABI keeps rsp only 8-aligned, so with sourcelang go the
+    rounding reads as upstream did (entry - 0x40), and as the C ABI puts it
+    (entry - 0x38) otherwise.
+
+    padup and paddown are MSVC's pads (libcrypto-3-x64) in 32-bit registers:
+
+        0x100720  sub rsp,0x48; lea rax,[rsp+0x10]; neg rax; and eax,0xf
+        0x10072f  lea rcx,[rsp+0x10]; add rcx,rax       ; up to 16
+        0x100760  sub rsp,0x88; lea rax,[rsp+0x8]; and eax,0x3f
+        0x10076f  lea rcx,[rsp+0x48]; sub rcx,rax       ; down to 64
+
+    The pad to 16 is exact (entry - 0x38). The low bits of the address
+    itself, taken to subtract down to 64, are nothing the ABI fixes, and
+    paddown keeps them as upstream did.
+
+    mis32 and pad32 return an alignment test of a local (gcc -O2):
+
+        uptr mis32(int n) { char buf[40] = {3}; use(buf, n); return (uptr)buf & 31; }
+        uptr pad32(int n) { char buf[64] = {4}; use(buf, n); return -(uptr)buf & 31; }
+
+        0x100835  mov rax,rbx; add rsp,0x30; and eax,0x1f
+        0x100886  mov rax,rbx; add rsp,0x40; neg rax; pop rbx; and eax,0x1f
+
+    The call fixes the address only mod 16, so the result is 0 or 16 at run
+    time. Reading the frame as 32-aligned printed return 8 and return 0x18.
+-->
+<bytechunk space="ram" offset="0x100000">
+554889e55350b8ff010000480347184883c840482540feffff4889e14889
+ca4829c24889d448f7d8488d1c014883c33f4883e3c0ba0100000031f648
+89d9e84d0000004889c1b8ffffffff4883f90175070fb683b8010000488d
+65f85b5dc390554889e5534883e4c04881ec800000008d1c7f4889e789de
+e8230000000fbe44240501d8488d65f85b5dc3cccccccccc31c0c3666666
+662e0f1f840000000000c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100100">
+554889e54883e4e04883ec204889e84829e0c9c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100200">
+f30f1efa554889e5534883ec304883e4e04883ec40488974244848895424
+5048894c24584c894424604c894c246864488b0425280000004889442438
+31c0488d4510c7442408080000004889442410488d442440488944241885
+ff7e634989c0b908000000488d751031c031dbeb129089ca83c00183c108
+4c01c2031a39c7741583f92f76ea4889f283c0014883c608031a39c775eb
+488d7c242089dee86e0000000fbe44242201d8488b54243864482b142528
+000000750b488b5df8c9c39031dbebd2e8370000000f1f80000000005548
+83ec60488d6c24204883e5e0897d10488d7d008b7510e8b3fdffff8b4508
+0345104883c4605dc30f1f8000000000c366662e0f1f8400000000000f1f
+4000c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100400" readonly="true">
+534883ec40488d442408488944243031c08a1f48ffc783f80b774d89c248
+8d0d58000000486314914801caffe280fb317c07b803000000ebd8b80500
+0000ebd1b80100000048ffcfebc7b802000000ebc080fb397f07b80b0000
+00ebb485f6740eb807000000eba983f80a7402eba2488b4424304883c440
+5bc36690b1ffffffc4ffffffceffffffd5ffffffb1ffffffc4ffffffceff
+ffffd5ffffffb1ffffffc4ffffffceffffffd5ffffff
+</bytechunk>
+<bytechunk space="ram" offset="0x100600" readonly="true">
+c3662e0f1f8400000000000f1f440000554863c64889e5534883ec28488d
+5c240f4883e3f048890348897b084889dfe8ccffffff488b4308480fbe00
+480303488b5df8c9c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100700">
+4883ec48488d7c24174883e7f0e88ef9ffff4883c448c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100720">
+4883ec48488d44241048f7d883e00f488d4c24104801c14889cfe861f9ffff4883c448c3cccccccccccccccccccccccccccccccccccccccccccccccccccccccc4881ec88000000488d44240883e03f488d4c24484829c14889cfe821f9ffff4881c488000000c3
+</bytechunk>
+<bytechunk space="ram" offset="0x100800">
+5389fe660fefc04883ec304889e30f294424104889df48c7042403000000
+48c74424080000000048c744242000000000e86bf8ffff4889d84883c430
+83e01f5bc366662e0f1f8400000000000f1f400053660fefc089fe4883ec
+404889e348c70424040000004889df0f2944241048c7442408000000000f
+294424200f29442430e81af8ffff4889d84883c44048f7d85b83e01fc3
+</bytechunk>
+</binaryimage>
+<script>
+  <com>parse line extern int4 part_test(void *d);</com>
+  <com>parse line extern int4 realigned(int4 n);</com>
+  <com>parse line extern uint8 blk_dread(void *d,uint8 start,uint8 cnt,void *buf);</com>
+  <com>parse line extern void use(void *p,int4 n);</com>
+  <com>parse line extern uint8 distance(void);</com>
+  <com>map function r0x100000 part_test</com>
+  <com>map function r0x100060 realigned</com>
+  <com>map function r0x100090 blk_dread</com>
+  <com>map function r0x1000a0 use</com>
+  <com>map function r0x100100 distance</com>
+  <com>parse line extern int4 fpalign(int4 n);</com>
+  <com>map function r0x100200 vsum</com>
+  <com>map function r0x1002d0 fpalign</com>
+  <com>map function r0x100300 __stack_chk_fail</com>
+  <com>map function r0x100310 sink</com>
+  <com>option noreturn __stack_chk_fail true</com>
+  <com>map function r0x100400 statemachine</com>
+  <com>lo fu part_test</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu realigned</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu distance</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu vsum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu fpalign</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu statemachine</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map function r0x100600 use16</com>
+  <com>map function r0x100610 salloca</com>
+  <com>lo fu salloca</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map function r0x100700 goalign</com>
+  <com>lo fu goalign</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option sourcelang go</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option sourcelang auto</com>
+  <com>map function r0x100720 padup</com>
+  <com>map function r0x100760 paddown</com>
+  <com>lo fu padup</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu paddown</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map function r0x100800 mis32</com>
+  <com>map function r0x100850 pad32</com>
+  <com>lo fu mis32</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pad32</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Stack align buffer #1: the rounded buffer is the call argument and the load base" min="2" max="2">__builtin_dwarf_cfa\(\) \+ 0x1f\)\[-\(\(v1 \+ 0x1ffU \| 0x40\) &amp; 0xfffffffffffffe40\)\] &amp; 0xffffffffffffffc0\)</stringmatch>
+<stringmatch name="Stack align buffer #2: the entry stack pointer is not taken as 64-aligned" min="0" max="0">Stack0000000000000000</stringmatch>
+<stringmatch name="Stack align buffer #3: only the buffer is masked, not the realigned frame" min="2" max="2">0xffffffffffffffc0</stringmatch>
+<stringmatch name="Stack align buffer #6: a difference across the realignment is not a constant" min="0" max="0">return 0x38;</stringmatch>
+<stringmatch name="Stack align buffer #7: the realignment that difference reads keeps its mask" min="1" max="1">&amp; 0xffffffffffffffe0</stringmatch>
+<stringmatch name="Stack align buffer #8: a va_arg merge of the two frames keeps the save area stored before the loop" min="1" max="1">^  v13 = a5;$
+^  v3 = 8;</stringmatch>
+<stringmatch name="Stack align buffer #9: a frame realigned through rbp keeps its locals" min="1" max="1">^  use\(v1,n\);$</stringmatch>
+<stringmatch name="Stack align buffer #10: the rbp frame's buffer is a local" min="1" max="1">^  char v1 \[8\]; // stack - 0x60$</stringmatch>
+<stringmatch name="Stack align buffer #11: a state loop keeps every case of its table" min="12" max="12">^ *case (0x)?[0-9a-f]+:$</stringmatch>
+<stringmatch name="Stack align buffer #12: the odd states are cases" min="1" max="1">^ *case 0xb:$</stringmatch>
+<stringmatch name="Stack align buffer #13: an alloca rounded to 16 keeps its pointer's type" min="1" max="1">^[a-z0-9 ]+ salloca\(char \*[a-z0-9]+,</stringmatch>
+<stringmatch name="Stack align buffer #14: the ABI's rounding to 16 is folded" min="0" max="0">0xfffffffffffffff0</stringmatch>
+<stringmatch name="Stack align buffer #15: the rounded alloca lands where the machine puts it" min="1" max="1">^  int8 v1; // rax \| stack - 0x38$</stringmatch>
+<stringmatch name="Stack align buffer #16: a C function's rounding lands where the C ABI puts it" min="1" max="1">^void goalign\(.*\)
+\{
+  char v1 \[56\]; // stack - 0x38$</stringmatch>
+<stringmatch name="Stack align buffer #17: Go's 8-aligned stack reads as upstream" min="1" max="1">^void goalign\(.*\)
+\{
+  char v1 \[64\]; // stack - 0x40$</stringmatch>
+<stringmatch name="Stack align buffer #18: a pad to 16 in a 32-bit register folds exactly" min="1" max="1">^void padup\(.*\)
+\{
+  char v1 \[56\]; // stack - 0x38
+  
+  use\(v1,a1\);$</stringmatch>
+<stringmatch name="Stack align buffer #19: the low bits a pad down to 64 subtracts stay what the machine reads" min="1" max="1">^  use\(&amp;v2\[-\(uint8\)\(\(uint4\)v1 &amp; 0x3f\)\],a1\);$</stringmatch>
+<stringmatch name="Stack align buffer #20: an alignment test past 16 is not a constant" min="1" max="1">^  return \(uint4\)&amp;v1 &amp; 0x1f;$</stringmatch>
+<stringmatch name="Stack align buffer #21: a pad past 16 is not a constant" min="1" max="1">^  return -\(int4\)&amp;v1 &amp; 0x1f;$</stringmatch>
+<stringmatch name="Stack align buffer #4: the realigned frame keeps its local" min="1" max="1">^  char v1 \[5\]; // stack - 0xc0$</stringmatch>
+<stringmatch name="Stack align buffer #5: the realigned local is passed by name" min="1" max="1">^  use\(v1,n \* 3\);$</stringmatch>
+</decompilertest>

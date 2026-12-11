@@ -44,7 +44,9 @@
 //!   end on the last argument register, and it sits where the convention puts
 //!   those types -- or else every register the list names in `R`'s register
 //!   file is one the callee's body takes ([`extension_past_gaps`] says what a
-//!   register file is);
+//!   register file is). A list that fails this for the core registers says
+//!   nothing about them, and the callee's body answers for them as for a
+//!   callee that stated nothing ([`refuses_core_registers`]);
 //! * the callee's own body READS `R` before writing it on some path, for a value
 //!   that reaches something ([`crate::p4_calls::kuna_calleedeadarg`]'s
 //!   `proves_input`), or hands it on to a declared parameter or a callee that
@@ -148,6 +150,12 @@
 //! `call f; ret` does. The claim yields to a return value the function computes
 //! itself in another storage class ([`returns_own_value`]): `bl f;
 //! vadd.f32 s0,s16,s16; pop {r4,pc}` returns `s0`, not `f`'s leftover `r0`.
+//! A callee with no `protoorder` statement states its return through a
+//! single-function drive, which decompiles each [`returned_calls`] callee
+//! first and keeps only its return value ([`seed_returned_outputs`],
+//! [`Funcdata::kuna_stated_output`]): clang's `push %rax; ...; call f; add
+//! $8,%rsp; ret` returns `f`'s result as `decompile-all` prints it, and the
+//! call keeps the arguments its own site recovers.
 //!
 //! The callees may state different widths at the same register (under
 //! `narrowret`, on a little-endian image). The widest is taken when every
@@ -166,6 +174,20 @@
 //! (x86, AArch64): where the callee extends a narrow return into the whole
 //! register (RISC-V, LoongArch, MIPS64, PowerPC64), the narrow callee already
 //! returns a valid wide value and the claim is refused.
+//!
+//! A claimed result narrower than its register can lie in a register that also
+//! carries an argument: AArch64 `w0`, where an `unsigned int` callee returns and
+//! `x0` holds the first argument. The RETURN's read would then be the only thing
+//! that names the register, and the function's input would be as wide as its
+//! callee's result. When the result is a low part of the register and no call
+//! can precede any of the calls that produce it, the register reaches each as
+//! the function's own input, and each gets a read of the whole register and its
+//! trial with the RETURN's read ([`whole_register`]), as it has when the callee
+//! returns eight bytes. The call's result is then found among its output
+//! trials wherever it stands ([`claimed_result_trial`]). Heritage does not
+//! split one byte of a four-byte register from the rest, and the RETURN is
+//! then given the call's result in place of the copy of it that is left
+//! ([`return_result_directly`]).
 
 use kuna_base::address::Address;
 use kuna_base::error::KunaResult;
@@ -226,6 +248,9 @@ pub struct PassThroughClaim {
     /// A RETURN reached from no call hands back the function's own value in the
     /// range beside the tail calls (`mixedtailret`).
     pub beside_own: bool,
+    /// The range is the low part of a register the producing calls were given
+    /// a read of whole ([`whole_register`]).
+    pub whole: bool,
 }
 
 /// How many bytes of `[addr, addr+size)` the callee of `fc` takes as a
@@ -238,11 +263,13 @@ pub struct PassThroughClaim {
 /// is. A call of the function to itself asks its own body instead
 /// ([`self_takes`]). `None` for a locked or variadic call spec (its argument
 /// list is not recovered from trials), an indirect call, a call the caller set
-/// up as variadic, a callee `protoorder` stated nothing for, a stated list that
-/// is not an arity claim and names a register of `addr`'s register file the
-/// body does not take, a register the callee's body is not seen taking, a
-/// register the calling function's own prototype could not take as a
-/// parameter, and any call of a variadic function.
+/// up as variadic, a stated list that is not an arity claim and names a
+/// register of `addr`'s register file the body does not take, a register the
+/// callee's body is not seen taking, a register the calling function's own
+/// prototype could not take as a parameter, and any call of a variadic
+/// function. A callee that stated nothing, and a core register of a list
+/// refused that way ([`refuses_core_registers`]), are answered by the callee's
+/// body ([`body_width`]).
 pub fn stated_width(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -> Option<int4> {
     if !data.get_arch().pass_through || size <= 0 || data.kuna_passthrough_variadic() {
         return None;
@@ -272,6 +299,11 @@ pub fn stated_width(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: i
     };
     if stated.vararg_tail.iter().any(|a| a == addr) {
         return None;
+    }
+    if refuses_core_registers(data, fc.proto(), entry, stated) {
+        if let Some(width) = body_width(data, fc, addr, size) {
+            return Some(width);
+        }
     }
     let (stated_size, stated_type) = stated
         .inputs
@@ -318,6 +350,29 @@ pub fn stated_width(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: i
         None => seen,
     };
     data.get_func_proto().possible_input_param(addr, width).then_some(width)
+}
+
+/// Does [`stated_width`] refuse every general-purpose register `stated` names?
+/// It does when the list is no arity claim and names a general-purpose register
+/// the callee's body does not take: a recovery that over-reached (ChibiOS
+/// `chCondWaitTimeoutS(cp, timeout)` recovered with four parameters on
+/// Cortex-M, where four fill the register file). Such a statement says nothing
+/// about the core registers, so the callee's body answers for them as it does
+/// for a callee that stated nothing ([`body_registers`]). The other register
+/// files keep the statement's terms.
+fn refuses_core_registers(
+    data: &Funcdata,
+    proto: &crate::fspec::FuncProto,
+    entry: &Address,
+    stated: &crate::kuna_protoorder::RecoveredTypes,
+) -> bool {
+    let general = Some(crate::dtype::type_class::TYPECLASS_GENERAL);
+    !stated.arity_sound
+        && stated
+            .inputs
+            .iter()
+            .filter(|(a, s, _)| is_register(a) && register_file(proto, a, *s) == general)
+            .any(|(a, s, _)| !crate::kuna_entryreads::callee_takes(data, entry, a, *s, true))
 }
 
 /// Is `[addr, addr+size)` in a general-purpose input register of `proto`'s
@@ -371,15 +426,17 @@ pub(crate) fn general_arg_registers(model: &crate::fspec::ProtoModel) -> Vec<(Ad
 }
 
 /// The leading run of `regs` a body takes: its own decode `dead` reads the low
-/// byte for a value that reaches something, or, for a register the body does
-/// not touch before a direct call, `through` shows that call's target taking
-/// it ([`crate::p4_calls::kuna_calleedeadarg::reads_through_calls`]).
+/// byte for a value that reaches something, other than only to store it in a
+/// pair (`only_paired`: the AArch64 variadic saves, gcc's `stp x1, x2` ..
+/// `stp x5, x6` then `str x7`), or, for a register the body does not touch
+/// before a direct call, `through` shows that call's target taking it
+/// ([`crate::p4_calls::kuna_calleedeadarg::reads_through_calls`]).
 ///
 /// A run that reaches the last register is no arity claim and comes back
 /// empty, the `RegisterFileFull` decline `protoorder` applies to a stated
-/// list: gcc's x86-64 variadic prologue saves `rsi`..`r9` one store each, and
-/// clang's AArch64 one saves `x1`..`x7`, so the run of a variadic callee, and
-/// of every function that reaches one on an error path, is the whole file.
+/// list: gcc's x86-64 variadic prologue saves `rsi`..`r9` one store each, so
+/// the run of a variadic callee, and of every function that reaches one on an
+/// error path, is the whole file.
 /// With `full` the whole file is kept: the call it is asked for hands the
 /// callee a stack argument ([`stores_first_stack_arg`]), which the convention passes
 /// only past a full register file.
@@ -392,7 +449,7 @@ pub(crate) fn taken_run(
     let run: Vec<(Address, int4)> = regs
         .iter()
         .take_while(|(a, s)| {
-            dead.reads_low_byte(a, *s, false, true)
+            (dead.reads_low_byte(a, *s, false, true) && !dead.only_paired(a, *s))
                 || through.is_some_and(|t| t.proves_input(a, *s) && !dead.proves_read(a, *s))
         })
         .cloned()
@@ -410,7 +467,10 @@ fn body_run(
     entry: &Address,
     call: OpId,
 ) -> Option<(Vec<(Address, int4)>, Option<(Address, int4)>)> {
-    if entry == data.get_address() || data.kuna_protoorder_types(entry).is_some() || !proto.has_model() {
+    if entry == data.get_address() || !proto.has_model() {
+        return None;
+    }
+    if data.kuna_protoorder_types(entry).is_some_and(|stated| !refuses_core_registers(data, proto, entry, stated)) {
         return None;
     }
     let dead = data.kuna_callee_entry_dead(entry).filter(|f| f.is_complete())?;
@@ -569,11 +629,14 @@ pub(crate) fn set_up_as_variadic(data: &Funcdata, idx: int4) -> bool {
 /// lands where the callee's convention puts its first stack parameter (`push
 /// $0`, clang's `mov $0,(%rsp)` after an aligning `push %rax`) is the caller
 /// passing an argument past the argument registers. A store of a register
-/// (`mov %rbx,(%rsp)`) is not ([`holds_register`]). Before heritage a
-/// temporary is not yet linked to the op that wrote it, so a store through an
-/// address computed into one (`mov $0,0x8(%rsp)`, ARM's `str r3,[sp,#0]`) is
-/// not seen, and a `push`, whose value goes through one, counts unless it is
-/// a [`prologue_push`].
+/// (`mov %rbx,(%rsp)`) is not ([`holds_register`]), except on a target that
+/// passes stack arguments only as registers it stores
+/// ([`stores_registers_as_arguments`]), where a register the caller wrote
+/// since the last call or block start is (ARM's `ldr r4,[sp,#24]; str
+/// r4,[sp]`). Before heritage a temporary is not yet linked to the op that
+/// wrote it, so the address a store goes through is followed back within the
+/// store's own instruction ([`stack_offset`]), and a `push`, whose value goes
+/// through a temporary, counts unless it is a [`prologue_push`].
 fn stores_first_stack_arg(data: &Funcdata, op: OpId) -> bool {
     let Some(idx) = data.get_call_specs_index(op) else { return false };
     let proto = data.get_call_specs(idx).proto();
@@ -596,6 +659,7 @@ fn stores_first_stack_arg(data: &Funcdata, op: OpId) -> bool {
             && v.get_size() as u32 == sp.size
     };
     let slot = base - extrapop as i64;
+    let from_registers = data.get_arch().stack_args_from_registers;
     let mut delta: i64 = 0;
     let call_at = data.obank().get(op).map(|o| o.get_addr().clone());
     let mut cur = data.op_previous_op(op);
@@ -616,22 +680,29 @@ fn stores_first_stack_arg(data: &Funcdata, op: OpId) -> bool {
             return false;
         }
         if o.code() == OpCode::CPUI_STORE {
-            let at = o.get_in(1).and_then(|v| data.vbank().get(v)).and_then(|a| {
-                if is_sp(a) {
-                    return Some(0);
-                }
-                let d = data.obank().get(a.get_def()?)?;
-                d.get_in(0).and_then(|v| data.vbank().get(v)).filter(|v| is_sp(v))?;
-                match d.code() {
-                    OpCode::CPUI_COPY => Some(0),
-                    OpCode::CPUI_INT_ADD => {
-                        let c = d.get_in(1).and_then(|v| data.vbank().get(v)).filter(|v| v.is_constant())?;
-                        Some(kuna_base::address::sign_extend_sized(c.get_offset(), c.get_size(), 8) as i64)
+            let at = if from_registers {
+                o.get_in(1).and_then(|a| stack_offset(data, prev, a, &is_sp, 2))
+            } else {
+                o.get_in(1).and_then(|v| data.vbank().get(v)).and_then(|a| {
+                    if is_sp(a) {
+                        return Some(0);
                     }
-                    _ => None,
-                }
-            });
+                    let d = data.obank().get(a.get_def()?)?;
+                    d.get_in(0).and_then(|v| data.vbank().get(v)).filter(|v| is_sp(v))?;
+                    match d.code() {
+                        OpCode::CPUI_COPY => Some(0),
+                        OpCode::CPUI_INT_ADD => {
+                            let c = d.get_in(1).and_then(|v| data.vbank().get(v)).filter(|v| v.is_constant())?;
+                            Some(kuna_base::address::sign_extend_sized(c.get_offset(), c.get_size(), 8) as i64)
+                        }
+                        _ => None,
+                    }
+                })
+            };
             if at.is_some_and(|off| off + delta == slot) {
+                if from_registers {
+                    return written_before(data, prev, o.get_in(2)) && !takes_short_of_stack(data, idx);
+                }
                 return !holds_register(data, o.get_in(2)) && !prologue_push(data, prev, proto);
             }
         }
@@ -646,6 +717,123 @@ fn stores_first_stack_arg(data: &Funcdata, op: OpId) -> bool {
                 Some(c) if o.code() == OpCode::CPUI_INT_ADD => delta -= c,
                 Some(c) => delta += c,
                 None => return false,
+            }
+        }
+        cur = data.op_previous_op(prev);
+    }
+    false
+}
+
+/// Does the callee of call spec `idx` decline the last of its convention's
+/// argument registers: its `protoorder` statement names only registers, not
+/// that one, or its complete body decode shows it never takes it
+/// ([`crate::kuna_calleedeadarg::CalleeEntryDead::never_takes`])? A stack
+/// argument is passed only past a full register file, so a register store
+/// into the first stack-argument slot of such a call fills a local of the
+/// caller: PowerPC gcc zeroes a struct at `8(r1)` through `r10` before a call
+/// taking `r3`..`r9` (`li r10,0; stw r10,8(r1)`).
+fn takes_short_of_stack(data: &Funcdata, idx: int4) -> bool {
+    let fc = data.get_call_specs(idx);
+    let (proto, entry) = (fc.proto(), fc.get_entry_address());
+    if entry == data.get_address() || !proto.has_model() {
+        return false;
+    }
+    let regs = general_arg_registers(proto.model());
+    let Some((last, last_size)) = regs.last() else { return false };
+    if let Some(types) = data.kuna_protoorder_types(entry) {
+        return types.inputs.iter().all(|(a, s, _)| {
+            is_register(a) && !(within(a, *s, last, *last_size) || within(last, *last_size, a, *s))
+        });
+    }
+    data.kuna_callee_entry_dead(entry).is_some_and(|dead| dead.is_complete() && dead.never_takes(last, *last_size))
+}
+
+/// Does the target pass a stack argument only as a register it stores, having
+/// no push to pass one with, and keep nothing of its own in the first
+/// stack-argument slot? ARM, AArch64, PowerPC and RISC-V compilers store every
+/// stack argument from a register (`str r4,[sp]`), so there the register a
+/// store names is no save by itself. MIPS is not one: o32 code saves the global
+/// pointer it computed into that slot (`sw gp,16(sp)`) around each call.
+pub(crate) fn stores_registers_as_arguments(archid: &str) -> bool {
+    ["ARM:", "AARCH64:", "PowerPC:", "RISCV:"].iter().any(|p| archid.starts_with(p))
+}
+
+/// The offset from the stack pointer of the raw address `addr` a STORE at
+/// `store` goes through: the stack pointer itself, or a temporary its own
+/// instruction computes from it with COPYs and constant INT_ADDs, followed
+/// back at most `depth` steps (`strd r4,r4,[sp,#4]` copies the address once).
+fn stack_offset(data: &Funcdata, store: OpId, addr: VarnodeId, is_sp: &dyn Fn(&Varnode) -> bool, depth: u32) -> Option<i64> {
+    let a = data.vbank().get(addr)?;
+    if is_sp(a) {
+        return Some(0);
+    }
+    if a.get_space().get_type() != spacetype::IPTR_INTERNAL {
+        return None;
+    }
+    let at = data.obank().get(store)?.get_addr().clone();
+    let mut cur = data.op_previous_op(store);
+    while let Some(prev) = cur {
+        let o = data.obank().get(prev)?;
+        if *o.get_addr() != at {
+            return None;
+        }
+        let writes = o.get_out().and_then(|w| data.vbank().get(w)).is_some_and(|w| {
+            w.get_space().get_index() == a.get_space().get_index()
+                && w.get_offset() == a.get_offset()
+                && w.get_size() == a.get_size()
+        });
+        if writes {
+            let from = |i: int4| -> Option<i64> {
+                let v = o.get_in(i)?;
+                if data.vbank().get(v).is_some_and(|v| is_sp(v)) {
+                    return Some(0);
+                }
+                depth.checked_sub(1).and_then(|d| stack_offset(data, prev, v, is_sp, d))
+            };
+            return match o.code() {
+                OpCode::CPUI_COPY => from(0),
+                OpCode::CPUI_INT_ADD => {
+                    let c = o.get_in(1).and_then(|v| data.vbank().get(v)).filter(|v| v.is_constant())?;
+                    Some(from(0)? + kuna_base::address::sign_extend_sized(c.get_offset(), c.get_size(), 8) as i64)
+                }
+                _ => None,
+            };
+        }
+        cur = data.op_previous_op(prev);
+    }
+    None
+}
+
+/// Is `vn` a constant, or a register the ops before the raw `store`, back to
+/// the last call, branch or block start, write whole? Asked on a
+/// [`stores_registers_as_arguments`] target, where that is the caller passing
+/// a value it put in place, not saving one it was handed.
+fn written_before(data: &Funcdata, store: OpId, vn: Option<VarnodeId>) -> bool {
+    let Some(v) = vn.and_then(|v| data.vbank().get(v)) else { return false };
+    if v.is_constant() {
+        return true;
+    }
+    if !is_register(v.get_addr()) {
+        return false;
+    }
+    let (addr, size) = (v.get_addr().clone(), v.get_size());
+    let mut cur = data.op_previous_op(store);
+    let mut budget = 64;
+    while let Some(prev) = cur {
+        budget -= 1;
+        let Some(o) = data.obank().get(prev) else { return false };
+        if budget == 0
+            || matches!(
+                o.code(),
+                OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH | OpCode::CPUI_BRANCHIND
+            )
+        {
+            return false;
+        }
+        if let Some(w) = o.get_out().and_then(|w| data.vbank().get(w)) {
+            let same = w.get_space().get_index() == v.get_space().get_index();
+            if same && w.get_offset() <= addr.get_offset() && addr.get_offset() + size as u64 <= w.get_offset() + w.get_size() as u64 {
+                return true;
             }
         }
         cur = data.op_previous_op(prev);
@@ -1057,9 +1245,20 @@ fn claim_untouched_registers_mode(data: &mut Funcdata, pass: ClaimPass) {
             continue;
         };
         let entry = data.get_call_specs(idx).get_entry_address().clone();
+        let proto = data.get_call_specs(idx).proto();
         let stated: Vec<(Address, int4)> = match data.kuna_protoorder_types(&entry) {
+            Some(s) if refuses_core_registers(data, proto, &entry, s) => {
+                let mut list = body_registers(data, proto, &entry, op).unwrap_or_default();
+                list.extend(
+                    s.inputs
+                        .iter()
+                        .filter(|(a, sz, _)| register_file(proto, a, *sz) != Some(crate::dtype::type_class::TYPECLASS_GENERAL))
+                        .map(|(a, sz, _)| (a.clone(), *sz)),
+                );
+                list
+            }
             Some(s) => s.inputs.iter().map(|(a, sz, _)| (a.clone(), *sz)).collect(),
-            None => match body_registers(data, data.get_call_specs(idx).proto(), &entry, op) {
+            None => match body_registers(data, proto, &entry, op) {
                 Some(run) => run,
                 None => continue,
             },
@@ -1127,13 +1326,14 @@ fn claim_untouched_registers_mode(data: &mut Funcdata, pass: ClaimPass) {
                         ret_owners: Vec::new(),
                         body_touches: false,
                         beside_own: false,
+                        whole: false,
                     })
                 }
             }
         }
     }
     if let Some(ret) = returned_call_result {
-        claim_tail_return(data, &mut claims, ret);
+        claim_tail_return(data, &mut claims, &first, ret);
     }
     data.kuna_set_passthrough_claims(claims);
 }
@@ -1160,6 +1360,14 @@ pub fn forwarded_own_input(data: &Funcdata, vn: VarnodeId, addr: &Address, size:
         }
         if v.is_input() {
             if v.get_addr() != addr {
+                return false;
+            }
+            found = true;
+            continue;
+        }
+        // (kuna `gostringargs`) a word of the function's own joined string input
+        if let Some((word, _)) = crate::p3_dataflow::kuna_gostringpiece::own_string_word(data, cur) {
+            if word != *addr {
                 return false;
             }
             found = true;
@@ -1305,6 +1513,118 @@ pub(crate) fn producing_call(data: &Funcdata, ret: OpId) -> Option<OpId> {
     preceding_call(data, ret, |o| o.code() == OpCode::CPUI_CALLIND)
 }
 
+/// A callee's stated return value: its storage, width and recovered type.
+pub type ReturnedOutput = (Address, int4, std::rc::Rc<crate::dtype::Datatype>);
+
+/// The return values returned callees state, keyed by `(space index, entry
+/// offset)` like `protoorder` statements.
+pub type ReturnedOutputs = std::collections::HashMap<(int4, kuna_base::types::uintb), std::rc::Rc<ReturnedOutput>>;
+
+/// Copy the return value each callee `data` calls stated as a returned callee
+/// ([`returned_calls`]) onto `data`, for [`stated_tail_return`] alone; a callee
+/// with a `protoorder` statement answers from that.
+pub fn seed_returned_outputs(arch: &crate::architecture::Architecture, data: &mut Funcdata) {
+    if arch.kuna_returned_outputs.is_empty() {
+        return;
+    }
+    let found: Vec<_> = (0..data.num_calls())
+        .filter_map(|i| {
+            let e = data.get_call_specs(i).get_entry_address();
+            let key = (e.get_space()?.get_index(), e.get_offset());
+            (key != (data.get_address().get_space()?.get_index(), data.get_address().get_offset()))
+                .then(|| arch.kuna_returned_outputs.get(&key).map(|o| (key, std::rc::Rc::clone(o))))
+                .flatten()
+        })
+        .collect();
+    for (key, out) in found {
+        data.kuna_set_returned_output(key, out);
+    }
+}
+
+/// The direct calls whose result the RETURNs of the function may hand back as
+/// they stand: each RETURN's [`producing_call`], when no op between the two
+/// touches the register the default model returns an integer in first (x86-64
+/// `rax`: gcc's `call f; pop %rdx; ret` drops the stack argument through the
+/// pair's other half). Empty when a RETURN has no such call, unless
+/// `mixedtailret` lets a RETURN return its own value beside one. These are the
+/// callees whose recovered return [`stated_tail_return`] reads, which asks of
+/// the storage each one states again; asked of the raw p-code, before the
+/// pipeline.
+pub(crate) fn returned_calls(data: &Funcdata) -> Vec<OpId> {
+    let Some(model) = data.get_arch().default_fp() else { return Vec::new() };
+    let Some((space, base, size)) = model.output().get_entry().iter().find_map(|e| {
+        (e.get_type() == crate::dtype::type_class::TYPECLASS_GENERAL && e.get_space().get_type() == spacetype::IPTR_PROCESSOR)
+            .then(|| (e.get_space().get_index(), e.get_base(), e.get_size().max(0) as u64))
+    }) else {
+        return Vec::new();
+    };
+    let returns_in = |v: &Varnode| {
+        v.get_space().get_index() == space
+            && v.get_offset() < base + size
+            && base < v.get_offset().wrapping_add(v.get_size().max(0) as u64)
+    };
+    let rets: Vec<OpId> = data
+        .obank()
+        .iter_all()
+        .map(|(_, op)| op)
+        .filter(|&op| data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_RETURN && o.get_halt_type() == 0))
+        .collect();
+    let mut calls = Vec::new();
+    for r in rets {
+        let call = producing_call(data, r)
+            .filter(|&c| data.obank().get(c).is_some_and(|o| o.code() == OpCode::CPUI_CALL))
+            .filter(|&c| !touched_between(data, c, r, &returns_in) && !void_call_end(data, c));
+        match call {
+            Some(c) if !calls.contains(&c) => calls.push(c),
+            Some(_) => {}
+            None if data.get_arch().mixed_tail_ret => {}
+            None => return Vec::new(),
+        }
+    }
+    calls
+}
+
+/// Does gcc's `-O0` end of a `void` x86 function follow the direct call
+/// `call` (`e8 rel32`): a `nop`, the reloads of callee-saved registers from
+/// the frame (`mov -0x8(%rbp),%rbx`), then `leave` or `pop %rbp`, then `ret`?
+/// gcc puts that `nop` after a function's last call when it returns nothing
+/// (`call f; nop; leave; ret`); `return f();` ends `call f; leave; ret`.
+fn void_call_end(data: &Funcdata, call: OpId) -> bool {
+    let arch = data.get_arch();
+    if !(arch.x64_float_lane || arch.x86_32_slots) {
+        return false;
+    }
+    let Some(at) = data.obank().get(call).map(|o| o.get_addr().clone()) else { return false };
+    let Some(loader) = arch.loader.as_ref() else { return false };
+    let Ok(mut image) = loader.try_borrow_mut() else { return false };
+    let mut bytes = [0u8; 24];
+    if image.load_fill(&mut bytes, &at).is_err() || bytes[0] != 0xe8 || bytes[5] != 0x90 {
+        return false;
+    }
+    let mut k = 6;
+    loop {
+        // mov disp8(%rbp/%ebp),reg for rbx/ebx, esi, edi (reg 3, 6, 7) or, under REX.WR, r12..r15.
+        let (rex, modrm) = match bytes[k] {
+            0x48 | 0x4c if bytes[k + 1] == 0x8b => (Some(bytes[k]), bytes[k + 2]),
+            0x8b if arch.x86_32_slots => (None, bytes[k + 1]),
+            _ => break,
+        };
+        let reg = (modrm >> 3) & 7;
+        let saved = match rex {
+            Some(0x4c) => reg >= 4,
+            _ => matches!(reg, 3 | 6 | 7),
+        };
+        if modrm & 0xc7 != 0x45 || !saved {
+            return false;
+        }
+        k += if rex.is_some() { 4 } else { 3 };
+        if k + 4 > bytes.len() {
+            return false;
+        }
+    }
+    matches!(bytes[k], 0xc9 | 0x5d) && bytes[k + 1] == 0xc3
+}
+
 fn preceding_call(data: &Funcdata, ret: OpId, stops: impl Fn(&crate::op::PcodeOp) -> bool) -> Option<OpId> {
     let mut cur = data.op_previous_op(ret);
     let mut bl = data.obank().get(ret)?.get_parent()?;
@@ -1386,12 +1706,15 @@ fn stated_tail_return(data: &Funcdata) -> Option<(Vec<(Address, int4)>, Vec<OpId
             own.push(r);
             continue;
         };
+        if void_call_end(data, call) {
+            return None;
+        }
         let idx = (0..data.num_calls()).find(|&i| data.get_call_specs(i).get_op() == call)?;
         let fc = data.get_call_specs(idx);
         if fc.proto().is_output_locked() || !fc.is_output_active() {
             return None;
         }
-        let (addr, size, ct) = data.kuna_protoorder_types(fc.get_entry_address())?.output.clone()?;
+        let (addr, size, ct) = data.kuna_stated_output(fc.get_entry_address())?.clone();
         float |= ct.get_metatype() == crate::dtype::type_metatype::TYPE_FLOAT;
         let zero_extended = narrow_tails
             && fc.get_entry_address().get_space().is_some_and(|sp| {
@@ -1453,16 +1776,19 @@ fn narrowest_tail_width(data: &Funcdata, addr: &Address, widths: &[(int4, bool)]
 /// read or write a byte of `pieces`? An injected no-op ([`is_injected_noop`])
 /// moves nothing. A path the walk cannot follow back to `call` answers `true`.
 fn touched_after(data: &Funcdata, call: OpId, ret: OpId, pieces: &[(Address, int4)]) -> bool {
-    let hits = |v: Option<VarnodeId>| {
-        v.and_then(|v| data.vbank().get(v)).is_some_and(|v| {
-            let (voff, vend) = (v.get_offset(), v.get_offset().wrapping_add(v.get_size().max(0) as u64));
-            pieces.iter().any(|(a, s)| {
-                a.get_space().is_some_and(|sp| sp.get_index() == v.get_space().get_index())
-                    && a.get_offset() < vend
-                    && voff < a.get_offset().wrapping_add((*s).max(0) as u64)
-            })
+    touched_between(data, call, ret, &|v: &Varnode| {
+        let (voff, vend) = (v.get_offset(), v.get_offset().wrapping_add(v.get_size().max(0) as u64));
+        pieces.iter().any(|(a, s)| {
+            a.get_space().is_some_and(|sp| sp.get_index() == v.get_space().get_index())
+                && a.get_offset() < vend
+                && voff < a.get_offset().wrapping_add((*s).max(0) as u64)
         })
-    };
+    })
+}
+
+/// [`touched_after`] for the Varnodes `touches` picks.
+fn touched_between(data: &Funcdata, call: OpId, ret: OpId, touches: &dyn Fn(&Varnode) -> bool) -> bool {
+    let hits = |v: Option<VarnodeId>| v.and_then(|v| data.vbank().get(v)).is_some_and(touches);
     let Some(mut bl) = data.obank().get(ret).and_then(|o| o.get_parent()) else { return true };
     let mut cur = data.op_previous_op(ret);
     for _ in 0..RETURN_WALK_BLOCKS {
@@ -1516,6 +1842,7 @@ fn register_pieces(data: &Funcdata, addr: &Address, size: int4) -> Option<Vec<(A
 fn claim_tail_return(
     data: &mut Funcdata,
     claims: &mut Vec<PassThroughClaim>,
+    first: &[OpId],
     ret: (Vec<(bool, Address, int4)>, Vec<OpId>, bool),
 ) {
     let (pieces, producers, beside_own) = ret;
@@ -1530,6 +1857,7 @@ fn claim_tail_return(
     }
     for (k, (body_touches, addr, size)) in pieces.into_iter().enumerate() {
         let slot = nins[0] + k as int4;
+        let whole = whole_register(data, claims, first, &producers, (body_touches, beside_own), &addr, size);
         for &r in &rets {
             let vn = data.new_varnode(size, &addr, None);
             if data.op_insert_input(r, vn, slot).is_err() {
@@ -1541,10 +1869,16 @@ fn claim_tail_return(
             let t = active.get_num_trials() - 1;
             active.get_trial_mut(t).set_slot(slot);
         }
+        if let Some((reg, reg_size)) = &whole {
+            for &op in &producers {
+                read_whole_register(data, op, reg, *reg_size);
+            }
+        }
         match claims.iter_mut().find(|c| c.addr == addr && c.size == size) {
             Some(c) => {
                 c.ret_owners.extend(producers.iter().copied());
                 c.beside_own |= beside_own;
+                c.whole |= whole.is_some();
             }
             None => claims.push(PassThroughClaim {
                 addr,
@@ -1553,9 +1887,28 @@ fn claim_tail_return(
                 ret_owners: producers.clone(),
                 body_touches,
                 beside_own,
+                whole: whole.is_some(),
             }),
         }
     }
+}
+
+/// Give the call `op` a read of the register `[reg, reg+size)` and its trial,
+/// unless its inputs are settled.
+fn read_whole_register(data: &mut Funcdata, op: OpId, reg: &Address, size: int4) {
+    let Some(idx) = (0..data.num_calls()).find(|&i| data.get_call_specs(i).get_op() == op) else { return };
+    if !data.get_call_specs(idx).is_input_active() {
+        return;
+    }
+    let nin = data.obank().get(op).map(|o| o.num_input()).unwrap_or(0);
+    let vn = data.new_varnode(size, reg, None);
+    if data.op_insert_input(op, vn, nin).is_err() {
+        return;
+    }
+    let ai = data.get_call_specs_mut(idx).get_active_input();
+    ai.register_trial(reg, size);
+    let t = ai.get_num_trials() - 1;
+    ai.get_trial_mut(t).set_slot(nin);
 }
 
 /// Is `vn`, read by a RETURN in `[addr, addr+size)`, the result of a tail call
@@ -1725,8 +2078,65 @@ pub fn tail_return_type(data: &Funcdata, op: OpId, size: int4) -> Option<std::rc
         return None;
     }
     let fc = (0..data.num_calls()).map(|i| data.get_call_specs(i)).find(|fc| fc.get_op() == op)?;
-    let (_, osize, ct) = data.kuna_protoorder_types(fc.get_entry_address())?.output.as_ref()?;
+    let (_, osize, ct) = data.kuna_stated_output(fc.get_entry_address())?;
     (*osize == size && ct.get_size() == size).then(|| std::rc::Rc::clone(ct))
+}
+
+/// The output trial of the claimed call `call` that stands on exactly
+/// `[addr, addr+size)`, or -1: the lookup `collectOutputTrialVarnodes` falls
+/// back on for a range `ParamActive::which_trial` finds no trial for.
+///
+/// Heritage splits a register read whole and in part into the part and the
+/// rest and gives the call an output trial for each in address order. Upstream's
+/// `whichTrial` compares a one-byte range with the first trial only, so on a
+/// big-endian target, where the rest of the register stands before the result
+/// byte, the result matched no trial and the call lost its output. Only a
+/// claim whose producing calls were given the whole register
+/// ([`whole_register`]) is looked up here: other code relies on the upstream
+/// lookup as it is (`kuna_callretpair`).
+pub fn claimed_result_trial(data: &Funcdata, call: OpId, active: &crate::fspec::ParamActive, addr: &Address, size: int4) -> int4 {
+    if !data
+        .kuna_passthrough_claims()
+        .iter()
+        .any(|c| c.whole && c.addr == *addr && c.size == size && c.ret_owners.contains(&call))
+    {
+        return -1;
+    }
+    (0..active.get_num_trials())
+        .find(|&i| active.get_trial(i).get_address() == addr && active.get_trial(i).get_size() == size)
+        .unwrap_or(-1)
+}
+
+/// Let every reader of the claimed call `call`'s result read the result itself,
+/// once `ActionActiveReturn` has given the call its output.
+///
+/// One byte of a four-byte register is not split from the other three: the
+/// call kills the whole register it was given a read of ([`whole_register`]),
+/// the RETURN reads the result through a SUBPIECE, and `RulePullsubIndirect`
+/// leaves a COPY of the call's output in the same storage. Copy propagation
+/// never enters a RETURN and `bool` does not propagate across a COPY, so the
+/// function would return `char` where its callee states `bool`. The COPY must
+/// be the output's only reader and write the same storage.
+pub fn return_result_directly(data: &mut Funcdata, call: OpId) {
+    let Some(out) = data.obank().get(call).and_then(|o| o.get_out()) else { return };
+    let Some((addr, size)) = data.vbank().get(out).map(|v| (v.get_addr().clone(), v.get_size())) else { return };
+    if !data
+        .kuna_passthrough_claims()
+        .iter()
+        .any(|c| c.whole && c.addr == addr && c.size == size && c.ret_owners.contains(&call))
+    {
+        return;
+    }
+    let Some(copy) = data.lone_descend(out) else { return };
+    let Some(copied) = data.obank().get(copy).filter(|o| o.code() == OpCode::CPUI_COPY).and_then(|o| o.get_out()) else {
+        return;
+    };
+    if !data.vbank().get(copied).is_some_and(|v| *v.get_addr() == addr) {
+        return;
+    }
+    if data.total_replace(copied, out).is_ok() {
+        data.op_destroy(copy);
+    }
 }
 
 /// Must heritage leave `[addr, addr+size)` out of the function's own RETURN
@@ -1755,6 +2165,56 @@ fn overlaps_claim(claims: &[PassThroughClaim], addr: &Address, size: int4) -> bo
         let coff = c.addr.get_offset();
         same_space && coff < end && off < coff.wrapping_add(c.size as u64)
     })
+}
+
+/// The single general-purpose register that `[addr, addr+size)` is the low
+/// part of, whatever fraction of it. Heritage refines a register read whole and
+/// in part into the part and the rest, except one byte of four.
+fn wider_register(entries: &[crate::fspec::ParamEntry], addr: &Address, size: int4) -> Option<(Address, int4)> {
+    entries
+        .iter()
+        .find(|e| {
+            e.get_type() == crate::dtype::type_class::TYPECLASS_GENERAL
+                && e.is_exclusion()
+                && e.get_space().get_type() == spacetype::IPTR_PROCESSOR
+                && e.get_size() > size
+                && e.justified_contain(addr, size) == 0
+        })
+        .map(|e| (Address::new(std::rc::Rc::clone(e.get_space()), e.get_base()), e.get_size()))
+}
+
+/// The whole register to give each producing call a read of when `[addr,
+/// addr+size)` is claimed for their result alone ([`result_alone`]): the range
+/// is the low part of one of the function's own argument registers
+/// ([`wider_register`]) and no call can precede a producer ([`first_calls`]),
+/// so the register reaches each as the function's input.
+fn whole_register(
+    data: &Funcdata,
+    claims: &[PassThroughClaim],
+    first: &[OpId],
+    producers: &[OpId],
+    (body_touches, beside_own): (bool, bool),
+    addr: &Address,
+    size: int4,
+) -> Option<(Address, int4)> {
+    let proto = data.get_func_proto();
+    if !result_alone(claims, body_touches, beside_own, addr, size)
+        || !producers.iter().all(|p| first.contains(p))
+        || !proto.has_model()
+    {
+        return None;
+    }
+    wider_register(proto.model().input().get_entry(), addr, size)
+}
+
+/// Is `[addr, addr+size)` about to be claimed only for a tail call's result:
+/// no call owns an argument trial for any of it (narrow, or the whole register
+/// already), the body does not touch it, and no RETURN hands back the
+/// function's own value in it?
+fn result_alone(claims: &[PassThroughClaim], body_touches: bool, beside_own: bool, addr: &Address, size: int4) -> bool {
+    !body_touches
+        && !beside_own
+        && !claims.iter().any(|c| !c.arg_owners.is_empty() && overlaps_claim(std::slice::from_ref(c), addr, size))
 }
 
 /// Is the argument trial `[addr, addr+size)` on a range this pass claimed?

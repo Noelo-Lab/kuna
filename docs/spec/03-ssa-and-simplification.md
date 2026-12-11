@@ -5,6 +5,71 @@ Anchors:
   - decompiler/crates/kuna-decomp/src/p3_dataflow
 ```
 
+With `stackalloc on`, runtime-sized 16-, 32- and 64-bit stack allocation is materialized just
+after heritage, before stack arithmetic is copied into individual accesses.
+Candidate discovery follows definitions that feed the physical stack pointer,
+including copies, casts, alignment, indirect call effects, and PHIs.
+Before any allocation is recovered or native definitions are held, the stack
+alias gather requires a physical-SP reservation witness for reservation-specific
+boundaries. Ordinary fixed-frame indexing alone cannot trigger recovery's retry.
+The recovery pass waits for the entry stack-pointer SSA input before acquiring
+its first native holds. This avoids restarting ordinary analysis when entry SP
+cannot be recovered. Already-acquired holds still follow the normal cleanup path.
+Under the explicit ordinary-allocation model, the base may itself have been restored
+through memory; a complete provenance chain to entry SP is not required.
+Paired pointer/counter PHIs with equal constant
+steps preserve their difference, including through zero-iteration exit PHIs;
+this recovers a stack probe's original requested size without assuming a bound
+on the loop or deleting its control flow. Each allocation receives independent
+storage, including allocations inside branches and loops. An SSA fixed point
+bounds both address directions required by stack adjustments, memory accesses,
+and outgoing arguments; fresh allocation roots cut successive lifetimes.
+Pointer induction bounds still changing after 64 sweeps are widened to unknown and
+the fixed point is resumed, at most eight times; a function that still has not
+converged is declined, keeping this fixed-point search bounded. Unknown
+stack effects and decreasing stack-pointer cycles without a finite bound are declined,
+including a base carried around a loop by a nonzero constant step, as in a
+stack-clash probe that lowers SP one page at a time before subtracting the
+residual: that residual is not the whole buffer. Another address formed as the
+same base and amount displaced by a constant (`base + 8 - n` beside `SP = base - n`)
+and dominated by the allocation is rewritten from the allocated buffer.
+A bounded evaluator follows copies and pure integer constant expressions before
+normal simplification, including alignment masks in either operand position. A zero
+mask erases the address and is not an alignment proof; only masks applied to a
+recovered allocation contribute reservation slack. The abstract spacebase's
+coordinate alignment remains unchanged, including for explicitly realigned
+static frames and their restore/header proofs. Before ordinary simplification
+can erase a native address mask, allocation recovery retains its output as an
+alignment witness using the existing native-definition holds. Only masks related
+to a witnessed allocation's base or interior addresses are retained. A native SP
+formed as `SP - (SP & (A - 1)) + C` also witnesses alignment `A` only when the
+full-width terms cancel for the same SP, `A` is a power of two, and `C` is divisible
+by `A` in native-width arithmetic. For this witness only, a raw zero rotate
+`(SP << 0) | (SP >> wordbits)` (or the reversed arms) retains SP's identity:
+both logical shifts must use the same full-width source and exact zero/word-width
+counts. Narrow, different-source, arithmetic, and nonzero rotates are not accepted.
+At planning, validated frame equations transfer
+each surviving affine witness to its allocation's address congruence; unconnected
+integer masks contribute nothing.
+A rounded count alone does not align its address. A masked native base combines
+with the count's proved divisibility (including its native scale). Displaced bases
+and nonaligned backing headroom retain that congruence, reserving at most one
+alignment unit minus one extra bytes. Lower
+and upper SSA bounds reserve storage below and above the adopted SP. Memory access
+widths contribute to the upper reservation. The selected SPARC V9 register-window
+prototype's biased local range supplies its 2047-byte SP bias, which is retained in
+the allocated address so subsequent ABI-relative accesses remain aligned. The
+reserved space and alignment rounding are included in the compiler allocation,
+whose result is explicitly converted to an address-sized integer before subsequent
+stack arithmetic. The default is off; this is not an arbitrary stack-switch model.
+The native count is evaluated at native width; compiler-only padding is added
+at a wider width when one is available. Recovered storage describes C object
+accesses, not a reproduction of the binary's exact stack high-water mark.
+Recompiling it requires that the padded request fit the compiler's allocation
+size type and that the new frame fit the available stack. Padded 16-bit
+reservations carry this limitation in their allocation annotation.
+
+
 A LOAD through a pointer with an explicitly volatile pointee is treated as a
 volatile read by early removal and consume-based dead-code elimination, even
 when its value is unused. This type fact supplements the existing volatile
@@ -78,6 +143,15 @@ every read of the register pieces had become a bare input register that no
 parameter accounts for. A copy of those pieces to memory was then dead to
 `ActionDeadCode`, and `use3(&s)` printed as `use3(&v1)` with only `v1.z = s.z`
 stored. kuna splits the join on the first pass that heritages any of its pieces.
+
+With `gostringargs`, a free join that a call reads as a validated Go string
+argument (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_gostringpiece.rs
+(string_argument)`) is split for the read only: the PIECE reads the two
+registers and no SUBPIECE writes them back. The write-back of a read changes no
+value, but it gave each register a fresh definition after the PIECE, so a later
+reader of the register no longer saw that the call consumed it. A return trial
+then accepted the length word a loop passed to `RuneCountInString` and left
+live to its exit, and `identListSize` returned `[16]byte` instead of `int64`.
 
 An ABI join can contain zero constant pieces for logical padding that has no
 physical storage. Reading the join supplies those zeros; splitting a written
@@ -325,6 +399,24 @@ exists too: when a *larger* range arrives over addresses already heritaged at a
 smaller size, the stale MULTIEQUAL/INDIRECT/return-COPY markers from the earlier
 pass are deleted and the old outputs re-derived as SUBPIECEs of the new full
 range (`heritage.rs (Heritage::remove_revisited_markers)`).
+
+**The join of a refined read stays in front of a guard run (kuna).** A read of
+a refined range becomes the PIECE of its pieces, inserted in front of the op
+that reads it (`heritage.rs (Heritage::concat_pieces)`). Upstream inserts it
+directly before that op. When the op is a CALL, the INDIRECTs that guard the
+call already stand there, so the PIECE landed between them and the CALL: it
+read the pieces after the call's own INDIRECTs, its creation of the return slot
+among them, and the walk that collects the call's output trials, which runs
+back from the CALL over INDIRECTs only (chapter 04, `ActionActiveReturn`),
+stopped at it, so the call kept no output and its creation was left as a
+variable nothing assigns. A pass that reads the 8-byte `XMM0_Qa` as a tail
+call's argument after the function wrote the low lane apart from the rest
+splits that range: gcc -O2's glibc-shaped `acoshf` (`addss %xmm1,%xmm0; jmp
+lg`) printed `lg(CONCAT44((int)(a0 >> 0x20),v2),..); return v2;` with `v2`
+never assigned. The PIECEs now go in front of the guard run, as
+`op_insert_before` places any other op, and the call returns its result
+(`tests/stages/kuna-guardrunjoin.xml`). Its argument is still the input there,
+not the sum the binary passes.
 
 **Refining a revisited range (kuna, #1034).** The two meet when a later pass's
 access joins ranges an earlier pass heritaged apart: an 8-byte read at
@@ -984,7 +1076,8 @@ The output side has the mirror exception
 (auto_float_output)`): a call whose output is not locked gets the output guard
 when the only model return slot inside the range is the model's first float
 return slot and sits at the range's low end, and nothing in the run states or
-has recovered a returned value for the callee. gcc -O2 findutils `pred_newer`
+has recovered a returned value for the callee, or the callee is an ELF import.
+gcc -O2 findutils `pred_newer`
 moves the `double` result of an unprototyped `difftime` with `movapd
 %xmm0,%xmm1`, a 16-byte read, and before this rule printed the sum of a
 variable nothing assigns after a bare `difftime();`. The guard proposes the
@@ -1000,12 +1093,25 @@ having marked the range unaffected, the pre-call `xmm0` would then pass
 through the call. A callee recovered `void` still takes the guard; the read it
 files is the evidence `voidret` redoes the callee with. Its callers are then
 decompiled again against the recovered return, which they state, so the guard
-does not run there a second time: in the default callee-first `decompile-all`
-an ELF import's PLT entry gains the `double` return (`double difftime(void)`)
-and its callers keep the read unassigned. A single-function decompile, a
-`decompile-all` with `protoorder off`, and a call through a PE import's IAT
-slot or a function pointer have no ledger entry for the callee, and connect
-the result. A tail call to a callee the run recovered or states returning a
+does not run there a second time. An ELF import is the exception: in the
+default callee-first `decompile-all` its PLT entry gains the `double` return
+(`double difftime(void)`) from its callers' reads, but the entry is one jump
+through the GOT, so that prototype says nothing about the import's result, and
+a caller that moves `xmm0` whole would keep the read unassigned. Its calls take
+the guard whatever the ledger holds (`Architecture::loader_call_imports`), as
+in a single-function decompile, which connects the result. A read only this
+case connects (`import_float_output`) is noted on the caller
+(`Funcdata::kuna_note_import_float_read`), and `voidret` never files it as a
+reader that refuses the stub's float (chapter 04): SQLite's
+`ieee754func_to_blob` keeps the double's bits as an integer (`movq
+%xmm0,%rax; bswap %rax`), and its refusal would withdraw the stub's `double`
+and leave every caller of `sqlite3_value_double` reading a `void` function.
+Such a caller prints the bits through a union, `((union { double from;
+unsigned long long to; }){ .from = sqlite3_value_double(*a2) }).to`, as a
+caller that reads the slot alone does. A
+`decompile-all` with `protoorder off` and a call through a PE import's IAT slot
+or a function pointer have no ledger entry for the callee, and connect the
+result. A tail call to a callee the run recovered or states returning a
 float narrower than the slot, at the slot's base, takes the guard at that
 width (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_calloverlap.rs
 (float_lane_output)`): an x86-64 `float` is the low lane of `XMM0_Qa`
@@ -1548,10 +1654,13 @@ argument (`ret 4`) can be guessed to pop nothing, which moves every slot after
 it, so the block is read from the wrong slot and a local whose address the
 block's call takes (an out parameter MSVC keeps in a dead parameter slot) is
 named wrongly and folds to the constant stored before the call. An earlier
-call whose pop nothing proves (a `__stdcall` callee that calls through a
-pointer) would keep the solver's guess, the block would be read through the
-return address and the caller's parameters shifted by a slot, so then the
-block stays a loop, as it does without the returns' pop. Under a model whose pop is
+`__stdcall` callee that calls through a pointer has its pop stated by its
+returns' constants under `option retpop on` (chapter 04), and then counts as
+settled. An earlier call whose pop nothing proves or states (a call through a
+pointer, an import, or such a callee with `retpop` off) would keep the
+solver's guess, the block would be read through the return address and the
+caller's parameters shifted by a slot, so then the block stays a loop, as it
+does without the returns' pop. Under a model whose pop is
 stated (gcc's cdecl), a release of the whole block by the caller before the
 next call or branch counts too, when nothing reads the block between the copy
 and that release. A record copied into a local at the bottom of the frame
@@ -1806,7 +1915,43 @@ the sub-query must not mutate P0, §0.7). The console `deadcode delay <space> <n
 (`kuna-console/src/ifacedecomp.rs (IfcDeadcodedelay)`) sets a space's delay for
 all functions when no function is loaded; the per-function form is refused
 because the console rebuilds the Funcdata (and its Override) on `decompile`, so
-the only live writer of the Override is `Heritage::bump_deadcode_delay`.
+the only live writers of the Override are `Heritage::bump_deadcode_delay` and
+the late-read raise and its decline below.
+
+(kuna late argument read) The one bump does not reach an argument that
+`ActionActiveParam` fills in two passes after the move feeding it died. In
+`r = tan(a); use2(b, r)` built by gcc -O1, `tan`'s result is moved into
+`xmm1` and `b` is moved back into `xmm0` from a callee-saved register. Until
+`use2`'s `xmm0` slot is filled in below its `xmm1`, nothing reads that move,
+and dead-code removal takes it. The late read then finds no write between
+the call to `tan` and its own, and is linked to `tan`'s result. The same
+happens to any value moved into a register that only a slot found later reads:
+the caller's own argument reloaded after a call, a spilled value, or a call's
+result that was widened and copied whole. When such a read reaches the driver
+after upstream's bump is already installed, `heritage.rs
+(Heritage::raise_late_read_delay)` raises the delay to the pass that found it
+and restarts. The read must be in a register space, consumed by a call, and
+first heritaged in a pass past the installed delay
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_latereaddelay.rs
+(raised_delay)`). The delay only grows and stops at pass 6, so the restarts
+end. In the restarted run the register's writes live until the read is
+linked, and the read takes its real reaching write. That write is the
+preceding call's result when that call defines the register, and otherwise
+the caller's value. Writes that removal would already have taken stay in the
+IR meanwhile. A range revisited under a raised delay is therefore sized by its
+live pieces (`kuna_latereaddelay.rs (live_width)`), so that a dead 16-byte
+write of `xmm0` does not stop the range from being refined. Without this, the
+8-byte markers an earlier pass placed at each half of `xmm0` would be removed
+with no guard to replace them. That includes the result of an undeclared call,
+so `v = fetch(s); use2(x, v)` would lose `v`. The dead uses kept also stop
+`RulePullsubIndirect` from narrowing a call's 8-byte guard to the 4 bytes read,
+and a range refined into 4-byte pieces can cut that guard. When the markers a
+revisited range with no new bytes would remove include an INDIRECT guarding a
+live call, no guard replaces it: a float tail call `return lg(t + s)` would
+return its own argument. `heritage.rs (Heritage::decline_late_read_delay)` then
+restores upstream's one bump, marks the function
+(`overrides.rs (Override::decline_late_reads)`, which survives the restart), and
+restarts. That function raises no delay again and keeps upstream's argument.
 
 (kuna early restart) Upstream finishes the pass that asked for
 the restart: every later mainloop iteration, the merges and the structuring of
@@ -2187,6 +2332,120 @@ function hands back (`mov eax,edi; rol ax,8; ret` keeps edi's high word), and a
 copied pair, such as a big-endian `r3:r4` a function keeps across another
 call, is concatenated while its output is still being recovered.
 
+`RuleAndMask` and `RuleHighOrderAnd` drop an `INT_AND` whose mask clears
+only bits its input already has clear, and fold `(V + c) & mask` into
+`V + (c & mask)` when `V` is aligned; the OR rules fold `(V + c) | k` into an
+add the same way. Upstream gave the stack pointer at entry a non-zero mask
+with its low byte clear, so any stack address rounded to 256 bytes or less
+folded into a frame offset. The stack pointer at entry is instead aligned to
+what the target guarantees
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_framealign.rs
+(entry_alignment)`): the widest stack-slot alignment of the default
+prototype model's inputs (8 on x86-64, 4 on i386 and SuperH, 1 on AVR and on
+targets with no stack slots, such as the 6502 and 6809), never more than 8 or
+twice the pointer width, except where the compilers keep another alignment at
+every call than the slots say (`abi_stack_align`): 16 on AArch64, PowerPC,
+RISC-V, LoongArch and 64-bit MIPS, 8 on ARM, 32-bit MIPS and SPARC, 2 on the
+word-aligned 68000. That is what a compiler relies on when it addresses the
+second word of an 8-byte frame slot as `(fp - 0x20) | 4`, as clang does on
+SPARC, or rounds an `alloca` pointer to 8 on ARM. The 256-byte reading is kept
+only for an AND that realigns the frame (`kuna_framealign.rs
+(and_operand_nz_mask)`): everything after it is addressed from the realigned
+pointer, so the frame's offsets still name the same objects. Right after the
+first heritage pass, while each register write is still its own value,
+`kuna_framealign.rs (record)` lists the instructions whose AND result becomes
+the stack pointer, directly (`and rsp,-0x40` in a prologue, `and esp,-0x10` in
+an i386 `main`, `bfc sp,#0,#6` on ARM) or through copies and constant offsets
+(Thumb-2's `mov r4,sp; bfc r4,#0,#6; mov sp,r4`, clang-cl's `mov edi,esp;
+and edi,-16; mov esp,edi`), or on x86 becomes the frame pointer
+(`frame_register`), through which MSVC addresses an over-aligned frame
+(`lea rbp,[rsp+0x40]; and rbp,-0x20`). An AND of the stack pointer's own low
+bits also realigns when constant offsets and negations take the result off
+the stack pointer and the difference becomes the stack pointer
+(`drops_low_bits`). That is PowerPC's `rlwinm r0,r1,0,26,31; subfic
+r0,r0,-0xc0; stwux r1,r1,r0`, whose rotate by 0 and computed mask are seen
+through (`unrotated`, `known`). Later passes no longer see those copies. A function that realigns its frame reads the stack pointer at
+entry as 256-aligned throughout (`frame_realigned`), so an `alloca` or a
+bit-field index off the realigned pointer agrees with the realignment. In
+any other function, a rounding of a stack address goes through
+`kuna_framealign.rs (fold_frame_and)`. x86-64 calls with the stack pointer
+16-aligned and pushes 8 bytes, and gcc's i386 model 4 (`entry_push`), so a
+rounding to 16 or less folds exactly from `entry + push` as a multiple of 16:
+gcc's constant `alloca(16)` as `lea rbx,[rsp+0xf]; and rbx,-16` lands on
+`entry - 0x38` where upstream said `entry - 0x30`, and i386's
+`lea eax,[esp+0x1f]; and eax,-16` 0x2c below entry lands on `entry - 0x1c`.
+The residue holds only where a call enters the function (`call_entered`):
+a direct call (`E8 rel32`) in the image's code targets it, or a symbol of
+the image's own table starts it, other than gcc's `f.cold` part, or it opens
+a frame (`opens_frame`), and its entry lies inside no other function the
+symbol table sizes. The calls and symbols are read once per image. An entry
+strictly inside an `.eh_frame` FDE, such as a label given to
+`--define-function`, takes the stack the FDE states there instead
+(`StatedStack`, read on first use by
+`decompiler/crates/kuna-analysis/src/loader/kuna_ehstack.rs`), and only a
+direct call outranks it: a call's stack when the canonical frame address is
+the stack pointer plus `push` modulo 16, the body's when it is the stack
+pointer plus another offset. A frame address the FDE states through the frame
+register or an expression, instructions that do not parse or evaluate (gimli
+also refuses more than four nested `remember_state`), and the FDE of the
+image entry, which the kernel enters without a call, state nothing, and the
+rule below applies. A stack-pointer offset of 8 or 12 modulo 16 on i386 reads
+as the body's, though the table fixes that residue too. gcc's shrink-wrapped prologue
+after an early exit (`test ecx,ecx; jne L; ret; L: push r15; push r14` in
+bash's `ignore_glob_matches`) is at the call's stack, while the same two
+pushes at a label that passes an 8-argument call's stack arguments are at the
+body's. Without the table the symbol extents take the first for the body's,
+and a stripped image takes the second for a call's. Opening
+a frame means `push rbp; mov rbp,rsp` (`push ebp; mov ebp,esp` on i386), or
+on x86-64 two pushes of registers the callee saves, as the entry of a
+function a tail call or a pointer reaches does. A block only a jump enters
+(glibc's lock slow paths, gcc's cold block given to `--define-function`) has
+the stack its body keeps, 16-aligned at the body's calls, and reads as
+upstream did up to 16 bytes, in its stack pointer's mask too
+(`input_alignment`). That includes a label inside a sized function that
+pushes stack arguments or opens a frame of its own. It also includes a
+function whose stack pointer takes the frame register's entry value
+(`inherits_frame`, recorded beside the realignments): a `leave` or
+`lea rsp,[rbp-0x20]` that restores a frame the code did not open, as in a
+block that a function symbol names but only a jump inside a frame reaches.
+An image that names no symbols and no code ranges, such as an XML test
+image, reads every function as called unless it inherits a frame. i386 Windows code keeps only 4-byte alignment, and Go code
+only pointer alignment, so neither has a residue. An
+over-aligned object at a constant frame offset (`_Alignas(32)` on AArch64 or
+Thumb gcc, which reserve 31 spare bytes and round a pointer into them, up to
+128 bytes) folds as upstream read it: wherever the entry stack pointer lies,
+the rounded pointer starts inside the spare bytes, so the object is a frame
+variable of its own size. Keeping the mask there printed a smaller local at
+the unrounded address that the object ran past. A pad that rounds a stack
+address up, `-(sp + c) & 0xf` (`frame_pad`), folds only where the ABI fixes
+its bits: to no more than the entry alignment, and on x86 in a function a
+call enters, also when MSVC computes it in a 32-bit register. Every other
+use of a stack address's low bits keeps them as upstream did, because a
+constant there would be false. That covers a wider pad, the bits subtracted
+to round down (`x - (x & 0x3f)`), an alignment test, MIPS `swl`/`swr` byte
+lanes, i386 `aaa` junk code and a realigned frame. gcc's
+`return (uintptr_t)buf & 31;` printed `return 8;` from a 32-aligned
+reading of the frame, while the machine gives 0 or 16. A buffer
+rounded up inside the frame by a runtime size while the stack pointer stays
+unaligned, as U-Boot's `ALLOC_CACHE_ALIGN_BUFFER` does with
+`(sp - n + 0x3f) & ~0x3f` into a general register, keeps its mask: it used to
+print as `&Stack0 - n`, which is the machine's address only when the entry
+stack pointer is a multiple of 64. It now prints the rounding:
+`(uint8)&((char *)__builtin_dwarf_cfa() + 0x1f)[-n] & 0xffffffffffffffc0`.
+The realigned reading keeps every load and store consistent, since the frame
+below the realigned pointer and the one above the entry pointer never
+overlap, and keeps the order of any two addresses taken from them, so a
+comparison or a merge of the two (gcc's `va_arg` choosing between the
+register save area and the caller's frame) keeps its meaning. It gives a
+false constant only to a difference of the two stack pointers: `push rbp;
+mov rbp,rsp; and rsp,-32; sub rsp,32; mov rax,rbp; sub rax,rsp` printed
+`return 0x38;`, where the machine gives 0x20 or 0x30 by the entry stack
+pointer. So the realigning ANDs keep their masks when an
+`INT_SUB` takes the entry and the realigned stack pointer, each as the value
+of the stack-pointer or the frame register (`subtracts_bases`). A difference
+of two addresses inside the frames, such as `(char *)&a - loc`, prints as a
+difference of the two objects and keeps the realigned frame.
+
 `RuleMultiCollapse` keeps its operand traversal, marked-output list and
 temporary rewrite operands in local inline scratch. Wide or deeply nested
 phis can spill to owned buffers without changing visit order. Both success and
@@ -2312,9 +2571,36 @@ included, so it is not an option. Once no read of the join is left, dead-code
 removal deletes it and the add, and the `deadcontrolflow` actions remove the
 emptied arm and the branch. A read of another kind (an unsigned comparison of
 the join, a shift by another amount) keeps the join and its branch. A join of
-one byte of each arm (`mov %ah` after which `%eax` stays live), the
-conditional remainder ARM gcc emits (`x & 7`, or `-(-x & 7)` when `-x` is not
-negative) and `abs` are not recognized.
+one byte of each arm (`mov %ah` after which `%eax` stays live) and `abs` are
+not recognized.
+
+ARM gcc computes the signed remainder `x % 2^n` the same way, without a shift:
+`rsbs r3,r0,#0; and r0,r0,#m; and r3,r3,#m; it pl; rsbpl r0,r3,#0` with
+`m = 2^n - 1`, so the remainder is a MULTIEQUAL of `x & m` and `-(-x & m)` at
+the join of a branch on the sign of `-x`, which printed as `t = -x; r = x & m;
+if (0 <= t) r = -(t & m);`. `RuleMultiCollapse`, which the analysis pool
+already offers every MULTIEQUAL, first tries
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_smodpow2.rs`, which turns
+that MULTIEQUAL into `INT_SREM(x, 2^n)` when all of these hold: it has two inputs of
+one size, one `x & m` and the other the negation (INT_2COMP, or a multiply by
+-1) of `t & m` for the same `m`; `m` is `2^n - 1` with `n` at most
+`8 * size - 2`; each input arrives over a different out edge of one CBRANCH
+block, directly or through a block on that edge alone; the branch tests the
+sign of `x` or of `-x` (`s < 0`, `s < 1`, `s <= 0`, `s <= -1` or their
+reverses, or the BOOL_NEGATE of one, read through the boolean flip); the
+dividend is the value the test reads, or the operand of the negation it reads,
+so it reaches the join; `t` is `-x` (that negation, or another of a value equal
+to `x`); and the negated arm is the one taken when `x` is negative. `x & m` is
+the remainder for every `x >= 0` and `-(-x & m)` for every `x <= 0`; at the
+most negative `x` both are 0, as the remainder is, so whichever way the test
+decides 0 and the most negative value the result is the binary's, and the rule
+is not an option. Dead-code and empty-block removal then delete the masks, the
+negations and the branch. A mask that differs between the arms, or a negate
+taken when `x` is positive, keeps the branch. When the masks read the low
+bytes of a wider `x` and `-x` (a `char` or `short` stored from the remainder of
+an `int` sum, after the truncation has been pushed into the arms), the
+MULTIEQUAL becomes those low bytes (SUBPIECE) of a new `INT_SREM(x, 2^n)`;
+truncation commutes with the mask and the negation, so this is exact too.
 
 The cleanup pool's `RuleExpandLoad` is upstream's rewrite of a LOAD narrower
 than its pointer's pointee into a LOAD of the whole pointee, with the loaded
@@ -3610,6 +3896,87 @@ none on x86-64), and a narrowed value that a wider reader takes back gains a
 cast (`(long)(int)v` on AArch64), which is why the option stays off by default
 (`tests/stages/kuna-regsigned.xml`).
 
+### (kuna) `flagwidth` — a flag at the width the program tests it
+
+`RuleSubvarCompZero` takes a comparison of a value against zero whose only
+possibly-set bit is bit 0 as proof of a one-bit logical value, and rebuilds the
+value's whole flow at that bit. For a flag (`int first = 1; ... if (first)
+...; first = 0;`) the flow runs back through the MULTIEQUALs that join the
+flag's values, so the register web that would have been the variable becomes
+a one-byte `bool`, declared in whatever storage the rebuilt bit landed in: the
+zero flag the test wrote (`bool v1; // zf`), a temporary, or the register's
+low byte. A gcc `-O2` flag held in `%eax`, `%r12d` or `%r13d` is printed that
+way on x86-64 wherever it is tested.
+
+The program states the flag's width in the instructions that test and write
+it: a compiler tests an `int` with `test %eax,%eax` (or compares it with `1` in
+32 bits), and a `_Bool` with `test %al,%al`, or with `test $1,%sil` on a byte it
+zero-extended. `flagwidth`
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_flagwidth.rs`) reads that
+statement before simplification erases it: `RuleAndCompare` and `RuleAndMask`
+turn clang's `test $1,%sil` on a `movzbl`'d byte into a test of the whole
+eight-byte register. `ActionStart` therefore records, from the raw p-code of
+every instruction (`capture`), whether it compares a value with zero and how:
+an unmasked four-byte value is a full-width test; a value masked by a constant,
+a byte or an eight-byte value is not. The parity flag x86 computes beside the
+zero flag compares a population count, not a value, and is skipped. Every
+register narrower than four bytes that an instruction tests is recorded too.
+
+When the compared value is at least four bytes wide (`tested_at_full_width`),
+`RuleSubvarCompZero` traces the flow as before and declines it
+(`subflow.rs (run_subflow_keeping_webs)`) only when the traced web is one the
+program handles only as a four-byte value (`keeps_int`):
+
+1. no member is narrower than four bytes: a flag written a byte at a time
+   (`mov $1,%sil`) or produced as a byte (a `setcc`, a `movzbl` load) is a byte
+   flag whatever register holds it;
+2. no member is masked by a constant, and every recorded test of a member is a
+   full-width test, with at least one;
+3. the web joins at a MULTIEQUAL of a register whose low byte the language
+   names as a register of its own, and no instruction of the function tests
+   that byte register: gcc tests a `_Bool` it only ever wrote with 32-bit moves
+   with `test %r12d,%r12d`, and gives itself away by testing `%r12b` in another
+   web of the same register (coreutils `sparse_copy`);
+4. every register member of the web is that one register. A flag the compiler
+   moves between registers would keep the copies between them as statements,
+   and a copy left at a loop head reshapes the loop: clang `-O1` turned
+   `while (!done)` into a `while (true)` around a `do`, and tar's
+   `sparse_map_decoder` gained a `goto`, where the one-bit rebuild folds the
+   copies into the conditions;
+5. no stack member shares its slot with a value of another size: a flag
+   spilled into a slot the frame also uses for a pointer would print as
+   `*(int *)&p`.
+
+The flag then keeps its register and its width and types as the integer its
+constants make it (`int v1; // eax`); every test of it prints as before,
+through the truthy form of chapter 9. The MULTIEQUALs of a declined web are
+remembered, and any later flow narrower than four bytes that would rebuild part
+of them declines as well (`holds`, in `run_subflow_returning` and
+`run_ext_uses`): the decline holds for the whole web, so a byte flow from
+`RuleSubvarZext` cannot rebuild ssh-keysign's `int found` as
+`char v1; // r15b`. A flow that rebuilds a web before any full-width root is
+judged is not undone.
+
+Condition 3 is what makes the rule depend on the target. The registers with a
+byte of their own are x86's (every x86-64 general register; on x86-32 only
+`%eax`, `%ebx`, `%ecx` and `%edx`, so a flag the allocator put in `%esi`,
+`%edi` or `%ebp` stays a `bool`) and m68k's data registers. No ARM or AArch64
+register has one, and there an `int` flag and a `_Bool` compile to the same
+`cmp r3,#0` after the same constant moves, so nothing the program does tells
+them apart: without the condition 200 DWARF `_Bool` variables of ARM firmware
+in the decbench corpus printed as `int`. With it, ARM and AArch64 output is
+unchanged.
+
+A kept flag is an ordinary four-byte web from then on, so when its register
+later holds another `int`, the merge of chapter 6 can join the two into one
+variable where the one-bit `bool` never could (bash `kill_pid`:
+`v3 = 1; ... v3 = killpg(a0,a1); return v3;`). A kept flag's MULTIEQUAL in the
+return register does not keep `structsynth` from typing a record a call
+returned in that register unless it is the return's own size (chapter 5,
+`storage_is_tied`), since only then does the register become one
+whole-function variable. The p-code computes the same values either way.
+`option flagwidth off` is upstream's rule (`tests/stages/kuna-flagwidth.xml`).
+
 ## 3.4 Conditional execution
 
 `decompiler/crates/kuna-decomp/src/p3_dataflow/condexe.rs
@@ -3664,7 +4031,7 @@ ARM predicated code: a `moveq`/`movne` pair ahead of the re-tested branch
 `MultiPredicate` zero-slot analysis) collapses to a COPY of the other operand.
 
 (kuna) **Which 0/1 selects fold into their condition** (`option boolbranch
-fold|keep|return`, default return,
+fold|keep|return|tree`, default tree,
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_boolbranch.rs (keeps_branch)`).
 `ruleaction_7.rs (RuleConditionalMove)` (group `conditionalexe`) turns a
 two-input MULTIEQUAL whose inputs are both boolean, under a CBRANCH root whose
@@ -3712,7 +4079,8 @@ source wrote `return c ? 1 : 0;` or kept a flag the new output also shows
 `return` is `keep` at this rule; it adds one re-spelling on the final tree,
 for a function whose whole body is a guard on a short-circuit condition that
 returns 1 or 0, which this rule cannot fold under any value (§8, *boolbranch
-return*).
+return*). `tree` is `keep` at this rule too; it also re-spells the 0/1 return
+tails of optimized functions (§8, *boolbranch tree*).
 
 **Conditional constants.** `decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs
 (ActionConditionalConst)` (mainloop tail, wrapper over
@@ -4139,6 +4507,64 @@ compiles the printed x86-64 functions beside the source and checks they compute
 the same values, and checks that a `rep stosd` and a `rep movsd` under
 `x86:LE:64:compat32` still print as builtins.
 
+**Inlined stdio fast paths** (`option stdiomacro`, default **on**) —
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_stdiomacro.rs
+(ActionStdioMacro)`, in the fullloop tail right after `repstring`. glibc
+defines `putc_unlocked`, `putchar_unlocked`, `fputc_unlocked`, `getc_unlocked`,
+`getchar_unlocked` and `fgetc_unlocked` as inline functions over
+`__putc_unlocked_body` (`ptr >= end ? __overflow(fp, (unsigned char) c) :
+(unsigned char) (*ptr++ = c)`) and `__getc_unlocked_body` (`ptr >= end ?
+__uflow(fp) : *(unsigned char *) ptr++`), so gcc at `-O1` and above turns each
+call into a diamond. The action starts from every call to `__overflow` or
+`__uflow` with an 8-byte stream and proves the diamond around it is that body:
+
+- the call block `S` has one predecessor `H`, a two-way branch whose other
+  successor `F` has `H` as its only predecessor;
+- `H` (or up to three single-predecessor blocks above it) loads the pointer and
+  the end from the call's stream at the LP64 `FILE` offsets (`_IO_write_ptr`
+  0x28 and `_IO_write_end` 0x30 for a put, `_IO_read_ptr` 0x8 and
+  `_IO_read_end` 0x10 for a get), with only pure ops, loads and branches from
+  the first load to the branch, and the branch goes to `S` exactly when
+  `end <= ptr`;
+- `F` stores `ptr + 1` to the pointer field and stores one byte at `ptr` (put)
+  or loads one byte from `ptr` (get), and does nothing else but pure ops, its
+  stores' `INDIRECT`s, branches and returns;
+- for a put, the stored value is provably 0..255 and has the call argument's low
+  byte, so the call receives the macro's `(unsigned char) c` (a sign-extended
+  `char` would pass 0xffffffff for byte 0xff and is declined);
+- `S` holds only the call, its `INDIRECT`s, pure ops and branches, and the
+  branches it reaches before rejoining `F`'s successor `J` are decided the same
+  way for every value the fast arm can yield (the `EOF` test after `__uflow`);
+- every phi in `J` reads equal values from the two arms (the same value, the
+  same pure operation over equal values, the fast byte against the call's
+  result, a slot the fast stores leave alone against the call's effect on it),
+  or, with no `J`, both arms return equal values and leave equal globals.
+
+The call then becomes the builtin `putc_unlocked(c, fp)` or `getc_unlocked(fp)`
+(`p2_lift/userop.rs`, `BUILTIN_PUTC_UNLOCKED` to `BUILTIN_GETCHAR_UNLOCKED`),
+`putchar_unlocked(c)` or `getchar_unlocked()` when the stream is the global the
+program names `stdout` or `stdin`. It keeps the call's output, its `INDIRECT`
+effects and its call flag, and the edge from `H` into `F` is removed, so the
+fast arm and its stores become unreachable. The builtins take `int` and a
+`FILE *` (when the program's types name `FILE`) and return `int`
+(`kuna_stdiomacro::input_type` / `output_type`, asked by
+`p5_types/coreaction_infertypes.rs`). A value the fast arm keeps in a register
+while the slow arm reloads it after the call, a call block shared by two
+diamonds, a buffer pointer carried around a loop, and 32-bit `FILE` offsets keep
+the diamond. Over the decbench corpus the printed `__overflow`/`__uflow` calls
+drop from 321 in 130 functions to 55 in 42, all in gcc `-O2` x86-64 glibc
+binaries; every other image prints byte-identical C.
+`tests/stages/kuna-stdiomacro.xml` runs the gcc 11 `-O2` build of
+`kuna-analysis/tests/fixtures/stdiomacro.c` in both passes: `putchar_unlocked`
+on `stdout`, a `putc_unlocked` whose arms both return, a tested result,
+`getchar_unlocked`, an `fgetc_unlocked` feeding a `putc_unlocked`, and a
+loop-carried `getc_unlocked` that keeps its diamond.
+`kuna-cli/tests/stdiomacro_round_trip.rs` compiles the printed functions beside
+the source with gcc and clang at `-O0` and `-O2` and runs both on memory streams
+with 1- to 3-byte buffers and on a read-only stream, so the fast store, the
+`__overflow`/`__uflow` call and the `EOF` result all run, and checks equal
+results, bytes written and globals.
+
 **constspaceload** (repipe `arm-neon-zero-initialization`) —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_constspaceload.rs
 (RuleConstSpaceLoad)`, oppool1, fires on LOAD. *Pattern:* a LOAD whose space
@@ -4359,6 +4785,17 @@ into it supplied that second name, so the repetition survived.
 Always on. Upstream Ghidra's rendering prints the same `undefined1 auVarN [16]`
 blobs — this is a deliberate readability divergence, not a fidelity fix, and it
 is inert on every function with no wide multiply.
+
+**gostringpiece** (kuna) —
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_gostringpiece.rs
+(declines_piece)`, consulted by `RulePieceStructure` with `gostringargs` on.
+A `PIECE` of two eight-byte words whose output is the 16-byte
+`GoStringArgument` layout (a string passed to a grouped Go string parameter
+from its separate words) is left as one value instead of becoming a partial
+root. Each word then takes its field's type (chapter 05), so a length keeps
+its integer type even when nothing else types it, and P9 prints the string
+whole: a literal for two constants, otherwise the rebuilt header. Other piece
+trees of that type, and pieces of any other type, are converted as before.
 
 **Devirtualized residue** (rides on the `devirtualize` technique of option `deobfuscate`, no option of its own) —
 `decompiler/crates/kuna-decomp/src/deobf/kuna_residuerules.rs
@@ -4762,3 +5199,33 @@ For the widened-operand guard, an isolated dynamic name without a type lock stil
 numeric value. Mapping that name does not disable the widened-operand guard when
 the datatype is the fallback array and every reader satisfies the existing
 arithmetic/SUBPIECE checks. Explicit locked array types keep their structuring.
+
+The stack-allocation pass distinguishes function-lifetime storage from shorter
+native lifetimes. Function-lifetime lowering requires enclosing loop latches and
+later reservations to retain the current backing. A proved restoration with a
+later frame observer can instead delimit a nested, aligned VLA. Both structurers
+preserve its explicit basic-block boundaries; values used afterward are captured
+at their existing definitions, not recomputed from the expired array.
+Unrepresentable regions and missing lifetime proofs decline recovery rather than
+retaining loop-local storage as function-lifetime alloca.
+Lifetime graph and SSA walks are bounded. A cumulative four-million-operation
+saved-frame span limit declines the function when its read proof is too expensive.
+Lowering follows completed live call-input recovery so native SP relationships
+are not replaced while real outgoing arguments are still being recovered.
+
+A variadic call's stack arguments stored through a lowered allocation are not
+visible to input recovery, so after lowering they are bound to the call
+directly. When the last named argument was itself read from the call's
+outgoing storage, the words stored contiguously above it are the tail. When
+the call already fills the prototype model's register slots, the tail sits at
+the model's own stack offsets from the stack pointer at the call operation
+(after any return-address push, so x86-64 starts at 8 and MIPS o32 at 16); only
+words that one whole store wrote since the previous call in the block, and that
+lie below the recovered object, are bound. A call short of its register slots
+takes its tail from the stack's first word only on Apple arm64, which passes
+every variadic argument on the stack. A tail these rules do not place keeps the
+option-off spelling: its stores stay in the backing and the call prints short,
+as it does with the option off. Observed: a tail stored below an object the
+compiler realigned inside the reservation (GCC's `(SP + 15) & ~15`) and 32-bit
+PowerPC SysV calls. A call reached both with and without a reservation likewise
+keeps its outgoing words written relative to the merged stack pointer.

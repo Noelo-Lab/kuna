@@ -62,9 +62,11 @@ use kuna_base::types::{int4, uint4, uintb};
 use kuna_decomp::dtype::{type_metatype, Datatype, TypeBitField, TypeFactory, TypeField};
 use kuna_decomp::fspec::PrototypePieces;
 
+mod kuna_bitfieldlayout;
 mod kuna_enumlayout;
 mod kuna_recordlayout;
-use kuna_recordlayout::{is_layout_word, merged, Layout};
+use kuna_bitfieldlayout::ZERO_WIDTH;
+use kuna_recordlayout::{is_layout_word, merged, Layout, PackPragma};
 
 // =============================================================================
 // Default-data-space context (the `glb->getDefaultDataSpace()` info the C++
@@ -731,6 +733,7 @@ enum TypeModifier {
         #[allow(dead_code)] // C++ ArrayModifier::flags: stored-but-unread in modType.
         flags: uint4,
         arraysize: int4,
+        flexible: bool,
     },
     /// `FunctionModifier` (`grammar.hh:155-166`).  `paramlist` holds the parsed
     /// parameter declarators; a trailing `None` is **not** stored here (the
@@ -754,7 +757,7 @@ impl TypeModifier {
             // PointerModifier::isValid -> true (grammar.hh:141).
             TypeModifier::Pointer { .. } => true,
             // ArrayModifier::isValid -> arraysize>0 (grammar.hh:151).
-            TypeModifier::Array { arraysize, .. } => *arraysize > 0,
+            TypeModifier::Array { arraysize, flexible, .. } => !*flexible && *arraysize > 0,
             // FunctionModifier::isValid (grammar.cc:726-739).
             TypeModifier::Function { paramlist, .. } => {
                 for decl in paramlist {
@@ -903,7 +906,8 @@ pub struct TypeDeclarator {
     model: String,
     /// Specifier/qualifier flag bits (C++ `flags`).
     flags: uint4,
-    /// Number of bits associated with declaration, 0=unspecified (C++ `numBits`).
+    /// Number of bits associated with declaration, 0=unspecified (C++ `numBits`);
+    /// (kuna) [`ZERO_WIDTH`] for a zero-width bitfield.
     num_bits: int4,
 }
 
@@ -1045,7 +1049,41 @@ impl TypeDeclarator {
         if self.basetype.is_none() {
             return Ok(false); // No basetype
         }
+        self.check_specifier_counts()?;
+        for m in &self.mods {
+            if !m.is_valid() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 
+    /// True when the outermost declarator modifier is an unsized `[]` array.
+    pub(super) fn is_flexible_array(&self) -> bool {
+        matches!(self.mods.first(), Some(TypeModifier::Array { flexible: true, .. }))
+    }
+
+    /// Validate a trailing flexible array member of a struct: same specifier
+    /// rules as [`Self::is_valid`], no bitfield width, and every inner modifier
+    /// must be valid.
+    pub(super) fn is_valid_flexible(&self) -> KunaResult<bool> {
+        if !self.is_flexible_array() || self.get_num_bits() != 0 {
+            return Ok(false);
+        }
+        if self.basetype.is_none() {
+            return Ok(false);
+        }
+        self.check_specifier_counts()?;
+        for m in self.mods.iter().skip(1) {
+            if !m.is_valid() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The storage-specifier and type-qualifier checks of C++ `TypeDeclarator::isValid`.
+    fn check_specifier_counts(&self) -> KunaResult<()> {
         let mut count = 0;
         if (self.flags & flags::F_TYPEDEF) != 0 {
             count += 1;
@@ -1079,13 +1117,7 @@ impl TypeDeclarator {
         if count > 1 {
             return Err(KunaError::parse("Multiple type qualifiers"));
         }
-
-        for m in &self.mods {
-            if !m.is_valid() {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -1232,6 +1264,8 @@ enum PToken {
     Punct(u8),
     Number(uintb),
     Identifier(String),
+    /// (kuna) The string operand of `_Pragma`, quotes included.
+    StringLiteral(String),
     StorageClassSpecifier(String),
     TypeQualifier(String),
     FunctionSpecifier(String),
@@ -1275,8 +1309,9 @@ pub struct CParse<'a> {
     filenum: int4,
     lasterror: String,
     lastdecls: Option<Vec<TypeDeclarator>>,
-    /// One-token lookahead buffer (the parser pulls tokens via [`CParse::next`]).
-    pushed: Option<PToken>,
+    /// Lookahead buffer, last token first (the parser pulls tokens via
+    /// [`CParse::next`]); (kuna) [`CParse::push_back`] can return a second one.
+    pushed: Vec<PToken>,
     /// Source-scoped identities keep anonymous records distinct and reproducible
     /// when the same declarations are parsed in a different worker order.
     anonymous_key: u128,
@@ -1285,6 +1320,15 @@ pub struct CParse<'a> {
     /// (kuna) Decorations stated on the declaration rather than on a record
     /// ([`kuna_recordlayout`]), checked once its type is known.
     declaration_layout: Layout,
+    /// (kuna) An MSVC `__declspec(align(N))` read before `struct` or `union`,
+    /// which sets the record that follows.
+    pending_record: Layout,
+    /// (kuna) What the declaration's `_Pragma("pack(..)")` says of every record
+    /// it defines.
+    record_pack: PackPragma,
+    /// (kuna) The lexer is reading a `_Pragma` operand, the one string literal
+    /// the grammar takes.
+    pragma_operand: bool,
 }
 
 impl<'a> CParse<'a> {
@@ -1319,11 +1363,14 @@ impl<'a> CParse<'a> {
             filenum: -1,
             lasterror: String::new(),
             lastdecls: None,
-            pushed: None,
+            pushed: Vec::new(),
             anonymous_key: 0,
             anonymous_serial: 0,
             anonymous_names: Vec::new(),
             declaration_layout: Layout::default(),
+            pending_record: Layout::default(),
+            record_pack: PackPragma::None,
+            pragma_operand: false,
         }
     }
 
@@ -1361,11 +1408,14 @@ impl<'a> CParse<'a> {
         self.lasterror.clear();
         self.lastdecls = None;
         self.lexer.clear();
-        self.pushed = None;
+        self.pushed.clear();
         self.anonymous_key = 0;
         self.anonymous_serial = 0;
         self.anonymous_names.clear();
         self.declaration_layout = Layout::default();
+        self.pending_record = Layout::default();
+        self.record_pack = PackPragma::None;
+        self.pragma_operand = false;
     }
 
     /// C++ `CParse::setError(const string &msg)` (`grammar.cc:1318-1328`).
@@ -1459,6 +1509,7 @@ impl<'a> CParse<'a> {
                     IdentClass::Identifier => Ok(PToken::Identifier(s)),
                 }
             }
+            tok::STRINGVAL if self.pragma_operand => Ok(PToken::StringLiteral(t.get_string())),
             tok::STRINGVAL => {
                 self.set_error("Illegal string constant");
                 Err(KunaError::parse(self.lasterror.clone()))
@@ -1479,16 +1530,22 @@ impl<'a> CParse<'a> {
 
     /// Peek at the next terminal without consuming it.
     fn peek(&mut self) -> KunaResult<&PToken> {
-        if self.pushed.is_none() {
+        if self.pushed.is_empty() {
             let t = self.lex()?;
-            self.pushed = Some(t);
+            self.pushed.push(t);
         }
-        Ok(self.pushed.as_ref().unwrap())
+        Ok(self.pushed.last().unwrap())
+    }
+
+    /// (kuna) Return a consumed terminal, so it is read again before the one
+    /// already peeked.
+    fn push_back(&mut self, t: PToken) {
+        self.pushed.push(t);
     }
 
     /// Consume and return the next terminal.
     fn next(&mut self) -> KunaResult<PToken> {
-        if let Some(t) = self.pushed.take() {
+        if let Some(t) = self.pushed.pop() {
             return Ok(t);
         }
         self.lex()
@@ -1595,7 +1652,12 @@ impl<'a> CParse<'a> {
 
     /// C++ `newArray(TypeDeclarator*,uint4,uintb*)` (`grammar.cc:1032-1038`).
     fn new_array(mut dec: TypeDeclarator, fl: uint4, num: uintb) -> TypeDeclarator {
-        dec.mods.push(TypeModifier::Array { flags: fl, arraysize: num as int4 });
+        dec.mods.push(TypeModifier::Array { flags: fl, arraysize: num as int4, flexible: false });
+        dec
+    }
+
+    fn new_flexible_array(mut dec: TypeDeclarator, fl: uint4) -> TypeDeclarator {
+        dec.mods.push(TypeModifier::Array { flags: fl, arraysize: 1, flexible: true });
         dec
     }
 
@@ -1622,6 +1684,7 @@ impl<'a> CParse<'a> {
     fn parse_document(&mut self, doctype: DocType) -> KunaResult<()> {
         match doctype {
             DocType::Declaration => {
+                self.leading_pragmas()?;
                 let decls = self.declaration()?;
                 self.lastdecls = Some(decls);
             }
@@ -1724,7 +1787,7 @@ impl<'a> CParse<'a> {
             }
             PToken::Identifier(s) if is_layout_word(s) => {
                 let mut layout = self.declaration_layout;
-                self.layout_attributes(&mut layout)?;
+                self.specifier_layout(&mut layout)?;
                 self.declaration_layout = layout;
                 Ok(true)
             }
@@ -1944,7 +2007,7 @@ impl<'a> CParse<'a> {
     /// `struct_or_union_specifier` (`grammar.y:99-106`).
     fn struct_or_union_specifier(&mut self) -> KunaResult<Rc<Datatype>> {
         let is_struct = matches!(self.next()?, PToken::Struct);
-        let mut layout = Layout::default();
+        let mut layout = std::mem::take(&mut self.pending_record);
         self.layout_attributes(&mut layout)?;
         // optional IDENTIFIER, then optional '{' struct_declaration_list '}'.
         let ident = self.tag_identifier()?;
@@ -1967,7 +2030,14 @@ impl<'a> CParse<'a> {
             let declist = self.struct_declaration_list()?;
             self.expect_punct(b'}')?;
             self.record_attributes(&mut layout)?;
-            if !layout.is_plain() || declist.iter().any(|(_, own)| !own.is_plain()) {
+            layout.pack = self.pack_for_record(&declist, layout)?;
+            let has_flexible =
+                is_struct && declist.last().is_some_and(|(decl, _)| decl.is_flexible_array());
+            let has_bitfields = declist.iter().any(|(decl, _)| decl.get_num_bits() != 0);
+            if !layout.is_plain()
+                || declist.iter().any(|(_, own)| !own.is_plain())
+                || (has_flexible && !has_bitfields)
+            {
                 return self.new_laid_out_record(is_struct, &ident, declist, layout);
             }
             let declist = declist.into_iter().map(|(decl, _)| decl).collect();
@@ -2031,7 +2101,7 @@ impl<'a> CParse<'a> {
         let mut any = false;
         loop {
             match self.peek()? {
-                PToken::Identifier(s) if is_layout_word(s) => self.layout_attributes(layout)?,
+                PToken::Identifier(s) if is_layout_word(s) => self.specifier_layout(layout)?,
                 // (kuna) A TYPE_NAME after the list already named a type is the
                 // member's name, not a second specifier.
                 PToken::TypeName(_) if spec.type_specifier.is_some() => break,
@@ -2071,14 +2141,19 @@ impl<'a> CParse<'a> {
     }
 
     /// `struct_declarator: declarator | declarator ':' NUMBER` (`grammar.y:129-132`).
+    ///
+    /// (kuna) The declarator may be left out before the width, as C allows for
+    /// an unnamed bitfield (`int : 3`, `int : 0`); width 0 is [`ZERO_WIDTH`].
     fn struct_declarator(&mut self) -> KunaResult<(TypeDeclarator, Layout)> {
-        let mut dec = self.declarator()?;
+        let unnamed = matches!(self.peek()?, PToken::Punct(b':'));
+        let mut dec = if unnamed { TypeDeclarator::new() } else { self.declarator()? };
         let mut own = Layout::default();
         self.layout_attributes(&mut own)?;
         if matches!(self.peek()?, PToken::Punct(b':')) {
             self.next()?;
             match self.next()? {
-                PToken::Number(n) => dec.set_num_bits(n as int4),
+                PToken::Number(0) => dec.set_num_bits(ZERO_WIDTH),
+                PToken::Number(n) => dec.set_num_bits(int4::try_from(n).unwrap_or(int4::MAX)),
                 _ => return self.syntax_error(),
             }
             self.layout_attributes(&mut own)?;
@@ -2129,7 +2204,7 @@ impl<'a> CParse<'a> {
             self.next()?; // consume ','
             if matches!(self.peek()?, PToken::Punct(b'}')) {
                 // Trailing comma: re-inject so the caller's `}` logic is uniform.
-                self.pushed = Some(PToken::Punct(b'}'));
+                self.pushed = vec![PToken::Punct(b'}')];
                 break;
             }
             v.push(self.enumerator()?);
@@ -2293,16 +2368,21 @@ impl<'a> CParse<'a> {
             match self.peek()? {
                 PToken::Punct(b'[') => {
                     self.next()?; // '['
-                    // direct_declarator '[' type_qualifier_list assignment_expression ']'
-                    // | direct_declarator '[' assignment_expression ']'
+                    // direct_declarator '[' type_qualifier_list? assignment_expression? ']'
                     let qual = if matches!(self.peek()?, PToken::TypeQualifier(_)) {
                         self.type_qualifier_list()?
                     } else {
                         0
                     };
-                    let n = self.assignment_expression()?;
-                    self.expect_punct(b']')?;
-                    dec = Self::new_array(dec, qual, n);
+                    if matches!(self.peek()?, PToken::Punct(b']')) {
+                        self.next()?;
+                        dec = Self::new_flexible_array(dec, qual);
+                    } else {
+                        let n = self.assignment_expression()?;
+                        self.expect_punct(b']')?;
+                        // GNU's zero-length array is a flexible array member.
+                        dec = if n == 0 { Self::new_flexible_array(dec, qual) } else { Self::new_array(dec, qual, n) };
+                    }
                 }
                 PToken::Punct(b'(') => {
                     self.next()?; // '('
@@ -2541,16 +2621,48 @@ impl<'a> CParse<'a> {
         } else {
             (None, self.old_struct(ident)?)
         };
+        if declist.iter().any(|decl| decl.get_num_bits() != 0) {
+            // (kuna) GCC and Clang's layout, or upstream's below (`kuna_bitfieldlayout`).
+            match self.complete_bitfield_struct(&res, &declist) {
+                Ok(Some(completed)) => {
+                    return match anonymous {
+                        Some(name) => self.finish_anonymous_record(completed, name),
+                        None => Ok(completed),
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    if self.lasterror.is_empty() {
+                        self.set_error(err.explain());
+                    }
+                    return self.abandon_record(ident, &res);
+                }
+            }
+        }
         let is_big_endian = self.factory.is_big_endian();
         let mut sublist: Vec<TypeField> = Vec::new();
         let mut bitlist: Vec<TypeBitField> = Vec::new();
-        for decl in &declist {
-            if !decl.is_valid()? {
-                self.set_error("Invalid structure declarator");
+        let flexible_tail = declist.last().is_some_and(TypeDeclarator::is_flexible_array);
+        let mut flex_field: Option<(String, Rc<Datatype>)> = None;
+        for (i, decl) in declist.iter().enumerate() {
+            let is_flex = flexible_tail && i + 1 == declist.len();
+            let valid = if is_flex { decl.is_valid_flexible()? } else { decl.is_valid()? };
+            if !valid {
+                self.set_error(Self::record_declarator_error(decl, false, i + 1 == declist.len()));
                 return self.abandon_record(ident, &res);
             }
             let field_type = decl.build_type(self.factory, &self.org)?;
-            if decl.get_num_bits() != 0 {
+            if is_flex {
+                let mut base = Rc::clone(&field_type);
+                while let Some(element) = base.get_array_base() {
+                    base = element;
+                }
+                if base.is_incomplete() || base.get_metatype() == type_metatype::TYPE_VOID {
+                    self.set_error("Record field has incomplete by-value type");
+                    return self.abandon_record(ident, &res);
+                }
+                flex_field = Some((decl.get_identifier().to_string(), field_type));
+            } else if decl.get_num_bits() != 0 {
                 bitlist.push(TypeBitField::new(
                     sublist.len() as int4,
                     decl.get_num_bits(),
@@ -2561,6 +2673,50 @@ impl<'a> CParse<'a> {
             } else {
                 sublist.push(TypeField::new(0, -1, decl.get_identifier(), field_type));
             }
+        }
+        if let Some((flex_name, flex_type)) = flex_field {
+            for field in &sublist {
+                let mut base = Rc::clone(&field.field_type);
+                while let Some(element) = base.get_array_base() {
+                    base = element;
+                }
+                if base.is_incomplete() {
+                    self.set_error("Record field has incomplete by-value type");
+                    return self.abandon_record(ident, &res);
+                }
+            }
+            let (_, fixed_align, extra_flags) = match Datatype::assign_field_offsets(&mut sublist, &mut bitlist) {
+                Ok(laid) => laid,
+                Err(err) => {
+                    self.set_error(err.explain());
+                    return self.abandon_record(ident, &res);
+                }
+            };
+            let end_fields = sublist.last().map_or(0i64, |f| i64::from(f.offset) + i64::from(f.field_type.get_align_size()));
+            let end_bits = bitlist.last().map_or(0i64, |b| i64::from(b.byte_offset) + i64::from(b.byte_size));
+            let end = end_fields.max(end_bits);
+            let flex_align = i64::from(flex_type.get_alignment().max(1));
+            let flex_off = (end + flex_align - 1) / flex_align * flex_align;
+            let new_align = i64::from(fixed_align).max(flex_align);
+            let new_size = (flex_off + new_align - 1) / new_align * new_align;
+            let (Ok(flex_off), Ok(new_size), Ok(new_align)) =
+                (int4::try_from(flex_off), int4::try_from(new_size), int4::try_from(new_align))
+            else {
+                self.set_error("A record larger than 2 GiB is not supported");
+                return self.abandon_record(ident, &res);
+            };
+            sublist.push(TypeField::new(flex_off, flex_off, flex_name, flex_type));
+            let flags = extra_flags | kuna_decomp::dtype::flags::variable_length;
+            return match self.factory.set_fields_struct_raw(&res, sublist, bitlist, new_size, new_align, flags) {
+                Ok(completed) => match anonymous {
+                    Some(name) => self.finish_anonymous_record(completed, name),
+                    None => Ok(completed),
+                },
+                Err(err) => {
+                    self.set_error(err.explain());
+                    self.abandon_record(ident, &res)
+                }
+            };
         }
         // Preserve the incomplete shell on errors: prior pointers already own
         // it, and a later successful definition must complete that same shell.
@@ -2650,10 +2806,13 @@ impl<'a> CParse<'a> {
         let mut sublist: Vec<TypeField> = Vec::new();
         for (i, decl) in declist.iter().enumerate() {
             if !decl.is_valid()? {
-                self.set_error("Invalid union declarator");
+                self.set_error(Self::record_declarator_error(decl, true, i + 1 == declist.len()));
                 return self.abandon_record(ident, &res);
             }
             let field_type = decl.build_type(self.factory, &self.org)?;
+            if decl.get_num_bits() != 0 && self.check_union_bitfield(decl, &field_type).is_err() {
+                return self.abandon_record(ident, &res);
+            }
             sublist.push(TypeField::new(i as int4, 0, decl.get_identifier(), field_type));
         }
         match self.factory.assign_raw_fields_union(&res, sublist) {

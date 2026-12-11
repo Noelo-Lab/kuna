@@ -140,7 +140,7 @@ fn whole_binary_leaves_varargs_untyped_with_formatstring_off() {
         let c = whole_binary_main(arch, false);
         assert!(c.contains("printf("), "[{arch}] expected a printf call, got:\n{c}");
         assert!(
-            !c.contains("(char *)*a1"),
+            !c.contains("(char *)*a1") && !c.contains("char **a1"),
             "[{arch}] formatstring off must NOT type the %s arg, got:\n{c}"
         );
     }
@@ -155,7 +155,7 @@ fn whole_binary_types_varargs_with_formatstring_on() {
         let c = whole_binary_main(arch, true);
         assert!(c.contains("printf("), "[{arch}] expected a printf call, got:\n{c}");
         assert!(
-            c.contains("(char *)*a1"),
+            c.contains("char **a1") && c.contains(",a0,*a1)"),
             "[{arch}] formatstring on must type the %s arg as `char *` on the \
              WHOLE-BINARY surface too (DIV-66), got:\n{c}"
         );

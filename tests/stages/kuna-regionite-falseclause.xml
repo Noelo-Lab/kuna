@@ -1,0 +1,54 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    Kuna #2227.  kuna `option regionfalseclause` (default off), P8 region
+    structurer ITE schema: the false-clause if-then arm, the mirror of
+    try_if_then_true_clause and Ghidra CollapseStructure::ruleBlockIf's i == 0
+    arm.  A two-out condition whose false successor is a single-in/single-out
+    clause that falls through to the true successor is `if (!cond) clause;`;
+    folding it needs negateCondition (the condition edges are swapped and the
+    data-flow flip is recorded).
+
+    The bytes are the .text of clang -O0 -fno-stack-protector for
+
+        int falseclause(int x) {
+            int y = 0;
+            if (x != 0) y = 1;
+            return y;
+        }
+
+    compiled for x86_64-unknown-linux-gnu and loaded at 0x401000.
+    `cmp DWORD [rbp-4],0; je after` takes the true edge to the after block and
+    runs the assignment on the false fall-through edge, the i == 0 shape.
+
+    Pass 1 (option off, the shipped default) and pass 2 (option on) both print
+    the same single guard with no goto: on this minimal reducible diamond the
+    base region attempt and the CollapseStructure fallback already recover the
+    guard, so the end-to-end C is a parity invariant.  The red/green schema
+    witness for the new arm itself is the unit test
+    false_clause_if_then_folds_after_negating_the_condition in
+    p8_structure/region_structurer.rs (it calls the arm directly and asserts a
+    BlockIf is produced).  The option matters at scale: on a dense family of
+    thousands of these diamonds (a VM dispatcher) ON folds them natively
+    instead of declining and virtualizing until the budget expires.
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">
+554889e5897dfcc745f800000000837dfc007407c745f8010000008b45f85dc3
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="falseclause"/>
+</binaryimage>
+<script>
+  <com>option regionfalseclause off</com>
+  <com>lo fu falseclause</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option regionfalseclause on</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="FALSECLAUSE #1: the false-edge clause prints as one guard if, off and on" min="2" max="2">if \(a0\)</stringmatch>
+<stringmatch name="FALSECLAUSE #2: the clause assignment survives, off and on" min="2" max="2">v1 = 1;</stringmatch>
+<stringmatch name="FALSECLAUSE #3: the initialized result is returned, off and on" min="2" max="2">return v1;</stringmatch>
+<stringmatch name="FALSECLAUSE #4: no virtualized goto remains in either pass" min="0" max="0">goto</stringmatch>
+</decompilertest>

@@ -58,6 +58,8 @@ pub struct SpellCtx {
     pub(crate) c_type_definition: bool,
     pub(crate) go_package: Option<Rc<str>>,
     pub(crate) go_pair_types: Option<Rc<crate::dtype::TypeFactoryImpl>>,
+    /// (kuna `gostringargs`) The factory whose facets mark joined string arguments.
+    pub(crate) go_string_types: Option<Rc<crate::dtype::TypeFactoryImpl>>,
 }
 
 impl SpellCtx {
@@ -72,6 +74,7 @@ impl SpellCtx {
         c_type_definition: false,
         go_package: None,
         go_pair_types: None,
+        go_string_types: None,
     };
 
     pub(crate) fn for_type_definition(mut self) -> Self {

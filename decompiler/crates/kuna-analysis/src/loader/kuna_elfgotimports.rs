@@ -36,12 +36,47 @@ pub(crate) fn resolve(file: &object::File) -> Vec<(u64, Vec<u8>)> {
 /// the slot, so the import facts keyed by entry address are emitted at the slot
 /// as well as at the import's stub (`protos::loaded_import_addrs`, `noreturn`).
 pub(crate) fn function_slots(file: &object::File) -> Vec<(u64, Vec<u8>)> {
-    let mut slots = resolve_where(file, |kind| !matches!(kind, SymbolKind::Data | SymbolKind::Tls));
+    let mut slots = resolve_where(file, |kind| !is_data(kind));
     if !slots.is_empty() {
         let stable = stable_slot(file);
         slots.retain(|(slot, _)| stable(*slot));
     }
     slots
+}
+
+/// Default-visible definitions that x86 ELF function slots may bind to a
+/// different implementation. A protected slot keeps its value after relocation,
+/// but the dynamic linker can choose an implementation outside this image.
+pub(crate) fn interposable_function_entries(file: &object::File) -> std::collections::BTreeSet<u64> {
+    use object::{ObjectSymbolTable, SymbolFlags};
+    let mut entries = std::collections::BTreeSet::new();
+    if file.kind() != object::ObjectKind::Dynamic
+        || file.format() != object::BinaryFormat::Elf
+        || !matches!(file.architecture(), object::Architecture::I386 | object::Architecture::X86_64)
+    {
+        return entries;
+    }
+    let Some((_, glob_dat, jump_slot)) = crate::loader::kuna_dynrelocs::reloc_triple(file.architecture()) else {
+        return entries;
+    };
+    let (Some(relocs), Some(symbols)) = (file.dynamic_relocations(), file.dynamic_symbol_table()) else {
+        return entries;
+    };
+    for (_, reloc) in relocs {
+        let RelocationFlags::Elf { r_type } = reloc.flags() else { continue };
+        if r_type != glob_dat && r_type != jump_slot {
+            continue;
+        }
+        let RelocationTarget::Symbol(index) = reloc.target() else { continue };
+        let Ok(symbol) = symbols.symbol_by_index(index) else { continue };
+        let SymbolFlags::Elf { st_info, st_other } = symbol.flags() else { continue };
+        if !symbol.is_undefined() && !symbol.is_local() && st_other & 3 == object::elf::STV_DEFAULT
+            && matches!(st_info & 15, object::elf::STT_FUNC | object::elf::STT_NOTYPE)
+        {
+            entries.insert(symbol.address());
+        }
+    }
+    entries
 }
 
 /// On x86 a call through a function slot takes the slot's facts directly, so a
@@ -55,6 +90,24 @@ fn stable_slot<'a>(file: &'a object::File) -> impl Fn(u64) -> bool + 'a {
     };
     let relro = bytes.and_then(super::kuna_dynrelocs::protected_pages);
     move |slot| bytes.is_none() || super::kuna_dynrelocs::protected_slot(file, slot, relro)
+}
+
+/// Can the program not reassign the slot after relocation, on any architecture?
+/// The whole slot sits in a read-only segment or under RELRO, so its value stays
+/// the import's address.
+fn sealed_slot<'a>(file: &'a object::File) -> impl Fn(u64) -> bool + 'a {
+    let bytes = match file {
+        object::File::Elf64(elf) => Some(elf.data()),
+        object::File::Elf32(elf) => Some(elf.data()),
+        _ => None,
+    };
+    let relro = bytes.and_then(super::kuna_dynrelocs::protected_pages);
+    move |slot| bytes.is_some() && super::kuna_dynrelocs::protected_slot(file, slot, relro)
+}
+
+/// Is a symbol of `kind` a data object rather than a function or untyped?
+fn is_data(kind: SymbolKind) -> bool {
+    matches!(kind, SymbolKind::Data | SymbolKind::Tls)
 }
 
 fn resolve_where(file: &object::File, keep: impl Fn(SymbolKind) -> bool) -> Vec<(u64, Vec<u8>)> {
@@ -108,8 +161,14 @@ fn minted_name(name: &[u8], mode: NameChars) -> String {
 }
 
 /// Names each undefined-symbol `GLOB_DAT` slot for its import (a symbol-table
-/// name, not a function-inventory entry) and paints it `externref`. Its output is
-/// committed only when `importdata` is on.
+/// name, not a function-inventory entry), paints it `externref`, and says
+/// whether the import is a data object (the symbol is typed data or TLS) or a
+/// function (typed a function), so a read of the slot's own value prints
+/// `&<import>` or `<import>`. An untyped symbol, which a link against no
+/// library that defines it leaves, may be either, so its slot is neither and a
+/// read of its value keeps the slot's name; so does a slot the program could
+/// reassign after relocation (`sealed_slot`), whose value need not be the
+/// import's any more. Its output is committed only when `importdata` is on.
 pub struct ElfGotImportPass;
 
 impl AnalysisPass for ElfGotImportPass {
@@ -124,9 +183,23 @@ impl AnalysisPass for ElfGotImportPass {
     fn run(&self, ctx: &AnalysisCtx) -> AnalysisOutput {
         let mut out = AnalysisOutput::default();
         let mode = symbolnamechars_mode();
+        let slots_of = |keep: fn(SymbolKind) -> bool| -> std::collections::HashSet<u64> {
+            resolve_where(ctx.file, keep).into_iter().map(|(slot, _)| slot).collect()
+        };
+        let data = slots_of(is_data);
+        let functions = slots_of(|kind| kind == SymbolKind::Text);
+        let sealed = sealed_slot(ctx.file);
         for ((slot, end), name) in ranged(ctx.file) {
             out.externref.push((slot, end));
             out.import_slot_names.push((slot, minted_name(&name, mode)));
+            if !sealed(slot) {
+                continue;
+            }
+            if data.contains(&slot) {
+                out.data_import_slots.push(slot);
+            } else if functions.contains(&slot) {
+                out.function_import_slots.push(slot);
+            }
         }
         out
     }
@@ -136,7 +209,9 @@ impl AnalysisPass for ElfGotImportPass {
 mod tests {
     use object::read::{Object, ObjectSection};
 
-    use super::{function_slots, minted_name, ranged, resolve, slots, NameChars};
+    use object::SymbolKind;
+
+    use super::{function_slots, is_data, minted_name, ranged, resolve, resolve_where, sealed_slot, slots, NameChars};
 
     fn fixture() -> Vec<u8> {
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/elf_gotdata_x86_64.so")).unwrap()
@@ -163,6 +238,52 @@ mod tests {
         let untyped_bytes = fixture();
         let untyped = object::File::parse(&*untyped_bytes).unwrap();
         assert_eq!(function_slots(&untyped), resolve(&untyped));
+    }
+
+    #[test]
+    fn a_slot_holds_data_or_a_function_by_its_symbols_type() {
+        let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/elf_slotvalues_x86_64.so")).unwrap();
+        let file = object::File::parse(&*bytes).unwrap();
+        let named = |keep: fn(SymbolKind) -> bool| {
+            let mut slots: Vec<_> = resolve_where(&file, keep)
+                .into_iter()
+                .map(|(slot, name)| (slot, String::from_utf8(name).unwrap()))
+                .collect();
+            slots.sort();
+            slots
+        };
+        assert_eq!(named(is_data), [(0x2540, "imported_counter".to_string())]);
+        assert_eq!(
+            named(|kind| kind == SymbolKind::Text),
+            [(0x2530, "read".to_string()), (0x2538, "memcpy".to_string())]
+        );
+        assert!(resolve(&file).contains(&(0x2548, b"hook".to_vec())));
+    }
+
+    /// The fixture with its `PT_GNU_RELRO` header turned into `PT_NULL`, as a
+    /// `-z norelro` link leaves the `.got` writable.
+    fn unsealed(name: &str) -> Vec<u8> {
+        let mut bytes = std::fs::read(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let word = |b: &[u8], at: usize, n: usize| b[at..at + n].iter().rev().fold(0usize, |v, &x| v << 8 | x as usize);
+        let (phoff, phentsize, phnum) = (word(&bytes, 0x20, 8), word(&bytes, 0x36, 2), word(&bytes, 0x38, 2));
+        for header in (0..phnum).map(|i| phoff + i * phentsize) {
+            if word(&bytes, header, 4) == 0x6474_e552 {
+                bytes[header..header + 4].fill(0);
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_slot_outside_relro_is_not_sealed_on_any_architecture() {
+        for (name, slot) in [("elf_slotvalues_x86_64.so", 0x2530), ("elf_slotvalues_aarch64.so", 0x20518)] {
+            let bytes = std::fs::read(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            let file = object::File::parse(&*bytes).unwrap();
+            assert!(sealed_slot(&file)(slot), "{name}");
+            let bytes = unsealed(name);
+            let file = object::File::parse(&*bytes).unwrap();
+            assert!(!sealed_slot(&file)(slot), "{name}");
+        }
     }
 
     #[test]

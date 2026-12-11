@@ -2956,6 +2956,17 @@ impl Database {
         );
     }
 
+    /// Withdraw a name-based library prototype after stronger import evidence arrives.
+    pub fn clear_library_prototype_at(&mut self, addr: &Address) {
+        self.kuna_gen += 1;
+        let Some((sid, _)) = self.find_function_across_scopes(addr) else { return; };
+        if let SymbolKind::Function { proto_pieces, .. } = &mut self.symbols[sid].kind {
+            if proto_pieces.as_ref().is_some_and(|proto| proto.pieces.kuna_library_table) {
+                *proto_pieces = None;
+            }
+        }
+    }
+
     pub(crate) fn set_function_proto_with_go_string(
         &mut self,
         sid: SymbolId,
@@ -4937,10 +4948,9 @@ impl Database {
                 sym.encode(encoder)?;
                 for eref in &sym.mapentry {
                     let entry = self.entry(scope, *eref);
-                    if !entry.is_piece() && entry.get_addr().is_join() {
-                        let wrapped = super::kuna_wrappedstackmap::is_wrapped_address(entry.get_addr());
+                    if !entry.is_piece() && super::kuna_wrappedstackmap::is_wrapped_address(entry.get_addr()) {
                         if let Some((addr, _)) = wrapped_storage.get(&sym.symbol_id).filter(|(_, size)|
-                            wrapped && *size == entry.get_size()) {
+                            *size == entry.get_size()) {
                             let mut wire_entry = entry.clone();
                             wire_entry.addr = addr.clone();
                             wire_entry.encode(encoder)?;

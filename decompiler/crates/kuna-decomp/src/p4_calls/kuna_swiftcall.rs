@@ -365,7 +365,7 @@ pub fn indirect_self(data: &Funcdata, idx: int4, slot: int4, addr: &Address, siz
 
 /// Is the target of the indirect call `op` a slot loaded through `obj`'s
 /// own first word, its isa: `obj->isa[k]`, a method dispatched on `obj`?
-fn dispatches_on(data: &Funcdata, op: OpId, obj: crate::context::VarnodeId) -> bool {
+pub(crate) fn dispatches_on(data: &Funcdata, op: OpId, obj: crate::context::VarnodeId) -> bool {
     let def = |v: crate::context::VarnodeId| {
         data.vbank().get(v).and_then(|v| v.get_def()).and_then(|d| data.obank().get(d))
     };

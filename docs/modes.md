@@ -17,6 +17,11 @@ Modes are override batches, not resets: applying a second mode in one console
 session changes only the options that second mode names. Discover them with
 `kuna modes` (or `kuna modes --json`).
 
+On JVM inputs (class files, jars, directories; `docs/jvm.md`), `--mode` is accepted and
+validated like everywhere else, but every mode, `auto` included, means the JVM engine's
+defaults, which are Vineflower's: the presets name native options only, and the JVM
+engine has no size-dependent policy. Change its behavior with `--option jvm_*` instead.
+
 | Mode | What it does |
 |---|---|
 | `auto` | The default file-front-end policy: `aggressive` below 500 KiB, `reliable` from 500 KiB up to 2 MiB, and `fast` at 2 MiB or larger, with `ctypes` on at every size. |
@@ -97,7 +102,7 @@ build failure. The options it enables:
   `unrolledguard` (speed-costly), `sparcstructret`,
   `globalarrayanchor` (retain mapped array bases in negatively biased element indices),
   `opaquepredicate` (fold a comparison proven constant for every input),
-  `returndup`, `iteexpr`,
+  `returndup` and `iteexpr` (shipped defaults the preset keeps),
   `devectorize` (a proven vectorized integer reduction re-rolled into its scalar
   loop; off by default only because the rewrite hides the stride and the
   duplicated body), `ctypes`, `partialaccess` (a partial access prints as a
@@ -224,6 +229,13 @@ are inert off their target). These are not, and the invariant test's
   `f ? a / b : c`) then keeps only the high word or returns nothing, where the
   default returns every word.
 
+- **`importtestedarg`** — it passes an undeclared x86-64 import the values its
+  caller loads into argument registers and tests. A compiler also tests a value
+  it does not pass where it sits: GCC tests a flag in `edi` right before
+  `call g_io_error_quark@plt` in Ubuntu's `gio`, and on generated clang -O2
+  callers the rule invents arguments at 36 to 43 of 132 calls. In the preset
+  those invented arguments would be the default output under 500 KiB.
+
 - **`jnicalls`** — the Android native-to-Java call walk. Across 13 real APK
   libraries (C++ JNI code, Flutter, Xamarin) it resolved one Java call, and its
   load-time walk added 8.4% instructions on the ARM Xamarin runtime
@@ -234,7 +246,8 @@ are inert off their target). These are not, and the invariant test's
 These therefore stay manual per-run opt-ins (`--option dwarf_lines on`,
 `--option formatstring full`,
 `--option msvcstrappend on`, `--option bejoin on`, `--option regsigned on`,
-`--option regionedgeorder on`, `--option libgccsigs on`, `--option jnicalls on`)
+`--option regionedgeorder on`, `--option libgccsigs on`, `--option importtestedarg on`,
+`--option jnicalls on`)
 even under `--mode aggressive`; a named `--option` still wins over the preset by
 last-write precedence. For `formatstring` only the `full` loop above is excluded:
 its `static` default reads the same format constants out of the image at load, so

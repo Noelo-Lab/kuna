@@ -175,10 +175,11 @@ pub(crate) fn auto_register(
 /// Whether the output guard may give the call `fc`, whose output is not
 /// locked, the model's first float return slot as the only output slot inside
 /// this wider register range, at its low end: x86-64 `XMM0_Qa` inside an `xmm0`
-/// the caller moves whole with `movapd` after the call. Only a callee the run
-/// has stated or recovered no returned value for takes it: an import, any
-/// callee of a single-function decompile, or one `decompile-all` recovered
-/// `void`, which the read then hands to `voidret`.
+/// the caller moves whole with `movapd` after the call. A callee the run has
+/// stated or recovered no returned value for takes it: an import, any callee
+/// of a single-function decompile, or one `decompile-all` recovered `void`,
+/// which the read then hands to `voidret`. So does an ELF import whatever
+/// `decompile-all` recovered for its PLT stub ([`import_float_output`]).
 pub(crate) fn auto_float_output(
     fd: &crate::funcdata::Funcdata,
     fc: &crate::fspec::FuncCallSpecs,
@@ -193,8 +194,34 @@ pub(crate) fn auto_float_output(
         return true;
     };
     let key = (space.get_index(), entry.get_offset());
-    fd.kuna_callret_stated(key).is_none()
-        && matches!(fd.kuna_callee_returns(key), None | Some(crate::kuna_voidret::Returns::Void))
+    (fd.kuna_callret_stated(key).is_none()
+        && matches!(fd.kuna_callee_returns(key), None | Some(crate::kuna_voidret::Returns::Void)))
+        || fd.get_arch().loader_call_imports.contains(entry)
+}
+
+/// Whether only the ELF import clause of [`auto_float_output`] gives the call
+/// `fc` the output guard: the callee is an import whose PLT stub
+/// `decompile-all` already recovered or states a returned value for. The stub
+/// is one jump through the GOT, and the value it gained is the one its callers
+/// read, so a caller that moves `xmm0` whole would otherwise keep the read
+/// unassigned. Such a read connects the result but is not filed as a reader
+/// that refuses the stub's float (`voidret`): `memcpy` of a `double` into an
+/// integer moves the bits out of `xmm0`, and the read was unassigned before.
+pub(crate) fn import_float_output(
+    fd: &crate::funcdata::Funcdata,
+    fc: &crate::fspec::FuncCallSpecs,
+    addr: &kuna_base::address::Address,
+    size: int4,
+) -> bool {
+    let entry = fc.get_entry_address();
+    let Some(space) = entry.get_space() else {
+        return false;
+    };
+    let key = (space.get_index(), entry.get_offset());
+    float_output_slot(fc.proto(), addr, size).is_some()
+        && fd.get_arch().loader_call_imports.contains(entry)
+        && !(fd.kuna_callret_stated(key).is_none()
+            && matches!(fd.kuna_callee_returns(key), None | Some(crate::kuna_voidret::Returns::Void)))
 }
 
 /// The storage of the float the callee of `fc` returns, when its output is

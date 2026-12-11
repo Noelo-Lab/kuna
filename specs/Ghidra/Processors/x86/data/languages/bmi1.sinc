@@ -10,7 +10,7 @@ macro tzcntflags(input, output) {
 ####
 
 # TODO remove ANDN from ia.sinc ?????
-:ANDN Reg32, vexVVVV_r32, rm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_r32; byte=0xf2; Reg32 ... & check_Reg32_dest ... &rm32
+:ANDN Reg32, vexVVVV_r32, rm32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(VEX_0F38) & $(VEX_W0_64) & vexVVVV_r32; byte=0xf2; Reg32 ... & check_Reg32_dest ... &rm32
 {
   Reg32 = ~(vexVVVV_r32) & rm32;
   resultflags(Reg32);
@@ -31,7 +31,7 @@ macro tzcntflags(input, output) {
 @endif
 
 
-:BEXTR Reg32, rm32, vexVVVV_r32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_r32; byte=0xf7; Reg32 ... & check_Reg32_dest ... & rm32
+:BEXTR Reg32, rm32, vexVVVV_r32 is $(VEX_NDS) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(VEX_0F38) & $(VEX_W0_64) & vexVVVV_r32; byte=0xf7; Reg32 ... & check_Reg32_dest ... & rm32
 {
   sourceTmp:1 = vexVVVV_r32[0,8];
   lengthTmp:1 = vexVVVV_r32[8,8];
@@ -61,7 +61,7 @@ macro tzcntflags(input, output) {
 @endif
 
 
-:BLSI vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_r32; byte=0xf3; reg_opcode=3 ... & check_vexVVVV_r32_dest ... & rm32
+:BLSI vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(VEX_0F38) & $(VEX_W0_64) & vexVVVV_r32; byte=0xf3; reg_opcode=3 ... & check_vexVVVV_r32_dest ... & rm32
 {
   vexVVVV_r32 = -rm32 & rm32;
   build check_vexVVVV_r32_dest;
@@ -87,7 +87,7 @@ macro tzcntflags(input, output) {
 @endif
 
 
-:BLSMSK vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_r32; byte=0xf3; reg_opcode=2 ... & check_vexVVVV_r32_dest ... &rm32
+:BLSMSK vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(VEX_0F38) & $(VEX_W0_64) & vexVVVV_r32; byte=0xf3; reg_opcode=2 ... & check_vexVVVV_r32_dest ... &rm32
 {
   CF = (rm32 == 0);
   vexVVVV_r32 = (rm32 - 1) ^ rm32;
@@ -113,7 +113,7 @@ macro tzcntflags(input, output) {
 @endif
 
 
-:BLSR vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(VEX_0F38) & $(VEX_W0) & vexVVVV_r32; byte=0xf3; reg_opcode=1 ... & check_vexVVVV_r32_dest ... &rm32
+:BLSR vexVVVV_r32, rm32 is $(VEX_NDD) & $(VEX_LZ) & $(VEX_PRE_NONE) & $(VEX_0F38) & $(VEX_W0_64) & vexVVVV_r32; byte=0xf3; reg_opcode=1 ... & check_vexVVVV_r32_dest ... &rm32
 {
   CF = (rm32 == 0);
   vexVVVV_r32 = (rm32 - 1) & rm32;

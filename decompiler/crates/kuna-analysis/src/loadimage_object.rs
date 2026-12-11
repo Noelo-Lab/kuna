@@ -144,8 +144,14 @@ fn resolve_split_parts(
 }
 
 fn demangle_funcsym_name(name: Vec<u8>, mode: NameChars) -> Vec<u8> {
+    demangled_symbol_name(name, mode, crate::demangle::demangle_name)
+}
+
+/// `name` as `demangle` spells it, or its raw bytes when it is not a textual or
+/// recognized mangled name, through the `symbolnamechars` byte pass.
+fn demangled_symbol_name(name: Vec<u8>, mode: NameChars, demangle: fn(&str) -> Option<String>) -> Vec<u8> {
     let name = match std::str::from_utf8(&name) {
-        Ok(s) => match crate::demangle::demangle_name(s) {
+        Ok(s) => match demangle(s) {
             Some(d) => d.into_bytes(),
             None => name,
         },
@@ -211,6 +217,8 @@ impl From<Vec<u8>> for SegmentData {
 
 #[derive(Debug)]
 struct Segment {
+    /// Permissions from the program header that supplied the file data.
+    flags: Option<u32>,
     /// Virtual address the bytes map to (C++ `asection::vma`).
     vma: u64,
     /// The bytes present at `vma`, shared from the input image until a relocation
@@ -230,7 +238,7 @@ impl Segment {
     /// A segment whose file data is its whole RAM footprint.
     fn file_backed(vma: u64, data: Vec<u8>) -> Segment {
         let memsz = data.len() as u64; // cast: segment byte count
-        Segment { vma, data: data.into(), memsz }
+        Segment { vma, data: data.into(), memsz, flags: None }
     }
 
     /// The mapped extent at [`Self::vma`] — the file data plus any zero-filled
@@ -490,6 +498,8 @@ pub struct ElfFunctionProvenance {
     exports: HashSet<u64>,
     bound_import_stubs: HashSet<u64>,
     bound_import_slots: HashSet<u64>,
+    /// Import stubs whose GOT destinations do not identify a single function.
+    pub ambiguous_mips_stubs: HashSet<u64>,
     /// The MIPS imports whose symbol version binds them to glibc, by name.
     pub glibc_imports: std::collections::HashMap<u64, String>,
 }
@@ -518,6 +528,9 @@ struct DataSym {
     name: Vec<u8>,
     /// `st_size` (bytes); `0` when the object declares no size.
     size: u64,
+    /// The symbol table's own spelling when `name` is its demangled form, kept
+    /// so a lookup by the mangled name still finds the object.
+    raw: Option<Vec<u8>>,
 }
 
 /// \brief A [`LoadImage`] over a real ELF executable, backed by the [`object`]
@@ -605,6 +618,11 @@ pub struct ObjectLoadImage {
     /// the program's own data objects live in; see
     /// [`crate::loader::kuna_globalref`].
     data_objects: Vec<(u64, u64)>,
+    /// (kuna `globalref views`) Sorted, merged `[start, stop]` ranges of the
+    /// executable sections of an image that runs only Thumb code, where the
+    /// linker places constant data among the code; see
+    /// [`crate::loader::kuna_globalref::flash_object_ranges`].
+    flash_objects: Vec<(u64, u64)>,
     /// (kuna) Extra `[start, stop]` (inclusive) byte ranges to treat as *constant*
     /// (read-only) beyond the section-flag scan — the MIPS GOT external slots,
     /// whose static contents (the `.MIPS.stubs` stub addresses) the engine folds
@@ -690,20 +708,66 @@ fn collect_data_sym<'a>(
     if size == 0 {
         return;
     }
-    let Some(name) = data_symbol_name(sym, mode) else { return };
+    let Some((name, raw)) = data_symbol_names(sym, mode) else { return };
     if seen.insert(addr) {
-        out.push(DataSym { addr, name, size });
+        out.push(DataSym { addr, name, size, raw });
     }
 }
 
 fn data_symbol_name<'a>(sym: &impl object::ObjectSymbol<'a>, mode: NameChars) -> Option<Vec<u8>> {
+    data_symbol_names(sym, mode).map(|(name, _)| name)
+}
+
+/// A data symbol's name ([`data_names`]), `@VERSION` stripped.
+fn data_symbol_names<'a>(sym: &impl object::ObjectSymbol<'a>, mode: NameChars) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
     let name = crate::loader::elf_plt::strip_version(sym.name_bytes().ok()?);
     if name.is_empty() {
         return None;
     }
-    // Defer identifier folding until all data names can be reserved together.
+    Some(data_names(name, mode))
+}
+
+/// The name a data symbol spelled `raw` is installed under
+/// ([`crate::demangle::demangle_data_name`], then the `symbolnamechars` byte
+/// pass), and `raw` itself when that differs, for lookups. Identifier folding
+/// waits until all data names can be reserved together.
+fn data_names(raw: Vec<u8>, mode: NameChars) -> (Vec<u8>, Option<Vec<u8>>) {
     let data_mode = if mode == NameChars::Ident { NameChars::Safe } else { mode };
-    Some(sanitize_symbol_name_bytes(&name, data_mode).into_owned())
+    let name = demangled_symbol_name(raw.clone(), data_mode, crate::demangle::demangle_data_name);
+    let raw = sanitize_symbol_name_bytes(&raw, data_mode).into_owned();
+    let raw = (name != raw).then_some(raw);
+    (name, raw)
+}
+
+/// `datasyms` with the raw spelling back on each demangled name that objects
+/// of different raw names share (`main::x` for both `_ZZ4mainE1x` and
+/// `_ZZ4mainE1x_0`), or that a function in `functions` has (`f::n`), so
+/// distinct objects keep distinct names.
+fn distinct_data_names(mut datasyms: Vec<DataSym>, functions: &[&[FuncSym]]) -> Vec<DataSym> {
+    let mut spellings: std::collections::HashMap<Vec<u8>, HashSet<Vec<u8>>> = std::collections::HashMap::new();
+    for s in &datasyms {
+        spellings.entry(s.name.clone()).or_default().insert(s.raw.clone().unwrap_or_else(|| s.name.clone()));
+    }
+    let mut function_names: std::collections::HashMap<&[u8], Vec<u64>> = std::collections::HashMap::new();
+    for f in functions.iter().flat_map(|f| f.iter()) {
+        function_names.entry(f.name.as_slice()).or_default().push(f.addr);
+    }
+    for s in &mut datasyms {
+        let function = function_names.get(s.name.as_slice()).is_some_and(|at| at.iter().any(|&a| a != s.addr));
+        if function || spellings.get(&s.name).is_some_and(|raw| raw.len() > 1) {
+            if let Some(raw) = s.raw.take() {
+                s.name = raw;
+            }
+        }
+    }
+    datasyms
+}
+
+/// The name of the pointer word that holds the address of data named `name`:
+/// `ptr_` before its last `::` component (`ns::ptr_counter`).
+fn pointer_slot_name(name: &[u8]) -> Vec<u8> {
+    let at = name.windows(2).rposition(|w| w == b"::").map_or(0, |at| at + 2);
+    [&name[..at], b"ptr_".as_slice(), &name[at..]].concat()
 }
 
 /// (kuna `dynrelocs`) Store `value` into the `width`-byte slot at `vma`, in the
@@ -959,6 +1023,7 @@ impl ObjectLoadImage {
                 continue;
             }
             segments.push(Segment {
+                flags: Some(bits),
                 vma,
                 data: SegmentData::from_slice(data, shared_image.as_ref()),
                 memsz,
@@ -1048,6 +1113,7 @@ impl ObjectLoadImage {
         let mut aliases: Vec<FuncSym> = Vec::new();
         let mut seen: HashSet<u64> = HashSet::new();
         let mut elf_functions = ElfFunctionProvenance::default();
+        elf_functions.ambiguous_mips_stubs = crate::loader::kuna_mipsabi::ambiguous_imports(&file).destinations;
         let mut split_candidates: Vec<(u64, Vec<u8>)> = Vec::new();
         let is_elf = file.format() == object::BinaryFormat::Elf;
         let is_macho = file.format() == object::BinaryFormat::MachO;
@@ -1130,16 +1196,11 @@ impl ObjectLoadImage {
 
         // A Mach-O `nlist` records no size; `data_symbols` guesses one from
         // the next symbol of its section, capped at 8 bytes. Demangled as the
-        // function stream's names are.
+        // ELF data names are ([`data_names`]).
         for (addr, name, size) in crate::loader::macho_stubs::data_symbols(&file) {
-            let name = match std::str::from_utf8(&name).ok().and_then(crate::demangle::demangle_name) {
-                Some(demangled) => demangled.into_bytes(),
-                None => name,
-            };
-            let data_mode = if namechars == NameChars::Ident { NameChars::Safe } else { namechars };
-            let name = sanitize_symbol_name_bytes(&name, data_mode).into_owned();
+            let (name, raw) = data_names(name, namechars);
             if !name.is_empty() && seen_data.insert(addr) {
-                datasyms.push(DataSym { addr, name, size });
+                datasyms.push(DataSym { addr, name, size, raw });
             }
         }
 
@@ -1160,13 +1221,27 @@ impl ObjectLoadImage {
         let mips_linkage = crate::loader::kuna_mipsstubs::linkage(&file);
         let mut segment_stubs = false;
         let names = if is_elf {
-            let (stubs, from_segments) = crate::loader::elf_plt::resolve_with_source(&file, bytes);
+            let x86 = matches!(file.architecture(), Architecture::X86_64 | Architecture::X86_64_X32);
+            let bindings = (mips_linkage.is_none() && file.dynamic_symbol_table().is_none()
+                && (x86 || file.sections().next().is_none()))
+                .then(|| crate::loader::elf_dynseg::bindings(&file, bytes));
+            let (stubs, from_segments) = crate::loader::elf_plt::resolve_with_source(&file, bytes, bindings.as_ref());
             segment_stubs = from_segments;
             if let Some(linkage) = &mips_linkage {
                 elf_functions.bound_import_stubs.extend(linkage.stub_entries());
             } else {
-                if file.dynamic_symbol_table().is_none() && file.sections().next().is_none() {
-                    let bindings = crate::loader::elf_dynseg::bindings(&file, bytes);
+                if let Some(bindings) = bindings {
+                    for sym in bindings.functions {
+                        let Some(raw_name) = sym.name else { continue };
+                        let name = crate::loader::elf_plt::strip_version(raw_name);
+                        if name.is_empty() { continue; }
+                        let symbol = FuncSym { addr: sym.addr, size: sym.size, name: demangle_funcsym_name(name, namechars) };
+                        if seen.insert(sym.addr) {
+                            funcsyms.push(symbol);
+                        } else {
+                            aliases.push(symbol);
+                        }
+                    }
                     elf_functions.bound_import_slots = bindings.slots;
                     elf_functions.exports = bindings.exports;
                     elf_functions.definitions.extend(bindings.definitions);
@@ -1286,6 +1361,10 @@ impl ObjectLoadImage {
         let dynreloc_const: Vec<(u64, u64)> =
             dynrelocs.const_ranges.into_iter().filter(|(lo, _)| applied.contains(lo)).collect();
 
+        let flash_objects = crate::loader::kuna_globalref::flash_object_ranges(
+            &file,
+            sections.iter().map(|s| (s.vma, s.size, s.flags)),
+        );
         Ok(ObjectLoadImage {
             runtime_code_relocation: runtime_code_relocation(&file),
             filename: filename.to_string(),
@@ -1304,18 +1383,19 @@ impl ObjectLoadImage {
             segment_info,
             executable_segments,
             inaccessible_segments,
+            datasyms: distinct_data_names(datasyms, &[&funcsyms, &funcsym_aliases]),
             funcsyms,
             funcsym_aliases,
             func_split_parts,
             reloc_sections: Vec::new(),
             reloc_symbols: Vec::new(),
-            datasyms,
             data_exports: crate::loader::pe_iat::data_exports(&file)
                 .into_iter()
                 .chain(crate::loader::macho_stubs::data_exports(&file))
                 .map(|(addr, name)| (addr, String::from_utf8_lossy(&name).into_owned()))
                 .collect(),
             data_objects: crate::loader::kuna_globalref::merged_ranges(data_object_rows),
+            flash_objects,
             const_ranges,
             dynreloc_const,
             import_slots,
@@ -1483,10 +1563,11 @@ impl ObjectLoadImage {
             let size = if file.is_64() { 8 } else { 4 };
             for (idx, addr) in layout.data_slots {
                 let Ok(sym) = file.symbol_by_index(idx) else { continue };
-                let Some(symbol) = data_symbol_name(&sym, namechars) else { continue };
-                let name = [b"ptr_".as_slice(), &symbol].concat();
+                let Some((symbol, raw)) = data_symbol_names(&sym, namechars) else { continue };
+                let name = pointer_slot_name(&symbol);
+                let raw = raw.map(|raw| pointer_slot_name(&raw));
                 if names.insert(name.clone()) {
-                    datasyms.push(DataSym { addr, name, size });
+                    datasyms.push(DataSym { addr, name, size, raw });
                 }
             }
         }
@@ -1512,14 +1593,15 @@ impl ObjectLoadImage {
             segment_info: Vec::new(),
             executable_segments: Vec::new(),
             inaccessible_segments: Vec::new(),
+            datasyms: distinct_data_names(datasyms, &[&funcsyms, &funcsym_aliases]),
             funcsyms,
             funcsym_aliases,
             func_split_parts: Vec::new(),
             reloc_sections,
             reloc_symbols,
-            datasyms,
             data_exports: Vec::new(),
             data_objects,
+            flash_objects: Vec::new(),
             const_ranges: Vec::new(),
             // (kuna) The foldable-range exception list. `dynrelocs` itself is
             // linked-image only (a relocatable object's relocations are already
@@ -1643,6 +1725,13 @@ impl ObjectLoadImage {
         &self.data_objects
     }
 
+    /// (kuna `globalref views`) Sorted, merged `[start, stop]` ranges of the
+    /// executable sections of a Thumb-only image, which hold its constant data
+    /// too ([`crate::loader::kuna_globalref::flash_object_ranges`]).
+    pub fn flash_object_ranges(&self) -> &[(u64, u64)] {
+        &self.flash_objects
+    }
+
     /// (kuna) The image's import pointer slots as half-open `[lo, hi)` VMA
     /// ranges — the PE Import Address Table words.
     ///
@@ -1760,6 +1849,19 @@ impl ObjectLoadImage {
             .collect()
     }
 
+    /// The symbol table's own spelling of each [`Self::data_symbols`] entry whose
+    /// name is demangled, as `(vma, name, raw name)`: `_ZN2ns7counterE` for
+    /// `ns::counter`.
+    pub fn data_symbol_raw_names(&self) -> Vec<(u64, String, String)> {
+        self.datasyms
+            .iter()
+            .filter_map(|s| {
+                let raw = String::from_utf8_lossy(s.raw.as_ref()?).into_owned();
+                Some((s.addr, String::from_utf8_lossy(&s.name).into_owned(), raw))
+            })
+            .collect()
+    }
+
     /// A PE or Mach-O image's data exports as `(vma, name)`: the named exports outside
     /// every code section. They carry no extent, so they name addresses for
     /// lookup only and never become globals.
@@ -1852,6 +1954,23 @@ impl LoadImage for ObjectLoadImage {
             }
         }
         windowed_load_fill(&*self.bytes, &self.buffer, &self.bufoffset, ptr, addr)
+    }
+
+    fn supplied_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
+        let supplied = self.in_code_space(addr) && (0..u64::from(size)).all(|i| {
+            let Some(at) = addr.get_offset().checked_add(i) else { return false };
+            let Some((index, _)) = self.bytes.find_section(at) else { return false };
+            let segment = &self.bytes.segments[index];
+            at.checked_sub(segment.vma).is_some_and(|offset| offset < segment.data.len() as u64)
+        });
+        Some(supplied)
+    }
+
+    fn backing_segment_flags(&self, offset: u64) -> Option<u32> {
+        let (index, _) = self.bytes.find_section(offset)?;
+        let segment = &self.bytes.segments[index];
+        (offset.checked_sub(segment.vma)? < segment.data.len() as u64)
+            .then_some(segment.flags).flatten()
     }
 
     fn shared_bytes(&self) -> Option<Arc<dyn ImageBytes>> {
@@ -2000,6 +2119,8 @@ impl LoadImage for ObjectLoadImage {
         for set in [&mut self.elf_functions.bound_import_stubs, &mut self.elf_functions.bound_import_slots] {
             *set = set.drain().map(|addr| addr.wadd(badjust)).collect();
         }
+        self.elf_functions.ambiguous_mips_stubs = self.elf_functions.ambiguous_mips_stubs.drain()
+            .map(|addr| addr.wadd(badjust)).collect();
         self.elf_functions.glibc_imports = self.elf_functions.glibc_imports.drain()
             .map(|(addr, name)| (addr.wadd(badjust), name)).collect();
         for s in self.funcsyms.iter_mut().chain(&mut self.funcsym_aliases) {
@@ -2045,7 +2166,7 @@ impl LoadImage for ObjectLoadImage {
                 r.1 = r.1.wadd(badjust);
             }
         }
-        for r in &mut self.data_objects {
+        for r in self.data_objects.iter_mut().chain(self.flash_objects.iter_mut()) {
             r.0 = r.0.wadd(badjust);
             r.1 = r.1.wadd(badjust);
         }
@@ -2083,9 +2204,9 @@ fn language_id_for(
     if let Some(target) = target {
         return Ok(target.as_bytes().to_vec());
     }
-    if let Some(id) = crate::loader::kuna_mipsocteon::language_id(file)
-        .map_err(|error| KunaError::lowlevel(format!("File: {filename}: {error}; pass an explicit --target")))?
-    {
+    let (octeon, mips_detail) = crate::loader::kuna_mipsocteon::probe(file);
+    let target_error = |reason: &str| KunaError::lowlevel(format!("File: {filename}: {reason}; pass an explicit --target"));
+    if let Some(id) = octeon.map_err(|reason| target_error(mips_detail.as_deref().unwrap_or(reason)))? {
         return Ok(id.into_bytes());
     }
     if let Some(id) = crate::loader::kuna_ppcaputarget::language_id(file) {
@@ -2138,6 +2259,9 @@ fn language_id_for(
     let id: String = match compose_language_id(arch, endian, model) {
         Some(id) => id,
         None => {
+            if let Some(detail) = mips_detail {
+                return Err(target_error(&detail));
+            }
             return Err(KunaError::lowlevel(format!(
                 "File: {filename} : unsupported machine {arch:?} \
                  (no kuna SLEIGH language; pass an explicit --target language id)"
@@ -3431,6 +3555,41 @@ mod tests {
         }
     }
 
+    /// C++ and Rust data names are demangled; the symbol-table spelling stays a
+    /// lookup name, and objects that reduce to one name keep their own.
+    #[test]
+    fn data_symbol_names_are_demangled() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/data-symbol-names");
+        let image = ObjectLoadImage::open(dir.join("names-cxx").to_str().unwrap()).unwrap();
+        let names: std::collections::HashMap<String, u64> =
+            image.data_symbols().into_iter().map(|(addr, name, _)| (name, addr)).collect();
+        let raw: std::collections::HashMap<String, u64> =
+            image.data_symbol_raw_names().into_iter().map(|(addr, _, raw)| (raw, addr)).collect();
+        for (name, mangled) in [
+            ("ns::counter", "_ZN2ns7counterE"),
+            ("ns::Foo::sval", "_ZN2ns3Foo4svalE"),
+            ("anonymous_namespace::hidden", "_ZN12_GLOBAL__N_16hiddenE"),
+            ("get_static::guarded", "_ZZ10get_staticiE7guarded"),
+            ("get_static::guarded_guard_variable", "_ZGVZ10get_staticiE7guarded"),
+        ] {
+            assert!(names.contains_key(name), "{name}: {names:?}");
+            assert_eq!(names.get(name), raw.get(mangled), "{name}");
+        }
+        assert!(names.contains_key("_ZZ4pickiE1n") && names.contains_key("_ZZ4pickiE1n_0"), "{names:?}");
+        assert!(!names.contains_key("pick::n"));
+        assert!(names.contains_key("completed.0") && !raw.values().any(|addr| names.get("completed.0") == Some(addr)));
+        for object in ["names-legacy.o", "names-v0.o"] {
+            let image = ObjectLoadImage::open(dir.join(object).to_str().unwrap()).unwrap();
+            let mut names: Vec<_> = image.data_symbols().into_iter().map(|(_, name, _)| name).collect();
+            names.sort_unstable();
+            assert_eq!(names, ["names::TABLE", "names::startup::allocator::ALLOCATOR"], "{object}");
+            assert_eq!(image.data_symbol_raw_names().len(), 2, "{object}");
+        }
+        assert_eq!(pointer_slot_name(b"ns::counter"), b"ns::ptr_counter");
+        assert_eq!(pointer_slot_name(b"counter"), b"ptr_counter");
+    }
+
     #[test]
     fn mips_weak_data_name_yields_to_an_undefined_symbol() {
         use object::write::{Object, Relocation, Symbol, SymbolSection};
@@ -3653,8 +3812,8 @@ mod tests {
     #[test]
     fn a_virtual_tail_stops_at_the_next_segment() {
         let mut segs = vec![
-            Segment { vma: 0x1000, data: vec![1, 2, 3, 4].into(), memsz: 0x4000 },
-            Segment { vma: 0x2000, data: vec![9].into(), memsz: 0x10 },
+            Segment { flags: None, vma: 0x1000, data: vec![1, 2, 3, 4].into(), memsz: 0x4000 },
+            Segment { flags: None, vma: 0x2000, data: vec![9].into(), memsz: 0x10 },
         ];
         clamp_virtual_tails(&mut segs);
         assert_eq!(segs[0].mapped_size(), 0x1000, "trimmed to where the next segment starts");

@@ -466,6 +466,7 @@ pub fn universal_sched(
         rrow!("subvar_shift", "subvar", crate::subflow::RuleSubvarShift::new("subvar")),
         rrow!("subvar_zext", "subvar", crate::subflow::RuleSubvarZext::new("subvar")),
         rrow!("subvar_sext", "subvar", crate::subflow::RuleSubvarSext::new("subvar")),
+        rrow!("wordreturn", "subvar", crate::kuna_wordreturn::RuleWordReturn::new("subvar")),
         rrow!("negatenegate", "analysis", crate::ruleaction_7::RuleNegateNegate),
         rrow!("conditionalmove", "conditionalexe", crate::ruleaction_7::RuleConditionalMove::new()),
         rrow!("orpredicate", "conditionalexe", crate::condexe::RuleOrPredicate::new("conditionalexe")),
@@ -611,6 +612,7 @@ pub fn universal_sched(
             act!(ActionDirectWrite::boxed("protorecovery_a", true)),
             act!(ActionDirectWrite::boxed("protorecovery_b", false)),
             act!(ActionActiveParam::boxed("protorecovery")),
+            act!(crate::p3_dataflow::kuna_stackalloc::ActionStackAlloc::boxed()),
             act!(ActionReturnRecovery::boxed("protorecovery")),
             act!(ActionRestrictLocal::boxed("localrecovery")),
             act!(ActionDeadCode::boxed("deadcode")),
@@ -720,6 +722,14 @@ pub fn universal_sched(
             // `rep movs`, `rep stos` and `repz cmpsb`, collapsed into a copy,
             // fill or compare builtin by removing the edge into the body.
             act!(Box::new(crate::kuna_repstring::ActionRepString::new("returnsplit"))),
+            // (kuna) stdiomacro (option `stdiomacro`): glibc's inlined
+            // putc_unlocked/getc_unlocked diamond becomes the call by turning
+            // the `__overflow`/`__uflow` call into the builtin and removing the
+            // edge into the fast arm.
+            act!(Box::new(crate::kuna_stdiomacro::ActionStdioMacro::new(false, "returnsplit"))),
+            // (kuna) exitjoin (option `exitjoin`): join the identical return
+            // blocks a loop's exits reach, once, before the return duplicators.
+            act!(crate::p8_structure::kuna_exitjoin::ActionExitJoin::boxed("returnsplit")),
             act!(ActionReturnSplit::boxed("returnsplit")),
             // (kuna) angr SAILR gotoless `ReturnDuplicatorHigh` (option `returndup`,
             // default-OFF).  Runs right after ActionReturnSplit (the goto-driven
@@ -735,6 +745,12 @@ pub fn universal_sched(
             // (kuna) `returndup calls`: split a cross-jumped `call f; return`
             // block per predecessor.
             act!(crate::p8_structure::kuna_returndupcalls::ActionReturnDupCalls::boxed("returnsplit")),
+            // (kuna) `errtail`: split the error tail gcc cross-jumped between
+            // a chain of guard clauses, one copy per guard.
+            act!(crate::p8_structure::kuna_errtail::ActionErrTail::boxed("returnsplit")),
+            // (kuna) `tailmerge on`: split a merged tail call back per path when
+            // its paths pass different arguments.
+            act!(crate::p8_structure::kuna_tailmerge::ActionTailMergeSplit::boxed("returnsplit")),
             // (kuna) angr SAILR `ReturnDuplicatorHigh`, per-edge const narrowing (option
             // `earlyreturn`, default-OFF).  Sibling of ActionReturnDup: peels only the
             // CONSTANT arm of a mixed return phi (the guard's `return K`), leaving the
@@ -800,6 +816,10 @@ pub fn universal_sched(
             // gone before FuncLink gives it trials and heritage kills the argument
             // registers at it.
             act!(crate::kuna_chkstkdarwin::ActionChkstkDarwin::boxed("protorecovery")),
+            // (kuna) tailmerge (option `tailmerge`, default on): join the copies
+            // of a tail call the compiler made per path. On the raw p-code,
+            // before FuncLink gives the calls trials, so one call spec survives.
+            act!(crate::p8_structure::kuna_tailmerge::ActionTailMerge::boxed("blockrecovery")),
             act!(ActionNormalizeSetup::boxed("normalanalysis")),
             act!(ActionDefaultParams::boxed("base")),
             SchedNode::Action(Box::new(move || {
@@ -831,6 +851,10 @@ pub fn universal_sched(
             act!(ActionHideShadow::boxed("merge")),
             act!(ActionCopyMarker::boxed("merge")),
             act!(crate::kuna_typevote::ActionTypeVote::boxed("typerecovery")),
+            // (kuna) testsink: run a loop latch's statements ahead of the exit test
+            // in front of them, so the latch block empties and the late
+            // do-nothing pass below removes it.
+            act!(crate::p8_structure::kuna_testsink::ActionTestSink::boxed("blockrecovery")),
             act!(ActionLateDoNothing::boxed("blockrecovery")),
             act!(ActionBlockStructure::boxed("blockrecovery")),
             act!(ActionPreferComplement::boxed("blockrecovery", false)),
@@ -883,6 +907,9 @@ pub fn universal_sched(
             act!(crate::p8_structure::kuna_fatalchain::ActionFatalChain::boxed("blockrecovery")),
             act!(crate::p8_structure::kuna_retshape::ActionRetShape::boxed("blockrecovery")),
             act!(crate::p8_structure::kuna_tailform::ActionTailForm::boxed("blockrecovery")),
+            // (kuna `armtail`) a nested block's last constant guard
+            // `if (c) return K; S; return K;` prints `if (!c) { S } return K;`.
+            act!(crate::p8_structure::kuna_armtail::ActionArmTail::boxed("blockrecovery")),
             act!(crate::p8_structure::kuna_boolret::ActionBoolRet::boxed("blockrecovery")),
             // (kuna) angr ITERegionConverter (option `iteregion`, default-OFF — a
             // runtime choice).  After the tree is final + goto targets labelled,

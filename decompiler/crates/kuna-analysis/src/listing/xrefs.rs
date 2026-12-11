@@ -84,6 +84,7 @@ use super::kuna_pcform::{Formed, PcForm};
 use super::kuna_picbase::{self, Ctx as PicCtx, PicBase};
 use super::kuna_picpool::{self, GotImage, Insn, PicPool};
 use super::kuna_pltstub::PltStubs;
+use super::kuna_ppcgotbase;
 use super::kuna_poolref::PoolImage;
 use super::kuna_regcarry::{self, Machine as CarryMachine};
 use super::kuna_calltable;
@@ -995,6 +996,18 @@ fn descend(
         let hi = extent_entries.range(from + 1..).next().copied();
         function_tables.as_ref()?.next_after(translate, &code_space, data_space.as_ref(), &exec, lo, hi, table)
     };
+    // (kuna `switchchain`) The seeds around a dispatch bound its function,
+    // and the function's own next table, or any other address its code
+    // names, bounds a table whatever `switchextent` says.
+    let within = |from: u64, table: u64, end: u64, cases: &[u64]| {
+        let Some(lo) = extent_entries.range(..=from).next_back().copied() else { return false };
+        let hi = extent_entries.range(from + 1..).next().copied();
+        let Some(tables) = function_tables.as_ref() else { return false };
+        let data = data_space.as_ref();
+        cases.iter().all(|&to| to >= lo && hi.is_none_or(|hi| to < hi))
+            && tables.next_after(translate, &code_space, data, &exec, lo, hi, table).is_none_or(|next| next >= end)
+            && !tables.names_inside(translate, &code_space, data, &exec, lo, hi, table, end)
+    };
     let reach = kuna_switchtable::Reach {
         max_entries,
         preserved: &preserved,
@@ -1002,6 +1015,8 @@ fn descend(
         named: Some(&named),
         next_table: arch.switch_extent.then_some(&next_table),
         entered: None,
+        drained: false,
+        within: Some(&within),
     };
     let arm = view.architecture() == object::Architecture::Arm;
     let pic_image = pool.as_ref().map(|pool| kuna_picpool::Image {
@@ -1025,6 +1040,11 @@ fn descend(
         pool.as_ref(),
         ptr_width,
     );
+    let got_machine = pool.as_ref().filter(|pool| ptr_width == 4 && view.architecture() == object::Architecture::PowerPc && kuna_ppcgotbase::applies(pool, got.as_ref())).and_then(|pool| {
+        let extents = view.object().map(kuna_ppcgotbase::function_extents).unwrap_or_default();
+        kuna_ppcgotbase::Machine::new(arch.manage().get_space_by_name("register").cloned(), translate.get_register_data("r30").ok(), data_space.as_ref(), &preserved, pool, got.as_ref(), &mapped, extents)
+    });
+    let mut gotbase = kuna_ppcgotbase::GotBase::default();
     // (kuna) `picpool`: odd composed addresses held for the Thumb-bit decision.
     let mut thumb_refs: Vec<(u64, u64, XrefKind, String)> = Vec::new();
     // (kuna) `switchtable`: the dispatches whose read stopped for want of a
@@ -1241,6 +1261,7 @@ fn descend(
                             !sections_are_runtime || in_range(&exec_set, s)
                         }).collect();
                         st = State::new(&seed_set, measure || preserve_bodies);
+                        gotbase.reset();
                         waiting.clear();
                         call_sites.clear();
                         func_queue = seed_set.iter().copied().collect();
@@ -1353,6 +1374,10 @@ fn descend(
         // (kuna) `switchtable`: the dispatches this body's decoding filled the gap
         // above, to read again once it drains.
         let mut woken: Vec<(u64, _, VarnodeData)> = Vec::new();
+        // (kuna `switchflow`) The dispatches whose range check compares against
+        // a register, read one at a time once nothing else is left to decode.
+        let mut deferred: VecDeque<(u64, _, VarnodeData)> = VecDeque::new();
+        let drained = kuna_switchtable::Reach { drained: true, ..reach };
         // Only collected when a base exists: the admission rule needs the whole
         // body before any of it can be attributed (`kuna_picbase::scope`), and
         // buffering it costs nothing on the overwhelmingly common `None` path.
@@ -1374,37 +1399,56 @@ fn descend(
         // cases as its own.
         while let Some((vma, mode)) = insn_queue.pop_front().or_else(|| {
             let p = pool.as_ref()?;
-            for (vma, mode, branch) in std::mem::take(&mut woken) {
-                let mut read = kuna_switchtable::TableRead::default();
-                if let Some(tables) = &a32_tables {
-                    let decoded = |at: u64| st.decoded.contains(&at);
-                    read = tables.targets(translate, &code_space, exec, &decoded, vma);
-                }
-                let predicated = a32_tables.is_some() && is_predicated(translate, &code_space, vma);
-                if read.cases.is_empty() && read.stated.is_none() && read.gap.is_none() && !predicated {
-                    read = branch_cases(
-                        translate,
-                        &code_space,
-                        data_space.as_ref(),
-                        &st,
-                        vma,
-                        Some(&branch),
-                        p,
-                        exec,
-                        &reach,
-                        thumb_tables.as_ref(),
-                    );
-                }
-                if read.unbounded || (read.cases.is_empty() && read.stated.is_none()) {
-                    if let Some(gap) = read.gap {
-                        waiting.entry(gap).or_default().push((vma, mode, branch));
+            loop {
+                let (batch, reach) = if !woken.is_empty() {
+                    (std::mem::take(&mut woken), &reach)
+                } else if let Some(site) = deferred.pop_front() {
+                    (vec![site], &drained)
+                } else {
+                    break;
+                };
+                for (vma, mode, branch) in batch {
+                    let mut read = kuna_switchtable::TableRead::default();
+                    if let Some(tables) = &a32_tables {
+                        let decoded = |at: u64| st.decoded.contains(&at);
+                        read = tables.targets(translate, &code_space, exec, &decoded, vma);
                     }
-                    continue;
+                    let predicated = a32_tables.is_some() && is_predicated(translate, &code_space, vma);
+                    if read.cases.is_empty() && read.stated.is_none() && read.gap.is_none() && !predicated {
+                        read = branch_cases(
+                            translate,
+                            &code_space,
+                            data_space.as_ref(),
+                            &st,
+                            vma,
+                            Some(&branch),
+                            p,
+                            exec,
+                            reach,
+                            thumb_tables.as_ref(),
+                        );
+                    }
+                    if read.deferred {
+                        deferred.push_back((vma, mode, branch));
+                        continue;
+                    }
+                    if read.unbounded || (read.cases.is_empty() && read.stated.is_none()) {
+                        if let Some(gap) = read.gap {
+                            waiting.entry(gap).or_default().push((vma, mode, branch));
+                        }
+                        continue;
+                    }
+                    let text = if read.cases.is_empty() { String::new() } else { assembly(translate, vma, &code_space) };
+                    st.take_switch(vma, entry, &read.cases, read.stated, max_entries, &text);
+                    picpool.cases(vma, &read.cases);
+                    if got_machine.is_some() {
+                        gotbase.cases(vma, &read.cases);
+                    }
+                    insn_queue.extend(read.cases.iter().map(|&target| (target, mode)));
                 }
-                let text = if read.cases.is_empty() { String::new() } else { assembly(translate, vma, &code_space) };
-                st.take_switch(vma, entry, &read.cases, read.stated, max_entries, &text);
-                picpool.cases(vma, &read.cases);
-                insn_queue.extend(read.cases.iter().map(|&target| (target, mode)));
+                if !insn_queue.is_empty() {
+                    break;
+                }
             }
             insn_queue.pop_front()
         }) {
@@ -1530,6 +1574,9 @@ fn descend(
                 };
                 picpool.step(img, insn, || insn_queue.iter().map(|&(at, _)| at).collect())
             });
+            if let Some(m) = &got_machine {
+                gotbase.step(m, vma, len as u32, c.fall_through, c.branches(), cap.ops());
+            }
             let pointer = seeded.and_then(|word| {
                 let i = drefs.iter().position(|&r| r == (word, XrefKind::Data))?;
                 Some(drefs.remove(i).0)
@@ -1633,14 +1680,40 @@ fn descend(
                     let mut unbounded = false;
                     for &(base, kind) in &drefs {
                         if unpredicated && kind == XrefKind::Data && stated.is_none() && a32.gap.is_none() {
-                            cases.extend(kuna_switchtable::targets(
-                                base,
-                                vma,
-                                p,
-                                exec,
-                                None,
-                                max_entries,
-                            ));
+                            let mut run = kuna_switchtable::targets(base, vma, p, exec, None, max_entries);
+                            // A table the jump names in its operand (`jmp
+                            // *T(,%rax,8)`) has the entries the range check
+                            // above it states, read as one reached through a
+                            // register is. A mask does not bound it: the `and`
+                            // may end one case body falling into a loop's
+                            // latch, which re-dispatches every case. With no
+                            // check it runs to the first word that is not
+                            // code, and (kuna `switchextent`) ends where the
+                            // next table begins.
+                            if !run.is_empty() {
+                                let read = branch_cases(
+                                    translate,
+                                    &code_space,
+                                    data_space.as_ref(),
+                                    &st,
+                                    vma,
+                                    branch,
+                                    p,
+                                    exec,
+                                    &reach,
+                                    thumb_tables.as_ref(),
+                                );
+                                if read.table == Some(base) && read.stated.is_some() && !read.masked && !read.cases.is_empty() {
+                                    run = read.cases;
+                                } else if arch.switch_extent {
+                                    let lo = extent_entries.range(..=vma).next_back().copied().unwrap_or(vma);
+                                    let hi = extent_entries.range(vma + 1..).next().copied();
+                                    let within = |to: u64| to >= lo && hi.is_none_or(|hi| to < hi);
+                                    let end = kuna_switchtable::run_end(base, p, &run, next_table(vma, base), &named, within);
+                                    run.truncate(end);
+                                }
+                            }
+                            cases.extend(run);
                         }
                     }
                     // The base is on an instruction of its own and the entries
@@ -1663,6 +1736,9 @@ fn descend(
                             if read.cases.is_empty() && read.stated.is_none() {
                                 waiting.entry(gap).or_default().push((vma, mode, branch.clone()));
                             }
+                        }
+                        if let Some(branch) = branch.filter(|_| read.deferred) {
+                            deferred.push_back((vma, mode, branch.clone()));
                         }
                         (cases, stated) = (read.cases, read.stated);
                         unbounded = read.unbounded;
@@ -1694,6 +1770,9 @@ fn descend(
                     } else if !unbounded {
                         st.take_switch(vma, entry, &cases, stated, max_entries, &text);
                         picpool.cases(vma, &cases);
+                        if got_machine.is_some() {
+                            gotbase.cases(vma, &cases);
+                        }
                         insn_queue.extend(cases.iter().map(|&target| (target, mode)));
                     }
                     let unread = !call_table && (unbounded || cases.is_empty());
@@ -1808,6 +1887,11 @@ fn descend(
             thumb_refs.push((vma, to, kind, text));
         } else {
             st.file(vma, to, kind, &text);
+        }
+    }
+    if let Some(m) = &got_machine {
+        for (vma, to, kind) in gotbase.finish(m, &st.funcs) {
+            st.file(vma, to, kind, &assembly(translate, vma, &code_space));
         }
     }
     let superseded: HashSet<(u64, u64)> = st.carry.superseded(&st.funcs).into_iter().collect();

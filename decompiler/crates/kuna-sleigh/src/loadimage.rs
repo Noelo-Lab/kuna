@@ -144,6 +144,16 @@ pub trait LoadImage {
     /// \param addr is the starting address of the bytes to retrieve
     fn load_fill(&mut self, ptr: &mut [u8], addr: &Address) -> KunaResult<()>;
 
+    /// Are all bytes in this span supplied by the image, excluding decoder padding?
+    /// A loader without an authoritative byte map leaves the answer unknown.
+    fn supplied_bytes(&self, _addr: &Address, _size: u32) -> Option<bool> {
+        None
+    }
+
+    /// Permissions of the load segment whose data actually supplies this byte.
+    /// Section-only and raw images have no such program-header metadata.
+    fn backing_segment_flags(&self, _offset: u64) -> Option<u32> { None }
+
     /// (kuna) Where the staging window [`Self::load_fill`] reads through
     /// starts, `!0` when nothing is buffered; `None` for an image whose reads
     /// do not depend on the reads before them.

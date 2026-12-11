@@ -187,6 +187,24 @@ fn collect_nodes(data: &Funcdata, root: BlockId) -> Vec<BlockId> {
     out
 }
 
+/// Is `op` the assignment in an arm of a diamond [`ActionIteRegion`] would print
+/// as a conditional expression?
+pub(crate) fn is_arm(data: &Funcdata, op: OpId) -> bool {
+    if !data.get_arch().iteregion || data.sblocks_get_size() == 0 {
+        return false;
+    }
+    let Some(bb) = data.obank().get(op).and_then(|o| o.get_parent()) else { return false };
+    let g = data.sblocks_ref();
+    let mut cur = data.bblocks_ref().block(bb).get_copy_map();
+    while let Some(n) = cur {
+        if g.block(n).get_type() == BlockType::If {
+            return match_ite_select(data, n).is_some_and(|m| m.true_op == op || m.else_op == Some(op));
+        }
+        cur = g.block(n).get_parent();
+    }
+    false
+}
+
 /// If the structured node `n` is a narrow two-arm assignment diamond — a
 /// 3-component [`BlockIf`](crate::block::BlockKind::If) with no own goto, a
 /// single-`CBRANCH` condition leaf, and both clauses a single `COPY` to the same
@@ -197,12 +215,29 @@ fn collect_nodes(data: &Funcdata, root: BlockId) -> Vec<BlockId> {
 /// (which re-derives the same match to emit the ternary), so the schema is defined
 /// once.
 ///
+/// Both arms must write one variable: the same storage, or two storages of
+/// one high variable (a value the compiler builds in a different register in
+/// each arm), which the printer names once.
+///
 /// Under `iteregion auto` the branch's record in an unoptimized function
 /// decides ([`crate::p8_structure::kuna_o0select`]): a recorded statement never
-/// matches, and a recorded conditional value matches with computed arms, with
-/// arms that write the same variable through different storage, as an `if`
-/// without an `else` (`v = c ? A : v`), and over a folded `&&`/`||` condition.
+/// matches, and a recorded conditional value matches with computed arms, as an
+/// `if` without an `else` (`v = c ? A : v`), and over a folded `&&`/`||`
+/// condition.
+///
+/// A select whose only reader is a store the function returns after prints as
+/// that store in both arms instead ([`crate::p8_structure::kuna_storesink`]).
 pub fn match_ite_assignment(data: &Funcdata, n: BlockId) -> Option<IteAssignMatch> {
+    let m = match_ite_select(data, n)?;
+    if m.else_op.is_some() && !m.hoisted && crate::p8_structure::kuna_storesink::matched(data, n).is_some() {
+        return None;
+    }
+    Some(m)
+}
+
+/// [`match_ite_assignment`] with the stores
+/// [`crate::p8_structure::kuna_storesink`] prints in both arms still matched.
+fn match_ite_select(data: &Funcdata, n: BlockId) -> Option<IteAssignMatch> {
     let g = data.sblocks_ref();
     let blk = g.block(n);
     // 2- or 3-component if (cond / true / else) with no own unstructured goto.
@@ -241,8 +276,10 @@ pub fn match_ite_assignment(data: &Funcdata, n: BlockId) -> Option<IteAssignMatc
     let (else_op, dest_else) = single_assign_arm(data, blk.get_block(2), value)?;
 
     // Both arms must write the SAME variable (the post-SSA merge target), so the
-    // ternary has one well-defined destination.
-    if !same_storage(data, dest_true, dest_else) && !(value && same_high(data, dest_true, dest_else)) {
+    // ternary has one well-defined destination.  Arms whose outputs sit in
+    // different registers but belong to one high variable print as that one
+    // variable, so the conditional assigns what each arm assigned.
+    if !same_storage(data, dest_true, dest_else) && !same_high(data, dest_true, dest_else) {
         return None;
     }
 
@@ -337,9 +374,8 @@ fn single_assign_arm(data: &Funcdata, id: BlockId, value: bool) -> Option<(OpId,
     let o = data.obank().get(op)?;
     // A plain `COPY` arm is the shipped `iteregion` behaviour (byte-identical).
     // Any OTHER pure value op (a `LOAD` → `*p`, an `INT_ADD` → `a + b`, …) is the
-    // `iteexpr` extension: angr-style aggressive `?:` recovery over computed arms.
-    // It is gated on `option iteexpr on` (default-off) so the default output — and
-    // the whole datatest corpus — is unchanged.  Side-effecting / control /
+    // `iteexpr` extension: `?:` recovery over computed arms,
+    // gated on `option iteexpr` (default on).  Side-effecting / control /
     // bookkeeping ops (a `STORE`, a call, a branch, an `INDIRECT`/`MULTIEQUAL`)
     // can never be a ternary branch expression and are always rejected.
     if o.code() != OpCode::CPUI_COPY {
