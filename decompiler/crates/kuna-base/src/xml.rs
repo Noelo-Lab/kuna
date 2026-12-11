@@ -2463,7 +2463,16 @@ mod tests {
         // and kuna-switchcount / a `cmp $4; jae` jump table is read as four cases
         // and kuna-regionite-falseclause / a false-edge if-then prints one guard with option regionfalseclause off and on
         // and kuna-gscookie / the x86 /GS cookie check takes only the cookie
-        // and kuna-varargsave-a64 / an AArch64 va_start folds its register save area only where every store and read is proven\n        assert_eq!(count, 1094, "corpus file count drifted");
+        // and kuna-loopcontinue-head / -O0 continues into a while test stay apart with loopcontinue auto
+        // and kuna-valuechain / a size or count in && / || keeps its zero comparison (truthycond valuechain)
+        // and kuna-loopexittail / the exit tests that end an unoptimized do loop print as its condition (option loopexitcond tail)
+        // and kuna-looptest-wrapend / a wrapped end index &p[(ulong)(n - 1) + 1] lets the loop guard go
+        // and kuna-looptest-locator / a __ctype_b_loc() call before a loop lets the loop guard go
+        // and kuna-latchthread / a latch test the compiler jumped past is put back
+        // and kuna-boolrettree-thumb / an optimized tail of guards returning 0/1 returns one && expression
+        // and kuna-tailform-claimed / a tail holding a dropped loop guard is rewritten like any other
+        // and kuna-varargsave-a64 / an AArch64 va_start folds its register save area only where every store and read is proven
+        assert_eq!(count, 1103, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

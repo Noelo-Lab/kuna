@@ -476,30 +476,40 @@ context bit, so stacked boolean comparisons collapse fully. `option
 truthycond off` restores upstream Ghidra's explicit comparisons, exercised
 by `tests/stages/kuna-cnorm-truthycond.xml`.
 
-The default value, `ptrchain`, makes one exception to the truthy form. When the
-comparison is itself an operand of a printed `&&` or `||` and the value it
-tests prints as a plain pointer variable, the comparison stays: `p && n`
-prints as `(p != NULL) && (n)` and `!p || !n` as `(p == NULL) || (!n)`. Source
-code spells a pointer test that way inside an `if`, ternary or returned chain
-more often than not. Integers, flags, stand-alone conditions such as `if (p)`
-and the chain that is a loop's condition keep the truthy form, because there
-the bare `while (p && ...)` is the common spelling. A second mod bit,
-`CHAIN_OPERAND`, marks the operand of the chain. It is set on each clause of a
-condition block (`printc.rs (PrintC::emit_block_condition)`, through
-`kuna_truthycond.rs (PrintC::mark_chain_operand)`, which covers the `if`,
-ternary and returned forms that print a chain) and on the operands of a
-`&&`/`||` operator inside one expression. The `for`, `while` and `do` emitters
-set a third bit, `LOOP_CONDITION`, while they print the loop's condition, and
-under it no operand is marked. `op_push_ir` keeps the bit only through the comparison
-itself, the branch that carries it and a `!` that is absorbed into the
-comparison. A printed `!`, any other operator and a clause that prints
-statements first (the comma form `(v = f(), !v)`) clear it, so only the direct
-operand of `&&`/`||` qualifies. `kuna_truthycond.rs
-(PrintC::bare_pointer_variable)` accepts a value that prints as a variable
-name and nothing else: not an expression, a constant, a partial or field
-access, an address-of form or a global. Its declared type must be a pointer.
-`option truthycond on` restores the truthy form everywhere. This value is
-exercised by `tests/stages/kuna-ptrchain.xml`.
+The `ptrchain` and `valuechain` values make one exception to the truthy form.
+When the comparison is itself an operand of a printed `&&` or `||` and the value
+it tests prints as a plain variable, the comparison stays where source code
+usually spells one. Under `ptrchain` that is a pointer: `p && n` prints as
+`(p != NULL) && (n)` and `!p || !n` as `(p == NULL) || (!n)`. Source code spells
+a pointer test that way inside an `if`, ternary or returned chain more often
+than not, while the chain that is a loop's condition keeps the bare
+`while (p && *p)`. `valuechain`, the default, also keeps the comparison of an
+integer wider than a byte that is not a plain `int`, in any chain including a
+loop's condition: a size, a count or a value read from memory (`n != 0 && p`,
+`while (len != 0 && *s == c)`). A plain 4-byte signed `int`, a `char`, a
+`bool` (C's flag idiom, `if (bflag || dflag)`), a stand-alone condition such as
+`if (p)` and every other operand keep the truthy form. Only the spelling
+changes, so the printed program computes the same value either way.
+
+A second mod bit, `CHAIN_OPERAND`, marks the operand of the chain. It is set
+on each clause of a condition block (`printc.rs (PrintC::emit_block_condition)`,
+through `kuna_truthycond.rs (PrintC::mark_chain_operand)`, which covers the
+`if`, ternary, returned and loop forms that print a chain) and on the operands
+of a `&&`/`||` operator inside one expression. The `for`, `while` and `do`
+emitters and `loopexitcond`'s folded exit tests set a third bit,
+`LOOP_CONDITION`, while they print the loop's condition. `op_push_ir` keeps
+`CHAIN_OPERAND` only through the comparison itself, the branch that carries it
+and a `!` that is absorbed into the comparison. A printed `!`, any other
+operator and a clause that prints statements first (the comma form
+`(v = f(), !v)`) clear it, so only the direct operand of `&&`/`||` qualifies.
+`kuna_truthycond.rs (PrintC::chain_keeps_comparison)` decides from the value's
+class (`kuna_truthycond.rs (PrintC::bare_variable_kind)`), which accepts a
+value that prints as a variable name and nothing else: not an expression, a
+constant, a partial or field access, an address-of form or a global. Its
+declared type must be a pointer or an integer, never a boolean, float or enum,
+and the printed and symbol types must agree on which. `option truthycond on`
+restores the truthy form everywhere. The values are exercised by
+`tests/stages/kuna-ptrchain.xml` and `tests/stages/kuna-valuechain.xml`.
 
 **Range tests (P9/`condition-form`, `option rangetest`).** An optimizing
 compiler folds the two comparisons `A <= x && x <= C` into one unsigned
@@ -705,7 +715,8 @@ prints as the first statement of the body: `while( true ) { c = f(x); if (c
 == -1) break; if (g(c)) break; body }`. Likewise `while (a && b);` is a test of
 `a` that leaves the loop and a bottom test of `b`, which structures as
 `do { if (!a) break; } while (b);`. Under `option loopexitcond`, whose
-default is `on`, `printc.rs (PrintC::emit_block_while_do_c)` and
+values `on`, `tail` (the default) and `alltail` all do this,
+`printc.rs (PrintC::emit_block_while_do_c)` and
 `printc.rs (PrintC::emit_block_do_while_c)` print such loops through
 `kuna_loopexitcond.rs (PrintC::emit_exit_fold_loop)` as `while ((c = f(x)) !=
 -1 && !g(c)) { body }` and `while (a && b) {}`; `off` prints them as
@@ -732,6 +743,35 @@ evaluates the whole condition, as it ran the head. `kuna_loopexitcond.rs
 (PrintC::do_while_exit_fold)` takes a `BlockDoWhile` whose body is exactly
 such an `if (t) break;` followed by the latch leaf, which prints only its
 test. A loop the `looptest` plan turns keeps that form.
+
+`tail` also folds the exit tests that end a `do` loop's body, in a function
+the unoptimized-code verdict (`kuna_unoptimized.rs (is_unoptimized)`) calls
+unoptimized; `alltail` folds them in every function. gcc -O0 lays
+`do { c = f(); } while (c != '\n' && c != -1);` out as the body, a test that
+leaves the loop and the bottom test, the same blocks as
+`do { c = f(); if (c == 10) break; } while (c != -1);`, and the structurer
+prints the second. `kuna_loopexitcond.rs (PrintC::do_while_tail_fold)` walks
+the `BlockDoWhile` body back from its latch leaf, which must print only its
+test. It opens nested lists, and an `if (t) break;` whose condition component
+is a list (the statements before the test sit in the `if`'s condition), and
+takes each trailing `if (t) break;` (`kuna_loopexitcond.rs (PrintC::break_if)`)
+whose test leaf ends in its test and is no `goto` target
+(`kuna_loopexitcond.rs (PrintC::exit_leaf)`). Only the first test taken (the
+topmost) may print statements before its test; the walk stops there. Every
+test after the first, the latch included, must be a basic block whose only
+predecessor is the block of the test before it, so no `continue` (which in a
+`do` loop goes to the latch) and no `goto` enters the condition between two
+of its tests. `kuna_loopexitcond.rs (PrintC::emit_tail_fold_loop)` then
+prints `do { body; head statements } while (!t1 && ... && b);`, or
+`while (!t1 && b) {}` through `emit_exit_fold_loop` when the body is only the
+tests. The program does the same thing: the statements run in the same
+order, then `&&` evaluates `!t1`, each later test and `b` left to right,
+stopping at the first exit, exactly as the chain of `if (t) break;` and the
+bottom test did, and nothing else could reach the later tests. A test whose
+condition is itself an `&&`/`||` of two blocks is not a leaf and stays in the
+body. An optimizing compiler leaves the same blocks from a rotated
+`while (b) { S; if (t) break; }`, and the decbench corpus measured the fold
+there as a loss, hence the verdict gate.
 
 The tests print as `chainassoc` clauses under `COMMA_SEPARATE` and
 `LOOP_CONDITION` (`kuna_loopexitcond.rs (PrintC::emit_exit_tests)`). An exit

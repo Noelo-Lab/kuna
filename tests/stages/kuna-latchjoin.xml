@@ -1,7 +1,7 @@
 <decompilertest>
 <binaryimage arch="x86:LE:64:default:gcc">
 <!--
-    kuna `option dedupitetail` (default `latch`), P8 structuring: a loop latch
+    kuna `option dedupitetail` (default `thread`), P8 structuring: a loop latch
     the compiler copied into each path through the body is joined back into one
     latch (p8_structure/kuna_latchjoin.rs), so the loop prints once with an `if`
     in it instead of as two loops, one directly inside the other.
@@ -28,7 +28,7 @@
     busy-wait's latch is the header itself and the outer latch is different
     code, so nothing is joined.
 
-    Pass 1 (default latch): visit (#1) and count (#2) are one `while (p)` loop
+    Pass 1 (default thread): visit (#1) and count (#2) are one `while (p)` loop
     with the `if` inside and the step after it; sendall keeps its inner loop
     (#3).  Pass 2 (option dedupitetail on, the old output): visit and count are
     a `do` loop whose first statement is a `while` loop (#4), sendall as before
