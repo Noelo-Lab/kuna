@@ -2465,7 +2465,8 @@ mod tests {
         // and kuna-gscookie / the x86 /GS cookie check takes only the cookie
         // and kuna-loopcontinue-head / -O0 continues into a while test stay apart with loopcontinue auto
         // and kuna-valuechain / a size or count in && / || keeps its zero comparison (truthycond valuechain)
-        assert_eq!(count, 1096, "corpus file count drifted");
+        // and kuna-loopexittail / the exit tests that end an unoptimized do loop print as its condition (option loopexitcond tail)
+        assert_eq!(count, 1097, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

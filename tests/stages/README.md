@@ -323,7 +323,7 @@ outer chain, where it prints with no parentheses of its own, and it takes
 them under both values (they were missing, so C read it as
 `c == ':' || (c == ' ' && k != 3)`).
 
-`kuna-loopexitcond.xml` checks option `loopexitcond` (default `on`) on gcc -O0
+`kuna-loopexitcond.xml` checks option `loopexitcond` (default `tail`) on gcc -O0
 x86-64. A loop whose head calls `next` and tests its result, then tests it
 again with `stop`, prints `while ((c = next(k)) != -1 && !stop(c))`, a loop of
 one such test prints `while ((c = next(k)) > 0)`, and an empty loop of a call
@@ -332,6 +332,16 @@ statements, and a test that compares the call's result with a variable, keep
 `while( true )` and their `if (...) break;` under both values, and a head kuna
 already prints as a comma condition keeps it. Under `option loopexitcond off`
 the first three print as structured.
+
+`kuna-loopexittail.xml` checks option `loopexitcond` (default `tail`) on gcc
+-O0 x86-64. The exit tests that end a `do` loop's body print in its condition:
+`do { c = next(k); } while (c != 10 && c != -1);`, a decrement before
+`while (x >= s && *x == ' ')`, a counter's break before a bottom test that
+calls `next`, and the later of two exit tests split by a store, while the
+earlier stays in the body. A test of two conditions joined by `||` and the exit
+test before a bottom test that a `continue` reaches stay in the body. A
+function built with `optimize("O2")` keeps its break under `tail` and folds it
+under `alltail`; under `on` the four folded tests print as structured.
 
 `kuna-nestand.xml` checks option `condfold` (default `auto`) on gcc -O2 and
 -O0 x86-64: `if (a) { if (b) S }`, neither `if` with an `else` and nothing
