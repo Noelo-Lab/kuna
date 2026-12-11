@@ -904,9 +904,19 @@ then iterates until one component remains, each round trying in order:
 3. `region_structurer.rs (RegionStructurer::match_acyclic_ite)` — the
    structural ITE: `try_if_else` (both clauses single-in/single-out,
    reconverging) and `try_if_then_true_clause` (the true-edge if-then, which
-   needs no condition negation). The false-clause if-then — the arm that
-   *would* need the data-flow negate — is deliberately left to the
-   virtualize fallback (honest-partial).
+   needs no condition negation). The mirror `try_if_then_false_clause`
+   (`ruleBlockIf` `i == 0`: the false successor is the single-in/single-out
+   clause falling through to the true successor) is gated by
+   `option regionfalseclause` (default off): when on it runs
+   `negate_condition_rec` to swap the edges and record the deferred data-flow
+   flip, then folds the clause as the true arm. Without it a dense family of
+   identical false-clause diamonds (for example a VM dispatcher with thousands
+   of them) is declined by every ITE attempt and left to edge virtualization,
+   whose repeated full-graph scans can exhaust the function budget before the
+   Collapse fallback runs. The arm ships opt-in because folding it before the
+   short-circuit/loop/edge-order passes re-associates some pinned nested
+   `&&`/loop/guard-return shapes; with the option off the schema is byte-identical
+   to the base one.
 4. `match_pending_inf_loop` — completes a switch-bodied loop fold queued by
    the cyclic pass below.
 5. `region_structurer.rs (RegionStructurer::match_cyclic_schemas)` — loops,
@@ -2651,10 +2661,12 @@ The fold asks `kuna_o0jumps.rs (may_join)` before it joins two tests: two
 edges into the same block join when they carry the same id or neither carries
 one; otherwise they stay apart when that block is a loop latch (the block
 holding a `for` loop's step or a `do` loop's test, a `continue;`) or a block a
-loop exits to (a `break;`). Edges into a loop head join as before: the loop
-rules need a head's in-edges folded, and the `while` form's forwarding makes
-the record incomplete there. A `goto` the source wrote does not keep tests
-apart either. The loop rules then see the source's tests one by one: a
+loop exits to (a `break;`), or a loop head. A `while` loop's test is laid
+out after its body, so once the loop is entered by a jump to that test the
+test block is the loop head and every `continue;` in the body is an edge into
+it: `if (a || b) continue; if (strcmp(s, t)) continue;` keeps its two
+statements instead of printing as one `if (a || b || strcmp(s, t)) continue;`.
+A `goto` the source wrote does not keep tests apart. The loop rules then see the source's tests one by one: a
 `continue;` group prints nested, and a `break;` test stays a second exit that
 `refine_loop_edges` virtualizes and `scopeBreak` prints as `break`.
 
@@ -2678,13 +2690,19 @@ nothing else, so a jump to it prints as `continue;` too.
 
 Keeping tests apart can leave the structurer a loop it cannot fold, and then
 it falls back to gotos (two tests whose different `break`s both enter the next
-loop's head, say). `ActionBlockStructure` therefore structures a recorded
-function with the record and, when the fold refused a join and the result
-prints a goto that is not a loop's `break` or an infinite loop's `continue`
-(`kuna_o0jumps.rs (gotos)`), structures it again without the record, from the
-same branch orientation (`orientation`, `restore_orientation`), keeping the
-form with fewer gotos. Optimized functions are untouched, and `option
-loopcontinue on` restores the shape rule everywhere.
+loop's head, say; the loop rules need a head's in-edges folded, and the
+`while` form's forwarding can leave the record incomplete there). The gate
+therefore has three levels: `HEADS` keeps tests into latches, loop exits and
+loop heads apart, `LATCHES` lets tests into a loop head join, and `OFF` joins
+by shape. `ActionBlockStructure` structures a recorded function at the top
+level and, while the fold refused a join and the result prints a goto that is
+not a loop's `break` or an infinite loop's `continue` (`kuna_o0jumps.rs
+(gotos)`), structures it again one level lower from the same branch
+orientation (`orientation`, `restore_orientation`), keeping the form with the
+fewest gotos and, on a tie, the highest level. Optimized functions are
+untouched. `option loopcontinue autolatch` starts at `LATCHES` (the rule
+before tests into a loop head were kept apart), and `option loopcontinue on`
+restores the shape rule everywhere.
 
 ### tailform — the form of a function-tail `if`
 

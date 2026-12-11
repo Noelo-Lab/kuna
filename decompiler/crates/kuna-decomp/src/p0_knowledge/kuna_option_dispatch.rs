@@ -536,9 +536,10 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "loopcontinue" => {
-        let (val, record, msg) = crate::p8_structure::kuna_loopcontinue::OptionLoopContinue.apply(p1)?;
+        let (val, record, heads, msg) = crate::p8_structure::kuna_loopcontinue::OptionLoopContinue.apply(p1)?;
         self.loop_continue = val;
         self.loop_continue_record = record;
+        self.loop_continue_heads = heads;
         Ok(msg)
     },
     "postinc" => on_off!(post_increment, "Pointer steps folded into *p++"),
@@ -549,6 +550,10 @@ kuna_options! { self, p1;
     "regionedgeorder" => on_off!(
         region_edge_order,
         "Region structurer H2 post-dominator + dominance-tiered edge-virtualization ordering"
+    ),
+    "regionfalseclause" => on_off!(
+        region_false_clause,
+        "Region structurer false-clause if-then arm (Ghidra ruleBlockIf i==0, negateCondition)"
     ),
     "outline" => {
         let (val, msg) =
