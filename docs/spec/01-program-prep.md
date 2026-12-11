@@ -10198,7 +10198,12 @@ table slot), and none may lie in the same discovered function as the target itse
 terminating-routine check — the same speculative walk, accepting when it reaches a
 clean `RET`/computed jump or a call into discovered code with no undecodable byte,
 no flow out of the image and no escape into another dark region, with no minimum
-instruction count. This is the kuna form of the line Ghidra draws between
+instruction count. The word right after an unconditional A32 `add pc,pc,...`
+dispatch is refused before that check: the PC reads 8 bytes past the dispatch, so
+no case lands on it. Once the walk reads the dispatch's table, that nop slot is a
+four-byte hole before the first case, and a literal word equal to the slot's
+address plus one would otherwise make it a function. This is the kuna form of the
+line Ghidra draws between
 `OperandReferenceAnalyzer`, which creates functions from *instruction operands*, and
 its data-side sibling `DataOperandReferenceAnalyzer`, which overrides
 `createFunctions` to a no-op; kuna cannot use Ghidra's version directly because the
