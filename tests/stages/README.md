@@ -597,11 +597,26 @@ an import. The first three free through `operator delete` (`__cdecl`) or
 from its declaration, so the destructors settle and the methods' calls use
 proven pops. Each method keeps its stack parameters, reads them instead of
 the SEH state slot, restores `fs:[0]` from the saved link and passes no
-`/GS` cookie (GH-2121). The other two destructors are framed. One reaches
-`std::_Throw_C_error`, which does not return and is on no list; the other
-reaches a `__fastcall` import with a `float` parameter. In neither case may
-the declared pop make the helper a stack mover (#8, #9). Main fails #1-#6,
-and a walk that takes a declaration for proof fails #8 and #9.
+`/GS` cookie (GH-2121). The other three destructors are framed. One reaches
+`std::_Throw_C_error`, which the PE no-return list names; one reaches
+`?Fail@@YAXH@Z`, which does not return and is on no list; the third reaches a
+`__fastcall` import with a `float` parameter. In no case may the declared pop
+make the helper a stack mover (#8-#10). Main fails #1-#6, and a walk that
+takes a declaration for proof fails #9 and #10.
+
+`kuna-gscookie.xml` checks a clean-room PE written after the x86 CRT's `/GS`
+cookie check and `std::thread`'s launch helper. The check's failure jump goes
+to `__report_gsfailure`, which records the caller's context after an unread
+Win32 call, so a walk through it stated no stack extent and the trial test
+took the caller's lowest local as a second argument. The purge walk now
+recognizes the check by shape and ends the path at that jump. The launch
+helper's `std::_Throw_Cpp_error` calls print `// no-return` (#1), and both
+the launch helper and a plain `/GS` function pass the check only the cookie
+(#2, #3). A function calling the check through an incremental-link stub does
+too (#4), and a look-alike whose jump goes to a function that reads its stack
+argument keeps that argument (#5). Main fails #1 to #4; listing the throwers
+without the shape fails #2 to #4; matching the shape only at the walk's entry
+and taking any jump target for the report fails #4 and #5.
 
 `kuna-varargsave.xml` checks option `varargsave` on gcc -O2 x86-64 variadic
 functions. `report` and `scaled` hand their `va_list` to a callee, so the

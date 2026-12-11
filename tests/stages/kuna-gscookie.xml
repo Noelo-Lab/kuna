@@ -1,0 +1,71 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna testcase: the x86 /GS cookie check takes only the cookie, and the
+    MSVC STL throwers do not return.
+
+    Stage:      P4 calls - the callee purge walk
+                (`p4_calls/kuna_calleepurge.rs`, `cookie_check_report`),
+                and the PE no-return list
+                (`kuna-analysis/data/PEFunctionsThatDoNotReturn`).
+
+    gscookie_pe_i386.exe (clean-room, source and recipe in
+    gscookie_pe_i386.s): __security_check_cookie (0x401100) is MSVC's
+    `cmp ecx,[cookie]; jne; ret; jmp __report_gsfailure`. The report stores
+    the caller's registers, flags and stack pointer in a global CONTEXT
+    after an unread Win32 call, so a walk through it places nothing, and the
+    check then states no stack extent. The upstream trial test took whatever
+    the caller's epilogue left at [esp] as an argument wherever every path
+    to the check had stored it. launch (0x401000) is std::thread's launch
+    helper: its two std::_Throw_Cpp_error calls (msvcp140) do not return
+    (#1), so only the path that stored the thread handle in the lowest local
+    reaches the check, and the handle became a second argument. total
+    (0x4010c0) keeps a result in its lowest local on its only path, so the
+    check took it with no throw involved; msvcstackguard is turned off from
+    here on so each check stays printed. The walk ends the path at the jump
+    to the report, so both checks take only the cookie (#2, #3). total_ilt
+    (0x401240) calls a copy of the check through an incremental-link `jmp`
+    stub (0x401280), and that check reaches the report through another; the
+    walk finds the check past the stubs (#4). user (0x4012c0) calls look
+    (0x4012a0), the check's bytes jumping to a function that reads [esp+4],
+    so the 7 user stores there is an argument: only a jump to a CRT's
+    __report_gsfailure ends the path (#5).
+
+    Main fails #1 to #4; with the throwers listed but no cookie-check shape,
+    #2 to #4 fail; with the shape matched only at the walk's entry and any
+    jump target taken for the report, #4 and #5 fail.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/gscookie_pe_i386.exe</com>
+  <com>read symbols</com>
+  <com>function bounds 0x401000 as launch</com>
+  <com>load function launch</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option msvcstackguard off</com>
+  <com>function bounds 0x4010c0 as total</com>
+  <com>load function total</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>function bounds 0x401240 as total_ilt</com>
+  <com>load function total_ilt</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>function bounds 0x4012c0 as user</com>
+  <com>load function user</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="GSCOOKIE #1: launch's std::_Throw_Cpp_error calls do not return" min="2" max="2">std::_Throw_Cpp_error\([16]\); // no-return</stringmatch>
+<stringmatch name="GSCOOKIE #2: launch and total pass the check only the cookie" min="2" max="2">^  sub_401100\(v[0-9]+ \^ \([a-z0-9 ]+\)&amp;Stackfffffffc\);</stringmatch>
+<stringmatch name="GSCOOKIE #3: no cookie check takes a second argument" min="0" max="0">sub_401100\([^;]*,</stringmatch>
+<stringmatch name="GSCOOKIE #4: a check behind a link stub takes only the cookie" min="1" max="1">^  sub_401280\(v[0-9]+ \^ \([a-z0-9 ]+\)&amp;Stackfffffffc\);</stringmatch>
+<stringmatch name="GSCOOKIE #5: a look-alike whose jump reads a stack argument keeps it" min="1" max="1">^  sub_4012a0\(a0,7\);</stringmatch>
+</decompilertest>
