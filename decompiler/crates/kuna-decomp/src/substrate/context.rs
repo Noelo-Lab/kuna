@@ -899,6 +899,8 @@ pub struct ArchContext {
     pub bool_branch_keep: bool,
     /// (kuna `boolbranch return`) Mirror of `Architecture::bool_ret`, in C output only.
     pub bool_ret: bool,
+    /// (kuna `boolbranch tree`) Mirror of `Architecture::bool_ret_tree`, in C output only.
+    pub bool_ret_tree: bool,
     /// (kuna) refuse to split a shared RETURN block that stores to GLOBALS
     /// (`retsplitglobal`).  Read by
     /// [`Funcdata::return_split_is_splittable`](crate::funcdata::Funcdata),
@@ -1253,6 +1255,9 @@ pub struct ArchContext {
     /// (kuna) `loopcontinue auto` — the recorded jump statements keep their
     /// tests apart in an unoptimized function ([`crate::p8_structure::kuna_o0jumps`]).
     pub loop_continue_record: bool,
+    /// (kuna) `loopcontinue auto` (not `autolatch`) — tests into a loop head
+    /// stay apart too.
+    pub loop_continue_heads: bool,
     /// (kuna `loopcontinue`) The output language's do-while runs its test on
     /// `continue;`: C `do..while` and Go's `for` post statement do, Rust's
     /// `loop { ..; if !(c) { break; } }` restarts the body instead.
@@ -1424,6 +1429,10 @@ pub struct ArchContext {
     pub dedup_ite_tail: bool,
     /// (kuna) join duplicated loop latches (`dedupitetail latch`).
     pub latch_join: bool,
+    /// (kuna) put back a threaded latch test first (`dedupitetail thread`).
+    pub latch_thread: bool,
+    /// (kuna) run a loop latch's statements ahead of its exit test (`testsink`).
+    pub test_sink: bool,
     /// (kuna) angr `ITERegionConverter`: rewrite a two-arm assignment *diamond*
     /// (`if (c) v = A; else v = B;`) to a `?:` ternary (`v = c ? A : B;`)
     /// (`iteregion`, opt-in default-off — a **runtime choice**: matches source only
@@ -1860,6 +1869,7 @@ impl ArchContext {
             byte_store_width: false,
             bool_branch_keep: false,
             bool_ret: false,
+            bool_ret_tree: false,
             ret_split_global: false,     // retsplitglobal (the ArchSeam carries the real default)
             ret_split_limit: None,       // retsplitlimit (the ArchSeam carries the real default)
             simd_shuffle_userops: Vec::new(),
@@ -1964,6 +1974,7 @@ impl ArchContext {
             guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode::Off, // guardarm
             loop_continue: true,
             loop_continue_record: false, // loopcontinue auto
+            loop_continue_heads: false, // loopcontinue auto
             do_while_continue: true,
             goto_next: false,
             post_increment: false,
@@ -2003,6 +2014,8 @@ impl ArchContext {
             revert_cross_jumps: false,   // crossjumprevert (opt-in default-off)
             dedup_ite_tail: false,        // dedupitetail (opt-in default-off)
             latch_join: false,            // dedupitetail latch
+            latch_thread: false,          // dedupitetail thread
+            test_sink: false,             // testsink
             iteregion: false,             // iteregion (opt-in default-off, runtime-choice)
             iteregion_record: false,      // iteregion auto
             null_else: false,             // nullelse
