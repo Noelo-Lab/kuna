@@ -235,6 +235,8 @@ pub(super) const WIN32: &[(&str, Sig)] = &[
     ("SetWindowLongW", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::Int, Ty::Int], vararg: -1 }),
     ("GetClassLongA", Sig { ret: Ty::UInt, params: &[Ty::VoidPtr, Ty::Int], vararg: -1 }),
     ("GetClassLongW", Sig { ret: Ty::UInt, params: &[Ty::VoidPtr, Ty::Int], vararg: -1 }),
+    ("SetPropA", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::CharPtr, Ty::VoidPtr], vararg: -1 }),
+    ("SetPropW", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::WCharPtr, Ty::VoidPtr], vararg: -1 }),
     ("CallWindowProcA", Sig { ret: Ty::Size, params: &[Ty::VoidPtr, Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Size], vararg: -1 }),
     ("CallWindowProcW", Sig { ret: Ty::Size, params: &[Ty::VoidPtr, Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Size], vararg: -1 }),
     // --- vcruntime's one callee-cleans export ---
@@ -361,6 +363,7 @@ mod tests {
         assert_eq!(get("SetWindowLongA").params.len(), 3, "hWnd, nIndex, dwNewLong");
         assert_eq!(get("SetWindowLongW").params.len(), 3, "hWnd, nIndex, dwNewLong");
         assert_eq!(get("GetClassLongA").params.len(), 2, "hWnd, nIndex");
+        assert_eq!(get("SetPropW").params.len(), 3, "hWnd, lpString, hData");
         assert_eq!(get("CallWindowProcA").params.len(), 5, "lpPrevWndFunc, hWnd, Msg, wParam, lParam");
         assert_eq!(get("CallWindowProcW").params.len(), 5, "lpPrevWndFunc, hWnd, Msg, wParam, lParam");
         assert_eq!(
