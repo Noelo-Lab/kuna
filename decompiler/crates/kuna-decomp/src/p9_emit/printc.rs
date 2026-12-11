@@ -1694,6 +1694,9 @@ pub struct PrintC {
     /// The helpers and user-defined operations this function's C calls. See
     /// [`crate::kuna_unitcalls`].
     unit_calls: crate::kuna_unitcalls::Calls,
+    /// (kuna) The data imports the function names through their GOT slots, at
+    /// every type it reads each at, for the export to declare.
+    import_data_names: std::collections::BTreeMap<String, ImportDataTypes>,
     /// The registers this function's C names as variables. See
     /// [`crate::kuna_unitregisters`].
     unit_registers: crate::kuna_unitregisters::Registers,
@@ -1721,6 +1724,16 @@ impl Default for PrintC {
     fn default() -> Self {
         PrintC::new()
     }
+}
+
+/// The types one function reads a data import at (`PrintC::import_data_names`):
+/// each distinct type of a load through the import's GOT slot, and each distinct
+/// sized type an address of the import points to, which counts only where no
+/// load names a type.
+#[derive(Default)]
+struct ImportDataTypes {
+    loads: Vec<std::rc::Rc<crate::dtype::Datatype>>,
+    addresses: Vec<std::rc::Rc<crate::dtype::Datatype>>,
 }
 
 impl PrintC {
@@ -1774,6 +1787,7 @@ impl PrintC {
             named_globals: crate::kuna_namedglobals::References::default(),
             mmio_masks: Default::default(),
             unit_calls: crate::kuna_unitcalls::Calls::default(),
+            import_data_names: std::collections::BTreeMap::new(),
             unit_registers: crate::kuna_unitregisters::Registers::default(),
             label_names: std::collections::BTreeMap::new(),
             range_entry: None,
@@ -2897,6 +2911,7 @@ impl PrintC {
         self.rt_ctx = RealTypeCtx::for_function(fd, arch, self.out_lang);
         self.named_globals = crate::kuna_namedglobals::References::default();
         self.unit_calls = crate::kuna_unitcalls::Calls::default();
+        self.import_data_names.clear();
         self.unit_registers = crate::kuna_unitregisters::Registers::default();
         self.globalref = crate::kuna_globalref::plan(
             fd,
@@ -10351,7 +10366,14 @@ impl PrintC {
             Some(v) => v,
             None => return,
         };
-        if let Some(name) = arch.import_data.then(|| import_slot_name(fd, ptr)).flatten() {
+        if let Some((name, function)) = arch.import_data.then(|| import_slot_name(fd, arch, ptr)).flatten() {
+            let read = fd.obank().get(op).and_then(|o| o.get_out()).and_then(|out| fd.vbank().get(out));
+            if let Some(read) = read.filter(|_| !function) {
+                let loads = &mut self.import_data_names.entry(name.clone()).or_default().loads;
+                if !loads.iter().any(|seen| std::rc::Rc::ptr_eq(seen, read.get_type())) {
+                    loads.push(read.get_type().clone());
+                }
+            }
             self.push_atom(&Atom::with_op_vn(
                 name,
                 TagType::VarToken,
@@ -12484,6 +12506,9 @@ impl PrintC {
         }
         if let Some((name, data)) = arch.import_data.then(|| import_slot_address(fd, arch, vn, op)).flatten() {
             if data {
+                if let Some(object) = v.get_type().get_ptr_to() {
+                    self.note_import_address(&name, object);
+                }
                 self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
             }
             self.push_atom(&Atom::with_op_vn(
@@ -12952,6 +12977,62 @@ impl PrintC {
     /// The helpers and user-defined operations the last function printed calls.
     pub fn unit_calls(&self) -> &crate::kuna_unitcalls::Calls {
         &self.unit_calls
+    }
+
+    /// (kuna) Record the type an address of the import `name` points to, when it
+    /// is sized; every distinct one is kept.
+    fn note_import_address(&mut self, name: &str, object: std::rc::Rc<crate::dtype::Datatype>) {
+        if object.get_size() <= 0 {
+            return;
+        }
+        let addresses = &mut self.import_data_names.entry(name.to_string()).or_default().addresses;
+        if !addresses.iter().any(|seen| std::rc::Rc::ptr_eq(seen, &object)) {
+            addresses.push(object);
+        }
+    }
+
+    /// (kuna) `T name;` for each data import the last function printed names
+    /// through its GOT slot, at every type it reads the import at. The body's
+    /// casts were printed against those types, and a declaration at one of two
+    /// could silently change what the other read computes, so a function that
+    /// reads an import at two types declares both and leaves the header to
+    /// report that they disagree, as it does for two functions.
+    ///
+    /// An address the function only takes is a candidate at each sized type it
+    /// points to (a pointee of positive size), and counts only when no load
+    /// names a type. Two sized pointees are two candidates, so they disagree
+    /// the same way. An address whose pointee has no positive size, a
+    /// `void *` parameter, is no candidate: the body still prints `&name`, and
+    /// an import with no candidate stays undeclared, so the unit does not
+    /// compile until its use is typed, instead of compiling at a guess.
+    ///
+    /// Names that are no C identifier are left out. A name that `macros`
+    /// returns is a macro of the recompile prelude, whose `extern T name;` the
+    /// preprocessor would rewrite, so it is refused (`Err`), and the function
+    /// with it.
+    pub fn import_data_declarations(
+        &self,
+        rt: RealTypeCtx,
+        macros: impl FnOnce() -> std::collections::BTreeSet<String>,
+    ) -> Result<Vec<String>, String> {
+        let names: Vec<_> =
+            self.import_data_names.iter().filter(|(name, _)| crate::kuna_unitcalls::declarable(name)).collect();
+        let prelude = if names.is_empty() { Default::default() } else { macros() };
+        let mut declarations = std::collections::BTreeSet::new();
+        for (name, types) in names {
+            if prelude.contains(name.as_str()) {
+                return Err(format!(
+                    "data import `{name}` is also a macro of the recompile prelude, so its declaration \
+                     cannot be emitted and every use of it would expand as the macro; the engine does not \
+                     rename an import yet"
+                ));
+            }
+            let named = if types.loads.is_empty() { types.addresses.as_slice() } else { types.loads.as_slice() };
+            for ty in named {
+                declarations.insert(format!("{};", declaration_text(ty, name, rt.clone())));
+            }
+        }
+        Ok(declarations.into_iter().collect())
     }
 
     /// The registers the last function printed names as variables.
@@ -14105,8 +14186,9 @@ impl PrintC {
 /// the import itself. Resolved like `ActionDeindirect` resolves a call through
 /// the same slot: `query_function` on the externref persist address. A pointer
 /// held in a named local resolves only while another statement still reads that
-/// local, so naming the import never leaves the local's assignment dead.
-fn import_slot_name(fd: &Funcdata, mut vn: VarnodeId) -> Option<String> {
+/// local, so naming the import never leaves the local's assignment dead. Also
+/// whether the loader marks the slot as a function import's.
+fn import_slot_name(fd: &Funcdata, arch: &Architecture, mut vn: VarnodeId) -> Option<(String, bool)> {
     let mut named = None;
     while let Some(v) = fd.vbank().get(vn).filter(|v| v.is_written()) {
         if named.is_none() && !v.is_implied() {
@@ -14125,7 +14207,11 @@ fn import_slot_name(fd: &Funcdata, mut vn: VarnodeId) -> Option<String> {
     if named.is_some_and(|local| local != vn && !read_beyond_loads(fd, local, 4)) {
         return None;
     }
-    fd.get_arch().query_function(v.get_addr()).map(|(name, _, _)| name)
+    let function = v
+        .get_addr()
+        .get_space()
+        .is_some_and(|space| arch.function_import_slots.contains(&(space.get_index(), v.get_addr().get_offset())));
+    fd.get_arch().query_function(v.get_addr()).map(|(name, _, _)| (name, function))
 }
 
 /// The import whose address `op` reads when `vn` is an import slot itself, not

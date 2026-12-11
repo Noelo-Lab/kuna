@@ -131,6 +131,163 @@ fn an_export_that_calls_through_jump_stubs_compiles() {
     }
 }
 
+/// A data import the code reads through its GOT slot prints by the import's
+/// name, so an export declares it, `extern T name;`, at the type the code reads
+/// it at. `elf_gotdata_*.so` read `imported_counter`, `environ` and `stdout`
+/// through slots they leave undefined, as an arm64 program reads `stderr`.
+#[test]
+fn an_export_declares_the_data_imports_it_reads_through_their_got_slots() {
+    for fixture in ["elf_gotdata_x86_64.so", "elf_gotdata_aarch64.so"] {
+        let dir = export(fixture);
+        let c = dir.join(format!("{fixture}.c"));
+        let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+        let body = std::fs::read_to_string(&c).unwrap();
+        for name in ["imported_counter", "environ", "stdout"] {
+            assert!(body.contains(name), "{fixture} does not read {name}:\n{body}");
+            let object = |line: &str| {
+                line.starts_with("extern ") && !line.contains('(') && line.ends_with(&format!("{name};"))
+            };
+            assert!(header.lines().any(object), "{fixture}'s header does not declare the object {name}:\n{header}");
+        }
+        if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+            continue;
+        }
+        let out = Command::new("cc")
+            .args(["-std=c11", "-fsyntax-only"])
+            .args(common::CC_GCC15_DEMOTE)
+            .args(["-Werror=implicit-function-declaration", "-Werror=undef", "-DKUNA_DECLARE_HELPERS"])
+            .arg(&c)
+            .capped_output()
+            .expect("spawn cc");
+        assert!(out.status.success(), "{fixture}'s export failed cc:\n{}", String::from_utf8_lossy(&out.stderr));
+        assert_declared_width(&dir, fixture, "imported_counter", 4);
+    }
+}
+
+/// The header declares `name` at `size` bytes: a declaration `cc` accepts at
+/// any width would let a read of the wrong byte count through (`extern short`
+/// compiles `return imported_counter;` too).
+fn assert_declared_width(dir: &std::path::Path, fixture: &str, name: &str, size: usize) {
+    let probe = dir.join(format!("{name}_width.c"));
+    let text = format!(
+        "#include \"{fixture}.h\"\n_Static_assert(sizeof({name}) == {size}, \"{name} is not {size} bytes\");\n"
+    );
+    std::fs::write(&probe, text).unwrap();
+    let out = Command::new("cc")
+        .args(["-std=c11", "-fsyntax-only"])
+        .args(common::CC_GCC15_DEMOTE)
+        .arg("-I")
+        .arg(dir)
+        .arg(&probe)
+        .capped_output()
+        .expect("spawn cc");
+    assert!(out.status.success(), "{fixture}'s header declares {name} at the wrong width:\n{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// `cc -std=c11 -fsyntax-only` on the export of `fixture` in `dir`, with `flags`.
+fn compile_export(dir: &std::path::Path, fixture: &str, flags: &[&str]) -> std::process::Output {
+    Command::new("cc")
+        .args(["-std=c11", "-fsyntax-only"])
+        .args(common::CC_GCC15_DEMOTE)
+        .args(flags)
+        .arg(dir.join(format!("{fixture}.c")))
+        .capped_output()
+        .expect("spawn cc")
+}
+
+/// Lines of the header that declare `name` as an object: `extern T name;`.
+fn object_lines<'h>(header: &'h str, name: &str) -> Vec<&'h str> {
+    header
+        .lines()
+        .filter(|line| line.starts_with("extern ") && !line.contains('(') && line.ends_with(&format!("{name};")))
+        .collect()
+}
+
+/// A data import the code only takes the address of, `wait(&imported_counter)`,
+/// is declared at the type that address points to: nothing reads the object, so
+/// the declaration comes from the address alone. The whole unit compiles with
+/// `wait(int *)` declared and incompatible pointer types an error, so a
+/// declaration at another type, `extern float imported_counter;` too, fails it.
+#[test]
+fn an_export_declares_a_data_import_whose_address_is_all_it_takes() {
+    for fixture in ["elf_gotaddr_x86_64.so", "elf_gotaddr_aarch64.so"] {
+        let dir = export(fixture);
+        let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+        let body = std::fs::read_to_string(dir.join(format!("{fixture}.c"))).unwrap();
+        assert!(body.contains("(&imported_counter)"), "{fixture} does not take the address:\n{body}");
+        assert!(
+            body.lines().any(|line| line.starts_with("int wait(int *")),
+            "{fixture} does not define wait(int *):\n{body}"
+        );
+        assert!(!object_lines(&header, "imported_counter").is_empty(), "{fixture}'s header does not declare imported_counter:\n{header}");
+        if process::optional_output(Command::new("cc").arg("--version")).is_some() {
+            assert_declared_width(&dir, fixture, "imported_counter", 4);
+            let out = compile_export(
+                &dir,
+                fixture,
+                &["-Werror=incompatible-pointer-types", "-Werror=implicit-function-declaration", "-Werror=undef", "-DKUNA_DECLARE_HELPERS"],
+            );
+            assert!(out.status.success(), "{fixture}'s export failed cc:\n{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+}
+
+/// An address that points to no sized type (`free(&imported_blob)`, a `void *`
+/// parameter) is no candidate for a declaration: the header declares nothing,
+/// so the unit fails to compile on the name instead of compiling at a guess.
+/// (Two sized pointees for one import are covered below the export: the
+/// collector's `every_sized_pointee_of_one_import_is_kept_and_an_unsized_one_is_not`
+/// and the header's `two_address_only_pointees_in_one_function_are_left_undeclared`.)
+#[test]
+fn an_export_does_not_guess_the_type_of_an_import_whose_address_is_untyped() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("an_export_does_not_guess_the_type_of_an_import_whose_address_is_untyped: skipping (no `cc`)");
+        return;
+    }
+    for fixture in ["elf_gotedge_x86_64.so", "elf_gotedge_aarch64.so"] {
+        let dir = export(fixture);
+        let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+        let body = std::fs::read_to_string(dir.join(format!("{fixture}.c"))).unwrap();
+        assert!(body.contains("&imported_blob"), "{fixture} does not take imported_blob's address:\n{body}");
+        assert!(body.contains("&imported_pair"), "{fixture} does not take imported_pair's address:\n{body}");
+        assert!(object_lines(&header, "imported_blob").is_empty(), "{fixture} declares imported_blob at a guess:\n{header}");
+        let out = compile_export(
+            &dir,
+            fixture,
+            &["-Werror=incompatible-pointer-types", "-Werror=implicit-function-declaration", "-DKUNA_DECLARE_HELPERS"],
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains("imported_blob"), "{fixture} compiles with no type for imported_blob:\n{stderr}");
+    }
+}
+
+/// An import named like a macro of the recompile prelude, `NULL` here, cannot be
+/// declared, since the preprocessor would rewrite `extern void *NULL;`. The
+/// export refuses the function that reads it, with a reason that names the prelude macro,
+/// and still compiles: the header never declares the name, and the function that
+/// reads an ordinary import is exported as before.
+#[test]
+fn an_export_refuses_a_function_that_reads_a_data_import_named_like_a_prelude_macro() {
+    for fixture in ["elf_gotnull_x86_64.so", "elf_gotnull_aarch64.so"] {
+        let dir = export(fixture);
+        let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+        let body = std::fs::read_to_string(dir.join(format!("{fixture}.c"))).unwrap();
+        let refusal = body
+            .lines()
+            .find(|line| line.starts_with("// Function: get_null @") && line.contains("(error:"))
+            .unwrap_or_else(|| panic!("{fixture} does not refuse get_null:\n{body}"));
+        assert!(refusal.contains("`NULL`") && refusal.contains("macro of the recompile prelude"), "{refusal}");
+        assert!(!body.contains("return (void *)NULL"), "{fixture} still reads NULL:\n{body}");
+        assert!(!header.lines().any(|line| line.starts_with("extern") && line.contains("NULL")), "{fixture}'s header declares NULL:\n{header}");
+        assert!(body.contains("return imported_counter;"), "{fixture} lost get_counter:\n{body}");
+        assert!(!object_lines(&header, "imported_counter").is_empty(), "{fixture}'s header does not declare imported_counter:\n{header}");
+        if process::optional_output(Command::new("cc").arg("--version")).is_some() {
+            let out = compile_export(&dir, fixture, &["-Werror=implicit-function-declaration", "-Werror=undef", "-DKUNA_DECLARE_HELPERS"]);
+            assert!(out.status.success(), "{fixture}'s export failed cc:\n{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+}
+
 /// An AArch64 PLT entry is a jump stub too: `adrp x16; ldr x17, [x16]; add x16;
 /// br x17` loads the import's GOT slot and branches through it, so it forwards
 /// whatever its caller passes. `plt_import_aarch64`'s `main` calls `strfry`

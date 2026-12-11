@@ -3664,3 +3664,49 @@ fn an_absolute_index_finds_an_object_in_a_non_default_word_space() {
         "0x8000 is past the end of a 16 KiB object"
     );
 }
+
+mod import_address_candidates {
+    use crate::dtype::{type_metatype, Datatype};
+    use crate::printc::{PrintC, RealTypeCtx};
+    use std::rc::Rc;
+
+    fn named(size: i32, m: type_metatype, nm: &str) -> Rc<Datatype> {
+        let mut t = Datatype::new_with_align(size, -1, m);
+        t.name = nm.to_string();
+        t.display_name = nm.to_string();
+        Rc::new(t)
+    }
+
+    fn declarations(print: &PrintC) -> Vec<String> {
+        print.import_data_declarations(RealTypeCtx::OFF, Default::default).unwrap()
+    }
+
+    /// One function that takes an import's address at two sized types records
+    /// both, so the header sees two declarations; a repeated type, and a type
+    /// with no size, add none.
+    #[test]
+    fn every_sized_pointee_of_one_import_is_kept_and_an_unsized_one_is_not() {
+        let int = named(4, type_metatype::TYPE_INT, "int");
+        let long = named(8, type_metatype::TYPE_INT, "long");
+        let void = named(0, type_metatype::TYPE_VOID, "void");
+        let mut print = PrintC::new();
+        print.note_import_address("imported_pair", Rc::clone(&int));
+        print.note_import_address("imported_pair", Rc::clone(&int));
+        print.note_import_address("imported_pair", void);
+        assert_eq!(declarations(&print), vec!["int imported_pair;"]);
+        print.note_import_address("imported_pair", long);
+        assert_eq!(declarations(&print), vec!["int imported_pair;", "long imported_pair;"]);
+        let mut print = PrintC::new();
+        print.note_import_address("imported_blob", named(0, type_metatype::TYPE_VOID, "void"));
+        assert!(declarations(&print).is_empty());
+    }
+
+    /// A name the prelude defines as a macro is refused, whatever its types.
+    #[test]
+    fn a_data_import_named_like_a_prelude_macro_is_refused() {
+        let mut print = PrintC::new();
+        print.note_import_address("NULL", named(4, type_metatype::TYPE_INT, "int"));
+        let refused = print.import_data_declarations(RealTypeCtx::OFF, || ["NULL".to_string()].into()).unwrap_err();
+        assert!(refused.contains("`NULL`") && refused.contains("macro of the recompile prelude"), "{refused}");
+    }
+}
