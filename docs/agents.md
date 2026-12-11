@@ -25,6 +25,8 @@ has an owning chapter with an `Anchors:` block. [Phase specification](spec/00-ov
 
 `kuna-sleigh` and `kuna-slacomp` read and compile processor specs.
 `kuna-console` builds `decomp_dbg` and `kuna-harness` builds `decomp_test_dbg`.
+`kuna-verify` is a dev-only check that runs a function's final IR and its machine
+code from the same states and compares them. [Differential check](features/diffverify/README.md)
 Non-native engines live under `decompiler/managed/`. The Ghidra and web front-ends
 live under `integrations/`. [Managed engines](../decompiler/managed/README.md)
 
@@ -118,5 +120,5 @@ Use the guide for the part you are changing.
 - **Native engine** · [Phases](phases.md) · [Modes](modes.md) · [Options](options.md) · [Default decisions](option-surface-study.md) · [Language recovery](multilang.md) · [Analysis tier](missing-ghidra-analyses.md)
 - **JVM engine** · [Usage](jvm.md) · [Options](options-jvm.md) · [Benchmarks](jvm-benchmark.md)
 - **Front-ends and processors** · [CLI](cli.md) · [Ghidra](ghidra-integration.md) · [Browser](web-integration.md) · [SLEIGH specs](sleigh-specs.md)
-- **Development tools** · [Improvement pipeline](improvement-pipeline.md) · [RE pipeline](re-pipeline.md) · [DecBench](decbench-loop.md) · [Observatory](observatory.md) · [Pre-PR checks](prepr.md)
+- **Development tools** · [Improvement pipeline](improvement-pipeline.md) · [RE pipeline](re-pipeline.md) · [DecBench](decbench-loop.md) · [Observatory](observatory.md) · [Pre-PR checks](prepr.md) · [Differential check](features/diffverify/README.md)
 - **Build and release** · [Dev container](devcontainer.md) · [Nightly CI](nightly.md) · [Release process](release.md)
