@@ -74,7 +74,12 @@ becomes a second release and return.
 store after the join prints as `?:`, also when one arm is computed, and an
 if/else whose arms each store 1 or 0 keeps its `if`. Under `option iteregion on`
 the first prints as an `if` without an `else`, the stores fold into a
-conditional and the computed arm keeps its `if`.
+conditional and the computed arm keeps its `if` (`option iteexpr off` too).
+
+`kuna-iteexpr-samevar.xml` checks option `iteexpr` (default `on`) on clang 14
+-O2 x86-64: an if/else that assigns one variable a load, a sign-extended load,
+a byte or `-1` prints as one `?:`, also when one arm builds the value in `al`
+and the other in `bl`. Under `option iteexpr off` each keeps its if/else.
 
 `kuna-storesink.xml` checks option `storesink` (default `on`) on Thumb-2 in
 the shape gcc -O2 gives an `if`/`else` that stores a computed value in each

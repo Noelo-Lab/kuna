@@ -2473,7 +2473,8 @@ mod tests {
         // and kuna-tailform-claimed / a tail holding a dropped loop guard is rewritten like any other
         // and kuna-looptest-split / a loop guard folded into a short-circuit condition drops
         // and kuna-exitjoin / a loop's exits keep one return block, so the loop prints its test
-        assert_eq!(count, 1104, "corpus file count drifted");
+        // and kuna-iteexpr-samevar / computed-arm if/else assigning one variable in two registers prints as ?:
+        assert_eq!(count, 1105, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

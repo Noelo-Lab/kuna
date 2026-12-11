@@ -151,7 +151,7 @@ const AGGRESSIVE_OVERRIDES: &[(&str, &str)] = &[
     // Shipped OFF because the decbench O2 sample moved aggregate GED by +60 (it is
     // -163 and +56 GED-perfect at O0); preset membership delivers it to the page.
     ("rettriangle", "on"),
-    ("iteexpr", "on"), // angr-style ?: recovery over computed-expression arms (readability)
+    ("iteexpr", "on"), // the shipped default; kept so the preset owns it
     // Recover the scalar loop for readability. Kept in aggressive mode because
     // this hides the compiler's vector stride and duplicated loop body.
     ("devectorize", "on"),
