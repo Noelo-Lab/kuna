@@ -729,7 +729,17 @@ kuna_options! { self, p1;
         self.call_mechanism_mode = mode;
         Ok(msg)
     },
-    "voidtailreturn" => on_off!(voidtailreturn, "void tail-return elision"),
+    "voidtailreturn" => {
+        let (tail, brk, word) = match p1 {
+            "off" => (false, false, "off"),
+            "on" => (true, false, "on"),
+            "break" | "" => (true, true, "break"),
+            _ => return Err(KunaError::parse("voidtailreturn takes on, off or break")),
+        };
+        self.voidtailreturn = tail;
+        self.voidtailbreak = brk;
+        Ok(format!("void tail-return elision turned {word}"))
+    },
     "switchmerge" => on_off!(switchmerge, "nested-switch merge and default-hole folding"),
     "looptest" => {
         let (mode, msg) = crate::p8_structure::kuna_looptest::parse_loop_test(p1)?;

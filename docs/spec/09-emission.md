@@ -896,6 +896,28 @@ but a bare `return;`, is not in a fall-through chain and carries no label.
 Leaving such a switch is returning, so the program is unchanged; with
 `option voidtailreturn off` the arm stays.
 
+The same holds for a loop a void function ends with, under `voidtailreturn
+break`, the default. A loop that leaves through its body for the end of the
+function, `while (n) { ...; if (!refill(f)) break; ... }`, has that exit printed
+as `return;` once the epilogue is copied to it: gcc emits a copy per path at -O2,
+and `ActionReturnSplit` copies a shared one for every jump into it, a loop's
+`break` included. `decompiler/crates/kuna-decomp/src/p9_emit/kuna_voidtailloop.rs (break_leaves)`
+picks the leaves whose last printed op is a bare RETURN of a void function and
+whose innermost loop or switch is a loop, and
+`printc.rs (PrintC::emit_statement)` prints their RETURN as `break;`. From that
+loop up to the body each enclosing construct must end where its child does: the
+child is the last statement of a list (followed at most by leaves that carry no
+label and print nothing but the elided trailing `return;`), or an arm of an
+`if`; any other construct (a loop, a switch, a goto block) leaves the return as
+it is. `break` jumps to the end of the loop statement, from which nothing prints
+before the end of the body, so it returns on exactly the paths the `return;`
+did and nothing else changes. A `do` loop (unless `looptest` prints it
+top-tested) and a `while( true )` loop with two or more such returns keep them:
+on the decbench corpus their exit tests are mostly the source's own loop
+condition, or the source returned from a `for (;;)` it leaves in several places,
+and printing `break` there moved no function to an exact match. `on` keeps every
+`return;`. C output only.
+
 **Return-split leaves (`option tailform`).** The P8 `tailform` pass (§8.3)
 flags a structured leaf `F_RET_SKIP` or `F_RET_ONLY`.
 `printc.rs (PrintC::emit_block_copy)` prints an `F_RET_ONLY` leaf as the single
