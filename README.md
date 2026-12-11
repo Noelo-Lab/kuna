@@ -8,86 +8,76 @@
 </p>
 
 Kuna is an agent-optimized decompiler built to explore the scientific limits of agentic development and use.
-The [Noelo Lab](https://noelo.org) at the University of Georgia leads the project.
-Kuna is written in Rust. It was originally based on [Ghidra](https://github.com/nationalsecurityagency/ghidra) and has since diverged in several features and [design choices](#design).
-It builds on decades of [traditional decompiler research](https://docs.google.com/spreadsheets/d/13QUqON6cwNADk-2E1hwiKxXeCd0ESXUmkA9_dweCESM/edit?usp=sharing) and aims to advance the field.
+It is led by the [Noelo Lab](https://noelo.org) at the University of Georgia.
+Kuna is written in Rust and was originally based on [Ghidra](https://github.com/nationalsecurityagency/ghidra) but has since diverged in multiple features and [designs](#design).
+It is built on decades of [traditional decompiler research](https://docs.google.com/spreadsheets/d/13QUqON6cwNADk-2E1hwiKxXeCd0ESXUmkA9_dweCESM/edit?usp=sharing) and aims to improve the field.
 
-People use Kuna to understand programs, and companies use it to secure software at scale. Its GitHub releases have been downloaded tens of thousands of times.
-Kuna holds the top 🏆 position among modern decompilers for perfect C recovery on [DecBench](https://decbench.com).
-It can decompile a 19 MB binary in [under three minutes](https://github.com/Noelo-Lab/kuna/issues/510#issuecomment-5645307854).
+Kuna is used by [thousands](https://img.shields.io/github/downloads/Noelo-Lab/kuna/total) of people monthly to understand programs and by various companies to secure software at scale.
+It is highly performant, holding the top 🏆 position on [DecBench](https://decbench.com) against modern decompilers for perfect C recovery.
+It is also fast, decompiling a 19MB binary in under [3 minutes](https://github.com/Noelo-Lab/kuna/issues/510#issuecomment-5645307854).
 These wins are only possible thanks to our growing contributors and [sponsors](#acknowledgement) who keep Kuna improving.
 
-In October 2026, Noelo Lab reported about 2,000 monthly users of Kuna's browser demo. Read more about the project's approach, goals, and adoption in the [October update](https://noelo.org/blog/kuna-pipeline/).
+Learn more about the approach, goals, and why you should care in this [post](https://noelo.org/blog/kuna-pipeline/).
 
-**Questions? Join our Discord.**
+**Questions? Join our Discord**:
 
 [![Discord](https://img.shields.io/discord/1542982153912975470?label=Discord&logo=discord&logoColor=white&color=5865F2&style=flat)](https://discord.gg/vAQ8BKUPXv)
 [![Featured on Made with REA](https://madewithrea.com/badges/featured.svg)](https://madewithrea.com/builds/kuna-agent-first-rust-decompiler-ported-from-ghidra)
 [![Total GitHub release downloads](https://img.shields.io/github/downloads/Noelo-Lab/kuna/total?label=release%20downloads)](https://github.com/Noelo-Lab/kuna/releases)
 
 ## Install & Usage
-
 Kuna is distributed as a single Rust binary and is supported on Linux, macOS, and Windows.
-Use the [CLI](#cli) with an agent, or run Kuna in a [web browser](#web-browser) or the [Ghidra GUI](#ghidra-gui).
+The recommended usage of Kuna is the [CLI](#cli) as an agent tool, but it can also be used in the [web browser](#web-browser-usage) or in the [Ghidra GUI](#ghidra-gui-usage).
 
 ### CLI
-
-**Linux and macOS** (x86-64 and ARM64)
-
+**Linux and macOS**:
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Noelo-Lab/kuna/main/scripts/install.sh | bash
 ```
 
-**Windows** (PowerShell on x64 or Windows 11 on ARM with x64 emulation)
-
-```powershell
-irm https://raw.githubusercontent.com/Noelo-Lab/kuna/main/scripts/install.ps1 | iex
-```
-
-Rerun the installer to update Kuna, or download the binary from [GitHub Releases](https://github.com/Noelo-Lab/kuna/releases).
-On Linux and macOS, add `~/.local/bin` to your `PATH` if needed, or run `~/.local/bin/kuna --version` to check the install.
-On Windows, the installer adds the install directory to your user `Path`.
-
-After installing Kuna, you or your agent can run these commands.
+On Windows, it can be downloaded from the [release](https://github.com/Noelo-Lab/kuna/releases) page.
+After installation, you or your agent can utilize it like so:
 
 ```bash
 kuna decompile ./stripped.bin 0x401040 --addr
-# Decompile an entire binary and write .c, .h, and .asm files.
+# decompiles a full binary, returning .c, .h, and .asm files
 kuna decompile-project ./a.out
-# Set a decompiler option.
+# flip a feature internal to the decompiler (useful for LLMs)
 kuna decompile ./a.out main --option compareform canonical
-# Install the official Kuna skill for agents.
+# for agents: install the official kuna skill
 kuna install-skill
 ```
 
-Kuna uses a CLI for agent integration because we found MCP slower and less efficient for this workflow.
-Use `decompile-project` to generate the source once and give it to your agent to analyze.
+Note: Kuna intentionally does not contain an MCP implementation, which we found to be categorically slower and more inefficient than a CLI.
+The intended use of Kuna is to provide an agent with one-time source that can be generated using the `decompile-project` feature.
 
 ### Web Browser
-
-Kuna runs locally in your browser through WebAssembly, so your binary stays on your machine.
+Since Kuna is written in Rust, you can also use it in the web browser through WebAssembly.
+This will do all of the work on your machine, which means the binary remains private in your browser.
 
 Visit [decompile.run](https://decompile.run) to use it.
 
+
 ### Ghidra GUI
+Since Kuna was originally a Ghidra port, the output format has remained largely compatible with Ghidra's GUI.
+You can use the Kuna core as the Ghidra decompiler inside of the traditional Ghidra GUI.
+You can either build the extension (`./integrations/ghidra`) or download the extension for the latest release.
 
-Kuna's output format remains largely compatible with Ghidra's GUI, where Kuna can serve as the decompiler backend.
-The extension works on every platform Kuna supports. Build it from [`integrations/ghidra/`](integrations/ghidra/) or install a prebuilt copy.
-
-1. Download the [`KunaDecompiler` extension ZIP](https://github.com/Noelo-Lab/kuna/releases/download/v1.157/kuna-v1.157-KunaDecompiler-ghidra_12.1.2.zip) for Ghidra 12.1.2.
-2. In Ghidra, go to **File → Install Extensions…**, click **+**, select the ZIP, and restart.
-3. Go to **File → Configure → Miscellaneous** and enable `KunaDecompilerPlugin`.
+The extension will work on all platforms Kuna is supported on.
+To install and activate Kuna in Ghidra, do the following:
+1. Download it from the [releases](https://github.com/Noelo-Lab/kuna/releases/download/v1.157/kuna-v1.157-KunaDecompiler-ghidra_12.1.2.zip), named `kuna-version-KunaDecompiler-ghidra....zip`.
+2. In Ghidra: File → Install Extensions… → + → select the zip → restart.
+3. In Ghidra: File → Configure → Miscellaneous → check KunaDecompilerPlugin.
 
 Now, when you decompile, you should see `/* Kuna v{version} */` in the decompilation.
 
 ![](./assets/kuna_ghidra.png)
 
-Support for native Ghidra features is still in progress. Please report any issues you encounter.
-To switch back to Ghidra's decompiler, disable the plugin under **File → Configure**.
+All native Ghidra features are not yet supported, so please report them when you find issues.
+To disable the Kuna backend, simply disable the plugin in `File -> Configure`.
 
 ### Ghidra Headless Usage
-
-To use Kuna as the decompiler backend for headless Ghidra through PyGhidra or REA, replace the native decompiler binary directly.
+To use Kuna as the decompiler backend for headless Ghidra (PyGhidra, REA), swap the native decompiler binary directly.
 
 1. Locate the stock Ghidra decompiler binary and back it up:
    ```bash
@@ -99,33 +89,32 @@ To use Kuna as the decompiler backend for headless Ghidra through PyGhidra or RE
    cp /path/to/KunaDecompiler/os/linux_x86_64/kuna_ghidra decompile
    chmod +x decompile
    ```
-3. Decompile a function and look for the `/* Kuna v<version> */` marker to verify the swap.
+3. Verify the swap: decompile a function and check for the `/* Kuna v<version> */` marker in the output.
 
 ## Project Goals
 
 LLM agents, like [Codex](https://chatgpt.com/codex/), have fundamentally changed how we reverse engineer and ultimately secure binaries.
-LLM agents increasingly use decompilers directly, and humans read the agents' logs.
+Instead of humans looking directly at decompilers, LLMs are increasingly the ones using them, and humans instead read the agents' logs.
 As such, it feels natural that decompilers should become oriented and optimized around agents.
 Additionally, we can use those agents to automatically refine the tool they depend on.
 
-Although agents should write most of the code in this project, people still help decide what to build and how to design it.
-The project's approach to pipeline and feature design draws on other successful decompilers.
+Although agents should write most of the code in this project, insight into what should be written and how it should be designed is still needed at times.
+This project takes two main stances on pipeline design and feature design based on other decompilers that have shown success.
 
-The project has three goals.
+In total, this project aims for the following goals:
 
-1. **Autonomous refinement** requires us to design datasets, prompts, and tools for LLMs to continue to improve the decompiler while we are sleeping. This improvement should be grounded in scientific evidence and, where possible, measurable results. Currently, [DecBench](https://decbench.com/) provides data and metrics for that work.
-2. An **agent-first design** prioritizes the quality of the decompilation text over other (normally important) aspects of decompilers, like GUIs or visualization tools. We balance features with speed because decompilation can become a bottleneck on large binaries. Additionally, we will explore optimal ways to give LLMs access to the decompiler.
-3. **Tunable features** let users and agents turn options on and off or configure them for different tasks. For example, reverse engineers may want high-level code for one task and low-level detail for another.
+1. **Autonomous refinement**: we must design datasets, prompts, and tools for LLMs to continue to improve the decompiler while we are sleeping. This improvement should be based on science and, ideally, solid metrics. Currently, [DecBench](https://decbench.com/) serves to facilitate the data and metrics needed for refinement.
+2. **Agent-first**: we must prioritize the quality of the decompilation text over other (normally important) aspects of decompilers, like GUIs or visualization tools. This also means we should strike a balance between features and speed, since the bottleneck on big binaries will be the decompiler. Additionally, we will explore optimal ways to give LLMs access to the decompiler.
+3. **Tunable**: when we instruct our LLMs to develop new features, either through human involvement or automation, we should make these features toggleable and configurable for different contexts. As an example, reversers may want high-level code, while pwners want low-level code. This discrepancy means users have different goals of decompilation, and our feature implementation style should match that.
 
 ## Design
 
-Two principles guide the decompiler's design.
+On the engineering side, the decompiler design aims to align with two other aspects:
 
-1. A **phase-based design** defines clear responsibilities so LLMs can locate the relevant code when making changes. This also makes it easier to debug and improve.
-2. A **natural language specification** describes important decompiler features and algorithms (`./docs/spec`). It follows the stage-based model so readers can review the design phase by phase.
+1. **Phase-based**: each phase of the decompiler should be well defined to give LLMs a better chance at finding features and code when they need to make changes. This also makes it easier to debug and improve.
+2. **Natural language spec**: every impactful feature and algorithm should be described, at least in part, in the natural language specification of the decompiler (`./docs/spec`). This is closely aligned with the stage-based model and should provide a way for humans to audit high-level ideas in the decompiler.
 
-The phase model and its options are documented in these files.
-
+The phases are described in the following files:
 - `docs/phases.md` — the stage model at a glance (the runtime registry is queryable via the `stage list/map/catalog` console commands).
 - `docs/options.md` — the tiered option catalog (transforms = the LLM control surface,
   with a generated symptom index)
@@ -136,7 +125,6 @@ The majority of code analysis and creation is expected to be done with frontier 
 The agent-facing guidance lives in [`AGENTS.md`](AGENTS.md) (a symlink to `docs/agents.md`), which holds the enforced rules for contributing features and a doc map to everything else.
 
 ### Building from Source
-
 You only need a **Rust toolchain** (`cargo`).
 
 ```bash
@@ -151,11 +139,10 @@ cd decompiler && cargo build --release -p kuna-cli --features embed-specs
 Everything lands in `decompiler/target/release/`. For development, work in the Cargo workspace
 directly: `cd decompiler && cargo build` / `cargo test --workspace`.
 
-### Tests
-
+### Test
 ```bash
 make test        # the 675/675 decompiler regression parity (tests/datatests/ vs docs/baseline.json)
-make test-stages  # the kuna-owned issue testcases (tests/stages/ vs docs/baseline-stages.json)
+make test-stages # the kuna-owned issue testcases (tests/stages/ vs docs/baseline-stages.json)
 make test-jvm    # the JVM engine's Vineflower-derived corpus (decompiler/managed/kuna-jvm/corpus/: every case matches)
 make rust-test   # the full cargo workspace suite (ported unit tests, golden differential
                  # vectors, SLEIGH-compiler .sla content-parity, docs/options.md freshness, ...)
@@ -167,11 +154,10 @@ make check-spec  # docs/spec/ honesty: anchors and inline code paths resolve, an
 corpus.
 
 ## Acknowledgement
-
 Kuna is only possible through the support it receives from the community and sponsors.
-We are especially grateful for the support of the [Air Force Research Laboratory](https://www.afrl.af.mil/) (VRFP, SA10032026051342),
+We are especially grateful for the generous sponsorship from the [Air Force Research Lab](https://www.afrl.af.mil/) (VRFP, SA10032026051342),
 [Metalware](https://www.metalware.com/) (VRFP), and the Department of Defense.
 
 ---
 
-Contact lead maintainer [Zion Basque](https://www.zionbasque.com/) at [zionbasque@uga.edu](mailto:zionbasque@uga.edu).
+Need to get in touch? Contact the lead maintainer [Zion Basque](https://zionbasque) through email: zionbasque@uga.edu.
