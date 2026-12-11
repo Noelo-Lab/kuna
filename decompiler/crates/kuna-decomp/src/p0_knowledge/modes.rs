@@ -446,8 +446,9 @@ mod tests {
             );
         }
         // Every aggressive override turns its option on; `aif` takes its aligned
-        // cursor, `returndup` its shipped `auto` and `ppc32picimports` its `abi` proof.
-        let valued = [("aif", "strict"), ("returndup", "auto"), ("ppc32picimports", "abi")];
+        // cursor, `returndup` its shipped `auto`, `ppc32picimports` its `abi` proof
+        // and `voidtailreturn` its shipped `break`.
+        let valued = [("aif", "strict"), ("returndup", "auto"), ("ppc32picimports", "abi"), ("voidtailreturn", "break")];
         for pair in valued {
             assert!(agg.contains(&pair), "aggressive must set `{} {}`", pair.0, pair.1);
         }
