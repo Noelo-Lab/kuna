@@ -1,0 +1,62 @@
+<decompilertest>
+<!-- P8 structuring, option boolbranch (default tree). Two hand-assembled Thumb
+     functions in the layout gcc -O2 gives a returned short circuit whose
+     operands are calls, one return per path:
+
+       int both_calls(int x) { return ready(x) && valid(x); }
+         0x10000: push {r4,lr}; mov r4,r0; bl ready; cbnz r0,1f; movs r0,#0;
+                  pop {r4,pc}; 1: mov r0,r4; bl valid; cbz r0,2f; movs r0,#1;
+                  pop {r4,pc}; 2: movs r0,#0; pop {r4,pc}
+       int std3(int *a) { ready((int)a); return !a[0] && !a[1] && !a[2]; }
+         0x10020: push {r4,lr}; mov r4,r0; bl ready; ldr r3,[r4]; cbnz r3,1f;
+                  ldr r3,[r4,#4]; cbnz r3,2f; ldr r3,[r4,#8]; cbnz r3,3f;
+                  movs r0,#1; pop {r4,pc}; 1: 2: 3: movs r0,#0; pop {r4,pc}
+         0x10050: ready: bx lr     0x10054: valid: bx lr
+
+     Under return each keeps its guards: both_calls prints two, std3 a call
+     statement, a guard and a guarded `return 1`. Under tree, the default,
+     each prints one return of the `&&` of its tests in the order the binary
+     evaluates them, std3 after its call statement. -->
+<binaryimage arch="ARM:LE:32:v8:default">
+<bytechunk space="ram" offset="0x10000" readonly="true">10b5044600f024f808b9002010bd204600f020f808b1012010bd002010bd000010b5044600f014f823682bb963682bb9a3682bb9012010bd002010bd002010bd002010bd000000000000000000000000704700007047</bytechunk>
+</binaryimage>
+<script>
+<com>option truthycond on</com>
+<com>set context TMode 1 [ram,0x10000] [ram,0x10057]</com>
+<com>map function r0x10000 both_calls</com>
+<com>map function r0x10020 std3</com>
+<com>map function r0x10050 ready</com>
+<com>map function r0x10054 valid</com>
+<com>parse line extern int both_calls(int x);</com>
+<com>parse line extern int std3(int *a);</com>
+<com>parse line extern int ready(int x);</com>
+<com>parse line extern int valid(int x);</com>
+<com>lo fu both_calls</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu std3</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option boolbranch return</com>
+<com>lo fu both_calls</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu std3</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option boolbranch tree</com>
+<com>lo fu both_calls</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu std3</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="BOOLRETTREE-THUMB #1: return keeps both_calls' first guard" min="1" max="1">^  if \(!ready\(x\)\)$</stringmatch>
+<stringmatch name="BOOLRETTREE-THUMB #2: return keeps std3's guarded return 1" min="1" max="1">^  if \(\(!a\[1\]\) &amp;&amp; \(!a\[2\]\)\)$</stringmatch>
+<stringmatch name="BOOLRETTREE-THUMB #3: return keeps the guarded constant returns" min="4" max="4">^    return [01];$</stringmatch>
+<stringmatch name="BOOLRETTREE-THUMB #4: tree and the default return both calls' conjunction" min="2" max="2">^  return \(\(ready\(x\)\) &amp;&amp; \(valid\(x\)\)\);$</stringmatch>
+<stringmatch name="BOOLRETTREE-THUMB #5: tree and the default return std3's tests in order" min="2" max="2">^  return \(\(\(!\*a\) &amp;&amp; \(!a\[1\]\)\) &amp;&amp; \(!a\[2\]\)\);$</stringmatch>
+<stringmatch name="BOOLRETTREE-THUMB #6: std3's call stays a statement" min="3" max="3">^  ready\(\(int4\)a\);$</stringmatch>
+</decompilertest>

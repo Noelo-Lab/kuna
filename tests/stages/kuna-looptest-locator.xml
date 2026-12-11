@@ -1,0 +1,57 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    looptest, a C library locator call in front of the loop: gcc hoists
+    __ctype_b_loc() (declared const) out of a guarded loop and calls it
+    between the guard and the loop.
+
+    Issue: kuna-looptest-locator (decbench O2 corpus: __ctype_b_loc,
+    __ctype_tolower_loc and __ctype_toupper_loc calls were the most common
+    statement that kept a guard).  Stage P8 (goto-quality), P0 assertion
+    option looptest binary|proven|assume.
+
+    The guard is dropped only when the statements between it and the loop
+    are pure.  __ctype_b_loc, __ctype_tolower_loc, __ctype_toupper_loc and
+    __errno_location return the same valid thread-local address on every
+    call and change nothing, so calling one on the path the guard skipped,
+    or reading through its result, computes nothing the program can see.
+
+    gcc 11 -O2 -fno-tree-vectorize (stub __ctype_b_loc at 0x100000):
+      count_alpha  for (long i = 0; i < n; i++) if (isalpha(s[i])) c++;
+      clear_upper  for (; *s; s++) if (isupper(*s)) *s = '_';
+    Pass 1 (default proven): both print while (...) without the guard, the
+    locator call first.  Pass 2 (option looptest binary): the guards and the
+    do-while loops print as the binary has them.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+b800231000c3662e0f1f8400000000004885f67e4b554889f5534889fb4883ec08e8daffffff4889df488d342b4531c0488b100f1f4400000fb6070fb70442662500046683f8014983d8ff4883c7014839fe75e44883c4084c89c05b5dc3669031c0c366662e0f1f840000000000669055534883ec080fb61f84db74254889fde87bffffff0f1f00488b10f6445a01017404c645005f0fb65d014883c50184db75e64883c4085b5dc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="__ctype_b_loc"/>
+<symbol space="ram" offset="0x100010" name="count_alpha"/>
+<symbol space="ram" offset="0x100070" name="clear_upper"/>
+</binaryimage>
+<script>
+  <com>parse line extern uint2 **__ctype_b_loc(void);</com>
+  <com>parse line extern int8 count_alpha(uint1 *s,int8 n);</com>
+  <com>parse line extern void clear_upper(uint1 *s);</com>
+  <com>lo fu count_alpha</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu clear_upper</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option looptest binary</com>
+  <com>lo fu count_alpha</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu clear_upper</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LOOPTEST-LOCATOR #1: both loops call the locator outside any guard" min="2" max="2">^  v2 = __ctype_b_loc\(\);$</stringmatch>
+<stringmatch name="LOOPTEST-LOCATOR #2: count_alpha tests its end at the top" min="1" max="1">^  while \(v1 &gt; s\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-LOCATOR #3: clear_upper tests its character at the top" min="1" max="1">^  while \(v1\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-LOCATOR #4: under binary, the locator call stays inside the guards" min="2" max="2">^    v2 = __ctype_b_loc\(\);$</stringmatch>
+<stringmatch name="LOOPTEST-LOCATOR #5: under binary, the guards print" min="2" max="2">^  if \((1 &lt;= n|v1)\) \{$</stringmatch>
+</decompilertest>

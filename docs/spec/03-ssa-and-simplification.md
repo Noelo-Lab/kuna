@@ -4031,7 +4031,7 @@ ARM predicated code: a `moveq`/`movne` pair ahead of the re-tested branch
 `MultiPredicate` zero-slot analysis) collapses to a COPY of the other operand.
 
 (kuna) **Which 0/1 selects fold into their condition** (`option boolbranch
-fold|keep|return`, default return,
+fold|keep|return|tree`, default tree,
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_boolbranch.rs (keeps_branch)`).
 `ruleaction_7.rs (RuleConditionalMove)` (group `conditionalexe`) turns a
 two-input MULTIEQUAL whose inputs are both boolean, under a CBRANCH root whose
@@ -4079,7 +4079,8 @@ source wrote `return c ? 1 : 0;` or kept a flag the new output also shows
 `return` is `keep` at this rule; it adds one re-spelling on the final tree,
 for a function whose whole body is a guard on a short-circuit condition that
 returns 1 or 0, which this rule cannot fold under any value (§8, *boolbranch
-return*).
+return*). `tree` is `keep` at this rule too; it also re-spells the 0/1 return
+tails of optimized functions (§8, *boolbranch tree*).
 
 **Conditional constants.** `decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs
 (ActionConditionalConst)` (mainloop tail, wrapper over
