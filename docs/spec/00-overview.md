@@ -1929,7 +1929,12 @@ the document names. `build_header` passes the type block through
 definition only when a prototype, a body, an exported variable row or a field of
 another kept definition names it. The test reads names and never needs a body,
 so it also holds for streamed records, whose `code` is already `None` by the
-time the header is built.
+time the header is built. It reads the document once: every result's text and
+every kept definition's members are split into identifiers and looked up among
+the minted names, so its cost follows the text rather than the text times the
+number of minted names, which no longer has a cap. The sweep's own scan for
+results naming a superseded structure hashes those names once in the same way
+(`project.rs (TypeNames)`).
 
 (kuna) **The worker pool.** The per-function loop is ~96% of a whole-binary run's
 wall clock, and the engine is structurally single-threaded: a `Funcdata` holds
@@ -2944,6 +2949,46 @@ there, so `kuna decompile --json` of an entry stays byte-identical to its
 `--define-function` at the address registers an entry there before the
 question is asked, which is how a caller says the fragment is meant.
 
+(kuna #2122) The inventory is the one the decompiling load holds, and a load
+that skips discovery for latency holds fewer entries than `kuna functions`
+lists. The text `decompile` leaves out the non-x86-64 discovery bundle, and an
+address selection turns `fast_funcdisc` off (unless `calleereginputs custom` or
+`usercall` is named on an image it can act on), which in `--mode fast` drops the
+discovery walk entirely. The entry in front then reached over functions that
+load never found, so a function `kuna functions` lists was called interior to
+the one before it, at an offset equal to that one's size. The owner is kept only
+while its own flow may reach the selection
+(`decompiler/crates/kuna-console/src/engine/kuna_interiorflow.rs (ConsoleProgram::selection_owners)`,
+used by both `function containing` and `selections`). The flow runs from the
+owner's entry through jumps and fall-throughs, with calls returning. A jump to
+another entry ends the path. An x86 jump through a table at a fixed address
+reaches every table word that names code, and the table's own bytes count as
+reached. A jump through one fixed word that names no code (an import slot) ends
+the path. A word an instruction loads from code within 4 KiB after itself (an
+ARM literal pool, read as a fixed memory operand or a `LOAD` of a constant
+address) counts as reached. Code the unwinder enters through a table, and a
+block the owner only calls into, is reached by no jump, so the owner is also
+kept while the image states a body for it that holds the selection: a sized
+function symbol (`Architecture::func_sizes`), or the single-function
+`.eh_frame` FDE, `.pdata` record or Go `pclntab` extent that starts at the
+entry (`Architecture::kuna_function_bodies`). An owner the image states no
+body for is kept whenever the image carries landing-pad tables
+(`.gcc_except_table`, `.ARM.extab`, `__gcc_except_tab`), since a pad may sit
+anywhere in its extent. On a 4-byte address space it is kept too when its flow
+stores to `fs:[0]`, or when a call in its first 0x40
+bytes reaches a helper whose straight-line start does (`__SEH_prolog4`,
+`__EH_prolog3`): the function installs an i386 exception frame, whose handlers
+may sit anywhere in its extent. When none of this holds and every instruction
+reached ends at or before the selection, the owner is dropped and no note is
+printed. Another computed jump, bytes that do not decode, or more than 8,192
+instructions keep the owner, so the check only removes notes and never names a
+different function. An x64 filter or catch funclet is a function of its own:
+its parent's `.pdata` record does not hold it. What remains is still a claim about
+the decompiling load. A function that load did not find and that
+the owner reaches by a jump reads as part of the owner, as that load decompiles
+it. An address that no entry of the load covers draws no note, even where `kuna
+functions` lists a function around it.
+
 (kuna) **The C the assertion plane accepts is the C it prints.** Six directives
 carry a C declaration, and every one of them goes through the console's
 C-declaration grammar (`decompiler/crates/kuna-console/src/grammar.rs (CParse)`),
@@ -3016,6 +3061,46 @@ constant (`enum Op { NOP, ADD, SUB, LAST = 2 }`); the enum's value map names a
 value once, so the first enumerator keeps it and the later alias is not
 recorded. Only the C grammar interns an enum at a default width; DWARF and the
 Ghidra wire give theirs explicitly and are unaffected.
+
+(kuna) **A struct with bitfields is laid out as GCC and Clang lay it out.**
+Upstream's `assignContiguousBitfields` gives each run of bitfields ceil(bits / 8)
+bytes at the first one's type alignment and starts the next member after them,
+so `struct { char a; int b : 3; int c; }` was 12 bytes with `b` at byte 4 and
+`c` at 8, where GCC and Clang put `b` in the byte after `a` and `c` at 4 in 8
+bytes. On a little-endian target whose compiler is not MSVC the grammar lays a
+struct with bitfields out by the rules the two share
+(`decompiler/crates/kuna-console/src/grammar/kuna_bitfieldlayout.rs`): a
+bitfield takes the next free bit unless from there it would span more units of
+its type's alignment than its type has, and then starts at the next such unit;
+an unnamed bitfield (`int : 3`) pads, and a zero-width one (`int : 0`) moves the
+next member to its type's alignment; a named bitfield raises the record's
+alignment to its type's, and on ARM's AAPCS an unnamed one does too; any other
+member starts at the next byte at its alignment. A run of named bitfields with no
+bits between them shares one container over its bytes, at most 8, as upstream's
+run does, so a struct upstream already laid out right keeps the same bitfields.
+The convention is the architecture's
+(`decompiler/crates/kuna-decomp/src/infra/architecture.rs (bitfield_convention)`):
+MSVC for a cspec's `<use_MS_convention>` or a Windows compiler id; on 32-bit
+ARM the old APCS for an `:apcs` compiler id or an Apple image, else AAPCS; on
+64-bit ARM System V for an Apple image (Mach-O, which `load file` records as
+`image_apple` and then decides again) or the `AppleSilicon` language, else
+AAPCS; System V otherwise. gcc 12 and clang 14 agree on each, and clang's
+arm64-apple-macos and arm64-apple-ios lay bitfields out as x86-64 does. 2,160 generated records (mixed widths, unnamed and
+zero-width bitfields of every integer width, `_Bool` and an enum, arrays, nested
+records and unions) match gcc and clang on x86-64, i386 and AArch64, and their
+layouts on MIPS, RISC-V and 32-bit ARM equal those; 160 of them are the unit
+test's corpus. An MSVC, APCS or big-endian target keeps upstream's layout (MSVC
+gives each bitfield type its own unit, APCS does not align a bitfield by its
+type, and the MIPS datatest's declaration is written for upstream's big-endian
+order) and refuses an unnamed or zero-width bitfield, which upstream has no
+reading of. On every target a bitfield must have an
+integer, `_Bool` or enum type and a width no wider than that type and at most
+64, and only an unnamed one may have width 0, as C requires; upstream read
+`int z : 0` as a whole `int`. A union holds a bitfield as a member of its full
+type, so one GCC and Clang store in fewer bytes than its type (`long long b : 3`
+is 4 bytes on i386) is refused, and so is an unnamed bitfield in a union. In a
+record, `enum E : 3` is an unnamed bitfield of `enum E`, not a C23 underlying
+type.
 
 (kuna) **A tag survives being declared.** `findByName` is also how the lexer
 classifies every other identifier, so the moment `struct JSValue { … };` interns
@@ -3134,7 +3219,8 @@ codes as bare integers, and stating each prototype and enum as its own
 `--assert` does not scale to a header. `--types <file.h|dir>` reads a header and
 states its declarations on the same plane. `kuna_cheader::load_types` cuts the
 text into top-level declarations: it blanks comments, skips `#` lines (a
-`# <line> "<file>"` marker re-anchors the position it reports), ends a
+`# <line> "<file>"` marker re-anchors the position it reports, and a
+`#pragma pack` line is followed, below), ends a
 declaration at a `;` outside braces and parentheses, drops a function body, and
 looks through an `extern "C" {` wrapper. Each declaration becomes one
 directive. One that starts with `typedef` is a `typedef` directive. One whose
@@ -3181,7 +3267,11 @@ names one; then each header is piped through `<cc> -E` and the output is what
 is cut.
 
 A decoration that sets a record's layout is kept for the grammar: the `aligned`
-and `packed` entries of an `__attribute__` (the others are removed),
+and `packed` entries of an `__attribute__` (the others are removed, except
+those that change a size or a layout the grammar does not model, `mode`,
+`vector_size`, `ext_vector_type`, `ms_struct`, `gcc_struct` and
+`randomize_layout`, which are kept so the grammar refuses the declaration by
+name instead of reading it at the wrong size),
 `_Alignas`, and `__declspec(align(N))` spelled as `aligned(N)`, moved after the
 keyword when it comes before `struct` or `union`, where MSVC reads it as the
 record's (`kuna_cheader.rs (undecorated)`). An alignment written as an integer
@@ -3219,9 +3309,67 @@ alignment, it contributes zero bytes to `sizeof`, and the completed struct is
 marked `variable_length` with a one-element trailing array field so offset
 lookups resolve the member name. A flexible array that is not the last member,
 sits in a union, has a bitfield width (`int a[] : 3`), has an incomplete or
-`void` element type, or stands alone outside a struct is refused.
-`#pragma pack` is a `#` line, which the cut does not read: a record under
-it keeps its natural layout.
+`void` element type, or stands alone outside a struct is refused. GNU's
+zero-length array (`T data[0]`) is read as a flexible array member, which is
+how GCC and Clang lay it out as a struct's last member; elsewhere it is refused
+with the flexible array's reasons.
+
+The grammar reads MSVC's `__declspec(align(N))` where it reads `aligned(N)`; one
+just before `struct` or `union` sets the record that keyword introduces, as
+MSVC and Clang read it, and any other `__declspec` entry is refused by name. A
+`#pragma pack` reaches the grammar as C99's `_Pragma` operator at the front of
+a declaration (`_Pragma("pack(push, 1)") struct Hdr { .. };`, the one string
+literal the grammar reads): `pack(N)` and `pack(push, N)` for N of 1, 2, 4, 8
+or 16, and `pack()` or `pack(0)` for none. Every record the declaration defines,
+nested ones included, is laid out with each member's alignment capped at N, as
+GCC and Clang do; the record's own stated alignment still applies on top, so
+`struct __attribute__((aligned(16)))` under `pack(2)` has its members at
+2-byte steps and is 16-aligned. A pack that caps no member leaves the record on
+the grammar's own path. One declaration has no pack stack, so `pop`, a named
+push and any other pragma are refused, as is a `_Pragma` inside the
+declaration, a record with bitfields under any pack (GCC and Clang then drop
+the padding that keeps a bitfield inside one unit of its type, even where the
+pack caps nothing: `struct { char a; int b : 30; char c; }` is 8 bytes under
+`pack(4)` or `pack(16)` and 12 without one), and a pack that
+would lower a member's stated alignment (its own `aligned`, `_Alignas` or
+`__declspec(align)`, or that of a record type it holds, an array of one
+included, whose alignment exceeds its members'): GCC and Clang lower it, MSVC
+keeps it, and the grammar does not know the target's compiler
+(`kuna_recordlayout.rs (pack_caps)`).
+
+The loader follows the header's `#pragma pack` lines and leading
+`_Pragma("pack(..)")` operators in order, with the `push`/`pop` stack and
+named entries the compilers keep, and states each declaration that defines a
+record behind a `_Pragma("pack(N)")` for the pack in effect
+(`kuna_cheader.rs (PackState)`). It keeps the stack four ways. GCC and Clang
+disagree on a few forms: GCC ignores `pop, N` and `pop, name, N` where Clang
+pops and then sets N, GCC reads `push, N, name` as `push, name, N` where Clang
+ignores it, GCC pops one entry for a `pop, name` no push gave where Clang
+ignores it, and Clang expands a macro in the pragma where GCC reads the name
+as written; both ignore a value other than 0, 1, 2, 4, 8 or 16, an argument
+that is neither a name nor an integer literal, a `pop` on an empty stack and
+any other malformed pragma. The loader keeps the object-like macros the
+headers `#define` for that, and a macro it cannot expand (a function-like one,
+or one defined under an `#if`) leaves the Clang reading open to every pack. A
+directive continued over lines ending in `\` is read as one line. And a
+header read without its preprocessor
+leaves its `#if`s unevaluated, so a pragma under an `#if`, `#ifdef` or
+`#ifndef` (other than an include guard, an `#ifndef X` or `#if !defined(X)`
+whose next directive is `#define X`) may or may not apply: Windows and macOS
+packs in a portable header usually stand under one. The stack is kept as
+each compiler reads it, each with every such pragma followed and with none of
+them. Where the four readings give one pack, the record is stated under it.
+Where they differ, it is stated behind the kuna form `_Pragma("pack(0|8)
+<reason>")`, naming the candidate packs and the pragma that split them, and
+the grammar refuses the record unless no candidate caps one of its members, in
+which case every reading gives the natural layout (`kuna_recordlayout.rs
+(pack_for_record)`). Under `--types-cpp` the preprocessor has already decided
+every `#if`, and its output keeps the `#pragma pack` lines and, with the `-dD`
+kuna adds, the `#define` lines. A `#pragma pack`
+line inside a declaration (between a record's braces) is left there as a
+`_Pragma` for the grammar to refuse, since GCC applies the pack in effect at
+the record's closing brace and Clang the one at its opening, and the stack
+moves on after the declaration.
 
 The header's directives are placed ahead of the caller's own, whatever the
 order of the flags, and program-scoped directives are applied in order, so an

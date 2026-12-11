@@ -2,9 +2,9 @@ use super::*;
 
 fn bodies(text: &str) -> Vec<(usize, Body)> {
     let mut known = BTreeMap::new();
-    split_declarations("t.h", text)
+    header_bodies("t.h", text, &mut known, &mut Macros::default())
         .into_iter()
-        .filter_map(|c| classify(&c.text, &mut known).map(|b| (c.line, b)))
+        .map(|(c, b)| (c.line, b))
         .collect()
 }
 
@@ -218,6 +218,198 @@ fn flexible_array_members_survive_header_split() {
         vec![
             (1, typedef("struct MyThing{char data[];}")),
             (2, typedef("typedef struct{int len;char data[];}Packet")),
+        ]
+    );
+}
+
+fn packed(pack: &str, decl: &str) -> Body {
+    typedef(&format!("_Pragma(\"pack({pack})\") {decl}"))
+}
+
+fn open_pack(packs: &str, reason: &str, decl: &str) -> Body {
+    typedef(&format!("_Pragma(\"pack({packs}) {reason}\") {decl}"))
+}
+
+#[test]
+fn a_record_is_stated_under_the_pragma_pack_in_effect() {
+    let got = bodies(
+        "#pragma pack(push, 1)\nstruct a { char c; int i; };\n#pragma pack(push, 4)\n#pragma pack(pop)\n\
+         typedef struct { char c; int i; } b_t;\n#pragma pack(pop)\nstruct c { char c; int i; };\n\
+         #  pragma   pack ( 2 )\nstruct d;\nint f(struct a *p);\n#pragma pack()\n\
+         _Pragma(\"pack(push, 8)\") struct e { char c; double d; };\n_Pragma(\"pack(pop)\")\nstruct g { char c; };\n\
+         #pragma pack(push, r, 2)\n#pragma pack(1)\n#pragma pack(pop, r)\nstruct h { char c; int i; };\n",
+    );
+    assert_eq!(
+        got,
+        vec![
+            (2, packed("1", "struct a{char c;int i;}")),
+            (5, packed("1", "typedef struct{char c;int i;}b_t")),
+            (7, typedef("struct c{char c;int i;}")),
+            (9, typedef("struct d")),
+            (10, prototype("f", "int f(struct a *p)")),
+            (12, packed("8", "struct e{char c;double d;}")),
+            (13, typedef("struct g{char c;}")),
+            (18, typedef("struct h{char c;int i;}")),
+        ]
+    );
+}
+
+#[test]
+fn a_pragma_pack_gcc_and_clang_ignore_changes_nothing() {
+    let got = bodies(
+        "#pragma pack(3)\nstruct a { char c; int i; };\n#pragma pack(pop)\nstruct b { char c; int i; };\n\
+         #pragma pack(show)\n#pragma pack(2)\n#pragma pack(push, 3)\nstruct c { char c; int i; };\n",
+    );
+    assert_eq!(
+        got,
+        vec![
+            (2, typedef("struct a{char c;int i;}")),
+            (4, typedef("struct b{char c;int i;}")),
+            (8, packed("2", "struct c{char c;int i;}")),
+        ]
+    );
+}
+
+#[test]
+fn a_record_where_gcc_and_clang_read_the_pack_differently_is_refused() {
+    // GCC ignores `pop, 4` and keeps 2 over [0, 1]; Clang pops to 1 over [0],
+    // then sets 4. Both reset to none, and the next pop splits them again.
+    // The last pragma read differently is the one named.
+    let got = bodies(
+        "#pragma pack(push, 1)\n#pragma pack(push, 2)\n#pragma pack(pop, 4)\nstruct a { char c; int i; };\n\
+         #pragma pack()\nstruct b { char c; int i; };\n#pragma pack(pop)\nstruct c { char c; int i; };\n\
+         typedef int word;\n#pragma pack(push, 2)\n#pragma pack(pop, nosuch)\nstruct d { char c; int i; };\n",
+    );
+    let split = "GCC and Clang read #pragma pack(pop, 4) differently";
+    assert_eq!(
+        got,
+        vec![
+            (4, open_pack("2|4", split, "struct a{char c;int i;}")),
+            (6, typedef("struct b{char c;int i;}")),
+            (8, open_pack("0|1", split, "struct c{char c;int i;}")),
+            (9, typedef("typedef int word")),
+            (12, open_pack("1|2", "GCC and Clang read #pragma pack(pop, nosuch) differently", "struct d{char c;int i;}")),
+        ]
+    );
+}
+
+#[test]
+fn a_name_and_a_value_gcc_or_clang_alone_reads_leave_the_pack_open() {
+    // GCC takes `push, 2, nm` as `push, nm, 2` and ignores `pop, nm2, 2`;
+    // Clang ignores the first and pops to nm2 before setting 2.
+    let got = bodies(
+        "#pragma pack(push, 2, nm)\nstruct a { char c; int i; };\n#pragma pack(pop)\nstruct b { char c; int i; };\n\
+         #pragma pack(push, nm2, 1)\n#pragma pack(pop, nm2, 2)\nstruct c { char c; int i; };\n#pragma pack()\n\
+         struct d { char c; int i; };\n",
+    );
+    let first = "GCC and Clang read #pragma pack(push, 2, nm) differently";
+    let second = "GCC and Clang read #pragma pack(pop, nm2, 2) differently";
+    assert_eq!(
+        got,
+        vec![
+            (2, open_pack("0|2", first, "struct a{char c;int i;}")),
+            (4, typedef("struct b{char c;int i;}")),
+            (7, open_pack("1|2", second, "struct c{char c;int i;}")),
+            (9, typedef("struct d{char c;int i;}")),
+        ]
+    );
+}
+
+#[test]
+fn a_macro_in_a_pragma_pack_leaves_the_pack_open_since_only_clang_expands_it() {
+    let got = bodies(
+        "#define PACKVAL 1\n#pragma pack(push, PACKVAL)\nstruct a { char c; int i; };\n#pragma pack(pop)\n\
+         struct b { char c; int i; };\n#define PK 0x2\n#pragma pack(PK)\nstruct c { char c; int i; };\n\
+         #pragma pack()\n#define LBL foo\n#pragma pack(push, LBL, 4)\nstruct d { char c; int i; };\n\
+         #pragma pack(pop, LBL)\nstruct e { char c; int i; };\n#undef PK\n#pragma pack(PK)\n\
+         struct f { char c; int i; };\n#define TWO \\\n  2\n#pragma pack(TWO)\nstruct g { char c; int i; };\n",
+    );
+    let macro_in = |args: &str| format!("Clang expands the macro in #pragma pack({args}) and GCC does not");
+    assert_eq!(
+        got,
+        vec![
+            (3, open_pack("0|1", &macro_in("push, PACKVAL"), "struct a{char c;int i;}")),
+            (5, typedef("struct b{char c;int i;}")),
+            (8, open_pack("0|2", &macro_in("PK"), "struct c{char c;int i;}")),
+            (12, packed("4", "struct d{char c;int i;}")),
+            (14, typedef("struct e{char c;int i;}")),
+            (17, typedef("struct f{char c;int i;}")),
+            (21, open_pack("0|2", &macro_in("TWO"), "struct g{char c;int i;}")),
+        ]
+    );
+    // A macro the loader has no replacement for stands for every pack.
+    let got = bodies(
+        "#ifdef _WIN32\n#define PV 8\n#endif\n#pragma pack(push, PV)\nstruct a { char c; int i; };\n\
+         #define F(x) x\n#pragma pack()\n#pragma pack(F(1))\nstruct b { char c; };\n",
+    );
+    assert_eq!(
+        got,
+        vec![
+            (5, open_pack("0|1|2|4|8|16", &macro_in("push, PV"), "struct a{char c;int i;}")),
+            (9, open_pack("0|1|2|4|8|16", &macro_in("F(1)"), "struct b{char c;}")),
+        ]
+    );
+}
+
+#[test]
+fn a_pragma_pack_continued_over_lines_is_followed() {
+    let got = bodies(
+        "#pragma pack(push, \\\n  1)\nstruct a { char c; int i; };\n#pragma \\\npack(pop)\nstruct b { char c; int i; };\n\
+         #pragma pack(010)\nstruct c { char c; double d; };\n",
+    );
+    assert_eq!(
+        got,
+        vec![
+            (3, packed("1", "struct a{char c;int i;}")),
+            (6, typedef("struct b{char c;int i;}")),
+            (8, packed("8", "struct c{char c;double d;}")),
+        ]
+    );
+}
+
+#[test]
+fn a_pragma_pack_under_an_if_leaves_the_pack_open_but_an_include_guard_does_not() {
+    let got = bodies(
+        "#ifndef T_H\n#define T_H\n#pragma pack(push, 1)\nstruct a { char c; int i; };\n#pragma pack(pop)\n\
+         #ifdef _WIN32\n#pragma pack(push, 8)\n#endif\nstruct b { char c; int i; };\n\
+         #ifdef _WIN32\n#pragma pack(pop)\n#endif\nstruct c { char c; int i; };\n\
+         #if !defined(U_H)\nint x;\n#define U_H\n#pragma pack(2)\n#endif\nstruct d { char c; int i; };\n#endif\n",
+    );
+    let open = "#pragma pack(push, 8) is under an #if, which a header read without its preprocessor does not evaluate";
+    let guard = "#pragma pack(2) is under an #if, which a header read without its preprocessor does not evaluate";
+    assert_eq!(
+        got,
+        vec![
+            (4, packed("1", "struct a{char c;int i;}")),
+            (9, open_pack("0|8", open, "struct b{char c;int i;}")),
+            (13, typedef("struct c{char c;int i;}")),
+            (19, open_pack("0|2", guard, "struct d{char c;int i;}")),
+        ]
+    );
+}
+
+#[test]
+fn a_pragma_pack_inside_a_record_stays_for_the_grammar_to_refuse() {
+    let got = bodies("struct s {\n#pragma pack(push, 1)\n char c; int i;\n#pragma pack(pop)\n};\nstruct t { char c; int i; };\n");
+    assert_eq!(got.len(), 2);
+    let Body::Typedef { decl } = &got[0].1 else { panic!("{got:?}") };
+    assert!(decl.contains("_Pragma"), "{decl}");
+    assert_eq!(got[1], (6, typedef("struct t{char c;int i;}")));
+}
+
+#[test]
+fn attributes_that_change_a_size_stay_for_the_grammar_to_refuse() {
+    let got = bodies(
+        "typedef int v4si __attribute__((vector_size(16)));\n\
+         typedef unsigned int UDItype __attribute__ ((__mode__ (__DI__)));\n\
+         struct __attribute__((ms_struct, unused)) m { char c; };\n",
+    );
+    assert_eq!(
+        got,
+        vec![
+            (1, typedef("typedef int v4si __attribute__((vector_size(16)))")),
+            (2, typedef("typedef unsigned int UDItype __attribute__((__mode__(__DI__)))")),
+            (3, typedef("struct __attribute__((ms_struct))m{char c;}")),
         ]
     );
 }

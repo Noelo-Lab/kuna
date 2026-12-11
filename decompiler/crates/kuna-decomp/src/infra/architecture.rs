@@ -122,6 +122,31 @@ fn parse_int(s: &str) -> Option<uintb> {
     }
 }
 
+/// (kuna) The convention C bitfields follow on `archid`: MSVC's when the cspec
+/// said so or the compiler id is Windows. On 32-bit ARM, the old APCS for an
+/// `:apcs` compiler id or an Apple image (`apple`), else AAPCS. On 64-bit ARM,
+/// System V for an Apple image or the `AppleSilicon` language (Apple's arm64
+/// lays bitfields out as x86-64 does), else AAPCS. Everything else System V.
+/// GCC 12 and Clang 14 agree on each (aarch64/arm Linux, arm64-apple-macos,
+/// armv7-apple-ios).
+fn bitfield_convention(
+    archid: &str,
+    cspec: crate::dtype::BitfieldConvention,
+    apple: bool,
+) -> crate::dtype::BitfieldConvention {
+    use crate::dtype::BitfieldConvention;
+    if cspec == BitfieldConvention::Msvc || crate::kuna_fastfailnoreturn::archid_is_windows(archid) {
+        return BitfieldConvention::Msvc;
+    }
+    if archid.starts_with("ARM:") {
+        return if apple || archid.ends_with(":apcs") { BitfieldConvention::Apcs } else { BitfieldConvention::Aapcs };
+    }
+    if archid.starts_with("AARCH64:") && !apple && !archid.contains(":AppleSilicon:") {
+        return BitfieldConvention::Aapcs;
+    }
+    BitfieldConvention::Sysv
+}
+
 // ---------------------------------------------------------------------------
 // Warning sink (the CommentDatabase slice the Funcdata warning path needs)
 // ---------------------------------------------------------------------------
@@ -325,6 +350,10 @@ pub struct Architecture {
     /// of the direct calls in [`Self::litpool_const`], read on first use by
     /// [`crate::kuna_framealign`] and shared with every function.
     pub kuna_call_entries: Rc<std::cell::OnceCell<crate::kuna_framealign::CallEntries>>,
+    /// (kuna) What the image's unwind table states about the stack pointer
+    /// inside a function, which the object bootstrap installs on x86 images
+    /// with an `.eh_frame`; `None` on every other path.
+    pub kuna_stated_stack: Option<crate::kuna_framealign::StatedStack>,
     /// (kuna `poolextents`) Sorted, disjoint `[lo, hi)` word runs of the ARM32
     /// literal pools the analysis tier's Listing proves from trusted
     /// references (`kuna-analysis` `listing/kuna_poolextents.rs`), committed
@@ -424,6 +453,10 @@ pub struct Architecture {
     /// through as `T **` when the address family reads as an array of
     /// pointers.  See [`kuna_ptrptr`](crate::p5_types::kuna_ptrptr).
     pub ptr_ptr: bool,
+    /// (kuna `framepointee`) Keep a frame object's element type off a pointer
+    /// a compare relates to other storage, and off an address moved below the
+    /// object. See [`kuna_framepointee`](crate::p5_types::kuna_framepointee).
+    pub frame_pointee: bool,
     /// (kuna `calltargettype`) Give an indirect call's target the
     /// function-pointer type the call states (`kuna_calltargettype`).
     pub call_target_type: bool,
@@ -514,6 +547,10 @@ pub struct Architecture {
     /// every direct call site in the image sets it; see
     /// [`crate::p4_calls::kuna_calleereginputs`].
     pub callee_reginputs_custom: bool,
+    /// (kuna `calleereginputs usercall`) Also recover EAX, ECX and EDX as custom
+    /// arguments by the same two-sided rule; see
+    /// [`crate::p4_calls::kuna_calleereginputs`].
+    pub callee_reginputs_usercall: bool,
     /// (kuna `returnbranch`) Flow a RETURN with a proven constant target as an
     /// indirect branch; see [`crate::context::ArchContext::return_branch`].
     pub return_branch: bool,
@@ -725,6 +762,10 @@ pub struct Architecture {
     /// argument registers is an argument in the later one.  See
     /// [`crate::p4_calls::kuna_copiedconst`].
     pub copied_const: bool,
+    /// (kuna) `option importtestedarg`: a register an undeclared import takes
+    /// that the caller also tests is an argument.  See
+    /// [`crate::p4_calls::kuna_importtestedarg`].
+    pub import_tested_arg: bool,
     /// (kuna) `option bejoin`: when a two-register value joins with its high
     /// word in the first register where the ABI puts it there.  Read by
     /// [`crate::p4_calls::kuna_bejoin`] through the `ArchContext` handle.
@@ -1084,6 +1125,18 @@ pub struct Architecture {
     /// structurer is already forced to emit one).  Port of angr SAILR
     /// `phoenix._last_resort_refinement` + `sailr._order_virtualizable_edges`.
     pub region_edge_order: bool,
+    /// (kuna) Region structurer false-clause if-then arm (Ghidra
+    /// `CollapseStructure::ruleBlockIf` `i == 0`): fold a two-out condition whose
+    /// false successor is a single-in/single-out clause falling through to the true
+    /// successor, via `negateCondition` (edge swap + deferred data-flow flip).
+    /// Option `regionfalseclause`, default-OFF opt-in: OFF ⇒ the ITE schema keeps
+    /// only if/else and the true-edge arm, byte-identical to the base region
+    /// structurer.  ON makes dense families of false-clause diamonds (e.g. a VM
+    /// dispatcher with thousands of them) fold natively instead of being declined
+    /// and virtualized; it can re-associate nested short-circuit/loop shapes that
+    /// the chainassoc/loopcontinue/regionedgeorder passes pin, which is why it
+    /// ships opt-in until those interactions are reconciled.
+    pub region_false_clause: bool,
     /// (kuna) Short-circuit condition folding across a **complex sibling block**
     /// (angr Phoenix's `MultiStatementExpression` relaxation of
     /// `_match_acyclic_short_circuit_conditions`).  Ghidra's `ruleBlockOr` declines
@@ -1512,6 +1565,11 @@ pub struct Architecture {
         (int4, uintb),
         std::rc::Rc<crate::kuna_protoorder::RecoveredTypes>,
     >,
+    /// (kuna `passthrough`) The return value a single-function drive's
+    /// returned callee states (`call f; ret`), for `passthrough` alone: its
+    /// parameters stay the call site's own.  Copied per function by
+    /// `kuna_passthrough::seed_returned_outputs`.
+    pub kuna_returned_outputs: crate::p4_calls::kuna_passthrough::ReturnedOutputs,
     /// (kuna `protoorder`) A batch drive with no callee-first order behind it
     /// (a narrowed `decompile-all`, `kuna decompile --json`) states its tail
     /// callees first as a single-function drive does.  Driver state, not an
@@ -2574,6 +2632,7 @@ impl Architecture {
             plt_local: Rc::new(Vec::new()),
             litpool_const: Rc::new(Vec::new()),
             kuna_call_entries: Rc::default(),
+            kuna_stated_stack: None,
             arm_pool_extents: Rc::new(Vec::new()),
             eh_sections: None,
             func_sizes: Rc::new(Vec::new()),
@@ -2599,6 +2658,7 @@ impl Architecture {
             rodata_string: false, // (kuna) option rodatastring; reset_defaults sets the shipped default
             ptrdepthcap: false, // (kuna) option ptrdepthcap; reset_defaults sets the shipped default
             ptr_ptr: false, // (kuna) option ptrptr; reset_defaults sets the shipped default
+            frame_pointee: false, // (kuna) option framepointee; reset_defaults sets the shipped default
             call_target_type: false, // (kuna) option calltargettype; reset_defaults sets the shipped default
             float_globals: true, // (kuna) option floatglobals; reset_defaults sets the shipped default
             kuna_float_scan: None,
@@ -2627,6 +2687,7 @@ impl Architecture {
             vcall_this: false, // (kuna) option vcallthis; reset_defaults sets the shipped default
             callee_reginputs: true, // (kuna) option calleereginputs; default on, inert off x86-32 Windows
             callee_reginputs_custom: false, // (kuna) option calleereginputs `custom`; reset_defaults sets the shipped default
+            callee_reginputs_usercall: false, // (kuna) option calleereginputs `usercall`
             return_branch: false, // (kuna) option returnbranch; reset_defaults sets the shipped default
             v850_indirect_branch: false,
             int3_pad: crate::kuna_int3pad::Int3PadMode::Off, // (kuna) option int3pad; reset_defaults sets the shipped default
@@ -2677,6 +2738,7 @@ impl Architecture {
             stack_addr_arg_trial: false,
             callee_filled_arg: false, // (kuna) option calleefilledarg; reset_defaults sets the shipped default
             copied_const: false, // (kuna) option copiedconst; reset_defaults sets the shipped default
+            import_tested_arg: false, // (kuna) option importtestedarg; reset_defaults sets the shipped default
             be_join: crate::kuna_bejoin::BeJoinMode::Off, // (kuna) option bejoin; reset_defaults sets the shipped default
             be_join_pass: crate::kuna_bejoinpass::BeJoinPassMode::Off, // (kuna) option bejoinpass; reset_defaults sets the shipped default
             octeon_effects: crate::kuna_octeoneffects::OcteonEffectsMode::Off, // (kuna) option octeoneffects; reset_defaults sets the shipped default
@@ -2767,6 +2829,7 @@ impl Architecture {
             loop_cond_hoist: crate::p8_structure::kuna_loopcond::LoopCondHoist::Off, // (kuna) option loopcondhoist; reset_defaults sets the shipped default
             region_loop_refine: false,
             region_edge_order: false,
+            region_false_clause: false,
             outline_spec: String::new(),
             cond_fold: 0,
             cond_fold_chain: crate::p8_structure::kuna_fatalchain::ChainFold::Off,
@@ -2840,6 +2903,7 @@ impl Architecture {
             kuna_swift_self_first_cache: std::collections::HashMap::new(),
             kuna_callee_forward_cache: std::collections::HashMap::new(),
             kuna_protoorder_types: std::collections::HashMap::new(),
+            kuna_returned_outputs: std::collections::HashMap::new(),
             kuna_tail_callee_batch: false,
             kuna_vfp_variadic: RefCell::new(None),
             kuna_callee_reginputs: RefCell::new(std::collections::HashMap::new()),
@@ -3072,6 +3136,7 @@ impl Architecture {
         self.ret_split_limit = Some(crate::p8_structure::kuna_retsplitlimit::DEFAULT_LIMIT); // (kuna) GH-1034 default-on: a return block whose split would clone more than 2^20 ops keeps its gotos
         self.stack_addr_arg_trial = false;
         self.copied_const = true; // (kuna) option copiedconst default-on: a constant an undeclared import takes in two argument registers is an argument in the later one
+        self.import_tested_arg = false; // (kuna) option importtestedarg default-off: on x86-64, a call to an undeclared ELF import that recovered no argument keeps the leading registers the caller only tests and passes; a compiler also keeps test-only values there, so it can invent arguments
         self.callee_filled_arg = true; // (kuna) option calleefilledarg default-on: at an objc_msgSend$<sel> selector stub, a definitely-unused argument register the stub writes before reading is no parameter slot, so the positional rule does not end the list there; inert outside Objective-C (0/675)
         self.be_join = crate::kuna_bejoin::BeJoinMode::Callers; // (kuna) option bejoin default `callers` (#904): a big-endian or AVR pair joins high word first, as the ABI returns it, only where the instructions prove one wide value (a sign or zero extension, a product's halves made apart, two adjacent loads, a proven callee's pair) or a caller reads the second register after the call; `evidence` drops the callers, `on` is the instruction-shape guess, which also reads an int over the high half of a 64-bit temporary as that long long
         self.octeon_effects = crate::kuna_octeoneffects::OcteonEffectsMode::Atomic; // (kuna) option octeoneffects default `atomic` (0/675)
@@ -3132,6 +3197,7 @@ impl Architecture {
         self.post_increment = true;
         self.region_loop_refine = true; // (kuna) DIV-13 default-on (region structurer multi-exit/irreducible loop-successor refinement; 0/675 ablation)
         self.region_edge_order = false; // (kuna) SAILR P2 default-OFF opt-in (H2 post-dominator + dominance-tiered edge-virtualization ordering; only reorders which goto is chosen when virtualizing, so OFF is byte-identical)
+        self.region_false_clause = false; // (kuna) regionfalseclause default-OFF opt-in (Ghidra ruleBlockIf i==0 false-clause fold; moves nested chain/loop pinning when on)
         self.outline_spec = String::new(); // (kuna) default-OFF opt-in (excise a supplied single-entry region into a synthesized pseudofunction call; destructive, and inert with no region supplied)
         self.cond_stmts = crate::p8_structure::kuna_condstmts::DEFAULT_CAP; // (kuna) condstmts default-on: a folded condition operand prints at most 3 statements before its test (0/675 ablation)
         self.cond_fold_chain = crate::p8_structure::kuna_fatalchain::ChainFold::Auto; // (kuna) condfold default `auto`: a chain of tests into one no-return call folds into one condition, and in an optimized function a chain into any block it alone enters
@@ -3195,6 +3261,7 @@ impl Architecture {
         self.call_target_type = true; // (kuna) option calltargettype default-on; acts only with `ctypes` on, and `option calltargettype off` keeps the upstream `code *` spellings
         self.ptrdepthcap = false; // (kuna) DIV-108: default-OFF in the catalog because it changes INFERRED types and the datatest corpus pins the upstream spellings; ON in the `aggressive` preset, which `auto` selects under 500 KiB, so the cap is the default rendering for every real binary
         self.ptr_ptr = true; // (kuna) option ptrptr default-on: see the phases.toml row
+        self.frame_pointee = true; // (kuna) option framepointee default-on: see the phases.toml row
         self.bool_byte = true; // (kuna) option boolbyte default-on: measured 0/675 datatest assertions moved, stages PARITY OK, decbench type_match improved with none worse, speed within budget; docs/features/boolbyte/record.json carries the evidence
         self.arm_constant_shift = crate::p9_emit::kuna_armconstantshift::ConstShiftMode::Off;
         self.arm_shift_guard = crate::p9_emit::kuna_armshiftguard::ShiftGuardMode::Wide; // (kuna) option armshiftguard default `wide`: only the counts of a lowered double-word shift keep the guard; `needed` adds every count not proven below 32, `always` every guard
@@ -3221,6 +3288,7 @@ impl Architecture {
         self.callbacktype = crate::kuna_callbacktype::CallbackTypeMode::On; // (kuna) option callbacktype default `on`: a function whose address reaches exactly one kind of declared callback slot takes that slot's prototype; evidence in docs/features/callbacktype/default-on-evaluation.md
         self.callee_reginputs = true; // (kuna) option calleereginputs default-on: only x86-32 Windows (x86win.cspec) decodes a callee; 0/675 datatest assertions move
         self.callee_reginputs_custom = crate::p4_calls::kuna_calleereginputs::CUSTOM_DEFAULT; // (kuna) option calleereginputs `custom`: callee-saved EBX/ESI/EDI custom args; see the module and docs/spec chapter 04
+        self.callee_reginputs_usercall = false; // (kuna) option calleereginputs `usercall`: EAX/ECX/EDX custom args too
         self.caller_ptr = true; // (kuna) option callerptr default-on: inert without a callee-first pass, so 0/675 datatest assertions move; on the 444-slice decbench sweep 244 decisions gain and 1 is lost
         self.vcall_this = true; // (kuna) option vcallthis default-on: 0/675 datatest and 0 stage assertions move; on stripped -O2 x86-64 sqlite3 18 functions gain a receiver (17 through sqlite3_io_methods, one through an sqlite3_module), none contradicted
         self.calleevote = crate::kuna_calleevote::CalleeVoteMode::Fields; // (kuna) option calleevote default `fields`: on a whole-binary run a parameter every known caller passes the same committed pointer to takes it, and a closed function's lone field is a record field; inert without a callee-first pass
@@ -3862,6 +3930,8 @@ impl Architecture {
         ctx.stack_addr_arg_trial = self.stack_addr_arg_trial;
         ctx.callee_filled_arg = self.callee_filled_arg;
         ctx.copied_const = self.copied_const && crate::p4_calls::kuna_copiedconst::applies_to(&self.archid);
+        ctx.import_tested_arg =
+            self.import_tested_arg && crate::p4_calls::kuna_importtestedarg::applies_to(&self.archid);
         ctx.frame_record_kept = self.archid.starts_with("AARCH64:");
         // (kuna) carry the big-endian pair-order gate so `kuna_bejoin` reaches
         // `option bejoin` via `glb`.
@@ -3952,6 +4022,7 @@ impl Architecture {
         ctx.rodata_string = self.rodata_string; // (kuna) rodatastring
         ctx.ptrdepthcap = self.ptrdepthcap; // (kuna) ptrdepthcap
         ctx.ptr_ptr = self.ptr_ptr; // (kuna) ptrptr
+        ctx.frame_pointee = self.frame_pointee; // (kuna) framepointee
         ctx.call_target_type = self.call_target_type && self.ctypes; // (kuna) calltargettype: only C's own spelling needs it
         ctx.call_target_c = ctx.call_target_type && self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) calltargettype
         ctx.call_ret_void_c = self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) callrettype
@@ -4030,6 +4101,7 @@ impl Architecture {
         ctx.loop_cond_hoist = self.loop_cond_hoist; // loopcondhoist
         ctx.region_loop_refine = self.region_loop_refine; // regionlooprefine
         ctx.region_edge_order = self.region_edge_order; // regionedgeorder
+        ctx.region_false_clause = self.region_false_clause; // regionfalseclause
         ctx.outline_spec = self.outline_spec.clone(); // outline
         ctx.remove_cleanup_code = self.remove_cleanup_code; // cleanupcode
         ctx.vararg_save = self.vararg_save; // varargsave
@@ -4048,6 +4120,7 @@ impl Architecture {
         ctx.x64_float_lane = self.archid.starts_with("x86:LE:64:");
         ctx.x86_32_slots = self.archid.starts_with("x86:LE:32:");
         ctx.zext_word_writes = self.archid.starts_with("x86:LE:64:") || self.archid.starts_with("AARCH64:");
+        ctx.stack_args_from_registers = crate::p4_calls::kuna_passthrough::stores_registers_as_arguments(&self.archid);
         ctx.syscall_regs = self.syscall_regs.fires(self.image_os_userland); // (kuna) syscallregs
         ctx.syscall_regs_family = crate::kuna_syscallregs::SyscallFamily::from_archid(&self.archid);
         ctx.syscall_regs_userops =
@@ -4175,6 +4248,7 @@ impl Architecture {
         ctx.dynreloc_const = Rc::clone(&self.dynreloc_const);
         ctx.litpool_const = Rc::clone(&self.litpool_const);
         ctx.kuna_call_entries = Rc::clone(&self.kuna_call_entries);
+        ctx.kuna_stated_stack = self.kuna_stated_stack.clone();
         ctx.func_sizes = Rc::clone(&self.func_sizes);
         // Carry the data-type-splitting toggle bits (C++ `glb->split_datatype_config`)
         // so `SplitDatatype` / `RuleSplit{Copy,Load,Store}` reach them per function.
@@ -4218,8 +4292,7 @@ impl Architecture {
                 ctx.callee_protos
                     .iter()
                     .filter_map(|(space_index, offset, pieces)| {
-                        self.explicit_or_named_model(Some((*space_index, *offset)), &pieces.name)
-                            .or_else(|| self.declared_proto_models_at.get(&(*space_index, *offset)))
+                        self.declared_model_keyed((*space_index, *offset), &pieces.name)
                             .map(|m| (*space_index, *offset, Rc::clone(m)))
                     })
                     .collect()
@@ -5512,6 +5585,16 @@ impl Architecture {
         }
     }
 
+    /// The convention the function at `addr`, declared as `name`, was declared
+    /// under, as a caller's `ActionDefaultParams` takes it, or `None`.
+    pub fn declared_model_at(&self, addr: &Address, name: &str) -> Option<&Rc<ProtoModel>> {
+        self.declared_model_keyed((addr.get_space()?.get_index(), addr.get_offset()), name)
+    }
+
+    fn declared_model_keyed(&self, key: (int4, uintb), name: &str) -> Option<&Rc<ProtoModel>> {
+        self.explicit_or_named_model(Some(key), name).or_else(|| self.declared_proto_models_at.get(&key))
+    }
+
     fn explicit_or_named_model(&self, key: Option<(int4, uintb)>, name: &str) -> Option<&Rc<ProtoModel>> {
         key.and_then(|k| self.explicit_proto_models_at.get(&k))
             .or_else(|| self.function_prototype_model(name))
@@ -5760,10 +5843,29 @@ impl Architecture {
                         self.types.decode_alignment_map(&pairs)?;
                     }
                 }
+                // (kuna) `<bitfield_packing><use_MS_convention value="true"/>`
+                // marks an MSVC target, whose bitfields kuna keeps on upstream's
+                // layout (`kuna_bitfieldlayout`).
+                "bitfield_packing" => {
+                    let ms = find_child(child, "use_MS_convention")
+                        .and_then(|c| attr_str(&c, "value"))
+                        .is_some_and(|v| decode_bool_attr(&v));
+                    if ms {
+                        self.types.set_bitfield_convention(crate::dtype::BitfieldConvention::Msvc);
+                    }
+                }
                 _ => {}
             }
         }
         Ok(())
+    }
+
+    /// (kuna) Set the type factory's bitfield convention from the cspec, the
+    /// language id and [`Self::image_apple`]. `load file` calls it again once
+    /// it has read the image.
+    pub fn refresh_bitfield_convention(&self) {
+        let convention = bitfield_convention(&self.archid, self.types.bitfield_convention(), self.image_apple);
+        self.types.set_bitfield_convention(convention);
     }
 
     /// Finish the type factory: set up the default sizes (C++
@@ -5776,6 +5878,7 @@ impl Architecture {
         // (architecture.cc:1268) before the type factory's `setupSizes` defaults
         // run, so spec-given sizes (e.g. gcc's `wchar_size=4`) take precedence.
         let _ = self.decode_data_organization();
+        self.refresh_bitfield_convention();
         let manage = self.manage();
         let default_size = manage.get_default_size();
         let default_data_addr_size = manage

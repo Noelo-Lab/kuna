@@ -120,13 +120,23 @@ fn array_view<'a>(
 #[derive(Default)]
 pub struct GlobalAliasNames {
     occupied: BTreeSet<String>,
+    widths: BTreeMap<u32, bool>,
     observed: BTreeSet<(u64, String)>,
     stdarg: bool,
+    seen: BTreeSet<(u64, String)>,
 }
 
 impl GlobalAliasNames {
+    /// Retain what `result` says before a streamed export releases its body.
+    /// This is the one place the per-function text is scanned for `undefinedN`
+    /// widths: the prototype, call declarations and type definitions as
+    /// declarations, the body as a body. The variable list is not read: a
+    /// variable the C declares is in the body, and the rest name widths no
+    /// emitted text uses. The header scans only the text it composes itself,
+    /// and any record not observed here.
     pub fn observe(&mut self, result: &crate::project::FuncResult) {
         self.stdarg |= result.stdarg;
+        self.seen.insert((result.byte_address, result.name.clone()));
         if result.code.is_some() {
             self.observed
                 .insert((result.byte_address, result.name.clone()));
@@ -135,6 +145,18 @@ impl GlobalAliasNames {
             self.occupied
                 .extend(words(text).map(|(_, word)| word.to_string()));
         };
+        use crate::kuna_undefinedwidths::{uses_kinds, Context};
+        let declarations = result
+            .proto
+            .iter()
+            .chain(&result.call_declarations)
+            .chain(result.types.iter().map(|ty| &ty.definition));
+        for text in declarations {
+            uses_kinds(text, &mut self.widths, Context::Declaration);
+        }
+        if let Some(text) = &result.code {
+            uses_kinds(text, &mut self.widths, Context::Body);
+        }
         reserve(result.proto.as_deref().unwrap_or(""));
         for declaration in &result.call_declarations {
             reserve(declaration);
@@ -187,6 +209,20 @@ impl GlobalAliasNames {
     /// text is never searched, so a string literal cannot say so.
     pub(crate) fn stdarg(&self) -> bool {
         self.stdarg
+    }
+
+    /// The `undefinedN` widths the observed results may use as types: token
+    /// evidence, read from their whole text so a body released since still
+    /// counts, each with whether some use is certainly a type
+    /// ([`crate::kuna_undefinedwidths::uses_kinds`] says what is certain).
+    pub(crate) fn widths(&self) -> &BTreeMap<u32, bool> {
+        &self.widths
+    }
+
+    /// Whether `result` was observed, with or without a body.
+    pub(crate) fn saw(&self, result: &crate::project::FuncResult) -> bool {
+        self.seen
+            .contains(&(result.byte_address, result.name.clone()))
     }
 
     pub(crate) fn occupied(&self) -> &BTreeSet<String> {

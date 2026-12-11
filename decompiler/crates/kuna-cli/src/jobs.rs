@@ -1647,6 +1647,7 @@ fn lost_result(t: &TargetSpec, reason: &str) -> FuncResult {
         proto: None,
         emitted_c_name: None,
         call_declarations: Vec::new(),
+        registers: Vec::new(),
         callwide_prototypes: Vec::new(),
         variables: Vec::new(),
         types: Vec::new(),
@@ -2085,6 +2086,11 @@ mod tests {
             proto: Some("void main(void);".into()),
             emitted_c_name: Some("main_linkage".into()),
             call_declarations: vec!["int external_value(int value);".into()],
+            registers: vec![kuna_decomp::kuna_unitregisters::RegisterDecl {
+                name: "mpidr_el1".into(),
+                size: 8,
+                declaration: "unsigned long mpidr_el1".into(),
+            }],
             callwide_prototypes: vec![kuna_decomp::kuna_callwide::ExportPrototype {
                 name: "proved".into(), entry: 0x401020, signed: true,
                 inputs: vec![true, false], definition: false,
@@ -2197,6 +2203,7 @@ mod tests {
             && a.proto == b.proto
             && a.emitted_c_name == b.emitted_c_name
             && a.call_declarations == b.call_declarations
+            && a.registers == b.registers
             && a.callwide_prototypes == b.callwide_prototypes
             && a.aliases == b.aliases
             && a.object_location == b.object_location
@@ -2283,6 +2290,7 @@ mod tests {
             proto: None,
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),
@@ -2329,7 +2337,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_fourteen_wire_layout() {
+    fn result_encoding_matches_the_version_fifteen_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2342,6 +2350,7 @@ mod tests {
             proto: None,
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),
@@ -2361,7 +2370,7 @@ mod tests {
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES14\x01\x5a\0\0\0".as_slice(),
+            b"KUNAJOBRES15\x01\x5e\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",
@@ -2378,6 +2387,7 @@ mod tests {
             b"\0\0", // synth and pointer arguments
             b"\0\0\0\0", // warnings
             b"\0\0\0\0", // call declarations
+            b"\0\0\0\0", // registers
             b"\0\0\0\0", // callwide prototypes
             b"\0", // stdarg
         ]
@@ -2899,6 +2909,7 @@ mod tests {
             proto: None,
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),

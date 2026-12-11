@@ -477,6 +477,8 @@ mod parameter_name_replay;
 #[path = "partial_global_load_guard.rs"]
 mod partial_global_load_guard;
 
+#[path = "passthrough_overstated.rs"]
+mod passthrough_overstated;
 #[path = "passthrough_own_return.rs"]
 mod passthrough_own_return;
 
@@ -787,6 +789,8 @@ mod windows_stack_argument_alignment;
 
 #[path = "imported_data_identifiers.rs"]
 mod imported_data_identifiers;
+#[path = "import_tested_args.rs"]
+mod import_tested_args;
 #[path = "dwarf_linkage_calls.rs"]
 mod dwarf_linkage_calls;
 #[path = "dwarf_name_chars.rs"]
@@ -839,6 +843,9 @@ mod project_call_declarations;
 
 #[path = "project_unit_calls.rs"]
 mod project_unit_calls;
+
+#[path = "project_registers.rs"]
+mod project_registers;
 
 #[path = "parameter_spill_reuse.rs"]
 mod parameter_spill_reuse;
@@ -1062,6 +1069,9 @@ mod xrefs_immutable_got;
 
 #[path = "types_header.rs"]
 mod types_header;
+
+#[path = "bitfield_layout_cli.rs"]
+mod bitfield_layout_cli;
 
 #[path = "assert_storage_names.rs"]
 mod assert_storage_names;

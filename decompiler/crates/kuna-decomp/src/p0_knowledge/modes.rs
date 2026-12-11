@@ -584,12 +584,27 @@ mod tests {
               // the `__divdi3` quotient its low word or its whole return (see its
               // catalog row), so the preset must not turn it on.
               "libgccsigs",
+              // `importtestedarg` reads a value a caller only tests in an
+              // argument register as an argument of an undeclared import: GCC
+              // tests a flag in `edi` before `call g_io_error_quark@plt`, and
+              // clang -O2 invents arguments at 36 to 43 of 132 generated calls
+              // (see its catalog row), so the preset must not turn it on.
+              "importtestedarg",
               // `regionedgeorder` changes which edge the region structurer cuts,
               // and with it which tail is wrapped and which becomes a guard
               // return. On the decbench corpus the preset's ordering matched the
               // source's control flow in 9 fewer O2 and 82 fewer O0 functions
               // than the default ordering, and in none more.
               "regionedgeorder",
+              // `regionfalseclause` folds the false-edge if-then arm (Ghidra
+              // ruleBlockIf i == 0) before the short-circuit/loop/edge-order
+              // passes run; with it on, seven pinned chainassoc / loopcontinue /
+              // regionedgeorder stage assertions re-associate their nested
+              // predicates (semantically equivalent, same evaluation order, but
+              // a different parenthesization/guard-return shape). It is a
+              // deliberate opt-in pending that interaction reconciliation and a
+              // corpus sweep; the preset must not turn it on yet.
+              "regionfalseclause",
               "jnicalls",
               // `retpop` states pops that are right, but over 604 i386 crackmes
               // PEs the right offsets dropped arguments the guessed ones print

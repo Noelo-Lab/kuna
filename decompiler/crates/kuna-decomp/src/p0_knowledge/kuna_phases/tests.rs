@@ -56,13 +56,13 @@ fn surface_count_is_101() {
 }
 
 #[test]
-fn settable_count_is_264() {
-    assert_eq!(kuna_num_settables(), 264);
-    assert_eq!(SETTABLE_TABLE.len(), 264);
+fn settable_count_is_267() {
+    assert_eq!(kuna_num_settables(), 267);
+    assert_eq!(SETTABLE_TABLE.len(), 267);
 }
 
 #[test]
-fn tier_counts_are_52_core_145_transform_67_analysis() {
+fn tier_counts_are_54_core_146_transform_67_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_52_core_145_transform_67_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (52, 145, 67));
+    assert_eq!((core, transform, analysis), (54, 146, 67));
 }
 
 #[test]
@@ -505,6 +505,7 @@ fn option_values_live_value_present_for_78() {
                             | "regionlooprefine"
                             | "loopcontinue"
                             | "regionedgeorder"
+                            | "regionfalseclause"
                             | "condfold"
                             // (kuna) `condstmts` takes `off` or an INTEGER cap;
                             // its live value is `Architecture::cond_stmts`.
@@ -598,10 +599,10 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `callbacktype` is an enum field the same
                             // way; its live value is `Architecture::callbacktype`.
                             | "callbacktype"
-                            // (kuna `calleereginputs`) three-valued
-                            // (`off|on|custom`), so its live value is read
-                            // console-side from its two engine flags, not a
-                            // single codegen `live_field`.
+                            // (kuna `calleereginputs`) four-valued
+                            // (`off|on|custom|usercall`), so its live value is
+                            // read console-side from its three engine flags,
+                            // not a single codegen `live_field`.
                             | "calleereginputs"
                             // (kuna `castwiden`) takes a MODE
                             // (`off|on|literal`) over an enum field, for the
@@ -946,7 +947,9 @@ fn option_values_live_value_present_for_78() {
     // +1 for `stackalloc` (live_field = stack_alloc).
     // +1 for `storesink` (live_field = store_sink).
     // +1 for `retpop` (live_field = kuna_retpop).
-    assert_eq!(with_live, 97);
+    // +1 for `importtestedarg` (live_field = import_tested_arg).
+    // +1 for `framepointee` (live_field = frame_pointee).
+    assert_eq!(with_live, 99);
 }
 
 #[test]
@@ -1218,7 +1221,9 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `guardfold`; its P8 row sits after `rettriangle`.
     // +1 for `stackalloc`; its P3 row sits after `panicloc` in phases.toml.
     // +1 for `storesink`; its P8 row sits before `iteboolean`.
-    assert_eq!(json.matches("},\n").count(), 263);
+    // +1 for `framepointee`; its P5 row sits after `charbyte`.
+    // +1 for `regionfalseclause`; its P8 row sits before `regionedgeorder`.
+    assert_eq!(json.matches("},\n").count(), 266);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }
