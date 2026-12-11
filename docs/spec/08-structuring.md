@@ -2471,6 +2471,9 @@ whose input differs between the two blocks (heritage's `glob = glob` return
 copies of a global the paths last wrote differently, two versions of one
 storage) a MULTIEQUAL at the head of the kept block merges the inputs, the
 moved edges' slots taking the dropped block's input, and the COPY reads it.
+A volatile location is never merged this way: the printed C can show the
+merged COPY as a store of the value the global already holds, which only a
+volatile (memory-mapped) location could observe.
 The dropped block is then unreachable and `remove_unreachable_blocks` deletes
 it. Each path runs the same COPYs and returns the same values as before: a
 value the RETURN reads is one varnode whose definition dominated every

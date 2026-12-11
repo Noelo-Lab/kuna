@@ -375,8 +375,11 @@ fn join_plan(fd: &Funcdata, keep: BlockId, drop: BlockId) -> Option<Vec<(OpId, V
             continue;
         }
         let (u, v) = (fd.vbank().get(kin)?, fd.vbank().get(din)?);
+        // A volatile location (MMIO) may not be re-stored with the value it held.
         if u.is_constant()
             || v.is_constant()
+            || u.is_volatile()
+            || v.is_volatile()
             || *u.get_addr() != key.0
             || *v.get_addr() != key.0
             || u.get_size() != v.get_size()
