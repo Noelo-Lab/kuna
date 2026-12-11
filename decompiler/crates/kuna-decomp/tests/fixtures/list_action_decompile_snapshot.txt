@@ -294,34 +294,35 @@
 0287        !         hideshadow
 0288        !         copymarker
 0289                  typevote
-0290                  latedonothing
-0291                  blockstructure
-0292                  prefercomplement
-0293                  structuretransform
-0294                  branchflip
-0295                  presentcompareform
-0296        !         outputprototype
-0297        !         inputprototype
-0298        !         mapglobals
-0299        !         dynamicsymbols
-0300        !         namevars
-0301                  calltargettype
-0302        !         setcasts
-0303                  finalstructure
-0304                  postinc
-0305                  gotoreduce
-0306                  taildup
-0307                  ifelseflatten
-0308                  crossjumprevert
-0309                  dedupitetail
-0310                  fatalchain
-0311                  retshape
-0312                  tailform
-0313                  boolret
-0314                  iteregion
-0315                  iteboolean
-0316                  nestand
-0317                  paramcopyhoist
-0318                  lowerswitchkeep
-0319        !         prototypewarnings
-0320                  stop
+0290                  testsink
+0291                  latedonothing
+0292                  blockstructure
+0293                  prefercomplement
+0294                  structuretransform
+0295                  branchflip
+0296                  presentcompareform
+0297        !         outputprototype
+0298        !         inputprototype
+0299        !         mapglobals
+0300        !         dynamicsymbols
+0301        !         namevars
+0302                  calltargettype
+0303        !         setcasts
+0304                  finalstructure
+0305                  postinc
+0306                  gotoreduce
+0307                  taildup
+0308                  ifelseflatten
+0309                  crossjumprevert
+0310                  dedupitetail
+0311                  fatalchain
+0312                  retshape
+0313                  tailform
+0314                  boolret
+0315                  iteregion
+0316                  iteboolean
+0317                  nestand
+0318                  paramcopyhoist
+0319                  lowerswitchkeep
+0320        !         prototypewarnings
+0321                  stop

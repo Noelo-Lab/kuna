@@ -91,7 +91,7 @@
   <com>quit</com>
 </script>
 <stringmatch name="importtestedarg #1: default, the calls whose arguments are also compared print none" min="3" max="3">\(float8\)elapsed\(\)</stringmatch>
-<stringmatch name="importtestedarg #2: on, newer and zeroed pass the two values they compare" min="2" max="2">return 0\.0 &lt; \(float8\)elapsed\(v1,v2\);</stringmatch>
+<stringmatch name="importtestedarg #2: on, newer and zeroed pass the two values they compare" min="2" max="2">0\.0 &lt; \(float8\)elapsed\(v1,v2\)\)*;$</stringmatch>
 <stringmatch name="importtestedarg #3: on, later passes them too and adds the result" min="1" max="1">return \(float8\)v1 \+ \(float8\)elapsed\(v2,v3\);</stringmatch>
 <stringmatch name="importtestedarg #4: default, single's tail call drops the field it tested" min="1" max="1">^    ext1\(\); // tail-call</stringmatch>
 <stringmatch name="importtestedarg #5: on, it passes the field" min="1" max="1">^    ext1\(\(\(int8 \*\)a0\)\[1\]\); // tail-call</stringmatch>

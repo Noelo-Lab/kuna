@@ -843,6 +843,10 @@ pub fn universal_sched(
             act!(ActionHideShadow::boxed("merge")),
             act!(ActionCopyMarker::boxed("merge")),
             act!(crate::kuna_typevote::ActionTypeVote::boxed("typerecovery")),
+            // (kuna) testsink: run a loop latch's statements ahead of the exit test
+            // in front of them, so the latch block empties and the late
+            // do-nothing pass below removes it.
+            act!(crate::p8_structure::kuna_testsink::ActionTestSink::boxed("blockrecovery")),
             act!(ActionLateDoNothing::boxed("blockrecovery")),
             act!(ActionBlockStructure::boxed("blockrecovery")),
             act!(ActionPreferComplement::boxed("blockrecovery", false)),

@@ -40,6 +40,10 @@ pub const F_BOOL_RET: uint4 = 0x2000_0000;
 /// `return !<condition>;`.
 pub const F_BOOL_RET_NOT: uint4 = 0x1000_0000;
 
+/// Structured-block flag on a return leaf moved into a folded return tree: it
+/// prints its returned value as an operand ([`tree`]).
+pub const F_BOOL_VALUE: uint4 = 0x0800_0000;
+
 /// How deep a condition chain the matcher walks.
 const MAX_DEPTH: u32 = 16;
 
@@ -72,9 +76,20 @@ impl Action for ActionBoolRet {
         }
         if rewrite(data) {
             self.base_mut().count += 1;
+        } else if data.get_arch().bool_ret_tree && optimized(data) && integral_return(data) {
+            self.base_mut().count += tree::run(data) as i32;
         }
         0
     }
+}
+
+/// The function is not one the detector calls unoptimized and does not address
+/// its frame through a frame pointer (the `returndup auto` gate): only an
+/// optimizing compiler shares and duplicates returns regardless of how many the
+/// source wrote.
+fn optimized(data: &Funcdata) -> bool {
+    !crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data)
+        && !crate::p3_dataflow::kuna_unoptimized::frame_pointer(data)
 }
 
 /// The guard `if` and the final return leaf of a function that is only
@@ -186,6 +201,17 @@ pub fn returned(data: &Funcdata, ifb: BlockId) -> Option<(OpId, bool)> {
     (data.obank().get(tail)?.code() == OpCode::CPUI_RETURN).then_some((tail, blk.get_flags() & F_BOOL_RET_NOT != 0))
 }
 
+/// For the printer: whether leaf `b` is a return whose value prints as the
+/// last operand of a folded return tree ([`tree`]).
+pub fn value_leaf(data: &Funcdata, b: BlockId) -> Option<OpId> {
+    let blk = data.sblocks_ref().block(b);
+    if blk.get_flags() & F_BOOL_VALUE == 0 {
+        return None;
+    }
+    let tail = data.bb_op_tail(blk.get_copy()?)?;
+    (data.obank().get(tail)?.code() == OpCode::CPUI_RETURN).then_some(tail)
+}
+
 /// `b`, or the leaf a chain of one-element lists holds.
 fn leaf(data: &Funcdata, b: BlockId) -> BlockId {
     let g = data.sblocks_ref();
@@ -195,3 +221,6 @@ fn leaf(data: &Funcdata, b: BlockId) -> BlockId {
     }
     b
 }
+
+#[path = "kuna_boolret/tree.rs"]
+mod tree;

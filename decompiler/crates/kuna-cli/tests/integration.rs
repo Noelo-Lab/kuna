@@ -375,6 +375,8 @@ mod guardfold_round_trip;
 
 #[path = "boolret_round_trip.rs"]
 mod boolret_round_trip;
+#[path = "boolrettree_round_trip.rs"]
+mod boolrettree_round_trip;
 
 #[path = "bitswitch_round_trip.rs"]
 mod bitswitch_round_trip;
@@ -384,8 +386,22 @@ mod rangetest_round_trip;
 
 #[path = "chainassoc_round_trip.rs"]
 mod chainassoc_round_trip;
+#[path = "loopcontinuehead_round_trip.rs"]
+mod loopcontinuehead_round_trip;
 #[path = "loopexitcond_round_trip.rs"]
 mod loopexitcond_round_trip;
+#[path = "latchthread_round_trip.rs"]
+mod latchthread_round_trip;
+#[path = "looptestlocator_round_trip.rs"]
+mod looptestlocator_round_trip;
+#[path = "looptestwrap_round_trip.rs"]
+mod looptestwrap_round_trip;
+#[path = "loopexittail_round_trip.rs"]
+mod loopexittail_round_trip;
+#[path = "testsink_round_trip.rs"]
+mod testsink_round_trip;
+#[path = "looptestsplit_round_trip.rs"]
+mod looptestsplit_round_trip;
 
 #[path = "dropjump_round_trip.rs"]
 mod dropjump_round_trip;
@@ -400,6 +416,8 @@ mod argkeep_round_trip;
 
 #[path = "tailform_round_trip.rs"]
 mod tailform_round_trip;
+#[path = "tailclaim_round_trip.rs"]
+mod tailclaim_round_trip;
 
 #[path = "tailform_noreturn_round_trip.rs"]
 mod tailform_noreturn_round_trip;
