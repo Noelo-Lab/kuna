@@ -4510,9 +4510,10 @@ moves.
   `__cdecl` `__std_exception_copy` gets its row in `libcsigs` for the same reason.
   `GetWindowLongA`/`W`, `SetWindowLongA`/`W` and `CallWindowProcA`/`W` come with
   them: a subclassing window procedure reads and replaces the old procedure with the
-  first two and hands its inputs on with the third. An unlocked one leaves its
-  `extrapop` to a guess that, when wrong, shifts every later stack read, so a locked
-  `DefWindowProcA` or `SetWindowLongA` after it reads the wrong slots.
+  first two and hands its inputs on with the third; `GetClassLongA`/`W` is read
+  beside them. An unlocked one leaves its `extrapop` to a guess that, when wrong,
+  shifts every later stack read, so a locked `DefWindowProcA` or `SetWindowLongA`
+  after it reads the wrong slots.
   Like the libc passes, the prototypes are parked by
   **entry address**: a PE import is registered as two `FunctionSymbol`s — the size-0 IAT
   slot the engine constant-folds through and the `FF 25` thunk veneer a direct
