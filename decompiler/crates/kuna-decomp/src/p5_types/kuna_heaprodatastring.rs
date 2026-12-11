@@ -8,7 +8,9 @@
 //! `docs/research/HEAP_RODATA_STRING_PLAN_2026_12_11.md`; normative prose:
 //! `docs/spec/05-types.md` §5.6.
 //!
-//! Shipped default off (`option heaprodatastring on|off`).
+//! Shipped default on (`option heaprodatastring on|off`); the 2026-12 sweep
+//! evidence (675/675 datatests, +<3% timeit after the block-store cache,
+//! GED-neutral over 12,838 decbench functions) supports the default flip.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;

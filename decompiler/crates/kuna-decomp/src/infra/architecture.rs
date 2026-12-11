@@ -2642,7 +2642,7 @@ impl Architecture {
             return_single: false,
             memset_recover: false,
             rodata_string: false, // (kuna) option rodatastring; reset_defaults sets the shipped default
-            heap_rodata_string: false, // (kuna) option heaprodatastring; shipped default stays off until sweep evidence
+            heap_rodata_string: true, // (kuna) option heaprodatastring; default on after datatest/speed/decbench GED sweep evidence
             ptrdepthcap: false, // (kuna) option ptrdepthcap; reset_defaults sets the shipped default
             ptr_ptr: false, // (kuna) option ptrptr; reset_defaults sets the shipped default
             frame_pointee: false, // (kuna) option framepointee; reset_defaults sets the shipped default

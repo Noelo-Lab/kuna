@@ -4318,7 +4318,7 @@ survive as unread declarations, because the local variable map still sees the
 frame carved by the original wide stores.
 
 **(kuna) Heap-destination read-only string copy —**
-[`heaprodatastring`](../options.md)**, default off**.
+[`heaprodatastring`](../options.md)**, default on**.
 `decompiler/crates/kuna-decomp/src/p5_types/kuna_heaprodatastring.rs
 (RuleHeapRodataString)` fills the quadrant the two string rules leave empty:
 a literal already in read-only memory copied into a **heap** allocation by a
@@ -4374,9 +4374,14 @@ printable characters (a one-character run is indistinguishable from scalar
 control-byte/field initialization, e.g. a termios `c_cc` copy), and the image
 anchor's backing segment must not be executable — a mis-traced heritage once
 landed on the ELF header, whose `e_shentsize` byte is `0x40` (`'@'`) followed
-by NUL and looked like a one-character string. The option ships **off** until a
-default-on sweep evidences zero datatest drift and a speed budget; it is
-registered in the `constsequence` cleanup pool next to `rodatastringcopy`.
+by NUL and looked like a one-character string. It ships **on** by default
+after the 2026-12 evidence: 675/675 datatest assertions with no baseline
+drift, the `scripts.pipeline.timeit` budget met after caching the block's
+STORE set (+0.87–2.69% on the heavy witness, vs +11.73% uncached), and the
+official `optsweep` bidirectional GED over 12,838 decbench functions showed 0
+improved / 0 worsened (GED-neutral). It is registered in the
+`constsequence` cleanup pool next to `rodatastringcopy` and can be disabled
+with `option heaprodatastring off`.
 
 **Length-carried string literals (kuna, option [`fatstr`](../options.md),
 default auto; `docs/multilang.md` W3/W4).**

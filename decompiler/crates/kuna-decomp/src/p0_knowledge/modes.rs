@@ -664,12 +664,6 @@ mod tests {
             // Allocation recovery selects the ordinary function-lifetime stack
             // model; arbitrary stack switching remains outside that model.
             "stackalloc",
-            // `heaprodatastring` recovers heap-destination wide/overlapping
-            // rodata copies (validated on the AArch64 `_INIT_39` witness and a
-            // focused stage test, 0/675 datatest drift when forced on) but the
-            // broad preset sweep and speed budget needed for aggressive/default
-            // membership have not been run; it ships as an explicit opt-in.
-            "heaprodatastring",
         ];
 
         let agg = mode_overrides("aggressive").unwrap();

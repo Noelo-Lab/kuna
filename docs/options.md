@@ -49,9 +49,9 @@ Three tiers:
 | partial-symbol slice assignments like buf._0_9_ = s_addr._16_9_ instead of the string | [`rodatastring`](#rodatastring----on--off-default-on) |
 | a recognized rodata literal never appears in the function that copies it onto the stack | [`rodatastring`](#rodatastring----on--off-default-on) |
 | builtin_strncpy call where the individual slice assignments are wanted (flip off) | [`rodatastring`](#rodatastring----on--off-default-on) |
-| heap object initialization from a rodata literal renders as repeated ->field wide copies plus CONCAT26/CONCAT62 tails and large hex immediates instead of a string | [`heaprodatastring`](#heaprodatastring----on--off-default-off) |
-| the copied class name / path literal never appears even though the s_ symbol exists | [`heaprodatastring`](#heaprodatastring----on--off-default-off) |
-| overlapping unaligned tail writes prevent the existing exact-tiling rodatastring recovery | [`heaprodatastring`](#heaprodatastring----on--off-default-off) |
+| heap object initialization from a rodata literal renders as repeated ->field wide copies plus CONCAT26/CONCAT62 tails and large hex immediates instead of a string | [`heaprodatastring`](#heaprodatastring----on--off-default-on) |
+| the copied class name / path literal never appears even though the s_ symbol exists | [`heaprodatastring`](#heaprodatastring----on--off-default-on) |
+| overlapping unaligned tail writes prevent the existing exact-tiling rodatastring recovery | [`heaprodatastring`](#heaprodatastring----on--off-default-on) |
 | long run of per-element constant stores instead of a single memset | [`memsetrecover`](#memsetrecover----on--off-default-on) |
 | unrolled or SIMD zeroing rendered as dozens of assignments | [`memsetrecover`](#memsetrecover----on--off-default-on) |
 | builtin_memset call where the individual element stores are wanted (flip off) | [`memsetrecover`](#memsetrecover----on--off-default-on) |
@@ -1145,11 +1145,11 @@ The control surface: each of these can make output worse on the wrong source sha
 - **Where / provenance:** P5/constsequence · kuna · correctness-fix · repipe-68149b8a-stack-string-invalid-cast
 - **Example:** `option rodatastring off`
 
-### `heaprodatastring` -- on | off, default `off`
+### `heaprodatastring` -- on | off, default `on`
 
 - **Symptoms:** heap object initialization from a rodata literal renders as repeated ->field wide copies plus CONCAT26/CONCAT62 tails and large hex immediates instead of a string; the copied class name / path literal never appears even though the s_ symbol exists; overlapping unaligned tail writes prevent the existing exact-tiling rodatastring recovery.
 - **What it does:** Collapse a heap-destination read-only string block copy (wide, possibly overlapping STOREs of rodata bytes) into a single builtin_strncpy with a quoted literal.
-- **When to flip:** Flip on to recover class-name/string literals copied into heap objects by wide loads; off leaves the field copies and CONCAT tails.
+- **When to flip:** Recover class-name/string literals copied into heap objects by wide loads (on by default); set off to leave the field copies and CONCAT tails.
 - **Where / provenance:** P5/constsequence · kuna · correctness-fix · repipe-heap-rodata-string-init
 - **Example:** `option heaprodatastring on`
 

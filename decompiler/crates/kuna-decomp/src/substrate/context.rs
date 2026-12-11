@@ -1870,7 +1870,7 @@ impl ArchContext {
             recover_array_stride: false, // GH-8724 arraystride
             memset_recover: false,       // GH-9230/1537 memsetrecover
             rodata_string: false,        // (kuna) rodatastring
-            heap_rodata_string: false,    // (kuna) heaprodatastring; reset_defaults keeps shipped default off
+            heap_rodata_string: true,    // (kuna) heaprodatastring; default on after sweep evidence
             ptrdepthcap: false,          // (kuna) option ptrdepthcap
             ptr_ptr: false,              // (kuna) option ptrptr
             frame_pointee: false,        // (kuna) option framepointee
