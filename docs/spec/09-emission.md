@@ -744,6 +744,22 @@ evaluates the whole condition, as it ran the head. `kuna_loopexitcond.rs
 such an `if (t) break;` followed by the latch leaf, which prints only its
 test. A loop the `looptest` plan turns keeps that form.
 
+The same function takes a busy wait: a `BlockDoWhile` whose body is one
+leaf printing `x = call(...)` and the bottom test, with `x` read first by the
+test as above, and no `goto` targeting the leaf (`kuna_loopexitcond.rs
+(PrintC::busy_wait_fold)`). `do { x = call(); } while (x != k);` prints
+`while ((x = call()) != k) {}`. Both forms call, then test, on every
+iteration, the first one unconditionally, the test reads nothing before `x`
+but constants, and `x` keeps the last call's value after the loop, so the
+program is the same. A source `do { ret = f(); } while (ret == E);` lays out
+the same block, so the fold is a guess at the spelling; it takes only an `x`
+whose variable nothing but the test reads (`kuna_loopexitcond.rs
+(read_only_by_test)`), the shape of `while (f() != k);`; over the decbench
+corpus, folding a result read after the loop as well was a net loss. foldcallret already
+prints most of those without `x`; the fold covers the calls it keeps explicit,
+such as an ARM call whose argument arrives in the register its result
+leaves in.
+
 `tail` also folds the exit tests that end a `do` loop's body, in a function
 the unoptimized-code verdict (`kuna_unoptimized.rs (is_unoptimized)`) calls
 unoptimized; `alltail` folds them in every function. gcc -O0 lays
