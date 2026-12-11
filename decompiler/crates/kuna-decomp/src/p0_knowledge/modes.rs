@@ -171,9 +171,9 @@ const AGGRESSIVE_OVERRIDES: &[(&str, &str)] = &[
     // structures; 0/675 datatest assertions move with it on.
     ("stackstruct", "on"),
     // (kuna DIV-98) Elide a void function's trailing bare `return;`, the statement
-    // the C source it came from does not have. A shipped default; kept so the
-    // preset owns it.
-    ("voidtailreturn", "on"),
+    // the C source it came from does not have, and print a `return;` inside the
+    // loop it ends with as `break;`. A shipped default; kept so the preset owns it.
+    ("voidtailreturn", "break"),
     ("importdata", "on"), // a shipped default; kept so the preset owns it
     // (kuna, DIV-99) Fold the Cortex-M `isCurrentModePrivileged()` guard the
     // vendored ARM SLEIGH wraps around every VERSION_7M MRS/MSR. A shipped
@@ -446,8 +446,9 @@ mod tests {
             );
         }
         // Every aggressive override turns its option on; `aif` takes its aligned
-        // cursor, `returndup` its shipped `auto` and `ppc32picimports` its `abi` proof.
-        let valued = [("aif", "strict"), ("returndup", "auto"), ("ppc32picimports", "abi")];
+        // cursor, `returndup` its shipped `auto`, `ppc32picimports` its `abi` proof
+        // and `voidtailreturn` its shipped `break`.
+        let valued = [("aif", "strict"), ("returndup", "auto"), ("ppc32picimports", "abi"), ("voidtailreturn", "break")];
         for pair in valued {
             assert!(agg.contains(&pair), "aggressive must set `{} {}`", pair.0, pair.1);
         }
