@@ -467,6 +467,17 @@ pub(crate) fn inside_body(bodies: &[(u64, u64)], vma: u64) -> bool {
     below > 0 && vma < bodies[below - 1].1
 }
 
+/// Drops each gap-walk entry in `entries` that lies strictly inside a sized function
+/// symbol of `file` ([`sized_function_bodies`]), as that symbol's own code.
+///
+/// A start that something other than a guess names in a PowerPC64 ELFv1 image
+/// ([`elfv1_named_starts`]) is kept.
+pub(crate) fn drop_inside_sized_bodies(file: &object::File, entries: &mut Vec<u64>) {
+    let bodies = sized_function_bodies(file);
+    let named = elfv1_named_starts(file);
+    entries.retain(|&vma| !inside_body(&bodies, vma) || named.binary_search(&vma).is_ok());
+}
+
 /// The function bodies the image states, sorted and merged so each entry
 /// reaches as far as any body starting at or before it: its sized function
 /// symbols and, on ELF, the `.eh_frame` FDEs that describe one function
