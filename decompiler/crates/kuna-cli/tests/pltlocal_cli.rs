@@ -125,10 +125,11 @@ fn a_bound_stub_whose_arguments_nothing_proves_names_its_export_and_says_so() {
     assert_stub_says_arguments_are_unknown(stub, "export_it", &["a0"]);
 }
 
+/// DWARF declares the export, so its prototype accounts for the stub's call. An `--assert
+/// prototype` on the export's address alone would not: the stub would hand back no return.
 #[test]
 fn a_bound_stub_of_an_export_whose_prototype_is_declared_passes_its_arguments() {
-    let prototype = "prototype 0x13d0 int export_it(int x)";
-    let out = decompile_all("pltstub_bindnow_x86_64.so", &["--assert", prototype]);
+    let out = decompile_all("pltstub_bindnow_dwarf_x86_64.so", &[]);
     assert!(function(&out, "export_it", "0x13d0").starts_with("int export_it(int x)\n"), "{out}");
     let stub = function(&out, "export_it", "0x1430");
     let call = stub.lines().find(|line| line.contains("export_it(")).unwrap_or_else(|| panic!("{stub}"));
