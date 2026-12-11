@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6994,
-    6994
+    6997,
+    6997
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2030,7 +2030,7 @@
     "data:KUNA-CATALOG #4: v850indirectbranch is a V850-gated default ()",
     "data:KUNA-CATALOG #5: each settable carries symptom-keyed use_when guidance for the operator",
     "data:KUNA-CATALOG #6: angr-derived features carry source_decompiler provenance (loweredswitch, namestyle, stackguard, branchflip, foldcallret, dedupvardecls, noreturn_propagate, loopbreak_recovery, gotoreduce, crossjumprevert, taildup, dedupitetail, returndup, iteregion, iteexpr, switchguardbound, switchsharedcase, switchmultipred, unrolledguard, tailcalljump, regionstructure, regionlooprefine, regionedgeorder, ifelseflatten, earlyreturn, switchreturn, condfold, securitycheck, structsynth, protoorder, calleevote, rustprobestack, gostringargs)",
-    "data:KUNA-CATALOG #7: change_kind structure-recovery tags the switch/array/loader/loop/tail-call reconstructors (loweredswitch, switchselector, constselectjump, arraystride, noreturn_propagate, loopbreak_recovery, gotoreduce, crossjumprevert, taildup, dedupitetail, returndup, iteregion, iteexpr, tailcalljump, regionstructure, regionlooprefine, regionedgeorder, regionfalseclause, ifelseflatten, earlyreturn, switchreturn, condfold, iteboolean, paramcopyhoist, guardarm, loopcondhoist, endptrbound, structsynth, structmerge, structheadless, devectorize, gomorestack, gowritebarrier, ptrauthtrap, rustprobestack, chkstkdarwin, opaquepredicate, switchextent, boolbranch, selectarith, guardfold, storesink)",
+    "data:KUNA-CATALOG #7: change_kind structure-recovery tags the switch/array/loader/loop/tail-call reconstructors (loweredswitch, switchselector, constselectjump, arraystride, noreturn_propagate, loopbreak_recovery, gotoreduce, crossjumprevert, taildup, dedupitetail, returndup, iteregion, iteexpr, tailcalljump, regionstructure, regionlooprefine, regionedgeorder, regionfalseclause, ifelseflatten, earlyreturn, switchreturn, condfold, iteboolean, paramcopyhoist, guardarm, loopcondhoist, endptrbound, structsynth, structmerge, structheadless, devectorize, gomorestack, gowritebarrier, ptrauthtrap, rustprobestack, chkstkdarwin, opaquepredicate, switchextent, boolbranch, selectarith, guardfold, storesink, armtail)",
     "data:KUNA-CATALOG #8: the opt-in-tool change_kind counts explicitly opted transformations ()",
     "data:KUNA-CATALOG #9: every settable carries a machine-readable change_kind so an LLM can judge default-on eligibility",
     "data:KUNA-CATALOG FID defaults off",
@@ -4420,6 +4420,9 @@
     "data:armfloatreturn #7: off loses the parameter of a float return converted from a double",
     "data:armfloatreturn #8: on keeps the float return in s0 and takes the double parameter",
     "data:armfloatreturn #9: off loses the double parameter of an integer function",
+    "data:armtail #1: default, the nested block prints wrapped",
+    "data:armtail #2: off, the nested guard",
+    "data:armtail #3: the top-level guards are the same with either value",
     "data:backing initialization reads the actual ABI parameter",
     "data:backward BLX #1: retains the call",
     "data:backward BLX #2: no invented store",
