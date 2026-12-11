@@ -4,8 +4,7 @@
 //! wide, sometimes overlapping STOREs whose values are PIECE/SUBPIECE trees of
 //! unaligned image bytes and compile-time immediates.  Byte-level provenance
 //! proves which image/constant byte lands at each destination offset; the
-//! rewrite reuses the constseq heap STORE machinery.  Design notebook:
-//! `docs/research/HEAP_RODATA_STRING_PLAN_2026_12_11.md`; normative prose:
+//! rewrite reuses the constseq heap STORE machinery.  Normative prose:
 //! `docs/spec/05-types.md` §5.6.
 //!
 //! Shipped default on (`option heaprodatastring on|off`); the 2026-12 sweep

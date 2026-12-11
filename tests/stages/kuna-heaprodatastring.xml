@@ -9,7 +9,7 @@
       extern void sink(void *);
       void f(void) {
           char *p = malloc(48);
-          __builtin_memcpy(p, "com.shopee.example.HeapApplication", 35);
+          __builtin_memcpy(p, "com.example.vendor.HeapApplication", 35);
           sink(p);
       }
 
@@ -36,8 +36,8 @@ fd7bbfa9fd03009100068052fd070094
 f40b0014
 </bytechunk>
 <bytechunk space="ram" offset="0x101000" readonly="true">
-636f6d2e73686f7065652e6578616d70
-6c652e486561704170706c6963617469
+636f6d2e6578616d706c652e76656e64
+6f722e486561704170706c6963617469
 6f6e00
 </bytechunk>
 <symbol space="ram" offset="0x100000" name="f"/>
@@ -59,6 +59,6 @@ f40b0014
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="heaprodatastring #1: on collapses the overlapping heap rodata copy into one builtin_strncpy" min="1" max="1">builtin_strncpy\([^;]*"com\.shopee\.example\.HeapApplication",0x23\)</stringmatch>
+<stringmatch name="heaprodatastring #1: on collapses the overlapping heap rodata copy into one builtin_strncpy" min="1" max="1">builtin_strncpy\([^;]*"com\.example\.vendor\.HeapApplication",0x23\)</stringmatch>
 <stringmatch name="heaprodatastring #2: off leaves the overlapping tail as raw indexed copies instead of the literal" min="1" max="4">\[0x1f\]</stringmatch>
 </decompilertest>
