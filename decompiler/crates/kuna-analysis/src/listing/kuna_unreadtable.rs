@@ -4,7 +4,7 @@
 //! [`super::kuna_switchtable`] reads a switch's table only when it can prove the
 //! table's base and length. Where it cannot (a base kept in a caller-saved
 //! register across a call, a base loaded from the GOT or a stack slot, a range
-//! check it does not model, an unchecked float-derived index), the dispatch has
+//! check it does not model, an unchecked loop counter), the dispatch has
 //! no successor and the case bodies are never decoded: every reference they
 //! make is missing, and nothing in the answer said so.
 //!
@@ -183,6 +183,25 @@ pub(super) fn image<'a>(file: &'a object::File<'a>) -> Option<PoolImage<'a>> {
         Some((s.address(), s.address().saturating_add(s.size().min(data.len() as u64)), data))
     });
     PoolImage::from_ranges(sections.collect(), if file.is_64() { 8 } else { 4 }, file.is_little_endian())
+}
+
+/// [`image`] over any image ([`crate::kuna_imageview::ImageView`]).
+pub(super) fn image_in<'a>(
+    view: &'a dyn crate::kuna_imageview::ImageView,
+    ptr: u32,
+) -> Option<PoolImage<'a>> {
+    if let Some(file) = view.object() {
+        return image(file);
+    }
+    let ranges = view
+        .regions()
+        .into_iter()
+        .filter_map(|r| {
+            let data = r.byte_slice();
+            (!data.is_empty()).then(|| (r.address, r.address.saturating_add(data.len() as u64), data))
+        })
+        .collect();
+    PoolImage::from_ranges(ranges, ptr, view.is_little_endian())
 }
 
 /// Which value a try leaves unknown, as the table index.

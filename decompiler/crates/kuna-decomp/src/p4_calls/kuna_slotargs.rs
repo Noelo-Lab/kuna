@@ -80,6 +80,7 @@ struct Walk {
     sp_size: int4,
     written: Vec<bool>,
     owned: Vec<bool>,
+    pushed: Vec<bool>,
     saves: Vec<(i64, int4, Address, int4)>,
 }
 
@@ -172,12 +173,8 @@ fn stored_register(data: &Funcdata, op: OpId, value: VarnodeId) -> Option<(Addre
     (src.get_space().get_type() == spacetype::IPTR_PROCESSOR).then(|| (src.get_addr().clone(), src.get_size()))
 }
 
-/// Whether every stack parameter of `proto`, placed at the call `call_op`, is a
-/// slot the caller writes for this call.
-pub fn backed(data: &Funcdata, call_op: OpId, proto: &FuncProto) -> bool {
-    let Some(stack) = data.get_arch().manage().get_stack_space().cloned() else { return true };
-    let Some(call) = data.obank().get(call_op) else { return false };
-    let call_addr: Address = call.get_addr().clone();
+/// The stack parameters of `proto`, as signed stack offsets and sizes.
+pub fn stack_params(stack: &AddrSpace, proto: &FuncProto) -> Vec<(i64, int4)> {
     let mut need: Vec<(i64, int4)> = Vec::new();
     for j in 0..proto.num_params() {
         let Some(param) = proto.get_param(j) else { continue };
@@ -185,8 +182,18 @@ pub fn backed(data: &Funcdata, call_op: OpId, proto: &FuncProto) -> bool {
         if addr.get_space().map(|s| s.get_index()) != Some(stack.get_index()) {
             continue;
         }
-        need.push((signed(&stack, addr.get_offset()), param.get_size()));
+        need.push((signed(stack, addr.get_offset()), param.get_size()));
     }
+    need
+}
+
+/// Whether every stack parameter of `proto`, placed at the call `call_op`, is a
+/// slot the caller writes for this call.
+pub fn backed(data: &Funcdata, call_op: OpId, proto: &FuncProto) -> bool {
+    let Some(stack) = data.get_arch().manage().get_stack_space().cloned() else { return true };
+    let Some(call) = data.obank().get(call_op) else { return false };
+    let call_addr: Address = call.get_addr().clone();
+    let need = stack_params(&stack, proto);
     if need.is_empty() {
         return true;
     }
@@ -198,14 +205,81 @@ pub fn backed(data: &Funcdata, call_op: OpId, proto: &FuncProto) -> bool {
     if need.iter().any(|&(off, _)| off < 0) || top > MAX_SLOT_BYTES {
         return false;
     }
-    let Ok(sp) = stack.get_spacebase(0) else { return true };
-    let Some(sp_space) = sp.space.as_ref() else { return true };
+    let Some((written, _)) = written(data, call_op, proto, &stack, top, ret) else { return true };
+    need.iter().all(|&(off, size)| (off..off + size as i64).all(|b| written[b as usize]))
+}
+
+/// The slots above the return address of a call that its caller writes for
+/// it, read off the raw p-code before heritage.
+#[derive(Debug, Clone)]
+pub enum Backing {
+    /// The stack pointer cannot be followed, so no slot is ruled out.
+    Any,
+    /// The return address's size, the bytes above it the walk found written,
+    /// and which of those a push wrote.
+    Walked { ret: int4, written: Vec<bool>, pushed: Vec<bool> },
+}
+
+impl Backing {
+    /// Whether every stack parameter of `proto` is a written slot, as
+    /// [`backed`] judges it.
+    pub fn backs(&self, stack: &AddrSpace, proto: &FuncProto) -> bool {
+        let Backing::Walked { ret, written, .. } = self else { return true };
+        stack_params(stack, proto).iter().all(|&(off, size)| {
+            let at = off - *ret as i64;
+            at >= 0 && at + size as i64 <= written.len() as i64 && (at..at + size as i64).all(|b| written[b as usize])
+        })
+    }
+
+    /// Whether the caller pushed any stack parameter of `proto`.
+    pub fn pushes(&self, stack: &AddrSpace, proto: &FuncProto) -> bool {
+        let Backing::Walked { ret, pushed, .. } = self else { return false };
+        stack_params(stack, proto).iter().any(|&(off, size)| {
+            let at = off - *ret as i64;
+            (at.max(0)..(at + size as i64).min(pushed.len() as i64)).any(|b| pushed[b as usize])
+        })
+    }
+}
+
+/// The [`Backing`] of the call `call_op`, judged as [`backed`] judges a
+/// declaration's slots.
+pub fn backing(data: &Funcdata, call_op: OpId, proto: &FuncProto) -> Backing {
+    let Some(stack) = data.get_arch().manage().get_stack_space().cloned() else { return Backing::Any };
+    let Some(call) = data.obank().get(call_op) else {
+        return Backing::Walked { ret: 0, written: Vec::new(), pushed: Vec::new() };
+    };
+    let call_addr: Address = call.get_addr().clone();
+    let Some(ret) = crate::p6_variables::kuna_calleepop::return_address_bytes(data, &stack, &call_addr) else {
+        return Backing::Any;
+    };
+    match written(data, call_op, proto, &stack, MAX_SLOT_BYTES, ret) {
+        Some((written, pushed)) => Backing::Walked { ret, written, pushed },
+        None => Backing::Any,
+    }
+}
+
+/// The bytes from the `ret`-byte return address up to `top` that the caller
+/// writes for the call `call_op`, and those of them it pushes, or `None` when
+/// the stack pointer cannot be tracked.
+fn written(
+    data: &Funcdata,
+    call_op: OpId,
+    proto: &FuncProto,
+    stack: &AddrSpace,
+    top: i64,
+    ret: int4,
+) -> Option<(Vec<bool>, Vec<bool>)> {
+    let call = data.obank().get(call_op)?;
+    let call_addr: Address = call.get_addr().clone();
+    let Ok(sp) = stack.get_spacebase(0) else { return None };
+    let sp_space = sp.space.as_ref()?;
     let mut walk = Walk {
         sp_space: sp_space.get_index(),
         sp_offset: sp.offset,
         sp_size: sp.size as int4,
         written: vec![false; top as usize],
         owned: vec![false; top as usize],
+        pushed: vec![false; top as usize],
         saves: Vec::new(),
     };
 
@@ -255,7 +329,7 @@ pub fn backed(data: &Funcdata, call_op: OpId, proto: &FuncProto) -> bool {
                 if !fc.proto().has_model() {
                     break;
                 }
-                if pop == EXTRAPOP_UNKNOWN && op.code() == OpCode::CPUI_CALL && fc.callee_purge() == Some(ret) {
+                if pop == EXTRAPOP_UNKNOWN && op.code() == OpCode::CPUI_CALL && crate::p4_calls::kuna_calleepurge::PopEvidence::of_call(fc).extra_pop() == Some(ret) {
                     pop = ret;
                 }
                 if pop == EXTRAPOP_UNKNOWN {
@@ -276,8 +350,8 @@ pub fn backed(data: &Funcdata, call_op: OpId, proto: &FuncProto) -> bool {
                         let def = data.obank().get(d)?;
                         match def.code() {
                             OpCode::CPUI_COPY => walk.is_sp(data, def.get_in(0)?).then_some(p),
-                            OpCode::CPUI_INT_ADD => sp_offset(data, &walk, &stack, def.get_in(0)?, def.get_in(1)?)
-                                .or_else(|| sp_offset(data, &walk, &stack, def.get_in(1)?, def.get_in(0)?))
+                            OpCode::CPUI_INT_ADD => sp_offset(data, &walk, stack, def.get_in(0)?, def.get_in(1)?)
+                                .or_else(|| sp_offset(data, &walk, stack, def.get_in(1)?, def.get_in(0)?))
                                 .map(|c| p + c),
                             _ => None,
                         }
@@ -287,6 +361,11 @@ pub fn backed(data: &Funcdata, call_op: OpId, proto: &FuncProto) -> bool {
                 };
                 if let Some(slot) = slot {
                     if walk.mark(slot, size, true) {
+                        if walk.is_sp(data, ptr) && writes_sp(data, &walk, op.get_addr()) {
+                            for b in slot.max(0)..(slot + size as i64).min(walk.pushed.len() as i64) {
+                                walk.pushed[b as usize] = true;
+                            }
+                        }
                         if let Some((reg, reg_size)) = stored_register(data, op_id, value) {
                             if proto.has_effect(&reg, reg_size) == crate::fspec::effect_type::UNAFFECTED {
                                 walk.saves.push((slot, size, reg, reg_size));
@@ -302,12 +381,12 @@ pub fn backed(data: &Funcdata, call_op: OpId, proto: &FuncProto) -> bool {
         if walk.is_sp(data, out) {
             let (Some(a), Some(b)) = (op.get_in(0), op.get_in(1)) else { break };
             match op.code() {
-                OpCode::CPUI_INT_SUB => match sp_offset(data, &walk, &stack, a, b) {
+                OpCode::CPUI_INT_SUB => match sp_offset(data, &walk, stack, a, b) {
                     Some(c) => p += c,
                     None => break,
                 },
                 OpCode::CPUI_INT_ADD => {
-                    match sp_offset(data, &walk, &stack, a, b).or_else(|| sp_offset(data, &walk, &stack, b, a)) {
+                    match sp_offset(data, &walk, stack, a, b).or_else(|| sp_offset(data, &walk, stack, b, a)) {
                         Some(c) => {
                             if c > 0 {
                                 walk.mark(p - c, c as int4, false);
@@ -338,5 +417,13 @@ pub fn backed(data: &Funcdata, call_op: OpId, proto: &FuncProto) -> bool {
             walk.written[b as usize] = false;
         }
     }
-    need.iter().all(|&(off, size)| (off..off + size as i64).all(|b| walk.written[b as usize]))
+    Some((walk.written, walk.pushed))
+}
+
+/// Whether an op of the instruction at `at` writes the stack pointer: a
+/// store through the stack pointer there is a push.
+fn writes_sp(data: &Funcdata, walk: &Walk, at: &Address) -> bool {
+    data.obank().iter_at(at).any(|(_, id)| {
+        data.obank().get(id).and_then(|o| o.get_out()).is_some_and(|out| walk.is_sp(data, out))
+    })
 }

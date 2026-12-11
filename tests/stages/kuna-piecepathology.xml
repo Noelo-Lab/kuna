@@ -30,6 +30,8 @@
     fixed prototype under the default `libctypes opaque` and under `libctypes
     glibc` (#2 shows the second pass ran), #3 the old wide return. The script
     restores `opaque`, because the option is process-wide.
+    `option stdiomacro off` after each load keeps the `__uflow` refill diamond
+    these assertions read; by default it prints as `getc_unlocked(a0)`.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -40,6 +42,7 @@ c3
   <com>option libctypes opaque</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_glibc_x86_64</com>
+  <com>option stdiomacro off</com>
   <com>read symbols</com>
   <com>load function next_byte</com>
   <com>decompile</com>
@@ -47,6 +50,7 @@ c3
   <com>option libctypes glibc</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_glibc_x86_64</com>
+  <com>option stdiomacro off</com>
   <com>read symbols</com>
   <com>load function next_byte</com>
   <com>decompile</com>

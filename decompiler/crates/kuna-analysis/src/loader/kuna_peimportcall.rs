@@ -137,6 +137,28 @@ mod tests {
         }
     }
 
+    /// The MSVC STL/CRT throwers kuna adds match as msvcp140 exports them, in
+    /// both the x86 and x64 manglings; the CRT helpers that return stay out.
+    #[test]
+    fn win32_list_names_the_msvc_throwers() {
+        let (exact, wildcard) = parse_list(PE_WIN32_NORETURN_LIST);
+        for want in [
+            "?_Throw_Cpp_error@std@@YAXH@Z",
+            "?_Throw_C_error@std@@YAXH@Z",
+            "?_Xinvalid_argument@std@@YAXPBD@Z",
+            "?_Xinvalid_argument@std@@YAXPEBD@Z",
+            "?_Xlength_error@std@@YAXPEBD@Z",
+            "?_Xregex_error@std@@YAXW4error_type@regex_constants@1@@Z",
+            "_Thrd_exit",
+            "__report_gsfailure",
+        ] {
+            assert!(name_matches(want, &exact, &wildcard), "missing {want}");
+        }
+        for nope in ["_amsg_exit", "_purecall", "_Thrd_detach", "?_Syserror_map@std@@YAPBDH@Z"] {
+            assert!(!name_matches(nope, &exact, &wildcard), "{nope} must not be no-return");
+        }
+    }
+
     /// Windows API names that DO return must not be in the set (the list is
     /// upstream's, so this guards a bad hand-edit of the vendored file).
     #[test]

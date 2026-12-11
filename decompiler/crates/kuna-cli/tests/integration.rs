@@ -11,6 +11,10 @@ mod return_branch_cli;
 #[path = "riscv_zcmp.rs"]
 mod riscv_zcmp;
 mod common;
+#[path = "android_call_refs.rs"]
+mod android_call_refs;
+#[path = "android_call_output.rs"]
+mod android_call_output;
 #[path = "android_jni.rs"]
 mod android_jni;
 #[path = "rust_signature_summary.rs"]
@@ -127,6 +131,9 @@ mod arm_veneer_tailcall;
 #[path = "arm_wrapper_returns.rs"]
 mod arm_wrapper_returns;
 
+#[path = "thumb_forwarded_return.rs"]
+mod thumb_forwarded_return;
+
 #[path = "arm_xref_roots.rs"]
 mod arm_xref_roots;
 
@@ -185,6 +192,8 @@ mod selectarith_round_trip;
 mod strlenscan_round_trip;
 #[path = "repstring_round_trip.rs"]
 mod repstring_round_trip;
+#[path = "exitjoin_round_trip.rs"]
+mod exitjoin_round_trip;
 
 #[path = "coff_strings.rs"]
 mod coff_strings;
@@ -236,6 +245,12 @@ mod dos_exit_cli;
 
 #[path = "dos_extent_cli.rs"]
 mod dos_extent_cli;
+
+#[path = "raw_arm_discovery.rs"]
+mod raw_arm_discovery;
+
+#[path = "raw_thumb_extent.rs"]
+mod raw_thumb_extent;
 
 #[path = "decompile_cli.rs"]
 mod decompile_cli;
@@ -302,6 +317,9 @@ mod explicit_branch_assertion_cli;
 #[path = "fid_cli.rs"]
 mod fid_cli;
 
+#[path = "bsim_cli.rs"]
+mod bsim_cli;
+
 #[path = "fid_db_status_cli.rs"]
 mod fid_db_status_cli;
 
@@ -352,9 +370,18 @@ mod rettriangle_round_trip;
 
 #[path = "retshape_round_trip.rs"]
 mod retshape_round_trip;
+#[path = "guardfold_round_trip.rs"]
+mod guardfold_round_trip;
+#[path = "errtail_round_trip.rs"]
+mod errtail_round_trip;
+
+#[path = "armtail_round_trip.rs"]
+mod armtail_round_trip;
 
 #[path = "boolret_round_trip.rs"]
 mod boolret_round_trip;
+#[path = "boolrettree_round_trip.rs"]
+mod boolrettree_round_trip;
 
 #[path = "bitswitch_round_trip.rs"]
 mod bitswitch_round_trip;
@@ -364,18 +391,40 @@ mod rangetest_round_trip;
 
 #[path = "chainassoc_round_trip.rs"]
 mod chainassoc_round_trip;
+#[path = "loopcontinuehead_round_trip.rs"]
+mod loopcontinuehead_round_trip;
+#[path = "loopexitcond_round_trip.rs"]
+mod loopexitcond_round_trip;
+#[path = "latchthread_round_trip.rs"]
+mod latchthread_round_trip;
+#[path = "looptestlocator_round_trip.rs"]
+mod looptestlocator_round_trip;
+#[path = "looptestwrap_round_trip.rs"]
+mod looptestwrap_round_trip;
+#[path = "loopexittail_round_trip.rs"]
+mod loopexittail_round_trip;
+#[path = "testsink_round_trip.rs"]
+mod testsink_round_trip;
+#[path = "stdiomacro_round_trip.rs"]
+mod stdiomacro_round_trip;
+#[path = "looptestsplit_round_trip.rs"]
+mod looptestsplit_round_trip;
 
 #[path = "dropjump_round_trip.rs"]
 mod dropjump_round_trip;
 
 #[path = "callkeep_round_trip.rs"]
 mod callkeep_round_trip;
+#[path = "ptrptr_round_trip.rs"]
+mod ptrptr_round_trip;
 
 #[path = "argkeep_round_trip.rs"]
 mod argkeep_round_trip;
 
 #[path = "tailform_round_trip.rs"]
 mod tailform_round_trip;
+#[path = "tailclaim_round_trip.rs"]
+mod tailclaim_round_trip;
 
 #[path = "tailform_noreturn_round_trip.rs"]
 mod tailform_noreturn_round_trip;
@@ -385,6 +434,8 @@ mod fatalchain_round_trip;
 mod flag_select_round_trip;
 #[path = "chain_select_round_trip.rs"]
 mod chain_select_round_trip;
+#[path = "iteexpr_round_trip.rs"]
+mod iteexpr_round_trip;
 
 #[path = "return_copy_clone.rs"]
 mod return_copy_clone;
@@ -408,6 +459,9 @@ mod mapped_flow_boundary;
 
 #[path = "mixed_tail_returns.rs"]
 mod mixed_tail_returns;
+
+#[path = "tail_return_widths.rs"]
+mod tail_return_widths;
 
 #[path = "mips_stub_noreturn.rs"]
 mod mips_stub_noreturn;
@@ -452,11 +506,15 @@ mod parameter_name_replay;
 #[path = "partial_global_load_guard.rs"]
 mod partial_global_load_guard;
 
+#[path = "passthrough_overstated.rs"]
+mod passthrough_overstated;
 #[path = "passthrough_own_return.rs"]
 mod passthrough_own_return;
 
 #[path = "pltlocal_cli.rs"]
 mod pltlocal_cli;
+#[path = "prepared_return.rs"]
+mod prepared_return;
 
 #[path = "pointer_table_strings.rs"]
 mod pointer_table_strings;
@@ -541,6 +599,8 @@ mod stack_float_snapshot;
 
 #[path = "register_locals_json.rs"]
 mod register_locals_json;
+#[path = "local_reference_json.rs"]
+mod local_reference_json;
 
 #[path = "stack_object_discovery.rs"]
 mod stack_object_discovery;
@@ -619,6 +679,9 @@ mod unpack_pklite_cli;
 #[path = "unstructured_goto_cli.rs"]
 mod unstructured_goto_cli;
 
+#[path = "svd_cli.rs"]
+mod svd_cli;
+
 #[path = "variadic_return_register.rs"]
 mod variadic_return_register;
 
@@ -666,6 +729,9 @@ mod dyld_follow_images;
 
 #[path = "xrefs_got_call.rs"]
 mod xrefs_got_call;
+
+#[path = "xrefs_got_slots.rs"]
+mod xrefs_got_slots;
 
 #[path = "xrefs_low_page.rs"]
 mod xrefs_low_page;
@@ -752,6 +818,8 @@ mod windows_stack_argument_alignment;
 
 #[path = "imported_data_identifiers.rs"]
 mod imported_data_identifiers;
+#[path = "import_tested_args.rs"]
+mod import_tested_args;
 #[path = "dwarf_linkage_calls.rs"]
 mod dwarf_linkage_calls;
 #[path = "dwarf_name_chars.rs"]
@@ -804,6 +872,9 @@ mod project_call_declarations;
 
 #[path = "project_unit_calls.rs"]
 mod project_unit_calls;
+
+#[path = "project_registers.rs"]
+mod project_registers;
 
 #[path = "parameter_spill_reuse.rs"]
 mod parameter_spill_reuse;
@@ -879,6 +950,18 @@ mod usepoint_pointer_constants;
 #[path = "pe_data_exports.rs"]
 mod pe_data_exports;
 
+#[path = "stack_allocations.rs"]
+mod stack_allocations;
+
+#[path = "stack_allocations_isa.rs"]
+mod stack_allocations_isa;
+
+#[path = "stack_allocations_ia16.rs"]
+mod stack_allocations_ia16;
+
+#[path = "stack_allocations_abi.rs"]
+mod stack_allocations_abi;
+
 #[path = "float_nan_quieting.rs"]
 mod float_nan_quieting;
 
@@ -922,6 +1005,8 @@ mod go_store_value;
 mod go_pointer_arithmetic;
 #[path = "go_stack_abi.rs"]
 mod go_stack_abi;
+#[path = "go_string_forwarders.rs"]
+mod go_string_forwarders;
 #[path = "call_table_cli.rs"]
 mod call_table_cli;
 
@@ -987,6 +1072,10 @@ mod elf_unwind;
 #[path = "e500_arguments.rs"]
 mod e500_arguments;
 
+#[cfg(feature = "jvm")]
+#[path = "jvm_cli.rs"]
+mod jvm_cli;
+
 #[path = "cvf_trace.rs"]
 mod cvf_trace;
 
@@ -1009,6 +1098,9 @@ mod xrefs_immutable_got;
 
 #[path = "types_header.rs"]
 mod types_header;
+
+#[path = "bitfield_layout_cli.rs"]
+mod bitfield_layout_cli;
 
 #[path = "assert_storage_names.rs"]
 mod assert_storage_names;

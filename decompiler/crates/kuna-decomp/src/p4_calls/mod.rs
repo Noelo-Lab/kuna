@@ -9,6 +9,7 @@ pub(crate) mod kuna_jnigetenv;
 pub(crate) mod kuna_joincalloutput;
 pub mod modelrules;
 mod kuna_aggregateabi;
+pub mod kuna_riscvfloatabi; // (kuna) a soft- or single-float RISC-V image drops the direct-field structure rules
 pub mod coreaction_protos;
 pub mod kuna_calleedeadarg;
 pub mod kuna_hiddenretarg; // (kuna) a value left in the hidden-return register is no argument a callee cannot take
@@ -27,6 +28,8 @@ pub mod kuna_calleestackargs; // (kuna `calleeargs`) the stack-argument bytes an
 pub mod kuna_calleepurge; // (kuna) an x86-32 callee's stack purge read off its RET
 pub mod kuna_stackcookie; // (kuna) the frame cookie MSVC stores on the stack is no argument
 pub mod kuna_slotargs; // (kuna) a call through an import slot takes the declared parameters its caller's writes back
+pub mod kuna_varargstale; // (kuna) a variadic call's tail slot is an argument only when written for that call
+pub mod kuna_slotdeindirect; // (kuna) a call through a register loaded from an import slot takes the import's declaration on de-indirection
 pub mod kuna_declaredpop; // (kuna) a declared pop on a call through a pointer is the solver's equation, not an early INT_ADD
 pub mod kuna_calleeprotostack; // (kuna) a declared callee's prototype states its stack contract
 pub mod kuna_msvcbyval; // (kuna) an MSVC __cdecl import's by-value class argument sized at the call site
@@ -34,6 +37,7 @@ pub(crate) mod kuna_calleenoreturn;
 pub mod kuna_calleeretpreserves; // (kuna) the decoded callee's silence answers for the call's return register
 pub mod kuna_calleescratchbody; // (kuna) a scratch-only clobberer is still a body for calleepreserves
 pub mod kuna_callkeep; // (kuna) a callee's call tree answers for the return register a caller keeps across it
+pub mod kuna_preparedreturn; // (kuna) a value prepared for the return is no argument of a callee that takes none
 pub mod kuna_argkeep; // (kuna) an argument register kept across a local callee that never writes it reaches the later call that reads it
 pub mod kuna_callsitestackargs;
 pub mod kuna_dfunaffected;
@@ -54,6 +58,7 @@ pub mod kuna_spillargtrial;
 pub mod kuna_stackaddrargtrial;
 pub mod kuna_calleefilledarg; // (kuna) a register the callee loads itself is no slot, and no evidence about the slots after it
 pub mod kuna_copiedconst; // (kuna) a constant an undeclared import takes in two argument registers
+pub mod kuna_importtestedarg; // (kuna) an argument an undeclared import takes that the caller also tests
 pub mod kuna_zeroidiomuse; // (kuna) a self-cancelling `xor r,r` is not a competing use of the value it eats
 pub mod kuna_varargstackargs; // (kuna) the variadic call's stack tail is its own fillinMap section
 pub mod kuna_argclobber; // (kuna) drop a trailing register argument a previous call's clobber put there
@@ -93,6 +98,7 @@ pub mod kuna_armfloatreturn; // (kuna) an ARM hard-float function returns and ta
 pub mod kuna_x87return;
 pub mod kuna_narrowext; // (kuna) a narrow integer argument or return value is extended as the ABI states
 pub mod kuna_narrowret; // (kuna) a call reads the narrow value its callee returns zero-extended
+pub mod kuna_wordreturn; // (kuna) a constant a 32-bit write leaves in the 64-bit return register is the returned word
 pub mod kuna_narrowargs; // (kuna) a parameter whose body reads only its low bytes is declared that narrow
 pub mod kuna_entryreads; // (kuna) the incoming registers a function's own body reads
 pub mod kuna_callerargs; // (kuna) a 32-bit ARM parameter every caller passes narrow is declared that narrow
@@ -120,6 +126,7 @@ pub mod kuna_x87emptyreturn;
 pub(crate) mod kuna_inputstorage;
 pub mod kuna_inputhints; // (kuna) unlocked names and types for recovered inputs
 pub mod kuna_swiftcall; // (kuna) Swift calls that may throw, and stale swiftself arguments
+pub mod kuna_vcallthis; // (kuna) an indirect call through the table of the object in the first argument register passes it
 pub mod kuna_floatregister;
 pub mod kuna_x87free;
 

@@ -1,0 +1,76 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v8:default">
+<!--
+    A Thumb-2 frame realigned through a register keeps its locals. Thumb-2
+    cannot clear bits of sp, so clang realigns a copy and moves it back
+    (clang -target thumbv7-linux-gnueabihf -O2):
+
+        int rc(int n) {
+            _Alignas(64) char buf[64];
+            buf[5] = (char)n;
+            use(buf, n * 3);
+            return buf[5] + n;
+        }
+
+        0x10002  push {r4, r6, r7, lr}; add r7, sp, #8; sub sp, #112
+        0x10008  mov r4, sp; bfc r4, #0, #6; mov sp, r4
+
+    The copy into sp is gone once copies propagate, before the AND rules
+    run, so the AND has to be known to realign the frame from the first
+    heritage pass on. Without that, buf was read through (sp & 0xffffffc0).
+-->
+<bytechunk space="ram" offset="0x10000" readonly="true">
+7047d0b502af9cb06c466ff30504a54600eb400104468df805006846fff7
+f0ff9df805002044a7f10804a546d0bd
+</bytechunk>
+<!--
+    An over-aligned array at a constant frame offset stays a frame variable of
+    its own size. Thumb gcc keeps sp 8-aligned, so it reserves 31 spare bytes
+    and rounds a pointer into them (arm-linux-gnueabihf-gcc 12 -mthumb -O2
+    -fno-stack-protector):
+
+        int big(unsigned n) {
+            _Alignas(32) volatile int arr[64];
+            for (int i = 0; i < 64; i++) arr[i] = i * n;
+            int s = 0;
+            for (int i = 0; i < 64; i += 3) s += arr[i];
+            use((void *)arr, s);
+            return s + arr[n & 63];
+        }
+
+        0x10104  push {r4, r5, r6, lr}; ...; sub sp, #280
+        0x1010e  add.w r4, sp, #31; bic.w r4, r4, #31
+
+    Wherever the entry sp lies, the rounded pointer starts inside those 31
+    bytes, so reading sp there as upstream did places arr in them. Keeping
+    the mask instead printed a 249-byte local at sp + 31 that the 256-byte
+    array ran past.
+-->
+<bytechunk space="ram" offset="0x10100" readonly="true">
+7047000070b500220546c6b013460df11f0424f01f0444f8232001332a44
+402bf9d100231e4654f823200333422b1644f9d105f03f0520463146fff7
+e1ff54f82500304446b070bd
+</bytechunk>
+</binaryimage>
+<script>
+  <com>set context TMode 1 [ram,0x10000] [ram,0x1014f]</com>
+  <com>parse line extern void use(void *p,int4 n);</com>
+  <com>parse line extern int4 rc(int4 n);</com>
+  <com>map function r0x10000 use</com>
+  <com>map function r0x10002 rc</com>
+  <com>lo fu rc</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>parse line extern int4 big(uint4 n);</com>
+  <com>map function r0x10100 use2</com>
+  <com>map function r0x10104 big</com>
+  <com>lo fu big</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Stack align Thumb #1: the realigned local is passed by name" min="1" max="1">^  use\(v1,n \* 3\);$</stringmatch>
+<stringmatch name="Stack align Thumb #2: the frame is not read through a masked sp" min="0" max="0">0xffffffc0</stringmatch>
+<stringmatch name="Stack align Thumb #3: the over-aligned array is one local of its own size" min="1" max="1">^  int4 [a-z0-9]+ \[6[48]\]; // stack - 0x1[02]0$</stringmatch>
+<stringmatch name="Stack align Thumb #4: the array is not read through a mask of its address" min="0" max="0">0xffffffe0</stringmatch>
+</decompilertest>

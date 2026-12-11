@@ -198,6 +198,8 @@ fn a_target_takes_only_what_it_stated() {
         vararg_tail: vec![rsi],
         reads: Vec::new(),
         passes: Vec::new(),
+        priors: Vec::new(),
+        made: Vec::new(),
     };
     // `edi` is a read of the stated `rdi`.
     assert!(takes(&stated, &(3, 0x38, 4)));
@@ -428,7 +430,7 @@ fn a_store_in_the_first_stack_slot_is_a_stack_argument() {
     let vd = |sp: &Rc<kuna_base::space::AddrSpace>, offset: u64, size: u32| VarnodeData { space: Some(Rc::clone(sp)), offset, size };
     let rsp = vd(&reg, 0x20, 8);
     let args: ByteSet = [0x38u64, 0x30, 0x10, 8, 0x80, 0x88].iter().flat_map(|&r| (r..r + 8).map(|b| (3, b))).collect();
-    let first = FirstStackArg { sp: (0x20, 8), offset: 8, args };
+    let first = FirstStackArg { sp: (0x20, 8), offset: 8, args, from_registers: false };
     let push = |value: VarnodeData| {
         vec![
             RawOp { opc: OpCode::CPUI_COPY, out: Some(vd(&uniq, 0x100, 8)), ins: vec![value] },

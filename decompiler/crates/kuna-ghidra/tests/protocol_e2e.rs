@@ -209,9 +209,12 @@ fn test_full_session_byte_exact() {
         .end_command();
 
     let mut process = GhidraProcess::new(Cursor::new(input.0), Vec::new());
+    let loader_option = kuna_decomp::kuna_macho_arm64e::MACHO_ARM64E_ENV;
+    let before = std::env::var_os(loader_option);
     let mut statuses = Vec::new();
     for _ in 0..6 {
         statuses.push(process.read_command().expect("command completes"));
+        assert_eq!(std::env::var_os(loader_option), before);
     }
     assert_eq!(statuses, vec![0, 0, 0, 0, 0, 1]);
     let (_, out) = process.into_inner();

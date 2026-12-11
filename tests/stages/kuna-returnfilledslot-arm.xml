@@ -1,0 +1,44 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v8">
+<!--
+    A wrapper that passes stack arguments calls its callee with no arguments:
+    the tail forwarder of a callee that returns a buffer a call filled.
+
+        void spi_read(void *dev, unsigned reg, unsigned addr, void *data,
+                      unsigned len);
+        unsigned spi_read32(void *dev, unsigned reg, unsigned addr)
+        { unsigned v; spi_read(dev, reg, addr, &amp;v, 4); return v; }
+        unsigned get_id(void *dev) { return spi_read32(dev, 0, 0); }
+
+    arm-linux-gnueabihf-gcc 12.2 -O2 -mthumb, one file per function, linked
+    -static -nostdlib; only .text is here.  spi_read32 is `push {r4,lr};
+    movs r4,#4; sub sp,#16; add r3,sp,#12; str r4,[sp]; bl spi_read; ldr
+    r0,[sp,#12]`, and get_id is `movs r2,#0; mov r1,r2; b.w spi_read32`, which
+    forwards r0.  passthrough claims r0 for get_id's argument, so get_id
+    returns a value only where spi_read32 states one, and spi_read32 stated
+    none: its return walk ended at the unwritten frame slot `v`, which only the
+    call's INDIRECT guards, and called it uncomputed.  decompile-all (and
+    crazyflie's dwGetDeviceId) printed `void get_id`.
+
+    Stage: P4 return recovery (kuna_returnuncomputed.rs filled_by_call, read
+    by kuna_protoorder.rs recovered_output) and the passthrough tail-return
+    claim (kuna_passthrough.rs stated_tail_return).
+-->
+<bytechunk space="ram" offset="0x100d8" readonly="true">
+10b4019c5cb11044013c01445a1e2344c9b2891a881802f8010f9a42fad15df8
+044b704710b5042484b003ab0094fff7e7ff039804b010bd00221146fff7f2bf
+034c08b57c442046fff7f6ff2060fee70c100000
+</bytechunk>
+<symbol space="ram" offset="0x100d8" name="spi_read"/>
+<symbol space="ram" offset="0x100fc" name="spi_read32"/>
+<symbol space="ram" offset="0x10110" name="get_id"/>
+</binaryimage>
+<script>
+  <com>set context TMode 1 [ram,0x100d8] [ram,0x1012c]</com>
+  <com>lo fu get_id</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="returnfilledslot-arm #1: get_id returns what spi_read32 reads back from the buffer spi_read filled" min="1" max="1">return spi_read32\(a0,</stringmatch>
+</decompilertest>

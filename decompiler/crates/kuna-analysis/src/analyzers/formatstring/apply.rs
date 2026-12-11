@@ -75,14 +75,19 @@ pub fn classify_variadic_call(name: &str) -> Option<bool> {
 /// `:325`); `None` is faithful to a null Ghidra return type.  Parameters are
 /// left ANONYMOUS — see the note in the body.
 ///
+/// A `long double` conversion is declared as `long_double`, the type the target
+/// passes one as ([`kuna_decomp::kuna_formatstring::long_double_vararg`]).
+///
 /// Returns `None` when there is nothing to type (no fixed params and no format
 /// specs — Ghidra `createParameters` returns `null` for `numberOfParameters ==
-/// 0`, `:296`), when the format asks for a `long double` (see the body), and
+/// 0`, `:296`), when the format asks for a `long double` and `long_double` is
+/// `None` (see the body), and
 /// when `abi` says the target does not pass one of the format's arguments the
 /// way it passes a named one of that type: the closed prototype would then move
 /// the argument rather than type it (Apple AArch64 passes every vararg on the
 /// stack, and a closed `%d` read `w1`). A `spec_to_datatype` failure propagates
 /// as an `Err`.
+#[allow(clippy::too_many_arguments)]
 pub fn build_override_pieces(
     name: &str,
     outtype: Option<Rc<Datatype>>,
@@ -91,22 +96,22 @@ pub fn build_override_pieces(
     types: &dyn TypeFactory,
     word_size: uint4,
     abi: VarargAbi,
+    long_double: Option<Rc<Datatype>>,
 ) -> KunaResult<Option<PrototypePieces>> {
     let number_of_parameters = fixed_param_types.len() + format_specs.len();
     if number_of_parameters == 0 {
         // createParameters `:296`: numberOfParameters == 0 → null (invalid).
         return Ok(None);
     }
-    // A `long double` conversion (`%Lf`) declines the whole site. kuna has no
-    // extended-precision base type, so `Spec::LongDouble` lowers to an 8-byte
-    // float — and an 8-byte float is a different ABI CLASS from a `long double`:
-    // on x86-64 SysV the former is passed in an SSE register and the latter in
-    // memory. Asserting the wrong class does not mistype one argument, it shifts
-    // every argument after it, and the caller grows a phantom `double` parameter
-    // for the vector register the override claimed. coreutils `numfmt`
-    // `simple_strtod_human` prints `%Lf` and was recovered with seven parameters
-    // instead of five. Saying nothing is the honest answer until the width is.
-    if format_specs.contains(&Spec::LongDouble) {
+    // A `long double` conversion (`%Lf`) is declared as the type the target
+    // passes it as, and declines the whole site where there is none. Lowered to
+    // an 8-byte float it would be a different ABI CLASS: on x86-64 SysV a
+    // `double` is passed in an SSE register and a `long double` in memory.
+    // Asserting the wrong class does not mistype one argument, it shifts every
+    // argument after it, and the caller grows a phantom `double` parameter for
+    // the vector register the override claimed (coreutils `numfmt`
+    // `simple_strtod_human` was recovered with seven parameters instead of five).
+    if format_specs.contains(&Spec::LongDouble) && long_double.is_none() {
         return Ok(None);
     }
     let mut intypes: Vec<Rc<Datatype>> = Vec::with_capacity(number_of_parameters);
@@ -116,7 +121,10 @@ pub fn build_override_pieces(
     }
     // else: the format-string-derived var-arg types.
     for spec in format_specs {
-        intypes.push(spec_to_datatype(*spec, types, word_size)?);
+        match (spec, &long_double) {
+            (Spec::LongDouble, Some(ty)) => intypes.push(Rc::clone(ty)),
+            _ => intypes.push(spec_to_datatype(*spec, types, word_size)?),
+        }
     }
     let ptr_size = types.get_size_of_pointer();
     if !intypes[fixed_param_types.len()..].iter().all(|ty| abi.admits(ty, ptr_size)) {
@@ -145,6 +153,7 @@ pub fn build_override_pieces(
         input_storage: Vec::new(),
         kuna_library_names: None,
         kuna_library_table: false,
+        void_prototype_source: None,
     }))
 }
 
@@ -177,41 +186,31 @@ mod tests {
     }
 
     #[test]
-    fn a_long_double_conversion_declines_the_site() {
-        // `%Lf` has no honest width here, and the wrong width is the wrong ABI
-        // class, which shifts every argument after it.
+    fn a_long_double_conversion_is_typed_only_where_the_target_places_one() {
+        // `%Lf` without a target long double declines: the wrong width is the
+        // wrong ABI class, which shifts every argument after it.
         let types = kuna_decomp::dtype::TypeFactoryImpl::new();
         types.set_default_alignment_map();
-        types.set_max_basetype_size(8);
+        types.set_max_basetype_size(16);
         types.setup_sizes(Some(8), 8, 4);
         types
             .set_core_type("char", 1, kuna_decomp::dtype::type_metatype::TYPE_INT, true)
             .expect("char core type");
         types.cache_core_types().expect("cache core types");
         let fixed: Vec<Rc<Datatype>> = Vec::new();
-        assert!(build_override_pieces(
-            "printf",
-            None,
-            &fixed,
-            &[Spec::Int, Spec::LongDouble],
-            &types,
-            8,
-            VarargAbi::Named
-        )
-        .unwrap()
-        .is_none());
+        let build = |specs: &[Spec], long_double: Option<Rc<Datatype>>| {
+            build_override_pieces("printf", None, &fixed, specs, &types, 8, VarargAbi::Named, long_double)
+                .unwrap()
+        };
+        assert!(build(&[Spec::Int, Spec::LongDouble], None).is_none());
         // The same format without the `L` is typed.
-        assert!(build_override_pieces(
-            "printf",
-            None,
-            &fixed,
-            &[Spec::Int, Spec::Double],
-            &types,
-            8,
-            VarargAbi::Named
-        )
-        .unwrap()
-        .is_some());
+        assert!(build(&[Spec::Int, Spec::Double], None).is_some());
+        // With the target's long double (x86-64 SysV: the 10-byte x87 float) the
+        // conversion is declared as that type, in format order.
+        let float10 = types.get_base(10, kuna_decomp::dtype::type_metatype::TYPE_FLOAT).unwrap();
+        let pieces = build(&[Spec::LongDouble, Spec::Int, Spec::LongDouble], Some(Rc::clone(&float10))).unwrap();
+        let sizes: Vec<i32> = pieces.intypes.iter().map(|t| t.get_size()).collect();
+        assert_eq!(sizes, vec![10, 4, 10]);
     }
 
     #[test]
@@ -226,7 +225,7 @@ mod tests {
         types.cache_core_types().expect("cache core types");
         let fixed: Vec<Rc<Datatype>> = Vec::new();
         let build = |specs: &[Spec], abi| {
-            build_override_pieces("printf", None, &fixed, specs, &types, 1, abi).unwrap()
+            build_override_pieces("printf", None, &fixed, specs, &types, 1, abi, None).unwrap()
         };
         // ARM32 hard-float / RISC-V: a `%f` travels in core registers, a named
         // double in `d0`/`fa0`.

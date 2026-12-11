@@ -123,6 +123,7 @@ impl Action for ActionStart {
         // gather / processing-start bookkeeping) is not in the merged tree.
         crate::p4_calls::kuna_x87emptyreturn::capture(data);
         crate::p4_calls::kuna_x87free::annotate(data);
+        crate::kuna_flagwidth::capture(data);
         0
     }
 }
@@ -405,6 +406,7 @@ impl Action for ActionHeritage {
         // first heritage (`kuna_repframecopy.rs`).
         crate::p3_dataflow::kuna_repframecopy::expand_all(data);
         crate::kuna_unoptimized::detect(data);
+        crate::kuna_framealign::record(data);
         crate::p8_structure::kuna_o0returns::record(data);
         crate::p8_structure::kuna_o0select::record(data);
         crate::p2_lift::kuna_o0switch::record(data);
@@ -577,6 +579,7 @@ impl Action for ActionVarnodeProps {
                         }
                     }
                     skip |= crate::kuna_stackalias::holds_store(data, vn);
+                    skip |= data.kuna_stack_scope_holds.contains(&vn);
                     skip |= def.is_some_and(|op| crate::p3_dataflow::kuna_volatileload::is_volatile(data, op));
                     if !skip {
                         data.vbank_mut()

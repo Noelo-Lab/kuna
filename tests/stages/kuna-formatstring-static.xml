@@ -119,6 +119,17 @@
     leaves unused, which the positional rules take for the end of the list,
     so the declared arguments are kept whatever those rules say.
 
+    Passes 33 to 35 (off, the default, full) load fmtld_x86_64 (source
+    beside it, gcc -O2). On x86-64 System V a long double vararg travels in
+    a 16-byte, 16-aligned stack slot whatever registers are free, and the
+    compiler spec puts a 10-byte float exactly there, so %Lf, %Le and %Lg
+    are typed as one. The positional rules drop a stack argument behind
+    unused integer registers, so off loses the long double and every
+    argument after it, with the parameters they came from. wide's int after
+    the long double sits past its padded slot. nonfmt calls a variadic
+    function with no format and lld prints %Ld, which glibc reads as a long
+    long: neither is typed.
+
     The fmt_x86_64 and fmt_aarch64 passes turn `elfmain` off: the parameter
     they pin is the one `main`'s body yields, which that option replaces with
     the C runtime's `int argc`.
@@ -493,12 +504,80 @@ c3
   <com>load function read_chars</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fmtld_x86_64</com>
+  <com>option listing on</com>
+  <com>option formatstring off</com>
+  <com>read symbols</com>
+  <com>load function ratio</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function two</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function nonfmt</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lld</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fmtld_x86_64</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>load function ratio</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function two</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function nonfmt</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lld</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fmtld_x86_64</com>
+  <com>option listing on</com>
+  <com>option formatstring full</com>
+  <com>read symbols</com>
+  <com>load function ratio</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function two</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function nonfmt</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lld</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="FMTSTATIC #1: off, and the default on AArch64, widen the %d argument to the register width" min="3" max="3">,\(uint8\)a0,\*a1\);</stringmatch>
 <stringmatch name="FMTSTATIC #2: off, and the default on AArch64, leave the parameter it came from unsigned" min="3" max="3">unsigned long main\(uint4 a0,unsigned long \*a1\)</stringmatch>
-<stringmatch name="FMTSTATIC #3: static on x86-64 and full on both targets type the varargs per the specifiers" min="3" max="3">,a0,\(char \*\)\*a1\);</stringmatch>
-<stringmatch name="FMTSTATIC #4: static on x86-64 and full on both targets recover the %d parameter as int" min="3" max="3">unsigned long main\(int4 a0,unsigned long \*a1\)</stringmatch>
+<stringmatch name="FMTSTATIC #3: static on x86-64 and full on both targets type the varargs per the specifiers" min="3" max="3">,a0,\*a1\);</stringmatch>
+<stringmatch name="FMTSTATIC #4: static on x86-64 and full on both targets recover the %d parameter as int" min="3" max="3">unsigned long main\(int4 a0,char \*\*a1\)</stringmatch>
 <stringmatch name="FMTSTATIC #5: a jump-table join keeps the parameter the %s argument came from" min="3" max="3">void report\(unsigned int a0,unsigned long a1,unsigned long a2\)</stringmatch>
 <stringmatch name="FMTSTATIC #6: a jump-table join keeps both varargs" min="3" max="3">__printf_chk\(1,v1,a1,a2\);</stringmatch>
 <stringmatch name="FMTSTATIC #7: an alloca frame gains no argument past the format's one" min="3" max="3">__printf_chk\(1,"got %s\\n",v[0-9]+\);</stringmatch>
@@ -527,12 +606,22 @@ __printf_chk\(2,"n=%d v=%lf\\n",a0\);</stringmatch>
 <stringmatch name="FMTSTATIC #28: the default types no ARM site, so f_is renders as off" min="2" max="2">void f_is\(unsigned int a0,unsigned int a1\)</stringmatch>
 <stringmatch name="FMTSTATIC #29: off leaves the version line's three phantom arguments while the four-byte string stays visible" min="2" max="2">__fprintf_chk\(a8,1,"%s \(%s\) %s\\n","demo","Demo Pkg",0x2004,0x20,v\d+,v\d+\);</stringmatch>
 <stringmatch name="FMTSTATIC #30: the default and full print the version line with its three strings" min="4" max="4">__fprintf_chk\(a8,1,"%s \(%s\) %s\\n","demo","Demo Pkg","1.0"\);</stringmatch>
-<stringmatch name="FMTSTATIC #31: the switch calls keep the arguments off gives them" min="9" max="9">,(v\d+|v\d+\[7\]),v2\);</stringmatch>
-<stringmatch name="FMTSTATIC #32: no switch call takes the va_list's slots" min="0" max="0">,v2,0x20,</stringmatch>
+<stringmatch name="FMTSTATIC #31: the switch calls keep the arguments off gives them" min="9" max="9">,(v\d+|v\d+\[7\]),v4\);</stringmatch>
+<stringmatch name="FMTSTATIC #32: no switch call takes the va_list's slots" min="0" max="0">,v4,0x20,</stringmatch>
 <stringmatch name="FMTSTATIC #33: a scanf destination in the outgoing argument slot is read back after the call" min="3" max="3">return v1 \+ 1;</stringmatch>
 <stringmatch name="FMTSTATIC #34: both %c destinations are read back after the call" min="3" max="3">return \(int4\)v2\._6_1_ \+ v2\._7_1_ \* 3;</stringmatch>
 <stringmatch name="FMTSTATIC #35: the default and full type the %c destinations char *" min="2" max="2">__isoc99_sscanf\(a0,"%c %c",&amp;\(\(char \*\)&amp;v2\)\[7\],&amp;\(\(char \*\)&amp;v2\)\[6\]\);</stringmatch>
 <stringmatch name="FMTSTATIC #36: read_int does not return the 5 it stored before the call, plus one" min="0" max="0">return 6;</stringmatch>
 <stringmatch name="FMTSTATIC #37: the default and full keep show9's ninth double, passed on the stack" min="2" max="2">printf\("%f %f %f %f %f %f %f %f %f %d\\n",a0,a1,a2,a3,a4,a5,a6,a7,v1,a8\);</stringmatch>
 <stringmatch name="FMTSTATIC #38: the default and full give show9 its doubles and int" min="2" max="2">void show9\(float8 a0,float8 a1,float8 a2,float8 a3,float8 a4,float8 a5,float8 a6,float8 a7,int4 a8\)</stringmatch>
+<stringmatch name="FMTSTATIC #39: off drops the %.1Lf long double" min="1" max="1">return __printf_chk\(1,"%\.1Lf\\n"\);</stringmatch>
+<stringmatch name="FMTSTATIC #40: the default and full print the %.1Lf quotient" min="2" max="2">return __printf_chk\(1,"%\.1Lf\\n",v1 / \(float10\)a1\);</stringmatch>
+<stringmatch name="FMTSTATIC #41: the default and full keep both parameters the quotient comes from" min="2" max="2">int4 ratio\(int8 a0,int4 a1\)</stringmatch>
+<stringmatch name="FMTSTATIC #42: an int on each side of a %Lf keeps its value" min="2" max="2">__printf_chk\(1,"%d %Lf %d\\n",a0,v\d+ / (v\d+|\(float10\)3\.0f),a0 \+ 1\);</stringmatch>
+<stringmatch name="FMTSTATIC #43: a %Lf after five ints, and the int after it, stay in order" min="2" max="2">__printf_chk\(1,"%d %d %d %d %d %Lf %d\\n",a0,a1,a2,a3,a4,v\d+ / (v\d+|\(float10\)7\.0f),a0 \+ a4\);</stringmatch>
+<stringmatch name="FMTSTATIC #44: wide keeps its six parameters" min="2" max="2">int4 wide\(int4 a0,int4 a1,int4 a2,int4 a3,int4 a4,int8 a5\)</stringmatch>
+<stringmatch name="FMTSTATIC #45: %*Lf %Lg passes the width and two long doubles" min="2" max="2">__printf_chk\(1,"%\*Lf %Lg\\n",a0,v1,v1 \+ v1\);</stringmatch>
+<stringmatch name="FMTSTATIC #46: nonfmt calls vsum, which has no format, in every mode" min="3" max="3">  vsum\(2[,)]</stringmatch>
+<stringmatch name="FMTSTATIC #47: %Ld is not typed" min="3" max="3">__printf_chk\(1,"%Ld\\n",a0\); // tail-call</stringmatch>
+<stringmatch name="FMTSTATIC #48: no vsum argument is declared a float10, since no format types it" min="0" max="0">vsum\(2,[^;]*float10</stringmatch>
 </decompilertest>

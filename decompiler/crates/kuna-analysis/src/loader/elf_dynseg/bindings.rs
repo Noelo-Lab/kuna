@@ -26,14 +26,21 @@ impl<'a> Image<'a> {
     }
 }
 
+pub(crate) struct Function<'a> {
+    pub addr: u64,
+    pub size: u64,
+    pub name: Option<&'a [u8]>,
+}
+
 #[derive(Default)]
-pub(crate) struct Bindings {
+pub(crate) struct Bindings<'a> {
+    pub functions: Vec<Function<'a>>,
     pub exports: HashSet<u64>,
     pub definitions: HashSet<u64>,
     pub slots: HashSet<u64>,
 }
 
-pub(crate) fn bindings(file: &object::File, bytes: &[u8]) -> Bindings {
+pub(crate) fn bindings<'a>(file: &object::File, bytes: &'a [u8]) -> Bindings<'a> {
     let Some(img) = Image::parse(bytes) else {
         return Default::default();
     };
@@ -46,10 +53,10 @@ pub(crate) fn bindings(file: &object::File, bytes: &[u8]) -> Bindings {
     .unwrap_or_default()
 }
 
-fn read<Elf: FileHeader<Endian = Endianness>>(
-    img: &Image,
+fn read<'a, Elf: FileHeader<Endian = Endianness>>(
+    img: &Image<'a>,
     arch: object::Architecture,
-) -> Option<Bindings> {
+) -> Option<Bindings<'a>> {
     let tags = dynamic_tags(img)?;
     let get = |t| tags.iter().rev().find(|&&(k, _)| k == t).map(|&(_, v)| v);
     let table = |tag: i64| img.tail_at(get(tag as u64)?);
@@ -88,8 +95,11 @@ fn read<Elf: FileHeader<Endian = Endianness>>(
             .is_some_and(|&c| c != 0)
     };
     let mut result = Bindings::default();
+    let x86 = matches!(arch, object::Architecture::X86_64 | object::Architecture::X86_64_X32);
     for sym in symbols {
-        if sym.st_type() != elf::STT_FUNC
+        let function = sym.st_type() == elf::STT_FUNC;
+        let resolver = x86 && sym.st_type() == elf::STT_GNU_IFUNC;
+        if !(function || resolver)
             || !named(sym)
             || !(1..elf::SHN_LORESERVE).contains(&sym.st_shndx(endian))
         {
@@ -102,7 +112,16 @@ fn read<Elf: FileHeader<Endian = Endianness>>(
         if img.phdrs.iter().any(|&(kind, flags, _, base, size)| {
             kind == PT_LOAD && flags & PF_X != 0 && addr.checked_sub(base).is_some_and(|d| d < size)
         }) {
+            // IFUNC names denote the resolver definition, independently of
+            // the ordinary function-export predicate below.
             result.definitions.insert(addr);
+            if x86 {
+                let tail = &strings[sym.st_name(endian) as usize..];
+                // A long or shared string must not make reading names quadratic.
+                // Keep the function extent even when the name exceeds the limit.
+                let name = super::bounded_name(tail);
+                result.functions.push(Function { addr, size: sym.st_size(endian).into(), name });
+            }
             if exported_function(sym.st_info(), sym.st_other()) {
                 result.exports.insert(addr);
             }

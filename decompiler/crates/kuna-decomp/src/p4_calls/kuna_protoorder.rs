@@ -175,6 +175,14 @@ pub struct RecoveredTypes {
     /// The part of [`Self::reads`] the body reads only by handing the register
     /// on, to a declared parameter or a callee that reads it.
     pub passes: Vec<(Address, int4)>,
+    /// (`structheadless`) The pointer type each parameter in [`Self::inputs`]
+    /// that is a headless record had before the record: what the callee states
+    /// to a caller that refuses the record.
+    pub priors: Vec<(Address, int4, Rc<Datatype>)>,
+    /// (`ptrptr`) The positions in [`Self::inputs`] whose pointer to a pointer
+    /// the callee holds only because `ptrptr` built it
+    /// ([`crate::kuna_ptrptr::introduced`]).
+    pub made: Vec<bool>,
 }
 
 impl RecoveredTypes {
@@ -194,6 +202,20 @@ impl RecoveredTypes {
         }
         Some(ct)
     }
+
+    /// Did `ptrptr` alone give the callee's parameter `index` its type?
+    pub fn made_at(&self, index: usize) -> bool {
+        self.made.get(index).copied().unwrap_or(false)
+    }
+}
+
+/// Does the callee of `fc` state a pointer to a pointer for argument `slot`
+/// that it holds without `ptrptr`?
+pub(crate) fn stated_without_ptrptr(data: &Funcdata, fc: &FuncCallSpecs, slot: int4) -> bool {
+    stated_argument_type(data, fc, slot).is_some_and(|ct| {
+        crate::kuna_ptrptr::pointer_to_pointer_type(&ct)
+            && !data.kuna_protoorder_types(fc.get_entry_address()).is_some_and(|s| s.made_at((slot - 1) as usize))
+    })
 }
 
 /// The callee's recovered type for argument `slot` of the call `op`, offered to
@@ -224,7 +246,14 @@ pub fn call_argument_vote(
     if vote_holds(data, op, fc, slot, arg_size, ct)? {
         return Some(Rc::clone(ct));
     }
-    let bare = crate::kuna_structheadless::bare_pointer_for(data, ct)?;
+    let headless_bare = || {
+        let (addr, size) = fc.final_input_storage().get((slot - 1) as usize)?;
+        let prior = data.kuna_protoorder_types(fc.get_entry_address()).and_then(|t| {
+            t.priors.iter().find(|(a, s, _)| a == addr && s == size).map(|(_, _, p)| Rc::clone(p))
+        });
+        crate::kuna_structheadless::bare_pointer_for(data, ct, prior)
+    };
+    let bare = headless_bare().or_else(|| crate::kuna_ptrptr::word_pointer_for(data, ct))?;
     vote_holds(data, op, fc, slot, arg_size, &bare)?.then_some(bare)
 }
 
@@ -251,6 +280,8 @@ fn vote_holds(
             || (class_of(ct) == Some(Class::Pointer) && points_into_code(data, op, vn))
             || (class_of(ct) == Some(Class::Float) && !prints_exactly_as_a_float(data, vn))
             || family_refuses(data, vn, Reading::Argument(op, slot), ct)
+            || (data.kuna_protoorder_types(fc.get_entry_address()).is_some_and(|s| s.made_at((slot - 1) as usize))
+                && crate::kuna_ptrptr::received_record(data, &value_family(data, vn), ct))
             || crate::kuna_structheadless::yields_to_a_declared_pointer(data, vn, ct)),
     )
 }
@@ -283,6 +314,12 @@ fn points_into_code(data: &Funcdata, op: OpId, vn: VarnodeId) -> bool {
             })
         })
     })
+}
+
+/// The type the callee of the call `op` states for its argument `slot`.
+pub(crate) fn stated_type_at(data: &Funcdata, op: OpId, slot: int4) -> Option<Rc<Datatype>> {
+    let fc = data.get_call_specs(data.get_call_specs_index(op)?);
+    stated_argument_type(data, fc, slot).cloned()
 }
 
 fn stated_argument_type<'a>(data: &'a Funcdata, fc: &FuncCallSpecs, slot: int4) -> Option<&'a Rc<Datatype>> {
@@ -714,6 +751,12 @@ fn family_refuses(data: &Funcdata, vn: VarnodeId, reading: Reading, ct: &Datatyp
                         }
                     }
                 }
+                // (kuna `gostringargs`) A word of a string argument is read as its field.
+                OpCode::CPUI_PIECE | OpCode::CPUI_INT_ZEXT if string_word_class(data, r, v).is_some() => {
+                    if string_word_class(data, r, v) != class {
+                        return true;
+                    }
+                }
                 code => match read_class(code) {
                     Some(Class::Float) => float_seen = true,
                     Some(Class::Integer) => integer_seen = true,
@@ -776,6 +819,7 @@ fn a_float_can_arrive_in(data: &Funcdata, node: &crate::varnode::Varnode) -> boo
         input_storage: Vec::new(),
         kuna_library_names: None,
         kuna_library_table: false,
+        void_prototype_source: None,
     };
     let mut fp = FuncProto::new();
     if fp.seed_locked_from_pieces(&pieces, Rc::clone(dfp), void_ty, types, arch.manage()).is_err() {
@@ -1183,7 +1227,7 @@ fn pointee_refuses(data: &Funcdata, family: &[VarnodeId], ct: &Datatype, depth: 
             return true;
         }
         let off = if float || a.stride != 0 { at.rem_euclid(size) } else { at };
-        if off < 0 || off + a.size as i64 > size {
+        if off < 0 || off + a.size as i64 > size || crate::kuna_structheadless::reads_filler(data, ct, off, a.size) {
             return true;
         }
         match member_at(&pointee, off, a.size) {
@@ -1357,6 +1401,12 @@ fn reader_class(data: &Funcdata, call: OpId, slot: int4) -> Option<Class> {
         }
     }
     stated_argument_type(data, fc, slot).and_then(|t| class_of(t))
+}
+
+/// The class of the string field the PIECE (or zero extension) `piece` reads
+/// `word` as, when it builds a Go string argument.
+fn string_word_class(data: &Funcdata, piece: OpId, word: VarnodeId) -> Option<Class> {
+    crate::kuna_gostringtypes::string_word_type(data, piece, word).and_then(|t| class_of(&t))
 }
 
 /// The class a call reads its argument `slot` as, when the parameter is declared.
@@ -1546,8 +1596,8 @@ pub struct Recovered {
 /// A recovered VOID return is not stated: `set_pieces` output-locks whatever the
 /// pieces name, and a locked void output removes the call's result at every
 /// site, so a caller reading the return register would read a value nothing
-/// writes.  The parked list is a FLOOR (`first_var_arg_slot` past the recovered
-/// parameters): a closed list skips `init_active_input` for the locked call spec
+/// writes.  The parked list is a FLOOR (an open tail, [`parked_tail`]): a closed
+/// list skips `init_active_input` for the locked call spec
 /// and deletes every argument past the parked ones, while a variable tail keeps
 /// the caller's own recovery on (`coreaction_protos.rs`, `if !inputlocked ||
 /// varargs`).
@@ -1576,11 +1626,12 @@ pub fn recovered_pieces(
         outtype,
         intypes: Vec::new(),
         innames: Vec::new(),
-        first_var_arg_slot: nparams,
+        first_var_arg_slot: PrototypePieces::RECOVERED_INPUT_TAIL,
         output_storage: None,
         input_storage: Vec::new(),
         kuna_library_names: None,
         kuna_library_table: false,
+        void_prototype_source: None,
     };
     let mut storage: Vec<(Address, int4)> = Vec::new();
     for i in 0..nparams {
@@ -1693,7 +1744,7 @@ fn next_slot_storage(pieces: &PrototypePieces, arch: &Architecture) -> Option<(A
 /// entry walk cannot speak about at all.
 ///
 /// Dropping a real parameter is the cheap direction here and only because the
-/// parked list is a FLOOR (`first_var_arg_slot`): the caller still recovers
+/// parked list is a FLOOR ([`parked_tail`]): the caller still recovers
 /// whatever it passes past the stated prefix, so an under-stated tail costs a
 /// type on that slot, while an over-stated one fabricates an argument.  Only
 /// the tail is trimmed: removing an interior parameter would leave a hole the
@@ -1807,8 +1858,7 @@ fn slot_is_read(
 /// are all parked in the same slot, and every one of them is a stated fact that
 /// outranks a recovered guess.
 ///
-/// The parked list is always a FLOOR -- `first_var_arg_slot` marks the first
-/// slot past the recovered parameters as the start of a variable tail -- because
+/// The parked list always leaves room for more inputs after its fixed prefix, because
 /// a closed list is answered entirely from the parked parameters and truncates
 /// every call that passes more.  Closing it where the entry walk decoded the
 /// callee's whole body (every path ending at a `RETURN`, so "no other argument
@@ -1848,7 +1898,15 @@ pub fn park_recovered(
             }
             _ => (Vec::new(), Vec::new()),
         };
-        let stated = Stated { arity_sound, output, result, vararg_tail, reads, passes };
+        let priors = data.kuna_headless_priors().to_vec();
+        let made = storage
+            .iter()
+            .zip(pieces.intypes.iter())
+            .map(|((addr, size), ct)| {
+                data.vbank().find_input(*size, addr).is_some_and(|vn| crate::kuna_ptrptr::introduced(data, vn, ct))
+            })
+            .collect();
+        let stated = Stated { priors, made, arity_sound, output, result, vararg_tail, reads, passes };
         return state_recovered_types(arch, entry, pieces, storage, stated);
     }
     let mut trimmed = 0usize;
@@ -1865,7 +1923,7 @@ pub fn park_recovered(
     if pieces.intypes.is_empty() && pieces.outtype.is_none() {
         return Err(Decline::VoidVoid);
     }
-    pieces.first_var_arg_slot = pieces.intypes.len() as int4;
+    pieces.first_var_arg_slot = parked_tail(arch, &pieces);
     match model_storage(&pieces, arch) {
         None => return Err(Decline::StorageUnderivable),
         Some(model) if model != storage => return Err(Decline::NonCanonicalStorage),
@@ -1874,6 +1932,21 @@ pub fn park_recovered(
     pieces.output_storage = crate::kuna_vfpvariadic::parked_output(data.get_arch(), &pieces);
     arch.set_function_prototype_pieces_at(entry, pieces.clone());
     Ok(Recovered { pieces, trimmed })
+}
+
+/// The open tail a parked list states.  A MIPS model whose variadic rules
+/// move a fixed parameter of the list (O64 passes every float of a variadic
+/// call in the GPRs) parks it as [`PrototypePieces::RECOVERED_INPUT_TAIL`],
+/// which keeps the prefix in the fixed-argument storage it was recovered in.
+/// Every other list starts a variadic tail past the recovered parameters.
+fn parked_tail(arch: &Architecture, pieces: &PrototypePieces) -> int4 {
+    let variadic = PrototypePieces { first_var_arg_slot: pieces.intypes.len() as int4, ..pieces.clone() };
+    let fixed = PrototypePieces { first_var_arg_slot: PrototypePieces::RECOVERED_INPUT_TAIL, ..pieces.clone() };
+    if arch.archid.starts_with("MIPS:") && model_storage(&variadic, arch) != model_storage(&fixed, arch) {
+        fixed.first_var_arg_slot
+    } else {
+        variadic.first_var_arg_slot
+    }
 }
 
 /// (kuna `callbacktype`) Does the body of `entry` read the argument register
@@ -1923,8 +1996,6 @@ fn arity_claim_sound(
     pieces: &PrototypePieces,
     storage: &[(Address, int4)],
 ) -> bool {
-    let closed = crate::kuna_armfloatreturn::closed_recovery(arch, pieces);
-    let pieces = &*closed;
     let Some(facts) = entry_facts(arch, entry) else { return false };
     if !storage.iter().all(|(a, _)| crate::kuna_calleearitybody::is_register(a)) {
         return false;
@@ -1934,11 +2005,25 @@ fn arity_claim_sound(
     if next_read || ends_at_the_register_boundary(storage.last(), next) {
         return false;
     }
-    matches!(model_storage(pieces, arch), Some(model) if model == storage)
+    // An arity claim must also account for a possible variadic prologue. Only
+    // the image-backed VFP recovery proves its FP inputs use the fixed ABI.
+    let variadic;
+    let candidate = if crate::kuna_armfloatreturn::applies(arch) || crate::kuna_armfloatargs::applies(arch) {
+        pieces
+    } else {
+        variadic = PrototypePieces {
+            first_var_arg_slot: pieces.intypes.len() as int4,
+            ..pieces.clone()
+        };
+        &variadic
+    };
+    matches!(model_storage(candidate, arch), Some(model) if model == storage)
 }
 
 /// What [`park_recovered`] states beside the parameter types.
 struct Stated {
+    priors: Vec<(Address, int4, Rc<Datatype>)>,
+    made: Vec<bool>,
     arity_sound: bool,
     output: Option<(Address, int4, Rc<Datatype>)>,
     result: Option<(Address, int4)>,
@@ -2011,7 +2096,7 @@ fn state_recovered_types(
     storage: Vec<(Address, int4)>,
     stated: Stated,
 ) -> Result<Recovered, Decline> {
-    let Stated { arity_sound, output, result, vararg_tail, reads, passes } = stated;
+    let Stated { priors, made, arity_sound, output, result, vararg_tail, reads, passes } = stated;
     let inputs: Vec<(Address, int4, Rc<Datatype>)> = storage
         .iter()
         .zip(pieces.intypes.iter())
@@ -2025,7 +2110,7 @@ fn state_recovered_types(
         return Err(Decline::InvalidStorage);
     };
     arch.kuna_protoorder_types
-        .insert(key, Rc::new(RecoveredTypes { inputs, arity_sound, output, result, vararg_tail, reads, passes }));
+        .insert(key, Rc::new(RecoveredTypes { inputs, arity_sound, output, result, vararg_tail, reads, passes, priors, made }));
     Ok(Recovered { pieces, trimmed: 0 })
 }
 

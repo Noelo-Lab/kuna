@@ -14,7 +14,7 @@ use kuna_decomp::kuna_structsynth::shard::FunctionRecord;
 use super::TargetSpec;
 
 const SPEC_MAGIC: &[u8; 12] = b"KUNAJOBSPEC3";
-pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES13";
+pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES14";
 
 /// Result-stream frame kinds.  The envelope is what lets a truncated tail be
 /// dropped rather than guessed.
@@ -397,6 +397,12 @@ pub(crate) fn encode_result(r: &FuncResult) -> Vec<u8> {
     put_warnings(&mut body, &r.warnings);
     put_u32(&mut body, r.call_declarations.len() as u32);
     for declaration in &r.call_declarations { put_str(&mut body, declaration); }
+    put_u32(&mut body, r.registers.len() as u32);
+    for register in &r.registers {
+        put_str(&mut body, &register.name);
+        put_u32(&mut body, register.size);
+        put_str(&mut body, &register.declaration);
+    }
     put_u32(&mut body, r.callwide_prototypes.len() as u32);
     for contract in &r.callwide_prototypes {
         put_str(&mut body, &contract.name);
@@ -405,6 +411,9 @@ pub(crate) fn encode_result(r: &FuncResult) -> Vec<u8> {
         put_u32(&mut body, contract.inputs.len() as u32);
         for signed in &contract.inputs { body.push(u8::from(*signed)); }
         body.push(u8::from(contract.definition));
+    }
+    if let Some(facts) = &r.android_calls {
+        serde_json::to_writer(&mut body, facts).expect("Android call facts serialize into a Vec");
     }
     body
 }
@@ -590,6 +599,14 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
     let mut call_declarations = r.sized(count);
     for _ in 0..count { call_declarations.push(r.string()?); }
     let count = r.u32()? as usize;
+    let mut registers = r.sized(count);
+    for _ in 0..count {
+        let name = r.string()?;
+        let size = r.u32()?;
+        let declaration = r.string()?;
+        registers.push(kuna_decomp::kuna_unitregisters::RegisterDecl { name, size, declaration });
+    }
+    let count = r.u32()? as usize;
     if count > 16_384 { return None; }
     let mut callwide_prototypes = r.sized(count);
     for _ in 0..count {
@@ -607,8 +624,13 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
             name, entry, signed, inputs: words, definition,
         });
     }
-    if r.pos != body.len() { return None; }
+    let android_calls = if r.pos == body.len() {
+        None
+    } else {
+        Some(Box::new(serde_json::from_slice(&body[r.pos..]).ok()?))
+    };
     Some(FuncResult {
+        android_calls,
         name,
         address,
         byte_address,
@@ -618,6 +640,7 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
         proto,
         emitted_c_name,
         call_declarations,
+        registers,
         callwide_prototypes,
         variables,
         stack_objects,

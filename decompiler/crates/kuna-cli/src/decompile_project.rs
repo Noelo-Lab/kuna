@@ -173,6 +173,7 @@ fn usage() {
          \x20                   [--jobs N|auto] [--jobs-chunk N] [--jobs-full-load] \\\n\
          \x20                   [--stream | --progress] \\\n\
          \x20                   [--define-function S[-E][=N]|@FILE].. \\\n\
+         \x20                   [--svd FILE] \\\n\
          \x20                   [--option N V].. [--isa auto|arm|thumb] [--slice ARCH] [--target T] [--sleighpath D]\n\
          \x20                   [--raw-image --target T --base VMA (--entry|--addr VMA)..]\n\
          \n\
@@ -264,6 +265,9 @@ pub(crate) fn decompile_project(
         Some(watch) => watch.load(args)?,
         None => load_program(args, DriverDefaults::Decompile)?,
     };
+    // The `.c` declares its globals in C, so a namespaced data name keeps
+    // its symbol-table spelling.
+    prog.use_linkage_data_names();
     let load_seconds = load_started.elapsed().as_secs_f64();
     // Per-function watchdog — same driver policy as `decompile-all` (10 s for
     // an unfiltered fast export, 120 s otherwise, 0 disables): a non-converging
@@ -346,8 +350,14 @@ pub(crate) fn decompile_project(
         );
         (funcs, None)
     } else {
-        crate::decompile_all::note_custom_inert(&prog, targets.len());
-        (decompile_export_targets_watched(&mut prog, targets, &mut landed), None)
+        let funcs = crate::decompile_all::decide_selected(&mut prog, args, targets, &mut |prog, targets, first| {
+            if first {
+                decompile_export_targets_watched(prog, targets, &mut landed)
+            } else {
+                kuna_console::project::decompile_export_targets(prog, targets)
+            }
+        });
+        (funcs, None)
     };
     if let Some(watch) = watch {
         watch.finalizing();

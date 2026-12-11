@@ -43,6 +43,7 @@ fn paired_function_results_and_storage_have_distinct_go_types() {
     let cx = SpellCtx {
         lang: OutLang::Go,
         go_pair_types: Some(Rc::clone(&factory)),
+        go_string_types: None,
         ..SpellCtx::OFF
     };
     assert_eq!(
@@ -90,6 +91,7 @@ fn ordinary_record_and_stale_metadata_never_imply_pair_results() {
     let cx = SpellCtx {
         lang: OutLang::Go,
         go_pair_types: Some(Rc::clone(&factory)),
+        go_string_types: None,
         ..SpellCtx::OFF
     };
     assert!(storage_type(&cx, &ty).is_none());

@@ -1,0 +1,58 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    EVEX broadcasts from a general register.  The source is the ModRM r/m
+    register, and only mod=3 is valid:
+
+      fill_dword    vpbroadcastd %esi,%zmm0            62 f2 7d 48 7c c6
+                    vmovdqu64 %zmm0,(%rdi)
+      fill_qword    vpbroadcastq %rsi,%zmm0            62 f2 fd 48 7c c6
+                    vmovdqu64 %zmm0,(%rdi)
+      fill_word_r8  vpbroadcastw %r8d,%xmm0            62 d2 7d 08 7b c0
+                    vmovdqu %xmm0,(%rdi)
+      merge_bytes   kmovd %edx,%k1
+                    vmovdqu8 (%rdi),%ymm0
+                    vpbroadcastb %esi,%ymm0{%k1}       62 f2 7d 29 7a c6
+                    vmovdqu8 %ymm0,(%rdi)
+
+    Stage: S1 decode-table (x86 spec-fix, no option).  Each broadcast reads
+    its register, and the 256-bit byte mask also covers lanes 30 and 31.
+-->
+<bytechunk space="ram" offset="0x1000">
+62f27d487cc662f1fe487f07c5f877c362f2fd487cc662f1fe487f07c5f877c3
+62d27d087bc0c5fa7f07c3c5fb92ca62f17f286f0762f27d297ac662f17f287f
+07c5f877c3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="fill_dword"/>
+<symbol space="ram" offset="0x1010" name="fill_qword"/>
+<symbol space="ram" offset="0x1020" name="fill_word_r8"/>
+<symbol space="ram" offset="0x102b" name="merge_bytes"/>
+</binaryimage>
+<script>
+  <com>disassemble 0x1000 0x1045</com>
+  <com>lo fu fill_dword</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu fill_qword</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu fill_word_r8</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu merge_bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="the dword broadcast displays its register source" min="1" max="1">^0x0+1000: VPBROADCASTD *ZMM0, ESI</stringmatch>
+<stringmatch name="the word broadcast reads R8D through EVEX.B" min="1" max="1">^0x0+1020: VPBROADCASTW *XMM0, R8D</stringmatch>
+<stringmatch name="the masked byte broadcast displays its register source" min="1" max="1">^0x0+1035: VPBROADCASTB *YMM0\{K1\}, ESI</stringmatch>
+<stringmatch name="the dword fill takes its value as the second parameter" min="1" max="1">^void fill_dword\(char \(\*a0\)\[64\],unsigned int a1\)</stringmatch>
+<stringmatch name="the dword fill broadcasts its second parameter" min="1" max="1">vpbroadcastd_avx512f\(a1\)</stringmatch>
+<stringmatch name="the qword fill broadcasts its second parameter" min="1" max="1">vpbroadcastq_avx512f\(a1\)</stringmatch>
+<stringmatch name="the word fill broadcasts its fifth parameter" min="1" max="1">vpbroadcastw_avx512vl\(a4\)</stringmatch>
+<stringmatch name="the masked byte broadcast reads its second parameter" min="1" max="1">vpbroadcastb_avx512vl\(a1\)</stringmatch>
+<stringmatch name="byte lane 31 is merged under mask bit 31" min="1" max="1">\[0x1f\] = .*SUB321\(v[0-9]+,0x1f\) \| !.*SUB321\(v[0-9]+,0x1f\);</stringmatch>
+<stringmatch name="no byte lane is copied past the mask" min="0" max="0">= SUB32[12]\(v[0-9]+,0x1[ef]\);</stringmatch>
+<stringmatch name="no broadcast lacks its source" min="0" max="0">vpbroadcast[bwdq]_avx512[a-z]+\(\)</stringmatch>
+</decompilertest>

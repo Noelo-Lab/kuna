@@ -146,6 +146,17 @@ pub const BUILTIN_MEMSET64: uint4 = 0x1000000d;
 /// (kuna) Built-in id for `builtin_memcmp`, the comparison a `repz cmpsb`
 /// computes (`repstring`).
 pub const BUILTIN_MEMCMP: uint4 = 0x1000000e;
+/// (kuna) Built-in id for `__builtin_alloca`, a runtime stack reservation
+/// lowered by `stackalloc`; it is printed and typed by that option only.
+/// 0x1000000b-0x1000000e are taken by the x86 string builtins.
+pub const BUILTIN_STACK_ALLOC: uint4 = 0x1000000f;
+/// (kuna) Built-in ids for glibc's inline stdio fast paths, folded back into
+/// the call the source wrote (`stdiomacro`): `putc_unlocked(c, fp)`,
+/// `putchar_unlocked(c)`, `getc_unlocked(fp)` and `getchar_unlocked()`.
+pub const BUILTIN_PUTC_UNLOCKED: uint4 = 0x10000010;
+pub const BUILTIN_PUTCHAR_UNLOCKED: uint4 = 0x10000011;
+pub const BUILTIN_GETC_UNLOCKED: uint4 = 0x10000012;
+pub const BUILTIN_GETCHAR_UNLOCKED: uint4 = 0x10000013;
 
 // ---------------------------------------------------------------------------
 // UserOpBase + UserPcodeOp hierarchy (userop.hh:47-318)
@@ -1067,6 +1078,18 @@ impl UserOpManage {
                     Some(types.get_base_int(4)),
                     &[Some(Rc::clone(&ptr_type)), Some(ptr_type), Some(count)],
                 )
+            }
+            BUILTIN_PUTC_UNLOCKED | BUILTIN_PUTCHAR_UNLOCKED | BUILTIN_GETC_UNLOCKED | BUILTIN_GETCHAR_UNLOCKED => {
+                // int putc_unlocked(int c, FILE *fp) and its siblings; the stream
+                // operand keeps the type it already has.
+                let int_type = types.get_base_int(4);
+                let (name, ins): (&[u8], Vec<Option<Rc<crate::dtype::Datatype>>>) = match i {
+                    BUILTIN_PUTC_UNLOCKED => (b"putc_unlocked", vec![Some(Rc::clone(&int_type))]),
+                    BUILTIN_PUTCHAR_UNLOCKED => (b"putchar_unlocked", vec![Some(Rc::clone(&int_type))]),
+                    BUILTIN_GETC_UNLOCKED => (b"getc_unlocked", vec![]),
+                    _ => (b"getchar_unlocked", vec![]),
+                };
+                UserPcodeOp::new_datatype(name, i as int4, Some(int_type), &ins)
             }
             BUILTIN_KERNEL_BUG => UserPcodeOp::new_unspecialized(b"BUG", BUILTIN_KERNEL_BUG as int4),
             BUILTIN_KERNEL_WARN => UserPcodeOp::new_unspecialized(b"__WARN", BUILTIN_KERNEL_WARN as int4),

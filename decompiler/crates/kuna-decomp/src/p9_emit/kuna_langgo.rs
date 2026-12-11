@@ -271,6 +271,7 @@ impl GoSpeller {
             return "unsafe.Pointer".into();
         }
         if let Some(storage) = super::kuna_gopairreturns::storage_type(cx, ty) { return storage; }
+        if super::kuna_gostringargs::fields(cx, ty).is_some() { return "string".into(); }
         match ty.get_metatype() {
             type_metatype::TYPE_PTR | type_metatype::TYPE_PTRREL => match ty.get_ptr_to() {
                 Some(inner) if inner.get_metatype() == type_metatype::TYPE_VOID => {
@@ -852,7 +853,9 @@ impl PrintC {
                 type_metatype::TYPE_PTR | type_metatype::TYPE_PTRREL
             )
         };
-        if source.get_metatype() == type_metatype::TYPE_BOOL
+        if let Some(call) = super::kuna_gostringargs::reinterpretation(&self.rt_ctx, target, source) {
+            self.push_go_call(&call, op);
+        } else if source.get_metatype() == type_metatype::TYPE_BOOL
             && matches!(
                 target.get_metatype(),
                 type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_UNKNOWN
@@ -1108,12 +1111,18 @@ impl PrintC {
         if self.push_go_pointer_add(fd, arch, value, op, target) {
             return;
         }
+        if self.rt_ctx.go_string_types.is_some()
+            && self.push_go_string_words(fd, arch, value, op, target)
+        {
+            return;
+        }
         if self.rt_ctx.go_pair_types.is_some()
             && self.push_pair_carrier(fd, arch, value, op, target)
         {
             return;
         }
         let source = self.go_value_type(fd, arch, value, op);
+        let source = super::kuna_gostringargs::called_string(&self.rt_ctx, fd, value).unwrap_or(source);
         if let Some(raw) = integer_constant(fd, value)
             .filter(|_| integer_type(&source) && integer_type(target))
         {

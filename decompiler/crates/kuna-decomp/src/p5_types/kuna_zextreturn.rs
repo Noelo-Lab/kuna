@@ -134,11 +134,28 @@ pub(crate) fn note_trimmed_return(data: &mut Funcdata, op: OpId, unsigned: bool)
     }
 }
 
+/// Could `vn`, typed `ct` by the fold, take [`signed_word_vote`] or
+/// [`unsigned_return_vote`]: a signed or unknown integer, not locked, that a
+/// RETURN hands back? Asked once per Varnode before either vote.
+pub(crate) fn returned_integer(data: &Funcdata, vn: VarnodeId, ct: &Rc<Datatype>) -> bool {
+    if !matches!(ct.get_metatype(), type_metatype::TYPE_INT | type_metatype::TYPE_UNKNOWN) {
+        return false;
+    }
+    let Some(v) = data.vbank().get(vn) else { return false };
+    if v.is_type_lock() || data.get_func_proto().is_output_locked() {
+        return false;
+    }
+    v.descend_iter().any(|op| {
+        data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_RETURN && o.get_in(1) == Some(vn))
+    })
+}
+
 /// The unsigned integer `vn` is, when every RETURN hands it back as an
 /// [`unsigned_trim`] and `ct`, the fold's type, is a signed or unknown integer.
 /// Also when the function keeps the whole register for callers that compute
 /// with it ([`zero_extended_word`]) and `vn`, returned in it, is a word its
-/// upper half leaves zero.
+/// upper half leaves zero, unless every RETURN hands back a constant: a
+/// `long` that returns `0` or an error number extends nothing.
 pub(crate) fn unsigned_return_vote(data: &Funcdata, vn: VarnodeId, ct: &Rc<Datatype>) -> Option<Rc<Datatype>> {
     let v = data.vbank().get(vn)?;
     let size = v.get_size();
@@ -155,7 +172,7 @@ pub(crate) fn unsigned_return_vote(data: &Funcdata, vn: VarnodeId, ct: &Rc<Datat
         return None;
     }
     let whole = data.kuna_wide_return().is_some_and(|(addr, width)| *width == size && addr == v.get_addr());
-    if whole && size > 4 && v.get_nz_mask() >> 32 == 0 {
+    if whole && size > 4 && v.get_nz_mask() >> 32 == 0 && !crate::kuna_wordreturn::constants_only(data) {
         return data.get_arch().types()?.get_base(size, type_metatype::TYPE_UINT).ok();
     }
     if !(1..8).contains(&size) || v.get_nz_mask() >> (size * 8 - 1) & 1 == 0 {
@@ -177,4 +194,70 @@ pub(crate) fn unsigned_return_vote(data: &Funcdata, vn: VarnodeId, ct: &Rc<Datat
         return None;
     }
     data.get_arch().types()?.get_base(size, type_metatype::TYPE_UINT).ok()
+}
+
+/// The `int` the word `vn` the function returns is, on x86-64 and AArch64,
+/// when it is the low half of an 8-byte return register, nothing types it
+/// (`ct` unknown) and a constant it hands back is a small negative number,
+/// -65536 to -1: `mov $0xffffffff,%eax` and `mov w0,#-1` return C's `-1`. A
+/// bit pattern such as `0xdeadbeef` says nothing about a sign. An unsigned
+/// op's vote and a pointer still decide the type. On the targets that
+/// sign-extend a 32-bit result (MIPS64, RISC-V) a zero-extended `0xffffffff`
+/// is no `-1`.
+pub(crate) fn signed_word_vote(data: &Funcdata, vn: VarnodeId, ct: &Rc<Datatype>) -> Option<Rc<Datatype>> {
+    if ct.get_metatype() != type_metatype::TYPE_UNKNOWN || !data.get_arch().zext_word_writes {
+        return None;
+    }
+    let v = data.vbank().get(vn)?;
+    if v.get_size() != 4 || v.is_constant() || v.is_type_lock() || data.get_func_proto().is_output_locked() {
+        return None;
+    }
+    let returned = v.descend_iter().any(|op| {
+        data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_RETURN && !o.is_dead() && o.get_in(1) == Some(vn))
+    });
+    if !returned || !in_wider_register(data, v.get_addr()) || !hands_back_negative(data, vn) {
+        return None;
+    }
+    data.get_arch().types()?.get_base(4, type_metatype::TYPE_INT).ok()
+}
+
+/// Is `addr` the low end of an 8-byte general output register of the model?
+fn in_wider_register(data: &Funcdata, addr: &Address) -> bool {
+    let proto = data.get_func_proto();
+    let Some(space) = addr.get_space() else { return false };
+    let Some(list) = proto.has_model().then(|| proto.model().output_list()).flatten() else { return false };
+    let skip = if space.is_big_endian() { 4 } else { 0 };
+    list.get_entry().iter().any(|e| {
+        e.get_type() == crate::dtype::type_class::TYPECLASS_GENERAL
+            && e.get_size() == 8
+            && e.get_space().get_index() == space.get_index()
+            && e.get_base() + skip == addr.get_offset()
+    })
+}
+
+/// Does a 4-byte constant from -65536 to -1 reach `vn` through copies, joins
+/// and INDIRECTs?
+fn hands_back_negative(data: &Funcdata, vn: VarnodeId) -> bool {
+    let mut work = vec![vn];
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some(v) = work.pop() {
+        if !seen.insert(v) || seen.len() > 32 {
+            continue;
+        }
+        let Some(node) = data.vbank().get(v) else { continue };
+        if node.is_constant() {
+            if node.get_size() == 4 && node.get_offset() >= 0xffff_0000 {
+                return true;
+            }
+            continue;
+        }
+        let Some(def) = node.get_def().and_then(|d| data.obank().get(d)) else { continue };
+        match def.code() {
+            OpCode::CPUI_COPY => work.extend(def.get_in(0)),
+            OpCode::CPUI_MULTIEQUAL => work.extend((0..def.num_input()).filter_map(|i| def.get_in(i))),
+            OpCode::CPUI_INDIRECT if !def.is_indirect_creation() => work.extend(def.get_in(0)),
+            _ => {}
+        }
+    }
+    false
 }

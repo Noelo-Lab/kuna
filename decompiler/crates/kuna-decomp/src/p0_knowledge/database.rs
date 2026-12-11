@@ -2189,21 +2189,23 @@ impl Database {
         self.kuna_gen += 1;
         if ct.get_size() > 0 {
             if let Some(space) = addr.get_space() {
-                let first = u128::from(addr.get_offset());
-                let end = first + ct.get_size() as u128;
-                let inferred: Vec<SymbolId> = self.scopes[scope]
+                let first = addr.get_offset();
+                let end = first.saturating_add(ct.get_size() as u64 - 1);
+                let inferred: std::collections::BTreeSet<SymbolId> = self.scopes[scope]
                     .maptable
                     .get(space.get_index() as usize)
                     .and_then(|map| map.as_ref())
                     .into_iter()
-                    .flat_map(|map| map.records())
-                    .filter_map(|(_, record)| {
-                        let entry = &record.entry;
-                        let at = u128::from(entry.get_addr().get_offset());
+                    .flat_map(|map| {
+                        map.iter_between(&map.find_begin(first), &map.find_end(end))
+                            .map(move |idx| &map.record(idx).entry)
+                    })
+                    .filter_map(|entry| {
+                        let at = entry.get_addr().get_offset();
                         let symbol = &self.symbols[entry.symbol];
                         (at != first
-                            && at < end
-                            && at + entry.get_size().max(0) as u128 > first
+                            && at <= end
+                            && u128::from(at) + entry.get_size().max(0) as u128 > u128::from(first)
                             && symbol.is_type_locked()
                             && !symbol.is_name_locked()
                             && symbol.mapentry.len() == 1
@@ -2952,6 +2954,17 @@ impl Database {
             &mut self.symbols[sid].kind,
             FunctionPrototype { pieces, go_string_input: None },
         );
+    }
+
+    /// Withdraw a name-based library prototype after stronger import evidence arrives.
+    pub fn clear_library_prototype_at(&mut self, addr: &Address) {
+        self.kuna_gen += 1;
+        let Some((sid, _)) = self.find_function_across_scopes(addr) else { return; };
+        if let SymbolKind::Function { proto_pieces, .. } = &mut self.symbols[sid].kind {
+            if proto_pieces.as_ref().is_some_and(|proto| proto.pieces.kuna_library_table) {
+                *proto_pieces = None;
+            }
+        }
     }
 
     pub(crate) fn set_function_proto_with_go_string(
@@ -4935,10 +4948,9 @@ impl Database {
                 sym.encode(encoder)?;
                 for eref in &sym.mapentry {
                     let entry = self.entry(scope, *eref);
-                    if !entry.is_piece() && entry.get_addr().is_join() {
-                        let wrapped = super::kuna_wrappedstackmap::is_wrapped_address(entry.get_addr());
+                    if !entry.is_piece() && super::kuna_wrappedstackmap::is_wrapped_address(entry.get_addr()) {
                         if let Some((addr, _)) = wrapped_storage.get(&sym.symbol_id).filter(|(_, size)|
-                            wrapped && *size == entry.get_size()) {
+                            *size == entry.get_size()) {
                             let mut wire_entry = entry.clone();
                             wire_entry.addr = addr.clone();
                             wire_entry.encode(encoder)?;

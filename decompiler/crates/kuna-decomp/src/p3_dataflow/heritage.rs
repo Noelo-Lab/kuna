@@ -963,6 +963,9 @@ pub struct Heritage {
     memory_ops: Option<Vec<crate::context::OpId>>,
     /// (kuna `haltloopguard`) This pass's exitless loops, found at most once.
     halt_loops: Option<Vec<BlockId>>,
+    /// (kuna `varargstale`) Whether this pass's function has an exact pop at
+    /// every call, found at most once.
+    vararg_exact: Option<bool>,
     /// (kuna `haltloopguard`) The ranges to keep alive at each exitless loop
     /// block's entry, keyed by the block's index, read at renaming.
     halt_loop_marks: BTreeMap<usize, Vec<Address>>,
@@ -1043,6 +1046,7 @@ impl Heritage {
             persist_skips: None,
             memory_ops: None,
             halt_loops: None,
+            vararg_exact: None,
             halt_loop_marks: BTreeMap::new(),
             halt_loop_reach: Vec::new(),
             store_frame_unresolved: None,
@@ -1872,6 +1876,12 @@ impl Heritage {
         // (kuna) `option calloverlap off|auto|in|full` — the two upstream partial-range
         // overlap guards.  See [`crate::p3_dataflow::kuna_calloverlap`].
         let overlap_level = fd.get_arch().call_overlap;
+        // (kuna) `varargstale`: a variadic call's tail slots are split out of a
+        // wider range only where the slots line up (x86-32, every pop exact).
+        let vararg_exact = addr.get_space().is_some_and(|s| s.get_type() == spacetype::IPTR_SPACEBASE)
+            && *self
+                .vararg_exact
+                .get_or_insert_with(|| crate::p4_calls::kuna_varargstale::lined_up(fd));
         // Lift the call specs out so each trial-registering mutation can also take
         // `&mut Funcdata` (the C++ mutates `fd` through the `FuncCallSpecs *`).
         let mut qlst = fd.take_call_specs();
@@ -1914,7 +1924,7 @@ impl Heritage {
                     && (crate::kuna_lockedreturnarg::argument_in_locked_output(fc)
                         || crate::kuna_varargretreg::argument_in_own_output(fd, fc, &trans_addr, size))
                 {
-                    Self::guard_call_input(fd, fc, addr, &trans_addr, size, overlap_level);
+                    Self::guard_call_input(fd, fc, addr, &trans_addr, size, overlap_level, vararg_exact);
                 }
                 continue;
             }
@@ -2101,17 +2111,27 @@ impl Heritage {
                             || overlap_level >= super::kuna_calloverlap::LEVEL_FULL)
                             .then(|| super::kuna_calloverlap::float_lane_output(fd, fc, &trans_addr, size))
                             .flatten();
+                        // Only the import clause of `auto_float_output` would guard it.
+                        let by_import = lane.is_none()
+                            && overlap_level == super::kuna_calloverlap::LEVEL_AUTO
+                            && !super::kuna_calloverlap::auto_register(fd.get_arch().manage(), fc.proto(), &trans_addr, size, true)
+                            && super::kuna_calloverlap::import_float_output(fd, fc, &trans_addr, size);
                         if crate::p4_calls::kuna_registerslots::guard_output(
                             fd, fc, addr, &trans_addr, size, write,
-                        ) || ((lane.is_some()
+                        ) {
+                            // Range is handled, don't do additional guarding.
+                            effecttype = effect_type::UNAFFECTED;
+                        } else if (lane.is_some()
                             || overlap_level >= crate::p3_dataflow::kuna_calloverlap::LEVEL_FULL
                             || (overlap_level == super::kuna_calloverlap::LEVEL_AUTO
                                 && (super::kuna_calloverlap::auto_register(fd.get_arch().manage(), fc.proto(), &trans_addr, size, true)
                                     || super::kuna_calloverlap::auto_float_output(fd, fc, &trans_addr, size))))
                             && self
-                                .try_output_overlap_guard(fd, fc, addr, &trans_addr, size, lane, write))
+                                .try_output_overlap_guard(fd, fc, addr, &trans_addr, size, lane, write)
                         {
-                            // Range is handled, don't do additional guarding.
+                            if by_import {
+                                fd.kuna_note_import_float_read(fc.get_op());
+                            }
                             effecttype = effect_type::UNAFFECTED;
                         }
                     } else {
@@ -2152,7 +2172,7 @@ impl Heritage {
                 && !self.guard_counted_float_input(fd, fc, addr, size)
                 && !self.guard_joined_stack_input(fd, fc, addr, &trans_addr, size)
             {
-                Self::guard_call_input(fd, fc, addr, &trans_addr, size, overlap_level);
+                Self::guard_call_input(fd, fc, addr, &trans_addr, size, overlap_level, vararg_exact);
             }
 
             // The `unknown_effect`/`return_address` INDIRECT-*op* (heritage.cc:1512-
@@ -2284,6 +2304,7 @@ impl Heritage {
         trans_addr: &Address,
         size: int4,
         overlap_level: int4,
+        vararg_exact: bool,
     ) {
         use crate::fspec::Containment;
         if !crate::kuna_armfloatreturn::call_input_allowed(fd, fc, trans_addr, size) {
@@ -2308,6 +2329,8 @@ impl Heritage {
                 let op = fc.get_op();
                 let nin = fd.obank().get(op).map(|o| o.num_input()).unwrap_or(0);
                 let _ = fd.op_insert_input(op, vn, nin);
+            } else if vararg_exact {
+                Self::guard_vararg_tail_input(fd, fc, addr, trans_addr, size);
             }
         } else if ic == Containment::ContainedBy {
             // A declared slot extension makes the slot the argument the call reads.
@@ -2345,6 +2368,59 @@ impl Heritage {
             } else if overlap_level == super::kuna_calloverlap::LEVEL_AUTO {
                 Self::guard_call_read_float_input(fd, fc, addr, trans_addr, size);
             }
+        }
+    }
+
+    /// (kuna) `varargstale`: a heritaged stack range that starts in a named
+    /// parameter of a locked variadic call and runs past the named ones (an
+    /// earlier call's `double` written across what are now two slots) yields a
+    /// trial for each whole slot past them, the SUBPIECE of the range. Without
+    /// it the range's overlap with the named trial drops the variadic argument
+    /// written into its upper half.
+    fn guard_vararg_tail_input(
+        fd: &mut crate::funcdata::Funcdata,
+        fc: &mut crate::fspec::FuncCallSpecs,
+        addr: &Address,
+        trans_addr: &Address,
+        size: int4,
+    ) {
+        use kuna_base::space::spacetype;
+        let Some(spc) = trans_addr.get_space().cloned() else { return };
+        if spc.get_type() != spacetype::IPTR_SPACEBASE
+            || spc.is_big_endian()
+            || !fc.is_dotdotdot()
+            || !fc.proto().is_input_locked()
+        {
+            return;
+        }
+        let slot = spc.get_addr_size() as int4;
+        let start = crate::p4_calls::kuna_varargstale::signed(&spc, trans_addr.get_offset());
+        let Some(end) = crate::p4_calls::kuna_varargstale::named_end(fd, fc) else { return };
+        if slot <= 0 || start.rem_euclid(slot as i64) != 0 || start + size as i64 <= end {
+            return;
+        }
+        let mut at = end.max(start);
+        while at + slot as i64 <= start + size as i64 {
+            let diff = at - start;
+            let slot_trans = Address::new(Rc::clone(&spc), spc.wrap_offset(trans_addr.get_offset().wrapping_add(diff as u64)));
+            if at.rem_euclid(slot as i64) == 0 && fc.get_active_input().which_trial(&slot_trans, slot) < 0 {
+                let op = fc.get_op();
+                let call_addr = fd.obank().get(op).expect("guardCalls: stale call").get_addr().clone();
+                let subpiece_op = fd.new_op(2, call_addr);
+                fd.op_set_opcode(subpiece_op, typeop_skeleton(kuna_num::opcodes::OpCode::CPUI_SUBPIECE));
+                let whole_vn = fd.new_varnode(size, addr, None);
+                fd.vbank_mut().get_mut(whole_vn).expect("guardCalls: whole vn").set_active_heritage();
+                let _ = fd.op_set_input(subpiece_op, whole_vn, 0);
+                let c = fd.new_constant(4, diff as u64);
+                let _ = fd.op_set_input(subpiece_op, c, 1);
+                let caller_slot = addr + diff;
+                let vn = fd.new_varnode_out(slot, &caller_slot, subpiece_op).expect("guardCalls: tail subpiece out");
+                fd.op_insert_before(subpiece_op, op);
+                fc.get_active_input().register_trial(&slot_trans, slot);
+                let nin = fd.obank().get(op).map(|o| o.num_input()).unwrap_or(0);
+                let _ = fd.op_insert_input(op, vn, nin);
+            }
+            at += slot as i64;
         }
     }
 
@@ -4299,6 +4375,9 @@ impl Heritage {
             if unified_size != vn_size {
                 panic!("Joined varnode does not match size of record");
             }
+            // (kuna `gostringargs`) A string argument's words are only read: the
+            // registers keep their values, so no split writes them back.
+            let read_only = is_free && super::kuna_gostringpiece::string_argument(fd, vn).is_some();
             if is_free {
                 if joinrec.is_float_extension() {
                     self.float_extension_read(fd, vn, &joinrec);
@@ -4318,7 +4397,7 @@ impl Heritage {
 
             if joinrec.is_float_extension() {
                 self.float_extension_write(fd, vn, &joinrec);
-            } else {
+            } else if !read_only {
                 self.split_join_write(fd, vn, &joinrec); // Only once for a particular varnode
             }
         }
@@ -4721,7 +4800,8 @@ impl Heritage {
     /// least-significant.  The Varnodes become inputs to a chain of PIECE ops
     /// whose final output is `finalvn`.  Returns the final unified Varnode.  When
     /// `insertop` is `None` the chain is inserted at the beginning of the entry
-    /// block; otherwise before `insertop`.
+    /// block; otherwise before `insertop` and (kuna) the INDIRECTs guarding it,
+    /// as `op_insert_before` places it, so a CALL's guard run stays unbroken.
     //
     // `needless_range_loop`: the index `i` selects the last piece (`i == n-1` ->
     // wire `finalvn` as the output) and `vnlist[i]` is the current piece — both
@@ -4805,7 +4885,10 @@ impl Heritage {
                 fd.op_set_input(newop, vn, 0).expect("concat_pieces: set in0");
                 fd.op_set_input(newop, preexist, 1).expect("concat_pieces: set in1");
             }
-            fd.op_insert(newop, bl, before);
+            match insertop {
+                Some(op) => fd.op_insert_before(newop, op),
+                None => fd.op_insert(newop, bl, before),
+            }
             preexist = newvn;
         }
         preexist
@@ -5183,6 +5266,10 @@ impl Heritage {
                     parts.cut_span(start as usize, v.get_size() as usize).map(|span| (vn, span))
                 })
                 .collect();
+            if !self.disjoint.get(idx).new_addresses() {
+                let markers: Vec<_> = cut.iter().map(|&(vn, _)| vn).collect();
+                self.decline_late_read_delay(fd, &addr, &markers);
+            }
             for (vn, (lo, hi)) in cut {
                 let at = &addr + lo as i64;
                 retired.extend(self.remove_revisited_markers(fd, &[vn], &at, (hi - lo) as int4));
@@ -5273,8 +5360,16 @@ impl Heritage {
                 break;
             }
             let mut memrange = self.disjoint.get(idx).clone();
-            let maxw =
+            let mut maxw =
                 self.collect(fd, &mut memrange, &mut readvars, &mut writevars, &mut inputvars, &mut removevars);
+            // (kuna `latereaddelay`) Size the range by its live pieces only.
+            if !removevars.is_empty()
+                && memrange.addr.get_space().is_some_and(|spc| {
+                    super::kuna_latereaddelay::raised(spc, self.get_info(spc).deadcodedelay)
+                })
+            {
+                maxw = super::kuna_latereaddelay::live_width(fd, &readvars, &writevars, &inputvars);
+            }
             // refinement (heritage.cc:2611-2619): only when size>4 && max<size.
             let byte_copy = memrange.addr.get_space()
                 .zip(fd.get_arch().manage().get_stack_space())
@@ -5335,6 +5430,9 @@ impl Heritage {
             if skip {
                 idx += 1;
                 continue;
+            }
+            if !removevars.is_empty() && !memrange.new_addresses() {
+                self.decline_late_read_delay(fd, &memrange.addr, &removevars);
             }
             if !removevars.is_empty() {
                 // removeRevisitedMarkers (heritage.cc:245): deletes stale
@@ -6313,6 +6411,7 @@ impl Heritage {
         // (kuna `calleeprotostack`) The alias gather is only valid for the
         // data-flow as it stands, so it is dropped at every pass boundary.
         self.protostack_alias = None;
+        self.vararg_exact = None;
         // Preserve positive raw-frame evidence before SSA simplification can
         // remove the nested frame setup. Later prototype recovery may be the
         // first time the caller-frame-floor rule becomes applicable.
@@ -6392,6 +6491,9 @@ impl Heritage {
                 }
             }
             let mut needwarning = false;
+            // (kuna `latereaddelay`) A late argument read raised the dead-code
+            // delay in this pass; the restart is requested.
+            let mut late_bumped = false;
             let mut warnvn: Option<crate::context::VarnodeId> = None;
 
             let mut ids: Vec<crate::context::VarnodeId> = fd.vbank().loc_space_ids(&space);
@@ -6429,8 +6531,11 @@ impl Heritage {
                         && !fd.is_jumptable_recovery_on()
                     {
                         needwarning = true;
-                        self.bump_deadcode_delay_persisted(fd, &space);
+                        late_bumped = self.bump_deadcode_delay_persisted(fd, &space);
                         warnvn = Some(vn);
+                    }
+                    if !late_bumped && self.infolist[i].deadremoved > 0 && !fd.is_jumptable_recovery_on() {
+                        late_bumped = self.raise_late_read_delay(fd, &space, vn);
                     }
                     self.disjoint.add(key, resolved_size, memrange_flags::old_addresses);
                 } else {
@@ -6452,8 +6557,15 @@ impl Heritage {
                             continue;
                         }
                         needwarning = true;
-                        self.bump_deadcode_delay_persisted(fd, &space);
+                        late_bumped = self.bump_deadcode_delay_persisted(fd, &space);
                         warnvn = Some(vn);
+                    }
+                    if !late_bumped
+                        && self.infolist[i].deadremoved > 0
+                        && !fd.is_jumptable_recovery_on()
+                        && !fd.vbank().get(vn).is_some_and(|v| v.is_heritage_known())
+                    {
+                        late_bumped = self.raise_late_read_delay(fd, &space, vn);
                     }
                 }
             }
@@ -6531,15 +6643,64 @@ impl Heritage {
     /// can take both `&mut Funcdata` for `setRestartPending` and `&mut Override`)
     /// and moved back; the [`RestartLog`] remains function-local (cosmetic — it
     /// records restart events for diagnostics, no behavioral effect).
+    ///
+    /// Returns whether a delay was installed (and a restart requested).
     fn bump_deadcode_delay_persisted(
         &mut self,
         fd: &mut crate::funcdata::Funcdata,
         spc: &Rc<AddrSpace>,
-    ) {
+    ) -> bool {
         let mut ovr = std::mem::take(fd.get_override_mut());
         let mut log = RestartLog::new();
+        let before = ovr.has_deadcode_delay(spc);
         self.bump_deadcode_delay(fd, &mut ovr, &mut log, spc);
+        let installed = !before && ovr.has_deadcode_delay(spc);
         *fd.get_override_mut() = ovr;
+        installed
+    }
+
+    /// (kuna `latereaddelay`) Where upstream's one bump is already installed,
+    /// raise the delay for `vn`, a late register argument of a call, to this
+    /// pass and restart ([`super::kuna_latereaddelay`]). Returns
+    /// whether the delay was raised.
+    fn raise_late_read_delay(
+        &mut self,
+        fd: &mut crate::funcdata::Funcdata,
+        spc: &Rc<AddrSpace>,
+        vn: crate::context::VarnodeId,
+    ) -> bool {
+        if !fd.get_override_mut().has_deadcode_delay(spc) || fd.get_override().late_reads_declined() {
+            return false;
+        }
+        let current = self.get_info(spc).deadcodedelay;
+        let Some(delay) = super::kuna_latereaddelay::raised_delay(fd, spc, vn, current, self.pass) else {
+            return false;
+        };
+        fd.get_override_mut().insert_deadcode_delay(spc, delay);
+        fd.set_restart_pending(true);
+        fd.kuna_set_restart_now();
+        true
+    }
+
+    /// (kuna `latereaddelay`) Under a raised delay, `markers` of a revisited
+    /// range at `addr` that no new guard will replace include a call's guard:
+    /// restart with upstream's one bump, and raise no delay again.
+    fn decline_late_read_delay(
+        &mut self,
+        fd: &mut crate::funcdata::Funcdata,
+        addr: &Address,
+        markers: &[crate::context::VarnodeId],
+    ) {
+        let Some(spc) = addr.get_space().cloned() else { return };
+        if !super::kuna_latereaddelay::raised(&spc, self.get_info(&spc).deadcodedelay)
+            || !super::kuna_latereaddelay::guards_a_call(fd, markers)
+        {
+            return;
+        }
+        fd.get_override_mut().insert_deadcode_delay(&spc, spc.get_deadcode_delay() + 1);
+        fd.get_override_mut().decline_late_reads();
+        fd.set_restart_pending(true);
+        fd.kuna_set_restart_now();
     }
 }
 
@@ -6704,7 +6865,7 @@ mod tests {
             specs.init_active_input();
             let whole = Address::new(register.clone(), 0x20);
             for _ in 0..2 {
-                Heritage::guard_call_input(&mut fd, &mut specs, &whole, &whole, 8, crate::kuna_calloverlap::LEVEL_OFF);
+                Heritage::guard_call_input(&mut fd, &mut specs, &whole, &whole, 8, crate::kuna_calloverlap::LEVEL_OFF, false);
             }
             for (slot, offset) in [0x20, 0x24].into_iter().enumerate() {
                 let piece = Address::new(register.clone(), offset);

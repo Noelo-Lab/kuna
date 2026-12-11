@@ -1,0 +1,24 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": ["{{KUNA}}", "decompile", "{{BIN}}", "copy"],
+  "cwd": "{{WORK}}",
+  "env": {"SLEIGHHOME": "{{SPECS}}"},
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "tests/fixtures/mips-import-flow/n64/libcbuiltins.so",
+    "binary_sha256": "78a7ecac6a77653df548edd44667073e08dcb2839670120e667577dd091c0e15",
+    "binary_size": 12112,
+    "binary_source": "in-repo",
+    "in_repo_path": "tests/fixtures/mips-import-flow/n64/libcbuiltins.so",
+    "selector": "copy",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {"eq": 0},
+    "stdout_matches": ["\\bmemcpy\\(d,\\s*s,\\s*n\\);", "\\bapi_record\\(\\*d,\\s*1\\);", "return strlen\\(d\\) \\+ n;"]
+  },
+  "notes": "GCC's C front end files __builtin_memcpy and __builtin_strlen under <built-in> at line 0, with no parameters or result type. Line 0 is no source line, so those DIEs state no signature and memcpy keeps its library arguments. The prototyped declaration of api_record on a real line still binds both integers."
+}
