@@ -11,6 +11,7 @@ fn records() -> (Record, Record) {
             }),
         ],
         calls: vec![],
+        names: vec![],
     };
     let caller = Record {
         entry: ("ram".into(), 0x2000),
@@ -23,6 +24,7 @@ fn records() -> (Record, Record) {
             position: Position { line: 1, column: 7 },
             expression: "&v1".into(),
         }],
+        names: vec![],
     };
     (caller, callee)
 }

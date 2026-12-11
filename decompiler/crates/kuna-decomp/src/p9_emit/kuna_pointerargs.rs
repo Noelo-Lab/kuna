@@ -41,6 +41,21 @@ pub struct Call {
     pub expression: String,
 }
 
+/// One variable token the render printed: its spelling and where it begins.
+/// `storage` and `declaration` are what the render resolved when it printed the
+/// token as a named global: the program-data address, and the declaration
+/// (`short mode`) of the type that access was emitted at. `None` is missing
+/// evidence, never proof that the token is not a global: a path that prints a
+/// global without resolving it (a `PTRSUB` offset, a byte-array read) records
+/// none. The record does not say what a batch does with a token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Name {
+    pub text: String,
+    pub position: Position,
+    pub storage: Option<u64>,
+    pub declaration: Option<String>,
+}
+
 /// Facts from the same successful render as the function's code. A prototype
 /// slot without a parameter stays `None`; no inferred declaration crosses a batch.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +63,7 @@ pub struct Record {
     pub entry: Entry,
     pub parameters: Vec<Option<Parameter>>,
     pub calls: Vec<Call>,
+    pub names: Vec<Name>,
 }
 
 impl Record {
@@ -58,6 +74,7 @@ impl Record {
             entry: entry(fd.get_address())?,
             parameters: vec![None; slots],
             calls: Vec::new(),
+            names: Vec::new(),
         })
     }
 
@@ -66,12 +83,15 @@ impl Record {
         for call in &mut self.calls {
             call.position.line = call.position.line.saturating_sub(skip);
         }
+        for name in &mut self.names {
+            name.position.line = name.position.line.saturating_sub(skip);
+        }
     }
 
     /// Structure renaming preserves lines, but can move later columns. The
     /// identifier edits of one text never overlap.
     pub fn renamed(&mut self, original: &str, edits: &[(usize, usize, String)]) {
-        if self.calls.is_empty() || edits.is_empty() {
+        if (self.calls.is_empty() && self.names.is_empty()) || edits.is_empty() {
             return;
         }
         let mut spans: Vec<_> = edits
@@ -86,16 +106,20 @@ impl Record {
         let starts: Vec<_> = std::iter::once(0)
             .chain(original.match_indices('\n').map(|(i, _)| i + 1))
             .collect();
-        for call in &mut self.calls {
-            let Some(&line_start) = call.position.line.checked_sub(1).and_then(|l| starts.get(l))
-            else {
-                continue;
+        let moved = |position: &mut Position| {
+            let Some(&line_start) = position.line.checked_sub(1).and_then(|l| starts.get(l)) else {
+                return;
             };
-            let at = line_start + call.position.column;
+            let at = line_start + position.column;
             let first = spans.partition_point(|&(start, ..)| start < line_start);
             let last = spans.partition_point(|&(_, end, _)| end <= at).max(first);
-            call.position.column =
-                call.position.column.saturating_add_signed(shift[last] - shift[first]);
+            position.column = position.column.saturating_add_signed(shift[last] - shift[first]);
+        };
+        for call in &mut self.calls {
+            moved(&mut call.position);
+        }
+        for name in &mut self.names {
+            moved(&mut name.position);
         }
     }
 }
