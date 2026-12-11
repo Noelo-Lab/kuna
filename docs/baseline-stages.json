@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6946,
-    6946
+    6952,
+    6952
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3886,6 +3886,12 @@
     "data:TERMDUP #4: at the shipped bound 2 a three-term expression is forced explicit and gets its own statement",
     "data:TERMDUP #5: the explicit sum is then read at both multiplicand positions by name",
     "data:TERMDUP #6: `option termdup 3` drops the statement and duplicates the three-term sum at both uses",
+    "data:TESTSINK #1: the back-edge copy runs ahead of the test and the loop prints top-tested by default",
+    "data:TESTSINK #2: off keeps the copy behind the break",
+    "data:TESTSINK #3: a latch that loads the next node keeps its if-break under both values",
+    "data:TESTSINK #4: a loop whose header exits keeps its for under both values",
+    "data:TESTSINK #5: the outer step stays outside the inner loop under both values",
+    "data:TESTSINK #6: while( true ) prints in reverse, sumlist and nest under off, in sumlist and nest by default",
     "data:THUNKNAMES #1: off, the call through the thunk is anonymous",
     "data:THUNKNAMES #2: off, the call through the thunk chain is anonymous",
     "data:THUNKNAMES #3: off, the callers' argument is untyped",

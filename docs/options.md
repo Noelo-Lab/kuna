@@ -597,6 +597,10 @@ Three tiers:
 | do-while loop whose first test always passes | [`looptest`](#looptest----binary--proven--assume-default-proven) |
 | empty do {} while (f()); polling loop | [`looptest`](#looptest----binary--proven--assume-default-proven) |
 | kuna writes do-while where the source and ida write while or for | [`looptest`](#looptest----binary--proven--assume-default-proven) |
+| while( true ) loop ending in if (...) break; followed by assignments | [`testsink`](#testsink----off--on-default-on) |
+| loop variable incremented after the break | [`testsink`](#testsink----off--on-default-on) |
+| do-while loop printed as while( true ) with a break | [`testsink`](#testsink----off--on-default-on) |
+| i += 1 after if (n <= i + 1) break; | [`testsink`](#testsink----off--on-default-on) |
 | a DOS program's globals print as *(short *)0x308e near-pointer dereferences instead of named globals | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | every function of an MS-DOS executable declares an unsigned short local commented // ds | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | the same DOS global gets no shared name across functions | [`mzdgroup`](#mzdgroup----on--off-default-on) |
@@ -2251,6 +2255,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** PROVEN by default. Flip to binary to see each loop where the compiler placed its test (and every rotation guard), for example when matching the output against the disassembly. assume is speculative: it also prints `while (c)` for a loop whose first test the binary skips, which is wrong when the source was a do-while whose test can fail on entry.
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-looptest
 - **Example:** `option looptest binary`
+
+### `testsink` -- off | on, default `on`
+
+- **Symptoms:** while( true ) loop ending in if (...) break; followed by assignments; loop variable incremented after the break; do-while loop printed as while( true ) with a break; i += 1 after if (n <= i + 1) break;.
+- **What it does:** Run the statements of a loop latch ahead of the exit test in front of them, so the loop prints as `do { B; S; } while (!C);` instead of `while( true ) { B; if (C) break; S; }`. An optimizing compiler often schedules a bottom-tested loop's exit test before the latch's own work (the next iteration's values, a reload of a global a call may have changed) or computes a variable's next value early and copies it into place on the back edge; the structurer then sees no bottom test. `kuna_testsink` runs after variable merging and moves every statement of such a latch block to the end of the test block, ahead of the branch, when the move is exact: each statement writes a register or temporary and does nothing else (no load, store, call or division by a non-constant; memory inputs only from global variables inside the image), no moved variable is read on the exit path before it is written again, and the test reads none of the moved variables except the very value a moved COPY stores, which it then reads from the copied variable (`if (n <= i + 1) break; i = i + 1;` becomes `i = i + 1; } while (i < n);`). A test that calls or stores keeps its latch when a moved statement reads memory, and an exit edge that leads back to the test (an inner loop's back edge) keeps it too. A loop whose header also exits, or whose header is the test and prints nothing else, is a top-tested `while` and is left alone, as are unoptimized functions. The emptied latch block is removed by the late do-nothing pass.
+- **When to flip:** Default on. Turn it off to print such loops as the binary schedules them: while( true ) with the exit test ahead of the latch statements.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-testsink
+- **Example:** `option testsink off`
 
 ## Analysis & loader passes
 
