@@ -4731,7 +4731,8 @@ uint4;`, …; 8-byte integers always spell `long long` so the text is
 data-model independent; `bool` is covered by `#include <stdbool.h>`;
 `char`/`void` are real C and emit nothing), a guarded `#define NULL ((void
 *)0)` for the null pointers the bodies print (not `<stddef.h>`, whose
-`max_align_t` would clash with a recovered record of that name), then the fixed Ghidra/kuna
+`max_align_t` would clash with a recovered record of that name and whose
+`size_t` and `offsetof` a recovered function may be named), then the fixed Ghidra/kuna
 `undefined` family — `undefined`, `undefined1..8` (3/5/6/7 mapped to the next
 larger unsigned integer, each carrying a sizeof-divergence note),
 `undefined16` as a one-byte-aligned `unsigned __int128` where the compiler has

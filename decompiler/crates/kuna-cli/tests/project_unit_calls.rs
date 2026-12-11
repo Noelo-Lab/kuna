@@ -258,3 +258,35 @@ fn an_export_that_calls_imports_through_their_got_slots_compiles() {
         );
     }
 }
+
+/// A body prints a null pointer as `NULL`, so an export's prelude declares it.
+/// `calleescratchbody_x86_64`'s `chkstk`, MSVC's stack probe, sets the limit it
+/// computes to a null pointer when the frame it is asked for is larger than the
+/// address space below the stack (`cmovc` on the unsigned underflow). The test
+/// compiles the export; it does not run the probe.
+#[test]
+fn an_export_whose_body_prints_null_compiles() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("an_export_whose_body_prints_null_compiles: skipping (no `cc`)");
+        return;
+    }
+    let fixture = "calleescratchbody_x86_64";
+    let dir = export(fixture);
+    let c = dir.join(format!("{fixture}.c"));
+    let body = std::fs::read_to_string(&c).unwrap();
+    assert!(body.contains(" = NULL;"), "{fixture} prints no NULL:\n{body}");
+    for standard in ["-std=c11", "-std=c2x"] {
+        let out = Command::new("cc")
+            .args([standard, "-fsyntax-only"])
+            .args(common::CC_GCC15_DEMOTE)
+            .args(["-Werror=implicit-function-declaration", "-Werror=undef", "-DKUNA_DECLARE_HELPERS"])
+            .arg(&c)
+            .capped_output()
+            .expect("spawn cc");
+        assert!(
+            out.status.success(),
+            "{fixture}'s export failed cc {standard}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
