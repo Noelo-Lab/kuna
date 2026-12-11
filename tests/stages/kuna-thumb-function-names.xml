@@ -3,7 +3,9 @@
 <!--
     P1 program prep: a Thumb function symbol is re-homed to its even entry,
     where a call resolves, under its demangled name. `start` calls
-    `basic::tick`, whose symbol is `_ZN5basic4tickEi` at an odd address.
+    `basic::tick`, whose symbol is `_ZN5basic4tickEi` at an odd address, and
+    `basic::helper` in an anonymous namespace, which DWARF names without that
+    namespace and the demangled symbol names with it.
     See tests/fixtures/thumb-function-names/README.md for the recipe.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">1eff2fe1</bytechunk>
@@ -19,5 +21,6 @@
   <com>quit</com>
 </script>
 <stringmatch name="A Thumb callee is called by its demangled name" min="1" max="1">basic::tick\(</stringmatch>
-<stringmatch name="No call prints the mangled symbol" min="0" max="0">_ZN5basic4tickEi</stringmatch>
+<stringmatch name="An anonymous-namespace callee keeps its namespace" min="1" max="1">basic::helper\(</stringmatch>
+<stringmatch name="No call prints the mangled symbol" min="0" max="0">_ZN5basic</stringmatch>
 </decompilertest>

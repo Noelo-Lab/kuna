@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7000,
-    7000
+    7001,
+    7001
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -260,6 +260,7 @@
     "data:An Itanium function can itself have an uppercase hash-shaped identifier",
     "data:An MSVC name is unchanged by legacy hash matching",
     "data:An absolute address past 1 MiB outside every section is no field offset",
+    "data:An anonymous-namespace callee keeps its namespace",
     "data:An exception return into XML padding transfers through the sampled PC",
     "data:An exported GOT jump keeps its own name with and without ELF sections",
     "data:An exported function shaped like a stub keeps its own name",

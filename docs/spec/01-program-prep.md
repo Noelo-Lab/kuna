@@ -4933,7 +4933,10 @@ moves.
   template/reference type scopes, and anonymous or malformed scope paths rather
   than replacing printable C definitions with invalid qualified spellings.
   Conflicting qualified facts, different names or addresses, and data symbols
-  remain intact. Existing symbols in the database,
+  remain intact. Two qualified names that differ only in `anonymous_namespace`
+  components do not conflict, because DWARF omits the anonymous namespace that a
+  demangled symbol spells out. A Thumb `outer::(anonymous)::helper` therefore
+  keeps the DWARF `outer::helper` instead of its bare leaf. Existing symbols in the database,
   including explicit global aliases and unmangled exports, are never removed.
   Address-keyed prototype application follows generic prototype application.
 - **Aggregate layout**
