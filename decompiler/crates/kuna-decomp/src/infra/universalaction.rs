@@ -727,6 +727,9 @@ pub fn universal_sched(
             // the `__overflow`/`__uflow` call into the builtin and removing the
             // edge into the fast arm.
             act!(Box::new(crate::kuna_stdiomacro::ActionStdioMacro::new(false, "returnsplit"))),
+            // (kuna) exitjoin (option `exitjoin`): join the identical return
+            // blocks a loop's exits reach, once, before the return duplicators.
+            act!(crate::p8_structure::kuna_exitjoin::ActionExitJoin::boxed("returnsplit")),
             act!(ActionReturnSplit::boxed("returnsplit")),
             // (kuna) angr SAILR gotoless `ReturnDuplicatorHigh` (option `returndup`,
             // default-OFF).  Runs right after ActionReturnSplit (the goto-driven

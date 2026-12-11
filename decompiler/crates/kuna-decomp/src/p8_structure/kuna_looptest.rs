@@ -87,6 +87,11 @@ pub enum Guard {
     /// `if (G) { pre; do … while (f); } else { S }`: print the condition's statements
     /// and the arm (1 or 2) that holds the loop.
     Arm(i32),
+    /// The guard is the last test of a short-circuit condition, `if (A && G) { pre;
+    /// do … while (f); }` or `if (A || !G) return K;` ahead of the loop: print `if (A)`
+    /// with its arm and the guard's statements, inside the arm (`true`) or after the
+    /// `if` (`false`).  Holds the condition's first part and the guard's part.
+    Split(BlockId, BlockId, bool),
 }
 
 /// The print plan of one function.
@@ -1136,7 +1141,8 @@ impl GuardSite {
             if !same {
                 return Err("returns differ");
             }
-            if bb.block(self.skip).size_in() != 1 {
+            // A return shared beyond the `if (A || !G)` that both reach is checked below.
+            if bb.block(self.skip).size_in() > 2 {
                 return Err("shared skip return");
             }
             rets = Some((a, b));
@@ -1181,7 +1187,9 @@ impl GuardSite {
         for &b in &self.pre {
             for o in block_ops(fd, b) {
                 let p = fd.obank().get(o).ok_or("stale op")?;
-                if has_side_effect(p.code()) || p.is_call() || p.code() == OpCode::CPUI_LOAD {
+                let locator = locator_call(fd, o)
+                    || p.code() == OpCode::CPUI_LOAD && p.get_in(1).is_some_and(|a| locates(fd, a));
+                if !locator && (has_side_effect(p.code()) || p.is_call() || p.code() == OpCode::CPUI_LOAD) {
                     return Err("pre not pure");
                 }
                 if p.not_printed() {
@@ -1216,11 +1224,26 @@ impl GuardSite {
         let sb = fd.sblocks_ref();
         let gleaf = *leaves.get(&self.block).ok_or("no guard leaf")?;
         let mut cond = gleaf;
+        let mut split = None;
         let ifn = loop {
             let parent = sb.block(cond).get_parent().ok_or("guard has no parent")?;
             let pb = sb.block(parent);
             match pb.get_type() {
                 BlockType::Ls if pb.get_block(pb.get_size() - 1) == cond => cond = parent,
+                // The guard tests last in `A && G` (the loop's arm) or `A || !G` (the
+                // return's arm): the arm is entered only through the guard (the header
+                // has one way in), so `A`'s other edge goes where the guard skips to.
+                BlockType::Condition if split.is_none() && pb.get_size() == 2 && pb.get_block(1) == cond => {
+                    let and = matches!(pb.get_condition_opcode(), Some(OpCode::CPUI_BOOL_AND | OpCode::CPUI_INT_AND));
+                    let or = matches!(pb.get_condition_opcode(), Some(OpCode::CPUI_BOOL_OR | OpCode::CPUI_INT_OR));
+                    let inside = match form {
+                        Guard::Wrapped if and => true,
+                        Guard::Return if or => false,
+                        _ => return Err("guard is not an if condition"),
+                    };
+                    split = Some((pb.get_block(0), cond, inside));
+                    cond = parent;
+                }
                 BlockType::If if pb.get_block(0) == cond => break parent,
                 _ => return Err("guard is not an if condition"),
             }
@@ -1250,6 +1273,9 @@ impl GuardSite {
         if let Some(e) = e_blk {
             loop_seq.push(leaf_of(e)?);
         }
+        if form == Guard::Return && bb.block(self.skip).size_in() != 1 && !split.is_some_and(|(_, _, inside)| !inside) {
+            return Err("shared skip return");
+        }
         if let Guard::Arm(_) = form {
             let s = leaf_of(s_blk.ok_or("no skip block")?)?;
             let (a1, a2) = (flatten(fd, ib.get_block(1)), flatten(fd, ib.get_block(2)));
@@ -1263,11 +1289,12 @@ impl GuardSite {
             return Ok((ifn, form, None));
         }
         let then = flatten(fd, ib.get_block(1));
+        let split_form = |f: Guard| split.map_or(f, |(a, g, inside)| Guard::Split(a, g, inside));
         if form == Guard::Wrapped {
             if then != loop_seq {
                 return Err("guard body is not the loop");
             }
-            return Ok((ifn, form, None));
+            return Ok((ifn, split_form(form), None));
         }
         let skip_leaf = *leaves.get(&self.skip).ok_or("no skip leaf")?;
         let exit_leaf = *leaves.get(&lp.exit).ok_or("no exit leaf")?;
@@ -1289,7 +1316,10 @@ impl GuardSite {
             if !follows(&loop_seq) {
                 return Err("guard not followed by the loop");
             }
-            return Ok((ifn, Guard::Return, None));
+            return Ok((ifn, split_form(Guard::Return), None));
+        }
+        if split.is_some() {
+            return Err("guard is not an if condition");
         }
         if then == loop_seq && follows(&[skip_leaf]) {
             let (a, b) = rets.ok_or("no returns")?;
@@ -1567,6 +1597,34 @@ fn printed_pure(fd: &Funcdata, cbranch: OpId) -> bool {
         }
     }
     true
+}
+
+/// The C library's thread-local locators: each returns the same valid address on every
+/// call and changes nothing, so a guard may stop skipping one, or a read through it.
+const LOCATORS: &[&str] = &["__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc", "__errno_location"];
+
+/// Is `o` a direct call to one of the [`LOCATORS`]?
+fn locator_call(fd: &Funcdata, o: OpId) -> bool {
+    fd.obank().get(o).is_some_and(|p| p.code() == OpCode::CPUI_CALL)
+        && fd.get_call_specs_index(o).is_some_and(|i| LOCATORS.contains(&fd.get_call_specs(i).get_name()))
+}
+
+/// Is `vn` the address a locator call returns (through copies)?
+fn locates(fd: &Funcdata, vn: VarnodeId) -> bool {
+    let mut vn = vn;
+    for _ in 0..4 {
+        let Some(def) = fd.vbank().get(vn).and_then(|v| v.get_def()) else { return false };
+        let Some(p) = fd.obank().get(def) else { return false };
+        match p.code() {
+            OpCode::CPUI_CALL => return locator_call(fd, def),
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST => vn = match p.get_in(0) {
+                Some(v) => v,
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+    false
 }
 
 fn has_side_effect(code: OpCode) -> bool {
@@ -2149,6 +2207,10 @@ impl PrintC {
 
     /// A planned guard `BlockIf`: its condition's statements, then (wrapped form) its body.
     pub(crate) fn emit_dropped_guard(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId, form: Guard) {
+        if let Guard::Split(first, g, inside) = form {
+            self.emit_split_guard(fd, arch, blk, first, g, inside);
+            return;
+        }
         let cond = fd.sblocks_ref().block(blk).get_block(0);
         self.context.push_mod();
         self.context.unset_mod(modifiers::ONLY_BRANCH | modifiers::PENDING_BRACE);
@@ -2160,6 +2222,55 @@ impl PrintC {
             let id = self.emit.begin_block(0);
             self.emit_block(fd, arch, fd.sblocks_ref().block(blk).get_block(arm));
             self.emit.end_block(id);
+        }
+        self.context.pop_mod();
+    }
+}
+
+impl PrintC {
+    /// A guard `if` whose condition is `first` joined with the dropped guard `g`: `if
+    /// (first) { g's statements; arm }` (`inside`) or `if (first) arm; g's statements`.
+    fn emit_split_guard(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId, first: BlockId, g: BlockId, inside: bool) {
+        let arm = fd.sblocks_ref().block(blk).get_block(1);
+        self.context.push_mod();
+        self.context.unset_mod(modifiers::NO_BRANCH | modifiers::ONLY_BRANCH | modifiers::PENDING_BRACE);
+        self.context.push_mod();
+        self.context.set_mod(modifiers::NO_BRANCH);
+        // The statements the condition block holds ahead of the short-circuit test.
+        let sb = fd.sblocks_ref();
+        let test = sb.block(first).get_parent();
+        let mut c = sb.block(blk).get_block(0);
+        while Some(c) != test && sb.block(c).get_type() == BlockType::Ls {
+            let list = sb.block(c).get_list().to_vec();
+            for &s in &list[..list.len() - 1] {
+                self.emit_block(fd, arch, s);
+            }
+            c = list[list.len() - 1];
+        }
+        self.emit_block(fd, arch, first);
+        self.context.pop_mod();
+        self.emit_comment_block_tree(fd, first);
+        self.emit.tag_line();
+        self.emit.tag_op(self.lang().kw_if, SyntaxHighlight::KeywordColor, &MarkupRef::none());
+        self.emit.spaces(1, 0);
+        self.context.push_mod();
+        self.context.set_mod(modifiers::ONLY_BRANCH);
+        self.emit_block(fd, arch, first);
+        self.context.pop_mod();
+        self.context.set_mod(modifiers::NO_BRANCH);
+        let id = self.emit.open_brace_indent(self.lang().kw_open_curly, self.output_brace(self.options.brace_ifelse));
+        self.flush_eol_warnings();
+        let id1 = self.emit.begin_block(0);
+        if inside {
+            self.emit_block(fd, arch, g);
+            self.emit_comment_block_tree(fd, g);
+        }
+        self.emit_block(fd, arch, arm);
+        self.emit.end_block(id1);
+        self.emit.close_brace_indent(self.lang().kw_close_curly, id);
+        if !inside {
+            self.emit_block(fd, arch, g);
+            self.emit_comment_block_tree(fd, g);
         }
         self.context.pop_mod();
     }

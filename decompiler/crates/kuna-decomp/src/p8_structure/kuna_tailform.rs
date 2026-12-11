@@ -311,7 +311,9 @@ fn run(data: &mut Funcdata, policy: &TailFormPolicy) -> usize {
 }
 
 /// The guard `if`s the `looptest` plan of the current tree drops; this pass
-/// leaves them, and everything around them, to that plan.  The printer's sign
+/// never rewrites one of them.  A tail, arm or body that only holds one moves
+/// whole: the claimed `if` keeps its block and the printer plans the edited
+/// tree again.  The printer's sign
 /// plan does not exist yet, so counters keep their high's own declared type.
 pub(crate) fn claimed_guards(data: &Funcdata, mode: LoopTestMode) -> Vec<BlockId> {
     let Some(root) = data.sblocks_ref().root else { return Vec::new() };
@@ -321,10 +323,6 @@ pub(crate) fn claimed_guards(data: &Funcdata, mode: LoopTestMode) -> Vec<BlockId
     loop_tests(data, root, mode, &|_| None).guards.keys().copied().collect()
 }
 
-/// Whether `b` is, or holds, a guard the `looptest` plan claims.
-fn holds_claimed(data: &Funcdata, cx: &Ctx, b: BlockId) -> bool {
-    cx.claimed.contains(&b) || data.sblocks_ref().block(b).get_list().iter().any(|&c| holds_claimed(data, cx, c))
-}
 
 pub(crate) fn top_container(data: &Funcdata) -> Option<BlockId> {
     let g = data.sblocks_ref();
@@ -489,7 +487,7 @@ fn next_edit(data: &Funcdata, cx: &Ctx, list: &[BlockId], conds: &[(BlockId, Blo
             return None;
         }
         let tail = &list[i + 1..body_end];
-        if cx.claimed.contains(&list[i]) || tail.iter().any(|&t| labelled(data, t) || truncated(data, t) || holds_claimed(data, cx, t)) {
+        if cx.claimed.contains(&list[i]) || tail.iter().any(|&t| labelled(data, t) || truncated(data, t) || cx.claimed.contains(&t)) {
             return None;
         }
         if !cx.void && tail.iter().any(|&t| has_return(data, t, matches!(fin, Final::Embedded(e, _) if e == t))) {
@@ -567,7 +565,7 @@ fn site_decision(data: &Funcdata, cx: &Ctx, shape: TailShape, lines: usize, at: 
 /// Whether `b` is a one-arm `if` whose arm ends in the `return key` the
 /// function ends with anyway (and is more than that return).
 fn merges(data: &Funcdata, cx: &Ctx, b: BlockId, key: RetKey) -> bool {
-    if !plain_if(data, b) || holds_claimed(data, cx, b) {
+    if !plain_if(data, b) || cx.claimed.contains(&b) {
         return false;
     }
     // (kuna `returndup auto`) a recorded valued return is not merged away.
@@ -580,7 +578,7 @@ fn merges(data: &Funcdata, cx: &Ctx, b: BlockId, key: RetKey) -> bool {
 
 /// A one-arm `if` whose arm is more than a bare return and ends in one.
 fn returning_if(data: &Funcdata, cx: &Ctx, ifb: BlockId, conds: &[(BlockId, BlockId)]) -> bool {
-    if !plain_if(data, ifb) || cx.ours.contains(&ifb) || holds_claimed(data, cx, ifb) {
+    if !plain_if(data, ifb) || cx.ours.contains(&ifb) || cx.claimed.contains(&ifb) {
         return false;
     }
     let clause = data.sblocks_ref().block(ifb).get_block(1);
@@ -595,7 +593,6 @@ fn returning_if(data: &Funcdata, cx: &Ctx, ifb: BlockId, conds: &[(BlockId, Bloc
 /// For a wrapped `if (c) { S }` right before the final bare return `r`, the
 /// printed lines of `S`.
 fn wrapped_site(data: &Funcdata, cx: &Ctx, ifb: BlockId, r: BlockId, conds: &[(BlockId, BlockId)]) -> Option<usize> {
-    // A claimed guard inside the clause moves with it; the plan is made again after.
     if !plain_if(data, ifb) || cx.ours.contains(&ifb) || cx.claimed.contains(&ifb) {
         return None;
     }
