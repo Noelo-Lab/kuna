@@ -12477,7 +12477,7 @@ impl PrintC {
         if let Some((name, data)) = arch.import_data.then(|| import_slot_address(fd, arch, vn, op)).flatten() {
             if data {
                 if let Some(object) = v.get_type().get_ptr_to() {
-                    self.note_import_address(name, object);
+                    self.note_import_address(&name, object);
                 }
                 self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
             }
