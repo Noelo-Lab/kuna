@@ -10,6 +10,8 @@ fn apply_parses_each_value_and_reports() {
     assert_eq!(msg, "Truthy condition rendering turned off");
     let (val, _) = OptionTruthyCond.apply("ptrchain").unwrap();
     assert_eq!(val, TruthyCond::PtrChain);
+    let (val, _) = OptionTruthyCond.apply("valuechain").unwrap();
+    assert_eq!(val, TruthyCond::ValueChain);
     assert_eq!(OptionTruthyCond.apply("").unwrap().0, TruthyCond::On);
     assert!(OptionTruthyCond.apply("sideways").is_err());
 }
@@ -24,9 +26,11 @@ fn elem_id_is_in_the_kuna_range() {
 fn set_truthy_mode_sets_both_flags() {
     let mut o = crate::printc::PrintCOptions::new();
     o.set_truthy_mode(TruthyCond::On);
-    assert!(o.truthy_cond && !o.truthy_ptr_chain);
+    assert!(o.truthy_cond && o.truthy_chain == TruthyCond::On);
     o.set_truthy_mode(TruthyCond::Off);
-    assert!(!o.truthy_cond && !o.truthy_ptr_chain);
+    assert!(!o.truthy_cond && o.truthy_chain == TruthyCond::Off);
     o.set_truthy_mode(TruthyCond::PtrChain);
-    assert!(o.truthy_cond && o.truthy_ptr_chain);
+    assert!(o.truthy_cond && o.truthy_chain == TruthyCond::PtrChain);
+    o.set_truthy_mode(TruthyCond::ValueChain);
+    assert!(o.truthy_cond && o.truthy_chain == TruthyCond::ValueChain);
 }

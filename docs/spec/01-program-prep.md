@@ -2227,6 +2227,10 @@ funcsym stream:
   and match the *decoded* GOT target against the map — self-correcting, since PLT0
   and IRELATIVE/IFUNC stubs jump to non-symbol-bearing slots and fall out
   automatically. `.plt.sec`/`.plt.got` outrank `.plt` so the CET call target wins.
+  An AArch64 entry that opens with `bti c` (GNU ld writes one into each PLT entry of
+  a BTI non-PIE executable) is named at the `bti c`, where callers branch, and not
+  at the `adrp` after it
+  (`decompiler/crates/kuna-analysis/src/loader/elf_plt.rs (decode_aarch64)`).
   On SPARC the stub and the key coincide (`R_SPARC_JMP_SLOT`'s offset is the PLT
   entry itself), so a `sethi %g1`-headed word that is a relocation key is named
   when a complete entry fits behind it: 12 bytes for ELF32 (SPARC, SPARC32Plus),
@@ -3237,7 +3241,18 @@ the resolved callee's no-return flag onto the prototype it hands `ActionDeindire
 `decompiler/crates/kuna-decomp/src/p0_knowledge/database.rs (Database::build_global_query)`
 dropped it, where upstream returns the callee's live `Funcdata`), which is what makes
 the deindirect schedule the restart whose re-flow plants the artificial halt. The
-extra upstream Win32 no-return-name list remains on the PE/COFF arm only. An ELF
+extra upstream Win32 no-return-name list remains on the PE/COFF arm only. kuna
+appends the rest of the MSVC STL and CRT throw family upstream omits, in the x86
+and x64 manglings msvcp140 exports: `std::_Throw_Cpp_error`,
+`std::_Throw_C_error`, `std::_Xinvalid_argument`, `std::_Xruntime_error`,
+`std::_Xoverflow_error`, the x64 `_Xlength_error` and `_Xout_of_range`,
+`_XGetLastError`, the future and `exception_ptr` rethrows, `_Thrd_exit`,
+`_Thrd_abort`, `__report_gsfailure` and `__report_securityfailure[Ex]`. MSVC
+declares each `[[noreturn]]` or `__declspec(noreturn)`; `_amsg_exit` and
+`_purecall` are not declared so and stay out. `__std_terminate` does not
+return either but stays out: an x64 import thunk the list marks no-return
+gains parameters the `passthrough` probe reads from the bytes of its import
+address table slot. An ELF
 image runs no such pass, but a MIPS relocatable object's loader makes import
 slots, the GOT entry of each undefined weak function: the engine stashes the
 loader's ranges under this pass's id
@@ -7100,7 +7115,14 @@ every other binary's pass list is byte-identical to before the pass existed):
   lives in a separate `.pdb` the PE only fingerprints, so the pass reads the
   CodeView record, locates the file, applies a hard **fingerprint gate**, then walks
   the global symbol stream (S_PUB32/S_GPROC32) and renames stripped functions behind
-  the label gate. Name-level only; types and lines are deferred. A C++ public is
+  the label gate. A local procedure (a `static` function, or one link-time
+  optimisation made internal) may have only an `S_LPROCREF` in the global stream
+  and no public, so its name is in its module stream alone; the pass then walks the
+  module streams too and takes each `S_GPROC32`/`S_LPROC32` at an address the global
+  stream names nowhere, when the procedure's whole extent lies in one executable
+  section (a record pointing into data or past its section names nothing). Where
+  several records share an address (folded code) the first name in sort order is
+  taken. Name-level only; types and lines are deferred. A C++ public is
   decorated (`??0Box@app@@QEAA@H@Z`), so the pass reduces it with the same
   name-only demangler the loader applies to a COFF or ELF symbol: `app::Box::Box`,
   nested under its namespace. MSVC spells a compiler-generated member and a
@@ -8296,11 +8318,11 @@ travel on their own channel and are applied after the FDE/`.pdata` suppression,
 under two more conditions checked at the commit. First, a procedure rejects
 anything only when a function is committed at its start: an entry that survived
 the first suppression, a function symbol an enabled pass emits, or a function
-already in the symbol table. The naming pass admits starts from the publics, and a
-`static` function has an `S_LPROC32` but no public (756 of the 3,268 procedures in
-each GH-468 testbed image), so without that condition an entry inside a static
-function nothing else found would be removed and its code left with no function at
-all. Second, only the entries that function's own code reaches are rejected. The
+already in the symbol table. A `static` function has an `S_LPROC32` but no public
+(756 of the 3,268 procedures in each GH-468 testbed image); the naming pass admits
+its start from that record when the record's extent lies in code, and without the
+condition an entry inside a procedure whose start nothing admits would be removed
+and its code left with no function at all. Second, only the entries that function's own code reaches are rejected. The
 commit decodes from the procedure's start, following fall-through and jumps but
 never leaving the procedure, entering a callee, or falling through a call it cannot
 prove returns — one to a target the decompiler treats as no-return (a no-return
@@ -11481,26 +11503,40 @@ keeps in one straight run.
 The `Data` shape is narrower than the other two because nothing dereferences the
 value to vouch for it, and the same pair builds integers. A copy of a carried
 value (`mv a1,a0`, which RISC-V spells `addi a1,a0,0`) is the reference its source
-already was. Bitwise composition (`movk`, `ori`, `movt`) and an add narrower than
-the register it lands in (RV64 `addiw`, which truncates through a `SUBPIECE`) are
-how a program builds a number. A value formed only to form the next one — the
-middle `add` of an A32 PLT entry, whose register the very next instruction uses as
-a base and overwrites — is a step, not an address, and an access that writes its
-own address back (`ldr pc,[ip,#0x2f0]!`, `lwzu`) is one reference, the access. And
-in an ELF `ET_DYN` image, which is relocated as a whole, an absolute immediate is
-a number, never an address (`lui s2,0x3; addi s2,s2,-5` in a RISC-V shared object is
-12283, and a PJSIP library forms thousands of `70000`-range status codes that
-way), so there a constant starts a carry only when it was computed from the
-instruction's own address: `auipc`'s `imm + inst_start`, A32's `pc` read as
-`inst_start + 8`. x86-64 and AArch64 are exempt, because SLEIGH folds their
-PC-relative operands (`lea [rip+…]`, `adrp`) into a plain constant, so the PC is
-not visible, and neither builds a number from an add of two immediates. RV32 is
-where the two shapes coincide in an executable: `li a1,70000` assembles to
-`lui a1,0x11; addi a1,a1,0x170`, exactly the `%hi`/`%lo` pair of an address, so in
-an RV32 `ET_EXEC` a number that lands in a mapped section files a `Data` row — the
-same floor the constant scan applies to a lone immediate. RV64 builds that number
-with `addiw` and is not affected. The page or high half on its own is not a
-carried reference.
+already was. Bitwise composition (`movk`, `ori`) — except a 32-bit ARM `movt`
+completing a `movw` (below) — and an add narrower than the register it lands in
+(RV64 `addiw`, which truncates through a `SUBPIECE`) are how a program builds a
+number. A value formed only to form the next one — the middle `add` of an A32 PLT
+entry, whose register the very next instruction uses as a base and overwrites — is
+a step, not an address, and an access that writes its own address back (`ldr
+pc,[ip,#0x2f0]!`, `lwzu`) is one reference, the access. And in an ELF `ET_DYN`
+image, which is relocated as a whole, an absolute immediate is a number, never an
+address (`lui s2,0x3; addi s2,s2,-5` in a RISC-V shared object is 12283, and a
+PJSIP library forms thousands of `70000`-range status codes that way), so there a
+constant starts a carry only when it was computed from the instruction's own
+address: `auipc`'s `imm + inst_start`, A32's `pc` read as `inst_start + 8`. x86-64
+and AArch64 are exempt, because SLEIGH folds their PC-relative operands (`lea
+[rip+…]`, `adrp`) into a plain constant, so the PC is not visible, and neither
+builds a number from an add of two immediates. RV32 is where the two shapes
+coincide in an executable: `li a1,70000` assembles to `lui a1,0x11; addi
+a1,a1,0x170`, exactly the `%hi`/`%lo` pair of an address, so in an RV32 `ET_EXEC`
+a number that lands in a mapped section files a `Data` row — the same floor the
+constant scan applies to a lone immediate. RV64 builds that number with `addiw`
+and is not affected. The page or high half on its own is not a carried reference.
+
+32-bit little-endian ARM (A32 and Thumb-2) spells a whole address as a
+`movw`/`movt` pair (`movw r0,#0x698; movt r0,#0x1` leaves `r0 = 0x10698`): the
+`movw` half often sits below the `checkOperands` floor and `movt` completes it
+bitwise. A 4-byte instruction whose bytes encode `movw` under its own SLEIGH lift
+— A32 `COPY` of a 4-byte constant at a word-aligned address, or Thumb-2
+`INT_ZEXT` of a 2-byte constant — leaves a carried low half whatever its value
+(excluding ELF `ET_DYN` and big-endian images, where absolute pairs do not carry).
+Only a `movt` shape within one instruction — masking the half with `0xffff` and
+ORing a constant whose low 16 bits are clear into a 4-byte output — completes that
+half into a carried `Data` reference at the `movt` when the whole value is mapped
+and clears the floor; a separate `and #0xffff` followed by an `orr`, or a lone
+`orr`, does not complete it. Any other operation on a half treats it as the plain
+constant it was, dropping it when below the floor.
 
 A constant subtracted from a carried address biases that address rather than
 naming another one. Swift builds a string literal's object as `adrp/add` of the

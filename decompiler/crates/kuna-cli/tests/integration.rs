@@ -192,6 +192,8 @@ mod selectarith_round_trip;
 mod strlenscan_round_trip;
 #[path = "repstring_round_trip.rs"]
 mod repstring_round_trip;
+#[path = "exitjoin_round_trip.rs"]
+mod exitjoin_round_trip;
 
 #[path = "coff_strings.rs"]
 mod coff_strings;
@@ -370,9 +372,16 @@ mod rettriangle_round_trip;
 mod retshape_round_trip;
 #[path = "guardfold_round_trip.rs"]
 mod guardfold_round_trip;
+#[path = "errtail_round_trip.rs"]
+mod errtail_round_trip;
+
+#[path = "armtail_round_trip.rs"]
+mod armtail_round_trip;
 
 #[path = "boolret_round_trip.rs"]
 mod boolret_round_trip;
+#[path = "boolrettree_round_trip.rs"]
+mod boolrettree_round_trip;
 
 #[path = "bitswitch_round_trip.rs"]
 mod bitswitch_round_trip;
@@ -382,8 +391,24 @@ mod rangetest_round_trip;
 
 #[path = "chainassoc_round_trip.rs"]
 mod chainassoc_round_trip;
+#[path = "loopcontinuehead_round_trip.rs"]
+mod loopcontinuehead_round_trip;
 #[path = "loopexitcond_round_trip.rs"]
 mod loopexitcond_round_trip;
+#[path = "latchthread_round_trip.rs"]
+mod latchthread_round_trip;
+#[path = "looptestlocator_round_trip.rs"]
+mod looptestlocator_round_trip;
+#[path = "looptestwrap_round_trip.rs"]
+mod looptestwrap_round_trip;
+#[path = "loopexittail_round_trip.rs"]
+mod loopexittail_round_trip;
+#[path = "testsink_round_trip.rs"]
+mod testsink_round_trip;
+#[path = "stdiomacro_round_trip.rs"]
+mod stdiomacro_round_trip;
+#[path = "looptestsplit_round_trip.rs"]
+mod looptestsplit_round_trip;
 
 #[path = "dropjump_round_trip.rs"]
 mod dropjump_round_trip;
@@ -398,6 +423,8 @@ mod argkeep_round_trip;
 
 #[path = "tailform_round_trip.rs"]
 mod tailform_round_trip;
+#[path = "tailclaim_round_trip.rs"]
+mod tailclaim_round_trip;
 
 #[path = "tailform_noreturn_round_trip.rs"]
 mod tailform_noreturn_round_trip;
@@ -407,6 +434,8 @@ mod fatalchain_round_trip;
 mod flag_select_round_trip;
 #[path = "chain_select_round_trip.rs"]
 mod chain_select_round_trip;
+#[path = "iteexpr_round_trip.rs"]
+mod iteexpr_round_trip;
 
 #[path = "return_copy_clone.rs"]
 mod return_copy_clone;

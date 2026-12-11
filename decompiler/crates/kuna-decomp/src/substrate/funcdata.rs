@@ -216,6 +216,10 @@ pub struct Funcdata {
     /// decompile runs without the join (`p8_structure/kuna_latchjoin.rs`).
     pub(crate) kuna_latch_joins: u32,
     pub(crate) kuna_latch_join_withdrawn: bool,
+    /// (kuna `dedupitetail thread`) Latch tests put back so far, and whether this
+    /// decompile runs without putting them back (`p8_structure/kuna_latchthread.rs`).
+    pub(crate) kuna_latch_threads: u32,
+    pub(crate) kuna_latch_thread_withdrawn: bool,
     /// The blocks the joined latches were placed in.
     pub(crate) kuna_latch_blocks: Vec<crate::context::BlockId>,
     /// (kuna) Whether the pass that decided `kuna_unoptimized` saw the
@@ -967,6 +971,8 @@ impl Funcdata {
             kuna_unoptimized: None,
             kuna_latch_joins: 0,
             kuna_latch_join_withdrawn: false,
+            kuna_latch_threads: 0,
+            kuna_latch_thread_withdrawn: false,
             kuna_latch_blocks: Vec::new(),
             kuna_frame_pointer: false,
             kuna_o0returns: None,
@@ -5155,6 +5161,7 @@ impl Funcdata {
         self.kuna_infertypes_settled = false;
         self.kuna_headless = None;
         self.kuna_latch_joins = 0;
+        self.kuna_latch_threads = 0;
         self.kuna_latch_blocks.clear();
         self.kuna_float_bits_return = false;
         self.kuna_callret_returned.clear();
