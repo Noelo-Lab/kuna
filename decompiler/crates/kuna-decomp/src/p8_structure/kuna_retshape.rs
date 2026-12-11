@@ -56,6 +56,9 @@ pub struct RetShapePolicy {
     /// (`guardfold`) Also fold a guard whose limit test first computes its
     /// operand ([`pure_lead`]).
     pub guard_fold: bool,
+    /// (`errtail`) Split a cross-jumped error tail per guard
+    /// ([`crate::p8_structure::kuna_errtail`]).
+    pub err_tail: bool,
     /// (`armtail`) Wrap the statements after a nested block's last constant
     /// guard ([`crate::p8_structure::kuna_armtail`]).
     pub arm_tail: bool,
@@ -63,7 +66,7 @@ pub struct RetShapePolicy {
 
 impl RetShapePolicy {
     pub fn off() -> Self {
-        RetShapePolicy { on: false, loop_test: LoopTestMode::Binary, guard_fold: false, arm_tail: false }
+        RetShapePolicy { on: false, loop_test: LoopTestMode::Binary, guard_fold: false, err_tail: false, arm_tail: false }
     }
 }
 

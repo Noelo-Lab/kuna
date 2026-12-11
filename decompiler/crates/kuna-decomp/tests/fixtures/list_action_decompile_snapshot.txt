@@ -237,92 +237,95 @@
 0232                       devectorize
 0233                       strlenscan
 0234                       repstring
-0235                       returnsplit
-0236                       returndup
-0237                       returndupcalls
-0238                       tailmergesplit
-0239                       earlyreturn
-0240                       switchreturn
-0241                       unjustparams
-0242                       starttypes
-0243                       activereturn
+0235                       stdiomacro
+0236        !              exitjoin
+0237                       returnsplit
+0238                       returndup
+0239                       returndupcalls
+0240                       errtail
+0241                       tailmergesplit
+0242                       earlyreturn
+0243                       switchreturn
+0244                       unjustparams
+0245                       starttypes
+0246                       activereturn
 
-0244                  mapped_local_sync
-0245                  startcleanup
-0246 repeat           cleanup
-0247              multnegone
-0248              addunsigned
-0249              2comp2sub
-0250              dumptyhumplate
-0251              subright
-0252              floatsigncleanup
-0253              expandload
-0254              ptrsubcharconstant
-0255              extensionpush
-0256              piecestructure
-0257              splitcopy
-0258              splitload
-0259              splitstore
-0260              stringcopy
-0261              stringstore
-0262              memsetcopy
-0263              rodatastringcopy
-0264              fatstr
-0265              bitfield_store
-0266              bitfield_out
-0267              bitfield_load
-0268              bitfield_in
-0269              pull_absorb
-0270              insert_absorb
+0247                  mapped_local_sync
+0248                  startcleanup
+0249 repeat           cleanup
+0250              multnegone
+0251              addunsigned
+0252              2comp2sub
+0253              dumptyhumplate
+0254              subright
+0255              floatsigncleanup
+0256              expandload
+0257              ptrsubcharconstant
+0258              extensionpush
+0259              piecestructure
+0260              splitcopy
+0261              splitload
+0262              splitstore
+0263              stringcopy
+0264              stringstore
+0265              memsetcopy
+0266              rodatastringcopy
+0267              fatstr
+0268              bitfield_store
+0269              bitfield_out
+0270              bitfield_load
+0271              bitfield_in
+0272              pull_absorb
+0273              insert_absorb
 
-0271                  prefercomplement
-0272                  structuretransform
-0273        !         armfloatargs
-0274                  returnselector
-0275        !         assignhigh
-0276        !         mergerequired
-0277        !         markexplicit
-0278        !         markimplied
-0279        !         mergemultientry
-0280        !         mergecopy
-0281        !         dominantcopy
-0282        !         dynamicsymbols
-0283        !         markindirectonly
-0284        !         mergeadjacent
-0285        !         mergetype
-0286        !         hideshadow
-0287        !         copymarker
-0288                  typevote
-0289                  testsink
-0290                  latedonothing
-0291                  blockstructure
-0292                  prefercomplement
-0293                  structuretransform
-0294                  branchflip
-0295                  presentcompareform
-0296        !         outputprototype
-0297        !         inputprototype
-0298        !         mapglobals
-0299        !         dynamicsymbols
-0300        !         namevars
-0301                  calltargettype
-0302        !         setcasts
-0303                  finalstructure
-0304                  postinc
-0305                  gotoreduce
-0306                  taildup
-0307                  ifelseflatten
-0308                  crossjumprevert
-0309                  dedupitetail
-0310                  fatalchain
-0311                  retshape
-0312                  tailform
-0313                  armtail
-0314                  boolret
-0315                  iteregion
-0316                  iteboolean
-0317                  nestand
-0318                  paramcopyhoist
-0319                  lowerswitchkeep
-0320        !         prototypewarnings
-0321                  stop
+0274                  prefercomplement
+0275                  structuretransform
+0276        !         armfloatargs
+0277                  returnselector
+0278        !         assignhigh
+0279        !         mergerequired
+0280        !         markexplicit
+0281        !         markimplied
+0282        !         mergemultientry
+0283        !         mergecopy
+0284        !         dominantcopy
+0285        !         dynamicsymbols
+0286        !         markindirectonly
+0287        !         mergeadjacent
+0288        !         mergetype
+0289        !         hideshadow
+0290        !         copymarker
+0291                  typevote
+0292                  testsink
+0293                  latedonothing
+0294                  blockstructure
+0295                  prefercomplement
+0296                  structuretransform
+0297                  branchflip
+0298                  presentcompareform
+0299        !         outputprototype
+0300        !         inputprototype
+0301        !         mapglobals
+0302        !         dynamicsymbols
+0303        !         namevars
+0304                  calltargettype
+0305        !         setcasts
+0306                  finalstructure
+0307                  postinc
+0308                  gotoreduce
+0309                  taildup
+0310                  ifelseflatten
+0311                  crossjumprevert
+0312                  dedupitetail
+0313                  fatalchain
+0314                  retshape
+0315                  tailform
+0316                  armtail
+0317                  boolret
+0318                  iteregion
+0319                  iteboolean
+0320                  nestand
+0321                  paramcopyhoist
+0322                  lowerswitchkeep
+0323        !         prototypewarnings
+0324                  stop

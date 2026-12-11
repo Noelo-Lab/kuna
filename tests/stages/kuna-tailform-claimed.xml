@@ -14,8 +14,9 @@
     loops behind `if (lo <= hi)`; the inner loop's `n > 0` guard is dropped.
     Pass 1 (default): the outer guard prints wrapped around the outer
     do-while, as the source nests it, and the inner loop tests at the top.
-    Pass 2 (`option tailform off`): the binary's guard clause
-    `if (a3 < (int)a2) return;` prints instead.
+    Pass 2 (`option exitjoin off`, `option tailform off`): the binary's
+    guard clause `if (a3 < (int)a2) return;` prints instead (exitjoin alone
+    already keeps the guard's return joined with the loop's exit).
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
 <symbol space="ram" offset="0x100000" name="harness_stub"/>
@@ -27,12 +28,13 @@
   <com>load function assign_codes</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>option exitjoin off</com>
   <com>option tailform off</com>
   <com>load function assign_codes</com>
   <com>decompile</com>
   <com>print C</com>
 </script>
-<stringmatch name="tailform claimed #1: default, the outer guard wraps the loop nest" min="1" max="1">^  if \(a3 &gt;= \(int4\)a2\) \{$</stringmatch>
+<stringmatch name="tailform claimed #1: default, the outer guard wraps the loop nest" min="1" max="1">^  if \(\(int4\)a2 &lt;= a3\) \{$</stringmatch>
 <stringmatch name="tailform claimed #2: the inner loop tests at the top in both passes" min="2" max="2">^ *while \(a4 &gt; .*\) \{$</stringmatch>
 <stringmatch name="tailform claimed #3: tailform off, the binary's guard clause" min="1" max="1">^  if \(a3 &lt; \(int4\)a2\)$</stringmatch>
 </decompilertest>

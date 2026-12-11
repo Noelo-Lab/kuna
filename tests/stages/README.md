@@ -51,6 +51,16 @@ keeps its bare return and `if (c) return a; return b;` returns each
 parameter. Under `option returndup on` both guard clauses print wrapped by the
 size rule and the two parameter returns merge into one variable.
 
+`kuna-exitjoin.xml` checks option `exitjoin` (default `on`) on gcc -O2
+x86-64. `emit` is `while (n--) { ... }` after an optional `strlen`-like call:
+its guard and both latch tests reach one epilogue, which prints as
+`while (a0 != v1)` with no guard. `walk` returns from its null test before the
+prologue and through the epilogue at the loop's exit; the two returns join and
+the loop prints as `while (a0)`. `drain`'s retry exit returns through a copy
+gcc made of the epilogue; joined, the loop is a `for` over the count. Under
+`option exitjoin keep` only `emit` changes, and under `off` the guards return
+and the loops print as `while( true )` and `do`.
+
 `kuna-gotoreduce-auto.xml` checks option `gotoreduce` (default `auto`) on gcc
 -O0 x86-64: a `goto out;` from inside a loop that skips `r = 0;` stays a goto
 into its `out:` label, a `break` out of a `for (;;)` whose last statement is
@@ -64,7 +74,12 @@ becomes a second release and return.
 store after the join prints as `?:`, also when one arm is computed, and an
 if/else whose arms each store 1 or 0 keeps its `if`. Under `option iteregion on`
 the first prints as an `if` without an `else`, the stores fold into a
-conditional and the computed arm keeps its `if`.
+conditional and the computed arm keeps its `if` (`option iteexpr off` too).
+
+`kuna-iteexpr-samevar.xml` checks option `iteexpr` (default `on`) on clang 14
+-O2 x86-64: an if/else that assigns one variable a load, a sign-extended load,
+a byte or `-1` prints as one `?:`, also when one arm builds the value in `al`
+and the other in `bl`. Under `option iteexpr off` each keeps its if/else.
 
 `kuna-storesink.xml` checks option `storesink` (default `on`) on Thumb-2 in
 the shape gcc -O2 gives an `if`/`else` that stores a computed value in each
@@ -1237,6 +1252,7 @@ writeup, not here.
 | `kuna-rettriangle.xml` | `returndup` split the shared return after a one-block `if`, printing `if (c) f(); return 0;` as `if (!c) return 0; f(); return 0;` (authored C, gcc -O0, stack-protected) | P8 goto-quality, return duplication | `option rettriangle on\|off` |
 | `kuna-retshape-guards.xml` | an optimized function printed its source's `if (a \|\| b \|\| c) return 0;` as three guards with the same `return 0` (authored C, gcc -O2, the fixture loaded whole); two guards each checking a call's result stay two | P8 goto-quality, print-tree edit after final structuring | `option returndup auto\|record` |
 | `kuna-guardfold.xml` | an optimized function printed its source's `if (bits > 16 \|\| s->bits + bits > 32) return -2;` as two guards with the load and the sum between them (authored C, gcc -O2, the fixture loaded whole); a test comparing a named entry with a parameter keeps its own guard, and Rust output (no comma operand) keeps both guards | P8 goto-quality, print-tree edit after final structuring | `option guardfold on\|off` |
+| `kuna-errtail.xml` | an optimized function printed its source's chain of `if (!step(p, k)) { free(p); return 0; }` guards as nested ifs over the one `free; return 0` block gcc shared between them (authored C, gcc -O2, the fixture loaded whole); an if/else whose arms share a tail call and a `\|\|` guard keep their one tail | P8 goto-quality, node split in the returnsplit group before final structuring | `option errtail on\|off` |
 | `kuna-retshape-arms.xml` | an optimized function printed `if (c) v = f(); else { ...; v = -1; } return v;` where the source returns in each arm, the arms joined by the stack-protector check (authored C, gcc -O2, the fixture loaded whole); a one-armed update keeps its one return | P8 goto-quality, return-block split before the final structuring | `option returndup auto\|record` |
 | `kuna-tailform.xml` | the function-tail `if` printed in the form the return layout picked: `if (a0) return; note();` for `if (a == 0) note();`, a guard and a second `return 0` for a wrapped two-call body, the arm repeating the final `return 0`, a six-statement void body wrapped, and a list walk whose guard `looptest` owns (authored C, gcc -O2) | P8 goto-quality, print-tree edit after final structuring | `option tailform off\|on\|<n>\|<void>,<value>` |
 | `kuna-tailform-noreturn.xml` | a function ending in a call that does not return printed with that call last and the other side's return inside the `if`: `if (v2) return v2 + 7; __fprintf_chk(..); exit(2);`, a merged two-test `abort` and the test after a loop the same way, and a void store-and-return arm before `abort();` (authored C, gcc -O2, the fixture loaded whole) | P8 goto-quality, print-tree edit after final structuring | `option tailform off\|on` |
@@ -1720,3 +1736,10 @@ their functions do: `ns::counter`, `get_static::guarded` and its guard variable
 and the static member read `counter` and `sval`. Two static locals of `pick`
 that both reduce to `pick::n` keep their symbol-table names. On main every one
 of these objects prints its mangled name.
+
+`kuna-stdiomacro.xml` checks option `stdiomacro` (default `on`) on gcc 11 -O2
+glibc code. Inlined `putchar_unlocked`, `putc_unlocked`, `getchar_unlocked` and
+`fgetc_unlocked` fast paths print as the call, including a tail call and a
+tested result. Under `off` each keeps its buffer-pointer diamond around
+`__overflow` or `__uflow`, and a loop-carried `getc_unlocked` keeps it under both
+values.

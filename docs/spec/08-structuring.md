@@ -1546,20 +1546,30 @@ addl-flag on the matched CBRANCH; the S9 printer
 genuinely new piece (upstream printc has no ternary operator). No p-code is
 touched; the arm COPYs stay live so later uses render unchanged. *Failure:*
 declines any deviation — multi-statement arms, different destinations, a
-side effect riding the condition. **`iteexpr` (option, default-off)** broadens
+side effect riding the condition. The two arms must assign one variable: the
+same storage, or two storages of one high variable, which the printer names as
+one variable (an optimizing compiler often builds the value in `eax` in one arm
+and `ebx` in the other, joined by a register copy). **`iteexpr` (option,
+default on)** broadens
 `single_assign_arm` from a plain `COPY` arm to any single **computed** pure-value
 op (`v = *p`, `v = b + 5` — a `LOAD`/`INT_*`/`PTR*`/`CAST`/`SUBPIECE`, whose
-second-level operands are single-use implied varnodes), rejecting only
-side-effecting/control ops; the print-only render (`op_push_ir`) already handles
-arbitrary arm expressions. This matches angr's aggressive `?:` recovery (angr emits
-~8× more ternaries than kuna on decbench O0). It is a **readability** change only:
-Joern gives a `?:` and its equivalent `if/else` the identical CFG, so GED is
-unaffected — hence `iteexpr` ships default-off (a `--mode aggressive` member), not a
-DIV flip. This one is an explicit **runtime
-choice**: an explicit source `if/else` compiles to the same bytes, so the
-rewrite matches the source only when the source used a ternary; DIV-17
-flipped it on (ablation net-positive) and documents flipping it off per
-function. In an unoptimized function the default `auto` value replaces the
+second-level operands are single-use implied varnodes), rejecting
+side-effecting/control ops, so an arm is never a call;
+the print-only render (`op_push_ir`) already handles arbitrary arm expressions.
+A conditional evaluates only the arm it selects, as the branch did. The
+choice moves the structural score: a `?:` with a simple arm (a name or a
+non-negative constant) is one statement where the `if/else` is a diamond of
+four, and a `?:` whose arms are both computed scores the same as the
+`if/else`. Against the previous default (on only in `--mode aggressive`,
+which `auto` picks below 500 KiB) the decbench corpus (O0, O2, O2-noinline)
+gains 134 structurally exact functions and loses 48, with 586 scores closer
+and 322 further; the losses are sources that wrote the `if/else`. Folding
+a short-circuit condition chain or a call arm as well measured neutral, so
+both keep the `if/else`. This is an explicit
+**runtime choice**: an explicit source `if/else` compiles to the same bytes,
+so the rewrite matches the source only when the source used a ternary;
+`option iteexpr off` keeps the `if/else`. In an unoptimized function the
+default `auto` value of `iteregion` replaces the
 guess with what the binary records (see *iteregion auto* below).
 
 ### iteboolean — short-circuit `0`/`1` re-rolling (decbench)
@@ -1763,9 +1773,8 @@ Each decided branch is recorded by the address of its CBRANCH, which every
 later copy of the branch keeps. `kuna_iteregion.rs (match_ite_assignment)`
 asks the record for the CBRANCH of the `if` it matches: a recorded statement
 never folds, and `kuna_iteboolean.rs (match_ite_boolean)` declines it too; a
-recorded conditional value folds with computed arms (what `iteexpr` does on
-request), with an arm that is a call whose result is the value, with arms that
-write the same high variable through different storage, and as an `if`
+recorded conditional value folds with computed arms (what `iteexpr` does by
+default), with an arm that is a call whose result is the value, and as an `if`
 without an `else`, which prints `v = c ? A : v;`. A conditional evaluates only
 the arm it selects, as the branch did, so the fold moves each arm's
 computation into the expression unchanged. Unrecorded branches keep the shape
@@ -2602,6 +2611,82 @@ default and with the option on, and
 -O0/-O2 and clang -O0 builds beside the source and checks each function
 returns and calls what the source does.
 
+### exitjoin — one return for a loop's exits
+
+A loop whose exits all reach one `return` structures as a loop with a
+condition or a `break`, followed by the return. When an exit reaches a return
+block of its own, the structurer folds that block into the loop as
+`if (c) return;`: the loop has no exit left, prints as `while( true )`, and a
+rotated loop's guard skip path no longer meets the loop's exit, so `looptest`
+cannot drop the guard. gcc -O2 gives `while (len--) { ... }` one epilogue
+that the guard `if (len == 0)` and both copies of the latch test reach, and
+`returndup` splits it into three; gcc also emits a `ret` of its own for a null
+test it makes before the prologue, and copies a small epilogue per path.
+
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_exitjoin.rs` (option
+`exitjoin`, default `on`) takes the loops whose exits all end the function:
+the strongly connected components of the block graph (`Loops::new`, Tarjan's
+walk from the entry) with a cycle and no edge to a block that has a
+successor. An edge into a return block belongs to such a loop when it leaves
+the loop or comes from one of its guards (`Loops::edge_loop`). A guard
+repeats a rotated loop's test: it is a two-way block on no cycle whose other
+arm runs into the loop through at most four blocks of one entry and one exit
+that neither call nor store, at a block that does not itself return what the
+guard returns (`Loops::guarded_loop`). A test in front of a call or a store is
+the source's own `if (!p) return;`, and a loop that tests at its head the way
+its guard does has no rotated test for the guard to repeat; taking either for
+a guard turns the early return into an `if` around the rest of the function. An edge out of a loop with any other exit is left
+alone: the return block would compete with that exit for the loop's follow,
+and the other exit would print as a `goto`.
+
+`keep` (and `on`) changes what the return duplicators split. For a shared
+return block, `kept_preds` takes the edges of one loop, partitions them by
+the value each returns (the edge's input of the return block's MULTIEQUAL, or
+the one value the RETURN reads) and keeps the largest set that holds a loop
+exit, when it has two or more edges. `Funcdata::returndup_apply` (`returndup`,
+`retshape`) and `Funcdata::const_return_peel` (`earlyreturn`, `switchreturn`)
+split every other edge and leave the kept ones on the original block, so the
+loop's exits and its guard still meet there. The duplicators only decline a
+split, so the program is unchanged.
+
+`on` also runs `ActionExitJoin`, once per function in the `returnsplit` group
+before `ActionReturnSplit`, after the main loop has simplified the return
+blocks. It joins two return blocks one loop's exits or guards reach when each
+holds a RETURN with no halt type after nothing but COPYs, both RETURNs read the
+same values (one varnode, or equal constants), each COPY writes storage no
+other COPY of its block writes and is read by no op, the two blocks write the
+same storage, and no block is a predecessor of both. The second block's
+in-edges move to the first (`BlockGraph::switch_edge`), and for each COPY
+whose input differs between the two blocks (heritage's `glob = glob` return
+copies of a global the paths last wrote differently, two versions of one
+storage) a MULTIEQUAL at the head of the kept block merges the inputs, the
+moved edges' slots taking the dropped block's input, and the COPY reads it.
+A volatile location is never merged this way: the printed C can show the
+merged COPY as a store of the value the global already holds, which only a
+volatile (memory-mapped) location could observe.
+The dropped block is then unreachable and `remove_unreachable_blocks` deletes
+it. Each path runs the same COPYs and returns the same values as before: a
+value the RETURN reads is one varnode whose definition dominated every
+predecessor of the block that read it, and a merged COPY input is, on each
+edge, the varnode that path copied before. Blocks the `returndup auto` record
+placed (`kuna_o0returns::recorded`) are skipped by both halves. A function
+whose blocks were joined carries the header slug `exit-joined`.
+
+`tests/stages/kuna-exitjoin.xml` pins gcc -O2 x86-64 `emit` (one epilogue
+for a guard and two latch tests), `walk` (a null test that returns before the
+prologue, joined with a MULTIEQUAL for a global's return copy) and `drain`
+(an epilogue gcc copied for a retry exit) under the default, `keep` and `off`.
+`kuna-cli/tests/exitjoin_round_trip.rs` compiles the printed C of the same
+three functions under each value with gcc and clang at -O0 and -O2 and checks
+the calls and state they leave against the source. On the decbench corpus,
+against the build before the option, the default makes 15 functions
+GED-perfect and loses 6;
+171 functions move closer and 116 further, a summed GED change of -184.
+The losses are early returns: a source `if (!p) return 0;` in front of a loop
+whose guard shares its return block can print as `if (p) { ... }` around the
+loop instead. Three phi joins print a redundant `glob = v` after the loop,
+storing the value the global already holds.
+
 ### returndup auto — the returns an unoptimized function was written with
 
 `returndup`, `earlyreturn`, `rettriangle` and `tailform` choose where returns go
@@ -2799,6 +2884,85 @@ split (0.5% more heritage passes over sshd, 0.3% over bash). Measured with
 `KUNA_ACTION_PROF` and one job, `record` and `auto` side by side, whole-binary
 time on those two binaries moves by +0.3% and -1.5%, inside the run-to-run
 noise; `ActionRetShape` itself takes 5-10 ms per binary.
+
+### errtail — one error exit per guard in optimized functions
+
+A chain of guard clauses that each clean up and fail the same way,
+`if (!a(p)) { free(p); return 0; } if (!b(p)) { free(p); return 0; }`,
+compiles at `-O2` to one `free; return 0` block that every failed test jumps
+to: gcc's cross-jumping merges identical tails. A guard clause needs a clause
+block with one entry, so the structurer cannot print that block as the body of
+each `if`; it makes the block the follow of a nested `if` instead, and the
+guards print as a staircase, `if (a(p)) { if (b(p)) { ... } free(p); return 0;
+} free(p); return 0;` (the ActionReturnSplit pass only splits an edge
+structuring left as a `goto`, and these edges structure without one).
+
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_errtail.rs
+(ActionErrTail)`, `option errtail on` (the default), runs in the `returnsplit`
+group right after `returndup calls` and splits such a block once per guard
+with `Funcdata::node_split_calls` (each cloned call gets its own call spec, as
+under `returndup calls`), so the next structuring prints the guards one after
+another. It applies where the optimized-function shapes of `returndup auto`
+do (`kuna_retshape.rs (applies)`): not with `returndup record`, `on` or `off`,
+and not in a function the unoptimized detector flags or one that addresses its
+frame through a frame pointer, since an unoptimizing compiler does not
+cross-jump and a shared tail there is the source's own.
+
+`kuna_errtail.rs (tail_edges)` decides which blocks qualify and which of their
+in-edges split:
+
+- **The block.** No successors; a `RETURN` whose value is a constant (or
+  nothing) on every in-edge, through copies and the block's own phi; one or
+  two direct calls and at most 8 ops besides the MULTIEQUAL, INDIRECT and COPY
+  bookkeeping; no `STORE`, no write to a global other than the `g = g` copy
+  heritage leaves at a return, no other branch, and no INDIRECT that still
+  creates a call's output. At most 8 in-edges and 16 splits per function. A
+  returned call result (`return f(x);`) is the tail call `tailmerge` owns and a
+  function's natural end, and stays shared.
+- **The tests.** Each in-edge leaves a two-way test, directly or through up to
+  four blocks that only move registers (the `mov rdi, rbp` gcc places on one
+  path into the shared block). No test sits on a cycle: a loop's exits keep
+  their common target.
+- **A chain, not a join.** The tests lie on one path, each reaching the next
+  without passing the block, and no block between the first and the last sits
+  on a cycle. Tests in the two arms of an `if` share the block as that `if`'s
+  join (`if (c) { if (x) S; } else { if (y) S; } T`, the source's own shared
+  code), and a loop between two tests makes the block the code after it. And
+  every test's other arm reaches a normal return of its own without passing
+  the block: when the other arm only fails (`fatal()`, `exit()`), the block is
+  what every surviving path runs, the end of the function and not an error
+  exit.
+- **Short-circuit operands keep the block.** Two tests where one jumps
+  straight to the other, or to a test whose other arm is where the second goes
+  when it fails (`a || (x && b)`), are one condition: the structurer folds them
+  into one `if (a || b)` over the shared block, and sources write that form as
+  often as separate guards (openssh's `if ((r = f()) != 0 || (r = g()) != 0)
+  fatal(...)`). Such a group stays on the original block and only the guards
+  outside every group split; a block the short-circuit fold replay needs
+  (`kuna_orchain.rs (shortcircuit_shared_targets)`) is left whole.
+
+Each in-edge moves to its own copy of the block, so every path runs the ops it
+ran before, once, and nothing runs on a path that did not run it: the split
+prints the same program. `kuna-cli/tests/errtail_round_trip.rs` compiles both
+printings of the fixture beside its source and compares results, calls and
+frees.
+
+Measured on the decbench corpus (770 binaries at O0, O2 and O2-noinline,
+main 31b3fb530) against `errtail off`, which prints every function as before,
+the option changes 97 functions: 2 become structurally exact and none stop
+being exact; 63 move closer to the source's control flow and 34 further
+(summed GED -81 at O2, -96 at O2-noinline, -10 at O0 in firmware functions the
+detector does not flag). The ones that move away are sources that wrote one
+`||` guard whose second test computes its operand first (u-boot's EFI helpers,
+`if ((uintptr_t)alloc & 0xfff || alloc->checksum != checksum(alloc))`), and
+switch cases that fall into the next case's code (readline's `rl_ding`). Each
+variant of the gates was measured the same way: a first cut without the
+short-circuit, one-path and constant-return tests, and in unoptimized
+functions too, made 519 functions inexact for 110 it fixed (its splits undo
+`a || b` guards, if/else joins and merged tail calls); keeping no-return tails
+(`fatal()`) shared fixed 3 fewer functions and moved fewer closer. The pass costs 0.06-0.32% more
+instructions over bash, sshd and ls (cachegrind, `decompile-all`), mostly the
+extra round of the main loop in a function whose tail splits.
 
 ### loopcontinue auto — the jump statements an unoptimized function was written with
 

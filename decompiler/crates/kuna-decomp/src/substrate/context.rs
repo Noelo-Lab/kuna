@@ -1229,6 +1229,8 @@ pub struct ArchContext {
     pub devectorize_reduction: bool,
     /// (kuna) `strlenscan` — collapse an inline `repnz scasb` length into `strlen`.
     pub strlen_scan: bool,
+    /// (kuna) `stdiomacro` — print glibc's inlined stdio fast paths as the call.
+    pub stdio_macro: bool,
     /// (kuna) `repstring` — collapse an x86 `rep movs`/`rep stos`/`repz cmpsb` loop
     /// into a copy, fill or compare builtin.
     pub rep_string: bool,
@@ -1460,6 +1462,8 @@ pub struct ArchContext {
     /// one-block `if` -- see `Architecture::returndup_triangle`.  Read by
     /// `Funcdata::returndup_apply`.
     pub returndup_triangle: bool,
+    /// (kuna) `exitjoin` -- see `Architecture::exit_join`.
+    pub exit_join: crate::p8_structure::kuna_exitjoin::ExitJoin,
     /// (kuna) `tailform`: the function-tail form policy, `None` when off -- see
     /// `Architecture::tail_form`.
     pub tail_form: Option<crate::p8_structure::kuna_tailform::TailFormPolicy>,
@@ -1969,6 +1973,7 @@ impl ArchContext {
             libc_names: false, // libcnames; set from the Architecture
             devectorize_reduction: false, // devectorize (opt-in default-off)
             strlen_scan: false, // strlenscan (live value copied from the Architecture)
+            stdio_macro: false, // stdiomacro (live value copied from the Architecture)
             rep_string: false, // repstring (live value copied from the Architecture)
             region_structure: false,     // regionstructure (opt-in default-off)
             guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode::Off, // guardarm
@@ -2019,11 +2024,12 @@ impl ArchContext {
             iteregion: false,             // iteregion (opt-in default-off, runtime-choice)
             iteregion_record: false,      // iteregion auto
             null_else: false,             // nullelse
-            iteexpr: false,               // iteexpr (computed-arm ?: extension, default-off)
+            iteexpr: false,               // iteexpr (computed-arm ?: extension)
             iteboolean: false,            // iteboolean (0/1 select -> boolean assignment)
             store_sink: false,            // storesink
             param_copy_hoist: false,      // paramcopyhoist (parameter copy-shadow -> entry block)
             returndup_triangle: false,    // rettriangle (one-block-if join, copied from the Architecture)
+            exit_join: crate::p8_structure::kuna_exitjoin::ExitJoin::Off, // exitjoin (copied from the Architecture)
             tail_form: None,              // tailform (copied from the Architecture)
             ret_shape: crate::p8_structure::kuna_retshape::RetShapePolicy::off(), // returndup auto (copied from the Architecture)
             duplicate_shared_returns: false, // returndup (opt-in default-off)
@@ -2659,6 +2665,15 @@ impl ArchContext {
             .find(|e| e.is_function)
             .map(|e| e.symbol_name.clone());
         name
+    }
+
+    /// (kuna `stdiomacro`) Whether a global symbol named `name` starts at
+    /// `addr`.
+    pub fn global_named_at(&self, addr: &Address, name: &str) -> bool {
+        let Some(query) = self.effective_global_query(addr) else { return false };
+        let Some(space) = addr.get_space() else { return false };
+        let found = query.entries_starting_at(space.get_index(), addr.get_offset()).any(|e| e.symbol_name == name);
+        found
     }
 
     /// (kuna `switchrunon`) Whether `b` lies in the load-image section that

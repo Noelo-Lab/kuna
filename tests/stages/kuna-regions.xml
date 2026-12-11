@@ -35,6 +35,9 @@
 
     Analysis-only: the region commands never mutate the function; default
     decompiler output is unchanged (hence no docs/divergences.md entry).
+    `option exitjoin off` keeps the early-out return 0x418 apart from the
+    epilogue 0x40a: the loop's exit and its guard reach the same return,
+    which the default joins into one block.
 -->
 <bytechunk space="ram" offset="0x3c0">
 4885f6745341554989fd41544989f45531ed5331db4883ec080f1f8000000000
@@ -44,6 +47,7 @@ e8cbfeffff4939dc75d64883c4085b5d415c415dc30f1f00c3
 <symbol space="ram" offset="0x3c0" name="test"/>
 </binaryimage>
 <script>
+  <com>option exitjoin off</com>
   <com>lo fu test</com>
   <com>decompile</com>
   <com>region tree</com>

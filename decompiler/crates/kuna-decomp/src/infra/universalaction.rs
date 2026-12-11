@@ -722,6 +722,14 @@ pub fn universal_sched(
             // `rep movs`, `rep stos` and `repz cmpsb`, collapsed into a copy,
             // fill or compare builtin by removing the edge into the body.
             act!(Box::new(crate::kuna_repstring::ActionRepString::new("returnsplit"))),
+            // (kuna) stdiomacro (option `stdiomacro`): glibc's inlined
+            // putc_unlocked/getc_unlocked diamond becomes the call by turning
+            // the `__overflow`/`__uflow` call into the builtin and removing the
+            // edge into the fast arm.
+            act!(Box::new(crate::kuna_stdiomacro::ActionStdioMacro::new(false, "returnsplit"))),
+            // (kuna) exitjoin (option `exitjoin`): join the identical return
+            // blocks a loop's exits reach, once, before the return duplicators.
+            act!(crate::p8_structure::kuna_exitjoin::ActionExitJoin::boxed("returnsplit")),
             act!(ActionReturnSplit::boxed("returnsplit")),
             // (kuna) angr SAILR gotoless `ReturnDuplicatorHigh` (option `returndup`,
             // default-OFF).  Runs right after ActionReturnSplit (the goto-driven
@@ -737,6 +745,9 @@ pub fn universal_sched(
             // (kuna) `returndup calls`: split a cross-jumped `call f; return`
             // block per predecessor.
             act!(crate::p8_structure::kuna_returndupcalls::ActionReturnDupCalls::boxed("returnsplit")),
+            // (kuna) `errtail`: split the error tail gcc cross-jumped between
+            // a chain of guard clauses, one copy per guard.
+            act!(crate::p8_structure::kuna_errtail::ActionErrTail::boxed("returnsplit")),
             // (kuna) `tailmerge on`: split a merged tail call back per path when
             // its paths pass different arguments.
             act!(crate::p8_structure::kuna_tailmerge::ActionTailMergeSplit::boxed("returnsplit")),
