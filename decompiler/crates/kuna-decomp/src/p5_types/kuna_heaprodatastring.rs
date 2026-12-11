@@ -487,6 +487,18 @@ fn attempt_recover(data: &mut Funcdata, root: OpId) -> Result<(), &'static str> 
         }
     };
 
+    // The source must be a data backing, not an executable/metadata segment.
+    // A mis-traced heritage can land on the ELF header (the first R-X LOAD),
+    // whose fields can read as a printable byte plus NUL (e.g. e_shentsize
+    // 64 = '@'); a real string reference points at a non-executable section.
+    if let Some(loader) = data.get_arch().loader.as_ref() {
+        if let Some(flags) = loader.borrow().backing_segment_flags(str_off) {
+            if flags & 1 != 0 {
+                return Err("image-source-in-exec-segment");
+            }
+        }
+    }
+
     // Walk the contiguous run to its NUL; mixed image/immediate bytes allowed.
     let mut out_bytes: Vec<u8> = Vec::new();
     let mut pos = dst_start;
@@ -534,6 +546,12 @@ fn attempt_recover(data: &mut Funcdata, root: OpId) -> Result<(), &'static str> 
         out_bytes.push(byte);
         pos += 1;
     };
+    // A one-character printable run is indistinguishable from scalar field
+    // initialization (e.g. a control byte copied between termios fields); the
+    // feature targets block-copied strings of at least two characters.
+    if out_bytes.len() < 3 {
+        return Err("run-too-short");
+    }
 
     // Select the STOREs to tear down: every overlapping store must lie wholly
     // inside the span (a wider write crossing the boundary declines).

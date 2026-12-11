@@ -4368,7 +4368,13 @@ non-strict). A destination carrying a runtime length/register index (for
 example `buf + 13 + strlen(s)` or a length-rounded stack suffix) declines the
 root and any same-base non-strict STORE, since folding that index into the base
 would relocate the copy to the wrong slot; the broad real-binary A/B sweep
-found and rejected exactly that shape. The option ships **off** until a
+found and rejected exactly that shape. Two further precision guards came out
+of the decbench corpus sweep (770 binaries): the run must contain at least two
+printable characters (a one-character run is indistinguishable from scalar
+control-byte/field initialization, e.g. a termios `c_cc` copy), and the image
+anchor's backing segment must not be executable — a mis-traced heritage once
+landed on the ELF header, whose `e_shentsize` byte is `0x40` (`'@'`) followed
+by NUL and looked like a one-character string. The option ships **off** until a
 default-on sweep evidences zero datatest drift and a speed budget; it is
 registered in the `constsequence` cleanup pool next to `rodatastringcopy`.
 
