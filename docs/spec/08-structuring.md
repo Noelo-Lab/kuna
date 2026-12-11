@@ -1391,7 +1391,7 @@ which starts at the same leaf, so the goto keeps its label and lands on the
 same statement. A dropped copy hands over to the copy that was kept. Before
 this, the goto kept the freed node's id and printing its label panicked.
 
-**Loop latches (`dedupitetail latch`, the default).** An optimizing compiler
+**Loop latches (`dedupitetail latch`, and the default `thread`).** An optimizing compiler
 copies a loop's latch, the step and the test that jumps back, into each path
 through the body that reaches it (tail duplication, jump threading through the
 latch, rotation of a loop whose body ends in an `if`). The loop header then has
@@ -1456,6 +1456,78 @@ print-time census in `p2_lift/kuna_loweredswitchkeep.rs (printed_gotos)`). The
 second decompile costs as much as the first; on the decbench O2 corpus the
 unjoined result printed fewer gotos in 32 of 479 such functions, all under 500
 ops, so larger functions keep the joined result unchecked.
+
+**Threaded latch tests (`dedupitetail thread`, the default).** Jump threading
+leaves a loop with one latch that tests and one that does not: in
+`while (n) { p = scan(p); if (p == lim) { if (!refill()) break; } else { n--; p++; } }`
+the refill path leaves `n` alone, so gcc sends it straight back to the body and
+copies the `n != 0` test only onto the counting path; in
+`do { if (*s == '&') k++; } while (*s++);` the counting path knows `*s != 0`.
+The header then has two back edges that the join above cannot pair, and the
+structurer prints a loop inside a loop. When `ActionLatchJoin` finds no pair,
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_latchthread.rs
+(thread_plan)` puts the test back. *Pattern:* a header with exactly two
+reducible latches, `A` ending in a conditional branch to the header and an exit
+`X` that is neither latch, and `B` with one edge to the header and at most two
+out edges, not ending in an indirect branch or a return. The ops of `A` that
+compute only its branch condition (every reader is the branch or another such
+op, at most 8, pure arithmetic: no load, call, store, user op or MULTIEQUAL) are
+the test; their other inputs are its leaves. A leaf `A` passes to a header
+MULTIEQUAL maps to the value `B` passes to the same MULTIEQUAL; a leaf that
+dominates `B` maps to itself; anything else refuses. *Proof:* the copy is
+inserted only when it takes the back edge every time it runs, by one of two
+arguments over SSA values (`kuna_latchthread.rs (implied)` compares and folds
+the expressions; a value outside SSA form equals nothing).
+(1) A fact on every path to `B`: a block on `B`'s dominator chain below the
+header entered by the one edge of a two-way branch, or `B`'s own branch, tests
+the same comparison, its complement, or binds a value to a constant that folds
+the test. A dominating edge's condition holds at `B` because the values it reads
+cannot be redefined between that edge and `B` without passing it again.
+(2) The loop invariant: every leaf is a header MULTIEQUAL `B` passes back
+unchanged (looking through the INDIRECT of a call only for storage the call's
+prototype leaves unaffected) or a value from outside the loop, and every entry
+edge into the header proves the test on the entry values (its own edge, facts on
+its dominator chain, or folding). The test then holds on every arrival at the
+header: on entry by the proof, from `A` because `A` exits otherwise, from `B` by
+induction since `B` changed none of its inputs; so it holds at the end of `B`.
+A `B` whose own branch is the same test (or its complement) is a second copy of
+the latch that the join refused, not a path that skipped the test, and is left
+alone. *Transform:* a new block `T` on the edge `B -> header` holds the cloned
+test with `A`'s targets (`kuna_latchthread.rs (execute)`); header MULTIEQUALs
+take `B`'s value through `T`, exit MULTIEQUALs take from `T` the value `A`
+passes, mapped the same way. `A` and `T` are then two copies of one latch and
+are joined as above; `T` is removed (`Funcdata::remove_do_nothing_block`).
+Since `T`'s exit edge is never taken, a read of a value `A` passes into the
+joined block, in code after the exit that only the joined block reaches, reads
+that value's MULTIEQUAL in the joined block instead (`kuna_latchthread.rs
+(reroute_exit_uses)`), so the loop variable does not live past the loop beside
+its copy.
+
+The second form, `kuna_latchthread.rs (rejoin_head)`, undoes a copy of the head
+test: a header `H` holding only MULTIEQUALs and a pure test to `S` or `E`, and a
+block `L` in the loop that ends in the same test on the values it carries and
+branches to `S` and `E` itself. `L` is sent to `H` instead; each header
+MULTIEQUAL takes the value `L` passed to the corresponding MULTIEQUAL of `S` or
+`E`, or its own value when nothing past `H` reads it. `H` evaluates nothing but
+its test, which agrees with `L`'s on those values (each implies the other), and
+`S` and `E` receive the same values, so every path computes the same.
+
+In a function where a test was put back, the optimized-code rule of
+`p8_structure/kuna_loopcond.rs (Rule::Threaded)` takes a head test as the loop
+condition when another latch does not test: once the guard in front of the loop
+merges with the joined test the head tests, and a `do` loop on the remaining
+conditional latch cannot express the unconditional one. A function of at most
+`kuna_latchthread.rs (MAX_RECHECK_OPS)` = 1000 ops where a test was put back is
+decompiled again from the start without it (`infra/decompile_drive.rs`, before
+the goto check above); the threaded result is kept only when it prints fewer
+loops and no more gotos (`kuna_latchthread.rs (keep_threaded)`). On the decbench
+corpus (770 binaries) `thread` over `latch` makes one more function structurally
+exact and none fewer, and moves 54 functions closer to the source and 44 further
+(summed GED -62). The graph cannot tell a threaded test from an inner loop that
+shares its outer loop's head and leaves the outer test's inputs alone
+(`while (n--) { while (p > low && isspace(*p)) p--; ... }`); that loop is folded
+the same way, which is exact but prints one loop where the source has two.
+`option dedupitetail latch` keeps the join without putting tests back.
 
 `option dedupitetail on` keeps only the if/else hoisting above and prints the
 copies as before; `off` turns both off.

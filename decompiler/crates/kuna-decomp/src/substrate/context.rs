@@ -1427,6 +1427,8 @@ pub struct ArchContext {
     pub dedup_ite_tail: bool,
     /// (kuna) join duplicated loop latches (`dedupitetail latch`).
     pub latch_join: bool,
+    /// (kuna) put back a threaded latch test first (`dedupitetail thread`).
+    pub latch_thread: bool,
     /// (kuna) run a loop latch's statements ahead of its exit test (`testsink`).
     pub test_sink: bool,
     /// (kuna) angr `ITERegionConverter`: rewrite a two-arm assignment *diamond*
@@ -2009,6 +2011,7 @@ impl ArchContext {
             revert_cross_jumps: false,   // crossjumprevert (opt-in default-off)
             dedup_ite_tail: false,        // dedupitetail (opt-in default-off)
             latch_join: false,            // dedupitetail latch
+            latch_thread: false,          // dedupitetail thread
             test_sink: false,             // testsink
             iteregion: false,             // iteregion (opt-in default-off, runtime-choice)
             iteregion_record: false,      // iteregion auto
