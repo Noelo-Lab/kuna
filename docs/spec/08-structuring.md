@@ -1474,20 +1474,30 @@ addl-flag on the matched CBRANCH; the S9 printer
 genuinely new piece (upstream printc has no ternary operator). No p-code is
 touched; the arm COPYs stay live so later uses render unchanged. *Failure:*
 declines any deviation — multi-statement arms, different destinations, a
-side effect riding the condition. **`iteexpr` (option, default-off)** broadens
+side effect riding the condition. The two arms must assign one variable: the
+same storage, or two storages of one high variable, which the printer names as
+one variable (an optimizing compiler often builds the value in `eax` in one arm
+and `ebx` in the other, joined by a register copy). **`iteexpr` (option,
+default on)** broadens
 `single_assign_arm` from a plain `COPY` arm to any single **computed** pure-value
 op (`v = *p`, `v = b + 5` — a `LOAD`/`INT_*`/`PTR*`/`CAST`/`SUBPIECE`, whose
-second-level operands are single-use implied varnodes), rejecting only
-side-effecting/control ops; the print-only render (`op_push_ir`) already handles
-arbitrary arm expressions. This matches angr's aggressive `?:` recovery (angr emits
-~8× more ternaries than kuna on decbench O0). It is a **readability** change only:
-Joern gives a `?:` and its equivalent `if/else` the identical CFG, so GED is
-unaffected — hence `iteexpr` ships default-off (a `--mode aggressive` member), not a
-DIV flip. This one is an explicit **runtime
-choice**: an explicit source `if/else` compiles to the same bytes, so the
-rewrite matches the source only when the source used a ternary; DIV-17
-flipped it on (ablation net-positive) and documents flipping it off per
-function. In an unoptimized function the default `auto` value replaces the
+second-level operands are single-use implied varnodes), rejecting
+side-effecting/control ops, so an arm is never a call;
+the print-only render (`op_push_ir`) already handles arbitrary arm expressions.
+A conditional evaluates only the arm it selects, as the branch did. The
+choice moves the structural score: a `?:` with a simple arm (a name or a
+non-negative constant) is one statement where the `if/else` is a diamond of
+four, and a `?:` whose arms are both computed scores the same as the
+`if/else`. Against the previous default (on only in `--mode aggressive`,
+which `auto` picks below 500 KiB) the decbench corpus (O0, O2, O2-noinline)
+gains 134 structurally exact functions and loses 48, with 586 scores closer
+and 322 further; the losses are sources that wrote the `if/else`. Folding
+a short-circuit condition chain or a call arm as well measured neutral, so
+both keep the `if/else`. This is an explicit
+**runtime choice**: an explicit source `if/else` compiles to the same bytes,
+so the rewrite matches the source only when the source used a ternary;
+`option iteexpr off` keeps the `if/else`. In an unoptimized function the
+default `auto` value of `iteregion` replaces the
 guess with what the binary records (see *iteregion auto* below).
 
 ### iteboolean — short-circuit `0`/`1` re-rolling (decbench)
@@ -1691,9 +1701,8 @@ Each decided branch is recorded by the address of its CBRANCH, which every
 later copy of the branch keeps. `kuna_iteregion.rs (match_ite_assignment)`
 asks the record for the CBRANCH of the `if` it matches: a recorded statement
 never folds, and `kuna_iteboolean.rs (match_ite_boolean)` declines it too; a
-recorded conditional value folds with computed arms (what `iteexpr` does on
-request), with an arm that is a call whose result is the value, with arms that
-write the same high variable through different storage, and as an `if`
+recorded conditional value folds with computed arms (what `iteexpr` does by
+default), with an arm that is a call whose result is the value, and as an `if`
 without an `else`, which prints `v = c ? A : v;`. A conditional evaluates only
 the arm it selects, as the branch did, so the fold moves each arm's
 computation into the expression unchanged. Unrecorded branches keep the shape

@@ -413,6 +413,8 @@ mod fatalchain_round_trip;
 mod flag_select_round_trip;
 #[path = "chain_select_round_trip.rs"]
 mod chain_select_round_trip;
+#[path = "iteexpr_round_trip.rs"]
+mod iteexpr_round_trip;
 
 #[path = "return_copy_clone.rs"]
 mod return_copy_clone;

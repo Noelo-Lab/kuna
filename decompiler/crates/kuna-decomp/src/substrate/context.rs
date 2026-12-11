@@ -2013,7 +2013,7 @@ impl ArchContext {
             iteregion: false,             // iteregion (opt-in default-off, runtime-choice)
             iteregion_record: false,      // iteregion auto
             null_else: false,             // nullelse
-            iteexpr: false,               // iteexpr (computed-arm ?: extension, default-off)
+            iteexpr: false,               // iteexpr (computed-arm ?: extension)
             iteboolean: false,            // iteboolean (0/1 select -> boolean assignment)
             store_sink: false,            // storesink
             param_copy_hoist: false,      // paramcopyhoist (parameter copy-shadow -> entry block)

@@ -1249,11 +1249,11 @@ pub struct Architecture {
     pub iteregion_record: bool,
     /// (kuna) `iteexpr`: extend [`iteregion`](Self::iteregion) to diamonds whose
     /// arms are a single **computed** pure-value assignment (`v = *p`, `v = b + 5`)
-    /// — not just a plain `COPY` — matching angr's aggressive `?:` recovery.  A C
+    /// — not just a plain `COPY`.  A C
     /// ternary evaluates only the taken branch, so the rewrite is
-    /// semantics-preserving; it is print-only.  A runtime choice, default-off (it
-    /// diverges when the source used explicit if/else); measured net-positive on the
-    /// decbench O0 set where source ternaries dominate.
+    /// semantics-preserving; it is print-only.  A runtime choice, default-on
+    /// (measured net-positive on the decbench corpus); it diverges when the source
+    /// used an explicit if/else.
     pub iteexpr: bool,
     /// (kuna) `iteboolean`: re-roll a short-circuit `0`/`1` select diamond — a
     /// 3-component `if` whose condition is a folded `&&`/`||` chain and whose two
@@ -2843,7 +2843,7 @@ impl Architecture {
             latch_join: false, // (kuna) option dedupitetail latch; reset_defaults sets the shipped default
             iteregion: false,
             iteregion_record: false,
-            iteexpr: false,
+            iteexpr: false, // (kuna) option iteexpr; reset_defaults sets the shipped default
             iteboolean: false,
             store_sink: false, // (kuna) option storesink; reset_defaults sets the shipped default
             param_copy_hoist: false,
@@ -3212,7 +3212,7 @@ impl Architecture {
         self.latch_join = true; // (kuna) option dedupitetail default `latch`: join loop latches the compiler copied into each path (kuna_latchjoin)
         self.iteregion_record = true; // (kuna) `iteregion auto` default: the recorded conditional values decide unoptimized functions
         self.iteregion = true; // (kuna) DIV-17 default-on (angr ITERegionConverter: assignment-diamond -> `?:` ternary, decbench F5). Per-test opt-out (`option iteregion off`) on the datatests it changes keeps the corpus byte-identical.
-        self.iteexpr = false; // (kuna) computed-arm ?: extension: runtime choice, default-off (corpus byte-identical).
+        self.iteexpr = true; // (kuna) computed-arm ?: extension: runtime choice, default-on (decbench corpus net-positive).
         self.store_sink = true; // (kuna) option storesink default-on: a select whose only reader is a store the function returns after prints as that store in both arms
         self.iteboolean = true; // (kuna) DIV-51 default-on (short-circuit 0/1 select -> boolean assignment; 0/675 ablation). Per-test opt-out (`option iteboolean off`) on the one stage test it changes keeps the corpus byte-identical.
         self.tail_form = Some(crate::p8_structure::kuna_tailform::TailFormPolicy::shipped()); // (kuna) option tailform default `model`
