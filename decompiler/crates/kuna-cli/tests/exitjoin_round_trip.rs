@@ -70,8 +70,8 @@ const SPELLED: &[(&[&str], &str, &str)] = &[
     (&["keep", "on"], "emit", "  while (a0 != v1) {"),
     (&["off", "keep"], "walk", "  while( true ) {"),
     (&["on"], "walk", "  while (a0) {"),
-    (&["off", "keep"], "drain", "  do {"),
-    (&["on"], "drain", "  for (; a1; a1 = a1 + -1) {"),
+    // dedupitetail puts drain's latch test back, so it prints one way.
+    (&["off", "keep", "on"], "drain", "  while (a1) {"),
 ];
 
 /// The printed function `name`, from its header comment to the next.

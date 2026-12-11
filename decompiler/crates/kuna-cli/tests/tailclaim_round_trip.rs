@@ -60,7 +60,7 @@ int main(void) {
 
 /// The settings that print each line of a function.
 const SPELLED: &[(&[&str], &str, &str)] = &[
-    (&["model"], "assign_codes", "\n  if (a3 >= (int)a2) {"),
+    (&["model"], "assign_codes", "\n  if ((int)a2 <= a3) {"),
     (&["off"], "assign_codes", "\n  if (a3 < (int)a2)"),
     (&["model", "off"], "assign_codes", "while (a4 > v1) {"),
 ];
@@ -92,7 +92,13 @@ fn tails_holding_a_dropped_loop_guard_round_trip_through_the_printed_c() {
     let funcs = FUNCS.join(",");
     let path = common::fixture("tailclaim_gcc_O2_x86_64");
     for value in ["off", "model"] {
-        let args = ["decompile-all", path.as_str(), "--functions", funcs.as_str(), "--option", "tailform", value];
+        // exitjoin keeps the guard's return joined with the loop's exit, so
+        // the binary's guard clause prints only with it off.
+        let exitjoin = if value == "off" { "off" } else { "on" };
+        let args = [
+            "decompile-all", path.as_str(), "--functions", funcs.as_str(), "--option", "tailform", value, "--option",
+            "exitjoin", exitjoin,
+        ];
         let (text, err, rc) = common::run_kuna(&args);
         assert_eq!(rc, 0, "tailform {value}: {err}");
         for &(values, name, line) in SPELLED {
