@@ -859,11 +859,13 @@ Three tiers:
 | need the analysis-canonical compare form to diff against upstream ghidra output | [`compareform`](#compareform----canonical--original-default-original) |
 | &base[index] rendering unwanted; consumer expects raw pointer arithmetic | [`arraynotation`](#arraynotation----on--off-default-on) |
 | indexed array form where base + offset arithmetic is desired for diffing | [`arraynotation`](#arraynotation----on--off-default-on) |
-| if (x != 0) where idiomatic C reads if (x) | [`truthycond`](#truthycond----on--off--ptrchain-default-ptrchain) |
-| if (p == NULL) where if (!p) is wanted | [`truthycond`](#truthycond----on--off--ptrchain-default-ptrchain) |
-| explicit zero comparison in conditions unwanted | [`truthycond`](#truthycond----on--off--ptrchain-default-ptrchain) |
-| p != NULL && n where p && n is wanted | [`truthycond`](#truthycond----on--off--ptrchain-default-ptrchain) |
-| truthy condition rendering needs to match upstream ghidra for diffing | [`truthycond`](#truthycond----on--off--ptrchain-default-ptrchain) |
+| if (x != 0) where idiomatic C reads if (x) | [`truthycond`](#truthycond----on--off--ptrchain--valuechain-default-valuechain) |
+| if (p == NULL) where if (!p) is wanted | [`truthycond`](#truthycond----on--off--ptrchain--valuechain-default-valuechain) |
+| explicit zero comparison in conditions unwanted | [`truthycond`](#truthycond----on--off--ptrchain--valuechain-default-valuechain) |
+| p != NULL && n where p && n is wanted | [`truthycond`](#truthycond----on--off--ptrchain--valuechain-default-valuechain) |
+| n != 0 && p where n && p is wanted | [`truthycond`](#truthycond----on--off--ptrchain--valuechain-default-valuechain) |
+| a size or count tested in a chain prints bare where the source compares it | [`truthycond`](#truthycond----on--off--ptrchain--valuechain-default-valuechain) |
+| truthy condition rendering needs to match upstream ghidra for diffing | [`truthycond`](#truthycond----on--off--ptrchain--valuechain-default-valuechain) |
 | if (x) { stmt; } where braceless if (x) stmt; is wanted | [`braceelide`](#braceelide----on--off-default-on) |
 | single-statement if body keeps braces | [`braceelide`](#braceelide----on--off-default-on) |
 | braced one-liner bodies unwanted | [`braceelide`](#braceelide----on--off-default-on) |
@@ -2813,11 +2815,11 @@ Part of the decompiler; not the control surface. Flip only to reproduce upstream
 - **Where / provenance:** P9/pointer-notation · ghidra-upstream · presentation-default · GH-558
 - **Example:** `option arraynotation off`
 
-### `truthycond` -- on | off | ptrchain, default `ptrchain`
+### `truthycond` -- on | off | ptrchain | valuechain, default `valuechain`
 
-- **Symptoms:** if (x != 0) where idiomatic C reads if (x); if (p == NULL) where if (!p) is wanted; explicit zero comparison in conditions unwanted; p != NULL && n where p && n is wanted; truthy condition rendering needs to match upstream ghidra for diffing.
-- **What it does:** Render a boolean-context zero comparison in truthy form (if (x) / if (!p)) vs the explicit comparison (if (x != 0) / if (p == NULL)); ptrchain keeps the comparison for a pointer variable that is an operand of && / ||.
-- **When to flip:** ptrchain by default: idiomatic C for if/while/for/ternary conditions and &&/||/! operands (DIV-36), except that a plain pointer variable (parameter or local) tested as an operand of && / || outside a loop's condition prints p != NULL / p == NULL, the spelling source code uses more often there. on makes every boolean-context test truthy (p && n); off reproduces upstream Ghidra's explicit comparisons for diffing. Float compares, enum-typed zeros, and equate-named zeros always keep the explicit form; value uses (v = (x != 0)) are never rewritten.
+- **Symptoms:** if (x != 0) where idiomatic C reads if (x); if (p == NULL) where if (!p) is wanted; explicit zero comparison in conditions unwanted; p != NULL && n where p && n is wanted; n != 0 && p where n && p is wanted; a size or count tested in a chain prints bare where the source compares it; truthy condition rendering needs to match upstream ghidra for diffing.
+- **What it does:** Render a boolean-context zero comparison in truthy form (if (x) / if (!p)) vs the explicit comparison (if (x != 0) / if (p == NULL)); ptrchain keeps the comparison for a pointer variable that is an operand of && / ||, and valuechain also for an integer variable that is not a flag.
+- **When to flip:** valuechain by default: idiomatic C for if/while/for/ternary conditions and &&/||/! operands (DIV-36), except that a plain variable (parameter or local) tested as an operand of && / || keeps its comparison where source code usually spells one: a pointer outside a loop's condition prints p != NULL / p == NULL, and an integer wider than a byte that is not a plain int (a size, count or value read from memory) prints n != 0 / n == 0, in a loop's condition too. A plain int, char or bool is the flag idiom and stays bare (bflag || dflag), as does a pointer in a loop's condition (while (p && *p)). ptrchain keeps only the pointer comparisons. on makes every boolean-context test truthy (p && n); off reproduces upstream Ghidra's explicit comparisons for diffing. Float compares, enum-typed zeros, and equate-named zeros always keep the explicit form; value uses (v = (x != 0)) are never rewritten.
 - **Where / provenance:** P9/condition-form · kuna · presentation-default · kuna-cnorm-fmt
 - **Example:** `option truthycond on`
 
