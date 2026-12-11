@@ -2120,7 +2120,13 @@ the loop. When its condition (with the edge's polarity) equals the entry test,
 the guard is left out if dropping it keeps the program: its printed condition
 calls nothing, and the blocks between it and the loop (`pre`) hold no call,
 STORE or LOAD (a LOAD the guard protects must not run when the loop is
-skipped). Without the guard, the skip path runs `pre`, the top test (false,
+skipped). The one call allowed is a direct call to a C library locator,
+`__ctype_b_loc`, `__ctype_tolower_loc`, `__ctype_toupper_loc` or
+`__errno_location` (`kuna_looptest.rs (LOCATORS)`), with a LOAD through the
+address it returns: each returns the same valid thread-local address on every
+call and changes nothing, so running it, or reading the table pointer it
+locates, on the path the guard skipped computes nothing the program sees
+(`if (n > 0) { t = __ctype_b_loc(); do ... }` loses its guard). Without the guard, the skip path runs `pre`, the top test (false,
 since it is the guard's), and the loop's exit path, instead of what it ran
 before; that is the same program when both reach the same place with the same
 effects and the same values, and the loop then ran zero times, so every carried

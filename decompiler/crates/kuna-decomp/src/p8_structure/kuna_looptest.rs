@@ -1082,7 +1082,9 @@ impl GuardSite {
         for &b in &self.pre {
             for o in block_ops(fd, b) {
                 let p = fd.obank().get(o).ok_or("stale op")?;
-                if has_side_effect(p.code()) || p.is_call() || p.code() == OpCode::CPUI_LOAD {
+                let locator = locator_call(fd, o)
+                    || p.code() == OpCode::CPUI_LOAD && p.get_in(1).is_some_and(|a| locates(fd, a));
+                if !locator && (has_side_effect(p.code()) || p.is_call() || p.code() == OpCode::CPUI_LOAD) {
                     return Err("pre not pure");
                 }
                 if p.not_printed() {
@@ -1456,6 +1458,34 @@ fn printed_pure(fd: &Funcdata, cbranch: OpId) -> bool {
         }
     }
     true
+}
+
+/// The C library's thread-local locators: each returns the same valid address on every
+/// call and changes nothing, so a guard may stop skipping one, or a read through it.
+const LOCATORS: &[&str] = &["__ctype_b_loc", "__ctype_tolower_loc", "__ctype_toupper_loc", "__errno_location"];
+
+/// Is `o` a direct call to one of the [`LOCATORS`]?
+fn locator_call(fd: &Funcdata, o: OpId) -> bool {
+    fd.obank().get(o).is_some_and(|p| p.code() == OpCode::CPUI_CALL)
+        && fd.get_call_specs_index(o).is_some_and(|i| LOCATORS.contains(&fd.get_call_specs(i).get_name()))
+}
+
+/// Is `vn` the address a locator call returns (through copies)?
+fn locates(fd: &Funcdata, vn: VarnodeId) -> bool {
+    let mut vn = vn;
+    for _ in 0..4 {
+        let Some(def) = fd.vbank().get(vn).and_then(|v| v.get_def()) else { return false };
+        let Some(p) = fd.obank().get(def) else { return false };
+        match p.code() {
+            OpCode::CPUI_CALL => return locator_call(fd, def),
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST => vn = match p.get_in(0) {
+                Some(v) => v,
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+    false
 }
 
 fn has_side_effect(code: OpCode) -> bool {
