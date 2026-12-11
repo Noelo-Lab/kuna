@@ -630,6 +630,11 @@ kuna_options! { self, p1;
         self.ret_shape.guard_fold = val;
         Ok(msg)
     },
+    "errtail" => {
+        let (val, msg) = crate::p8_structure::kuna_errtail::OptionErrTail.apply(p1)?;
+        self.ret_shape.err_tail = val;
+        Ok(msg)
+    },
     "exitjoin" => {
         let (val, msg) = crate::p8_structure::kuna_exitjoin::OptionExitJoin.apply(p1)?;
         self.exit_join = val;

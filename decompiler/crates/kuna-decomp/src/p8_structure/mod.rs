@@ -44,6 +44,7 @@ pub mod kuna_nestand;
 pub mod kuna_nullelse;
 pub mod kuna_returndup;
 pub mod kuna_returndupcalls;
+pub mod kuna_errtail;
 pub mod kuna_retsplitglobal;
 pub mod kuna_retsplitlimit;
 pub mod kuna_storesink;

@@ -56,18 +56,21 @@ pub struct RetShapePolicy {
     /// (`guardfold`) Also fold a guard whose limit test first computes its
     /// operand ([`pure_lead`]).
     pub guard_fold: bool,
+    /// (`errtail`) Split a cross-jumped error tail per guard
+    /// ([`crate::p8_structure::kuna_errtail`]).
+    pub err_tail: bool,
 }
 
 impl RetShapePolicy {
     pub fn off() -> Self {
-        RetShapePolicy { on: false, loop_test: LoopTestMode::Binary, guard_fold: false }
+        RetShapePolicy { on: false, loop_test: LoopTestMode::Binary, guard_fold: false, err_tail: false }
     }
 }
 
 /// The shapes apply in a function the detector does not call unoptimized and
 /// that does not address its frame through a frame pointer (small `-O0`
 /// functions the detector misses keep one).
-fn applies(fd: &Funcdata) -> bool {
+pub(crate) fn applies(fd: &Funcdata) -> bool {
     fd.get_arch().ret_shape.on
         && !crate::p3_dataflow::kuna_unoptimized::is_unoptimized(fd)
         && !crate::p3_dataflow::kuna_unoptimized::frame_pointer(fd)

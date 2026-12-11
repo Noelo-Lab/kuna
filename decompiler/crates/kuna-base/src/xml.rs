@@ -2475,7 +2475,8 @@ mod tests {
         // and kuna-exitjoin / a loop's exits keep one return block, so the loop prints its test
         // and kuna-iteexpr-samevar / computed-arm if/else assigning one variable in two registers prints as ?:
         // and kuna-stdiomacro / glibc's inlined putc_unlocked and getc_unlocked fast paths print as the call
-        assert_eq!(count, 1106, "corpus file count drifted");
+        // and kuna-errtail / a cross-jumped error tail splits back into one per guard (option errtail)
+        assert_eq!(count, 1107, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

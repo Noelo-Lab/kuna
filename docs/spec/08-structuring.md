@@ -2885,6 +2885,85 @@ split (0.5% more heritage passes over sshd, 0.3% over bash). Measured with
 time on those two binaries moves by +0.3% and -1.5%, inside the run-to-run
 noise; `ActionRetShape` itself takes 5-10 ms per binary.
 
+### errtail — one error exit per guard in optimized functions
+
+A chain of guard clauses that each clean up and fail the same way,
+`if (!a(p)) { free(p); return 0; } if (!b(p)) { free(p); return 0; }`,
+compiles at `-O2` to one `free; return 0` block that every failed test jumps
+to: gcc's cross-jumping merges identical tails. A guard clause needs a clause
+block with one entry, so the structurer cannot print that block as the body of
+each `if`; it makes the block the follow of a nested `if` instead, and the
+guards print as a staircase, `if (a(p)) { if (b(p)) { ... } free(p); return 0;
+} free(p); return 0;` (the ActionReturnSplit pass only splits an edge
+structuring left as a `goto`, and these edges structure without one).
+
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_errtail.rs
+(ActionErrTail)`, `option errtail on` (the default), runs in the `returnsplit`
+group right after `returndup calls` and splits such a block once per guard
+with `Funcdata::node_split_calls` (each cloned call gets its own call spec, as
+under `returndup calls`), so the next structuring prints the guards one after
+another. It applies where the optimized-function shapes of `returndup auto`
+do (`kuna_retshape.rs (applies)`): not with `returndup record`, `on` or `off`,
+and not in a function the unoptimized detector flags or one that addresses its
+frame through a frame pointer, since an unoptimizing compiler does not
+cross-jump and a shared tail there is the source's own.
+
+`kuna_errtail.rs (tail_edges)` decides which blocks qualify and which of their
+in-edges split:
+
+- **The block.** No successors; a `RETURN` whose value is a constant (or
+  nothing) on every in-edge, through copies and the block's own phi; one or
+  two direct calls and at most 8 ops besides the MULTIEQUAL, INDIRECT and COPY
+  bookkeeping; no `STORE`, no write to a global other than the `g = g` copy
+  heritage leaves at a return, no other branch, and no INDIRECT that still
+  creates a call's output. At most 8 in-edges and 16 splits per function. A
+  returned call result (`return f(x);`) is the tail call `tailmerge` owns and a
+  function's natural end, and stays shared.
+- **The tests.** Each in-edge leaves a two-way test, directly or through up to
+  four blocks that only move registers (the `mov rdi, rbp` gcc places on one
+  path into the shared block). No test sits on a cycle: a loop's exits keep
+  their common target.
+- **A chain, not a join.** The tests lie on one path, each reaching the next
+  without passing the block, and no block between the first and the last sits
+  on a cycle. Tests in the two arms of an `if` share the block as that `if`'s
+  join (`if (c) { if (x) S; } else { if (y) S; } T`, the source's own shared
+  code), and a loop between two tests makes the block the code after it. And
+  every test's other arm reaches a normal return of its own without passing
+  the block: when the other arm only fails (`fatal()`, `exit()`), the block is
+  what every surviving path runs, the end of the function and not an error
+  exit.
+- **Short-circuit operands keep the block.** Two tests where one jumps
+  straight to the other, or to a test whose other arm is where the second goes
+  when it fails (`a || (x && b)`), are one condition: the structurer folds them
+  into one `if (a || b)` over the shared block, and sources write that form as
+  often as separate guards (openssh's `if ((r = f()) != 0 || (r = g()) != 0)
+  fatal(...)`). Such a group stays on the original block and only the guards
+  outside every group split; a block the short-circuit fold replay needs
+  (`kuna_orchain.rs (shortcircuit_shared_targets)`) is left whole.
+
+Each in-edge moves to its own copy of the block, so every path runs the ops it
+ran before, once, and nothing runs on a path that did not run it: the split
+prints the same program. `kuna-cli/tests/errtail_round_trip.rs` compiles both
+printings of the fixture beside its source and compares results, calls and
+frees.
+
+Measured on the decbench corpus (770 binaries at O0, O2 and O2-noinline,
+main 31b3fb530) against `errtail off`, which prints every function as before,
+the option changes 97 functions: 2 become structurally exact and none stop
+being exact; 63 move closer to the source's control flow and 34 further
+(summed GED -81 at O2, -96 at O2-noinline, -10 at O0 in firmware functions the
+detector does not flag). The ones that move away are sources that wrote one
+`||` guard whose second test computes its operand first (u-boot's EFI helpers,
+`if ((uintptr_t)alloc & 0xfff || alloc->checksum != checksum(alloc))`), and
+switch cases that fall into the next case's code (readline's `rl_ding`). Each
+variant of the gates was measured the same way: a first cut without the
+short-circuit, one-path and constant-return tests, and in unoptimized
+functions too, made 519 functions inexact for 110 it fixed (its splits undo
+`a || b` guards, if/else joins and merged tail calls); keeping no-return tails
+(`fatal()`) shared fixed 3 fewer functions and moved fewer closer. The pass costs 0.06-0.32% more
+instructions over bash, sshd and ls (cachegrind, `decompile-all`), mostly the
+extra round of the main loop in a function whose tail splits.
+
 ### loopcontinue auto — the jump statements an unoptimized function was written with
 
 The short-circuit fold (`try_block_or` in the region structurer, `rule_block_or`

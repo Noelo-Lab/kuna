@@ -370,6 +370,9 @@ Three tiers:
 | if (a) return K; v = x->n + b; if (32 < v) return K; where the source tests both limits in one guard | [`guardfold`](#guardfold----on--off-default-on) |
 | two guards with the same return separated by a load and an add | [`guardfold`](#guardfold----on--off-default-on) |
 | a limit check split from the guard before it by the statements computing its operand | [`guardfold`](#guardfold----on--off-default-on) |
+| if (a) { if (b) { ... } free(p); return 0; } free(p); return 0; where the source has one guard per check | [`errtail`](#errtail----on--off-default-on) |
+| guard clauses that clean up and return the same constant print as nested ifs | [`errtail`](#errtail----on--off-default-on) |
+| the same cleanup call and return printed after each closing brace of a staircase of ifs | [`errtail`](#errtail----on--off-default-on) |
 | if (ok) return v; fatal(); where the source has if (!ok) fatal(); return v; | [`tailform`](#tailform----off--on--wrap--guard--model-----default-model) |
 | if (!c) return; f(); where the source has if (c) f(); | [`tailform`](#tailform----off--on--wrap--guard--model-----default-model) |
 | if (!c) return 0; f(); g(); return 0; where the source has if (c) { f(); g(); } return 0; | [`tailform`](#tailform----off--on--wrap--guard--model-----default-model) |
@@ -1798,6 +1801,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** On by default. Turn it off when an optimized function's source checks a limit in a guard of its own after computing the value (`len = ...; if (len > 32) return -1;`) and the folded `||` guard with a comma expression reads worse than the two guards.
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-guardfold
 - **Example:** `option guardfold off`
+
+### `errtail` -- on | off, default `on`
+
+- **Symptoms:** if (a) { if (b) { ... } free(p); return 0; } free(p); return 0; where the source has one guard per check; guard clauses that clean up and return the same constant print as nested ifs; the same cleanup call and return printed after each closing brace of a staircase of ifs.
+- **What it does:** In an optimized function, give each guard of a chain its own copy of the error tail the compiler shared between them. `if (!a(p)) { free(p); return 0; } if (!b(p)) { free(p); return 0; }` compiles at -O2 to one `free; return 0` block every failed test jumps to (gcc cross-jumping), and the structurer, which needs a block with one entry to print a guard clause, makes it the follow of a nested `if`: `if (a(p)) { if (b(p)) { ... } free(p); return 0; } free(p); return 0;`. When on, `p8_structure/kuna_errtail.rs` splits such a block per in-edge before structuring (`Funcdata::node_split_calls`, which gives each cloned call its own call spec), so the guards print one after another. The block must end in a return of a constant (or nothing) on every in-edge, hold one or two direct calls and at most 8 other ops besides the phi/indirect/copy bookkeeping, and store nothing (no store, no write to a global). Every in-edge must leave a two-way test, directly or through blocks that only move registers; no test may sit on a loop, the tests must lie on one path with no loop between the first and the last (tests in the two arms of an `if` share the block as that `if`'s join), and each test's other arm must reach a return of its own (otherwise the block is the code every surviving path runs, not an error exit). Tests that follow each other directly, or through one test of an `&&`, are one short-circuit condition and keep the shared block, as does a block the short-circuit fold replay (`kuna_orchain`) needs. Each path runs its own copy of the same ops once, so the split prints the same program. Inert with `returndup record`, `on` or `off`, and in functions `kuna_unoptimized` calls unoptimized (an unoptimizing compiler does not cross-jump). Measured on the decbench corpus (770 binaries at O0, O2 and O2-noinline) against `errtail off` it changes 97 functions, 2 to a structurally exact match and none off it; 63 move closer to the source's control flow and 34 further (summed GED -81 at O2, -96 at O2-noinline, -10 at O0 in firmware functions the detector does not flag). The ones that move away are sources that wrote one `||` guard whose second test computes its operand first (u-boot's EFI helpers) and switch cases that fall into the next case's code.
+- **When to flip:** On by default. Turn it off when an optimized function's source jumps to one cleanup label from several checks (`goto fail;`) and the nested `if`s with one shared `free(p); return -1;` read closer to it than a guard per check.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-errtail
+- **Example:** `option errtail off`
 
 ### `tailform` -- off | on | wrap | guard | model | <n> | <void>,<value>, default `model`
 
