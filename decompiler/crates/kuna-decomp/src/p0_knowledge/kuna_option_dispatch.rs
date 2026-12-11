@@ -588,10 +588,11 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "dedupitetail" => {
-        let (val, latch, msg) =
+        let (val, latch, thread, msg) =
             crate::p8_structure::kuna_dedupitetail::OptionDedupIteTail.apply(p1)?;
         self.dedup_ite_tail = val;
         self.latch_join = latch;
+        self.latch_thread = thread;
         Ok(msg)
     },
     "iteregion" => {
@@ -720,6 +721,7 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "gotonext" => on_off!(goto_next, "goto-to-next suppression"),
+    "testsink" => on_off!(test_sink, "loop latch statements ahead of the exit test"),
     "importdata" => on_off!(import_data, "import-slot data-read rendering"),
     "castimplied" => on_off!(cast_implied, "C-implied cast elision"),
     "castsign" => on_off!(cast_sign, "signed declarations for signed-only locals"),
