@@ -3020,7 +3020,11 @@ mod tests {
         callee.code = Some("void sink(unsigned char *p) {}".into());
         callee.pointerargs = Some(Record {
             entry: ("ram".into(), 0x1000),
-            parameters: vec![Some(Parameter { storage: storage.clone(), spelling: "unsigned char *".into() })],
+            parameters: vec![Some(Parameter {
+                storage: storage.clone(),
+                spelling: "unsigned char *".into(),
+                kind: kuna_decomp::kuna_pointerargs::Kind::BytePointer,
+            })],
             calls: vec![],
         });
         let mut caller = streamed("long caller(void);", "long");
@@ -3030,6 +3034,7 @@ mod tests {
             calls: vec![Call {
                 callee: ("ram".into(), 0x1000), index: 0, storage, actual: "long *".into(),
                 position: Position { line: 1, column: 5 }, expression: "&v1".into(),
+                site: kuna_decomp::kuna_pointerargs::Site::AddressOf,
             }],
         });
         for failed in [false, true] {

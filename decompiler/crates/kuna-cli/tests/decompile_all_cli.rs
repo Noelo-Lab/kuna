@@ -2662,7 +2662,13 @@ fn a_redone_recursive_function_reads_no_statement_of_its_own() {
         let look = structs(&chunk("look"));
         assert_eq!(walk.len(), 1, "{value}: walk names more than one structure:\n{}", chunk("walk"));
         assert_eq!(walk, look, "{value}: walk and look name different structures:\n{got}");
-        assert!(!chunk("walk").contains(" *)"), "{value}: walk casts a pointer:\n{}", chunk("walk"));
+        let walk_text = chunk("walk");
+        let own = walk.iter().next().unwrap();
+        assert_eq!(
+            walk_text.matches(" *)").count(),
+            walk_text.matches(&format!("({own} *)")).count(),
+            "{value}: walk casts a pointer to a type other than its structure:\n{walk_text}"
+        );
     }
 }
 

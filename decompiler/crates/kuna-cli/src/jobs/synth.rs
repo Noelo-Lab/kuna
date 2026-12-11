@@ -240,6 +240,14 @@ fn rename_result(
         },
         None => None,
     };
+    if let Some(record) = &mut out.pointerargs {
+        for parameter in record.parameters.iter_mut().flatten() {
+            parameter.spelling = text(&parameter.spelling)?;
+        }
+        for call in &mut record.calls {
+            call.actual = text(&call.actual)?;
+        }
+    }
     out.proto = match r.proto.as_deref() {
         Some(proto) => Some(text(proto)?),
         None => None,

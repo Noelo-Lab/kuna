@@ -1342,6 +1342,37 @@ that emitted parameter's type: `sink((unsigned char *)&v1)` for `unsigned long
 v1`. Parameter position and finalized ABI storage must agree. The local keeps
 its declared type and width; C allows a character pointer to access its bytes.
 
+The same reconciliation casts a call where C would refuse the conversion
+between an address and an integer. An argument printed as the whole name of a
+parameter or a local the function declares is cast to the callee's emitted
+parameter type when the variable is a
+pointer or an array and the parameter an integer (`safecat((long)v8,…)` for
+`char v8[64]` passed to a `long` the callee indexes), or the variable an integer
+and the parameter a pointer; an address `&v1` and a string literal are cast to
+an integer parameter too (`png_error(a0,(long)"Missing IHDR")`), whether the
+literal's address starts a string or falls inside one that a linker merged it
+into. Both say exactly the bits the call passes, which is all the machine code
+states. Matching the parameter's finalized storage only identifies the slot: an
+integer variable narrower than its slot is widened by the call with an extension
+the name does not state, so it is cast to a pointer only when it is as wide as
+the slot, which makes the cast bit-preserving. An address of a byte local
+meets an integer parameter like any other address; it abstains only for a
+character pointer, which C accepts for it. With `nocastprinting` set, the
+printer records no value site and no byte local's address, and an address it
+records meets only a character pointer, so no new cast appears. The cast goes in only where the recorded name or address is the whole
+argument, between `(` or `,` and `,` or `)`, so a subscript, member,
+dereference, printed cast or expression around it leaves the call as it was.
+An unknown value counts as an integer only at 1, 2, 4 or 8 bytes, and a
+parameter declared with an array or function suffix is never a cast target.
+A global passed by its name abstains: the export's header declares it at the
+type its accesses settle after the batch, which its symbol's type in the caller
+need not be (`char *Version` for an 8-byte symbol), so the caller cannot tell
+whether its name needs a cast.
+A variadic callee's named parameters take these casts like any other's
+(`report(7,(unsigned long)"Integer overflow in %s")`); the arguments its `...`
+takes have no parameter to meet, and a call whose arity a format string decided
+is left as it is.
+
 The printer records declarations and exact argument positions with each result,
 only for a driver that asks; the batch that returns the final results applies them.
 The buffered driver uses only the accepted results, after any type convergence
@@ -1351,14 +1382,16 @@ re-decompiles a function. Address order, recursive call ordering, filtered
 selections and `protoorder off` do not disable the conversion. `protoorder`
 continues to control inference independently.
 
-Arrays, structures, unions, members, other pointer expressions, varargs and
-per-call prototype overrides abstain. A byte local of another signedness also
+Structures, unions, members, other expressions, the arguments a callee's
+`...` takes, and calls with a per-call prototype override (even when finalized
+argument storage exists) abstain, and an address abstains for a non-character
+pointer parameter. A byte local of another signedness also
 retains the existing spelling. No text search identifies a call: each recorded
 position must still contain its recorded expression before its cast is added. A
 position that does not (an emitter defect) leaves only that argument uncast.
 The inserted text contains no newlines. No buffered driver captures token maps;
 a result that did would have its map withdrawn rather than left misaligned.
-Structure renaming first adjusts the recorded byte columns. Streamed exports, non-C output and standalone `decompile` do not
+Structure renaming first adjusts the recorded byte columns and renames the structures the recorded parameter and argument types spell. Streamed exports, non-C output and standalone `decompile` do not
 reconcile incomplete batches. The worker path still matches
 serial output with `--option protoorder off` on both.
 
