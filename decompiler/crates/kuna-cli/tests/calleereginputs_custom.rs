@@ -100,8 +100,12 @@ fn custom_takes_a_write_on_every_path_across_calls_and_loops() {
     assert!(custom["0x401000"].contains("int sub_401000(struct_0 *a0)"), "custom: ESI is a parameter:\n{}", custom["0x401000"]);
     let caller = &custom["0x401060"];
     assert_eq!(caller.matches("sub_401000(").count(), 3, "three esiptr calls:\n{caller}");
+    // The loop pointer is the integer local `v3`; the batch casts it to the
+    // parameter's pointer type, as C requires.
     assert!(
-        caller.contains("sub_401000(&dat_403000)") && caller.contains("sub_401000(v3)") && caller.contains("sub_401000(&dat_403008)"),
+        caller.contains("sub_401000(&dat_403000)")
+            && caller.contains("sub_401000((struct_0 *)v3)")
+            && caller.contains("sub_401000(&dat_403008)"),
         "custom: every esiptr call passes ESI (after helper, the loop pointer, in block):\n{caller}"
     );
     for (callee, why) in [
