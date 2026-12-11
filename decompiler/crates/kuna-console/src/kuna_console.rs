@@ -185,7 +185,11 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         "partialaccess" => on_off(conf.print().options.partial_access),
         "infloopstyle" => if conf.print().options.inf_loop_top { "while" } else { "do" },
         "chainassoc" => conf.print().options.chain_assoc.as_str(),
-        "loopcontinue" => if conf.loop_continue_record { "auto" } else { on_off(conf.loop_continue) },
+        "loopcontinue" => match (conf.loop_continue_record, conf.loop_continue_heads) {
+            (true, true) => "auto",
+            (true, false) => "autolatch",
+            _ => on_off(conf.loop_continue),
+        },
         "postinc" => on_off(conf.post_increment),
         "compareform" => {
             if conf.present_lessequal {

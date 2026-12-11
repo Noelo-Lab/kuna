@@ -531,9 +531,10 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "loopcontinue" => {
-        let (val, record, msg) = crate::p8_structure::kuna_loopcontinue::OptionLoopContinue.apply(p1)?;
+        let (val, record, heads, msg) = crate::p8_structure::kuna_loopcontinue::OptionLoopContinue.apply(p1)?;
         self.loop_continue = val;
         self.loop_continue_record = record;
+        self.loop_continue_heads = heads;
         Ok(msg)
     },
     "postinc" => on_off!(post_increment, "Pointer steps folded into *p++"),
@@ -719,6 +720,7 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "gotonext" => on_off!(goto_next, "goto-to-next suppression"),
+    "testsink" => on_off!(test_sink, "loop latch statements ahead of the exit test"),
     "importdata" => on_off!(import_data, "import-slot data-read rendering"),
     "castimplied" => on_off!(cast_implied, "C-implied cast elision"),
     "castsign" => on_off!(cast_sign, "signed declarations for signed-only locals"),
