@@ -1253,6 +1253,9 @@ pub struct ArchContext {
     /// (kuna) `loopcontinue auto` — the recorded jump statements keep their
     /// tests apart in an unoptimized function ([`crate::p8_structure::kuna_o0jumps`]).
     pub loop_continue_record: bool,
+    /// (kuna) `loopcontinue auto` (not `autolatch`) — tests into a loop head
+    /// stay apart too.
+    pub loop_continue_heads: bool,
     /// (kuna `loopcontinue`) The output language's do-while runs its test on
     /// `continue;`: C `do..while` and Go's `for` post statement do, Rust's
     /// `loop { ..; if !(c) { break; } }` restarts the body instead.
@@ -1964,6 +1967,7 @@ impl ArchContext {
             guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode::Off, // guardarm
             loop_continue: true,
             loop_continue_record: false, // loopcontinue auto
+            loop_continue_heads: false, // loopcontinue auto
             do_while_continue: true,
             goto_next: false,
             post_increment: false,
