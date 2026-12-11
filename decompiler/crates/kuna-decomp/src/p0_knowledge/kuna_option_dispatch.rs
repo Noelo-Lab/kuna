@@ -628,6 +628,11 @@ kuna_options! { self, p1;
         self.ret_shape.guard_fold = val;
         Ok(msg)
     },
+    "errtail" => {
+        let (val, msg) = crate::p8_structure::kuna_errtail::OptionErrTail.apply(p1)?;
+        self.ret_shape.err_tail = val;
+        Ok(msg)
+    },
     "rettriangle" => {
         let (val, msg) = crate::p8_structure::kuna_rettriangle::OptionRetTriangle.apply(p1)?;
         self.returndup_triangle = val;

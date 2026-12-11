@@ -737,6 +737,9 @@ pub fn universal_sched(
             // (kuna) `returndup calls`: split a cross-jumped `call f; return`
             // block per predecessor.
             act!(crate::p8_structure::kuna_returndupcalls::ActionReturnDupCalls::boxed("returnsplit")),
+            // (kuna) `errtail`: split the error tail gcc cross-jumped between
+            // a chain of guard clauses, one copy per guard.
+            act!(crate::p8_structure::kuna_errtail::ActionErrTail::boxed("returnsplit")),
             // (kuna) `tailmerge on`: split a merged tail call back per path when
             // its paths pass different arguments.
             act!(crate::p8_structure::kuna_tailmerge::ActionTailMergeSplit::boxed("returnsplit")),

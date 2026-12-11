@@ -370,6 +370,8 @@ mod rettriangle_round_trip;
 mod retshape_round_trip;
 #[path = "guardfold_round_trip.rs"]
 mod guardfold_round_trip;
+#[path = "errtail_round_trip.rs"]
+mod errtail_round_trip;
 
 #[path = "boolret_round_trip.rs"]
 mod boolret_round_trip;
