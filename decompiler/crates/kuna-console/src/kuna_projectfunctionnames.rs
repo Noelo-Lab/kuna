@@ -74,6 +74,18 @@ pub(crate) fn display(arch: &Architecture, fd: &Funcdata) -> Option<String> {
     named(arch, fd.get_address(), fd.get_display_name())
 }
 
+/// The C name a PLT stub takes when its definition is printed beside it with no
+/// header to tell them apart ([`display`] without a project's type header): the
+/// stub's own name from [`stub_name`], or `None` for any other function.
+pub(crate) fn stub_display(arch: &Architecture, fd: &Funcdata) -> Option<String> {
+    let name = fd.get_display_name();
+    if arch.print().out_lang() != kuna_decomp::kuna_lang::OutLang::C || !identifier(name) {
+        return None;
+    }
+    let place = plt_local_place(arch, fd.get_address(), name)?;
+    Some(stub_name(arch, name, place))
+}
+
 fn named(arch: &Architecture, address: &kuna_base::address::Address, display: &str) -> Option<String> {
     let name = display_at(arch, address, display)?;
     Some(match plt_local_place(arch, address, &name) {

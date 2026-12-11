@@ -5616,7 +5616,11 @@ carries the definition's name, so its definition and prototype take
 definition in address order, and `_x<n>` appended for the first free `n` when a
 global symbol, a type or an enumerator already holds that spelling. A definition printed under another name (an alias) is no clash,
 and its stub keeps the name its callers print. Calls through the
-stub keep the definition's name, so the unit defines the export once. Other
+stub keep the definition's name, so the unit defines the export once. Output
+with no project header (`decompile-all`, a server's single function) gives such a
+stub the same `<name>_plt` name (`kuna_projectfunctionnames.rs (stub_display)`),
+so its tail call to the definition does not read as a call to itself; the
+`// Function:` header and the function inventory keep the loader's name. Other
 entries claiming one C name (duplicate static functions from separate
 translation units), or a function conflicting with a data or typedef
 declaration, are listed in address-only header comments. They are not

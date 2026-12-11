@@ -51,7 +51,16 @@ fn an_x86_64_gcc_library_passes_its_own_export_the_argument() {
     assert!(reader.contains("  bump(a0);\n"), "{reader}");
 }
 
+/// The name a function's C declares: the identifier before the first `(` of its first line.
+fn declared_name(text: &str) -> &str {
+    let head = text.lines().next().expect("a declaration line");
+    let head = head.split('(').next().expect("a parameter list");
+    head.rsplit([' ', '*']).next().expect("a name")
+}
+
 /// The stub of `lib` at `stub` is a tail call to its export at `export`, which keeps its body.
+/// The stub's C declares a name of its own, so its call to the export does not read as a call
+/// to itself; its `// Function:` header keeps the loader's name.
 fn assert_stub_is_a_tail_call(lib: &str, stub: &str, export: &str) {
     let out = decompile_all(lib, &[]);
     let export = function(&out, "export_it", export);
@@ -59,6 +68,8 @@ fn assert_stub_is_a_tail_call(lib: &str, stub: &str, export: &str) {
     let stub = function(&out, "export_it", stub);
     assert!(!stub.contains("printf"), "{lib}: {stub}");
     assert!(stub.contains("\n  return export_it(a0); // tail-call\n"), "{lib}: {stub}");
+    assert_eq!(declared_name(export), "export_it", "{lib}: {export}");
+    assert_eq!(declared_name(stub), "export_it_plt", "{lib}: {stub}");
 }
 
 #[test]
@@ -119,6 +130,7 @@ fn a_bound_stub_of_an_export_with_a_stack_argument_says_its_arguments_are_unknow
     let out = decompile_all("pltstub_stack_x86_64.so", &[]);
     let stub = function(&out, "export_stack", "0x1470");
     assert_stub_says_arguments_are_unknown(stub, "export_stack", &["a6"]);
+    assert_eq!(declared_name(stub), "export_stack_plt", "{stub}");
     assert!(function(&out, "export_stack", "0x13d0").contains("stacked %d"), "{out}");
 }
 
@@ -144,7 +156,7 @@ fn a_project_defines_the_export_once_and_its_stub_under_a_name_of_its_own() {
     assert!(h.contains("void bump_plt(KUNA_ANY_ARGS);\n"), "{h}");
     assert!(!h.contains("multiple owning entries"), "{h}");
     let all = decompile_all("selfplt_x86_64.so", &[]);
-    assert!(function(&all, "bump", "0x1050").starts_with("void bump("), "{all}");
+    assert!(function(&all, "bump", "0x1050").starts_with("void bump_plt("), "{all}");
     let workers = common::scratch_file("pltlocal-project-jobs", "d");
     let (out, err, code) =
         common::run_kuna(&["decompile-project", &lib, "-o", workers.to_str().unwrap(), "--jobs", "2"]);
