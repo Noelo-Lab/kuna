@@ -1478,12 +1478,10 @@ impl RemoteScope {
                             // (__fastcall on x86-32, ...) uses the right
                             // convention (the `parse line extern` shape).
                             let model = self.model_by_name(&p.model);
-                            let parked = match &model {
-                                Some(m) => self
-                                    .types
-                                    .get_type_code_proto_model(&pc, Rc::clone(m)),
-                                None => self.types.get_type_code_proto(&pc),
-                            };
+                            // (kuna) Its own code type, so its parameter names
+                            // are its own: a call through its import slot
+                            // takes the prototype from this type.
+                            let parked = self.types.get_type_code_proto_own(&pc, model.clone());
                             if let Ok(tc) = parked {
                                 symbol_type = Some(tc);
                             }
@@ -1660,11 +1658,10 @@ impl RemoteScope {
         if st.dirty {
             let mut entries = self.base.entries_cloned();
             entries.extend(st.entries.iter().cloned());
-            st.snapshot = Rc::new(GlobalQuery::new(
-                entries,
-                self.base.owned().clone(),
-                st.flagbase.clone(),
-            ));
+            st.snapshot = Rc::new(
+                GlobalQuery::new(entries, self.base.owned().clone(), st.flagbase.clone())
+                    .from_host(),
+            );
             st.dirty = false;
         }
         Rc::clone(&st.snapshot)

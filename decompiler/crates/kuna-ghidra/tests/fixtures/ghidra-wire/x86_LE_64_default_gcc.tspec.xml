@@ -1,0 +1,1 @@
+<sleigh bigendian="false" uniqbase="0x366a00"><spaces defaultspace="ram"><space_unique name="unique" index="2" size="4" bigendian="false" delay="0" physical="true"/><space name="ram" index="3" size="8" bigendian="false" delay="1" physical="true"/><space name="register" index="4" size="4" bigendian="false" delay="0" physical="true"/></spaces></sleigh>

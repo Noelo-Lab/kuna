@@ -186,6 +186,8 @@ pub struct GlobalQuery {
     name_entries: std::cell::OnceCell<std::collections::HashMap<Box<str>, Vec<usize>>>,
     /// Whether any entry carries a parked `func_extra_pop`.
     has_extra_pop: bool,
+    /// Whether a host front-end built the entries (see [`GlobalQuery::from_host`]).
+    host: bool,
 }
 
 /// Prototype evidence attached to an exact memory slot feeding a `CALLIND`.
@@ -319,7 +321,15 @@ impl GlobalQuery {
             symbol_name_set: std::cell::OnceCell::new(),
             name_entries: std::cell::OnceCell::new(),
             has_extra_pop,
+            host: false,
         }
+    }
+
+    /// Mark a snapshot a host front-end built, whose import slots are external
+    /// references that resolve to the import's function.
+    pub fn from_host(mut self) -> Self {
+        self.host = true;
+        self
     }
 
     /// The global scope's owned data ranges.
@@ -556,8 +566,23 @@ impl GlobalQuery {
             }
         };
 
+        let starting_at = || self.entries_starting_at(space_index, start);
+        let active = |entry: &GlobalEntry| {
+            entry.addrtied
+                || (!usepoint.is_invalid() && entry.uselimit.in_range(usepoint, 1))
+        };
+        // (kuna) A host front-end maps an import's slot as an external
+        // reference and resolves the import's own function there
+        // (getExternalRef): the slot is the import's, as the loader's import
+        // FunctionSymbol at the slot is.
+        let host_import = |entry: &GlobalEntry| {
+            self.host
+                && entry.all_flags & crate::varnode::varnode_flags::externref != 0
+                && entry.first == start
+                && starting_at().any(|e| e.is_function && e.symbol_offset == 0 && active(e))
+        };
         if let Some(entry) = self.find_container_entry(addr, size, usepoint) {
-            if !entry.is_function {
+            if !entry.is_function && !host_import(entry) {
                 return Some(classify_data(entry));
             }
             if entry.first != start || entry.symbol_offset != 0 {
@@ -565,12 +590,10 @@ impl GlobalQuery {
             }
         }
 
-        let starting_at = || self.entries_starting_at(space_index, start);
-        let active = |entry: &GlobalEntry| {
-            entry.addrtied
-                || (!usepoint.is_invalid() && entry.uselimit.in_range(usepoint, 1))
-        };
-        if let Some(entry) = starting_at().filter(|entry| !entry.is_function && active(entry)).last() {
+        let imported = starting_at().any(|entry| !entry.is_function && host_import(entry));
+        if let Some(entry) =
+            starting_at().filter(|entry| !entry.is_function && !host_import(entry) && active(entry)).last()
+        {
             return Some(classify_data(entry));
         }
 
@@ -592,8 +615,8 @@ impl GlobalQuery {
                     .is_some_and(|ty| ty.get_metatype() == crate::dtype::type_metatype::TYPE_CODE)
         })?;
         match entry.symbol_type.as_ref().and_then(|ty| ty.get_code_prototype()) {
-            Some(proto) => Some(IndirectSlotType::Prototype(Rc::clone(proto))),
-            None => Some(IndirectSlotType::FunctionCode),
+            Some(proto) if !imported => Some(IndirectSlotType::Prototype(Rc::clone(proto))),
+            _ => Some(IndirectSlotType::FunctionCode),
         }
     }
 

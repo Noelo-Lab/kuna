@@ -53,7 +53,6 @@ use kuna_base::space::spacetype;
 use kuna_base::types::{int4, uintb};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
-use kuna_sleigh::translate::PcodeEmit;
 
 use crate::architecture::Architecture;
 use crate::context::{OpId, VarnodeId};
@@ -736,15 +735,6 @@ pub fn callee_register_inputs(arch: &Architecture, entry: &Address) -> Option<u8
     found
 }
 
-#[derive(Default)]
-struct Collect(Vec<(OpCode, Option<VarnodeData>, Vec<VarnodeData>)>);
-
-impl PcodeEmit for Collect {
-    fn dump(&mut self, _at: &Address, opcode: OpCode, out: Option<&VarnodeData>, inputs: &[VarnodeData]) {
-        self.0.push((opcode, out.cloned(), inputs.to_vec()));
-    }
-}
-
 /// The tracked registers and the stack pointer, as storage.
 pub(crate) struct Regs {
     pub tracked: Vec<VarnodeData>,
@@ -880,11 +870,12 @@ fn registers(arch: &Architecture) -> Option<Regs> {
     Some(Regs { tracked, sp })
 }
 
-/// The registers the straight line from `entry` reads before writing.
+/// The registers the straight line from `entry` reads before writing. Its
+/// instructions come from the walks' cache, which a host front-end's bytes
+/// keep valid ([`crate::p4_calls::kuna_calleepurge::decode`]).
 fn walk(arch: &Architecture, entry: &Address) -> Option<u8> {
     let space = entry.get_space()?.clone();
     let regs = registers(arch)?;
-    let translate = arch.translate();
     let mut at = entry.get_offset();
     let mut written = [0u8; 6];
     let mut read = 0u8;
@@ -893,16 +884,15 @@ fn walk(arch: &Architecture, entry: &Address) -> Option<u8> {
         if !seen.insert(at) {
             break;
         }
-        let addr = Address::new(space.clone(), at);
-        let mut collect = Collect::default();
-        let len = translate.one_instruction(&mut collect, &addr).ok()?;
-        let s = step(&collect.0, &regs, written);
+        let insn = crate::p4_calls::kuna_calleepurge::decode(arch, &space, at)?;
+        let (ops, len) = (&insn.0, insn.1);
+        let s = step(ops, &regs, written);
         read |= s.read;
         written = s.written;
         match (s.ends, s.jump) {
             (true, Some(target)) => at = target,
             (true, None) => break,
-            (false, _) => at = at.wrapping_add(len.max(1) as uintb),
+            (false, _) => at = at.wrapping_add(len.max(1)),
         }
     }
     Some(read)
