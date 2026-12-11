@@ -2464,7 +2464,8 @@ mod tests {
         // and kuna-regionite-falseclause / a false-edge if-then prints one guard with option regionfalseclause off and on
         // and kuna-gscookie / the x86 /GS cookie check takes only the cookie
         // and kuna-loopcontinue-head / -O0 continues into a while test stay apart with loopcontinue auto
-        assert_eq!(count, 1094, "corpus file count drifted");
+        // and kuna-boolrettree-thumb / an optimized tail of guards returning 0/1 returns one && expression
+        assert_eq!(count, 1095, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

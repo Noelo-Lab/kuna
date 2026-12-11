@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6944,
-    6944
+    6950,
+    6950
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -320,6 +320,12 @@
     "data:BOOLRET-THUMB #3: keep returns both constants",
     "data:BOOLRET-THUMB #4: return returns the condition",
     "data:BOOLRET-THUMB #5: return returns the negation of a guard that returns 0",
+    "data:BOOLRETTREE-THUMB #1: return keeps both_calls' first guard",
+    "data:BOOLRETTREE-THUMB #2: return keeps std3's guarded return 1",
+    "data:BOOLRETTREE-THUMB #3: return keeps the guarded constant returns",
+    "data:BOOLRETTREE-THUMB #4: tree and the default return both calls' conjunction",
+    "data:BOOLRETTREE-THUMB #5: tree and the default return std3's tests in order",
+    "data:BOOLRETTREE-THUMB #6: std3's call stays a statement",
     "data:BRANCHFLIP #1: default pipeline keeps the negated `== 0` guard (opt-in is default-off)",
     "data:BRANCHFLIP #2: `option branchflip on` flips to the positive `!= 0` guard (angr-style)",
     "data:BRANCHFLIP #3: the flip is logged so its effect is observable",

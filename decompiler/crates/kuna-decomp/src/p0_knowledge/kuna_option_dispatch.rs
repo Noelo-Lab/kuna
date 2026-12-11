@@ -795,9 +795,10 @@ kuna_options! { self, p1;
     "cortexmpriv" => on_off!(cortexmpriv, "Cortex-M privileged-mode guard folding"),
     "bytestorewidth" => on_off!(byte_store_width, "Byte-array constant store width"),
     "boolbranch" => {
-        let (keep, ret, msg) = crate::kuna_boolbranch::parse_bool_branch(p1)?;
+        let (keep, ret, tree, msg) = crate::kuna_boolbranch::parse_bool_branch(p1)?;
         self.bool_branch_keep = keep;
         self.bool_ret = ret;
+        self.bool_ret_tree = tree;
         Ok(msg)
     },
     "selectarith" => {

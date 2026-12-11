@@ -373,6 +373,8 @@ mod guardfold_round_trip;
 
 #[path = "boolret_round_trip.rs"]
 mod boolret_round_trip;
+#[path = "boolrettree_round_trip.rs"]
+mod boolrettree_round_trip;
 
 #[path = "bitswitch_round_trip.rs"]
 mod bitswitch_round_trip;
