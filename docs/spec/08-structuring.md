@@ -3082,7 +3082,7 @@ recovers a guard and a final return. P3 `RuleConditionalMove` cannot fold that
 select into `return C;` under any `boolbranch` value (§3, *Which 0/1 selects fold
 into their condition*), because the 0 arm is entered from every short-circuit
 exit. For a function whose whole body is that test the source almost always
-wrote the one return, so under `option boolbranch return` (the default)
+wrote the one return, so under `option boolbranch return` (and `tree`, the default)
 `decompiler/crates/kuna-decomp/src/p8_structure/kuna_boolret.rs (ActionBoolRet)`
 re-spells it after `tailform`, on the final tree.
 
@@ -3127,6 +3127,64 @@ Thumb functions in gcc -O2's layout) pin the shapes, and
 `kuna-cli/tests/boolret_round_trip.rs` compiles the functions printed from a
 gcc -O0 fixture under both values beside their source with gcc and clang at
 -O0 and -O2 and checks that each returns what the source returns.
+
+### boolbranch tree — a returned decision tree in optimized code
+
+An optimizing compiler shares and duplicates return blocks, so `return
+ready(x) && valid(x);` reaches the structurer as `if (!ready(x)) return 0; if
+(valid(x)) return 1; return 0;` and `return p != NULL && *p == a;` as `if (!p)
+return 0; return *p == a;`. Under `option boolbranch tree` (the default)
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_boolret.rs (ActionBoolRet)`,
+when the whole-body `return` match does not apply and the function is
+optimized (`kuna_unoptimized::is_unoptimized` false, no frame pointer) with an
+integral return type, runs
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_boolret/tree.rs (run)` on
+the final tree.
+
+The match (`tree.rs (find)`): each statement list, flattened as printed
+(nested lists opened, and the statements of an `if`'s condition list placed in
+front of the `if`), is read from its end. The last statement and the `if`s in
+front of it form a decision tree (`tree.rs (Scan)`): a one-arm `if` whose arm,
+read the same way, returns on every path is a test whose false branch is the
+rest of the list; an `if`/`else` whose arms both return is a test of the two
+arms; a leaf prints only `return 0;`, `return 1;` or `return v;` where `v` is
+computed by a comparison or a Boolean operator, through copies and zero
+extensions (`tree.rs (boolean)`; a word's low bit such as `(m >> x) & 1`, the bit
+test a compiler lowers a `switch` to, is not a truth value). Each test is a
+`BlockCondition` chain of leaves that print nothing but their `CBRANCH` test;
+only the first test of the tail may print statements before it, and those stay
+statements in front of the return. No block involved carries a label or is
+named by a goto, and no container opened carries a goto flag. The earliest `if`
+from which the rest folds is chosen.
+
+The fold (`tree.rs (fold)`), bottom up: a test `c` whose arms fold to `T`
+(taken) and `F` is `c` when they are 1 and 0, `!c` when 0 and 1, `c && T` when
+`F` is 0, `!c || T` when `F` is 1, `c || F` when `T` is 1 and `!c && F` when `T`
+is 0; two expressions, or the same constant twice, do not fold. A path of the
+decision tree evaluates its tests in order and stops at the first leaf; the
+`&&`/`||` expression evaluates exactly the same tests in the same order, stops
+at the same point, and yields that leaf's value, because `&&`, `||` and `!`
+yield exactly 1 or 0 and the value leaf is already 1 or 0. The tests are
+negated in place (`kuna_tailform` `negate`, flipping the `CBRANCH`), joined by
+new left-associated conditions (`tree.rs (glue)`), a value leaf becomes the
+last operand (flagged `F_BOOL_VALUE`, printed by `printc.rs
+(emit_return_value)` as the returned expression), and the first `if` of the
+tail is flagged `F_BOOL_RET` over the new condition and one constant return,
+which `emit_block_if_return` prints as `return ( C );`. No p-code is touched.
+A fold needs two operands or more: a lone test returning 1 or 0 keeps its
+`if`.
+
+Against `return` on the decbench corpus (main 758de7c19) `tree` makes 234 more
+functions structurally exact and 28 fewer, 361 closer and 126 further; every
+lost function's source wrote the guards, which compile to the same bytes
+(`if (p == q) return 0; return *q == '=';`, `if (a && b) return 1; return 0;`).
+Unoptimized functions are left alone: measured over them, folding lost more
+than it gained. `tests/stages/kuna-boolrettree-thumb.xml` (two hand-assembled
+Thumb functions in gcc -O2's layout, under `return`, `tree` and the default)
+pins the shapes, and `kuna-cli/tests/boolrettree_round_trip.rs` compiles the
+functions printed from a gcc -O2 fixture under `return` and `tree` beside their
+source with gcc and clang at -O0 and -O2 and checks that each returns what the
+source returns and calls its helpers as often.
 
 ## 8.4 The quality signal
 

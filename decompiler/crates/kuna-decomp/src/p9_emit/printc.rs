@@ -4729,6 +4729,14 @@ impl PrintC {
         // to an enclosing loop head (`isLabelBumpUp`).
         self.emit_any_label_statement(fd, blk);
         if let Some(under) = fd.sblocks_ref().block(blk).get_copy() {
+            // (kuna `boolbranch tree`) A return leaf that is an operand of a
+            // folded return prints its value; it has no statement.
+            if let Some(ret) = crate::p8_structure::kuna_boolret::value_leaf(fd, blk) {
+                if self.context.is_set(modifiers::ONLY_BRANCH) || self.context.is_set(modifiers::COMMA_SEPARATE) {
+                    self.emit_return_value(fd, arch, ret);
+                }
+                return;
+            }
             // (kuna tailform) A leaf that prints only its return.
             if let Some(ret) = crate::p8_structure::kuna_tailform::only_return(fd, blk) {
                 self.emit.tag_line();
@@ -5580,6 +5588,16 @@ impl PrintC {
         self.emit.print(self.lang().kw_semicolon, SyntaxHighlight::NoColor);
         self.flush_eol_warnings();
         self.context.pop_mod();
+    }
+
+    /// (kuna `boolbranch tree`) The value `RETURN` `ret` hands back, as the
+    /// last operand of a folded `&&`/`||` return (the chain printer puts it in
+    /// parentheses).
+    fn emit_return_value(&mut self, fd: &Funcdata, arch: &Architecture, ret: OpId) {
+        self.chain_clause = None;
+        if let Some(vn) = fd.obank().get(ret).and_then(|o| o.get_in(1)) {
+            self.push_vn_ir(fd, arch, vn, ret);
+        }
     }
 
     /// (kuna) Emit an `iteregion`-selected assignment diamond as a single ternary

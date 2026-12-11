@@ -2469,7 +2469,8 @@ mod tests {
         // and kuna-looptest-wrapend / a wrapped end index &p[(ulong)(n - 1) + 1] lets the loop guard go
         // and kuna-looptest-locator / a __ctype_b_loc() call before a loop lets the loop guard go
         // and kuna-latchthread / a latch test the compiler jumped past is put back
-        assert_eq!(count, 1100, "corpus file count drifted");
+        // and kuna-boolrettree-thumb / an optimized tail of guards returning 0/1 returns one && expression
+        assert_eq!(count, 1101, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

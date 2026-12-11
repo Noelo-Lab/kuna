@@ -256,7 +256,11 @@ of the condition, and one whose guard returns 0 returns the condition's
 negation, where `keep` prints a guard and two returns; a simple condition, two
 guards and a guard after a store keep their `if`s. `kuna-boolret-thumb.xml`
 checks the same on two hand-assembled Thumb functions in gcc -O2's layout, one
-return per path.
+return per path. `kuna-boolrettree-thumb.xml` checks the default value `tree`
+on two hand-assembled Thumb functions in gcc -O2's layout: guards that return 0
+and a final `return 1;`/`return 0;` print one `return` of the `&&` of their
+tests in order, a call in front of the first test stays a statement, and
+`return` keeps the guards.
 
 `kuna-flagwidth.xml` checks option `flagwidth` (default `on`) on gcc 11 -O2
 x86-64: an `int` run flag and an `int` first-word flag, both tested with
