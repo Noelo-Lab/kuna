@@ -92,7 +92,7 @@ fn site(data: &Funcdata, cx: &Ctx, list: &[BlockId], conds: &[(BlockId, BlockId)
             return None;
         }
         let refs = goto_refs(data);
-        let pinned = |t: BlockId| labelled(data, t) || truncated(data, t) || holds_claimed(data, cx, t) || refs.contains(&t);
+        let pinned = |t: BlockId| labelled(data, t) || truncated(data, t) || cx.claimed.contains(&t) || refs.contains(&t);
         if pinned(clause) || list[i + 1..].iter().any(|&t| pinned(t)) || !negatable(data, cond_of(data, b, conds)) {
             return None;
         }

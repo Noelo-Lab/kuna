@@ -2470,8 +2470,13 @@ mod tests {
         // and kuna-looptest-locator / a __ctype_b_loc() call before a loop lets the loop guard go
         // and kuna-latchthread / a latch test the compiler jumped past is put back
         // and kuna-boolrettree-thumb / an optimized tail of guards returning 0/1 returns one && expression
+        // and kuna-tailform-claimed / a tail holding a dropped loop guard is rewritten like any other
+        // and kuna-looptest-split / a loop guard folded into a short-circuit condition drops
+        // and kuna-exitjoin / a loop's exits keep one return block, so the loop prints its test
+        // and kuna-iteexpr-samevar / computed-arm if/else assigning one variable in two registers prints as ?:
+        // and kuna-stdiomacro / glibc's inlined putc_unlocked and getc_unlocked fast paths print as the call
         // and kuna-errtail / a cross-jumped error tail splits back into one per guard (option errtail)
-        assert_eq!(count, 1102, "corpus file count drifted");
+        assert_eq!(count, 1107, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

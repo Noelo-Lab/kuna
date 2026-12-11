@@ -1,0 +1,106 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `option exitjoin` (default `on`), P8 structuring: a loop whose exits
+    all end the function keeps one return block for them, so it prints with
+    its condition (p8_structure/kuna_exitjoin.rs).
+
+    gcc 11 -O2 (-fno-pic -fno-stack-protector -fcf-protection=none -fno-inline
+    -fno-ipa-ra), linked with -Ttext 0x100000 -Tbss 0x101000; put, put_ok and
+    count are stubs in another object (the source's post-decrements are
+    spelled out, which an XML comment cannot hold):
+        int seen; struct node { int id; struct node *next; };
+        void emit(const char *p, int n)
+        { unsigned char c; if (n < 0) n = (int)count(p);
+          while (n != 0) { n -= 1; c = *p++; if (c > 128) { put('M'); c -= 128; }
+            if (c < 32 || c == 0x7f) { put('^'); c ^= 0x40; } put(c); } }
+        void walk(struct node *n)
+        { for (; n; n = n->next) {
+            if ((n->id < 0 || n->id > 99) && n->id != 500) continue;
+            if (n->id == seen) continue;
+            if (seen) { if (!put_ok(n->id)) continue; put('+'); }
+            n->id = seen; seen++; } }
+        void drain(const char *p, long k)
+        { while (k) { if (*p == 0) { if (!put_ok('!')) break; }
+            else { put(*p++); k -= 1; } } }
+
+    emit: the guard and both latch tests reach one epilogue.  walk: the null
+    test returns before the prologue, the loop's exit through the epilogue,
+    and both returns hold heritage's copy of `seen`.  drain: the retry exit
+    returns through a copy gcc made of the epilogue.
+
+    Pass 1 (default on): emit prints `while (a0 != v1)` with no guard (#1),
+    walk `while (a0)` (#2), drain `while (a1)` (#3, #6).  Pass 2
+    (option exitjoin keep): emit as in pass 1 (#1), walk keeps its two
+    returns (#4).  Pass 3 (option exitjoin off): emit returns from its guard
+    and its loop (#5), walk as in pass 2 (#4), drain as in pass 1 (#3, #6): the latch
+    test the compiler jumped past is put back either way.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+4154554889fd5385f6787585f6746b89f64c8d643500eb1f0f1f84000000000080fb1f763b80fb7f74360fb6fbe81e0100004c39e574430fb65d004883c50180fb8076dcbf4d00000083c380e8ff0000
+0080fb1f77cf662e0f1f840000000000bf5e00000083f340e8e30000000fb6fbe8db0000004c39e575bd5b5d415cc390e8eb00000089c6eb820f1f80000000004885ff7463534889fbeb190f1f440000
+890383c0018905550f0000488b5b084885db743c8b3b83ff63760881fff401000075e88b05370f000039f874de85c074cfe88a00000085c074d1bf2b000000e86c0000008b05160f0000ebb40f1f4000
+5bc3660f1f440000c30f1f8000000000554889f5534889fb4883ec084885f6741d0f1f80000000000fbe3b4084ff7518bf21000000e83600000085c075ea4883c4085b5dc30f1f004883c301e80f0000
+004883ed0175d14883c4085b5dc36690893dae0e0000c3660f1f84000000000031c083ff21893d990e00000f95c0c39031c0803f000f95c0c3
+</bytechunk>
+<bytechunk space="ram" offset="0x101000">
+00000000000000000000000000000000
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="emit"/>
+<symbol space="ram" offset="0x100090" name="walk"/>
+<symbol space="ram" offset="0x100100" name="drain"/>
+<symbol space="ram" offset="0x100150" name="put"/>
+<symbol space="ram" offset="0x100160" name="put_ok"/>
+<symbol space="ram" offset="0x100170" name="count"/>
+</binaryimage>
+<script>
+  <com>lo fu emit</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu walk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu drain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option exitjoin keep</com>
+  <com>lo fu emit</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu walk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option exitjoin off</com>
+  <com>lo fu emit</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu walk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu drain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="EXITJOIN #1: emit's guard and exits meet, the loop prints its test (passes 1, 2)" min="2" max="2">^  v1 = &amp;a0\[a1\];
+^  while \(a0 != v1\) \{</stringmatch>
+<stringmatch name="EXITJOIN #2: walk's two returns join, the loop prints its test (pass 1)" min="1" max="1">^void walk\(uint4 \*a0\) // exit-joined
+^\{
+^  uint4 v1; // edi
+^  uint4 v2; // eax \| ram 0x101000
+^  
+^  while \(a0\) \{</stringmatch>
+<stringmatch name="EXITJOIN #3: drain prints its count test at the top (passes 1, 3)" min="2" max="2">^  while \(a1\) \{
+^    v1 = \*a0;
+^    if \(v1\) \{ // branch-flip</stringmatch>
+<stringmatch name="EXITJOIN #4: walk keeps its two returns under keep and off (passes 2, 3)" min="2" max="2">^  if \(!a0\)
+^    return;
+^  while\( true \) \{
+^    v1 = \*a0;</stringmatch>
+<stringmatch name="EXITJOIN #5: emit returns from its guard and from its loop (pass 3)" min="1" max="1">^  if \(!a1\)
+^    return;
+^  v1 = &amp;a0\[a1\];
+^  while\( true \) \{</stringmatch>
+<stringmatch name="EXITJOIN #6: drain's failed retry returns from inside the loop (passes 1, 3)" min="2" max="2">^    else if \(!put_ok\(0x21\)\)
+^      return;</stringmatch>
+</decompilertest>
