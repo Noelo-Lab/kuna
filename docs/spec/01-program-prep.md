@@ -11481,26 +11481,40 @@ keeps in one straight run.
 The `Data` shape is narrower than the other two because nothing dereferences the
 value to vouch for it, and the same pair builds integers. A copy of a carried
 value (`mv a1,a0`, which RISC-V spells `addi a1,a0,0`) is the reference its source
-already was. Bitwise composition (`movk`, `ori`, `movt`) and an add narrower than
-the register it lands in (RV64 `addiw`, which truncates through a `SUBPIECE`) are
-how a program builds a number. A value formed only to form the next one — the
-middle `add` of an A32 PLT entry, whose register the very next instruction uses as
-a base and overwrites — is a step, not an address, and an access that writes its
-own address back (`ldr pc,[ip,#0x2f0]!`, `lwzu`) is one reference, the access. And
-in an ELF `ET_DYN` image, which is relocated as a whole, an absolute immediate is
-a number, never an address (`lui s2,0x3; addi s2,s2,-5` in a RISC-V shared object is
-12283, and a PJSIP library forms thousands of `70000`-range status codes that
-way), so there a constant starts a carry only when it was computed from the
-instruction's own address: `auipc`'s `imm + inst_start`, A32's `pc` read as
-`inst_start + 8`. x86-64 and AArch64 are exempt, because SLEIGH folds their
-PC-relative operands (`lea [rip+…]`, `adrp`) into a plain constant, so the PC is
-not visible, and neither builds a number from an add of two immediates. RV32 is
-where the two shapes coincide in an executable: `li a1,70000` assembles to
-`lui a1,0x11; addi a1,a1,0x170`, exactly the `%hi`/`%lo` pair of an address, so in
-an RV32 `ET_EXEC` a number that lands in a mapped section files a `Data` row — the
-same floor the constant scan applies to a lone immediate. RV64 builds that number
-with `addiw` and is not affected. The page or high half on its own is not a
-carried reference.
+already was. Bitwise composition (`movk`, `ori`) — except a 32-bit ARM `movt`
+completing a `movw` (below) — and an add narrower than the register it lands in
+(RV64 `addiw`, which truncates through a `SUBPIECE`) are how a program builds a
+number. A value formed only to form the next one — the middle `add` of an A32 PLT
+entry, whose register the very next instruction uses as a base and overwrites — is
+a step, not an address, and an access that writes its own address back (`ldr
+pc,[ip,#0x2f0]!`, `lwzu`) is one reference, the access. And in an ELF `ET_DYN`
+image, which is relocated as a whole, an absolute immediate is a number, never an
+address (`lui s2,0x3; addi s2,s2,-5` in a RISC-V shared object is 12283, and a
+PJSIP library forms thousands of `70000`-range status codes that way), so there a
+constant starts a carry only when it was computed from the instruction's own
+address: `auipc`'s `imm + inst_start`, A32's `pc` read as `inst_start + 8`. x86-64
+and AArch64 are exempt, because SLEIGH folds their PC-relative operands (`lea
+[rip+…]`, `adrp`) into a plain constant, so the PC is not visible, and neither
+builds a number from an add of two immediates. RV32 is where the two shapes
+coincide in an executable: `li a1,70000` assembles to `lui a1,0x11; addi
+a1,a1,0x170`, exactly the `%hi`/`%lo` pair of an address, so in an RV32 `ET_EXEC`
+a number that lands in a mapped section files a `Data` row — the same floor the
+constant scan applies to a lone immediate. RV64 builds that number with `addiw`
+and is not affected. The page or high half on its own is not a carried reference.
+
+32-bit little-endian ARM (A32 and Thumb-2) spells a whole address as a
+`movw`/`movt` pair (`movw r0,#0x698; movt r0,#0x1` leaves `r0 = 0x10698`): the
+`movw` half often sits below the `checkOperands` floor and `movt` completes it
+bitwise. A 4-byte instruction whose bytes encode `movw` under its own SLEIGH lift
+— A32 `COPY` of a 4-byte constant at a word-aligned address, or Thumb-2
+`INT_ZEXT` of a 2-byte constant — leaves a carried low half whatever its value
+(excluding ELF `ET_DYN` and big-endian images, where absolute pairs do not carry).
+Only a `movt` shape within one instruction — masking the half with `0xffff` and
+ORing a constant whose low 16 bits are clear into a 4-byte output — completes that
+half into a carried `Data` reference at the `movt` when the whole value is mapped
+and clears the floor; a separate `and #0xffff` followed by an `orr`, or a lone
+`orr`, does not complete it. Any other operation on a half treats it as the plain
+constant it was, dropping it when below the floor.
 
 A constant subtracted from a carried address biases that address rather than
 naming another one. Swift builds a string literal's object as `adrp/add` of the
