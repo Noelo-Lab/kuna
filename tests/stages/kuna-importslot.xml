@@ -8,7 +8,9 @@
                 `passthrough`), keyed on
                 `infra/architecture.rs (Architecture::kuna_is_import_slot)`,
                 and the PE no-return list
-                (`kuna-analysis/data/PEFunctionsThatDoNotReturn`).
+                (`kuna-analysis/data/PEFunctionsThatDoNotReturn`), and the
+                Win32 prototype table
+                (`kuna-analysis/src/analyzers/protos/kuna_win32sigs.rs`).
 
     importslot_pe_x86_64.exe (hand-assembled, generator
     importslot_pe_x86_64.py): a call bound through an IAT slot names the
@@ -20,10 +22,12 @@
     `call [slot]` (0x140001040) the zero in ecx as an argument. Neither
     import takes one (#1, #3). __std_terminate does not return, and its
     thunk (0x140001010) and guarded's call through it (0x140001020) say so
-    (#2, #4).
+    (#2, #4). wndproc (0x140001080) passes its four inputs unchanged to
+    DefWindowProcW through its slot, so no trial at the call shows a value
+    of its own; the table's row gives the call its four arguments (#5).
 
-    Main fails #1, #3 and #4. With __std_terminate listed but the slots
-    still decoded, #1 to #3 fail.
+    Main fails #1, #3, #4 and #5. With __std_terminate listed but the slots
+    still decoded, #1 to #3 fail. Without the DefWindowProcW row, #5 fails.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -50,10 +54,15 @@ c3
   <com>load function crash</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>function bounds 0x140001080 as wndproc</com>
+  <com>load function wndproc</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="IMPORTSLOT #1: the terminate thunk takes no parameter" min="1" max="1">^void terminate_thunk\(void\)</stringmatch>
 <stringmatch name="IMPORTSLOT #2: the __std_terminate thunk takes no parameter" min="1" max="1">^void std_thunk\(void\)</stringmatch>
 <stringmatch name="IMPORTSLOT #3: crash calls terminate with no argument" min="1" max="1">^    terminate\(\); // no-return</stringmatch>
 <stringmatch name="IMPORTSLOT #4: guarded ends its path at __std_terminate" min="1" max="1">^    std_thunk\(\); // no-return</stringmatch>
+<stringmatch name="IMPORTSLOT #5: wndproc passes DefWindowProcW its four inputs" min="1" max="1">^  (return )?DefWindowProcW\(a0,a1,a2,a3\);</stringmatch>
 </decompilertest>

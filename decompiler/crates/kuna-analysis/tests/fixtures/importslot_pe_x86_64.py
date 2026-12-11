@@ -14,6 +14,8 @@ zero bytes after them run into a `c3` placed after each address table.
     0x140001040  crash(int x)     if (x == 0) terminate(); return x;
                                   (calls the slot directly)
     0x140001060  start            calls guarded(5) and crash(1)
+    0x140001080  wndproc          return DefWindowProcW(hwnd, msg, wp, lp);
+                                  (its four inputs passed through unchanged)
 
     python3 importslot_pe_x86_64.py
 """
@@ -31,16 +33,21 @@ THUNK_STD_TERMINATE = 0x1010
 GUARDED = 0x1020
 CRASH = 0x1040
 START = 0x1060
+WNDPROC = 0x1080
 
 IAT_RUNTIME = 0x2000      # terminate, 0; then a c3
 IAT_VCRUNTIME = 0x2018    # __std_terminate, 0; then a c3
+IAT_USER32 = 0x2030       # DefWindowProcW, 0
 ILT_RUNTIME = 0x2040
 ILT_VCRUNTIME = 0x2050
-IMPORT_DIR = 0x2080       # two descriptors and a null one
+ILT_USER32 = 0x2060
+IMPORT_DIR = 0x2080       # three descriptors and a null one
 NAME_TERMINATE = 0x2120
 NAME_STD_TERMINATE = 0x2130
+NAME_DEFWINDOWPROCW = 0x2148
 DLL_RUNTIME = 0x2160
 DLL_VCRUNTIME = 0x2190
+DLL_USER32 = 0x21b0
 
 
 def rel32(here, size, target):
@@ -56,13 +63,18 @@ def build_rdata():
     put(IAT_RUNTIME, struct.pack("<QQ", NAME_TERMINATE, 0) + b"\xc3")
     put(IAT_VCRUNTIME, struct.pack("<QQ", NAME_STD_TERMINATE, 0) + b"\xc3")
     put(ILT_RUNTIME, struct.pack("<QQ", NAME_TERMINATE, 0))
+    put(IAT_USER32, struct.pack("<QQ", NAME_DEFWINDOWPROCW, 0))
     put(ILT_VCRUNTIME, struct.pack("<QQ", NAME_STD_TERMINATE, 0))
+    put(ILT_USER32, struct.pack("<QQ", NAME_DEFWINDOWPROCW, 0))
     put(IMPORT_DIR, struct.pack("<IIIII", ILT_RUNTIME, 0, 0, DLL_RUNTIME, IAT_RUNTIME))
     put(IMPORT_DIR + 20, struct.pack("<IIIII", ILT_VCRUNTIME, 0, 0, DLL_VCRUNTIME, IAT_VCRUNTIME))
+    put(IMPORT_DIR + 40, struct.pack("<IIIII", ILT_USER32, 0, 0, DLL_USER32, IAT_USER32))
     put(NAME_TERMINATE, struct.pack("<H", 0) + b"terminate\0")
     put(NAME_STD_TERMINATE, struct.pack("<H", 0) + b"__std_terminate\0")
+    put(NAME_DEFWINDOWPROCW, struct.pack("<H", 0) + b"DefWindowProcW\0")
     put(DLL_RUNTIME, b"api-ms-win-crt-runtime-l1-1-0.dll\0")
     put(DLL_VCRUNTIME, b"vcruntime140.dll\0")
+    put(DLL_USER32, b"user32.dll\0")
     return bytes(data)
 
 
@@ -105,6 +117,12 @@ def build_text():
     body += b"\x48\x83\xc4\x28"                           # add rsp,0x28
     body += b"\xc3"                                       # ret
     put(START, body)
+
+    body = bytearray(b"\x48\x83\xec\x28")                 # sub rsp,0x28
+    body += b"\xff\x15" + rel32(WNDPROC + len(body), 6, IAT_USER32)
+    body += b"\x48\x83\xc4\x28"                           # add rsp,0x28
+    body += b"\xc3"                                       # ret
+    put(WNDPROC, body)
     return bytes(text)
 
 
@@ -129,8 +147,8 @@ def build():
         0x100000, 0x1000, 0x100000, 0x1000, 0, 16,
     )
     directories = [(0, 0)] * 16
-    directories[1] = (IMPORT_DIR, 60)
-    directories[12] = (IAT_RUNTIME, IAT_VCRUNTIME + 16 - IAT_RUNTIME)
+    directories[1] = (IMPORT_DIR, 80)
+    directories[12] = (IAT_RUNTIME, IAT_USER32 + 16 - IAT_RUNTIME)
     for rva, size in directories:
         optional += struct.pack("<II", rva, size)
     assert len(optional) == 240

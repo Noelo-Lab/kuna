@@ -4488,7 +4488,14 @@ moves.
   typing: the x86 PE default prototype model is `__stdcall` with an unknown
   `extrapop`, so a locked N-parameter prototype also states that the callee pops
   `4 + 4N` bytes, which is why the table admits only callee-cleans `WINAPI` exports
-  and no `__cdecl` CRT spelling. Like the libc passes, the prototypes are parked by
+  and no `__cdecl` CRT spelling; vcruntime's `_CxxThrowException` is the one CRT
+  export it carries, because it is `__stdcall`. `DefWindowProcA`/`W`,
+  `CharNextA`/`W`, `GetDesktopWindow` and `_CxxThrowException` are admitted below
+  the histogram's bar: an import slot is never decoded as a body (chapter 04), and
+  without a body the trial test leaves inactive a value passed through unchanged,
+  such as a window procedure's four inputs handed to `DefWindowProcW`. The
+  `__cdecl` `__std_exception_copy` gets its row in `libcsigs` for the same reason.
+  Like the libc passes, the prototypes are parked by
   **entry address**: a PE import is registered as two `FunctionSymbol`s — the size-0 IAT
   slot the engine constant-folds through and the `FF 25` thunk veneer a direct
   `call` targets — the global by-name query answers with the slot, and

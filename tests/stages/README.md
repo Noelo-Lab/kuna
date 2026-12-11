@@ -1670,5 +1670,7 @@ for `terminate` and `__std_terminate` hold hint/name RVAs that decode as
 as its callee, and the callee-body probe decoded it, so `passthrough` gave the
 `terminate` thunk a parameter and passed `crash`'s zero to `terminate(0)`. The
 probes skip an import slot now, so both thunks take nothing and the call takes
-nothing (#1 to #3), and `__std_terminate` is no-return (#4). Main fails #1, #3
-and #4.
+nothing (#1 to #3), and `__std_terminate` is no-return (#4). Without that
+evidence the trial of a value passed through unchanged stays inactive, so
+`wndproc`, which hands its four inputs to `DefWindowProcW`, gets them from the
+Win32 table's row (#5). Main fails #1, #3, #4 and #5.
