@@ -4361,7 +4361,14 @@ driver assembles block-ordered `WriteNode`s and the proven byte array and calls
 `builtin_strncpy(dest, "…", n)` CALLOTHER (the destination pointer is
 `base_pointer + base_offset` typed `char *`, the source is
 `Funcdata::get_internal_string`) and runs the shared indirect-pair
-deduplication plus `remove_store_ops` teardown. The option ships **off** until a
+deduplication plus `remove_store_ops` teardown. Because the rebuilt destination
+is a single `PTRADD(base, const)`, address evaluation must be **strict**: every
+add/index operand has to be a compile-time constant (depth exhaustion counts as
+non-strict). A destination carrying a runtime length/register index (for
+example `buf + 13 + strlen(s)` or a length-rounded stack suffix) declines the
+root and any same-base non-strict STORE, since folding that index into the base
+would relocate the copy to the wrong slot; the broad real-binary A/B sweep
+found and rejected exactly that shape. The option ships **off** until a
 default-on sweep evidences zero datatest drift and a speed budget; it is
 registered in the `constsequence` cleanup pool next to `rodatastringcopy`.
 
