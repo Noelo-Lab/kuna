@@ -7104,7 +7104,14 @@ every other binary's pass list is byte-identical to before the pass existed):
   lives in a separate `.pdb` the PE only fingerprints, so the pass reads the
   CodeView record, locates the file, applies a hard **fingerprint gate**, then walks
   the global symbol stream (S_PUB32/S_GPROC32) and renames stripped functions behind
-  the label gate. Name-level only; types and lines are deferred. A C++ public is
+  the label gate. A local procedure (a `static` function, or one link-time
+  optimisation made internal) may have only an `S_LPROCREF` in the global stream
+  and no public, so its name is in its module stream alone; the pass then walks the
+  module streams too and takes each `S_GPROC32`/`S_LPROC32` at an address the global
+  stream names nowhere, when the procedure's whole extent lies in one executable
+  section (a record pointing into data or past its section names nothing). Where
+  several records share an address (folded code) the first name in sort order is
+  taken. Name-level only; types and lines are deferred. A C++ public is
   decorated (`??0Box@app@@QEAA@H@Z`), so the pass reduces it with the same
   name-only demangler the loader applies to a COFF or ELF symbol: `app::Box::Box`,
   nested under its namespace. MSVC spells a compiler-generated member and a
@@ -8300,11 +8307,11 @@ travel on their own channel and are applied after the FDE/`.pdata` suppression,
 under two more conditions checked at the commit. First, a procedure rejects
 anything only when a function is committed at its start: an entry that survived
 the first suppression, a function symbol an enabled pass emits, or a function
-already in the symbol table. The naming pass admits starts from the publics, and a
-`static` function has an `S_LPROC32` but no public (756 of the 3,268 procedures in
-each GH-468 testbed image), so without that condition an entry inside a static
-function nothing else found would be removed and its code left with no function at
-all. Second, only the entries that function's own code reaches are rejected. The
+already in the symbol table. A `static` function has an `S_LPROC32` but no public
+(756 of the 3,268 procedures in each GH-468 testbed image); the naming pass admits
+its start from that record when the record's extent lies in code, and without the
+condition an entry inside a procedure whose start nothing admits would be removed
+and its code left with no function at all. Second, only the entries that function's own code reaches are rejected. The
 commit decodes from the procedure's start, following fall-through and jumps but
 never leaving the procedure, entering a callee, or falling through a call it cannot
 prove returns — one to a target the decompiler treats as no-return (a no-return
