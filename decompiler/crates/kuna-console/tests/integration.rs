@@ -609,3 +609,6 @@ mod verify_xref_rebuild;
 
 #[path = "verify_xref_walkmode.rs"]
 mod verify_xref_walkmode;
+
+#[path = "verify_arm_movw_movt.rs"]
+mod verify_arm_movw_movt;

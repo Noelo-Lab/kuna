@@ -41,3 +41,32 @@ ___report_rangecheckfailure
 ?_Xout_of_range@std@@YAXPBD@Z
 ?_Xbad_function_call@std@@YAXXZ
 ?terminate@@YAXXZ
+#
+# (kuna divergence) The rest of the MSVC STL/CRT throw family, in the x86 and
+# x64 spellings msvcp140 exports. Each is declared [[noreturn]] or
+# __declspec(noreturn) in microsoft/STL `stl/src` and `<exception>` or in
+# vcruntime's `gs_report.c`. The `_Xregex_error` line above misspells
+# `regex_constants`.
+?_Throw_C_error@std@@YAXH@Z
+?_Throw_Cpp_error@std@@YAXH@Z
+?_Xinvalid_argument@std@@YAXPBD@Z
+?_Xinvalid_argument@std@@YAXPEBD@Z
+?_Xlength_error@std@@YAXPEBD@Z
+?_Xout_of_range@std@@YAXPEBD@Z
+?_Xoverflow_error@std@@YAXPBD@Z
+?_Xoverflow_error@std@@YAXPEBD@Z
+?_Xruntime_error@std@@YAXPBD@Z
+?_Xruntime_error@std@@YAXPEBD@Z
+?_XGetLastError@std@@YAXXZ
+?_Xregex_error@std@@YAXW4error_type@regex_constants@1@@Z
+?_Throw_future_error@std@@YAXABVerror_code@1@@Z
+?_Throw_future_error@std@@YAXAEBVerror_code@1@@Z
+?_Rethrow_future_exception@std@@YAXVexception_ptr@1@@Z
+?__ExceptionPtrRethrow@@YAXPBX@Z
+?__ExceptionPtrRethrow@@YAXPEBX@Z
+?_ReportUnobservedException@details@Concurrency@@YAXXZ
+_Thrd_abort
+_Thrd_exit
+__report_gsfailure
+__report_securityfailure
+__report_securityfailureEx

@@ -1,0 +1,52 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `armtail`, the default: in an optimized function, a nested block
+    that ends `if (c) return K; S; return K;` with K a constant prints
+    `if (!c) { S } return K;`.
+
+    Stage / sub-stage: P8 "goto-quality", a print-tree edit after final
+    structuring (ActionArmTail, after tailform).  The P0 assertion
+    `option armtail off` keeps the guard.
+
+    The image is decompiler/crates/kuna-analysis/tests/fixtures/
+    armtail_gcc_O2_x86_64, loaded whole.  `check` writes
+    `if (n < 0) { if (m != 3) { note(..); work(m); } return -1; }`; gcc gives
+    the path through the calls an epilogue of its own, so structuring
+    recovers the guard `if (a1 == 3) return -1;`.  Its two top-level guards
+    are tailform's and print the same either way.
+
+    Pass 1 runs with the default, pass 2 with `option armtail off`.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/armtail_gcc_O2_x86_64</com>
+  <com>read symbols</com>
+  <com>load function check</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option armtail off</com>
+  <com>load function check</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="armtail #1: default, the nested block prints wrapped" min="1" max="1">^    if \(a1 != 3\) \{$
+^      note\("negative\\n"\);$
+^      work\(a1\);$
+^    \}$
+^    return -1;$
+^  \}$</stringmatch>
+<stringmatch name="armtail #2: off, the nested guard" min="1" max="1">^    if \(a1 == 3\)$
+^      return -1;$
+^    note\("negative\\n"\);$
+^    work\(a1\);$
+^    return -1;$</stringmatch>
+<stringmatch name="armtail #3: the top-level guards are the same with either value" min="2" max="2">^  if \(a1 &lt; \(int4\)work\(a0\)\)$
+^    return -1;$
+^  if \(\(int4\)a0 &lt; \(int4\)work\(a1\)\)$
+^    return -1;$
+^  return 0;$</stringmatch>
+</decompilertest>

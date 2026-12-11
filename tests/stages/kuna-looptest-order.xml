@@ -21,12 +21,13 @@
               (n is a signed int; &p[n] > p is n > 0)
       step2   if (n > 0) { i = 0; do { a[i] = 0; i += 2; } while (i != n); }
               (an odd n never meets i, so the bottom test stays)
-      wrapend if (n != 0) { end = a + (n - 1) + 1 in 32 bits; do ... }
-              (at n == 0 the end is far past a: the guard is not a < end)
+      wrapend if (n != 0) { end = &a[(ulong)(n - 1) + 1]; do ... }
+              (the index is n while n != 0, so the end prints &a[n] and
+              a < end is the guard; see kuna-looptest-wrapend)
 
     Pass 1 (default `proven`): down prints `while (n > 0)`, bytes prints
-    `while (p < end)`, both without the guard; step2 and wrapend stay guarded
-    do-while loops.  Pass 2 (`option looptest binary`): down and bytes keep
+    `while (p < end)`, wrapend prints `end = &a[n]; while (a < end)`, all
+    without the guard; step2 stays a guarded do-while loop.  Pass 2 (`option looptest binary`): down and bytes keep
     their guards and `!=` tests.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
@@ -68,9 +69,9 @@
 <stringmatch name="LOOPTEST-ORDER #1: down counts n to zero with the test at the top" min="1" max="1">^  while \(n &gt; 0\) \{$</stringmatch>
 <stringmatch name="LOOPTEST-ORDER #2: bytes walks p up to its end with the test at the top" min="1" max="1">^  while \(p &lt; v1\) \{$</stringmatch>
 <stringmatch name="LOOPTEST-ORDER #3: step2's i can step past n, so it stays a do-while" min="1" max="1">^    \} while \(v1 != n\);$</stringmatch>
-<stringmatch name="LOOPTEST-ORDER #4: wrapend's end is not a &lt; end at n == 0, so it stays a do-while" min="1" max="1">^    \} while \(a != v1\);$</stringmatch>
+<stringmatch name="LOOPTEST-ORDER #4: the end of wrapend prints as &amp;a[n] under its n != 0 guard" min="1" max="1">^  v1 = &amp;a\[n\];$</stringmatch>
 <stringmatch name="LOOPTEST-ORDER #5: the n &gt; 0 guard prints for step2, and for down and bytes under binary" min="3" max="3">^  if \(1 &lt;= n\) \{$</stringmatch>
 <stringmatch name="LOOPTEST-ORDER #6: down keeps its != test under binary" min="1" max="1">^    \} while \(n\);$</stringmatch>
 <stringmatch name="LOOPTEST-ORDER #7: bytes keeps its != test under binary" min="1" max="1">^    \} while \(p != v1\);$</stringmatch>
-<stringmatch name="LOOPTEST-ORDER #8: wrapend keeps its n != 0 guard" min="1" max="1">^  if \(n\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-ORDER #8: wrapend drops its n != 0 guard" min="0" max="0">^  if \(n\) \{$</stringmatch>
 </decompilertest>

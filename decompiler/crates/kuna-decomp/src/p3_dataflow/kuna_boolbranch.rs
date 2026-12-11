@@ -136,19 +136,28 @@ pub(super) fn only_tested(data: &Funcdata, out: VarnodeId) -> bool {
     tested
 }
 
-/// Parse `fold|keep|return` into the `keep` flag, the `return` flag
-/// ([`crate::p8_structure::kuna_boolret`]) and a confirmation message.
-pub fn parse_bool_branch(p1: &str) -> KunaResult<(bool, bool, String)> {
+/// Parse `fold|keep|return|tree` into the `keep` flag, the `return` flag
+/// ([`crate::p8_structure::kuna_boolret`]), the `tree` flag and a
+/// confirmation message.
+pub fn parse_bool_branch(p1: &str) -> KunaResult<(bool, bool, bool, String)> {
     match p1 {
+        "tree" => Ok((
+            true,
+            true,
+            true,
+            "0/1 selects under a branch instruction keep the branch; a statement tail of an optimized function that only tests and returns 0/1 returns one && / || expression"
+                .to_string(),
+        )),
         "return" => Ok((
             true,
             true,
+            false,
             "0/1 selects under a branch instruction keep the branch; a function that only tests a short-circuit condition returns it"
                 .to_string(),
         )),
-        "keep" => Ok((true, false, "0/1 selects under a branch instruction keep the branch".to_string())),
-        "fold" => Ok((false, false, "0/1 selects fold into the branch condition".to_string())),
-        _ => Err(KunaError::parse(format!("Unknown boolbranch value: {p1} (expected fold, keep or return)"))),
+        "keep" => Ok((true, false, false, "0/1 selects under a branch instruction keep the branch".to_string())),
+        "fold" => Ok((false, false, false, "0/1 selects fold into the branch condition".to_string())),
+        _ => Err(KunaError::parse(format!("Unknown boolbranch value: {p1} (expected fold, keep, return or tree)"))),
     }
 }
 

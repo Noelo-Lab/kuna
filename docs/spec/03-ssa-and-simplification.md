@@ -4031,7 +4031,7 @@ ARM predicated code: a `moveq`/`movne` pair ahead of the re-tested branch
 `MultiPredicate` zero-slot analysis) collapses to a COPY of the other operand.
 
 (kuna) **Which 0/1 selects fold into their condition** (`option boolbranch
-fold|keep|return`, default return,
+fold|keep|return|tree`, default tree,
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_boolbranch.rs (keeps_branch)`).
 `ruleaction_7.rs (RuleConditionalMove)` (group `conditionalexe`) turns a
 two-input MULTIEQUAL whose inputs are both boolean, under a CBRANCH root whose
@@ -4079,7 +4079,8 @@ source wrote `return c ? 1 : 0;` or kept a flag the new output also shows
 `return` is `keep` at this rule; it adds one re-spelling on the final tree,
 for a function whose whole body is a guard on a short-circuit condition that
 returns 1 or 0, which this rule cannot fold under any value (§8, *boolbranch
-return*).
+return*). `tree` is `keep` at this rule too; it also re-spells the 0/1 return
+tails of optimized functions (§8, *boolbranch tree*).
 
 **Conditional constants.** `decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs
 (ActionConditionalConst)` (mainloop tail, wrapper over
@@ -4505,6 +4506,64 @@ RDI as `builtin_memset16`.
 compiles the printed x86-64 functions beside the source and checks they compute
 the same values, and checks that a `rep stosd` and a `rep movsd` under
 `x86:LE:64:compat32` still print as builtins.
+
+**Inlined stdio fast paths** (`option stdiomacro`, default **on**) —
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_stdiomacro.rs
+(ActionStdioMacro)`, in the fullloop tail right after `repstring`. glibc
+defines `putc_unlocked`, `putchar_unlocked`, `fputc_unlocked`, `getc_unlocked`,
+`getchar_unlocked` and `fgetc_unlocked` as inline functions over
+`__putc_unlocked_body` (`ptr >= end ? __overflow(fp, (unsigned char) c) :
+(unsigned char) (*ptr++ = c)`) and `__getc_unlocked_body` (`ptr >= end ?
+__uflow(fp) : *(unsigned char *) ptr++`), so gcc at `-O1` and above turns each
+call into a diamond. The action starts from every call to `__overflow` or
+`__uflow` with an 8-byte stream and proves the diamond around it is that body:
+
+- the call block `S` has one predecessor `H`, a two-way branch whose other
+  successor `F` has `H` as its only predecessor;
+- `H` (or up to three single-predecessor blocks above it) loads the pointer and
+  the end from the call's stream at the LP64 `FILE` offsets (`_IO_write_ptr`
+  0x28 and `_IO_write_end` 0x30 for a put, `_IO_read_ptr` 0x8 and
+  `_IO_read_end` 0x10 for a get), with only pure ops, loads and branches from
+  the first load to the branch, and the branch goes to `S` exactly when
+  `end <= ptr`;
+- `F` stores `ptr + 1` to the pointer field and stores one byte at `ptr` (put)
+  or loads one byte from `ptr` (get), and does nothing else but pure ops, its
+  stores' `INDIRECT`s, branches and returns;
+- for a put, the stored value is provably 0..255 and has the call argument's low
+  byte, so the call receives the macro's `(unsigned char) c` (a sign-extended
+  `char` would pass 0xffffffff for byte 0xff and is declined);
+- `S` holds only the call, its `INDIRECT`s, pure ops and branches, and the
+  branches it reaches before rejoining `F`'s successor `J` are decided the same
+  way for every value the fast arm can yield (the `EOF` test after `__uflow`);
+- every phi in `J` reads equal values from the two arms (the same value, the
+  same pure operation over equal values, the fast byte against the call's
+  result, a slot the fast stores leave alone against the call's effect on it),
+  or, with no `J`, both arms return equal values and leave equal globals.
+
+The call then becomes the builtin `putc_unlocked(c, fp)` or `getc_unlocked(fp)`
+(`p2_lift/userop.rs`, `BUILTIN_PUTC_UNLOCKED` to `BUILTIN_GETCHAR_UNLOCKED`),
+`putchar_unlocked(c)` or `getchar_unlocked()` when the stream is the global the
+program names `stdout` or `stdin`. It keeps the call's output, its `INDIRECT`
+effects and its call flag, and the edge from `H` into `F` is removed, so the
+fast arm and its stores become unreachable. The builtins take `int` and a
+`FILE *` (when the program's types name `FILE`) and return `int`
+(`kuna_stdiomacro::input_type` / `output_type`, asked by
+`p5_types/coreaction_infertypes.rs`). A value the fast arm keeps in a register
+while the slow arm reloads it after the call, a call block shared by two
+diamonds, a buffer pointer carried around a loop, and 32-bit `FILE` offsets keep
+the diamond. Over the decbench corpus the printed `__overflow`/`__uflow` calls
+drop from 321 in 130 functions to 55 in 42, all in gcc `-O2` x86-64 glibc
+binaries; every other image prints byte-identical C.
+`tests/stages/kuna-stdiomacro.xml` runs the gcc 11 `-O2` build of
+`kuna-analysis/tests/fixtures/stdiomacro.c` in both passes: `putchar_unlocked`
+on `stdout`, a `putc_unlocked` whose arms both return, a tested result,
+`getchar_unlocked`, an `fgetc_unlocked` feeding a `putc_unlocked`, and a
+loop-carried `getc_unlocked` that keeps its diamond.
+`kuna-cli/tests/stdiomacro_round_trip.rs` compiles the printed functions beside
+the source with gcc and clang at `-O0` and `-O2` and runs both on memory streams
+with 1- to 3-byte buffers and on a read-only stream, so the fast store, the
+`__overflow`/`__uflow` call and the `EOF` result all run, and checks equal
+results, bytes written and globals.
 
 **constspaceload** (repipe `arm-neon-zero-initialization`) —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_constspaceload.rs

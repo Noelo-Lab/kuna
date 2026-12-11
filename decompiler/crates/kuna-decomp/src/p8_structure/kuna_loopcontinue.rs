@@ -17,20 +17,30 @@ use kuna_base::error::KunaResult;
 pub struct OptionLoopContinue;
 
 impl OptionLoopContinue {
-    /// Parse `on`/`off`/`auto`, returning whether continues are recovered,
-    /// whether the recorded jump statements decide unoptimized functions, and
-    /// a confirmation message.
-    pub fn apply(&self, p1: &str) -> KunaResult<(bool, bool, String)> {
-        if p1 == "auto" {
-            return Ok((
+    /// Parse `on`/`off`/`auto`/`autolatch`, returning whether continues are
+    /// recovered, whether the recorded jump statements decide unoptimized
+    /// functions, whether they also keep tests into a loop head apart, and a
+    /// confirmation message.
+    pub fn apply(&self, p1: &str) -> KunaResult<(bool, bool, bool, String)> {
+        match p1 {
+            "auto" => Ok((
+                true,
                 true,
                 true,
                 "Secondary loop-latch continue recovery turned on, recorded jump statements in unoptimized functions".to_string(),
-            ));
+            )),
+            "autolatch" => Ok((
+                true,
+                true,
+                false,
+                "Secondary loop-latch continue recovery turned on, recorded jump statements in unoptimized functions except into a loop head".to_string(),
+            )),
+            _ => {
+                let val = crate::options::on_or_off(p1)?;
+                let prop = if val { "on" } else { "off" };
+                Ok((val, false, false, format!("Secondary loop-latch continue recovery turned {prop}")))
+            }
         }
-        let val = crate::options::on_or_off(p1)?;
-        let prop = if val { "on" } else { "off" };
-        Ok((val, false, format!("Secondary loop-latch continue recovery turned {prop}")))
     }
 }
 

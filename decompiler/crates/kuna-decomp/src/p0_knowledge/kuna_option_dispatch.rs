@@ -511,6 +511,7 @@ kuna_options! { self, p1;
     },
     "devectorize" => on_off!(devectorize_reduction, "Vectorized reduction re-roll"),
     "strlenscan" => on_off!(strlen_scan, "inline repnz scasb string length as strlen"),
+    "stdiomacro" => on_off!(stdio_macro, "glibc inline putc_unlocked/getc_unlocked fast paths as the call"),
     "repstring" => on_off!(rep_string, "rep movs/stos/cmps loops as copy, fill and compare builtins"),
     "regionstructure" => {
         let (val, msg) =
@@ -531,9 +532,10 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "loopcontinue" => {
-        let (val, record, msg) = crate::p8_structure::kuna_loopcontinue::OptionLoopContinue.apply(p1)?;
+        let (val, record, heads, msg) = crate::p8_structure::kuna_loopcontinue::OptionLoopContinue.apply(p1)?;
         self.loop_continue = val;
         self.loop_continue_record = record;
+        self.loop_continue_heads = heads;
         Ok(msg)
     },
     "postinc" => on_off!(post_increment, "Pointer steps folded into *p++"),
@@ -544,6 +546,10 @@ kuna_options! { self, p1;
     "regionedgeorder" => on_off!(
         region_edge_order,
         "Region structurer H2 post-dominator + dominance-tiered edge-virtualization ordering"
+    ),
+    "regionfalseclause" => on_off!(
+        region_false_clause,
+        "Region structurer false-clause if-then arm (Ghidra ruleBlockIf i==0, negateCondition)"
     ),
     "outline" => {
         let (val, msg) =
@@ -583,10 +589,11 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "dedupitetail" => {
-        let (val, latch, msg) =
+        let (val, latch, thread, msg) =
             crate::p8_structure::kuna_dedupitetail::OptionDedupIteTail.apply(p1)?;
         self.dedup_ite_tail = val;
         self.latch_join = latch;
+        self.latch_thread = thread;
         Ok(msg)
     },
     "iteregion" => {
@@ -621,6 +628,21 @@ kuna_options! { self, p1;
     "guardfold" => {
         let (val, msg) = crate::p8_structure::kuna_retshape::OptionGuardFold.apply(p1)?;
         self.ret_shape.guard_fold = val;
+        Ok(msg)
+    },
+    "armtail" => {
+        let (val, msg) = crate::p8_structure::kuna_armtail::OptionArmTail.apply(p1)?;
+        self.ret_shape.arm_tail = val;
+        Ok(msg)
+    },
+    "errtail" => {
+        let (val, msg) = crate::p8_structure::kuna_errtail::OptionErrTail.apply(p1)?;
+        self.ret_shape.err_tail = val;
+        Ok(msg)
+    },
+    "exitjoin" => {
+        let (val, msg) = crate::p8_structure::kuna_exitjoin::OptionExitJoin.apply(p1)?;
+        self.exit_join = val;
         Ok(msg)
     },
     "rettriangle" => {
@@ -715,6 +737,7 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "gotonext" => on_off!(goto_next, "goto-to-next suppression"),
+    "testsink" => on_off!(test_sink, "loop latch statements ahead of the exit test"),
     "importdata" => on_off!(import_data, "import-slot data-read rendering"),
     "castimplied" => on_off!(cast_implied, "C-implied cast elision"),
     "castsign" => on_off!(cast_sign, "signed declarations for signed-only locals"),
@@ -790,9 +813,10 @@ kuna_options! { self, p1;
     "cortexmpriv" => on_off!(cortexmpriv, "Cortex-M privileged-mode guard folding"),
     "bytestorewidth" => on_off!(byte_store_width, "Byte-array constant store width"),
     "boolbranch" => {
-        let (keep, ret, msg) = crate::kuna_boolbranch::parse_bool_branch(p1)?;
+        let (keep, ret, tree, msg) = crate::kuna_boolbranch::parse_bool_branch(p1)?;
         self.bool_branch_keep = keep;
         self.bool_ret = ret;
+        self.bool_ret_tree = tree;
         Ok(msg)
     },
     "selectarith" => {
