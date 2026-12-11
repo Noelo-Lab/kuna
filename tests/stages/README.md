@@ -1706,3 +1706,10 @@ their functions do: `ns::counter`, `get_static::guarded` and its guard variable
 and the static member read `counter` and `sval`. Two static locals of `pick`
 that both reduce to `pick::n` keep their symbol-table names. On main every one
 of these objects prints its mangled name.
+
+`kuna-stdiomacro.xml` checks option `stdiomacro` (default `on`) on gcc 11 -O2
+glibc code. Inlined `putchar_unlocked`, `putc_unlocked`, `getchar_unlocked` and
+`fgetc_unlocked` fast paths print as the call, including a tail call and a
+tested result. Under `off` each keeps its buffer-pointer diamond around
+`__overflow` or `__uflow`, and a loop-carried `getc_unlocked` keeps it under both
+values.

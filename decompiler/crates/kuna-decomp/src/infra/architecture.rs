@@ -1072,6 +1072,10 @@ pub struct Architecture {
     /// (kuna) Collapse an inline `repnz scasb` string length into `strlen`
     /// (option `strlenscan`).  See [`crate::p3_dataflow::kuna_strlenscan`].
     pub strlen_scan: bool,
+    /// (kuna) Print glibc's inlined `putc_unlocked`/`getc_unlocked` fast paths
+    /// as the call (option `stdiomacro`).  See
+    /// [`crate::p3_dataflow::kuna_stdiomacro`].
+    pub stdio_macro: bool,
     /// (kuna) Collapse an x86 `rep movs`/`rep stos`/`repz cmpsb` loop into a
     /// copy, fill or compare builtin (option `repstring`).  See
     /// [`crate::p3_dataflow::kuna_repstring`].
@@ -2821,6 +2825,7 @@ impl Architecture {
             array_size: 0, // (kuna) option arraysize; reset_defaults sets the shipped default
             devectorize_reduction: false, // (kuna) option devectorize (opt-in default-off)
             strlen_scan: false, // (kuna) option strlenscan; reset_defaults sets the shipped default
+            stdio_macro: false, // (kuna) option stdiomacro; reset_defaults sets the shipped default
             rep_string: false, // (kuna) option repstring; reset_defaults sets the shipped default
             region_structure: true,
             guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode::Off, // (kuna) option guardarm; reset_defaults sets the shipped default
@@ -3252,6 +3257,7 @@ impl Architecture {
         self.cast_widen = crate::kuna_castwiden::CastWidenMode::Literal; // (kuna) option castwiden default `literal`: a 64-bit widening C's usual arithmetic or assignment conversion performs prints no cast, and an 8-byte literal beside one prints its L/UL suffix; 5/675 datatest assertions (upstream's pinned form) opt out per test, 18 stage assertions of other options moved to the new form, 444-slice typesweep identical, casts 35,588 -> 34,062 on the castbench shared set with 0 functions more; docs/features/castwiden/default-on-evaluation.md
         self.cast_narrow = true; // (kuna) option castnarrow default-on: leaves out only an integer truncation or sign change that an assignment, store, trusted argument or return of exactly the cast's type performs itself
         self.decl_order = crate::kuna_declorder::DeclOrder::Natural; // (kuna) option declorder default `natural`: locals declare v1, v2, ..., v10; only the order of declaration lines moves, 0/675 datatest assertions
+        self.stdio_macro = true; // (kuna) option stdiomacro default-on: glibc's inlined putc_unlocked/getc_unlocked fast paths print as the call
         self.strlen_scan = true; // (kuna) option strlenscan default-on: an inline repnz scasb length prints as strlen; byte-identical on gcc 11 decbench output, 0/675 datatest assertions
         self.rep_string = true; // (kuna) option repstring default-on: an x86 rep movs/stos/cmpsb loop prints as a copy, fill or compare builtin; inert off x86, 0/675 datatest assertions
         self.cortexmpriv = true; // (kuna) DIV-99: default-ON; the fixup is registered only on a language that declares the user-op (ARM), so inert elsewhere; "the core is privileged" is a modelling judgement, so `off` audits unprivileged Thread-mode code
@@ -4093,6 +4099,7 @@ impl Architecture {
         ctx.libc_names = self.libc_names; // libcnames
         ctx.devectorize_reduction = self.devectorize_reduction; // devectorize
         ctx.strlen_scan = self.strlen_scan; // strlenscan
+        ctx.stdio_macro = self.stdio_macro; // stdiomacro
         ctx.rep_string = self.rep_string; // repstring
         ctx.region_structure = self.region_structure; // regionstructure
         ctx.guard_arm = self.guard_arm; // guardarm
@@ -5248,6 +5255,7 @@ impl Architecture {
         use crate::userop::{
             BUILTIN_KERNEL_BUG, BUILTIN_KERNEL_WARN, BUILTIN_MEMCMP, BUILTIN_MEMCPY, BUILTIN_MEMSET,
             BUILTIN_MEMSET16, BUILTIN_MEMSET32, BUILTIN_MEMSET64,
+            BUILTIN_GETCHAR_UNLOCKED, BUILTIN_GETC_UNLOCKED, BUILTIN_PUTCHAR_UNLOCKED, BUILTIN_PUTC_UNLOCKED,
             BUILTIN_STRINGDATA, BUILTIN_STRLEN, BUILTIN_STRNCPY, BUILTIN_SYSCALL_ERROR,
             BUILTIN_VOLATILE_READ, BUILTIN_VOLATILE_WRITE, BUILTIN_WCSNCPY,
         };
@@ -5288,6 +5296,10 @@ impl Architecture {
             // (kuna repstring) the fills and the compare a repeated string
             // instruction prints as.
             for id in [BUILTIN_MEMSET16, BUILTIN_MEMSET32, BUILTIN_MEMSET64, BUILTIN_MEMCMP] {
+                userops.register_builtin(id, &adapter)?;
+            }
+            // (kuna stdiomacro) glibc's inline stdio fast paths.
+            for id in [BUILTIN_PUTC_UNLOCKED, BUILTIN_PUTCHAR_UNLOCKED, BUILTIN_GETC_UNLOCKED, BUILTIN_GETCHAR_UNLOCKED] {
                 userops.register_builtin(id, &adapter)?;
             }
             Ok(())

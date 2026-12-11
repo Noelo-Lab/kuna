@@ -2467,7 +2467,8 @@ mod tests {
         // and kuna-valuechain / a size or count in && / || keeps its zero comparison (truthycond valuechain)
         // and kuna-loopexittail / the exit tests that end an unoptimized do loop print as its condition (option loopexitcond tail)
         // and kuna-looptest-wrapend / a wrapped end index &p[(ulong)(n - 1) + 1] lets the loop guard go
-        assert_eq!(count, 1098, "corpus file count drifted");
+        // and kuna-stdiomacro / glibc's inlined putc_unlocked and getc_unlocked fast paths print as the call
+        assert_eq!(count, 1099, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

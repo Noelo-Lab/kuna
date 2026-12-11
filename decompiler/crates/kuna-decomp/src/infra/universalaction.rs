@@ -722,6 +722,11 @@ pub fn universal_sched(
             // `rep movs`, `rep stos` and `repz cmpsb`, collapsed into a copy,
             // fill or compare builtin by removing the edge into the body.
             act!(Box::new(crate::kuna_repstring::ActionRepString::new("returnsplit"))),
+            // (kuna) stdiomacro (option `stdiomacro`): glibc's inlined
+            // putc_unlocked/getc_unlocked diamond becomes the call by turning
+            // the `__overflow`/`__uflow` call into the builtin and removing the
+            // edge into the fast arm.
+            act!(Box::new(crate::kuna_stdiomacro::ActionStdioMacro::new(false, "returnsplit"))),
             act!(ActionReturnSplit::boxed("returnsplit")),
             // (kuna) angr SAILR gotoless `ReturnDuplicatorHigh` (option `returndup`,
             // default-OFF).  Runs right after ActionReturnSplit (the goto-driven
