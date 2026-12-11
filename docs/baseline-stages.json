@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6976,
-    6976
+    6981,
+    6981
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2312,6 +2312,11 @@
     "data:LOOPTEST-ENTRY #7: free_args tests a->num at the top",
     "data:LOOPTEST-ENTRY #8: reset_free tests a->num at the top",
     "data:LOOPTEST-ENTRY #9: the two a->num guards are printed only under binary",
+    "data:LOOPTEST-LOCATOR #1: both loops call the locator outside any guard",
+    "data:LOOPTEST-LOCATOR #2: count_alpha tests its end at the top",
+    "data:LOOPTEST-LOCATOR #3: clear_upper tests its character at the top",
+    "data:LOOPTEST-LOCATOR #4: under binary, the locator call stays inside the guards",
+    "data:LOOPTEST-LOCATOR #5: under binary, the guards print",
     "data:LOOPTEST-ORDER #1: down counts n to zero with the test at the top",
     "data:LOOPTEST-ORDER #2: bytes walks p up to its end with the test at the top",
     "data:LOOPTEST-ORDER #3: step2's i can step past n, so it stays a do-while",
