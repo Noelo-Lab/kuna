@@ -137,6 +137,15 @@ fn a_bound_stub_of_an_export_whose_prototype_is_declared_passes_its_arguments() 
 }
 
 #[test]
+fn a_bound_stub_of_an_export_recovered_as_taking_nothing_says_its_arguments_are_unknown() {
+    let out = decompile_all("pltstub_void_x86_64.so", &[]);
+    assert!(function(&out, "tick", "0x13b0").starts_with("void tick(void)\n"), "{out}");
+    let stub = function(&out, "tick", "0x13f0");
+    assert_stub_says_arguments_are_unknown(stub, "tick", &[]);
+    assert!(!stub.contains("ticks"), "{stub}");
+}
+
+#[test]
 fn a_bound_stub_of_an_export_with_a_stack_argument_says_its_arguments_are_unknown() {
     let out = decompile_all("pltstub_stack_x86_64.so", &[]);
     let stub = function(&out, "export_stack", "0x1470");

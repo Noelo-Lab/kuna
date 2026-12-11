@@ -1412,7 +1412,9 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   accounted for by its `protoorder` statement, with `passthrough` on. Either
   fails on a parameter the call lacks (a stack argument is never forwarded)
   or a return the stub does not hand back, and a variadic declared prototype
-  or a missing statement accounts for nothing. The C then names the destination and
+  or a missing statement accounts for nothing. `protoorder` never states a
+  recovery that takes and returns nothing, so the stub of an undeclared export
+  recovered as `void f(void)` keeps the warning. The C then names the destination and
   prints the arguments it recovered, none when none were, and never the
   destination's body.
 
