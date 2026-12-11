@@ -654,7 +654,7 @@ pub struct ConsoleProgram {
     /// datatest path (no Listing tier), so the gated build is a structural no-op
     /// there. Empty/`None` when the listing flag is off ⇒ zero cost.
     analysis_image:
-        Option<(String, kuna_analysis::image_bytes::ImageBytes, kuna_analysis::loader::ImportProofMemo)>,
+        Option<(Option<String>, kuna_analysis::image_bytes::ImageBytes, kuna_analysis::loader::ImportProofMemo)>,
     /// (kuna `armframes`) The whole-image frame recovery: set before the commit,
     /// it is replayed instead of searched; after it, the record that commit made.
     arm_frames: Option<kuna_analysis::aif::kuna_framereplay::ArmFrameReplay>,
@@ -3620,8 +3620,7 @@ impl ConsoleProgram {
                 if self.arch().android_jni {
                     android_calls = crate::kuna_androidjni::collect(self.arch(), &bytes, &mut merged)?;
                 }
-                let image_path = std::path::Path::new(&path);
-                let image_path = image_path.exists().then_some(image_path);
+                let image_path = path.as_deref().map(Path::new).filter(|p| p.exists());
                     // Deferred entry-discovery passes FIRST: their entries must be
                     // in `merged` before `committed_entry_seeds` is read below, which
                     // is what hands the load-time inventory to the Listing walk as
@@ -5297,6 +5296,60 @@ pub(crate) fn bootstrap_image(
     }
 }
 
+/// Load an executable that has no companion path. BSim replay may name one
+/// exact Mach-O slice; publication does not expand containers.
+pub(crate) fn bootstrap_standalone_image(
+    bytes: Vec<u8>,
+    languages: &(impl Languages + ?Sized),
+    macho_slice: Option<(u64, u64)>,
+) -> KunaResult<ConsoleProgram> {
+    use object::FileKind;
+    const LABEL: &str = "upload";
+    let options = LoadOptions {
+        kernelcache: kuna_decomp::kuna_kernelcache::KernelcacheChoice::Off,
+        kernelcache_boot: kuna_decomp::kuna_kernelcacheboot::KernelcacheBoot::Off,
+        dyldcrossrefs: false,
+        ..LoadOptions::default()
+    };
+    let _load = options.enter();
+    let bytes = if let Some((offset, size)) = macho_slice {
+        let slice = kuna_analysis::loader::macho_fat::fat_slice_by_range(&bytes, offset, size)
+            .ok_or_else(|| KunaError::lowlevel("indexed Mach-O slice range is not in the input fat table"))?;
+        if !matches!(FileKind::parse(slice), Ok(FileKind::MachO32 | FileKind::MachO64)) {
+            return Err(KunaError::lowlevel("indexed fat slice is not a thin Mach-O image"));
+        }
+        check_standalone_macho(slice)?;
+        let slice = std::sync::Arc::<[u8]>::from(slice);
+        drop(bytes);
+        slice.into()
+    } else {
+        if is_te_image(&bytes) {
+            return bootstrap_te_bytes(LABEL, &bytes, "", languages, None);
+        }
+        if is_mz_dos_image(&bytes) {
+            return bootstrap_mz_bytes(LABEL, &bytes, "", languages, None);
+        }
+        match FileKind::parse(bytes.as_slice()) {
+            Ok(FileKind::Elf32 | FileKind::Elf64 | FileKind::Pe32 | FileKind::Pe64
+                | FileKind::Coff | FileKind::CoffBig) => {}
+            Ok(FileKind::MachO32 | FileKind::MachO64) => check_standalone_macho(&bytes)?,
+            Err(_) if bytes.starts_with(&object::pe::IMAGE_FILE_MACHINE_THUMB.to_le_bytes()) => {}
+            _ => return Err(KunaError::lowlevel("expected a standalone executable image")),
+        }
+        bytes.into()
+    };
+    bootstrap_prepared_object(None, bytes, Vec::new(), "", languages, None, &options, false)
+}
+
+fn check_standalone_macho(bytes: &[u8]) -> KunaResult<()> {
+    const FILESET: u32 = object::macho::MH_FILESET;
+    let kind = bytes.get(12..16).ok_or_else(|| KunaError::lowlevel("truncated Mach-O header"))?;
+    if kind == FILESET.to_le_bytes() || kind == FILESET.to_be_bytes() {
+        return Err(KunaError::lowlevel("Mach-O filesets are not standalone images"));
+    }
+    Ok(())
+}
+
 /// Put a load's options in force on this thread: `options` for an
 /// explicit-options load, the live environment for an entry point that takes
 /// none (`options` is then [`LoadOptions::from_env`], read for the bootstrap's
@@ -5690,7 +5743,6 @@ pub(crate) fn bootstrap_object(
 ) -> KunaResult<ConsoleProgram> {
     let _caller = enter_load(options, from_env);
     let target = kuna_analysis::loadimage_object::explicit_language_target(target).unwrap_or("");
-    let registry = build_registry();
     let (path, read, observe_source) = match input {
         ObjectInput::Disk(path, observe) => (path, None, observe),
         ObjectInput::Bytes(path, bytes) => (path, Some(bytes), None),
@@ -5762,6 +5814,26 @@ pub(crate) fn bootstrap_object(
             (kuna_analysis::image_bytes::ImageBytes::from(bytes), load_notes, selected_fileset_entry)
         }
     };
+    let mut program = bootstrap_prepared_object(
+        Some(path), bytes, load_notes, target, languages, isa, options, from_env,
+    )?;
+    program.selected_fileset_entry = selected_fileset_entry;
+    Ok(program)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bootstrap_prepared_object(
+    disk_path: Option<&str>,
+    bytes: kuna_analysis::image_bytes::ImageBytes,
+    load_notes: Vec<String>,
+    target: &str,
+    languages: &(impl Languages + ?Sized),
+    isa: Option<ArmIsa>,
+    options: &LoadOptions,
+    from_env: bool,
+) -> KunaResult<ConsoleProgram> {
+    let path = disk_path.unwrap_or("upload");
+    let registry = build_registry();
     for note in &load_notes {
         kuna_base::notes::say_once(path, &format!("[kuna] {note}"));
     }
@@ -5895,6 +5967,7 @@ pub(crate) fn bootstrap_object(
         // `.sla` is loaded and the loadimage attached (above), so a flag-gated
         // `Listing::build` can decode through it. Default-off ⇒ unused.
         sleigh.base().unwrap().translate(),
+        disk_path.map(Path::new).filter(|p| p.is_file()),
     );
     if let Some(facts) = android_jni {
         sleigh.base_mut().unwrap().android_jni = true;
@@ -6153,7 +6226,6 @@ pub(crate) fn bootstrap_object(
     prog.symbols = SymbolStream::from_loader(symbols);
     prog.object_sections = object_sections;
     prog.image_metadata = Some(image_metadata);
-    prog.selected_fileset_entry = selected_fileset_entry;
     // Stash the per-pass analysis facts + the code space for the gated commit
     // at `read symbols` (IfcReadSymbols -> commit_analysis_passes).
     prog.pending_analysis = pending_analysis;
@@ -6169,7 +6241,7 @@ pub(crate) fn bootstrap_object(
     }
     let proof_memo = import_proofs.memo();
     drop(import_proofs);
-    prog.analysis_image = Some((path.to_string(), bytes, proof_memo));
+    prog.analysis_image = Some((disk_path.map(str::to_owned), bytes, proof_memo));
     prog.loader_data_objects = loader_data_objects;
     prog.loader_data_lookup_names = loader_data_lookup_names;
     prog.loader_data_spellings = loader_data_spellings;

@@ -1004,11 +1004,10 @@ only when `KUNA_DECOMP_DBG` or `KUNA_SLACOMP` names one. The child is still a
 separate process, which keeps the per-run memory limit and crash isolation the
 console had as its own binary. A release `kuna` also carries the compiled SLEIGH
 tree (cargo feature `embed-specs`, an `include_bytes!` table that
-`decompiler/crates/kuna-cli/build.rs` generates from every file under `specs/`
-except the SLEIGH sources). The engine reads specs only through plain `std::fs`
-path reads — the same contract the WASI front-end relies on — so the table is
-unpacked rather than read in place
-(`decompiler/crates/kuna-cli/src/embedded_specs.rs (unpack)`): into
+`decompiler/crates/kuna-console/build_embedded_specs.rs` generates from every
+file under `specs/` except the SLEIGH sources). The CLI unpacks this table
+for consumers of the filesystem-based spec interface
+(`decompiler/crates/kuna-console/src/embedded_specs.rs (unpack)`): into
 `specs-<id>` under the per-user cache directory, falling back to the system temp
 directory, where `<id>` hashes every path and byte of the table. Each unpack is
 written to a private staging directory and renamed into place only after its
@@ -1022,6 +1021,8 @@ when its handle closes, including on process exit. A caller waits at most 30
 seconds for the lock, then moves on to the next cache location, so a stopped or
 hung holder cannot hang every later run. A release whose specs did not change
 reuses the finished tree without acquiring the lock.
+The BSim companion and its publication worker can read the same embedded
+specs in memory without unpacking a filesystem tree.
 
 The spec root resolves in this order: `KUNA_SPECS`, then `KUNA_ROOT`'s `specs/`,
 then the built-in tree, then the first directory that holds a

@@ -4,7 +4,8 @@
 //! like* this one?". kuna decompiles a function, turns the decompiler's feature
 //! vector into a weighted LSH vector, and compares it with a stored corpus.
 //!
-//! Queries use bundled Ghidra weight tables unless overridden locally.
+//! Local queries use Ghidra's XML weight tables. PostgreSQL queries use the
+//! connected BSim database's signature settings, weights and LSH index.
 //!
 //! # What a match says
 //!
@@ -13,7 +14,16 @@
 //! significance are reported so the evidence travels with the answer.
 
 mod corpus_io;
+#[cfg(feature = "bsim-network")]
+mod postgres;
+#[cfg(feature = "bsim-network")]
+mod push;
 mod reference;
+#[cfg(feature = "bsim-network")]
+mod server_client;
+
+#[cfg(not(feature = "bsim-network"))]
+const NETWORK_UNAVAILABLE: &str = "remote BSim requires a build with --features bsim-network";
 
 struct TerminalText<'a>(&'a str);
 
@@ -45,6 +55,13 @@ pub fn run(argv: &[String]) -> i32 {
         "build" => corpus_io::cmd_build(&argv[1..]),
         "query" => corpus_io::cmd_query(&argv[1..]),
         "compare" => reference::cmd_compare(&argv[1..]),
+        #[cfg(feature = "bsim-network")]
+        "push" => push::run(&argv[1..]),
+        #[cfg(not(feature = "bsim-network"))]
+        "push" => {
+            eprintln!("kuna bsim push: {NETWORK_UNAVAILABLE}");
+            2
+        }
         "info" => corpus_io::cmd_info(&argv[1..]),
         "-h" | "--help" | "help" => {
             usage();
@@ -78,10 +95,26 @@ fn usage() {
          Local build and query use bundled weights by default. Overrides, in\n\
          order: --weights, KUNA_BSIM_WEIGHTS, then matching XML beside the corpus.\n\
          A capped or incomplete build can be retried with a higher total cap or no cap.\n\
-         Query --json emits {{binary, corpus, function, features, min_similarity,\n\
+         Local query --json emits {{binary, corpus, function, features, min_similarity,\n\
          profile, settings, considered, truncated, matches, reason}}.\n\
          Compare emits {{binary, source, match, reference, diff}}.\n\
          Info emits {{corpus, settings, profile, executables, functions}}."
+    );
+    #[cfg(feature = "bsim-network")]
+    eprintln!(
+        "\nRemote BSim:\n\
+         \x20  kuna bsim query <binary> (--postgres | --server URL [--profile PROFILE])\n\
+         \x20                  (--address A | --name N) [--min-similarity S] [--max-matches N] [--json]\n\
+         \x20  kuna bsim compare <binary> (--address A | --name N)\n\
+         \x20                    --match-id ID (--reference BIN | --server URL) [--json]\n\
+         \x20  kuna bsim push <binary> --server URL (--address A | --name N)\n\
+         \x20                 [--rename NAME] [--profile PROFILE] [--json]\n\
+         PostgreSQL reads KUNA_BSIM_POSTGRES and uses the remote index and weights.\n\
+         A PostgreSQL match ID needs a local --reference; --server fetches the\n\
+         exact reference binary. Push uses KUNA_BSIM_SERVER_WRITE_TOKEN.\n\
+         Remote query --json emits {{binary, backend, function, features, min_similarity,\n\
+         truncated, matches, reason}}. Push emits {{match_id, profile, sha256,\n\
+         address, name, outcome}}."
     );
 }
 
