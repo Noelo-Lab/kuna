@@ -85,5 +85,5 @@ c366662e0f1f8400000000000f1f400031c04885ff0f95c0c30f1f8000000000b801000000c3662e
 ^      \}
 ^      v2 = \*a0;</stringmatch>
 <stringmatch name="LATCHJOIN #4: dedupitetail on prints visit and count as a while loop inside a do loop (pass 2)" min="2" max="2">^  do \{
-^    while \(\*\(int2 \*\)&amp;a0\[1\] == a1\) \{</stringmatch>
+^    while \(\*\(int2 \*\)&amp;a0\[1\] [!=]= a1\) \{</stringmatch>
 </decompilertest>

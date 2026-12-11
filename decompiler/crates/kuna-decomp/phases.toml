@@ -3562,6 +3562,25 @@ tier = "transform"
 symptoms = "if (!c) return 0; f(); return 0; where the source has if (c) f(); return 0;|a duplicated constant return right after a one-statement body|// return-dupe on a function whose only split is a short if before its return"
 
 [[settable]]
+option = "exitjoin"
+values = "off|keep|on"
+default = "on"
+destructive = false
+phase = "P8"
+subphase = "goto-quality"
+strength = "HARD"
+rewind = "P8"
+issue = "kuna-exitjoin"
+summary = "Give a loop whose exits all end the function one return block for them, so the loop keeps an exit of its own and prints with its condition or a `break`. When an exit reaches a return block of its own -- one gcc emitted itself (it copies a small epilogue per path at -O2, and returns from a null test before the prologue) or one `returndup`, `earlyreturn`, `switchreturn` or the `returndup auto` return shapes split off -- the structurer folds that private return into the loop as `if (c) return;`, the loop prints as `while( true )`, and a rotated loop's guard no longer meets its exit, so `looptest` cannot drop it. A loop here is a strongly connected component of the block graph whose every out-edge reaches a block with no successor; its guards are the two-way blocks outside every loop whose other arm runs into it, through blocks of one entry and one exit that neither call nor store, at a block that does not itself return what the guard returns; a test in front of a call or a store is the source's own early return. `keep` leaves the in-edges of a shared return block that leave one such loop or enter its guard, at least two of them returning the same value, on that block when the return duplicators split it (p8_structure/kuna_exitjoin.rs `kept_preds`). `on` also joins, once per function before the return duplicators run, the return blocks one loop's exits and guards reach when they hold the same RETURN over the same values, after only COPYs into the same storage, and share no predecessor: the edges of one move to the other, and a COPY whose input differs (heritage's `glob = glob` copies of a global the paths last wrote differently) reads a MULTIEQUAL of the two inputs. Every path still returns the same values with the same effects. Recorded unoptimized returns (`returndup auto`) are left alone. `off` splits as before."
+use_when = "On by default. Turn it off when a loop's `return` statements are the source's own and the joined form prints a `break` or a loop condition the source did not write; `keep` stops the return duplicators from splitting a loop's exits apart but joins nothing gcc emitted twice."
+example = "option exitjoin keep"
+source_decompiler = "kuna"
+inspiration = "e2fsprogs safe_print at gcc -O2: `while (len--) { ... }` printed as `if (!len) return; while( true ) { ...; if (cp == end) return; }` because returndup split the one epilogue the guard and both latch exits share; base-passwd process_changed_groups, whose null test returns before the prologue"
+change_kind = "structure-recovery"
+tier = "transform"
+symptoms = "while( true ) loop that ends in if (c) return; where the source loop has a condition|if (!n) return; in front of a while( true ) loop that returns on the same test|a loop's break printed as return when the code after the loop is only the return|// return-dupe on a function whose loop prints as while( true )"
+
+[[settable]]
 option = "guardfold"
 values = "on|off"
 default = "on"

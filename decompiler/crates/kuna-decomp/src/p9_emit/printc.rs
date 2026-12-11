@@ -714,6 +714,8 @@ pub fn warning_slug(text: &str) -> String {
         xn("outlined")
     } else if body.starts_with("returndup:") {
         xn("return-dupe")
+    } else if body.starts_with("exitjoin:") {
+        xn("exit-joined")
     } else if body.starts_with("earlyreturn:") {
         xn("early-return")
     } else if body.starts_with("switchreturn:") {

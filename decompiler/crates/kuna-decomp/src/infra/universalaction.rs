@@ -722,6 +722,9 @@ pub fn universal_sched(
             // `rep movs`, `rep stos` and `repz cmpsb`, collapsed into a copy,
             // fill or compare builtin by removing the edge into the body.
             act!(Box::new(crate::kuna_repstring::ActionRepString::new("returnsplit"))),
+            // (kuna) exitjoin (option `exitjoin`): join the identical return
+            // blocks a loop's exits reach, once, before the return duplicators.
+            act!(crate::p8_structure::kuna_exitjoin::ActionExitJoin::boxed("returnsplit")),
             act!(ActionReturnSplit::boxed("returnsplit")),
             // (kuna) angr SAILR gotoless `ReturnDuplicatorHigh` (option `returndup`,
             // default-OFF).  Runs right after ActionReturnSplit (the goto-driven
