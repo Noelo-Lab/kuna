@@ -11859,13 +11859,12 @@ caller keeps whole (chapter 03 *calloverlap*), as ucrtbase `sinf` keeps the
 `double` of its argument-reduction helper `sub_18002b140` before reading it
 back with `movsd %xmm0,%xmm2`. Filed, the helper was withdrawn to `void`
 although its body computes and returns the `double`.
-Nor does a read of an x86-64 ELF import's result that only the
-import case of `calloverlap`'s output guard connects
-(`Funcdata::kuna_import_float_read`, chapter 03): without that case the read
-was unassigned and filed nothing, and the stub's float is what its callers
-read in `xmm0`, so SQLite's `ieee754func_to_blob`, which byte-swaps the bits
-of `sqlite3_value_double`'s result, no longer turns the stub `void` for every
-other caller. Each of these filed a function whose redo printed the same float
+Nor does a read that `calloverlap`'s output guard connects for an x86-64
+ELF import whose PLT stub `decompile-all` already gave a return
+(`Funcdata::kuna_import_float_read`, chapter 03): the stub's float is what its
+callers read in `xmm0`, so SQLite's `ieee754func_to_blob`, which byte-swaps
+the bits of `sqlite3_value_double`'s result, does not turn the stub `void` for
+every other caller. Each of these filed a function whose redo printed the same float
 again. On AArch64 glibc libm, 19 such redos, one of them the 1-second
 `__kernel_standard`, made `decompile-all` 10 to 17% slower once doubles stopped
 returning `q0` (`kuna_zerofillreturn.rs`).

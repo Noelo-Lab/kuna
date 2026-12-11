@@ -200,14 +200,13 @@ pub(crate) fn auto_float_output(
         && !crate::p4_calls::kuna_calleepreserves::callee_preserves_range(fd, fc, &slot, slot_size)
 }
 
-/// Whether only the ELF import clause of [`auto_float_output`] gives the call
-/// `fc` the output guard: the callee is an import whose PLT stub
-/// `decompile-all` already recovered or states a returned value for. The stub
-/// is one jump through the GOT, and the value it gained is the one its callers
-/// read, so a caller that moves `xmm0` whole would otherwise keep the read
-/// unassigned. Such a read connects the result but is not filed as a reader
-/// that refuses the stub's float (`voidret`): `memcpy` of a `double` into an
-/// integer moves the bits out of `xmm0`, and the read was unassigned before.
+/// Whether the callee of `fc` is an ELF import whose PLT stub `decompile-all`
+/// already recovered or states a returned value for, in the slot
+/// [`auto_float_output`] guards. The stub is one jump through the GOT, and the
+/// value it gained is the one its callers read. Such a read connects the
+/// result but is not filed as a reader that refuses the stub's float
+/// (`voidret`): `memcpy` of a `double` into an integer moves the bits out of
+/// `xmm0`, and the read was unassigned before.
 pub(crate) fn import_float_output(
     fd: &crate::funcdata::Funcdata,
     fc: &crate::fspec::FuncCallSpecs,

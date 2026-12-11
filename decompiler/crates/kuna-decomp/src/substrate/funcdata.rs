@@ -793,8 +793,8 @@ pub struct Funcdata {
     /// (kuna `importtestedarg`) Each value a finalized call was offered in a
     /// trial slot, with that call, whether or not the call kept it.
     kuna_offered_args: crate::kuna_fasthash::FxHashMap<VarnodeId, Vec<OpId>>,
-    /// (kuna `calloverlap`) The calls to an ELF import whose float result only
-    /// the import clause of the output guard connected.
+    /// (kuna `calloverlap`) The calls to an ELF import whose stub already
+    /// returns a value and whose float result the output guard connected.
     kuna_import_float_reads: Vec<OpId>,
     /// (kuna `passthrough`) Is this function itself variadic -- does its entry
     /// block read the return register, which carries no argument, before it
@@ -2304,16 +2304,16 @@ impl Funcdata {
         self.kuna_offered_args.get(&vn).is_some_and(|ops| ops.iter().any(|&o| o != op))
     }
 
-    /// (kuna `calloverlap`) Record that only the import clause of the output
-    /// guard connected the float result of call `op`.
+    /// (kuna `calloverlap`) Record that the output guard connected the float
+    /// result of call `op` to an import whose stub already returns a value.
     pub fn kuna_note_import_float_read(&mut self, op: OpId) {
         if !self.kuna_import_float_reads.contains(&op) {
             self.kuna_import_float_reads.push(op);
         }
     }
 
-    /// (kuna `calloverlap`) Did only the import clause of the output guard
-    /// connect the float result of call `op`?
+    /// (kuna `calloverlap`) Did the output guard connect the float result of
+    /// call `op` to an import whose stub already returns a value?
     pub fn kuna_import_float_read(&self, op: OpId) -> bool {
         self.kuna_import_float_reads.contains(&op)
     }

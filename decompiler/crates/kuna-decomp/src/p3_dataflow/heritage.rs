@@ -2111,7 +2111,7 @@ impl Heritage {
                             || overlap_level >= super::kuna_calloverlap::LEVEL_FULL)
                             .then(|| super::kuna_calloverlap::float_lane_output(fd, fc, &trans_addr, size))
                             .flatten();
-                        // Only the import clause of `auto_float_output` would guard it.
+                        // An import whose stub already returns a value (`import_float_output`).
                         let by_import = lane.is_none()
                             && overlap_level == super::kuna_calloverlap::LEVEL_AUTO
                             && !super::kuna_calloverlap::auto_register(fd.get_arch().manage(), fc.proto(), &trans_addr, size, true)
