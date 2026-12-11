@@ -2464,7 +2464,21 @@ mod tests {
         // and kuna-switchcount / a `cmp $4; jae` jump table is read as four cases
         // and kuna-regionite-falseclause / a false-edge if-then prints one guard with option regionfalseclause off and on
         // and kuna-gscookie / the x86 /GS cookie check takes only the cookie
-        assert_eq!(count, 1094, "corpus file count drifted");
+        // and kuna-loopcontinue-head / -O0 continues into a while test stay apart with loopcontinue auto
+        // and kuna-valuechain / a size or count in && / || keeps its zero comparison (truthycond valuechain)
+        // and kuna-loopexittail / the exit tests that end an unoptimized do loop print as its condition (option loopexitcond tail)
+        // and kuna-looptest-wrapend / a wrapped end index &p[(ulong)(n - 1) + 1] lets the loop guard go
+        // and kuna-looptest-locator / a __ctype_b_loc() call before a loop lets the loop guard go
+        // and kuna-latchthread / a latch test the compiler jumped past is put back
+        // and kuna-boolrettree-thumb / an optimized tail of guards returning 0/1 returns one && expression
+        // and kuna-tailform-claimed / a tail holding a dropped loop guard is rewritten like any other
+        // and kuna-looptest-split / a loop guard folded into a short-circuit condition drops
+        // and kuna-exitjoin / a loop's exits keep one return block, so the loop prints its test
+        // and kuna-iteexpr-samevar / computed-arm if/else assigning one variable in two registers prints as ?:
+        // and kuna-stdiomacro / glibc's inlined putc_unlocked and getc_unlocked fast paths print as the call
+        // and kuna-errtail / a cross-jumped error tail splits back into one per guard (option errtail)
+        // and kuna-armtail / a nested block's last constant guard wraps the statements after it (option armtail)
+        assert_eq!(count, 1109, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

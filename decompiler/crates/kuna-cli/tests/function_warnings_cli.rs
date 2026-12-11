@@ -254,7 +254,7 @@ fn both_warning_styles_report_the_same_warnings() {
 
     let stripped = common::fixture("pe_imports_stripped.exe");
     let doc = document(&["decompile", &stripped, "0x140001b30", "--json"]);
-    let message = "returndup: duplicated 5 shared bare-epilogue return(s) for early-return recovery in sub_140001b30";
+    let message = "returndup: duplicated 4 shared bare-epilogue return(s) for early-return recovery in sub_140001b30";
     assert_eq!(
         placed(&doc["functions"][0])[0],
         json!({"kind": "return-dupe", "message": message, "line": 1, "address": 0x140001b30u64})

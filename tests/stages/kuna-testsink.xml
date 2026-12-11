@@ -1,0 +1,79 @@
+<decompilertest>
+<!-- P8 structuring, option testsink (default on). gcc 11 -O2 -fno-inline,
+     x86-64; functions of decompiler/crates/kuna-analysis/tests/fixtures/testsink.c
+     (nest is assembly):
+
+       struct node *reverse(struct node *p)
+       { struct node *prev = 0; while (p) { n = p->next; p->next = prev; prev = p; p = n; } return prev; }
+       int sumlist(struct node *p)   { ... for (;;) { s += v * 3; sink(s, v); p = p->next; if (!p) break; v = p->val; } ... }
+       long lastnode(struct node *p) { ... while (p->val >= 0) { sink(p->val, 0); prev = p; p = p->next; if (!p) break; } ... }
+       int nest(const int *d, int n) { ... for (i = 0;; i++) { ...; if (i == n) break; for (k = 0; k < 3; k++) { ... } } }
+
+     reverse's latch holds only the copy `prev = p` the merge put back on its
+     back edge; by default it runs ahead of the test, the loop becomes a do-while
+     and looptest prints it top-tested without its guard. Under testsink off it
+     prints while( true ) with the copy after the break. sumlist's latch loads
+     the next node's value, which may not run on the exit path; lastnode's
+     header also exits the loop, a top-tested while; nest's outer step follows
+     the inner loop's bottom test, whose other edge is the inner back edge: all
+     three keep their latch under both values. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1350" readonly="true">31c031c98b148f85d2790383c00139f1742041b8000000004585c0750383c00183c0024183c0014183f80375eb83c101ebd2c366662e0f1f8400000000006690f30f1efa486305152d000083f83f7f1e8d5001488d0d162d00008915002d00004869d7e80300004801f2488914c14863055b2c00004839f87406c30f1f440000488d05692c0000488905ca2c0000c390f30f1efa8b05b62c00008907488b05b52c0000c366662e0f1f84000000000090f30f1efa534883ec1064488b042528000000488944240831c048833d872c0000007456488d7c2404e8b3ffffff8b542404488905702c000085d27e2131dbeb07488b05612c0000488b34d84889df4883c301e839ffffff395c24047fe38b054d2c0000488b54240864482b142528000000750d4883c4105bc3b8ffffffffebe3e8dbfbffff66662e0f1f840000000000f30f1efa4889f84885ff741531c9eb034889d0488b104889084889c14885d275efc366662e0f1f8400000000000f1f00f30f1efa41544531e4534889fb4883ec080f1f80000000004889d8488b1b486378084101fc4963f4e8a3feffff4885db75e64883c4084489e05b415cc30f1f00f30f1efa41544531e4534889fb4883ec0848637708eb0d660f1f840000000000486373088d04764101c44963fce85efeffff488b1b4885db75e64883c4084489e05b415cc366662e0f1f840000000000f30f1efa534889fa4889fbeb180f1f0031f6e829feffff488b034889da4885c0740b4889c348637b0885ff79e3486342085bc366662e0f1f8400000000006690</bytechunk>
+<bytechunk space="ram" offset="0x4000">0000000000000000084000000000000000000000000000000000000000000000ffffffff0000000000000000000000000000000000000000000000000000000007000000000000000600000000000000050000000000000004000000000000000300000000000000020000000000000001000000000000000000000000000000</bytechunk>
+<bytechunk space="ram" offset="0x4080">000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
+<symbol space="ram" offset="0x14c0" name="drain"/>
+<symbol space="ram" offset="0x13e0" name="fetch"/>
+<symbol space="ram" offset="0x1550" name="lastnode"/>
+<symbol space="ram" offset="0x1350" name="nest"/>
+<symbol space="ram" offset="0x40b0" name="norder"/>
+<symbol space="ram" offset="0x40a0" name="ntab"/>
+<symbol space="ram" offset="0x40c0" name="order"/>
+<symbol space="ram" offset="0x1490" name="reverse"/>
+<symbol space="ram" offset="0x1390" name="sink"/>
+<symbol space="ram" offset="0x4040" name="spare"/>
+<symbol space="ram" offset="0x1500" name="sumlist"/>
+<symbol space="ram" offset="0x4020" name="swap_at"/>
+<symbol space="ram" offset="0x40a8" name="table"/>
+<symbol space="ram" offset="0x1400" name="walk"/>
+</binaryimage>
+<script>
+<com>parse line struct node { struct node *next; int val; };</com>
+<com>parse line extern void sink(long i, long v);</com>
+<com>parse line extern struct node *reverse(struct node *p);</com>
+<com>parse line extern int sumlist(struct node *p);</com>
+<com>parse line extern long lastnode(struct node *p);</com>
+<com>parse line extern int nest(int *d, int n);</com>
+<com>lo fu reverse</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu sumlist</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu lastnode</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu nest</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option testsink off</com>
+<com>lo fu reverse</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu sumlist</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu lastnode</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu nest</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="TESTSINK #1: the back-edge copy runs ahead of the test and the loop prints top-tested by default" min="1" max="1">^  while \(v1\) \{$</stringmatch>
+<stringmatch name="TESTSINK #2: off keeps the copy behind the break" min="1" max="1">^      if \(!v1\) break;$</stringmatch>
+<stringmatch name="TESTSINK #3: a latch that loads the next node keeps its if-break under both values" min="2" max="2">^    if \(!p\) break;$</stringmatch>
+<stringmatch name="TESTSINK #4: a loop whose header exits keeps its for under both values" min="2" max="2">^  for \(v1 = p; 0 &lt;= v1-&gt;val; v1 = v1-&gt;next\) \{$</stringmatch>
+<stringmatch name="TESTSINK #5: the outer step stays outside the inner loop under both values" min="2" max="2">^    v2 \+= 1;$</stringmatch>
+<stringmatch name="TESTSINK #6: while( true ) prints in reverse, sumlist and nest under off, in sumlist and nest by default" min="5" max="5">^ *while\( true \) \{$</stringmatch>
+</decompilertest>
