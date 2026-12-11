@@ -37,6 +37,15 @@
 //! arguments that the solver's guessed ones keep, where a stored stack pointer
 //! (GCC SjLj) or a double's 8-byte slot sits on the outgoing arguments.
 //!
+//! MSVC's `/GS` cookie check (`cmp ecx,[cookie]`, `jne` over a plain `ret`
+//! to `jmp __report_gsfailure`) takes the cookie in ECX and nothing on the
+//! stack. The report it jumps to captures the caller's context for a crash
+//! dump and never returns, so the jump ends the path: walked, the report's
+//! unread Win32 calls and its record of the caller's stack pointer would leave
+//! the check's argument extent unstated ([`cookie_check_report`]). The check
+//! is found through the incremental linker's `jmp` stubs, and its jump counts
+//! only when it reaches a CRT's report ([`is_gs_report`]).
+//!
 //! The CRT helpers that move their caller's stack (`_chkstk`/`_alloca_probe`,
 //! `__SEH_prolog4`/`__SEH_epilog4`, `__EH_prolog3`/`__EH_epilog3`) return with
 //! the stack pointer somewhere else, by their own arithmetic or by loading it
@@ -654,6 +663,99 @@ fn declared_import_pop(arch: &Architecture, slot: &Address) -> Option<int4> {
     }
     fp.resolve_extra_pop();
     Some(fp.get_extra_pop()).filter(|&ep| ep != EXTRAPOP_UNKNOWN)
+}
+
+/// The `N` image bytes at `at`, the read window left as it was.
+fn image_bytes<const N: usize>(arch: &Architecture, at: &Address) -> Option<[u8; N]> {
+    let mut b = [0u8; N];
+    let loader = arch.translate().loader_rc();
+    let mut image = loader.try_borrow_mut().ok()?;
+    let saved = image.read_window();
+    let read = image.load_fill(&mut b, at);
+    if let Some(window) = saved {
+        image.restore_read_window(window);
+    }
+    read.ok()?;
+    Some(b)
+}
+
+/// The first `N` bytes at `at`, or where up to two `jmp rel32` (`E9`) from
+/// it lead: the stubs an incremental (`/INCREMENTAL`) link puts in front of
+/// every function. One read when `at` is no stub.
+fn past_link_stubs<const N: usize>(arch: &Architecture, at: &Address) -> Option<(Address, [u8; N])> {
+    let mut at = at.clone();
+    let mut b: [u8; N] = image_bytes(arch, &at)?;
+    for _ in 0..2 {
+        if b[0] != 0xe9 {
+            break;
+        }
+        let rel = i32::from_le_bytes([b[1], b[2], b[3], b[4]]);
+        at = Address::new(at.get_space()?.clone(), at.get_offset().wrapping_add(5).wrapping_add(rel as i64 as uintb) & 0xffff_ffff);
+        b = image_bytes(arch, &at)?;
+    }
+    Some((at, b))
+}
+
+/// Where the x86 `/GS` cookie check at `entry` goes when the cookie does not
+/// match: `cmp ecx,[cookie]`, a `jne` over a plain `ret` and a `jmp` to
+/// `__report_gsfailure`, each with the `bnd` (`F2`) or `rep` (`F3`) prefix
+/// MSVC's CRTs may emit, reached directly or through incremental-link stubs.
+/// MSVC declares that report `__declspec(noreturn)` with no stack parameter
+/// on x86, and the jump counts only when its target is one ([`is_gs_report`]).
+fn cookie_check_report(arch: &Architecture, entry: &Address) -> Option<uintb> {
+    let (check, b) = past_link_stubs::<17>(arch, entry)?;
+    if b[..2] != [0x3b, 0x0d] {
+        return None;
+    }
+    let mut i = 6 + usize::from(b[6] == 0xf2);
+    if b[i] != 0x75 {
+        return None;
+    }
+    let skip = usize::from(b[i + 1]);
+    i += 2;
+    let ret = i;
+    i += usize::from(matches!(b[i], 0xf2 | 0xf3));
+    if b[i] != 0xc3 || i + 1 - ret != skip {
+        return None;
+    }
+    i += 1;
+    i += usize::from(b[i] == 0xf2);
+    if b[i] != 0xe9 {
+        return None;
+    }
+    let rel = i32::from_le_bytes([b[i + 1], b[i + 2], b[i + 3], b[i + 4]]);
+    let report = check.get_offset().wrapping_add((i + 5) as uintb).wrapping_add(rel as i64 as uintb) & 0xffff_ffff;
+    is_gs_report(arch, &Address::new(check.get_space()?.clone(), report)).then_some(report)
+}
+
+/// Is `at`, past its incremental-link stubs, MSVC's `__report_gsfailure`: by
+/// name, or by the opening of a CRT's? VS2005 and later reserve an exception
+/// record and a CONTEXT (`sub esp,0x324` or `0x328`, after either encoding of
+/// `mov ebp,esp`), VS2002 and VS2003 call `__security_error_handler(1, 0)`
+/// under an SEH frame, and a fast-fail CRT opens with `__fastfail(2)` (`int
+/// 0x29`).
+fn is_gs_report(arch: &Architecture, at: &Address) -> bool {
+    const OPENINGS: [&str; 10] = [
+        "55 8b ec 81 ec 24 03 00 00",
+        "55 8b ec 81 ec 28 03 00 00",
+        "55 89 e5 81 ec 24 03 00 00",
+        "55 89 e5 81 ec 28 03 00 00",
+        "8b ff 55 8b ec 81 ec 24 03 00 00",
+        "8b ff 55 8b ec 81 ec 28 03 00 00",
+        "6a 08 68 ?? ?? ?? ?? e8 ?? ?? ?? ?? 83 65 fc 00 6a 00 6a 01 e8",
+        "55 8b ec 6a ff 68 ?? ?? ?? ?? 68 ?? ?? ?? ?? 64 a1 00 00 00 00 50 64 89 25 00 00 00 00 \
+         83 ec 08 53 56 57 89 65 e8 c7 45 fc 00 00 00 00 6a 00 6a 01 e8",
+        "6a 02 59 cd 29",
+        "b9 02 00 00 00 cd 29",
+    ];
+    let Some((at, b)) = past_link_stubs::<52>(arch, at) else { return false };
+    if arch.symboltab.function_display_name_across_scopes(&at).is_some_and(|n| n.trim_start_matches('_') == "report_gsfailure") {
+        return true;
+    }
+    OPENINGS.iter().any(|shape| {
+        let mut bytes = b.iter();
+        shape.split_whitespace().all(|t| bytes.next().is_some_and(|&x| t == "??" || u8::from_str_radix(t, 16) == Ok(x)))
+    })
 }
 
 /// The instruction at `at`, decoded once for every walk that reaches it. On a
@@ -1363,6 +1465,7 @@ fn replays(arch: &Architecture, entry: &Address, trace: &Trace) -> bool {
 fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) -> Option<(Summary, u8, bool)> {
     let space: Rc<AddrSpace> = entry.get_space()?.clone();
     let regs = registers(arch)?;
+    let report = cookie_check_report(arch, entry);
     let mut seen: HashMap<uintb, State> = HashMap::default();
     let mut work: Vec<(uintb, State)> = vec![(entry.get_offset(), State::at_entry())];
     let (mut unknown, mut unbalanced, mut incomplete, mut unplaced) = (false, false, false, false);
@@ -1520,7 +1623,7 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
             }
             work.push((next, s.state));
         }
-        work.extend(s.targets.iter().map(|&t| (t, s.state)));
+        work.extend(s.targets.iter().filter(|&&t| Some(t) != report).map(|&t| (t, s.state)));
     }
     let arg_bytes = (!incomplete && !unplaced).then(|| (((arg_end + 3) & !3) - 4) as u32);
     let own_pop = ret_pops.filter(|_| !incomplete && !mixed && !strayed);

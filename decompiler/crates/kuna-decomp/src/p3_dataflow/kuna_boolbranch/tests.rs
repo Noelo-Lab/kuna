@@ -208,10 +208,11 @@ fn branch_on_nan_is_recognized_through_a_negation() {
 }
 
 #[test]
-fn parses_fold_keep_and_return() {
-    let flags = |v: &str| parse_bool_branch(v).map(|(keep, ret, _)| (keep, ret)).unwrap();
-    assert_eq!(flags("return"), (true, true));
-    assert_eq!(flags("keep"), (true, false));
-    assert_eq!(flags("fold"), (false, false));
+fn parses_fold_keep_return_and_tree() {
+    let flags = |v: &str| parse_bool_branch(v).map(|(keep, ret, tree, _)| (keep, ret, tree)).unwrap();
+    assert_eq!(flags("tree"), (true, true, true));
+    assert_eq!(flags("return"), (true, true, false));
+    assert_eq!(flags("keep"), (true, false, false));
+    assert_eq!(flags("fold"), (false, false, false));
     assert!(parse_bool_branch("on").is_err());
 }

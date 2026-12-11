@@ -47,6 +47,8 @@ f8040fbec0034704c30fb647088d5001
 <symbol space="ram" offset="0x100469" name="increment"/>
 </binaryimage>
 <script>
+  <!-- kuna: iteexpr default-on prints a computed-arm if/else as a select; this upstream test pins the if/else -->
+  <com>option iteexpr off</com>
   <!-- kuna: returndup auto re-spells the returns of optimized functions; this test pins the structured form -->
   <com>option returndup record</com>
   <!-- kuna: truthycond default-on (DIV-36); this upstream test pins the explicit != 0 / == 0 comparison rendering -->

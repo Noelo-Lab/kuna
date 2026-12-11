@@ -19,7 +19,7 @@
 //! pass [`decide`] takes only the callees that read a custom register, drops a
 //! stack-moving CRT helper (`_chkstk`/`__SEH_prolog`) and a callee that also
 //! reads ECX or EDX, and decodes just those callees' callers to see whether
-//! every site sets every register the callee reads. [`Decision::install`] primes
+//! every site sets every register the callee reads. [`install`] primes
 //! the per-callee models the engine applies
 //! ([`Architecture::kuna_custom_reg_callers`]).
 
@@ -28,11 +28,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use kuna_analysis::loader::macho_fat::SlicePref;
 use kuna_base::address::Address;
 use kuna_console::engine::ConsoleProgram;
-use kuna_decomp::kuna_calleereginputs::CUSTOM;
+use kuna_decomp::kuna_calleereginputs::{CUSTOM, USERCALL};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
 use kuna_sleigh::translate::PcodeEmit;
 use object::{Object, ObjectSection};
+
+use kuna_console::engine::FunctionEntry;
 
 use crate::callgraph::CallGraph;
 use crate::image::image_bytes;
@@ -47,15 +49,33 @@ pub(crate) struct CustomRegPlan {
     sites: BTreeMap<u64, Vec<(u64, u64)>>,
     /// Every inventory function as `(entry, extent)`, ascending by entry.
     entries: Vec<(u64, u64)>,
+    /// (`usercall`) EAX, ECX and EDX are decided too: the value is `usercall`
+    /// and the image is not a Delphi or C++Builder one.
+    usercall: bool,
+    /// (a selection, [`decompile_selection`]) The functions the run decompiled,
+    /// whose own reads are known; `None` on a whole-binary run, which has them
+    /// all.
+    known: Option<BTreeSet<u64>>,
 }
 
 impl CustomRegPlan {
     pub(crate) fn empty() -> Self {
-        CustomRegPlan { sites: BTreeMap::new(), entries: Vec::new() }
+        CustomRegPlan { sites: BTreeMap::new(), entries: Vec::new(), usercall: false, known: None }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         self.sites.is_empty()
+    }
+
+    pub(crate) fn usercall(&self) -> bool {
+        self.usercall
+    }
+
+    /// (a selection) Decide only among `known`, the functions the run
+    /// decompiles: a call to any other may change every custom register.
+    pub(crate) fn limit_to(&mut self, known: BTreeSet<u64>) {
+        self.sites.retain(|callee, _| known.contains(callee));
+        self.known = Some(known);
     }
 }
 
@@ -68,6 +88,11 @@ pub(crate) struct Decision {
     /// own block, the nearest evidence there is: their groups are admitted to
     /// the redo budget first.
     near: BTreeSet<u64>,
+    /// (`usercall`) The callees `custom` alone would decide, whatever key
+    /// `usercall` gives them: admitted ahead of the rest, in `custom`'s order,
+    /// so `usercall` never spends the budget `custom`'s decisions need. Their
+    /// `near` is the one `custom` computes.
+    first: BTreeSet<u64>,
 }
 
 impl Decision {
@@ -78,35 +103,40 @@ impl Decision {
     /// Each decided callee with the functions whose output the decision changes
     /// (itself and every function that calls it), and whether every site writes
     /// its registers in the call's own block.
-    pub(crate) fn groups(&self) -> impl Iterator<Item = (u64, BTreeSet<u64>, bool)> + '_ {
+    pub(crate) fn groups(&self) -> impl Iterator<Item = (u64, BTreeSet<u64>, bool, bool)> + '_ {
         self.keys.keys().map(|&callee| {
             let mut members = self.callers.get(&callee).cloned().unwrap_or_default();
             members.insert(callee);
-            (callee, members, self.near.contains(&callee))
+            (callee, members, self.near.contains(&callee), self.first.contains(&callee))
         })
     }
 
-    /// Build the synthesized model of each key the `kept` callees take and prime
-    /// both maps on the architecture; a callee left out states nothing, on either
-    /// side.
-    pub(crate) fn install(&self, prog: &mut ConsoleProgram, kept: &BTreeSet<u64>) {
-        use kuna_decomp::kuna_calleereginputs::key_registers;
-        let mut models: BTreeMap<u16, std::rc::Rc<kuna_decomp::fspec::ProtoModel>> = BTreeMap::new();
-        let mut map: BTreeMap<u64, u16> = BTreeMap::new();
-        for (&callee, &key) in self.keys.iter().filter(|(c, _)| kept.contains(c)) {
-            if let std::collections::btree_map::Entry::Vacant(slot) = models.entry(key) {
-                let (regs, thisptr) = key_registers(key);
-                let Some(model) = prog.arch().kuna_build_reginput_model(&format!("__kuna_reg_{key:x}"), &regs, thisptr)
-                else {
-                    continue;
-                };
-                slot.insert(std::rc::Rc::new(model));
-            }
-            map.insert(callee, key);
-        }
-        prog.arch_mut().kuna_custom_reg_callers = std::rc::Rc::new(map.into_iter().collect());
-        prog.arch_mut().kuna_custom_reg_models = std::rc::Rc::new(models.into_iter().collect());
+    /// The input-register key the decision gives `callee`.
+    pub(crate) fn key(&self, callee: u64) -> Option<u16> {
+        self.keys.get(&callee).copied()
     }
+}
+
+/// Build the synthesized model of each key the decided callees take and prime
+/// both maps on the architecture; a callee left out states nothing, on either
+/// side.
+pub(crate) fn install(prog: &mut ConsoleProgram, keys: &BTreeMap<u64, u16>) {
+    use kuna_decomp::kuna_calleereginputs::key_registers;
+    let mut models: BTreeMap<u16, std::rc::Rc<kuna_decomp::fspec::ProtoModel>> = BTreeMap::new();
+    let mut map: BTreeMap<u64, u16> = BTreeMap::new();
+    for (&callee, &key) in keys {
+        if let std::collections::btree_map::Entry::Vacant(slot) = models.entry(key) {
+            let (regs, thisptr) = key_registers(key);
+            let Some(model) = prog.arch().kuna_build_reginput_model(&format!("__kuna_reg_{key:x}"), &regs, thisptr)
+            else {
+                continue;
+            };
+            slot.insert(std::rc::Rc::new(model));
+        }
+        map.insert(callee, key);
+    }
+    prog.arch_mut().kuna_custom_reg_callers = std::rc::Rc::new(map.into_iter().collect());
+    prog.arch_mut().kuna_custom_reg_models = std::rc::Rc::new(models.into_iter().collect());
 }
 
 #[derive(Default)]
@@ -118,14 +148,21 @@ impl PcodeEmit for Collect {
     }
 }
 
-/// The custom registers as `(register-space offset, size, mask-bit)`.
-fn custom_regs(prog: &ConsoleProgram) -> Vec<(u64, u32, u8)> {
+/// The custom registers as `(register-space offset, size, mask-bit)`, with
+/// EAX, ECX and EDX under `usercall`.
+fn custom_regs(prog: &ConsoleProgram, usercall: bool) -> Vec<(u64, u32, u8)> {
     let t = prog.arch().translate();
     CUSTOM
         .iter()
+        .chain(USERCALL.iter().filter(|_| usercall))
         .filter_map(|&(name, bit)| t.get_register_data(name).ok().map(|v| (v.offset, v.size, bit)))
         .collect()
 }
+
+/// (`usercall`) The bits of [`USERCALL`].
+const USERCALL_MASK: u8 = (1 << 4) | (1 << 5) | (1 << 6);
+/// (`usercall`) EAX's bit: a call's result writes it.
+const EAX_BIT: u8 = 1 << 4;
 
 /// List every eligible callee's direct call sites off the call graph. Decodes
 /// nothing; empty unless the `custom` extension is on for a 32-bit Windows image.
@@ -135,7 +172,8 @@ pub(crate) fn analyze(prog: &ConsoleProgram, graph: &CallGraph, binary: &str, pr
     }
     let entries: Vec<(u64, u64)> = graph.entry_extents().to_vec();
     let entry_set: BTreeSet<u64> = entries.iter().map(|(e, _)| *e).collect();
-    let taken = address_taken(binary, pref, &entry_set);
+    let (taken, borland) = address_taken(binary, pref, &entry_set);
+    let usercall = kuna_decomp::kuna_calleereginputs::usercall_applies(prog.arch()) && !borland;
     let mut reach = 0u64;
     let mut sites = BTreeMap::new();
     for &(entry, extent) in &entries {
@@ -151,38 +189,123 @@ pub(crate) fn analyze(prog: &ConsoleProgram, graph: &CallGraph, binary: &str, pr
             _ => {}
         }
     }
-    CustomRegPlan { sites, entries }
+    CustomRegPlan { sites, entries, usercall, known: None }
 }
+
+/// (a selection) The most direct callees of the selected functions a
+/// selection run decompiles first to learn their own reads.
+const SELECTION_CALLEES_MAX: usize = 64;
+
+/// (kuna `calleereginputs custom`, `usercall`) Decide, on a run that decompiles
+/// only `targets` and has already decompiled them once, the custom registers
+/// the selected functions and their direct callees take, and install them;
+/// `true` when anything was decided. Each direct callee of a selected function
+/// that `plan` lists (at most [`SELECTION_CALLEES_MAX`]) is decompiled first,
+/// so its own reads are known; the caller half is the whole-binary one over
+/// every call site the call graph lists, except that a call to a function this
+/// run did not decompile may change every custom register, since whether it
+/// reads one is unknown. There is no redo budget; under `usercall` the run's
+/// functions are decompiled again under the first decision and decided once
+/// more ([`SELECTION_ROUNDS`]).
+pub(crate) fn decide_selection(prog: &mut ConsoleProgram, mut plan: CustomRegPlan, targets: &[FunctionEntry]) -> bool {
+    let selected: BTreeSet<u64> = targets.iter().map(|t| t.addr.get_offset()).collect();
+    let callees = selection_callees(&prog.arch().kuna_custom_reg_calls, &selected, |callee| {
+        plan.sites.contains_key(&callee)
+    });
+    let entries: Vec<FunctionEntry> = prog
+        .function_entries_canonical()
+        .into_iter()
+        .filter(|e| callees.contains(&e.addr.get_offset()))
+        .collect();
+    let _ = kuna_console::project::decompile_targets_with(prog, entries.clone(), &Default::default());
+    plan.limit_to(selected.union(&callees).copied().collect());
+    let mut keys: BTreeMap<u64, u16> = BTreeMap::new();
+    for round in 0..if plan.usercall { SELECTION_ROUNDS } else { 1 } {
+        if round > 0 {
+            // (`usercall`) A callee that hands its EAX, ECX or EDX on to one the
+            // last round decided reads it once decompiled under that decision.
+            let again: Vec<FunctionEntry> = targets.iter().cloned().chain(entries.iter().cloned()).collect();
+            let _ = kuna_console::project::decompile_targets_with(prog, again, &Default::default());
+        }
+        let decision = decide(prog, &plan);
+        let before = keys.len();
+        // A later round only adds callees, as the whole-binary run's does.
+        for (callee, key) in decision.keys {
+            keys.entry(callee).or_insert(key);
+        }
+        if keys.len() == before {
+            break;
+        }
+        install(prog, &keys);
+    }
+    !keys.is_empty()
+}
+
+/// (a selection) The direct callees of the `selected` functions their printed
+/// calls name (`calls`, per callee the `(caller, site)` pairs, in any order),
+/// that `listed` accepts and that are not selected themselves: the lowest
+/// [`SELECTION_CALLEES_MAX`] by address, so the choice, and every decision and
+/// call that follows from it, does not depend on the order `calls` comes in
+/// (the engine's map iterates in a per-process order).
+fn selection_callees<'a>(
+    calls: impl IntoIterator<Item = (&'a u64, &'a BTreeSet<(u64, u64)>)>,
+    selected: &BTreeSet<u64>,
+    listed: impl Fn(u64) -> bool,
+) -> BTreeSet<u64> {
+    let qualifying: BTreeSet<u64> = calls
+        .into_iter()
+        .filter(|&(&callee, sites)| {
+            !selected.contains(&callee) && listed(callee) && sites.iter().any(|(caller, _)| selected.contains(caller))
+        })
+        .map(|(&callee, _)| callee)
+        .collect();
+    qualifying.into_iter().take(SELECTION_CALLEES_MAX).collect()
+}
+
+/// (a selection, `usercall`) The decisions a selection makes: the second
+/// decides a callee that only hands a scratch register on to a decided one, as
+/// the whole-binary run's second round does.
+const SELECTION_ROUNDS: usize = 2;
 
 /// Join the callee half the first pass recorded with the caller half, decoding
 /// only the callers of callees that read a custom register.
 pub(crate) fn decide(prog: &ConsoleProgram, plan: &CustomRegPlan) -> Decision {
-    use kuna_decomp::kuna_calleereginputs::{ecx_edx_key, KEY_CUSTOM_SHIFT, READS_ECX_EDX};
-    let mut decision = Decision { keys: BTreeMap::new(), callers: BTreeMap::new(), near: BTreeSet::new() };
+    use kuna_decomp::kuna_calleereginputs::{
+        ecx_edx_key, mask_key, KEY_ECX, KEY_EDX, READS_ECX_EDX, SCRATCH_STACK_ARGUMENT,
+    };
+    let mut decision =
+        Decision { keys: BTreeMap::new(), callers: BTreeMap::new(), near: BTreeSet::new(), first: BTreeSet::new() };
     let (Some(code), Some(space)) = (
         prog.arch().manage().get_default_code_space().cloned(),
         prog.arch().manage().get_space_by_name("register").cloned(),
     ) else {
         return decision;
     };
-    let regs = custom_regs(prog);
+    let usercall = plan.usercall;
+    let tracked = if usercall { CUSTOM_MASK | USERCALL_MASK } else { CUSTOM_MASK };
+    let regs = custom_regs(prog, usercall);
     let kills = Kills {
         prog,
         code: code.clone(),
         regs: &regs,
-        reads: prog.arch().kuna_custom_reg_reads.iter().map(|(&e, &m)| (e, m & CUSTOM_MASK)).filter(|&(_, m)| m != 0).collect(),
+        reads: prog.arch().kuna_custom_reg_reads.iter().map(|(&e, &m)| (e, m & tracked)).filter(|&(_, m)| m != 0).collect(),
         seen: Default::default(),
+        result: if usercall { EAX_BIT } else { 0 },
+        known: plan.known.as_ref(),
     };
+    // `custom` leaves a callee that reads ECX or EDX alone; `usercall` decides
+    // those registers too.
     let mut reads: Vec<(u64, u8)> = prog
         .arch()
         .kuna_custom_reg_reads
         .iter()
-        .filter(|(e, m)| *m & READS_ECX_EDX == 0 && plan.sites.contains_key(e))
+        .filter(|(e, m)| (usercall || *m & READS_ECX_EDX == 0) && *m & tracked != 0 && plan.sites.contains_key(e))
         .map(|(&e, &m)| (e, m))
         .collect();
     reads.sort_unstable();
     let mut scanned: BTreeMap<u64, BTreeMap<u64, Written>> = BTreeMap::new();
-    for (entry, callee_mask) in reads {
+    for (entry, m) in reads {
+        let callee_mask = m & tracked;
         let sites = &plan.sites[&entry];
         let printed = prog.arch().kuna_custom_reg_calls.get(&entry);
         if printed.is_some_and(|calls| {
@@ -191,26 +314,68 @@ pub(crate) fn decide(prog: &ConsoleProgram, plan: &CustomRegPlan) -> Decision {
             continue;
         }
         let addr = Address::new(code.clone(), entry);
-        if kuna_decomp::kuna_calleepurge::moves_stack(prog.arch(), &addr) || ecx_edx_key(prog.arch(), &addr) != 0 {
+        if kuna_decomp::kuna_calleepurge::moves_stack(prog.arch(), &addr) {
             continue;
         }
+        let walk = ecx_edx_key(prog.arch(), &addr);
+        // What `custom` alone decides for this callee.
+        let custom_mask = if m & READS_ECX_EDX == 0 && walk == 0 { callee_mask & CUSTOM_MASK } else { 0 };
+        let mut user_mask = 0;
+        if usercall {
+            // A callee `on` already gives `__thiscall` or `__fastcall` keeps that
+            // model; one whose opening line also reads ECX or EDX carries them;
+            // an SEH helper (it reads or writes `fs:[0]`), and a callee that
+            // hands a scratch register's entry value to a call only as a stack
+            // argument, take nothing beyond what `custom` gives them.
+            let extent = plan.entries.binary_search_by_key(&entry, |(e, _)| *e).map_or(0, |i| plan.entries[i].1);
+            if kuna_decomp::kuna_calleereginputs::callee_register_model(prog.arch(), &addr).is_none()
+                && m & SCRATCH_STACK_ARGUMENT == 0
+                && !frame_helper(prog, &code, entry, extent)
+            {
+                user_mask = callee_mask;
+                if walk & KEY_ECX != 0 {
+                    user_mask |= 1 << 5;
+                }
+                if walk & KEY_EDX != 0 {
+                    user_mask |= 1 << 6;
+                }
+                if user_mask & USERCALL_MASK == 0 {
+                    user_mask = 0;
+                }
+            }
+        }
         let mut callers = BTreeSet::new();
-        let mut near = true;
-        let all_set = sites.iter().all(|&(site, owner)| {
-            callers.insert(owner);
-            let masks = scanned.entry(owner).or_insert_with(|| {
-                let extent = plan.entries.binary_search_by_key(&owner, |(e, _)| *e).map_or(0, |i| plan.entries[i].1);
-                scan_caller(prog, &code, space.get_index(), &regs, &kills, owner, extent)
+        // Whether every site sets `mask`, and every site sets it in the call's
+        // own block.
+        let mut sets = |mask: u8| -> (bool, bool) {
+            let mut near = true;
+            let all = sites.iter().all(|&(site, owner)| {
+                callers.insert(owner);
+                let masks = scanned.entry(owner).or_insert_with(|| {
+                    let extent =
+                        plan.entries.binary_search_by_key(&owner, |(e, _)| *e).map_or(0, |i| plan.entries[i].1);
+                    scan_caller(prog, &code, space.get_index(), &regs, &kills, owner, extent)
+                });
+                let Some(w) = masks.get(&site) else { return false };
+                near &= w.in_block & mask == mask;
+                w.every_path & mask == mask
             });
-            let Some(w) = masks.get(&site) else { return false };
-            near &= w.in_block & callee_mask == callee_mask;
-            w.every_path & callee_mask == callee_mask
-        });
-        if all_set {
+            (all, near)
+        };
+        let custom_ok = custom_mask != 0 && sets(custom_mask).0;
+        let (user_ok, user_near) = if user_mask != 0 { sets(user_mask) } else { (false, false) };
+        // `usercall` takes the wider key where every site sets it, else what
+        // `custom` takes: a failed EAX, ECX or EDX never costs a callee-saved one.
+        let callee_mask = if user_ok { user_mask } else { custom_mask };
+        if user_ok || custom_ok {
+            let near = if custom_ok { sets(custom_mask).1 } else { user_near };
+            if custom_ok {
+                decision.first.insert(entry);
+            }
             if near {
                 decision.near.insert(entry);
             }
-            decision.keys.insert(entry, (callee_mask as u16) << KEY_CUSTOM_SHIFT);
+            decision.keys.insert(entry, mask_key(callee_mask));
             decision.callers.insert(entry, callers);
         }
     }
@@ -220,14 +385,16 @@ pub(crate) fn decide(prog: &ConsoleProgram, plan: &CustomRegPlan) -> Decision {
 /// The callee entries whose address is stored as a 4-byte pointer word in the
 /// image (any word of a data section, an aligned word of a code section),
 /// exported, or the image entry point: callees reachable other than by the
-/// direct calls the graph lists, so their convention is fixed.
-fn address_taken(binary: &str, pref: SlicePref, entries: &BTreeSet<u64>) -> BTreeSet<u64> {
+/// direct calls the graph lists, so their convention is fixed. Also whether the
+/// image is a Delphi or C++Builder one ([`borland_image`]).
+fn address_taken(binary: &str, pref: SlicePref, entries: &BTreeSet<u64>) -> (BTreeSet<u64>, bool) {
     let mut out = BTreeSet::new();
-    let Ok(bytes) = image_bytes(binary, pref) else { return out };
-    let Ok(file) = kuna_analysis::loadimage_object::parse_object(&bytes) else { return out };
+    let Ok(bytes) = image_bytes(binary, pref) else { return (out, false) };
+    let Ok(file) = kuna_analysis::loadimage_object::parse_object(&bytes) else { return (out, false) };
+    let borland = borland_image(&file, &bytes);
     let (lo, hi) = match (entries.iter().min(), entries.iter().max()) {
         (Some(&lo), Some(&hi)) => (lo, hi),
-        _ => return out,
+        _ => return (out, borland),
     };
     for section in file.sections() {
         let step = match section.kind() {
@@ -247,7 +414,26 @@ fn address_taken(binary: &str, pref: SlicePref, entries: &BTreeSet<u64>) -> BTre
         out.insert(export.address());
     }
     out.insert(file.entry());
-    out
+    (out, borland)
+}
+
+/// (`usercall`) Is this a Delphi or C++Builder image? Their `register`
+/// convention passes EAX, EDX and ECX in every unit, method `Self` included,
+/// and their RTL helpers take and return values in registers no prototype
+/// states, so `usercall` leaves EAX, ECX and EDX alone there. Read off the
+/// linker's section names (`CODE`, `.itext`), the `DVCLAL` resource every VCL
+/// image carries, and the vendor strings, in an image without the Rich header
+/// Microsoft's linker writes (an MSVC tool may name Borland in its strings).
+fn borland_image(file: &object::File<'_>, bytes: &[u8]) -> bool {
+    let has = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+    let pe = bytes.get(0x3c..0x40).map_or(0, |w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]) as usize);
+    if has(&bytes[..pe.min(bytes.len())], b"Rich") {
+        return false;
+    }
+    file.sections().any(|s| matches!(s.name(), Ok("CODE") | Ok(".itext")))
+        || has(bytes, b"D\0V\0C\0L\0A\0L\0")
+        || has(bytes, b"Borland")
+        || has(bytes, b"Embarcadero")
 }
 
 /// What a call does to the custom registers, as a mask of the ones it may
@@ -261,24 +447,32 @@ struct Kills<'a> {
     code: std::rc::Rc<kuna_base::space::AddrSpace>,
     regs: &'a [(u64, u32, u8)],
     reads: BTreeMap<u64, u8>,
-    seen: std::cell::RefCell<BTreeMap<Option<u64>, u8>>,
+    seen: std::cell::RefCell<BTreeMap<Option<u64>, (u8, u8)>>,
+    /// (`usercall`) The registers a call's result writes: EAX.
+    result: u8,
+    /// (a selection) The direct callees whose reads are known: a call to any
+    /// other may change every custom register.
+    known: Option<&'a BTreeSet<u64>>,
 }
 
 impl Kills<'_> {
-    fn of(&self, target: Option<u64>) -> u8 {
+    /// The registers a call to `target` may change, and the ones its result
+    /// sets (none for a stack-moving helper, which leaves EAX holding whatever
+    /// it last loaded).
+    fn of(&self, target: Option<u64>) -> (u8, u8) {
         if let Some(&k) = self.seen.borrow().get(&target) {
             return k;
         }
         let arch = self.prog.arch();
         let addr = target.map(|t| Address::new(self.code.clone(), t));
         let kill = match &addr {
-            Some(a) if kuna_decomp::kuna_calleepurge::moves_stack(arch, a) => CUSTOM_MASK,
+            Some(a) if kuna_decomp::kuna_calleepurge::moves_stack(arch, a) => (ALL, 0),
             _ => {
                 let model = addr
                     .as_ref()
                     .and_then(|a| kuna_decomp::kuna_calleereginputs::callee_register_model(arch, a))
                     .or_else(|| arch.default_fp().cloned());
-                let changed = model.map_or(CUSTOM_MASK, |m| {
+                let changed = model.map_or(ALL, |m| {
                     self.regs
                         .iter()
                         .filter(|&&(off, size, _)| {
@@ -290,7 +484,9 @@ impl Kills<'_> {
                         })
                         .fold(0u8, |acc, &(_, _, bit)| acc | bit)
                 });
-                changed | target.and_then(|t| self.reads.get(&t).copied()).unwrap_or(0)
+                let unknown = self.known.is_some_and(|k| target.is_some_and(|t| !k.contains(&t)));
+                let read = target.and_then(|t| self.reads.get(&t).copied()).unwrap_or(0);
+                (if unknown { ALL } else { changed | read }, self.result)
             }
         };
         self.seen.borrow_mut().insert(target, kill);
@@ -298,8 +494,72 @@ impl Kills<'_> {
     }
 }
 
+/// (`usercall`) Is the body at `entry` part of the compiler's frame protocol:
+/// does it read or write the SEH frame register (`fs:[0]` is `FS_OFFSET` plus
+/// 0), or compare EAX with the page size as a stack probe does? An SEH helper
+/// (`__SEH_prolog4`, `__EH_prolog`, `_EH4_LocalUnwind`) takes the frame, the
+/// handler or a scope in EAX, ECX or EDX, and a probe (`___chkstk_ms`,
+/// `_alloca`) the frame size in EAX, not as an argument of the routine its
+/// caller is. Decoded by recursive descent inside the extent, at most
+/// [`FS_BUDGET`] instructions; a body the decode cannot finish counts as one.
+fn frame_helper(prog: &ConsoleProgram, code: &std::rc::Rc<kuna_base::space::AddrSpace>, entry: u64, extent: u64) -> bool {
+    let translate = prog.arch().translate();
+    let Ok(fs) = translate.get_register_data("FS_OFFSET") else { return false };
+    let Ok(eax) = translate.get_register_data("EAX") else { return false };
+    let same = |v: &VarnodeData, r: &VarnodeData| {
+        v.space.as_ref().zip(r.space.as_ref()).is_some_and(|(a, b)| a.get_index() == b.get_index()) && v.offset == r.offset
+    };
+    let is_fs = |v: &VarnodeData| same(v, &fs);
+    let page = |v: &VarnodeData| {
+        v.offset == 0x1000 && v.space.as_ref().is_some_and(|s| s.get_type() == kuna_base::space::spacetype::IPTR_CONSTANT)
+    };
+    let end = entry.wrapping_add(extent.max(1));
+    let mut seen = BTreeSet::new();
+    let mut work = vec![entry];
+    let mut collect = Collect::default();
+    while let Some(mut at) = work.pop() {
+        while at >= entry && at < end && seen.insert(at) {
+            if seen.len() > FS_BUDGET {
+                return true;
+            }
+            collect.0.clear();
+            let Ok(len) = translate.one_instruction(&mut collect, &Address::new(code.clone(), at)) else { break };
+            let mut falls = true;
+            for (opc, outv, ins) in &collect.0 {
+                if outv.iter().chain(ins).any(is_fs)
+                    || (ins.iter().any(|v| same(v, &eax) && v.size == eax.size) && ins.iter().any(page))
+                {
+                    return true;
+                }
+                let target = ins
+                    .first()
+                    .filter(|d| d.space.as_ref().map(|s| s.get_index()) == Some(code.get_index()))
+                    .map(|d| d.offset);
+                match opc {
+                    OpCode::CPUI_BRANCHIND | OpCode::CPUI_RETURN => falls = false,
+                    OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH => {
+                        falls &= *opc == OpCode::CPUI_CBRANCH || target.is_none();
+                        work.extend(target);
+                    }
+                    _ => {}
+                }
+            }
+            if !falls {
+                break;
+            }
+            at = at.wrapping_add(len.max(1) as u64);
+        }
+    }
+    false
+}
+
+/// (`usercall`) Instructions [`frame_helper`] decodes per callee.
+const FS_BUDGET: usize = 4096;
+
 /// Every custom register bit.
 const CUSTOM_MASK: u8 = 0b111;
+/// Every bit a register mask can hold.
+const ALL: u8 = u8::MAX;
 
 /// The custom registers a caller has written when it reaches one of its direct
 /// calls.
@@ -391,17 +651,18 @@ fn scan_caller(
         }
     }
     // Forward must-analysis: what every path into an instruction has written.
-    let mut state: BTreeMap<u64, u8> = insns.keys().map(|&a| (a, if a == entry { 0 } else { CUSTOM_MASK })).collect();
+    let mut state: BTreeMap<u64, u8> = insns.keys().map(|&a| (a, if a == entry { 0 } else { ALL })).collect();
     let mut queue: BTreeSet<u64> = insns.keys().copied().collect();
     while let Some(at) = queue.pop_first() {
         let insn = &insns[&at];
         let mut out = state[&at] | insn.writes;
         if let Some(target) = insn.call {
-            out &= !kills.of(target);
+            let (kill, result) = kills.of(target);
+            out = (out & !kill) | result;
         }
         for &s in &insn.succ {
             let Some(cur) = state.get_mut(&s) else { continue };
-            let met = *cur & out & if s == entry { 0 } else { CUSTOM_MASK };
+            let met = *cur & out & if s == entry { 0 } else { ALL };
             if met != *cur {
                 *cur = met;
                 queue.insert(s);
@@ -432,4 +693,32 @@ fn scan_caller(
         expected = Some(at.wrapping_add(insn.len));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// More callees qualify than the cap: every order the calls come in gives
+    /// the same lowest ones.
+    #[test]
+    fn selection_callees_take_the_lowest_whatever_the_order() {
+        let selected: BTreeSet<u64> = [0x1000, 0x2000].into_iter().collect();
+        let n = 3 * SELECTION_CALLEES_MAX as u64;
+        let mut calls: Vec<(u64, BTreeSet<(u64, u64)>)> =
+            (0..n).map(|i| (0x5000 + 0x10 * i, [(0x1000 + 0x1000 * (i % 2), 0x1004 + i)].into_iter().collect())).collect();
+        // Not called from the selection, selected itself, and not listed.
+        calls.push((0x10, [(0x3000, 0x3004)].into_iter().collect()));
+        calls.push((0x2000, [(0x1000, 0x1008)].into_iter().collect()));
+        calls.push((0x20, [(0x1000, 0x100c)].into_iter().collect()));
+        let want: BTreeSet<u64> = (0..SELECTION_CALLEES_MAX as u64).map(|i| 0x5000 + 0x10 * i).collect();
+        let len = calls.len();
+        for stride in [1, 7, 11, 17, len - 1] {
+            // A permutation of the calls: stride is prime to len.
+            let order: Vec<(&u64, &BTreeSet<(u64, u64)>)> =
+                (0..len).map(|k| &calls[k * stride % len]).map(|(callee, sites)| (callee, sites)).collect();
+            assert_eq!(order.iter().map(|&(c, _)| *c).collect::<BTreeSet<_>>().len(), len, "stride {stride}");
+            assert_eq!(selection_callees(order, &selected, |callee| callee != 0x20), want, "stride {stride}");
+        }
+    }
 }

@@ -125,6 +125,6 @@ c3
 <stringmatch name="CALLEEPURGE #10: a caller of a stack-moving helper keeps its proven pop at every depth" min="1" max="1">sub_4010d0\(a0\);</stringmatch>
 <stringmatch name="CALLEEPURGE #11: a __stdcall callee that calls through a pointer takes its pushed argument, with retpop off and on" min="6" max="6">^  sub_401070\((a0|v[0-9]+)\);</stringmatch>
 <stringmatch name="CALLEEPURGE #12: with retpop on, the parameter read after such a call is the caller's second one, at the depth the callee's ret 4 leaves" min="2" max="2">^  return a1;</stringmatch>
-<stringmatch name="CALLEEPURGE #13: a call whose caller removes a slot its callee does not pop keeps it when other pops are only stated by returns" min="1" max="1">^  sub_4010d0\(0x40301c,0x403018\);</stringmatch>
+<stringmatch name="CALLEEPURGE #13: a call whose caller removes a slot its callee does not pop keeps it when other pops are only stated by returns" min="1" max="1">^  return sub_4010d0\(0x40301c,0x403018\);</stringmatch>
 <stringmatch name="CALLEEPURGE #14: with retpop off, the solver's guess for such a call reads k a slot low, so only and twice take one parameter" min="2" max="2">^unsigned int sub_4010[35]0\(unsigned int a0\)$</stringmatch>
 </decompilertest>

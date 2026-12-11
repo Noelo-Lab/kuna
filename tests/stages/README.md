@@ -26,6 +26,14 @@ orders. It keeps a routine with no symbol, a symbol, a call target and a descrip
 code inside other functions, and a routine behind a descriptor symbol that states the
 descriptor's size beside a `.name` symbol.
 
+`kuna-testsink.xml` checks option `testsink` (default `on`) on gcc -O2
+x86-64: a list reversal whose latch holds only the copy the merge put on its
+back edge runs the copy ahead of the test, becomes a do-while and prints as
+`while (v1)` without its guard; under `option testsink off` it prints
+`while( true )` with the copy after the break. A latch that loads the next
+node, a loop whose header also exits, and an outer step that follows an inner
+loop's bottom test (an assembly function) keep their form under both values.
+
 `kuna-typemerge.xml` checks option `typemerge` (default `evident`) on x86-64: a
 gcc -O2 function with two counting loops and a sum, all `int`, and a gcc -O0
 function that keeps two call results in one frame slot. Under
@@ -43,6 +51,16 @@ keeps its bare return and `if (c) return a; return b;` returns each
 parameter. Under `option returndup on` both guard clauses print wrapped by the
 size rule and the two parameter returns merge into one variable.
 
+`kuna-exitjoin.xml` checks option `exitjoin` (default `on`) on gcc -O2
+x86-64. `emit` is `while (n--) { ... }` after an optional `strlen`-like call:
+its guard and both latch tests reach one epilogue, which prints as
+`while (a0 != v1)` with no guard. `walk` returns from its null test before the
+prologue and through the epilogue at the loop's exit; the two returns join and
+the loop prints as `while (a0)`. `drain`'s retry exit returns through a copy
+gcc made of the epilogue; joined, the loop is a `for` over the count. Under
+`option exitjoin keep` only `emit` changes, and under `off` the guards return
+and the loops print as `while( true )` and `do`.
+
 `kuna-gotoreduce-auto.xml` checks option `gotoreduce` (default `auto`) on gcc
 -O0 x86-64: a `goto out;` from inside a loop that skips `r = 0;` stays a goto
 into its `out:` label, a `break` out of a `for (;;)` whose last statement is
@@ -56,7 +74,12 @@ becomes a second release and return.
 store after the join prints as `?:`, also when one arm is computed, and an
 if/else whose arms each store 1 or 0 keeps its `if`. Under `option iteregion on`
 the first prints as an `if` without an `else`, the stores fold into a
-conditional and the computed arm keeps its `if`.
+conditional and the computed arm keeps its `if` (`option iteexpr off` too).
+
+`kuna-iteexpr-samevar.xml` checks option `iteexpr` (default `on`) on clang 14
+-O2 x86-64: an if/else that assigns one variable a load, a sign-extended load,
+a byte or `-1` prints as one `?:`, also when one arm builds the value in `al`
+and the other in `bl`. Under `option iteexpr off` each keeps its if/else.
 
 `kuna-storesink.xml` checks option `storesink` (default `on`) on Thumb-2 in
 the shape gcc -O2 gives an `if`/`else` that stores a computed value in each
@@ -99,6 +122,10 @@ another, and the plain `if` after them stays an `if`; a loop test and a bare
 `break`; a `continue;` in a `do` loop prints as written. Under `option
 loopcontinue on` the four tests fold into one chain, the break test folds into
 the loop condition and the `do` loop nests its call.
+`kuna-loopcontinue-head.xml` checks the same default on a gcc -O0 `while`
+loop, whose test gcc lays out after the body: an `||` group and a call test
+that each `continue;` into that test print as two `if (...) continue;`
+statements. Under `option loopcontinue autolatch` they fold into one.
 
 `kuna-loweredswitch-auto.xml` checks option `loweredswitch` (default `auto`)
 on gcc -O0 x86-64: a two-case `switch`, whose tests each jump to their case on
@@ -139,7 +166,7 @@ loopcondhoist off` the first two and the -O2 one are `while( true )` with the
 condition inside (the third keeps its loop through `loopcontinue auto`); under
 `auto` only the -O2 one is.
 
-`kuna-latchjoin.xml` checks option `dedupitetail` (default `latch`) on gcc
+`kuna-latchjoin.xml` checks option `dedupitetail` (default `thread`) on gcc
 -O2 x86-64. gcc copies `p = p->next; if (p) goto top;` into both paths of a
 `while (p) { if (p->cls == cls) ...; p = p->next; }` loop; by default the
 copies are joined and `visit` and `count` print that one loop, with `count`'s
@@ -147,6 +174,15 @@ sum (which gcc scheduled between the load and the test of one copy) left in the
 `if`. A busy-wait inside a `for` loop shares the outer loop's header but has a
 latch of its own, and stays a loop inside the loop. Under `option dedupitetail
 on` the two copies print as a `while` loop inside a `do` loop.
+
+`kuna-latchthread.xml` checks option `dedupitetail` (default `thread`) on gcc
+-O2 x86-64. In `skip_lines` the path that refills the buffer leaves the line
+count alone and jumps back to the body without testing it, and in `count_amp`
+the path that counts an `&` skips the `*s != 0` test that `*s == '&'` answers.
+By default the test is put back on the path that skipped it, the two latches
+join, and each prints as one loop with an if/else (`skip_lines`) or an `if`
+(`count_amp`) inside. Under `option dedupitetail latch` each prints as a loop
+inside a loop.
 
 `kuna-guardauto.xml` checks option `guardarm` (default `auto`) on two x86-64
 functions. In a gcc -O0 `unget`, whose parameters live in frame slots, the
@@ -235,7 +271,11 @@ of the condition, and one whose guard returns 0 returns the condition's
 negation, where `keep` prints a guard and two returns; a simple condition, two
 guards and a guard after a store keep their `if`s. `kuna-boolret-thumb.xml`
 checks the same on two hand-assembled Thumb functions in gcc -O2's layout, one
-return per path.
+return per path. `kuna-boolrettree-thumb.xml` checks the default value `tree`
+on two hand-assembled Thumb functions in gcc -O2's layout: guards that return 0
+and a final `return 1;`/`return 0;` print one `return` of the `&&` of their
+tests in order, a call in front of the first test stays a statement, and
+`return` keeps the guards.
 
 `kuna-flagwidth.xml` checks option `flagwidth` (default `on`) on gcc 11 -O2
 x86-64: an `int` run flag and an `int` first-word flag, both tested with
@@ -254,12 +294,18 @@ with its low byte cleared returns 0xffffff00 or 0, and the sum of two
 comparisons, which takes three values, keeps its arithmetic. Under `option
 selectarith keep` the first three print their arithmetic.
 
-`kuna-ptrchain.xml` checks option `truthycond` (default `ptrchain`) on gcc
+`kuna-ptrchain.xml` checks option `truthycond` (default `valuechain`) on gcc
 -O0 x86-64: a pointer parameter tested as an operand of `&&` or `||` prints
 `p != NULL`, or `p == NULL` for `!p`, in an `if` and in a returned chain, while
-the integer, the call and the field `s->next` beside it, a stand-alone
+the `int`, the call and the field `s->next` beside it, a stand-alone
 `if (p)` and a chain that is a loop's condition stay truthy. Under `option
 truthycond on` every test is truthy.
+
+`kuna-valuechain.xml` checks option `truthycond` (default `valuechain`) on gcc
+-O0 x86-64: an `unsigned long` tested as an operand of `&&` or `||` prints
+`n != 0`, or `n == 0` for `!n`, beside a pointer in an `if` and in a loop's
+condition, where the pointer stays truthy. The `int` flags and the `bool` stay
+truthy. Under `option truthycond ptrchain` the `unsigned long` is truthy too.
 
 `kuna-ptrfromuse-faroffset.xml` checks option `ptrfromuse` on a parameter
 read only at field offsets of 0x1000 or more, in an x86-64 shared object, the
@@ -305,7 +351,7 @@ outer chain, where it prints with no parentheses of its own, and it takes
 them under both values (they were missing, so C read it as
 `c == ':' || (c == ' ' && k != 3)`).
 
-`kuna-loopexitcond.xml` checks option `loopexitcond` (default `on`) on gcc -O0
+`kuna-loopexitcond.xml` checks option `loopexitcond` (default `tail`) on gcc -O0
 x86-64. A loop whose head calls `next` and tests its result, then tests it
 again with `stop`, prints `while ((c = next(k)) != -1 && !stop(c))`, a loop of
 one such test prints `while ((c = next(k)) > 0)`, and an empty loop of a call
@@ -314,6 +360,16 @@ statements, and a test that compares the call's result with a variable, keep
 `while( true )` and their `if (...) break;` under both values, and a head kuna
 already prints as a comma condition keeps it. Under `option loopexitcond off`
 the first three print as structured.
+
+`kuna-loopexittail.xml` checks option `loopexitcond` (default `tail`) on gcc
+-O0 x86-64. The exit tests that end a `do` loop's body print in its condition:
+`do { c = next(k); } while (c != 10 && c != -1);`, a decrement before
+`while (x >= s && *x == ' ')`, a counter's break before a bottom test that
+calls `next`, and the later of two exit tests split by a store, while the
+earlier stays in the body. A test of two conditions joined by `||` and the exit
+test before a bottom test that a `continue` reaches stay in the body. A
+function built with `optimize("O2")` keeps its break under `tail` and folds it
+under `alltail`; under `on` the four folded tests print as structured.
 
 `kuna-nestand.xml` checks option `condfold` (default `auto`) on gcc -O2 and
 -O0 x86-64: `if (a) { if (b) S }`, neither `if` with an `else` and nothing
@@ -597,11 +653,26 @@ an import. The first three free through `operator delete` (`__cdecl`) or
 from its declaration, so the destructors settle and the methods' calls use
 proven pops. Each method keeps its stack parameters, reads them instead of
 the SEH state slot, restores `fs:[0]` from the saved link and passes no
-`/GS` cookie (GH-2121). The other two destructors are framed. One reaches
-`std::_Throw_C_error`, which does not return and is on no list; the other
-reaches a `__fastcall` import with a `float` parameter. In neither case may
-the declared pop make the helper a stack mover (#8, #9). Main fails #1-#6,
-and a walk that takes a declaration for proof fails #8 and #9.
+`/GS` cookie (GH-2121). The other three destructors are framed. One reaches
+`std::_Throw_C_error`, which the PE no-return list names; one reaches
+`?Fail@@YAXH@Z`, which does not return and is on no list; the third reaches a
+`__fastcall` import with a `float` parameter. In no case may the declared pop
+make the helper a stack mover (#8-#10). Main fails #1-#6, and a walk that
+takes a declaration for proof fails #9 and #10.
+
+`kuna-gscookie.xml` checks a clean-room PE written after the x86 CRT's `/GS`
+cookie check and `std::thread`'s launch helper. The check's failure jump goes
+to `__report_gsfailure`, which records the caller's context after an unread
+Win32 call, so a walk through it stated no stack extent and the trial test
+took the caller's lowest local as a second argument. The purge walk now
+recognizes the check by shape and ends the path at that jump. The launch
+helper's `std::_Throw_Cpp_error` calls print `// no-return` (#1), and both
+the launch helper and a plain `/GS` function pass the check only the cookie
+(#2, #3). A function calling the check through an incremental-link stub does
+too (#4), and a look-alike whose jump goes to a function that reads its stack
+argument keeps that argument (#5). Main fails #1 to #4; listing the throwers
+without the shape fails #2 to #4; matching the shape only at the walk's entry
+and taking any jump target for the report fails #4 and #5.
 
 `kuna-varargsave.xml` checks option `varargsave` on gcc -O2 x86-64 variadic
 functions. `report` and `scaled` hand their `va_list` to a callee, so the
@@ -1036,6 +1107,8 @@ writeup, not here.
 
 | `kuna-x86-vsib-index-compat32.xml` | The same bytes under `x86:LE:64:compat32` | S1 decode-table (x86 spec-fix, no option) | the qword-index VEX gathers were bad instruction data in compatibility mode and now decode and pass `base + index * scale` |
 
+| `kuna-x86-evex-scatter-store.xml` | clang x86-64 `_mm512_i32scatter_epi32`, `_mm512_mask_i32scatter_epi32` and `_mm512_i64scatter_pd` | S2 p-code lift (x86 spec-fix, no option) | every scatter was an opaque user-op of the whole index register that wrote no memory, and now each selected element is stored at its own index in element order, which types the pointer the scatter stores through |
+
 | `kuna-x86-evex-compress-cvtps2ph.xml` | clang x86-64 `_mm512_mask_compressstoreu_epi32/epi8`, `_mm512_maskz_compress_epi32`, `_mm_cvtps_ph` stored with `_mm_storel_epi64`, and `_mm256_maskz_cvtps_ph` | S2 p-code lift (x86 spec-fix, no option) | the compress store merged each element in place and the register compress masked its result lane by lane, and now both loop over the source and pack the selected elements; `vpcompressd zmm0{k1}{z},zmm0` printed XMM0; the VEX.128 `vcvtps2ph` to memory stored nothing and now stores its qword; the EVEX 256-bit `vcvtps2ph` dropped its upper four halves (`field_0x8 = 0`) |
 
 | `kuna-rex-before-prefix.xml` | Authored x86-64 prefix order | S1 decode-table (x86 spec-fix, no option) | a REX prefix that a legacy prefix follows is ignored, as the CPU ignores it (`f3 48 67 ab` is `rep stos` of dwords with a 32-bit address; `48 67 f3 48 a5` keeps the last REX.W), instead of the legacy prefix decoding as a bad opcode |
@@ -1097,6 +1170,7 @@ writeup, not here.
 | `kuna-condcall.xml` | [Kuna #299](https://github.com/Noelo-Lab/kuna/issues/299) | P1 code/data partition (a predicated call's skip to the next instruction is its fall-through, not a second call target, so the next instruction is not a function and the callee is not no-return) | default correctness fix (no option) |
 | `kuna-thumbswitch.xml` | [Kuna #299](https://github.com/Noelo-Lab/kuna/issues/299) | P1 code/data partition (the Listing walk reads a range-checked Thumb `tbb`/`tbh` offset table and decodes the case bodies as the dispatcher's own code, so no gap entry lands on a case) | always on |
 | `kuna-x86listingswitch.xml` | [Kuna #299](https://github.com/Noelo-Lab/kuna/issues/299) | P1 code/data partition (a locally proved i386 switch decodes exactly four cases before the gap walk; the independent function between cases remains and a case's real callee is recovered) | `option x86listingswitch off\|on` |
+| `kuna-switchcount.xml` | [Kuna #1824](https://github.com/Noelo-Lab/kuna/issues/1824) | P1 code/data partition (the Listing walk reads a `cmp $c; jae` table as `c` cases, so the routine the word after it names is listed) | always on |
 | `kuna-aifpoolslide.xml` | [Kuna #299](https://github.com/Noelo-Lab/kuna/issues/299) | P1 code/data partition (an AIF gap candidate on a word a PC-relative load reads is pool data: its accept moves to the code after the pool) | `option aifpoolslide on\|off` |
 | `kuna-pushimmediateret.xml` | RE-friction duplicate needs `entry-point-push-return` + `push-immediate-ret-transfer` | S2 flow classification (a proven one-store `push immediate; ret` becomes a terminal branch; no target function is synthesized) | always on (P2 `flow-classification`, `kuna_pushimmediateret.rs`) |
 | `kuna-subcommuteshift.xml` | RE-friction need `cancelling-byte-arithmetic-splits` | S3 simplification quiescence (exact modulo-256 multiply/shift cancellation) | always on |
@@ -1178,11 +1252,13 @@ writeup, not here.
 | `kuna-rettriangle.xml` | `returndup` split the shared return after a one-block `if`, printing `if (c) f(); return 0;` as `if (!c) return 0; f(); return 0;` (authored C, gcc -O0, stack-protected) | P8 goto-quality, return duplication | `option rettriangle on\|off` |
 | `kuna-retshape-guards.xml` | an optimized function printed its source's `if (a \|\| b \|\| c) return 0;` as three guards with the same `return 0` (authored C, gcc -O2, the fixture loaded whole); two guards each checking a call's result stay two | P8 goto-quality, print-tree edit after final structuring | `option returndup auto\|record` |
 | `kuna-guardfold.xml` | an optimized function printed its source's `if (bits > 16 \|\| s->bits + bits > 32) return -2;` as two guards with the load and the sum between them (authored C, gcc -O2, the fixture loaded whole); a test comparing a named entry with a parameter keeps its own guard, and Rust output (no comma operand) keeps both guards | P8 goto-quality, print-tree edit after final structuring | `option guardfold on\|off` |
+| `kuna-errtail.xml` | an optimized function printed its source's chain of `if (!step(p, k)) { free(p); return 0; }` guards as nested ifs over the one `free; return 0` block gcc shared between them (authored C, gcc -O2, the fixture loaded whole); an if/else whose arms share a tail call and a `\|\|` guard keep their one tail | P8 goto-quality, node split in the returnsplit group before final structuring | `option errtail on\|off` |
 | `kuna-retshape-arms.xml` | an optimized function printed `if (c) v = f(); else { ...; v = -1; } return v;` where the source returns in each arm, the arms joined by the stack-protector check (authored C, gcc -O2, the fixture loaded whole); a one-armed update keeps its one return | P8 goto-quality, return-block split before the final structuring | `option returndup auto\|record` |
 | `kuna-tailform.xml` | the function-tail `if` printed in the form the return layout picked: `if (a0) return; note();` for `if (a == 0) note();`, a guard and a second `return 0` for a wrapped two-call body, the arm repeating the final `return 0`, a six-statement void body wrapped, and a list walk whose guard `looptest` owns (authored C, gcc -O2) | P8 goto-quality, print-tree edit after final structuring | `option tailform off\|on\|<n>\|<void>,<value>` |
 | `kuna-tailform-noreturn.xml` | a function ending in a call that does not return printed with that call last and the other side's return inside the `if`: `if (v2) return v2 + 7; __fprintf_chk(..); exit(2);`, a merged two-test `abort` and the test after a loop the same way, and a void store-and-return arm before `abort();` (authored C, gcc -O2, the fixture loaded whole) | P8 goto-quality, print-tree edit after final structuring | `option tailform off\|on` |
 | `kuna-tailform-model.xml` | the C runtime's `__do_global_dtors_aux` (`if (completed) return; ...`) printed as the guard clause by the default `model`, which still wraps a one-call tail; `option tailform on` keeps the four-line tail wrapped by the size threshold (authored C, gcc -O2, the fixture loaded whole) | P8 goto-quality, print-tree edit after final structuring | `option tailform model\|on` |
 | `kuna-tailform-voidreturn.xml` | a void function's last statement `if (!completed) { ...; completed = 1; return; }` printed with the arm's redundant `return;` (the C runtime's `__do_global_dtors_aux`, gcc -O0 fixture loaded whole) | P8 goto-quality, print-tree edit after final structuring | `option tailform off\|on` |
+| `kuna-armtail.xml` | an optimized function printed its source's nested `if (m != 3) { note(..); work(m); } return -1;` as the guard `if (a1 == 3) return -1;` and a second `return -1` (authored C, gcc -O2, the fixture loaded whole); the function's top-level guards stay `tailform`'s | P8 goto-quality, print-tree edit after final structuring | `option armtail on\|off` |
 
 `kuna-minss-nan.xml` pins an authored scalar MINSS and ratio/clamp probe.
 P3 and P9 preserve the negation of an ordered float comparison as `!(a < b)`
@@ -1601,6 +1677,24 @@ GNU's zero-length array `char data[0]`, over clang's x86-64 getters for them:
 the reads at offsets 5, 2 and 4 + i print as `h->port`, `p->b` and
 `m->data[i]`. On main the grammar refuses the `_Pragma` string and `[0]`.
 
+`kuna-framepointee-alias64.xml`, `kuna-framepointee-alloca32.xml`,
+`kuna-framepointee-elements64.xml` and `kuna-framepointee-mix32.xml` check
+option `framepointee` (default on). Their sources and recipes are in
+`tests/fixtures/framepointee/`. Each file decompiles its function three
+times: with the default, with the option on and with it off.
+- In the hand-assembled Windows x64 function, MSVC's alias checks compare
+  `out` and `in` with a frame buffer of `unsigned int`. With the option off,
+  `in` takes the buffer's element type and `out` stays an integer. With it
+  on, both are byte pointers, and the check casts the buffer to `out`'s type.
+- In the hand-assembled i386 function, gcc's `alloca` block sits below an
+  `unsigned char` local. With the option off, the block is that local's
+  `unsigned char *`. With it on, it is the `int *` its stores give it.
+- The clang Windows x64 `ovl_same` reads its `int *dst` as `dst[i]` and
+  copies over it with an inlined byte `memmove`. `dst` and the return keep
+  the `int` from the local `int` array they are compared with in every pass.
+- The gcc i386 `mix_ovl` compares a local `int` array with a struct pointer.
+  The array keeps `int` in every pass.
+
 `kuna-c-bitfield-layout.xml` asserts three records through `parse line` over
 gcc's x86-64 getters for them: `struct X { char a; int4 b : 3; int4 c; }`, one
 with an unnamed `int4 : 3` and one with a zero-width `int4 : 0`. GCC puts `b`
@@ -1608,3 +1702,44 @@ in the byte after `a`, `c` at 4, and the members after the unnamed and
 zero-width bitfields at 2 and 4, so the getters print `p->c`, `p->b`, `p->u`
 and `p->z`. On main `struct X` is 12 bytes with `c` at 8, and the grammar
 refuses the unnamed bitfields.
+
+`kuna-passthroughretcall.xml` checks gcc and clang -O2 x86-64 forwarders whose
+stack argument makes the call no tail jump: a single-function decompile
+returns `internal`'s result, while the same wrappers of a void callee, of one
+that returns a value on one path only and of one that does not return get no
+result. Under `option passthrough off` `getopt_long` is void. Its gcc -O0
+wrappers that end `call g; nop; leave; ret` or `call g; nop; pop %rbp; ret`
+stay void, and the one that ends `call g; leave; ret` returns `g(a0)`.
+
+`kuna-passthroughstrstack-arm.xml` checks gcc -O2 Thumb-2 forwarders that pass
+stack arguments with `str` of registers they loaded or zeroed: a
+single-function decompile passes all seven arguments to `internal` and all
+eight to `internal_r`. Under `option passthrough off` the call has none.
+
+`kuna-passthroughstrstack-ppc.xml` checks 32-bit PowerPC gcc -O2 `wrap7`,
+which zeroes a dead local at `8(r1)` through `r10` before calling the
+seven-argument `adv7`: the call keeps `adv7(a0,a1,a2,a3,a4,a5,&v1)`, where
+counting the stored `r10` as a stack argument gave it `,0,0,0,0` more.
+
+`kuna-returnfilledslot-arm.xml` checks a Thumb tail forwarder (`get_id`, which
+forwards `r0`) of a callee that returns a buffer slot its own call filled
+(`spi_read32`): the callee states its return, so `get_id` returns the tail
+call's value.
+
+`gh2180-data-symbol-demangle.xml` loads a linked gcc -O2 C++ image and two
+x86-64 Rust objects, one mangled legacy and one v0, from
+`tests/fixtures/data-symbol-names`. Their data objects print demangled the way
+their functions do: `ns::counter`, `get_static::guarded` and its guard variable
+`get_static::guarded_guard_variable`, read and by address,
+`anonymous_namespace::hidden`, and `names::startup::allocator::ALLOCATOR` and
+`names::TABLE` under both schemes. Inside `ns::Foo::f` the namespace variable
+and the static member read `counter` and `sval`. Two static locals of `pick`
+that both reduce to `pick::n` keep their symbol-table names. On main every one
+of these objects prints its mangled name.
+
+`kuna-stdiomacro.xml` checks option `stdiomacro` (default `on`) on gcc 11 -O2
+glibc code. Inlined `putchar_unlocked`, `putc_unlocked`, `getchar_unlocked` and
+`fgetc_unlocked` fast paths print as the call, including a tail call and a
+tested result. Under `off` each keeps its buffer-pointer diamond around
+`__overflow` or `__uflow`, and a loop-carried `getc_unlocked` keeps it under both
+values.

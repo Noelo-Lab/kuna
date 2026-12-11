@@ -2062,10 +2062,16 @@ outside it states nothing. An explicit `--option protoorder` is refused alongsid
 a `--jobs` run that does not ask for it states nothing and says so on stderr, so
 its output can differ from the serial run's (see the `--jobs` contract below).
 `--option calleereginputs custom` (a callee-saved register argument on 32-bit
-Windows, decided over every caller and callee of the image) rides the same
-whole-binary run: it is refused alongside `--jobs N`, a narrowed or
-single-function run says on stderr that it decides nothing, and
-`decompile-project --stream` and `decompile-graph` warn that it has no effect.
+Windows, decided over every caller and callee of the image) and `usercall` (EAX,
+ECX and EDX as well) ride the same whole-binary run: each is refused alongside
+`--jobs N`, and `decompile-project --stream` and `decompile-graph` warn that it
+has no effect. A selection (`kuna decompile`, `--addr` or `--functions` on
+`decompile-all` or `decompile-project`) decides the selected functions and their
+direct callees from the image's call graph, so `kuna decompile` runs in process
+when either value is named (`--raw`, `--regions`, `--kassert` and
+`--decomp-dbg` are refused with it), and an address selection keeps the
+preset's function discovery. A whole-binary run outside the callee-first order
+(`--option protoorder off`) says on stderr that it decides nothing.
 
 `decompile-project` takes the same order, under the same conditions. It has to:
 both surfaces keep a `structsynth` ledger, which numbers `struct_N` in the order
@@ -3472,11 +3478,15 @@ every reference they form — were invisible: on a stripped i386 PE, `kuna strin
 --filter "Product Already Registered"` answered `xrefs_count: 0` and no owning
 function for a message the window procedure plainly pushes. The table base is the
 address the dispatch itself materializes, and its entries are read out of read-only
-image content while each lands in the same executable section as the dispatch; the
-first word that is not one ends the table. The case bodies are walked as part of the
-**dispatching function**, so the message above now answers with the handler rather
-than with an address inside it. An import veneer's `jmp [slot]` is not a table (its
-slot is a data operand, not a materialized constant) and is unaffected.
+image content while each lands in the same executable section as the dispatch. The
+switch's range check says how many there are: `cmp $3,%edi; ja default` and `cmp
+$4,%edi; jae default` both admit four. With no range check the first word that is
+not one ends the table, or the function's next jump table does (`switchextent`); an
+`and` above the jump does not, since at a loop's latch it may end just one case.
+The case bodies are walked as part of the **dispatching function**, so the message
+above now answers with the handler rather than with an address inside it. An import
+veneer's `jmp [slot]` is not a table (its slot is a data operand, not a materialized
+constant) and is unaffected.
 
 Real x86-64 compilers write neither half of that shape: the base lands in a register
 one to a few instructions ahead of the jump and the entries are signed 32-bit
@@ -3485,7 +3495,9 @@ base. The walk therefore also asks what the branch register holds, stepping back
 the already-decoded instructions that feed it, and reads a displacement table where
 they compose one. How far the table runs comes from the switch's own range check —
 `cmp $0xa,%r11d; ja default` is eleven cases — because two such tables laid back to
-back are indistinguishable from one long one. Without a range check to read, nothing
+back are indistinguishable from one long one. When the check compares the register
+the table is indexed by, `jae` after `cmp $c`, or a `jb` into the dispatch, admits
+`c` cases where `ja` admits `c + 1`. Without a range check to read, nothing
 is followed. This is what puts the callees inside a `switch` on
 `kuna decompile-graph`'s callee list.
 
@@ -3508,13 +3520,27 @@ must be every value up to the largest. A byte or halfword table indexed at
 another scale than its entry width, or sign-extended (`movsx`), is not read.
 A check against a register is read when that register holds one constant on
 every decoded path into the check (MSVC's `mov r12d,8` above a loop and `cmp
-ecx,r12d; ja` at its head). With no check at all, nothing is read. An index
-built from comparisons, such as the region code MSVC and clang build from float
-compares out of `setae`, `cmov` and `sbb`, takes known values, but a `default`
-the compiler knows is unreachable makes the table only as long as the case
-labels, so those values do not say where it ends. A loaded value, an argument or
-a loop counter bounds nothing either, so `for (i = 0; i < 9; i++) switch (i)` is
-not read.
+ecx,r12d; ja` at its head). A switch inside a loop may be based and checked on
+the way in. A base set ahead of the loop is read when it holds one constant on
+every decoded path into the dispatch, and its check may sit below a branch into
+the dispatch block only when that branch is the same check (clang-cl tests the
+selector once on each arm of an `if/else` above the switch). A check above
+checks of other arguments (gcc's `cmp edi,8; ja out; test edx,edx; jle out`
+ahead of the dispatch) is read when it is the only check of the index on the one
+decoded path from the function's entry, and every check on that path compares
+registers the function was entered with. Since a `default` the compiler knows is
+unreachable leaves a table shorter than such a check admits, these tables are
+read only when every entry is code in the dispatching function and nothing the
+function's code names, such as another table's address, lies inside them. The
+same holds for any check such a dispatch finds once the function's walk is done,
+and a `jb` into the dispatch after `cmp $c` then admits `c` cases. With no check
+at all, nothing is read.
+An index built from comparisons, such as the region code MSVC and clang build
+from float compares out of `setae`, `cmov` and `sbb`, takes known values, but a
+`default` the compiler knows is unreachable makes the table only as long as the
+case labels, so those values do not say where it ends. A loaded value, an
+argument or a loop counter bounds nothing either, so `for (i = 0; i < 9; i++)
+switch (i)` is not read.
 
 A table the walk does not read is not silent. A computed jump whose target is an
 entry read out of a table (a pointer at an index scaled by its width, or a

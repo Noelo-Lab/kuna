@@ -2989,7 +2989,8 @@ question is asked, which is how a caller says the fragment is meant.
 (kuna #2122) The inventory is the one the decompiling load holds, and a load
 that skips discovery for latency holds fewer entries than `kuna functions`
 lists. The text `decompile` leaves out the non-x86-64 discovery bundle, and an
-address selection turns `fast_funcdisc` off, which in `--mode fast` drops the
+address selection turns `fast_funcdisc` off (unless `calleereginputs custom` or
+`usercall` is named on an image it can act on), which in `--mode fast` drops the
 discovery walk entirely. The entry in front then reached over functions that
 load never found, so a function `kuna functions` lists was called interior to
 the one before it, at an offset equal to that one's size. The owner is kept only

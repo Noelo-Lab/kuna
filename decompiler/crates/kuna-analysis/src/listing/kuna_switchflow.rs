@@ -487,7 +487,7 @@ const MAX_HELD_INSNS: usize = 256;
 
 /// What one instruction's p-code does to a register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sets {
+pub(super) enum Sets {
     /// Leaves it as it was.
     Keeps,
     /// Sets it to this constant.
@@ -500,7 +500,7 @@ enum Sets {
 /// decides. A wider register set to a constant holds it in its low part
 /// (`mov r12d, 8` lifts to `r12 = 8`), `xor r, r` sets zero, and `rcx =
 /// zext(ecx)` after a 32-bit write leaves `ecx` alone.
-fn sets(ops: &[FullOp], key: Key, data: Option<&Rc<AddrSpace>>, preserved: &[(u64, u64)]) -> Sets {
+pub(super) fn sets(ops: &[FullOp], key: Key, data: Option<&Rc<AddrSpace>>, preserved: &[(u64, u64)]) -> Sets {
     let big = data.is_some_and(|d| d.is_big_endian());
     let Key::Reg(off, size) = key else { return Sets::Changes };
     for op in ops.iter().rev() {

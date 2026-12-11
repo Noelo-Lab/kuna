@@ -34,6 +34,8 @@
 <script>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/globalloadguard_gcc_O2_x86_64</com>
+  <!-- iteexpr (default on) would print this test's computed-arm if/else as a select; the test pins the if/else after each load -->
+  <com>option iteexpr off</com>
   <com>read symbols</com>
   <com>option indexaliasguard load</com>
   <com>load function d_loop</com>
@@ -75,6 +77,7 @@
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/globalloadguard_clang_O2_x86_64</com>
+  <com>option iteexpr off</com>
   <com>read symbols</com>
   <com>option indexaliasguard load</com>
   <com>load function d_cond</com>

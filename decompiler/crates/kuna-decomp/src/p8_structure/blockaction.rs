@@ -3887,9 +3887,9 @@ impl Action for ActionBranchFlip {
 /// `ActionBlockStructure`).  Drives [`CollapseStructure`].
 pub struct ActionBlockStructure {
     base: ActionBase,
-    /// Per `o0jumps` gate state (off, on): the region structurer failed on this
+    /// Per `o0jumps` gate level (off, latches, heads): the region structurer failed on this
     /// apply's graph, so a re-structuring of the same graph skips it.
-    region_failed: [bool; 2],
+    region_failed: [bool; 3],
     /// The structure in place dropped a test from the complex set (`condfold`).
     relaxed: bool,
 }
@@ -3897,7 +3897,7 @@ pub struct ActionBlockStructure {
 impl ActionBlockStructure {
     /// Construct in group `g`.
     pub fn boxed(g: impl Into<String>) -> Box<dyn Action> {
-        Box::new(ActionBlockStructure { base: ActionBase::new(0, "blockstructure", g), region_failed: [false; 2], relaxed: false })
+        Box::new(ActionBlockStructure { base: ActionBase::new(0, "blockstructure", g), region_failed: [false; 3], relaxed: false })
     }
 }
 
@@ -3986,34 +3986,42 @@ impl Action for ActionBlockStructure {
         if !grouplist.contains(self.get_group()) {
             return None;
         }
-        Some(Box::new(ActionBlockStructure { base: self.base.clone(), region_failed: [false; 2], relaxed: false }))
+        Some(Box::new(ActionBlockStructure { base: self.base.clone(), region_failed: [false; 3], relaxed: false }))
     }
     fn apply(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
         // (kuna `loopcontinue auto`) when keeping the recorded jump statements'
-        // tests apart left gotos, structure once more without that and keep
-        // the form with fewer.
+        // tests apart left gotos, structure again one gate level lower (tests
+        // into a loop head fold, then all tests fold) and keep the form with
+        // the fewest gotos, the highest level on a tie.
         use crate::p8_structure::kuna_o0jumps as o0j;
         crate::kuna_body::begin_structure(data);
         let saved = data.kuna_o0jumps.is_some().then(|| o0j::orientation(data));
-        self.region_failed = [false; 2];
-        o0j::set_gate(true);
+        self.region_failed = [false; 3];
+        let top = if data.get_arch().loop_continue_heads { o0j::HEADS } else { o0j::LATCHES };
+        o0j::set_gate(top);
         let res = self.structure_granted(data, ctx);
         if let Some(saved) = saved {
-            let gated = if o0j::refused() && !ctx.deadline_expired() { o0j::gotos(data) } else { 0 };
-            if gated > 0 {
+            let mut best = if o0j::refused() && !ctx.deadline_expired() { o0j::gotos(data) } else { 0 };
+            let (mut best_level, mut level) = (top, top);
+            while best > 0 && level > o0j::OFF && o0j::refused() && !ctx.deadline_expired() {
+                level -= 1;
                 data.sblocks_clear();
                 o0j::restore_orientation(data, &saved);
-                o0j::set_gate(false);
+                o0j::set_gate(level);
                 self.structure_granted(data, ctx);
-                if o0j::gotos(data) >= gated {
-                    data.sblocks_clear();
-                    o0j::restore_orientation(data, &saved);
-                    o0j::set_gate(true);
-                    self.structure_granted(data, ctx);
+                let left = o0j::gotos(data);
+                if left < best {
+                    (best, best_level) = (left, level);
                 }
             }
+            if best_level != level {
+                data.sblocks_clear();
+                o0j::restore_orientation(data, &saved);
+                o0j::set_gate(best_level);
+                self.structure_granted(data, ctx);
+            }
         }
-        o0j::set_gate(true);
+        o0j::set_gate(o0j::HEADS);
         res
     }
 }
@@ -4117,7 +4125,7 @@ impl ActionBlockStructure {
         // unchanged `CollapseStructure` path.  OFF (default) skips this entirely and
         // output is byte-identical.
         let loop_cond = crate::p8_structure::kuna_loopcond::rule_for(data);
-        let gate = crate::p8_structure::kuna_o0jumps::gate_on() as usize;
+        let gate = crate::p8_structure::kuna_o0jumps::gate_level() as usize;
         if data.get_arch().region_structure && self.region_failed[gate] {
             if ctx.deadline_expired() {
                 return 0;
