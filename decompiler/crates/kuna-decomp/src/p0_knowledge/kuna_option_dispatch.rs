@@ -587,10 +587,11 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "dedupitetail" => {
-        let (val, latch, msg) =
+        let (val, latch, thread, msg) =
             crate::p8_structure::kuna_dedupitetail::OptionDedupIteTail.apply(p1)?;
         self.dedup_ite_tail = val;
         self.latch_join = latch;
+        self.latch_thread = thread;
         Ok(msg)
     },
     "iteregion" => {
