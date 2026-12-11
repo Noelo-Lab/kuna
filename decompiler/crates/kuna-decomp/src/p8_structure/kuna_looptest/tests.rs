@@ -156,6 +156,39 @@ fn bound_is_a_multiple_of_the_step() {
 }
 
 #[test]
+fn scaled_index_is_a_multiple_of_a_wider_step() {
+    let v = leaves(2);
+    let base = leaf(v[0], 8);
+    let n = op(OpCode::CPUI_INT_SEXT, 8, vec![leaf(v[1], 4)]);
+    let three = op(OpCode::CPUI_PTRADD, 8, vec![base.clone(), op(OpCode::CPUI_INT_MULT, 8, vec![n.clone(), konst(8, 3)]), konst(8, 8)]);
+    assert!(multiple_of(&three, &base, 24));
+    assert!(!multiple_of(&three, &base, 16));
+    let wide = op(OpCode::CPUI_PTRADD, 8, vec![base.clone(), n, konst(8, 16)]);
+    assert!(multiple_of(&wide, &base, 8));
+    assert!(!multiple_of(&wide, &base, 32));
+}
+
+#[test]
+fn widened_counts_keep_their_sign() {
+    let v = leaves(2);
+    let n = leaf(v[0], 4);
+    let positive = cond_of(&op(OpCode::CPUI_INT_SLESS, 1, vec![konst(4, 0), n.clone()]));
+    let scaled = op(OpCode::CPUI_INT_MULT, 8, vec![op(OpCode::CPUI_INT_SEXT, 8, vec![n.clone()]), konst(8, 3)]);
+    assert_eq!(cond_of(&op(OpCode::CPUI_INT_SLESS, 1, vec![konst(8, 0), scaled])), positive);
+    let full = op(OpCode::CPUI_INT_MULT, 8, vec![leaf(v[1], 8), konst(8, 3)]);
+    assert_ne!(
+        cond_of(&op(OpCode::CPUI_INT_SLESS, 1, vec![konst(8, 0), full])),
+        cond_of(&op(OpCode::CPUI_INT_SLESS, 1, vec![konst(8, 0), leaf(v[1], 8)]))
+    );
+    let zwide = op(OpCode::CPUI_INT_ZEXT, 8, vec![n.clone()]);
+    let nonzero = cond_of(&op(OpCode::CPUI_INT_NOTEQUAL, 1, vec![n.clone(), konst(4, 0)]));
+    assert_eq!(cond_of(&op(OpCode::CPUI_INT_SLESS, 1, vec![konst(8, 0), zwide.clone()])), nonzero);
+    assert_ne!(cond_of(&op(OpCode::CPUI_INT_SLESS, 1, vec![konst(8, 0), zwide])), positive);
+    let same = op(OpCode::CPUI_INT_ZEXT, 4, vec![leaf(v[0], 4)]);
+    assert_ne!(cond_of(&op(OpCode::CPUI_INT_SLESS, 1, vec![konst(4, 0), same])), nonzero);
+}
+
+#[test]
 fn element_pointers_compare_as_indices() {
     let v = leaves(1);
     let base = leaf(v[0], 8);

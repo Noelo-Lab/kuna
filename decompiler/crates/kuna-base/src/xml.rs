@@ -2466,7 +2466,8 @@ mod tests {
         // and kuna-loopcontinue-head / -O0 continues into a while test stay apart with loopcontinue auto
         // and kuna-valuechain / a size or count in && / || keeps its zero comparison (truthycond valuechain)
         // and kuna-loopexittail / the exit tests that end an unoptimized do loop print as its condition (option loopexitcond tail)
-        assert_eq!(count, 1097, "corpus file count drifted");
+        // and kuna-looptest-wrapend / a wrapped end index &p[(ulong)(n - 1) + 1] lets the loop guard go
+        assert_eq!(count, 1098, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
