@@ -1680,6 +1680,11 @@ pub struct Architecture {
     /// naming pass hands out, because a directive batch may be replayed
     /// against it; set and cleared by that caller.
     pub kuna_record_names: bool,
+    /// (kuna `varargsave`) The first function name in the export that
+    /// `<stdarg.h>` defines as a macro or type, set by the project driver before
+    /// any function is decompiled; every AArch64 fold then refuses, since the
+    /// shared header would include that header beside the function.
+    pub kuna_stdarg_clash: Option<String>,
 
     // --- kuna analysis-pass gates (per-run `--option <id> on|off`) ----------
     // One boolean per `kuna_analysis::passes` pass id; the console's
@@ -2939,6 +2944,7 @@ impl Architecture {
             kuna_pending_proto_model: None,     // (ghidra Phase 4) staged per drive
             kuna_prior_names: Default::default(),
             kuna_record_names: false,
+            kuna_stdarg_clash: None,
 
             // Analysis-pass gates: placeholder values -- `Architecture::new` calls
             // `reset_defaults_internal()` below, the SINGLE source of every
@@ -4121,6 +4127,9 @@ impl Architecture {
         ctx.outline_spec = self.outline_spec.clone(); // outline
         ctx.remove_cleanup_code = self.remove_cleanup_code; // cleanupcode
         ctx.vararg_save = self.vararg_save; // varargsave
+        ctx.kuna_stdarg_clash = self.kuna_stdarg_clash.clone();
+        ctx.vararg_save_aapcs64 =
+            self.archid.starts_with("AARCH64:") && !self.archid.ends_with(":windows") && !self.image_apple;
         ctx.win64_home_slots = self.archid.starts_with("x86:LE:64:")
             && crate::kuna_fastfailnoreturn::archid_is_windows(&self.archid);
         ctx.linux_syscall = self.linux_syscall.fires(self.image_linux_elf); // (kuna) linuxsyscall
@@ -5261,7 +5270,7 @@ impl Architecture {
             BUILTIN_KERNEL_BUG, BUILTIN_KERNEL_WARN, BUILTIN_MEMCMP, BUILTIN_MEMCPY, BUILTIN_MEMSET,
             BUILTIN_MEMSET16, BUILTIN_MEMSET32, BUILTIN_MEMSET64,
             BUILTIN_STRINGDATA, BUILTIN_STRLEN, BUILTIN_STRNCPY, BUILTIN_SYSCALL_ERROR,
-            BUILTIN_VOLATILE_READ, BUILTIN_VOLATILE_WRITE, BUILTIN_WCSNCPY,
+            BUILTIN_VA_START, BUILTIN_VOLATILE_READ, BUILTIN_VOLATILE_WRITE, BUILTIN_WCSNCPY,
         };
         // Split the &mut userops borrow from the &self type-factory read by
         // building a small adapter over the (already-populated) factory.
@@ -5297,6 +5306,8 @@ impl Architecture {
             // (kuna kernelbug) the Linux `__bug_table` trap statements.
             userops.register_builtin(BUILTIN_KERNEL_BUG, &adapter)?;
             userops.register_builtin(BUILTIN_KERNEL_WARN, &adapter)?;
+            // (kuna varargsave) the `va_start` an AAPCS64 variadic prologue prints as.
+            userops.register_builtin(BUILTIN_VA_START, &adapter)?;
             // (kuna repstring) the fills and the compare a repeated string
             // instruction prints as.
             for id in [BUILTIN_MEMSET16, BUILTIN_MEMSET32, BUILTIN_MEMSET64, BUILTIN_MEMCMP] {

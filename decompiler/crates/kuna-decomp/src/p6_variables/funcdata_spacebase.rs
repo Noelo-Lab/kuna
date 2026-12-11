@@ -680,6 +680,7 @@ impl Funcdata {
         }
 
         crate::kuna_stackviews::gather(self, &mut state, &space);
+        crate::kuna_varargsave::coalesce(self, &mut state, &space);
 
         super::kuna_stackstruct::coalesce(self, &mut state, &space);
 

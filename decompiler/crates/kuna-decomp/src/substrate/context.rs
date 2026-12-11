@@ -1313,6 +1313,14 @@ pub struct ArchContext {
     /// (kuna) `option varargsave`: fold the x86-64 System V variadic
     /// register-save prologue (`p4_calls/kuna_varargsave.rs`).
     pub vararg_save: bool,
+    /// (kuna) The language is AArch64's, under no Windows compiler spec, and the
+    /// image is not Apple's, whose variadic arguments go on the stack: Windows
+    /// spills all eight argument registers. `varargsave` folds the AAPCS64
+    /// register-save prologue there.
+    pub vararg_save_aapcs64: bool,
+    /// (kuna `varargsave`) The first function name in the export that
+    /// `<stdarg.h>` defines (`Architecture::kuna_stdarg_clash`).
+    pub kuna_stdarg_clash: Option<String>,
     /// (kuna) The language is x86-64 under a Windows compiler spec, whose
     /// argument registers have home slots (`p4_calls/kuna_homespill.rs`).
     pub win64_home_slots: bool,
@@ -1984,7 +1992,9 @@ impl ArchContext {
             region_false_clause: false,   // regionfalseclause (opt-in default-off)
             outline_spec: String::new(), // outline (opt-in default-off; empty = off)
             remove_cleanup_code: true,   // cleanupcode (DIV-81 default-on; inert on a non-Rust binary)
-            vararg_save: true, // varargsave (default-on; x86-64 System V only)
+            vararg_save: true, // varargsave (default-on; x86-64 System V and AAPCS64)
+            vararg_save_aapcs64: false, // set from the language in `build_arch_handle`
+            kuna_stdarg_clash: None,
             win64_home_slots: false,
             linux_syscall: false,        // linuxsyscall (the mode resolves against the Linux-ELF fact in build_arch_handle)
             msvc_str_append: false,      // msvcstrappend (opt-in default-off)

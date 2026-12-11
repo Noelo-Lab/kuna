@@ -14,7 +14,7 @@ use kuna_decomp::kuna_structsynth::shard::FunctionRecord;
 use super::TargetSpec;
 
 const SPEC_MAGIC: &[u8; 12] = b"KUNAJOBSPEC3";
-pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES14";
+pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES15";
 
 /// Result-stream frame kinds.  The envelope is what lets a truncated tail be
 /// dropped rather than guessed.
@@ -412,6 +412,7 @@ pub(crate) fn encode_result(r: &FuncResult) -> Vec<u8> {
         for signed in &contract.inputs { body.push(u8::from(*signed)); }
         body.push(u8::from(contract.definition));
     }
+    body.push(u8::from(r.stdarg));
     if let Some(facts) = &r.android_calls {
         serde_json::to_writer(&mut body, facts).expect("Android call facts serialize into a Vec");
     }
@@ -624,6 +625,7 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
             name, entry, signed, inputs: words, definition,
         });
     }
+    let stdarg = match r.u8()? { 0 => false, 1 => true, _ => return None };
     let android_calls = if r.pos == body.len() {
         None
     } else {
@@ -654,6 +656,7 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
         ranges,
         synth,
         pointerargs,
+        stdarg,
         warnings,
         detail: None,
     })

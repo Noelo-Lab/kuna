@@ -9738,9 +9738,9 @@ and is left alone, as is the caller's own incoming register forwarded untouched
 (`passthrough`'s), a value also stored, returned or passed elsewhere, and a
 register behind a gap. With the option off, upstream's refusal applies.
 
-### (kuna) `varargsave` — the System V variadic register-save prologue
+### (kuna) `varargsave` — the System V and AAPCS64 variadic register-save prologues
 
-(kuna) `varargsave` (default on, x86-64 System V only,
+(kuna) `varargsave` (default on, x86-64 System V and AArch64 (not Apple's, not Windows) only,
 `decompiler/crates/kuna-decomp/src/p4_calls/kuna_varargsave.rs (fold)`) folds
 the prologue a variadic function that calls `va_start` opens with. The callee
 stores the argument registers a caller may have filled past the named
@@ -9794,6 +9794,118 @@ is not recognised. `protoorder` still declines a variadic recovered prototype
 (`Decline::Variadic`), so callers recover their own arguments to such a
 function. `tests/stages/kuna-varargsave.xml` checks two folded functions, the two refused
 shapes and the option off. Windows x64 and every other target are untouched.
+
+On AArch64 (`kuna_varargsave.rs (fold_aapcs64)`, an `AARCH64:`
+language under no Windows compiler spec, whose image is not Apple's) the
+prologue has no guard. gcc's `va_start` (`aarch64_setup_incoming_varargs`)
+stores the incoming general registers from the first unnamed one to `x7` into
+slots that end at the entry stack pointer (`__gr_top`), `x(k)` at
+`-8*(8-k)`, and, when the prologue has them, the
+vector registers from the first unnamed one to `q7` into 16-byte slots that
+end where the general area, rounded up to 16 bytes, begins (`__vr_top`), `q(j)`
+at `__vr_top - 16*(8-j)`, as one 16-byte store or two 8-byte halves (gcc
+stores halves when it addresses the slot through another register, as jansson's
+`error_set` does): gcc's `report(int tag, const char *fmt, ...)` stores
+`x2`..`x7` at `-0x30`..`-0x8` and `q0`..`q7` at `-0xb0`..`-0x40`. The stores are
+looked for in the entry block and the straight line of blocks after it, and
+both runs must be contiguous and end at `x7` and `q7`. gcc adds an immediate to
+the stack pointer through a temporary it copied the immediate into, so here the
+frame walk also takes a constant through a copy or an extension
+(`copied_constant`). The fold is refused when a load reads a saved slot, or a
+pointer into a saved slot or at either area's top (the entry stack pointer, or
+`__vr_top`) is put to any use but one: storing exactly a top into a frame slot
+outside the areas, the `va_list` field it fills (an inline `va_arg` adds
+`__gr_offs` to `__gr_top` and loads through the sum). A pointer into the middle
+of a saved slot is refused wherever it is stored, because the reload of the
+slot it was spilled to is not followed. A load of such a field is a raw top:
+it may be stored again or returned, and a call that takes it needs the proof
+below, stored or not, so a `va_arg` that reloads `__gr_top` (at `-O0`, or after
+passing `ap` to a call) is refused. A call that takes a `va_list` and another
+frame address may write that address (a `va_copy` done by a helper), so the
+span from that address up to the next save slot or field, and at least 32
+bytes (a tracking rule, not a claim about what the callee writes; it can end
+above the entry stack pointer), counts as fields too, wherever in the object
+the copied `va_list` sits, and a `va_arg` on them is refused. A store that is
+not one of the matched register saves and can overlap a saved slot, whether
+its address is a constant offset or one the frame walk cannot resolve (an
+index added to the stack pointer), refuses the fold, because the printed
+`va_start` builds a new save area that would not take it. A load through an
+address the walk cannot resolve refuses it too, since it may read a saved slot. The
+body must store `__gr_top` into a field, as `va_start` does. Two uses stay
+allowed, because a register still holds the value when the first heritage pass
+lists every argument register as a call's trial input: a top (the value the body
+stored into a field, computed for the call or reloaded from a field) may be the
+input of a call in a general argument register only where that register is
+proven no argument of the call, and a top may be returned. The proof (`leftover_proven`) needs a
+direct call whose callee has an arity-sound recovered prototype with no
+parameter at the register, a body whose entry decode never reads the register
+(nor hands it on to a direct call whose callee, in turn, states that it takes
+none of it), and a first-pass trial for it that the fold then marks inactive,
+since the store of the top that kept it from looking like an argument is gone.
+Anything else is refused and the fold with it: a call through a pointer
+(libtiff's error handlers), a callee whose prototype is only recovered without an arity claim, a
+variadic callee whose register save stores the register, a callee that reads
+it, a body the decode cannot answer for, and any callee decompiled after its
+caller. Folding without the proof would leave a call that may read below the
+top as its argument with its save area deleted from the facts. The fold is also refused when the stack pointer is
+realigned. A `va_list` handed to a callee (`vsink(tag, fmt, ap)`) is not a read
+the body does: the recovered `...` stands for what `va_start` saved, as on
+System V. The five `va_list` fields gcc's `aarch64_expand_builtin_va_start`
+stores (`__stack` at `f`, `__gr_top` at `f+8`, `__vr_top` at `f+16`,
+`__gr_offs` and `__vr_offs` at `f+24` and `f+28`, the last two as two 4-byte
+stores or one 8-byte one) would point the tops at save slots the folded C no
+longer writes, so a `va_list` forwarded to a callee would read garbage when
+the C is recompiled. In each block that stores all five at one frame object
+(a `va_start` may follow an early return, and a function may start several
+lists), `__stack` the entry stack pointer (a positive offset means a named
+argument on the stack, which the recovered prototype does not account for, so
+that block is not matched and the fold is refused), `__gr_top` zero,
+`__vr_top` the value the layout gives, and the offsets the constants the saved
+registers give (`-8*(8-n)`, and `-16*(8-m)`, or zero with no vector save; gcc
+moves each offset into a 32-bit register first, which the matcher sees through),
+and no other operation may read or write any byte of the 32-byte object between
+the first and the last of the five stores (a load or a store at a frame offset
+that overlaps the 32 bytes, a load or a store through an address that is
+neither a frame offset nor a constant, such as `ap+24+index`, and a call there
+all refuse; a load or a store at a frame offset outside the object, or at a
+constant address, does not), since the rewrite moves them all to the `__stack` store, the fold
+destroys the four stores after the first and turns the `__stack` store into a `CALLOTHER` of the built-in `va_start` user-op (`BUILTIN_VA_START`)
+that writes the 32 bytes of the object, so the copy gcc makes to hand the list
+to a callee still reads it. It prints as the statement
+`va_start(*(va_list *)&v1,a1)`: the `va_list` object and the last named
+parameter. The recovered prototype holds the layout's named registers, `x0` to
+`x(n-1)` and `v0` to `v(m-1)`, even where the body never reads one, so a
+recompiling compiler, which counts the prototype's registers, rebuilds the same
+`__gr_offs` and `__vr_offs` and the save area itself; the project header
+includes `<stdarg.h>` for `va_list` only in an export whose printer emitted a
+folded `va_start` initializer (a flag the printer sets, not a search of the C
+text), and no fold happens in an AArch64 export that holds a function named
+like a stdarg macro or type (see the emission chapter). The object and each copy of it are each
+one 32-byte frame variable (`kuna_varargsave.rs (coalesce)`; every 32-byte run of
+copied words is one, so a list copied to two places, or a copy copied again,
+gets one per run), and the type pass
+types the op's output as the symbol already at the object, so a debug-info
+`va_list` needs no cast. The fold is refused when a store of
+`__gr_top` into a field stays outside a matched site (a shape the matcher does
+not know, or two objects matching in one block), since it would point at a save
+slot the fold no longer writes. When it
+matches, the save stores are destroyed, so the unnamed general and vector
+registers are not parameters, and the prototype ends in `...`:
+`int report(int a0,unsigned char *a1,...)` where it printed eight parameters,
+whose callers then failed with too many or too few arguments. Apple's arm64
+ABI passes variadic arguments on the stack, so its images are left alone. The
+fold also keeps the stores, with a warning that names the reason, when the
+prototype is locked without `...` (the printed `va_start` needs a variadic
+function, and a locked input list cannot gain the `...`), and when the function
+or one of its callees is named `va_start`, `va_arg`, `va_end`, `va_copy` or
+`va_list`, which the header the fold needs would turn into a macro or type; both
+are decided before any store is removed.
+AAPCS64 leaves the frame layout open, and clang allocates both save areas as
+ordinary stack objects, which this does not match, so a clang build keeps its
+parameters. A `va_copy`'s destination is a `va_list` field too: a value loaded
+from a field and stored into another frame slot makes that slot a field, so a
+`va_arg` on the copy that reloads its `__gr_top` is refused like one on the
+original.
 
 ### (kuna) A Windows x64 argument register spilled to its home slot (`kuna_homespill.rs`)
 

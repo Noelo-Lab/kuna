@@ -4768,8 +4768,14 @@ to syntax-check the header can macro-remap `main` before inclusion. The public d
 generates the typedef block that makes the other two renders compile: one
 standard-C typedef per interned *core* scalar type (`typedef unsigned int
 uint4;`, …; 8-byte integers always spell `long long` so the text is
-data-model independent; `bool` is covered by `#include <stdbool.h>`;
-`char`/`void` are real C and emit nothing), a guarded `#define NULL ((void
+data-model independent; `bool` is covered by `#include <stdbool.h>`,
+and `#include <stdarg.h>` names the `va_list` a folded variadic prints
+`va_start` on, and is written into the project header only for an export in
+which the printer emitted such an initializer (a flag the printer sets on the
+result, carried over the worker wire, never a search of the C text, so a string
+literal cannot enable it), since a recovered function named `va_start` would
+meet the header's macro; an AArch64 export that holds such a function folds
+nothing; `char`/`void` are real C and emit nothing), a guarded `#define NULL ((void
 *)0)` for the null pointers the bodies print (not `<stddef.h>`, whose
 `max_align_t` would clash with a recovered record of that name and whose
 `size_t` and `offsetof` a recovered function may be named), then the fixed Ghidra/kuna
