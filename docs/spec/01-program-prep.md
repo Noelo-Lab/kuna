@@ -4508,6 +4508,10 @@ moves.
   without a body the trial test leaves inactive a value passed through unchanged,
   such as a window procedure's four inputs handed to `DefWindowProcW`. The
   `__cdecl` `__std_exception_copy` gets its row in `libcsigs` for the same reason.
+  `GetWindowLongA`/`W` and `CallWindowProcA`/`W` come with them: a subclassing
+  window procedure reads the old procedure with the first and hands its inputs on
+  with the second, and an unlocked `GetWindowLongA` leaves its `extrapop` to a guess
+  that, when wrong, shifts every later stack read the locked `DefWindowProcA` makes.
   Like the libc passes, the prototypes are parked by
   **entry address**: a PE import is registered as two `FunctionSymbol`s — the size-0 IAT
   slot the engine constant-folds through and the `FF 25` thunk veneer a direct

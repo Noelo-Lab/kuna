@@ -229,6 +229,10 @@ pub(super) const WIN32: &[(&str, Sig)] = &[
     ("CharNextA", Sig { ret: Ty::CharPtr, params: &[Ty::CharPtr], vararg: -1 }),
     ("CharNextW", Sig { ret: Ty::WCharPtr, params: &[Ty::WCharPtr], vararg: -1 }),
     ("GetDesktopWindow", Sig { ret: Ty::VoidPtr, params: &[], vararg: -1 }),
+    ("GetWindowLongA", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::Int], vararg: -1 }),
+    ("GetWindowLongW", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::Int], vararg: -1 }),
+    ("CallWindowProcA", Sig { ret: Ty::Size, params: &[Ty::VoidPtr, Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Size], vararg: -1 }),
+    ("CallWindowProcW", Sig { ret: Ty::Size, params: &[Ty::VoidPtr, Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Size], vararg: -1 }),
     // --- vcruntime's one callee-cleans export ---
     // `extern "C" __declspec(noreturn) void __stdcall _CxxThrowException(void *,
     // _ThrowInfo *)` (vcruntime `throw.cpp`): `__stdcall`, unlike the CRT's
@@ -347,6 +351,11 @@ mod tests {
         assert!(matches!(get("CharNextW").params[0], Ty::WCharPtr), "the W form takes LPCWSTR");
         assert!(get("GetDesktopWindow").params.is_empty());
         assert_eq!(get("_CxxThrowException").params.len(), 2, "pExceptionObject, pThrowInfo");
+        // A subclassing window procedure: its x86 pops pin the stack reads after them.
+        assert_eq!(get("GetWindowLongA").params.len(), 2, "hWnd, nIndex");
+        assert!(matches!(get("GetWindowLongW").params[1], Ty::Int), "nIndex is a signed int");
+        assert_eq!(get("CallWindowProcA").params.len(), 5, "lpPrevWndFunc, hWnd, Msg, wParam, lParam");
+        assert_eq!(get("CallWindowProcW").params.len(), 5, "lpPrevWndFunc, hWnd, Msg, wParam, lParam");
         assert_eq!(
             super::super::kuna_libcsigs::LIBC_EXT
                 .iter()
