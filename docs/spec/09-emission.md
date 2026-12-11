@@ -4677,16 +4677,36 @@ in place of `(void)`, in its prototype and its definition line alike, or in
 neither (`kuna_unitcalls.rs (unknown_stub_params)`). A jump stub
 (`project.rs (is_jump_stub)`) is one indirect jump, perhaps after `endbr64` or
 `endbr32`: an x86 PLT stub, a CET `.plt.sec` stub (GNU ld's `bnd jmp` decodes as
-one jump), or a PE or Mach-O import thunk. A stub kuna recovered parameters for
-keeps them, and so does one whose input list is locked, as a library
-declaration's `void abort(void)` is: its callers pass what it says. A direct
-`jmp` to a decompiled function is not a stub, and an AArch64 PLT or Mach-O stub
-(`adrp; ldr; br`) or an ARM PLT stub (`add; add; ldr pc`) is several
-instructions. gcc before 13 at `-std=c2x` has no spelling for such a
-definition: it rejects `f(...)` and reads the definition `f()` as taking
-nothing, so there a call with arguments that follows the stub's definition
-still fails. Function bodies, every other prototype and the output
-of `kuna decompile` and `decompile-all` are unchanged.
+one jump), or a PE or Mach-O import thunk. On an AArch64 image it is also a PLT
+entry the loader named for an import (`ObjectLoadImage::is_elf_import_entry`)
+that has the shape GNU ld and lld write (`project.rs (is_aarch64_plt_entry)`):
+`adrp x16; ldr x17, [x16, #off]; add x16, x16, #off; br x17`, after a `bti c`
+in a BTI entry, with `autia1716` or `autib1716` before the branch in a PAC
+entry, or `braa x17, x16` as the branch in lld's PAuth ABI entry. The
+shape is the loader crate's
+(`elf_plt.rs (aarch64_plt_forwards)`, which starts from the same
+`bti c; adrp; ldr` rule that names the entry), and the export only asks it,
+so the linker's instruction layout stays in one crate. It matches by encoding
+and compares no immediate, so it proves the shape and does not prove the
+`ldr` and `add` offsets agree. The shape alone is not enough: a function with
+the same four instructions that the loader did not name for an import keeps
+`(void)`. A call that passes such an
+import its arguments compiles. A stub kuna recovered parameters for keeps
+them, and so does one whose input list is locked, as a library declaration's
+`void abort(void)` is: its callers pass what it says. A direct `jmp` to a
+decompiled function is not a stub, and neither is a Mach-O arm64 stub
+(`adrp; ldr x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`). gcc before
+13 at `-std=c2x` has no spelling for such a definition: it rejects `f(...)` and
+reads the definition `f()` as taking nothing, so there a call with arguments
+that follows the stub's definition still fails. The open parameter list is
+written only in C project exports. Function bodies and every other prototype
+do not change with it, and neither does the output of `kuna decompile` and
+`decompile-all`, with one exception that sits in the loader, not the export:
+the loader names a BTI PLT entry at its opening `bti c`, where callers branch,
+and not at the `adrp` after it (`elf_plt.rs (decode_aarch64)`). Every command
+that loads an ELF sees that name and address, so `kuna decompile` and
+`decompile-all` of an AArch64 BTI binary name the import at the `bti c` and no
+longer decompile an empty function holding only `bti c` where a call lands.
 
 **The prototype — one token stream, two documents.** The prototype segment of
 §9.2's document walk was extracted verbatim into `printc.rs

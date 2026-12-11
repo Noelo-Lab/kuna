@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
+use kuna_analysis::loader::elf_plt::aarch64_plt_forwards;
 use kuna_base::address::Address;
 use kuna_decomp::decompile_drive::{
     extract_type_definitions, extract_variables, print_c, print_c_prototype,
@@ -1332,15 +1333,36 @@ pub fn sanitize_guard(file_name: &str) -> String {
 /// stub's `jmp [GOT]` or a PE or Mach-O import thunk, perhaps after `endbr64` or
 /// `endbr32` (a CET `.plt.sec` stub; GNU ld's `bnd jmp` decodes as one jump)? A
 /// stub forwards whatever its caller passes, so in an export one kuna recovered
-/// no parameters for takes any. An AArch64 PLT or Mach-O stub (`adrp; ldr; br`)
-/// or an ARM PLT stub (`add; add; ldr pc`) is several instructions, and a direct
-/// `jmp` to a decompiled function keeps the parameters recovered for it.
+/// no parameters for takes any. On an AArch64 image an ELF PLT entry the loader
+/// named for an import is one too ([`is_aarch64_plt_entry`]). A Mach-O arm64
+/// stub (`adrp; ldr x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`) is
+/// not, and a direct `jmp` to a decompiled function keeps the parameters
+/// recovered for it.
 fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
     prog.lone_jump_target(vma) == Some(None)
         || (prog
             .read_bytes(vma, 4)
             .is_some_and(|b| matches!(b.as_slice(), [0xf3, 0x0f, 0x1e, 0xfa | 0xfb]))
             && prog.lone_jump_target(vma + 4) == Some(None))
+        || (prog.arch().archid.starts_with("AARCH64:") && is_aarch64_plt_entry(prog, vma))
+}
+
+/// An AArch64 PLT entry the loader named for an import, forwarding through its
+/// GOT slot. The loader says which entries are imports; the loader crate says
+/// whether the code is a stub that loads its own slot and branches through it
+/// ([`aarch64_plt_forwards`]), so the linker's instruction layout stays there.
+/// Both are required: the shape alone proves no import, and an import's entry of
+/// another shape keeps the parameters recovered for it. AArch64 instructions are
+/// little-endian in either data order.
+fn is_aarch64_plt_entry(prog: &ConsoleProgram, vma: u64) -> bool {
+    let is_import_entry = prog.arch().manage().get_default_code_space().is_some_and(|space| {
+        let entry = Address::new(std::rc::Rc::clone(space), vma);
+        prog.arch().translate().loader_rc().borrow().is_elf_import_entry(&entry)
+    });
+    is_import_entry
+        && aarch64_plt_forwards(vma, |at| {
+            prog.read_bytes(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        })
 }
 
 /// (kuna) Every name the type block introduces as a TYPEDEF name.
