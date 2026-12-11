@@ -10,7 +10,7 @@
 //!
 //! Shipped default off (`option heaprodatastring on|off`).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use kuna_base::address::Address;
@@ -74,6 +74,11 @@ struct AddrEval {
     base: Option<VarnodeId>,
     /// Accumulated constant byte offset from `base`.
     off: i128,
+    /// The address is exactly `base + off` with no runtime-variable index.
+    /// The rewrite builds `PTRADD(base, off)`, so a length/register index that
+    /// was folded into `base` would otherwise be silently dropped and the copy
+    /// relocated to the wrong slot.
+    strict: bool,
 }
 
 fn const_vn(data: &Funcdata, vn: VarnodeId) -> Option<u64> {
@@ -88,14 +93,18 @@ fn const_vn(data: &Funcdata, vn: VarnodeId) -> Option<u64> {
 /// Evaluate a pointer expression to `(base anchor, byte offset)`.  Handles the
 /// AArch64 codegen forms PTRSUB (base + off), PTRADD (base + idx*scale),
 /// INT_ADD/INT_SUB, COPY/CAST.  Anything else becomes the anchor itself.
+///
+/// `strict` is false whenever an additive/index operand is not a compile-time
+/// constant: the caller must not rebuild the destination as `base + off`.
 fn eval_addr(data: &Funcdata, vn: VarnodeId, depth: u32) -> AddrEval {
-    let anchor = AddrEval { base: Some(vn), off: 0 };
+    let anchor = AddrEval { base: Some(vn), off: 0, strict: true };
     if depth == 0 {
-        return anchor;
+        // Cannot prove the remaining chain is constant; refuse to claim strict.
+        return AddrEval { strict: false, ..anchor };
     }
     let Some(v) = data.vbank().get(vn) else { return anchor };
     if v.is_constant() {
-        return AddrEval { base: None, off: v.get_offset() as i128 };
+        return AddrEval { base: None, off: v.get_offset() as i128, strict: true };
     }
     if !v.is_written() {
         return anchor;
@@ -112,34 +121,47 @@ fn eval_addr(data: &Funcdata, vn: VarnodeId, depth: u32) -> AddrEval {
         OpCode::CPUI_PTRSUB => {
             // PTRSUB is pointer-to-subobject: base + in1 (byte offset).
             let mut e = in0.map(|i| eval_addr(data, i, depth - 1)).unwrap_or(anchor);
-            if let Some(c) = op.get_in(1).and_then(|i| const_vn(data, i)) {
-                e.off += c as i128;
+            match op.get_in(1).and_then(|i| const_vn(data, i)) {
+                Some(c) => e.off += c as i128,
+                None => e.strict = false,
             }
             e
         }
         OpCode::CPUI_INT_ADD => {
             let mut e = in0.map(|i| eval_addr(data, i, depth - 1)).unwrap_or(anchor);
-            if let Some(c) = op.get_in(1).and_then(|i| const_vn(data, i)) {
-                e.off += c as i128;
-            } else if let Some(i1) = op.get_in(1) {
-                let e1 = eval_addr(data, i1, depth - 1);
-                e.off += e1.off;
-                if e.base.is_none() {
-                    e.base = e1.base;
+            match op.get_in(1).and_then(|i| const_vn(data, i)) {
+                Some(c) => e.off += c as i128,
+                None => {
+                    // A runtime index cannot be represented as one base+const.
+                    if let Some(i1) = op.get_in(1) {
+                        let e1 = eval_addr(data, i1, depth - 1);
+                        e.off += e1.off;
+                        if e.base.is_none() {
+                            e.base = e1.base;
+                        }
+                    }
+                    e.strict = false;
                 }
             }
             e
         }
         OpCode::CPUI_INT_SUB => {
             let mut e = in0.map(|i| eval_addr(data, i, depth - 1)).unwrap_or(anchor);
-            if let Some(c) = op.get_in(1).and_then(|i| const_vn(data, i)) {
-                e.off -= c as i128;
+            match op.get_in(1).and_then(|i| const_vn(data, i)) {
+                Some(c) => e.off -= c as i128,
+                None => e.strict = false,
             }
             e
         }
         OpCode::CPUI_PTRADD => {
             let mut e = in0.map(|i| eval_addr(data, i, depth - 1)).unwrap_or(anchor);
-            let idx = op.get_in(1).and_then(|i| const_vn(data, i)).unwrap_or(0) as i128;
+            let idx = match op.get_in(1).and_then(|i| const_vn(data, i)) {
+                Some(c) => c as i128,
+                None => {
+                    e.strict = false;
+                    0
+                }
+            };
             let scale = op.get_in(2).and_then(|i| const_vn(data, i)).unwrap_or(1) as i128;
             e.off += idx * scale;
             e
@@ -352,6 +374,9 @@ fn attempt_recover(data: &mut Funcdata, root: OpId) -> Result<(), &'static str> 
 
     let root_addr_in = root_op.get_in(1).ok_or("no-addr")?;
     let root_eval = eval_addr(data, root_addr_in, 8);
+    if !root_eval.strict {
+        return Err("runtime-indexed-root-address");
+    }
     let base = root_eval.base.ok_or("no-heap-base")?;
     let root_off = root_eval.off;
     let first_dst = root_off + first_k as i128;
@@ -404,6 +429,11 @@ fn attempt_recover(data: &mut Funcdata, root: OpId) -> Result<(), &'static str> 
         if e.base != Some(base) {
             continue;
         }
+        // A same-base write with a runtime index may alias the span at an
+        // address the constant-offset rebuild cannot represent; decline.
+        if !e.strict {
+            return Err("runtime-indexed-store-address");
+        }
         let Some(val_in) = o.get_in(2) else { continue };
         let width = data.vbank().get(val_in).map(|v| v.get_size() as usize).unwrap_or(0);
         let prov = flatten(data, val_in, PROV_DEPTH).unwrap_or_else(|| vec![Prov::Unknown; width]);
@@ -413,7 +443,7 @@ fn attempt_recover(data: &mut Funcdata, root: OpId) -> Result<(), &'static str> 
 
     // Destination-byte provenance map; a position may have several overlapping
     // writes, agreed later by actual byte value.
-    let mut map: HashMap<i128, Vec<Prov>> = HashMap::new();
+    let mut map: BTreeMap<i128, Vec<Prov>> = BTreeMap::new();
     for f in &facts {
         for (k, p) in f.prov.iter().enumerate() {
             map.entry(f.dst_off + k as i128).or_default().push(*p);
