@@ -26,6 +26,14 @@ orders. It keeps a routine with no symbol, a symbol, a call target and a descrip
 code inside other functions, and a routine behind a descriptor symbol that states the
 descriptor's size beside a `.name` symbol.
 
+`kuna-testsink.xml` checks option `testsink` (default `on`) on gcc -O2
+x86-64: a list reversal whose latch holds only the copy the merge put on its
+back edge runs the copy ahead of the test, becomes a do-while and prints as
+`while (v1)` without its guard; under `option testsink off` it prints
+`while( true )` with the copy after the break. A latch that loads the next
+node, a loop whose header also exits, and an outer step that follows an inner
+loop's bottom test (an assembly function) keep their form under both values.
+
 `kuna-typemerge.xml` checks option `typemerge` (default `evident`) on x86-64: a
 gcc -O2 function with two counting loops and a sum, all `int`, and a gcc -O0
 function that keeps two call results in one frame slot. Under
@@ -99,6 +107,10 @@ another, and the plain `if` after them stays an `if`; a loop test and a bare
 `break`; a `continue;` in a `do` loop prints as written. Under `option
 loopcontinue on` the four tests fold into one chain, the break test folds into
 the loop condition and the `do` loop nests its call.
+`kuna-loopcontinue-head.xml` checks the same default on a gcc -O0 `while`
+loop, whose test gcc lays out after the body: an `||` group and a call test
+that each `continue;` into that test print as two `if (...) continue;`
+statements. Under `option loopcontinue autolatch` they fold into one.
 
 `kuna-loweredswitch-auto.xml` checks option `loweredswitch` (default `auto`)
 on gcc -O0 x86-64: a two-case `switch`, whose tests each jump to their case on

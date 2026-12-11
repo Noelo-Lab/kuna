@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6949,
-    6949
+    6958,
+    6958
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2260,6 +2260,9 @@
     "data:LOOPCONTINUE AUTO THUMB #7: with loopcontinue on scan folds its tests (pass 2)",
     "data:LOOPCONTINUE AUTO THUMB #8: with loopcontinue on first folds its break test (pass 2)",
     "data:LOOPCONTINUE AUTO THUMB #9: with loopcontinue on skip nests its call (pass 2)",
+    "data:LOOPCONTINUE-HEAD #1: the || group is its own continue",
+    "data:LOOPCONTINUE-HEAD #2: the call test is its own continue",
+    "data:LOOPCONTINUE-HEAD #3: autolatch folds the three tests into one condition",
     "data:LOOPCONTINUE-WHILE #1: the case that jumps to the do-while test continues",
     "data:LOOPCONTINUE-WHILE #2: with the option off it jumps to an empty label above the test",
     "data:LOOPCONTINUE-WHILE #3: the empty label prints only with the option off",
@@ -3883,6 +3886,12 @@
     "data:TERMDUP #4: at the shipped bound 2 a three-term expression is forced explicit and gets its own statement",
     "data:TERMDUP #5: the explicit sum is then read at both multiplicand positions by name",
     "data:TERMDUP #6: `option termdup 3` drops the statement and duplicates the three-term sum at both uses",
+    "data:TESTSINK #1: the back-edge copy runs ahead of the test and the loop prints top-tested by default",
+    "data:TESTSINK #2: off keeps the copy behind the break",
+    "data:TESTSINK #3: a latch that loads the next node keeps its if-break under both values",
+    "data:TESTSINK #4: a loop whose header exits keeps its for under both values",
+    "data:TESTSINK #5: the outer step stays outside the inner loop under both values",
+    "data:TESTSINK #6: while( true ) prints in reverse, sumlist and nest under off, in sumlist and nest by default",
     "data:THUNKNAMES #1: off, the call through the thunk is anonymous",
     "data:THUNKNAMES #2: off, the call through the thunk chain is anonymous",
     "data:THUNKNAMES #3: off, the callers' argument is untyped",
