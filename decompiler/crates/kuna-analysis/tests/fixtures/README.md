@@ -3027,7 +3027,7 @@ lld-link) in `stackcookie_pe_i386.s`. Used by `tests/stages/kuna-stackcookie.xml
 ### `sehthiscall_pe_i386.exe` — MSVC `__thiscall` methods under SEH whose callees pop
 
 `sehthiscall_pe_i386.exe` (3,584 bytes, PE32/i386, SHA-256
-`50f68e663ba06c6d4941ffeb6fa8080fe079074416260ba2d85e6d8e60e142d6`) is clean-room and
+`f5d9aa13914f02368906fa734dd0b8d406195d2f1699b14c81f7ea8587ff3877`) is clean-room and
 follows MSVC 8's `/O2 /GS /EHsc` prologue and epilogue (GH-2121). `runseh`@`0x401020`,
 `runseh2`@`0x4010e0` and `runseh3`@`0x401170` are `__thiscall` methods with stack
 parameters that link an SEH frame into `fs:[0]`, push a `/GS` cookie and call `__thiscall`
@@ -3037,12 +3037,33 @@ after it, and `hdtor`@`0x4011d0` calls `?Release@@YGXPAX@Z` (`__stdcall`, from
 `refcount.dll`), which pops its own argument. `runseh4`@`0x401330` and `runseh5`@`0x401390`
 share `runseh3`'s frame. Each calls a framed destructor whose helper calls an import that a
 declared pop alone gets wrong. `wdtor`@`0x4013f0` calls `_Check_C_return`@`0x401410`, which
-calls `?_Throw_C_error@std@@YAXH@Z` (from `msvcp140.dll`). That import is `[[noreturn]]` but
-on no no-return list, and no cleanup follows the call. `gdtor`@`0x401430` calls
-`Publish`@`0x401440`, which calls `int __fastcall Report(float, int)` (`?Report@@YIHMH@Z`)
-and pops the float that MSVC passes on the stack. Built from `sehthiscall_pe_i386.s` with
+calls `?_Throw_C_error@std@@YAXH@Z` (from `msvcp140.dll`). That import is `[[noreturn]]`,
+and no cleanup follows the call. `gdtor`@`0x401430` calls `Publish`@`0x401440`, which calls
+`int __fastcall Report(float, int)` (`?Report@@YIHMH@Z`) and pops the float that MSVC passes
+on the stack. `runseh6`@`0x401460` shares the frame too, and its destructor
+`fdtor`@`0x4014c0` calls `CheckFail`@`0x4014e0`, which calls `?Fail@@YAXH@Z` (from
+`refcount.dll`): it does not return, is on no no-return list, and no cleanup follows. Built from `sehthiscall_pe_i386.s` with
 clang 21, llvm-dlltool import libraries and lld-link (recipe in the `.s` header). Used by
 `tests/stages/kuna-sehthiscall.xml`.
+
+### `gscookie_pe_i386.exe` — the x86 `/GS` cookie check and the MSVC STL throwers
+
+`gscookie_pe_i386.exe` (3,584 bytes, PE32/i386, SHA-256
+`c87c548057076fe1bd3dcdbf2d14b3ed809b570fecdb4d24c724b3240e5f587b`) is clean-room and
+follows the VS2015-2019 CRT's `__security_check_cookie`@`0x401100` (`cmp ecx,[cookie]`, a
+`jne` over `ret`, `jmp __report_gsfailure`), `__report_gsfailure`@`0x401110` (an
+`IsProcessorFeaturePresent` call, then the registers, flags and the caller's stack pointer
+stored into a global CONTEXT) and `__raise_securityfailure`@`0x4011a0`. `launch`@`0x401000`
+is `std::thread`'s launch helper under an SEH frame: it keeps the `_beginthreadex` handle
+in its lowest local and calls `?_Throw_Cpp_error@std@@YAXH@Z` (from `msvcp140.dll`) twice
+with no cleanup after either call. `total`@`0x4010c0` keeps a helper's result in its lowest
+local. In both, ESP at the cookie check points at that local. `total_ilt`@`0x401240` is
+`total` as an incremental link builds it: it calls a copy of the check through a `jmp`
+stub@`0x401280`, and that copy's failure jump reaches the report through another.
+`look`@`0x4012a0` has the check's bytes but jumps to `take`@`0x4012b0`, which reads
+`[esp+4]`, and `user`@`0x4012c0` stores 7 there before calling it. Built from
+`gscookie_pe_i386.s` with clang 21, llvm-dlltool import libraries and lld-link (recipe in
+the `.s` header). Used by `tests/stages/kuna-gscookie.xml`.
 
 ### `byvalreuse_pe_i386.exe` — a by-value block reusing an earlier call's pushes
 
