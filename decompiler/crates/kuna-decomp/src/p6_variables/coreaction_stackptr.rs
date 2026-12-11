@@ -71,6 +71,9 @@ struct StackSolver {
     eqs: Vec<StackEqn>,
     /// Guessed equations for underdetermined systems (C++ `guess`).
     guess: Vec<StackEqn>,
+    /// (kuna) The pops a host front-end stated and no callee code confirmed,
+    /// tried before every other guess ([`crate::p4_calls::kuna_hostpop`]).
+    host_guess: Vec<StackEqn>,
     /// The indexed set of variables — one per spacebase reference (C++ `vnlist`).
     vnlist: Vec<VarnodeId>,
     /// Index of the companion input for an INDIRECT-produced variable (C++
@@ -95,6 +98,7 @@ impl StackSolver {
         StackSolver {
             eqs: Vec::new(),
             guess: Vec::new(),
+            host_guess: Vec::new(),
             vnlist: Vec::new(),
             companion: Vec::new(),
             soln: Vec::new(),
@@ -156,6 +160,10 @@ impl StackSolver {
         self.duplicate();
 
         self.propagate(0, 0); // We know one variable (the input)
+        if !self.host_guess.is_empty() {
+            self.solve_host_first();
+            return;
+        }
         let size = self.guess.len();
         let mut lastcount = size as int4 + 2;
         loop {
@@ -176,6 +184,29 @@ impl StackSolver {
             }
             lastcount = count;
             if count <= 0 {
+                break;
+            }
+        }
+    }
+
+    /// (kuna) Apply a guess whose one side is solved; whether it was.
+    fn apply_guess(&mut self, e: StackEqn) -> bool {
+        match (self.soln[e.var1 as usize], self.soln[e.var2 as usize]) {
+            (Some(s1), None) => self.propagate(e.var2, s1.wrapping_sub(e.rhs)),
+            (None, Some(s2)) => self.propagate(e.var1, s2.wrapping_add(e.rhs)),
+            _ => return false,
+        }
+        true
+    }
+
+    /// (kuna) The guessing half of [`Self::solve`] when a host front-end
+    /// stated pops: those go first, and again after each other guess, so a
+    /// guess read off the caller's pushes never decides a call the host
+    /// answered for. An exact equation still overrules either.
+    fn solve_host_first(&mut self) {
+        loop {
+            while (0..self.host_guess.len()).fold(false, |any, i| self.apply_guess(self.host_guess[i]) || any) {}
+            if !(0..self.guess.len()).any(|i| self.apply_guess(self.guess[i])) {
                 break;
             }
         }
@@ -343,6 +374,21 @@ impl StackSolver {
                             let iop = crate::funcdata_varnode::op_iop_decode(off);
                             if let Some(fc_idx) = data.get_call_specs_index(iop) {
                                 callee = Some(fc_idx);
+                                // (kuna) See `kuna_hostpop`: a caller that re-reserves
+                                // the bytes the callee popped states the pop itself.
+                                if let Some(host) = crate::p4_calls::kuna_hostpop::guess(data.get_call_specs(fc_idx)) {
+                                    let call = data.get_call_specs(fc_idx).get_op();
+                                    let out = data.obank().get(op).and_then(|o| o.get_out());
+                                    let pop = othervn
+                                        .zip(out)
+                                        .and_then(|(sp, out)| {
+                                            crate::kuna_calleepopframe::guess_extra_pop(data, &spacebase, call, sp, out)
+                                        })
+                                        .unwrap_or(host);
+                                    self.settled.insert(vn, pop);
+                                    self.host_guess.push(StackEqn { var1: i as int4, var2: idx, rhs: pop });
+                                    continue;
+                                }
                                 let extrapop = data.get_call_specs(fc_idx).get_extra_pop();
                                 if extrapop != EXTRAPOP_UNKNOWN {
                                     self.settled.insert(vn, extrapop);
@@ -457,10 +503,10 @@ impl StackSolver {
         if seeds.is_empty() {
             return;
         }
-        let (eqs, guess) = (self.eqs.clone(), self.guess.clone());
+        let (eqs, guess, host_guess) = (self.eqs.clone(), self.guess.clone(), self.host_guess.clone());
         self.solve();
         let soln = std::mem::take(&mut self.soln);
-        (self.eqs, self.guess) = (eqs, guess);
+        (self.eqs, self.guess, self.host_guess) = (eqs, guess, host_guess);
         for &(i, input) in seeds {
             let moved = input.and_then(|j| soln[j as usize]).zip(soln[i]).is_some_and(|(before, after)| before != after);
             if moved {
@@ -507,6 +553,7 @@ impl StackSolver {
         let dynamic = &self.dynamic;
         self.eqs.retain(|e| dynamic[e.var1 as usize] == dynamic[e.var2 as usize]);
         self.guess.retain(|e| dynamic[e.var1 as usize] == dynamic[e.var2 as usize]);
+        self.host_guess.retain(|e| dynamic[e.var1 as usize] == dynamic[e.var2 as usize]);
     }
 
     /// (kuna) A literal, or a value that evaluates to one (`mov ax,8;

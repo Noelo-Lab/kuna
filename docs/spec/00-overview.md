@@ -706,6 +706,36 @@ Four front-ends drive one engine assembly:
   A decompile failure degrades to the incomplete-function response shape so the
   GUI never desyncs.
 
+  (kuna) **The language id.** registerProgram carries no language id: the
+  pspec is the language's processor-spec file as text, the cspec is Java's
+  re-encoding of the compiler spec, and the tspec holds only spaces and
+  endianness. The engine's `archid` is what kuna's target passes test
+  (`x86:LE:32:default:windows`), so registerProgram names it from the wire
+  documents (`decompiler/crates/kuna-ghidra/src/langid.rs (resolve)`), and the
+  wire still answers with the slot number. The repo's `.ldefs`, `.pspec` and
+  `.cspec` files are compiled into `kuna_ghidra` (`build.rs`). The sent pspec
+  is the file whose text matches apart from whitespace, or failing that the
+  one with the most registers, context fields and properties in common
+  (Jaccard similarity at least 0.8). The languages that use it, with the
+  tspec's endianness and default-space width, are the candidates, and the
+  compiler is the one whose spec has the same `<default_proto>` names and
+  the most features in common with the sent one. A feature is an element's
+  path under its model or fixup, with each parameter entry or rule compared
+  whole. Register names become spaces and `group`s are flattened, as Java
+  writes them, and data-organization defaults that Java leaves out are
+  ignored. Ties go to a non-deprecated language, then to an id whose endian
+  field is the data endianness (`BE`, not `LEBE`), then to the `default`
+  variant, then to the language listing more compilers (`v8A` over
+  `AppleSilicon` for the shared Go spec). A compiler spec the repo lacks (no
+  candidate has its default model, e.g. Ghidra 12.1's `__swiftcall`
+  specs) keeps the language and names the compiler `unknown`, so only
+  processor-level passes run. Over the 283 language and compiler pairs of
+  Ghidra 12.1.2, 178 resolve to the same id and 97 to one with the same spec
+  files. Of the other 8, 3 are the Swift specs (`unknown`), 3 big-endian
+  64-bit MIPS `o32` resolve as `n32`, and 2 PowerPC `e500mc` as `e500`, which
+  no target test tells apart. When nothing matches, the archid stays the
+  slot number and no target pass runs, as before.
+
   (kuna) **The Phase-3 lazy providers** make ghidra-mode consume the program
   facts the host already has. The wire has no enumerate-the-program query, so
   eager pre-population (what the console's analysis commit does) is impossible;
@@ -731,7 +761,14 @@ Four front-ends drive one engine assembly:
   to the locked default. Namespace ids resolve once through getNamespacePath.
   A decoded LOCKED signature (typelocked params or a locked-void input) parks a
   `TypeCode` prototype for `query_callee_proto` plus `PrototypePieces` for
-  `ActionDefaultParams` and — for the current function — seeds the fresh
+  `ActionDefaultParams` (a call through an import slot takes the `TypeCode`'s
+  prototype). Code types are shared by signature and keep the parameter names
+  of the first function that made one, so a function whose names differ
+  parks a `TypeCode` of its own
+  (`decompiler/crates/kuna-decomp/src/substrate/dtype.rs (get_type_code_proto_own)`):
+  `Sleep`'s argument stays `dwMilliseconds` when the callee walks have
+  materialized `SetLastError(dwErrCode)` first. For the current function, it
+  seeds the fresh
   `Funcdata`'s prototype at `decompileAt`, whose display name now comes from
   the mapsym answer (the Java `Function.getName()` echo), getCodeLabel demoted
   to fallback. The decoded `<function noreturn>` fact truncates flow at
@@ -831,7 +868,15 @@ Four front-ends drive one engine assembly:
   `queryCall` and `ActionDeindirect` (a Control Flow Guard call goes through a
   read-only dispatch pointer) both see an injected callee; the payload itself
   comes from getCallFixup at each call site.  The helper call disappears, and a
-  guarded call prints as the indirect call it dispatches.  A function
+  guarded call prints as the indirect call it dispatches.  The `extrapop` of a
+  function's `<prototype>` (its purge from analysis plus the model's stack
+  shift, or `unknown`) is parked on its global entry like `option extrapop
+  <n> <name>` (`GlobalEntry::func_extra_pop`), so `ActionDefaultParams`, the
+  declared-prototype copy flow makes, and `ActionDeindirect` all give the call
+  that pop, whether or not the signature is locked; under `x86win.cspec`,
+  whose models leave extrapop unknown, it states how far a `ret n` callee
+  moves the stack where kuna's own evidence does not (`kuna_hostpop`, chapter
+  [04](04-calls-and-prototypes.md)).  A function
   answer's RAW name and its `label` stay
   SPLIT (the upstream `Funcdata` name/displayName pair): the raw name is the
   Funcdata identity `HighFunction.decode`'s name echo compares against, the

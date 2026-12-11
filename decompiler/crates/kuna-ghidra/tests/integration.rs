@@ -1,4 +1,7 @@
 // Shared integration-test executable. Process-sensitive tests stay separate.
+#[path = "calleewalk_flush_e2e.rs"]
+mod calleewalk_flush_e2e;
+
 #[path = "decompile_at_e2e.rs"]
 mod decompile_at_e2e;
 

@@ -156,6 +156,9 @@ pub struct SimOracle {
     pub callee_pieces: BTreeMap<u64, PrototypePieces>,
     /// Entry offsets whose localdb includes Java's AUTO hidden-return parameter.
     pub hidden_return_overrides: BTreeSet<u64>,
+    /// Entry offsets the "Java side" marks no-return on top of the program's
+    /// own (a user's Edit Function: No Return).
+    pub noreturn_overrides: BTreeSet<u64>,
     /// Entry offsets whose prototype uses custom variable storage.
     pub custom_storage_overrides: BTreeSet<u64>,
     /// Entry offsets whose parameter records should carry address storage.
@@ -186,6 +189,15 @@ pub struct SimOracle {
     /// The compiler spec registerProgram sends (Ghidra picks it per image:
     /// `x86-64-win.cspec` for a PE).
     pub cspec: String,
+    /// The processor spec registerProgram sends (`x86.pspec` for an x86-32
+    /// image).
+    pub pspec: String,
+    /// The extrapop Java sends in a function's `<prototype>`, keyed by entry
+    /// offset: the purge Ghidra's analysis read off the function's `ret n` plus
+    /// the model's stack shift (`FunctionPrototype.grabFromFunction`). A
+    /// function with no declared pieces is served with the unlocked prototype
+    /// of a `SourceType.DEFAULT` signature.
+    pub extrapop_overrides: BTreeMap<u64, i64>,
     /// String data the "Java side" has defined, keyed by start VMA:
     /// `(label, character size, byte length)`, answered as Ghidra's string
     /// analyzer leaves it (a read-only, type-locked character array).
@@ -323,6 +335,7 @@ impl SimOracle {
             data_symbols,
             callee_pieces,
             hidden_return_overrides: BTreeSet::new(),
+            noreturn_overrides: BTreeSet::new(),
             custom_storage_overrides: BTreeSet::new(),
             parameter_address_overrides: BTreeSet::new(),
             custom_return_address_overrides: BTreeSet::new(),
@@ -333,6 +346,8 @@ impl SimOracle {
             local_var_overrides: BTreeMap::new(),
             inject_fault: None,
             cspec: "x86-64-gcc.cspec".to_string(),
+            pspec: "x86-64.pspec".to_string(),
+            extrapop_overrides: BTreeMap::new(),
             string_symbols: BTreeMap::new(),
             namespaces: BTreeMap::new(),
             call_fixup_overrides: BTreeMap::new(),
@@ -539,7 +554,8 @@ impl SimOracle {
                 .prog
                 .arch()
                 .symboltab
-                .function_is_no_return_across_scopes(&addr);
+                .function_is_no_return_across_scopes(&addr)
+                || self.noreturn_overrides.contains(&offset);
             let pieces = self.callee_pieces.get(&offset).cloned();
             let scope = self.namespace_id(&addr);
             return resp_string(&self.function_doc(&addr, &name, noreturn, pieces.as_ref(), 1, scope));
@@ -574,7 +590,8 @@ impl SimOracle {
             .prog
             .arch()
             .symboltab
-            .function_is_no_return_across_scopes(&addr);
+            .function_is_no_return_across_scopes(&addr)
+            || self.noreturn_overrides.contains(&offset);
         let pieces = self.callee_pieces.get(&offset).cloned();
         let scope = self.namespace_id(&addr);
         resp_string(&self.function_doc(&addr, &name, noreturn, pieces.as_ref(), 2, scope))
@@ -691,7 +708,8 @@ impl SimOracle {
                 .get(&entry.get_offset())
                 .map(|v| v.as_slice())
                 .unwrap_or(&[]);
-            if pieces.is_some() || !locals.is_empty() {
+            let extrapop = self.extrapop_overrides.get(&entry.get_offset()).copied();
+            if pieces.is_some() || !locals.is_empty() || extrapop.is_some() {
                 self.encode_localdb(&mut e, entry.get_offset(), name, pieces, locals);
             }
             let inject = self.call_fixup_overrides.get(&entry.get_offset()).map(String::as_str);
@@ -699,6 +717,8 @@ impl SimOracle {
                 self.encode_prototype(&mut e, entry.get_offset(), p, inject);
             } else if let Some(fixup) = inject {
                 self.encode_fixup_prototype(&mut e, fixup);
+            } else if let Some(extrapop) = extrapop {
+                Self::encode_default_prototype(&mut e, extrapop);
             }
             e.close_element(&ELEM_FUNCTION);
             // The mapping SymbolEntry: <addr size/> + empty <rangelist/>.
@@ -875,6 +895,22 @@ impl SimOracle {
         e.close_element(&ELEM_PROTOTYPE);
     }
 
+    /// The prototype Java sends for a `SourceType.DEFAULT` signature (calling
+    /// convention `unknown`, no parameters, nothing locked) once analysis has
+    /// recorded the function's purge.
+    fn encode_default_prototype(e: &mut PackedEncode, extrapop: i64) {
+        e.open_element(&ELEM_PROTOTYPE);
+        e.write_signed_integer(&ATTRIB_EXTRAPOP, extrapop);
+        e.write_string(&ATTRIB_MODEL, b"unknown");
+        e.open_element(&ELEM_RETURNSYM);
+        e.open_element(&kuna_base::address::ELEM_ADDR);
+        e.close_element(&kuna_base::address::ELEM_ADDR);
+        e.open_element(&ELEM_VOID);
+        e.close_element(&ELEM_VOID);
+        e.close_element(&ELEM_RETURNSYM);
+        e.close_element(&ELEM_PROTOTYPE);
+    }
+
     fn encode_inject(e: &mut PackedEncode, fixup: &str) {
         e.open_element(&kuna_decomp::pcodeinject::ELEM_INJECT);
         e.write_string(&kuna_base::marshal::ATTRIB_CONTENT, fixup.as_bytes());
@@ -889,7 +925,10 @@ impl SimOracle {
         inject: Option<&str>,
     ) {
         e.open_element(&ELEM_PROTOTYPE);
-        e.write_string(&ATTRIB_EXTRAPOP, b"unknown");
+        match self.extrapop_overrides.get(&entry) {
+            Some(&extrapop) => e.write_signed_integer(&ATTRIB_EXTRAPOP, extrapop),
+            None => e.write_string(&ATTRIB_EXTRAPOP, b"unknown"),
+        }
         e.write_string(&ATTRIB_MODEL, b"default");
         if self.custom_storage_overrides.contains(&entry) {
             e.write_bool(&kuna_decomp::remote_provider::ATTRIB_CUSTOM, true);

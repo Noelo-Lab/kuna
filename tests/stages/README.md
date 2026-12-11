@@ -605,7 +605,9 @@ trampoline and two linked runtime functions with private or foreign exits.
 `kuna-extrapop-function.xml` checks that `option extrapop 12 g` makes a caller
 of the `ret 8` function g see both pushed arguments popped, so a later `[esp+4]`
 reads the caller's own argument. A second caller reaches g through a register
-and sees the same pop.
+and sees the same pop. A third calls h, declared with `parse line extern int
+h(int a);` and then given `option extrapop 12 h`, and sees both popped, since
+the declared prototype carries the extrapop set on it, as upstream's does.
 
 `kuna-dwarfpop.xml` checks a MinGW GCC i386 PE whose DWARF declares
 `__cdecl` callees without naming a convention. A call to `clear` (`ret`, and a

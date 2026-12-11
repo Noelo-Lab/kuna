@@ -47,6 +47,7 @@
 
 pub mod client;
 pub mod ids;
+pub mod langid;
 pub mod process;
 pub mod protocol;
 pub mod provider;

@@ -2615,7 +2615,9 @@ An unnamed **incoming address** has a narrower, reconstructible case. For
 byte-addressed descending stack based on `RSP`, and a resolved entry-stack
 offset of at least eight, C renders the address as
 `((char *)__builtin_dwarf_cfa() + (offset - 8))` (omitting a zero addition).
-`kuna_callerstack.rs (address)` validates those facts. AMD64's canonical frame
+`kuna_callerstack.rs (address)` validates those facts, and stays off in
+Ghidra mode, whose `getC()` rewrites the punctuation inside the one variable
+token to `_` (`__char_____builtin_dwarf_cfa___`). AMD64's canonical frame
 address is entry `RSP + 8`; GCC's [CFA builtin lowering](https://github.com/gcc-mirror/gcc/blob/master/gcc/builtins.cc)
 and [AMD64 incoming-frame offset](https://github.com/gcc-mirror/gcc/blob/master/gcc/config/i386/i386.h),
 and Clang's [builtin lowering](https://github.com/llvm/llvm-project/blob/main/clang/lib/CodeGen/CGBuiltin.cpp)
