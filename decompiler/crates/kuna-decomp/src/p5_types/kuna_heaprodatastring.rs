@@ -264,7 +264,7 @@ fn is_processor_ro_vn(data: &Funcdata, vn: VarnodeId) -> bool {
 
 fn const_bytes(data: &Funcdata, vn: VarnodeId, size: usize) -> Option<Vec<Prov>> {
     let v = data.vbank().get(vn)?;
-    if !v.is_constant() {
+    if !v.is_constant() || size > 8 {
         return None;
     }
     let val = v.get_offset();
