@@ -2255,7 +2255,20 @@ E } else { S }` (either arm) print the condition's statements and the loop's
 arm; `if (G) { pre; do … while (f); return K; } return K';` prints the
 condition's statements and the body (the trailing return is hidden, and a void
 function's elided trailing return moves to the loop's); and `if (!G) return K';
-pre; do … while (f); return K;` prints only the condition's statements. A
+pre; do … while (f); return K;` prints only the condition's statements. The
+guard may also be the last test of a short-circuit condition, which gcc writes
+for `if (p) for (i = 0; p[i]; i++) …` (`if (p && (v = *p, v)) do … while (v);`)
+and for an early return ahead of a loop (`if (!p || n <= 0) return 0;`): `if
+(A && G) { pre; do … while (f); }` prints `if (A) { G's statements; pre; while
+(f) … }`, and `if (A || !G) return K; pre; do … while (f); return K;` prints
+`if (A) return K; G's statements; pre; while (f) …`, with the statements the
+condition block holds ahead of `A` first. When `A` holds the program does
+what it did, the guard's statements included, and the guard drops by the
+rules above; when `A` fails nothing else ran, and the `if` went where the
+guard's skip edge goes (after the `if` for `&&`, the return for `||`), since
+`A`'s other edge and that edge reach the same arm. The return the two edges
+share may have no third way in. `A` may itself be a short-circuit condition;
+its later parts keep their statements in the comma form. A
 guard that is an `else` arm, or whose shape is anything else, stays, and then
 the loop stays a do-while too: a source author does not write a test twice.
 

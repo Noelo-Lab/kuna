@@ -398,6 +398,8 @@ mod looptestwrap_round_trip;
 mod loopexittail_round_trip;
 #[path = "testsink_round_trip.rs"]
 mod testsink_round_trip;
+#[path = "looptestsplit_round_trip.rs"]
+mod looptestsplit_round_trip;
 
 #[path = "dropjump_round_trip.rs"]
 mod dropjump_round_trip;
