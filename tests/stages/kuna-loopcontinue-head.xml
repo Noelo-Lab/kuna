@@ -1,0 +1,62 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `option loopcontinue` value `auto` (the default), P8 goto-quality:
+    in a function the per-function detector (p3_dataflow/kuna_unoptimized.rs)
+    calls unoptimized, two tests that reach a loop head through different
+    recorded jump statements (p8_structure/kuna_o0jumps.rs) stay apart.  gcc
+    -O0 lays a `while` loop's test out after the body and enters the loop by
+    a jump to it, so the test block is the loop head and every `continue;`
+    in the body is an edge into it.
+
+    gcc 11 -O0 -fno-pic -fno-stack-protector -fcf-protection=none -c of
+        struct ent { const char *name; int kind; };
+        static struct ent tab[8];
+        static int pos, added;
+        static struct ent *next_ent(void) { return pos < 8 ? &amp;tab[pos++] : 0; }
+        static int same(const char *a, const char *b) { return *a == *b; }
+        static void add(struct ent *e) { added += e->kind; }
+        int load(void) {
+            struct ent *e;
+            int n = 0;
+            while ((e = next_ent()) != 0) {
+                n++;
+                if (e->name == 0 || e->kind == 0)
+                    continue;
+                if (same(e->name, "x"))
+                    continue;
+                add(e);
+            }
+            return n;
+        }
+    (.text only; the data relocations are left unresolved).
+
+    Pass 1 (default auto): the `||` group and the call test print as two
+    `continue;` statements (#1, #2).  Pass 2 (option loopcontinue
+    autolatch, the rule before tests into a loop head were kept apart): the
+    three tests fold into one condition (#3).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+554889e58b050000000083f8077f1d8b05000000008d5001891500000000489848c1e004480500000000eb05b8000000005dc3554889e548897df8488975f048
+8b45f80fb610488b45f00fb60038c20f94c00fb6c05dc3554889e548897df8488b45f88b50088b050000000001d0890500000000905dc3554889e54883ec10c7
+45fc00000000eb438345fc01488b45f0488b004885c07433488b45f08b400885c07502eb26488b45f0488b00be000000004889c7e87affffff85c07402eb0c48
+8b45f04889c7e88cffffffe830ffffff488945f048837df00075ad8b45fcc9c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="next_ent"/>
+<symbol space="ram" offset="0x100033" name="same"/>
+<symbol space="ram" offset="0x100057" name="add"/>
+<symbol space="ram" offset="0x100077" name="load"/>
+</binaryimage>
+<script>
+  <com>lo fu load</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option loopcontinue autolatch</com>
+  <com>lo fu load</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="LOOPCONTINUE-HEAD #1: the || group is its own continue" min="1" max="1">^    if \(\(!v2-&gt;field_0x0\) \|\| \(!v2-&gt;field_0x8\)\) continue;$</stringmatch>
+<stringmatch name="LOOPCONTINUE-HEAD #2: the call test is its own continue" min="1" max="1">^    if \(same\(v1,0\)\) continue;$</stringmatch>
+<stringmatch name="LOOPCONTINUE-HEAD #3: autolatch folds the three tests into one condition" min="1" max="1">^    if \(\(\(!v2-&gt;field_0x0\) \|\| \(!v2-&gt;field_0x8\)\) \|\| \(v1 = v2-&gt;field_0x0, same\(v1,0\)\)\) continue;$</stringmatch>
+</decompilertest>

@@ -595,7 +595,8 @@ fn returning_if(data: &Funcdata, cx: &Ctx, ifb: BlockId, conds: &[(BlockId, Bloc
 /// For a wrapped `if (c) { S }` right before the final bare return `r`, the
 /// printed lines of `S`.
 fn wrapped_site(data: &Funcdata, cx: &Ctx, ifb: BlockId, r: BlockId, conds: &[(BlockId, BlockId)]) -> Option<usize> {
-    if !plain_if(data, ifb) || cx.ours.contains(&ifb) || holds_claimed(data, cx, ifb) {
+    // A claimed guard inside the clause moves with it; the plan is made again after.
+    if !plain_if(data, ifb) || cx.ours.contains(&ifb) || cx.claimed.contains(&ifb) {
         return None;
     }
     let g = data.sblocks_ref();

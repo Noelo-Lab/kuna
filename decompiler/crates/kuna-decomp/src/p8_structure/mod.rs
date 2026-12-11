@@ -51,5 +51,6 @@ pub mod kuna_tailform;
 pub mod kuna_tailform_weights;
 pub mod kuna_taildup;
 pub mod kuna_tailmerge;
+pub mod kuna_testsink;
 pub mod kuna_truthselect;
 pub mod region_structurer;
