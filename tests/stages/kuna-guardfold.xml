@@ -1,0 +1,67 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `guardfold`, the default: in an optimized function, a guard whose
+    limit test first computes its operand joins the guard before it that
+    returns the same value, the statements printing in front of the test.
+
+    Stage / sub-stage: P8 "goto-quality", a print-tree edit after final
+    structuring (ActionRetShape, right before tailform).  The P0 assertion
+    `option guardfold off` keeps the two guards.
+
+    The image is decompiler/crates/kuna-analysis/tests/fixtures/
+    guardfold_gcc_O2_x86_64, loaded whole.  `prime` is
+    `if (bits > 16 || s->bits + (unsigned)bits > 32) return -2;`; `pick`
+    names an entry first and compares it with a parameter, as two guards.
+
+    Pass 1 runs with the default: prime's one `||` guard, pick's two guards.
+    Pass 2 (`option guardfold off`) prints prime's two guards.
+    Pass 3 turns the option back on and prints Rust, which has no comma
+    operand: prime keeps its two guards, as with `off`.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/guardfold_gcc_O2_x86_64</com>
+  <com>read symbols</com>
+  <com>load function prime</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option guardfold off</com>
+  <com>load function prime</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option guardfold on</com>
+  <com>option setlanguage rust-language</com>
+  <com>load function prime</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="guardfold #1: default, the computed limit test joins the guard before it" min="1" max="1">^  if \(\(0x11 &lt;= a1\) \|\| \(v2 = a0->field_0x8, v1 = a1 \+ v2, 0x21 &lt;= v1\)\)$
+^    return -2;$</stringmatch>
+<stringmatch name="guardfold #2: a test of two values keeps its own guard" min="1" max="1">^  if \(v2 &lt;= a1\)$
+^    return -1;$
+^  v1 = \(uint1 \*\)\(a0->field_0x8 \+ a1 \* 2UL\);$
+^  if \(\*v1 &lt;= a2\)$
+^    return -1;$</stringmatch>
+<stringmatch name="guardfold #3: off, the two guards as structured" min="1" max="1">^  if \(0x11 &lt;= a1\)$
+^    return -2;$
+^  v2 = a0->field_0x8;$
+^  v1 = a1 \+ v2;$
+^  if \(0x21 &lt;= v1\)$
+^    return -2;$</stringmatch>
+<stringmatch name="guardfold #4: the sum is stored in both passes" min="2" max="2">^  a0->field_0x8 = v1;$</stringmatch>
+<stringmatch name="guardfold #5: Rust output keeps the two guards" min="1" max="1">^  if 0x11 &lt;= a1 \{$
+^    return -2;$
+^  \}$
+^  v2 = \(\*a0\)\.field_0x8;$
+^  v1 = u32::wrapping_add\(a1 as u32,v2 as u32\);$
+^  if 0x21 &lt;= v1 \{$
+^    return -2;$</stringmatch>
+<stringmatch name="guardfold #6: Rust output has no comma operand" min="0" max="0">v2 = \(\*a0\)\.field_0x8,</stringmatch>
+</decompilertest>

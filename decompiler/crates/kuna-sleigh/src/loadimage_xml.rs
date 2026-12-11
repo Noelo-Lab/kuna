@@ -53,7 +53,7 @@ fn addr_space(a: &Address) -> &Rc<AddrSpace> {
 /// Move entries in address order using the signed i32 byte adjustment.
 /// Address ordering uses only the immutable space index and offset.
 #[allow(clippy::mutable_key_type)]
-fn relocate_entries(entries: &mut BTreeMap<Address, Vec<u8>>, adjust: i64) {
+fn relocate_entries<T>(entries: &mut BTreeMap<Address, T>, adjust: i64) {
     let mut relocated = BTreeMap::new();
     for (addr, bytes) in std::mem::take(entries) {
         let offset =
@@ -97,6 +97,12 @@ fn skip_ws(content: &[u8], pos: &mut usize) {
     }
 }
 
+#[derive(Debug, Default)]
+struct Chunk {
+    bytes: Vec<u8>,
+    supplied: Option<usize>,
+}
+
 /// \brief Implementation of the LoadImage interface using underlying data
 /// stored in an XML format
 ///
@@ -113,7 +119,7 @@ pub struct LoadImageXml {
     /// Starting address of read-only chunks
     readonlyset: BTreeSet<Address>,
     /// Chunks of image data, mapped by address
-    chunk: BTreeMap<Address, Vec<u8>>,
+    chunk: BTreeMap<Address, Chunk>,
     /// Symbols sorted by address (byte-string names)
     addrtosymbol: BTreeMap<Address, Vec<u8>>,
     /// Current symbol being reported (C++ `mutable` map iterator; holds the
@@ -150,10 +156,9 @@ impl LoadImageXml {
         encoder.open_element(&ELEM_BINARYIMAGE);
         encoder.write_string(&ATTRIB_ARCH, &self.archtype);
 
-        for (addr, vec) in &self.chunk {
-            if vec.is_empty() {
-                continue;
-            }
+        for (addr, chunk) in &self.chunk {
+            let Some(supplied) = chunk.supplied else { continue };
+            let vec = &chunk.bytes[..supplied];
             encoder.open_element(&ELEM_BYTECHUNK);
             addr_space(addr).encode_attributes(encoder, addr.get_offset())?;
             if self.readonlyset.contains(addr) {
@@ -213,7 +218,8 @@ impl LoadImageXml {
                 let base = decoder.read_space_id(&ATTRIB_SPACE)?;
                 let addr =
                     Address::new(Rc::clone(&base), base.decode_attributes(&mut decoder, &mut sz)?);
-                let vec = self.chunk.entry(addr.clone()).or_default();
+                let chunk = self.chunk.entry(addr.clone()).or_default();
+                let vec = &mut chunk.bytes;
                 vec.clear();
                 decoder.rewind_attributes();
                 loop {
@@ -241,6 +247,7 @@ impl LoadImageXml {
                     c1 = istream_get(&content, &mut pos);
                     c2 = istream_get(&content, &mut pos);
                 }
+                chunk.supplied = Some(vec.len());
             } else {
                 return Err(KunaError::lowlevel("Unknown LoadImageXml tag"));
             }
@@ -264,10 +271,14 @@ impl LoadImageXml {
     /// by up to 512 bytes without crossing the next chunk or the space boundary.
     fn pad(&mut self) {
         let mut previous: Option<(Address, u64)> = None;
-        self.chunk.retain(|key, bytes| {
-            let end = key.get_offset().wadd(bytes.len() as u64).wsub(1);
+        self.chunk.retain(|key, chunk| {
+            // Preserve the loader's wrapping inclusive end (including an empty
+            // leading chunk at zero). An empty chunk needs its anchor covered
+            // before it can be erased by a preceding chunk.
+            let end = key.get_offset().wadd(chunk.bytes.len() as u64).wsub(1);
+            let covered_end = if chunk.bytes.is_empty() { key.get_offset() } else { end };
             if let Some((last, last_end)) = &previous {
-                if Rc::ptr_eq(addr_space(last), addr_space(key)) && *last_end >= end {
+                if Rc::ptr_eq(addr_space(last), addr_space(key)) && *last_end >= covered_end {
                     return false;
                 }
             }
@@ -284,7 +295,7 @@ impl LoadImageXml {
         for i in 0..keys.len() {
             let curkey = &keys[i];
             // Address operator+ wraps through AddrSpace::wrapOffset
-            let endaddr = curkey + self.chunk[curkey].len() as i64; // cast: size_t -> the int8 operator+ argument
+            let endaddr = curkey + self.chunk[curkey].bytes.len() as i64; // cast: size_t -> the int8 operator+ argument
             if endaddr < *curkey {
                 continue; // All the way to end of space
             }
@@ -306,7 +317,7 @@ impl LoadImageXml {
             }
             // operator[] creates the entry if absent (it can hit the
             // current chunk itself when its size is 0)
-            let vec = self.chunk.entry(endaddr).or_default();
+            let vec = &mut self.chunk.entry(endaddr).or_default().bytes;
             vec.extend(std::iter::repeat(0).take(maxsize.max(0) as usize));
         }
     }
@@ -336,7 +347,7 @@ impl LoadImage for LoadImageXml {
             let Some(key) = iter_key else {
                 break; // iter == chunk.end()
             };
-            let chnk = &self.chunk[&key];
+            let chnk = &self.chunk[&key].bytes;
             // cast: int4 chnksize = chnk.size() (C++ size_t -> int4)
             let mut chnksize: i32 = chnk.len() as i32;
             let over = curaddr.overlap(0, &key, chnksize);
@@ -372,6 +383,34 @@ impl LoadImage for LoadImageXml {
         Ok(())
     }
 
+    fn supplied_bytes(&self, addr: &Address, size: u32) -> Option<bool> {
+        let mut at = addr.clone();
+        let mut left = u64::from(size);
+        while left > 0 {
+            let Some((start, chunk)) = self.chunk.range(..=&at).next_back() else {
+                return Some(false);
+            };
+            if !Rc::ptr_eq(addr_space(start), addr_space(addr)) {
+                return Some(false);
+            }
+            let offset = at.get_offset() - start.get_offset();
+            let available = (chunk.supplied.unwrap_or(0) as u64).saturating_sub(offset);
+            if available == 0 {
+                return Some(false);
+            }
+            let take = available.min(left);
+            left -= take;
+            if left > 0 {
+                let next = &at + take as i64;
+                if next <= at {
+                    return Some(false);
+                }
+                at = next;
+            }
+        }
+        Some(true)
+    }
+
     fn open_symbols(&self) {
         *self.cursymbol.borrow_mut() = self.addrtosymbol.keys().next().cloned();
     }
@@ -403,7 +442,7 @@ impl LoadImage for LoadImageXml {
             if self.readonlyset.contains(addr) {
                 let start = addr.get_offset();
                 // stop = start + chnk.size() - 1 in wrapping uintb arithmetic
-                let stop = start.wadd(chnk.len() as u64).wsub(1); // cast: size_t chunk length
+                let stop = start.wadd(chnk.bytes.len() as u64).wsub(1); // cast: size_t chunk length
                 list.insert_range(Rc::clone(addr_space(addr)), start, stop);
             }
         }
@@ -787,6 +826,8 @@ mod tests {
              000102030405060708090a0b0c0d0e0f10111213\n\
              1415\n\
              </bytechunk>\n\
+             <bytechunk space=\"ram\" offset=\"0x8fc\">11223344</bytechunk>\n\
+             <bytechunk space=\"ram\" offset=\"0x900\" readonly=\"true\"></bytechunk>\n\
              <symbol space=\"ram\" offset=\"0x100\" name=\"main\"/>\n\
              <symbol space=\"ram\" offset=\"0x110\" name=\"helper\"/>\n\
              </binaryimage>",
@@ -804,6 +845,12 @@ mod tests {
         let mut img2 = LoadImageXml::new("roundtrip", Rc::clone(doc.get_root())).unwrap();
         img2.open(&m, &reg).unwrap();
 
+        let empty = Address::new(Rc::clone(&ram), 0x900);
+        assert_eq!(img2.load(4, &empty).unwrap(), vec![0; 4]);
+        assert_eq!(img2.supplied_bytes(&empty, 1), Some(false));
+        let last_word = Address::new(Rc::clone(&ram), 0x112);
+        assert_eq!(img2.supplied_bytes(&last_word, 4), Some(true));
+        assert_eq!(img2.supplied_bytes(&last_word, 5), Some(false));
         assert_eq!(img2.get_arch_type(), b"test:arch".to_vec());
         let a = img.load(22, &Address::new(Rc::clone(&ram), 0x100)).unwrap();
         let b = img2.load(22, &Address::new(Rc::clone(&ram), 0x100)).unwrap();
@@ -822,7 +869,7 @@ mod tests {
         let mut list = RangeList::new();
         img2.get_readonly(&mut list);
         let ranges: Vec<(u64, u64)> = list.iter().map(|r| (r.get_first(), r.get_last())).collect();
-        assert_eq!(ranges, vec![(0x100, 0x115)]);
+        assert_eq!(ranges, vec![(0x100, 0x115), (0x900, 0xaff)]);
     }
 
     /// adjustVma rebuilds the chunk/symbol maps (scaled by wordsize) but —
@@ -844,7 +891,10 @@ mod tests {
         let ram = Rc::clone(m.get_space_by_name("ram").unwrap());
 
         img.adjust_vma(0x10);
-        let got = img.load(4, &Address::new(Rc::clone(&ram), 0x110)).unwrap();
+        let start = Address::new(Rc::clone(&ram), 0x110);
+        assert_eq!(img.supplied_bytes(&start, 4), Some(true));
+        assert_eq!(img.supplied_bytes(&start, 5), Some(false));
+        let got = img.load(4, &start).unwrap();
         assert_eq!(got, hex("a1b2c3d4"));
         let err = img.load(4, &Address::new(Rc::clone(&ram), 0x100)).unwrap_err();
         assert!(matches!(err, KunaError::DataUnavail { .. }));

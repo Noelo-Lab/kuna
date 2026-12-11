@@ -1005,6 +1005,16 @@ pub struct EmitMarkup {
     line_number: usize,
     provenance: MarkupProvenance,
     capture: Option<TokenCapture>,
+    /// (kuna) Open group elements, innermost last; see `tag_func_name`.
+    groups: Vec<GroupKind>,
+}
+
+/// (kuna) The open markup groups `tag_func_name` needs to tell apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GroupKind {
+    Statement,
+    FuncProto,
+    Other,
 }
 
 impl Default for EmitMarkup {
@@ -1024,6 +1034,7 @@ impl EmitMarkup {
             line_number: 0,
             provenance: MarkupProvenance::default(),
             capture: None,
+            groups: Vec::new(),
         }
     }
 
@@ -1068,6 +1079,7 @@ impl EmitMarkup {
     /// through the [`crate::printc::PrintEmit`] delegator.
     pub fn set_output_stream(&mut self) {
         self.out.clear();
+        self.groups.clear();
         self.line_number = 0;
         self.provenance.associations.clear();
         if self.capture.is_some() {
@@ -1185,20 +1197,25 @@ impl Emit for EmitMarkup {
     }
 
     fn begin_document(&mut self) -> int4 {
+        self.groups.push(GroupKind::Other);
         self.with_encoder(|e| e.open_element(&ids::ELEM_CLANG_DOCUMENT));
         0
     }
     fn end_document(&mut self, _id: int4) {
+        self.groups.pop();
         self.with_encoder(|e| e.close_element(&ids::ELEM_CLANG_DOCUMENT));
     }
     fn begin_function(&mut self) -> int4 {
+        self.groups.push(GroupKind::Other);
         self.with_encoder(|e| e.open_element(&ids::ELEM_FUNCTION));
         0
     }
     fn end_function(&mut self, _id: int4) {
+        self.groups.pop();
         self.with_encoder(|e| e.close_element(&ids::ELEM_FUNCTION));
     }
     fn begin_block(&mut self, blockref: int4) -> int4 {
+        self.groups.push(GroupKind::Other);
         self.with_encoder(|e| {
             e.open_element(&crate::block::ELEM_BLOCK);
             e.write_signed_integer(&ids::ATTRIB_BLOCKREF, blockref as i64);
@@ -1206,6 +1223,7 @@ impl Emit for EmitMarkup {
         0
     }
     fn end_block(&mut self, _id: int4) {
+        self.groups.pop();
         self.with_encoder(|e| e.close_element(&crate::block::ELEM_BLOCK));
     }
 
@@ -1242,6 +1260,7 @@ impl Emit for EmitMarkup {
             c.return_type += 1;
         }
         let vr = markup.return_varref;
+        self.groups.push(GroupKind::Other);
         self.with_encoder(|e| {
             e.open_element(&ids::ELEM_RETURN_TYPE);
             if let Some(v) = vr {
@@ -1254,6 +1273,7 @@ impl Emit for EmitMarkup {
         if let Some(c) = self.capture.as_mut() {
             c.return_type = c.return_type.saturating_sub(1);
         }
+        self.groups.pop();
         self.with_encoder(|e| e.close_element(&ids::ELEM_RETURN_TYPE));
     }
     fn begin_var_decl(&mut self, markup: &MarkupRef) -> int4 {
@@ -1261,6 +1281,7 @@ impl Emit for EmitMarkup {
             c.var_decl += 1;
         }
         let sr = markup.symref;
+        self.groups.push(GroupKind::Other);
         self.with_encoder(|e| {
             e.open_element(&ids::ELEM_VARDECL);
             if let Some(s) = sr {
@@ -1273,11 +1294,13 @@ impl Emit for EmitMarkup {
         if let Some(c) = self.capture.as_mut() {
             c.var_decl = c.var_decl.saturating_sub(1);
         }
+        self.groups.pop();
         self.with_encoder(|e| e.close_element(&ids::ELEM_VARDECL));
     }
     fn begin_statement(&mut self, markup: &MarkupRef) -> int4 {
         self.record_association(markup);
         let op = markup.opref;
+        self.groups.push(GroupKind::Statement);
         self.with_encoder(|e| {
             e.open_element(&ids::ELEM_STATEMENT);
             if let Some(o) = op {
@@ -1287,12 +1310,14 @@ impl Emit for EmitMarkup {
         0
     }
     fn end_statement(&mut self, _id: int4) {
+        self.groups.pop();
         self.with_encoder(|e| e.close_element(&ids::ELEM_STATEMENT));
     }
     fn begin_func_proto(&mut self) -> int4 {
         if let Some(c) = self.capture.as_mut() {
             c.proto += 1;
         }
+        self.groups.push(GroupKind::FuncProto);
         self.with_encoder(|e| e.open_element(&ids::ELEM_FUNCPROTO));
         0
     }
@@ -1300,6 +1325,7 @@ impl Emit for EmitMarkup {
         if let Some(c) = self.capture.as_mut() {
             c.proto = c.proto.saturating_sub(1);
         }
+        self.groups.pop();
         self.with_encoder(|e| e.close_element(&ids::ELEM_FUNCPROTO));
     }
 
@@ -1340,11 +1366,23 @@ impl Emit for EmitMarkup {
             e.close_element(&ids::ELEM_OP);
         });
     }
+    /// (kuna) Ghidra resolves the function a call names only through the
+    /// token's parent `ClangStatement` (`DecompilerUtils.getFunction`). Upstream
+    /// prints every call as its own statement, but kuna can print one inside an
+    /// `if`/`while`/`switch` condition, which has no statement, so such a token
+    /// gets a statement of its own carrying the call's op.
     fn tag_func_name(&mut self, name: &str, hl: SyntaxHighlight, markup: &MarkupRef) {
         self.record_association(markup);
         self.capture(name, TokenKind::FuncName, hl, Some(markup), None);
         let op = markup.opref;
+        let own_statement = op.filter(|_| {
+            !matches!(self.groups.last(), Some(GroupKind::Statement | GroupKind::FuncProto))
+        });
         self.with_encoder(|e| {
+            if let Some(o) = own_statement {
+                e.open_element(&ids::ELEM_STATEMENT);
+                e.write_unsigned_integer(&ids::ATTRIB_OPREF, o);
+            }
             e.open_element(&ids::ELEM_FUNCNAME);
             if hl != SyntaxHighlight::NoColor {
                 e.write_unsigned_integer(&ids::ATTRIB_COLOR, hl.value());
@@ -1354,6 +1392,9 @@ impl Emit for EmitMarkup {
             }
             e.write_string(&ids::ATTRIB_CONTENT, name.as_bytes());
             e.close_element(&ids::ELEM_FUNCNAME);
+            if own_statement.is_some() {
+                e.close_element(&ids::ELEM_STATEMENT);
+            }
         });
     }
     fn tag_type(&mut self, name: &str, hl: SyntaxHighlight, markup: &MarkupRef) {

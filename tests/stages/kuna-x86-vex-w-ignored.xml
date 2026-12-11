@@ -1,0 +1,56 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    VEX.W1 spellings of the element extracts and inserts whose W the CPU
+    ignores in 64-bit mode (Intel SDM: PEXTRB/PEXTRW/PINSRB/PINSRW, "VEX.W1
+    is ignored").  Each function loads a vector from its first argument
+    (vmovdqu (%rdi),%xmm1, c5 fa 6f 0f) and then:
+
+      w1_byte          vpextrb $9,%xmm1,%eax             c4 e3 f9 14 c8 09
+      w1_word          vpextrw $5,%xmm1,%eax  (0F C5)    c4 e1 f9 c5 c1 05
+      w1_word_store    vpextrw $5,%xmm1,2(%rsi)          c4 e3 f9 15 4e 02 05
+      w1_insert_byte   vpinsrb $9,%edx,%xmm1,%xmm0       c4 e3 f1 20 c2 09
+                       vmovdqu %xmm0,(%rsi)
+      quad_control     vpextrq $1,%xmm1,%rax             c4 e3 f9 16 c8 01  (control)
+
+    Stage: S1 decode-table (x86 spec-fix, no option).  The W1 forms decode as
+    their W0 twins; VEX.W1 0F3A 16 stays VPEXTRQ in 64-bit mode.
+-->
+<bytechunk space="ram" offset="0x1000">
+c5fa6f0fc4e3f914c809c3c5fa6f0fc4e1f9c5c105c3c5fa6f0fc4e3f9154e02
+05c3c5fa6f0fc4e3f120c209c5fa7f06c3c5fa6f0fc4e3f916c801c3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="w1_byte"/>
+<symbol space="ram" offset="0x100b" name="w1_word"/>
+<symbol space="ram" offset="0x1016" name="w1_word_store"/>
+<symbol space="ram" offset="0x1022" name="w1_insert_byte"/>
+<symbol space="ram" offset="0x1031" name="quad_control"/>
+</binaryimage>
+<script>
+  <com>disassemble 0x1000 0x103c</com>
+  <com>lo fu w1_byte</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu w1_word</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu w1_word_store</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu w1_insert_byte</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu quad_control</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="the VEX.W1 byte extract decodes" min="1" max="1">^0x0+1004: VPEXTRB +EAX, XMM1, 0x9</stringmatch>
+<stringmatch name="byte 9 is returned from the VEX.W1 byte extract" min="1" max="1">^  return \(\(char \*\)a0\)\[9\];</stringmatch>
+<stringmatch name="word 5 is returned from the VEX.W1 0F C5 word extract" min="1" max="1">^  return \(\(unsigned short \*\)a0\)\[5\];</stringmatch>
+<stringmatch name="the VEX.W1 word extract stores word 5 at word 1" min="1" max="1">^  \(\(unsigned short \*\)a1\)\[1\] = \(\(unsigned short \*\)a0\)\[5\];</stringmatch>
+<stringmatch name="the VEX.W1 byte insert is the byte insert" min="1" max="1">^  \*a1 = vpinsrb_avx\(\*a0,a2,9\);</stringmatch>
+<stringmatch name="VEX.W1 0F3A 16 is still the qword extract in 64-bit mode" min="1" max="1">^0x0+1035: VPEXTRQ +RAX, XMM1, 0x1</stringmatch>
+<stringmatch name="qword 1 is returned from the qword extract" min="1" max="1">^  return \(\(unsigned long \*\)a0\)\[1\];</stringmatch>
+<stringmatch name="no VEX.W1 extract or insert is bad instruction data" min="0" max="0">halt_baddata|Bad instruction</stringmatch>
+</decompilertest>

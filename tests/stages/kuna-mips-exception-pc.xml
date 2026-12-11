@@ -1,0 +1,101 @@
+<decompilertest>
+<binaryimage arch="MIPS:BE:64:octeon:default">
+<!-- GNU-assembled tests/fixtures/mips-cp0/epc.S -->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+40227000 40847000 000000c0 40087000 fca80000 40287000 fca80008 03e00008 00000000
+40847000 000000c0 40a57000 000000c0 40027000 03e00008 00000000
+40807000 000000c0 03e00008 00000000
+34080006 40a86000 4084f000 000000c0 42000018
+34080006 40a86000 000000c0 34080003 40886000 000000c0 aca80000 40a47000 000000c0 42000018
+00000000
+34080002 40886000 340810a8 40a87000 000000c0 42000018 3402002a 03e00008 00000000
+34080002 40886000 340810cc 40a87000 000000c0 42000018
+14800005 3402002a 40a57000 34040001 1000fff9 00000000 03e00008 00000000
+</bytechunk>
+<!-- di v0 / ei v0, each followed by jr ra and its delay slot -->
+<bytechunk space="ram" offset="0x2000" readonly="true">
+41626000 03e00008 00000000 41626020 03e00008 00000000
+</bytechunk>
+<symbol space="ram" offset="0x2000" name="disable_irq"/>
+<symbol space="ram" offset="0x200c" name="enable_irq"/>
+<symbol space="ram" offset="0x1000" name="exchange_epc"/>
+<symbol space="ram" offset="0x1024" name="replace_epc"/>
+<symbol space="ram" offset="0x1040" name="clear_epc"/>
+<symbol space="ram" offset="0x1050" name="resume_error"/>
+<symbol space="ram" offset="0x1064" name="resume_normal"/>
+<symbol space="ram" offset="0x1090" name="resume_local"/>
+<symbol space="ram" offset="0x10b4" name="resume_again"/>
+<!-- Only the four instructions at 0x3000 are supplied. -->
+<bytechunk space="ram" offset="0x3000" readonly="true">
+34083020 40a87000 40a8f000 42000018
+</bytechunk>
+<symbol space="ram" offset="0x3000" name="resume_padding"/>
+<!-- A saved PC of zero re-enters this handler while its sampled value agrees. -->
+<bytechunk space="ram" offset="0" readonly="true">
+40a07000 40a0f000 42000018
+</bytechunk>
+<symbol space="ram" offset="0" name="resume_zero"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line extern long exchange_epc(long x,long *out);</com>
+<com>parse line extern long replace_epc(long x,long y);</com>
+<com>parse line extern void clear_epc(void);</com>
+<com>parse line extern void resume_error(long addr);</com>
+<com>parse line extern void resume_normal(long addr, int *out);</com>
+<com>lo fu exchange_epc</com><com>decompile</com><com>print C</com>
+<com>lo fu replace_epc</com><com>decompile</com><com>print C</com>
+<com>lo fu clear_epc</com><com>decompile</com><com>print C</com>
+<com>lo fu resume_error</com><com>decompile</com><com>print C</com>
+<com>lo fu resume_normal</com><com>decompile</com><com>print C</com>
+<com>option returnbranch off</com>
+<com>lo fu resume_local</com><com>decompile</com><com>print C</com>
+<com>option returnbranch on</com>
+<com>lo fu resume_local</com><com>decompile</com><com>print C</com>
+<com>lo fu resume_again</com><com>decompile</com><com>print C</com>
+<com>lo fu disable_irq</com><com>decompile</com><com>print C</com>
+<com>lo fu enable_irq</com><com>decompile</com><com>print C</com>
+<com>lo fu resume_padding</com><com>decompile</com><com>print C</com>
+<com>lo fu resume_zero</com><com>decompile</com><com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="EPC exchange returns the snapshot before the word write" min="1" max="1">v1 = EPC;
+EPC = x;
+\*out = \(int\)EPC;
+out\[1\] = EPC;
+return v1;</stringmatch>
+<stringmatch name="Consecutive word and doubleword writes to EPC are observable" min="1" max="1">EPC = x;
+EPC = y;
+return \(int\)EPC;</stringmatch>
+<stringmatch name="Writing zero to EPC is visible at return" min="1" max="1">void clear_epc\(void\)
+\{
+EPC = 0;</stringmatch>
+<stringmatch name="The two saved PCs are read on their respective exception levels" min="1" max="1">ErrorEPC = addr;
+v1 = Status;
+if \(!\(v1 &amp; 4\)\) \{
+v[0-9]+ = EPC;
+Status = v1 &amp; 0xfffffffffffffffd;
+return;
+\}
+v[0-9]+ = ErrorEPC;
+Status = v1 &amp; 0xfffffffffffffffb;</stringmatch>
+<stringmatch name="Word Status write leaves the error level before the intervening store" min="1" max="1">Status = 6;
+Status = 3;
+\*out = 3;
+EPC = addr;</stringmatch>
+<stringmatch name="A known exception return can resume at the local body" min="2" max="2">return 0x2a;</stringmatch>
+<stringmatch name="Both local continuations transfer to a differing sampled PC" min="2" max="2">return \(\*\(unsigned long \(\*\)\(void\)\)v[0-9]+\)\(\);</stringmatch>
+<stringmatch name="Reentry reads the replacement saved PC before dispatching again" min="1" max="1">EPC = a1;
+a0 = 1;</stringmatch>
+<stringmatch name="DI returns the same Status sample that it updates" min="1" max="1">v1 = Status;
+Status = v1 &amp; 0xfffffffffffffffe;
+return v1;</stringmatch>
+<stringmatch name="EI returns the same Status sample that it updates" min="1" max="1">v1 = Status;
+Status = v1 \| 1;
+return v1;</stringmatch>
+<stringmatch name="An exception return into XML padding transfers through the sampled PC" min="1" max="1">Status = v1 &amp; 0xfffffffffffffffd;
+\}
+\(\*v2\)\(\);</stringmatch>
+<stringmatch name="A mapped zero saved PC can re-enter the handler" min="1" max="1">\} while \(!v2\);
+\(\*v2\)\(\);</stringmatch>
+</decompilertest>

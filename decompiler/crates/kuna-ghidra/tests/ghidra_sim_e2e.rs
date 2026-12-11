@@ -307,6 +307,7 @@ fn assert_structure(run: &SessionRun) {
         );
         // ---- Phase 4: the full-response children + the Java hard-throw traps.
         ghidra_sim::assert_phase4_traps(parsed, &format!("target #{i}"));
+        ghidra_sim::assert_call_names_resolve(parsed, &format!("target #{i}"));
         let symbols = parsed
             .localdb
             .as_ref()

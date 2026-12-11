@@ -158,6 +158,10 @@ pub struct Ledger {
     pub recording: bool,
     /// Callee key -> the direct calls recorded to it.
     pub sites: HashMap<(int4, uintb), Vec<CallSite>>,
+    /// Caller offset -> the callee keys [`record`] filed its calls under, so
+    /// replacing or forgetting one function's calls reads only those lists,
+    /// not every call the run recorded.
+    called: HashMap<uintb, Vec<(int4, uintb)>>,
     /// Function key -> the parameters its first decompile recovered; absent
     /// for a declared, variadic or failed function, which is never voted on.
     pub own: HashMap<(int4, uintb), Vec<Typed>>,
@@ -179,8 +183,31 @@ impl Ledger {
         self.own.remove(&key);
         self.stated.remove(&key);
         self.applied.remove(&key);
-        for sites in self.sites.values_mut() {
-            sites.retain(|s| s.caller != key.1);
+        self.drop_calls_from(key.1);
+    }
+
+    /// Drop every call recorded from the function at offset `caller`.
+    fn drop_calls_from(&mut self, caller: uintb) {
+        for callee in self.called.remove(&caller).unwrap_or_default() {
+            if let Some(sites) = self.sites.get_mut(&callee) {
+                sites.retain(|s| s.caller != caller);
+            }
+        }
+    }
+
+    /// Replace the calls recorded from the function at offset `caller` with
+    /// `calls`, each filed under its callee in order.
+    fn file_calls(&mut self, caller: uintb, calls: impl IntoIterator<Item = ((int4, uintb), CallSite)>) {
+        self.drop_calls_from(caller);
+        let mut called = Vec::new();
+        for (callee, site) in calls {
+            self.sites.entry(callee).or_default().push(site);
+            called.push(callee);
+        }
+        called.sort_unstable();
+        called.dedup();
+        if !called.is_empty() {
+            self.called.insert(caller, called);
         }
     }
 
@@ -428,14 +455,7 @@ pub fn record(arch: &mut Architecture, entry: &Address, fd: &mut Funcdata) {
         calls.push((callee, CallSite { caller: me.1, at, args }));
     }
     let ledger = &mut arch.kuna_calleevote;
-    for sites in ledger.sites.values_mut() {
-        sites.retain(|s| s.caller != me.1);
-    }
-    for (callee, site) in calls {
-        if let Some(k) = key_of(&callee) {
-            ledger.sites.entry(k).or_default().push(site);
-        }
-    }
+    ledger.file_calls(me.1, calls.into_iter().filter_map(|(callee, site)| Some((key_of(&callee)?, site))));
     if let Some(own) = own {
         ledger.own.insert(me, own);
     }

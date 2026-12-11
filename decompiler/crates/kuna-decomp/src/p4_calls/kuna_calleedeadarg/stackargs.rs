@@ -15,7 +15,9 @@
 //! canary `mov %rax,(%rsp)`) is not, whether the store names the register or
 //! the temporary a 64-bit move copies it into, and neither is a pushed register
 //! the path never wrote that is no argument register (gcc's `push %rbx`,
-//! clang's aligning `push %rax`).
+//! clang's aligning `push %rax`). A target with no push to pass an argument
+//! with (ARM's `ldr r4,[sp,#24]; str r4,[sp]`) stores every stack argument
+//! from a register, and there a register the path wrote passes one.
 
 use kuna_base::space::spacetype;
 use kuna_base::types::int4;
@@ -35,6 +37,9 @@ pub(super) struct FirstStackArg {
     pub(super) offset: i64,
     /// The bytes of the model's general-purpose argument registers.
     pub(super) args: ByteSet,
+    /// The target passes a stack argument only as a register it stores
+    /// (`kuna_passthrough::stores_registers_as_arguments`).
+    pub(super) from_registers: bool,
 }
 
 /// The stack slots a path has stored into, as `(offset from the current stack
@@ -104,7 +109,10 @@ impl Stored {
             let (Some(off), Some(value)) = (ins.get(1).and_then(at), ins.get(2)) else { return };
             let size = value.size as i64;
             let copied = unique(value) && temps.copies.contains(&value.offset);
-            let passes = !in_regs(value)
+            let computed = first.from_registers
+                && in_regs(value)
+                && (value.offset..value.offset + value.size as u64).all(|b| written.contains(&(reg_idx, b)));
+            let passes = (!in_regs(value) || computed)
                 && !(copied && !temps.pushing)
                 && !(unique(value) && temps.saves.contains(&value.offset));
             self.slots.retain(|(o, w, _)| !(*o < off + size && off < *o + *w));

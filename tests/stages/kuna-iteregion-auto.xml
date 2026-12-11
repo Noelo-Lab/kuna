@@ -16,7 +16,7 @@
 
     Pass 1 (default auto): pick prints its conditional value (#1), flag keeps
     its if/else (#2, #3) and arg's computed arm folds (#4). Pass 2 (option
-    iteregion on, the old default): pick prints an if without an else (#5),
+    iteregion on, the old default, with option iteexpr off): pick prints an if without an else (#5),
     flag's two constant stores fold into a conditional (#6) and arg keeps its
     if/else (#7).
 -->
@@ -37,6 +37,7 @@
   <com>decompile</com>
   <com>print C</com>
   <com>option iteregion on</com>
+  <com>option iteexpr off</com>
   <com>lo fu pick</com>
   <com>decompile</com>
   <com>print C</com>

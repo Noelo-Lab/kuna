@@ -61,6 +61,8 @@ pub struct SpellCtx {
     /// (kuna `libctypes`) The struct names C spells with their `struct` keyword
     /// ([`crate::dtype::TypeFactory::kuna_mark_tag_spelled`]).
     pub(crate) tag_spelled: Option<Rc<std::collections::BTreeSet<String>>>,
+    /// (kuna `gostringargs`) The factory whose facets mark joined string arguments.
+    pub(crate) go_string_types: Option<Rc<crate::dtype::TypeFactoryImpl>>,
 }
 
 impl SpellCtx {
@@ -76,6 +78,7 @@ impl SpellCtx {
         go_package: None,
         go_pair_types: None,
         tag_spelled: None,
+        go_string_types: None,
     };
 
     pub(crate) fn for_type_definition(mut self) -> Self {

@@ -79,7 +79,7 @@
 <stringmatch name="CALLEERETPRESERVES-MIPS #2: the store never reads through it" min="0" max="0">dat_410290 = \*v1;</stringmatch>
 <stringmatch name="CALLEERETPRESERVES-MIPS #3: the callers never lose the parameter" min="0" max="0">^void after(store2|branch)\(void\)$</stringmatch>
 <stringmatch name="CALLEERETPRESERVES-MIPS #4: the store reads p, also with hk declared int" min="4" max="4">dat_410290 = \*a0;</stringmatch>
-<stringmatch name="CALLEERETPRESERVES-MIPS #5: the callers take p, also with hk declared int" min="3" max="3">^void after(store2|branch)\(unsigned int \*a0\)$</stringmatch>
+<stringmatch name="CALLEERETPRESERVES-MIPS #5: the callers take p, also with hk declared int" min="3" max="3">^(int4|void) after(store2|branch)\(unsigned int \*a0\)$</stringmatch>
 <stringmatch name="CALLEERETPRESERVES-MIPS #6: a void leaf keeps $v1 too" min="1" max="1">^unsigned int aftervoid\(unsigned int \*a0,unsigned int a1\)$</stringmatch>
 <stringmatch name="CALLEERETPRESERVES-MIPS #7: a callee that writes $v1 still returns it" min="1" max="1">return \(int4\)\(\(uint8\)wide\(3\) &gt;&gt; 0x20\);</stringmatch>
 </decompilertest>

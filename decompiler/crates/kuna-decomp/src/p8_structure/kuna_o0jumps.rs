@@ -31,14 +31,15 @@
 //! block's in-edges keep their labels when they are re-pointed at its
 //! successor, so when the structurer folds two tests that share a successor
 //! the labels still say whether the source wrote them as one statement:
-//! [`may_join`] lets the fold join two edges into a loop's step or test (a
-//! `continue;`) or out of a loop (a `break;`) only when they carry the same
+//! [`may_join`] lets the fold join two edges into a loop's step, test or head
+//! (a `continue;`) or out of a loop (a `break;`) only when they carry the same
 //! id.  A recorded `break` into the function's one recorded return stays a
 //! `break` ([`keeps_return`]), and after structuring a loop body's last
 //! `if (c) { S }` whose test reaches the loop's continue point only through
 //! recorded statements prints as `if (!c) continue; S` ([`print_continues`]).
-//! When keeping the tests apart leaves more `goto`s than folding them, the
-//! function is structured as before ([`gotos`]).
+//! When keeping the tests apart leaves `goto`s, the function is structured
+//! again with tests into a loop head folded, then with all tests folded, and
+//! keeps the form with the fewest ([`gotos`]).
 
 use kuna_base::space::spacetype;
 use kuna_base::types::{int4, uint4};
@@ -365,29 +366,36 @@ pub(crate) fn keeps_return(fd: &Funcdata, b: BlockId, i: int4, goto_block: Block
     false
 }
 
+/// Gate level: recorded statements fold by shape.
+pub(crate) const OFF: u8 = 0;
+/// Gate level: tests into a latch or out of a loop stay apart.
+pub(crate) const LATCHES: u8 = 1;
+/// Gate level: tests into a loop head stay apart too (`loopcontinue auto`).
+pub(crate) const HEADS: u8 = 2;
+
 thread_local! {
-    /// Whether [`may_join`] keeps recorded statements apart, and how many folds
-    /// it refused since [`set_gate`].
-    static GATE: std::cell::Cell<(bool, u32)> = const { std::cell::Cell::new((true, 0)) };
+    /// How far [`may_join`] keeps recorded statements apart, and how many
+    /// folds it refused since [`set_gate`].
+    static GATE: std::cell::Cell<(u8, u32)> = const { std::cell::Cell::new((HEADS, 0)) };
 }
 
-/// Turn the fold gate on or off for the next structuring and reset its count.
-pub(crate) fn set_gate(on: bool) {
-    GATE.with(|g| g.set((on, 0)));
+/// Set the fold gate's level for the next structuring and reset its count.
+pub(crate) fn set_gate(level: u8) {
+    GATE.with(|g| g.set((level, 0)));
 }
 
 /// The gate and its refusal count, to put back with [`restore_gate`].
-pub(crate) fn gate_state() -> (bool, u32) {
+pub(crate) fn gate_state() -> (u8, u32) {
     GATE.with(|g| g.get())
 }
 
 /// Put back a [`gate_state`].
-pub(crate) fn restore_gate(state: (bool, u32)) {
+pub(crate) fn restore_gate(state: (u8, u32)) {
     GATE.with(|g| g.set(state));
 }
 
-/// Whether the gate is on.
-pub(crate) fn gate_on() -> bool {
+/// The gate's level.
+pub(crate) fn gate_level() -> u8 {
     GATE.with(|g| g.get().0)
 }
 
@@ -471,24 +479,26 @@ pub(crate) fn id_of(label: uint4) -> uint4 {
 /// which reach the same block, into one condition.  Two edges into a loop's
 /// step or test (a latch: `continue;`) or out of a loop (`break;`) join only
 /// when both carry the same recorded jump statement or neither carries one.
-/// Edges into a loop head join as before: the loop rules need the head's
-/// in-edges folded, and gcc sends all but the last test of a `||` group
-/// straight to a `while` test.
+/// At [`HEADS`] the same holds for edges into a loop head, which is where a
+/// `while` loop's `continue;` goes once the loop test, laid out after the
+/// body, is the head; below it they join as before.
 pub(crate) fn may_join(graph: &BlockGraph, a: BlockId, ai: int4, b: BlockId, bj: int4) -> bool {
-    if id_of(graph.block(a).get_out_label(ai)) == id_of(graph.block(b).get_out_label(bj)) || !GATE.with(|g| g.get().0) {
+    let level = GATE.with(|g| g.get().0);
+    if id_of(graph.block(a).get_out_label(ai)) == id_of(graph.block(b).get_out_label(bj)) || level == OFF {
         return true;
     }
     let tb = graph.block(graph.block(a).get_out(ai));
     let loop_node = |x: &crate::block::FlowBlock| {
         (0..x.size_in()).any(|k| x.is_back_edge_in(k)) || (0..x.size_out()).any(|k| x.is_back_edge_out(k))
     };
-    if (0..tb.size_in()).any(|k| tb.is_back_edge_in(k)) {
+    let head = (0..tb.size_in()).any(|k| tb.is_back_edge_in(k));
+    if head && level < HEADS {
         return true;
     }
     let latch = (0..tb.size_out()).any(|k| tb.is_back_edge_out(k));
     let exit = (0..tb.size_in()).any(|k| loop_node(graph.block(tb.get_in(k))));
-    if latch || exit {
-        GATE.with(|g| g.set((true, g.get().1 + 1)));
+    if head || latch || exit {
+        GATE.with(|g| g.set((level, g.get().1 + 1)));
         return false;
     }
     true
@@ -519,7 +529,7 @@ mod tests {
     #[test]
     fn tests_into_a_latch_join_only_through_one_statement() {
         let (mut g, [_, a, b, _]) = graph();
-        set_gate(true);
+        set_gate(LATCHES);
         assert!(may_join(&g, a, 1, b, 0), "no statement on either edge");
         g.set_out_edge_flag(a, 1, 1 << ID_SHIFT);
         assert!(!may_join(&g, a, 1, b, 0), "a continue and a plain branch");
@@ -530,14 +540,14 @@ mod tests {
         g.set_out_edge_flag(b, 0, 1 << ID_SHIFT);
         assert!(may_join(&g, a, 1, b, 0), "one continue reached twice");
         g.clear_out_edge_flag(b, 0, ID_MASK);
-        set_gate(false);
+        set_gate(OFF);
         assert!(may_join(&g, a, 1, b, 0), "gate off");
         assert!(!refused());
-        set_gate(true);
+        set_gate(HEADS);
     }
 
     #[test]
-    fn tests_into_a_loop_head_join_as_before() {
+    fn tests_into_a_loop_head_join_below_the_heads_level() {
         let (mut g, [head, a, b, t]) = graph();
         g.clear_out_edge_flag(t, 0, edge_flags::f_back_edge);
         g.add_edge(head, t);
@@ -545,7 +555,7 @@ mod tests {
         let tb = g.block(t);
         assert!((0..tb.size_in()).any(|k| tb.is_back_edge_in(k)) || (0..tb.size_out()).any(|k| tb.is_back_edge_out(k)));
         g.set_out_edge_flag(a, 1, 1 << ID_SHIFT);
-        set_gate(true);
+        set_gate(LATCHES);
         assert!(!may_join(&g, a, 1, b, 0));
         let (mut g, [_, a, b, t]) = graph();
         let back = g.block(t).get_out(0);
@@ -555,6 +565,11 @@ mod tests {
         let n = g.block(back).size_out() - 1;
         g.set_out_edge_flag(back, n, edge_flags::f_back_edge);
         assert!(may_join(&g, a, 1, b, 0), "t is a loop head");
+        set_gate(HEADS);
+        assert!(!may_join(&g, a, 1, b, 0), "a continue into a while test");
+        assert!(refused());
+        g.set_out_edge_flag(b, 0, 1 << ID_SHIFT);
+        assert!(may_join(&g, a, 1, b, 0), "one continue reached twice");
     }
 
     #[test]
@@ -569,9 +584,10 @@ mod tests {
     #[test]
     fn loopcontinue_auto_keeps_continue_recovery_and_adds_the_record() {
         let opt = crate::p8_structure::kuna_loopcontinue::OptionLoopContinue;
-        assert!(matches!(opt.apply("auto"), Ok((true, true, _))));
-        assert!(matches!(opt.apply("on"), Ok((true, false, _))));
-        assert!(matches!(opt.apply("off"), Ok((false, false, _))));
+        assert!(matches!(opt.apply("auto"), Ok((true, true, true, _))));
+        assert!(matches!(opt.apply("autolatch"), Ok((true, true, false, _))));
+        assert!(matches!(opt.apply("on"), Ok((true, false, false, _))));
+        assert!(matches!(opt.apply("off"), Ok((false, false, false, _))));
         assert!(opt.apply("sometimes").is_err());
     }
 }

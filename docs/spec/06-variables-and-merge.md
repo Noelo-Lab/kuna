@@ -1210,6 +1210,19 @@ local is read but never assigned, as the binary reads the register's
 undefined upper half. Only register pieces change; real globals keep
 `dat_<addr>` (`tests/stages/kuna-regpiece.xml`).
 
+**A global prints under one spelling per object.** A global Symbol in a
+namespace is qualified for the body as upstream's `PrintC::pushSymbolScope`
+qualifies it, relative to the function's namespace, so `ns::Foo::f` reads
+`ns::counter` as `counter`. `coreaction_cleanup.rs (kuna_global_print_name)`
+keeps the Symbol's whole path instead when that shorter spelling is a C or C++
+keyword (`ns::restrict`, the Rust static `names::int`), names a type, or is
+one another mapped symbol could print under: inside `ns::h`, `ns::counter` reads
+`ns::counter` because the global `counter` exists, where it used to read
+`counter` beside `counter` for two objects. Any other mapped symbol whose
+qualified name ends with the shorter spelling counts, functions included.
+The `&` of a global (`funcdata_varnode.rs (link_symbol_reference)`) is
+qualified the same way. A global in the global scope prints as before.
+
 **A default name skips one a caller locked.** The `vN` allocator (and the
 `<prefix>Var<N>` arm under Ghidra names) used to hand out `v<base++>` without
 looking at the scope, so after `name v3 v1` the untouched local that came first
@@ -1718,15 +1731,16 @@ section,
 (register_locals)`: the declarations the printer emitted for the function
 (`printc.rs (DeclaredLocal)`), in declaration order, minus every declaration whose
 printed name a parameter or frame row already carries and every one that is
-stack storage. That is a HighVariable bound to a stack Symbol, with stack
-storage only, with only the address constants of a frame object, or with a
-stack instance inside a reported frame row; and a declaration whose storage
+stack storage. That is a HighVariable bound to a stack Symbol, with only the
+address constants of a frame object, or with a stack instance inside a
+reported frame row; and a declaration whose storage
 comment lists only stack homes (`kuna_varsources.rs (high_homes)`, over the
 declared high and every high declared through it), such as a temporary the
 printer declares as the copy of a frame slot (`unsigned long *v3; // stack -
 0x18` beside the frame row `local_18`). A declaration whose storage merges a
 register with a stack piece no frame row covers (a callee-saved spill, the
-return-address slot) is reported here rather than nowhere, while one whose
+return-address slot, the slot `_start` pops `argc` from into `rsi`) is
+reported here rather than nowhere, while one whose
 storage is only stack slots no frame row reports stays unreported rather than
 being called a register, so `register` never labels stack storage. Each row has
 `kind: "register"`, a null `stack_offset` and `arg_index`, the printed name, so
@@ -2346,6 +2360,33 @@ elements with one 8-byte move, whose merge raises `highind` at once). Clearing
 the mark there would end the array before that element and print the loop's
 index past it. Merging slots never changes what the C computes, only how many
 declarations it has. `off` is upstream.
+
+An unindexed escape without a known dereference extent does not establish an
+array bound. Adjacent initializations can belong to a larger object, including
+a consumer-owned ABI record; the observed prefix alone does not establish its size.
+
+Runtime-stack recovery can suppress a displaced-SP index before lowering the
+allocation. While its native values are held, and after materialization,
+`Funcdata::restructure_varnode` retains the preceding unlocked byte-array views
+only through `kuna_arrayextent.rs (preserve_stackalloc_bytes)`: a view is capped
+by its current contiguous one-byte writes, its preceding extent and the mapped
+frame. A live non-creation `INDIRECT` carrying a nonconstant byte from different
+storage preserves a propagated write, as in `gather_varnodes`; same-slot and
+creation markers alone do not. Gaps, wider writes, independent preceding symbols, direct reads,
+locked types or guards, and indexed hints stop preservation. Unindexed escaped
+addresses inside that already-existing written interval share the same fixed
+byte array; no preceding view means no new runtime-slot grouping. The preceding
+layout is not evidence of the original source object's size: an inferred
+twelve-byte view with six written bytes becomes six bytes, never padded to
+eight or twelve. This preservation is confined to active or materialized
+runtime-stack recovery and does not change `arrayextent`'s ordinary eligibility.
+Views larger than 257 bytes are left unchanged; this is the bounded scope of
+this preservation proof, not a claim that larger byte arrays are invalid.
+If the first byte without a direct or propagated write still has a live
+`INDIRECT` side effect and a compatible fixed-byte hint, the short prefix
+does not account for all observed storage. No hints are changed: runtime-stack
+recovery is withdrawn and the ordinary analysis restarts without it. This
+does not infer a callee-filled tail or assign a new historical extent.
 
 Unindexed escaped frame storage does not grow merely because an adjacent
 word is initialized.

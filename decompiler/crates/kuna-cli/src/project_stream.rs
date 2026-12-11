@@ -886,6 +886,7 @@ fn export(
 ) -> Result<crate::decompile_project::ProjectCompletion, String> {
     let load_started = Instant::now();
     let mut prog = load_with_heartbeat(args, run)?;
+    prog.use_linkage_data_names();
     let load_seconds = load_started.elapsed().as_secs_f64();
     crate::decompile_all::arm_fn_budgets(&mut prog, args);
     if prog.arch().print().get_name() != "c-language" {
@@ -1387,6 +1388,7 @@ mod tests {
             proto: Some(format!("void sub_{addr:x}(void);")),
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),

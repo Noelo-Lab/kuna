@@ -1,0 +1,54 @@
+<decompilertest>
+<!-- P3 signed remainder by a power of two, Thumb. gcc's x % 2^n masks x and -x
+     and negates the second under an IT block taken when -x is not negative:
+
+       mod128 0x10000: rsbs r3,r0,#0; and r0,r0,#127; and r3,r3,#127;
+                       it pl; rsbpl r0,r3,#0; bx lr
+       inc16 0x10010:  adds r0,#1; then the same with #15
+       wrongcond 0x10022: the same as mod128 under it mi (the negate arm is
+                       taken for positive x)
+       wrongmask 0x10032: the same as mod128 but -x is masked with #63
+       bump4 0x10042:  ldrb r3,[r0]; adds r3,#1; the same with #3; strb r3,[r0]
+
+     The IT block lifts the negate to a CBRANCH that skips the rest of its own
+     instruction, so the result is a join of x & m and -(-x & m) decided by
+     the sign of -x. mod128, inc16 and bump4 print as the remainder (bump4's
+     masks read the low byte of the sum); wrongcond and wrongmask do not
+     compute it and keep their branch. -->
+<binaryimage arch="ARM:LE:32:v8:default">
+<bytechunk space="ram" offset="0x10000" readonly="true">434200f07f0003f07f0358bf584270470130434200f00f0003f00f0358bf58427047434200f07f0003f07f0348bf58427047434200f07f0003f03f0358bf58427047037801335a4203f0030302f0030258bf534203707047</bytechunk>
+</binaryimage>
+<script>
+<com>set context TMode 1 [ram,0x10000] [ram,0x10057]</com>
+<com>map function r0x10000 mod128</com>
+<com>map function r0x10010 inc16</com>
+<com>map function r0x10022 wrongcond</com>
+<com>map function r0x10032 wrongmask</com>
+<com>map function r0x10042 bump4</com>
+<com>parse line extern int mod128(int x);</com>
+<com>parse line extern int inc16(int x);</com>
+<com>parse line extern int wrongcond(int x);</com>
+<com>parse line extern int wrongmask(int x);</com>
+<com>parse line extern void bump4(unsigned char *p);</com>
+<com>lo fu mod128</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu inc16</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu wrongcond</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu wrongmask</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu bump4</com>
+<com>decompile</com>
+<com>print C</com>
+</script>
+<stringmatch name="SMODPOW2 THUMB #1: an it pl; rsbpl of the masked negation prints as the remainder" min="1" max="1">^  return x % 0x80;$</stringmatch>
+<stringmatch name="SMODPOW2 THUMB #2: the remainder of an offset dividend" min="1" max="1">^  return \(x \+ 1\) % 0x10;$</stringmatch>
+<stringmatch name="SMODPOW2 THUMB #3: a negate taken for the wrong sign or of another mask keeps its branch" min="2" max="2">^  if \(</stringmatch>
+<stringmatch name="SMODPOW2 THUMB #4: only those three are remainders" min="3" max="3">%</stringmatch>
+<stringmatch name="SMODPOW2 THUMB #5: a byte stored from the remainder of its own sum" min="1" max="1">^  \*p = \(\*p \+ 1\) % 4;$</stringmatch>
+</decompilertest>

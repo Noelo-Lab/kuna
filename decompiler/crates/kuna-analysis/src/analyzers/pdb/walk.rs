@@ -85,11 +85,55 @@ pub fn walk_procedures(
     image_base: u64,
 ) -> Vec<PdbProcedure> {
     let mut out: Vec<PdbProcedure> = Vec::new();
+    visit_procedures(pdb, image_base, |procedure, _| out.push(procedure));
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Walk every module stream of an opened `.pdb` and return each procedure's
+/// name at its start, global and local (`S_GPROC32` and `S_LPROC32`), sorted by
+/// address and then name, one per address: the first name in that order. Only
+/// a procedure whose whole extent lies inside one of `code` (the executable
+/// `[start, end)` ranges) is taken: a record without a usable extent, or one
+/// reaching into data or past its section, describes no body to name.
+///
+/// The global stream does not name every procedure: a local one (`S_LPROC32`,
+/// a `static` function or one link-time optimisation made internal) may have
+/// only an `S_LPROCREF` there, a reference to its record in a module stream,
+/// and no public. Its name is then in the module stream alone.
+pub fn walk_procedure_names<'s, S: pdb::Source<'s> + 's>(
+    pdb: &mut pdb::PDB<'s, S>,
+    image_base: u64,
+    code: &[(u64, u64)],
+) -> Vec<PdbFunc> {
+    let mut out: Vec<PdbFunc> = Vec::new();
+    visit_procedures(pdb, image_base, |procedure, name| {
+        let Some(end) = procedure.end else {
+            return;
+        };
+        let in_code = code.iter().any(|&(lo, hi)| lo <= procedure.start && end <= hi);
+        if in_code && !name.is_empty() {
+            out.push(PdbFunc { vma: procedure.start, name: name.to_string().into_owned() });
+        }
+    });
+    out.sort_unstable_by(|a, b| (a.vma, &a.name).cmp(&(b.vma, &b.name)));
+    out.dedup_by_key(|f| f.vma);
+    out
+}
+
+/// Call `visit` with every module-stream procedure record whose start resolves
+/// to an address, and its name as the record spells it.
+fn visit_procedures<'s, S: pdb::Source<'s> + 's>(
+    pdb: &mut pdb::PDB<'s, S>,
+    image_base: u64,
+    mut visit: impl FnMut(PdbProcedure, pdb::RawString<'_>),
+) {
     let (Ok(address_map), Ok(dbi)) = (pdb.address_map(), pdb.debug_information()) else {
-        return out;
+        return;
     };
     let Ok(mut modules) = dbi.modules() else {
-        return out;
+        return;
     };
     while let Ok(Some(module)) = modules.next() {
         let Ok(Some(info)) = pdb.module_info(&module) else {
@@ -105,6 +149,15 @@ pub fn walk_procedures(
             let Ok(pdb::SymbolData::Procedure(proc)) = symbol.parse() else {
                 continue;
             };
+            // The `pdb` crate adds the offset to its section's address unchecked,
+            // which a damaged record must not overflow.
+            let section = pdb::PdbInternalSectionOffset::new(proc.offset.section, 0);
+            let in_range = section
+                .to_internal_rva(&address_map)
+                .and_then(|s| s.0.checked_add(proc.offset.offset));
+            if in_range.is_none() {
+                continue;
+            }
             let Some(internal) = proc.offset.to_internal_rva(&address_map) else {
                 continue;
             };
@@ -116,12 +169,9 @@ pub fn walk_procedures(
             };
             let end = contiguous_length(&address_map, internal, rva, proc.len)
                 .and_then(|len| start.checked_add(len));
-            out.push(PdbProcedure { start, end });
+            visit(PdbProcedure { start, end }, proc.name);
         }
     }
-    out.sort_unstable();
-    out.dedup();
-    out
 }
 
 /// `len` when the `len` code bytes at PDB-internal `internal` map to exactly one
@@ -212,6 +262,78 @@ mod tests {
             (0x140002008, Some(0x140002010)),
         ] {
             assert!(procs.contains(&PdbProcedure { start, end }), "{start:#x}: {procs:#x?}");
+        }
+    }
+
+    /// The module-stream name walk over the fixture with its `static_leaf`
+    /// record, or the whole file, damaged: every run returns, and every name it
+    /// gives still lies in executable code.
+    #[test]
+    fn a_damaged_module_stream_names_only_code() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pe_pdbinterior_x86_64");
+        let image = std::fs::read(format!("{dir}.exe")).expect("read the fixture image");
+        let pdb = std::fs::read(format!("{dir}.pdb")).expect("read the fixture pdb");
+        let file = object::File::parse(&*image).expect("parse the fixture image");
+        let code = super::super::executable_ranges(&file);
+        let names = |bytes: Vec<u8>| -> Vec<PdbFunc> {
+            let Ok(mut pdb) = pdb::PDB::open(std::io::Cursor::new(bytes)) else {
+                return Vec::new();
+            };
+            let funcs = walk_procedure_names(&mut pdb, 0x140000000, &code);
+            for f in &funcs {
+                assert!(code.iter().any(|&(lo, hi)| lo <= f.vma && f.vma < hi), "{f:x?}");
+            }
+            funcs
+        };
+        let intact = names(pdb.clone());
+        assert!(intact.iter().any(|f| f.name == "static_leaf"), "{intact:x?}");
+
+        // `static_leaf`'s S_LPROC32: length, kind, then the fields at fixed offsets.
+        let at = pdb.windows(12).position(|w| w == b"static_leaf\0").expect("static_leaf") - 39;
+        assert_eq!(&pdb[at + 2..at + 4], &0x110f_u16.to_le_bytes());
+        let patch = |offset: usize, value: &[u8]| {
+            let mut bytes = pdb.clone();
+            bytes[at + offset..at + offset + value.len()].copy_from_slice(value);
+            bytes
+        };
+        for length in [0_u16, 1, 2, 3, 0x7fff, 0xffff] {
+            names(patch(0, &length.to_le_bytes()));
+        }
+        for code_length in [0_u32, 1, 0x7fff_ffff, 0xffff_fff0, u32::MAX] {
+            names(patch(16, &code_length.to_le_bytes()));
+        }
+        for offset in [0x1000_u32, 0x7fff_ffff, 0xffff_f000, u32::MAX] {
+            names(patch(32, &offset.to_le_bytes()));
+        }
+        for section in [0_u16, 2, 3, 0xffff] {
+            names(patch(36, &section.to_le_bytes()));
+        }
+        // The name runs into the next record when its terminator is gone.
+        names(patch(39 + 11, b"X"));
+
+        // The file cut short and arbitrary bytes overwritten, deterministically.
+        for len in (0..pdb.len()).step_by(97) {
+            names(pdb[..len].to_vec());
+        }
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..2000 {
+            let mut bytes = pdb.clone();
+            for _ in 0..1 + next() % 8 {
+                // Mostly inside the module stream's block, sometimes anywhere.
+                let index = if next() % 4 == 0 {
+                    next() as usize % bytes.len()
+                } else {
+                    (at & !511) + next() as usize % 1024
+                };
+                bytes[index] = next() as u8;
+            }
+            names(bytes);
         }
     }
 }

@@ -3,6 +3,7 @@ use super::{FlowEnvironment, FlowInfo};
 use crate::context::OpId;
 use crate::jumptable::RecoveryMode;
 use crate::kuna_returnbranch::Bypass;
+use kuna_base::address::Address;
 use kuna_base::error::KunaResult;
 use kuna_base::space::AddrSpace;
 use kuna_num::opcodes::OpCode;
@@ -102,6 +103,95 @@ impl<E: FlowEnvironment> FlowInfo<'_, E> {
         )
     }
 
+    /// Compare the architectural sample with the saved PCs written by the entry
+    /// prefix. An external, changed or otherwise unproved PC remains a transfer.
+    pub(super) fn follow_saved_pcs(&mut self, op: OpId, values: [Option<u64>; 2]) -> KunaResult<()> {
+        let site = self.data.obank().get(op).expect("exception return").get_addr().clone();
+        let space = site.get_space().expect("return address space");
+        let mut targets = BTreeSet::new();
+        for value in values.into_iter().flatten() {
+            let offset = value & space.get_highest();
+            let canonical = if space.get_addr_size() == 4 { offset as i32 as i64 as u64 } else { offset };
+            if value & 3 != 0 || value != canonical {
+                continue;
+            }
+            let dest = Address::new(space.clone(), offset);
+            let arch = self.data.get_arch();
+            let entry = self.data.get_address();
+            if dest < self.baddr || self.eaddr < dest
+                || !self.is_inside_declared_extent(&dest)
+                    && (dest < *entry || site.get_offset().abs_diff(offset) > 0xffff
+                        || (dest != *entry && self.env.query_call(&dest).is_some()))
+            {
+                continue;
+            }
+            let Some(size) = self.env.octeon_resume_span(&dest) else { continue };
+            let Some(last) = offset.checked_add(u64::from(size) - 1) else { continue };
+            if last > self.eaddr.get_offset()
+                || !self.is_inside_declared_extent(&dest)
+                    && arch.function_entry_after(entry).is_some_and(|next| last >= next)
+                || !self.mapped_resume_bytes(&dest, size)
+            {
+                continue;
+            }
+            if targets.insert((dest.clone(), value)) {
+                self.new_address(op, &dest)?;
+            }
+        }
+        self.emit_open_dispatch(op, targets, None)
+    }
+
+    fn mapped_resume_bytes(&self, dest: &Address, size: u32) -> bool {
+        use kuna_sleigh::loadimage::{section_flags, LoadImageSection};
+        let offset = dest.get_offset();
+        if size == 0 || offset.checked_add(u64::from(size - 1)).is_none_or(|end| end > dest.get_space().unwrap().get_highest()) {
+            return false;
+        }
+        let Some(loader) = self.data.get_arch().loader.as_ref() else { return false };
+        let Ok(mut image) = loader.try_borrow_mut() else { return false };
+        let supplied = image.supplied_bytes(dest, size);
+        if supplied == Some(false) { return false; }
+
+        // Track coverage byte by byte. A section can start in the middle of
+        // a word, and different sections can describe an instruction and its slot.
+        let mut section_code = vec![None; size as usize];
+        let executable = |flags| flags & section_flags::CODE != 0
+            && flags & (section_flags::UNALLOC | section_flags::NOLOAD) == 0;
+        let covers = |at: u64, start: u64, len: u64| at.checked_sub(start).is_some_and(|n| n < len);
+        image.open_section_info();
+        let mut section = LoadImageSection::default();
+        loop {
+            let more = image.get_next_section(&mut section);
+            if section.size > 0 && section.flags & section_flags::UNALLOC == 0 {
+                for (i, code) in section_code.iter_mut().enumerate() {
+                    if covers(offset + i as u64, section.address.get_offset(), section.size) {
+                        *code = Some(code.unwrap_or(true) && executable(section.flags));
+                    }
+                }
+            }
+            if !more { break; }
+        }
+        image.close_section_info();
+        let segments = image.get_segments();
+        if !section_code.iter().enumerate().all(|(i, code)| {
+            let at = offset + i as u64;
+            if let Some(flags) = image.backing_segment_flags(at) {
+                return executable(flags) && code.unwrap_or(true);
+            }
+            code.unwrap_or_else(|| segments.is_empty() || segments.iter().any(|&(start, len, flags)| {
+                covers(at, start, len) && executable(flags)
+            }))
+        }) {
+            return false;
+        }
+        if let Some(mapped) = supplied { return mapped; }
+        let window = image.read_window();
+        let mut byte = [0];
+        let mapped = (0..size).all(|i| image.load_fill(&mut byte, &(dest + i64::from(i))).is_ok());
+        if let Some(saved) = window { image.restore_read_window(saved); }
+        mapped
+    }
+
     /// A re-entered selector with unproved values still transfers on those paths.
     /// Compare the actual branch operand with the destinations already followed
     /// before applying the ordinary indirect-call fallback.
@@ -111,11 +201,20 @@ impl<E: FlowEnvironment> FlowInfo<'_, E> {
             .address_table()
             .iter()
             .filter(|addr| Some(*addr) != table.kuna_return_default())
-            .cloned()
+            .map(|dest| {
+                let offset = AddrSpace::byte_to_address(dest.get_offset(), dest.get_space().unwrap().get_word_size());
+                (dest.clone(), offset)
+            })
             .collect();
-        let site = table.get_op_address().clone();
         let mask = table.kuna_target_encoding();
         self.data.remove_jump_table(idx);
+        self.emit_open_dispatch(op, targets, mask)
+    }
+
+    fn emit_open_dispatch(
+        &mut self, op: OpId, targets: BTreeSet<(Address, u64)>, mask: Option<(i32, u64)>,
+    ) -> KunaResult<()> {
+        let site = self.data.obank().get(op).expect("open dispatch").get_addr().clone();
         self.data.op_set_opcode_code(op, OpCode::CPUI_COPY);
         let input = self.data.obank().get(op).unwrap().get_in(0).unwrap();
         let size = self.data.vbank().get(input).unwrap().get_size();
@@ -151,15 +250,11 @@ impl<E: FlowEnvironment> FlowInfo<'_, E> {
                 });
             prev = guard;
         }
-        for dest in targets {
+        for (dest, offset) in targets {
             let cmp = self.data.new_op(2, site.clone());
             self.data.op_set_opcode_code(cmp, OpCode::CPUI_INT_EQUAL);
             let value = self.data.new_varnode(size, &storage, None);
             self.data.op_set_input(cmp, value, 0)?;
-            let offset = AddrSpace::byte_to_address(
-                dest.get_offset(),
-                dest.get_space().unwrap().get_word_size(),
-            );
             let constant = self.data.new_constant(size, offset);
             self.data.op_set_input(cmp, constant, 1)?;
             let matches = self.data.new_unique_out(1, cmp)?;

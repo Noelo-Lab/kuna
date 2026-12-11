@@ -360,6 +360,64 @@ fn the_reference_walk_finds_a_direct_call_in_a_memory_map() {
 }
 
 #[test]
+fn raw_arm_proof_crosses_adjacent_executable_regions() {
+    // A32 BLX to FLASH+0x10, BX LR; the Thumb leaf starts with the
+    // four-byte MOVW r0,#7, followed by BX LR.
+    let mut bytes = [0u8; 0x18];
+    bytes[..8].copy_from_slice(&[0x02, 0x00, 0x00, 0xfa, 0x1e, 0xff, 0x2f, 0xe1]);
+    bytes[0x10..0x16].copy_from_slice(&[0x40, 0xf2, 0x07, 0x00, 0x70, 0x47]);
+    for (split, executable_tail) in [(None, true), (Some(0x12), true), (Some(0x12), false)] {
+        let mut map = LoadMap::new()
+            .entry(LoadEntry::new(FLASH).named("caller"))
+            .entry(LoadEntry::new(FLASH + 0x10).named("leaf"));
+        if let Some(at) = split {
+            map = map.region(LoadRegion::bytes(FLASH, bytes[..at].to_vec()).executable(true))
+                .region(LoadRegion::bytes(FLASH + at as u64, bytes[at..].to_vec()).executable(executable_tail));
+        } else {
+            map = map.region(LoadRegion::bytes(FLASH, bytes.to_vec()).executable(true));
+        }
+        let mut prog = Bootstrap::new(&specs())
+            .target("ARM:LE:32:v7:default")
+            .arm_isa(Some(ArmIsa::Arm))
+            .memory_map("interwork.bin", &map)
+            .unwrap();
+        prog.commit_pending_analysis().unwrap();
+        let addr = prog.find_entry_by_name("leaf").unwrap().addr;
+        let mode = prog.arch().with_context_db(|db| db.get_variable_value(b"TMode", &addr)).unwrap();
+        assert_eq!(mode, u32::from(executable_tail), "split={split:?}");
+        if executable_tail {
+            let c = decompile(&mut prog, "leaf");
+            assert!(c.contains("return 7;"), "split={split:?}:\n{c}");
+        }
+    }
+}
+
+#[test]
+fn conflicting_raw_arm_call_modes_preserve_the_hint_on_overlap() {
+    // The A32 BL targets the whole MOV at FLASH+0x10; the BLX claims
+    // its second halfword as a Thumb branch. Neither edge resolves the
+    // overlap between the two instruction spans.
+    let bytes = [0xe92d4000_u32, 0xeb000001, 0xfb000000, 0xe8bd8000, 0xe3a00007, 0xe12fff1e]
+        .into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+    let map = LoadMap::new()
+        .region(LoadRegion::bytes(FLASH, bytes).executable(true))
+        .entry(LoadEntry::new(FLASH).named("caller"))
+        .entry(LoadEntry::new(FLASH + 0x10).named("leaf"));
+    let mut prog = Bootstrap::new(&specs())
+        .target("ARM:LE:32:v7:default")
+        .arm_isa(Some(ArmIsa::Arm))
+        .memory_map("overlap.bin", &map)
+        .unwrap();
+    prog.commit_pending_analysis().unwrap();
+    let mut at = prog.find_entry_by_name("leaf").unwrap().addr;
+    at = &at + 2;
+    let mode = prog.arch().with_context_db(|db| db.get_variable_value(b"TMode", &at)).unwrap();
+    assert_eq!(mode, 0, "the overlap did not prove Thumb mode");
+    let c = decompile(&mut prog, "leaf");
+    assert!(c.contains("return 7;"), "{c}");
+}
+
+#[test]
 fn the_inventory_finds_a_string_in_flash_and_the_load_that_uses_it() {
     let prog = loaded_with_message();
     let view = prog.image_view().expect("a memory-map program has an image view");

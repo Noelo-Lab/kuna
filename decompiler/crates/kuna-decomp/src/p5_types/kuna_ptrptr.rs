@@ -706,7 +706,12 @@ fn foreign_element(data: &Funcdata, vn: VarnodeId, store: OpId, value: &Rc<Datat
         let Some(def) = v.get_def() else { continue };
         let Some(o) = data.obank().get(def) else { continue };
         let opc = o.code();
-        if integer_result(opc) || pointer_difference(data, o) {
+        // (kuna `gostringargs`) A word split out of a string is that field.
+        let integer = match crate::kuna_gostringtypes::moved_word_type(data, def, cur) {
+            Some(field) => integer_type(&field),
+            None => integer_result(opc),
+        };
+        if integer || pointer_difference(data, o) {
             return true;
         }
         match opc {
@@ -880,7 +885,12 @@ fn read_as_integer(data: &Funcdata, vn: VarnodeId, skip: OpId, value: &Rc<Dataty
                 OpCode::CPUI_INT_2COMP => {}
                 OpCode::CPUI_INT_MULT if negation(data, o) => {}
                 opc => {
-                    if integer_use(opc) || matches!(opc, OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT) {
+                    // (kuna `gostringargs`) A string argument reads its words as its fields.
+                    let integer = match crate::kuna_gostringtypes::moved_word_type(data, use_id, cur) {
+                        Some(field) => integer_type(&field),
+                        None => integer_use(opc) || matches!(opc, OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT),
+                    };
+                    if integer {
                         return true;
                     }
                 }

@@ -38,6 +38,7 @@ enum Location {
     RegisterPair([u16; 2]),
 }
 
+mod kuna_gostringargs;
 mod kuna_gostringinput;
 
 #[derive(Clone, Default)]
@@ -376,6 +377,7 @@ impl Facts {
             innames: vec![sanitize_symbol_name(&input.name, self.names).into_owned()], first_var_arg_slot: -1,
             output_storage: None, input_storage: Vec::new(), kuna_library_names: None,
             kuna_library_table: false,
+            void_prototype_source: None,
         };
         let mut assigned = Vec::new();
         arch.default_fp()?.assign_parameter_storage(&pieces, &mut assigned, false, types, arch.manage()).ok()?;
@@ -494,6 +496,7 @@ impl Facts {
         let (mut integers, mut floats) = (0, 0);
         let mut string_inputs = 0;
         let mut string_formal = None;
+        let mut strings = Vec::new();
         for (parameter, location, result) in parameters {
             if let Location::RegisterPair(registers) = location {
                 if result || string_inputs == 2 || !unique || output_count != 0
@@ -510,6 +513,7 @@ impl Facts {
                 if string_inputs == 0 {
                     string_formal = Some((inputs.len(), source.to_string()));
                 }
+                strings.push((inputs.len(), source.to_string()));
                 for ((offset, register), suffix) in fields.into_iter().zip([first.1, second.1]).zip(["data", "len"]) {
                     inputs.push((offset, self.scalar(offset, &mut BTreeSet::new(), &mut 256)?));
                     names.push(format!("{source}_{suffix}"));
@@ -607,6 +611,7 @@ impl Facts {
             outtype: Some(outtype), intypes, innames: names, first_var_arg_slot: -1,
             output_storage: None, input_storage: Vec::new(), kuna_library_names: None,
             kuna_library_table: false,
+            void_prototype_source: None,
         };
         let mut assigned = Vec::new();
         arch.default_fp()?.assign_parameter_storage(&pieces, &mut assigned, false, types, arch.manage()).ok()?;
@@ -663,6 +668,11 @@ impl Facts {
                 }
             };
             pieces.outtype = Some(outtype);
+        }
+        if arch.analysis_gostringargs && !strings.is_empty() {
+            if let Some(grouped) = kuna_gostringargs::group(arch, &pieces, &strings, &assigned) {
+                return Some((grouped, None, receiver, None));
+            }
         }
         let string_input = string_formal.filter(|_| string_inputs == 1).and_then(|(slot, name)| {
             let entry = kuna_base::address::Address::new(
@@ -888,7 +898,7 @@ impl Deferred {
         while let Some(header) = units.next().ok()? {
             let unit = dwarf.unit(header).ok()?;
             let mut extra = UnitExtras::default();
-            let dies = super::snapshot_unit_with_go(&dwarf, &unit,
+            let (dies, _) = super::snapshot_unit_with_go(&dwarf, &unit,
                 kuna_dwarfbyref::ArgumentAbi::default(), Some(&mut extra));
             facts.append_unit(dies, extra);
         }

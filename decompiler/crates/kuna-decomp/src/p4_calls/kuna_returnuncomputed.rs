@@ -72,7 +72,10 @@
 //! return, and so does a value read out of global memory, the program's own data
 //! (`mov ax,[g]; mov dx,[g+2]; ret` returns the `long` at `g`). Anything the walk
 //! cannot classify is treated as computed, so an unfamiliar shape keeps today's
-//! answer.
+//! answer. The whole-function walk also counts a slot of the function's own frame
+//! that a call's INDIRECT guards before anything wrote it: the call filled it
+//! through the address the function handed it (`dwSpiRead(dev,reg,0,&buf,4);
+//! return buf;`).
 //!
 //! The global carve-out holds only for a pair joined in its ABI's order. On an
 //! ABI that returns the first register high, a pair [`crate::kuna_bejoin`] does
@@ -187,6 +190,7 @@ fn computes_everywhere(data: &Funcdata, vn: VarnodeId, placed_at: Option<&Addres
             return false;
         }
         match op.code() {
+            OpCode::CPUI_INDIRECT if filled_by_call(data, op) => continue,
             OpCode::CPUI_COPY | OpCode::CPUI_INDIRECT | OpCode::CPUI_SUBPIECE => {
                 work.extend(op.get_in(0));
             }
@@ -198,6 +202,29 @@ fn computes_everywhere(data: &Funcdata, vn: VarnodeId, placed_at: Option<&Addres
         }
     }
     true
+}
+
+/// Is `ind` a call's INDIRECT on a slot of the function's own frame that nothing
+/// wrote before it? Heritage guards a frame slot at a call only where its
+/// address may reach the callee, so the call is what fills it: `dwSpiRead32`
+/// passes `&buf` to `dwSpiRead` and returns `buf`, which the walk would
+/// otherwise end at the slot's unwritten value. A slot written before the call
+/// (a register saved there) is followed as usual, and so is one at or above the
+/// entry stack pointer, the caller's.
+fn filled_by_call(data: &Funcdata, ind: &crate::op::PcodeOp) -> bool {
+    let Some(slot) = ind.get_in(0).and_then(|vn| data.vbank().get(vn)) else { return false };
+    let space = slot.get_space();
+    if space.get_type() != spacetype::IPTR_SPACEBASE
+        || slot.get_def().is_some()
+        || crate::p4_calls::kuna_varargstale::signed(space, slot.get_offset()) >= 0
+    {
+        return false;
+    }
+    let Some(iop) = ind.get_in(1).and_then(|vn| data.vbank().get(vn)) else { return false };
+    let call = OpId::from(slotmap::KeyData::from_ffi(iop.get_offset()));
+    data.obank()
+        .get(call)
+        .is_some_and(|o| matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND))
 }
 
 /// The walk, carrying the input-parameter carve-out's **placement** test.
@@ -257,6 +284,36 @@ fn computes_from(data: &Funcdata, vn: VarnodeId, depth: u32, placed_at: Option<&
         return true;
     }
     inputs.into_iter().any(|i| computes_from(data, i, depth + 1, placed_at))
+}
+
+/// Is the high half at `slot` a register the function writes only with pops
+/// that free stack space ([`crate::kuna_retpushedhalf`])?
+fn cleanup(data: &Funcdata, slot: &Address, size: i32) -> bool {
+    data.kuna_pushed_registers().is_cleanup_pop(slot, size)
+}
+
+/// Is `vn` read back from a stack slot that some call in the function takes
+/// as a named stack parameter? The callee owns that slot, so a compiler reads
+/// it back only to free it (`pop edx` after `luaZ_fill(z)`), never as a value.
+fn argument_slot(data: &Funcdata, vn: VarnodeId) -> bool {
+    let Some(v) = data.vbank().get(vn) else { return false };
+    let space = v.get_space();
+    if space.get_type() != kuna_base::space::spacetype::IPTR_SPACEBASE || v.get_def().is_none() {
+        return false;
+    }
+    let Some(stack) = data.get_arch().manage().get_stack_space().cloned() else { return false };
+    let signed = crate::p4_calls::kuna_varargstale::signed;
+    let (at, size) = (signed(space, v.get_offset()), v.get_size() as i64);
+    (0..data.num_calls()).any(|i| {
+        let fc = data.get_call_specs(i);
+        if fc.get_spacebase_offset() == crate::fspec::OFFSET_UNKNOWN {
+            return false;
+        }
+        let off = at.wrapping_sub(signed(&stack, fc.get_spacebase_offset()));
+        crate::p4_calls::kuna_slotargs::stack_params(&stack, fc.proto())
+            .into_iter()
+            .any(|(o, s)| o <= off && off + size <= o + s as i64)
+    })
 }
 
 /// Does every live RETURN of `data` hand back a value the function computed?
@@ -407,7 +464,11 @@ pub fn strip_uncomputed_return_piece(data: &mut Funcdata) -> bool {
             else {
                 continue;
             };
-            if !computes_from(data, hi, 0, Some(&hi_slot)) && !moved(data, hi, &hi_slot, hi_size) {
+            if (cleanup(data, &hi_slot, hi_size)
+                || argument_slot(data, hi)
+                || !computes_from(data, hi, 0, Some(&hi_slot)))
+                && !moved(data, hi, &hi_slot, hi_size)
+            {
                 zeros.push((retop, lo_size, def));
             }
             continue;
@@ -431,7 +492,9 @@ pub fn strip_uncomputed_return_piece(data: &mut Funcdata) -> bool {
         };
         let hi_slot = slot_storage(data, whole, lo_size, hi_size).unwrap_or(hi_addr);
         let lo_slot = slot_storage(data, whole, 0, lo_size).unwrap_or(lo_addr);
-        let hi_placed = computes_from(data, hi, 0, Some(&hi_slot));
+        let hi_placed = !cleanup(data, &hi_slot, hi_size)
+            && !argument_slot(data, hi)
+            && computes_from(data, hi, 0, Some(&hi_slot));
         let lo_placed = computes_from(data, lo, 0, Some(&lo_slot));
         let hi_moved = !hi_placed && moved(data, hi, &hi_slot, hi_size);
         let lo_moved = !lo_placed && moved(data, lo, &lo_slot, lo_size);

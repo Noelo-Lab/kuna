@@ -121,6 +121,7 @@ pub mod kuna_dyldcache;
 pub mod macho_stubs;
 pub(crate) mod macho_trie;
 pub mod mips_markers;
+pub mod kuna_ehstack;
 pub mod kuna_mipsentry;
 pub(crate) mod kuna_mipsabi;
 pub mod kuna_mipsocteon;

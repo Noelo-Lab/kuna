@@ -824,6 +824,9 @@ impl Rule for RuleMultiCollapse {
         // spill/reload folding: two per-branch `COPY(reg)` inputs of a phi are
         // functionally equal and get CSE'd into one copy, emptying the COPY
         // blocks so the CFG can structure into `&&`/`||`.
+        if super::kuna_smodpow2::recover(op, data) {
+            return 1;
+        }
 
         let numinput = op_num_input(data, op);
         let mut func_eq = false; // Start assuming absolute equality of branches

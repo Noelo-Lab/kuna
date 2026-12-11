@@ -44,6 +44,41 @@ down by `0x400`. The pinned C++ SLEIGH runtime reproduced all 269 original
 lift lines from the base spec and supplied the new capture. All 161 changed
 lines preserve the instruction, operands, widths and temporary aliasing.
 
+`floatprint.txt`, `promotecompare.txt` and `gh7139-x86-16-disp16-signed.txt` were
+refreshed when the x86 EVEX displacement table gained eight `evexDisp8N` rows for
+the AVX512-FP16 16-bit broadcasts. Each row's `offs` operand takes one unique-space
+slot, so every temporary allocated after the table moves up by `0x800`. None of the
+three functions contains an EVEX instruction. Every changed line differs only in a
+unique-space offset, by exactly `0x800`, and the old-to-new map is one-to-one.
+Compiling the same specs without the eight rows restores the previous offsets. The
+refreshed lines are the Rust runtime's output over specs compiled by `slacomp`, which
+gives the same three x86 digests as the pinned C++ compiler.
+
+The same three fixtures were refreshed again when the 256-bit byte merge mask
+`YmmOpMask8` gained its missing lanes 30 and 31. The two `conditionalAssign` lines
+take six unique-space slots, so every temporary allocated after the mask table moves
+up by `0x600`. None of the three functions contains a masked EVEX instruction. Every
+changed line differs only in a unique-space offset, by exactly `0x600`, and the
+old-to-new map is one-to-one. Compiling the previous sources with only the mask fix
+gives the same offsets, so the general-register broadcast change moves none of them.
+
+They were refreshed again when an FS or GS override began to add its segment base
+to a VSIB address. Each of the six (x86, x86-16) or twelve (x86-64) `vMem` tables
+for a segment override gained temporaries, so every temporary allocated after them
+moves up by `0x1200` in `promotecompare.txt` and `gh7139-x86-16-disp16-signed.txt`
+and by `0x2400` in `floatprint.txt`. None of the three functions contains a gather
+or scatter. Every changed line differs only in a unique-space offset, by exactly
+that amount, and the old-to-new map is one-to-one. The same specs without the
+review changes to the VSIB tables give the previous offsets.
+
+They were refreshed again when the scatters began to store each element. The
+`vsibBase` table that gives a scatter its base plus displacement takes unique-space
+slots, so every temporary allocated after it moves up by `0xb00` in
+`promotecompare.txt` and `gh7139-x86-16-disp16-signed.txt` and by `0xf00` in
+`floatprint.txt`. None of the three functions contains a scatter. Every changed line
+differs only in a unique-space offset, by exactly that amount, and the old-to-new
+map is one-to-one.
+
 ## Regeneration
 
 ```bash

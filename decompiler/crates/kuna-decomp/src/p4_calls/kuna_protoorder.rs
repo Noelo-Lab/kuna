@@ -751,6 +751,12 @@ fn family_refuses(data: &Funcdata, vn: VarnodeId, reading: Reading, ct: &Datatyp
                         }
                     }
                 }
+                // (kuna `gostringargs`) A word of a string argument is read as its field.
+                OpCode::CPUI_PIECE | OpCode::CPUI_INT_ZEXT if string_word_class(data, r, v).is_some() => {
+                    if string_word_class(data, r, v) != class {
+                        return true;
+                    }
+                }
                 code => match read_class(code) {
                     Some(Class::Float) => float_seen = true,
                     Some(Class::Integer) => integer_seen = true,
@@ -813,6 +819,7 @@ fn a_float_can_arrive_in(data: &Funcdata, node: &crate::varnode::Varnode) -> boo
         input_storage: Vec::new(),
         kuna_library_names: None,
         kuna_library_table: false,
+        void_prototype_source: None,
     };
     let mut fp = FuncProto::new();
     if fp.seed_locked_from_pieces(&pieces, Rc::clone(dfp), void_ty, types, arch.manage()).is_err() {
@@ -1396,6 +1403,12 @@ fn reader_class(data: &Funcdata, call: OpId, slot: int4) -> Option<Class> {
     stated_argument_type(data, fc, slot).and_then(|t| class_of(t))
 }
 
+/// The class of the string field the PIECE (or zero extension) `piece` reads
+/// `word` as, when it builds a Go string argument.
+fn string_word_class(data: &Funcdata, piece: OpId, word: VarnodeId) -> Option<Class> {
+    crate::kuna_gostringtypes::string_word_type(data, piece, word).and_then(|t| class_of(&t))
+}
+
 /// The class a call reads its argument `slot` as, when the parameter is declared.
 fn declared_reader_class(data: &Funcdata, call: OpId, slot: int4) -> Option<Class> {
     let fc = data.get_call_specs(data.get_call_specs_index(call)?);
@@ -1618,6 +1631,7 @@ pub fn recovered_pieces(
         input_storage: Vec::new(),
         kuna_library_names: None,
         kuna_library_table: false,
+        void_prototype_source: None,
     };
     let mut storage: Vec<(Address, int4)> = Vec::new();
     for i in 0..nparams {

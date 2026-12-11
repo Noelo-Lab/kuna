@@ -566,6 +566,8 @@ mod verify_outlang_go;
 mod verify_godwarfsig;
 #[path = "verify_gopairreturns.rs"]
 mod verify_gopairreturns;
+#[path = "verify_gostringargs.rs"]
+mod verify_gostringargs;
 #[path = "verify_gointerror.rs"]
 mod verify_gointerror;
 
@@ -601,3 +603,6 @@ mod verify_immutable_got;
 
 #[path = "export_unit_calls.rs"]
 mod export_unit_calls;
+
+#[path = "verify_arm_movw_movt.rs"]
+mod verify_arm_movw_movt;

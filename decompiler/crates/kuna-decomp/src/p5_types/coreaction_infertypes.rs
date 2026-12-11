@@ -79,6 +79,9 @@ pub(crate) fn output_type_local(data: &Funcdata, op: OpId) -> Rc<Datatype> {
         if let Some(ty) = crate::kuna_repstring::output_type(data, op) {
             return ty;
         }
+        if let Some(ty) = crate::kuna_stdiomacro::output_type(data, op) {
+            return ty;
+        }
         let in0_off = o
             .get_in(0)
             .and_then(|v| data.vbank().get(v))
@@ -101,6 +104,16 @@ pub(crate) fn output_type_local(data: &Funcdata, op: OpId) -> Rc<Datatype> {
         if in0_off == crate::userop::BUILTIN_STRLEN as u64 {
             if let Some(Ok(t)) = arch.types().map(|t| t.get_base(out_size, type_metatype::TYPE_UINT)) {
                 return t;
+            }
+        }
+        // (kuna `stackalloc`) Runtime stack storage is addressed through a byte
+        // pointer, as the backing is bytes; never an integer of its width.
+        if in0_off == crate::userop::BUILTIN_STACK_ALLOC as u64 && data.get_arch().stack_alloc {
+            if let Some(tlst) = arch.types() {
+                let ws = data.get_arch().manage().get_default_data_space().map(|s| s.get_word_size()).unwrap_or(1);
+                if let Ok(ptr) = tlst.get_type_char(1).and_then(|c| tlst.get_type_pointer(out_size, c, ws)) {
+                    return ptr;
+                }
             }
         }
     }
@@ -173,6 +186,9 @@ fn input_type_local_with(data: &Funcdata, op: OpId, slot: int4, recovered: bool)
             return ty;
         }
         if let Some(ty) = crate::kuna_repstring::input_type(data, op, slot) {
+            return ty;
+        }
+        if let Some(ty) = crate::kuna_stdiomacro::input_type(data, op, slot) {
             return ty;
         }
     }
@@ -249,6 +265,13 @@ fn input_type_local_with(data: &Funcdata, op: OpId, slot: int4, recovered: bool)
             if ct.get_metatype() != type_metatype::TYPE_VOID && ct.get_size() == in_size {
                 return Rc::clone(ct);
             }
+        }
+    }
+
+    // (kuna `gostringargs`) A word of a string argument takes its field's type.
+    if matches!(opcode, OpCode::CPUI_PIECE | OpCode::CPUI_INT_ZEXT) {
+        if let Some(ty) = crate::kuna_gostringtypes::piece_word_type(data, op, slot) {
+            return ty;
         }
     }
 
@@ -999,6 +1022,15 @@ fn propagate_type(
         | OpCode::CPUI_INT_NOTEQUAL
         | OpCode::CPUI_INT_LESS
         | OpCode::CPUI_INT_LESSEQUAL => {
+            // (kuna `framepointee`) Between a frame address and other storage a
+            // compare says only that both are addresses: hand back a bare pointer.
+            if inslot != -1
+                && outslot != -1
+                && !invn_is_spacebase
+                && crate::kuna_framepointee::compare_crosses_frame(data, &alttype, invn, outvn)
+            {
+                return spacebase_pointer(data, alttype.get_size());
+            }
             propagate_across_compare(data, alttype, invn_is_spacebase, outvn, inslot, outslot)
         }
         // TypeOpIntSless / TypeOpIntSlessEqual override `propagateType` with a
@@ -1019,7 +1051,14 @@ fn propagate_type(
             Some(alttype)
         }
         // TypeOpIntAdd: pointer add / constant-folded int (typeop.cc:1183).
-        OpCode::CPUI_INT_ADD => propagate_int_add(data, alttype, op, outvn, inslot, outslot),
+        OpCode::CPUI_INT_ADD => {
+            let newtype = propagate_int_add(data, Rc::clone(&alttype), op, outvn, inslot, outslot);
+            // (kuna `framepointee`) An address moved below a frame object is a bare pointer.
+            if newtype.is_some() && crate::kuna_framepointee::below_frame_object(data, &alttype, op, inslot, outslot) {
+                return spacebase_pointer(data, alttype.get_size());
+            }
+            newtype
+        }
         // TypeOpLoad / TypeOpStore: propagate the pointed-to type through the
         // pointer's `*T` <-> the loaded/stored `T` (typeop.cc:488, 559).
         OpCode::CPUI_LOAD => {
@@ -1079,7 +1118,12 @@ fn propagate_type(
             if inslot == -1 {
                 None // Don't propagate pointer types this direction
             } else {
-                propagate_add_in2_out(data, alttype, op, inslot)
+                let newtype = propagate_add_in2_out(data, Rc::clone(&alttype), op, inslot);
+                // (kuna `framepointee`) An address moved below a frame object is a bare pointer.
+                if newtype.is_some() && crate::kuna_framepointee::below_frame_object(data, &alttype, op, inslot, outslot) {
+                    return spacebase_pointer(data, alttype.get_size());
+                }
+                newtype
             }
         }
         OpCode::CPUI_PTRSUB => {
@@ -1166,6 +1210,9 @@ fn propagate_load_store(
         if alttype.get_metatype() == type_metatype::TYPE_FLOAT
             && !float_pointee_admits(data, op, alttype.get_size())
         {
+            return None;
+        }
+        if crate::kuna_gostringtypes::blocks_pointee(tlst, &alttype) {
             return None;
         }
         let spc = space_from_const(data, op, 0)?;
@@ -2100,6 +2147,7 @@ pub fn run_infer_types(data: &mut Funcdata) -> bool {
     data.apply_type_recommendations();
     crate::kuna_stablenames::lock_retyped(data);
     crate::kuna_charbyte::begin(data);
+    crate::kuna_framepointee::memo_run(true); // (kuna `framepointee`)
     build_localtypes(data);
     propagate_all(data);
     // (kuna `charbyte`) re-seed the bytes a `char *` reached and propagate again.
@@ -2110,6 +2158,7 @@ pub fn run_infer_types(data: &mut Funcdata) -> bool {
         propagate_all(data);
         crate::kuna_charbyte::keep_or_restore(data, upstream);
     }
+    crate::kuna_framepointee::memo_run(false);
     write_back(data)
 }
 

@@ -15,21 +15,21 @@ use kuna_num::opcodes::OpCode;
 use crate::context::{BlockId, OpId, VarnodeId};
 use crate::funcdata::Funcdata;
 
-fn def_op(data: &Funcdata, vn: VarnodeId, opc: OpCode) -> Option<OpId> {
+pub(super) fn def_op(data: &Funcdata, vn: VarnodeId, opc: OpCode) -> Option<OpId> {
     let op = data.vbank().get(vn)?.get_def()?;
     (data.obank().get(op)?.code() == opc).then_some(op)
 }
 
-fn input(data: &Funcdata, op: OpId, slot: int4) -> Option<VarnodeId> {
+pub(super) fn input(data: &Funcdata, op: OpId, slot: int4) -> Option<VarnodeId> {
     data.obank().get(op)?.get_in(slot)
 }
 
-fn constant(data: &Funcdata, vn: VarnodeId) -> Option<u64> {
+pub(super) fn constant(data: &Funcdata, vn: VarnodeId) -> Option<u64> {
     let v = data.vbank().get(vn)?;
     v.is_constant().then(|| v.get_offset())
 }
 
-fn size(data: &Funcdata, vn: VarnodeId) -> int4 {
+pub(super) fn size(data: &Funcdata, vn: VarnodeId) -> int4 {
     data.vbank().get(vn).map_or(0, |v| v.get_size())
 }
 
@@ -50,7 +50,7 @@ fn offset(data: &Funcdata, vn: VarnodeId) -> (VarnodeId, u64) {
 
 /// Whether `a` and `b` are the same value: one Varnode, or the same constant
 /// added to one root.
-fn same(data: &Funcdata, a: VarnodeId, b: VarnodeId) -> bool {
+pub(super) fn same(data: &Funcdata, a: VarnodeId, b: VarnodeId) -> bool {
     a == b || (offset(data, a) == offset(data, b) && offset(data, a).1 != 0)
 }
 
@@ -77,7 +77,7 @@ fn sign_test(data: &Funcdata, cond: VarnodeId, x: VarnodeId, mask: u64) -> Optio
 /// The block ending in the branch that decides the `slot` input of a join in
 /// `join`, and which of its out edges leads there: the join's predecessor
 /// itself, or the predecessor of a block on that edge alone.
-fn deciding_edge(data: &Funcdata, join: BlockId, slot: int4) -> Option<(BlockId, int4)> {
+pub(super) fn deciding_edge(data: &Funcdata, join: BlockId, slot: int4) -> Option<(BlockId, int4)> {
     let graph = data.bblocks_ref();
     let j = graph.block(join);
     let pred = j.get_in(slot);

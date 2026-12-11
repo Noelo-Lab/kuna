@@ -614,6 +614,32 @@ stored value and print `(void)` — and nowhere else: the *pointer* keeps its ow
 `code *` type, so the indirect call still renders `(*v1)()`, and a `code **`
 load, whose pointee is a pointer, is untouched.
 
+The reverse direction has one kuna exception of its own. With `gostringargs`,
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_gostringtypes.rs
+(blocks_pointee)` declines the `__kuna_go_string` layout as the pointee a
+LOAD's value or a STORE's stored value would give its pointer. A whole string
+read from memory is usually a field of a larger record or the target of an
+interface data word; typing the pointer `*string` would recast every other
+access through it as a string field or a string array element. The loaded or
+stored value keeps the string type and the pointer keeps its own evidence.
+The words of a string argument's `PIECE` take their field types as their
+local types (`kuna_gostringtypes.rs (piece_word_type)`, read in
+`input_type_local_with`): the most significant word is the length, an `int64`,
+and the least is the data pointer, a `*uint8`. A 16-byte `INT_ZEXT` of one
+word that a string argument reads whole is the `PIECE` of a zero length over
+it, an empty string, so its input is the data pointer. Without it a `PIECE`
+input suggested only an unknown type and a zero extension's input an unsigned
+integer, so a word read nowhere else lost the pointer type a call taking the
+two words separately gives it, and a word read elsewhere took that reader's
+type alone (chapter 04 covers the callee votes, which read both ops the same
+way). The `ptrptr` audit above reads a string's words the same way
+(`kuna_gostringtypes.rs (moved_word_type)`): a string argument's `PIECE` or
+zero extension reads each word as its field, and a `SUBPIECE` of a string,
+such as the function's own joined input, yields one. The data word is a
+pointer, so a pointer it is stored through, such as the write-barrier buffer
+slot in `r11`, stays `**byte`; the length word is a number. Without it these
+ops counted as integer arithmetic on the word.
+
 **The dereferenced-only parameter (`ptrfromuse`).** A parameter the body only
 ever uses as a memory base is declared as an integer, and which integer it is
 depends on nothing more than whether the first field the compiler reads sits at
@@ -1192,7 +1218,14 @@ are only ever arithmetic, and to a pointer only when something names the pointee
 — a loaded element already typed `char *` by the callee it is passed to, a stored
 `FILE *`, a pointee a callee declares for the base — because an unnamed `void **`
 would pre-empt the `char **` argv `calleevote` states on a later decompile of the
-same function; used both ways, or neither, it declines.
+same function; used both ways, or neither, it declines. (kuna `gostringargs`)
+A Go string argument's `PIECE`, or the zero extension that stands for an empty
+string, reads a loaded element as the string field it fills
+(`kuna_gostringtypes.rs (moved_word_type)`), as a call taking that word on its
+own does: the data word is a pointer use and the length a number. Counted as an
+unsigned extension instead, the zero extension made a `*byte` element look like
+a number too, and `v := a[i]; a[i+1] = v; f(unsafe.String(v, 0))` lost the
+`**byte` slice base that option off keeps.
 
 The refusals: a second access width (a record, not an array), a scale that is not
 the element, a record stride, a non-zero `PTRSUB` field, integer arithmetic on the
@@ -3925,6 +3958,110 @@ outranks it. A bit pattern such as `0xdeadbeef` names no sign and stays
 unsigned. MIPS64 and RISC-V take no vote: a zero-extended `0xffffffff` in their
 registers is no 32-bit value at all.
 
+### A frame object's element type stays on pointers into it (`kuna_framepointee.rs`)
+
+`propagateAcrossCompare` hands a pointer type from one side of a compare to
+the other unchanged, and `propagateAddIn2Out` hands a pointer's element type
+to an address computed from it. Since stack buffers are typed by their
+accesses (chapter [03](03-ssa-and-simplification.md)), two compiler shapes
+carry a local buffer's element type to storage the buffer does not describe.
+MSVC's vectorizer checks before a loop that a parameter's range does not
+overlap a local buffer, `&out[n-1] < &buf[0] || &buf[n-1] < out`. The
+buffer's `unsigned int *` crosses those compares into `out`, and the next
+check (`out` against `in`) carries it into `in`. libcrypto's
+`chacha20_poly1305_tls_cipher` prints `unsigned int *` for its
+`unsigned char *out` and `in`. gcc's `alloca` rounds the stack pointer down
+by the block's size, and the frame fold writes the block as the address of
+the frame object at the rounded stack pointer plus the negated size,
+`&tag[-size]`. glibc's `__wcsxfrm_l` then declares its `int32_t *idxarr` with
+the `unsigned char` of a 12-byte local, and compares pass that on to `n` and
+the return.
+
+Option `framepointee` (default on) treats a frame like upstream's
+structure. For a pointer into the middle of a structure, upstream already
+hands back only `unknown1 *` across a compare, because the two sides are
+likely different types and the other side can get its type elsewhere.
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_framepointee.rs (compare_crosses_frame)`
+makes the edge from a frame address to the other side of a compare do the
+same under three conditions.
+
+1. The edge's source is surely a frame address
+   (`kuna_framepointee.rs (frame_address)`): the stack pointer moved by
+   copies, casts, constant offsets, indexes and alignment masks, or a join
+   every input of which is one. A difference of two addresses is a length,
+   not an address.
+2. The other side never is one
+   (`kuna_framepointee.rs (never_frame_address)`): it is computed only from
+   constants, function inputs, loads from such addresses and calls given only
+   such values. That walk visits at most 64 Varnodes, and a walk that runs out
+   counts as "maybe".
+3. The other side is not read as an array of the frame object's element,
+   and some access through it does not fit that element
+   (`kuna_framepointee.rs (accesses_misfit)`). The walk starts at the other
+   side and at the function inputs it is computed from without a load, and
+   follows copies, joins, offsets, indexes and byte indexes breadth first, for
+   at most 1024 Varnodes. It needs a load or store that is not a whole number
+   of elements. It finds none if some load or store is one element at an
+   address those inputs move by whole elements
+   (`kuna_framepointee.rs (element_aligned)`): by a constant multiple, by an
+   index scaled by the element size, or along a cursor stepped so. A counter
+   already in bytes does not count, because that is how a loop walks a byte
+   buffer a word at a time.
+
+The edge in the other direction, from the other side to the frame address,
+passes types as upstream does, so a frame buffer compared with a parameter
+keeps its own element type.
+
+The walks read only the data-flow graph, which one `ActionInferTypes` run
+does not change, so their answers are kept until the run ends
+(`kuna_framepointee.rs (memo_run)`).
+
+A compare against a constant, one where either side is only sometimes in the
+frame, and one whose other side reads and writes whole elements passes types
+as before. A C++ string's data pointer, which is its local buffer or a heap
+block, keeps meeting that buffer as upstream does, and scrypt's
+`uint32_t *inout`, which reads and writes the same words as its local
+`uint32_t x[16]`, keeps `unsigned int *`. An `int *dst` read as `dst[i]` and
+copied by an inlined byte `memmove` when it overlaps a local `int tmp[32]`
+keeps `int *` from that buffer; the byte copy alone does not make it a byte
+pointer. Only edges between the compare's inputs change, so the boolean
+output keeps its type. The parameter becomes a byte pointer of unknown sign,
+which the printer spells `char *`, unless its own accesses say more.
+
+The two sides of such a compare then have different pointer types, and C's
+`<` and `<=` take pointers to compatible types only. Upstream's cast for an
+unsigned compare looks at the integer the p-code compares, so it adds none.
+With the option on, `kuna_framepointee.rs (compare_cast)` casts the frame
+side of such an ordered compare to the other side's pointer type, as in
+`&out[n - 1] < (char *)ctr`. Other compares print as before.
+
+Condition 1 keeps a byte pointer out of counts. In i386 glibc 2.27's
+`printf_positional` the spilled length `workend - string` meets the loop
+counter in a compare, and the counter reaches the `int done` count and the
+return through a reused spill slot. A byte pointer absorbs any sum, so
+treating that length as a frame address printed `done` as `char *`.
+
+An `INT_ADD` or `PTRADD` whose base is surely a frame address and whose other
+term is a negated size (`INT_2COMP`, a multiply by -1, `0 - x`, or a sum of
+those) computes an alloca block below the object the base names.
+`kuna_framepointee.rs (below_frame_object)` makes that edge pass a bare
+pointer when some load through the block, or some store of a computed value,
+is not one of the object's elements (`accesses_misfit` in its exact mode).
+The block then takes the type its own stores give it (`int *idxarr`), and a
+block nothing else types stays a byte pointer. A block whose accesses are the
+object's elements, or only stores of constants such as the name MinGW's
+`__shmem_grab` builds in a `char` block, keeps the object's type, so its
+string stores still print as `strncpy`. Without that test a byte pointer,
+which absorbs any sum, turned an integer local of i386 glibc 2.27's
+`strtof128_l` internals into `char *`. Passing no type at all would leave a
+block nothing else types an integer, as in MinGW's
+`_pei386_runtime_relocator`.
+A negated `x & c` with `c` below 0x1000 is an alignment slop, not a size
+(`kuna_framepointee.rs (alignment_slop)`): rounding a buffer's address down
+to 64 bytes keeps the buffer's type. An address that a positive offset moves
+within or past an object keeps the object's type, as before. `option
+framepointee off` restores upstream's propagation exactly.
+
 ## 5.3 Ranges & consume bits
 
 The rest of the S5 fact fabric (the framing derives from the study in
@@ -4022,7 +4159,13 @@ by `decompiler/crates/kuna-decomp/src/p3_dataflow/coreaction_early.rs
 possibly be non-zero: a forward DFS in post-order over the def-use graph, then
 a fixpoint re-pass across the MULTIEQUAL loop edges the DFS clipped. The mask
 feeds the boolean gate in §5.2, sub-variable flow (chapter 03), and dozens of
-simplification rules.
+simplification rules. An input's mask is its full width, except that the
+stack pointer's low bits are clear to the alignment the target guarantees at
+entry (8 on x86-64 and ARM, 4 on i386, 16 on AArch64, PowerPC and RISC-V,
+1 on AVR).
+Upstream cleared its whole low byte, taking every frame as 256-aligned; the
+AND rules keep that reading only for an AND that realigns the frame
+(chapter 03, §3.2).
 
 **Consume bits.** The dual analysis, backwards:
 `decompiler/crates/kuna-decomp/src/p9_emit/coreaction_render.rs
@@ -4153,6 +4296,16 @@ input halves into one logical input via `combine_input_varnodes`.
 `RuleDoubleLoad` / `RuleDoubleStore` (same file) fuse two adjacent half-width
 LOADs/STOREs into one whole-width access — requiring address contiguity in
 the right endian order and proving no interfering write between the two ops.
+With `gostringargs`, `RuleDoubleLoad` leaves the two loads of a Go string
+argument apart when either loaded word has another reader
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_gostringpiece.rs
+(keeps_loads)`): the merged load would read that word a second time, and the
+call would no longer read the value its other reader sees. The loads also stay
+apart when they read through a computed pointer: each word's load is one of
+the accesses that type that pointer and the record it walks, and one
+sixteen-byte string load would leave the pointer an integer with fewer field
+accesses than with the option off. Two loads from a constant address read by
+nothing else still merge, and the string prints as one load.
 
 LOADs originating in the short frame byte-copy expansion of chapter 03 keep
 their original byte widths. Their source pointer need only be byte-aligned;

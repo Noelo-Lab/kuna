@@ -5026,6 +5026,11 @@ impl Rule for RuleDoubleLoad {
         if data.is_stack_byte_copy_op(load0) || data.is_stack_byte_copy_op(load1) {
             return 0;
         }
+        // (kuna `gostringargs`) A string argument whose word is read elsewhere, or loaded
+        // through a computed pointer, keeps both loads.
+        if crate::p3_dataflow::kuna_gostringpiece::keeps_loads(data, op) {
+            return 0;
+        }
         let latest = match RuleDoubleLoad::no_write_conflict(data, loadlo, loadhi, spc, None) {
             Some(l) => l,
             None => return 0, // There was a conflict
