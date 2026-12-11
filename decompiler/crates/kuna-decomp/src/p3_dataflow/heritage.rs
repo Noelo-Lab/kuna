@@ -2111,17 +2111,27 @@ impl Heritage {
                             || overlap_level >= super::kuna_calloverlap::LEVEL_FULL)
                             .then(|| super::kuna_calloverlap::float_lane_output(fd, fc, &trans_addr, size))
                             .flatten();
+                        // Only the import clause of `auto_float_output` would guard it.
+                        let by_import = lane.is_none()
+                            && overlap_level == super::kuna_calloverlap::LEVEL_AUTO
+                            && !super::kuna_calloverlap::auto_register(fd.get_arch().manage(), fc.proto(), &trans_addr, size, true)
+                            && super::kuna_calloverlap::import_float_output(fd, fc, &trans_addr, size);
                         if crate::p4_calls::kuna_registerslots::guard_output(
                             fd, fc, addr, &trans_addr, size, write,
-                        ) || ((lane.is_some()
+                        ) {
+                            // Range is handled, don't do additional guarding.
+                            effecttype = effect_type::UNAFFECTED;
+                        } else if (lane.is_some()
                             || overlap_level >= crate::p3_dataflow::kuna_calloverlap::LEVEL_FULL
                             || (overlap_level == super::kuna_calloverlap::LEVEL_AUTO
                                 && (super::kuna_calloverlap::auto_register(fd.get_arch().manage(), fc.proto(), &trans_addr, size, true)
                                     || super::kuna_calloverlap::auto_float_output(fd, fc, &trans_addr, size))))
                             && self
-                                .try_output_overlap_guard(fd, fc, addr, &trans_addr, size, lane, write))
+                                .try_output_overlap_guard(fd, fc, addr, &trans_addr, size, lane, write)
                         {
-                            // Range is handled, don't do additional guarding.
+                            if by_import {
+                                fd.kuna_note_import_float_read(fc.get_op());
+                            }
                             effecttype = effect_type::UNAFFECTED;
                         }
                     } else {
@@ -5256,6 +5266,10 @@ impl Heritage {
                     parts.cut_span(start as usize, v.get_size() as usize).map(|span| (vn, span))
                 })
                 .collect();
+            if !self.disjoint.get(idx).new_addresses() {
+                let markers: Vec<_> = cut.iter().map(|&(vn, _)| vn).collect();
+                self.decline_late_read_delay(fd, &addr, &markers);
+            }
             for (vn, (lo, hi)) in cut {
                 let at = &addr + lo as i64;
                 retired.extend(self.remove_revisited_markers(fd, &[vn], &at, (hi - lo) as int4));
@@ -5346,8 +5360,16 @@ impl Heritage {
                 break;
             }
             let mut memrange = self.disjoint.get(idx).clone();
-            let maxw =
+            let mut maxw =
                 self.collect(fd, &mut memrange, &mut readvars, &mut writevars, &mut inputvars, &mut removevars);
+            // (kuna `latereaddelay`) Size the range by its live pieces only.
+            if !removevars.is_empty()
+                && memrange.addr.get_space().is_some_and(|spc| {
+                    super::kuna_latereaddelay::raised(spc, self.get_info(spc).deadcodedelay)
+                })
+            {
+                maxw = super::kuna_latereaddelay::live_width(fd, &readvars, &writevars, &inputvars);
+            }
             // refinement (heritage.cc:2611-2619): only when size>4 && max<size.
             let byte_copy = memrange.addr.get_space()
                 .zip(fd.get_arch().manage().get_stack_space())
@@ -5408,6 +5430,9 @@ impl Heritage {
             if skip {
                 idx += 1;
                 continue;
+            }
+            if !removevars.is_empty() && !memrange.new_addresses() {
+                self.decline_late_read_delay(fd, &memrange.addr, &removevars);
             }
             if !removevars.is_empty() {
                 // removeRevisitedMarkers (heritage.cc:245): deletes stale
@@ -6466,6 +6491,9 @@ impl Heritage {
                 }
             }
             let mut needwarning = false;
+            // (kuna `latereaddelay`) A late argument read raised the dead-code
+            // delay in this pass; the restart is requested.
+            let mut late_bumped = false;
             let mut warnvn: Option<crate::context::VarnodeId> = None;
 
             let mut ids: Vec<crate::context::VarnodeId> = fd.vbank().loc_space_ids(&space);
@@ -6503,8 +6531,11 @@ impl Heritage {
                         && !fd.is_jumptable_recovery_on()
                     {
                         needwarning = true;
-                        self.bump_deadcode_delay_persisted(fd, &space);
+                        late_bumped = self.bump_deadcode_delay_persisted(fd, &space);
                         warnvn = Some(vn);
+                    }
+                    if !late_bumped && self.infolist[i].deadremoved > 0 && !fd.is_jumptable_recovery_on() {
+                        late_bumped = self.raise_late_read_delay(fd, &space, vn);
                     }
                     self.disjoint.add(key, resolved_size, memrange_flags::old_addresses);
                 } else {
@@ -6526,8 +6557,15 @@ impl Heritage {
                             continue;
                         }
                         needwarning = true;
-                        self.bump_deadcode_delay_persisted(fd, &space);
+                        late_bumped = self.bump_deadcode_delay_persisted(fd, &space);
                         warnvn = Some(vn);
+                    }
+                    if !late_bumped
+                        && self.infolist[i].deadremoved > 0
+                        && !fd.is_jumptable_recovery_on()
+                        && !fd.vbank().get(vn).is_some_and(|v| v.is_heritage_known())
+                    {
+                        late_bumped = self.raise_late_read_delay(fd, &space, vn);
                     }
                 }
             }
@@ -6605,15 +6643,64 @@ impl Heritage {
     /// can take both `&mut Funcdata` for `setRestartPending` and `&mut Override`)
     /// and moved back; the [`RestartLog`] remains function-local (cosmetic — it
     /// records restart events for diagnostics, no behavioral effect).
+    ///
+    /// Returns whether a delay was installed (and a restart requested).
     fn bump_deadcode_delay_persisted(
         &mut self,
         fd: &mut crate::funcdata::Funcdata,
         spc: &Rc<AddrSpace>,
-    ) {
+    ) -> bool {
         let mut ovr = std::mem::take(fd.get_override_mut());
         let mut log = RestartLog::new();
+        let before = ovr.has_deadcode_delay(spc);
         self.bump_deadcode_delay(fd, &mut ovr, &mut log, spc);
+        let installed = !before && ovr.has_deadcode_delay(spc);
         *fd.get_override_mut() = ovr;
+        installed
+    }
+
+    /// (kuna `latereaddelay`) Where upstream's one bump is already installed,
+    /// raise the delay for `vn`, a late register argument of a call, to this
+    /// pass and restart ([`super::kuna_latereaddelay`]). Returns
+    /// whether the delay was raised.
+    fn raise_late_read_delay(
+        &mut self,
+        fd: &mut crate::funcdata::Funcdata,
+        spc: &Rc<AddrSpace>,
+        vn: crate::context::VarnodeId,
+    ) -> bool {
+        if !fd.get_override_mut().has_deadcode_delay(spc) || fd.get_override().late_reads_declined() {
+            return false;
+        }
+        let current = self.get_info(spc).deadcodedelay;
+        let Some(delay) = super::kuna_latereaddelay::raised_delay(fd, spc, vn, current, self.pass) else {
+            return false;
+        };
+        fd.get_override_mut().insert_deadcode_delay(spc, delay);
+        fd.set_restart_pending(true);
+        fd.kuna_set_restart_now();
+        true
+    }
+
+    /// (kuna `latereaddelay`) Under a raised delay, `markers` of a revisited
+    /// range at `addr` that no new guard will replace include a call's guard:
+    /// restart with upstream's one bump, and raise no delay again.
+    fn decline_late_read_delay(
+        &mut self,
+        fd: &mut crate::funcdata::Funcdata,
+        addr: &Address,
+        markers: &[crate::context::VarnodeId],
+    ) {
+        let Some(spc) = addr.get_space().cloned() else { return };
+        if !super::kuna_latereaddelay::raised(&spc, self.get_info(&spc).deadcodedelay)
+            || !super::kuna_latereaddelay::guards_a_call(fd, markers)
+        {
+            return;
+        }
+        fd.get_override_mut().insert_deadcode_delay(&spc, spc.get_deadcode_delay() + 1);
+        fd.get_override_mut().decline_late_reads();
+        fd.set_restart_pending(true);
+        fd.kuna_set_restart_now();
     }
 }
 

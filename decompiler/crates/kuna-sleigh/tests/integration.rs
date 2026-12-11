@@ -96,6 +96,18 @@ mod x86_vector_extract;
 mod x86_evex_tuple_disp8;
 #[path = "x86_element_w_ignored.rs"]
 mod x86_element_w_ignored;
+#[path = "x86_gpr_w_and_fp16_disp8.rs"]
+mod x86_gpr_w_and_fp16_disp8;
+#[path = "x86_evex_gpr_broadcast.rs"]
+mod x86_evex_gpr_broadcast;
+#[path = "x86_high_bits_outside_64.rs"]
+mod x86_high_bits_outside_64;
+#[path = "x86_evex_masked_store.rs"]
+mod x86_evex_masked_store;
+#[path = "x86_vsib_index.rs"]
+mod x86_vsib_index;
+#[path = "x86_evex_compress.rs"]
+mod x86_evex_compress;
 
 #[path = "octeon_core.rs"]
 mod octeon_core;

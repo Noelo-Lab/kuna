@@ -696,6 +696,9 @@ pub struct Funcdata {
         (int4, kuna_base::types::uintb),
         std::rc::Rc<crate::kuna_protoorder::RecoveredTypes>,
     >,
+    /// (kuna `passthrough`) The return value of each returned callee a
+    /// single-function drive stated, copied off the `Architecture`.
+    kuna_returned_outputs: crate::p4_calls::kuna_passthrough::ReturnedOutputs,
     /// (kuna callee-contract) May this drive bootstrap direct callees from the P4
     /// active-input trial storage?  Armed only by a single-function drive on a
     /// compiler spec that states `<prefersplit>`; every other surface keeps its
@@ -783,6 +786,12 @@ pub struct Funcdata {
     /// (kuna `calleereadarg`) The CALL ops set up as variadic calls, recorded
     /// before heritage whatever `passthrough` decides.
     kuna_readarg_vararg_calls: Vec<crate::context::OpId>,
+    /// (kuna `importtestedarg`) Each value a finalized call was offered in a
+    /// trial slot, with that call, whether or not the call kept it.
+    kuna_offered_args: crate::kuna_fasthash::FxHashMap<VarnodeId, Vec<OpId>>,
+    /// (kuna `calloverlap`) The calls to an ELF import whose float result only
+    /// the import clause of the output guard connected.
+    kuna_import_float_reads: Vec<OpId>,
     /// (kuna `passthrough`) Is this function itself variadic -- does its entry
     /// block read the return register, which carries no argument, before it
     /// writes it (`test %al,%al` in a SysV register-save prologue)?
@@ -1079,6 +1088,7 @@ impl Funcdata {
             kuna_callee_entry_through: std::collections::HashMap::new(),
             kuna_callee_forward: std::collections::HashMap::new(),
             kuna_protoorder_types: std::collections::HashMap::new(),
+            kuna_returned_outputs: std::collections::HashMap::new(),
             kuna_callee_contract_armed: false,
             kuna_callee_split_calls: Vec::new(),
             kuna_callret_types: std::collections::HashMap::new(),
@@ -1107,6 +1117,8 @@ impl Funcdata {
             kuna_passthrough_stack_arg_calls: Vec::new(),
             kuna_msvc_byval_sites: Vec::new(),
             kuna_readarg_vararg_calls: Vec::new(),
+            kuna_offered_args: Default::default(),
+            kuna_import_float_reads: Vec::new(),
             kuna_passthrough_variadic: false,
             kuna_entry_reads: None,
             kuna_moved_back_returns: Vec::new(),
@@ -2197,6 +2209,29 @@ impl Funcdata {
         self.kuna_protoorder_types.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
     }
 
+    /// (kuna `passthrough`) Record the return value the returned callee `key`
+    /// states.
+    pub fn kuna_set_returned_output(
+        &mut self,
+        key: (int4, kuna_base::types::uintb),
+        output: std::rc::Rc<crate::p4_calls::kuna_passthrough::ReturnedOutput>,
+    ) {
+        self.kuna_returned_outputs.insert(key, output);
+    }
+
+    /// (kuna `passthrough`) The return value the callee entered at `entry`
+    /// states: its `protoorder` statement's, or else a returned callee's.
+    pub fn kuna_stated_output(&self, entry: &Address) -> Option<&crate::p4_calls::kuna_passthrough::ReturnedOutput> {
+        if let Some(stated) = self.kuna_protoorder_types(entry) {
+            return stated.output.as_ref();
+        }
+        if self.kuna_returned_outputs.is_empty() {
+            return None;
+        }
+        let sp = entry.get_space()?;
+        self.kuna_returned_outputs.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
+    }
+
     /// (kuna `passthrough`) Record the register ranges claimed at `ActionFuncLink`.
     pub fn kuna_set_passthrough_claims(
         &mut self,
@@ -2248,6 +2283,33 @@ impl Funcdata {
     /// (kuna `calleereadarg`) The CALL ops set up as variadic calls.
     pub fn kuna_readarg_vararg_calls(&self) -> &[crate::context::OpId] {
         &self.kuna_readarg_vararg_calls
+    }
+
+    /// (kuna `importtestedarg`) Record that call `op` was offered `vns` in its
+    /// trial slots.
+    pub fn kuna_note_offered_args(&mut self, op: OpId, vns: impl IntoIterator<Item = VarnodeId>) {
+        for v in vns {
+            self.kuna_offered_args.entry(v).or_default().push(op);
+        }
+    }
+
+    /// (kuna `importtestedarg`) Was `vn` offered to a finalized call other than `op`?
+    pub fn kuna_offered_elsewhere(&self, vn: VarnodeId, op: OpId) -> bool {
+        self.kuna_offered_args.get(&vn).is_some_and(|ops| ops.iter().any(|&o| o != op))
+    }
+
+    /// (kuna `calloverlap`) Record that only the import clause of the output
+    /// guard connected the float result of call `op`.
+    pub fn kuna_note_import_float_read(&mut self, op: OpId) {
+        if !self.kuna_import_float_reads.contains(&op) {
+            self.kuna_import_float_reads.push(op);
+        }
+    }
+
+    /// (kuna `calloverlap`) Did only the import clause of the output guard
+    /// connect the float result of call `op`?
+    pub fn kuna_import_float_read(&self, op: OpId) -> bool {
+        self.kuna_import_float_reads.contains(&op)
     }
 
     /// (kuna `passthrough`) Record whether this function is itself variadic.
@@ -5169,6 +5231,8 @@ impl Funcdata {
         self.kuna_passthrough_stack_arg_calls.clear();
         self.kuna_msvc_byval_sites.clear();
         self.kuna_readarg_vararg_calls.clear();
+        self.kuna_offered_args.clear();
+        self.kuna_import_float_reads.clear();
         self.kuna_passthrough_variadic = false;
         self.kuna_entry_reads = None;
         self.kuna_moved_back_returns.clear();

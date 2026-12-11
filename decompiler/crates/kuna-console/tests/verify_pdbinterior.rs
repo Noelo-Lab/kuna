@@ -28,10 +28,12 @@
 //! at the commit and the leaf decompiles whole.
 //!
 //! `static_leaf` at `0x140001340` is the same code as a `static` function: an
-//! `S_LPROC32` record and no public, so the `pdb` pass does not admit its start
-//! and the gap walk's `0x140001350` is the only function its code has. That entry
-//! must survive the default, and is rejected only once a function exists at
-//! `0x140001340`. The public `handler_leaf`, `caller_leaf` and `noreturn_leaf`
+//! `S_LPROC32` record in its module stream and no public. The `pdb` pass names
+//! it from that record, so its extent applies and the gap walk's `0x140001350`
+//! is rejected; with `pdb off` that entry is the only function its code has and
+//! must survive. `in_rdata`, `absurd_length` and `past_text`, `S_LPROC32`s whose
+//! extent lies in `.rdata`, wraps or runs past `.text`, name no function.
+//! The public `handler_leaf`, `caller_leaf` and `noreturn_leaf`
 //! hold entries their own flow never decodes (`0x1400013a0`, after the last `ret`;
 //! `0x1400013d0`, reached only by a call; `0x140001410`, past a call to `abort`),
 //! which must survive as well. A copy of the image whose CodeView fingerprint no
@@ -177,14 +179,43 @@ fn pdb_off_withdraws_the_extents() {
     );
 }
 
-/// A `static` function's procedure has no public, so nothing admits its start;
-/// the entry inside it is the only function its code has, and it stays.
+/// A `static` function's procedure has no public; its `S_LPROC32` record in the
+/// module stream names it, its extent applies, and the gap walk's entry inside
+/// it is rejected.
 #[test]
-fn default_keeps_the_only_entry_of_a_static_leaf() {
+fn the_module_stream_names_a_static_leaf() {
     let prog = bootstrap(&[]);
+    let starts: Vec<u64> = inventory(&prog).iter().map(|e| e.0).collect();
+    assert!(
+        starts.contains(&STATIC_LEAF),
+        "the S_LPROC32 record makes the static leaf's start a function"
+    );
+    assert!(
+        prog.lookup_symbol(STATIC_PHANTOM).is_none(),
+        "{STATIC_PHANTOM} is strictly inside static_leaf's procedure and must be rejected"
+    );
+    for record in ["in_rdata", "absurd_length", "past_text"] {
+        assert!(
+            prog.lookup_symbol(record).is_none(),
+            "{record}'s extent describes no body in executable code, so it names no function"
+        );
+    }
+    let body = decompile(prog, "static_leaf");
+    assert!(
+        !body.contains("funcboundflow") && has_all_static_cases(&body),
+        "static_leaf must decompile whole; got:
+{body}"
+    );
+}
+
+/// Without the `.pdb` nothing admits the static leaf's start; the entry inside
+/// it is the only function its code has, and it stays.
+#[test]
+fn pdb_off_keeps_the_only_entry_of_a_static_leaf() {
+    let prog = bootstrap(&[("pdb", "off")]);
     assert!(
         prog.lookup_symbol("static_leaf").is_none(),
-        "no public names the static leaf"
+        "with pdb off nothing names the static leaf"
     );
     let starts: Vec<u64> = inventory(&prog).iter().map(|e| e.0).collect();
     assert!(

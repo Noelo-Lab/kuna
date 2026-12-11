@@ -68,12 +68,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use object::read::{Object, ObjectSection};
+use object::read::Object;
 
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase};
 
 use super::walk::PdbProcedure;
-use super::{codeview, locate, open_fingerprint_matched, pe_image_base, walk};
+use super::{codeview, executable_ranges, locate, open_fingerprint_matched, pe_image_base, walk};
 
 /// (kuna) The PDB-procedure-interior entry-suppression pass (`pdbinterior`).
 ///
@@ -320,19 +320,6 @@ fn vouched_extents(procs: &[PdbProcedure], exec: &[(u64, u64)]) -> Vec<(u64, u64
     out
 }
 
-/// `[address, address + size)` of every section the image maps executable.
-fn executable_ranges(file: &object::File) -> Vec<(u64, u64)> {
-    file.sections()
-        .filter(|s| match s.flags() {
-            object::SectionFlags::Coff { characteristics } => {
-                characteristics & object::pe::IMAGE_SCN_MEM_EXECUTE != 0
-            }
-            _ => false,
-        })
-        .filter_map(|s| Some((s.address(), s.address().checked_add(s.size())?)))
-        .collect()
-}
-
 /// Is the non-empty `[start, end)` wholly inside one of `ranges`?
 fn inside_one_range(ranges: &[(u64, u64)], start: u64, end: u64) -> bool {
     start < end && ranges.iter().any(|&(lo, hi)| lo <= start && end <= hi)
@@ -340,6 +327,8 @@ fn inside_one_range(ranges: &[(u64, u64)], start: u64, end: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use object::read::ObjectSection;
+
     use super::*;
 
     const LEAF: u64 = 0x1400011c0;
