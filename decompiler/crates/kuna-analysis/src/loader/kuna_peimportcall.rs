@@ -137,6 +137,15 @@ mod tests {
         }
     }
 
+    /// vcruntime's `__std_terminate` is the one kuna adds beside upstream's
+    /// `terminate`; `TerminateProcess` returns when it fails.
+    #[test]
+    fn win32_list_names_std_terminate() {
+        let (exact, wildcard) = parse_list(PE_WIN32_NORETURN_LIST);
+        assert!(name_matches("__std_terminate", &exact, &wildcard));
+        assert!(!name_matches("TerminateProcess", &exact, &wildcard));
+    }
+
     /// Windows API names that DO return must not be in the set (the list is
     /// upstream's, so this guards a bad hand-edit of the vendored file).
     #[test]

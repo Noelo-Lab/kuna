@@ -5559,6 +5559,22 @@ impl Architecture {
         }
     }
 
+    /// (kuna) Is `addr` in an import's address slot: a PE IAT entry, an ELF GOT
+    /// or Mach-O bind slot the loaders paint `externref`? A resolved `call [slot]`
+    /// names the slot as its callee, but the run-time loader fills it with the
+    /// import's address, so the slot holds data and no callee body to decode.
+    pub fn kuna_is_import_slot(&self, addr: &Address) -> bool {
+        let externref = crate::varnode::varnode_flags::externref;
+        if addr.get_space().is_none() || addr.is_invalid() {
+            return false;
+        }
+        if self.symboltab.get_property(addr) & externref != 0 {
+            return true;
+        }
+        let Some(global) = self.symboltab.get_global_scope() else { return false };
+        self.symboltab.query_properties(global, addr, 1, addr).1 & externref != 0
+    }
+
     /// The convention the function at `addr`, declared as `name`, was declared
     /// under, as a caller's `ActionDefaultParams` takes it, or `None`.
     pub fn declared_model_at(&self, addr: &Address, name: &str) -> Option<&Rc<ProtoModel>> {

@@ -1232,6 +1232,11 @@ fn first_stack_arg(arch: &crate::architecture::Architecture, reg_idx: int4) -> O
 }
 
 /// The entry-liveness probe of `entry`, from the run's cache or taken now.
+///
+/// An import's address slot is the callee of a resolved `call [slot]`, but
+/// it holds an address, not code: its probe proves nothing, as for a body
+/// that does not decode. Decoded, the bytes of an x64 IAT entry (the RVA of
+/// the import's name) read `rcx` or `rdx` (`30 59` is `xor [rcx],bl`).
 pub(crate) fn probe_cached(
     arch: &mut crate::architecture::Architecture,
     entry: &Address,
@@ -1239,6 +1244,10 @@ pub(crate) fn probe_cached(
 ) -> Option<Rc<CalleeEntryDead>> {
     let sp = entry.get_space()?;
     let key = (sp.get_index(), entry.get_offset());
+    if !arch.kuna_callee_dead_cache.contains_key(&key) && arch.kuna_is_import_slot(entry) {
+        let none = CalleeEntryDead { reg_idx, complete: false, undecodable: true, ..CalleeEntryDead::default() };
+        arch.kuna_callee_dead_cache.insert(key, Rc::new(none));
+    }
     if !arch.kuna_callee_dead_cache.contains_key(&key) {
         let follow = crate::kuna_armfloatargs::applies(arch);
         let traps = crate::kuna_syscallregs::userop_ids(
