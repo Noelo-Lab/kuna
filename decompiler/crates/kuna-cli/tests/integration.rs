@@ -375,6 +375,8 @@ mod errtail_round_trip;
 
 #[path = "boolret_round_trip.rs"]
 mod boolret_round_trip;
+#[path = "boolrettree_round_trip.rs"]
+mod boolrettree_round_trip;
 
 #[path = "bitswitch_round_trip.rs"]
 mod bitswitch_round_trip;
@@ -388,6 +390,8 @@ mod chainassoc_round_trip;
 mod loopcontinuehead_round_trip;
 #[path = "loopexitcond_round_trip.rs"]
 mod loopexitcond_round_trip;
+#[path = "latchthread_round_trip.rs"]
+mod latchthread_round_trip;
 #[path = "looptestlocator_round_trip.rs"]
 mod looptestlocator_round_trip;
 #[path = "looptestwrap_round_trip.rs"]
