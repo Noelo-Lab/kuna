@@ -317,11 +317,12 @@
 0310                  fatalchain
 0311                  retshape
 0312                  tailform
-0313                  boolret
-0314                  iteregion
-0315                  iteboolean
-0316                  nestand
-0317                  paramcopyhoist
-0318                  lowerswitchkeep
-0319        !         prototypewarnings
-0320                  stop
+0313                  armtail
+0314                  boolret
+0315                  iteregion
+0316                  iteboolean
+0317                  nestand
+0318                  paramcopyhoist
+0319                  lowerswitchkeep
+0320        !         prototypewarnings
+0321                  stop

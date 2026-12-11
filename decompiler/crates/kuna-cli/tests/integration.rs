@@ -371,6 +371,9 @@ mod retshape_round_trip;
 #[path = "guardfold_round_trip.rs"]
 mod guardfold_round_trip;
 
+#[path = "armtail_round_trip.rs"]
+mod armtail_round_trip;
+
 #[path = "boolret_round_trip.rs"]
 mod boolret_round_trip;
 #[path = "boolrettree_round_trip.rs"]

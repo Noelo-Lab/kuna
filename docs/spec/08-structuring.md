@@ -3070,6 +3070,71 @@ off and on, and `kuna-cli/tests/tailform_round_trip.rs` compiles the printed C
 of gcc -O2 and -O0 builds beside the source and checks every function returns
 and stores what the source does.
 
+### armtail — the last constant guard of a nested block
+
+`if (c) return K; S; return K;` and `if (!c) { S } return K;` are the same
+program wherever they end a block, and in an optimized function the return
+layout, not the author, decides which one structuring recovers: gcc gives the
+path through `S` an epilogue of its own (tail duplication) while the path that
+skips `S` jumps to an epilogue it shares with other returns, so the skip
+becomes a guard. `tailform` re-spells the function's top-level statements;
+`option armtail on` (the default) handles a block nested in a statement, an
+`if` arm or a loop body, where the sources write the wrapped form
+(`if (!flag_dirty) { if (opt_verbose) printf(..); return 1; }`).
+
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_armtail.rs (ActionArmTail)`
+runs on the final tree right after `tailform`. In every statement list but the
+function's top one (each `Ls`/`Graph` no enclosing list flattens, as
+`retshape` walks them, flattened print-neutrally the way `tailform` flattens
+its list and only when a site is found), it takes the last guard, a one-arm
+`if` whose arm prints only `return K;`, and rewrites it when:
+
+- the list ends in `return K;` with the same constant `K`: a bare return leaf,
+  or a leaf that prints its statements and then the return (that leaf then
+  prints without its return, and a return-only copy of it follows the `if`,
+  the `tailform` leaf flags `F_RET_SKIP`/`F_RET_ONLY`);
+- something prints between the guard and that return;
+- the statements in between hold no `RETURN`, no `goto`, `break` or
+  `continue` (no `BlockGoto`/`BlockMultiGoto`, no `if` with a goto target, no
+  goto flags), no label, no truncated flow, and no guard the `looptest` plan
+  drops (`kuna_tailform.rs (claimed_guards)`), and the guard's condition can
+  be negated in place (`kuna_tailform.rs (negatable)`).
+
+The rewrite is `tailform`'s wrap: the guard's condition is negated
+(`FlowBlock::negateCondition`, flipping each leaf's `CBRANCH`), the statements
+move into its arm in order, and the guard's return leaf leaves the tree. Every
+path through the block ends in a return of `K` either way, and the statements
+run on exactly the paths where the guard's test failed, so no op is cloned,
+reordered or removed and the printed program computes the same thing.
+
+The returned value is the judgement. Measured with a text rewrite of every
+nested site on the decbench corpus, a constant moved the summed GED by -175
+over 345 one-site functions (+21 / -1 exact), a returned variable by -16, and
+a void return by +366: in void functions the sources write the guard `if (c)
+return;`. So only constants qualify (a variable that is the same SSA value on
+both returns changed one function when tried), and only in functions
+`returndup auto`'s optimized-function shapes apply to
+(`kuna_retshape.rs (applies)`: not flagged by `kuna_unoptimized`, no frame
+pointer), since an unoptimizing compiler compiles each source `return` on its
+own and the recorded returns already place them. Inert with `returndup
+record`, `on` or `off`. Only the last guard of a list is rewritten; the
+guards before it hold a return in their tail.
+
+Measured on the decbench corpus (770 binaries) against `armtail off`, the
+option changes 302 functions, 25 to a structurally exact match and none off
+it; 199 move closer to the source's control flow and 103 further (summed GED
+-152 at O2-noinline, -39 at O2, -20 at O0 in firmware functions the detector
+does not flag). The functions that move away print the source's form at the
+rewritten block (dpkg `diversion_remove`, readline `rl_forward_byte`, tar
+`names_parse_opt`), but other exits of the function were merged, so one fewer
+return node leaves the whole graph further from the source's. The pass is one
+walk over the final tree; instruction counts over whole binaries move by less
+than 0.05%.
+`tests/stages/kuna-armtail.xml` decompiles a gcc -O2 function with the option
+on and off, and `kuna-cli/tests/armtail_round_trip.rs` compiles both printings
+beside the source with gcc and clang at -O0 and -O2 and checks every function
+returns, calls and writes what the source does.
+
 ### boolbranch return — one return of a short-circuit test
 
 `return p != NULL && p[0] == '/';` and `if (p != NULL && p[0] == '/') return 1;

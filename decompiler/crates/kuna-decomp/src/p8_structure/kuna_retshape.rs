@@ -56,18 +56,21 @@ pub struct RetShapePolicy {
     /// (`guardfold`) Also fold a guard whose limit test first computes its
     /// operand ([`pure_lead`]).
     pub guard_fold: bool,
+    /// (`armtail`) Wrap the statements after a nested block's last constant
+    /// guard ([`crate::p8_structure::kuna_armtail`]).
+    pub arm_tail: bool,
 }
 
 impl RetShapePolicy {
     pub fn off() -> Self {
-        RetShapePolicy { on: false, loop_test: LoopTestMode::Binary, guard_fold: false }
+        RetShapePolicy { on: false, loop_test: LoopTestMode::Binary, guard_fold: false, arm_tail: false }
     }
 }
 
 /// The shapes apply in a function the detector does not call unoptimized and
 /// that does not address its frame through a frame pointer (small `-O0`
 /// functions the detector misses keep one).
-fn applies(fd: &Funcdata) -> bool {
+pub(crate) fn applies(fd: &Funcdata) -> bool {
     fd.get_arch().ret_shape.on
         && !crate::p3_dataflow::kuna_unoptimized::is_unoptimized(fd)
         && !crate::p3_dataflow::kuna_unoptimized::frame_pointer(fd)
@@ -160,7 +163,7 @@ fn quiet(data: &Funcdata, c: BlockId) -> bool {
 /// The statement lists that no enclosing list flattens: the function's top
 /// list and every `Ls`/`Graph` whose parent is not one, outside condition
 /// positions.
-fn containers(data: &Funcdata) -> Vec<BlockId> {
+pub(crate) fn containers(data: &Funcdata) -> Vec<BlockId> {
     let mut out = Vec::new();
     let Some(top) = tf::top_container(data) else { return out };
     let g = data.sblocks_ref();
