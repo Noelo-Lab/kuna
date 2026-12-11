@@ -2187,7 +2187,7 @@ mod tests {
             ranges: vec![(0x401200, 0x401210), (0x401220, 0x401233)],
             synth: None,
             pointerargs: None,
-            stdarg: false,
+            stdarg: true,
             warnings: Vec::new(),
             detail: None,
         }
