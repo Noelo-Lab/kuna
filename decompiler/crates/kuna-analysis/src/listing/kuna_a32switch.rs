@@ -26,6 +26,11 @@
 //! condition as the range branch when it is predicated. Without that guard
 //! nothing is read. Word tables are confined to the dispatcher's executable
 //! section; branch-table slots are the instructions themselves.
+//!
+//! GCC 14 at `-Os` compresses a switch to byte or halfword offsets in
+//! `.rodata` instead (`ldrb r0,[r3,r0]; add pc,pc,r0,lsl #2`).
+//! [`A32Tables::compact_targets`] reads that form for the Listing walk with the
+//! register-chain fold the xrefs walk uses ([`super::kuna_switchtable`]).
 
 use std::rc::Rc;
 
@@ -35,7 +40,8 @@ use kuna_sleigh::translate::Translate;
 
 use super::kuna_poolref::PoolImage;
 use super::kuna_switchtable::{
-    fold, invalidate, is_constant, key_of, value_of, Key, TableRead, Val, MAX_TRACKED, MIN_ENTRIES,
+    fold, invalidate, is_constant, key_of, preserved_registers, register_targets, value_of, Key, Reach, TableRead,
+    Val, MAX_TRACKED, MIN_ENTRIES,
 };
 use super::xrefs::{decode, in_range, FullCapture, FullOp};
 
@@ -56,6 +62,7 @@ pub(crate) fn applies(view: &dyn crate::kuna_imageview::ImageView, arch: &kuna_d
 pub(crate) struct A32Tables<'a> {
     pool: &'a PoolImage<'a>,
     data_space: Option<Rc<AddrSpace>>,
+    preserved: Vec<(u64, u64)>,
     max_entries: usize,
 }
 
@@ -67,7 +74,51 @@ impl<'a> A32Tables<'a> {
             0 => super::kuna_switchtable::DEFAULT_MAX_ENTRIES,
             n => n,
         };
-        A32Tables { pool, data_space: arch.manage().get_default_data_space().cloned(), max_entries }
+        A32Tables {
+            pool,
+            data_space: arch.manage().get_default_data_space().cloned(),
+            preserved: preserved_registers(arch),
+            max_entries,
+        }
+    }
+
+    /// The case blocks of the unpredicated computed jump at `from` when it
+    /// dispatches through a compact table of byte or halfword offsets that the
+    /// register-chain fold reads over the instructions `decoded` holds, and the
+    /// case count its range check states. Nothing for any other jump.
+    pub(super) fn compact_targets(
+        &self,
+        translate: &dyn Translate,
+        code_space: &Rc<AddrSpace>,
+        exec: &[(u64, u64)],
+        decoded: &dyn Fn(u64) -> bool,
+        from: u64,
+    ) -> TableRead {
+        let mut cap = FullCapture::default();
+        if decode(translate, from, code_space, &mut cap).is_none()
+            || cap.ops().iter().any(|op| op.opcode == OpCode::CPUI_CBRANCH)
+        {
+            return TableRead::default();
+        }
+        let Some(branch) =
+            cap.ops().iter().find(|op| op.opcode == OpCode::CPUI_BRANCHIND).and_then(|op| op.ins.first().cloned())
+        else {
+            return TableRead::default();
+        };
+        let reach = Reach {
+            max_entries: self.max_entries,
+            preserved: &self.preserved,
+            settled: false,
+            named: None,
+            next_table: None,
+            entered: None,
+            drained: false,
+            within: None,
+        };
+        match register_targets(translate, code_space, self.data_space.as_ref(), decoded, from, &branch, self.pool, exec, &reach) {
+            read if read.stated.is_some() => read,
+            _ => TableRead::default(),
+        }
     }
 
     /// The case blocks of the computed jump at `from` when it is a guarded A32
