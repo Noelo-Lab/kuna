@@ -1726,7 +1726,7 @@ impl Heritage {
             });
             let sparse = (self.persist_sparse && !revisit && super::kuna_persistcalls::applies(fd, fl, addr))
                 .then_some((&*read, &full_write_ops[..], &partial_write_ops[..]));
-            self.guard_calls(fd, fl, addr, size, write, live.as_ref(), sparse, None);
+            self.guard_calls(fd, fl, addr, size, write, live.as_ref(), sparse);
             super::kuna_memoryguard::guard_memory(fd, &mut self.memory_ops, fl, addr, size, write);
             self.guard_returns(fd, fl, addr, size, write);
             if (fl & varnode_flags::persist) != 0 {
@@ -1855,9 +1855,6 @@ impl Heritage {
     /// and partial writes), a persistent global's unknown-effect guards are
     /// built after the loop, only at the calls
     /// [`kuna_persistcalls::keep`](super::kuna_persistcalls::keep) keeps.
-    /// With `retired`, only those calls are guarded, again and for their effect
-    /// alone ([`super::kuna_revisitcalls`]).
-    #[allow(clippy::too_many_arguments)]
     fn guard_calls(
         &mut self,
         fd: &mut crate::funcdata::Funcdata,
@@ -1867,7 +1864,6 @@ impl Heritage {
         write: &mut Vec<crate::context::VarnodeId>,
         live: Option<&super::kuna_prunedssa::LiveCalls>,
         sparse: Option<(&[crate::context::VarnodeId], &[crate::context::OpId], &[crate::context::OpId])>,
-        retired: Option<&[crate::context::OpId]>,
     ) {
         use crate::fspec::{effect_type, Containment, OFFSET_UNKNOWN};
         use kuna_base::space::spacetype;
@@ -1905,9 +1901,6 @@ impl Heritage {
         };
         for fc in qlst.iter_mut() {
             let op = fc.get_op();
-            if retired.is_some_and(|calls| !calls.contains(&op)) {
-                continue;
-            }
             let own_output = fd
                 .obank()
                 .get(op)
@@ -1926,8 +1919,7 @@ impl Heritage {
             }
             let trans_addr = Address::new(Rc::clone(&spc), off);
             if own_output {
-                if retired.is_none()
-                    && fc.is_input_active()
+                if fc.is_input_active()
                     && tryregister
                     && (crate::kuna_lockedreturnarg::argument_in_locked_output(fc)
                         || crate::kuna_varargretreg::argument_in_own_output(fd, fc, &trans_addr, size))
@@ -2104,22 +2096,7 @@ impl Heritage {
             // tracks whether this range became a fresh output trial (controls the
             // `markIndirectCreation` in0 flag).
             let mut possibleoutput = false;
-            if retired.is_some() {
-                if !preserved && fc.is_output_active() && tryregister {
-                    let output_character = fc.proto().characterize_as_output(&trans_addr, size);
-                    if output_character != Containment::NoContainment
-                        && effecttype != effect_type::KILLEDBYCALL
-                        && fc.proto().is_auto_killed_by_call()
-                    {
-                        effecttype = effect_type::KILLEDBYCALL;
-                    }
-                    if matches!(output_character, Containment::ContainedBy | Containment::ContainsJustified)
-                        && self.guard_trial_overlap(fd, fc, addr, &trans_addr, size, write)
-                    {
-                        effecttype = effect_type::UNAFFECTED;
-                    }
-                }
-            } else if !preserved && fc.is_output_active() && tryregister {
+            if !preserved && fc.is_output_active() && tryregister {
                 let output_character = fc.proto().characterize_as_output(&trans_addr, size);
                 if output_character != Containment::NoContainment {
                     if effecttype != effect_type::KILLEDBYCALL && fc.proto().is_auto_killed_by_call() {
@@ -2190,8 +2167,7 @@ impl Heritage {
             // parameter trial and append the argument Varnode to the CALL op.  This
             // is what makes a register/stack argument appear as a call argument —
             // the `func(args)` rendering this wave targets.
-            if retired.is_none()
-                && fc.is_input_active()
+            if fc.is_input_active()
                 && tryregister
                 && !self.guard_counted_float_input(fd, fc, addr, size)
                 && !self.guard_joined_stack_input(fd, fc, addr, &trans_addr, size)
@@ -2697,68 +2673,6 @@ impl Heritage {
         fc.get_active_input().register_trial(trunc_addr, trunc_size);
         let nin = fd.obank().get(op).map(|o| o.num_input()).unwrap_or(0);
         let _ = fd.op_insert_input(op, vn, nin);
-    }
-
-    /// (kuna) Guard `calls` again over the revisited range `[addr, addr+size)`
-    /// for their effect alone ([`super::kuna_revisitcalls`]).
-    fn guard_retired_calls(
-        &mut self,
-        fd: &mut crate::funcdata::Funcdata,
-        addr: &Address,
-        size: int4,
-        calls: Vec<crate::context::OpId>,
-        write: &mut Vec<crate::context::VarnodeId>,
-    ) {
-        let usepoint = Address::new_invalid();
-        let fl = fd.get_arch().query_global_properties(addr, size, &usepoint)
-            | fd.query_local_properties(addr, size, &usepoint);
-        self.guard_calls(fd, fl, addr, size, write, None, None, Some(&calls));
-    }
-
-    /// (kuna) Rebuild the pieces of [`Self::guard_output_overlap`] for the
-    /// return storage inside `[addr, addr+size)` that the active call `fc`
-    /// already holds an output trial for, as a call guarded again for its effect
-    /// registers none ([`super::kuna_revisitcalls`]). A trial that is the low
-    /// lane of the slot holding the float the callee returns
-    /// ([`super::kuna_calloverlap::float_lane_output`]) keeps that width, also
-    /// when the range is the slot itself.
-    fn guard_trial_overlap(
-        &mut self,
-        fd: &mut crate::funcdata::Funcdata,
-        fc: &mut crate::fspec::FuncCallSpecs,
-        addr: &Address,
-        trans_addr: &Address,
-        size: int4,
-        write: &mut Vec<crate::context::VarnodeId>,
-    ) -> bool {
-        use kuna_num::pcoderaw::VarnodeData;
-        let mut vdata = VarnodeData::default();
-        if !fc.proto().get_biggest_contained_output(trans_addr, size, &mut vdata) {
-            return false;
-        }
-        let trunc_addr = addr + vdata.offset.wrapping_sub(trans_addr.get_offset()) as i64;
-        let mut trunc_size = vdata.size as int4;
-        let index = fc.get_active_output().which_trial(&trunc_addr, trunc_size);
-        if index < 0 {
-            return false;
-        }
-        let trial = fc.get_active_output().get_trial(index);
-        let (trial_addr, trial_size) = (trial.get_address().clone(), trial.get_size());
-        if trial_addr == trunc_addr
-            && trial_size < trunc_size
-            && super::kuna_calloverlap::callee_float_return(fd, fc).is_some_and(|(at, width)| {
-                width == trial_size
-                    && at.get_offset() == vdata.offset
-                    && at.get_space().map(|s| s.get_index()) == trans_addr.get_space().map(|s| s.get_index())
-            })
-        {
-            trunc_size = trial_size;
-        }
-        if trunc_size >= size {
-            return false;
-        }
-        self.guard_output_overlap(fd, fc.get_op(), addr, size, &trunc_addr, trunc_size, write);
-        true
     }
 
     /// Guard a range that properly contains an active call's return storage (C++
@@ -5519,12 +5433,9 @@ impl Heritage {
             }
             if !removevars.is_empty() && !memrange.new_addresses() {
                 self.decline_late_read_delay(fd, &memrange.addr, &removevars);
+                // (kuna) No guard runs here to replace a call's narrower INDIRECTs.
+                super::kuna_revisitcalls::keep_call_effects(fd, &memrange.addr, size, &mut removevars, &mut writevars);
             }
-            let retired_calls = if memrange.new_addresses() {
-                Vec::new()
-            } else {
-                super::kuna_revisitcalls::retired_creation_calls(fd, &removevars, &writevars)
-            };
             if !removevars.is_empty() {
                 // removeRevisitedMarkers (heritage.cc:245): deletes stale
                 // MULTIEQUAL/INDIRECT markers from a previous pass over a now-
@@ -5540,9 +5451,6 @@ impl Heritage {
             let add_indirects = memrange.new_addresses();
             let revisit = memrange.old_addresses();
             let fl = self.guard(fd, &memrange.addr, size, add_indirects, revisit, &mut readvars, &mut writevars);
-            if !retired_calls.is_empty() {
-                self.guard_retired_calls(fd, &memrange.addr, size, retired_calls, &mut writevars);
-            }
             // calcMultiequals(writevars): the realized engine takes the write
             // *blocks* (the C++ derives them as `write[i]->getDef()->getParent()`
             // — the block each normalized write is defined in).  Inputs/written

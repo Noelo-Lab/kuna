@@ -1,53 +1,189 @@
-//! The calls a revisit of a heritaged range must guard again.
+//! The call effects a revisit of a heritaged range keeps.
 //!
-//! A later heritage pass revisits a range when a new read lands inside one an
-//! earlier pass heritaged. `collect` sets aside every MULTIEQUAL and INDIRECT
-//! marker narrower than the range, and `removeRevisitedMarkers` turns each into
-//! a SUBPIECE of the range as it stands after the marker's op, trusting the
-//! guards of the same pass to put a replacement INDIRECT there. Those guards
-//! run only for a range with new addresses, so in a revisit of old addresses
-//! alone the call's INDIRECT is never rebuilt and the SUBPIECE reads the value
-//! from before the call.
+//! `collect` sets aside every marker narrower than the range, and
+//! `removeRevisitedMarkers` turns an INDIRECT into a SUBPIECE of the range read
+//! just after its call, leaving the call's effect to a full-size replacement
+//! (heritage.cc:245). The guards place one for a range with new addresses
+//! only (heritage.cc:1157), so a revisit of old addresses alone relies on a
+//! full-size INDIRECT of an earlier pass. `RulePullsubIndirect` narrows that
+//! INDIRECT to the bytes read after the call, and dead code then removes the
+//! full-size one: the SUBPIECE reads the value from before the call, which
+//! killed those bytes or returned its result in them. A PIECE that
+//! `guardOutputOverlap` built after the call from its narrow creations reads
+//! the same stale value.
 //!
-//! For an INDIRECT creation that is false about the program: the call killed
-//! those bytes or returned its result in them, and the caller now reads what it
-//! had there before. `RulePullsubIndirect` narrows a creation to the bytes read
-//! after the call (the four of `movss %xmm0,sink` inside the eight-byte
-//! `XMM0_Qa`), and a call argument added on a later pass (`XMM0_Qa` handed to
-//! the next call) revisits the eight bytes: gcc -O2 -mavx2 `sink = avxsum(f,
-//! 40)` printed `avxsum(v23,..); sink = (int)v23;` with `v23` the result of the
-//! call before. [`retired_creation_calls`] names the calls such a revisit
-//! strips of a creation and no full-size marker of the range still guards;
-//! heritage guards each again over the whole range for its effect only, taking
-//! no new parameter or return trial, so the creation is rebuilt where the first
-//! pass made it and an output trial it carried still finds it.
+//! A call that holds no full-size write of the range keeps its narrower
+//! INDIRECTs instead, and they are joined into one write of the range after
+//! it, as `normalizeWriteSize` (heritage.cc:417) joins a narrow call output:
+//! the call creates the bytes it has an effect on and passes the rest through.
 
+use kuna_base::address::Address;
+use kuna_base::types::{int4, uintb};
 use kuna_num::opcodes::OpCode;
 
 use crate::context::{OpId, VarnodeId};
 use crate::funcdata::Funcdata;
 
-/// The live calls whose INDIRECT creation among `remove`, the markers a revisit
-/// retires, no INDIRECT of `write`, the range's full-size writes, replaces.
-pub(crate) fn retired_creation_calls(fd: &Funcdata, remove: &[VarnodeId], write: &[VarnodeId]) -> Vec<OpId> {
-    let target = |vn: VarnodeId, creation: bool| -> Option<OpId> {
-        let op = fd.obank().get(fd.vbank().get(vn)?.get_def()?)?;
-        if op.code() != OpCode::CPUI_INDIRECT || op.is_indirect_creation() != creation {
-            return None;
+/// The call that writes `vn`, as its output or through an INDIRECT.
+fn writing_call(fd: &Funcdata, vn: VarnodeId) -> Option<OpId> {
+    let def = fd.vbank().get(vn)?.get_def()?;
+    let op = fd.obank().get(def)?;
+    match op.code() {
+        OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => Some(def),
+        OpCode::CPUI_INDIRECT => {
+            let iop = fd.vbank().get(op.get_in(1)?)?;
+            (iop.get_space().get_type() == kuna_base::space::spacetype::IPTR_IOP)
+                .then(|| crate::funcdata_varnode::op_iop_decode(iop.get_addr().get_offset()))
         }
-        let iop = fd.vbank().get(op.get_in(1)?)?.get_addr().get_offset();
-        Some(crate::funcdata_varnode::op_iop_decode(iop))
-    };
-    let guarded: Vec<OpId> = write.iter().filter_map(|&vn| target(vn, true).or_else(|| target(vn, false))).collect();
+        _ => None,
+    }
+}
+
+/// The varnodes the PIECEs defining `vn` join, pushed onto `out`.
+fn piece_leaves(fd: &Funcdata, vn: VarnodeId, out: &mut Vec<VarnodeId>) {
+    match fd.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d)) {
+        Some(op) if op.code() == OpCode::CPUI_PIECE => {
+            for slot in 0..2 {
+                if let Some(input) = op.get_in(slot) {
+                    piece_leaves(fd, input, out);
+                }
+            }
+        }
+        _ => out.push(vn),
+    }
+}
+
+/// Keep out of `remove`, the markers narrower than `[addr, addr+size)`, the
+/// INDIRECTs of each live call that writes none of `write`, and push onto
+/// `write` a write of the range after each such call unless a PIECE of `write`
+/// already joins them.
+pub(crate) fn keep_call_effects(
+    fd: &mut Funcdata,
+    addr: &Address,
+    size: int4,
+    remove: &mut Vec<VarnodeId>,
+    write: &mut Vec<VarnodeId>,
+) {
+    let whole: Vec<OpId> = write.iter().filter_map(|&vn| writing_call(fd, vn)).collect();
+    let mut kept: Vec<(OpId, VarnodeId)> = Vec::new();
+    remove.retain(|&vn| {
+        let indirect = fd.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d));
+        if !indirect.is_some_and(|op| op.code() == OpCode::CPUI_INDIRECT) {
+            return true;
+        }
+        let live = |call: OpId| {
+            fd.obank().get(call).is_some_and(|o| {
+                matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) && !o.is_dead()
+            })
+        };
+        match writing_call(fd, vn) {
+            Some(call) if !whole.contains(&call) && live(call) => {
+                kept.push((call, vn));
+                false
+            }
+            _ => true,
+        }
+    });
+    let mut leaves: Vec<VarnodeId> = Vec::new();
+    for &vn in write.iter() {
+        piece_leaves(fd, vn, &mut leaves);
+    }
+    let joined: Vec<OpId> = kept.iter().filter(|(_, vn)| leaves.contains(vn)).map(|&(call, _)| call).collect();
     let mut calls: Vec<OpId> = Vec::new();
-    for call in remove.iter().filter_map(|&vn| target(vn, true)) {
-        let live = fd
-            .obank()
-            .get(call)
-            .is_some_and(|o| !o.is_dead() && matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND));
-        if live && !guarded.contains(&call) && !calls.contains(&call) {
+    for &(call, _) in &kept {
+        if !joined.contains(&call) && !calls.contains(&call) {
             calls.push(call);
         }
     }
-    calls
+    for call in calls {
+        let mut tiles: Vec<VarnodeId> = kept.iter().filter(|&&(c, _)| c == call).map(|&(_, vn)| vn).collect();
+        tiles.sort_by_key(|&vn| fd.vbank().get(vn).map(|v| v.get_addr().get_offset()));
+        match join_at_call(fd, call, addr, size, &tiles) {
+            Some(vn) => write.push(vn),
+            None => remove.extend(tiles),
+        }
+    }
+}
+
+/// Join `tiles`, the call's INDIRECTs in `[addr, addr+size)`, with the bytes
+/// they leave out into one write of the range after `call`. Returns `None`,
+/// building nothing, when two tiles overlap.
+fn join_at_call(fd: &mut Funcdata, call: OpId, addr: &Address, size: int4, tiles: &[VarnodeId]) -> Option<VarnodeId> {
+    let span = |fd: &Funcdata, vn: VarnodeId| {
+        let v = fd.vbank().get(vn).expect("join_at_call: tile");
+        let lo = v.get_addr().get_offset().wrapping_sub(addr.get_offset()) as int4;
+        (lo, lo + v.get_size())
+    };
+    let mut parts: Vec<(int4, int4, Option<VarnodeId>)> = Vec::new();
+    let mut end = 0;
+    for &vn in tiles {
+        let (lo, hi) = span(fd, vn);
+        if lo < end {
+            return None;
+        }
+        if lo > end {
+            parts.push((end, lo, None));
+        }
+        parts.push((lo, hi, Some(vn)));
+        end = hi;
+    }
+    if end < size {
+        parts.push((end, size, None));
+    }
+    // The output-trial walk back from the call (`collectOutputTrialVarnodes`)
+    // must meet the kept INDIRECTs before the new creations.
+    let mut first = call;
+    while let Some(prev) =
+        fd.op_previous_op(first).filter(|&o| fd.obank().get(o).is_some_and(|o| o.code() == OpCode::CPUI_INDIRECT))
+    {
+        first = prev;
+    }
+    let call_addr = fd.obank().get(call)?.get_addr().clone();
+    let mut pieces: Vec<VarnodeId> = Vec::new();
+    for (lo, hi, tile) in parts {
+        let at = addr + lo as i64;
+        let piece = match tile {
+            Some(vn) => vn,
+            None if has_effect(fd, call, &at, hi - lo) => {
+                let op = fd.new_indirect_creation(call, &at, hi - lo, false);
+                fd.op_uninsert(op);
+                fd.op_insert_before(op, first);
+                fd.obank().get(op)?.get_out()?
+            }
+            None => {
+                let op = fd.new_op(2, call_addr.clone());
+                let out = fd.new_varnode_out(hi - lo, &at, op).ok()?;
+                let big = fd.new_varnode(size, addr, None);
+                fd.vbank_mut().get_mut(big)?.set_active_heritage();
+                let shift = if addr.is_big_endian() { size - hi } else { lo };
+                let shift = fd.new_constant(addr.get_space()?.get_addr_size() as int4, shift as uintb);
+                fd.op_set_opcode_code(op, OpCode::CPUI_SUBPIECE);
+                fd.op_set_input(op, big, 0).ok()?;
+                fd.op_set_input(op, shift, 1).ok()?;
+                fd.op_insert_before(op, call);
+                out
+            }
+        };
+        pieces.push(piece);
+    }
+    let (mut whole, mut after) = (pieces[0], call);
+    for &piece in &pieces[1..] {
+        let op = fd.new_op(2, call_addr.clone());
+        fd.op_set_opcode_code(op, OpCode::CPUI_PIECE);
+        let (hi, lo) = if addr.is_big_endian() { (whole, piece) } else { (piece, whole) };
+        fd.op_set_input(op, hi, 0).ok()?;
+        fd.op_set_input(op, lo, 1).ok()?;
+        let joined = fd.vbank().get(whole)?.get_size() + fd.vbank().get(piece)?.get_size();
+        whole = fd.new_varnode_out(joined, addr, op).ok()?;
+        fd.op_insert_after(op, after);
+        after = op;
+    }
+    Some(whole)
+}
+
+/// Does `call` have an effect on `[at, at+size)` (`callOpIndirectEffect`)?
+fn has_effect(fd: &Funcdata, call: OpId, at: &Address, size: int4) -> bool {
+    fd.get_call_specs_index(call).is_none_or(|i| {
+        fd.get_call_specs(i).has_effect_translate(at, size) != crate::fspec::effect_type::UNAFFECTED
+    })
 }

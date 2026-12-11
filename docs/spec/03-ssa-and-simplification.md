@@ -443,33 +443,39 @@ the store of those bytes would die. A marker that one partition holds is left
 to that partition's own revisit, as before, so a refinement that cuts no marker
 is unchanged.
 
-**A revisited range's call kills (kuna).** A range revisited for old addresses
-alone runs none of the guards; its full-size markers from the earlier pass stay
-as writes. A marker narrower than the range is retired all the same, and an
-INDIRECT becomes a SUBPIECE of the range read just after its op, which upstream
-leaves to the replacement INDIRECT the same pass's guards put at that op. With
-no guard run, that read reaches the value from before the op, and for an
-INDIRECT *creation* the caller then reads what it held before a call that
-killed those bytes or returned its result in them. This is routine after AVX
-code: every VEX instruction writes all of `zmm0`, so the first pass guards each
-call over 64 bytes; a `vmovss %xmm0,sink` after a call reads four of them, so
-`RulePullsubIndirect` narrows the call's creation to those four; and an
-argument read of the eight-byte `XMM0_Qa` that a later pass adds at another
-call revisits those eight bytes. gcc -O2 -mavx2 `sink = i2f_div(n, 5); sink =
-twice(f[1]) + sink;` printed `i2f_div(..,5); sink = v7;` with `v7` the last
-float its loop computed; under `calloverlap off` the value carried across every
-call made the `main` of a gcc -O2 program take the `xmm0` it never reads
-(`unsigned long main(unsigned long a0,int a1)`, `kuna-earlyrestart.xml`). `place_multiequals` names the live calls whose
-creation such a revisit retires and which keep no full-size marker of the range
+**A revisited range keeps its calls' effects (kuna).** A range revisited for
+old addresses alone runs none of the guards (heritage.cc:1157, "we don't add
+guards if we've added them before"); its full-size markers from the earlier
+pass stay as writes. A marker narrower than the range is retired all the
+same: `removeRevisitedMarkers` turns an INDIRECT into a SUBPIECE of the range
+read just after its call and leaves the call's effect to a full-size INDIRECT
+of the earlier pass. Nothing keeps that INDIRECT alive. This is routine after
+AVX code: every VEX instruction writes all of `zmm0`, so the first pass guards
+each call over 64 bytes; a `vmovss %xmm0,sink` after a call reads four of
+them, so `RulePullsubIndirect` narrows the call's creation to those four and
+dead code removes the wide one; and an argument read of the eight-byte
+`XMM0_Qa` that a later pass adds at another call revisits those eight bytes.
+The SUBPIECE then read the value from before a call that killed those bytes
+or returned its result in them: gcc -O2 -mavx2 `sink = i2f_div(n, 5); sink =
+twice(f[1]) + sink;` printed `i2f_div(..,5); sink = v8;` with `v8` the result
+of the call before it; under `calloverlap off` the value carried across every call
+made the `main` of a gcc -O2 program take the `xmm0` it never reads
+(`unsigned long main(unsigned long a0,int a1)`, `kuna-earlyrestart.xml`). A
+PIECE that `guardOutputOverlap` built after the call from its narrow
+creations read the same stale value, since the SUBPIECEs go in front of it.
+Now a live call that has no full-size write of the range keeps its narrower
+INDIRECTs out of the retired markers
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_revisitcalls.rs
-(retired_creation_calls)`) and guards each again over the whole range for its
-effect alone (`heritage.rs (Heritage::guard_retired_calls)`): a range the call
-kills gets its creation back, a call still recovering its result rebuilds the
-return-slot pieces around the output trial it already holds
-(`heritage.rs (Heritage::guard_trial_overlap)`), and no input or output trial is
-registered, so no call gains an argument or a result the first pass did not
-propose. The retired SUBPIECEs read the rebuilt creation, and a result whose
-trial survives is the call's output again.
+(keep_call_effects)`), and they are joined into one write of the range after
+the call, as `normalizeWriteSize` (heritage.cc:417) joins a call's narrow
+output: the call creates the bytes no INDIRECT covers where it has an effect
+on them, at the far end of its guard run, so the output-trial walk meets the
+kept INDIRECTs first, and passes the rest through as a SUBPIECE of the range
+read before it. A call whose INDIRECTs a PIECE of the range already joins
+keeps them as they are, and a call that holds a full-size INDIRECT or an
+output of the range retires them as upstream does. No guard runs and no
+trial is registered, so a call keeps the arguments, output trial and width
+the first pass gave it (`kuna-revisitcalls.xml`).
 
 **Accesses that wrap past the top of a space (kuna, #1034).** Address arithmetic
 is modular in the size of the space, so an access can name bytes at both ends
@@ -1166,24 +1172,14 @@ read eight bytes the callee never wrote, and that read was evidence for an
 8-byte return: glibc's `logf` and `cosf` ifunc trampolines (`jmp *slot`) were
 recovered returning `double` or nothing, and their callers converted the
 `double` to `float` (`v25 = (float)ifunc_4d250();`). A later heritage pass
-over the 8-byte slot alone revisits the 4-byte result as an older marker; the
-revisit guard above rebuilds the call's creation, so the result is not
-rewritten into the slot's value from before the call, and it rebuilds it at the
-width of the output trial the call holds when that trial is the low lane of the
-float its callee returns, whether the revisited range is wider than the slot or
-the slot itself (`heritage.rs (Heritage::guard_trial_overlap)`): the result
-stays the four bytes and the four above it are a value of their own. Rebuilt
-over the whole slot, the result read all eight bytes again and its trial
-widened to them. A later call's argument read of `XMM0_Qa` is what revisits the
-slot, so every such call kept an 8-byte result: libopenal's `cosf`, `expf` and
-`logf` PLT stubs were recovered `void` and glibc's `expf` and `logf` ifunc
-trampolines `double` (`v7 = (float)ifunc_391b0();`), and a caller that keeps
-the float's bits printed them as the low half of an 8-byte variable
-(`v13 = ca(); ... (unsigned int)v13`). They are `float` again. Where the
-reading argument is the 8-byte slot a call's recovery filled by position below
-a later float argument, it now shows the four undefined bytes above the result
-(`cc(CONCAT44(v18,v8),v1 + dat_200c)`, `v18` never assigned) where it showed
-the result widened; the argument is not the one the binary passes either way.
+over the 8-byte slot alone (a later call's argument read of `XMM0_Qa`)
+revisits the 4-byte result as an older marker, and the call keeps it (the
+revisit rule above): the result is not rewritten into the slot's value from
+before the call, it stays the four bytes, and the four above it are a value of
+their own. Where the reading argument is the 8-byte slot a call's recovery
+filled by position below a later float argument, it shows those four undefined
+bytes above the result (`cc(CONCAT44(v18,v8),v1 + dat_200c)`, `v18` never
+assigned); the argument is not the one the binary passes.
 `off` disables the partial-range guards; `in` and `full` retain their broader
 opt-in behavior.
 

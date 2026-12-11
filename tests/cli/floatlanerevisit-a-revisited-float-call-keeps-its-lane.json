@@ -37,5 +37,5 @@
       "^    v[0-9]+ = c[ae]\\(\\);$"
     ]
   },
-  "notes": "decompile-all states ca and ce returning float first. In main a later call's argument read of the 8-byte XMM0_Qa revisits each call's 4-byte result; the revisit guard keeps the float lane. Before: unsigned long v13; // xmm0_qa ... v13 = ca(); and printf read (unsigned int)v13."
+  "notes": "decompile-all states ca and ce returning float first. In main a later call's argument read of the 8-byte XMM0_Qa revisits each call's 4-byte result, and the call keeps that creation through the revisit, so the result stays a float. Before: ca(); and ce(); with their results dropped."
 }
