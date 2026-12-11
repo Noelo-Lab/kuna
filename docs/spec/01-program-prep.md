@@ -3327,6 +3327,9 @@ decode mode is unrecoverable downstream. `decompiler/crates/kuna-analysis/src/lo
 (ArmMarkerPass)` (`arm_markers`) ports ARM's `ARM_ElfExtension`/`ArmSymbolAnalyzer`:
 `$t`/`$a` mapping symbols and the STT_FUNC odd-address convention become `TMode`
 paints, applied to the engine's `ContextDatabase` at commit, before any decode.
+Each odd function symbol is also installed at its even entry, where a call
+resolves, under the name the loader demangles function symbols to, so a call to
+the Thumb `_ZN5basic4tickEi` prints `basic::tick`.
 (kuna) Those are point paints: each fills up to the next address where the mode was
 set, and so does the `TMode=1` a `blx` commits for its target. In an image with
 function symbols but no mapping symbols nothing set the mode again at an A32
@@ -4930,7 +4933,10 @@ moves.
   template/reference type scopes, and anonymous or malformed scope paths rather
   than replacing printable C definitions with invalid qualified spellings.
   Conflicting qualified facts, different names or addresses, and data symbols
-  remain intact. Existing symbols in the database,
+  remain intact. Two qualified names that differ only in `anonymous_namespace`
+  components do not conflict, because DWARF omits the anonymous namespace that a
+  demangled symbol spells out. A Thumb `outer::(anonymous)::helper` therefore
+  keeps the DWARF `outer::helper` instead of its bare leaf. Existing symbols in the database,
   including explicit global aliases and unmangled exports, are never removed.
   Address-keyed prototype application follows generic prototype application.
 - **Aggregate layout**
