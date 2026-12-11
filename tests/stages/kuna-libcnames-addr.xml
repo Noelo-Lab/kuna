@@ -89,6 +89,8 @@ c3
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libcnames_win32_i386.exe</com>
+  <!-- kuna: truthycond valuechain would print the DWORD count != 0; pin ptrchain -->
+  <com>option truthycond ptrchain</com>
   <com>option tailform off</com>
   <com>read symbols</com>
   <com>option libcnames off</com>

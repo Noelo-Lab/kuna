@@ -268,14 +268,14 @@ Three tiers:
 | a loop's early-exit return is the loop's first statement instead of its condition | [`loopcondhoist`](#loopcondhoist----off--auto--on-default-on) |
 | code written before a loop's break is printed after the loop | [`loopcondhoist`](#loopcondhoist----off--auto--on-default-on) |
 | a do-while's bottom test is printed as an if-return inside while(true) | [`loopcondhoist`](#loopcondhoist----off--auto--on-default-on) |
-| one source loop emitted as multiple nested infinite loops | [`loopcontinue`](#loopcontinue----on--off--auto-default-auto) |
-| early continues emitted as retry loops | [`loopcontinue`](#loopcontinue----on--off--auto-default-auto) |
-| accept and fork retries obscure a server's main loop | [`loopcontinue`](#loopcontinue----on--off--auto-default-auto) |
-| goto label_N; inside a while loop where label_N: is the loop condition | [`loopcontinue`](#loopcontinue----on--off--auto-default-auto) |
-| a do-while body jumps to an empty label in front of the loop test | [`loopcontinue`](#loopcontinue----on--off--auto-default-auto) |
-| -O0 loop body prints one long && chain where the source wrote if (...) continue; statements | [`loopcontinue`](#loopcontinue----on--off--auto-default-auto) |
-| -O0 loop test folds a break test into the loop condition | [`loopcontinue`](#loopcontinue----on--off--auto-default-auto) |
-| -O0 loop exit with a break prints a second return | [`loopcontinue`](#loopcontinue----on--off--auto-default-auto) |
+| one source loop emitted as multiple nested infinite loops | [`loopcontinue`](#loopcontinue----on--off--auto--autolatch-default-auto) |
+| early continues emitted as retry loops | [`loopcontinue`](#loopcontinue----on--off--auto--autolatch-default-auto) |
+| accept and fork retries obscure a server's main loop | [`loopcontinue`](#loopcontinue----on--off--auto--autolatch-default-auto) |
+| goto label_N; inside a while loop where label_N: is the loop condition | [`loopcontinue`](#loopcontinue----on--off--auto--autolatch-default-auto) |
+| a do-while body jumps to an empty label in front of the loop test | [`loopcontinue`](#loopcontinue----on--off--auto--autolatch-default-auto) |
+| -O0 loop body prints one long && chain where the source wrote if (...) continue; statements | [`loopcontinue`](#loopcontinue----on--off--auto--autolatch-default-auto) |
+| -O0 loop test folds a break test into the loop condition | [`loopcontinue`](#loopcontinue----on--off--auto--autolatch-default-auto) |
+| -O0 loop exit with a break prints a second return | [`loopcontinue`](#loopcontinue----on--off--auto--autolatch-default-auto) |
 | goto-heavy multi-exit loop where angr recovers a clean while/for with break/continue | [`regionlooprefine`](#regionlooprefine----on--off-default-on) |
 | irreducible or multi-latch loop falls back to raw gotos instead of folding | [`regionlooprefine`](#regionlooprefine----on--off-default-on) |
 | secondary loop exits rendered as gotos rather than break statements | [`regionlooprefine`](#regionlooprefine----on--off-default-on) |
@@ -596,6 +596,10 @@ Three tiers:
 | do-while loop whose first test always passes | [`looptest`](#looptest----binary--proven--assume-default-proven) |
 | empty do {} while (f()); polling loop | [`looptest`](#looptest----binary--proven--assume-default-proven) |
 | kuna writes do-while where the source and ida write while or for | [`looptest`](#looptest----binary--proven--assume-default-proven) |
+| while( true ) loop ending in if (...) break; followed by assignments | [`testsink`](#testsink----off--on-default-on) |
+| loop variable incremented after the break | [`testsink`](#testsink----off--on-default-on) |
+| do-while loop printed as while( true ) with a break | [`testsink`](#testsink----off--on-default-on) |
+| i += 1 after if (n <= i + 1) break; | [`testsink`](#testsink----off--on-default-on) |
 | a DOS program's globals print as *(short *)0x308e near-pointer dereferences instead of named globals | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | every function of an MS-DOS executable declares an unsigned short local commented // ds | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | the same DOS global gets no shared name across functions | [`mzdgroup`](#mzdgroup----on--off-default-on) |
@@ -857,11 +861,13 @@ Three tiers:
 | need the analysis-canonical compare form to diff against upstream ghidra output | [`compareform`](#compareform----canonical--original-default-original) |
 | &base[index] rendering unwanted; consumer expects raw pointer arithmetic | [`arraynotation`](#arraynotation----on--off-default-on) |
 | indexed array form where base + offset arithmetic is desired for diffing | [`arraynotation`](#arraynotation----on--off-default-on) |
-| if (x != 0) where idiomatic C reads if (x) | [`truthycond`](#truthycond----on--off--ptrchain-default-ptrchain) |
-| if (p == NULL) where if (!p) is wanted | [`truthycond`](#truthycond----on--off--ptrchain-default-ptrchain) |
-| explicit zero comparison in conditions unwanted | [`truthycond`](#truthycond----on--off--ptrchain-default-ptrchain) |
-| p != NULL && n where p && n is wanted | [`truthycond`](#truthycond----on--off--ptrchain-default-ptrchain) |
-| truthy condition rendering needs to match upstream ghidra for diffing | [`truthycond`](#truthycond----on--off--ptrchain-default-ptrchain) |
+| if (x != 0) where idiomatic C reads if (x) | [`truthycond`](#truthycond----on--off--ptrchain--valuechain-default-valuechain) |
+| if (p == NULL) where if (!p) is wanted | [`truthycond`](#truthycond----on--off--ptrchain--valuechain-default-valuechain) |
+| explicit zero comparison in conditions unwanted | [`truthycond`](#truthycond----on--off--ptrchain--valuechain-default-valuechain) |
+| p != NULL && n where p && n is wanted | [`truthycond`](#truthycond----on--off--ptrchain--valuechain-default-valuechain) |
+| n != 0 && p where n && p is wanted | [`truthycond`](#truthycond----on--off--ptrchain--valuechain-default-valuechain) |
+| a size or count tested in a chain prints bare where the source compares it | [`truthycond`](#truthycond----on--off--ptrchain--valuechain-default-valuechain) |
+| truthy condition rendering needs to match upstream ghidra for diffing | [`truthycond`](#truthycond----on--off--ptrchain--valuechain-default-valuechain) |
 | if (x) { stmt; } where braceless if (x) stmt; is wanted | [`braceelide`](#braceelide----on--off-default-on) |
 | single-statement if body keeps braces | [`braceelide`](#braceelide----on--off-default-on) |
 | braced one-liner bodies unwanted | [`braceelide`](#braceelide----on--off-default-on) |
@@ -1595,11 +1601,11 @@ The control surface: each of these can make output worse on the wrong source sha
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · decbench-ifnoexit-loopcondhoist
 - **Example:** `option loopcondhoist auto`
 
-### `loopcontinue` -- on | off | auto, default `auto`
+### `loopcontinue` -- on | off | auto | autolatch, default `auto`
 
 - **Symptoms:** one source loop emitted as multiple nested infinite loops; early continues emitted as retry loops; accept and fork retries obscure a server's main loop; goto label_N; inside a while loop where label_N: is the loop condition; a do-while body jumps to an empty label in front of the loop test; -O0 loop body prints one long && chain where the source wrote if (...) continue; statements; -O0 loop test folds a break test into the loop condition; -O0 loop exit with a break prints a second return.
-- **What it does:** Preserve secondary back-edges in single-entry natural loops as continues before CollapseStructure folds retry paths into nested loops. Keep the deepest latch structural; virtualize the others. After collapse, a goto to the first leaf of its innermost infinite loop becomes continue, as does a goto to a conditional loop's own test: a while-do's condition block (not a for, whose continue runs the iterate statement first) or a do-while's last leaf when it prints nothing but the test. Any other conditional loop resets this recovery scope. Head-tested loops, switch bodies, nested loop heads, and conditional retained latches are excluded. The value `auto` (the default) keeps all of `on` and lets the binary decide in functions the per-function detector p3_dataflow/kuna_unoptimized.rs calls unoptimized: gcc -O0 compiles a bare `continue;`, `break;` or `goto` that is the whole arm of an `if` into a block of its own (a `nop` the test branches to, then a jump or a fall into the target; in a `while` loop a jump-only block the test falls into), while a structured `if` branches straight to its join. p8_structure/kuna_o0jumps.rs labels the edges into each such statement at the first heritage pass, before simplification removes those blocks. The short-circuit fold then joins two tests into one condition when they go to a loop's step or test, or out of a loop, only if they reached the same statement (edges into a loop head fold as before); a recorded `break` into the function's one recorded return stays a `break` instead of being given its own return; after structuring a loop body's last `if (c) { S }` whose test reaches the loop's continue point only through recorded statements prints as `if (!c) continue; S`; and a goto to a `for` loop's step leaf that prints only the step becomes `continue`. If keeping the tests apart leaves more gotos than folding them, the function is structured as before. Optimized functions are untouched.
-- **When to flip:** Default `auto`. A single source loop with early continues decompiles as nested infinite retry loops, as in a server accept/fork loop; flip off to restore CollapseStructure's original loop-schema precedence. In unoptimized code the binary records which tests the source wrote as separate `continue;`/`break;` statements and `auto` keeps them apart: measured against `on` on the decbench corpus it makes 186 more O0 functions structurally exact and none fewer (+115 on one half of the projects, +71 on the other), changes no O2-noinline body, and adds no goto. A `goto` the source wrote does not keep tests apart. Set `on` to fold the tests by shape again in an unoptimized function.
+- **What it does:** Preserve secondary back-edges in single-entry natural loops as continues before CollapseStructure folds retry paths into nested loops. Keep the deepest latch structural; virtualize the others. After collapse, a goto to the first leaf of its innermost infinite loop becomes continue, as does a goto to a conditional loop's own test: a while-do's condition block (not a for, whose continue runs the iterate statement first) or a do-while's last leaf when it prints nothing but the test. Any other conditional loop resets this recovery scope. Head-tested loops, switch bodies, nested loop heads, and conditional retained latches are excluded. The value `auto` (the default) keeps all of `on` and lets the binary decide in functions the per-function detector p3_dataflow/kuna_unoptimized.rs calls unoptimized: gcc -O0 compiles a bare `continue;`, `break;` or `goto` that is the whole arm of an `if` into a block of its own (a `nop` the test branches to, then a jump or a fall into the target; in a `while` loop a jump-only block the test falls into), while a structured `if` branches straight to its join. p8_structure/kuna_o0jumps.rs labels the edges into each such statement at the first heritage pass, before simplification removes those blocks. The short-circuit fold then joins two tests into one condition when they go to a loop's step or test, or out of a loop, only if they reached the same statement, and so do two tests into a loop head (where a `while` loop's `continue;` goes once its test, laid out after the body, heads the loop); a recorded `break` into the function's one recorded return stays a `break` instead of being given its own return; after structuring a loop body's last `if (c) { S }` whose test reaches the loop's continue point only through recorded statements prints as `if (!c) continue; S`; and a goto to a `for` loop's step leaf that prints only the step becomes `continue`. If keeping the tests apart leaves gotos, the function is structured again with tests into a loop head folded, then with all tests folded, keeping the form with the fewest gotos. The value `autolatch` is `auto` with tests into a loop head folded as before. Optimized functions are untouched.
+- **When to flip:** Default `auto`. A single source loop with early continues decompiles as nested infinite retry loops, as in a server accept/fork loop; flip off to restore CollapseStructure's original loop-schema precedence. In unoptimized code the binary records which tests the source wrote as separate `continue;`/`break;` statements and `auto` keeps them apart: measured against `on` on the decbench corpus it makes 186 more O0 functions structurally exact and none fewer (+115 on one half of the projects, +71 on the other), changes no O2-noinline body, and adds no goto. A `goto` the source wrote does not keep tests apart. Keeping tests into a loop head apart as well (`auto` against `autolatch`) makes 35 more O0 corpus functions exact and none fewer. Set `autolatch` to fold tests into a loop head by shape, or `on` to fold all tests by shape again in an unoptimized function.
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · server-main-nested-retry-loops
 - **Example:** `option loopcontinue on`
 
@@ -2243,6 +2249,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-looptest
 - **Example:** `option looptest binary`
 
+### `testsink` -- off | on, default `on`
+
+- **Symptoms:** while( true ) loop ending in if (...) break; followed by assignments; loop variable incremented after the break; do-while loop printed as while( true ) with a break; i += 1 after if (n <= i + 1) break;.
+- **What it does:** Run the statements of a loop latch ahead of the exit test in front of them, so the loop prints as `do { B; S; } while (!C);` instead of `while( true ) { B; if (C) break; S; }`. An optimizing compiler often schedules a bottom-tested loop's exit test before the latch's own work (the next iteration's values, a reload of a global a call may have changed) or computes a variable's next value early and copies it into place on the back edge; the structurer then sees no bottom test. `kuna_testsink` runs after variable merging and moves every statement of such a latch block to the end of the test block, ahead of the branch, when the move is exact: each statement writes a register or temporary and does nothing else (no load, store, call or division by a non-constant; memory inputs only from global variables inside the image), no moved variable is read on the exit path before it is written again, and the test reads none of the moved variables except the very value a moved COPY stores, which it then reads from the copied variable (`if (n <= i + 1) break; i = i + 1;` becomes `i = i + 1; } while (i < n);`). A test that calls or stores keeps its latch when a moved statement reads memory, and an exit edge that leads back to the test (an inner loop's back edge) keeps it too. A loop whose header also exits, or whose header is the test and prints nothing else, is a top-tested `while` and is left alone, as are unoptimized functions. The emptied latch block is removed by the late do-nothing pass.
+- **When to flip:** Default on. Turn it off to print such loops as the binary schedules them: while( true ) with the exit test ahead of the latch statements.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-testsink
+- **Example:** `option testsink off`
+
 ## Analysis & loader passes
 
 Program-prep enablement: what is discovered, decoded, and named before any function is decompiled.
@@ -2803,11 +2817,11 @@ Part of the decompiler; not the control surface. Flip only to reproduce upstream
 - **Where / provenance:** P9/pointer-notation · ghidra-upstream · presentation-default · GH-558
 - **Example:** `option arraynotation off`
 
-### `truthycond` -- on | off | ptrchain, default `ptrchain`
+### `truthycond` -- on | off | ptrchain | valuechain, default `valuechain`
 
-- **Symptoms:** if (x != 0) where idiomatic C reads if (x); if (p == NULL) where if (!p) is wanted; explicit zero comparison in conditions unwanted; p != NULL && n where p && n is wanted; truthy condition rendering needs to match upstream ghidra for diffing.
-- **What it does:** Render a boolean-context zero comparison in truthy form (if (x) / if (!p)) vs the explicit comparison (if (x != 0) / if (p == NULL)); ptrchain keeps the comparison for a pointer variable that is an operand of && / ||.
-- **When to flip:** ptrchain by default: idiomatic C for if/while/for/ternary conditions and &&/||/! operands (DIV-36), except that a plain pointer variable (parameter or local) tested as an operand of && / || outside a loop's condition prints p != NULL / p == NULL, the spelling source code uses more often there. on makes every boolean-context test truthy (p && n); off reproduces upstream Ghidra's explicit comparisons for diffing. Float compares, enum-typed zeros, and equate-named zeros always keep the explicit form; value uses (v = (x != 0)) are never rewritten.
+- **Symptoms:** if (x != 0) where idiomatic C reads if (x); if (p == NULL) where if (!p) is wanted; explicit zero comparison in conditions unwanted; p != NULL && n where p && n is wanted; n != 0 && p where n && p is wanted; a size or count tested in a chain prints bare where the source compares it; truthy condition rendering needs to match upstream ghidra for diffing.
+- **What it does:** Render a boolean-context zero comparison in truthy form (if (x) / if (!p)) vs the explicit comparison (if (x != 0) / if (p == NULL)); ptrchain keeps the comparison for a pointer variable that is an operand of && / ||, and valuechain also for an integer variable that is not a flag.
+- **When to flip:** valuechain by default: idiomatic C for if/while/for/ternary conditions and &&/||/! operands (DIV-36), except that a plain variable (parameter or local) tested as an operand of && / || keeps its comparison where source code usually spells one: a pointer outside a loop's condition prints p != NULL / p == NULL, and an integer wider than a byte that is not a plain int (a size, count or value read from memory) prints n != 0 / n == 0, in a loop's condition too. A plain int, char or bool is the flag idiom and stays bare (bflag || dflag), as does a pointer in a loop's condition (while (p && *p)). ptrchain keeps only the pointer comparisons. on makes every boolean-context test truthy (p && n); off reproduces upstream Ghidra's explicit comparisons for diffing. Float compares, enum-typed zeros, and equate-named zeros always keep the explicit form; value uses (v = (x != 0)) are never rewritten.
 - **Where / provenance:** P9/condition-form · kuna · presentation-default · kuna-cnorm-fmt
 - **Example:** `option truthycond on`
 

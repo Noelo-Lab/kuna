@@ -374,7 +374,11 @@ impl PrintC {
             } else {
                 self.context.unset_mod(modifiers::FALSEBRANCH);
             }
-            self.mark_chain_operand(fd, t);
+            if chain {
+                self.mark_chain_operand(fd, t);
+            } else {
+                self.context.unset_mod(modifiers::CHAIN_OPERAND);
+            }
             if i > 0 {
                 let pol = ReversePolish { tok: &tokens::BOOLEAN_AND, visited: 1, paren: false, op: None, id: 0, id2: 0 };
                 self.emit_op(&pol);

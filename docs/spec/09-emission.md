@@ -476,30 +476,40 @@ context bit, so stacked boolean comparisons collapse fully. `option
 truthycond off` restores upstream Ghidra's explicit comparisons, exercised
 by `tests/stages/kuna-cnorm-truthycond.xml`.
 
-The default value, `ptrchain`, makes one exception to the truthy form. When the
-comparison is itself an operand of a printed `&&` or `||` and the value it
-tests prints as a plain pointer variable, the comparison stays: `p && n`
-prints as `(p != NULL) && (n)` and `!p || !n` as `(p == NULL) || (!n)`. Source
-code spells a pointer test that way inside an `if`, ternary or returned chain
-more often than not. Integers, flags, stand-alone conditions such as `if (p)`
-and the chain that is a loop's condition keep the truthy form, because there
-the bare `while (p && ...)` is the common spelling. A second mod bit,
-`CHAIN_OPERAND`, marks the operand of the chain. It is set on each clause of a
-condition block (`printc.rs (PrintC::emit_block_condition)`, through
-`kuna_truthycond.rs (PrintC::mark_chain_operand)`, which covers the `if`,
-ternary and returned forms that print a chain) and on the operands of a
-`&&`/`||` operator inside one expression. The `for`, `while` and `do` emitters
-set a third bit, `LOOP_CONDITION`, while they print the loop's condition, and
-under it no operand is marked. `op_push_ir` keeps the bit only through the comparison
-itself, the branch that carries it and a `!` that is absorbed into the
-comparison. A printed `!`, any other operator and a clause that prints
-statements first (the comma form `(v = f(), !v)`) clear it, so only the direct
-operand of `&&`/`||` qualifies. `kuna_truthycond.rs
-(PrintC::bare_pointer_variable)` accepts a value that prints as a variable
-name and nothing else: not an expression, a constant, a partial or field
-access, an address-of form or a global. Its declared type must be a pointer.
-`option truthycond on` restores the truthy form everywhere. This value is
-exercised by `tests/stages/kuna-ptrchain.xml`.
+The `ptrchain` and `valuechain` values make one exception to the truthy form.
+When the comparison is itself an operand of a printed `&&` or `||` and the value
+it tests prints as a plain variable, the comparison stays where source code
+usually spells one. Under `ptrchain` that is a pointer: `p && n` prints as
+`(p != NULL) && (n)` and `!p || !n` as `(p == NULL) || (!n)`. Source code spells
+a pointer test that way inside an `if`, ternary or returned chain more often
+than not, while the chain that is a loop's condition keeps the bare
+`while (p && *p)`. `valuechain`, the default, also keeps the comparison of an
+integer wider than a byte that is not a plain `int`, in any chain including a
+loop's condition: a size, a count or a value read from memory (`n != 0 && p`,
+`while (len != 0 && *s == c)`). A plain 4-byte signed `int`, a `char`, a
+`bool` (C's flag idiom, `if (bflag || dflag)`), a stand-alone condition such as
+`if (p)` and every other operand keep the truthy form. Only the spelling
+changes, so the printed program computes the same value either way.
+
+A second mod bit, `CHAIN_OPERAND`, marks the operand of the chain. It is set
+on each clause of a condition block (`printc.rs (PrintC::emit_block_condition)`,
+through `kuna_truthycond.rs (PrintC::mark_chain_operand)`, which covers the
+`if`, ternary, returned and loop forms that print a chain) and on the operands
+of a `&&`/`||` operator inside one expression. The `for`, `while` and `do`
+emitters and `loopexitcond`'s folded exit tests set a third bit,
+`LOOP_CONDITION`, while they print the loop's condition. `op_push_ir` keeps
+`CHAIN_OPERAND` only through the comparison itself, the branch that carries it
+and a `!` that is absorbed into the comparison. A printed `!`, any other
+operator and a clause that prints statements first (the comma form
+`(v = f(), !v)`) clear it, so only the direct operand of `&&`/`||` qualifies.
+`kuna_truthycond.rs (PrintC::chain_keeps_comparison)` decides from the value's
+class (`kuna_truthycond.rs (PrintC::bare_variable_kind)`), which accepts a
+value that prints as a variable name and nothing else: not an expression, a
+constant, a partial or field access, an address-of form or a global. Its
+declared type must be a pointer or an integer, never a boolean, float or enum,
+and the printed and symbol types must agree on which. `option truthycond on`
+restores the truthy form everywhere. The values are exercised by
+`tests/stages/kuna-ptrchain.xml` and `tests/stages/kuna-valuechain.xml`.
 
 **Range tests (P9/`condition-form`, `option rangetest`).** An optimizing
 compiler folds the two comparisons `A <= x && x <= C` into one unsigned
