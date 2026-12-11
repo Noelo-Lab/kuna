@@ -51,6 +51,16 @@ keeps its bare return and `if (c) return a; return b;` returns each
 parameter. Under `option returndup on` both guard clauses print wrapped by the
 size rule and the two parameter returns merge into one variable.
 
+`kuna-exitjoin.xml` checks option `exitjoin` (default `on`) on gcc -O2
+x86-64. `emit` is `while (n--) { ... }` after an optional `strlen`-like call:
+its guard and both latch tests reach one epilogue, which prints as
+`while (a0 != v1)` with no guard. `walk` returns from its null test before the
+prologue and through the epilogue at the loop's exit; the two returns join and
+the loop prints as `while (a0)`. `drain`'s retry exit returns through a copy
+gcc made of the epilogue; joined, the loop is a `for` over the count. Under
+`option exitjoin keep` only `emit` changes, and under `off` the guards return
+and the loops print as `while( true )` and `do`.
+
 `kuna-gotoreduce-auto.xml` checks option `gotoreduce` (default `auto`) on gcc
 -O0 x86-64: a `goto out;` from inside a loop that skips `r = 0;` stays a goto
 into its `out:` label, a `break` out of a `for (;;)` whose last statement is

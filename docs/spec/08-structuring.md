@@ -2602,6 +2602,82 @@ default and with the option on, and
 -O0/-O2 and clang -O0 builds beside the source and checks each function
 returns and calls what the source does.
 
+### exitjoin — one return for a loop's exits
+
+A loop whose exits all reach one `return` structures as a loop with a
+condition or a `break`, followed by the return. When an exit reaches a return
+block of its own, the structurer folds that block into the loop as
+`if (c) return;`: the loop has no exit left, prints as `while( true )`, and a
+rotated loop's guard skip path no longer meets the loop's exit, so `looptest`
+cannot drop the guard. gcc -O2 gives `while (len--) { ... }` one epilogue
+that the guard `if (len == 0)` and both copies of the latch test reach, and
+`returndup` splits it into three; gcc also emits a `ret` of its own for a null
+test it makes before the prologue, and copies a small epilogue per path.
+
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_exitjoin.rs` (option
+`exitjoin`, default `on`) takes the loops whose exits all end the function:
+the strongly connected components of the block graph (`Loops::new`, Tarjan's
+walk from the entry) with a cycle and no edge to a block that has a
+successor. An edge into a return block belongs to such a loop when it leaves
+the loop or comes from one of its guards (`Loops::edge_loop`). A guard
+repeats a rotated loop's test: it is a two-way block on no cycle whose other
+arm runs into the loop through at most four blocks of one entry and one exit
+that neither call nor store, at a block that does not itself return what the
+guard returns (`Loops::guarded_loop`). A test in front of a call or a store is
+the source's own `if (!p) return;`, and a loop that tests at its head the way
+its guard does has no rotated test for the guard to repeat; taking either for
+a guard turns the early return into an `if` around the rest of the function. An edge out of a loop with any other exit is left
+alone: the return block would compete with that exit for the loop's follow,
+and the other exit would print as a `goto`.
+
+`keep` (and `on`) changes what the return duplicators split. For a shared
+return block, `kept_preds` takes the edges of one loop, partitions them by
+the value each returns (the edge's input of the return block's MULTIEQUAL, or
+the one value the RETURN reads) and keeps the largest set that holds a loop
+exit, when it has two or more edges. `Funcdata::returndup_apply` (`returndup`,
+`retshape`) and `Funcdata::const_return_peel` (`earlyreturn`, `switchreturn`)
+split every other edge and leave the kept ones on the original block, so the
+loop's exits and its guard still meet there. The duplicators only decline a
+split, so the program is unchanged.
+
+`on` also runs `ActionExitJoin`, once per function in the `returnsplit` group
+before `ActionReturnSplit`, after the main loop has simplified the return
+blocks. It joins two return blocks one loop's exits or guards reach when each
+holds a RETURN with no halt type after nothing but COPYs, both RETURNs read the
+same values (one varnode, or equal constants), each COPY writes storage no
+other COPY of its block writes and is read by no op, the two blocks write the
+same storage, and no block is a predecessor of both. The second block's
+in-edges move to the first (`BlockGraph::switch_edge`), and for each COPY
+whose input differs between the two blocks (heritage's `glob = glob` return
+copies of a global the paths last wrote differently, two versions of one
+storage) a MULTIEQUAL at the head of the kept block merges the inputs, the
+moved edges' slots taking the dropped block's input, and the COPY reads it.
+A volatile location is never merged this way: the printed C can show the
+merged COPY as a store of the value the global already holds, which only a
+volatile (memory-mapped) location could observe.
+The dropped block is then unreachable and `remove_unreachable_blocks` deletes
+it. Each path runs the same COPYs and returns the same values as before: a
+value the RETURN reads is one varnode whose definition dominated every
+predecessor of the block that read it, and a merged COPY input is, on each
+edge, the varnode that path copied before. Blocks the `returndup auto` record
+placed (`kuna_o0returns::recorded`) are skipped by both halves. A function
+whose blocks were joined carries the header slug `exit-joined`.
+
+`tests/stages/kuna-exitjoin.xml` pins gcc -O2 x86-64 `emit` (one epilogue
+for a guard and two latch tests), `walk` (a null test that returns before the
+prologue, joined with a MULTIEQUAL for a global's return copy) and `drain`
+(an epilogue gcc copied for a retry exit) under the default, `keep` and `off`.
+`kuna-cli/tests/exitjoin_round_trip.rs` compiles the printed C of the same
+three functions under each value with gcc and clang at -O0 and -O2 and checks
+the calls and state they leave against the source. On the decbench corpus,
+against the build before the option, the default makes 15 functions
+GED-perfect and loses 6;
+171 functions move closer and 116 further, a summed GED change of -184.
+The losses are early returns: a source `if (!p) return 0;` in front of a loop
+whose guard shares its return block can print as `if (p) { ... }` around the
+loop instead. Three phi joins print a redundant `glob = v` after the loop,
+storing the value the global already holds.
+
 ### returndup auto — the returns an unoptimized function was written with
 
 `returndup`, `earlyreturn`, `rettriangle` and `tailform` choose where returns go

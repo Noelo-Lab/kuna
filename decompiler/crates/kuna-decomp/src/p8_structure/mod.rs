@@ -34,6 +34,7 @@ pub mod kuna_o0returns;
 pub mod kuna_o0select;
 pub mod kuna_orchain;
 pub mod kuna_rettriangle;
+pub mod kuna_exitjoin;
 pub mod kuna_outline;
 pub mod kuna_earlyreturn;
 pub mod kuna_fatalchain;

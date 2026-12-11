@@ -359,6 +359,10 @@ Three tiers:
 | if (!c) return 0; f(); return 0; where the source has if (c) f(); return 0; | [`rettriangle`](#rettriangle----on--off-default-off) |
 | a duplicated constant return right after a one-statement body | [`rettriangle`](#rettriangle----on--off-default-off) |
 | // return-dupe on a function whose only split is a short if before its return | [`rettriangle`](#rettriangle----on--off-default-off) |
+| while( true ) loop that ends in if (c) return; where the source loop has a condition | [`exitjoin`](#exitjoin----off--keep--on-default-on) |
+| if (!n) return; in front of a while( true ) loop that returns on the same test | [`exitjoin`](#exitjoin----off--keep--on-default-on) |
+| a loop's break printed as return when the code after the loop is only the return | [`exitjoin`](#exitjoin----off--keep--on-default-on) |
+| // return-dupe on a function whose loop prints as while( true ) | [`exitjoin`](#exitjoin----off--keep--on-default-on) |
 | if (a) return K; v = x->n + b; if (32 < v) return K; where the source tests both limits in one guard | [`guardfold`](#guardfold----on--off-default-on) |
 | two guards with the same return separated by a load and an add | [`guardfold`](#guardfold----on--off-default-on) |
 | a limit check split from the guard before it by the statements computing its operand | [`guardfold`](#guardfold----on--off-default-on) |
@@ -1766,6 +1770,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Turn ON when a short `if` before a constant return comes out as an early return plus a duplicated return, `if (!c) return 0; f(); return 0;`, where IDA prints `if (c) f(); return 0;`. The `aggressive` preset (what `--mode auto` picks under 500 KiB) already turns it on. Leave it off to keep `returndup`'s guard-clause form for every shared constant return.
 - **Where / provenance:** P8/goto-quality · ida · structure-recovery · kuna-rettriangle
 - **Example:** `option rettriangle on`
+
+### `exitjoin` -- off | keep | on, default `on`
+
+- **Symptoms:** while( true ) loop that ends in if (c) return; where the source loop has a condition; if (!n) return; in front of a while( true ) loop that returns on the same test; a loop's break printed as return when the code after the loop is only the return; // return-dupe on a function whose loop prints as while( true ).
+- **What it does:** Give a loop whose exits all end the function one return block for them, so the loop keeps an exit of its own and prints with its condition or a `break`. When an exit reaches a return block of its own -- one gcc emitted itself (it copies a small epilogue per path at -O2, and returns from a null test before the prologue) or one `returndup`, `earlyreturn`, `switchreturn` or the `returndup auto` return shapes split off -- the structurer folds that private return into the loop as `if (c) return;`, the loop prints as `while( true )`, and a rotated loop's guard no longer meets its exit, so `looptest` cannot drop it. A loop here is a strongly connected component of the block graph whose every out-edge reaches a block with no successor; its guards are the two-way blocks outside every loop whose other arm runs into it, through blocks of one entry and one exit that neither call nor store, at a block that does not itself return what the guard returns; a test in front of a call or a store is the source's own early return. `keep` leaves the in-edges of a shared return block that leave one such loop or enter its guard, at least two of them returning the same value, on that block when the return duplicators split it (p8_structure/kuna_exitjoin.rs `kept_preds`). `on` also joins, once per function before the return duplicators run, the return blocks one loop's exits and guards reach when they hold the same RETURN over the same values, after only COPYs into the same storage, and share no predecessor: the edges of one move to the other, and a COPY whose input differs (heritage's `glob = glob` copies of a global the paths last wrote differently) reads a MULTIEQUAL of the two inputs. Every path still returns the same values with the same effects. Recorded unoptimized returns (`returndup auto`) are left alone. `off` splits as before.
+- **When to flip:** On by default. Turn it off when a loop's `return` statements are the source's own and the joined form prints a `break` or a loop condition the source did not write; `keep` stops the return duplicators from splitting a loop's exits apart but joins nothing gcc emitted twice.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-exitjoin
+- **Example:** `option exitjoin keep`
 
 ### `guardfold` -- on | off, default `on`
 
