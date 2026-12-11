@@ -2427,6 +2427,7 @@ mod tests {
         // and kuna-tailmerge / the copies of a tail call made per path are one call (option tailmerge)
         // and kuna-mipsimportdecl / a linked MIPS call site identifies its import's declaration
         // and kuna-loopexitcond / the exit tests that open a loop print as its condition (option loopexitcond)
+        // and kuna-loopexittail / the exit tests that end an unoptimized do loop print as its condition (option loopexitcond tail)
         // and kuna-nullelse / a null default set before a test prints as its else arm (option nullelse)
         // and the N64 and N32 Octeon exception PC regressions
         // and kuna-guardfold / a computed limit test joins the identical-return guard before it (option guardfold)
@@ -2463,7 +2464,7 @@ mod tests {
         // and kuna-switchcount / a `cmp $4; jae` jump table is read as four cases
         // and kuna-regionite-falseclause / a false-edge if-then prints one guard with option regionfalseclause off and on
         // and kuna-gscookie / the x86 /GS cookie check takes only the cookie
-        assert_eq!(count, 1093, "corpus file count drifted");
+        assert_eq!(count, 1094, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

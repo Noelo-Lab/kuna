@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6941,
-    6941
+    6951,
+    6951
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2274,6 +2274,16 @@
     "data:LOOPEXITCOND #7: a test reading a variable beside the call keeps its if-break under both values",
     "data:LOOPEXITCOND #8: a comma condition keeps its form under both values",
     "data:LOOPEXITCOND #9: while( true ) prints only where nothing folds by default, everywhere it did under off",
+    "data:LOOPEXITTAIL #10: on keeps every tail test in the body",
+    "data:LOOPEXITTAIL #1: the head call's exit test joins the bottom test by default",
+    "data:LOOPEXITTAIL #2: a statement before the exit test stays in the body",
+    "data:LOOPEXITTAIL #3: a break before a bottom test that calls folds",
+    "data:LOOPEXITTAIL #4: only the exit test after a statement folds",
+    "data:LOOPEXITTAIL #5: the earlier exit test stays in the body under both values",
+    "data:LOOPEXITTAIL #6: a test of two conditions stays in the body",
+    "data:LOOPEXITTAIL #7: a continue to the bottom test keeps the exit test",
+    "data:LOOPEXITTAIL #8: optimized code keeps its break by default, alltail folds it",
+    "data:LOOPEXITTAIL #9: alltail folds the optimized loop",
     "data:LOOPTEST #10: walk keeps its guard and do-while under binary",
     "data:LOOPTEST #11: skip's test reads a body value, so it stays a do-while",
     "data:LOOPTEST #12: no guarded loop prints a second return",

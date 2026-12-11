@@ -705,7 +705,8 @@ prints as the first statement of the body: `while( true ) { c = f(x); if (c
 == -1) break; if (g(c)) break; body }`. Likewise `while (a && b);` is a test of
 `a` that leaves the loop and a bottom test of `b`, which structures as
 `do { if (!a) break; } while (b);`. Under `option loopexitcond`, whose
-default is `on`, `printc.rs (PrintC::emit_block_while_do_c)` and
+values `on`, `tail` (the default) and `alltail` all do this,
+`printc.rs (PrintC::emit_block_while_do_c)` and
 `printc.rs (PrintC::emit_block_do_while_c)` print such loops through
 `kuna_loopexitcond.rs (PrintC::emit_exit_fold_loop)` as `while ((c = f(x)) !=
 -1 && !g(c)) { body }` and `while (a && b) {}`; `off` prints them as
@@ -732,6 +733,35 @@ evaluates the whole condition, as it ran the head. `kuna_loopexitcond.rs
 (PrintC::do_while_exit_fold)` takes a `BlockDoWhile` whose body is exactly
 such an `if (t) break;` followed by the latch leaf, which prints only its
 test. A loop the `looptest` plan turns keeps that form.
+
+`tail` also folds the exit tests that end a `do` loop's body, in a function
+the unoptimized-code verdict (`kuna_unoptimized.rs (is_unoptimized)`) calls
+unoptimized; `alltail` folds them in every function. gcc -O0 lays
+`do { c = f(); } while (c != '\n' && c != -1);` out as the body, a test that
+leaves the loop and the bottom test, the same blocks as
+`do { c = f(); if (c == 10) break; } while (c != -1);`, and the structurer
+prints the second. `kuna_loopexitcond.rs (PrintC::do_while_tail_fold)` walks
+the `BlockDoWhile` body back from its latch leaf, which must print only its
+test. It opens nested lists, and an `if (t) break;` whose condition component
+is a list (the statements before the test sit in the `if`'s condition), and
+takes each trailing `if (t) break;` (`kuna_loopexitcond.rs (PrintC::break_if)`)
+whose test leaf ends in its test and is no `goto` target
+(`kuna_loopexitcond.rs (PrintC::exit_leaf)`). Only the first test taken (the
+topmost) may print statements before its test; the walk stops there. Every
+test after the first, the latch included, must be a basic block whose only
+predecessor is the block of the test before it, so no `continue` (which in a
+`do` loop goes to the latch) and no `goto` enters the condition between two
+of its tests. `kuna_loopexitcond.rs (PrintC::emit_tail_fold_loop)` then
+prints `do { body; head statements } while (!t1 && ... && b);`, or
+`while (!t1 && b) {}` through `emit_exit_fold_loop` when the body is only the
+tests. The program does the same thing: the statements run in the same
+order, then `&&` evaluates `!t1`, each later test and `b` left to right,
+stopping at the first exit, exactly as the chain of `if (t) break;` and the
+bottom test did, and nothing else could reach the later tests. A test whose
+condition is itself an `&&`/`||` of two blocks is not a leaf and stays in the
+body. An optimizing compiler leaves the same blocks from a rotated
+`while (b) { S; if (t) break; }`, and the decbench corpus measured the fold
+there as a loss, hence the verdict gate.
 
 The tests print as `chainassoc` clauses under `COMMA_SEPARATE` and
 `LOOP_CONDITION` (`kuna_loopexitcond.rs (PrintC::emit_exit_tests)`). An exit

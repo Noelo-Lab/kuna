@@ -626,7 +626,7 @@ fn option_values_live_value_present_for_78() {
                             // over a printer enum; its live value is
                             // `PrintCOptions::chain_assoc`.
                             | "chainassoc"
-                            // (kuna) `loopexitcond` takes a MODE (`off|on`)
+                            // (kuna) `loopexitcond` takes a MODE (`off|on|tail|alltail`)
                             // over a printer enum; its live value is
                             // `PrintCOptions::loop_exit_cond`.
                             | "loopexitcond"
