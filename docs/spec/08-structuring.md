@@ -2110,9 +2110,34 @@ from each high's declaration (the `signedness` rounding included) or, for an
 expression, its own type; a constant bound must lie in `[0, 2^31)`. The
 printer then spells that one comparison op with the ordering token (`<`, `>`,
 or `>=`/`<=` for an `==` exit test, which its negation turns into the loop
-test) while it prints the top test. `wrapend`-style bounds such as
-`a + (n - 1) + 1` in 32 bits are far past `a` at `n == 0`, so their entry test
-is not the guard's and the loop stays a do-while.
+test) while it prints the top test. The bound may also be `&x_entry[m * c]` over `e`-byte elements with
+`c * e` a multiple of `s`, or `&x_entry[m]` with `e` a multiple of `s` (C
+pointer arithmetic again), and in the entry test a signed `0 < c * m` with
+`c >= 1` and `m` extended from a narrower value is `0 < m` (the product cannot
+wrap), while a zero-extended value against a constant it fits orders as
+unsigned at its own width (`0 < (ulong)n` is `n != 0`): `if (n > 0) { end =
+&p[n * 3L]; do … p += 3; while (p != end); }` prints `while (p < end)`.
+
+*A wrapped end index.* gcc computes the end of a counted pointer walk as
+`&p[(ulong)(n - 1) + 1]`: the count less one, widened, plus one. That index
+is the count only when `n` is positive, so the plain entry test (`0 < (ulong)(n
+- 1) + 1`, true for every `n`) never equals the guard. When the index is the
+PTRADD index of the printed bound and every op from the PTRADD down to `n`
+(the add, the zero extension, casts, the subtract) is implied, the plan reads
+the index as `n` extended the way its printed type extends it (zero extension
+for an unsigned `n`, sign extension for a signed one) and builds the entry test
+from that. Only when that entry test equals the guard (`n != 0` for an unsigned
+`n`, `n > 0` for a signed one), so the guard is dropped, does the index print
+as `n` (`while (p < &a[n])`); a wrapped end never turns a loop on a dominating
+condition alone. The two indices agree whenever the guard holds: for `n >= 1`
+(signed) or `n != 0` (unsigned) `n - 1` does not wrap at its width and the
+widened `n - 1 + 1` is `n`. Where it fails the guard is dropped only if, as
+for any dropped guard, the top test fails at once (`&a[n] <= a`), the skip
+path's own result. The bound may also be a variable set once outside the loop
+(`end = &a[(ulong)(n - 1) + 1]`) whose only read is the latch compare; the
+index then prints as `n` in that statement (`end = &a[n]`). Its value differs
+only when the guard fails, and then the guarded loop never reads it, while
+with the guard dropped the top test reads `&a[n]` and fails at once as before.
 
 *The guard.* Walking back from the header's entry edge over straight-line
 blocks reaches the guard, a block ending in a `CBRANCH` with one edge toward
@@ -2757,7 +2782,11 @@ belongs to that plan: the pass computes the plan on the tree it is editing
 (`kuna_tailform.rs (claimed_guards)`) and does not merge, wrap or guard such an
 `if` or give it the no-return form, nor move a tail or body that holds one, so
 `while (p) { ... }` is not turned back into
-`if (!p) return; do { ... } while (p);`. With
+`if (!p) return; do { ... } while (p);`. The one exception is the guard clause
+for a tail wrapped in `if (c) { S }`: when `S` holds a claimed guard the pass
+may still print `if (!c) return; S`, because the claimed `if` keeps its own
+block and the plan is computed again on the edited tree (the printer's plan
+decides, so a guard the new tree no longer lets go stays printed). With
 `option looptest binary` there is no plan and the pass decides those tails too.
 
 No edit moves a tail, body or arm that holds a truncated flow
