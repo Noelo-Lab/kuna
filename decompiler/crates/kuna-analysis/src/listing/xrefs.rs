@@ -1292,7 +1292,7 @@ fn descend(
                 }
                 None if gapwalk && !gapwalk_done => {
                     gapwalk_done = true;
-                    let found = gap_entries(
+                    let mut found = gap_entries(
                         arch,
                         translate,
                         &code_space,
@@ -1303,6 +1303,9 @@ fn descend(
                         frame_partition.as_ref(),
                         Some(&crate::aif::kuna_aifbracket::BracketEvidence::from_view(view, exec, ptr_width)),
                     );
+                    if let Some(file) = view.object() {
+                        crate::entry::drop_inside_sized_bodies(file, &mut found);
+                    }
                     pending_focus.extend(found.into_iter().rev());
                     continue;
                 }
