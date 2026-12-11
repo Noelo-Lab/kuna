@@ -652,12 +652,12 @@ fn final_return(data: &Funcdata, last: BlockId, void: bool) -> Final {
     Final::Open
 }
 
-fn is_leaf(data: &Funcdata, b: BlockId) -> bool {
+pub(crate) fn is_leaf(data: &Funcdata, b: BlockId) -> bool {
     data.sblocks_ref().block(b).get_type() == BlockType::Copy && data.sblocks_ref().block(b).get_copy().is_some()
 }
 
 /// The value of the `RETURN` ending leaf `b`, if it ends in one.
-fn leaf_return(data: &Funcdata, b: BlockId) -> Option<RetKey> {
+pub(crate) fn leaf_return(data: &Funcdata, b: BlockId) -> Option<RetKey> {
     let bb = data.sblocks_ref().block(b).get_copy()?;
     let tail = data.bb_op_tail(bb)?;
     let op = data.obank().get(tail)?;
@@ -741,7 +741,7 @@ fn elidable_return(data: &Funcdata, b: BlockId, key: RetKey, alone: bool) -> boo
 
 /// Whether `b` contains a `RETURN` other than the tail of `b` itself when
 /// `skip_own_tail`.
-fn has_return(data: &Funcdata, b: BlockId, skip_own_tail: bool) -> bool {
+pub(crate) fn has_return(data: &Funcdata, b: BlockId, skip_own_tail: bool) -> bool {
     let g = data.sblocks_ref();
     let blk = g.block(b);
     if let Some(bb) = blk.get_copy() {
@@ -756,7 +756,7 @@ fn has_return(data: &Funcdata, b: BlockId, skip_own_tail: bool) -> bool {
 /// Whether `b` holds a `RETURN` that marks flow kuna could not follow, where
 /// the function does not really end: a decode failure, a `halt`, or a no-return
 /// halt with no call before it (flow cut at the next function's entry).
-fn truncated(data: &Funcdata, b: BlockId) -> bool {
+pub(crate) fn truncated(data: &Funcdata, b: BlockId) -> bool {
     use crate::op::pcodeop_flags as f;
     let blk = data.sblocks_ref().block(b);
     let Some(bb) = blk.get_copy() else {
@@ -940,13 +940,13 @@ pub(crate) fn negate(data: &mut Funcdata, c: BlockId, top: bool) {
     }
 }
 
-fn new_leaf(data: &mut Funcdata, bb: BlockId, flags: uint4) -> BlockId {
+pub(crate) fn new_leaf(data: &mut Funcdata, bb: BlockId, flags: uint4) -> BlockId {
     let mut leaf = FlowBlock::new_kind(BlockKind::Copy { copy: Some(bb) });
     leaf.set_flag(flags);
     data.sblocks_mut().arena.insert(leaf)
 }
 
-fn new_list(data: &mut Funcdata, items: Vec<BlockId>) -> BlockId {
+pub(crate) fn new_list(data: &mut Funcdata, items: Vec<BlockId>) -> BlockId {
     if items.len() == 1 {
         return items[0];
     }

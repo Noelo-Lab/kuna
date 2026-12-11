@@ -59,11 +59,14 @@ pub struct RetShapePolicy {
     /// (`errtail`) Split a cross-jumped error tail per guard
     /// ([`crate::p8_structure::kuna_errtail`]).
     pub err_tail: bool,
+    /// (`armtail`) Wrap the statements after a nested block's last constant
+    /// guard ([`crate::p8_structure::kuna_armtail`]).
+    pub arm_tail: bool,
 }
 
 impl RetShapePolicy {
     pub fn off() -> Self {
-        RetShapePolicy { on: false, loop_test: LoopTestMode::Binary, guard_fold: false, err_tail: false }
+        RetShapePolicy { on: false, loop_test: LoopTestMode::Binary, guard_fold: false, err_tail: false, arm_tail: false }
     }
 }
 
@@ -163,7 +166,7 @@ fn quiet(data: &Funcdata, c: BlockId) -> bool {
 /// The statement lists that no enclosing list flattens: the function's top
 /// list and every `Ls`/`Graph` whose parent is not one, outside condition
 /// positions.
-fn containers(data: &Funcdata) -> Vec<BlockId> {
+pub(crate) fn containers(data: &Funcdata) -> Vec<BlockId> {
     let mut out = Vec::new();
     let Some(top) = tf::top_container(data) else { return out };
     let g = data.sblocks_ref();

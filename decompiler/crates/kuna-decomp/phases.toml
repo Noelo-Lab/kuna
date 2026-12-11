@@ -3660,6 +3660,25 @@ tier = "transform"
 symptoms = "if (ok) return v; fatal(); where the source has if (!ok) fatal(); return v;|if (!c) return; f(); where the source has if (c) f();|if (!c) return 0; f(); g(); return 0; where the source has if (c) { f(); g(); } return 0;|a long body nested in if (c) { ... } at the end of a function whose source returns early|if (c) { f(); return 0; } return 0; with the return written twice"
 
 [[settable]]
+option = "armtail"
+values = "on|off"
+default = "on"
+destructive = false
+phase = "P8"
+subphase = "goto-quality"
+strength = "HARD"
+rewind = "P8"
+issue = "kuna-armtail"
+summary = "In an optimized function, print a nested block that ends `if (c) return K; S; return K;`, with `K` the same constant on both returns, as `if (!c) { S } return K;`. gcc gives the path through `S` an epilogue of its own (tail duplication) while the path that skips `S` jumps to a shared one, so structuring recovers a guard; `tailform` chooses between the two forms for the function's top-level statements, and this option makes the choice in a block nested in a statement (an `if` arm, a loop body), where sources write `if (!dirty) { if (verbose) puts(..); return 1; }`. After the tree is final, `p8_structure/kuna_armtail.rs` takes each statement list but the function's top one, finds its last guard (a one-arm `if` whose arm prints only `return K;`), and when the list ends in `return K;` (alone, or after the statements of its basic block) and the statements between hold no return, `goto`, `break`, `continue`, label or guard the `looptest` plan drops, negates the guard's condition in place and moves the statements into its arm: every path returns `K`, and the statements run exactly when the condition fails, so it is the same program. A void or variable return keeps the guard (sources write `if (c) return;` in void functions). Inert with `returndup record`, `on` or `off`, and in functions `kuna_unoptimized` calls unoptimized (an unoptimizing compiler compiles each source return on its own). Measured on the decbench corpus (770 binaries at O0, O2 and O2-noinline) against `armtail off` it changes 302 functions, 25 to a structurally exact match and none off it; 199 move closer to the source's control flow and 103 further (summed GED -152 at O2-noinline, -39 at O2, -20 at O0 in firmware functions the detector does not flag). The ones that move away print the source's form at the rewritten block, but other exits of the function were merged, so one fewer return leaves the whole graph further from the source's."
+use_when = "On by default. Turn it off when an optimized function's source returns early from a nested block (`if (m == 3) return -1; note(..); return -1;`) and the guard reads closer to it than the wrapped statements."
+example = "option armtail off"
+source_decompiler = "kuna"
+inspiration = "decbench:O2-base-passwd-update-passwd-commit_files (`if (!flag_dirty) { if (opt_verbose) printf(..); return 1; }`)"
+change_kind = "structure-recovery"
+tier = "transform"
+symptoms = "if (!c) return K; S; return K; inside an if arm where the source wraps S in if (c)|a nested block prints a guard and a second return of the same constant|two identical return statements at the end of an if body"
+
+[[settable]]
 option = "earlyreturn"
 values = "on|off"
 default = "on"
