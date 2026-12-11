@@ -1,0 +1,63 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `errtail`, the default: in an optimized function, the error tail
+    (`free(p); return 0;`) gcc shared between a chain of guard clauses is
+    split back into one copy per guard, so the guards print one after another
+    instead of as a staircase of nested ifs.
+
+    Stage / sub-stage: P8 "goto-quality", a node split in the returnsplit
+    group before the final structuring (ActionErrTail, after returndup).  The
+    P0 assertion `option errtail off` keeps the shared tail.
+
+    The image is decompiler/crates/kuna-analysis/tests/fixtures/
+    errtail_gcc_O2_x86_64, loaded whole.  `commit` is a chain of
+    `if (!step(p, k)) { free(p); return 0; }` guards; `report` shares
+    `fputs` between the two arms of an if/else (the join stays shared);
+    `both` is one `||` guard (its two tests keep one tail).
+
+    Pass 1 runs with the default: commit's guards, report and both as
+    structured.  Pass 2 (`option errtail off`) prints commit's nested ifs.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/errtail_gcc_O2_x86_64</com>
+  <com>read symbols</com>
+  <com>load function commit</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function report</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function both</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option errtail off</com>
+  <com>load function commit</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="errtail #1: default, the second guard prints as a guard clause" min="1" max="1">^  if \(!step\(ptr,2\)\) \{$
+^    free\(ptr\);$
+^    return 0;$
+^  \}$
+^  free\(ptr\);$
+^  if \(a2\) \{$</stringmatch>
+<stringmatch name="errtail #2: default, the guards inside the if keep their own tails" min="1" max="1">^    if \(!step\(ptr_2,4\)\) \{$
+^      free\(ptr_2\);$
+^      return 0;$
+^    \}$</stringmatch>
+<stringmatch name="errtail #3: default, two tests in a row stay one condition" min="2" max="2">^  if \(\(step\(ptr(_3)?,(5|9)\)\) &amp;&amp; \(step\(ptr(_3)?,(6|10)\)\)\) \{$</stringmatch>
+<stringmatch name="errtail #4: the if/else join keeps its one fputs" min="1" max="1">^  fputs\(a2,a0\); // tail-call$</stringmatch>
+<stringmatch name="errtail #5: off, the staircase of nested ifs" min="1" max="1">^  if \(step\(ptr,2\)\) \{$
+^    free\(ptr\);$
+^    if \(a2\) \{$</stringmatch>
+<stringmatch name="errtail #6: off, one shared tail after the nested ifs" min="1" max="1">^    \}$
+^  \}$
+^  free\(ptr\);$
+^  return 0;$
+^\}$</stringmatch>
+</decompilertest>

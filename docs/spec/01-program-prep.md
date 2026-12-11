@@ -838,6 +838,31 @@ info, and it is what makes `fprintf(stderr, ...)` read as an error path instead
 of `fprintf(dat_61a0, ...)` on a stripped binary (GH-184). The stream is
 collected at `load file` but committed at `read symbols` (DIV-26/DIV-76).
 
+A data name is demangled before it is sanitized, as a function name is
+(`decompiler/crates/kuna-analysis/src/analyzers/demangle/mod.rs (demangle_data_name)`),
+so the C++ object `_ZN2ns7counterE` reads `ns::counter` and a Rust static, legacy or
+v0, reads by its path (`startup::allocator::ALLOCATOR`, not
+`_ZN6vexide7startup9allocator9ALLOCATOR17h…E`). The name-only form spells an
+Itanium special name as a phrase (`typeinfo for ns::Foo`) or as `{vtable}` for every
+class, so the object is labelled after its entity the way the Itanium RTTI pass
+labels a class's tables, template arguments included (`ns::Foo_vtable`,
+`ns::Foo_VTT`, `ns::Foo_typeinfo`, `ns::Foo_typeinfo_name`, `Box_int_vtable` for
+`Box<int>`), and an object's helpers after the object
+(`get_static::guarded_guard_variable`, `f::x_reference_temporary_0`). A name the
+reduced form cannot tell apart keeps its symbol-table spelling: a construction
+vtable, an MSVC string literal (`??_C@…` demangles to `string`), the vftable of a
+secondary base or a vbtable, two objects that reduce to one name (the static
+locals `_ZZ4pickiE1n` and `_ZZ4pickiE1n_0` both read `pick::n`), and an object
+named like a function at another address (`int f(int)`'s static `n` beside the
+member function `f::n`). A clone suffix the demangler drops stays on the name
+(`counter.lto_priv.0`, a Rust static's `MAIN.0`). The Rust demangler reads the
+symbol in front of that suffix, so a closure's legacy static
+(`…$u7b$$u7b$closure$u7d$$u7d$1Z17h…E.0`) is demangled rather than read as an
+Itanium name with its `$u7b$` escapes. The symbol-table spelling stays a lookup name, so
+`xrefs --to _ZN2ns7counterE` and `kuna read _ZN2ns7counterE` still resolve, and the
+listings that name data (`xrefs --from`, the project's data tail, the browser's data
+view) list a namespaced object under its full path.
+
 A PE image has no sized data symbols, but its export directory names data too:
 `msvcrt.dll` exports `_iob`, `_environ` and `__argc`, and a COM DLL exports its
 `IID_*` constants. Each named export whose address lies outside every code
@@ -865,8 +890,8 @@ inside a code section.
 
 Mach-O data symbols then join the `datasyms` stream themselves
 (`macho_stubs.rs (data_symbols)`): every named `N_SECT` symbol inside a non-code
-section, local ones included, plus the header symbol, demangled as the function
-stream's names are. An `nlist` records no size, so each extends to the next
+section, local ones included, plus the header symbol, demangled as the ELF data
+names above are. An `nlist` records no size, so each extends to the next
 symbol of its section or the section's end, the way `lldb` sizes Mach-O symbols,
 **capped at 8 bytes** (`MAX_DATA_EXTENT`, one 64-bit scalar or pointer). The
 extent is what lets the covering-symbol query find the name at the access width,
@@ -2202,6 +2227,10 @@ funcsym stream:
   and match the *decoded* GOT target against the map — self-correcting, since PLT0
   and IRELATIVE/IFUNC stubs jump to non-symbol-bearing slots and fall out
   automatically. `.plt.sec`/`.plt.got` outrank `.plt` so the CET call target wins.
+  An AArch64 entry that opens with `bti c` (GNU ld writes one into each PLT entry of
+  a BTI non-PIE executable) is named at the `bti c`, where callers branch, and not
+  at the `adrp` after it
+  (`decompiler/crates/kuna-analysis/src/loader/elf_plt.rs (decode_aarch64)`).
   On SPARC the stub and the key coincide (`R_SPARC_JMP_SLOT`'s offset is the PLT
   entry itself), so a `sethi %g1`-headed word that is a relocation key is named
   when a complete entry fits behind it: 12 bytes for ELF32 (SPARC, SPARC32Plus),
@@ -3212,7 +3241,18 @@ the resolved callee's no-return flag onto the prototype it hands `ActionDeindire
 `decompiler/crates/kuna-decomp/src/p0_knowledge/database.rs (Database::build_global_query)`
 dropped it, where upstream returns the callee's live `Funcdata`), which is what makes
 the deindirect schedule the restart whose re-flow plants the artificial halt. The
-extra upstream Win32 no-return-name list remains on the PE/COFF arm only. An ELF
+extra upstream Win32 no-return-name list remains on the PE/COFF arm only. kuna
+appends the rest of the MSVC STL and CRT throw family upstream omits, in the x86
+and x64 manglings msvcp140 exports: `std::_Throw_Cpp_error`,
+`std::_Throw_C_error`, `std::_Xinvalid_argument`, `std::_Xruntime_error`,
+`std::_Xoverflow_error`, the x64 `_Xlength_error` and `_Xout_of_range`,
+`_XGetLastError`, the future and `exception_ptr` rethrows, `_Thrd_exit`,
+`_Thrd_abort`, `__report_gsfailure` and `__report_securityfailure[Ex]`. MSVC
+declares each `[[noreturn]]` or `__declspec(noreturn)`; `_amsg_exit` and
+`_purecall` are not declared so and stay out. `__std_terminate` does not
+return either but stays out: an x64 import thunk the list marks no-return
+gains parameters the `passthrough` probe reads from the bytes of its import
+address table slot. An ELF
 image runs no such pass, but a MIPS relocatable object's loader makes import
 slots, the GOT entry of each undefined weak function: the engine stashes the
 loader's ranges under this pass's id
@@ -3899,12 +3939,33 @@ moves.
   added by hand: its `locale_t` is glibc's `struct __locale_struct *`, a typedef
   the reduction does not see through, and without it gnulib's `c_strtod`, a tail
   call to `strtod_l`, returned an integer beside `xstrtod`'s `strtod`, which then
-  converted it by value. A float-returning name fewer than three corpus binaries import
-  (`nanf`, `sqrtf`, `fabsf`) stays out, and its import stub is recovered from what
-  its callers read instead (chapter 04). These rows are seeded only on x86 and AArch64
+  converted it by value. `difftime` has a row of its own
+  (`kuna_libcsigs.rs (DIFFTIME)`). Its `time_t` has no spelling in the
+  vocabulary, but the `difftime` symbol always takes a pointer-width one: glibc's
+  `_TIME_BITS=64` and musl's time64 headers redirect a 64-bit `time_t` on a
+  32-bit target to `__difftime64`, and msvcrt's `time_t` is 8 bytes on 64-bit
+  Windows and 4 on 32-bit. So it is spelled `long`. Without it findutils'
+  `pred_newer` printed `difftime()` and its PLT stub `double difftime(void)`. It
+  is seeded with the `<math.h>` table on x86 and AArch64 and never parked on ARM:
+  there findutils' `pred_anewer`, which compares the difference and returns the
+  verdict in `r0`, was recovered as `void`, as a hard-float caller comparing a
+  parked `strtod` already is. A second table holds the C99 `<math.h>` functions and
+  glibc's `sincos`
+  (`decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libcsigs.rs (LIBM)`:
+  `double log(double)`, `float sinf(float)`, `long lrint(double)`,
+  `double ldexp(double,int)`, ...). Each row is checked against `gcc -aux-info`
+  over glibc's `<math.h>`, with `double *` slots as `void *` as in `modf`. A
+  float-returning name outside both tables (`nanf`) stays out, and its import stub
+  is recovered from what its callers read instead (chapter 04). The float rows and
+  the `<math.h>` table are seeded only on x86 and AArch64
   (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_typedcallabi.rs (returns_doubles_whole)`),
   whose return recovery reads a `double` whole (`xmm0`, `ST0`, `d0`), and on a
-  hard-float ARM image once `armfloatreturn` applies (chapter 04). Otherwise ARM
+  hard-float ARM image once `armfloatreturn` applies (chapter 04). Without them an
+  x86-64 or AArch64 call printed `fmod()` and the PLT stub `double fmod(void)`, and
+  an i386 call `fmod(a0,a1,a2,a3)`, the halves of two stacked `double`s as four
+  arguments. On an LLP64 image (64-bit PE or COFF) `long` is 4 bytes and the
+  vocabulary's `long` the pointer's 8, so the `<math.h>` rows that return one
+  (`lrint`, `lround` and their `float` forms) are left out there. Otherwise ARM
   gets none of them. Its default model lists only `s0`..`s7` among the outputs, so on
   a hard-float image a function returning what it computed from `strtod` was
   recovered as `unsigned int`, the low half of `d0`, where it had been `void`.
@@ -3912,14 +3973,9 @@ moves.
   `r0:r1`, and its callers hold that as a 64-bit integer: the rows made such a
   function `double`, which those callers then converted by value, where it had
   returned the right `unsigned long long`. Because `armfloatreturn` is set after
-  the load, an ARM image holds these rows back
-  (`decompiler/crates/kuna-analysis/src/pass.rs (arm_float_prototypes)`) with a
-  second, ARM-only table of the C99 `<math.h>` functions and glibc's `sincos`
-  (`kuna_libcsigs.rs (LIBM_VFP)`: `double log(double)`, `float sinf(float)`,
-  `long lrint(double)`, `double ldexp(double,int)`, ...; each row checked against
-  `gcc -aux-info` over glibc's `<math.h>`, `double *` slots as `void *` as in
-  `modf`), and the first decompile parks them only when the option applies to
-  the image. An operator-declared name
+  the load, an ARM image holds both sets of rows back
+  (`decompiler/crates/kuna-analysis/src/pass.rs (arm_float_prototypes)`), and the
+  first decompile parks them only when the option applies to the image. An operator-declared name
   (`seed_declared_libc_prototype`) is refused on ARM the same way. The signatures
   themselves are reduced from the platform's own C declarations (`gcc -aux-info`
   over the standard headers, GCC's builtin types for the FORTIFY `_chk` entry
@@ -7059,7 +7115,14 @@ every other binary's pass list is byte-identical to before the pass existed):
   lives in a separate `.pdb` the PE only fingerprints, so the pass reads the
   CodeView record, locates the file, applies a hard **fingerprint gate**, then walks
   the global symbol stream (S_PUB32/S_GPROC32) and renames stripped functions behind
-  the label gate. Name-level only; types and lines are deferred. A C++ public is
+  the label gate. A local procedure (a `static` function, or one link-time
+  optimisation made internal) may have only an `S_LPROCREF` in the global stream
+  and no public, so its name is in its module stream alone; the pass then walks the
+  module streams too and takes each `S_GPROC32`/`S_LPROC32` at an address the global
+  stream names nowhere, when the procedure's whole extent lies in one executable
+  section (a record pointing into data or past its section names nothing). Where
+  several records share an address (folded code) the first name in sort order is
+  taken. Name-level only; types and lines are deferred. A C++ public is
   decorated (`??0Box@app@@QEAA@H@Z`), so the pass reduces it with the same
   name-only demangler the loader applies to a COFF or ELF symbol: `app::Box::Box`,
   nested under its namespace. MSVC spells a compiler-generated member and a
@@ -8255,11 +8318,11 @@ travel on their own channel and are applied after the FDE/`.pdata` suppression,
 under two more conditions checked at the commit. First, a procedure rejects
 anything only when a function is committed at its start: an entry that survived
 the first suppression, a function symbol an enabled pass emits, or a function
-already in the symbol table. The naming pass admits starts from the publics, and a
-`static` function has an `S_LPROC32` but no public (756 of the 3,268 procedures in
-each GH-468 testbed image), so without that condition an entry inside a static
-function nothing else found would be removed and its code left with no function at
-all. Second, only the entries that function's own code reaches are rejected. The
+already in the symbol table. A `static` function has an `S_LPROC32` but no public
+(756 of the 3,268 procedures in each GH-468 testbed image); the naming pass admits
+its start from that record when the record's extent lies in code, and without the
+condition an entry inside a procedure whose start nothing admits would be removed
+and its code left with no function at all. Second, only the entries that function's own code reaches are rejected. The
 commit decodes from the procedure's start, following fall-through and jumps but
 never leaving the procedure, entering a callee, or falling through a call it cannot
 prove returns — one to a target the decompiler treats as no-return (a no-return
@@ -10173,10 +10236,20 @@ code names as an address, decoded or not: every pointer-aligned read-only
 address that four bytes of a code section spell (the displacement of `jmp
 *tbl(,%rdi,8)`, a pool word) is collected once, on the first such read
 (`decompiler/crates/kuna-analysis/src/listing/kuna_poolref.rs (code_named)`).
-The walk reads a switch whose operand names its table up to the first word
-that is not code, with no count, and votes that read by the strict rule for
-an unchecked table, so a switch table that runs on into a table of known
-functions stays a switch. The vote (`decompiler/crates/kuna-analysis/src/listing/kuna_calltable.rs
+The walk reads a switch whose operand names its table (non-PIE `jmp
+*tbl(,%rax,8)`, i386 `jmp *tbl(,%eax,4)`) as far as the range check above the
+jump states, found and counted as for a table reached through a register.
+Read up to the first word that is not code, a non-PIE clang `-O2` table of
+nine cases ran on through every table after it, 57 entries. A mask does not
+bound such a table: clang dispatches a loop switch again at the loop's latch,
+and the `and $1` ending the one case body that falls into the latch bounds
+only that path. With no range check the read runs to the first word that is not code, and `switchextent`
+ends it at the function's next table, or before the first entry past the
+first whose slot code names and whose target lies outside the function's
+extent (its entry to the next known entry): the next function's table. The
+read states no count and is voted by the strict rule for an unchecked table,
+so a switch table that runs on into a table of known functions stays a
+switch. The vote (`decompiler/crates/kuna-analysis/src/listing/kuna_calltable.rs
 (is_call_table)`): an indexed call calls every entry; a jump through a
 range-checked table whose distinct targets are 40% or more other functions'
 entries is a table of tail calls; a jump through an unchecked table is one
@@ -11430,26 +11503,40 @@ keeps in one straight run.
 The `Data` shape is narrower than the other two because nothing dereferences the
 value to vouch for it, and the same pair builds integers. A copy of a carried
 value (`mv a1,a0`, which RISC-V spells `addi a1,a0,0`) is the reference its source
-already was. Bitwise composition (`movk`, `ori`, `movt`) and an add narrower than
-the register it lands in (RV64 `addiw`, which truncates through a `SUBPIECE`) are
-how a program builds a number. A value formed only to form the next one — the
-middle `add` of an A32 PLT entry, whose register the very next instruction uses as
-a base and overwrites — is a step, not an address, and an access that writes its
-own address back (`ldr pc,[ip,#0x2f0]!`, `lwzu`) is one reference, the access. And
-in an ELF `ET_DYN` image, which is relocated as a whole, an absolute immediate is
-a number, never an address (`lui s2,0x3; addi s2,s2,-5` in a RISC-V shared object is
-12283, and a PJSIP library forms thousands of `70000`-range status codes that
-way), so there a constant starts a carry only when it was computed from the
-instruction's own address: `auipc`'s `imm + inst_start`, A32's `pc` read as
-`inst_start + 8`. x86-64 and AArch64 are exempt, because SLEIGH folds their
-PC-relative operands (`lea [rip+…]`, `adrp`) into a plain constant, so the PC is
-not visible, and neither builds a number from an add of two immediates. RV32 is
-where the two shapes coincide in an executable: `li a1,70000` assembles to
-`lui a1,0x11; addi a1,a1,0x170`, exactly the `%hi`/`%lo` pair of an address, so in
-an RV32 `ET_EXEC` a number that lands in a mapped section files a `Data` row — the
-same floor the constant scan applies to a lone immediate. RV64 builds that number
-with `addiw` and is not affected. The page or high half on its own is not a
-carried reference.
+already was. Bitwise composition (`movk`, `ori`) — except a 32-bit ARM `movt`
+completing a `movw` (below) — and an add narrower than the register it lands in
+(RV64 `addiw`, which truncates through a `SUBPIECE`) are how a program builds a
+number. A value formed only to form the next one — the middle `add` of an A32 PLT
+entry, whose register the very next instruction uses as a base and overwrites — is
+a step, not an address, and an access that writes its own address back (`ldr
+pc,[ip,#0x2f0]!`, `lwzu`) is one reference, the access. And in an ELF `ET_DYN`
+image, which is relocated as a whole, an absolute immediate is a number, never an
+address (`lui s2,0x3; addi s2,s2,-5` in a RISC-V shared object is 12283, and a
+PJSIP library forms thousands of `70000`-range status codes that way), so there a
+constant starts a carry only when it was computed from the instruction's own
+address: `auipc`'s `imm + inst_start`, A32's `pc` read as `inst_start + 8`. x86-64
+and AArch64 are exempt, because SLEIGH folds their PC-relative operands (`lea
+[rip+…]`, `adrp`) into a plain constant, so the PC is not visible, and neither
+builds a number from an add of two immediates. RV32 is where the two shapes
+coincide in an executable: `li a1,70000` assembles to `lui a1,0x11; addi
+a1,a1,0x170`, exactly the `%hi`/`%lo` pair of an address, so in an RV32 `ET_EXEC`
+a number that lands in a mapped section files a `Data` row — the same floor the
+constant scan applies to a lone immediate. RV64 builds that number with `addiw`
+and is not affected. The page or high half on its own is not a carried reference.
+
+32-bit little-endian ARM (A32 and Thumb-2) spells a whole address as a
+`movw`/`movt` pair (`movw r0,#0x698; movt r0,#0x1` leaves `r0 = 0x10698`): the
+`movw` half often sits below the `checkOperands` floor and `movt` completes it
+bitwise. A 4-byte instruction whose bytes encode `movw` under its own SLEIGH lift
+— A32 `COPY` of a 4-byte constant at a word-aligned address, or Thumb-2
+`INT_ZEXT` of a 2-byte constant — leaves a carried low half whatever its value
+(excluding ELF `ET_DYN` and big-endian images, where absolute pairs do not carry).
+Only a `movt` shape within one instruction — masking the half with `0xffff` and
+ORing a constant whose low 16 bits are clear into a 4-byte output — completes that
+half into a carried `Data` reference at the `movt` when the whole value is mapped
+and clears the floor; a separate `and #0xffff` followed by an `orr`, or a lone
+`orr`, does not complete it. Any other operation on a half treats it as the plain
+constant it was, dropping it when below the floor.
 
 A constant subtracted from a carried address biases that address rather than
 naming another one. Swift builds a string literal's object as `adrp/add` of the
@@ -11810,7 +11897,18 @@ dispatch `c + 1` cases. A branch taken for the small one leaves it the selectors
 from `c` up, which bounds an unsigned `w`-byte selector at `2^(8w) - c` when that
 is within `jumptablemax` and is no bound otherwise: bash's `cmp
 $0xfffffffb,%r12d; jb default` guards a five-case table indexed by `sel + 5`, and
-reading it as `0xfffffffb + 1` cases ran on into the table after it. The
+reading it as `0xfffffffb + 1` cases ran on into the table after it. When the
+comparison reads the register the table is indexed by (followed up from the
+jump through copies and extensions, with nothing between the comparison and
+its branch writing it), a third evaluation, with the selector equal to the
+constant (a `<` false, a `<=` true, the equality flag set), leaves the constant
+out when the branch takes it: `ja` after `cmp $c` admits `c + 1` cases, and
+`jae`, or a `jb` into the dispatch's block, admits `c`. Read as `c + 1`, a `cmp
+$4; jae default` took the word after its table as a fifth case, the next
+table's first entry or a code address that is no case at all. Where that
+evaluation does not follow, or the comparison reads another value, the check
+admits `c + 1` as before: a check of a field the dispatch block does not index
+by proves no count, and moving it by one would only move a guess. The
 comparison may have its constant on either side and in a temporary of the same
 instruction, which is how AArch64 SLEIGH spells `cmp x8, #6` (`tmp = 6; tmpCY =
 tmp <= x8`). Nothing checks that the comparison is on the selector: the nearest
@@ -11821,7 +11919,13 @@ guards `switch (x & 3)` under `if (y <= 200) *p = y;` with the `cmp $0xc8`, whic
 read as 201 cases ran twenty entries into the next functions' tables, and the
 Duff's device checks the byte count against 32 above its `and $0x7` — and where
 no range check bounds the selector the mask is read only when all `m + 1`
-entries are cases.
+entries are cases. (kuna `switchchain`) Where the slice crossed into a block or
+the base came from the paths into a loop, the code followed back must be the
+only way into the dispatch: an instruction below the `and` that a decoded direct
+branch enters ends the search with no bound. A loop's latch that every case
+body jumps back to and the last one falls into from its own `and $1` would
+otherwise bound the latch's dispatch at two cases. Neither a `cmov` or `rep`
+branching to its own next instruction nor a jump table's case ends it.
 
 *A base far above the jump.* gcc `-O2` hoists the base out of a loop into a
 callee-saved register, as far as the prologue: diff's `main` loads its option
@@ -11855,9 +11959,8 @@ register the table is indexed by, followed up from the table-address sum through
 copies, extensions and scaling by a constant, and past a call only in a register
 the calling convention preserves; no decoded branch may enter the run
 between the check and the jump; the branch-into-the-block form is not used; and
-the count is exact. The condition is evaluated a third time, with the selector
-equal to the constant (a `<` false, a `<=` true, the equality flag set), so `ja`
-after `cmp $c` admits `c + 1` cases and `jae` admits `c`. Without such a check
+the count is exact: the third evaluation of the condition, with the selector
+equal to the constant, must follow. Without such a check
 only a mask bounds the table. The same rule admits a check past the sixteen
 instructions, up to 128 above the jump in one straight run, which is where clang
 leaves `if (op < 8)`'s and where AArch64 `va_start` code puts the `cmp` of a
@@ -11866,7 +11969,7 @@ selector before such a check and indexes the table by the copy (`mov r10d,ecx;
 cmp ecx,8; jae default; ...; mov ecx,[rdx+r10*4+rvas]`), so a copy made in the
 straight run just above the comparison, with neither register written in
 between, counts as the selector. A check inside the near window is read as
-before, the nearest one counted with the comparison's constant in range.
+before, the nearest one, with no such conditions.
 
 Two more MSVC shapes are crossed the same way. A head that several decoded
 branches enter is crossed when all of them sit in one straight run: every
@@ -11905,6 +12008,87 @@ other bytes than the first that many entries, and a sign-extended (`movsx`)
 entry with its top bit set indexes below the table, so neither is read. A check
 inside the near window keeps its reading, so only a read that crossed, or a far
 check, counts through a map.
+
+A range check against a register (`decompiler/crates/kuna-analysis/src/listing/kuna_switchflow.rs (held_constant)`)
+is read when the register holds one constant on every decoded path into the
+comparison. MSVC keeps a loop switch's last case in a register when a case sets
+the selector from it (`mov r12d,8` above the loop, `cmp ecx,r12d; ja` at its
+head). When exactly one of the two registers is the selector, the other is
+followed up the straight run to the instruction that sets it to a constant (a
+`mov`, a write of its 64-bit parent at the low end, or `xor` with itself), and
+each decoded branch into the run between that set and the comparison is
+followed back through what it passes, and through the branches into that, to
+the same constant, to an instruction already known to hold it, or around a loop
+that never writes the register. Any other write, a call the calling convention
+does not preserve the register across, an address more than one branch enters,
+or code that no decoded path falls into, reads nothing. The count is exact
+whatever the window: a `jae` against the register sends its value away, so
+`mov r12d,4; ...; cmp ecx,r12d; jae` admits four cases. A loop's latch is decoded
+after its head, so such a read waits until the dispatching body's queue has
+drained, one dispatch at a time; the case bodies, which only the table reaches,
+are then the only paths into the head the walk has not decoded. A path through
+them can only make the table longer, so a constant the decoded paths carry is
+never past its end.
+
+A switch inside a loop may be based and checked on the way in
+(`decompiler/crates/kuna-analysis/src/listing/kuna_switchchain.rs`). A loop on a
+state its own case bodies set tests the state once, above the loop, and
+dispatches on it every iteration: gcc 11 tests it before the other arguments
+(`cmp $8,%edi; ja out; test %edx,%edx; jle out`), clang 14 hoists the table base
+above the loop (`lea table(%rip),%r14`), and clang 21 and clang-cl hoist both.
+A register the dispatch slice reads but cannot follow back from the loop head is
+read by `loop_base` when it holds one constant on every decoded path into the
+slice's first read of it; a loop that never writes it comes back to where it
+started. Such a table is checked as a far check is: a branch into the guard's
+run is admitted only when it is the same check of the same index (clang-cl tests
+the selector once on each arm of an `if/else` above the switch). With no check
+next to the dispatch, `chain_limit` follows the one decoded path from the
+function's entry to the dispatch, falling through or crossing a block head one
+decoded branch enters and nothing decoded falls into. The bound is the one check
+of the index on that path; every other check compares another register, and
+neither the index nor those registers are written on the way, so all of them
+are the function's incoming values and every value the check admits reaches the
+dispatch. Both reads wait until the dispatching body's queue has drained, as the
+held register's does. A check wider than the case labels is no table length
+when the `default` is unreachable, since the compiler then sizes the table by the
+labels and the entries past them belong to what follows. Either rule's table is
+therefore read only when every entry decodes to code, every target lies between
+the known entry at or below the dispatch and the next one, and no other table
+the function dispatches through (`kuna_switchextent::FunctionTables`, whatever
+`switchextent` says) starts inside it, nor any read-only address the function's
+code names as a constant (the same linear scan keeps them): a second switch's
+base set ahead of its loop and kept across the loop's call is beyond the fold,
+but its `lea` names the table. Otherwise the table stays unread with its
+note. A dispatch these rules made wait is read once the body drains by whatever
+bounds it then, and that read too counts its check exactly and ends clear:
+clang's `cmp $4,%dl; jb` into the dispatch of a switch whose `default` is
+unreachable admits four cases, where the near rule's `c + 1` took the next
+function's first entry as a fifth. gcc 11's `loop_ifelse_switch` keeps its base in a caller-saved register
+across calls whose bodies `-fipa-ra` has seen, which the calling-convention
+model does not admit, so it stays unread; `kuna decompile` does not read it
+either.
+
+An index built from comparisons bounds no table. MSVC `/O2` and clang 21 emit
+no range check for a 3x3 region code, `((x >= lo) + (x > hi)) * 3 + (y >= lo) +
+(y > hi)`: MSVC sums a `cmovae`, a `setae`, a `cmova` and a `seta`, clang a
+`seta`, an `sbb eax,-1` and a `lea`, 0 to 8 in both. The values an index takes
+are not the table's length, though. Where the `default` is unreachable
+(`__builtin_unreachable()`, `__assume(0)`, `llvm_unreachable`), the compiler
+sizes the table by the case labels: clang 14 gives that region code with cases
+0 to 6 a seven-entry table, and LLVM's `APFloat` switches over two packed
+categories, whose index runs to 35, have sixteen entries. The image does not
+say which kind of `default` a switch had, and a read to the end of the index's
+range runs on into the next table, whose entries are code addresses measured
+from the wrong base, often in the middle of an instruction. These tables stay
+unread, and their coverage note stays.
+
+A loop counter as the selector is still not read.
+`for (i = 0; i < 9; i++) switch (i)` dispatches at the loop head with no range
+check: MSVC proves `i < 9` per case (cases 0 to 7 jump back with `i + 1`, case
+8 leaves the loop), and clang 21 peels the first iteration and counts a second
+register down. The bound holds only by induction over the case bodies, which
+the table is needed to decode, so the walk, `kuna decompile` and Ghidra all
+leave these tables unread, and the coverage note stays.
 
 Over 831 binaries (decbench x86-64, ARM and i386 PE at three optimization
 levels, MSVC and MinGW x64 PEs, Rust, AArch64 and system libraries up to

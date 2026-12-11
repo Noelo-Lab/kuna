@@ -449,9 +449,10 @@ pub struct PrintCOptions {
     /// `option truthycond`).  Float compares, enum-typed and equate-named
     /// zeros are excluded; value contexts (`v = (x != 0)`) never normalize.
     pub truthy_cond: bool,
-    /// (kuna `truthycond ptrchain`) Under `truthy_cond`, a bare pointer variable
-    /// that is an operand of `&&`/`||` keeps its comparison (`p != NULL`).
-    pub truthy_ptr_chain: bool,
+    /// (kuna `truthycond ptrchain|valuechain`) Under `truthy_cond`, which bare
+    /// variables that are operands of `&&`/`||` keep their comparison
+    /// (`p != NULL`, `n != 0`); see `PrintC::chain_keeps_comparison`.
+    pub truthy_chain: crate::kuna_truthycond::TruthyCond,
     /// (kuna) A single-statement if-body drops its braces and prints the
     /// statement indented on the next line (DIV-38, `option braceelide`).
     /// Copy-leaf single-statement bodies only; labels/comments keep braces.
@@ -521,7 +522,7 @@ impl PrintCOptions {
             unplaced: false,
             array_notation: true, // (kuna) DIV-2 default-on (GH-558)
             truthy_cond: true, // (kuna) DIV-37; no upstream equivalent
-            truthy_ptr_chain: true,
+            truthy_chain: crate::kuna_truthycond::TruthyCond::ValueChain,
             brace_elide: true, // (kuna) DIV-38; no upstream equivalent
             inf_loop_top: true,
             warn_inline: true, // (kuna) DIV-39; no upstream equivalent
@@ -531,7 +532,7 @@ impl PrintCOptions {
             struct_defs: false,      // (kuna) no upstream equivalent; opt-in
             global_ref: crate::kuna_globalref::GlobalRefMode::Views, // (kuna) no upstream equivalent
             chain_assoc: crate::kuna_chainassoc::ChainAssoc::Flat, // (kuna) option chainassoc
-            loop_exit_cond: crate::kuna_loopexitcond::LoopExitCond::On, // (kuna) option loopexitcond
+            loop_exit_cond: crate::kuna_loopexitcond::LoopExitCond::Tail, // (kuna) option loopexitcond
             brace_func: BraceStyle::NextLine,   // (kuna) DIV-34; upstream Emit::skip_line
             brace_ifelse: BraceStyle::SameLine, // Emit::same_line
             brace_loop: BraceStyle::SameLine,   // Emit::same_line
@@ -579,7 +580,7 @@ impl PrintCOptions {
     pub fn set_truthy_mode(&mut self, mode: crate::kuna_truthycond::TruthyCond) {
         use crate::kuna_truthycond::TruthyCond;
         self.truthy_cond = mode != TruthyCond::Off;
-        self.truthy_ptr_chain = mode == TruthyCond::PtrChain;
+        self.truthy_chain = mode;
     }
     /// (kuna) Toggle single-statement if-body brace elision (`option
     /// braceelide`, DIV-38).
@@ -714,6 +715,8 @@ pub fn warning_slug(text: &str) -> String {
         xn("outlined")
     } else if body.starts_with("returndup:") {
         xn("return-dupe")
+    } else if body.starts_with("exitjoin:") {
+        xn("exit-joined")
     } else if body.starts_with("earlyreturn:") {
         xn("early-return")
     } else if body.starts_with("switchreturn:") {
@@ -1691,6 +1694,9 @@ pub struct PrintC {
     /// The helpers and user-defined operations this function's C calls. See
     /// [`crate::kuna_unitcalls`].
     unit_calls: crate::kuna_unitcalls::Calls,
+    /// The registers this function's C names as variables. See
+    /// [`crate::kuna_unitregisters`].
+    unit_registers: crate::kuna_unitregisters::Registers,
     /// Per-body spelling of a goto-target leaf whose address label another
     /// printed label already uses (see [`assign_label_names`](PrintC::assign_label_names)).
     label_names: std::collections::BTreeMap<BlockId, String>,
@@ -1768,6 +1774,7 @@ impl PrintC {
             named_globals: crate::kuna_namedglobals::References::default(),
             mmio_masks: Default::default(),
             unit_calls: crate::kuna_unitcalls::Calls::default(),
+            unit_registers: crate::kuna_unitregisters::Registers::default(),
             label_names: std::collections::BTreeMap::new(),
             range_entry: None,
             range_chain_head: None,
@@ -2890,6 +2897,7 @@ impl PrintC {
         self.rt_ctx = RealTypeCtx::for_function(fd, arch, self.out_lang);
         self.named_globals = crate::kuna_namedglobals::References::default();
         self.unit_calls = crate::kuna_unitcalls::Calls::default();
+        self.unit_registers = crate::kuna_unitregisters::Registers::default();
         self.globalref = crate::kuna_globalref::plan(
             fd,
             arch,
@@ -4723,6 +4731,14 @@ impl PrintC {
         // to an enclosing loop head (`isLabelBumpUp`).
         self.emit_any_label_statement(fd, blk);
         if let Some(under) = fd.sblocks_ref().block(blk).get_copy() {
+            // (kuna `boolbranch tree`) A return leaf that is an operand of a
+            // folded return prints its value; it has no statement.
+            if let Some(ret) = crate::p8_structure::kuna_boolret::value_leaf(fd, blk) {
+                if self.context.is_set(modifiers::ONLY_BRANCH) || self.context.is_set(modifiers::COMMA_SEPARATE) {
+                    self.emit_return_value(fd, arch, ret);
+                }
+                return;
+            }
             // (kuna tailform) A leaf that prints only its return.
             if let Some(ret) = crate::p8_structure::kuna_tailform::only_return(fd, blk) {
                 self.emit.tag_line();
@@ -5576,6 +5592,16 @@ impl PrintC {
         self.context.pop_mod();
     }
 
+    /// (kuna `boolbranch tree`) The value `RETURN` `ret` hands back, as the
+    /// last operand of a folded `&&`/`||` return (the chain printer puts it in
+    /// parentheses).
+    fn emit_return_value(&mut self, fd: &Funcdata, arch: &Architecture, ret: OpId) {
+        self.chain_clause = None;
+        if let Some(vn) = fd.obank().get(ret).and_then(|o| o.get_in(1)) {
+            self.push_vn_ir(fd, arch, vn, ret);
+        }
+    }
+
     /// (kuna) Emit an `iteregion`-selected assignment diamond as a single ternary
     /// statement `dest = ( cond ) ? A : B;` (angr `ITERegionConverter`).  Reuses the
     /// existing renderers: the LHS via `push_vn_explicit_ir`, the condition via the
@@ -6400,7 +6426,7 @@ impl PrintC {
             self.emit_for_loop(fd, arch, blk);
             return;
         }
-        if let Some(fold) = (self.options.loop_exit_cond == crate::kuna_loopexitcond::LoopExitCond::On)
+        if let Some(fold) = (self.options.loop_exit_cond != crate::kuna_loopexitcond::LoopExitCond::Off)
             .then(|| self.while_exit_fold(fd, blk))
             .flatten()
         {
@@ -6480,7 +6506,11 @@ impl PrintC {
             self.emit_block_do_while_top(fd, arch, blk); // (kuna looptest)
             return;
         }
-        if let Some(fold) = (self.options.loop_exit_cond == crate::kuna_loopexitcond::LoopExitCond::On)
+        if let Some(fold) = self.options.loop_exit_cond.folds_tail(fd).then(|| self.do_while_tail_fold(fd, blk)).flatten() {
+            self.emit_tail_fold_loop(fd, arch, blk, fold); // (kuna loopexitcond tail)
+            return;
+        }
+        if let Some(fold) = (self.options.loop_exit_cond != crate::kuna_loopexitcond::LoopExitCond::Off)
             .then(|| self.do_while_exit_fold(fd, blk))
             .flatten()
         {
@@ -7547,9 +7577,7 @@ impl PrintC {
             // not a condition in a language without implicit bool conversion.
             if self.options.truthy_cond && self.lang().caps.implicit_bool_conditions {
                 if let Some(other) = self.truthy_other_operand(fd, op).filter(|&other| {
-                    !(chain_operand
-                        && self.options.truthy_ptr_chain
-                        && self.bare_pointer_variable(fd, other, op))
+                    !(chain_operand && self.chain_keeps_comparison(fd, other, op))
                 }) {
                     if tok.print1 == "==" {
                         self.push_op(&tokens::BOOLEAN_NOT, Some(op_key(op)));
@@ -7576,10 +7604,7 @@ impl PrintC {
             if let Some(v) = fd.obank().get(op).and_then(|o| o.get_in(slot)) {
                 if boolean_operands {
                     self.context.push_mod();
-                    self.context.set_mod(modifiers::CONDITION_CONTEXT);
-                    if !self.context.is_set(modifiers::LOOP_CONDITION) {
-                        self.context.set_mod(modifiers::CHAIN_OPERAND);
-                    }
+                    self.context.set_mod(modifiers::CONDITION_CONTEXT | modifiers::CHAIN_OPERAND);
                     self.push_vn_ir(fd, arch, v, op);
                     self.context.pop_mod();
                 } else if !self.push_mmio_mask(op, v) {
@@ -10118,7 +10143,11 @@ impl PrintC {
         };
         if implied {
             if let Some(to) = self.loop_tests.printed_as(vn) {
-                self.push_vn_explicit_ir(fd, arch, to, op); // (kuna looptest)
+                if fd.vbank().get(to).is_some_and(|t| t.is_implied()) {
+                    self.push_vn_ir_body(fd, arch, to, op); // (kuna looptest)
+                } else {
+                    self.push_vn_explicit_ir(fd, arch, to, op); // (kuna looptest)
+                }
                 return;
             }
             // C++ `PrintLanguage::recurse` (printlanguage.cc:533): an implied
@@ -12211,6 +12240,7 @@ impl PrintC {
         };
         let regname = arch.translate().get_register_name(spc, vaddr.get_offset(), size);
         let name = if !regname.is_empty() {
+            self.unit_registers.record(&regname, size, v.get_type(), self.rt_ctx.clone());
             regname
         } else if kuna_global_naming(spc) {
             kuna_global_data_name(arch.kuna_name_style(), vaddr.get_offset())
@@ -12749,6 +12779,11 @@ impl PrintC {
             Some(n) => n,
             None => return,
         };
+        let register = stack_pointer_storage
+            || loc.get_space().is_some_and(|s| !arch.translate().get_register_name(s, loc.get_offset(), size).is_empty());
+        if register {
+            self.unit_registers.record(&name, size, v.get_type(), self.rt_ctx.clone());
+        }
         self.push_atom(&Atom::with_op_vn(
             name,
             TagType::VarToken,
@@ -12917,6 +12952,11 @@ impl PrintC {
     /// The helpers and user-defined operations the last function printed calls.
     pub fn unit_calls(&self) -> &crate::kuna_unitcalls::Calls {
         &self.unit_calls
+    }
+
+    /// The registers the last function printed names as variables.
+    pub fn unit_registers(&self) -> &crate::kuna_unitregisters::Registers {
+        &self.unit_registers
     }
 
     fn push_member_base_ir(

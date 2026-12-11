@@ -151,7 +151,7 @@ const AGGRESSIVE_OVERRIDES: &[(&str, &str)] = &[
     // Shipped OFF because the decbench O2 sample moved aggregate GED by +60 (it is
     // -163 and +56 GED-perfect at O0); preset membership delivers it to the page.
     ("rettriangle", "on"),
-    ("iteexpr", "on"), // angr-style ?: recovery over computed-expression arms (readability)
+    ("iteexpr", "on"), // the shipped default; kept so the preset owns it
     // Recover the scalar loop for readability. Kept in aggressive mode because
     // this hides the compiler's vector stride and duplicated loop body.
     ("devectorize", "on"),
@@ -596,6 +596,15 @@ mod tests {
               // source's control flow in 9 fewer O2 and 82 fewer O0 functions
               // than the default ordering, and in none more.
               "regionedgeorder",
+              // `regionfalseclause` folds the false-edge if-then arm (Ghidra
+              // ruleBlockIf i == 0) before the short-circuit/loop/edge-order
+              // passes run; with it on, seven pinned chainassoc / loopcontinue /
+              // regionedgeorder stage assertions re-associate their nested
+              // predicates (semantically equivalent, same evaluation order, but
+              // a different parenthesization/guard-return shape). It is a
+              // deliberate opt-in pending that interaction reconciliation and a
+              // corpus sweep; the preset must not turn it on yet.
+              "regionfalseclause",
               "jnicalls",
               // `retpop` states pops that are right, but over 604 i386 crackmes
               // PEs the right offsets dropped arguments the guessed ones print

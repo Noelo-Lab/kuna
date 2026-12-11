@@ -3462,10 +3462,12 @@ impl Funcdata {
             return 0;
         }
 
+        // (kuna `exitjoin`) the edges a loop's exits share stay on the original.
+        let kept = self.exitjoin_kept(&parents);
         // For each candidate, split every in-edge but the first (leave edge 0 on the
         // original block — never split ALL edges).  Split the highest index each pass
         // so removing an edge does not shift the lower indices.
-        for parent in parents {
+        for (parent, keep) in parents.into_iter().zip(kept) {
             loop {
                 if count >= max_splits {
                     return count;
@@ -3474,7 +3476,11 @@ impl Funcdata {
                 if size_in <= 1 {
                     break; // one predecessor left on the original — done with this block
                 }
-                match self.node_split(parent, size_in - 1) {
+                let b = self.bblocks_ref().block(parent);
+                let Some(edge) = (0..size_in).rev().find(|&i| !keep.contains(&b.get_in(i))) else {
+                    break; // only the loop's edges are left
+                };
+                match self.node_split(parent, edge) {
                     Ok(()) => count += 1,
                     // Redundant in edges (or any other split rejection) — stop this
                     // block; leave it merged rather than risk a partial/incorrect split.
@@ -3483,6 +3489,20 @@ impl Funcdata {
             }
         }
         count
+    }
+
+    /// (kuna `exitjoin`) Per shared return block, the predecessors whose edges a
+    /// return duplicator leaves on it: the edges of one loop's exits and guards
+    /// ([`crate::p8_structure::kuna_exitjoin::kept_preds`]).  Empty sets when the
+    /// option is off.
+    fn exitjoin_kept(&self, parents: &[BlockId]) -> Vec<Vec<BlockId>> {
+        use crate::p8_structure::kuna_exitjoin::{kept_preds, ExitJoin, Loops};
+        let loops = if self.get_arch().exit_join == ExitJoin::Off || parents.is_empty() {
+            None
+        } else {
+            Loops::new(self)
+        };
+        parents.iter().map(|&p| loops.as_ref().map_or_else(Vec::new, |l| kept_preds(self, l, p))).collect()
     }
 
     /// (kuna, angr `earlyreturn`) The in-edge indices of shared RETURN block `b` whose
@@ -3585,6 +3605,11 @@ impl Funcdata {
                 continue;
             }
             let mut edges = self.earlyreturn_const_edges(parent);
+            // (kuna `exitjoin`) the edges a loop's exits share stay on the original.
+            if let Some(keep) = self.exitjoin_kept(&[parent]).pop() {
+                let b = self.bblocks_ref().block(parent);
+                edges.retain(|&i| !keep.contains(&b.get_in(i)));
+            }
             if edges.is_empty() {
                 continue;
             }

@@ -352,7 +352,7 @@ script, the precedent set by `returndup`, `truthycond`, `branchflip`, `foldcallr
 - `ptrdepthcap`: with it on, two stage tests lose a legitimate `int **` local and the
   `&p->r[i]` rendering (kuna-stackviews, gh558-arraynotation), so the cap is not the
   pure improvement its row describes; it stays preset-only until that is understood.
-- `stackstruct`, `regionedgeorder`, `rettriangle`, `iteexpr`, `devectorize`,
+- `stackstruct`, `regionedgeorder`, `rettriangle`, `devectorize`,
   `globalarrayanchor`, `constselectjump`, `switchmodbound`, `switchguardbound`,
   `unrolledguard`: in the `aggressive` preset but each has a recorded regression, a
   destructive shape or a speed cost. They stay preset-only.

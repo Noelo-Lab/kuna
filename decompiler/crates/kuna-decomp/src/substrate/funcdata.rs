@@ -216,6 +216,10 @@ pub struct Funcdata {
     /// decompile runs without the join (`p8_structure/kuna_latchjoin.rs`).
     pub(crate) kuna_latch_joins: u32,
     pub(crate) kuna_latch_join_withdrawn: bool,
+    /// (kuna `dedupitetail thread`) Latch tests put back so far, and whether this
+    /// decompile runs without putting them back (`p8_structure/kuna_latchthread.rs`).
+    pub(crate) kuna_latch_threads: u32,
+    pub(crate) kuna_latch_thread_withdrawn: bool,
     /// The blocks the joined latches were placed in.
     pub(crate) kuna_latch_blocks: Vec<crate::context::BlockId>,
     /// (kuna) Whether the pass that decided `kuna_unoptimized` saw the
@@ -696,6 +700,9 @@ pub struct Funcdata {
         (int4, kuna_base::types::uintb),
         std::rc::Rc<crate::kuna_protoorder::RecoveredTypes>,
     >,
+    /// (kuna `passthrough`) The return value of each returned callee a
+    /// single-function drive stated, copied off the `Architecture`.
+    kuna_returned_outputs: crate::p4_calls::kuna_passthrough::ReturnedOutputs,
     /// (kuna callee-contract) May this drive bootstrap direct callees from the P4
     /// active-input trial storage?  Armed only by a single-function drive on a
     /// compiler spec that states `<prefersplit>`; every other surface keeps its
@@ -964,6 +971,8 @@ impl Funcdata {
             kuna_unoptimized: None,
             kuna_latch_joins: 0,
             kuna_latch_join_withdrawn: false,
+            kuna_latch_threads: 0,
+            kuna_latch_thread_withdrawn: false,
             kuna_latch_blocks: Vec::new(),
             kuna_frame_pointer: false,
             kuna_o0returns: None,
@@ -1085,6 +1094,7 @@ impl Funcdata {
             kuna_callee_entry_through: std::collections::HashMap::new(),
             kuna_callee_forward: std::collections::HashMap::new(),
             kuna_protoorder_types: std::collections::HashMap::new(),
+            kuna_returned_outputs: std::collections::HashMap::new(),
             kuna_callee_contract_armed: false,
             kuna_callee_split_calls: Vec::new(),
             kuna_callret_types: std::collections::HashMap::new(),
@@ -2203,6 +2213,29 @@ impl Funcdata {
         }
         let sp = entry.get_space()?;
         self.kuna_protoorder_types.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
+    }
+
+    /// (kuna `passthrough`) Record the return value the returned callee `key`
+    /// states.
+    pub fn kuna_set_returned_output(
+        &mut self,
+        key: (int4, kuna_base::types::uintb),
+        output: std::rc::Rc<crate::p4_calls::kuna_passthrough::ReturnedOutput>,
+    ) {
+        self.kuna_returned_outputs.insert(key, output);
+    }
+
+    /// (kuna `passthrough`) The return value the callee entered at `entry`
+    /// states: its `protoorder` statement's, or else a returned callee's.
+    pub fn kuna_stated_output(&self, entry: &Address) -> Option<&crate::p4_calls::kuna_passthrough::ReturnedOutput> {
+        if let Some(stated) = self.kuna_protoorder_types(entry) {
+            return stated.output.as_ref();
+        }
+        if self.kuna_returned_outputs.is_empty() {
+            return None;
+        }
+        let sp = entry.get_space()?;
+        self.kuna_returned_outputs.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
     }
 
     /// (kuna `passthrough`) Record the register ranges claimed at `ActionFuncLink`.
@@ -5128,6 +5161,7 @@ impl Funcdata {
         self.kuna_infertypes_settled = false;
         self.kuna_headless = None;
         self.kuna_latch_joins = 0;
+        self.kuna_latch_threads = 0;
         self.kuna_latch_blocks.clear();
         self.kuna_float_bits_return = false;
         self.kuna_callret_returned.clear();

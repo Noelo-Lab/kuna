@@ -37,6 +37,15 @@
 //! arguments that the solver's guessed ones keep, where a stored stack pointer
 //! (GCC SjLj) or a double's 8-byte slot sits on the outgoing arguments.
 //!
+//! MSVC's `/GS` cookie check (`cmp ecx,[cookie]`, `jne` over a plain `ret`
+//! to `jmp __report_gsfailure`) takes the cookie in ECX and nothing on the
+//! stack. The report it jumps to captures the caller's context for a crash
+//! dump and never returns, so the jump ends the path: walked, the report's
+//! unread Win32 calls and its record of the caller's stack pointer would leave
+//! the check's argument extent unstated ([`cookie_check_report`]). The check
+//! is found through the incremental linker's `jmp` stubs, and its jump counts
+//! only when it reaches a CRT's report ([`is_gs_report`]).
+//!
 //! The CRT helpers that move their caller's stack (`_chkstk`/`_alloca_probe`,
 //! `__SEH_prolog4`/`__SEH_epilog4`, `__EH_prolog3`/`__EH_epilog3`) return with
 //! the stack pointer somewhere else, by their own arithmetic or by loading it
@@ -156,12 +165,29 @@ impl PopEvidence {
 
 /// The extrapop (`4 + purge`) of the direct call target `entry`, when the
 /// language is x86-32 under a default model that leaves extrapop unknown and
-/// the callee's own returns prove it.
+/// the callee's own returns prove it, or the callee is an import thunk
+/// ([`thunk_extra_pop`]).
 pub fn callee_extra_pop(arch: &Architecture, entry: &Address) -> Option<int4> {
     if !applies(arch) || entry.is_invalid() {
         return None;
     }
     match summary(arch, entry, DEPTH).effect {
+        Effect::Balanced(ep) => Some(ep),
+        _ => thunk_extra_pop(arch, entry),
+    }
+}
+
+/// The extrapop of the import thunk at `entry`: its first instruction jumps
+/// through an import's address-table slot (`jmp [slot]`, which MSVC emits for
+/// an import called without `__declspec(dllimport)`), so the call returns
+/// where the import returns, popping what the import's declaration pops
+/// ([`declared_import_pop`]). Only the call's own pop: a walk through a caller
+/// of the thunk still reads nothing past it.
+fn thunk_extra_pop(arch: &Architecture, entry: &Address) -> Option<int4> {
+    let space = entry.get_space()?;
+    let insn = decode(arch, space, entry.get_offset())?;
+    let slot = step(&insn.0, &registers(arch)?, State::at_entry()).tail?;
+    match slot_effect(arch, &Address::new(Rc::clone(space), slot)).effect {
         Effect::Balanced(ep) => Some(ep),
         _ => None,
     }
@@ -445,10 +471,52 @@ const UNKNOWN: Summary = Summary {
 const CONTINUATION_SLACK: uintb = 0x40;
 
 /// One instruction's p-code and length.
-type Decoded = Rc<(Vec<(OpCode, Option<VarnodeData>, Vec<VarnodeData>)>, uintb)>;
+pub(crate) type Decoded = Rc<(Vec<(OpCode, Option<VarnodeData>, Vec<VarnodeData>)>, uintb)>;
 
 /// Decoded instructions kept for the walks, at most.
 const DECODED: usize = 1 << 12;
+
+/// Decoded instructions kept for the walks on a host front-end, which keeps
+/// them across its flushes, at most.
+const HOST_DECODED: usize = 1 << 15;
+
+/// The bytes read from a host front-end at once.
+const PAGE: uintb = 1 << 12;
+
+/// Walks kept across a host front-end's flushes, at most.
+const TRACES: usize = 1 << 14;
+
+/// Bytes between two runs of code a walk decoded that are read as one span.
+const SPAN_GAP: uintb = 16;
+
+/// One read a walk made of what it does not decode itself, with its answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Read {
+    /// [`crate::p4_calls::kuna_calleenoreturn::is_no_return`] of a direct
+    /// call's target at the depth limit.
+    NoReturn(uintb, bool),
+    /// The nested walk of a direct call's target, at a depth.
+    Nested(uintb, u8, (Summary, u8)),
+    /// What a call through an import slot does ([`slot_effect`]).
+    Slot(uintb, Summary),
+    /// Whether a known function starts where a path falls through
+    /// ([`is_entry`]).
+    Entry(uintb, bool),
+}
+
+/// A walk taken before a host front-end's flush: the reads it made in order,
+/// the bytes of the code it decoded, and what it found.
+struct Trace {
+    reads: Vec<Read>,
+    /// Spans of code, from their start, with their bytes (`None` when the
+    /// host had none).
+    code: Vec<(uintb, usize, Option<Vec<u8>>)>,
+    found: Option<(Summary, u8)>,
+}
+
+/// The reads and the decoded instructions (address, length) of a walk under
+/// way.
+type Recording = (Vec<Read>, Vec<(uintb, uintb)>);
 
 /// The walks already taken, on the architecture.
 #[derive(Default)]
@@ -457,20 +525,44 @@ pub struct Cache {
     tracked: Option<u8>,
     /// Instructions the walks decoded, emptied when full.
     decoded: HashMap<uintb, Decoded>,
+    /// (Ghidra mode) The flushes so far.
+    epoch: u32,
+    /// (Ghidra mode) The bytes each decoded instruction was decoded from, and
+    /// the flush epoch they were last found unchanged in.
+    decoded_from: HashMap<uintb, (Box<[u8]>, u32)>,
+    /// (Ghidra mode) The host's bytes read this flush epoch, by page (`None`
+    /// where it had none).
+    pages: HashMap<uintb, Option<Rc<[u8]>>>,
     /// Walks whose nested calls all fit within the depth asked, with the
     /// depth they needed: the answer for that depth and every deeper one.
     whole: HashMap<uintb, (Summary, u8)>,
     /// Walks the depth limit cut short, by the depth asked; at depth [`CUT`],
     /// what a call through a pointer slot does.
     cut: HashMap<(uintb, u8), Summary>,
+    /// (Ghidra mode) Walks taken before the last flush, by entry and depth.
+    traces: HashMap<(uintb, u8), Rc<Trace>>,
+    /// (Ghidra mode) The walks under way, innermost last.
+    recording: Vec<Recording>,
 }
 
 impl Cache {
     /// Drop the walks, which read the no-return facts and names a host
-    /// front-end supplies, when it flushes them; decoded instructions stay.
+    /// front-end supplies, when it flushes them, and the bytes read from it. A
+    /// walk's trace stays, taken again only if the code it decoded and every
+    /// read it made answer the same now ([`traced_walk`]); so does a decoded
+    /// instruction, taken again only if its bytes are unchanged ([`decode`]).
     pub fn forget_walks(&mut self) {
         self.whole.clear();
         self.cut.clear();
+        self.pages.clear();
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+
+    /// Note a read for the walk under way.
+    fn note(&mut self, read: Read) {
+        if let Some((reads, _)) = self.recording.last_mut() {
+            reads.push(read);
+        }
     }
 }
 
@@ -504,6 +596,7 @@ fn summary_at(arch: &Architecture, entry: &Address, depth: u8) -> (Summary, u8) 
         cache.tracked = Some(options);
         cache.whole.clear();
         cache.cut.clear();
+        cache.traces.clear();
     }
     {
         let cache = arch.kuna_callee_purge.borrow();
@@ -519,7 +612,7 @@ fn summary_at(arch: &Architecture, entry: &Address, depth: u8) -> (Summary, u8) 
     } else if is_import(arch, entry) {
         (UNKNOWN, 0)
     } else {
-        walk(arch, entry, depth).unwrap_or((UNKNOWN, 0))
+        traced_walk(arch, entry, depth).unwrap_or((UNKNOWN, 0))
     };
     let mut cache = arch.kuna_callee_purge.borrow_mut();
     if found.1 <= depth {
@@ -561,9 +654,18 @@ fn declared_import_pop(arch: &Architecture, slot: &Address) -> Option<int4> {
     if !is_import(arch, slot) {
         return None;
     }
-    let (sid, _) = arch.symboltab.find_function_across_scopes(slot)?;
-    let pieces = arch.symboltab.function_proto_pieces_of(sid)?;
-    let model = arch.declared_model_at(slot, &pieces.name)?;
+    // In Ghidra mode the host resolves the import's function at its slot.
+    let (pieces, model) = match &arch.remote_scope {
+        Some(remote) => (remote.callee_pieces_at(slot)?, remote.callee_model_at(slot)?),
+        None => {
+            let (sid, _) = arch.symboltab.find_function_across_scopes(slot)?;
+            let pieces = arch.symboltab.function_proto_pieces_of(sid)?;
+            let model = Rc::clone(arch.declared_model_at(slot, &pieces.name)?);
+            (pieces.clone(), model)
+        }
+    };
+    let pieces = &pieces;
+    let model = &model;
     if model.get_extra_pop() != EXTRAPOP_UNKNOWN {
         return Some(model.get_extra_pop());
     }
@@ -584,20 +686,176 @@ fn declared_import_pop(arch: &Architecture, slot: &Address) -> Option<int4> {
     Some(fp.get_extra_pop()).filter(|&ep| ep != EXTRAPOP_UNKNOWN)
 }
 
-/// The instruction at `at`, decoded once for every walk that reaches it.
-fn decode(arch: &Architecture, space: &Rc<AddrSpace>, at: uintb) -> Option<Decoded> {
-    if let Some(hit) = arch.kuna_callee_purge.borrow().decoded.get(&at) {
-        return Some(hit.clone());
+/// The `N` image bytes at `at`, the read window left as it was. On a host
+/// front-end they are the host's bytes this flush, and the walk under way
+/// keeps them with the code it decoded, so its trace is taken again only while
+/// they stand ([`traced_walk`]).
+fn image_bytes<const N: usize>(arch: &Architecture, at: &Address) -> Option<[u8; N]> {
+    if arch.remote_scope.is_some() {
+        if let Some((_, code)) = arch.kuna_callee_purge.borrow_mut().recording.last_mut() {
+            code.push((at.get_offset(), N as uintb));
+        }
+        return host_bytes(arch, at.get_space()?, at.get_offset(), N)?.try_into().ok();
+    }
+    let mut b = [0u8; N];
+    let loader = arch.translate().loader_rc();
+    let mut image = loader.try_borrow_mut().ok()?;
+    let saved = image.read_window();
+    let read = image.load_fill(&mut b, at);
+    if let Some(window) = saved {
+        image.restore_read_window(window);
+    }
+    read.ok()?;
+    Some(b)
+}
+
+/// The first `N` bytes at `at`, or where up to two `jmp rel32` (`E9`) from
+/// it lead: the stubs an incremental (`/INCREMENTAL`) link puts in front of
+/// every function. One read when `at` is no stub.
+fn past_link_stubs<const N: usize>(arch: &Architecture, at: &Address) -> Option<(Address, [u8; N])> {
+    let mut at = at.clone();
+    let mut b: [u8; N] = image_bytes(arch, &at)?;
+    for _ in 0..2 {
+        if b[0] != 0xe9 {
+            break;
+        }
+        let rel = i32::from_le_bytes([b[1], b[2], b[3], b[4]]);
+        at = Address::new(at.get_space()?.clone(), at.get_offset().wrapping_add(5).wrapping_add(rel as i64 as uintb) & 0xffff_ffff);
+        b = image_bytes(arch, &at)?;
+    }
+    Some((at, b))
+}
+
+/// Where the x86 `/GS` cookie check at `entry` goes when the cookie does not
+/// match: `cmp ecx,[cookie]`, a `jne` over a plain `ret` and a `jmp` to
+/// `__report_gsfailure`, each with the `bnd` (`F2`) or `rep` (`F3`) prefix
+/// MSVC's CRTs may emit, reached directly or through incremental-link stubs.
+/// MSVC declares that report `__declspec(noreturn)` with no stack parameter
+/// on x86, and the jump counts only when its target is one ([`is_gs_report`]).
+fn cookie_check_report(arch: &Architecture, entry: &Address) -> Option<uintb> {
+    let (check, b) = past_link_stubs::<17>(arch, entry)?;
+    if b[..2] != [0x3b, 0x0d] {
+        return None;
+    }
+    let mut i = 6 + usize::from(b[6] == 0xf2);
+    if b[i] != 0x75 {
+        return None;
+    }
+    let skip = usize::from(b[i + 1]);
+    i += 2;
+    let ret = i;
+    i += usize::from(matches!(b[i], 0xf2 | 0xf3));
+    if b[i] != 0xc3 || i + 1 - ret != skip {
+        return None;
+    }
+    i += 1;
+    i += usize::from(b[i] == 0xf2);
+    if b[i] != 0xe9 {
+        return None;
+    }
+    let rel = i32::from_le_bytes([b[i + 1], b[i + 2], b[i + 3], b[i + 4]]);
+    let report = check.get_offset().wrapping_add((i + 5) as uintb).wrapping_add(rel as i64 as uintb) & 0xffff_ffff;
+    is_gs_report(arch, &Address::new(check.get_space()?.clone(), report)).then_some(report)
+}
+
+/// Is `at`, past its incremental-link stubs, MSVC's `__report_gsfailure`: by
+/// name, or by the opening of a CRT's? VS2005 and later reserve an exception
+/// record and a CONTEXT (`sub esp,0x324` or `0x328`, after either encoding of
+/// `mov ebp,esp`), VS2002 and VS2003 call `__security_error_handler(1, 0)`
+/// under an SEH frame, and a fast-fail CRT opens with `__fastfail(2)` (`int
+/// 0x29`).
+fn is_gs_report(arch: &Architecture, at: &Address) -> bool {
+    const OPENINGS: [&str; 10] = [
+        "55 8b ec 81 ec 24 03 00 00",
+        "55 8b ec 81 ec 28 03 00 00",
+        "55 89 e5 81 ec 24 03 00 00",
+        "55 89 e5 81 ec 28 03 00 00",
+        "8b ff 55 8b ec 81 ec 24 03 00 00",
+        "8b ff 55 8b ec 81 ec 28 03 00 00",
+        "6a 08 68 ?? ?? ?? ?? e8 ?? ?? ?? ?? 83 65 fc 00 6a 00 6a 01 e8",
+        "55 8b ec 6a ff 68 ?? ?? ?? ?? 68 ?? ?? ?? ?? 64 a1 00 00 00 00 50 64 89 25 00 00 00 00 \
+         83 ec 08 53 56 57 89 65 e8 c7 45 fc 00 00 00 00 6a 00 6a 01 e8",
+        "6a 02 59 cd 29",
+        "b9 02 00 00 00 cd 29",
+    ];
+    let Some((at, b)) = past_link_stubs::<52>(arch, at) else { return false };
+    if arch.symboltab.function_display_name_across_scopes(&at).is_some_and(|n| n.trim_start_matches('_') == "report_gsfailure") {
+        return true;
+    }
+    OPENINGS.iter().any(|shape| {
+        let mut bytes = b.iter();
+        shape.split_whitespace().all(|t| bytes.next().is_some_and(|&x| t == "??" || u8::from_str_radix(t, 16) == Ok(x)))
+    })
+}
+
+/// The instruction at `at`, decoded once for every walk that reaches it. On a
+/// host front-end it is decoded again after a flush only if its bytes changed.
+pub(crate) fn decode(arch: &Architecture, space: &Rc<AddrSpace>, at: uintb) -> Option<Decoded> {
+    let host = arch.remote_scope.is_some();
+    let hit = arch.kuna_callee_purge.borrow().decoded.get(&at).cloned();
+    if let Some(hit) = hit {
+        if !host || unchanged(arch, space, at) {
+            return Some(hit);
+        }
     }
     let mut collect = Collect::default();
     let len = arch.translate().one_instruction(&mut collect, &Address::new(space.clone(), at)).ok()?;
     let found: Decoded = Rc::new((collect.0, len.max(1) as uintb));
+    let from = if host { host_bytes(arch, space, at, found.1 as usize) } else { None };
     let mut cache = arch.kuna_callee_purge.borrow_mut();
-    if cache.decoded.len() >= DECODED {
+    if cache.decoded.len() >= if host { HOST_DECODED } else { DECODED } {
         cache.decoded.clear();
+        cache.decoded_from.clear();
     }
     cache.decoded.insert(at, found.clone());
+    if let Some(from) = from {
+        let epoch = cache.epoch;
+        cache.decoded_from.insert(at, (from.into_boxed_slice(), epoch));
+    }
     Some(found)
+}
+
+/// Are the bytes the instruction at `at` was decoded from the host's now?
+fn unchanged(arch: &Architecture, space: &Rc<AddrSpace>, at: uintb) -> bool {
+    let (epoch, from) = {
+        let cache = arch.kuna_callee_purge.borrow();
+        match cache.decoded_from.get(&at) {
+            Some((_, seen)) if *seen == cache.epoch => return true,
+            Some((from, _)) => (cache.epoch, from.clone()),
+            None => return false,
+        }
+    };
+    if host_bytes(arch, space, at, from.len()).as_deref() != Some(&*from) {
+        return false;
+    }
+    arch.kuna_callee_purge.borrow_mut().decoded_from.insert(at, (from, epoch));
+    true
+}
+
+/// `size` bytes of the host's at `at`, read a page at a time and kept until
+/// its next flush; `None` where it has none.
+fn host_bytes(arch: &Architecture, space: &Rc<AddrSpace>, at: uintb, size: usize) -> Option<Vec<u8>> {
+    let end = at.checked_add(size as uintb)?;
+    let mut out = Vec::with_capacity(size);
+    let mut page = at & !(PAGE - 1);
+    while page < end {
+        let kept = arch.kuna_callee_purge.borrow().pages.get(&page).cloned();
+        let bytes = match kept {
+            Some(bytes) => bytes,
+            None => {
+                let read = bytes_at(arch, space, page, PAGE as usize).map(Rc::from);
+                arch.kuna_callee_purge.borrow_mut().pages.insert(page, read.clone());
+                read
+            }
+        };
+        // A page the host cannot fill whole: read just these bytes.
+        let Some(bytes) = bytes else { return bytes_at(arch, space, at, size) };
+        let lo = (at.max(page) - page) as usize;
+        let hi = (end.min(page + PAGE) - page) as usize;
+        out.extend_from_slice(&bytes[lo..hi]);
+        page += PAGE;
+    }
+    Some(out)
 }
 
 /// Does a function the symbol table or the lazy entry set knows start at `at`?
@@ -853,6 +1111,9 @@ pub(crate) struct Step {
     /// before its `RETURN` (`RET 0x14`: 0x18).
     pub ret_pop: Option<i64>,
     pub call: Option<Call>,
+    /// The address-table slot an indirect jump reads its target from (an
+    /// import thunk's `jmp [slot]`).
+    pub tail: Option<uintb>,
     /// An indirect jump: the walk cannot follow it.
     pub unknown: bool,
     /// A software interrupt (`int3`, `int 0x29`).
@@ -923,6 +1184,7 @@ pub(crate) fn step_with(
         ret: None,
         ret_pop: None,
         call: None,
+        tail: None,
         unknown: false,
         interrupt: false,
         writes: 0,
@@ -939,6 +1201,14 @@ pub(crate) fn step_with(
     let mut sp_adds: i64 = 0;
     let mut far = false;
     let unique = |v: &VarnodeData| kind(v) == Some(spacetype::IPTR_INTERNAL);
+    // The slot a call or jump target is read from: a memory operand, or a
+    // temporary loaded from a constant address.
+    let slot_of = |d: &VarnodeData, loaded_from: &[(u64, uintb)]| {
+        if memory(d, regs) {
+            return Some(d.offset);
+        }
+        unique(d).then(|| loaded_from.iter().find(|(o, _)| *o == d.offset).map(|(_, a)| *a)).flatten()
+    };
     for (opc, out, ins) in ops {
         let lost_of = |v: &VarnodeData, s: &Step| -> bool {
             if let Some(r) = regs.exact(v) {
@@ -1070,7 +1340,9 @@ pub(crate) fn step_with(
                 None
             }
             OpCode::CPUI_BRANCHIND => {
-                let trap = ins.first().is_some_and(|d| unique(d) && trapped.contains(&d.offset));
+                let target = ins.first();
+                let trap = target.is_some_and(|d| unique(d) && trapped.contains(&d.offset));
+                s.tail = target.filter(|_| !trap).and_then(|d| slot_of(d, &loaded_from));
                 s.unknown |= !trap;
                 s.interrupt |= trap;
                 s.falls_through = false;
@@ -1087,13 +1359,7 @@ pub(crate) fn step_with(
                 let interrupt = target.is_some_and(|d| unique(d) && trapped.contains(&d.offset));
                 s.interrupt |= interrupt;
                 if !interrupt {
-                    let slot = target.and_then(|d| {
-                        if memory(d, regs) {
-                            return Some(d.offset);
-                        }
-                        unique(d).then(|| loaded_from.iter().find(|(o, _)| *o == d.offset).map(|(_, a)| *a)).flatten()
-                    });
-                    s.call = Some(Call::Indirect(slot));
+                    s.call = Some(Call::Indirect(target.and_then(|d| slot_of(d, &loaded_from))));
                 }
                 None
             }
@@ -1182,12 +1448,82 @@ fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)
     }
 }
 
+/// [`walk`], on a host front-end that flushes what it supplied after each
+/// function (Ghidra mode) kept across the flushes as a [`Trace`]. A trace is
+/// taken again only when the code the walk decoded has the same bytes and
+/// every read it made answers the same, in the same order: the reads a fresh
+/// walk would make, so the answer and what the reads leave in the symbol
+/// table are the fresh walk's. The p-code of unchanged bytes is taken to be
+/// the same.
+fn traced_walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)> {
+    if arch.remote_scope.is_none() {
+        return walk(arch, entry, depth);
+    }
+    let key = (entry.get_offset(), depth);
+    let kept = arch.kuna_callee_purge.borrow().traces.get(&key).cloned();
+    if let Some(trace) = kept {
+        if replays(arch, entry, &trace) {
+            return trace.found;
+        }
+    }
+    arch.kuna_callee_purge.borrow_mut().recording.push(Recording::default());
+    let found = walk(arch, entry, depth);
+    let (reads, decoded) = arch.kuna_callee_purge.borrow_mut().recording.pop().unwrap_or_default();
+    let code = entry.get_space().map(|space| code_of(arch, space, decoded)).unwrap_or_default();
+    let mut cache = arch.kuna_callee_purge.borrow_mut();
+    if cache.traces.len() >= TRACES {
+        cache.traces.clear();
+    }
+    cache.traces.insert(key, Rc::new(Trace { reads, code, found }));
+    found
+}
+
+/// The spans of the instructions a walk decoded, each with its bytes now.
+fn code_of(arch: &Architecture, space: &Rc<AddrSpace>, mut decoded: Vec<(uintb, uintb)>) -> Vec<(uintb, usize, Option<Vec<u8>>)> {
+    decoded.sort_unstable();
+    let mut spans: Vec<(uintb, uintb)> = Vec::new();
+    for (at, len) in decoded {
+        let end = at.saturating_add(len);
+        match spans.last_mut() {
+            Some((_, last)) if at <= last.saturating_add(SPAN_GAP) => *last = (*last).max(end),
+            _ => spans.push((at, end)),
+        }
+    }
+    spans.into_iter().map(|(at, end)| {
+        let size = (end - at) as usize;
+        (at, size, host_bytes(arch, space, at, size))
+    }).collect()
+}
+
+fn bytes_at(arch: &Architecture, space: &Rc<AddrSpace>, at: uintb, size: usize) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; size];
+    let loader = arch.translate().loader_rc();
+    let mut image = loader.try_borrow_mut().ok()?;
+    image.load_fill(&mut buf, &Address::new(space.clone(), at)).ok()?;
+    Some(buf)
+}
+
+/// Does `trace`'s walk of `entry` stand now: the same bytes, then the same
+/// answer to each of its reads, made in its order?
+fn replays(arch: &Architecture, entry: &Address, trace: &Trace) -> bool {
+    let Some(space) = entry.get_space() else { return false };
+    let addr = |at: uintb| Address::new(space.clone(), at);
+    trace.code.iter().all(|(at, size, bytes)| host_bytes(arch, space, *at, *size) == *bytes)
+        && trace.reads.iter().all(|read| match *read {
+            Read::NoReturn(t, v) => crate::p4_calls::kuna_calleenoreturn::is_no_return(arch, &addr(t)) == v,
+            Read::Nested(t, depth, found) => summary_at(arch, &addr(t), depth) == found,
+            Read::Slot(slot, found) => slot_effect(arch, &addr(slot)) == found,
+            Read::Entry(at, v) => is_entry(arch, space, at) == v,
+        })
+}
+
 /// [`walk`], taking import pops from declarations when `declared`; also
 /// whether one was refuted: a path through such a call reached a return with
 /// the stack pointer off its entry value, or climbed above it.
 fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) -> Option<(Summary, u8, bool)> {
     let space: Rc<AddrSpace> = entry.get_space()?.clone();
     let regs = registers(arch)?;
+    let report = cookie_check_report(arch, entry);
     let mut seen: HashMap<uintb, State> = HashMap::default();
     let mut work: Vec<(uintb, State)> = vec![(entry.get_offset(), State::at_entry())];
     let (mut unknown, mut unbalanced, mut incomplete, mut unplaced) = (false, false, false, false);
@@ -1220,7 +1556,11 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
             incomplete = true;
             break;
         }
-        let Some(insn) = decode(arch, &space, at) else {
+        let insn = decode(arch, &space, at);
+        if let Some((_, code)) = arch.kuna_callee_purge.borrow_mut().recording.last_mut() {
+            code.push((at, insn.as_ref().map_or(1, |insn| insn.1)));
+        }
+        let Some(insn) = insn else {
             incomplete = true;
             continue;
         };
@@ -1282,7 +1622,9 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
             let effect = match call {
                 Call::Direct(t) if depth == 0 => {
                     let target = Address::new(space.clone(), t);
-                    if crate::p4_calls::kuna_calleenoreturn::is_no_return(arch, &target) {
+                    let no_return = crate::p4_calls::kuna_calleenoreturn::is_no_return(arch, &target);
+                    arch.kuna_callee_purge.borrow_mut().note(Read::NoReturn(t, no_return));
+                    if no_return {
                         Summary { effect: Effect::NoReturn, ..UNKNOWN }
                     } else {
                         need = CUT;
@@ -1291,13 +1633,18 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
                 }
                 Call::Direct(t) => {
                     let (nested, nested_need) = summary_at(arch, &Address::new(space.clone(), t), depth - 1);
+                    arch.kuna_callee_purge.borrow_mut().note(Read::Nested(t, depth - 1, (nested, nested_need)));
                     need = need.max(nested_need.saturating_add(1));
                     nested
                 }
-                Call::Indirect(Some(slot)) => match slot_effect(arch, &Address::new(space.clone(), slot)) {
-                    Summary { effect: Effect::Balanced(_), .. } if !declared => UNKNOWN,
-                    found => found,
-                },
+                Call::Indirect(Some(slot)) => {
+                    let found = slot_effect(arch, &Address::new(space.clone(), slot));
+                    arch.kuna_callee_purge.borrow_mut().note(Read::Slot(slot, found));
+                    match found {
+                        Summary { effect: Effect::Balanced(_), .. } if !declared => UNKNOWN,
+                        found => found,
+                    }
+                }
                 Call::Indirect(None) => UNKNOWN,
             };
             let sp = s.state.0[SP].unwrap_or(Val::Opaque { own: true });
@@ -1330,12 +1677,13 @@ fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) ->
         }
         if s.falls_through {
             let next = at.wrapping_add(*len);
-            if !strayed && !seen.contains_key(&next) {
-                strayed = next != entry.get_offset() && is_entry(arch, &space, next);
+            if !strayed && !seen.contains_key(&next) && next != entry.get_offset() {
+                strayed = is_entry(arch, &space, next);
+                arch.kuna_callee_purge.borrow_mut().note(Read::Entry(next, strayed));
             }
             work.push((next, s.state));
         }
-        work.extend(s.targets.iter().map(|&t| (t, s.state)));
+        work.extend(s.targets.iter().filter(|&&t| Some(t) != report).map(|&t| (t, s.state)));
     }
     let arg_bytes = (!incomplete && !unplaced).then(|| (((arg_end + 3) & !3) - 4) as u32);
     let last = seen.keys().copied().max().unwrap_or(0);

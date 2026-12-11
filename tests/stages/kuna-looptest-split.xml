@@ -1,0 +1,46 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    looptest, a guard folded into a short-circuit condition: gcc tests
+    `if (p && (v = *p, v)) { do ... while (v); }` for
+    `if (p) for (i = 0; p[i]; i++) ...`, and `if (k < 0 || !v[0]) return;`
+    for an early return ahead of the loop.  The loop's guard is the last test
+    of the condition.
+    Issue: kuna-looptest-split (decbench O2 corpus: crt_constraints_set,
+    pr_context_hunk).  Stage P8 (goto-quality), P0 assertion
+    option looptest binary|proven|assume.
+    The loop's arm is entered only through the guard, so the first part's
+    other edge goes where the guard skips to: `if (A && G) { L }` prints as
+    `if (A) { G's statements; L }` and `if (A || !G) return K; L` as
+    `if (A) return K; G's statements; L`, the dropped guard's own rules
+    (the top test is the guard, the skip and exit paths agree) unchanged.
+    Statements the condition block holds ahead of the test print first.
+    The image is decompiler/crates/kuna-analysis/tests/fixtures/
+    looptestsplit_gcc_O2_x86_64 (looptestsplit.c, gcc 11.4 -O2 -fno-inline
+    -fno-tree-vectorize), loaded whole: walk_all is three such loops in a
+    row, tail_walk an early return whose test ends in the guard.
+    Pass 1 (default proven): `if (names_a) {` and `while (v4) {` print, the
+    three loops in order.  Pass 2 (option looptest binary): the folded
+    conditions print as the binary has them.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/looptestsplit_gcc_O2_x86_64</com>
+  <com>read symbols</com>
+  <com>load function walk_all</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option looptest binary</com>
+  <com>load function walk_all</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="LOOPTEST-SPLIT #1: each list test keeps only its null test" min="3" max="3">^  if \(names_[abc]\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-SPLIT #2: the three loops test at the top" min="3" max="3">^    while \(v[456]\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-SPLIT #3: the first list is still walked first" min="1" max="1">^  if \(names_a\) \{$
+^    v4 = \*names_a;$</stringmatch>
+<stringmatch name="LOOPTEST-SPLIT #4: under binary, the folded conditions print" min="3" max="3">^  if \(\(names_[abc]\) &amp;&amp; \(v[456] = \*names_[abc], v[456]\)\) \{$</stringmatch>
+</decompilertest>

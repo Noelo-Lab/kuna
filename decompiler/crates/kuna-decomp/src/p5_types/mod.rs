@@ -22,6 +22,7 @@ pub mod kuna_rodatastring;
 pub mod kuna_fatstr; // (kuna) length-carried (ptr,len) string literals (docs/multilang.md W3/W4)
 pub mod kuna_ptrdepth;
 pub mod kuna_ptrptr; // (kuna) a pointer whose elements are pointers is a pointer to a pointer
+pub mod kuna_framepointee; // (kuna) a frame object's element type stays on pointers into that object
 pub mod kuna_codescalar;
 pub mod kuna_gostringtypes; // (kuna `gostringargs`) a string names no pointee; its words take its field types
 pub mod kuna_calltargettype; // (kuna) an indirect call's target takes the function-pointer type the call states

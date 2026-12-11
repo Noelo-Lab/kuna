@@ -1,0 +1,50 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    AVX-512 scatters.  clang -O2 -mavx512f output for:
+
+      sc     _mm512_i32scatter_epi32(p, idx, v, 4)        vpscatterdd [rdi+zmm0*4]{k1},zmm1
+      scm    _mm512_mask_i32scatter_epi32(p, k, ...)      the same under k1 = k
+      scq    _mm512_i64scatter_pd(p, idx, v, 8)           vscatterqpd [rdi+zmm0*8]{k1},zmm1
+      after  p[0] = 7; _mm512_i32scatter_epi32; p[0]
+
+    Stage: S2 p-code lift (x86 spec-fix, no option).  A scatter stores each
+    element its opmask selects, in element order, at base + index * scale +
+    displacement for that element's index, so the pointer it stores through is
+    typed and no scatter is an opaque user-op.
+-->
+<bytechunk space="ram" offset="0x1100">
+c5fc46c862f27d49a00c87c5f877c390c5f892ce62f27d49a00c87c5f877c390
+c5fc46c862f2fd49a30cc7c5f877c390c70707000000c5fc46c862f27d49a00c
+878b07c5f877c3
+</bytechunk>
+<symbol space="ram" offset="0x1100" name="sc"/>
+<symbol space="ram" offset="0x1110" name="scm"/>
+<symbol space="ram" offset="0x1120" name="scq"/>
+<symbol space="ram" offset="0x1130" name="after"/>
+</binaryimage>
+<script>
+  <com>disassemble 0x1100 0x1147</com>
+  <com>lo fu sc</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu scm</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu scq</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu after</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="a scatter keeps its operand text" min="1" max="1">^0x0+1124: VSCATTERQPD *qword ptr \[RDI \+ ZMM0\*0x8\]\{K1\}, ZMM1$</stringmatch>
+<stringmatch name="each dword scatter stores the selected element at its own index" min="3" max="3">^      a0\[SUB644\(v\d+\._0_64_ &gt;&gt; v\d+ \* 0x20,0\)\] = SUB644\(v\d+\._0_64_ &gt;&gt; v\d+ \* 0x20,0\);$</stringmatch>
+<stringmatch name="the qword scatter stores the selected element at its own index" min="1" max="1">^      a0\[SUB648\(v\d+\._0_64_ &gt;&gt; v\d+ \* 0x40,0\)\] = SUB648\(v\d+\._0_64_ &gt;&gt; v\d+ \* 0x40,0\);$</stringmatch>
+<stringmatch name="the dword scatters visit 16 elements" min="3" max="3">^  while \(v\d+ &lt; 0x10\) \{$</stringmatch>
+<stringmatch name="the qword scatter visits 8 elements" min="1" max="1">^  while \(v\d+ &lt; 8\) \{$</stringmatch>
+<stringmatch name="the masked scatter stores under its opmask" min="1" max="1">^    if \(\(uint8\)a1 &gt;&gt; v\d+ &amp; 1\)$</stringmatch>
+<stringmatch name="the stores type each scatter's pointer" min="3" max="3">^void sc[mq]?\(uint[48] \*a0</stringmatch>
+<stringmatch name="no scatter is an opaque user-op" min="0" max="0">scatter</stringmatch>
+</decompilertest>

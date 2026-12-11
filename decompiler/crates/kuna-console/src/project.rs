@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
+use kuna_analysis::loader::elf_plt::aarch64_plt_forwards;
 use kuna_base::address::Address;
 use kuna_decomp::decompile_drive::{
     extract_type_definitions, extract_variables, print_c, print_c_prototype,
@@ -87,6 +88,9 @@ pub struct FuncResult {
     pub emitted_c_name: Option<String>,
     /// Complete declarations for named callees, retained when bodies stream out.
     pub call_declarations: Vec<String>,
+    /// The registers the C names as variables (`mpidr_el1`), which the project
+    /// header declares. Empty unless the caller asked for prototypes.
+    pub registers: Vec<kuna_decomp::kuna_unitregisters::RegisterDecl>,
     /// Private project/worker contracts for live callwide proofs.
     pub callwide_prototypes: Vec<kuna_decomp::kuna_callwide::ExportPrototype>,
     pub variables: Vec<VarInfo>,
@@ -447,10 +451,11 @@ pub fn converge_synthesized_structs(
     if stale.is_empty() {
         return;
     }
+    let stale = TypeNames::new(&stale);
     let redo: Vec<usize> = out
         .iter()
         .enumerate()
-        .filter(|(i, r)| *i < targets.len() && names_any_type(r, &stale))
+        .filter(|(i, r)| *i < targets.len() && stale.named_by(r))
         .map(|(i, _)| i)
         .collect();
     for i in redo {
@@ -483,13 +488,44 @@ pub fn redo_replaces(first: &FuncResult, again: &FuncResult) -> bool {
 /// surface a type name reaches. The match is on whole identifiers, so `struct_1`
 /// does not answer for `struct_10`.
 pub fn names_any_type(r: &FuncResult, names: &[String]) -> bool {
-    let mut hit = |hay: &str| names.iter().any(|n| contains_identifier(hay, n));
-    r.code.as_deref().is_some_and(&mut hit)
-        || r.proto.as_deref().is_some_and(&mut hit)
-        || r.call_declarations.iter().any(|declaration| hit(declaration))
-        || r.variables.iter().any(|v| hit(&v.type_name))
-        || r.types.iter().any(|t| hit(&t.name))
-        || r.globals.iter().any(|g| hit(&g.declaration))
+    type_surfaces(r).any(|hay| names.iter().any(|n| contains_identifier(hay, n)))
+}
+
+/// Type names to look for in many results: [`names_any_type`] with the names
+/// hashed once, so a result's text is split into identifiers once rather than
+/// searched once per name.
+pub struct TypeNames {
+    words: std::collections::HashSet<String>,
+    /// Names that are not one run of identifier characters, searched as
+    /// [`names_any_type`] searches them.
+    others: Vec<String>,
+}
+
+impl TypeNames {
+    pub fn new(names: &[String]) -> Self {
+        let word = |n: &String| !n.is_empty() && n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
+        TypeNames {
+            words: names.iter().filter(|n| word(n)).cloned().collect(),
+            others: names.iter().filter(|n| !word(n)).cloned().collect(),
+        }
+    }
+
+    /// Does `r` spell any of the names as a type name?
+    pub fn named_by(&self, r: &FuncResult) -> bool {
+        type_surfaces(r).any(|hay| {
+            identifiers(hay).any(|w| self.words.contains(w)) || self.others.iter().any(|n| contains_identifier(hay, n))
+        })
+    }
+}
+
+/// Every text of `r` a type name can reach, in the order [`names_any_type`] reads them.
+fn type_surfaces(r: &FuncResult) -> impl Iterator<Item = &str> {
+    r.code.as_deref().into_iter()
+        .chain(r.proto.as_deref())
+        .chain(r.call_declarations.iter().map(String::as_str))
+        .chain(r.variables.iter().map(|v| v.type_name.as_str()))
+        .chain(r.types.iter().map(|t| t.name.as_str()))
+        .chain(r.globals.iter().map(|g| g.declaration.as_str()))
 }
 
 /// Is `needle` in `hay` as a whole C identifier?
@@ -647,6 +683,7 @@ pub fn decompile_pulled(
                 proto: None,
                 emitted_c_name: None,
                 call_declarations: Vec::new(),
+                registers: Vec::new(),
                 callwide_prototypes: Vec::new(),
                 variables: Vec::new(),
                 types: Vec::new(),
@@ -689,6 +726,7 @@ pub fn decompile_pulled(
                 proto: None,
                 emitted_c_name: None,
                 call_declarations: Vec::new(),
+                registers: Vec::new(),
                 callwide_prototypes: Vec::new(),
                 variables: Vec::new(),
                 types: Vec::new(),
@@ -719,6 +757,7 @@ pub fn decompile_pulled(
                 proto: None,
                 emitted_c_name: None,
                 call_declarations: Vec::new(),
+                registers: Vec::new(),
                 callwide_prototypes: Vec::new(),
                 variables: Vec::new(),
                 types: Vec::new(),
@@ -969,6 +1008,9 @@ pub fn decompile_pulled(
                         kuna_decomp::kuna_callprototypes::declarations(prog.arch(), &fd)?
                     } else { Default::default() };
                     let call_declarations = calls.declarations;
+                    let registers = if want_proto && prog.arch().print().out_lang() == kuna_decomp::kuna_lang::OutLang::C {
+                        prog.arch().print().unit_registers().declarations()
+                    } else { Vec::new() };
                     let callwide_prototypes = calls.callwide_prototypes;
                     let field_calls = kuna_decomp::kuna_calltargettype::field_declarations(prog.arch(), &fd);
                     let mut variables =
@@ -1020,7 +1062,7 @@ pub fn decompile_pulled(
                     if budget.spent_in("extracting variables") {
                         return Err(budget.error().map(|e| e.explain().to_string()).unwrap_or_default());
                     }
-                    Ok::<_, String>((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes), proto, line_mappings, callee_hints, detail, (pointerargs, warnings), stack_objects))
+                    Ok::<_, String>((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings), stack_objects))
                 })).unwrap_or_else(|_| {
                     Err(budget.error().map_or_else(
                         || "panic while rendering C / extracting variables".to_string(),
@@ -1032,7 +1074,7 @@ pub fn decompile_pulled(
                 fd.set_display_name(&original_display);
                 let ranges = crate::kuna_coverage::output_ranges(prog, &fd);
                 match rendered {
-                    Ok((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes), proto, line_mappings, callee_hints, detail, (pointerargs, warnings), stack_objects)) => {
+                    Ok((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings), stack_objects)) => {
                     crate::assertions::verify_printed(prog, &fd, &code, &replayed);
                     if replay {
                         crate::assertions::verify_formats(prog, &fd, &name, single_target);
@@ -1055,6 +1097,7 @@ pub fn decompile_pulled(
                         proto,
                         emitted_c_name: (header_carries_types && prog.arch().print().out_lang() == kuna_decomp::kuna_lang::OutLang::C).then_some(emitted_name),
                         call_declarations,
+                        registers,
                         callwide_prototypes,
                         variables,
                         android_calls: None,
@@ -1083,6 +1126,7 @@ pub fn decompile_pulled(
                         proto: None,
                         emitted_c_name: None,
                         call_declarations: Vec::new(),
+                        registers: Vec::new(),
                         callwide_prototypes: Vec::new(),
                         variables: Vec::new(),
                         types: Vec::new(),
@@ -1112,6 +1156,7 @@ pub fn decompile_pulled(
                 proto: None,
                 emitted_c_name: None,
                 call_declarations: Vec::new(),
+                registers: Vec::new(),
                 callwide_prototypes: Vec::new(),
                 variables: Vec::new(),
                 types: Vec::new(),
@@ -1288,15 +1333,36 @@ pub fn sanitize_guard(file_name: &str) -> String {
 /// stub's `jmp [GOT]` or a PE or Mach-O import thunk, perhaps after `endbr64` or
 /// `endbr32` (a CET `.plt.sec` stub; GNU ld's `bnd jmp` decodes as one jump)? A
 /// stub forwards whatever its caller passes, so in an export one kuna recovered
-/// no parameters for takes any. An AArch64 PLT or Mach-O stub (`adrp; ldr; br`)
-/// or an ARM PLT stub (`add; add; ldr pc`) is several instructions, and a direct
-/// `jmp` to a decompiled function keeps the parameters recovered for it.
+/// no parameters for takes any. On an AArch64 image an ELF PLT entry the loader
+/// named for an import is one too ([`is_aarch64_plt_entry`]). A Mach-O arm64
+/// stub (`adrp; ldr x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`) is
+/// not, and a direct `jmp` to a decompiled function keeps the parameters
+/// recovered for it.
 fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
     prog.lone_jump_target(vma) == Some(None)
         || (prog
             .read_bytes(vma, 4)
             .is_some_and(|b| matches!(b.as_slice(), [0xf3, 0x0f, 0x1e, 0xfa | 0xfb]))
             && prog.lone_jump_target(vma + 4) == Some(None))
+        || (prog.arch().archid.starts_with("AARCH64:") && is_aarch64_plt_entry(prog, vma))
+}
+
+/// An AArch64 PLT entry the loader named for an import, forwarding through its
+/// GOT slot. The loader says which entries are imports; the loader crate says
+/// whether the code is a stub that loads its own slot and branches through it
+/// ([`aarch64_plt_forwards`]), so the linker's instruction layout stays there.
+/// Both are required: the shape alone proves no import, and an import's entry of
+/// another shape keeps the parameters recovered for it. AArch64 instructions are
+/// little-endian in either data order.
+fn is_aarch64_plt_entry(prog: &ConsoleProgram, vma: u64) -> bool {
+    let is_import_entry = prog.arch().manage().get_default_code_space().is_some_and(|space| {
+        let entry = Address::new(std::rc::Rc::clone(space), vma);
+        prog.arch().translate().loader_rc().borrow().is_elf_import_entry(&entry)
+    });
+    is_import_entry
+        && aarch64_plt_forwards(vma, |at| {
+            prog.read_bytes(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        })
 }
 
 /// (kuna) Every name the type block introduces as a TYPEDEF name.
@@ -1304,23 +1370,75 @@ fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
 /// C has one ordinary-identifier namespace, so a typedef and a function cannot
 /// share a spelling at file scope — and `stat`, `sigaction` and `group` are all
 /// three a POSIX struct tag AND a POSIX function. [`build_header`] uses this set
-/// to keep the exported header compilable; see there.
+/// to keep the exported header compilable, and to decide which `undefinedN`
+/// widths still need a typedef; see there.
 ///
-/// Reads the rendered block rather than the type objects because that is what
-/// this composer is handed. A typedef line is `typedef <declarator>;` possibly
-/// followed by a `/* … */` annotation, one per line
-/// (`printc::render_type_definitions`), and the declared name is pulled out of
-/// the declarator by [`declarator_name`].
+/// Reads the rendered text rather than the type objects because that is what
+/// this composer is handed. It reads statements, not lines, so a typedef that
+/// spans lines (`printc::render_type_definitions` writes an enum so) yields its
+/// name: comments and preprocessor lines are skipped, a statement ends at a `;`
+/// outside every bracket, and the name is pulled out of the declarator (what
+/// follows the last `}`, less any `__attribute__` token and its parentheses) by
+/// [`declarator_name`].
 fn typedef_names(types: &str) -> BTreeSet<String> {
+    let lines: Vec<&str> = types.lines().filter(|line| !line.trim_start().starts_with('#')).collect();
+    let code = crate::kuna_undefinedwidths::code_text(&lines.join("\n"));
     let mut out = BTreeSet::new();
-    for line in types.lines() {
-        let Some(rest) = line.trim_start().strip_prefix("typedef ") else { continue };
-        let Some(decl) = rest.split(';').next() else { continue };
-        let name = declarator_name(decl);
-        if !name.is_empty() {
-            out.insert(name);
+    let (mut depth, mut start) = (0_i32, 0);
+    for (i, c) in code.char_indices() {
+        match c {
+            '{' | '(' | '[' => depth += 1,
+            '}' | ')' | ']' => depth -= 1,
+            ';' if depth == 0 => {
+                if let Some(name) = typedef_statement_name(&code[start..i]) {
+                    out.insert(name);
+                }
+                start = i + 1;
+            }
+            _ => {}
         }
     }
+    out
+}
+
+/// The name one statement declares if it is a typedef.
+fn typedef_statement_name(statement: &str) -> Option<String> {
+    let statement = statement.trim_start();
+    let statement = statement.strip_prefix("__extension__").map_or(statement, str::trim_start);
+    let rest = statement.strip_prefix("typedef")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let declarator = rest.rfind('}').map_or(rest, |i| &rest[i + 1..]);
+    let name = declarator_name(&without_attributes(declarator));
+    (!name.is_empty()).then_some(name)
+}
+
+/// `text` without each `__attribute__` token and the parenthesized group after
+/// it. A longer identifier that contains the spelling is left alone.
+fn without_attributes(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("__attribute__") {
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let end = at + "__attribute__".len();
+        if word(rest[..at].chars().next_back()) || word(rest[end..].chars().next()) {
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        out.push_str(&rest[..at]);
+        rest = rest[end..].trim_start();
+        if rest.starts_with('(') {
+            let mut depth = 0_i32;
+            let close = rest.char_indices().find_map(|(i, c)| {
+                depth += i32::from(c == '(') - i32::from(c == ')');
+                (depth == 0).then_some(i)
+            });
+            rest = close.map_or("", |i| &rest[i + 1..]);
+        }
+    }
+    out.push_str(rest);
     out
 }
 
@@ -1334,15 +1452,14 @@ fn typedef_names(types: &str) -> BTreeSet<String> {
 /// trailing group is an array bound or a parameter list — drop it and keep
 /// walking — unless it is a parenthesized declarator (`(*fn)`, `(*table[4])`),
 /// recognised by the leading `*`, in which case the name is inside it. Returns
-/// "" for anything it cannot resolve, which costs only the shadowing check this
-/// feeds.
+/// "" for anything it cannot resolve, which callers read as no name.
 fn declarator_name(decl: &str) -> String {
     let mut text = decl.trim_end();
     loop {
         let name: String = text
             .chars()
             .rev()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || !c.is_ascii())
             .collect::<Vec<_>>()
             .into_iter()
             .rev()
@@ -1516,6 +1633,11 @@ pub fn deferred_callwide_header<'a>(
 ///
 /// The type block is filtered by [`prune_unreferenced_synth_types`] first, so a
 /// synthesized structure the document no longer names is not declared.
+///
+/// Each `undefinedN` width the text uses as a type, that no typedef of the
+/// prelude or the type block and no enumerator declares, is defined right after
+/// the prelude ([`crate::kuna_undefinedwidths`]). It is then a type name like
+/// any other: a function of that spelling is kept out the way `stat`'s is.
 pub fn build_header(file_name: &str, prelude: &str, types: &str, results: &[FuncResult]) -> Result<String, String> {
     build_header_with_names(file_name, prelude, types, results, &GlobalAliasNames::from_results(results))
 }
@@ -1531,10 +1653,86 @@ pub fn build_header_with_names(
     let guard = sanitize_guard(file_name);
     let types = &declare_called_fields(&prune_unreferenced_synth_types(types, results), results);
     validate_callwide_header(prelude, types, results.iter())?;
-    let shadowed = typedef_names(types);
+    let globals = global_declarations(results, names, &[prelude, types]);
+    let declared: BTreeSet<String> = typedef_names(prelude).into_iter().chain(typedef_names(types)).collect();
+    // The observer holds every record's width evidence (`GlobalAliasNames::observe`
+    // scans each function's own text once); a record it never saw is observed here.
+    let mut unseen = GlobalAliasNames::default();
+    for result in results.iter().filter(|r| !names.saw(r)) {
+        unseen.observe(result);
+    }
+    let mut used = names.widths().clone();
+    for (&width, &certain) in unseen.widths() {
+        *used.entry(width).or_insert(false) |= certain;
+    }
+    for text in [types.as_str(), globals.as_str()] {
+        crate::kuna_undefinedwidths::uses_kinds(text, &mut used, crate::kuna_undefinedwidths::Context::Declaration);
+    }
+    // The name a declaration declares, read from its code: a trailing comment
+    // (`extern int x; /* also used as: char x */`) is no part of it.
+    let name_of = |declaration: &str| {
+        declarator_name(crate::kuna_undefinedwidths::code_text(declaration).trim().trim_end_matches(';'))
+    };
+    let own: BTreeSet<_> = results.iter().filter(|r| r.error.is_none())
+        .filter_map(|r| r.proto.as_deref())
+        .map(name_of)
+        .collect();
+    let mut calls: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for declaration in results.iter().flat_map(|r| &r.call_declarations) {
+        if kuna_decomp::kuna_unitcalls::is_helper(declaration) { continue; }
+        let name = name_of(declaration);
+        if !own.contains(&name) {
+            calls.entry(name).or_default().insert(declaration.trim());
+        }
+    }
+    // The globals the header emits, by name: an `extern` line, or the `#define`
+    // of a string view. A global omitted with a comment declares nothing.
+    let global_objects: BTreeSet<String> = globals.lines()
+        .filter_map(|line| match line.strip_prefix("extern ") {
+            Some(declaration) => Some(name_of(declaration)),
+            None => line.strip_prefix("#define ")
+                .map(|view| view.trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect()),
+        })
+        .collect();
+    // The objects the header emits as declarations, not every name recorded
+    // for one: a function whose prototype is kept, a call target declared once
+    // (several signatures for a name emit only a comment), and the globals.
+    let type_names = typedef_names(types);
+    let objects: BTreeSet<String> = own.iter().filter(|name| !type_names.contains(*name)).cloned()
+        .chain(calls.iter().filter(|(name, found)| found.len() == 1 && !type_names.contains(*name)).map(|(name, _)| name.clone()))
+        .chain(global_objects.iter().cloned())
+        .collect();
+    // A width that is certainly a type and shares its name with an emitted
+    // global cannot be declared beside it, and the global's uses are already
+    // written into the bodies (a streamed export has released them), so the
+    // exporter cannot rename the object. It refuses, instead of declaring both.
+    for (&width, _) in used.iter().filter(|&(_, &certain)| certain) {
+        let name = crate::kuna_undefinedwidths::name(width);
+        if global_objects.contains(&name) {
+            return Err(format!(
+                "undefined-width export: `{name}` is used as a type and is also the name of a global object \
+                 the header declares; the object's uses are already written into the function bodies, so it \
+                 cannot be renamed here, and a typedef beside it would not compile"
+            ));
+        }
+    }
+    // A width with no certain use, only values or ambiguous syntax, is no type
+    // when the header declares an object of that name: a typedef would redefine it.
+    let used: BTreeSet<u32> = used.into_iter()
+        .filter(|&(width, certain)| certain || !objects.contains(&crate::kuna_undefinedwidths::name(width)))
+        .map(|(width, _)| width)
+        .collect();
+    let missing = crate::kuna_undefinedwidths::missing(&used, &declared, &crate::kuna_undefinedwidths::enumerators(types));
+    let widths = crate::kuna_undefinedwidths::typedefs(&missing);
+    let mut shadowed = type_names;
+    shadowed.extend(missing.iter().map(|&width| crate::kuna_undefinedwidths::name(width)));
     let mut out = String::new();
     out.push_str(&format!("#ifndef {guard}\n#define {guard}\n\n"));
     out.push_str(prelude);
+    if !widths.is_empty() {
+        out.push_str("\n/* the undefinedN widths the prelude does not define */\n");
+        out.push_str(&widths);
+    }
     if !types.is_empty() {
         out.push_str("\n/* user-defined types */\n");
         out.push_str(types);
@@ -1546,26 +1744,17 @@ pub fn build_header_with_names(
             let _ = writeln!(out, "/* {conflict} */");
         }
     }
-    let globals = global_declarations(results, names, &[prelude, types]);
     if !globals.is_empty() {
         out.push_str("\n/* globals the code names by address */\n");
         out.push_str(&globals);
     }
-    let own: BTreeSet<_> = results.iter().filter(|r| r.error.is_none())
-        .filter_map(|r| r.proto.as_deref())
-        .map(|proto| declarator_name(proto.trim().trim_end_matches(';')))
-        .collect();
-    let mut calls: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
-    for declaration in results.iter().flat_map(|r| &r.call_declarations) {
-        if kuna_decomp::kuna_unitcalls::is_helper(declaration) { continue; }
-        let name = declarator_name(declaration.trim().trim_end_matches(';'));
-        if !own.contains(&name) {
-            calls.entry(name).or_default().insert(declaration.trim());
-        }
-    }
     let data: BTreeSet<_> = results.iter().flat_map(|r| &r.globals).map(|g| g.name.as_str()).collect();
     let helpers = kuna_decomp::kuna_unitcalls::header_block(
         results.iter().flat_map(|r| &r.call_declarations).map(String::as_str),
+        |name| own.contains(name) || shadowed.contains(name) || calls.contains_key(name) || data.contains(name),
+    );
+    let registers = kuna_decomp::kuna_unitregisters::header_block(
+        results.iter().filter(|r| r.error.is_none()).flat_map(|r| &r.registers),
         |name| own.contains(name) || shadowed.contains(name) || calls.contains_key(name) || data.contains(name),
     );
     if !calls.is_empty() { out.push_str("\n/* declared call targets */\n"); }
@@ -1581,6 +1770,7 @@ pub fn build_header_with_names(
         }
     }
     out.push_str(&helpers);
+    out.push_str(&registers);
     out.push_str("\n/* function prototypes */\n");
     for r in results {
         match (&r.proto, &r.error) {
@@ -1799,33 +1989,38 @@ fn declare_called_fields(types: &str, results: &[FuncResult]) -> String {
 /// superseded): only `struct_<digits>` is eligible, and one is dropped only when
 /// nothing left in the document names it -- no prototype, no body, no exported
 /// variable row, and no field of a definition that is itself kept.
+///
+/// It reads the document once: each result's text and each kept definition's
+/// members are split into identifiers once and looked up among the minted
+/// names, so the cost grows with the text, not with the text times the number
+/// of minted names.
 fn prune_unreferenced_synth_types(types: &str, results: &[FuncResult]) -> String {
     let minted: Vec<String> = synth_type_names(types);
     if minted.is_empty() {
         return types.to_string();
     }
-    let mut keep: Vec<String> = minted
-        .iter()
-        .filter(|n| names_any_type_in(results, std::slice::from_ref(*n)))
-        .cloned()
-        .collect();
-    // A kept definition's own fields can name another one.
-    loop {
-        let grown: Vec<String> = minted
-            .iter()
-            .filter(|n| !keep.contains(n))
-            .filter(|n| keep.iter().any(|k| body_of(types, k).is_some_and(|b| contains_identifier(b, n))))
-            .cloned()
-            .collect();
-        if grown.is_empty() {
-            break;
-        }
-        keep.extend(grown);
+    let eligible: std::collections::HashSet<&str> = minted.iter().map(String::as_str).collect();
+    let mut keep: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for hay in results.iter().flat_map(type_surfaces) {
+        keep.extend(identifiers(hay).filter_map(|w| eligible.get(w).copied()));
     }
-    if keep.len() == minted.len() {
+    // A kept definition's own fields can name another one.
+    let bodies = synth_bodies(types, &eligible);
+    let mut pending: Vec<&str> = keep.iter().copied().collect();
+    while let Some(kept) = pending.pop() {
+        for w in bodies.get(kept).into_iter().flat_map(|b| identifiers(b)) {
+            if let Some(&named) = eligible.get(w) {
+                if keep.insert(named) {
+                    pending.push(named);
+                }
+            }
+        }
+    }
+    let dropped: std::collections::HashSet<&str> =
+        eligible.iter().copied().filter(|n| !keep.contains(n)).collect();
+    if dropped.is_empty() {
         return types.to_string();
     }
-    let dropped: Vec<&String> = minted.iter().filter(|n| !keep.contains(n)).collect();
     let mut out = String::with_capacity(types.len());
     let mut skipping = false;
     let mut just_dropped = false;
@@ -1842,7 +2037,7 @@ fn prune_unreferenced_synth_types(types: &str, results: &[FuncResult]) -> String
         let head = line
             .strip_prefix("struct ")
             .and_then(|r| r.strip_suffix(" {"))
-            .filter(|n| dropped.iter().any(|d| d.as_str() == *n));
+            .filter(|n| dropped.contains(n));
         if head.is_some() {
             skipping = true;
             continue;
@@ -1850,7 +2045,7 @@ fn prune_unreferenced_synth_types(types: &str, results: &[FuncResult]) -> String
         let fwd = line
             .strip_prefix("typedef struct ")
             .and_then(|r| r.split_whitespace().next())
-            .filter(|n| dropped.iter().any(|d| d.as_str() == *n));
+            .filter(|n| dropped.contains(n));
         if fwd.is_some() {
             continue;
         }
@@ -1875,17 +2070,31 @@ fn is_synth_name(n: &str) -> bool {
     n.strip_prefix("struct_").is_some_and(|d| !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()))
 }
 
-/// The member lines of one rendered definition, excluding its own header line.
-fn body_of<'a>(types: &'a str, name: &str) -> Option<&'a str> {
-    let head = format!("struct {name} {{\n");
-    let at = types.find(&head)? + head.len();
-    let end = types[at..].find("\n};")?;
-    Some(&types[at..at + end])
+/// The member lines of each of `names`' definitions, excluding the header
+/// line: from the first `struct <name> {` to the `};` after it.
+fn synth_bodies<'a>(
+    types: &'a str,
+    names: &std::collections::HashSet<&str>,
+) -> std::collections::HashMap<&'a str, &'a str> {
+    let ends: Vec<usize> = types.match_indices("\n};").map(|(at, _)| at).collect();
+    let mut bodies = std::collections::HashMap::new();
+    for (at, head) in types.match_indices("struct ") {
+        let rest = &types[at + head.len()..];
+        let name = &rest[..rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len())];
+        if !names.contains(name) || !rest[name.len()..].starts_with(" {\n") || bodies.contains_key(name) {
+            continue;
+        }
+        let start = at + head.len() + name.len() + " {\n".len();
+        if let Some(&end) = ends.get(ends.partition_point(|&e| e < start)) {
+            bodies.insert(name, &types[start..end]);
+        }
+    }
+    bodies
 }
 
-/// Does any result name one of `names`?
-fn names_any_type_in(results: &[FuncResult], names: &[String]) -> bool {
-    results.iter().any(|r| names_any_type(r, names))
+/// The whole C identifiers in `hay`, in order.
+fn identifiers(hay: &str) -> impl Iterator<Item = &str> {
+    hay.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| !w.is_empty())
 }
 
 // --- .c ------------------------------------------------------------------
@@ -2286,6 +2495,271 @@ mod tests {
     }
 
     #[test]
+    fn a_width_the_prelude_lacks_is_declared_as_a_byte_array_of_that_width() {
+        let prelude = "typedef unsigned char undefined1;\ntypedef unsigned long long undefined8;\n";
+        let mut result = streamed("void sample(undefined10 a0);", "undefined10");
+        result.globals = vec![super::GlobalInfo {
+            address: 0x5000, name: "masks".into(), declaration: "undefined9 masks".into(), size: 9,
+            unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+        }];
+        result.code = Some("void sample(undefined10 a0) { undefined8 v1; undefined12 v2; xundefined7 v3; }".into());
+        let header = super::build_header("sample", prelude, "", std::slice::from_ref(&result)).unwrap();
+        for width in [9, 10, 12] {
+            let typedef = format!("typedef struct {{ unsigned char b[{width}]; }} undefined{width};\n");
+            assert!(header.contains(&typedef), "{header}");
+        }
+        compiles(&header);
+        assert!(!header.contains("} undefined8;") && !header.contains("} undefined7;"), "{header}");
+        assert!(header.find("} undefined9;") < header.find("masks"), "{header}");
+        result.code = None;
+        let header = super::build_header("sample", prelude, "", std::slice::from_ref(&result)).unwrap();
+        assert!(header.contains("} undefined10;\n"), "a streamed record keeps its parameter's width: {header}");
+        let plain = streamed("void sample(int a0)", "int");
+        let header = super::build_header("sample", prelude, "", std::slice::from_ref(&plain)).unwrap();
+        assert!(!header.contains("widths the prelude does not define"), "{header}");
+        let mut body_only = plain.clone();
+        body_only.code = Some("void sample(int a0) { p = (undefined11 *)a0; }".into());
+        let names = super::GlobalAliasNames::from_results(std::slice::from_ref(&body_only));
+        body_only.code = None;
+        let records = std::slice::from_ref(&body_only);
+        let header = super::build_header_with_names("sample", prelude, "", records, &names).unwrap();
+        assert!(header.contains("} undefined11;\n"), "a released body still counts: {header}");
+        let typed = "typedef struct { unsigned char b[9]; } undefined9;\n";
+        let header = super::build_header("sample", prelude, typed, std::slice::from_ref(&result)).unwrap();
+        assert_eq!(header.matches("} undefined9;").count(), 1, "{header}");
+        compiles(&header);
+        let mut named = streamed("int undefined9(void);", "int");
+        named.code = Some("int undefined9(void) { return 0; }".into());
+        let header = super::build_header("sample", prelude, "", std::slice::from_ref(&named)).unwrap();
+        assert!(!header.contains("} undefined9;"), "a function named undefined9 is no use of the type: {header}");
+        compiles(&header);
+    }
+
+    /// A real use of `undefined9` and a function of that name cannot both be
+    /// declared. The type stays, as for `stat`, and the prototype is omitted
+    /// and reported.
+    #[test]
+    fn a_function_named_like_a_used_width_gives_way_to_the_type() {
+        let mut named = streamed("int undefined9(undefined9 a0);", "undefined9");
+        named.emitted_c_name = Some("undefined9".into());
+        let header = super::build_header("sample", "", "", std::slice::from_ref(&named)).unwrap();
+        assert!(header.contains("} undefined9;"), "{header}");
+        assert!(header.contains("`sub_1000` is a type name above; prototype omitted"), "{header}");
+        assert!(header.contains("conflicts with a data or type declaration"), "{header}");
+    }
+
+    /// A width only the variable list names (a stack object the C does not
+    /// declare) is no use of the type: it gets no typedef, and a global of
+    /// that name is declared, not refused.
+    #[test]
+    fn a_width_only_the_variable_list_names_is_not_declared() {
+        let mut result = streamed("void sample(int a0);", "int");
+        result.variables[0].type_name = "undefined20".into();
+        result.variables[0].name = "local_1c".into();
+        result.code = Some("void sample(int a0) { consume(a0); }".into());
+        let header = super::build_header("sample", "", "", std::slice::from_ref(&result)).unwrap();
+        assert!(!header.contains("undefined20"), "{header}");
+        result.globals = vec![width_global(0x5000, "undefined20", "int undefined20", true)];
+        let header = super::build_header("sample", "", "", std::slice::from_ref(&result)).unwrap();
+        assert!(header.contains("extern int undefined20;") && !header.contains("} undefined20;"), "{header}");
+        compiles(&header);
+    }
+
+    /// An enumerator named like a width, or an omitted global's name in a
+    /// comment, is no use of the type, and an enumerator keeps its name.
+    #[test]
+    fn an_enumerator_or_an_omitted_global_does_not_make_a_width() {
+        let types = "typedef enum state {\n  idle = 0,\n  undefined9 = 1\n} state;\n";
+        let mut result = streamed("void sample(state a0);", "state");
+        let header = super::build_header("sample", "", types, std::slice::from_ref(&result)).unwrap();
+        assert!(!header.contains("} undefined9;"), "{header}");
+        compiles(&header);
+        let global = |address| super::GlobalInfo {
+            address, name: "undefined9".into(), declaration: "int undefined9".into(), size: 4,
+            unknown: false, direct: true, aggregate: false, elem: false, integer: true,
+        };
+        result.globals = vec![global(0x5000), global(0x6000)];
+        let header = super::build_header("sample", "", types, std::slice::from_ref(&result)).unwrap();
+        assert!(header.contains("multiple storage addresses"), "{header}");
+        assert!(!header.contains("} undefined9;"), "{header}");
+        compiles(&header);
+    }
+
+    /// A function or global named `undefinedN` that a body passes as a value is
+    /// no use of the type: a typedef would redefine the name.
+    #[test]
+    fn a_value_named_like_a_width_is_no_use_of_the_type() {
+        let global = |address, name: &str, declaration: &str, size| super::GlobalInfo {
+            address, name: name.into(), declaration: declaration.into(), size,
+            unknown: false, direct: true, aggregate: false, elem: false, integer: true,
+        };
+        let mut user = streamed("void use(void);", "int");
+        user.code = Some("void use(void) { consume(undefined9); if (undefined9 != 0) {} }".into());
+        user.globals = vec![global(0x5000, "undefined9", "int undefined9", 4)];
+        let header = super::build_header("sample", "", "", std::slice::from_ref(&user)).unwrap();
+        assert!(!header.contains("} undefined9;") && header.contains("extern int undefined9;"), "{header}");
+        compiles(&header);
+
+        let mut function = streamed("int undefined9(void);", "int");
+        function.name = "undefined9".into();
+        let mut taker = streamed("void reg(void);", "int");
+        taker.name = "reg".into();
+        taker.code = Some("void reg(void) { atexit2(undefined9); }".into());
+        let header = super::build_header("sample", "", "", &[function, taker]).unwrap();
+        assert!(!header.contains("} undefined9;") && header.contains("int undefined9(void);"), "{header}");
+        assert!(!header.contains("prototype omitted"), "{header}");
+        compiles(&header);
+    }
+
+    /// Two omitted globals of one name, and a global declared `undefined9
+    /// masks`: the omitted ones declare nothing, so the type is still defined.
+    #[test]
+    fn omitted_globals_named_like_a_width_leave_the_type_defined() {
+        let global = |address, name: &str, declaration: &str| super::GlobalInfo {
+            address, name: name.into(), declaration: declaration.into(), size: 9,
+            unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+        };
+        let mut result = streamed("void sample(void);", "int");
+        result.globals = vec![
+            global(0x5000, "undefined9", "int undefined9"),
+            global(0x6000, "undefined9", "int undefined9"),
+            global(0x7000, "masks", "undefined9 masks"),
+        ];
+        let header = super::build_header("sample", "", "", std::slice::from_ref(&result)).unwrap();
+        assert!(header.contains("multiple storage addresses"), "{header}");
+        assert!(header.contains("} undefined9;") && header.contains("extern undefined9 masks;"), "{header}");
+        compiles(&header);
+    }
+
+    fn width_global(address: u64, name: &str, declaration: &str, direct: bool) -> super::GlobalInfo {
+        super::GlobalInfo {
+            address, name: name.into(), declaration: declaration.into(), size: 4,
+            unknown: false, direct, aggregate: false, elem: false, integer: direct,
+        }
+    }
+
+    /// `extern int undefined9; /* also used as: char undefined9 */` still
+    /// declares `undefined9`: the comment is no part of the name, so a bare
+    /// use of it is a value, as in the line without the comment.
+    #[test]
+    fn a_comment_after_a_global_does_not_hide_its_name() {
+        let mut user = streamed("void use(void);", "int");
+        user.code = Some("void use(void) { consume(undefined9); }".into());
+        user.globals = vec![
+            width_global(0x5000, "undefined9", "int undefined9", true),
+            width_global(0x5000, "undefined9", "char undefined9", false),
+        ];
+        let header = super::build_header("sample", "", "", std::slice::from_ref(&user)).unwrap();
+        assert!(header.contains("extern int undefined9; /* also used as: char undefined9 */"), "{header}");
+        assert!(!header.contains("} undefined9;"), "{header}");
+        compiles(&header);
+    }
+
+    /// A body that multiplies a global named like a width does not use the type.
+    #[test]
+    fn a_multiplied_global_named_like_a_width_is_no_type() {
+        for code in ["consume(undefined9 * 2);", "consume(undefined9 * scale);", "{ undefined9 * scale; }"] {
+            let mut user = streamed("void use(void);", "int");
+            user.code = Some(format!("void use(void) {{ {code} }}"));
+            user.globals = vec![width_global(0x5000, "undefined9", "int undefined9", true)];
+            let header = super::build_header("sample", "", "", std::slice::from_ref(&user)).unwrap();
+            assert!(!header.contains("} undefined9;") && header.contains("extern int undefined9;"), "{code}: {header}");
+            compiles(&header);
+        }
+    }
+
+    /// A type use and a separately emitted global of one name cannot be
+    /// declared together and the global cannot be renamed here: the export
+    /// refuses, buffered or streamed, naming the width.
+    #[test]
+    fn a_width_and_a_global_of_one_name_refuse_the_export() {
+        let mut result = streamed("void sample(void);", "int");
+        result.globals = vec![
+            width_global(0x5000, "undefined9", "int undefined9", true),
+            width_global(0x6000, "masks", "undefined9 masks", true),
+        ];
+        let records = std::slice::from_ref(&result);
+        let error = super::build_header("sample", "", "", records).unwrap_err();
+        assert!(error.contains("`undefined9`") && error.contains("global object"), "{error}");
+        result.code = Some("void sample(void) { consume(masks); }".into());
+        let names = super::GlobalAliasNames::from_results(std::slice::from_ref(&result));
+        result.code = None;
+        let error = super::build_header_with_names("sample", "", "", std::slice::from_ref(&result), &names).unwrap_err();
+        assert!(error.contains("`undefined9`"), "{error}");
+        result.globals.remove(0);
+        let header = super::build_header("sample", "", "", std::slice::from_ref(&result)).unwrap();
+        assert!(header.contains("} undefined9;"), "{header}");
+        compiles(&header);
+    }
+
+    /// Call declarations that disagree emit only a comment, which declares
+    /// nothing, so a bare use of that name still gets the width.
+    #[test]
+    fn disagreeing_call_declarations_do_not_hold_the_width_name() {
+        let mut caller = streamed("void use(void);", "int");
+        caller.code = Some("void use(void) { consume(undefined9); }".into());
+        caller.call_declarations = vec!["int undefined9(int);".into(), "long undefined9(long);".into()];
+        let header = super::build_header("sample", "", "", std::slice::from_ref(&caller)).unwrap();
+        assert!(header.contains("} undefined9;"), "{header}");
+        caller.call_declarations = vec!["int undefined9(int);".into()];
+        let header = super::build_header("sample", "", "", std::slice::from_ref(&caller)).unwrap();
+        assert!(!header.contains("} undefined9;") && header.contains("extern int undefined9(int);"), "{header}");
+        compiles(&header);
+    }
+
+    /// A parameter named after a non-ASCII type and spelled like a width is
+    /// no panic on either header path, and no width.
+    #[test]
+    fn a_non_ascii_identifier_before_a_width_name_builds_the_header() {
+        let types = "typedef int café_t;\n";
+        assert!(super::typedef_names(types).contains("café_t"));
+        let mut result = streamed("void sample(café_t undefined9);", "café_t");
+        result.code = Some("void sample(café_t undefined9) { puts(\"é undefined9\"); }".into());
+        let buffered = super::build_header("sample", "", types, std::slice::from_ref(&result)).unwrap();
+        let names = super::GlobalAliasNames::from_results(std::slice::from_ref(&result));
+        result.code = None;
+        let streamed = super::build_header_with_names("sample", "", types, std::slice::from_ref(&result), &names).unwrap();
+        assert_eq!(streamed, buffered);
+        assert!(buffered.contains("void sample(café_t undefined9);") && !buffered.contains("} undefined9;"), "{buffered}");
+    }
+
+    /// A typedef whose enum body holds a member spelled like an attribute is
+    /// still read, and so is one with a real trailing attribute.
+    #[test]
+    fn a_typedef_name_survives_attribute_like_text_in_a_member() {
+        let types = "typedef enum undefined9 {\n  marker__attribute__suffix = 0\n} undefined9;\n\
+                     typedef struct { char a; } packed_t __attribute__((packed));\n";
+        let got = super::typedef_names(types);
+        assert!(got.contains("undefined9") && got.contains("packed_t"), "{got:?}");
+        let result = streamed("void sample(undefined9 a0);", "undefined9");
+        let header = super::build_header("sample", "", types, std::slice::from_ref(&result)).unwrap();
+        assert_eq!(header.matches("} undefined9;").count(), 1, "{header}");
+        compiles(&header);
+    }
+
+    /// `header` compiles on its own as C11, where a `cc` is installed.
+    fn compiles(header: &str) {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        let mut cc = match Command::new("cc")
+            .args(["-std=c11", "-fsyntax-only", "-x", "c", "-"])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(cc) => cc,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipping the compile check: no `cc`");
+                return;
+            }
+            Err(e) => panic!("`cc` is installed but did not start: {e}"),
+        };
+        cc.stdin.take().unwrap().write_all(header.as_bytes()).unwrap();
+        let out = cc.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}\n{header}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
     fn complete_project_checks_actual_c_names_after_bodies_are_streamed() {
         let conflicts = |types: &str, records: &[FuncResult]| {
             crate::kuna_projectfunctionnames::conflicts(records, &super::typedef_names(types)).len()
@@ -2481,6 +2955,7 @@ mod tests {
             proto: Some(proto.into()),
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: vec![super::VarInfo {
                 name: "a0".into(),
@@ -2621,6 +3096,149 @@ mod tests {
         assert!(!none.contains("struct struct_0 {"), "{none}");
     }
 
+    /// (kuna `structsynth`) The one-pass prune keeps and drops exactly what the
+    /// pass it replaced did: that pass, kept here, asked every result about one
+    /// minted name at a time and grew the kept set by re-reading every kept body
+    /// each round. Generated documents mix whole and partial identifiers, names
+    /// a body or only a typedef line spells, defined-twice and empty records, a
+    /// definition never closed, and non-ASCII neighbours.
+    #[test]
+    fn the_one_pass_prune_matches_the_name_by_name_pass() {
+        fn reference(types: &str, results: &[FuncResult]) -> String {
+            fn body_of<'a>(types: &'a str, name: &str) -> Option<&'a str> {
+                let head = format!("struct {name} {{\n");
+                let at = types.find(&head)? + head.len();
+                let end = types[at..].find("\n};")?;
+                Some(&types[at..at + end])
+            }
+            let minted: Vec<String> = super::synth_type_names(types);
+            if minted.is_empty() {
+                return types.to_string();
+            }
+            let mut keep: Vec<String> = minted
+                .iter()
+                .filter(|n| results.iter().any(|r| super::names_any_type(r, std::slice::from_ref(*n))))
+                .cloned()
+                .collect();
+            loop {
+                let grown: Vec<String> = minted
+                    .iter()
+                    .filter(|n| !keep.contains(n))
+                    .filter(|n| keep.iter().any(|k| body_of(types, k).is_some_and(|b| contains_identifier(b, n))))
+                    .cloned()
+                    .collect();
+                if grown.is_empty() {
+                    break;
+                }
+                keep.extend(grown);
+            }
+            if keep.len() == minted.len() {
+                return types.to_string();
+            }
+            let dropped: Vec<&String> = minted.iter().filter(|n| !keep.contains(n)).collect();
+            let mut out = String::new();
+            let (mut skipping, mut just_dropped) = (false, false);
+            for line in types.lines() {
+                if skipping {
+                    skipping = line.trim() != "};";
+                    just_dropped = !skipping;
+                    continue;
+                }
+                if std::mem::take(&mut just_dropped) && line.trim().is_empty() {
+                    continue;
+                }
+                let named = |n: &str| dropped.iter().any(|d| d.as_str() == n);
+                if line.strip_prefix("struct ").and_then(|r| r.strip_suffix(" {")).is_some_and(named) {
+                    skipping = true;
+                    continue;
+                }
+                if line.strip_prefix("typedef struct ").and_then(|r| r.split_whitespace().next()).is_some_and(named) {
+                    continue;
+                }
+                out.push_str(line);
+                out.push('\n');
+            }
+            out
+        }
+        let mut state = 0x2175_u64;
+        let mut next = |n: usize| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((state >> 33) as usize) % n
+        };
+        let mut changed = 0;
+        let decorate = ["", "my_", "x", "é", " ", "*", "(", "_"];
+        let trail = ["", "0", "x", "_", "é", " ", "*", ";", ")"];
+        for case in 0..3000 {
+            let names = 1 + next(12);
+            let spell = |next: &mut dyn FnMut(usize) -> usize| {
+                format!("{}struct_{}{}", decorate[next(decorate.len())], next(names + 2), trail[next(trail.len())])
+            };
+            let mut types = String::new();
+            for _ in 0..1 + next(names + 3) {
+                match next(9) {
+                    0 => types.push_str(&format!("typedef struct struct_{} struct_{0};\n", next(names))),
+                    1 => types.push_str("struct other {\n    int a;\n};\n\n"),
+                    2 => types.push_str(&format!("struct struct_{} {{\n}};\n\n", next(names))),
+                    3 => types.push_str(&format!("/* mystruct struct_{} {{\n */\n", next(names))),
+                    _ => {
+                        types.push_str(&format!("struct struct_{} {{\n", next(names)));
+                        for _ in 0..next(4) {
+                            types.push_str(&format!("    {} field_0x{:x};\n", spell(&mut next), next(64)));
+                        }
+                        types.push_str("};\n\n");
+                    }
+                }
+            }
+            if next(10) == 0 {
+                types.push_str(&format!("struct struct_{} {{\n    int open;\n", next(names)));
+            }
+            let mut results = Vec::new();
+            for _ in 0..next(4) {
+                let mut r = streamed(&format!("void f({} a0);", spell(&mut next)), &spell(&mut next));
+                if next(2) == 0 {
+                    r.code = Some(format!("{{ {} v; }}", spell(&mut next)));
+                }
+                if next(3) == 0 {
+                    r.call_declarations.push(format!("long g({} a0);", spell(&mut next)));
+                }
+                if next(4) == 0 {
+                    r.types.push(super::TypeInfo { name: spell(&mut next), definition: String::new(), size: 0 });
+                }
+                if next(4) == 0 {
+                    r.globals.push(super::GlobalInfo {
+                        address: 0x4000,
+                        name: "dat_4000".into(),
+                        declaration: format!("{} dat_4000", spell(&mut next)),
+                        size: 8,
+                        unknown: false,
+                        direct: true,
+                        aggregate: true,
+                        elem: false,
+                        integer: false,
+                    });
+                }
+                results.push(r);
+            }
+            let pruned = prune_unreferenced_synth_types(&types, &results);
+            assert_eq!(pruned, reference(&types, &results), "case {case}:\n{types}");
+            changed += usize::from(pruned != types);
+            // The convergence sweep's hashed lookup answers as the search does.
+            let wanted: Vec<String> = (0..next(4))
+                .map(|_| match next(6) {
+                    0 => format!("struct_{} *", next(names)),
+                    1 => format!("é struct_{}", next(names)),
+                    _ => format!("struct_{}", next(names + 2)),
+                })
+                .collect();
+            let hashed = super::TypeNames::new(&wanted);
+            for r in &results {
+                assert_eq!(hashed.named_by(r), super::names_any_type(r, &wanted), "case {case}: {wanted:?}");
+            }
+        }
+        // The cases both keep everything and drop something.
+        assert!((500..2500).contains(&changed), "{changed} of 3000 cases pruned");
+    }
+
     /// (kuna `structsynth`) Under `--mode fast` the sweep's redo can run out of
     /// the watchdog budget the first pass fit in; the body that succeeded stays.
     #[test]
@@ -2665,10 +3283,13 @@ mod tests {
             "typedef int (*table[4])(char *, int);\n",
             "typedef int plain(void);\n",
             "struct notatypedef { int x; };\n",
+            "typedef enum state {\n  idle = 0,\n  busy\n} state;\n",
+            "typedef struct { char a; } packed_t __attribute__((packed));\n",
+            "/* typedef int commented; */\n#define typedef_not int\n",
         );
         let got = super::typedef_names(block);
         let want: std::collections::BTreeSet<String> =
-            ["stat", "mystr", "buf", "fnptr", "sighandler_t", "table", "plain"]
+            ["stat", "mystr", "buf", "fnptr", "sighandler_t", "table", "plain", "state", "packed_t"]
                 .iter()
                 .map(|s| s.to_string())
                 .collect();

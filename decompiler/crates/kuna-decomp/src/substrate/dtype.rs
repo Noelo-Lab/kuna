@@ -534,6 +534,22 @@ impl TypeField {
     }
 }
 
+/// (kuna) The compiler convention a target's C bitfields follow, which sets
+/// how a declared record with bitfields is laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitfieldConvention {
+    /// GCC and Clang on System V style targets.
+    Sysv,
+    /// GCC and Clang on ARM's AAPCS: as [`Self::Sysv`], and an unnamed or
+    /// zero-width bitfield also raises the record's alignment to its type's.
+    Aapcs,
+    /// MSVC (cspec `<use_MS_convention>`, or a Windows compiler id).
+    Msvc,
+    /// 32-bit ARM's old APCS (an `:apcs` compiler id, or an Apple image), where
+    /// a bitfield's type does not align it.
+    Apcs,
+}
+
 /// A field within a structure that is not aligned/sized on byte boundaries
 /// (C++ `TypeBitField`, type.hh:328-342).
 ///
@@ -4203,6 +4219,10 @@ pub trait TypeFactory {
     fn is_big_endian(&self) -> bool {
         false
     }
+    /// (kuna) The convention C bitfields follow on the target.
+    fn bitfield_convention(&self) -> BitfieldConvention {
+        BitfieldConvention::Sysv
+    }
     /// Rename an interned data-type (C++ `setName`).
     fn set_name(&self, _ct: &Rc<Datatype>, _n: &str) -> KunaResult<Rc<Datatype>> {
         Err(KunaError::lowlevel("TypeFactory::setName not supported by this factory"))
@@ -5121,6 +5141,8 @@ pub struct TypeFactoryImpl {
     /// Whether the default data space is big-endian (drives `calcTruncate`'s
     /// `truncate_bigendian` flag; C++ reads `glb->getDefaultDataSpace()`).
     truncate_big_endian: Cell<bool>,
+    /// (kuna) The convention C bitfields follow on the target.
+    bitfield_convention: Cell<BitfieldConvention>,
     /// The interning state (C++ `tree`/`nametree`/`typecache*`/`charcache`).
     store: RefCell<FactoryStore>,
     /// The default prototype model (C++ `glb->defaultfp`), shared from the owning
@@ -5194,6 +5216,7 @@ impl TypeFactoryImpl {
             align_map: RefCell::new(Vec::new()),
             max_basetype_size: Cell::new(0),
             truncate_big_endian: Cell::new(false),
+            bitfield_convention: Cell::new(BitfieldConvention::Sysv),
             store: RefCell::new(FactoryStore::new()),
             defaultfp: RefCell::new(None),
             proto_models: RefCell::new(BTreeMap::new()),
@@ -5256,6 +5279,11 @@ impl TypeFactoryImpl {
     /// `truncate_bigendian` flag during `calcTruncate`).
     pub fn set_truncate_big_endian(&self, big: bool) {
         self.truncate_big_endian.set(big);
+    }
+
+    /// (kuna) Set the convention C bitfields follow on the target.
+    pub fn set_bitfield_convention(&self, convention: BitfieldConvention) {
+        self.bitfield_convention.set(convention);
     }
 
     /// Provide default alignments for data-types (C++
@@ -7724,6 +7752,9 @@ impl TypeFactory for TypeFactoryImpl {
 
     fn is_big_endian(&self) -> bool {
         self.is_big_endian_impl()
+    }
+    fn bitfield_convention(&self) -> BitfieldConvention {
+        self.bitfield_convention.get()
     }
     fn set_name(&self, ct: &Rc<Datatype>, n: &str) -> KunaResult<Rc<Datatype>> {
         self.set_name_impl(ct, n)

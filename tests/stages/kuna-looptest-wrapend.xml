@@ -1,0 +1,79 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    looptest, wrapped end index: gcc -O2 ends a rotated counted pointer walk
+    at &a[(ulong)(n - 1) + 1], the count less one, widened, plus one.
+
+    Issue: kuna-looptest-wrapend (decbench O2 corpus: argv_free,
+    free_array_elts, verify_ranges).  Stage P8 (goto-quality), P0 assertion
+    option looptest binary|proven|assume.
+
+    That index is n only while n is positive, so the entry test of the
+    ordering test (0 < (ulong)(n - 1) + 1, true for every n) never equals the
+    guard.  Under the guard (n > 0 for a signed n, n != 0 for an unsigned
+    one) the index is n extended as n's type extends it, and the entry test
+    built from it is the guard; the index then prints as n, and with the
+    guard dropped a non-positive n fails the top test at once, as the skip
+    path did.  A bound &p[n * 3L] over 8-byte elements with a 24-byte step is
+    a whole number of steps from p (C pointer arithmetic).
+
+    gcc 11 -O2 -fno-tree-vectorize -fno-tree-loop-distribute-patterns:
+      release  an opaque callee
+      fill     for (int i = 0; i < n; i++) a[i] = 7;        (bound in a variable)
+      fillu    the same with an unsigned n                   (guard n != 0)
+      freeall  if (!av) return; for (...) release(av[i]); release(av);
+               (the bound is recomputed in the loop test; with the loop's
+               guard dropped the tail if (av) { ... } prints as a guard
+               clause, the tailform pass no longer leaving a tail that
+               holds a dropped guard alone)
+      visit    for (int i = 0; i < n; i++, p++) release(p);  (p is a 24-byte struct)
+
+    Pass 1 (default proven): every loop prints while (p < end) without its
+    guard and with the end index n.  Pass 2 (option looptest binary): the
+    guards and the != tests print as the binary has them.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c366662e0f1f8400000000000f1f400085f67e1c8d46ff488d44c7080f1f400048c707070000004883c7084839c775f0c366662e0f1f8400000000000f1f400085f6741c8d46ff488d44c7080f1f400048c707070000004883c7084839c775f0c366662e0f1f8400000000000f1f40004885ff743b41544989fc555385f67e218d46ff4889fb488d6cc7080f1f440000488b3b4883c308e864ffffff4839eb75ef5b4c89e75d415ce953ffffff0f1f00c366662e0f1f8400000000000f1f400085f67e3c554863f653488d04764889fb488d2cc74883ec080f1f8400000000004889df4883c318e814ffffff4839eb75ef4883c4085b5dc30f1f840000000000c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="release"/>
+<symbol space="ram" offset="0x100010" name="fill"/>
+<symbol space="ram" offset="0x100040" name="fillu"/>
+<symbol space="ram" offset="0x100070" name="freeall"/>
+<symbol space="ram" offset="0x1000c0" name="visit"/>
+</binaryimage>
+<script>
+  <com>parse line extern void release(int8 *p);</com>
+  <com>parse line extern void fill(int8 *a,int4 n);</com>
+  <com>parse line extern void fillu(int8 *a,uint4 n);</com>
+  <com>parse line extern void freeall(int8 **av,int4 n);</com>
+  <com>parse line extern void visit(int8 *p,int4 n);</com>
+  <com>lo fu fill</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu fillu</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu freeall</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu visit</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option looptest binary</com>
+  <com>lo fu fill</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu freeall</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LOOPTEST-WRAPEND #1: fill and fillu end at &amp;a[n]" min="2" max="2">^  v1 = &amp;a\[n\];$</stringmatch>
+<stringmatch name="LOOPTEST-WRAPEND #2: fill and fillu test at the top" min="2" max="2">^  while \(a &lt; v1\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-WRAPEND #3: the end freeall recomputes prints as &amp;av[n]" min="1" max="1">^  while \(v1 &lt;\s&amp;av\[n\]\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-WRAPEND #8: the null test of freeall is a guard clause under both values" min="2" max="2">^  if \(!av\)$</stringmatch>
+<stringmatch name="LOOPTEST-WRAPEND #4: the end of visit is a whole number of 24-byte steps" min="1" max="1">^  while \(p_00 &lt;\s&amp;p\[n \* 3L\]\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-WRAPEND #5: under binary, fill keeps its guard and wrapped end" min="1" max="1">^    v1 = &amp;a\[\(uint4\)\(n - 1\) \+ 1UL\];$</stringmatch>
+<stringmatch name="LOOPTEST-WRAPEND #6: under binary, the guards print" min="2" max="2">^  if \((n &gt; 0|1 &lt;= n)\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-WRAPEND #7: under binary, freeall keeps its != test" min="1" max="1">^    \} while \(v1 != &amp;av\[\(uint4\)\(n - 1\) \+ 1UL\]\);$</stringmatch>
+</decompilertest>

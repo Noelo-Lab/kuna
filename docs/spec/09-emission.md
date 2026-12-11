@@ -476,30 +476,40 @@ context bit, so stacked boolean comparisons collapse fully. `option
 truthycond off` restores upstream Ghidra's explicit comparisons, exercised
 by `tests/stages/kuna-cnorm-truthycond.xml`.
 
-The default value, `ptrchain`, makes one exception to the truthy form. When the
-comparison is itself an operand of a printed `&&` or `||` and the value it
-tests prints as a plain pointer variable, the comparison stays: `p && n`
-prints as `(p != NULL) && (n)` and `!p || !n` as `(p == NULL) || (!n)`. Source
-code spells a pointer test that way inside an `if`, ternary or returned chain
-more often than not. Integers, flags, stand-alone conditions such as `if (p)`
-and the chain that is a loop's condition keep the truthy form, because there
-the bare `while (p && ...)` is the common spelling. A second mod bit,
-`CHAIN_OPERAND`, marks the operand of the chain. It is set on each clause of a
-condition block (`printc.rs (PrintC::emit_block_condition)`, through
-`kuna_truthycond.rs (PrintC::mark_chain_operand)`, which covers the `if`,
-ternary and returned forms that print a chain) and on the operands of a
-`&&`/`||` operator inside one expression. The `for`, `while` and `do` emitters
-set a third bit, `LOOP_CONDITION`, while they print the loop's condition, and
-under it no operand is marked. `op_push_ir` keeps the bit only through the comparison
-itself, the branch that carries it and a `!` that is absorbed into the
-comparison. A printed `!`, any other operator and a clause that prints
-statements first (the comma form `(v = f(), !v)`) clear it, so only the direct
-operand of `&&`/`||` qualifies. `kuna_truthycond.rs
-(PrintC::bare_pointer_variable)` accepts a value that prints as a variable
-name and nothing else: not an expression, a constant, a partial or field
-access, an address-of form or a global. Its declared type must be a pointer.
-`option truthycond on` restores the truthy form everywhere. This value is
-exercised by `tests/stages/kuna-ptrchain.xml`.
+The `ptrchain` and `valuechain` values make one exception to the truthy form.
+When the comparison is itself an operand of a printed `&&` or `||` and the value
+it tests prints as a plain variable, the comparison stays where source code
+usually spells one. Under `ptrchain` that is a pointer: `p && n` prints as
+`(p != NULL) && (n)` and `!p || !n` as `(p == NULL) || (!n)`. Source code spells
+a pointer test that way inside an `if`, ternary or returned chain more often
+than not, while the chain that is a loop's condition keeps the bare
+`while (p && *p)`. `valuechain`, the default, also keeps the comparison of an
+integer wider than a byte that is not a plain `int`, in any chain including a
+loop's condition: a size, a count or a value read from memory (`n != 0 && p`,
+`while (len != 0 && *s == c)`). A plain 4-byte signed `int`, a `char`, a
+`bool` (C's flag idiom, `if (bflag || dflag)`), a stand-alone condition such as
+`if (p)` and every other operand keep the truthy form. Only the spelling
+changes, so the printed program computes the same value either way.
+
+A second mod bit, `CHAIN_OPERAND`, marks the operand of the chain. It is set
+on each clause of a condition block (`printc.rs (PrintC::emit_block_condition)`,
+through `kuna_truthycond.rs (PrintC::mark_chain_operand)`, which covers the
+`if`, ternary, returned and loop forms that print a chain) and on the operands
+of a `&&`/`||` operator inside one expression. The `for`, `while` and `do`
+emitters and `loopexitcond`'s folded exit tests set a third bit,
+`LOOP_CONDITION`, while they print the loop's condition. `op_push_ir` keeps
+`CHAIN_OPERAND` only through the comparison itself, the branch that carries it
+and a `!` that is absorbed into the comparison. A printed `!`, any other
+operator and a clause that prints statements first (the comma form
+`(v = f(), !v)`) clear it, so only the direct operand of `&&`/`||` qualifies.
+`kuna_truthycond.rs (PrintC::chain_keeps_comparison)` decides from the value's
+class (`kuna_truthycond.rs (PrintC::bare_variable_kind)`), which accepts a
+value that prints as a variable name and nothing else: not an expression, a
+constant, a partial or field access, an address-of form or a global. Its
+declared type must be a pointer or an integer, never a boolean, float or enum,
+and the printed and symbol types must agree on which. `option truthycond on`
+restores the truthy form everywhere. The values are exercised by
+`tests/stages/kuna-ptrchain.xml` and `tests/stages/kuna-valuechain.xml`.
 
 **Range tests (P9/`condition-form`, `option rangetest`).** An optimizing
 compiler folds the two comparisons `A <= x && x <= C` into one unsigned
@@ -705,7 +715,8 @@ prints as the first statement of the body: `while( true ) { c = f(x); if (c
 == -1) break; if (g(c)) break; body }`. Likewise `while (a && b);` is a test of
 `a` that leaves the loop and a bottom test of `b`, which structures as
 `do { if (!a) break; } while (b);`. Under `option loopexitcond`, whose
-default is `on`, `printc.rs (PrintC::emit_block_while_do_c)` and
+values `on`, `tail` (the default) and `alltail` all do this,
+`printc.rs (PrintC::emit_block_while_do_c)` and
 `printc.rs (PrintC::emit_block_do_while_c)` print such loops through
 `kuna_loopexitcond.rs (PrintC::emit_exit_fold_loop)` as `while ((c = f(x)) !=
 -1 && !g(c)) { body }` and `while (a && b) {}`; `off` prints them as
@@ -732,6 +743,35 @@ evaluates the whole condition, as it ran the head. `kuna_loopexitcond.rs
 (PrintC::do_while_exit_fold)` takes a `BlockDoWhile` whose body is exactly
 such an `if (t) break;` followed by the latch leaf, which prints only its
 test. A loop the `looptest` plan turns keeps that form.
+
+`tail` also folds the exit tests that end a `do` loop's body, in a function
+the unoptimized-code verdict (`kuna_unoptimized.rs (is_unoptimized)`) calls
+unoptimized; `alltail` folds them in every function. gcc -O0 lays
+`do { c = f(); } while (c != '\n' && c != -1);` out as the body, a test that
+leaves the loop and the bottom test, the same blocks as
+`do { c = f(); if (c == 10) break; } while (c != -1);`, and the structurer
+prints the second. `kuna_loopexitcond.rs (PrintC::do_while_tail_fold)` walks
+the `BlockDoWhile` body back from its latch leaf, which must print only its
+test. It opens nested lists, and an `if (t) break;` whose condition component
+is a list (the statements before the test sit in the `if`'s condition), and
+takes each trailing `if (t) break;` (`kuna_loopexitcond.rs (PrintC::break_if)`)
+whose test leaf ends in its test and is no `goto` target
+(`kuna_loopexitcond.rs (PrintC::exit_leaf)`). Only the first test taken (the
+topmost) may print statements before its test; the walk stops there. Every
+test after the first, the latch included, must be a basic block whose only
+predecessor is the block of the test before it, so no `continue` (which in a
+`do` loop goes to the latch) and no `goto` enters the condition between two
+of its tests. `kuna_loopexitcond.rs (PrintC::emit_tail_fold_loop)` then
+prints `do { body; head statements } while (!t1 && ... && b);`, or
+`while (!t1 && b) {}` through `emit_exit_fold_loop` when the body is only the
+tests. The program does the same thing: the statements run in the same
+order, then `&&` evaluates `!t1`, each later test and `b` left to right,
+stopping at the first exit, exactly as the chain of `if (t) break;` and the
+bottom test did, and nothing else could reach the later tests. A test whose
+condition is itself an `&&`/`||` of two blocks is not a leaf and stays in the
+body. An optimizing compiler leaves the same blocks from a rotated
+`while (b) { S; if (t) break; }`, and the decbench corpus measured the fold
+there as a loss, hence the verdict gate.
 
 The tests print as `chainassoc` clauses under `COMMA_SEPARATE` and
 `LOOP_CONDITION` (`kuna_loopexitcond.rs (PrintC::emit_exit_tests)`). An exit
@@ -4646,6 +4686,28 @@ block declares. A wide call's declaration check
 (`callwide`) does not count these lines. Code that includes a C library header
 declaring such an import's name gets two declarations that disagree.
 
+**A register the code names is declared in an export.** A register the code
+reads or writes outside any variable prints by its name: AArch64's system
+registers (`v1 = mpidr_el1;`, `daif = daif | 0x3c0;`). The stack pointer's value
+on entry prints by its storage (`Register00000008`). The body declares neither,
+so an export that named one did not compile. While a function prints, the
+unnamed-location leaf of `printc.rs (PrintC::push_vn_explicit_ir)` and the
+volatile annotation printer record each register name they print, with the
+type of the varnode they print it for, in the printer's per-function set
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_unitregisters.rs`). That set
+starts empty with each function, and the project result carries it
+(`FuncResult::registers`). The header writes one `extern T name;` per name in a
+block of its own. `T` is the type every function printed the register at, or
+the `undefinedN` of its size where two functions disagree. A type is kept only
+where the prelude alone spells it: a core scalar of a size the prelude names,
+or a pointer to one or to `void`. Anything else is declared as its
+`undefinedN`, so the header compiles even where the body's use of it does not.
+These names are left out:
+- a size with no `undefinedN` spelling (9 to 15 bytes), unless the type is kept;
+- a name the header already declares (a function of the export, a declared call
+  target, a type, a global);
+- a C keyword or a name that is not a C identifier.
+
 **A jump stub takes any arguments in an export.** kuna decompiles an import's
 PLT stub as a function of the program, and its body only jumps through the
 import's GOT slot, so kuna recovers `(void)` for it. Its callers pass the
@@ -4657,16 +4719,36 @@ in place of `(void)`, in its prototype and its definition line alike, or in
 neither (`kuna_unitcalls.rs (unknown_stub_params)`). A jump stub
 (`project.rs (is_jump_stub)`) is one indirect jump, perhaps after `endbr64` or
 `endbr32`: an x86 PLT stub, a CET `.plt.sec` stub (GNU ld's `bnd jmp` decodes as
-one jump), or a PE or Mach-O import thunk. A stub kuna recovered parameters for
-keeps them, and so does one whose input list is locked, as a library
-declaration's `void abort(void)` is: its callers pass what it says. A direct
-`jmp` to a decompiled function is not a stub, and an AArch64 PLT or Mach-O stub
-(`adrp; ldr; br`) or an ARM PLT stub (`add; add; ldr pc`) is several
-instructions. gcc before 13 at `-std=c2x` has no spelling for such a
-definition: it rejects `f(...)` and reads the definition `f()` as taking
-nothing, so there a call with arguments that follows the stub's definition
-still fails. Function bodies, every other prototype and the output
-of `kuna decompile` and `decompile-all` are unchanged.
+one jump), or a PE or Mach-O import thunk. On an AArch64 image it is also a PLT
+entry the loader named for an import (`ObjectLoadImage::is_elf_import_entry`)
+that has the shape GNU ld and lld write (`project.rs (is_aarch64_plt_entry)`):
+`adrp x16; ldr x17, [x16, #off]; add x16, x16, #off; br x17`, after a `bti c`
+in a BTI entry, with `autia1716` or `autib1716` before the branch in a PAC
+entry, or `braa x17, x16` as the branch in lld's PAuth ABI entry. The
+shape is the loader crate's
+(`elf_plt.rs (aarch64_plt_forwards)`, which starts from the same
+`bti c; adrp; ldr` rule that names the entry), and the export only asks it,
+so the linker's instruction layout stays in one crate. It matches by encoding
+and compares no immediate, so it proves the shape and does not prove the
+`ldr` and `add` offsets agree. The shape alone is not enough: a function with
+the same four instructions that the loader did not name for an import keeps
+`(void)`. A call that passes such an
+import its arguments compiles. A stub kuna recovered parameters for keeps
+them, and so does one whose input list is locked, as a library declaration's
+`void abort(void)` is: its callers pass what it says. A direct `jmp` to a
+decompiled function is not a stub, and neither is a Mach-O arm64 stub
+(`adrp; ldr x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`). gcc before
+13 at `-std=c2x` has no spelling for such a definition: it rejects `f(...)` and
+reads the definition `f()` as taking nothing, so there a call with arguments
+that follows the stub's definition still fails. The open parameter list is
+written only in C project exports. Function bodies and every other prototype
+do not change with it, and neither does the output of `kuna decompile` and
+`decompile-all`, with one exception that sits in the loader, not the export:
+the loader names a BTI PLT entry at its opening `bti c`, where callers branch,
+and not at the `adrp` after it (`elf_plt.rs (decode_aarch64)`). Every command
+that loads an ELF sees that name and address, so `kuna decompile` and
+`decompile-all` of an AArch64 BTI binary name the import at the `bti c` and no
+longer decompile an empty function holding only `bti c` where a call lands.
 
 **The prototype — one token stream, two documents.** The prototype segment of
 §9.2's document walk was extracted verbatim into `printc.rs
@@ -4689,12 +4771,52 @@ generates the typedef block that makes the other two renders compile: one
 standard-C typedef per interned *core* scalar type (`typedef unsigned int
 uint4;`, …; 8-byte integers always spell `long long` so the text is
 data-model independent; `bool` is covered by `#include <stdbool.h>`;
-`char`/`void` are real C and emit nothing), then the fixed Ghidra/kuna
+`char`/`void` are real C and emit nothing), a guarded `#define NULL ((void
+*)0)` for the null pointers the bodies print (not `<stddef.h>`, whose
+`max_align_t` would clash with a recovered record of that name and whose
+`size_t` and `offsetof` a recovered function may be named), then the fixed Ghidra/kuna
 `undefined` family — `undefined`, `undefined1..8` (3/5/6/7 mapped to the next
 larger unsigned integer, each carrying a sizeof-divergence note),
 `undefined16` as a one-byte-aligned `unsigned __int128` where the compiler has
 the type (and is not clang on Windows) and a byte-array struct where it does
-not, and `undefined32` as a byte-array struct. The non-printer half of
+not, and `undefined32` as a byte-array struct. Any other width a project
+names (a 9-byte global's `undefined9`) is defined by the header right after
+the prelude as a byte-array struct of that width
+(`decompiler/crates/kuna-console/src/kuna_undefinedwidths.rs (typedefs)`). The
+scan reads tokens, not C, so it yields evidence, not a resolved type: a word
+`undefinedN` is a candidate when it stands where a type could go (it starts the
+text or follows `;`, `{`, `}`, `(`, `,` or a qualifier such as `extern`, past any
+`__attribute__((...))` group), and not when `(` follows it, a member access
+precedes it, `=` or `}` follows it, or a declarator position holds it
+(`int undefined9;`, `char *undefined9`). Comments and literals are not read
+(each becomes one space and the newlines it held), and a non-ASCII character is
+an identifier character. Each candidate width also carries a flag: some use is
+one C's grammar gives only to a type. In prototypes, call declarations, the
+type block and the globals, a declarator after the word is that; in a body, only
+a qualifier before it, an identifier right after it, or stars closed by `)` or
+`,` (`(undefined9 *)p`) is, so `consume(undefined9)` and `consume(undefined9 *
+scale)` stay candidates. Each function's own text is scanned once, by the
+observer (`GlobalAliasNames::observe`, which a streamed export fills before it
+releases a body); the header scans only the type block and globals it composes
+and any record the observer never saw. A width gets
+no typedef where a typedef in the prelude or the type block declares that name
+(read from the declarations, statement by statement, so a record member named
+`undefined9` does not count, a multi-line enum typedef does, and
+`typedef unsigned char undefined9[9];` does), where it is only a candidate (the
+flag is clear) and the header emits a function or object of that name: a
+prototype that is kept, a call target declared once (several signatures for a
+name emit only a comment, which declares nothing), or an `extern` line or string
+view `#define` of a global (a comment beside the line is not read; an omitted
+global declares nothing), where an enumerator of the type block has that name,
+where it has a leading zero, or where it is wider than an `int4`, the widest size
+a datatype holds. A width typedef is a type name like any other: a function of
+that spelling gets the treatment `stat`'s does, its prototype omitted and
+reported. A width the flag proves a type, whose name an emitted global object
+also has, fails the export with a stated reason: the global's uses are already
+written into the bodies (a streamed export has released them), so the header
+cannot rename it, and a typedef beside it would not compile.
+The
+non-printer half of
 the export (section enumeration, one-instruction disassembly, raw image
 bytes, named data symbols for the `.asm`/`README.md` artifacts) lives on the
 console engine, `decompiler/crates/kuna-console/src/engine.rs
@@ -5151,7 +5273,15 @@ when synthetic address naming is disabled. Whole symbol types describe the
 object declaration, rather than the scalar type of a partial access. A volatile
 read or write through an annotation also records the symbol at its storage
 base, so an imported MMIO register that the body names gets its declared
-volatile type in the project header.
+volatile type in the project header. A symbol in a namespace is not recorded:
+its printed spelling is not a C declarator, and its leaf may be another
+object's name. A project export (`decompile-project`, its `--jobs` workers and
+`--stream`, and the browser's project) first moves each loader data symbol
+installed under a namespaced demangled name back to the global scope under its
+symbol-table spelling (`decompiler/crates/kuna-console/src/engine.rs
+(ConsoleProgram::use_linkage_data_names)`), so the `.c` reads
+`_ZN2ns7counterE` and the header declares it, the one name C can link
+against. `decompile` and `decompile-all` print `ns::counter`.
 
 For SVD fields, `kuna_mmiomask` names a C `INT_AND` constant only when the
 other operand traces through copies or same-width casts to a volatile read
@@ -5521,10 +5651,17 @@ output retain their existing names. The original display is restored after
 rendering. Namespaced and nonidentifier spellings are not guessed. A separate
 optional emitted C name travels through worker records and survives stream
 compaction, so the header checks every successful prototype record, including
-streamed bodies whose text was released. Multiple entries claiming one C name
-(duplicate static functions from separate translation units, or a PLT stub
-beside the definition it reaches), or a function conflicting with a data or
-typedef declaration, are listed in address-only header comments. They are not
+streamed bodies whose text was released. A PLT stub the image's own
+relocations bind to a function it defines under the same name (`pltlocal`)
+carries the definition's name, so its definition and prototype take
+`<name>_plt` instead: `<name>_plt_<k>` for the k-th later stub of the same
+definition in address order, and `_x<n>` appended for the first free `n` when a
+global symbol, a type or an enumerator already holds that spelling. A definition printed under another name (an alias) is no clash,
+and its stub keeps the name its callers print. Calls through the
+stub keep the definition's name, so the unit defines the export once. Other
+entries claiming one C name (duplicate static functions from separate
+translation units), or a function conflicting with a data or typedef
+declaration, are listed in address-only header comments. They are not
 fatal: the export still writes every artifact and keeps its exit status, and a
 typedef collision keeps the commented-out prototype so the header itself still
 parses. Source selection names and alias metadata retain their existing meaning.

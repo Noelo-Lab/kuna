@@ -1,5 +1,5 @@
 //! Join a loop latch the compiler duplicated into each path that reaches it
-//! (`option dedupitetail latch`, the default).
+//! (`option dedupitetail latch`, and the default `thread`).
 //!
 //! An optimizing compiler copies a loop's latch (the step and the test that jumps
 //! back) into every path through the body that reaches it: tail duplication, jump
@@ -117,8 +117,28 @@ impl Action for ActionLatchJoin {
         }
         let mut joins = 0;
         while joins < MAX_JOINS {
-            let Some(plan) = find_plan(data) else { break };
+            let plan = match find_plan(data) {
+                Some(p) => p,
+                None if data.get_arch().latch_thread && !data.kuna_latch_thread_withdrawn => {
+                    if crate::p8_structure::kuna_latchthread::rejoin_head(data) {
+                        data.kuna_latch_threads += 1;
+                        joins += 1;
+                        continue;
+                    }
+                    match crate::p8_structure::kuna_latchthread::thread_plan(data) {
+                        Some(p) => p,
+                        None => break,
+                    }
+                }
+                None => break,
+            };
             execute(data, &plan);
+            if let Some((t, x)) = plan.thread {
+                data.remove_do_nothing_block(t).expect("latchthread: remove the joined test copy");
+                data.kuna_latch_threads += 1;
+                let j = *data.kuna_latch_blocks.last().unwrap();
+                crate::p8_structure::kuna_latchthread::reroute_exit_uses(data, j, x);
+            }
             joins += 1;
         }
         data.kuna_latch_joins += joins as u32;
@@ -228,11 +248,14 @@ pub fn fewer_gotos(plain: &Funcdata, with: i32) -> bool {
 
 /// One accepted join: `ops_a[i]` and `ops_b[i]` are the corresponding ops of the
 /// two latch copies, in execution order.
-struct Plan {
-    a: BlockId,
-    b: BlockId,
-    ops_a: Vec<OpId>,
-    ops_b: Vec<OpId>,
+pub(crate) struct Plan {
+    pub(crate) a: BlockId,
+    pub(crate) b: BlockId,
+    pub(crate) ops_a: Vec<OpId>,
+    pub(crate) ops_b: Vec<OpId>,
+    /// The test copy [`crate::p8_structure::kuna_latchthread`] made, removed once
+    /// it is joined.
+    pub(crate) thread: Option<(BlockId, BlockId)>,
 }
 
 fn bb_ops(data: &Funcdata, bl: BlockId) -> Vec<OpId> {
@@ -246,7 +269,7 @@ fn bb_ops(data: &Funcdata, bl: BlockId) -> Vec<OpId> {
 }
 
 /// The target the CBRANCH ending `bl` takes when its condition input is true.
-fn true_target(data: &Funcdata, bl: BlockId, cbr: OpId) -> BlockId {
+pub(crate) fn true_target(data: &Funcdata, bl: BlockId, cbr: OpId) -> BlockId {
     let blk = data.bblocks_ref().block(bl);
     if data.obank().get(cbr).unwrap().is_boolean_flip() {
         blk.get_out(0)
@@ -613,6 +636,7 @@ fn match_latches(data: &Funcdata, h: BlockId, a: BlockId, b: BlockId) -> Verdict
             b,
             ops_a: run.iter().map(|p| p.0).collect(),
             ops_b: run.iter().map(|p| p.1).collect(),
+            thread: None,
         });
     }
 }

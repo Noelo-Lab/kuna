@@ -156,6 +156,9 @@ pub struct SimOracle {
     pub callee_pieces: BTreeMap<u64, PrototypePieces>,
     /// Entry offsets whose localdb includes Java's AUTO hidden-return parameter.
     pub hidden_return_overrides: BTreeSet<u64>,
+    /// Entry offsets the "Java side" marks no-return on top of the program's
+    /// own (a user's Edit Function: No Return).
+    pub noreturn_overrides: BTreeSet<u64>,
     /// Entry offsets whose prototype uses custom variable storage.
     pub custom_storage_overrides: BTreeSet<u64>,
     /// Entry offsets whose parameter records should carry address storage.
@@ -332,6 +335,7 @@ impl SimOracle {
             data_symbols,
             callee_pieces,
             hidden_return_overrides: BTreeSet::new(),
+            noreturn_overrides: BTreeSet::new(),
             custom_storage_overrides: BTreeSet::new(),
             parameter_address_overrides: BTreeSet::new(),
             custom_return_address_overrides: BTreeSet::new(),
@@ -550,7 +554,8 @@ impl SimOracle {
                 .prog
                 .arch()
                 .symboltab
-                .function_is_no_return_across_scopes(&addr);
+                .function_is_no_return_across_scopes(&addr)
+                || self.noreturn_overrides.contains(&offset);
             let pieces = self.callee_pieces.get(&offset).cloned();
             let scope = self.namespace_id(&addr);
             return resp_string(&self.function_doc(&addr, &name, noreturn, pieces.as_ref(), 1, scope));
@@ -585,7 +590,8 @@ impl SimOracle {
             .prog
             .arch()
             .symboltab
-            .function_is_no_return_across_scopes(&addr);
+            .function_is_no_return_across_scopes(&addr)
+            || self.noreturn_overrides.contains(&offset);
         let pieces = self.callee_pieces.get(&offset).cloned();
         let scope = self.namespace_id(&addr);
         resp_string(&self.function_doc(&addr, &name, noreturn, pieces.as_ref(), 2, scope))

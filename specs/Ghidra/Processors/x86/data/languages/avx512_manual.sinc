@@ -503,7 +503,7 @@ define pcodeop vcvtps2ph_avx512vl ;
 	XmmResult[80,16] = (zext(XmmOpMask[5,1]) * XmmResult[80,16]) + (zext(!XmmOpMask[5,1]) * XmmMask[80,16]);
 	XmmResult[96,16] = (zext(XmmOpMask[6,1]) * XmmResult[96,16]) + (zext(!XmmOpMask[6,1]) * XmmMask[96,16]);
 	XmmResult[112,16] = (zext(XmmOpMask[7,1]) * XmmResult[112,16]) + (zext(!XmmOpMask[7,1]) * XmmMask[112,16]);
-	ZmmReg2 = zext(XmmResult[0,64]);
+	ZmmReg2 = zext(XmmResult);
 }
 
 # VCVTPS2PH 5-37 PAGE 1861 LINE 96119

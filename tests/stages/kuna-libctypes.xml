@@ -13,6 +13,9 @@
     The XML wrapper only supplies the harness architecture (the `option` command
     needs one before the first `load file`). Every pass clears it and loads a
     real ELF.
+    The passes that load `libctypes_glibc_x86_64` or `regglobal_fmt_x86_64` set
+    `option stdiomacro off`, which keeps the inlined `getc_unlocked` refill
+    diamond whose `FILE` field reads they check.
 
     Passes 1 and 2 load `libctypes_stat_x86_64` (built from the `.c` beside it),
     which was written to hold the two halves apart:
@@ -152,6 +155,7 @@ c3
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/regglobal_fmt_x86_64</com>
+  <com>option stdiomacro off</com>
   <com>option returndup record</com>
   <com>read symbols</com>
   <com>load function fclose</com>
@@ -163,6 +167,7 @@ c3
   <com>option libctypes opaque</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_glibc_x86_64</com>
+  <com>option stdiomacro off</com>
   <com>option returndup record</com>
   <com>read symbols</com>
   <com>load function next_byte</com>
@@ -174,6 +179,7 @@ c3
   <com>option libctypes glibc</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_glibc_x86_64</com>
+  <com>option stdiomacro off</com>
   <com>option returndup record</com>
   <com>read symbols</com>
   <com>load function next_byte</com>
@@ -333,7 +339,8 @@ c3
 <stringmatch name="LIBCTYPES #20: a store THROUGH the stream pointer still stores to the same address" min="1" max="1">\*\(unsigned long \*\)&amp;stdout-&gt;field_0x28 = a0;</stringmatch>
 <stringmatch name="LIBCTYPES #21: and so does the GOT form" min="1" max="1">\*\(unsigned long \*\)&amp;\(\*stdout_ptr\)-&gt;field_0x28 = a0;</stringmatch>
 <stringmatch name="LIBCTYPES #22: a read of the stream OBJECT stays the object -- `sink\(stdin\)`, never `sink\(\*stdin\)`" min="2" max="2">sink\(stdin\);</stringmatch>
-<stringmatch name="LIBCTYPES #23: and in the library it is the one indirection the program performs, no more" min="1" max="1">sink\(\*stdin_ptr\);</stringmatch>
+<stringmatch name="LIBCTYPES #23: and in the library it is the one indirection the program performs, no more" min="1" max="1">v1 = \*stdin_ptr;
+return sink\(v1\);</stringmatch>
 <stringmatch name="LIBCTYPES #24: a stream handed to a libc call the table already typed does not move" min="2" max="2">fputs\(a0,stdout\);</stringmatch>
 <stringmatch name="LIBCTYPES #25: and the library's loses the cast the untyped slot needed" min="1" max="1">fputs\(a0,\*stdout_ptr\);</stringmatch>
 <stringmatch name="LIBCTYPES #27: off, an obstack entry point the image DEFINES gives its caller only the arity its body reads, and no pointee" min="1" max="1">void grow\(unsigned long a0,unsigned long a1\)</stringmatch>
