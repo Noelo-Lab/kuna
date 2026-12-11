@@ -1636,7 +1636,7 @@ pub(crate) fn decide_selected(
         return decompile(prog, targets, true);
     }
     let plan = match CallGraph::build(prog, &args.binary, args.slice_pref()) {
-        Ok(graph) => custom_reg_callers::analyze(prog, &graph, &args.binary, args.slice_pref()),
+        Ok(graph) => custom_reg_callers::analyze(prog, &graph, args),
         Err(e) => {
             let value = if prog.arch().callee_reginputs_usercall { "usercall" } else { "custom" };
             eprintln!("note: --option calleereginputs {value}: no call graph for {}: {e}", args.binary);

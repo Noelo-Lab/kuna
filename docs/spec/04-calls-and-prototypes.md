@@ -1766,7 +1766,10 @@ that machinery.
   address is a 4-byte word anywhere in a data section or an aligned word of a code
   section, or a Data reference in code; it is exported or the entry point; another
   function branches to it; a call to it comes from no known function; or it is an
-  interior chunk inside another function's extent. After the pass
+  interior chunk inside another function's extent. A `--raw-image` dump has no
+  sections, so there a word at any offset of the loaded bytes counts, an
+  `--entry` address is the entry point, and the vendor strings alone mark a
+  Borland image (`custom_reg_callers.rs (headerless_address_taken)`). After the pass
   (`custom_reg_callers.rs (decide)`) only the callees whose own reads include a
   custom register are examined. A callee is left alone when it also reads ECX or
   EDX on entry, by its own post-heritage reads, the opening-line decode or its
@@ -7986,8 +7989,9 @@ call's result* below), not its inputs or types, so the call site recovers its
 arguments exactly as before. A raw Thumb image skips these callees: there a
 caller that reads the return register decides whether a wrapper returns
 (`with_caller_return_types`), which bounds each callee by its declared extent
-and declines one whose directives cannot be replayed alone, and `decompile-all`
-of a raw image has no callee-first order to state one either. A callee recovered `void`, one that returns a value
+and declines one whose directives cannot be replayed alone. A whole
+`decompile-all` of a raw image takes the callee-first order instead, where each
+callee's `protoorder` statement carries its output. A callee recovered `void`, one that returns a value
 on some paths only and one that ends in a call that does not return state no
 output, and the function stays `void`. So does an x86 function whose call is
 followed by gcc's `-O0` end of a `void` function (`void_call_end`: `call f;

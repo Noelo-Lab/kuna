@@ -105,7 +105,7 @@ pub(crate) fn decompile_callee_first(
     // (kuna `calleereginputs custom`) Each eligible callee's call sites, listed
     // while the graph is alive; decided after the first pass.
     let mut custom_plan = match &graph {
-        Ok(graph) => super::custom_reg_callers::analyze(prog, graph, &args.binary, args.slice_pref()),
+        Ok(graph) => super::custom_reg_callers::analyze(prog, graph, args),
         _ => super::custom_reg_callers::CustomRegPlan::empty(),
     };
     // A selection knows the reads of its own functions only.

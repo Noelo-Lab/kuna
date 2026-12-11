@@ -27,10 +27,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kuna_analysis::loader::macho_fat::SlicePref;
 use kuna_base::address::Address;
-use kuna_console::engine::ConsoleProgram;
+use kuna_console::engine::{ConsoleProgram, EntrySelector};
 use kuna_decomp::kuna_calleereginputs::{CUSTOM, USERCALL};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
+use kuna_sleigh::kuna_mappedimage::MappedBytes;
 use kuna_sleigh::translate::PcodeEmit;
 use object::{Object, ObjectSection};
 
@@ -166,13 +167,22 @@ const EAX_BIT: u8 = 1 << 4;
 
 /// List every eligible callee's direct call sites off the call graph. Decodes
 /// nothing; empty unless the `custom` extension is on for a 32-bit Windows image.
-pub(crate) fn analyze(prog: &ConsoleProgram, graph: &CallGraph, binary: &str, pref: SlicePref) -> CustomRegPlan {
+pub(crate) fn analyze(prog: &ConsoleProgram, graph: &CallGraph, args: &super::Args) -> CustomRegPlan {
     if !kuna_decomp::kuna_calleereginputs::custom_applies(prog.arch()) {
         return CustomRegPlan::empty();
     }
     let entries: Vec<(u64, u64)> = graph.entry_extents().to_vec();
     let entry_set: BTreeSet<u64> = entries.iter().map(|(e, _)| *e).collect();
-    let (taken, borland) = address_taken(binary, pref, &entry_set);
+    let (taken, borland) = match prog.headerless_image() {
+        Some(image) => {
+            let seeds = args.entry_seeds.iter().filter_map(|s| match s {
+                EntrySelector::Numeric(vma) => prog.input_code_offset(*vma).ok(),
+                _ => None,
+            });
+            headerless_address_taken(&image, seeds, &entry_set)
+        }
+        None => address_taken(&args.binary, args.slice_pref(), &entry_set),
+    };
     let usercall = kuna_decomp::kuna_calleereginputs::usercall_applies(prog.arch()) && !borland;
     let mut reach = 0u64;
     let mut sites = BTreeMap::new();
@@ -425,15 +435,43 @@ fn address_taken(binary: &str, pref: SlicePref, entries: &BTreeSet<u64>) -> (BTr
 /// image carries, and the vendor strings, in an image without the Rich header
 /// Microsoft's linker writes (an MSVC tool may name Borland in its strings).
 fn borland_image(file: &object::File<'_>, bytes: &[u8]) -> bool {
-    let has = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
     let pe = bytes.get(0x3c..0x40).map_or(0, |w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]) as usize);
     if has(&bytes[..pe.min(bytes.len())], b"Rich") {
         return false;
     }
-    file.sections().any(|s| matches!(s.name(), Ok("CODE") | Ok(".itext")))
-        || has(bytes, b"D\0V\0C\0L\0A\0L\0")
-        || has(bytes, b"Borland")
-        || has(bytes, b"Embarcadero")
+    file.sections().any(|s| matches!(s.name(), Ok("CODE") | Ok(".itext"))) || borland_strings(bytes)
+}
+
+fn has(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// The VCL resource and vendor strings [`borland_image`] reads.
+fn borland_strings(bytes: &[u8]) -> bool {
+    has(bytes, b"D\0V\0C\0L\0A\0L\0") || has(bytes, b"Borland") || has(bytes, b"Embarcadero")
+}
+
+/// [`address_taken`] for a headerless image (`--raw-image`), whose code and
+/// data share one region: a pointer word at any offset of the loaded bytes,
+/// and the `--entry` addresses. A raw dump has no section names or Rich
+/// header, so a Delphi or C++Builder one is known by its strings alone.
+fn headerless_address_taken(
+    image: &MappedBytes,
+    seeds: impl Iterator<Item = u64>,
+    entries: &BTreeSet<u64>,
+) -> (BTreeSet<u64>, bool) {
+    let mut out: BTreeSet<u64> = seeds.collect();
+    let mut borland = false;
+    for bytes in image.regions().iter().filter_map(|r| r.as_bytes()) {
+        borland |= borland_strings(bytes);
+        for w in bytes.windows(4) {
+            let v = u32::from_le_bytes([w[0], w[1], w[2], w[3]]) as u64;
+            if entries.contains(&v) {
+                out.insert(v);
+            }
+        }
+    }
+    (out, borland)
 }
 
 /// What a call does to the custom registers, as a mask of the ones it may
