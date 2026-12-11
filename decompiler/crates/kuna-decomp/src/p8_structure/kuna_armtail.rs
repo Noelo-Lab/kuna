@@ -68,7 +68,7 @@ impl Action for ActionArmTail {
     }
 }
 
-/// The site in a block's statements: the guard's index and its value.
+/// The index of the guard to rewrite in a block's statements, if any.
 fn site(data: &Funcdata, list: &[BlockId], claimed: &[BlockId]) -> Option<usize> {
     let n = list.len();
     if n < 2 {
