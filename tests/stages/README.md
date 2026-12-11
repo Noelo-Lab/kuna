@@ -26,6 +26,14 @@ orders. It keeps a routine with no symbol, a symbol, a call target and a descrip
 code inside other functions, and a routine behind a descriptor symbol that states the
 descriptor's size beside a `.name` symbol.
 
+`kuna-testsink.xml` checks option `testsink` (default `on`) on gcc -O2
+x86-64: a list reversal whose latch holds only the copy the merge put on its
+back edge runs the copy ahead of the test, becomes a do-while and prints as
+`while (v1)` without its guard; under `option testsink off` it prints
+`while( true )` with the copy after the break. A latch that loads the next
+node, a loop whose header also exits, and an outer step that follows an inner
+loop's bottom test (an assembly function) keep their form under both values.
+
 `kuna-typemerge.xml` checks option `typemerge` (default `evident`) on x86-64: a
 gcc -O2 function with two counting loops and a sum, all `int`, and a gcc -O0
 function that keeps two call results in one frame slot. Under
@@ -99,6 +107,10 @@ another, and the plain `if` after them stays an `if`; a loop test and a bare
 `break`; a `continue;` in a `do` loop prints as written. Under `option
 loopcontinue on` the four tests fold into one chain, the break test folds into
 the loop condition and the `do` loop nests its call.
+`kuna-loopcontinue-head.xml` checks the same default on a gcc -O0 `while`
+loop, whose test gcc lays out after the body: an `||` group and a call test
+that each `continue;` into that test print as two `if (...) continue;`
+statements. Under `option loopcontinue autolatch` they fold into one.
 
 `kuna-loweredswitch-auto.xml` checks option `loweredswitch` (default `auto`)
 on gcc -O0 x86-64: a two-case `switch`, whose tests each jump to their case on
@@ -263,12 +275,18 @@ with its low byte cleared returns 0xffffff00 or 0, and the sum of two
 comparisons, which takes three values, keeps its arithmetic. Under `option
 selectarith keep` the first three print their arithmetic.
 
-`kuna-ptrchain.xml` checks option `truthycond` (default `ptrchain`) on gcc
+`kuna-ptrchain.xml` checks option `truthycond` (default `valuechain`) on gcc
 -O0 x86-64: a pointer parameter tested as an operand of `&&` or `||` prints
 `p != NULL`, or `p == NULL` for `!p`, in an `if` and in a returned chain, while
-the integer, the call and the field `s->next` beside it, a stand-alone
+the `int`, the call and the field `s->next` beside it, a stand-alone
 `if (p)` and a chain that is a loop's condition stay truthy. Under `option
 truthycond on` every test is truthy.
+
+`kuna-valuechain.xml` checks option `truthycond` (default `valuechain`) on gcc
+-O0 x86-64: an `unsigned long` tested as an operand of `&&` or `||` prints
+`n != 0`, or `n == 0` for `!n`, beside a pointer in an `if` and in a loop's
+condition, where the pointer stays truthy. The `int` flags and the `bool` stay
+truthy. Under `option truthycond ptrchain` the `unsigned long` is truthy too.
 
 `kuna-ptrfromuse-faroffset.xml` checks option `ptrfromuse` on a parameter
 read only at field offsets of 0x1000 or more, in an x86-64 shared object, the
@@ -314,7 +332,7 @@ outer chain, where it prints with no parentheses of its own, and it takes
 them under both values (they were missing, so C read it as
 `c == ':' || (c == ' ' && k != 3)`).
 
-`kuna-loopexitcond.xml` checks option `loopexitcond` (default `on`) on gcc -O0
+`kuna-loopexitcond.xml` checks option `loopexitcond` (default `tail`) on gcc -O0
 x86-64. A loop whose head calls `next` and tests its result, then tests it
 again with `stop`, prints `while ((c = next(k)) != -1 && !stop(c))`, a loop of
 one such test prints `while ((c = next(k)) > 0)`, and an empty loop of a call
@@ -323,6 +341,16 @@ statements, and a test that compares the call's result with a variable, keep
 `while( true )` and their `if (...) break;` under both values, and a head kuna
 already prints as a comma condition keeps it. Under `option loopexitcond off`
 the first three print as structured.
+
+`kuna-loopexittail.xml` checks option `loopexitcond` (default `tail`) on gcc
+-O0 x86-64. The exit tests that end a `do` loop's body print in its condition:
+`do { c = next(k); } while (c != 10 && c != -1);`, a decrement before
+`while (x >= s && *x == ' ')`, a counter's break before a bottom test that
+calls `next`, and the later of two exit tests split by a store, while the
+earlier stays in the body. A test of two conditions joined by `||` and the exit
+test before a bottom test that a `continue` reaches stay in the body. A
+function built with `optimize("O2")` keeps its break under `tail` and folds it
+under `alltail`; under `on` the four folded tests print as structured.
 
 `kuna-nestand.xml` checks option `condfold` (default `auto`) on gcc -O2 and
 -O0 x86-64: `if (a) { if (b) S }`, neither `if` with an `else` and nothing

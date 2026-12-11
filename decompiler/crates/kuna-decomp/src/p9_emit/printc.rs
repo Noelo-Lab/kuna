@@ -449,9 +449,10 @@ pub struct PrintCOptions {
     /// `option truthycond`).  Float compares, enum-typed and equate-named
     /// zeros are excluded; value contexts (`v = (x != 0)`) never normalize.
     pub truthy_cond: bool,
-    /// (kuna `truthycond ptrchain`) Under `truthy_cond`, a bare pointer variable
-    /// that is an operand of `&&`/`||` keeps its comparison (`p != NULL`).
-    pub truthy_ptr_chain: bool,
+    /// (kuna `truthycond ptrchain|valuechain`) Under `truthy_cond`, which bare
+    /// variables that are operands of `&&`/`||` keep their comparison
+    /// (`p != NULL`, `n != 0`); see `PrintC::chain_keeps_comparison`.
+    pub truthy_chain: crate::kuna_truthycond::TruthyCond,
     /// (kuna) A single-statement if-body drops its braces and prints the
     /// statement indented on the next line (DIV-38, `option braceelide`).
     /// Copy-leaf single-statement bodies only; labels/comments keep braces.
@@ -521,7 +522,7 @@ impl PrintCOptions {
             unplaced: false,
             array_notation: true, // (kuna) DIV-2 default-on (GH-558)
             truthy_cond: true, // (kuna) DIV-37; no upstream equivalent
-            truthy_ptr_chain: true,
+            truthy_chain: crate::kuna_truthycond::TruthyCond::ValueChain,
             brace_elide: true, // (kuna) DIV-38; no upstream equivalent
             inf_loop_top: true,
             warn_inline: true, // (kuna) DIV-39; no upstream equivalent
@@ -531,7 +532,7 @@ impl PrintCOptions {
             struct_defs: false,      // (kuna) no upstream equivalent; opt-in
             global_ref: crate::kuna_globalref::GlobalRefMode::Views, // (kuna) no upstream equivalent
             chain_assoc: crate::kuna_chainassoc::ChainAssoc::Flat, // (kuna) option chainassoc
-            loop_exit_cond: crate::kuna_loopexitcond::LoopExitCond::On, // (kuna) option loopexitcond
+            loop_exit_cond: crate::kuna_loopexitcond::LoopExitCond::Tail, // (kuna) option loopexitcond
             brace_func: BraceStyle::NextLine,   // (kuna) DIV-34; upstream Emit::skip_line
             brace_ifelse: BraceStyle::SameLine, // Emit::same_line
             brace_loop: BraceStyle::SameLine,   // Emit::same_line
@@ -579,7 +580,7 @@ impl PrintCOptions {
     pub fn set_truthy_mode(&mut self, mode: crate::kuna_truthycond::TruthyCond) {
         use crate::kuna_truthycond::TruthyCond;
         self.truthy_cond = mode != TruthyCond::Off;
-        self.truthy_ptr_chain = mode == TruthyCond::PtrChain;
+        self.truthy_chain = mode;
     }
     /// (kuna) Toggle single-statement if-body brace elision (`option
     /// braceelide`, DIV-38).
@@ -6405,7 +6406,7 @@ impl PrintC {
             self.emit_for_loop(fd, arch, blk);
             return;
         }
-        if let Some(fold) = (self.options.loop_exit_cond == crate::kuna_loopexitcond::LoopExitCond::On)
+        if let Some(fold) = (self.options.loop_exit_cond != crate::kuna_loopexitcond::LoopExitCond::Off)
             .then(|| self.while_exit_fold(fd, blk))
             .flatten()
         {
@@ -6485,7 +6486,11 @@ impl PrintC {
             self.emit_block_do_while_top(fd, arch, blk); // (kuna looptest)
             return;
         }
-        if let Some(fold) = (self.options.loop_exit_cond == crate::kuna_loopexitcond::LoopExitCond::On)
+        if let Some(fold) = self.options.loop_exit_cond.folds_tail(fd).then(|| self.do_while_tail_fold(fd, blk)).flatten() {
+            self.emit_tail_fold_loop(fd, arch, blk, fold); // (kuna loopexitcond tail)
+            return;
+        }
+        if let Some(fold) = (self.options.loop_exit_cond != crate::kuna_loopexitcond::LoopExitCond::Off)
             .then(|| self.do_while_exit_fold(fd, blk))
             .flatten()
         {
@@ -7552,9 +7557,7 @@ impl PrintC {
             // not a condition in a language without implicit bool conversion.
             if self.options.truthy_cond && self.lang().caps.implicit_bool_conditions {
                 if let Some(other) = self.truthy_other_operand(fd, op).filter(|&other| {
-                    !(chain_operand
-                        && self.options.truthy_ptr_chain
-                        && self.bare_pointer_variable(fd, other, op))
+                    !(chain_operand && self.chain_keeps_comparison(fd, other, op))
                 }) {
                     if tok.print1 == "==" {
                         self.push_op(&tokens::BOOLEAN_NOT, Some(op_key(op)));
@@ -7581,10 +7584,7 @@ impl PrintC {
             if let Some(v) = fd.obank().get(op).and_then(|o| o.get_in(slot)) {
                 if boolean_operands {
                     self.context.push_mod();
-                    self.context.set_mod(modifiers::CONDITION_CONTEXT);
-                    if !self.context.is_set(modifiers::LOOP_CONDITION) {
-                        self.context.set_mod(modifiers::CHAIN_OPERAND);
-                    }
+                    self.context.set_mod(modifiers::CONDITION_CONTEXT | modifiers::CHAIN_OPERAND);
                     self.push_vn_ir(fd, arch, v, op);
                     self.context.pop_mod();
                 } else if !self.push_mmio_mask(op, v) {
@@ -10123,7 +10123,11 @@ impl PrintC {
         };
         if implied {
             if let Some(to) = self.loop_tests.printed_as(vn) {
-                self.push_vn_explicit_ir(fd, arch, to, op); // (kuna looptest)
+                if fd.vbank().get(to).is_some_and(|t| t.is_implied()) {
+                    self.push_vn_ir_body(fd, arch, to, op); // (kuna looptest)
+                } else {
+                    self.push_vn_explicit_ir(fd, arch, to, op); // (kuna looptest)
+                }
                 return;
             }
             // C++ `PrintLanguage::recurse` (printlanguage.cc:533): an implied
