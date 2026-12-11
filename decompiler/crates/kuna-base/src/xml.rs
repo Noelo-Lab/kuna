@@ -2471,8 +2471,9 @@ mod tests {
         // and kuna-latchthread / a latch test the compiler jumped past is put back
         // and kuna-boolrettree-thumb / an optimized tail of guards returning 0/1 returns one && expression
         // and kuna-tailform-claimed / a tail holding a dropped loop guard is rewritten like any other
+        // and kuna-looptest-split / a loop guard folded into a short-circuit condition drops
         // and kuna-armtail / a nested block's last constant guard wraps the statements after it (option armtail)
-        assert_eq!(count, 1103, "corpus file count drifted");
+        assert_eq!(count, 1104, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

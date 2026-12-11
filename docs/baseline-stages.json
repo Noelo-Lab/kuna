@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6997,
-    6997
+    7001,
+    7001
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2335,6 +2335,10 @@
     "data:LOOPTEST-ORDER #6: down keeps its != test under binary",
     "data:LOOPTEST-ORDER #7: bytes keeps its != test under binary",
     "data:LOOPTEST-ORDER #8: wrapend drops its n != 0 guard",
+    "data:LOOPTEST-SPLIT #1: each list test keeps only its null test",
+    "data:LOOPTEST-SPLIT #2: the three loops test at the top",
+    "data:LOOPTEST-SPLIT #3: the first list is still walked first",
+    "data:LOOPTEST-SPLIT #4: under binary, the folded conditions print",
     "data:LOOPTEST-WRAPEND #1: fill and fillu end at &a[n]",
     "data:LOOPTEST-WRAPEND #2: fill and fillu test at the top",
     "data:LOOPTEST-WRAPEND #3: the end freeall recomputes prints as &av[n]",
