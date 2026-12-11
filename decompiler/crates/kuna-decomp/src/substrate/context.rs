@@ -943,6 +943,10 @@ pub struct ArchContext {
     /// `builtin_strncpy`.  Read by
     /// [`RuleRodataStringCopy`](crate::kuna_rodatastring::RuleRodataStringCopy).
     pub rodata_string: bool,
+    /// (kuna `heaprodatastring`) Collapse a heap-destination read-only block
+    /// copy (wide overlapping STOREs) into `builtin_strncpy`.  Read by
+    /// [`RuleHeapRodataString`](crate::kuna_heaprodatastring::RuleHeapRodataString).
+    pub heap_rodata_string: bool,
     /// (kuna `ptrdepthcap`) Refuse to deepen an already unsatisfiable pointer
     /// equation while propagating types: a candidate `ptr(ptr(ptr(..)))` collapses
     /// to `ptr(undefined<N>)`, which is a fixed point.  Read by
@@ -1866,6 +1870,7 @@ impl ArchContext {
             recover_array_stride: false, // GH-8724 arraystride
             memset_recover: false,       // GH-9230/1537 memsetrecover
             rodata_string: false,        // (kuna) rodatastring
+            heap_rodata_string: false,    // (kuna) heaprodatastring; reset_defaults keeps shipped default off
             ptrdepthcap: false,          // (kuna) option ptrdepthcap
             ptr_ptr: false,              // (kuna) option ptrptr
             frame_pointee: false,        // (kuna) option framepointee

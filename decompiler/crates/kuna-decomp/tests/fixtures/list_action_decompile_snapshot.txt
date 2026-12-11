@@ -267,60 +267,61 @@
 0261              stringstore
 0262              memsetcopy
 0263              rodatastringcopy
-0264              fatstr
-0265              bitfield_store
-0266              bitfield_out
-0267              bitfield_load
-0268              bitfield_in
-0269              pull_absorb
-0270              insert_absorb
+0264              heaprodatastring
+0265              fatstr
+0266              bitfield_store
+0267              bitfield_out
+0268              bitfield_load
+0269              bitfield_in
+0270              pull_absorb
+0271              insert_absorb
 
-0271                  prefercomplement
-0272                  structuretransform
-0273        !         armfloatargs
-0274                  returnselector
-0275        !         assignhigh
-0276        !         mergerequired
-0277        !         markexplicit
-0278        !         markimplied
-0279        !         mergemultientry
-0280        !         mergecopy
-0281        !         dominantcopy
-0282        !         dynamicsymbols
-0283        !         markindirectonly
-0284        !         mergeadjacent
-0285        !         mergetype
-0286        !         hideshadow
-0287        !         copymarker
-0288                  typevote
-0289                  latedonothing
-0290                  blockstructure
-0291                  prefercomplement
-0292                  structuretransform
-0293                  branchflip
-0294                  presentcompareform
-0295        !         outputprototype
-0296        !         inputprototype
-0297        !         mapglobals
-0298        !         dynamicsymbols
-0299        !         namevars
-0300                  calltargettype
-0301        !         setcasts
-0302                  finalstructure
-0303                  postinc
-0304                  gotoreduce
-0305                  taildup
-0306                  ifelseflatten
-0307                  crossjumprevert
-0308                  dedupitetail
-0309                  fatalchain
-0310                  retshape
-0311                  tailform
-0312                  boolret
-0313                  iteregion
-0314                  iteboolean
-0315                  nestand
-0316                  paramcopyhoist
-0317                  lowerswitchkeep
-0318        !         prototypewarnings
-0319                  stop
+0272                  prefercomplement
+0273                  structuretransform
+0274        !         armfloatargs
+0275                  returnselector
+0276        !         assignhigh
+0277        !         mergerequired
+0278        !         markexplicit
+0279        !         markimplied
+0280        !         mergemultientry
+0281        !         mergecopy
+0282        !         dominantcopy
+0283        !         dynamicsymbols
+0284        !         markindirectonly
+0285        !         mergeadjacent
+0286        !         mergetype
+0287        !         hideshadow
+0288        !         copymarker
+0289                  typevote
+0290                  latedonothing
+0291                  blockstructure
+0292                  prefercomplement
+0293                  structuretransform
+0294                  branchflip
+0295                  presentcompareform
+0296        !         outputprototype
+0297        !         inputprototype
+0298        !         mapglobals
+0299        !         dynamicsymbols
+0300        !         namevars
+0301                  calltargettype
+0302        !         setcasts
+0303                  finalstructure
+0304                  postinc
+0305                  gotoreduce
+0306                  taildup
+0307                  ifelseflatten
+0308                  crossjumprevert
+0309                  dedupitetail
+0310                  fatalchain
+0311                  retshape
+0312                  tailform
+0313                  boolret
+0314                  iteregion
+0315                  iteboolean
+0316                  nestand
+0317                  paramcopyhoist
+0318                  lowerswitchkeep
+0319        !         prototypewarnings
+0320                  stop

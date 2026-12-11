@@ -1,0 +1,585 @@
+//! Heap-destination read-only block-copy recovery (kuna `heaprodatastring`).
+//!
+//! Recovers a read-only string literal copied into a heap buffer by a run of
+//! wide, sometimes overlapping STOREs whose values are PIECE/SUBPIECE trees of
+//! unaligned image bytes and compile-time immediates.  Byte-level provenance
+//! proves which image/constant byte lands at each destination offset; the
+//! rewrite reuses the constseq heap STORE machinery.  Design notebook:
+//! `docs/research/HEAP_RODATA_STRING_PLAN_2026_12_11.md`; normative prose:
+//! `docs/spec/05-types.md` §5.6.
+//!
+//! Shipped default off (`option heaprodatastring on|off`).
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use kuna_base::address::Address;
+use kuna_base::error::{KunaError, KunaResult};
+use kuna_base::space::spacetype;
+use kuna_base::types::int4;
+use kuna_num::opcodes::OpCode;
+
+use crate::action::{ActionGroupList, Rule};
+use crate::constseq::{recover_heap_rodata, ArraySequence, WriteNode};
+use crate::context::{OpId, VarnodeId};
+use crate::dtype::TypeFactory;
+use crate::funcdata::Funcdata;
+
+const MAX_LEN: usize = ArraySequence::MAXIMUM_SEQUENCE_LENGTH as usize;
+/// Max expression-tree depth for provenance recursion.
+const PROV_DEPTH: u32 = 64;
+
+pub struct RuleHeapRodataString {
+    pub enabled: bool,
+    group: String,
+}
+
+impl RuleHeapRodataString {
+    pub fn new(enabled: bool) -> Self {
+        Self { enabled, group: "constsequence".to_string() }
+    }
+}
+
+impl Rule for RuleHeapRodataString {
+    fn get_op_list(&self) -> Vec<OpCode> {
+        vec![OpCode::CPUI_STORE]
+    }
+
+    fn clone_rule(&self, grouplist: &ActionGroupList) -> Option<Box<dyn Rule>> {
+        if !grouplist.contains(&self.group) {
+            return None;
+        }
+        Some(Box::new(RuleHeapRodataString::new(self.enabled)))
+    }
+
+    fn apply_op(&mut self, op: OpId, data: &mut Funcdata) -> int4 {
+        if !self.enabled && !data.get_arch().heap_rodata_string {
+            return 0;
+        }
+        if attempt_recover(data, op).is_ok() {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Destination address evaluation: anchor base pointer + constant byte offset.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct AddrEval {
+    /// Terminal non-constant pointer varnode (the allocation CALL result etc.).
+    base: Option<VarnodeId>,
+    /// Accumulated constant byte offset from `base`.
+    off: i128,
+}
+
+fn const_vn(data: &Funcdata, vn: VarnodeId) -> Option<u64> {
+    let v = data.vbank().get(vn)?;
+    if v.is_constant() {
+        Some(v.get_offset())
+    } else {
+        None
+    }
+}
+
+/// Evaluate a pointer expression to `(base anchor, byte offset)`.  Handles the
+/// AArch64 codegen forms PTRSUB (base + off), PTRADD (base + idx*scale),
+/// INT_ADD/INT_SUB, COPY/CAST.  Anything else becomes the anchor itself.
+fn eval_addr(data: &Funcdata, vn: VarnodeId, depth: u32) -> AddrEval {
+    let anchor = AddrEval { base: Some(vn), off: 0 };
+    if depth == 0 {
+        return anchor;
+    }
+    let Some(v) = data.vbank().get(vn) else { return anchor };
+    if v.is_constant() {
+        return AddrEval { base: None, off: v.get_offset() as i128 };
+    }
+    if !v.is_written() {
+        return anchor;
+    }
+    let Some(def) = v.get_def() else { return anchor };
+    let Some(op) = data.obank().get(def) else { return anchor };
+    let code = op.code();
+    let in0 = op.get_in(0);
+    match code {
+        OpCode::CPUI_COPY | OpCode::CPUI_CAST => match in0 {
+            Some(i) => eval_addr(data, i, depth - 1),
+            None => anchor,
+        },
+        OpCode::CPUI_PTRSUB => {
+            // PTRSUB is pointer-to-subobject: base + in1 (byte offset).
+            let mut e = in0.map(|i| eval_addr(data, i, depth - 1)).unwrap_or(anchor);
+            if let Some(c) = op.get_in(1).and_then(|i| const_vn(data, i)) {
+                e.off += c as i128;
+            }
+            e
+        }
+        OpCode::CPUI_INT_ADD => {
+            let mut e = in0.map(|i| eval_addr(data, i, depth - 1)).unwrap_or(anchor);
+            if let Some(c) = op.get_in(1).and_then(|i| const_vn(data, i)) {
+                e.off += c as i128;
+            } else if let Some(i1) = op.get_in(1) {
+                let e1 = eval_addr(data, i1, depth - 1);
+                e.off += e1.off;
+                if e.base.is_none() {
+                    e.base = e1.base;
+                }
+            }
+            e
+        }
+        OpCode::CPUI_INT_SUB => {
+            let mut e = in0.map(|i| eval_addr(data, i, depth - 1)).unwrap_or(anchor);
+            if let Some(c) = op.get_in(1).and_then(|i| const_vn(data, i)) {
+                e.off -= c as i128;
+            }
+            e
+        }
+        OpCode::CPUI_PTRADD => {
+            let mut e = in0.map(|i| eval_addr(data, i, depth - 1)).unwrap_or(anchor);
+            let idx = op.get_in(1).and_then(|i| const_vn(data, i)).unwrap_or(0) as i128;
+            let scale = op.get_in(2).and_then(|i| const_vn(data, i)).unwrap_or(1) as i128;
+            e.off += idx * scale;
+            e
+        }
+        _ => anchor,
+    }
+}
+
+/// Resolve an address expression to an absolute processor-image offset.
+/// Unlike [`eval_addr`], a terminal processor-space memory varnode contributes
+/// its own concrete offset (a heap/register anchor does not resolve).
+fn resolve_addr_abs(data: &Funcdata, vn: VarnodeId, depth: u32) -> Option<u64> {
+    let v = data.vbank().get(vn)?;
+    if v.is_constant() {
+        return Some(v.get_offset());
+    }
+    let in_proc = v
+        .get_addr()
+        .get_space()
+        .map(|s| s.get_type() == spacetype::IPTR_PROCESSOR)
+        .unwrap_or(false);
+    if !v.is_written() {
+        return if in_proc { Some(v.get_offset()) } else { None };
+    }
+    if depth == 0 {
+        return None;
+    }
+    let def = v.get_def()?;
+    let op = data.obank().get(def)?;
+    let in0 = op.get_in(0)?;
+    match op.code() {
+        OpCode::CPUI_COPY | OpCode::CPUI_CAST => resolve_addr_abs(data, in0, depth - 1),
+        OpCode::CPUI_PTRSUB => {
+            let a = resolve_addr_abs(data, in0, depth - 1)?;
+            let c = op.get_in(1).and_then(|i| const_vn(data, i))?;
+            Some(a.wrapping_add(c))
+        }
+        OpCode::CPUI_INT_ADD => {
+            let a = resolve_addr_abs(data, in0, depth - 1)?;
+            let c = op.get_in(1).and_then(|i| const_vn(data, i))?;
+            Some(a.wrapping_add(c))
+        }
+        OpCode::CPUI_INT_SUB => {
+            let a = resolve_addr_abs(data, in0, depth - 1)?;
+            let c = op.get_in(1).and_then(|i| const_vn(data, i))?;
+            Some(a.wrapping_sub(c))
+        }
+        OpCode::CPUI_PTRADD => {
+            let a = resolve_addr_abs(data, in0, depth - 1)?;
+            let idx = op.get_in(1).and_then(|i| const_vn(data, i)).unwrap_or(0);
+            let scale = op.get_in(2).and_then(|i| const_vn(data, i)).unwrap_or(1);
+            Some(a.wrapping_add(idx.wrapping_mul(scale)))
+        }
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Value provenance: flatten a stored value into one tag per byte, in little
+// endian memory order (low address first).
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Prov {
+    /// Byte comes from image offset `u64` (read-only).
+    Img(u64),
+    /// Byte is a known immediate.
+    Const(u8),
+    /// Cannot trace this byte.
+    Unknown,
+}
+
+fn is_processor_ro_vn(data: &Funcdata, vn: VarnodeId) -> bool {
+    let Some(v) = data.vbank().get(vn) else { return false };
+    if !v.is_read_only() {
+        return false;
+    }
+    v.get_addr()
+        .get_space()
+        .map(|s| s.get_type() == spacetype::IPTR_PROCESSOR)
+        .unwrap_or(false)
+}
+
+fn const_bytes(data: &Funcdata, vn: VarnodeId, size: usize) -> Option<Vec<Prov>> {
+    let v = data.vbank().get(vn)?;
+    if !v.is_constant() {
+        return None;
+    }
+    let val = v.get_offset();
+    Some((0..size).map(|k| Prov::Const(((val >> (8 * k)) & 0xff) as u8)).collect())
+}
+
+fn flatten(data: &Funcdata, vn: VarnodeId, depth: u32) -> Option<Vec<Prov>> {
+    let v = data.vbank().get(vn)?;
+    let size = v.get_size() as usize;
+    if size == 0 || size > 64 {
+        return None;
+    }
+    if v.is_constant() {
+        return const_bytes(data, vn, size);
+    }
+    // A processor-space read-only varnode names the concrete image source even
+    // when an INDIRECT heritage chain defines it (that chain can be dozens of
+    // wrappers sharing one address); stop here instead of chasing it.
+    if is_processor_ro_vn(data, vn) {
+        let base = v.get_offset();
+        return Some((0..size).map(|k| Prov::Img(base + k as u64)).collect());
+    }
+    if !v.is_written() {
+        return Some(vec![Prov::Unknown; size]);
+    }
+    if depth == 0 {
+        return Some(vec![Prov::Unknown; size]);
+    }
+    let def = v.get_def()?;
+    let op = data.obank().get(def)?;
+    let code = op.code();
+    let ins: Vec<VarnodeId> = (0..op.num_input()).filter_map(|i| op.get_in(i)).collect();
+
+    match code {
+        OpCode::CPUI_COPY | OpCode::CPUI_CAST => {
+            let i0 = *ins.first()?;
+            let mut b = flatten(data, i0, depth - 1)?;
+            if b.len() >= size {
+                b.truncate(size);
+            } else {
+                b.resize(size, Prov::Const(0));
+            }
+            Some(b)
+        }
+        OpCode::CPUI_INDIRECT => {
+            // in0 is the underlying memory/value varnode; in1 is the IOP.
+            flatten(data, *ins.first()?, depth - 1)
+        }
+        OpCode::CPUI_PIECE => {
+            // in0 = high part, in1 = low part; memory order = low ++ high.
+            let hi = flatten(data, ins[0], depth - 1)?;
+            let lo = flatten(data, ins[1], depth - 1)?;
+            let mut out = lo;
+            out.extend(hi);
+            if out.len() != size {
+                return None;
+            }
+            Some(out)
+        }
+        OpCode::CPUI_SUBPIECE => {
+            let base = flatten(data, ins[0], depth - 1)?;
+            let byte_off = const_vn(data, ins[1]).unwrap_or(0) as usize;
+            if byte_off + size > base.len() {
+                return None;
+            }
+            Some(base[byte_off..byte_off + size].to_vec())
+        }
+        OpCode::CPUI_LOAD => {
+            let addr_vn = op.get_in(1).or_else(|| op.get_in(0))?;
+            if let Some(addr) = resolve_addr_abs(data, addr_vn, 32) {
+                return Some((0..size).map(|k| Prov::Img(addr + k as u64)).collect());
+            }
+            Some(vec![Prov::Unknown; size])
+        }
+        OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT => {
+            let i0 = *ins.first()?;
+            let mut b = flatten(data, i0, depth - 1)?;
+            if b.len() >= size {
+                b.truncate(size);
+            } else {
+                let pad = if code == OpCode::CPUI_INT_SEXT {
+                    *b.last().unwrap_or(&Prov::Const(0))
+                } else {
+                    Prov::Const(0)
+                };
+                b.resize(size, pad);
+            }
+            Some(b)
+        }
+        _ => Some(vec![Prov::Unknown; size]),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Per-run collection and rewrite.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct StoreFact {
+    op: OpId,
+    order: u32,
+    dst_off: i128,
+    width: usize,
+    prov: Vec<Prov>,
+}
+
+/// Validate `root` as a member of a heap STORE run copying one read-only
+/// string, and replace the whole run with a `builtin_strncpy` CALLOTHER.
+fn attempt_recover(data: &mut Funcdata, root: OpId) -> Result<(), &'static str> {
+    let root_op = data.obank().get(root).ok_or("no-root-op")?;
+    let block = root_op.get_parent().ok_or("no-block")?;
+    let op_addr = root_op.get_addr().clone();
+    let root_val = root_op.get_in(2).ok_or("no-value")?;
+    let root_bytes = flatten(data, root_val, PROV_DEPTH).ok_or("flatten-root")?;
+
+    let (first_k, first_img) = root_bytes
+        .iter()
+        .enumerate()
+        .find_map(|(k, p)| match p {
+            Prov::Img(a) => Some((k, *a)),
+            _ => None,
+        })
+        .ok_or("no-image-source")?;
+
+    let root_addr_in = root_op.get_in(1).ok_or("no-addr")?;
+    let root_eval = eval_addr(data, root_addr_in, 8);
+    let base = root_eval.base.ok_or("no-heap-base")?;
+    let root_off = root_eval.off;
+    let first_dst = root_off + first_k as i128;
+
+    // The STORE's destination address space (input 0 is the space id).
+    let space_idx = root_op.get_in(0).and_then(|i| const_vn(data, i)).ok_or("no-space")?;
+    let store_space = data
+        .get_arch()
+        .manage()
+        .get_space(space_idx as int4)
+        .cloned()
+        .ok_or("no-space-obj")?;
+    if store_space.get_type() != spacetype::IPTR_PROCESSOR {
+        return Err("not-processor-space");
+    }
+
+    // A covering char-array symbol is the preferred anchor.  It is optional: a
+    // split literal whose image prefix is not NUL-terminated (the tail is fused
+    // into an immediate) has no typed container and is recovered from provenance.
+    let src_addr = Address::new(Rc::clone(&store_space), first_img);
+    let mut symbol: Option<(u64, usize)> = None;
+    if let Some(container) = data.get_arch().query_container_global(&src_addr, 1, &op_addr) {
+        if let Some(sym_type) = container.symbol_type.clone() {
+            let char_arr = sym_type.get_metatype() == crate::dtype::type_metatype::TYPE_ARRAY
+                && !sym_type.is_opaque_string()
+                && sym_type
+                    .get_array_base()
+                    .map(|e| e.get_size() == 1 && e.is_char_print() && !e.is_opaque_string())
+                    .unwrap_or(false);
+            if char_arr {
+                let str_addr = container.entry_addr.clone();
+                if let (Some(ss), Some(srcs)) = (str_addr.get_space(), src_addr.get_space()) {
+                    if Rc::ptr_eq(ss, srcs) {
+                        symbol = Some((str_addr.get_offset(), sym_type.get_size() as usize));
+                    }
+                }
+            }
+        }
+    }
+
+    // Gather every same-block STORE anchored to the same heap base.
+    let mut facts: Vec<StoreFact> = Vec::new();
+    for op in data.bb_ops(block) {
+        let Some(o) = data.obank().get(op) else { continue };
+        if o.code() != OpCode::CPUI_STORE {
+            continue;
+        }
+        let Some(addr_in) = o.get_in(1) else { continue };
+        let e = eval_addr(data, addr_in, 8);
+        if e.base != Some(base) {
+            continue;
+        }
+        let Some(val_in) = o.get_in(2) else { continue };
+        let width = data.vbank().get(val_in).map(|v| v.get_size() as usize).unwrap_or(0);
+        let prov = flatten(data, val_in, PROV_DEPTH).unwrap_or_else(|| vec![Prov::Unknown; width]);
+        let order = o.get_seq_num().get_order();
+        facts.push(StoreFact { op, order, dst_off: e.off, width, prov });
+    }
+
+    // Destination-byte provenance map; a position may have several overlapping
+    // writes, agreed later by actual byte value.
+    let mut map: HashMap<i128, Vec<Prov>> = HashMap::new();
+    for f in &facts {
+        for (k, p) in f.prov.iter().enumerate() {
+            map.entry(f.dst_off + k as i128).or_default().push(*p);
+        }
+    }
+
+    // Resolve (image offset of string byte 0, destination offset of byte 0).
+    let (str_off, dst_start): (u64, i128) = match symbol {
+        Some((so, slen)) => {
+            if first_img < so || first_img > so + slen as u64 {
+                return Err("src-outside-symbol");
+            }
+            let ds = first_dst - (first_img - so) as i128;
+            if ds < 0 {
+                return Err("negative-dst-start");
+            }
+            (so, ds)
+        }
+        None => {
+            let mut c: Option<i128> = None;
+            let mut amin = u64::MAX;
+            let mut p_at_min: i128 = 0;
+            for f in &facts {
+                for (k, p) in f.prov.iter().enumerate() {
+                    if let Prov::Img(a) = p {
+                        let ppos = f.dst_off + k as i128;
+                        let cc = *a as i128 - ppos;
+                        match c {
+                            Some(x) if x != cc => return Err("inconsistent-lockstep"),
+                            _ => c = Some(cc),
+                        }
+                        if *a < amin {
+                            amin = *a;
+                            p_at_min = ppos;
+                        }
+                    }
+                }
+            }
+            c.ok_or("no-image-lockstep")?;
+            (amin, p_at_min)
+        }
+    };
+
+    // Walk the contiguous run to its NUL; mixed image/immediate bytes allowed.
+    let mut out_bytes: Vec<u8> = Vec::new();
+    let mut pos = dst_start;
+    let run_end: i128 = loop {
+        if out_bytes.len() > MAX_LEN {
+            return Err("run-too-long");
+        }
+        let entries = map.get(&pos).ok_or("gap-or-unknown-byte")?;
+        if entries.is_empty() {
+            return Err("gap-or-unknown-byte");
+        }
+        let j = (pos - dst_start) as u64;
+        let mut byte: Option<u8> = None;
+        for prov in entries {
+            let b = match *prov {
+                Prov::Img(a) => {
+                    if a != str_off + j {
+                        return Err("lockstep-mismatch");
+                    }
+                    let addr = Address::new(Rc::clone(&store_space), a);
+                    let mut one = [0u8; 1];
+                    data.get_arch()
+                        .loader_fill(&mut one, &addr)
+                        .map_err(|_| "read-image-byte")?;
+                    one[0]
+                }
+                Prov::Const(c) => c,
+                Prov::Unknown => return Err("unknown-byte"),
+            };
+            if let Some(prev) = byte {
+                if prev != b {
+                    return Err("overlap-byte-conflict");
+                }
+            }
+            byte = Some(b);
+        }
+        let byte = byte.ok_or("gap-or-unknown-byte")?;
+        if byte == 0 {
+            out_bytes.push(0);
+            break pos + 1;
+        }
+        if !(0x20..=0x7e).contains(&byte) {
+            return Err("non-printable-byte");
+        }
+        out_bytes.push(byte);
+        pos += 1;
+    };
+
+    // Select the STOREs to tear down: every overlapping store must lie wholly
+    // inside the span (a wider write crossing the boundary declines).
+    let mut included: Vec<&StoreFact> = Vec::new();
+    for f in &facts {
+        let s = f.dst_off;
+        let e = f.dst_off + f.width as i128;
+        if s < run_end && e > dst_start {
+            if s < dst_start || e > run_end {
+                return Err("partial-store-overlap");
+            }
+            included.push(f);
+        }
+    }
+    if included.len() < 2 {
+        return Err("too-few-stores");
+    }
+
+    let mut ordered = included;
+    ordered.sort_by_key(|f| f.order);
+    for w in ordered.windows(2) {
+        if !ArraySequence::interfere_between(data, w[0].op, w[1].op) {
+            return Err("interference-between-stores");
+        }
+    }
+
+    let types = data.get_arch().types_rc().ok_or("no-type-factory")?;
+    let char_type = types.get_type_char(types.get_size_of_char()).ok().ok_or("no-char-type")?;
+    let word_size = store_space.get_word_size();
+    let ptr_size = types.get_size_of_pointer();
+    let char_ptr_type = types
+        .get_type_pointer(ptr_size, Rc::clone(&char_type), word_size)
+        .ok()
+        .ok_or("no-char-ptr-type")?;
+
+    let move_ops: Vec<WriteNode> = ordered
+        .iter()
+        .map(|f| WriteNode::new((f.dst_off - dst_start) as u64, f.op, -1, f.order))
+        .collect();
+    let base_offset = dst_start as u64;
+
+    if !recover_heap_rodata(
+        data,
+        char_type,
+        char_ptr_type,
+        root,
+        block,
+        store_space,
+        base,
+        base_offset,
+        move_ops,
+        out_bytes,
+    ) {
+        return Err("transform-rejected");
+    }
+    Ok(())
+}
+
+/// (kuna `heaprodatastring`) Toggle form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeapRodataStringForm {
+    On,
+    Off,
+}
+
+impl HeapRodataStringForm {
+    pub fn heap_rodata_string(self) -> bool {
+        matches!(self, HeapRodataStringForm::On)
+    }
+}
+
+/// Parse `option heaprodatastring on|off`.
+pub fn parse_heap_rodata_string_form(p1: &str) -> KunaResult<(HeapRodataStringForm, String)> {
+    let val = crate::options::on_or_off(p1)
+        .map_err(|_: KunaError| KunaError::parse("Must specify toggle value, on/off"))?;
+    let form = if val { HeapRodataStringForm::On } else { HeapRodataStringForm::Off };
+    let prop = if val { "on" } else { "off" };
+    Ok((form, format!("Heap read-only string recovery turned {prop}")))
+}

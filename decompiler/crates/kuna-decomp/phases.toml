@@ -990,6 +990,12 @@ subphase = "constsequence"
 note = "(kuna) collapse a read-only string block copy into builtin_strncpy"
 
 [[surface]]
+surface = "option heaprodatastring"
+phase = "P5"
+subphase = "constsequence"
+note = "(kuna) collapse heap-destination wide/overlapping rodata STORE copies into builtin_strncpy"
+
+[[surface]]
 surface = "option v850indirectbranch"
 phase = "P2"
 subphase = "flow-classification"
@@ -1732,6 +1738,28 @@ change_kind = "correctness-fix"
 tier = "transform"
 symptoms = "stack string initialisation renders as an array-typed cast such as (char[8])s_addr._0_8_|partial-symbol slice assignments like buf._0_9_ = s_addr._16_9_ instead of the string|a recognized rodata literal never appears in the function that copies it onto the stack|builtin_strncpy call where the individual slice assignments are wanted (flip off)"
 live_field = "rodata_string"
+live_true = "on"
+live_false = "off"
+
+[[settable]]
+option = "heaprodatastring"
+values = "on|off"
+default = "off"
+destructive = false
+phase = "P5"
+subphase = "constsequence"
+strength = "HARD"
+rewind = "P5"
+issue = "repipe-heap-rodata-string-init"
+summary = "Collapse a heap-destination read-only string block copy (wide, possibly overlapping STOREs of rodata bytes) into a single builtin_strncpy with a quoted literal."
+use_when = "Flip on to recover class-name/string literals copied into heap objects by wide loads; off leaves the field copies and CONCAT tails."
+example = "option heaprodatastring on"
+source_decompiler = "kuna"
+inspiration = "Completes the constseq destination/source matrix (HeapSequence + read-only image) for heap STOREs"
+change_kind = "correctness-fix"
+tier = "transform"
+symptoms = "heap object initialization from a rodata literal renders as repeated ->field wide copies plus CONCAT26/CONCAT62 tails and large hex immediates instead of a string|the copied class name / path literal never appears even though the s_ symbol exists|overlapping unaligned tail writes prevent the existing exact-tiling rodatastring recovery"
+live_field = "heap_rodata_string"
 live_true = "on"
 live_false = "off"
 

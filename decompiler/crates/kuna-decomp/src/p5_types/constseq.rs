@@ -910,6 +910,149 @@ impl HeapSequence {
         self.remove_store_ops(data, &indirects, &indirect_pairs, mem_cpy_op);
         true
     }
+
+    /// (kuna `heaprodatastring`) Build a heap STORE sequence directly from an
+    /// interval-proven read-only run, bypassing the constant-value collection
+    /// in [`HeapSequence::build`].  `base_pointer` is the common heap object
+    /// root (the malloc/constructor CALL output) and `base_offset` is the byte
+    /// offset of the string's first byte from it.  `move_ops` are every STORE
+    /// to tear down (including the trailing NUL write), block-ordered with the
+    /// earliest first; `byte_array` is the full NUL-terminated image string.
+    pub(crate) fn from_rodata_run(
+        char_type: Rc<Datatype>,
+        root_op: OpId,
+        block: crate::context::BlockId,
+        store_space: Rc<kuna_base::space::AddrSpace>,
+        base_pointer: VarnodeId,
+        base_offset: u64,
+        move_ops: Vec<WriteNode>,
+        byte_array: Vec<u8>,
+    ) -> HeapSequence {
+        let ptr_add_mult = kuna_base::space::AddrSpace::byte_to_address_int(
+            char_type.get_align_size() as i64,
+            store_space.get_word_size(),
+        ) as uintb;
+        let mut base = ArraySequence::new(char_type);
+        base.num_elements = byte_array.len() as int4;
+        base.move_ops = move_ops;
+        base.byte_array = byte_array;
+        HeapSequence {
+            base,
+            root_op,
+            block,
+            store_space,
+            ptr_add_mult,
+            base_pointer,
+            immed_read: root_op,
+            base_offset,
+            non_const_adds: Vec::new(),
+        }
+    }
+
+    /// (kuna `heaprodatastring`) Transform an interval-proven rodata heap run.
+    /// `char_ptr_type` is the explicit `char *` type used both to intern the
+    /// source literal and to type the destination pointer (the root STORE's
+    /// address varnode carries a struct/field type, not necessarily `char *`).
+    pub(crate) fn transform_rodata(
+        &self,
+        data: &mut Funcdata,
+        char_ptr_type: Rc<Datatype>,
+    ) -> bool {
+        let mut indirects: Vec<OpId> = Vec::new();
+        let mut indirect_pairs: Vec<IndirectPair> = Vec::new();
+        self.gather_indirect_pairs(data, &mut indirects, &mut indirect_pairs);
+        if !self.deduplicate_pairs(data, &mut indirect_pairs) {
+            return false;
+        }
+        let mem_cpy_op = match self.build_rodata_string_copy(data, char_ptr_type) {
+            Some(o) => o,
+            None => return false,
+        };
+        self.remove_store_ops(data, &indirects, &indirect_pairs, mem_cpy_op);
+        true
+    }
+
+    /// Build the `builtin_strncpy(dst, "...", n)` user-op for a rodata heap run.
+    /// Unlike [`HeapSequence::build_string_copy`], the source bytes come from the
+    /// proven image array and the destination is always re-typed to `char *`.
+    fn build_rodata_string_copy(
+        &self,
+        data: &mut Funcdata,
+        char_ptr_type: Rc<Datatype>,
+    ) -> Option<OpId> {
+        let insert_point = self.base.move_ops.first()?.op;
+        let num_bytes = self.base.byte_array.len() as int4;
+        let insert_addr = data.obank().get(insert_point)?.get_addr().clone();
+        let src_ptr =
+            data.get_internal_string(&self.base.byte_array, num_bytes, Rc::clone(&char_ptr_type), insert_point)?;
+
+        let bp_size = data.vbank().get(self.base_pointer)?.get_size();
+        let int_type = data
+            .get_arch()
+            .types()
+            .and_then(|t| t.get_base(bp_size, type_metatype::TYPE_INT).ok());
+        let index_cv = data.new_constant(bp_size, self.base_offset);
+        if let Some(it) = &int_type {
+            data.vbank_mut().get_mut(index_cv)?.update_type(Rc::clone(it));
+        }
+        let ptr_add = data.new_op(3, insert_addr.clone());
+        data.op_set_opcode_code(ptr_add, OpCode::CPUI_PTRADD);
+        let dest_ptr = data.new_unique_out(bp_size, ptr_add).ok()?;
+        data.op_set_input(ptr_add, self.base_pointer, 0).ok();
+        data.op_set_input(ptr_add, index_cv, 1).ok();
+        let align_con = data.new_constant(bp_size, self.base.char_type.get_align_size() as u64);
+        data.op_set_input(ptr_add, align_con, 2).ok();
+        data.vbank_mut().get_mut(dest_ptr)?.update_type(char_ptr_type);
+        data.op_insert_before(ptr_add, insert_point);
+
+        let (built_in_id, index) = self.base.select_string_copy_function(data);
+        let copy_op = data.new_op(4, insert_addr);
+        data.op_set_opcode_code(copy_op, OpCode::CPUI_CALLOTHER);
+        data.obank_mut().get_mut(copy_op)?.clear_flag(pcodeop_flags::call);
+        let id_con = data.new_constant(4, built_in_id);
+        data.op_set_input(copy_op, id_con, 0).ok();
+        data.op_set_input(copy_op, dest_ptr, 1).ok();
+        data.op_set_input(copy_op, src_ptr, 2).ok();
+        let len_vn = data.new_constant(4, index as u64);
+        if let Some(types) = data.get_arch().types() {
+            if let Ok(int4t) = types.get_base(4, type_metatype::TYPE_INT) {
+                data.vbank_mut().get_mut(len_vn)?.update_type(int4t);
+            }
+        }
+        data.op_set_input(copy_op, len_vn, 3).ok();
+        data.op_insert_before(copy_op, insert_point);
+        Some(copy_op)
+    }
+}
+
+/// (kuna `heaprodatastring`) One-shot entry point for the interval-proven
+/// heap rodata driver: construct the sequence and run its build/teardown.
+/// Returns `false` when the rewrite could not be built or the overlap/indirect
+/// validation rejected the run (IR left untouched).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn recover_heap_rodata(
+    data: &mut Funcdata,
+    char_type: Rc<Datatype>,
+    char_ptr_type: Rc<Datatype>,
+    root_op: OpId,
+    block: crate::context::BlockId,
+    store_space: Rc<kuna_base::space::AddrSpace>,
+    base_pointer: VarnodeId,
+    base_offset: u64,
+    move_ops: Vec<WriteNode>,
+    byte_array: Vec<u8>,
+) -> bool {
+    let seq = HeapSequence::from_rodata_run(
+        char_type,
+        root_op,
+        block,
+        store_space,
+        base_pointer,
+        base_offset,
+        move_ops,
+        byte_array,
+    );
+    seq.transform_rodata(data, char_ptr_type)
 }
 
 // =============================================================================

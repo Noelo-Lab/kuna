@@ -438,6 +438,9 @@ pub struct Architecture {
     /// (kuna `rodatastring`) Recover a read-only string block copy as
     /// `builtin_strncpy`.
     pub rodata_string: bool,
+    /// (kuna `heaprodatastring`) Recover a heap-destination read-only block
+    /// copy (wide/overlapping STOREs) as `builtin_strncpy`.
+    pub heap_rodata_string: bool,
     /// (kuna `ptrdepthcap`) Cap the pointer nesting `ActionInferTypes` will adopt.
     ///
     /// A small-string-optimized C++ object writes the unsatisfiable equation
@@ -2639,6 +2642,7 @@ impl Architecture {
             return_single: false,
             memset_recover: false,
             rodata_string: false, // (kuna) option rodatastring; reset_defaults sets the shipped default
+            heap_rodata_string: false, // (kuna) option heaprodatastring; shipped default stays off until sweep evidence
             ptrdepthcap: false, // (kuna) option ptrdepthcap; reset_defaults sets the shipped default
             ptr_ptr: false, // (kuna) option ptrptr; reset_defaults sets the shipped default
             frame_pointee: false, // (kuna) option framepointee; reset_defaults sets the shipped default
@@ -4000,6 +4004,7 @@ impl Architecture {
         ctx.recover_array_stride = self.recover_array_stride; // GH-8724 arraystride
         ctx.memset_recover = self.memset_recover; // GH-9230/1537 memsetrecover
         ctx.rodata_string = self.rodata_string; // (kuna) rodatastring
+        ctx.heap_rodata_string = self.heap_rodata_string; // (kuna) heaprodatastring
         ctx.ptrdepthcap = self.ptrdepthcap; // (kuna) ptrdepthcap
         ctx.ptr_ptr = self.ptr_ptr; // (kuna) ptrptr
         ctx.frame_pointee = self.frame_pointee; // (kuna) framepointee

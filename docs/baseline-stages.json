@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    6931,
-    6931
+    6933,
+    6933
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -5212,6 +5212,8 @@
     "data:guardrunjoin #2: no call drops its result for an unassigned return",
     "data:guardrunjoin #3: the other tail call is unchanged",
     "data:halfword load stays zero extended",
+    "data:heaprodatastring #1: on collapses the overlapping heap rodata copy into one builtin_strncpy",
+    "data:heaprodatastring #2: off leaves the overlapping tail as raw indexed copies instead of the literal",
     "data:hiddenretarg #10: a callee whose svc reads the caller's x8 keeps the syscall number",
     "data:hiddenretarg #11: a callee that reads x8 keeps a null-page constant there",
     "data:hiddenretarg #12: a frame address dropped at one call keeps its place as a later call's result buffer",
