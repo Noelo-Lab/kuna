@@ -56,13 +56,13 @@ fn surface_count_is_101() {
 }
 
 #[test]
-fn settable_count_is_266() {
-    assert_eq!(kuna_num_settables(), 266);
-    assert_eq!(SETTABLE_TABLE.len(), 266);
+fn settable_count_is_267() {
+    assert_eq!(kuna_num_settables(), 267);
+    assert_eq!(SETTABLE_TABLE.len(), 267);
 }
 
 #[test]
-fn tier_counts_are_54_core_145_transform_67_analysis() {
+fn tier_counts_are_54_core_146_transform_67_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_54_core_145_transform_67_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (54, 145, 67));
+    assert_eq!((core, transform, analysis), (54, 146, 67));
 }
 
 #[test]
@@ -505,6 +505,7 @@ fn option_values_live_value_present_for_78() {
                             | "regionlooprefine"
                             | "loopcontinue"
                             | "regionedgeorder"
+                            | "regionfalseclause"
                             | "condfold"
                             // (kuna) `condstmts` takes `off` or an INTEGER cap;
                             // its live value is `Architecture::cond_stmts`.
@@ -1221,7 +1222,8 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `stackalloc`; its P3 row sits after `panicloc` in phases.toml.
     // +1 for `storesink`; its P8 row sits before `iteboolean`.
     // +1 for `framepointee`; its P5 row sits after `charbyte`.
-    assert_eq!(json.matches("},\n").count(), 265);
+    // +1 for `regionfalseclause`; its P8 row sits before `regionedgeorder`.
+    assert_eq!(json.matches("},\n").count(), 266);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

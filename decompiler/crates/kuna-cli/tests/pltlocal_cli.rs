@@ -128,3 +128,27 @@ fn a_real_jump_table_of_one_entry_stays_a_table() {
     let text = function(&out, "one_entry", "0x100113b");
     assert!(text.contains("switch(") && text.contains("case 0x100114f:") && !text.contains("tail-call"), "{text}");
 }
+
+#[test]
+fn a_project_defines_the_export_once_and_its_stub_under_a_name_of_its_own() {
+    let lib = common::fixture("selfplt_x86_64.so");
+    let dir = common::scratch_file("pltlocal-project", "d");
+    let (out, err, code) = common::run_kuna(&["decompile-project", &lib, "-o", dir.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    let c = std::fs::read_to_string(dir.join("selfplt_x86_64.so.c")).unwrap();
+    let h = std::fs::read_to_string(dir.join("selfplt_x86_64.so.h")).unwrap();
+    assert!(function(&c, "bump", "0x1120").starts_with("void bump(int a0)\n"), "{c}");
+    assert!(function(&c, "bump", "0x1050").starts_with("void bump_plt(KUNA_ANY_ARGS)\n"), "{c}");
+    assert!(function(&c, "bump_and_read", "0x1150").contains("  bump(a0);\n"), "{c}");
+    assert_eq!(h.matches("void bump(").count(), 1, "{h}");
+    assert!(h.contains("void bump_plt(KUNA_ANY_ARGS);\n"), "{h}");
+    assert!(!h.contains("multiple owning entries"), "{h}");
+    let all = decompile_all("selfplt_x86_64.so", &[]);
+    assert!(function(&all, "bump", "0x1050").starts_with("void bump("), "{all}");
+    let workers = common::scratch_file("pltlocal-project-jobs", "d");
+    let (out, err, code) =
+        common::run_kuna(&["decompile-project", &lib, "-o", workers.to_str().unwrap(), "--jobs", "2"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    let parallel = std::fs::read_to_string(workers.join("selfplt_x86_64.so.c")).unwrap();
+    assert!(function(&parallel, "bump", "0x1050").starts_with("void bump_plt(KUNA_ANY_ARGS)\n"), "{parallel}");
+}

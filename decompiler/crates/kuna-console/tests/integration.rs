@@ -603,3 +603,6 @@ mod verify_immutable_got;
 
 #[path = "export_unit_calls.rs"]
 mod export_unit_calls;
+
+#[path = "verify_arm_movw_movt.rs"]
+mod verify_arm_movw_movt;
