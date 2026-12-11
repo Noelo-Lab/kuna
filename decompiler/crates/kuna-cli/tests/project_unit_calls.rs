@@ -131,6 +131,66 @@ fn an_export_that_calls_through_jump_stubs_compiles() {
     }
 }
 
+/// An AArch64 PLT entry is a jump stub too: `adrp x16; ldr x17, [x16]; add x16;
+/// br x17` loads the import's GOT slot and branches through it, so it forwards
+/// whatever its caller passes. `plt_import_aarch64`'s `main` calls `strfry`
+/// through one with an argument, which a `(void)` stub refuses,
+/// `plt_import_aarch64_bti_pac`'s entry opens with `bti c` and authenticates with
+/// `autia1716` before its `br x17`, and `plt_import_aarch64_lld_pauth`'s is
+/// lld's PAuth ABI entry, which ends `braa x17, x16` and has a nonzero slot
+/// offset.
+#[test]
+fn an_aarch64_plt_stub_takes_any_arguments() {
+    for fixture in ["plt_import_aarch64", "plt_import_aarch64_bti_pac", "plt_import_aarch64_lld_pauth"] {
+        an_aarch64_plt_stub_of(fixture);
+    }
+}
+
+fn an_aarch64_plt_stub_of(fixture: &str) {
+    let dir = export(fixture);
+    let c = dir.join(format!("{fixture}.c"));
+    let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+    let body = std::fs::read_to_string(&c).unwrap();
+    let open = "strfry(KUNA_ANY_ARGS)";
+    assert!(header.lines().any(|line| line.ends_with(&format!(" {open};"))), "{header}");
+    let lines: Vec<&str> = body.lines().collect();
+    assert!(
+        lines.windows(2).any(|pair| pair[0].ends_with(open) && pair[1] == "{"),
+        "{fixture} does not define {open}:\n{body}"
+    );
+    assert!(!header.contains("strfry(void)") && !body.contains("strfry(void)"), "{header}\n{body}");
+    assert!(body.contains("strfry(v1)") || body.contains("strfry(&"), "main passes strfry its buffer:\n{body}");
+    if process::optional_output(Command::new("cc").arg("--version")).is_some() {
+        let out = Command::new("cc")
+            .args(["-std=c11", "-fsyntax-only", "-DKUNA_DECLARE_HELPERS"])
+            .arg(&c)
+            .capped_output()
+            .expect("spawn cc");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let refused = |line: &str| line.contains("error") && line.contains("too many arguments");
+        assert!(!stderr.lines().any(refused), "{stderr}");
+    }
+}
+
+/// The same four instructions are no stub where no import is bound to them:
+/// `plt_shaped_aarch64`'s `plt_shaped` is `adrp x16; ldr x17, [x16, #off]; add
+/// x16, x16, #off; br x17` through a pointer in `.data`, in a static program, so
+/// the loader names it for no import. The export keeps its `(void)`: the shape
+/// alone, without the loader's import identity, opens nothing.
+#[test]
+fn an_aarch64_function_shaped_like_a_plt_entry_but_bound_to_no_import_keeps_void() {
+    let fixture = "plt_shaped_aarch64";
+    let dir = export(fixture);
+    let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+    let body = std::fs::read_to_string(dir.join(format!("{fixture}.c"))).unwrap();
+    assert!(header.lines().any(|line| line.ends_with(" plt_shaped(void);")), "{header}");
+    assert!(
+        body.lines().any(|line| line.ends_with(" plt_shaped(void)")),
+        "{fixture} does not define plt_shaped(void):\n{body}"
+    );
+    assert!(!header.contains("plt_shaped(KUNA_ANY_ARGS)") && !body.contains("plt_shaped(KUNA_ANY_ARGS)"), "{header}\n{body}");
+}
+
 /// Can `cc` at `standard` define a function as taking `(KUNA_ANY_ARGS)` and
 /// then call it with arguments? gcc before 13 cannot at `-std=c2x`: it rejects
 /// `f(...)` and reads the definition `f()` as taking nothing.
@@ -188,6 +248,38 @@ fn an_export_that_calls_imports_through_their_got_slots_compiles() {
             .args([standard, "-fsyntax-only"])
             .args(common::CC_GCC15_DEMOTE)
             .args(["-Werror=implicit-function-declaration", "-Werror=undef"])
+            .arg(&c)
+            .capped_output()
+            .expect("spawn cc");
+        assert!(
+            out.status.success(),
+            "{fixture}'s export failed cc {standard}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// A body prints a null pointer as `NULL`, so an export's prelude declares it.
+/// `calleescratchbody_x86_64`'s `chkstk`, MSVC's stack probe, sets the limit it
+/// computes to a null pointer when the frame it is asked for is larger than the
+/// address space below the stack (`cmovc` on the unsigned underflow). The test
+/// compiles the export; it does not run the probe.
+#[test]
+fn an_export_whose_body_prints_null_compiles() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("an_export_whose_body_prints_null_compiles: skipping (no `cc`)");
+        return;
+    }
+    let fixture = "calleescratchbody_x86_64";
+    let dir = export(fixture);
+    let c = dir.join(format!("{fixture}.c"));
+    let body = std::fs::read_to_string(&c).unwrap();
+    assert!(body.contains(" = NULL;"), "{fixture} prints no NULL:\n{body}");
+    for standard in ["-std=c11", "-std=c2x"] {
+        let out = Command::new("cc")
+            .args([standard, "-fsyntax-only"])
+            .args(common::CC_GCC15_DEMOTE)
+            .args(["-Werror=implicit-function-declaration", "-Werror=undef", "-DKUNA_DECLARE_HELPERS"])
             .arg(&c)
             .capped_output()
             .expect("spawn cc");

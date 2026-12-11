@@ -141,7 +141,7 @@ b83c000000bf4b0000000f050f0b
 <stringmatch name="CALLEERETPRESERVES #5: an endbr64/ret stub proves nothing and g is unchanged" min="1" max="1">^void g\(void\)$</stringmatch>
 <stringmatch name="CALLEERETPRESERVES #6: the stub call keeps the convention's answer" min="1" max="1">^  sub_1410\(\);$</stringmatch>
 <stringmatch name="CALLEERETPRESERVES #7: a tailcallee RAX write never preserves the caller's seven" min="0" max="0">^  return 7;$</stringmatch>
-<stringmatch name="CALLEERETPRESERVES #8: both direct- and tailcallee RAX writers keep the call" min="2" max="2">^  sub_1[56]40\(\);$</stringmatch>
+<stringmatch name="CALLEERETPRESERVES #8: both direct- and tailcallee RAX writers keep the call" min="2" max="2">^  return sub_1[56]40\(\);$</stringmatch>
 <stringmatch name="CALLEERETPRESERVES #9: only a known terminal failure call preserves j's five" min="2" max="2">^  return 5;$</stringmatch>
 <stringmatch name="CALLEERETPRESERVES #10: unknown and unmarked keep the undefined return" min="2" max="2">^  return v1;$</stringmatch>
 <stringmatch name="CALLEERETPRESERVES #11: every pass retains the direct helper call" min="4" max="4">^  checked_helper\(cookie\);$</stringmatch>

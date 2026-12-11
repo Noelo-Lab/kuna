@@ -119,6 +119,8 @@ c3
 <script>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/devirt_vm2_x86_64</com>
+  <!-- kuna: truthycond valuechain would print a0 != 0; this test checks the join, so pin ptrchain -->
+  <com>option truthycond ptrchain</com>
   <com>read symbols</com>
   <com>load function f_sum</com>
   <com>decompile</com>

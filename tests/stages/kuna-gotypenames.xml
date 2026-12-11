@@ -29,6 +29,8 @@
 <script>
   <com>clear architecture</com>
   <com>load file tests/fixtures/go-type-names/go1.16.15-amd64</com>
+  <!-- iteexpr (default on) would print this test's computed-arm if/else as a select; the test pins the if/else after each load -->
+  <com>option iteexpr off</com>
   <!-- kuna: returndup auto re-spells the returns of optimized functions; this test pins the structured form -->
   <com>option returndup record</com>
   <com>read symbols</com>
@@ -40,6 +42,7 @@
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file tests/fixtures/go-type-names/go1.17.13-amd64</com>
+  <com>option iteexpr off</com>
   <com>option returndup record</com>
   <com>read symbols</com>
   <com>load function main.mk</com>
@@ -47,6 +50,7 @@
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file tests/fixtures/go-type-names/go1.26.2-amd64</com>
+  <com>option iteexpr off</com>
   <com>option returndup record</com>
   <com>read symbols</com>
   <com>load function internal/bisect.New</com>
@@ -57,6 +61,7 @@
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file tests/fixtures/go-type-names/go1.26.2-amd64</com>
+  <com>option iteexpr off</com>
   <com>option returndup record</com>
   <com>option gotypeglobals off</com>
   <com>read symbols</com>

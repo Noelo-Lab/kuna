@@ -16,7 +16,8 @@
 
     Stage: S1 decode-table (x86 spec-fix, no option).  N is 2 for the FP16
     scalar and broadcast, 16 and 8 for the quarter-vector reads, 1 for the
-    byte compress and 4 for the float that vcvtss2si reads with W1.
+    byte compress and 4 for the float that vcvtss2si reads with W1. The
+    compress lifts as a loop that stores each selected byte from offset 5.
 -->
 <bytechunk space="ram" offset="0x1000">
 62f57e08584703c362f27d48314701c3c4e1fb92ce62f27d49634705c5f877c3
@@ -55,7 +56,7 @@
 <stringmatch name="the byte compress displays its displacement as 5" min="1" max="1">^0x0+1015: VPCOMPRESSB *zmmword ptr \[RDI \+ 0x5\]\{K1\}, ZMM0</stringmatch>
 <stringmatch name="the FP16 scalar add reads word 3" min="1" max="1">vaddsh_avx512fp16\(SUB6416\(v2,0\),ZEXT216\(\(\(uint2 \*\)a0\)\[3\]\)\)</stringmatch>
 <stringmatch name="the byte-to-dword widen reads 16 bytes at offset 0x10" min="1" max="1">vpmovzxbd_avx512f\(\*\(char \(\*\)\[16\]\)\(\(int8\)a0 \+ 0x10\)\)</stringmatch>
-<stringmatch name="the byte compress stores at offset 5" min="1" max="1">^  \*\(char \(\*\)\[64\]\)\(\(int8\)a0 \+ 5\) = vpcompressb_avx512_vbmi2\(</stringmatch>
+<stringmatch name="the byte compress stores from offset 5" min="1" max="1">^  v1 = &amp;\(\(char \*\)a0\)\[5\];</stringmatch>
 <stringmatch name="the W1 float conversion reads dword 3" min="1" max="1">vcvtss2si_avx512f\(ZEXT416\(\(\(uint4 \*\)a0\)\[3\]\)\)</stringmatch>
 <stringmatch name="the FP16 broadcast reads word 5" min="1" max="1">^  v1 = \(\(unsigned short \*\)a0\)\[5\];</stringmatch>
 <stringmatch name="the FP16 to double conversion reads qword 1" min="1" max="1">^  \*\(uint8 \*\)v1 = \(\(uint8 \*\)a0\)\[1\];</stringmatch>

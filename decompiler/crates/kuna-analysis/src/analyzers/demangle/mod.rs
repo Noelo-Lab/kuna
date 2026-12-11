@@ -452,6 +452,96 @@ pub fn demangle_name(raw: &str) -> Option<String> {
     None
 }
 
+/// The name a **data** symbol is installed under: [`demangle_name`]'s
+/// qualified name, or `None` to keep the raw spelling where that name would
+/// not name the object on its own.
+///
+/// * An Itanium special name names a table or helper object of an entity. The
+///   name-only form spells it as a phrase (`typeinfo for ns::Foo`) or not at
+///   all (`{vtable}`, the same for every class), so it is labelled the way the
+///   Itanium RTTI pass labels a class's tables: `ns::Foo_vtable`,
+///   `ns::Foo_VTT`, `ns::Foo_typeinfo`, `ns::Foo_typeinfo_name`,
+///   `Box_int_vtable` for `Box<int>`, and an object's helpers
+///   `f::x_guard_variable`, `f::x_reference_temporary_0`. A construction
+///   vtable (`A-in-B`) and every other special name keep the raw spelling.
+/// * An MSVC string literal (`??_C@…`) has no name of its own (each one reads
+///   `string`), and a vftable for one base of several (`??_7Foo@@6BBase@@@`)
+///   or a vbtable reads as the class's primary table; they keep the raw
+///   spelling.
+/// * A suffix the demangler drops (`_ZL7counter.lto_priv.0`, a Rust
+///   static's `.0`) stays on the name, so two objects keep two names.
+/// * A name with whitespace in it keeps the raw spelling.
+pub fn demangle_data_name(raw: &str) -> Option<String> {
+    let itanium = raw.strip_prefix('_').filter(|r| r.starts_with("_Z")).unwrap_or(raw);
+    if itanium.starts_with("_ZT") || itanium.starts_with("_ZG") {
+        return itanium_special_data_name(raw);
+    }
+    if raw.starts_with("??_C") || raw.starts_with("??_8") || (raw.starts_with("??_7") && !raw.ends_with("6B@")) {
+        return None;
+    }
+    // A Rust symbol's `.0` suffix (a duplicated local static) is outside its
+    // mangling. A legacy path spells `::` as `..`, so the suffix starts at the
+    // first dot that ends a whole Rust symbol; `.llvm.` is the demangler's.
+    let rust = raw
+        .match_indices('.')
+        .map(|(dot, _)| dot)
+        .find(|&dot| crate::sourcelang::is_rust_mangled(&raw[..dot]))
+        .filter(|&dot| !raw[dot..].starts_with(".llvm."));
+    if let Some(dot) = rust {
+        let name = demangle_name(&raw[..dot])?;
+        return (!name.chars().any(char::is_whitespace)).then(|| format!("{name}{}", &raw[dot..]));
+    }
+    let name = demangle_name(raw)?;
+    let name = match raw.find('.') {
+        Some(dot)
+            if !crate::sourcelang::is_rust_mangled(raw)
+                && demangle_name(&raw[..dot]).as_deref() == Some(name.as_str()) =>
+        {
+            format!("{name}{}", &raw[dot..])
+        }
+        _ => name,
+    };
+    (!name.chars().any(char::is_whitespace)).then_some(name)
+}
+
+/// [`demangle_data_name`] for an Itanium `_ZT…`/`_ZG…` special name: the
+/// entity its full demangling names, with the object's kind appended.
+fn itanium_special_data_name(raw: &str) -> Option<String> {
+    let full = demangle_raw(raw)?;
+    // A class's tables are named as the RTTI pass names them (`Vec_int_vtable`).
+    let class = |entity: &str| kuna_decomp::kuna_symbolnamechars::sanitize_ident_chain(entity);
+    let object = |entity: &str| strip_bracket_groups(&name_anonymous_namespaces(entity));
+    let (kind, entity, table) = [
+        ("{vtable(", ")}", "vtable", true),
+        ("{vtt(", ")}", "VTT", true),
+        ("typeinfo name for ", "", "typeinfo_name", true),
+        ("typeinfo for ", "", "typeinfo", true),
+        ("guard variable for ", "", "guard_variable", false),
+    ]
+    .iter()
+    .find_map(|&(open, close, kind, table)| {
+        let entity = full.strip_prefix(open)?.strip_suffix(close)?;
+        Some((kind.to_string(), entity, table))
+    })
+    .or_else(|| {
+        let rest = full.strip_prefix("reference temporary #")?;
+        let (number, entity) = rest.split_once(" for ")?;
+        (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| (format!("reference_temporary_{number}"), entity, false))
+    })?;
+    let identifier = |part: &str| {
+        part.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    // Only a named entity: not a pointer type (`char const*`) or a lambda.
+    let path = object(entity);
+    if !path.trim().split("::").all(identifier) {
+        return None;
+    }
+    let entity = if table { class(entity) } else { path.trim().to_string() };
+    entity.split("::").all(identifier).then(|| format!("{entity}_{kind}"))
+}
+
 /// Spell the MSVC name components that are not identifiers as identifiers,
 /// the way the anonymous namespace already is.
 ///
@@ -1243,6 +1333,47 @@ mod tests {
         // yields the bare name; the raw form keeps the type.
         assert_eq!(demangle_name("?x@@3HA"), Some("x".to_string()));
         assert_eq!(demangle_raw("?x@@3HA"), Some("int x".to_string()));
+    }
+
+    #[test]
+    fn data_names_name_the_object() {
+        for (raw, want) in [
+            ("_ZN2ns7counterE", Some("ns::counter")),
+            ("_ZN2ns3Foo4svalE", Some("ns::Foo::sval")),
+            ("_ZZ10get_staticiE7guarded", Some("get_static::guarded")),
+            ("_ZN12_GLOBAL__N_15localE", Some("anonymous_namespace::local")),
+            ("_ZL7counter.lto_priv.0", Some("counter.lto_priv.0")),
+            ("_ZN2ns7counterE.lto_priv.1", Some("ns::counter.lto_priv.1")),
+            ("_ZTVN2ns3FooE", Some("ns::Foo_vtable")),
+            ("__ZTVN2ns3FooE", Some("ns::Foo_vtable")),
+            ("_ZTTN2ns3FooE", Some("ns::Foo_VTT")),
+            ("_ZTIN2ns3FooE", Some("ns::Foo_typeinfo")),
+            ("_ZTSN2ns3FooE", Some("ns::Foo_typeinfo_name")),
+            ("_ZTIi", Some("int_typeinfo")),
+            ("_ZTVN2ns5tableIiEE", Some("ns::table_int_vtable")),
+            ("_ZTI3BoxIdE", Some("Box_double_typeinfo")),
+            ("_ZTVN12_GLOBAL__N_16HiddenE", Some("anonymous_namespace::Hidden_vtable")),
+            ("_ZGVZ10get_staticiE7guarded", Some("get_static::guarded_guard_variable")),
+            ("_ZGRZ1fvE1x_", Some("f::x_reference_temporary_0")),
+            ("_ZGRZ1fvE1x0_", Some("f::x_reference_temporary_1")),
+            ("_ZTCN2ns3FooE0_NS_4BaseE", None),
+            ("_ZTIPKc", None),
+            ("_ZTIZ4mainEUlvE_", None),
+            ("_ZN6rsdata7startup9allocator9ALLOCATOR17hec4fcd52ef983739E", Some("rsdata::startup::allocator::ALLOCATOR")),
+            ("_RNvNtNtCsjw4Z2smk00u_6rsdata7startup9allocator9ALLOCATOR", Some("rsdata::startup::allocator::ALLOCATOR")),
+            ("_ZN33_$LT$u32$u20$as$u20$names..Tr$GT$1t1Q17hf06ef81985f57f79E.0", Some("u32::t::Q.0")),
+            ("$s4main7counterSivp", Some("main.counter")),
+            ("?counter@ns@@3HA", Some("ns::counter")),
+            ("??_7Foo@ns@@6B@", Some("ns::Foo::vftable")),
+            ("??_7Foo@ns@@6BBase@1@@", None),
+            ("??_8Foo@ns@@7B@", None),
+            ("??_C@_0L@IGEJICM@hello?5msvc?$AA@", None),
+            ("??_R0?AUFoo@ns@@@8", Some("ns::Foo::RTTI_Type_Descriptor")),
+            ("counter", None),
+            ("counter.0", None),
+        ] {
+            assert_eq!(demangle_data_name(raw).as_deref(), want, "raw {raw:?}");
+        }
     }
 
     #[test]

@@ -2925,7 +2925,7 @@ fn a_float_register_return_and_a_read_void_result_round_trip() {
         "float nanf(void)",
         "float sub_1150(void)",
         "return nanf((char *)0x203d);",
-        "v1 = sub_1150();",
+        "v1 = (a0 < 0.0f) ? sub_1150() : ",
         "unsigned int sub_11c0(void)",
         "unsigned long sub_11d0(void)",
         "unsigned long sub_11e0(void)",
@@ -6635,7 +6635,7 @@ int main(void) {
                 ("\n  unsigned long v1; // stack - 0x28", "\n  long v1; // stack - 0x28"),
                 ("\n  unsigned int v2; // stack - 0x1c", "\n  int v2; // stack - 0x1c"),
                 ("if (0 <= (int)v2)", "if (0 <= v2)"),
-                ("if ((long)strlen(a0) <= (long)v1) // branch-flip", "if ((long)strlen(a0) <= v1) // branch-flip"),
+                ("((long)strlen(a0) <= (long)v1) ? -2 :", "((long)strlen(a0) <= v1) ? -2 :"),
             ],
             WRAPS,
         ),
@@ -9320,7 +9320,7 @@ fn a_big_endian_register_pair_round_trips_through_the_printed_c() {
             .split("// Function: ")
             .skip(1)
             .filter_map(|part| part.lines().nth(1))
-            .map(|sig| format!("{sig};\n"))
+            .map(|sig| format!("{};\n", sig.split(" //").next().unwrap()))
             .collect();
         let mut checks = String::from("  for (int i = 0; i < 10; i++)\n    for (int j = 0; j < 10; j++)\n");
         checks.push_str("      bad += (unsigned long long)wide_mul(xs[i], xs[j]) != (unsigned long long)((long long)xs[i] * xs[j]);\n");
@@ -9435,7 +9435,7 @@ fn an_argument_carried_across_a_call_into_the_low_word_is_returned() {
             let carry_b = callrettype_functions(&stdout, &["carry_b"]);
             assert!(carry_b.contains("return a1;"), "the little-endian control returns r1 as it arrived:\n{carry_b}");
         }
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let low_arity = sigs.iter().find(|s| s.contains("carry_low(")).map(|s| bejoin_arity(s)).unwrap_or(0);
         let words = if big_endian { ["hi", "lo"] } else { ["lo", "hi"] };
         let low_args = words[..low_arity.min(2)].join(", ");
@@ -9499,7 +9499,7 @@ fn an_avr_register_pair_joins_high_byte_first_as_a_value() {
     let sigs: Vec<&str> = printed.split("// Function: ").skip(1).filter_map(|part| part.lines().nth(1)).collect();
     assert_eq!(sigs.len(), 2, "both functions print:\n{stdout}");
     assert!(!printed.contains("return R25R24;"), "the pair is a value, not the global register:\n{printed}");
-    let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+    let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
     let src_text = format!(
         "#include <stdbool.h>\n#include <stdio.h>\n\
          char R1;\n\
@@ -9583,7 +9583,7 @@ fn a_big_endian_function_returning_one_register_keeps_it() {
         assert_eq!(sigs.len(), funcs.len(), "{fixture}: every function prints:\n{stdout}");
         assert!(!printed.contains("<< 0x20"), "{fixture}: no value is shifted into the high word:\n{printed}");
         let (stub_decls, stub_defs) = bejoin_stubs(&printed);
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let mut checks = String::new();
         for f in funcs {
             checks.push_str(match *f {
@@ -9669,7 +9669,7 @@ fn a_low_word_a_sparc_function_returns_on_purpose_is_part_of_the_value() {
             assert_eq!(bejoin_arity(sig), arity, "{fixture}: {f} keeps its parameters: {sig}");
         }
         let (stub_decls, stub_defs) = bejoin_stubs(&printed);
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let src_text = format!(
             "#include <stdbool.h>\n#include <stdio.h>\n\
              #define CONCAT44(h, l) ((unsigned long long)(unsigned int)(h) << 32 | (unsigned int)(l))\n\
@@ -9720,7 +9720,7 @@ fn a_64_bit_comparison_keeps_its_int_result_in_the_first_register() {
             let want = if sig.contains("big(") || sig.contains("sat(") { 2 } else { 4 };
             assert_eq!(bejoin_arity(sig), want, "{fixture}: {sig} keeps the source's word count");
         }
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let src_text = format!(
             "#include <stdbool.h>\n#include <stdio.h>\n\
              typedef unsigned long long u64; typedef long long i64; typedef unsigned u32;\n\
@@ -9791,7 +9791,7 @@ fn bejoin_reads_an_ints_stale_low_half_as_the_long_long_it_matches() {
             let printed = callrettype_functions(&stdout, funcs);
             let sigs: Vec<&str> = printed.split("// Function: ").skip(1).filter_map(|part| part.lines().nth(1)).collect();
             assert_eq!(sigs.len(), funcs.len(), "{fixture}: every function prints:\n{stdout}");
-            let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+            let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
             let ltz_args = if sigs.iter().any(|s| s.contains("ltz(") && bejoin_arity(s) == 1) { "ws[i]" } else { "ws[i], ws[j]" };
             let sum_hi_long = on && !fixture.contains("mips");
             let (sum64_want, sum_hi_want, wide_want, hi_want) = if on {
@@ -9889,7 +9889,7 @@ fn a_branch_chosen_flag_or_an_int_truncation_keeps_its_int_in_the_first_register
             let want = if sig.contains("pick") { 5 } else { 2 };
             assert_eq!(bejoin_arity(sig), want, "{fixture}: {sig} keeps the source's word count");
         }
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let refs: String = ALL.iter().map(|f| format!("#define {f} ref_{f}\n")).collect();
         let unrefs: String = ALL.iter().map(|f| format!("#undef {f}\n")).collect();
         let (tabs64, pick64) = if funcs.contains(&"pick64") {
@@ -9991,7 +9991,7 @@ fn a_range_check_returning_any_literal_or_flag_keeps_its_int_in_the_first_regist
             let want = if ["st_code2", "d_code", "d64"].iter().any(|f| sig.contains(f)) { 4 } else { 2 };
             assert_eq!(bejoin_arity(sig), want, "{fixture}: {sig} keeps the source's word count");
         }
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let refs: String = names.iter().map(|f| format!("#define {f} ref_{f}\n")).collect();
         let unrefs: String = names.iter().map(|f| format!("#undef {f}\n")).collect();
         let body: String = checks
@@ -10051,7 +10051,7 @@ fn a_division_by_a_constant_keeps_its_quotient_in_the_first_register() {
             let want = if ["m3(", "mk2(", "mk3(", "mk5("].iter().any(|f| sig.contains(f)) { 2 } else { 1 };
             assert_eq!(bejoin_arity(sig), want, "{fixture}: {sig} keeps the source's word count");
         }
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let refs: String = ALL.iter().map(|f| format!("#define {f} ref_{f}\n")).collect();
         let unrefs: String = ALL.iter().map(|f| format!("#undef {f}\n")).collect();
         let unary: String = UNARY
@@ -10135,7 +10135,7 @@ fn a_shift_that_carries_into_the_first_register_keeps_the_int() {
             };
             assert_eq!(bejoin_arity(sig), want, "{fixture}: {sig} keeps the source's word count");
         }
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let refs: String = ALL.iter().map(|f| format!("#define {f} ref_{f}\n")).collect();
         let unrefs: String = ALL.iter().map(|f| format!("#undef {f}\n")).collect();
         let binary: String = NARROW
@@ -10271,7 +10271,7 @@ fn bejoin_evidence_reads_a_callee_pair_alike_in_every_run() {
                     .split("// Function: ")
                     .skip(1)
                     .filter_map(|part| part.lines().find(|l| l.contains('(')))
-                    .map(|sig| format!("{sig};\n"))
+                    .map(|sig| format!("{};\n", sig.split(" //").next().unwrap()))
                     .collect();
                 let (stub_decls, stub_defs) = bejoin_stubs(&printed);
                 let src_text = format!(
@@ -10365,7 +10365,7 @@ fn bejoin_callers_read_a_pair_alike_in_every_run() {
             .split("// Function: ")
             .skip(1)
             .filter_map(|part| part.lines().find(|l| l.contains('(')))
-            .map(|sig| format!("{sig};\n"))
+            .map(|sig| format!("{};\n", sig.split(" //").next().unwrap()))
             .collect();
         let product = if wide.contains(&"umul64") { "bad += (u64)umul64((unsigned)a, (unsigned)b) != (u64)(unsigned)a * (unsigned)b;\n" } else { "" };
         let src_text = format!(
@@ -10495,7 +10495,7 @@ fn a_value_only_a_no_return_path_reads_proves_nothing() {
     assert_eq!(sigs.len(), names.len(), "every function prints:\n{evidence}");
     let zk = callrettype_functions(&evidence, &["zk"]);
     assert!(!zk.contains("CONCAT44"), "zk's product joins in the ABI's order:\n{zk}");
-    let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+    let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
     let src_text = format!(
         "#include <stdio.h>\n\
          #define CONCAT44(h, l) ((unsigned long long)(unsigned int)(h) << 32 | (unsigned int)(l))\n\
@@ -10626,7 +10626,7 @@ fn an_int_worked_out_from_the_high_half_of_a_temporary_keeps_it() {
             let words: usize = shape.chars().map(|c| if c == 'W' { 2 } else { 1 }).sum();
             assert_eq!(bejoin_arity(sig), words, "{fixture}: {sig} keeps the source's word count");
         }
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let refs: String = SHAPES.iter().map(|(f, _)| format!("#define {f} ref_{f}\n")).collect();
         let unrefs: String = SHAPES.iter().map(|(f, _)| format!("#undef {f}\n")).collect();
         let checks: String = checked
