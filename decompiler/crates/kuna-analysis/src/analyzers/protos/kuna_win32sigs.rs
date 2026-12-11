@@ -231,6 +231,8 @@ pub(super) const WIN32: &[(&str, Sig)] = &[
     ("GetDesktopWindow", Sig { ret: Ty::VoidPtr, params: &[], vararg: -1 }),
     ("GetWindowLongA", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::Int], vararg: -1 }),
     ("GetWindowLongW", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::Int], vararg: -1 }),
+    ("SetWindowLongA", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::Int, Ty::Int], vararg: -1 }),
+    ("SetWindowLongW", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::Int, Ty::Int], vararg: -1 }),
     ("CallWindowProcA", Sig { ret: Ty::Size, params: &[Ty::VoidPtr, Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Size], vararg: -1 }),
     ("CallWindowProcW", Sig { ret: Ty::Size, params: &[Ty::VoidPtr, Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Size], vararg: -1 }),
     // --- vcruntime's one callee-cleans export ---
@@ -354,6 +356,8 @@ mod tests {
         // A subclassing window procedure: its x86 pops pin the stack reads after them.
         assert_eq!(get("GetWindowLongA").params.len(), 2, "hWnd, nIndex");
         assert!(matches!(get("GetWindowLongW").params[1], Ty::Int), "nIndex is a signed int");
+        assert_eq!(get("SetWindowLongA").params.len(), 3, "hWnd, nIndex, dwNewLong");
+        assert_eq!(get("SetWindowLongW").params.len(), 3, "hWnd, nIndex, dwNewLong");
         assert_eq!(get("CallWindowProcA").params.len(), 5, "lpPrevWndFunc, hWnd, Msg, wParam, lParam");
         assert_eq!(get("CallWindowProcW").params.len(), 5, "lpPrevWndFunc, hWnd, Msg, wParam, lParam");
         assert_eq!(
