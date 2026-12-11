@@ -2461,10 +2461,11 @@ mod tests {
         // and gh2180-data-symbol-demangle / data objects print under their demangled names
         // and kuna-libmprotos / an x86 or AArch64 call to a <math.h> import or difftime passes its declared arguments
         // and kuna-switchcount / a `cmp $4; jae` jump table is read as four cases
+        // and kuna-heaprodatastring / heap-destination wide/overlapping rodata STORE copies collapse
         // and kuna-regionite-falseclause / a false-edge if-then prints one guard with option regionfalseclause off and on
         // and kuna-gscookie / the x86 /GS cookie check takes only the cookie
         // and kuna-loopcontinue-head / -O0 continues into a while test stay apart with loopcontinue auto
-        assert_eq!(count, 1095, "corpus file count drifted");
+        assert_eq!(count, 1096, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

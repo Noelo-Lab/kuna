@@ -263,6 +263,16 @@ really returns a 16-byte value in `rax:rdx` and forwards the high half into the
 next call keeps its argument. Flip `--option argclobber off` to keep every
 argument the register model produced, phantom or not.
 
+`heaprodatastring` likewise now ships **default-on** (all modes). It collapses
+a heap-destination run of wide/overlapping STOREs of read-only bytes into one
+`builtin_strncpy` with a quoted literal. The promotion evidence: 675/675
+datatest assertions with no baseline drift, the `timeit` budget met after
+caching the block's STORE set (+0.87–2.69% on the heavy witness), and the
+official `optsweep` bidirectional GED over 12,838 decbench functions at
+0 improved / 0 worsened (GED-neutral; the gain is literal fidelity on
+heap-initialized strings the C corpus barely exercises). Flip
+`--option heaprodatastring off` to keep the field copies.
+
 Separately, these default-off options remain unevaluated for preset membership:
 `guardarm`, `paramcopyhoist`, `switchselector` and
 `stackaddrargtrial`. Each needs the sweep and speed evidence that would

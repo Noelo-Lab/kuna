@@ -4317,6 +4317,72 @@ output is byte-identical to `off` — the destination stack slices the run wrote
 survive as unread declarations, because the local variable map still sees the
 frame carved by the original wide stores.
 
+**(kuna) Heap-destination read-only string copy —**
+[`heaprodatastring`](../options.md)**, default on**.
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_heaprodatastring.rs
+(RuleHeapRodataString)` fills the quadrant the two string rules leave empty:
+a literal already in read-only memory copied into a **heap** allocation by a
+run of wide STOREs. `RuleStringStore` only accepts STOREs whose value is a
+p-code constant of character width, and `RuleRodataStringCopy` only subscribes
+to `CPUI_COPY` into an address-tied `IPTR_SPACEBASE` stack destination, so a
+compiler that lowers the copy to `ldp/stp q` pairs plus an unaligned tail
+store through the `malloc` result reaches the printer as `->field` wide
+copies, `CONCAT`/`SUBPIECE` tails and large hex immediates rather than the
+recovered literal (the AArch64 static-initializer witness `_INIT_39`).
+
+The rule proves the copy with **byte-interval provenance** instead of evaluating
+the concatenation. For each same-block STORE anchored to the same heap pointer
+(the allocation `CALL` result reached through the PTRSUB/PTRADD/INT_ADD forest;
+`PTRSUB(base, off)` is pointer-to-subobject, i.e. `base + off`), it evaluates the
+destination byte interval and flattens the value tree into one provenance tag
+per byte in little-endian order: a free read-only processor varnode or a
+constant-address `LOAD` gives `Img(image_offset)`, an immediate gives
+`Const(byte)`, and `PIECE`/`SUBPIECE`/`CAST`/`COPY`/`INDIRECT` are decomposed
+with the Ghidra operand order. Overlapping stores are merged per destination
+byte and must agree on the *value* — an image byte and an immediate carrying the
+same byte agree, which is what lets an unaligned tail fused into a `MOV`/wide
+constant store be claimed. The run is then walked contiguously from its first
+byte to the single NUL: every byte must be known and printable ASCII, image
+bytes must advance in lockstep with one image base (`img_addr = base +
+(dst_pos - dst_start)`), and the terminator is the first zero. A planted
+char-printable array container anchors the image base authoritatively; when the
+image prefix is not itself NUL-terminated (the tail exists only as an
+immediate, so string analysis planted no container) the rule falls back to the
+constant `addr - dstpos` shared by all image pairs and the lowest image
+address as byte zero. Every selected STORE must lie wholly inside the span (a
+wider write crossing the boundary declines), at least two STOREs are required,
+and adjacent members must pass `ArraySequence::interfere_between`. Any guard
+miss declines silently and leaves the IR byte-identical to `off`.
+
+Rewrite reuses the heap teardown rather than a parallel implementation: the
+driver assembles block-ordered `WriteNode`s and the proven byte array and calls
+`constseq.rs (HeapSequence)` `from_rodata_run` / `transform_rodata` through the
+`pub(crate)` entry `constseq::recover_heap_rodata`, which builds the typed
+`builtin_strncpy(dest, "…", n)` CALLOTHER (the destination pointer is
+`base_pointer + base_offset` typed `char *`, the source is
+`Funcdata::get_internal_string`) and runs the shared indirect-pair
+deduplication plus `remove_store_ops` teardown. Because the rebuilt destination
+is a single `PTRADD(base, const)`, address evaluation must be **strict**: every
+add/index operand has to be a compile-time constant (depth exhaustion counts as
+non-strict). A destination carrying a runtime length/register index (for
+example `buf + 13 + strlen(s)` or a length-rounded stack suffix) declines the
+root and any same-base non-strict STORE, since folding that index into the base
+would relocate the copy to the wrong slot; the broad real-binary A/B sweep
+found and rejected exactly that shape. Two further precision guards came out
+of the decbench corpus sweep (770 binaries): the run must contain at least two
+printable characters (a one-character run is indistinguishable from scalar
+control-byte/field initialization, e.g. a termios `c_cc` copy), and the image
+anchor's backing segment must not be executable — a mis-traced heritage once
+landed on the ELF header, whose `e_shentsize` byte is `0x40` (`'@'`) followed
+by NUL and looked like a one-character string. It ships **on** by default
+after the 2026-12 evidence: 675/675 datatest assertions with no baseline
+drift, the `scripts.pipeline.timeit` budget met after caching the block's
+STORE set (+0.87–2.69% on the heavy witness, vs +11.73% uncached), and the
+official `optsweep` bidirectional GED over 12,838 decbench functions showed 0
+improved / 0 worsened (GED-neutral). It is registered in the
+`constsequence` cleanup pool next to `rodatastringcopy` and can be disabled
+with `option heaprodatastring off`.
+
 **Length-carried string literals (kuna, option [`fatstr`](../options.md),
 default auto; `docs/multilang.md` W3/W4).**
 `decompiler/crates/kuna-decomp/src/p5_types/kuna_fatstr.rs (RuleFatStr)`
