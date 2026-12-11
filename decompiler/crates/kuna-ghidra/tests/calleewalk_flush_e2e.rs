@@ -41,6 +41,14 @@ const FORWARD: &str = "sub_401050";
 /// `obj_set`'s `mov [ecx],eax`.
 const OBJ_SET_STORE: u64 = 0x401004;
 
+/// `launch` calls `__security_check_cookie`, whose `jne` goes to a `jmp
+/// __report_gsfailure` (see `gscookie_pe_i386.s`).
+const GSCOOKIE: &str = "gscookie_pe_i386.exe";
+const LAUNCH: &str = "sub_401000";
+/// `__report_gsfailure`'s `sub esp,0x324`, part of the opening that makes it
+/// a CRT's report.
+const REPORT_FRAME: u64 = 0x401113;
+
 fn fixture(name: &str) -> PathBuf {
     repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(name)
 }
@@ -213,6 +221,20 @@ fn a_patched_callee_register_read_reaches_the_next_decompile() {
     let patch = patched(&fixture, OBJ_SET_STORE, &[0x89, 0x01], &[0x89, 0x00]);
     let run = drive(&fixture, FORWARD, |_| {}, Some(&patch), |_| {});
     let fresh = drive(&patch, FORWARD, |_| {}, None, |_| {});
+    assert_ne!(run.first, fresh.first, "the patch does not reach the output");
+    assert_eq!(run.second, fresh.first);
+}
+
+/// `__report_gsfailure`'s frame is patched to `sub esp,0x320` between the
+/// decompiles of `launch`, so the cookie check's jump no longer reaches a CRT's
+/// report. The walk of the check read that opening without decoding it; the
+/// second decompile walks the check again, as a fresh process does.
+#[test]
+fn a_patched_gs_report_opening_reaches_the_next_decompile() {
+    let fixture = fixture(GSCOOKIE);
+    let patch = patched(&fixture, REPORT_FRAME, &[0x81, 0xec, 0x24, 0x03], &[0x81, 0xec, 0x20, 0x03]);
+    let run = drive(&fixture, LAUNCH, |_| {}, Some(&patch), |_| {});
+    let fresh = drive(&patch, LAUNCH, |_| {}, None, |_| {});
     assert_ne!(run.first, fresh.first, "the patch does not reach the output");
     assert_eq!(run.second, fresh.first);
 }

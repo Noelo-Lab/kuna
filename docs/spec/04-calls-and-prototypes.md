@@ -2118,7 +2118,9 @@ that machinery.
   each callee's no-return fact a getMappedSymbols one, and the flush after every
   function would make each decompile walk its callees again. A flush therefore
   keeps each walk's trace (`kuna_calleepurge.rs (traced_walk)`): the bytes of
-  the code it decoded, and the reads it made of what it does not decode itself
+  the code it decoded and of the ones it read without decoding (the `/GS`
+  cookie check's and its report's opening, below), and the reads it made of
+  what it does not decode itself
   (a callee's no-return fact, a nested walk, what a call through an import slot
   does, whether a known function starts where a path falls through), each with
   its answer, in order. After a flush a trace is taken again only if those

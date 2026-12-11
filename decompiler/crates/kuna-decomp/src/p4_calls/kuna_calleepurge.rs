@@ -665,8 +665,17 @@ fn declared_import_pop(arch: &Architecture, slot: &Address) -> Option<int4> {
     Some(fp.get_extra_pop()).filter(|&ep| ep != EXTRAPOP_UNKNOWN)
 }
 
-/// The `N` image bytes at `at`, the read window left as it was.
+/// The `N` image bytes at `at`, the read window left as it was. On a host
+/// front-end they are the host's bytes this flush, and the walk under way
+/// keeps them with the code it decoded, so its trace is taken again only while
+/// they stand ([`traced_walk`]).
 fn image_bytes<const N: usize>(arch: &Architecture, at: &Address) -> Option<[u8; N]> {
+    if arch.remote_scope.is_some() {
+        if let Some((_, code)) = arch.kuna_callee_purge.borrow_mut().recording.last_mut() {
+            code.push((at.get_offset(), N as uintb));
+        }
+        return host_bytes(arch, at.get_space()?, at.get_offset(), N)?.try_into().ok();
+    }
     let mut b = [0u8; N];
     let loader = arch.translate().loader_rc();
     let mut image = loader.try_borrow_mut().ok()?;
