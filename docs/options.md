@@ -277,6 +277,9 @@ Three tiers:
 | goto-heavy multi-exit loop where angr recovers a clean while/for with break/continue | [`regionlooprefine`](#regionlooprefine----on--off-default-on) |
 | irreducible or multi-latch loop falls back to raw gotos instead of folding | [`regionlooprefine`](#regionlooprefine----on--off-default-on) |
 | secondary loop exits rendered as gotos rather than break statements | [`regionlooprefine`](#regionlooprefine----on--off-default-on) |
+| region structurer declines a false-edge if-then diamond and virtualizes it to a goto | [`regionfalseclause`](#regionfalseclause----on--off-default-off) |
+| large VM dispatcher with thousands of identical guard diamonds hits the per-function region-structuring budget | [`regionfalseclause`](#regionfalseclause----on--off-default-off) |
+| if (!cond) clause printed as a goto/label or left to the CollapseStructure fallback | [`regionfalseclause`](#regionfalseclause----on--off-default-off) |
 | more gotos than angr on a function forced to virtualize several edges | [`regionedgeorder`](#regionedgeorder----on--off-default-off) |
 | goto cut at an awkward edge where a dominance/post-dominator ordering exposes more structure | [`regionedgeorder`](#regionedgeorder----on--off-default-off) |
 | a ladder of nested ifs each assigning a call result, with a call that does not return after the ladder | [`condfold`](#condfold----off--noreturn--auto--on--wide-default-auto) |
@@ -1605,6 +1608,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** A function with a multi-exit or irreducible loop renders goto-heavy where angr recovers a clean while/for with break/continue (e.g. tr_O2.o::parse_str: 37 -> fewer gotos). On by default (DIV-14; requires regionstructure on, its prerequisite); flip OFF to restore regionstructure-without-refinement. Only loops that would otherwise fall back to CollapseStructure are refined; if refinement cannot make a loop foldable it still falls back (never worse than OFF).
 - **Where / provenance:** P8/goto-quality · angr · structure-recovery · angr-tr-o2-parse-str
 - **Example:** `option regionlooprefine on`
+
+### `regionfalseclause` -- on | off, default `off`
+
+- **Symptoms:** region structurer declines a false-edge if-then diamond and virtualizes it to a goto; large VM dispatcher with thousands of identical guard diamonds hits the per-function region-structuring budget; if (!cond) clause printed as a goto/label or left to the CollapseStructure fallback.
+- **What it does:** Complete the region structurer's structural ITE schema with the false-clause if-then arm (Ghidra CollapseStructure::ruleBlockIf i == 0): a two-out condition whose FALSE successor is a single-in/single-out clause that falls through to the TRUE successor is `if (!cond) clause;`. The existing try_if_then_true_clause only handles the true-edge arm (i == 1, no negation); this arm calls negateCondition (swap the edges and record the deferred data-flow boolean flip) and folds the clause as the true arm. Without it every such diamond is declined by the ITE schemas and left to edge virtualization; a dense family of identical diamonds (a VM dispatcher with thousands) then pays the quadratic repeated full-scan cost until the per-function budget expires. OFF (default) keeps the base schema byte-identical.
+- **When to flip:** Turn ON (with regionstructure on) when a large function is dominated by repeated false-edge guard diamonds and the region structurer fails to converge or spends its budget before the CollapseStructure fallback; on a 94 KB AArch64 VM dispatcher with 3,840 such diamonds it makes the region path converge natively (~7 s, 0 gotos, C byte-identical to CollapseStructure). It is opt-in because folding this arm before the short-circuit/loop/edge-order passes can re-associate nested && chains and preempt the chainassoc tree, loopcontinue and regionedgeorder decisions: seven pinned stage assertions move when it is unconditionally on (semantically equivalent predicates, same evaluation order, but different parenthesization/guard-return shape). Reconcile those interactions before flipping the default.
+- **Where / provenance:** P8/goto-quality · ghidra-upstream · structure-recovery · kuna-region-false-clause
+- **Example:** `option regionfalseclause on`
 
 ### `regionedgeorder` -- on | off, default `off`
 

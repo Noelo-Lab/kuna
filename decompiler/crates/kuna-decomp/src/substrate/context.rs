@@ -1277,6 +1277,12 @@ pub struct ArchContext {
     /// Only changes WHICH goto is chosen when virtualizing, so OFF is byte-identical.
     /// Read by [`crate::p8_structure::region_structurer::run_region_structurer`].
     pub region_edge_order: bool,
+    /// (kuna) region structurer false-clause if-then arm (`region_false_clause`,
+    /// opt-in default-off; Ghidra `ruleBlockIf` `i == 0`).  When set (and
+    /// `region_structure` is on), the ITE schema also folds the false-edge clause
+    /// after `negateCondition`; OFF is byte-identical to the base schema.  Read by
+    /// [`crate::p8_structure::region_structurer::run_region_structurer`].
+    pub region_false_clause: bool,
     /// (kuna) short-circuit condition folding across a COMPLEX sibling block
     /// (`cond_fold`, option `condfold`, opt-in default-off).  When set, the
     /// short-circuit schema of BOTH structurers accepts a *complex* sibling
@@ -1964,6 +1970,7 @@ impl ArchContext {
             loop_cond_hoist: crate::p8_structure::kuna_loopcond::LoopCondHoist::Off, // loopcondhoist
             region_loop_refine: false,   // regionlooprefine (opt-in default-off)
             region_edge_order: false,    // regionedgeorder (opt-in default-off)
+            region_false_clause: false,   // regionfalseclause (opt-in default-off)
             outline_spec: String::new(), // outline (opt-in default-off; empty = off)
             remove_cleanup_code: true,   // cleanupcode (DIV-81 default-on; inert on a non-Rust binary)
             vararg_save: true, // varargsave (default-on; x86-64 System V only)

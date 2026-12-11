@@ -3208,6 +3208,25 @@ tier = "transform"
 symptoms = "goto-heavy multi-exit loop where angr recovers a clean while/for with break/continue|irreducible or multi-latch loop falls back to raw gotos instead of folding|secondary loop exits rendered as gotos rather than break statements"
 
 [[settable]]
+option = "regionfalseclause"
+values = "on|off"
+default = "off"
+destructive = false
+phase = "P8"
+subphase = "goto-quality"
+strength = "HARD"
+rewind = "P8"
+issue = "kuna-region-false-clause"
+summary = "Complete the region structurer's structural ITE schema with the false-clause if-then arm (Ghidra CollapseStructure::ruleBlockIf i == 0): a two-out condition whose FALSE successor is a single-in/single-out clause that falls through to the TRUE successor is `if (!cond) clause;`. The existing try_if_then_true_clause only handles the true-edge arm (i == 1, no negation); this arm calls negateCondition (swap the edges and record the deferred data-flow boolean flip) and folds the clause as the true arm. Without it every such diamond is declined by the ITE schemas and left to edge virtualization; a dense family of identical diamonds (a VM dispatcher with thousands) then pays the quadratic repeated full-scan cost until the per-function budget expires. OFF (default) keeps the base schema byte-identical."
+use_when = "Turn ON (with regionstructure on) when a large function is dominated by repeated false-edge guard diamonds and the region structurer fails to converge or spends its budget before the CollapseStructure fallback; on a 94 KB AArch64 VM dispatcher with 3,840 such diamonds it makes the region path converge natively (~7 s, 0 gotos, C byte-identical to CollapseStructure). It is opt-in because folding this arm before the short-circuit/loop/edge-order passes can re-associate nested && chains and preempt the chainassoc tree, loopcontinue and regionedgeorder decisions: seven pinned stage assertions move when it is unconditionally on (semantically equivalent predicates, same evaluation order, but different parenthesization/guard-return shape). Reconcile those interactions before flipping the default."
+example = "option regionfalseclause on"
+source_decompiler = "ghidra-upstream"
+inspiration = "Ghidra decompiler CollapseStructure::ruleBlockIf i == 0 arm + FlowBlock::negateCondition (blockaction.cc); region ITE parity for the false-clause orientation"
+change_kind = "structure-recovery"
+tier = "transform"
+symptoms = "region structurer declines a false-edge if-then diamond and virtualizes it to a goto|large VM dispatcher with thousands of identical guard diamonds hits the per-function region-structuring budget|if (!cond) clause printed as a goto/label or left to the CollapseStructure fallback"
+
+[[settable]]
 option = "regionedgeorder"
 values = "on|off"
 default = "off"

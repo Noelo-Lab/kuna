@@ -904,9 +904,19 @@ then iterates until one component remains, each round trying in order:
 3. `region_structurer.rs (RegionStructurer::match_acyclic_ite)` — the
    structural ITE: `try_if_else` (both clauses single-in/single-out,
    reconverging) and `try_if_then_true_clause` (the true-edge if-then, which
-   needs no condition negation). The false-clause if-then — the arm that
-   *would* need the data-flow negate — is deliberately left to the
-   virtualize fallback (honest-partial).
+   needs no condition negation). The mirror `try_if_then_false_clause`
+   (`ruleBlockIf` `i == 0`: the false successor is the single-in/single-out
+   clause falling through to the true successor) is gated by
+   `option regionfalseclause` (default off): when on it runs
+   `negate_condition_rec` to swap the edges and record the deferred data-flow
+   flip, then folds the clause as the true arm. Without it a dense family of
+   identical false-clause diamonds (for example a VM dispatcher with thousands
+   of them) is declined by every ITE attempt and left to edge virtualization,
+   whose repeated full-graph scans can exhaust the function budget before the
+   Collapse fallback runs. The arm ships opt-in because folding it before the
+   short-circuit/loop/edge-order passes re-associates some pinned nested
+   `&&`/loop/guard-return shapes; with the option off the schema is byte-identical
+   to the base one.
 4. `match_pending_inf_loop` — completes a switch-bodied loop fold queued by
    the cyclic pass below.
 5. `region_structurer.rs (RegionStructurer::match_cyclic_schemas)` — loops,

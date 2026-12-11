@@ -1125,6 +1125,18 @@ pub struct Architecture {
     /// structurer is already forced to emit one).  Port of angr SAILR
     /// `phoenix._last_resort_refinement` + `sailr._order_virtualizable_edges`.
     pub region_edge_order: bool,
+    /// (kuna) Region structurer false-clause if-then arm (Ghidra
+    /// `CollapseStructure::ruleBlockIf` `i == 0`): fold a two-out condition whose
+    /// false successor is a single-in/single-out clause falling through to the true
+    /// successor, via `negateCondition` (edge swap + deferred data-flow flip).
+    /// Option `regionfalseclause`, default-OFF opt-in: OFF ⇒ the ITE schema keeps
+    /// only if/else and the true-edge arm, byte-identical to the base region
+    /// structurer.  ON makes dense families of false-clause diamonds (e.g. a VM
+    /// dispatcher with thousands of them) fold natively instead of being declined
+    /// and virtualized; it can re-associate nested short-circuit/loop shapes that
+    /// the chainassoc/loopcontinue/regionedgeorder passes pin, which is why it
+    /// ships opt-in until those interactions are reconciled.
+    pub region_false_clause: bool,
     /// (kuna) Short-circuit condition folding across a **complex sibling block**
     /// (angr Phoenix's `MultiStatementExpression` relaxation of
     /// `_match_acyclic_short_circuit_conditions`).  Ghidra's `ruleBlockOr` declines
@@ -2812,6 +2824,7 @@ impl Architecture {
             loop_cond_hoist: crate::p8_structure::kuna_loopcond::LoopCondHoist::Off, // (kuna) option loopcondhoist; reset_defaults sets the shipped default
             region_loop_refine: false,
             region_edge_order: false,
+            region_false_clause: false,
             outline_spec: String::new(),
             cond_fold: 0,
             cond_fold_chain: crate::p8_structure::kuna_fatalchain::ChainFold::Off,
@@ -3178,6 +3191,7 @@ impl Architecture {
         self.post_increment = true;
         self.region_loop_refine = true; // (kuna) DIV-13 default-on (region structurer multi-exit/irreducible loop-successor refinement; 0/675 ablation)
         self.region_edge_order = false; // (kuna) SAILR P2 default-OFF opt-in (H2 post-dominator + dominance-tiered edge-virtualization ordering; only reorders which goto is chosen when virtualizing, so OFF is byte-identical)
+        self.region_false_clause = false; // (kuna) regionfalseclause default-OFF opt-in (Ghidra ruleBlockIf i==0 false-clause fold; moves nested chain/loop pinning when on)
         self.outline_spec = String::new(); // (kuna) default-OFF opt-in (excise a supplied single-entry region into a synthesized pseudofunction call; destructive, and inert with no region supplied)
         self.cond_stmts = crate::p8_structure::kuna_condstmts::DEFAULT_CAP; // (kuna) condstmts default-on: a folded condition operand prints at most 3 statements before its test (0/675 ablation)
         self.cond_fold_chain = crate::p8_structure::kuna_fatalchain::ChainFold::Auto; // (kuna) condfold default `auto`: a chain of tests into one no-return call folds into one condition, and in an optimized function a chain into any block it alone enters
@@ -4081,6 +4095,7 @@ impl Architecture {
         ctx.loop_cond_hoist = self.loop_cond_hoist; // loopcondhoist
         ctx.region_loop_refine = self.region_loop_refine; // regionlooprefine
         ctx.region_edge_order = self.region_edge_order; // regionedgeorder
+        ctx.region_false_clause = self.region_false_clause; // regionfalseclause
         ctx.outline_spec = self.outline_spec.clone(); // outline
         ctx.remove_cleanup_code = self.remove_cleanup_code; // cleanupcode
         ctx.vararg_save = self.vararg_save; // varargsave
