@@ -155,9 +155,11 @@ fn bound_target(arch: &Architecture, data: &Funcdata) -> Option<uintb> {
 
 /// Warn at each tail call of a PLT stub to its bound export whose arguments and
 /// return nothing accounts for. The destination is certain; the signature is
-/// proven only when `passthrough` is on and the export's statement
-/// (`protoorder`) names no input the call lacks (a stack argument is never
-/// forwarded) and no return the stub does not hand back. Otherwise the C keeps
+/// proven by the export's declared prototype when it has one (a fixed list,
+/// never a variadic one), and otherwise only when `passthrough` is on and the
+/// export's statement (`protoorder`) does. Either names no input the call lacks
+/// (a stack argument is never forwarded) and no return the stub does not hand
+/// back. Otherwise the C keeps
 /// the call to the export, says its arguments are unknown, and shows no
 /// argument list it did not recover.
 pub(crate) fn note_unproven(arch: &Architecture, data: &mut Funcdata) {
@@ -172,10 +174,21 @@ pub(crate) fn note_unproven(arch: &Architecture, data: &mut Funcdata) {
             if key(callee) != key(data.get_address()).map(|(space, _)| (space, dest)) {
                 return None;
             }
-            let proven = arch.pass_through
-                && data.kuna_protoorder_types(callee).is_some_and(|s| {
-                    op.num_input() - 1 >= s.inputs.len() as int4 && (s.output.is_none() || own_returns)
-                });
+            let declared = arch.symboltab.function_proto_pieces_across_scopes(callee).map(|p| {
+                let returns = p.outtype.as_ref().is_some_and(|t| t.get_metatype() != type_metatype::TYPE_VOID);
+                (p.first_var_arg_slot == -1, p.intypes.len(), returns)
+            });
+            let proven = match declared {
+                Some((fixed, inputs, returns)) => {
+                    fixed && op.num_input() - 1 >= inputs as int4 && (!returns || own_returns)
+                }
+                None => {
+                    arch.pass_through
+                        && data.kuna_protoorder_types(callee).is_some_and(|s| {
+                            op.num_input() - 1 >= s.inputs.len() as int4 && (s.output.is_none() || own_returns)
+                        })
+                }
+            };
             (!proven).then(|| op.get_addr().clone())
         })
         .collect();

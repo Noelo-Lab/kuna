@@ -1405,10 +1405,14 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   destination and nothing more: the call is not filed as one that loses
   nothing. `record` runs the argument and return check on it, and
   `kuna_gottailcall.rs (note_unproven)` warns,
-  `gottailcall: arguments of this tail call are unknown`, at a call that the
-  destination's statement does not account for: `passthrough` off, a stated
-  parameter the call lacks (a stack argument is never forwarded), or a stated
-  return the stub does not hand back. The C then names the destination and
+  `gottailcall: arguments of this tail call are unknown`, at a call that
+  nothing accounts for. A destination with a declared prototype (an
+  `--assert prototype`, a library signature, DWARF or a demangled name) is
+  accounted for by that prototype when it is a fixed list. One with none is
+  accounted for by its `protoorder` statement, with `passthrough` on. Either
+  fails on a parameter the call lacks (a stack argument is never forwarded)
+  or a return the stub does not hand back, and a variadic declared prototype
+  or a missing statement accounts for nothing. The C then names the destination and
   prints the arguments it recovered, none when none were, and never the
   destination's body.
 

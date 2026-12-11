@@ -126,6 +126,17 @@ fn a_bound_stub_whose_arguments_nothing_proves_names_its_export_and_says_so() {
 }
 
 #[test]
+fn a_bound_stub_of_an_export_whose_prototype_is_declared_passes_its_arguments() {
+    let prototype = "prototype 0x13d0 int export_it(int x)";
+    let out = decompile_all("pltstub_bindnow_x86_64.so", &["--assert", prototype]);
+    assert!(function(&out, "export_it", "0x13d0").starts_with("int export_it(int x)\n"), "{out}");
+    let stub = function(&out, "export_it", "0x1430");
+    let call = stub.lines().find(|line| line.contains("export_it(")).unwrap_or_else(|| panic!("{stub}"));
+    assert!(call.contains("return export_it(") && call.contains("// tail-call"), "{stub}");
+    assert!(!stub.contains("arguments of this tail call are unknown") && !stub.contains("printf"), "{stub}");
+}
+
+#[test]
 fn a_bound_stub_of_an_export_with_a_stack_argument_says_its_arguments_are_unknown() {
     let out = decompile_all("pltstub_stack_x86_64.so", &[]);
     let stub = function(&out, "export_stack", "0x1470");
