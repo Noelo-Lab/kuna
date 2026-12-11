@@ -620,6 +620,10 @@ Three tiers:
 | loop variable incremented after the break | [`testsink`](#testsink----off--on-default-on) |
 | do-while loop printed as while( true ) with a break | [`testsink`](#testsink----off--on-default-on) |
 | i += 1 after if (n <= i + 1) break; | [`testsink`](#testsink----off--on-default-on) |
+| if (c != ' ') goto label_X; in front of a do-while | [`testjoin`](#testjoin----off--on-default-on) |
+| loop entered past its first test through a goto | [`testjoin`](#testjoin----off--on-default-on) |
+| a while (a or b) loop printed as two nested do-whiles | [`testjoin`](#testjoin----off--on-default-on) |
+| the same test printed twice, once before the loop and once at its bottom | [`testjoin`](#testjoin----off--on-default-on) |
 | a DOS program's globals print as *(short *)0x308e near-pointer dereferences instead of named globals | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | every function of an MS-DOS executable declares an unsigned short local commented // ds | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | the same DOS global gets no shared name across functions | [`mzdgroup`](#mzdgroup----on--off-default-on) |
@@ -2308,6 +2312,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Default on. Turn it off to print such loops as the binary schedules them: while( true ) with the exit test ahead of the latch statements.
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-testsink
 - **Example:** `option testsink off`
+
+### `testjoin` -- off | on, default `on`
+
+- **Symptoms:** if (c != ' ') goto label_X; in front of a do-while; loop entered past its first test through a goto; a while (a or b) loop printed as two nested do-whiles; the same test printed twice, once before the loop and once at its bottom.
+- **What it does:** Join two copies of a conditional test the compiler duplicated into one block, so a loop whose test gcc copied in front of it and to the bottom of its body (`while (*s == ' ' || *s == '\t') s++;` rotated) prints as one `while` instead of a loop entered through `goto`. `kuna_testjoin` runs next to `dedupitetail latch` on the p-code graph and uses its matcher: any two blocks that end in a conditional branch to the same two targets are paired op for op from the branch backwards, opposite branch senses included, and the longest identical run moves into a new block both copies fall into; values from before the run that differ between the copies meet in a new MULTIEQUAL. Unlike two latches of one loop, a copy may branch to itself. The join is exact: the run holds no call, store or user op, each run output is read only inside the run or by the targets' MULTIEQUALs on its own edge, and nothing runs between either copy's remaining statements and the joined test, so each path computes the same values in the same order. The goto check of `dedupitetail latch` covers these joins: a function whose joined test sits in a loop that prints a goto, or lost its loop, is decompiled again without the joins (functions of only test joins up to 200 ops, or 400 when the loop was lost), and the joined form is kept only when it prints fewer gotos. Unoptimized functions are left alone.
+- **When to flip:** Default on. Turn it off to print each copy of a duplicated test where the binary has it, for example a rotated loop entered through a goto past its first test.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-testjoin
+- **Example:** `option testjoin off`
 
 ## Analysis & loader passes
 

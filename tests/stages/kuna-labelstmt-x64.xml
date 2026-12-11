@@ -27,6 +27,7 @@
 <symbol space="ram" offset="0x1090" name="skip_blanks"/>
 </binaryimage>
 <script>
+  <com>option testjoin off</com>
   <com>parse line extern void last_case(uint4 selector, uint4 *out);</com>
   <com>parse line extern void skip_blanks(char **cpp);</com>
   <com>load function last_case</com>
