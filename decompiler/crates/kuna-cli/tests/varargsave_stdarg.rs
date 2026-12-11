@@ -50,7 +50,7 @@ fn an_aarch64_export_holding_a_function_named_va_start_folds_nothing() {
     assert!(!body.contains("va_start(*(va_list *)"), "{body}");
     assert!(body.contains("int va_start(int a0)"), "{body}");
     assert!(
-        body.contains("Did not fold the va_start register saves: the export holds a function named `va_start`"),
+        body.contains("Did not fold the va_start register saves: the program holds a function named `va_start`"),
         "{body}"
     );
 }

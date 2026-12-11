@@ -241,7 +241,7 @@ fn refusal(fd: &Funcdata) -> Option<String> {
         return Some("its prototype is locked without `...`".to_string());
     }
     if let Some(name) = &fd.get_arch().kuna_stdarg_clash {
-        return Some(format!("the export holds a function named `{name}`, which <stdarg.h> defines"));
+        return Some(format!("the program holds a function named `{name}`, which <stdarg.h> defines"));
     }
     let clash = |name: &str| STDARG_NAMES.contains(&name);
     if clash(fd.get_name()) {
