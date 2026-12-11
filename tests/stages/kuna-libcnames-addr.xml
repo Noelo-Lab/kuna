@@ -121,8 +121,8 @@ c3
 ^  
 ^  n = read\(a0,block,0x100\);$</stringmatch>
 <stringmatch name="libcnames-addr #12: and its number reaches the same buffer" min="1" max="1">^  n = read\(a0,chunk,0x100\);$</stringmatch>
-<stringmatch name="libcnames-addr #13: with the option off ReadFile's buffer and count are vNs" min="1" max="1">^    if \(\(ReadFile\(v1,v3,0x200,&amp;v2,NULL\)\) &amp;&amp; \(v2\)\) \{$</stringmatch>
-<stringmatch name="libcnames-addr #14: with it on they are Buffer and NumberOfBytesRead" min="1" max="1">^    if \(\(ReadFile\(hFile,Buffer,0x200,&amp;NumberOfBytesRead,NULL\)\) &amp;&amp; \(NumberOfBytesRead\)\) \{$</stringmatch>
+<stringmatch name="libcnames-addr #13: with the option off ReadFile's buffer and count are vNs" min="1" max="1">^    if \(ReadFile\(v1,v3,0x200,&amp;v2,NULL\)\) \{$</stringmatch>
+<stringmatch name="libcnames-addr #14: with it on they are Buffer and NumberOfBytesRead" min="1" max="1">^    if \(ReadFile\(hFile,Buffer,0x200,&amp;NumberOfBytesRead,NULL\)\) \{$</stringmatch>
 <stringmatch name="libcnames-addr #15: and WriteFile's count is NumberOfBytesWritten" min="1" max="1">^        WriteFile\(a1,Buffer,NumberOfBytesRead,&amp;NumberOfBytesWritten,NULL\);
 ^        v5 \+= NumberOfBytesWritten;$</stringmatch>
 <stringmatch name="libcnames-addr #16: the Windows buffer is declared Buffer" min="1" max="1">^  char Buffer \[512\]; // stack - 0x210$</stringmatch>

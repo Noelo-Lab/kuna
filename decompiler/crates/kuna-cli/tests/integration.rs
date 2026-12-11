@@ -386,6 +386,8 @@ mod chainassoc_round_trip;
 mod loopexitcond_round_trip;
 #[path = "looptestwrap_round_trip.rs"]
 mod looptestwrap_round_trip;
+#[path = "looptestsplit_round_trip.rs"]
+mod looptestsplit_round_trip;
 
 #[path = "dropjump_round_trip.rs"]
 mod dropjump_round_trip;
