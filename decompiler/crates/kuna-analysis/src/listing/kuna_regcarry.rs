@@ -61,9 +61,9 @@
 //!
 //!  * a copy of a carried value (`mv a1,a0`, which RISC-V spells `addi a1,a0,0`)
 //!    is the reference its source already was;
-//!  * bitwise composition (`movk`, `ori`, `movt`) and an add narrower than the
-//!    register it lands in (RV64's `addiw`, a `w` register) are how a program
-//!    builds a number;
+//!  * bitwise composition (`movk`, `ori`) — except a `movt` that completes a
+//!    `movw` (below) — and an add narrower than the register it lands in
+//!    (RV64's `addiw`, a `w` register) are how a program builds a number;
 //!  * a constant subtracted from a carried address biases it (Swift's string
 //!    object is its literal less 0x20, `sub x8,x8,#0x20`): the address it came
 //!    from stays the reference;
@@ -94,6 +94,21 @@
 //! their PC-relative operands (`lea rip`, `adrp`) into a plain constant, so the
 //! PC is not visible, and neither ISA builds an integer from an add of two
 //! immediates.
+//!
+//! # `movw`/`movt`
+//!
+//! 32-bit ARM (A32 and Thumb-2) spells a whole address as a pair: `movw r0,
+//! #0x698; movt r0,#0x1` leaves `r0 = 0x10698`, a string. The `movw` half is
+//! often below the floor, and the `movt` composes it bitwise, so neither of the
+//! rules above files it. A 4-byte instruction whose encoding is a `movw` under
+//! its own SLEIGH lift (A32 `COPY` of a 4-byte constant at a word-aligned PC,
+//! Thumb-2 `INT_ZEXT` of a 2-byte constant) leaves a low half, carried whatever
+//! its size. The `movt` that completes it (masking the half with `0xffff` and
+//! ORing a constant whose low 16 bits are clear within the same instruction)
+//! forms an address, a [`XrefKind::Data`] at the `movt`, when the whole value
+//! admits as any other does. Any other use of a half reads it as the constant
+//! it was before, and nothing below the floor. A `movw` not read from a
+//! little-endian image, or in an `ET_DYN` image, leaves no half.
 //!
 //! # Where a carried value holds
 //!
@@ -152,6 +167,7 @@ struct Held {
     /// The [`Found`] `Data` row that formed it, if one did.
     formed: Option<usize>,
     loaded: bool,
+    half: bool,
 }
 
 /// What one instruction hands its fall-through: the registers, and the
@@ -182,6 +198,8 @@ pub(super) struct Machine<'a> {
     /// AArch64's code, whose `adrp` forms a page the instruction completing
     /// it supersedes.
     code: Option<PoolImage<'a>>,
+    /// 32-bit little-endian ARM's code, whose `movw` leaves a low half.
+    halves: Option<PoolImage<'a>>,
 }
 
 impl<'a> Machine<'a> {
@@ -204,6 +222,9 @@ impl<'a> Machine<'a> {
                 && file.kind() == object::ObjectKind::Dynamic
                 && !matches!(file.architecture(), object::Architecture::X86_64 | object::Architecture::Aarch64)
         });
+        let halves = (!pc_only && !reg.is_big_endian() && view.is_little_endian())
+            .then(|| code(view, &[object::Architecture::Arm], ptr))
+            .flatten();
         Some(Machine {
             big_endian: reg.is_big_endian(),
             reg,
@@ -214,7 +235,8 @@ impl<'a> Machine<'a> {
             mapped,
             pool,
             ptr,
-            code: code(view),
+            code: code(view, &[object::Architecture::Aarch64, object::Architecture::Aarch64_Ilp32], ptr),
+            halves,
         })
     }
 
@@ -222,6 +244,43 @@ impl<'a> Machine<'a> {
     /// since `adr` to a page-aligned label lifts to the same `COPY`.
     fn is_adrp(&self, vma: u64) -> bool {
         self.code.as_ref().and_then(|c| c.bytes_at(vma, 4)).is_some_and(|b| b[3] & 0x9f == 0x90)
+    }
+
+    /// Is `op` of the 4-byte instruction at `vma` a `movw`'s write of its
+    /// 16-bit immediate to a whole register, the encoding there holding that
+    /// immediate? A32 lifts it as a copy of a 4-byte constant at a word-aligned
+    /// address, Thumb-2 as a zero extension of a 2-byte one.
+    fn is_movw(&self, vma: u64, fall: Option<u64>, op: &FullOp) -> bool {
+        let Some(halves) = &self.halves else { return false };
+        if fall != Some(vma.wrapping_add(4)) {
+            return false;
+        }
+        let (Some(out), Some(k)) = (op.out.as_ref(), op.ins.first()) else { return false };
+        let a32_lift = op.opcode == OpCode::CPUI_COPY && k.size == 4 && vma & 3 == 0;
+        let thumb_lift = op.opcode == OpCode::CPUI_INT_ZEXT && k.size == 2;
+        if (!a32_lift && !thumb_lift)
+            || out.size != ADDR_BYTES
+            || !is_constant(k)
+            || k.offset > 0xffff
+            || !self.is_register(out)
+        {
+            return false;
+        }
+        let Some(b) = halves.bytes_at(vma, 4) else { return false };
+        let w = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        if a32_lift {
+            w & 0x0ff0_0000 == 0x0300_0000
+                && w >> 28 != 0xf
+                && (w >> 12) & 0xf != 15
+                && ((w >> 4) & 0xf000) | (w & 0xfff) == k.offset as u32
+        } else {
+            let (h1, h2) = (w & 0xffff, w >> 16);
+            let imm = (h1 & 0xf) << 12 | ((h1 >> 10) & 1) << 11 | ((h2 >> 12) & 7) << 8 | (h2 & 0xff);
+            h1 & 0xfbf0 == 0xf240
+                && h2 & 0x8000 == 0
+                && !matches!((h2 >> 8) & 0xf, 13 | 15)
+                && imm == k.offset as u32
+        }
     }
 
     fn is_register(&self, vn: &VarnodeData) -> bool {
@@ -242,20 +301,42 @@ impl<'a> Machine<'a> {
     }
 }
 
-/// An AArch64 image's executable sections, which an `adrp` is read from.
-fn code<'a>(view: &'a dyn crate::kuna_imageview::ImageView) -> Option<PoolImage<'a>> {
-    use object::{Object, ObjectSection};
-    if !matches!(view.architecture(), object::Architecture::Aarch64 | object::Architecture::Aarch64_Ilp32) {
+/// The executable sections (or executable segments, when an object carries no
+/// section table) of an image of one of `archs`, which an `adrp` or a `movw` is
+/// read from.
+fn code<'a>(
+    view: &'a dyn crate::kuna_imageview::ImageView,
+    archs: &[object::Architecture],
+    ptr: u32,
+) -> Option<PoolImage<'a>> {
+    use object::{Object, ObjectSection, ObjectSegment, SegmentFlags};
+    if !archs.contains(&view.architecture()) {
         return None;
     }
     let ranges = match view.object() {
-        Some(file) => file
+        Some(file) if file.sections().next().is_some() => file
             .sections()
             .filter(crate::entry::is_executable)
             .filter_map(|sec| {
                 let data = sec.data().ok().filter(|d| !d.is_empty())?;
                 let lo = sec.address();
-                Some((lo, lo.saturating_add(sec.size().min(data.len() as u64)), data))
+                let hi = lo.saturating_add(sec.size().min(data.len() as u64));
+                (hi > lo).then_some((lo, hi, data))
+            })
+            .collect(),
+        Some(file) => file
+            .segments()
+            .filter(|seg| match seg.flags() {
+                SegmentFlags::Elf { p_flags } => p_flags & object::elf::PF_X != 0,
+                SegmentFlags::MachO { initprot, .. } => initprot & object::macho::VM_PROT_EXECUTE != 0,
+                SegmentFlags::Coff { characteristics } => characteristics & object::pe::IMAGE_SCN_MEM_EXECUTE != 0,
+                _ => false,
+            })
+            .filter_map(|seg| {
+                let data = seg.data().ok().filter(|d| !d.is_empty())?;
+                let lo = seg.address();
+                let hi = lo.saturating_add(seg.size().min(data.len() as u64));
+                (hi > lo).then_some((lo, hi, data))
             })
             .collect(),
         None => view
@@ -264,11 +345,13 @@ fn code<'a>(view: &'a dyn crate::kuna_imageview::ImageView) -> Option<PoolImage<
             .filter(|r| r.code)
             .filter_map(|r| {
                 let data = r.byte_slice();
-                (!data.is_empty()).then(|| (r.address, r.address.saturating_add(data.len() as u64), data))
+                let lo = r.address;
+                let hi = lo.saturating_add(data.len() as u64);
+                (hi > lo).then_some((lo, hi, data))
             })
             .collect(),
     };
-    PoolImage::from_ranges(ranges, 8, true)
+    PoolImage::from_ranges(ranges, ptr, view.is_little_endian())
 }
 
 /// The walk-wide record: what is in flight, every branch target, and the
@@ -348,12 +431,17 @@ struct Val {
     /// backwards (Swift's string object, `sub x8,x8,#0x20` before the `orr` of
     /// its discriminator), not one of its own.
     bias: bool,
+    /// A `movw`'s low half, which only a `movt` completes.
+    half: bool,
+    /// A half this instruction masked to its low 16 bits, as a `movt` does
+    /// before the OR that completes it.
+    masked: bool,
 }
 
 impl Val {
     /// The word a load read from the reference `at`.
     fn loaded(at: &Val) -> Val {
-        Val { composed: None, own: false, formed: None, base: None, loaded: true, ..*at }
+        Val { composed: None, own: false, formed: None, base: None, loaded: true, half: false, masked: false, ..*at }
     }
 }
 
@@ -420,10 +508,14 @@ fn folds(code: OpCode) -> bool {
 /// And it must give some register a value: the first register an evaluation can
 /// know is written by a modelled op from constants and temporaries alone. A
 /// register copied whole from a pointer-width direct memory operand (`mov
-/// rax,[rip+slot]`) holds that slot's word, which a later call may go through.
+/// rax,[rip+slot]`) holds that slot's word, which a later call may go through,
+/// and a 32-bit ARM `movw` leaves a low half for a `movt`.
 fn has_seed(m: &Machine, insn: &Insn) -> bool {
     if insn.calls {
         return false;
+    }
+    if m.halves.is_some() && insn.ops.iter().any(|op| m.is_movw(insn.vma, insn.fall, op)) {
+        return true;
     }
     let slot_load = |op: &FullOp| {
         op.opcode == OpCode::CPUI_COPY
@@ -492,6 +584,8 @@ fn constant(vma: u64, formed: &Formed, vn: &VarnodeData) -> Val {
         base: None,
         loaded: false,
         bias: false,
+        half: false,
+        masked: false,
     }
 }
 
@@ -533,12 +627,19 @@ impl Frame {
                     if (lo, hi) == (o, end) {
                         return Some(val);
                     }
-                    if val.loaded {
+                    if val.loaded || (val.half && !looks_like_address(val.v)) {
                         return None;
                     }
                     let shift = if m.big_endian { end - hi } else { lo - o };
                     let v = val.v.checked_shr((8 * shift) as u32).unwrap_or(0) & mask(vn.size);
-                    Some(Val { v, composed: None, addr: val.addr && shift == 0 && vn.size >= ADDR_BYTES, ..val })
+                    Some(Val {
+                        v,
+                        composed: None,
+                        addr: val.addr && shift == 0 && vn.size >= ADDR_BYTES,
+                        half: false,
+                        masked: false,
+                        ..val
+                    })
                 })
             }
             _ => None,
@@ -572,8 +673,19 @@ fn fold(op: &FullOp, a: Option<Val>, b: Option<Val>) -> Option<Val> {
         return (op.opcode == OpCode::CPUI_COPY).then_some(a);
     }
     let resized = out.size != op.ins.first()?.size;
+    let keep_half = op.opcode == OpCode::CPUI_COPY && !resized;
     let unary = |v: u64| {
-        Some(Val { v: v & mask(out.size), composed: if resized { None } else { a.composed }, own: false, ..a })
+        if a.half && !keep_half && !looks_like_address(a.v) {
+            return None;
+        }
+        Some(Val {
+            v: v & mask(out.size),
+            composed: if resized { None } else { a.composed },
+            own: false,
+            half: a.half && keep_half,
+            masked: a.masked && keep_half,
+            ..a
+        })
     };
     match op.opcode {
         OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_CAST => unary(a.v),
@@ -592,6 +704,9 @@ fn fold(op: &FullOp, a: Option<Val>, b: Option<Val>) -> Option<Val> {
         | OpCode::CPUI_INT_RIGHT
         | OpCode::CPUI_PIECE => {
             let b = b?;
+            if a.half || b.half {
+                return movt(op, out, a, b);
+            }
             let shift = |n: u64| u32::try_from(n).ok().filter(|&n| n < 64);
             let v = match op.opcode {
                 OpCode::CPUI_INT_ADD => a.v.wrapping_add(b.v),
@@ -623,10 +738,53 @@ fn fold(op: &FullOp, a: Option<Val>, b: Option<Val>) -> Option<Val> {
             };
             let (age, pc) = (a.age.max(b.age), a.pc || b.pc);
             let bias = op.opcode == OpCode::CPUI_INT_SUB && a.carried && !b.carried && !moved;
-            Some(Val { v, carried, composed, age, pc, addr, own: false, formed, base, loaded: false, bias })
+            Some(Val {
+                v,
+                carried,
+                composed,
+                age,
+                pc,
+                addr,
+                own: false,
+                formed,
+                base,
+                loaded: false,
+                bias,
+                half: false,
+                masked: false,
+            })
         }
         _ => None,
     }
+}
+
+/// What a binary `op` makes of a `movw` half: the `movt`'s mask keeps it, the
+/// `movt`'s OR of the high half completes the masked half, and anything else
+/// reads it as the constant it was, which below the floor is nothing.
+fn movt(op: &FullOp, out: &VarnodeData, a: Val, b: Val) -> Option<Val> {
+    let (h, k) = if a.half { (a, b) } else { (b, a) };
+    let fixed = !k.carried && !k.half;
+    if op.opcode == OpCode::CPUI_INT_AND && fixed && k.v == 0xffff && out.size == ADDR_BYTES {
+        return Some(Val { masked: true, ..h });
+    }
+    if op.opcode == OpCode::CPUI_INT_OR && h.masked && fixed && k.v & 0xffff == 0 && out.size == ADDR_BYTES {
+        let v = (k.v | h.v) & mask(out.size);
+        return Some(Val {
+            v,
+            composed: Some(out.size),
+            own: false,
+            formed: None,
+            base: None,
+            half: false,
+            masked: false,
+            ..h
+        });
+    }
+    if (a.half && !looks_like_address(a.v)) || (b.half && !looks_like_address(b.v)) {
+        return None;
+    }
+    let plain = |x: Val| Val { half: false, masked: false, ..x };
+    fold(op, Some(plain(a)), Some(plain(b)))
 }
 
 /// A reference one instruction produces, before it joins [`Tracker::found`].
@@ -693,6 +851,8 @@ impl Tracker {
                 base: None,
                 loaded: h.loaded,
                 bias: false,
+                half: h.half,
+                masked: false,
             };
             (h.off, h.size, val)
         }));
@@ -764,6 +924,7 @@ impl Tracker {
                         Some(Val::loaded(&Val { v, pc: false, addr: false, ..constant(vma, &formed, &op.ins[0]) }))
                     });
                     if let Some(v) = val.as_mut() {
+                        v.half |= !v.carried && m.is_movw(vma, fall, op);
                         if op.opcode == OpCode::CPUI_INT_ADD {
                             pin(found, v);
                         }
@@ -814,12 +975,22 @@ impl Tracker {
         let mut held: SmallVec<[Held; MAX_TRACKED]> = SmallVec::new();
         for &(off, size, v) in &frame.regs {
             let keep = usize::from(v.age) < MAX_HOPS
-                && (v.addr || looks_like_address(v.v))
+                && (v.addr || v.half || looks_like_address(v.v))
                 && (v.carried || v.pc || !m.pc_only)
                 && !(conditional && frame.written.iter().any(|&w| overlaps(w, (off, size))));
             if keep {
                 let age = if v.carried { v.age } else { 0 };
-                held.push(Held { off, size, v: v.v, age, pc: v.pc, addr: v.addr, formed: v.formed, loaded: v.loaded });
+                held.push(Held {
+                    off,
+                    size,
+                    v: v.v,
+                    age,
+                    pc: v.pc,
+                    addr: v.addr,
+                    formed: v.formed,
+                    loaded: v.loaded,
+                    half: v.half,
+                });
             }
         }
         if held.is_empty() {
@@ -911,6 +1082,7 @@ mod tests {
                 pool: None,
                 ptr: 8,
                 code: None,
+                halves: None,
             }
         }
         fn k(&self, v: u64) -> VarnodeData {
@@ -1295,5 +1467,229 @@ mod tests {
         ];
         let got = walk(&m, &[isa.set(0, 0x21000), cinc], &[]);
         assert!(got.is_empty(), "`cinc x0,x0,eq` leaves x0 or x0 + 1: {got:?}");
+    }
+
+    /// `rN`, a 32-bit ARM register.
+    fn r(isa: &Isa, n: u64) -> VarnodeData {
+        vn(&isa.r, n * 8, 4)
+    }
+
+    /// `movw rD,#imm` as A32 (`rD = imm`) or Thumb-2 (`rD = zext(imm:2)`) lifts it.
+    fn movw(isa: &Isa, d: u64, imm: u64, thumb: bool) -> Vec<FullOp> {
+        if thumb {
+            vec![op(OpCode::CPUI_INT_ZEXT, Some(r(isa, d)), vec![vn(&isa.c, imm, 2)])]
+        } else {
+            vec![op(OpCode::CPUI_COPY, Some(r(isa, d)), vec![vn(&isa.c, imm, 4)])]
+        }
+    }
+
+    /// `movt rD,#imm`: `rD = (imm << 16) | (rD & 0xffff)`.
+    fn movt(isa: &Isa, d: u64, imm: u64) -> Vec<FullOp> {
+        let (hi, lo) = (vn(&isa.u, 0x100, 4), vn(&isa.u, 0x108, 4));
+        vec![
+            op(OpCode::CPUI_INT_LEFT, Some(hi.clone()), vec![vn(&isa.c, imm, 4), vn(&isa.c, 16, 4)]),
+            op(OpCode::CPUI_INT_AND, Some(lo.clone()), vec![r(isa, d), vn(&isa.c, 0xffff, 4)]),
+            op(OpCode::CPUI_INT_OR, Some(r(isa, d)), vec![hi, lo]),
+        ]
+    }
+
+    /// `movw r0,#0x698` and `movt r0,#0x1` in A32, then `movw r0,#0x64c` in
+    /// Thumb-2, then `movw r0,#0x2000` and `movw r1,#0x10` in A32, from
+    /// 0x20000; the rest is padding.
+    const PAIRS: [u8; 24] = [
+        0x98, 0x06, 0x00, 0xe3,
+        0x01, 0x00, 0x40, 0xe3,
+        0x40, 0xf2, 0x4c, 0x60,
+        0x00, 0x00, 0x02, 0xe3,
+        0x10, 0x10, 0x00, 0xe3,
+        0, 0, 0, 0,
+    ];
+
+    fn arm(isa: &Isa) -> Machine<'static> {
+        let img = PoolImage::from_ranges(vec![(0x20000, 0x20018, &PAIRS[..])], 4, true).unwrap();
+        Machine { halves: Some(img), ptr: 4, ..isa.machine(false) }
+    }
+
+    /// The string `movw r0,#0x698; movt r0,#0x1` names is 0x10698, filed at the
+    /// `movt`, though its `movw` half is below the floor; Thumb-2's encoding of
+    /// the `movw` reads the same.
+    #[test]
+    fn a_movt_completing_a_movw_forms_the_address() {
+        let isa = Isa::new();
+        let m = arm(&isa);
+        let got = walk(&m, &[movw(&isa, 0, 0x698, false), movt(&isa, 0, 1)], &[]);
+        assert_eq!(got, vec![(0x20004, 0x10698, XrefKind::Data)]);
+        let mut t = Tracker::default();
+        for (vma, ops) in [(0x20008, movw(&isa, 0, 0x64c, true)), (0x2000c, movt(&isa, 0, 1))] {
+            let formed = Formed::default();
+            t.step(&m, Insn { vma, ops: &ops, fall: Some(vma + 4), branches: &[], calls: false, formed });
+        }
+        assert_eq!(t.finish(&BTreeSet::new()), vec![(0x2000c, 0x1064c, XrefKind::Data)]);
+    }
+
+    #[test]
+    fn a_half_is_only_a_movws_and_only_a_movt_completes_it() {
+        let isa = Isa::new();
+        let m = arm(&isa);
+        let unread = Machine { halves: None, ..arm(&isa) };
+        let got = walk(&unread, &[movw(&isa, 0, 0x698, false), movt(&isa, 0, 1)], &[]);
+        assert!(got.is_empty(), "no code image, no movw: {got:?}");
+        let mov = walk(&m, &[isa.set(9, 0), movw(&isa, 0, 0x698, false), movt(&isa, 0, 1)], &[]);
+        assert!(mov.is_empty(), "the word at 0x20004 is a movt, not a movw: {mov:?}");
+        let unmapped = walk(&m, &[movw(&isa, 0, 0x698, false), movt(&isa, 0, 7)], &[]);
+        assert!(unmapped.is_empty(), "0x70698 is not mapped: {unmapped:?}");
+        let add = vec![op(OpCode::CPUI_INT_ADD, Some(r(&isa, 0)), vec![r(&isa, 0), vn(&isa.c, 0x10000, 4)])];
+        let added = walk(&m, &[movw(&isa, 0, 0x698, false), add], &[]);
+        assert!(added.is_empty(), "an add to a half below the floor builds a number: {added:?}");
+        let joined = walk(&m, &[movw(&isa, 0, 0x698, false), movt(&isa, 0, 1)], &[0x20004]);
+        assert!(joined.is_empty(), "the movt is a branch target: {joined:?}");
+    }
+
+    /// Only a half masked to 16 bits in the same instruction completes:
+    /// `movw; orr` and `movw; and #0xffff; orr` build numbers.
+    #[test]
+    fn an_orr_without_an_in_instruction_mask_builds_a_number() {
+        let isa = Isa::new();
+        let m = arm(&isa);
+        let and = vec![op(OpCode::CPUI_INT_AND, Some(r(&isa, 0)), vec![r(&isa, 0), vn(&isa.c, 0xffff, 4)])];
+        let orr = vec![op(OpCode::CPUI_INT_OR, Some(r(&isa, 0)), vec![r(&isa, 0), vn(&isa.c, 0x10000, 4)])];
+        let got = walk(&m, &[movw(&isa, 0, 0x698, false), orr.clone()], &[]);
+        assert!(got.is_empty(), "the orr did not mask the half: {got:?}");
+        let split = walk(&m, &[movw(&isa, 0, 0x698, false), and, orr], &[]);
+        assert!(split.is_empty(), "mask and orr in separate instructions are not a movt: {split:?}");
+    }
+
+    /// A32 lifts its `movw` as a copy of a 4-byte constant at a 4-byte
+    /// instruction and Thumb-2 as a zero extension of a 2-byte one; a 2-byte
+    /// Thumb-16 `movs` whose trailing bytes alias A32 `movw` leaves no half.
+    #[test]
+    fn a_movw_is_its_encodings_own_lift() {
+        let isa = Isa::new();
+        let m = arm(&isa);
+        let pair = |vma: u64, fall_step: u64, imm, thumb| {
+            let mut t = Tracker::default();
+            let first = movw(&isa, 0, imm, thumb);
+            let second = movt(&isa, 0, 1);
+            t.step(
+                &m,
+                Insn { vma, ops: &first, fall: Some(vma + fall_step), branches: &[], calls: false, formed: Formed::default() },
+            );
+            let next = vma + fall_step;
+            t.step(
+                &m,
+                Insn { vma: next, ops: &second, fall: Some(next + 4), branches: &[], calls: false, formed: Formed::default() },
+            );
+            t.finish(&BTreeSet::new())
+        };
+        assert_eq!(pair(0x20000, 4, 0x698, false), vec![(0x20004, 0x10698, XrefKind::Data)]);
+        assert!(pair(0x20000, 4, 0x698, true).is_empty(), "A32 bytes under a Thumb-2 lift");
+        assert!(pair(0x20000, 2, 0x698, false).is_empty(), "2-byte Thumb-16 instruction is not a movw");
+        assert_eq!(pair(0x20008, 4, 0x64c, true), vec![(0x2000c, 0x1064c, XrefKind::Data)]);
+        assert!(pair(0x20008, 4, 0x64c, false).is_empty(), "Thumb-2 bytes under an A32 lift");
+    }
+
+    /// A half below the floor never leaks through a truncation or into a
+    /// binary op with a second carried value; a whole-register copy preserves it.
+    #[test]
+    fn a_half_survives_copy_but_not_narrowing_or_mixing_below_floor() {
+        let isa = Isa::new();
+        let m = arm(&isa);
+        let mv = vec![op(OpCode::CPUI_COPY, Some(r(&isa, 1)), vec![r(&isa, 0)])];
+        let copied = walk(&m, &[movw(&isa, 0, 0x698, false), mv, movt(&isa, 1, 1)], &[]);
+        assert_eq!(copied, vec![(0x20008, 0x10698, XrefKind::Data)]);
+
+        let uxtb = vec![
+            op(OpCode::CPUI_SUBPIECE, Some(vn(&isa.u, 0x100, 1)), vec![r(&isa, 0), vn(&isa.c, 0, 4)]),
+            op(OpCode::CPUI_INT_ZEXT, Some(r(&isa, 0)), vec![vn(&isa.u, 0x100, 1)]),
+        ];
+        let narrowed = walk(&m, &[movw(&isa, 0, 0x698, false), uxtb, movt(&isa, 0, 1)], &[]);
+        assert!(narrowed.is_empty(), "uxtb narrows the half away: {narrowed:?}");
+
+        let mut t = Tracker::default();
+        let a = movw(&isa, 0, 0x2000, false);
+        let b = movw(&isa, 1, 0x10, false);
+        let add = vec![op(OpCode::CPUI_INT_ADD, Some(r(&isa, 0)), vec![r(&isa, 0), r(&isa, 1)])];
+        for (vma, ops) in [(0x2000c, &a), (0x20010, &b), (0x20014, &add)] {
+            t.step(&m, Insn { vma, ops, fall: Some(vma + 4), branches: &[], calls: false, formed: Formed::default() });
+        }
+        let mixed = t.finish(&BTreeSet::new());
+        assert!(mixed.is_empty(), "a half below the floor must not feed add: {mixed:?}");
+    }
+
+    /// A completed pair is a carried address like any other: a load through it
+    /// is a read.
+    #[test]
+    fn a_load_through_a_completed_pair_is_a_read() {
+        let isa = Isa::new();
+        let m = arm(&isa);
+        let ldr = vec![op(OpCode::CPUI_LOAD, Some(r(&isa, 1)), vec![isa.k(2), r(&isa, 0)])];
+        let got = walk(&m, &[movw(&isa, 0, 0x698, false), movt(&isa, 0, 1), ldr], &[]);
+        assert_eq!(got, vec![(0x20004, 0x10698, XrefKind::Data), (0x20008, 0x10698, XrefKind::Read)]);
+    }
+
+    /// Boundary immediates (`#0`, `#0xffff` in `MASK_VALUES`), interleaved pairs,
+    /// `Rd == 15` (`adr.w` aliasing), and `movw` across a call in a preserved vs
+    /// caller-saved register.
+    #[test]
+    fn movw_boundary_interleaved_call_and_rd15_cases() {
+        let isa = Isa::new();
+        let bytes: [u8; 32] = [
+            0x00, 0x00, 0x00, 0xe3,
+            0xff, 0x0f, 0x0f, 0xe3,
+            0x0f, 0xf2, 0x0f, 0x03,
+            0x40, 0xf2, 0x98, 0x6d,
+            0x98, 0x06, 0x00, 0xe3,
+            0x4c, 0x16, 0x00, 0xe3,
+            0x98, 0x46, 0x00, 0xe3,
+            0, 0, 0, 0,
+        ];
+        let preserved = [(4 * 8, 4 * 8 + 4)];
+        let img = PoolImage::from_ranges(vec![(0x20000, 0x20020, &bytes[..])], 4, true).unwrap();
+        let m = Machine { halves: Some(img), ptr: 4, preserved: &preserved, ..isa.machine(false) };
+
+        let step_pair = |vma: u64, d: u64, lo: u64, hi: u64, thumb: bool| {
+            let mut t = Tracker::default();
+            let first = movw(&isa, d, lo, thumb);
+            let second = movt(&isa, d, hi);
+            t.step(&m, Insn { vma, ops: &first, fall: Some(vma + 4), branches: &[], calls: false, formed: Formed::default() });
+            t.step(&m, Insn { vma: vma + 4, ops: &second, fall: Some(vma + 8), branches: &[], calls: false, formed: Formed::default() });
+            t.finish(&BTreeSet::new())
+        };
+        assert_eq!(step_pair(0x20000, 0, 0, 2, false), vec![(0x20004, 0x20000, XrefKind::Data)]);
+        assert_eq!(step_pair(0x20004, 0, 0xffff, 1, false), vec![(0x20008, 0x1ffff, XrefKind::Data)]);
+        assert!(step_pair(0x20008, 3, 0xf20f, 1, false).is_empty(), "Thumb-2 adr.w with Rd=15 bits is not A32 movw");
+        assert!(step_pair(0x2000c, 13, 0x698, 1, true).is_empty(), "Thumb-2 movw with Rd=sp is unpredictable");
+
+        let mut t = Tracker::default();
+        let ops0 = movw(&isa, 0, 0x698, false);
+        let ops1 = movw(&isa, 1, 0x64c, false);
+        let ops2 = movt(&isa, 0, 1);
+        let ops3 = movt(&isa, 1, 1);
+        for (vma, ops) in [(0x20010, &ops0), (0x20014, &ops1), (0x20018, &ops2), (0x2001c, &ops3)] {
+            t.step(&m, Insn { vma, ops, fall: Some(vma + 4), branches: &[], calls: false, formed: Formed::default() });
+        }
+        t.enter(0x20014);
+        assert_eq!(
+            t.finish(&BTreeSet::new()),
+            vec![(0x2001c, 0x1064c, XrefKind::Data)],
+            "join at 0x20014 drops r0's pair while keeping r1's"
+        );
+
+        let call = vec![op(OpCode::CPUI_CALL, None, vec![vn(&isa.c, 0x30000, 4)])];
+        let mut t = Tracker::default();
+        let w4 = movw(&isa, 4, 0x698, false);
+        let t4 = movt(&isa, 4, 1);
+        t.step(&m, Insn { vma: 0x20018, ops: &w4, fall: Some(0x2001c), branches: &[], calls: false, formed: Formed::default() });
+        t.step(&m, Insn { vma: 0x2001c, ops: &call, fall: Some(0x20020), branches: &[], calls: true, formed: Formed::default() });
+        t.step(&m, Insn { vma: 0x20020, ops: &t4, fall: Some(0x20024), branches: &[], calls: false, formed: Formed::default() });
+        assert_eq!(t.finish(&BTreeSet::new()), vec![(0x20020, 0x10698, XrefKind::Data)]);
+
+        let mut t = Tracker::default();
+        let w0 = movw(&isa, 0, 0x698, false);
+        let t0 = movt(&isa, 0, 1);
+        t.step(&m, Insn { vma: 0x20010, ops: &w0, fall: Some(0x20014), branches: &[], calls: false, formed: Formed::default() });
+        t.step(&m, Insn { vma: 0x20014, ops: &call, fall: Some(0x20018), branches: &[], calls: true, formed: Formed::default() });
+        t.step(&m, Insn { vma: 0x20018, ops: &t0, fall: Some(0x2001c), branches: &[], calls: false, formed: Formed::default() });
+        assert!(t.finish(&BTreeSet::new()).is_empty(), "caller-saved r0 does not survive a call");
     }
 }

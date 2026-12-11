@@ -1731,15 +1731,16 @@ section,
 (register_locals)`: the declarations the printer emitted for the function
 (`printc.rs (DeclaredLocal)`), in declaration order, minus every declaration whose
 printed name a parameter or frame row already carries and every one that is
-stack storage. That is a HighVariable bound to a stack Symbol, with stack
-storage only, with only the address constants of a frame object, or with a
-stack instance inside a reported frame row; and a declaration whose storage
+stack storage. That is a HighVariable bound to a stack Symbol, with only the
+address constants of a frame object, or with a stack instance inside a
+reported frame row; and a declaration whose storage
 comment lists only stack homes (`kuna_varsources.rs (high_homes)`, over the
 declared high and every high declared through it), such as a temporary the
 printer declares as the copy of a frame slot (`unsigned long *v3; // stack -
 0x18` beside the frame row `local_18`). A declaration whose storage merges a
 register with a stack piece no frame row covers (a callee-saved spill, the
-return-address slot) is reported here rather than nowhere, while one whose
+return-address slot, the slot `_start` pops `argc` from into `rsi`) is
+reported here rather than nowhere, while one whose
 storage is only stack slots no frame row reports stays unreported rather than
 being called a register, so `register` never labels stack storage. Each row has
 `kind: "register"`, a null `stack_offset` and `arg_index`, the printed name, so

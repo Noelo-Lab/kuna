@@ -545,6 +545,10 @@ kuna_options! { self, p1;
         region_edge_order,
         "Region structurer H2 post-dominator + dominance-tiered edge-virtualization ordering"
     ),
+    "regionfalseclause" => on_off!(
+        region_false_clause,
+        "Region structurer false-clause if-then arm (Ghidra ruleBlockIf i==0, negateCondition)"
+    ),
     "outline" => {
         let (val, msg) =
             crate::p8_structure::kuna_outline::OptionOutline.apply(p1)?;
