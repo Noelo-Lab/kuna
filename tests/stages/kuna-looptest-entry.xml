@@ -140,7 +140,7 @@ e39090c9c3662e0f1f8400000000009031c0c366662e0f1f8400000000006690c366662e0f1f8400
 <stringmatch name="LOOPTEST-ENTRY #2: spin is a do-while under binary" min="1" max="1">^  \} while \(poll_busy\(\)\);$</stringmatch>
 <stringmatch name="LOOPTEST-ENTRY #3: skip_spaces reads a body value and stays a do-while" min="2" max="2">^  \} while \(v1 == ' '\);$</stringmatch>
 <stringmatch name="LOOPTEST-ENTRY #4: each_index tests its frame counter at the top" min="1" max="1">^  while \(v1 &lt; n\) \{$</stringmatch>
-<stringmatch name="LOOPTEST-ENTRY #5: each_index keeps its n &lt;= 0 guard only under binary" min="1" max="1">^  if \(n &lt;= 0\)$</stringmatch>
+<stringmatch name="LOOPTEST-ENTRY #5: each_index keeps its guard on n only under binary" min="1" max="1">^  if \((n &lt;= 0\)|1 &lt;= n\) \{)$</stringmatch>
 <stringmatch name="LOOPTEST-ENTRY #6: ten_o0's unoptimized frame counter stays at the bottom" min="2" max="2">^  \} while \(v1 &lt;= 9\);$</stringmatch>
 <stringmatch name="LOOPTEST-ENTRY #7: free_args tests a-&gt;num at the top" min="1" max="1">^      while \(v1 &lt; a-&gt;num\) \{$</stringmatch>
 <stringmatch name="LOOPTEST-ENTRY #8: reset_free tests a-&gt;num at the top" min="1" max="1">^  while \(v1 &lt; a-&gt;num\) \{$</stringmatch>

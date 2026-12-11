@@ -2466,8 +2466,15 @@ mod tests {
         // and kuna-loopcontinue-head / -O0 continues into a while test stay apart with loopcontinue auto
         // and kuna-valuechain / a size or count in && / || keeps its zero comparison (truthycond valuechain)
         // and kuna-loopexittail / the exit tests that end an unoptimized do loop print as its condition (option loopexitcond tail)
+        // and kuna-looptest-wrapend / a wrapped end index &p[(ulong)(n - 1) + 1] lets the loop guard go
+        // and kuna-looptest-locator / a __ctype_b_loc() call before a loop lets the loop guard go
+        // and kuna-latchthread / a latch test the compiler jumped past is put back
+        // and kuna-boolrettree-thumb / an optimized tail of guards returning 0/1 returns one && expression
+        // and kuna-tailform-claimed / a tail holding a dropped loop guard is rewritten like any other
+        // and kuna-looptest-split / a loop guard folded into a short-circuit condition drops
+        // and kuna-exitjoin / a loop's exits keep one return block, so the loop prints its test
         // and kuna-iteexpr-samevar / computed-arm if/else assigning one variable in two registers prints as ?:
-        assert_eq!(count, 1098, "corpus file count drifted");
+        assert_eq!(count, 1105, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

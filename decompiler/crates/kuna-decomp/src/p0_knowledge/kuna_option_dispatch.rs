@@ -588,10 +588,11 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "dedupitetail" => {
-        let (val, latch, msg) =
+        let (val, latch, thread, msg) =
             crate::p8_structure::kuna_dedupitetail::OptionDedupIteTail.apply(p1)?;
         self.dedup_ite_tail = val;
         self.latch_join = latch;
+        self.latch_thread = thread;
         Ok(msg)
     },
     "iteregion" => {
@@ -626,6 +627,11 @@ kuna_options! { self, p1;
     "guardfold" => {
         let (val, msg) = crate::p8_structure::kuna_retshape::OptionGuardFold.apply(p1)?;
         self.ret_shape.guard_fold = val;
+        Ok(msg)
+    },
+    "exitjoin" => {
+        let (val, msg) = crate::p8_structure::kuna_exitjoin::OptionExitJoin.apply(p1)?;
+        self.exit_join = val;
         Ok(msg)
     },
     "rettriangle" => {
@@ -796,9 +802,10 @@ kuna_options! { self, p1;
     "cortexmpriv" => on_off!(cortexmpriv, "Cortex-M privileged-mode guard folding"),
     "bytestorewidth" => on_off!(byte_store_width, "Byte-array constant store width"),
     "boolbranch" => {
-        let (keep, ret, msg) = crate::kuna_boolbranch::parse_bool_branch(p1)?;
+        let (keep, ret, tree, msg) = crate::kuna_boolbranch::parse_bool_branch(p1)?;
         self.bool_branch_keep = keep;
         self.bool_ret = ret;
+        self.bool_ret_tree = tree;
         Ok(msg)
     },
     "selectarith" => {

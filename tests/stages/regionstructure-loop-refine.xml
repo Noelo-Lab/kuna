@@ -63,6 +63,8 @@ b900000000eb05b9ffffffff89c8c3
 <symbol space="ram" offset="0x401000" name="mexit"/>
 </binaryimage>
 <script>
+  <!-- kuna: looptest drops the n > 0 guard of the wrapped-end loop; this test pins the do-while -->
+  <com>option looptest binary</com>
   <com>option regionstructure on</com>
   <com>option regionlooprefine off</com>
   <com>lo fu mexit</com>

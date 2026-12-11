@@ -1391,7 +1391,7 @@ which starts at the same leaf, so the goto keeps its label and lands on the
 same statement. A dropped copy hands over to the copy that was kept. Before
 this, the goto kept the freed node's id and printing its label panicked.
 
-**Loop latches (`dedupitetail latch`, the default).** An optimizing compiler
+**Loop latches (`dedupitetail latch`, and the default `thread`).** An optimizing compiler
 copies a loop's latch, the step and the test that jumps back, into each path
 through the body that reaches it (tail duplication, jump threading through the
 latch, rotation of a loop whose body ends in an `if`). The loop header then has
@@ -1456,6 +1456,78 @@ print-time census in `p2_lift/kuna_loweredswitchkeep.rs (printed_gotos)`). The
 second decompile costs as much as the first; on the decbench O2 corpus the
 unjoined result printed fewer gotos in 32 of 479 such functions, all under 500
 ops, so larger functions keep the joined result unchecked.
+
+**Threaded latch tests (`dedupitetail thread`, the default).** Jump threading
+leaves a loop with one latch that tests and one that does not: in
+`while (n) { p = scan(p); if (p == lim) { if (!refill()) break; } else { n--; p++; } }`
+the refill path leaves `n` alone, so gcc sends it straight back to the body and
+copies the `n != 0` test only onto the counting path; in
+`do { if (*s == '&') k++; } while (*s++);` the counting path knows `*s != 0`.
+The header then has two back edges that the join above cannot pair, and the
+structurer prints a loop inside a loop. When `ActionLatchJoin` finds no pair,
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_latchthread.rs
+(thread_plan)` puts the test back. *Pattern:* a header with exactly two
+reducible latches, `A` ending in a conditional branch to the header and an exit
+`X` that is neither latch, and `B` with one edge to the header and at most two
+out edges, not ending in an indirect branch or a return. The ops of `A` that
+compute only its branch condition (every reader is the branch or another such
+op, at most 8, pure arithmetic: no load, call, store, user op or MULTIEQUAL) are
+the test; their other inputs are its leaves. A leaf `A` passes to a header
+MULTIEQUAL maps to the value `B` passes to the same MULTIEQUAL; a leaf that
+dominates `B` maps to itself; anything else refuses. *Proof:* the copy is
+inserted only when it takes the back edge every time it runs, by one of two
+arguments over SSA values (`kuna_latchthread.rs (implied)` compares and folds
+the expressions; a value outside SSA form equals nothing).
+(1) A fact on every path to `B`: a block on `B`'s dominator chain below the
+header entered by the one edge of a two-way branch, or `B`'s own branch, tests
+the same comparison, its complement, or binds a value to a constant that folds
+the test. A dominating edge's condition holds at `B` because the values it reads
+cannot be redefined between that edge and `B` without passing it again.
+(2) The loop invariant: every leaf is a header MULTIEQUAL `B` passes back
+unchanged (looking through the INDIRECT of a call only for storage the call's
+prototype leaves unaffected) or a value from outside the loop, and every entry
+edge into the header proves the test on the entry values (its own edge, facts on
+its dominator chain, or folding). The test then holds on every arrival at the
+header: on entry by the proof, from `A` because `A` exits otherwise, from `B` by
+induction since `B` changed none of its inputs; so it holds at the end of `B`.
+A `B` whose own branch is the same test (or its complement) is a second copy of
+the latch that the join refused, not a path that skipped the test, and is left
+alone. *Transform:* a new block `T` on the edge `B -> header` holds the cloned
+test with `A`'s targets (`kuna_latchthread.rs (execute)`); header MULTIEQUALs
+take `B`'s value through `T`, exit MULTIEQUALs take from `T` the value `A`
+passes, mapped the same way. `A` and `T` are then two copies of one latch and
+are joined as above; `T` is removed (`Funcdata::remove_do_nothing_block`).
+Since `T`'s exit edge is never taken, a read of a value `A` passes into the
+joined block, in code after the exit that only the joined block reaches, reads
+that value's MULTIEQUAL in the joined block instead (`kuna_latchthread.rs
+(reroute_exit_uses)`), so the loop variable does not live past the loop beside
+its copy.
+
+The second form, `kuna_latchthread.rs (rejoin_head)`, undoes a copy of the head
+test: a header `H` holding only MULTIEQUALs and a pure test to `S` or `E`, and a
+block `L` in the loop that ends in the same test on the values it carries and
+branches to `S` and `E` itself. `L` is sent to `H` instead; each header
+MULTIEQUAL takes the value `L` passed to the corresponding MULTIEQUAL of `S` or
+`E`, or its own value when nothing past `H` reads it. `H` evaluates nothing but
+its test, which agrees with `L`'s on those values (each implies the other), and
+`S` and `E` receive the same values, so every path computes the same.
+
+In a function where a test was put back, the optimized-code rule of
+`p8_structure/kuna_loopcond.rs (Rule::Threaded)` takes a head test as the loop
+condition when another latch does not test: once the guard in front of the loop
+merges with the joined test the head tests, and a `do` loop on the remaining
+conditional latch cannot express the unconditional one. A function of at most
+`kuna_latchthread.rs (MAX_RECHECK_OPS)` = 1000 ops where a test was put back is
+decompiled again from the start without it (`infra/decompile_drive.rs`, before
+the goto check above); the threaded result is kept only when it prints fewer
+loops and no more gotos (`kuna_latchthread.rs (keep_threaded)`). On the decbench
+corpus (770 binaries) `thread` over `latch` makes one more function structurally
+exact and none fewer, and moves 54 functions closer to the source and 44 further
+(summed GED -62). The graph cannot tell a threaded test from an inner loop that
+shares its outer loop's head and leaves the outer test's inputs alone
+(`while (n--) { while (p > low && isspace(*p)) p--; ... }`); that loop is folded
+the same way, which is exact but prints one loop where the source has two.
+`option dedupitetail latch` keeps the join without putting tests back.
 
 `option dedupitetail on` keeps only the if/else hoisting above and prints the
 copies as before; `off` turns both off.
@@ -2119,9 +2191,34 @@ from each high's declaration (the `signedness` rounding included) or, for an
 expression, its own type; a constant bound must lie in `[0, 2^31)`. The
 printer then spells that one comparison op with the ordering token (`<`, `>`,
 or `>=`/`<=` for an `==` exit test, which its negation turns into the loop
-test) while it prints the top test. `wrapend`-style bounds such as
-`a + (n - 1) + 1` in 32 bits are far past `a` at `n == 0`, so their entry test
-is not the guard's and the loop stays a do-while.
+test) while it prints the top test. The bound may also be `&x_entry[m * c]` over `e`-byte elements with
+`c * e` a multiple of `s`, or `&x_entry[m]` with `e` a multiple of `s` (C
+pointer arithmetic again), and in the entry test a signed `0 < c * m` with
+`c >= 1` and `m` extended from a narrower value is `0 < m` (the product cannot
+wrap), while a zero-extended value against a constant it fits orders as
+unsigned at its own width (`0 < (ulong)n` is `n != 0`): `if (n > 0) { end =
+&p[n * 3L]; do … p += 3; while (p != end); }` prints `while (p < end)`.
+
+*A wrapped end index.* gcc computes the end of a counted pointer walk as
+`&p[(ulong)(n - 1) + 1]`: the count less one, widened, plus one. That index
+is the count only when `n` is positive, so the plain entry test (`0 < (ulong)(n
+- 1) + 1`, true for every `n`) never equals the guard. When the index is the
+PTRADD index of the printed bound and every op from the PTRADD down to `n`
+(the add, the zero extension, casts, the subtract) is implied, the plan reads
+the index as `n` extended the way its printed type extends it (zero extension
+for an unsigned `n`, sign extension for a signed one) and builds the entry test
+from that. Only when that entry test equals the guard (`n != 0` for an unsigned
+`n`, `n > 0` for a signed one), so the guard is dropped, does the index print
+as `n` (`while (p < &a[n])`); a wrapped end never turns a loop on a dominating
+condition alone. The two indices agree whenever the guard holds: for `n >= 1`
+(signed) or `n != 0` (unsigned) `n - 1` does not wrap at its width and the
+widened `n - 1 + 1` is `n`. Where it fails the guard is dropped only if, as
+for any dropped guard, the top test fails at once (`&a[n] <= a`), the skip
+path's own result. The bound may also be a variable set once outside the loop
+(`end = &a[(ulong)(n - 1) + 1]`) whose only read is the latch compare; the
+index then prints as `n` in that statement (`end = &a[n]`). Its value differs
+only when the guard fails, and then the guarded loop never reads it, while
+with the guard dropped the top test reads `&a[n]` and fails at once as before.
 
 *The guard.* Walking back from the header's entry edge over straight-line
 blocks reaches the guard, a block ending in a `CBRANCH` with one edge toward
@@ -2129,7 +2226,13 @@ the loop. When its condition (with the edge's polarity) equals the entry test,
 the guard is left out if dropping it keeps the program: its printed condition
 calls nothing, and the blocks between it and the loop (`pre`) hold no call,
 STORE or LOAD (a LOAD the guard protects must not run when the loop is
-skipped). Without the guard, the skip path runs `pre`, the top test (false,
+skipped). The one call allowed is a direct call to a C library locator,
+`__ctype_b_loc`, `__ctype_tolower_loc`, `__ctype_toupper_loc` or
+`__errno_location` (`kuna_looptest.rs (LOCATORS)`), with a LOAD through the
+address it returns: each returns the same valid thread-local address on every
+call and changes nothing, so running it, or reading the table pointer it
+locates, on the path the guard skipped computes nothing the program sees
+(`if (n > 0) { t = __ctype_b_loc(); do ... }` loses its guard). Without the guard, the skip path runs `pre`, the top test (false,
 since it is the guard's), and the loop's exit path, instead of what it ran
 before; that is the same program when both reach the same place with the same
 effects and the same values, and the loop then ran zero times, so every carried
@@ -2161,7 +2264,20 @@ E } else { S }` (either arm) print the condition's statements and the loop's
 arm; `if (G) { pre; do … while (f); return K; } return K';` prints the
 condition's statements and the body (the trailing return is hidden, and a void
 function's elided trailing return moves to the loop's); and `if (!G) return K';
-pre; do … while (f); return K;` prints only the condition's statements. A
+pre; do … while (f); return K;` prints only the condition's statements. The
+guard may also be the last test of a short-circuit condition, which gcc writes
+for `if (p) for (i = 0; p[i]; i++) …` (`if (p && (v = *p, v)) do … while (v);`)
+and for an early return ahead of a loop (`if (!p || n <= 0) return 0;`): `if
+(A && G) { pre; do … while (f); }` prints `if (A) { G's statements; pre; while
+(f) … }`, and `if (A || !G) return K; pre; do … while (f); return K;` prints
+`if (A) return K; G's statements; pre; while (f) …`, with the statements the
+condition block holds ahead of `A` first. When `A` holds the program does
+what it did, the guard's statements included, and the guard drops by the
+rules above; when `A` fails nothing else ran, and the `if` went where the
+guard's skip edge goes (after the `if` for `&&`, the return for `||`), since
+`A`'s other edge and that edge reach the same arm. The return the two edges
+share may have no third way in. `A` may itself be a short-circuit condition;
+its later parts keep their statements in the comma form. A
 guard that is an `else` arm, or whose shape is anything else, stays, and then
 the loop stays a do-while too: a source author does not write a test twice.
 
@@ -2494,6 +2610,82 @@ default and with the option on, and
 `kuna-cli/tests/rettriangle_round_trip.rs` compiles the printed C of gcc
 -O0/-O2 and clang -O0 builds beside the source and checks each function
 returns and calls what the source does.
+
+### exitjoin — one return for a loop's exits
+
+A loop whose exits all reach one `return` structures as a loop with a
+condition or a `break`, followed by the return. When an exit reaches a return
+block of its own, the structurer folds that block into the loop as
+`if (c) return;`: the loop has no exit left, prints as `while( true )`, and a
+rotated loop's guard skip path no longer meets the loop's exit, so `looptest`
+cannot drop the guard. gcc -O2 gives `while (len--) { ... }` one epilogue
+that the guard `if (len == 0)` and both copies of the latch test reach, and
+`returndup` splits it into three; gcc also emits a `ret` of its own for a null
+test it makes before the prologue, and copies a small epilogue per path.
+
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_exitjoin.rs` (option
+`exitjoin`, default `on`) takes the loops whose exits all end the function:
+the strongly connected components of the block graph (`Loops::new`, Tarjan's
+walk from the entry) with a cycle and no edge to a block that has a
+successor. An edge into a return block belongs to such a loop when it leaves
+the loop or comes from one of its guards (`Loops::edge_loop`). A guard
+repeats a rotated loop's test: it is a two-way block on no cycle whose other
+arm runs into the loop through at most four blocks of one entry and one exit
+that neither call nor store, at a block that does not itself return what the
+guard returns (`Loops::guarded_loop`). A test in front of a call or a store is
+the source's own `if (!p) return;`, and a loop that tests at its head the way
+its guard does has no rotated test for the guard to repeat; taking either for
+a guard turns the early return into an `if` around the rest of the function. An edge out of a loop with any other exit is left
+alone: the return block would compete with that exit for the loop's follow,
+and the other exit would print as a `goto`.
+
+`keep` (and `on`) changes what the return duplicators split. For a shared
+return block, `kept_preds` takes the edges of one loop, partitions them by
+the value each returns (the edge's input of the return block's MULTIEQUAL, or
+the one value the RETURN reads) and keeps the largest set that holds a loop
+exit, when it has two or more edges. `Funcdata::returndup_apply` (`returndup`,
+`retshape`) and `Funcdata::const_return_peel` (`earlyreturn`, `switchreturn`)
+split every other edge and leave the kept ones on the original block, so the
+loop's exits and its guard still meet there. The duplicators only decline a
+split, so the program is unchanged.
+
+`on` also runs `ActionExitJoin`, once per function in the `returnsplit` group
+before `ActionReturnSplit`, after the main loop has simplified the return
+blocks. It joins two return blocks one loop's exits or guards reach when each
+holds a RETURN with no halt type after nothing but COPYs, both RETURNs read the
+same values (one varnode, or equal constants), each COPY writes storage no
+other COPY of its block writes and is read by no op, the two blocks write the
+same storage, and no block is a predecessor of both. The second block's
+in-edges move to the first (`BlockGraph::switch_edge`), and for each COPY
+whose input differs between the two blocks (heritage's `glob = glob` return
+copies of a global the paths last wrote differently, two versions of one
+storage) a MULTIEQUAL at the head of the kept block merges the inputs, the
+moved edges' slots taking the dropped block's input, and the COPY reads it.
+A volatile location is never merged this way: the printed C can show the
+merged COPY as a store of the value the global already holds, which only a
+volatile (memory-mapped) location could observe.
+The dropped block is then unreachable and `remove_unreachable_blocks` deletes
+it. Each path runs the same COPYs and returns the same values as before: a
+value the RETURN reads is one varnode whose definition dominated every
+predecessor of the block that read it, and a merged COPY input is, on each
+edge, the varnode that path copied before. Blocks the `returndup auto` record
+placed (`kuna_o0returns::recorded`) are skipped by both halves. A function
+whose blocks were joined carries the header slug `exit-joined`.
+
+`tests/stages/kuna-exitjoin.xml` pins gcc -O2 x86-64 `emit` (one epilogue
+for a guard and two latch tests), `walk` (a null test that returns before the
+prologue, joined with a MULTIEQUAL for a global's return copy) and `drain`
+(an epilogue gcc copied for a retry exit) under the default, `keep` and `off`.
+`kuna-cli/tests/exitjoin_round_trip.rs` compiles the printed C of the same
+three functions under each value with gcc and clang at -O0 and -O2 and checks
+the calls and state they leave against the source. On the decbench corpus,
+against the build before the option, the default makes 15 functions
+GED-perfect and loses 6;
+171 functions move closer and 116 further, a summed GED change of -184.
+The losses are early returns: a source `if (!p) return 0;` in front of a loop
+whose guard shares its return block can print as `if (p) { ... }` around the
+loop instead. Three phi joins print a redundant `glob = v` after the loop,
+storing the value the global already holds.
 
 ### returndup auto — the returns an unoptimized function was written with
 
@@ -2837,10 +3029,13 @@ same rewrites, shown here with the size rule:
 A guard `if` that the `looptest` plan (§8.3 looptest) drops in front of a loop
 belongs to that plan: the pass computes the plan on the tree it is editing
 (`kuna_tailform.rs (claimed_guards)`) and does not merge, wrap or guard such an
-`if` or give it the no-return form, nor move a tail or body that holds one, so
-`while (p) { ... }` is not turned back into
-`if (!p) return; do { ... } while (p);`. With
-`option looptest binary` there is no plan and the pass decides those tails too.
+`if` or give it the no-return form, so `while (p) { ... }` is not turned back
+into `if (!p) return; do { ... } while (p);`. A tail, body or arm that only
+holds such an `if` is edited like any other: the claimed `if` keeps its own
+block when the statements around it move, and the printer plans the edited
+tree again, so a guard the new tree no longer lets go stays printed
+(`if (lo > hi) return; do { i = 0; while (i < n) ...; } while (...);` prints
+as `if (lo <= hi) { do { ... } while (...); }`). With `option looptest binary` there is no plan and the pass decides those tails too.
 
 No edit moves a tail, body or arm that holds a truncated flow
 (`kuna_tailform.rs (truncated)`): a decode-failure or `halt` return, or a
@@ -2984,7 +3179,7 @@ recovers a guard and a final return. P3 `RuleConditionalMove` cannot fold that
 select into `return C;` under any `boolbranch` value (§3, *Which 0/1 selects fold
 into their condition*), because the 0 arm is entered from every short-circuit
 exit. For a function whose whole body is that test the source almost always
-wrote the one return, so under `option boolbranch return` (the default)
+wrote the one return, so under `option boolbranch return` (and `tree`, the default)
 `decompiler/crates/kuna-decomp/src/p8_structure/kuna_boolret.rs (ActionBoolRet)`
 re-spells it after `tailform`, on the final tree.
 
@@ -3029,6 +3224,64 @@ Thumb functions in gcc -O2's layout) pin the shapes, and
 `kuna-cli/tests/boolret_round_trip.rs` compiles the functions printed from a
 gcc -O0 fixture under both values beside their source with gcc and clang at
 -O0 and -O2 and checks that each returns what the source returns.
+
+### boolbranch tree — a returned decision tree in optimized code
+
+An optimizing compiler shares and duplicates return blocks, so `return
+ready(x) && valid(x);` reaches the structurer as `if (!ready(x)) return 0; if
+(valid(x)) return 1; return 0;` and `return p != NULL && *p == a;` as `if (!p)
+return 0; return *p == a;`. Under `option boolbranch tree` (the default)
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_boolret.rs (ActionBoolRet)`,
+when the whole-body `return` match does not apply and the function is
+optimized (`kuna_unoptimized::is_unoptimized` false, no frame pointer) with an
+integral return type, runs
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_boolret/tree.rs (run)` on
+the final tree.
+
+The match (`tree.rs (find)`): each statement list, flattened as printed
+(nested lists opened, and the statements of an `if`'s condition list placed in
+front of the `if`), is read from its end. The last statement and the `if`s in
+front of it form a decision tree (`tree.rs (Scan)`): a one-arm `if` whose arm,
+read the same way, returns on every path is a test whose false branch is the
+rest of the list; an `if`/`else` whose arms both return is a test of the two
+arms; a leaf prints only `return 0;`, `return 1;` or `return v;` where `v` is
+computed by a comparison or a Boolean operator, through copies and zero
+extensions (`tree.rs (boolean)`; a word's low bit such as `(m >> x) & 1`, the bit
+test a compiler lowers a `switch` to, is not a truth value). Each test is a
+`BlockCondition` chain of leaves that print nothing but their `CBRANCH` test;
+only the first test of the tail may print statements before it, and those stay
+statements in front of the return. No block involved carries a label or is
+named by a goto, and no container opened carries a goto flag. The earliest `if`
+from which the rest folds is chosen.
+
+The fold (`tree.rs (fold)`), bottom up: a test `c` whose arms fold to `T`
+(taken) and `F` is `c` when they are 1 and 0, `!c` when 0 and 1, `c && T` when
+`F` is 0, `!c || T` when `F` is 1, `c || F` when `T` is 1 and `!c && F` when `T`
+is 0; two expressions, or the same constant twice, do not fold. A path of the
+decision tree evaluates its tests in order and stops at the first leaf; the
+`&&`/`||` expression evaluates exactly the same tests in the same order, stops
+at the same point, and yields that leaf's value, because `&&`, `||` and `!`
+yield exactly 1 or 0 and the value leaf is already 1 or 0. The tests are
+negated in place (`kuna_tailform` `negate`, flipping the `CBRANCH`), joined by
+new left-associated conditions (`tree.rs (glue)`), a value leaf becomes the
+last operand (flagged `F_BOOL_VALUE`, printed by `printc.rs
+(emit_return_value)` as the returned expression), and the first `if` of the
+tail is flagged `F_BOOL_RET` over the new condition and one constant return,
+which `emit_block_if_return` prints as `return ( C );`. No p-code is touched.
+A fold needs two operands or more: a lone test returning 1 or 0 keeps its
+`if`.
+
+Against `return` on the decbench corpus (main 758de7c19) `tree` makes 234 more
+functions structurally exact and 28 fewer, 361 closer and 126 further; every
+lost function's source wrote the guards, which compile to the same bytes
+(`if (p == q) return 0; return *q == '=';`, `if (a && b) return 1; return 0;`).
+Unoptimized functions are left alone: measured over them, folding lost more
+than it gained. `tests/stages/kuna-boolrettree-thumb.xml` (two hand-assembled
+Thumb functions in gcc -O2's layout, under `return`, `tree` and the default)
+pins the shapes, and `kuna-cli/tests/boolrettree_round_trip.rs` compiles the
+functions printed from a gcc -O2 fixture under `return` and `tree` beside their
+source with gcc and clang at -O0 and -O2 and checks that each returns what the
+source returns and calls its helpers as often.
 
 ## 8.4 The quality signal
 
