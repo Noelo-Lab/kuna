@@ -1,0 +1,137 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    A parameter a function only forwards to a call whose result it returns is
+    as wide as its register when the callee returns one byte, as it is when
+    the callee returns half the register (kuna-passthrough-narrowret.xml).
+    P4 `passthrough` (`p4_calls/kuna_passthrough.rs`, `whole_register`,
+    `claimed_result_trial` and `return_result_directly`), no option.
+
+    The fwdbyte fixtures are GCC 15.2 -O2 output of one source (fixtures
+    README) for AArch64 in both byte orders, ARM and PPC32:
+
+        struct node *find(struct node *base, unsigned kind, unsigned id);
+        _Bool has(struct node *base, unsigned kind, unsigned id)
+        { return find(base, kind, id) != 0; }
+        _Bool has_one(struct node *base, unsigned id)
+        { return has(base, 1, id); }
+
+        has_one:  mov w2,w1; mov w1,#1; b has        (AArch64)
+                  mov r2,r1; mov r1,#1; b has        (ARM)
+                  mr r5,r4; li r4,1; b has           (PPC32)
+
+    `passthrough` claims has's result as has_one's return value at the one
+    byte has states, and the RETURN's read of that byte was the only thing
+    naming the register: has_one printed `bool has_one(char a0,unsigned int
+    a1)` for the pointer it hands on, and `type a0 struct node *` was refused
+    as the wrong size. The whole-register read each producing call gets when
+    the claim is made covered a result of exactly half the register. It now
+    covers any narrower low part, which needed two more things.
+
+    Heritage splits x0 into the result byte and the seven-byte rest and gives
+    the call an output trial for each, in address order. Upstream's lookup of
+    a one-byte range compares it with the first trial alone, so on big-endian
+    AArch64, where the rest comes first, the result was matched to no trial
+    and the call lost it (`has(a0,1,a1); return v1;`). A call that was given
+    the whole register now finds the trial standing on exactly its result.
+
+    One byte of a 4-byte register is not split. The call kills all of r0, the
+    RETURN reads its low byte through a SUBPIECE, and what remains once the
+    call has its one-byte output is a copy of it that the RETURN reads. `bool`
+    does not propagate across that copy, so has_one printed `char`; the RETURN
+    now reads the call's result itself.
+
+      kind_one    the same shape around `unsigned char kind_b(...)`. AArch64
+                  callees state such a result at four bytes, the earlier case
+      mixed_b     the same shape around `unsigned char mix_b(unsigned char
+                  seed, ...)`, whose body reads its first parameter narrow
+      has_if      `if (!id) return 0; return has(base, 1, id);`
+      has_locked  `lock(); return has(base, 1, id);`
+
+    Assert #1: has_one's forwarded parameter is 8 bytes on AArch64, little-
+    and big-endian.
+    Assert #2 and #3: on ARM and PPC32 it is 4 bytes behind a `bool` and an
+    `unsigned char` callee, and the return type is the callee's.
+    Assert #4: none prints it at the callee's return width.
+    Assert #5 and #6: every wrapper still returns its callee's result.
+    Assert #7 and #8 (control): a callee that reads its first parameter narrow
+    owns an argument trial for the range and keeps the parameter narrow.
+    Assert #9 (control): a RETURN that hands back the function's own value in
+    the register leaves the parameters as they were.
+    Assert #10 (control): has is not has_locked's first call, so its
+    parameters are as they were. Neither control pins the return type, which
+    both functions print wrongly before and after.
+    Assert #11 (control): with `passthrough off` the slot is the whole
+    register.
+
+    No upstream issue. On the tree before this change #1 to #4 fail and the
+    rest pass. #1 and #5 fail on the big-endian image if the result is looked
+    up among the call's trials as upstream does, #2 if the RETURN keeps the copy, #7
+    and #8 if a range with an argument owner gets the whole register.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c0035fd61f2003d5</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fwdbyte_a64be.so</com>
+  <com>read symbols</com>
+  <com>load function has_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fwdbyte_arm.so</com>
+  <com>read symbols</com>
+  <com>load function has_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kind_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function mixed_b</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fwdbyte_ppc.so</com>
+  <com>read symbols</com>
+  <com>load function has_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function kind_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fwdbyte_a64.so</com>
+  <com>read symbols</com>
+  <com>load function has_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function mixed_b</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function has_if</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function has_locked</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option passthrough off</com>
+  <com>load function has_one</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Byte tail result #1: the forwarded parameter is as wide as x0 in both byte orders" min="2" max="2">^bool has_one\(unsigned long a0,unsigned int a1\)</stringmatch>
+<stringmatch name="Byte tail result #2: on ARM and PPC32 it is as wide as the 4-byte register" min="2" max="2">^bool has_one\((unsigned int|uint4) a0,(unsigned int|uint4) a1\)</stringmatch>
+<stringmatch name="Byte tail result #3: so is the one forwarded to an unsigned char callee" min="2" max="2">^(unsigned char|uchar|uint1) kind_one\((unsigned int|uint4) a0,(unsigned int|uint4) a1\)</stringmatch>
+<stringmatch name="Byte tail result #4: none takes the callee's return width" min="0" max="0">^[a-z0-9 ]+ (has_one|kind_one)\((bool|char|unsigned char|uchar|int1|uint1) a0</stringmatch>
+<stringmatch name="Byte tail result #5: every call keeps its result, the big-endian one too" min="4" max="4">^bool has_one\([a-z0-9 ,]+\)
+\{
+  return has\(a0,1,a1\); // tail-call</stringmatch>
+<stringmatch name="Byte tail result #6: the unsigned char result is returned as well" min="2" max="2">^  return kind_b\(a0,1,a1\); // tail-call</stringmatch>
+<stringmatch name="Byte tail result #7: an AArch64 callee that reads w0 keeps the forwarded parameter 4 bytes" min="1" max="1">^(unsigned int|uint4) mixed_b\((int|int4|unsigned int|uint4) a0,</stringmatch>
+<stringmatch name="Byte tail result #8: an ARM callee that reads its first parameter one byte wide keeps it so" min="1" max="1">^(unsigned char|uchar|uint1) mixed_b\((char|unsigned char|uchar|int1|uint1) a0,</stringmatch>
+<stringmatch name="Byte tail result #9: a function that returns its own value on another path is as before" min="1" max="1">^[a-z0-9 ]+ has_if\((unsigned long|ulong|uint8) a0,(int|int4) a1\)</stringmatch>
+<stringmatch name="Byte tail result #10: a function whose producing call follows another call is as before" min="1" max="1">^[a-z0-9 ]+ has_locked\(unsigned long a0,unsigned int a1\)</stringmatch>
+<stringmatch name="Byte tail result #11: with passthrough off the slot is the whole register" min="1" max="1">^void has_one\(unsigned long a0,unsigned int a1\)</stringmatch>
+</decompilertest>

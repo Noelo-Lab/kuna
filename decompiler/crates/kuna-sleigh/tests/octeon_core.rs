@@ -163,9 +163,143 @@ fn kernel_scratch_transfers_preserve_each_selector_and_read_width() {
 }
 
 #[test]
+fn exception_pc_transfers_use_the_register_width() {
+    let value = 0x1234_5678_8000_0017;
+    let inputs = [
+        ("a0", value),
+        ("EPC", 0x123),
+        ("ErrorEPC", 0xabc),
+        ("zero", 37),
+    ];
+    for spec in SPECS {
+        for (field, saved, other) in [(0, "EPC", "ErrorEPC"), (0x8000, "ErrorEPC", "EPC")] {
+            for write in [0x4084_7000, 0x40a4_7000] {
+                for (read, expected) in [(0x4002_7000, 0xffff_ffff_8000_0017), (0x4022_7000, value)] {
+                    let mut machine = Machine::new(spec, write | field, read | field);
+                    machine.step(&inputs);
+                    assert_eq!(machine.read(saved), value);
+                    machine.emulator.execute_instruction().unwrap();
+                    assert_eq!(machine.read("v0"), expected);
+                    assert_eq!(machine.read(other), if field == 0 { 0xabc } else { 0x123 });
+                }
+            }
+        }
+        for read_zero in [0x4000_7000, 0x4020_7000] {
+            let mut machine = Machine::new(spec, read_zero, 0x4080_7000);
+            machine.step(&inputs);
+            assert_eq!(machine.read("zero"), 37);
+            machine.emulator.execute_instruction().unwrap();
+            assert_eq!(machine.read("EPC"), 0);
+        }
+    }
+}
+
+#[test]
+fn status_writes_drop_reserved_bits_and_respect_coprocessor_presence() {
+    for (generation, spec) in SPECS.into_iter().enumerate() {
+        for write in [0x4084_6000, 0x40a4_6000] {
+            for (config, expected_fp, expected_cu2) in [(0, false, false), (1, true, false),
+                                                        (0x40, false, true), (0x41, true, true)] {
+                let mut machine = Machine::new(spec, write, 0x4002_6000);
+                machine.step(&[("a0", 0xffff_ffff_e407_0006), ("Config1", config)]);
+                machine.emulator.execute_instruction().unwrap();
+                let mut expected = 6;
+                if generation < 2 || expected_cu2 { expected |= 0x4000_0000; }
+                if generation >= 2 && expected_fp { expected |= 0x2400_0000; }
+                assert_eq!(machine.read("Status"), expected);
+                assert_eq!(machine.read("v0"), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn exception_returns_select_the_saved_pc_and_clear_its_level() {
+    use kuna_num::{opcodes::OpCode, pcoderaw::VarnodeData};
+    use kuna_sleigh::translate::{AssemblyEmit, PcodeEmit};
+
+    #[derive(Default)]
+    struct Mnemonic(String);
+    impl AssemblyEmit for Mnemonic {
+        fn dump(&mut self, _: &Address, mnemonic: &str, _: &str) {
+            self.0 = mnemonic.to_owned();
+        }
+    }
+
+    struct Reads {
+        epc: VarnodeData,
+        count: usize,
+    }
+    impl PcodeEmit for Reads {
+        fn dump(
+            &mut self,
+            _: &Address,
+            _: OpCode,
+            _: Option<&VarnodeData>,
+            inputs: &[VarnodeData],
+        ) {
+            self.count += inputs.iter().filter(|v| **v == self.epc).count();
+        }
+    }
+
+    let words = [0x4200_0018_u32, 0x4200_0058]; // eret, eretnc
+    for spec in SPECS {
+        let bytes = words.into_iter().flat_map(u32::to_be_bytes).collect();
+        let mut sleigh = Sleigh::new(Box::new(Bytes(bytes)), Box::new(ContextInternal::new()));
+        sleigh.initialize_from_sla(&read_sla(spec)).unwrap();
+        let ram = sleigh
+            .base()
+            .manager_rc()
+            .get_space_by_name("ram")
+            .unwrap()
+            .clone();
+        for (i, word) in words.iter().enumerate() {
+            let mut reads = Reads {
+                epc: sleigh.get_register_data("EPC").unwrap(),
+                count: 0,
+            };
+            let addr = Address::new(ram.clone(), 0x1000 + i as u64 * 4);
+            let mut mnemonic = Mnemonic::default();
+            let decoded = sleigh.print_assembly(&mut mnemonic, &addr);
+            let lifted = sleigh.one_instruction(&mut reads, &addr);
+            if i == 1 && spec != "octeon3be" {
+                assert!(decoded.is_err() && lifted.is_err(), "{spec} accepted {word:08x}");
+                continue;
+            }
+            decoded.unwrap();
+            lifted.unwrap();
+            assert_eq!(mnemonic.0, ["eret", "eretnc"][i]);
+            assert_eq!(reads.count, 1, "{spec} {word:08x}");
+
+            let mut machine = Machine::new(spec, *word, 0);
+            machine.breaks.borrow_mut().register_pcode_callback("setISAMode",
+                Rc::new(RefCell::new(UseropCapture {
+                    inputs: Rc::new(RefCell::new(Vec::new())),
+                    old: 0,
+                })),
+            ).unwrap();
+            let epc = 0xffff_ffff_8000_2000;
+            let error_epc = 0xffff_ffff_8000_3000;
+            for (levels, target, remaining) in [
+                (0, epc, 0), (2, epc, 0), (4, error_epc, 0), (6, error_epc, 2),
+            ] {
+                let flags = 0x0040_0001;
+                let next = machine.step(&[("Status", flags | levels),
+                    ("EPC", epc), ("ErrorEPC", error_epc)]);
+                assert_eq!(next, target, "{spec} {word:08x} levels={levels}");
+                assert_eq!(machine.read("Status"), flags | remaining);
+            }
+        }
+    }
+}
+
+#[test]
 fn other_cp0_writes_keep_the_existing_handler() {
     let value = 0x1234_5678_8000_0017;
     for (spec, rd, sel) in [
+        ("mips64be", 14, 0),
+        ("octeon2be", 14, 1),
+        ("octeon3be", 30, 1),
         ("mips64be", 31, 2),
         ("octeonbe", 31, 2),
         ("octeonplusbe", 31, 3),

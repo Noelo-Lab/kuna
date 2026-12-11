@@ -69,7 +69,7 @@ def collect(root: Path | None = None) -> dict:
         crates.append(
             {
                 "name": package["name"],
-                "path": str(path.relative_to(root)),
+                "path": path.relative_to(root).as_posix(),
                 "description": package.get("description") or "",
                 "files": stat["files"],
                 "loc": stat["loc"],

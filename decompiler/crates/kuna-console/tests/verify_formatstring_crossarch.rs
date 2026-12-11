@@ -91,32 +91,33 @@ fn decompile_main(arch: &str, formatstring_on: bool) -> String {
     status.optr.clone()
 }
 
-/// default-off: the printf varargs are left UNTYPED (the `%s` arg is *not* cast to
-/// `char *`).  Run for each of AArch64/ARM/RISC-V.
+/// default-off: the printf varargs are left UNTYPED (the `%s` arg is not a
+/// `char *`, so neither it nor the vector it is read from is typed).  Run for
+/// each of AArch64/ARM/RISC-V.
 fn assert_off_leaves_varargs_untyped(arch: &str) {
     let out = decompile_main(arch, false);
     assert!(out.contains("printf("), "[{arch}] expected a printf call, got:\n{out}");
     assert!(
-        !out.contains("(char *)*a1"),
+        !out.contains("(char *)*a1") && !out.contains("char **a1"),
         "[{arch}] default-off must NOT type the %s arg as char* (feature is off), got:\n{out}"
     );
 }
 
-/// formatstring-on: the %s arg is cast to `char *` and the %d arg drops its
+/// formatstring-on: the %s arg is a `char *`, read without a cast from `main`'s
+/// second parameter, which `ptrptr` then types `char **`, and the %d arg drops its
 /// widening cast (the format-derived `int` matches the recovered parameter).  Run
 /// for each of AArch64/ARM/RISC-V.
 fn assert_on_types_printf_varargs(arch: &str) {
     let out = decompile_main(arch, true);
     assert!(out.contains("printf("), "[{arch}] expected a printf call, got:\n{out}");
-    // The whole point: the call renders `printf("%d %s\n",a0,(char *)*a1)`.
+    // The whole point: the call renders `printf("%d %s\n",a0,*a1)` over `char **a1`.
     assert!(
-        out.contains("printf(\"%d %s\\n\",a0,(char *)*a1)"),
-        "[{arch}] formatstring-on should render `printf(\"%d %s\\n\",a0,(char *)*a1)`, got:\n{out}"
+        out.contains("printf(\"%d %s\\n\",a0,*a1)"),
+        "[{arch}] formatstring-on should render `printf(\"%d %s\\n\",a0,*a1)`, got:\n{out}"
     );
-    // Belt-and-suspenders on the two halves of that string (so a future render
-    // tweak still pins the *typing*, not just the exact spelling):
+    // Belt-and-suspenders on the typing itself, not just the exact spelling:
     assert!(
-        out.contains("(char *)*a1"),
+        out.contains("char **a1"),
         "[{arch}] formatstring-on should type the %s arg as `char *`, got:\n{out}"
     );
     // No widening cast on the %d arg (x86-64/AArch64 default to `(uint8)`, RISC-V

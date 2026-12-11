@@ -40,6 +40,7 @@
   <com>force constant 0x1468 oct 0x1ed</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>option typemerge on</com>
   <com>load function reuse</com>
   <com>decompile</com>
   <com>print C</com>

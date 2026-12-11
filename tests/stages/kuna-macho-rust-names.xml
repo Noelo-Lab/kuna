@@ -1,0 +1,41 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    Rust v0 names in a Mach-O image.
+
+    Mach-O prepends an underscore to every symbol, so rustc's v0 names read
+    `__R...` there (`_R...` elsewhere) and its legacy names `__ZN...`. The
+    demangle gate accepted `__Z` but not `__R`, so every v0 function of a
+    Mach-O Rust binary, the `__rustc::rust_begin_unwind` panic handler of any
+    recent rustc included, kept its mangled spelling.
+
+    Stage: program preparation, the loader's demangle hook
+    (analyzers/demangle/mod.rs, skip).
+
+    The XML wrapper only supplies the harness architecture. The script clears
+    it and loads macho_rust_names_v0_x86_64 (source macho_rust_names.rs,
+    recipe in the fixtures README): a linked x86-64 Mach-O whose own crate is
+    mangled v0 and whose precompiled `core` is legacy-mangled. `_start` is a C
+    name and keeps its Mach-O spelling.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/macho_rust_names_v0_x86_64</com>
+  <com>read symbols</com>
+  <com>option outlang c</com>
+  <com>load function _start</com><com>decompile</com><com>print C</com>
+  <com>load function macho_rust_names::sum_points</com><com>decompile</com><com>print C</com>
+  <com>load function core::panicking::panic_fmt</com><com>decompile</com><com>print C</com>
+</script>
+<stringmatch name="A C name keeps its Mach-O spelling" min="1" max="1">int8 _start\(</stringmatch>
+<stringmatch name="v0 callees print demangled" min="1" max="1">macho_rust_names::sum_points\(a0,a1\);
+  return macho_rust_names::nth_x\(a0,a1,a1 &gt;&gt; 1\) \+ v1;</stringmatch>
+<stringmatch name="A v0 function is named by its demangled path" min="1" max="1">int8 macho_rust_names::sum_points\(</stringmatch>
+<stringmatch name="A v0 call inside a v0 function prints demangled" min="1" max="1">macho_rust_names::geometry::manhattan\(a0\)</stringmatch>
+<stringmatch name="The rustc panic handler is demangled" min="1" max="1">__rustc::rust_begin_unwind\(</stringmatch>
+<stringmatch name="Legacy core names stay demangled" min="1" max="1">void core::panicking::panic_fmt\(</stringmatch>
+<stringmatch name="No v0 spelling survives" min="0" max="0">__R[A-Za-z]</stringmatch>
+</decompilertest>

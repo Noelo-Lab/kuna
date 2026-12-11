@@ -392,6 +392,31 @@ fn direct_float_struct_filter_keeps_field_identity_offsets_and_size_limits() {
     }
 }
 
+#[test]
+fn float_integer_struct_filter_takes_one_float_and_one_integer_direct_field() {
+    let filter = DatatypeFilter::FloatIntegerFields { size: SizeRestriction::new(0, 0) };
+    for fields in [
+        vec![(0, dt_int(8)), (8, dt_float(8))],
+        vec![(0, dt_float(8)), (8, dt_int(8))],
+        vec![(0, dt_float(4)), (4, dt_int(4))],
+        vec![(0, dt_int(1)), (8, dt_float(8))],
+    ] {
+        assert!(filter.filter(&dt_struct(16, 8, &fields)), "{fields:?}");
+    }
+    for rejected in [
+        dt_struct(16, 8, &[(0, dt_float(4)), (8, dt_float(8))]),
+        dt_struct(16, 8, &[(0, dt_int(8)), (8, dt_int(8))]),
+        dt_struct(8, 8, &[(0, dt_float(8))]),
+        dt_struct(24, 8, &[(0, dt_int(8)), (8, dt_float(8)), (16, dt_int(8))]),
+        dt_struct(16, 8, &[(0, dt_struct(8, 8, &[(0, dt_int(8))])), (8, dt_float(8))]),
+        dt_struct(16, 8, &[(0, dt_array(dt_float(4), 2)), (8, dt_int(8))]),
+        dt_union(8, 8, &[dt_float(8), dt_int(8)]),
+        dt_float(8),
+    ] {
+        assert!(!filter.filter(&rejected), "{rejected:?}");
+    }
+}
+
 // =========================================================================
 // QualifierFilter predicates
 // =========================================================================
@@ -912,6 +937,31 @@ fn decode_rule_hidden_return_strategy() {
         .assign_address(&dt_int(8), &proto_empty(), -1, &PanicFactory, &mut status, &mut res, &model, &mgr)
         .unwrap();
     assert_eq!(r, AssignActionResponse::hiddenret_ptrparam);
+}
+
+#[test]
+fn big_endian_dual_spill_respects_floatleft_only_for_floats() {
+    let mgr = AddrSpaceManager::new();
+    let reg = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "register", true, 4, 1, 3, 0, 0, 0));
+    let stack = Rc::new(AddrSpace::new(spacetype::IPTR_SPACEBASE, "stack", true, 4, 1, 5, 0, 0, 0));
+    for floatleft in [false, true] {
+        let mut model = ParamListStandard::new(ParamListKind::Standard);
+        model.push_entry(excl_entry_class(0, type_class::TYPECLASS_FLOAT, &reg, 0, 8, &[], &mgr));
+        model.push_entry(excl_entry(0, &reg, 8, 8, model.get_entry(), &mgr));
+        let flags = if floatleft { crate::fspec::param_entry_flags::FLOAT_LEFT } else { 0 };
+        model.push_entry(ParamEntry::seed(1, type_class::TYPECLASS_GENERAL, stack.clone(), 0,
+            128, 1, 8, flags, true, false, model.get_entry(), &mgr).unwrap());
+        model.finish_decode();
+        let rule = decode_rule(r#"<rule><datatype name="any"/><join_dual_class stackspill="true"/></rule>"#, &model, &mgr).unwrap();
+        for (ty, offset) in [(dt_float(4), if floatleft { 0 } else { 4 }), (dt_int(4), 4)] {
+            let mut status = [-1, 0];
+            let mut result = ParameterPieces::default();
+            assert_eq!(rule.assign_address(&ty, &proto_empty(), 1, &PanicFactory, &mut status,
+                &mut result, &model, &mgr).unwrap(), AssignActionResponse::success);
+            assert_eq!(result.addr, addr(&stack, offset));
+            assert_eq!(status, [-1, 1]);
+        }
+    }
 }
 
 #[test]

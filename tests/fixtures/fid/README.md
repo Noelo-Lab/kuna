@@ -90,12 +90,25 @@ The PR1-fix captures each constructor node's matched pattern DURING decode (unde
 the correct per-phase context), so REX-prefixed instructions like `48 01 fe`
 (`add rsi, rdi`) now mask correctly and the fixture is re-homed to x86-64.
 
-## Cross-validation (PR2 fidelity follow-up)
+## Ghidra cross-validation
 
-The PR2 increment log flagged the Ghidra-validated golden-vector gate (§7.1) as a
-deferred follow-up: the `~/github/ghidra` checkout has the FID sources but no built
-distribution, so dumping `(function → FidHashQuad)` vectors needs a multi-GB gradle
-build out of env scope. The hashes above are validated by self-consistency (a fresh
-generate reproduces the vendored `.fid`) and by the byte-exact PR2 unit gate against
-the published FNV-1a64 vectors; a real Ghidra dump over this `lib.o` remains the
-target for full cross-validation.
+Ghidra's own
+`FidService.hashFunction` was dumped over a real MSVC binary
+(`GhidraClass/ExerciseFiles/VersionTracking/WallaceSrc.exe`, 56 named functions)
+and compared with `kuna fid query`'s full hashes: 36 agree bit-exactly and 53
+agree on the code-unit count. Every function kuna names from the stock
+`vsOlder_x86` corpus that Ghidra also names carries the identical name. Of the 20
+that differ, 2 also differ in code-unit count (Ghidra's FunctionManager holds
+compiler-generated filter code as a separate body range). The other 18 agree
+on instruction count; one of them was checked instruction by instruction and
+also agrees on mask bytes, op-object lists, and operand counts. The cause of
+these differences is not established. See `docs/spec/01-program-prep.md` for
+the extent rule.
+
+**Regenerating.** The vendored `.fid` files must be rebuilt whenever the mask,
+the extent rule or the hash changes — `kuna-console/tests/verify_fid_build.rs`
+fails with "regenerate it with `kuna fid build`" when they drift:
+
+```bash
+kuna fid build lib.o -o lib.fid --lang x86:LE:64:default --cspec gcc
+```

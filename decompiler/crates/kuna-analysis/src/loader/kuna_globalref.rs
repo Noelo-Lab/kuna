@@ -36,6 +36,27 @@ fn is_runtime_table(name: &str) -> bool {
     PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
+/// (`views`) The executable sections of an ELF image whose build attributes
+/// allow only Thumb code (an M-profile microcontroller): firmware linker
+/// scripts place `.rodata` inside the flash `.text` output section, so a data
+/// pointer into one reaches a constant object, and every code pointer there is
+/// odd. Empty for any other image.
+pub fn flash_object_ranges(
+    file: &object::File<'_>,
+    sections: impl IntoIterator<Item = (u64, u64, u32)>,
+) -> Vec<(u64, u64)> {
+    use kuna_sleigh::loadimage::section_flags;
+    if !crate::loader::kuna_armfloatabi::thumb_only(file) {
+        return Vec::new();
+    }
+    merged_ranges(
+        sections
+            .into_iter()
+            .filter(|&(_, _, flags)| flags & section_flags::CODE != 0 && flags & section_flags::UNALLOC == 0)
+            .map(|(vma, size, _)| (vma, size)),
+    )
+}
+
 /// `(vma, size)` rows as sorted, merged, inclusive `[start, stop]` ranges.
 pub fn merged_ranges(rows: impl IntoIterator<Item = (u64, u64)>) -> Vec<(u64, u64)> {
     let mut out: Vec<(u64, u64)> = rows
@@ -57,6 +78,21 @@ pub fn merged_ranges(rows: impl IntoIterator<Item = (u64, u64)>) -> Vec<(u64, u6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (`views`) Only an M-profile image's executable sections are flash that
+    /// holds constant objects: an A-profile ARM image and an x86-64 one have none.
+    #[test]
+    fn only_a_thumb_only_image_has_flash_objects() {
+        let flash = |name: &str| {
+            let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+            let bytes = std::fs::read(&path).expect("fixture");
+            let image = crate::loadimage_object::ObjectLoadImage::from_bytes(name, &bytes).expect("load");
+            image.flash_object_ranges().to_vec()
+        };
+        assert_eq!(flash("globalref_flash_armv7m"), vec![(0x10024, 0x10147)]);
+        assert!(flash("a32tablefp_arm_le32").is_empty());
+        assert!(flash("globalref_views_x86_64").is_empty());
+    }
 
     #[test]
     fn program_data_sections_hold_objects() {

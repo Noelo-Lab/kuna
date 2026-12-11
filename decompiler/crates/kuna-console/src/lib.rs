@@ -21,7 +21,9 @@ pub mod ifaceterm;
 pub mod ifacedecomp;
 mod entry_selector;
 mod kuna_bootstrap;
+mod kuna_loadmap;
 mod kuna_androidjni;
+mod kuna_ndkbinder;
 mod kuna_importslots;
 pub mod engine;
 pub mod decompile_step;
@@ -46,6 +48,7 @@ pub mod kuna_coverage;
 pub mod kuna_asmscope;
 pub mod kuna_lazyfuncs;
 mod kuna_paramasserts;
+mod kuna_memorymap;
 mod kuna_dwarfstack;
 pub mod kuna_buildstamp;
 pub mod consolemain;
@@ -62,6 +65,7 @@ pub mod rulecompile;
 pub mod unify;
 
 mod kuna_projectfunctionnames;
+mod kuna_undefinedwidths;
 
 mod kuna_blobdata;
 mod kuna_dataidentifiers;

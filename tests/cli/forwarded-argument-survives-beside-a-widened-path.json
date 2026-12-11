@@ -1,0 +1,40 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile",
+    "{{BIN}}",
+    "both_ways"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 60,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/fwdwidth_a64.so",
+    "binary_sha256": "c7948092f3f1a1c11441462feffb4e1c2f88c5b73c8abdc29f6211ff3b7b0b27",
+    "binary_size": 6288,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/fwdwidth_a64.so",
+    "selector": "both_ways",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "setk\\(a0 \\+ a0,a1\\);",
+      "return get\\(\\);",
+      "return flag_of\\(a1,1,a2\\);"
+    ],
+    "stdout_absent": [
+      "setk\\(a0 \\+ a0\\);"
+    ]
+  },
+  "notes": "both_ways is `cbnz w1` to `mov w2,w1; mov w1,#1; b flag_of`, else `fadd d0,d0,d0; bl setk; b get`. setk can precede get, so no call is given the whole register and the function prints as before. A whole-register read added at flag_of's call during heritage made the next pass revisit x0 and restart the function, and the second run printed `setk(a0 + a0)`."
+}

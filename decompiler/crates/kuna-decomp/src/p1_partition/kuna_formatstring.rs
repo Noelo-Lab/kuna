@@ -156,6 +156,27 @@ pub fn vararg_abi(archid: &str, family: Option<ImageFamily>) -> VarargAbi {
     }
 }
 
+/// The type a `long double` vararg (`%Lf`, `%Lg`, ...) is declared as, or
+/// `None` where an override cannot place one. x86-64 System V outside Android
+/// only: there a `long double`, named or variadic, travels in memory as the x87
+/// 10-byte value in a 16-byte, 16-aligned stack slot whatever registers are
+/// free, and the compiler spec's `goto_stack` rule puts a 10-byte float exactly
+/// there. Android's x86-64 `long double` (`android`, the loader's
+/// [`Architecture::image_android`]) is a binary128 passed in an XMM register,
+/// i386 passes 12 bytes, a Win64 `long double` is a `double` to MSVC and a
+/// pointer to MinGW-w64, and Go's spec makes it 16 bytes.
+pub fn long_double_vararg(
+    archid: &str,
+    android: bool,
+    types: &dyn crate::dtype::TypeFactory,
+) -> Option<std::rc::Rc<Datatype>> {
+    let sysv = archid.starts_with("x86:LE:64:") && archid.ends_with(":gcc") && !android;
+    if !sysv || types.get_size_of_long_double() != 10 {
+        return None;
+    }
+    types.get_base(10, type_metatype::TYPE_FLOAT).ok()
+}
+
 /// Does `static`, the default, type the target `archid` names? x86 only.
 ///
 /// A resolved format call also changes how P4 scores the argument trials of the
@@ -205,6 +226,27 @@ mod tests {
         assert_eq!(parse_formatstring_mode("on").unwrap().0, FormatStringMode::Full);
         assert!(parse_formatstring_mode("").is_err());
         assert!(parse_formatstring_mode("loop").is_err());
+    }
+
+    #[test]
+    fn a_long_double_vararg_is_typed_only_on_x86_64_system_v_outside_android() {
+        let types = crate::dtype::TypeFactoryImpl::new();
+        types.set_default_alignment_map();
+        types.set_max_basetype_size(16);
+        types.setup_sizes(Some(8), 8, 4);
+        types.set_size_of_long_double(10);
+        types.set_core_type("char", 1, type_metatype::TYPE_INT, true).expect("char core type");
+        types.cache_core_types().expect("cache core types");
+        let sizes = |archid: &str, android: bool| long_double_vararg(archid, android, &types).map(|t| t.get_size());
+        assert_eq!(sizes("x86:LE:64:default:gcc", false), Some(10));
+        assert_eq!(sizes("x86:LE:64:default:gcc", true), None);
+        assert_eq!(sizes("x86:LE:64:default:windows", false), None);
+        assert_eq!(sizes("x86:LE:64:default:golang", false), None);
+        assert_eq!(sizes("x86:LE:32:default:gcc", false), None);
+        assert_eq!(sizes("AARCH64:LE:64:v8A:default", false), None);
+        // A spec whose `long double` is not the 10-byte x87 value declines too.
+        types.set_size_of_long_double(16);
+        assert_eq!(sizes("x86:LE:64:default:gcc", false), None);
     }
 
     #[test]

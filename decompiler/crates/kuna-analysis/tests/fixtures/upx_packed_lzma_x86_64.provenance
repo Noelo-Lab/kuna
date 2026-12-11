@@ -27,4 +27,4 @@ Where it came from
   `upx` is not a build dependency of this repo and is not installed on CI, so the
   packed fixture is vendored rather than produced at build time. The original
   program's own provenance is `upx_packed_x86_64.provenance`: a third-party
-  CTF-style crackme, included unmodified as test data only.
+  CTF-style crackme, included as test data only.

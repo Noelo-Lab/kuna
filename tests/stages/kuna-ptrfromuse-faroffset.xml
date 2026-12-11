@@ -162,7 +162,7 @@ c3
   <com>quit</com>
 </script>
 <stringmatch name="A parameter read only at 0x1000 and 0x1004 is a pointer" min="4" max="4">bool page_leaf\(void \*a0,int4 a1\)</stringmatch>
-<stringmatch name="A parameter read only past 0x48a0 is a pointer" min="4" max="4">bool conn_leaf\(void \*a0,int4 a1\)</stringmatch>
+<stringmatch name="A parameter read only past 0x48a0 is a pointer, to a record read past its start" min="4" max="4">bool conn_leaf\(struct_\d+ \*a0,int4 a1\)</stringmatch>
 <stringmatch name="No field offset prints as a subscript of a function" min="0" max="0">&amp;(near_leaf|update)\[</stringmatch>
 <stringmatch name="An image with no data sections reads the field through the parameter" min="1" max="1">bool update\(void \*a0,int4 a1\)</stringmatch>
 <stringmatch name="The field at 0x1000 is read through the parameter" min="5" max="5">return \(\(int4 \*\)a0\)\[0x400\] == a1;</stringmatch>

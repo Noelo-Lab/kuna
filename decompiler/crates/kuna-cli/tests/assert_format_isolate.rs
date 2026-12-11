@@ -134,12 +134,14 @@ fn a_file_of_directives_formats_and_isolates() {
     }
 }
 
+/// Under `typemerge on`, which joins `reuse`'s two values in one local.
 #[test]
 fn an_isolated_local_is_not_merged_with_its_successor() {
-    for (c, _, _) in both("reuse", &[], &[]) {
+    let merged = ["--option", "typemerge", "on"];
+    for (c, _, _) in both("reuse", &[], &merged) {
         assert!(c.contains("v1 = v1 * 3 + 1;"), "{c}");
     }
-    for (c, report, _) in both("reuse", &["isolate v1"], &[]) {
+    for (c, report, _) in both("reuse", &["isolate v1"], &merged) {
         assert!(c.contains("v2 = v1 * 3 + 1;") && c.contains("k(v2);"), "{c}\n{report}");
         assert!(!report.contains("rejected"), "{report}");
     }

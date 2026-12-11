@@ -125,7 +125,7 @@ c366662e0f1f8400000000000f1f4000f30f1efa85f67830534889fbe81ffeffff4885db741a662e
 ^    return;$
 ^  record\(\*a0\);$
 ^  record\(\*a0 \+ 1\);$</stringmatch>
-<stringmatch name="tailform #9: two different return values are left alone in both passes" min="2" max="2">^  return 0xffffffff;$</stringmatch>
+<stringmatch name="tailform #9: two different return values are left alone in both passes" min="2" max="2">^  return -1;$</stringmatch>
 <stringmatch name="tailform #10: a guard looptest drops stays looptest's, so the loop prints top-tested in both passes" min="2" max="2">^  while \(a0\) \{$
 ^    record\(\*a0\);$</stringmatch>
 <stringmatch name="tailform #11: with looptest binary the long loop body moves behind a guard clause" min="1" max="1">^  if \(!a0\)$

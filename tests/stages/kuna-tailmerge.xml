@@ -1,0 +1,270 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `option tailmerge` (default `on`), P8 structuring: join the copies of
+    a tail call that gcc -O2 made for each path reaching it.
+
+    gcc 11 -O2 (-fno-pic -fno-stack-protector -fcf-protection=none) of
+        int *table;
+        void janitor(int *p)
+        {
+          lock(p);
+          if (p[1])
+            flush(p);
+          else if (p[2])
+            age(p);
+          unlock(p);
+        }
+        void check(int *p)
+        {
+          if (p[1]) {
+            flush(p);
+            report(p, p[3]);
+          } else {
+            age(p);
+            report(p + 4, 7);
+          }
+        }
+        void save(int *v)
+        {
+          if (!table)
+            table = make(8);
+          add(v, table);
+        }
+    gcc copies each function's final call into every path: janitor has three
+    `jmp unlock`, check two `jmp report`, save two `jmp add`. Linked at
+    0x100000 with -O0 stubs of lock, unlock, flush, age, report, make and add;
+    table is at 0x200000 and prints as dat_200000.
+
+    Pass 1 (the default, on): janitor's three copies are one unlock after an
+    if / else if (#1); check passes report different arguments on its two
+    paths, so each path keeps its own call (#3); save passes add the value of
+    table on both paths, so the two copies are one call that reads it (#5).
+    Pass 2 (off): each early path of janitor prints its own unlock and return
+    (#2), check is as in pass 1 (#3), and save keeps two calls (#6). Pass 3
+    (all): check's two calls are one, its arguments merged per path (#4), and
+    save's argument is a local holding table (#7).
+
+    fan (gcc 11 -O2 -fno-jump-tables, linked at 0x110000 with -O0 stubs of
+    cb0..cb9) is an else-if chain over k whose arm i calls cbi(p, i + 1) when c
+    is set and cbi(p + 1, i + 20) otherwise, each call a `jmp cbi`. Under on,
+    all ten callees pass different arguments per path and are kept apart
+    together, in one restart, so every path prints its own call (#8) and the
+    function stays within its restart budget (#9).
+
+    wide (gcc 11 -O2 -fno-jump-tables, linked at 0x120000 with an -O0 stub of
+    vp) is a switch of eighteen cases, case i calling the variadic vp with its
+    own format string "ci", "ci %d" or "ci %d %d" and a and b to match, each a
+    `jmp vp`. The merged call's join has more predecessors than the check
+    reads, so under on the copies are kept apart as under off, each passing
+    its own format string (#10).
+
+    two and bump (gcc 11 -O2, linked at 0x130000 with an -O2 stub of prep and
+    -O0 stubs of side and done; __printf_chk is left as a bare address at
+    0x130800 and g0..g15 are at 0x230000) are
+        void two(const char *fmt, long x, long y, int k)
+        {
+          if (k) {
+            printf(fmt, x, y + 1);
+            return;
+          }
+          prep();
+          printf(fmt, x);
+        }
+        void bump(int c)
+        {
+          g0++; g1++; ... g15++;
+          if (c)
+            side(1);
+          else
+            side(2);
+          done();
+        }
+    two's two `jmp __printf_chk` meet where rcx holds y + 1 on one path and
+    what prep left of k on the other. Scored once over the join, that trial
+    fails for both paths and the merged call would drop y + 1; the trial is
+    scored path by path first, so under on the copies are kept apart and the
+    first path passes y + 1 (#11). bump's sixteen global updates leave a
+    MULTIEQUAL and an INDIRECT per global in the join, which the argument
+    check does not read, and done takes no argument, so its two copies stay
+    one call (#12).
+
+    extra (gcc 11 -O2, linked at 0x140000; vsink and vside are bare addresses
+    at 0x140800 and 0x140810, declared void) is
+        typedef long (*lfn)(void *, long);
+        long extra(void *p, long a, int k)
+        {
+          if (k) { vside(1); return ((lfn)vsink)(p, a + 1); }
+          vside(2);
+          return ((lfn)vsink)(p, a * 3);
+        }
+    declared to return int8. Its RETURN reads rax, which the void vsink only
+    leaves behind, so the merged block keeps an INDIRECT that creates that
+    value for good. The check no longer waits on it: once the call's input
+    trials are scored it reads the arguments, finds a + 1 and a * 3 merged,
+    and keeps the two copies apart (#13).
+
+    unl, f_fp and f_flt (gcc 11 -O2 -fno-inline, f_fp with
+    -D_FORTIFY_SOURCE=0 and f_flt with -D_FORTIFY_SOURCE=2, linked at
+    0x150000 with an -O2 stub of tick; setup, fprintf and f_flt's
+    __printf_chk, here print_chk, are bare addresses at 0x150a00, 0x150a10
+    and 0x150a20) are
+        void unl(void *p, int a) { if (a) tick(); unlock(p); }
+        void f_fp(FILE *f, const char *fmt, long x, int k)
+        {
+          if (k) { fprintf(f, fmt, x); return; }
+          setup();
+          fprintf(f, fmt);
+        }
+        void f_flt(const char *fmt, long x, double d, int k)
+        {
+          if (k) { printf(fmt, x, d); return; }
+          setup();
+          printf(fmt, x);
+        }
+    unl's path that skips tick leaves p in rdi untouched, and the path
+    through tick restores it from the stack. A path that passes the
+    function's own input on untouched drops nothing: the walk over the join
+    takes it as an argument, so the two unlocks stay one call (#14). In f_fp
+    and f_flt the path with k set leaves x in rdx and d in xmm0 as they
+    arrived, and the other path's register is what setup left. A variadic
+    call passes such a declared input when only that call reads it, so the
+    copies are kept apart and each first path keeps its extra argument
+    (#15, #16).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">554889fde8c40000008b550485d275288b450885c075094889ef5de9b80000004889efe8c60000004889ef5de9a70000000f1f80000000004889efe8a30000004889ef5de98f0000000f1f8000000000558b47044889fd85c07415e8830000008b750c4889ef5de98d0000000f1f4000e879000000488d7d10be070000005de97500000066662e0f1f84000000000090488b3569ff0f00554889fd4885f674104889ef5de96c0000000f1f8000000000bf08000000e84d0000004889ef5d4889c648890538ff0f00e948000000554889e548897df8905dc3554889e548897df8905dc3554889e548897df8905dc3554889e548897df8905dc3554889e548897df88975f4905dc3554889e5897dfcb8000000005dc3554889e548897df8488975f0905dc3</bytechunk>
+<symbol space="ram" offset="0x100000" name="janitor"/>
+<symbol space="ram" offset="0x100050" name="check"/>
+<symbol space="ram" offset="0x100090" name="save"/>
+<symbol space="ram" offset="0x1000cd" name="lock"/>
+<symbol space="ram" offset="0x1000d8" name="unlock"/>
+<symbol space="ram" offset="0x1000e3" name="flush"/>
+<symbol space="ram" offset="0x1000ee" name="age"/>
+<symbol space="ram" offset="0x1000f9" name="report"/>
+<symbol space="ram" offset="0x100107" name="make"/>
+<symbol space="ram" offset="0x100115" name="add"/>
+<bytechunk space="ram" offset="0x110000" readonly="true">85f6751485d27458be01000000e972010000660f1f44000083fe01745383fe02746e83fe03745983fe040f84b000000083fe050f84b700000083fe060f848e00000083fe070f84d500000083fe080f84ea00000083fe090f84fd000000c366904883c704be14000000e916010000669085d2742cbe02000000e914010000669085d2743cbe04000000e920010000669085d2741cbe03000000e90201000066904883c704be15000000e9e400000066904883c704be16000000e9e200000066904883c704be17000000e9e0000000669085d2745cbe07000000e9fa000000669085d2741cbe05000000e9ce000000669085d2741cbe06000000e9cc00000066904883c704be18000000e9ae00000066904883c704be19000000e9ac000000669085d27428be08000000e9b800000066904883c704be1a000000e99a00000085d27426be09000000e9a80000004883c704be1b000000e98c00000085d27418be0a000000e99a0000004883c704be1c000000e97e0000004883c704be1d000000e97e000000554889e548897df88975f4905dc3554889e548897df88975f4905dc3554889e548897df88975f4905dc3554889e548897df88975f4905dc3554889e548897df88975f4905dc3554889e548897df88975f4905dc3554889e548897df88975f4905dc3554889e548897df88975f4905dc3554889e548897df88975f4905dc3554889e548897df88975f4905dc3</bytechunk>
+<symbol space="ram" offset="0x110000" name="fan"/>
+<symbol space="ram" offset="0x110184" name="cb0"/>
+<symbol space="ram" offset="0x110192" name="cb1"/>
+<symbol space="ram" offset="0x1101a0" name="cb2"/>
+<symbol space="ram" offset="0x1101ae" name="cb3"/>
+<symbol space="ram" offset="0x1101bc" name="cb4"/>
+<symbol space="ram" offset="0x1101ca" name="cb5"/>
+<symbol space="ram" offset="0x1101d8" name="cb6"/>
+<symbol space="ram" offset="0x1101e6" name="cb7"/>
+<symbol space="ram" offset="0x1101f4" name="cb8"/>
+<symbol space="ram" offset="0x110202" name="cb9"/>
+<bytechunk space="ram" offset="0x120000" readonly="true">83ff090f842f0100007f2583ff040f84940100007e6a83ff070f849901000083ff087534bfa902120031c0e99801000083ff0e0f842f0100007e7d83ff100f843401000083ff117557bfe602120031c0e9730100000f1f0083ff050f84f700000083ff060f855a010000bfa002120031c0e952010000662e0f1f84000000000083ff020f840f0100007e4d83ff030f8584000000bf8e02120031c0e92801000083ff0f0f851c010000bfdb02120031c0e9130100000f1f0083ff0c0f84870000007e3583ff0d7558bfca02120031c0e9f40000000f1f400085ff0f84a800000083ff010f85de000000bf7f02120031c0e9d30000000f1f0083ff0a742b83ff0b0f85c0000000bfbc02120031c0e9b6000000660f1f440000c30f1f8000000000c30f1f8000000000bfb502120031c0e9940000000f1f4000bfb202120031c0e9840000000f1f4000bfc602120031c0e9740000000f1f4000bf9702120031c0e9640000000f1f4000bfd102120031c0e9540000000f1f4000bfdf02120031c0e9440000000f1f4000bf7c02120031c0e9340000000f1f4000bf8502120031c0e9240000000f1f4000bf9102120031c0e9140000000f1f4000bfa302120031c0e904000000c3c3c3c3554889e54883ec684889bd28ffffff4889b558ffffff48899560ffffff48898d68ffffff4c898570ffffff4c898d78ffffff84c074200f2945800f294d900f2955a00f295db00f2965c00f296dd00f2975e00f297df0c78538ffffff08000000c7853cffffff30000000488d451048898540ffffff488d8550ffffff48898548ffffff8b8538ffffff83f82f77118b8538ffffff83c008898538ffffffeb12488b8540ffffff4883c00848898540ffffff90c9c36330006331202564006332202564202564006333006334202564006335202564202564006336006337202564006338202564202564006339006331302025640063313120256420256400633132006331332025640063313420256420256400633135006331362025640063313720256420256400</bytechunk>
+<symbol space="ram" offset="0x120000" name="wide"/>
+<symbol space="ram" offset="0x1201c8" name="vp"/>
+<bytechunk space="ram" offset="0x130000" readonly="true">41544989f4554889fd4883ec0885c9751fe80a0100004883c4084c89e24889eebf010000005d31c0415ce9d1070000904883c408488d4a0131c04889f25d4889fe415cbf01000000e9b30700000f1f004883ec084883051c001000014883050c00100001488305fcff0f0001488305ecff0f0001488305dcff0f0001488305ccff0f0001488305bcff0f0001488305acff0f00014883059cff0f00014883058cff0f00014883057cff0f00014883056cff0f00014883055cff0f00014883054cff0f00014883053cff0f00014883052cff0f000185ff7418bf01000000e8210000004883c408e9220000000f1f440000bf02000000e8090000004883c408e90a000000554889e5897dfc905dc3554889e5905dc3662e0f1f8400000000006690c3</bytechunk>
+<symbol space="ram" offset="0x130000" name="two"/>
+<symbol space="ram" offset="0x130050" name="bump"/>
+<symbol space="ram" offset="0x130103" name="side"/>
+<symbol space="ram" offset="0x13010d" name="done"/>
+<symbol space="ram" offset="0x130120" name="prep"/>
+<symbol space="ram" offset="0x130800" name="__printf_chk"/>
+<bytechunk space="ram" offset="0x140000" readonly="true">554889fd534889f34883ec0885d27520bf02000000e8f60700004883c408488d345b4889ef5b5de9d40700000f1f4000bf01000000e8d60700004883c408488d73014889ef5b5de9b4070000</bytechunk>
+<symbol space="ram" offset="0x140000" name="extra"/>
+<symbol space="ram" offset="0x140800" name="vsink"/>
+<symbol space="ram" offset="0x140810" name="vside"/>
+<bytechunk space="ram" offset="0x150000" readonly="true">85f6750ce9cf00fbff0f1f80000000004883ec1848897c2408e8a2000000488b7c24084883c418e9ac00fbff0f1f400041544989f4554889fd4883ec0885c9751fe8ba0900004883c4084c89e64889ef31c05d415ce9b6090000660f1f4400004883c40831c05d415ce9a2090000669041544989f4554889fd4883ec0885d2751fe87a0900004883c4084c89e24889eebf010000005d31c0415ce981090000904883c4084889f2b8010000004889fe5dbf01000000415ce9640900000f1f4000c3</bytechunk>
+<symbol space="ram" offset="0x150000" name="unl"/>
+<symbol space="ram" offset="0x150030" name="f_fp"/>
+<symbol space="ram" offset="0x150070" name="f_flt"/>
+<symbol space="ram" offset="0x1500c0" name="tick"/>
+<symbol space="ram" offset="0x150a00" name="setup"/>
+<symbol space="ram" offset="0x150a10" name="fprintf"/>
+<symbol space="ram" offset="0x150a20" name="print_chk"/>
+<bytechunk space="ram" offset="0x200000" readonly="false">0000000000000000</bytechunk>
+<bytechunk space="ram" offset="0x230000" readonly="false">0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
+</binaryimage>
+<script>
+  <com>parse line extern void vsink(void *p,int8 a);</com>
+  <com>parse line extern void vside(int4 i);</com>
+  <com>parse line extern int8 extra(void *p,int8 a,int4 k);</com>
+  <com>lo fu extra</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu two</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu bump</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>parse line extern void tick(void);</com>
+  <com>parse line extern void setup(void);</com>
+  <com>parse line extern int4 fprintf(void *f,char *fmt,...);</com>
+  <com>parse line extern int4 print_chk(int4 flag,char *fmt,...);</com>
+  <com>parse line extern void f_fp(void *f,char *fmt,int8 x,int4 k);</com>
+  <com>parse line extern void f_flt(char *fmt,int8 x,float8 d,int4 k);</com>
+  <com>lo fu unl</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu f_fp</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu f_flt</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu fan</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu janitor</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu check</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu save</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option tailmerge off</com>
+  <com>lo fu janitor</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu check</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu save</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option tailmerge all</com>
+  <com>lo fu check</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu save</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="TAILMERGE #1: on, janitor's copies are one unlock after an else if (pass 1)" min="1" max="1">^  else if \(\(\(int4 \*\)a0\)\[2\]\)$
+^    age\(a0\);$
+^  unlock\(a0\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #2: off, janitor's early paths print their own unlock (pass 2)" min="2" max="2">^    unlock\(a0\); // tail-call$
+^    return;$</stringmatch>
+<stringmatch name="TAILMERGE #3: check's paths keep their own report under on and off (passes 1 and 2)" min="2" max="2">^    report\(a0,\(\(unsigned int \*\)a0\)\[3\]\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #4: all, check's two calls are one (pass 3)" min="1" max="1">^  report\(a0,v1\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #5: on, save calls add once with table (pass 1)" min="1" max="1">^  if \(!dat_200000\)$
+^    dat_200000 = make\(8\);$
+^  add\(a0,dat_200000\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #6: off, save keeps a call per path (pass 2)" min="1" max="1">^    add\(a0,dat_200000\); // tail-call$
+^    return;$</stringmatch>
+<stringmatch name="TAILMERGE #7: all, save's argument is a local holding table (pass 3)" min="1" max="1">^    v1 = dat_200000;$</stringmatch>
+<stringmatch name="TAILMERGE #8: on, fan's ten callees each keep a call per path (pass 1)" min="20" max="20">^ +cb[0-9]\(a0( \+ 4)?,(0x[0-9a-f]+|[0-9]+)\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #9: on, keeping fan's callees apart takes one restart (pass 1)" min="0" max="0">Exceeded maximum restarts</stringmatch>
+<stringmatch name="TAILMERGE #10: on, wide's eighteen copies behind one wide join keep a call each (pass 1)" min="18" max="18">^ +vp\(0x1202[0-9a-f][0-9a-f]\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #11: on, two keeps the argument only its first path passes (pass 1)" min="1" max="1">^  __printf_chk\(1,a0,a1,a2 \+ 1\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #12: on, bump's two done copies stay one call behind sixteen globals (pass 1)" min="1" max="1">^ +done\(\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #13: on, extra keeps a call per path behind its returned rax (pass 1)" min="1" max="1">^    vsink\(p,a \* 3\); // tail-call$
+^    return v1;$</stringmatch>
+<stringmatch name="TAILMERGE #14: on, unl's two unlocks are one call after tick (pass 1)" min="1" max="1">^  if \(a1\)$
+^    tick\(\);$
+^  unlock\(a0\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #15: on, f_fp's first path passes the x it was given (pass 1)" min="1" max="1">^  fprintf\(f,fmt,x\); // tail-call$</stringmatch>
+<stringmatch name="TAILMERGE #16: on, f_flt's first path passes the double d it was given (pass 1)" min="1" max="1">^  print_chk\(1,fmt,d,x\); // tail-call$</stringmatch>
+</decompilertest>

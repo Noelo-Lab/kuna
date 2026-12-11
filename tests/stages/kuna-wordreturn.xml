@@ -1,0 +1,110 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A function whose every RETURN hands back a constant written through the low
+    word of the 64-bit return register returns that word.
+    Issue: x86-64 `mov $0xffffffff,%eax` and AArch64 `mov w0,#-1` write the
+    word and zero the upper half, so C's `int status(..) { .. return -1; }`
+    printed `unsigned long status(..)` with `return 0xffffffff;`. Upstream
+    trims a returned zero extension to its word with SubvariableFlow, starting
+    at the INT_ZEXT; x86-64 lifts `mov $imm32,%eax` as a COPY of the 8-byte
+    constant, and the folds leave every other constant word (`xor %eax,%eax`,
+    `mov w0,#-1`) the same COPY, so nothing started the trim while every
+    RETURN returned a constant.
+    Stage / sub-stage: P4 return recovery (`RuleWordReturn`,
+    p4_calls/kuna_wordreturn.rs) starts the same return pull at such a RETURN
+    once every value every RETURN hands back is a constant below 2^32 that is
+    not a possible address; P5 type propagation (kuna_zextreturn.rs
+    signed_word_vote) types a returned word nothing else types as `int` when
+    one of its constants is -65536 to -1. No option: a fix.
+    Fixtures: decompiler/crates/kuna-analysis/tests/fixtures/wordreturn.c,
+    built as wordreturn_x86_64 (gcc 11.4 -O2 -fno-pie -no-pie -static) and
+    wordreturn_a64.o (clang 14 -O2 aarch64), and wordreturn_a64gcc.c, built
+    as wordreturn_a64gcc.o (gcc 12.2 -O2 aarch64); the recipes are in the
+    sources.
+        status   -1 / 0 / 7 on three paths                 int, return -1
+        failed   stores, then returns -1                    int, return -1
+        shifted  0xffffffffu or a logical shift: the shift says unsigned
+        magic    0xdeadbeefu or 7: a bit pattern, no sign   unsigned int
+        whole    4294967295L or a 64-bit load               unsigned long
+        wide     -1 through `mov $-1,%rax`                  unsigned long
+        name     a non-PIE `mov $greeting,%eax` or NULL     char *
+        umax     gcc's `mov x0,#0xffffffff` or 0           unsigned long
+        lbit     gcc's `mov x0,#0x80000000` or 0           unsigned long
+        ineg     gcc's `mov w0,#-1` or 0                   int, return -1
+    #1-#4, #6, #10 and #12 fail before the fix (`unsigned long status`,
+    `return 0xffffffff;`, `unsigned long magic`); #5, #7-#9 and #11 are the
+    controls and hold before and after: an AArch64 instruction that names
+    the whole register writes a 64-bit value.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/wordreturn_x86_64</com>
+  <com>read symbols</com>
+  <com>load function status</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function failed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function shifted</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function magic</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function whole</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function name</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/wordreturn_a64.o</com>
+  <com>read symbols</com>
+  <com>load function status</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function failed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function wide</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/wordreturn_a64gcc.o</com>
+  <com>read symbols</com>
+  <com>load function umax</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lbit</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ineg</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="WORDRETURN #1: status returns an int on both targets" min="2" max="2">^int4 status\(void \*a0\)</stringmatch>
+<stringmatch name="WORDRETURN #2: failed returns an int on both targets" min="2" max="2">^int4 failed\(void \*a0\)$</stringmatch>
+<stringmatch name="WORDRETURN #3: the x86-64 status returns -1" min="1" max="1">^    return -1;$</stringmatch>
+<stringmatch name="WORDRETURN #4: failed, the AArch64 status and gcc's ineg return -1" min="4" max="4">^  return -1;$</stringmatch>
+<stringmatch name="WORDRETURN #5: a logical shift keeps shifted unsigned" min="1" max="1">^uint4 shifted\(void \*a0\)$</stringmatch>
+<stringmatch name="WORDRETURN #6: 0xdeadbeef narrows and keeps its bit pattern" min="1" max="1">^unsigned int magic\(void \*a0\) // return-dupe$
+^\{$
+^  if \(\(\(int8 \*\)a0\)\[1\] != 3\)$
+^    return 7;$
+^  return 0xdeadbeef;$</stringmatch>
+<stringmatch name="WORDRETURN #7: a 64-bit load keeps whole's register" min="1" max="1">^unsigned long whole\(struct_\d+ \*a0\)</stringmatch>
+<stringmatch name="WORDRETURN #8: a 64-bit write of -1 keeps wide's register on both targets" min="2" max="2">^unsigned long wide\(struct_\d+ \*a0\)$</stringmatch>
+<stringmatch name="WORDRETURN #9: a 32-bit write of an address keeps the pointer" min="1" max="1">^char \* name\(void \*a0\)</stringmatch>
+<stringmatch name="WORDRETURN #10: 0xffffffff stays only where the value is unsigned or 64 bits" min="3" max="3">return 0xffffffff;$</stringmatch>
+<stringmatch name="WORDRETURN #11: a constant gcc writes through x0 keeps the register" min="2" max="2">^unsigned long (umax|lbit)\(struct_\d+ \*a0\)$</stringmatch>
+<stringmatch name="WORDRETURN #12: a constant gcc writes through w0 is an int" min="1" max="1">^int4 ineg\(struct_\d+ \*a0\)$</stringmatch>
+</decompilertest>

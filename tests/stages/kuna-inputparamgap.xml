@@ -65,7 +65,7 @@
 </script>
 <stringmatch name="inputparamgap #1: the live-in registers behind a 3-register gap are never dropped" min="0" max="0">void on_key\(void \*a0\)</stringmatch>
 <stringmatch name="inputparamgap #2: r9d is never read with nothing assigning it" min="0" max="0">int4 v2; // r9d</stringmatch>
-<stringmatch name="inputparamgap #3: the callback's full ABI signature is recovered, filler parameters and all" min="1" max="1">void on_key\(void \*a0,unsigned long a1,unsigned long a2,unsigned long a3,int4 a4,int4 a5\)</stringmatch>
-<stringmatch name="inputparamgap #4: the incoming key/state registers render as the parameters they are" min="1" max="1">\(\(int4 \*\)a0\)\[0x1c\] = a4 \+ 8;</stringmatch>
-<stringmatch name="inputparamgap #5: a 2-register gap was already recovered" min="1" max="1">void on_two\(void \*a0,unsigned long a1,unsigned long a2,int4 a3\)</stringmatch>
+<stringmatch name="inputparamgap #3: the callback's full ABI signature is recovered, filler parameters and all" min="1" max="1">void on_key\(struct_\d+ \*a0,unsigned long a1,unsigned long a2,unsigned long a3,int4 a4,int4 a5\)</stringmatch>
+<stringmatch name="inputparamgap #4: the incoming key/state registers render as the parameters they are" min="1" max="1">a0->field_0x70 = a4 \+ 8;</stringmatch>
+<stringmatch name="inputparamgap #5: a 2-register gap was already recovered" min="1" max="1">void on_two\(struct_\d+ \*a0,unsigned long a1,unsigned long a2,int4 a3\)</stringmatch>
 </decompilertest>

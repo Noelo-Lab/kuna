@@ -153,13 +153,8 @@ fn reset_defaults_is_idempotent_after_mutation() {
     assert_eq!(arch.signedness, crate::kuna_typeround::SignPolicy::Auto);
 }
 
-/// The tests that write the process-wide load-option environment and restore it
-/// run one at a time: a restore in one would otherwise erase what the other just
-/// set before it reads it back.
-static LOAD_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
-fn apply_mode_aggressive_flips_offdefault_flags_but_not_dwarf_lines() {
+fn aggressive_program_overrides_flip_offdefault_flags_but_not_dwarf_lines() {
     let mut arch = Architecture::new("test:LE:32", bare_sleigh());
     // Off-by-default under the shipped defaults.
     assert!(!arch.analysis_listing);
@@ -168,10 +163,10 @@ fn apply_mode_aggressive_flips_offdefault_flags_but_not_dwarf_lines() {
     assert!(!arch.switch_guard_bound);
     assert!(!arch.analysis_dwarf_lines);
 
-    let _env = LOAD_ENV.lock().unwrap_or_else(|e| e.into_inner());
-    let environment = crate::kuna_loadoptions::EnvSnapshot::capture();
-    arch.apply_mode("aggressive").expect("aggressive mode applies");
-    environment.restore();
+    let overrides = crate::modes::mode_overrides("aggressive").unwrap();
+    for (name, value) in crate::modes::loaded_program_overrides(overrides) {
+        arch.set_kuna_option(name, value).expect("aggressive preset option");
+    }
 
     // Representative aggressive members turned on.
     assert!(arch.analysis_listing);
@@ -187,20 +182,6 @@ fn apply_mode_aggressive_flips_offdefault_flags_but_not_dwarf_lines() {
     // The exclusion: annotates every statement of a `-g` binary with a
     // `/* src.c:NNN */` comment — noise, not recovery.
     assert!(!arch.analysis_dwarf_lines);
-}
-
-#[test]
-fn apply_mode_aggressive_sets_ppc32picimports_abi_for_the_next_load_only() {
-    use crate::kuna_ppc32picimports::Mode;
-    let _env = LOAD_ENV.lock().unwrap_or_else(|e| e.into_inner());
-    let environment = crate::kuna_loadoptions::EnvSnapshot::capture();
-    let mut arch = Architecture::new("test:LE:32", bare_sleigh());
-    arch.set_kuna_option("ppc32picimports", "on").expect("on applies");
-    arch.apply_mode("aggressive").expect("aggressive mode applies");
-    let (live, next, env) = (arch.analysis_ppc32picimports, arch.load_options().ppc32picimports, Mode::from_env());
-    environment.restore();
-    assert_eq!(live, Mode::On);
-    assert_eq!((next, env), (Mode::Abi, Mode::Abi));
 }
 
 #[test]
@@ -534,4 +515,44 @@ fn with_print_hands_back_the_configured_printer_after_a_render_panic() {
         assert_eq!(print.emit.get_indent_increment(), 4);
         assert_eq!(print.emit.state().indentlevel, 0);
     }
+}
+
+/// A cspec's `use_MS_convention` or a Windows compiler id selects MSVC's
+/// bitfields; 32- and 64-bit ARM use AAPCS's except Apple's arm64 and APCS.
+#[test]
+fn bitfield_convention_follows_the_cspec_and_the_compiler_id() {
+    use crate::dtype::BitfieldConvention::{Aapcs, Apcs, Msvc, Sysv};
+    let mut arch = Architecture::new("x86:LE:64:default:gcc", bare_sleigh());
+    arch.set_cspec_xml(
+        b"<compiler_spec><data_organization><bitfield_packing><use_MS_convention value=\"true\"/>\
+          </bitfield_packing></data_organization></compiler_spec>"
+            .to_vec(),
+    );
+    arch.decode_data_organization().unwrap();
+    assert_eq!(arch.types.bitfield_convention(), Msvc);
+    // (archid, convention, convention for an Apple image)
+    for (archid, want, apple) in [
+        ("x86:LE:64:default:gcc", Sysv, Sysv),
+        ("x86:LE:32:default:windows", Msvc, Msvc),
+        ("x86:LE:64:default:clangwindows", Msvc, Msvc),
+        ("ARM:LE:32:v8:default", Aapcs, Apcs),
+        ("ARM:LE:32:v8:apcs", Apcs, Apcs),
+        ("ARM:LE:32:v8:windows", Msvc, Msvc),
+        ("AARCH64:LE:64:v8A:default", Aapcs, Sysv),
+        ("AARCH64:LE:64:AppleSilicon:default", Sysv, Sysv),
+        ("MIPS:LE:32:default:default", Sysv, Sysv),
+    ] {
+        assert_eq!(bitfield_convention(archid, Sysv, false), want, "{archid}");
+        assert_eq!(bitfield_convention(archid, Sysv, true), apple, "{archid} (Apple)");
+        // `load file` decides again from the first answer.
+        assert_eq!(bitfield_convention(archid, want, true), apple, "{archid} (again)");
+    }
+    assert_eq!(bitfield_convention("x86:LE:64:default:gcc", Msvc, false), Msvc);
+    // An Apple image read after the factory was finished changes the answer.
+    let mut arch = Architecture::new("AARCH64:LE:64:v8A:default", bare_sleigh());
+    arch.refresh_bitfield_convention();
+    assert_eq!(arch.types.bitfield_convention(), Aapcs);
+    arch.image_apple = true;
+    arch.refresh_bitfield_convention();
+    assert_eq!(arch.types.bitfield_convention(), Sysv);
 }

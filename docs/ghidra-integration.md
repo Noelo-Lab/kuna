@@ -311,6 +311,14 @@ Printing correct C is not enough. The `decompileAt` response is a packed `<doc>`
   hover, highlight, and rename-target resolution all ride on these ids — kuna's
   `EmitMarkup` `MarkupRef` fields (op time / varnode create-index) must match what
   `Funcdata::encode` emits into the `<ast>`.
+- **A call's name sits in a `<statement>`**: Java finds the function a `<funcname>`
+  token names only when the token's parent is a `ClangStatement`
+  (`DecompilerUtils.getFunction`), and navigation, the signature hover, the function
+  colour and the rename, edit-signature and find-references actions all go through it. Upstream prints every
+  call as a statement of its own; kuna can print one inside an `if`/`while`/`switch`
+  condition, so `EmitMarkup::tag_func_name` gives such a token a statement carrying
+  the call's op (`docs/spec/09-emission.md`, Position maps). `ghidra_sim`'s structure
+  check asserts it for every call token.
 - **DB symbol-id echo**: `<mapsym>` symbols must carry the *real Ghidra database symbol
   ids* they were delivered with; ids in the internal `0x4000000000000000` range are
   never round-tripped (`HighSymbol.java:39,386-387`). Rename/retype is a DB write keyed
@@ -571,8 +579,8 @@ pins now hold the Phase-3 level.
       `FUN_`/`DAT_`/`LAB_` fallback naming (DIV-77); `setOptions` decodes and applies
       for real with per-element skip-unknown (DIV-76). `calltargettype` is held
       off: Java decodes its anonymous function-pointer types as `undefined1`.
-      `ppc32picimports` is skipped: it acts only while kuna's loader reads an
-      image, and Ghidra loads the image itself.
+      Ghidra loads the image itself, so the preset skips the file-loader
+      overrides for `macho-arm64e` and `ppc32picimports`.
 
 **Phase 4 — the full response encode (branch `feat/ghidra-phase4-encode`).**
 - [x] `Datatype::encodeRef` port (`substrate/dtype.rs` `encode_ref`/`encode`/

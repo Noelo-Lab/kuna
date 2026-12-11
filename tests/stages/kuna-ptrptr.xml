@@ -1,0 +1,145 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    Lever `ptrptr`: a pointer whose elements are pointers is a pointer to a
+    pointer.
+
+    The LOAD/STORE transfer function that types an address from the value it
+    moves (TypeOp::propagateToPointer, typeop.cc:187) passes back `unknown8 *`
+    when that value is itself a pointer, so a string comparator, an argument
+    walk, an out-parameter and a buffer the callee grows read, with the option
+    off,
+
+        void w_cmp(unsigned long *a0,unsigned long *a1)
+        int4 w_walk(int8 *a0)
+        *a0 = (int8)strchr(a1,0x3d);
+
+    and every element they load or store prints through a cast.
+
+    Stage / sub-stage: P5 "type-propagation". The P0 assertion
+    `option ptrptr on|off` decides whether a concrete pointer moved through an
+    address whose family reads as an array of pointers types that address
+    `T **`.
+
+    The fixture is decompiler/crates/kuna-analysis/tests/fixtures/ptrptr_x86_64.c
+    built by gcc -O0 non-PIE at 0x30000000:
+
+        w_cmp:   strcmp(*a, *b) over two `char **`
+        w_walk:  sums strlen over a NULL-terminated argument vector
+        w_out:   stores strchr's result through `char **out`
+        w_grow:  a control - reallocs `*buf` and stores the result back: a
+                 `void *` element names no element type, so the word array
+                 stays for a caller or callee to name
+        c_words: a control - the elements of a `long *` are multiplied, so the
+                 array is a number array even though element 0 is a string
+        c_list:  a control - `p = p->next` loads a pointer to the same unknown
+                 node, which keeps upstream's fixed point
+        c_db:    a control - a record of two `char *` fields and a `long`
+                 stamp written from a parameter: three constant offsets, one
+                 with no pointer, so it stays a word array
+        c_span:  a control - `*out = e - s` stores a pointer difference
+        w_files: kmod's depmod_output loop - a static cursor walks records of
+                 a name and a callback; reloads of the cursor that read only
+                 the name type it `char **`, and in C output (pass 3, `option
+                 ctypes on`) the call through the callback field is cast to
+                 the call's own function-pointer type: `cast_standard` alone
+                 casts a `char *` target to the prototype-less `code *`,
+                 printed `(*(void *)p[1])(...)`, which C cannot call
+
+    Pass 1 (`option ptrptr off`) reproduces the casts and pass 2 (default on)
+    is the fix. The five controls are identical in both passes. #19 and #20
+    are regression guards for pass 3 alone: with the option off the cursor is
+    a word pointer and the call prints the same cast, so there is no off arm
+    that differs.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/ptrptr_gcc_O0_x86_64</com>
+  <com>option ptrptr off</com>
+  <com>read symbols</com>
+  <com>lo fu w_cmp</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu w_walk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu w_out</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu w_grow</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu c_words</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu c_list</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu c_db</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu c_span</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/ptrptr_gcc_O0_x86_64</com>
+  <com>read symbols</com>
+  <com>lo fu w_cmp</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu w_walk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu w_out</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu w_grow</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu c_words</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu c_list</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu c_db</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu c_span</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/ptrptr_gcc_O0_x86_64</com>
+  <com>option ctypes on</com>
+  <com>read symbols</com>
+  <com>lo fu w_files</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="ptrptr #1: with the option off the comparator's two string arrays are word pointers - the bug" min="1" max="1">void w_cmp\(unsigned long \*a0,unsigned long \*a1\)</stringmatch>
+<stringmatch name="ptrptr #2: with the option off each loaded string prints through a cast" min="1" max="1">strcmp\(\(char \*\)\*a0,\(char \*\)\*a1\);</stringmatch>
+<stringmatch name="ptrptr #3: with the option off the argument vector is a long pointer" min="1" max="1">int4 w_walk\(int8 \*a0\)</stringmatch>
+<stringmatch name="ptrptr #4: with the option off the out-parameter store casts the string to a number" min="1" max="1">\*a0 = \(int8\)strchr\(a1,0x3d\);</stringmatch>
+<stringmatch name="ptrptr #5: control - the grown buffer is stored back as a word in both passes" min="2" max="2">\*a0 = \(unsigned long\)p;</stringmatch>
+<stringmatch name="ptrptr #6: with the option on the comparator takes two char **" min="1" max="1">void w_cmp\(char \*\*a0,char \*\*a1\)</stringmatch>
+<stringmatch name="ptrptr #7: with the option on the strings are read without a cast" min="1" max="1">strcmp\(\*a0,\*a1\);</stringmatch>
+<stringmatch name="ptrptr #8: with the option on the argument vector and its cursor are char **" min="1" max="1">int4 w_walk\(char \*\*a0\)</stringmatch>
+<stringmatch name="ptrptr #9: with the option on the walked element needs no cast" min="1" max="1">^    s = \*v2;$</stringmatch>
+<stringmatch name="ptrptr #10: with the option on the out-parameter is char ** and its store is plain" min="1" max="1">bool w_out\(char \*\*a0,char \*a1\)</stringmatch>
+<stringmatch name="ptrptr #11: with the option on the out-parameter store needs no cast" min="1" max="1">\*a0 = strchr\(a1,0x3d\);</stringmatch>
+<stringmatch name="ptrptr #12: control - a void * element leaves the grown buffer a word pointer in both passes" min="2" max="2">int4 w_grow\(unsigned long \*a0,uint8 a1\)</stringmatch>
+<stringmatch name="ptrptr #13: control - realloc reads the word element through a cast in both passes" min="2" max="2">p = realloc\(\(void \*\)\*a0,a1\);</stringmatch>
+<stringmatch name="ptrptr #14: control - a multiplied element keeps the word array in both passes" min="2" max="2">int8 c_words\(unsigned long \*a0,int4 a1\)</stringmatch>
+<stringmatch name="ptrptr #15: control - a node read through itself keeps upstream's fixed point in both passes" min="2" max="2">int4 c_list\(unsigned long \*a0\)</stringmatch>
+<stringmatch name="ptrptr #16: control - a record of two strings and a stamp is not an array of pointers in both passes" min="2" max="2">void c_db\(unsigned long \*a0,char \*a1,unsigned long a2\)</stringmatch>
+<stringmatch name="ptrptr #17: control - the record's string fields keep their casts in both passes" min="2" max="2">a0\[1\] = \(unsigned long\)strrchr\(a1,0x6c\);</stringmatch>
+<stringmatch name="ptrptr #18: control - a stored pointer difference keeps a long out-parameter in both passes" min="2" max="2">void c_span\(int8 \*a0,char \*a1\)</stringmatch>
+<stringmatch name="ptrptr #19: regression guard - in C output the call through the callback field is cast to the call's type" min="1" max="1">v3 = \(\*\(int \(\*\)\(unsigned long,FILE \*\)\)dat_[0-9a-f]+\[1\]\)\(a0,fp\);</stringmatch>
+<stringmatch name="ptrptr #20: regression guard - no call target is cast to the prototype-less code pointer, which C cannot call" min="0" max="0">\(\*\(void \*\)</stringmatch>
+</decompilertest>

@@ -175,6 +175,8 @@ pub mod param_entry_flags {
     pub const FIRST_STORAGE: uint4 = 0x800;
     /// (kuna) Slots keep the entry's alignment, not the data type's (`stackalign="false"`).
     pub const IGNORE_TYPE_ALIGN: uint4 = 0x1000;
+    /// Stack scalar floats occupy the low-address end of their slot.
+    pub const FLOAT_LEFT: uint4 = 0x2000;
 }
 
 /// Characterization of how a memory range relates to a [`ParamEntry`] (C++
@@ -330,7 +332,7 @@ impl ParamEntry {
 
     /// Is the logical value left-justified within its container (C++
     /// `isLeftJustified`).
-    fn is_left_justified(&self) -> bool {
+    pub(crate) fn is_left_justified(&self) -> bool {
         (self.flags & param_entry_flags::FORCE_LEFT_JUSTIFY) != 0 || (!self.spaceid().is_big_endian())
     }
 
@@ -635,6 +637,11 @@ impl ParamEntry {
         manager: &AddrSpaceManager,
     ) -> KunaResult<Address> {
         self.get_addr_by_slot_justify(slotnum, sz, type_align, !self.is_left_justified(), manager)
+    }
+
+    pub(crate) fn justify_right_for(&self, ty: &Datatype, default: bool) -> bool {
+        default && !(self.flags & param_entry_flags::FLOAT_LEFT != 0
+            && ty.get_metatype() == type_metatype::TYPE_FLOAT)
     }
 
     /// Calculate the storage address assigned when allocating a parameter of
@@ -2848,10 +2855,11 @@ impl ParamListStandard {
             {
                 continue; // Wrong type
             }
-            param.addr = cur_entry.get_addr_by_slot(
+            param.addr = cur_entry.get_addr_by_slot_justify(
                 &mut status[grp as usize],
                 crate::kuna_floatregister::storage_size(cur_entry, tp, manager),
                 tp.get_alignment(),
+                cur_entry.justify_right_for(tp, !cur_entry.is_left_justified()),
                 manager,
             )?;
             if param.addr.is_invalid() {
@@ -4063,7 +4071,8 @@ pub struct PrototypePieces {
     pub intypes: Vec<Rc<Datatype>>,
     /// Identifiers for input types (C++ `innames`).
     pub innames: Vec<String>,
-    /// First position of a variable argument, or -1 if not varargs (C++
+    /// First declared variadic slot, -1 for a fixed list, or
+    /// [`Self::RECOVERED_INPUT_TAIL`] for an inferred prefix (C++
     /// `firstVarArgSlot`).
     pub first_var_arg_slot: int4,
     /// (kuna) Explicit, model-overriding locked output storage, as established by
@@ -4096,6 +4105,27 @@ pub struct PrototypePieces {
     /// (kuna) Whether a built-in library table supplied this declaration,
     /// rather than the image, a debug-info unit or the caller.
     pub kuna_library_table: bool,
+    /// (kuna `gotimportproto`) The image's own evidence for a fixed void
+    /// signature at an external-symbol GOT call. A synthesized void alone cannot
+    /// establish the arity of an indirect call.
+    pub void_prototype_source: Option<VoidPrototypeSource>,
+}
+
+/// Evidence for a fixed void signature on a MIPS external-symbol GOT call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoidPrototypeSource {
+    /// A fixed C or C++ DWARF declaration identified by a live call site
+    /// and the linked call's ELF relocations.
+    Declaration,
+}
+
+impl PrototypePieces {
+    /// Further inputs may be recovered at the call, using the ordinary fixed-argument ABI.
+    pub const RECOVERED_INPUT_TAIL: int4 = -2;
+
+    pub fn has_open_input_tail(&self) -> bool {
+        self.first_var_arg_slot >= 0 || self.first_var_arg_slot == Self::RECOVERED_INPUT_TAIL
+    }
 }
 
 // =============================================================================
@@ -4379,6 +4409,19 @@ impl ProtoModel {
     /// Is this a merged prototype model (C++ `isMerged`).
     pub fn is_merged(&self) -> bool {
         self.merged.is_some()
+    }
+    /// (kuna) A copy without the model rules `drop` selects, or `None` when
+    /// neither resource list holds one.
+    pub(crate) fn kuna_without_rules(&self, drop: impl Fn(&ModelRule) -> bool) -> Option<ProtoModel> {
+        let holds = |list: &Option<ParamListStandard>| list.as_ref().is_some_and(|l| l.model_rules.iter().any(&drop));
+        if !holds(&self.input) && !holds(&self.output) {
+            return None;
+        }
+        let mut copy = self.clone();
+        for list in [copy.input.as_mut(), copy.output.as_mut()].into_iter().flatten() {
+            list.model_rules.retain(|rule| !drop(rule));
+        }
+        Some(copy)
     }
     /// Is this a placeholder for an unrecognized model name (C++ `isUnknown`).
     pub fn is_unknown(&self) -> bool {
@@ -5497,6 +5540,8 @@ pub mod func_proto_flags {
     pub const IS_OVERRIDE: uint4 = 0x1000;
     /// Potential output storage should always be considered killed-by-call.
     pub const AUTO_KILLEDBYCALL: uint4 = 0x2000;
+    /// DOTDOTDOT permits more caller inputs after an inferred fixed prefix.
+    pub const RECOVERED_INPUT_TAIL: uint4 = 0x4000;
 }
 
 /// A function prototype: the parameters and return value for a specific
@@ -5970,6 +6015,7 @@ impl FuncProto {
     }
     /// Toggle whether this takes variable arguments (C++ `setDotdotdot`).
     pub fn set_dotdotdot(&mut self, val: bool) {
+        self.flags &= !func_proto_flags::RECOVERED_INPUT_TAIL;
         self.flags = if val {
             self.flags | func_proto_flags::DOTDOTDOT
         } else {
@@ -6147,7 +6193,13 @@ impl FuncProto {
                 pieces.innames.push(param.get_name().to_string());
             }
         }
-        pieces.first_var_arg_slot = if self.is_dotdotdot() { num } else { -1 };
+        pieces.first_var_arg_slot = if self.flags & func_proto_flags::RECOVERED_INPUT_TAIL != 0 {
+            PrototypePieces::RECOVERED_INPUT_TAIL
+        } else if self.is_dotdotdot() {
+            num
+        } else {
+            -1
+        };
     }
 
     /// The full prototype is (re)set from a model, names, and data-types (C++
@@ -6257,7 +6309,7 @@ impl FuncProto {
                 if pieces.intypes.is_empty()
                     && pieces.innames.is_empty()
                     && pieces.input_storage.is_empty()
-                    && pieces.first_var_arg_slot < 0
+                    && !pieces.has_open_input_tail()
                 {
                     self.set_input_lock(false);
                 }
@@ -6282,7 +6334,10 @@ impl FuncProto {
         self.store_mut().clear_all_inputs();
         self.store_mut().clear_output();
         self.flags &= !func_proto_flags::VOIDINPUTLOCK;
-        self.set_dotdotdot(proto.first_var_arg_slot >= 0);
+        self.set_dotdotdot(proto.has_open_input_tail());
+        if proto.first_var_arg_slot == PrototypePieces::RECOVERED_INPUT_TAIL {
+            self.flags |= func_proto_flags::RECOVERED_INPUT_TAIL;
+        }
 
         let mut pieces: Vec<ParameterPieces> = Vec::new();
         let model = self.model().clone();
@@ -6503,6 +6558,10 @@ impl FuncProto {
                     locktest = true;
                     let iaddr = param.get_address();
                     if iaddr.justified_contain(param.get_size(), addr, size, false) == 0 {
+                        return true;
+                    }
+                    // (kuna `gostringargs`) a register inside a piece of a joined Go string
+                    if crate::p3_dataflow::kuna_gostringpiece::string_piece_holds(&iaddr, param.get_type(), addr, size) {
                         return true;
                     }
                 }
@@ -7014,6 +7073,13 @@ use crate::funcdata::Funcdata;
 use crate::kuna_restartlog::{KunaRestartReason, RestartLog};
 use crate::context::{OpId, VarnodeId};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JumpFallback {
+    None,
+    Silent,
+    Warn,
+}
+
 /// A class for analyzing parameters to a sub-function call (C++
 /// `FuncCallSpecs`, `fspec.hh:1645`).
 ///
@@ -7041,6 +7107,7 @@ pub struct FuncCallSpecs {
     /// Relative offset of the stack-pointer at the time of this call (C++
     /// `stackoffset`).
     stackoffset: uintb,
+    stackoffset_verified: bool,
     /// Slot containing the temporary stack-tracing placeholder, or -1 if unused
     /// (C++ `stackPlaceholderSlot`).
     stack_placeholder_slot: int4,
@@ -7062,9 +7129,8 @@ pub struct FuncCallSpecs {
     /// Are we actively trying to recover output parameters (C++
     /// `isoutputactive`).
     isoutputactive: bool,
-    /// Was the call originally a jump-table we couldn't recover (C++
-    /// `isbadjumptable`).
-    isbadjumptable: bool,
+    /// Jump recovery's fallback to a call, and whether it merits a diagnostic.
+    jump_fallback: JumpFallback,
     /// Do we have a locked output on the stack (C++ `isstackoutputlock`).
     isstackoutputlock: bool,
     /// (kuna) `calleearity`: the storage each recovered argument occupies, in
@@ -7099,6 +7165,15 @@ pub struct FuncCallSpecs {
     /// (kuna) The extrapop the direct callee's own returns state. See
     /// [`crate::p4_calls::kuna_calleepurge`].
     callee_purge: Option<int4>,
+    callee_return_immediate: Option<int4>,
+    /// (kuna) The same pop, recorded whatever `option retpop` says and read
+    /// only for a declared callee. See
+    /// [`crate::p4_calls::kuna_calleepurge::PopEvidence::of_declared`].
+    declared_return_immediate: Option<int4>,
+    /// (kuna) The stack bytes the caller removes right after the direct call,
+    /// recorded where the callee pops above its return address. See
+    /// [`crate::p4_calls::kuna_calleepurge::shares_cleanup`].
+    caller_cleanup: u32,
     /// (kuna `calleeargs`) The stack-argument bytes the direct callee reads. See
     /// [`crate::p4_calls::kuna_calleestackargs`].
     callee_stack_arg_bytes: Option<crate::p4_calls::kuna_calleepurge::StackArgs>,
@@ -7113,6 +7188,9 @@ pub struct FuncCallSpecs {
     /// (kuna `calleereginputs`) The stack bytes the caller removes right after
     /// this indirect call. See [`crate::p4_calls::kuna_calleereginputs`].
     callind_cleanup: u32,
+    /// (kuna) For a call through a register, the argument slots its caller
+    /// wrote for it. See [`crate::p4_calls::kuna_slotdeindirect`].
+    register_call_backing: Option<Box<crate::p4_calls::kuna_slotargs::Backing>>,
 }
 
 impl FuncCallSpecs {
@@ -7134,6 +7212,7 @@ impl FuncCallSpecs {
             has_fd: false,
             effective_extrapop: EXTRAPOP_UNKNOWN, // ProtoModel::extrapop_unknown
             stackoffset: OFFSET_UNKNOWN,
+            stackoffset_verified: false,
             stack_placeholder_slot: -1,
             paramshift: 0,
             match_call_count: 0,
@@ -7142,7 +7221,7 @@ impl FuncCallSpecs {
             input_consume: Vec::new(),
             isinputactive: false,
             isoutputactive: false,
-            isbadjumptable: false,
+            jump_fallback: JumpFallback::None,
             isstackoutputlock: false,
             final_input_storage: Vec::new(), // (kuna) calleearity
             zext_trimmed: Vec::new(),        // (kuna) truncarg
@@ -7152,11 +7231,15 @@ impl FuncCallSpecs {
             callee_reg_model: None,
             callee_arg_registers: 0,
             callee_purge: None,
+            callee_return_immediate: None,
+            declared_return_immediate: None,
+            caller_cleanup: 0,
             callee_stack_arg_bytes: None,
             callee_moves_stack: false,
             callee_stack_window: None,
             callee_return_pop: None,
             callind_cleanup: 0,
+            register_call_backing: None,
         }
     }
 
@@ -7167,7 +7250,7 @@ impl FuncCallSpecs {
     /// to the matching ops of a partial (jump-table recovery) clone.  Copies the
     /// `FuncProto` portion (incl. the effect list that drives the call's INDIRECT
     /// markers, which keep a post-call stack slot symbolic during recovery),
-    /// `effective_extrapop`/`stackoffset`/`paramshift`/`isbadjumptable`, and the
+    /// `effective_extrapop`/`stackoffset`/`paramshift`/`jump_fallback`, and the
     /// entry/name/funcdata identity.  `activeinput`/`activeoutput` are skipped,
     /// exactly as the C++ does.
     pub fn clone_for_op(&self, newop: OpId) -> FuncCallSpecs {
@@ -7184,7 +7267,7 @@ impl FuncCallSpecs {
         res.stackoffset = self.stackoffset;
         res.paramshift = self.paramshift;
         // We are skipping activeinput, activeoutput (per C++).
-        res.isbadjumptable = self.isbadjumptable;
+        res.jump_fallback = self.jump_fallback;
         res.proto.copy(&self.proto); // Copy the FuncProto portion
         res.format_arity = self.format_arity;
         res.jump_target_storage = self.jump_target_storage.clone();
@@ -7192,11 +7275,15 @@ impl FuncCallSpecs {
         res.callee_reg_model = self.callee_reg_model.clone();
         res.callee_arg_registers = self.callee_arg_registers;
         res.callee_purge = self.callee_purge;
+        res.callee_return_immediate = self.callee_return_immediate;
+        res.declared_return_immediate = self.declared_return_immediate;
+        res.caller_cleanup = self.caller_cleanup;
         res.callee_stack_arg_bytes = self.callee_stack_arg_bytes;
         res.callee_moves_stack = self.callee_moves_stack;
         res.callee_stack_window = self.callee_stack_window;
         res.callee_return_pop = self.callee_return_pop;
         res.callind_cleanup = self.callind_cleanup;
+        res.register_call_backing = self.register_call_backing.clone();
         res
     }
 
@@ -7263,6 +7350,11 @@ impl FuncCallSpecs {
     /// `getSpacebaseOffset`).
     pub fn get_spacebase_offset(&self) -> uintb {
         self.stackoffset
+    }
+
+    /// Callee-entry offset resolved successfully in this caller's canonical stack space.
+    pub(crate) fn verified_spacebase_offset(&self) -> Option<uintb> {
+        (self.stackoffset_verified && self.stackoffset != OFFSET_UNKNOWN).then_some(self.stackoffset)
     }
     /// Determine the side-effect of \b this call on a memory range, first
     /// translating a stack address into the callee's spacebase point of view
@@ -7369,15 +7461,22 @@ impl FuncCallSpecs {
     pub fn is_output_active(&self) -> bool {
         self.isoutputactive
     }
-    /// Toggle whether the call site looked like an indirect jump (C++
-    /// `setBadJumpTable`).
+    /// Toggle the diagnostic for an ordinary indirect-jump recovery failure
+    /// (C++ `setBadJumpTable`).
     pub fn set_bad_jump_table(&mut self, val: bool) {
-        self.isbadjumptable = val;
+        self.jump_fallback = if val { JumpFallback::Warn } else { JumpFallback::None };
     }
-    /// True if this call site looked like an indirect jump (C++
-    /// `isBadJumpTable`).
+    /// Does a surviving call require the jump-as-call diagnostic?
     pub fn is_bad_jump_table(&self) -> bool {
-        self.isbadjumptable
+        self.jump_fallback == JumpFallback::Warn
+    }
+    /// Mark a thunk or non-returning fallback that does not use that diagnostic.
+    pub(crate) fn mark_silent_jump_fallback(&mut self) {
+        self.jump_fallback = JumpFallback::Silent;
+    }
+    /// Was this call synthesized from a failed indirect-jump recovery?
+    pub(crate) fn is_jump_fallback(&self) -> bool {
+        self.jump_fallback != JumpFallback::None
     }
     /// Toggle whether output is locked and on the stack (C++ `setStackOutputLock`).
     pub fn set_stack_output_lock(&mut self, val: bool) {
@@ -7584,6 +7683,42 @@ impl FuncCallSpecs {
         self.callee_purge = extrapop;
     }
 
+    /// The extrapop every return the direct callee reaches takes (`ret 0xc`),
+    /// when the walk of its code followed every path, if read: the
+    /// [`crate::p4_calls::kuna_calleepurge::PopEvidence::ReturnImmediate`]
+    /// evidence.
+    pub fn callee_return_immediate(&self) -> Option<int4> {
+        self.callee_return_immediate
+    }
+
+    /// Record the extrapop every reached return of the direct callee takes.
+    pub fn set_callee_return_immediate(&mut self, extrapop: Option<int4>) {
+        self.callee_return_immediate = extrapop;
+    }
+
+    /// The extrapop every reached return of the direct callee takes, whatever
+    /// `option retpop` says.
+    pub fn declared_return_immediate(&self) -> Option<int4> {
+        self.declared_return_immediate
+    }
+
+    /// Record the extrapop every reached return of the direct callee takes,
+    /// whatever `option retpop` says.
+    pub fn set_declared_return_immediate(&mut self, extrapop: Option<int4>) {
+        self.declared_return_immediate = extrapop;
+    }
+
+    /// Record the stack bytes the caller removes right after the direct call.
+    pub fn set_caller_cleanup(&mut self, bytes: u32) {
+        self.caller_cleanup = bytes;
+    }
+
+    /// The stack bytes the caller removes right after the direct call, where
+    /// the callee pops above its return address.
+    pub fn caller_cleanup(&self) -> u32 {
+        self.caller_cleanup
+    }
+
     /// The stack-argument bytes the direct callee reads, if measured.
     pub fn callee_stack_arg_bytes(&self) -> Option<crate::p4_calls::kuna_calleepurge::StackArgs> {
         self.callee_stack_arg_bytes
@@ -7636,6 +7771,17 @@ impl FuncCallSpecs {
     /// Record the stack bytes the caller removes right after this indirect call.
     pub fn set_callind_cleanup(&mut self, bytes: u32) {
         self.callind_cleanup = bytes;
+    }
+
+    /// (kuna) The argument slots the caller of this call through a register
+    /// wrote for it. See [`crate::p4_calls::kuna_slotdeindirect`].
+    pub fn register_call_backing(&self) -> Option<&crate::p4_calls::kuna_slotargs::Backing> {
+        self.register_call_backing.as_deref()
+    }
+
+    /// (kuna) Record [`Self::register_call_backing`].
+    pub fn set_register_call_backing(&mut self, backing: crate::p4_calls::kuna_slotargs::Backing) {
+        self.register_call_backing = Some(Box::new(backing));
     }
 
     /// (kuna `tailcalljump`) Record the register that carried this tail call's
@@ -8046,6 +8192,7 @@ impl FuncCallSpecs {
         data: &mut Funcdata,
         phvn: VarnodeId,
     ) -> KunaResult<()> {
+        self.stackoffset_verified = false;
         let refvn_id = {
             let phv = data.vbank().get(phvn).expect("resolveSpacebaseRelative: stale phvn");
             let def = phv.get_def().expect("resolveSpacebaseRelative: phvn not written");
@@ -8057,6 +8204,9 @@ impl FuncCallSpecs {
         };
         let refvn = data.vbank().get(refvn_id).expect("resolveSpacebaseRelative: stale refvn");
         let spacebase = Rc::clone(refvn.get_space());
+        let canonical = spacebase.get_type() == spacetype::IPTR_SPACEBASE
+            && data.get_arch().manage().get_stack_space()
+                .is_some_and(|stack| Rc::ptr_eq(stack, &spacebase));
         // STUB(w6-fspec-3 W4): when spacebase is not IPTR_SPACEBASE the C++ emits
         // data.warningHeader("This function may have set the stack pointer");
         // warningHeader is a W4 Funcdata surface, so the warning is not emitted here.
@@ -8070,6 +8220,7 @@ impl FuncCallSpecs {
                 .get_in(self.stack_placeholder_slot);
             if in_at_slot == Some(phvn) {
                 self.abort_spacebase_relative(data);
+                self.stackoffset_verified = canonical;
                 return Ok(());
             }
         }
@@ -8103,6 +8254,7 @@ impl FuncCallSpecs {
             }
             self.stackoffset = self.stackoffset.wsub(addr.get_offset());
             self.stackoffset = spacebase.wrap_offset(self.stackoffset);
+            self.stackoffset_verified = canonical;
             return Ok(());
         }
         Err(KunaError::lowlevel("Unresolved stack placeholder"))

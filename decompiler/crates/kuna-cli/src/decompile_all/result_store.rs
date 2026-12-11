@@ -132,6 +132,7 @@ mod tests {
 
     fn result(name: &str, code: Option<&str>) -> FuncResult {
         FuncResult {
+            android_calls: None,
             stack_objects: Vec::new(),
             name: name.into(),
             address: 0x1000,
@@ -142,6 +143,7 @@ mod tests {
             proto: None,
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),

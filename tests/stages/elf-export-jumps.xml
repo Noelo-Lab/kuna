@@ -1,0 +1,19 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+</binaryimage>
+<script>
+<com>clear architecture</com>
+<com>load file tests/fixtures/elf-export-jumps/plain.so</com>
+<com>read symbols</com>
+<com>load addr 0x1000</com><com>decompile</com><com>print C</com>
+<com>clear architecture</com>
+<com>load file tests/fixtures/elf-export-jumps/mixed-noshdr.so</com>
+<com>read symbols</com>
+<com>load addr 0x1110</com><com>decompile</com><com>print C</com>
+<com>load addr 0x1100</com><com>decompile</com><com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="An exported GOT jump keeps its own name with and without ELF sections" min="2" max="2">[A-Za-z0-9_*]+ release\(</stringmatch>
+<stringmatch name="The real sectionless PLT entry sharing the wrapper's slot keeps the import name" min="1" max="1">[A-Za-z0-9_*]+ free\(</stringmatch>
+</decompilertest>

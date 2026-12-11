@@ -89,6 +89,7 @@
 //! `<func>::<symbol>`.  Rejecting is the point: a directive that is accepted and
 //! does nothing is worse than an error.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use kuna_base::address::Address;
@@ -123,6 +124,8 @@ pub enum Body {
     /// `import <slot> <name>` — the pointer word at `slot` holds the address of
     /// the external function `name`, as an import table entry would say.
     Import { addr: u64, name: String },
+    /// A symbolic mask tied to an exact volatile register address and width.
+    MmioMask { addr: u64, size: int4, mask: u64, name: String },
     /// `param [<func>::]<i> <storage> <C typedeclaration>` — a locked input.
     Param { func: Option<String>, index: int4, storage: String, decl: String },
     /// `return [<func>::]<storage> <C typedeclaration>` — a locked return.
@@ -192,6 +195,7 @@ impl Body {
             Body::Prototype { .. } => ("prototype", "P4", "prototype-source"),
             Body::Data { .. } => ("data", "P5", "const-pointer"),
             Body::Import { .. } => ("import", "P1", "environment-binding"),
+            Body::MmioMask { .. } => ("mmio-mask", "P9", "literal-format"),
             Body::Param { .. } => ("param", "P4", "prototype-source"),
             Body::Return { .. } => ("return", "P4", "prototype-source"),
             Body::Comment { .. } => ("comment", "P9", "external-refinement"),
@@ -327,6 +331,56 @@ fn code_addr(prog: &ConsoleProgram, vma: u64) -> Result<Address, String> {
         .cloned()
         .ok_or_else(|| "the loaded program has no default code space".to_string())?;
     Ok(Address::new(space, vma))
+}
+
+fn function_bounds(
+    prog: &ConsoleProgram,
+    start: u64,
+    end: Option<u64>,
+) -> Result<(Address, int4), String> {
+    let addr = code_addr(prog, start)?;
+    let size = match end {
+        None => 0,
+        Some(end) => {
+            let end = prog.input_code_offset(end).map_err(|e| e.explain().to_string())?;
+            let size = end
+                .checked_sub(addr.get_offset())
+                .filter(|size| *size > 0)
+                .ok_or_else(|| {
+                    "function end must be above start after target address conversion".to_string()
+                })?;
+            int4::try_from(size)
+                .map_err(|_| "function byte extent exceeds the supported range".to_string())?
+        }
+    };
+    Ok((addr, size))
+}
+
+/// Resolve the final entry-only declarations for private ARM extent
+/// measurement, and every declared start (sorted), which bounds the raw ARM
+/// mode spans. Flags precede assertions, just as in the ordinary replay.
+pub(crate) fn raw_extent_roots(
+    prog: &ConsoleProgram,
+    flags: impl Iterator<Item = (u64, Option<u64>)>,
+) -> (BTreeSet<u64>, Vec<u64>) {
+    let mut roots = BTreeSet::new();
+    let mut starts = Vec::new();
+    let assertions = prog.assertions().iter().filter_map(|directive| match &directive.body {
+        Body::Function { start, end, .. } => Some((*start, *end)),
+        _ => None,
+    });
+    for (start, end) in flags.chain(assertions) {
+        let Ok((addr, size)) = function_bounds(prog, start, end) else { continue };
+        starts.push(addr.get_offset());
+        if size == 0 {
+            roots.insert(addr.get_offset());
+        } else {
+            roots.remove(&addr.get_offset());
+        }
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    (roots, starts)
 }
 
 /// Scale a user address without treating its low bit as a function state bit.
@@ -482,27 +536,10 @@ pub fn apply_program_scoped(prog: &mut ConsoleProgram) {
     }
 }
 
-fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, body: &Body) -> Result<(), String> {
+pub(crate) fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, body: &Body) -> Result<(), String> {
     match body {
         Body::Function { start, end, name } => {
-            let addr = code_addr(prog, *start)?;
-            let size = match end {
-                None => 0,
-                Some(end) => {
-                    let end = prog
-                        .input_code_offset(*end)
-                        .map_err(|e| e.explain().to_string())?;
-                    let size = end
-                        .checked_sub(addr.get_offset())
-                        .filter(|size| *size > 0)
-                        .ok_or_else(|| {
-                            "function end must be above start after target address conversion"
-                                .to_string()
-                        })?;
-                    int4::try_from(size)
-                        .map_err(|_| "function byte extent exceeds the supported range".to_string())?
-                }
-            };
+            let (addr, size) = function_bounds(prog, *start, *end)?;
             prog.declare_function(addr, name.as_deref(), size)
                 .map(|_| ())
                 .map_err(|e| e.explain().to_string())
@@ -520,6 +557,11 @@ fn apply_one_program_scoped(prog: &mut ConsoleProgram, slot: usize, body: &Body)
         Body::Import { addr, name } => {
             let slot = data_addr(prog, *addr)?;
             prog.declare_import(slot, name).map(|_| ()).map_err(|e| e.explain().to_string())
+        }
+        Body::MmioMask { addr, size, mask, name } => {
+            let offset = data_addr(prog, *addr)?.get_offset();
+            prog.arch_mut().mmio_field_masks.insert((offset, *size, *mask), name.clone());
+            Ok(())
         }
         Body::Readonly { addr, size } => {
             let first = data_addr(prog, *addr)?;

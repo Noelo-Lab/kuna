@@ -92,8 +92,12 @@ fn an_undeclared_spelling_keeps_its_inferred_arguments() {
         assert!(hits > 0, "{name} is a symbol name in the fixture");
         let image = common::scratch_file("bounds-checked-renamed", "so");
         std::fs::write(&image, bytes).unwrap();
-        let out = decompile(image.to_str().unwrap(), "clear_obj");
-        assert!(out.contains(&format!("  {renamed}(v1,0x40,0);\n")), "{renamed}\n{out}");
+        let path = image.to_str().unwrap();
+        let out = decompile(path, "clear_obj");
+        assert!(out.contains(&format!("    {renamed}(v1,0x40,0,0x40);\n")), "{renamed}\n{out}");
+        let (out, err, rc) = common::run_kuna(&["decompile", path, "clear_obj", "--option", "copiedconst", "off"]);
+        assert_eq!(rc, 0, "{err}");
+        assert!(out.contains(&format!("    {renamed}(v1,0x40,0);\n")), "{renamed}\n{out}");
         std::fs::remove_file(image).unwrap();
     }
 }

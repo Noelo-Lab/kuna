@@ -192,7 +192,7 @@ fn replaces(new: (i32, &str), kept: (i32, &str)) -> bool {
     new.0 > kept.0 || (new.0 == kept.0 && new.1.starts_with("undefined") && !kept.1.starts_with("undefined"))
 }
 
-fn declarable(name: &str) -> bool {
+pub(crate) fn declarable(name: &str) -> bool {
     is_identifier(name) && !C_KEYWORDS.contains(&name)
 }
 

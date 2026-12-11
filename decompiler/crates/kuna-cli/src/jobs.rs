@@ -1647,9 +1647,11 @@ fn lost_result(t: &TargetSpec, reason: &str) -> FuncResult {
         proto: None,
         emitted_c_name: None,
         call_declarations: Vec::new(),
+        registers: Vec::new(),
         callwide_prototypes: Vec::new(),
         variables: Vec::new(),
         types: Vec::new(),
+        android_calls: None,
         stack_objects: Vec::new(),
         globals: Vec::new(),
         field_calls: Vec::new(),
@@ -2083,6 +2085,11 @@ mod tests {
             proto: Some("void main(void);".into()),
             emitted_c_name: Some("main_linkage".into()),
             call_declarations: vec!["int external_value(int value);".into()],
+            registers: vec![kuna_decomp::kuna_unitregisters::RegisterDecl {
+                name: "mpidr_el1".into(),
+                size: 8,
+                declaration: "unsigned long mpidr_el1".into(),
+            }],
             callwide_prototypes: vec![kuna_decomp::kuna_callwide::ExportPrototype {
                 name: "proved".into(), entry: 0x401020, signed: true,
                 inputs: vec![true, false], definition: false,
@@ -2131,6 +2138,7 @@ mod tests {
                 definition: "struct mystruct {\n    int a;\n};\n".into(),
                 size: 4,
             }],
+            android_calls: Some(crate::android_calls::sample()),
             stack_objects: vec![kuna_decomp::kuna_stackobjectinfo::StackObjectInfo {
                 id: "object_401004_1".into(),
                 name: "frame_é".into(),
@@ -2193,6 +2201,7 @@ mod tests {
             && a.proto == b.proto
             && a.emitted_c_name == b.emitted_c_name
             && a.call_declarations == b.call_declarations
+            && a.registers == b.registers
             && a.callwide_prototypes == b.callwide_prototypes
             && a.aliases == b.aliases
             && a.object_location == b.object_location
@@ -2204,6 +2213,7 @@ mod tests {
             && a.synth == b.synth
             && a.line_mappings == b.line_mappings
             && a.globals == b.globals
+            && a.android_calls == b.android_calls
             && a.stack_objects == b.stack_objects
             && a.types.len() == b.types.len()
             && a.types.iter().zip(&b.types).all(|(x, y)| {
@@ -2277,9 +2287,11 @@ mod tests {
             proto: None,
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),
+            android_calls: None,
             stack_objects: Vec::new(),
             globals: Vec::new(),
             field_calls: Vec::new(),
@@ -2321,7 +2333,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_thirteen_wire_layout() {
+    fn result_encoding_matches_the_version_fourteen_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2334,9 +2346,11 @@ mod tests {
             proto: None,
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),
+            android_calls: None,
             stack_objects: Vec::new(),
             globals: Vec::new(),
             field_calls: Vec::new(),
@@ -2351,7 +2365,7 @@ mod tests {
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES13\x01\x59\0\0\0".as_slice(),
+            b"KUNAJOBRES14\x01\x5d\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",
@@ -2368,6 +2382,7 @@ mod tests {
             b"\0\0", // synth and pointer arguments
             b"\0\0\0\0", // warnings
             b"\0\0\0\0", // call declarations
+            b"\0\0\0\0", // registers
             b"\0\0\0\0", // callwide prototypes
         ]
         .concat();
@@ -2888,9 +2903,11 @@ mod tests {
             proto: None,
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),
+            android_calls: None,
             stack_objects: Vec::new(),
             globals: Vec::new(),
             field_calls: Vec::new(),

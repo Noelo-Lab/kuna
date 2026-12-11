@@ -137,6 +137,9 @@ impl ObjectFormat for ElfFormat {
     }
 
     fn local_import_targets(&self, file: &object::File, bytes: &[u8]) -> Vec<(u64, u64)> {
+        if file.dynamic_symbol_table().is_none() {
+            return Vec::new();
+        }
         crate::loader::kuna_pltlocal::bind(file, &crate::loader::elf_plt::resolve_plt_imports(file, bytes))
     }
 

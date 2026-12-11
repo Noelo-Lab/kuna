@@ -93,6 +93,14 @@
 	      <datatype name="homogeneous-float-aggregate" maxprimitives="2"/>
 	      <join_per_primitive storage="float"/>
 	    </rule>
+        <rule>
+          <datatype name="float-field-struct" maxprimitives="2"/>
+          <join_per_primitive storage="float" directfields="true"/>
+        </rule>
+        <rule>
+          <datatype name="float-integer-struct"/>
+          <join_per_primitive directfields="true"/>
+        </rule>
 	    <rule>
 	      <datatype name="float"/>
 	      <consume storage="float"/>
@@ -130,6 +138,14 @@
         <rule>
           <datatype name="homogeneous-float-aggregate" maxprimitives="2"/>
           <join_per_primitive storage="float"/>
+        </rule>
+        <rule>
+          <datatype name="float-field-struct" maxprimitives="2"/>
+          <join_per_primitive storage="float" directfields="true"/>
+        </rule>
+        <rule>
+          <datatype name="float-integer-struct"/>
+          <join_per_primitive directfields="true"/>
         </rule>
         <rule>
           <datatype name="any"/>

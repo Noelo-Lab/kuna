@@ -71,6 +71,7 @@ sys.exit(99)
 '''
 
 
+@unittest.skipUnless(os.name == "posix", "the driver is a bash script for a POSIX host")
 class DriverTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="kuna-driver-test-")

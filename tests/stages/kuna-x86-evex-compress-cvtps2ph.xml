@@ -1,0 +1,63 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    AVX-512 compress and half-float conversion.  clang -O2 -mavx512f
+    -mavx512vl -mavx512vbmi2 -mf16c output for:
+
+      cstore  _mm512_mask_compressstoreu_epi32   vpcompressd [rdi]{k1},zmm0
+      cregz   _mm512_maskz_compress_epi32        vpcompressd zmm0{k1}{z},zmm0
+      bstore  _mm512_mask_compressstoreu_epi8    vpcompressb [rdi]{k1},zmm0
+      hstore  _mm_storel_epi64(p, _mm_cvtps_ph)  vcvtps2ph qword ptr [rdi],xmm0 (VEX)
+      h8s     *p = _mm256_maskz_cvtps_ph         vcvtps2ph xmm0{k1}{z},ymm0 (EVEX)
+      (0x1044 is _mm256_mask_cvtps_ph, disassembled only)
+
+    Stage: S2 p-code lift (x86 spec-fix, no option).  A compress packs the
+    elements its opmask selects into the low elements of the destination, and
+    a memory destination receives only those elements; the EVEX 512-bit
+    VPCOMPRESSD/Q register forms name ZMM registers.  The VEX.128 VCVTPS2PH
+    stores its four halves, and the EVEX 256-bit form keeps all eight.
+-->
+<bytechunk space="ram" offset="0x1000">
+c5fb92ce62f27d498b07c5f877c36690c5fb92cf62f27dc98bc0c30f1f440000
+c4e1fb92ce62f27d496307c5f877c390c4e3791d0700c3660f1f840000000000
+c5fb92cf62f37d291dc800c5f877c390c5fb92ce62f37da91dc000c5f82907c5
+f877c3
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="cstore"/>
+<symbol space="ram" offset="0x1010" name="cregz"/>
+<symbol space="ram" offset="0x1020" name="bstore"/>
+<symbol space="ram" offset="0x1030" name="hstore"/>
+<symbol space="ram" offset="0x1050" name="h8s"/>
+</binaryimage>
+<script>
+  <com>disassemble 0x1000 0x1063</com>
+  <com>lo fu cstore</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu cregz</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu bstore</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu hstore</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu h8s</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="the 512-bit VPCOMPRESSD register form names ZMM registers" min="1" max="1">^0x0+1014: VPCOMPRESSD *ZMM0\{K1\}\{z\}, ZMM0$</stringmatch>
+<stringmatch name="the compress store writes each selected dword to the next element" min="1" max="1">^      \*a0 = SUB644\(v\d+\._0_64_ &gt;&gt; v\d+ \* 0x20,0\);$</stringmatch>
+<stringmatch name="the compress stores advance one element per selected element" min="2" max="2">^      a0 = &amp;a0\[1\];$</stringmatch>
+<stringmatch name="the dword compresses visit 16 elements" min="2" max="2">^  while \(v\d+ &lt; 0x10\) \{$</stringmatch>
+<stringmatch name="the register compress packs the selected dwords" min="1" max="1">^      v\d+ \|= \(v\d+ &gt;&gt; v\d+ \* 0x20 &amp; 0xffffffff\) &lt;&lt; v\d+ \* 0x20;$</stringmatch>
+<stringmatch name="the byte compress store writes each selected byte to the next byte" min="1" max="1">^      \*a0 = SUB641\(v\d+\._0_64_ &gt;&gt; v\d+ \* 8,0\);$</stringmatch>
+<stringmatch name="the byte compress visits 64 elements" min="1" max="1">^  while \(v\d+ &lt; 0x40\) \{$</stringmatch>
+<stringmatch name="no compress is an opaque user-op" min="0" max="0">compress</stringmatch>
+<stringmatch name="the VEX.128 VCVTPS2PH stores its four halves" min="1" max="1">^  \*a0 = vcvtps2ph_f16c\(v\d+,0\);$</stringmatch>
+<stringmatch name="the stored VCVTPS2PH takes its pointer" min="1" max="1">^void hstore\(unsigned long \*a0\)$</stringmatch>
+<stringmatch name="the EVEX 256-bit VCVTPS2PH keeps its upper four halves" min="1" max="1">^  a0\[7\] = \(uint2\)\(\(uint1\)\(a1 &gt;&gt; 7\) &amp; 1\) \* SUB162\(v\d+,0xe\);$</stringmatch>
+<stringmatch name="the upper four halves are not stored as zero" min="0" max="0">field_0x8 = 0;$</stringmatch>
+</decompilertest>

@@ -1,0 +1,170 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    Type campaign, lane `dataconst`: `option globalref views` (the default)
+    names a constant address the function uses at more than one type, or at
+    another type than it reads the storage at directly, and names constant
+    data in a Cortex-M image's flash.
+
+    `globalref on` refuses an address read at two pointed-to types and one a
+    direct access reads at another type, so the address keeps its cast,
+    `zero((uint1 *)0x30004030,0xc)`. Under `views` the object is declared at
+    the type its direct accesses agree on (or as the unknown byte) and each
+    reader of another type reads the name through a cast. The end bound of a
+    pointer walk is refused under `views`, because it lies one past the array
+    at the start of whatever object follows it: `on` prints it as that object.
+    A Thumb-only (M-profile) image links its constant data into the flash
+    `.text` section, outside every data section, so `on` keeps those casts;
+    `views` names even flash addresses and leaves odd ones, which are code.
+
+    A view never changes the type a direct access is declared at: `v_carg`
+    reads `u` directly as an unsigned int and passes it to a long parameter,
+    so the int `bumpi` reader reads it through a cast rather than the object
+    becoming an int (which would sign-extend the argument), and `v_tick`
+    indexes a table whose first slot it also reads directly, so its base keeps
+    the cast in both passes rather than printing `(&dat_30004092)[i]` past a
+    scalar.
+
+    Fixtures (no symbol for the data; the callees are declared with
+    `parse line` so the pointer types do not depend on decompilation order):
+        decompiler/crates/kuna-analysis/tests/fixtures/globalref_views_x86_64.c
+        decompiler/crates/kuna-analysis/tests/fixtures/globalref_flash_armv7m.c
+
+    Pass 1 of each image is `option globalref on` (the previous default) and
+    pass 2 is the default.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/globalref_views_x86_64</com>
+  <com>option globalref on</com>
+  <com>read symbols</com>
+  <com>parse line extern void zero(unsigned char *p, int4 n);</com>
+  <com>parse line extern void seti(int4 *p, int4 v);</com>
+  <com>parse line extern void dbl(int4 *p);</com>
+  <com>parse line extern void setc(char *p, int4 v);</com>
+  <com>parse line extern int8 addl(int8 *p, int8 v);</com>
+  <com>parse line extern void add64(uint8 *p);</com>
+  <com>parse line extern void bumpi(int4 *p);</com>
+  <com>parse line extern int8 take(int8 x);</com>
+  <com>parse line extern uint4 calc(uint4 a, uint4 b);</com>
+  <com>lo fu v_two</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu v_shift</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu v_flags</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu v_bound</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu v_after</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu v_narrow</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu v_carg</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu v_tick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/globalref_views_x86_64</com>
+  <com>read symbols</com>
+  <com>parse line extern void zero(unsigned char *p, int4 n);</com>
+  <com>parse line extern void seti(int4 *p, int4 v);</com>
+  <com>parse line extern void dbl(int4 *p);</com>
+  <com>parse line extern void setc(char *p, int4 v);</com>
+  <com>parse line extern int8 addl(int8 *p, int8 v);</com>
+  <com>parse line extern void add64(uint8 *p);</com>
+  <com>parse line extern void bumpi(int4 *p);</com>
+  <com>parse line extern int8 take(int8 x);</com>
+  <com>parse line extern uint4 calc(uint4 a, uint4 b);</com>
+  <com>lo fu v_two</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu v_shift</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu v_flags</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu v_bound</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu v_after</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu v_narrow</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu v_carg</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu v_tick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/globalref_flash_armv7m</com>
+  <com>option globalref on</com>
+  <com>read symbols</com>
+  <com>parse line extern uint4 mix(uint1 *p, int4 n);</com>
+  <com>parse line extern void load(uint4 *dst, uint4 *src);</com>
+  <com>parse line extern void reg(void *f);</com>
+  <com>lo fu f_key</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu f_load</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu f_reg</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/globalref_flash_armv7m</com>
+  <com>read symbols</com>
+  <com>parse line extern uint4 mix(uint1 *p, int4 n);</com>
+  <com>parse line extern void load(uint4 *dst, uint4 *src);</com>
+  <com>parse line extern void reg(void *f);</com>
+  <com>lo fu f_key</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu f_load</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu f_reg</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #1: on, a record zeroed as bytes and set as an int keeps both casts" min="1" max="1">zero\(\(uint1 \*\)0x30004030,0xc\);</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #2: views, it is named once and the byte reader reads it through a cast" min="1" max="1">zero\(\(uint1 \*\)&amp;dat_30004030,0xc\);</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #3: views, the int reader needs no cast" min="1" max="1">seti\(&amp;dat_30004030,a0\);</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #4: on, an unsigned word passed as an int keeps the cast" min="1" max="1">dbl\(\(int4 \*\)0x3000403c\);</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #5: views, the word is named and the int reader casts it" min="1" max="1">dbl\(\(int4 \*\)&amp;dat_3000403c\);</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #6: the direct unsigned read is unchanged in both passes" min="2" max="2">return dat_3000403c &gt;&gt; 0x1c;</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #7: on, a byte read unsigned and passed as char keeps the cast" min="1" max="1">setc\(\(char \*\)0x30004040,a0\);</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #8: views, it is named and the char reader casts it" min="1" max="1">setc\(\(char \*\)&amp;dat_30004040,a0\);</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #9: on, a walk's end bound prints as the object after the array" min="1" max="1">v2 != &amp;dat_30004060;</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #10: views, the bound keeps its address" min="1" max="1">v2 != \(int4 \*\)0x30004060;</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #11: the object after the array is named where it is used, in both passes" min="2" max="2">addl\(&amp;dat_30004060,a0\);</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #12: on, a Cortex-M table in flash keeps its cast" min="1" max="1">mix\(\(uint1 \*\)0x1012c,a0\);</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #13: views, the flash table is named" min="1" max="1">mix\(&amp;dat_1012c,a0\);</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #14: views, an interior flash address is named too" min="1" max="1">mix\(&amp;dat_10130,4\)</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #15: on, a flash record and a RAM record read at another type keep their casts" min="1" max="1">load\(\(uint4 \*\)0x21000,\(uint4 \*\)0x1013c\);</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #16: views, both are named, the RAM record through a cast" min="1" max="1">load\(\(uint4 \*\)&amp;dat_21000,&amp;dat_1013c\);</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #17: an odd flash address is a Thumb code pointer and is never a dat_ object" min="0" max="0">dat_10035</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #18: on, an unsigned word bumped as an int keeps the cast" min="1" max="1">bumpi\(\(int4 \*\)0x30004070\);</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #19: views, it is named and the int reader casts it, the direct read keeps its type" min="1" max="1">bumpi\(\(int4 \*\)&amp;dat_30004070\);</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #20: the argument is the unsigned word in both passes" min="2" max="2">take\(\(uint8\)dat_30004070\);</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #21: an indexed base also read directly keeps its cast in both passes" min="2" max="2">\(\(int2 \*\)0x30004092\)\[a2 &amp; 1\] = a0 - a1;</stringmatch>
+<stringmatch name="KUNA-GLOBALREF-VIEWS #22: it is never indexed past a named scalar" min="0" max="0">\(&amp;dat_30004092\)\[</stringmatch>
+</decompilertest>

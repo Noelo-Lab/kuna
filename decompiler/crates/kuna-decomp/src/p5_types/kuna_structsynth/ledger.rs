@@ -69,9 +69,19 @@
 //!
 //! Supersession is not stored anywhere. It is a property of the minted set --
 //! `S` is superseded exactly when some other minted structure strictly subsumes
-//! it -- so it is read from the factory on every lookup, for the entries that
-//! answer, and cannot drift out of step with the types that are actually
-//! defined.
+//! it -- so it is read on every lookup, for the entries that answer, and cannot
+//! drift out of step with the types that are actually defined.
+//!
+//! # Names and cost
+//!
+//! A mint takes the first `struct_N` nothing holds, and there is no last one:
+//! a binary with thousands of records gets thousands of names. A lookup reads
+//! the factory's structures through an [`Index`] that files each one under the
+//! fields it claims, so it reads only the structures that claim the layout's
+//! rarest field, however many are minted. The index is kept in the factory and
+//! read afresh whenever the factory binds, releases or re-binds a `struct_`
+//! name or completes a record (`TypeFactory::kuna_struct_generation`), so it
+//! answers as a pass over every held name would.
 //!
 //! # Unclaimed bytes
 //!
@@ -127,10 +137,8 @@ use std::rc::Rc;
 
 use kuna_base::types::int4;
 
+use super::index::Index;
 use crate::dtype::{type_metatype, Datatype, TypeFactory, TypeField};
-
-/// The highest `struct_N` the ledger will probe.
-pub(super) const MAX_LEDGER_SLOTS: u32 = 1024;
 
 /// How far a pointer chain is followed when a field type is spelled.
 const MAX_POINTEE_DEPTH: u32 = 3;
@@ -204,7 +212,7 @@ const MIN_UNTYPED_CLAIMS: usize = 3;
 /// which a wildcard rule reports as contained by an unrelated record whose
 /// offset 0 is a pointer, and the body then prints
 /// `field_0x0 = (void *)0x3f80000000000000`.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct FieldKey {
     /// Byte offset inside the structure.
     pub offset: int4,
@@ -226,11 +234,13 @@ pub(crate) struct FieldKey {
 /// `T **` the same field; the chain is followed instead, to the depth
 /// `structsynth` can produce.
 fn type_key(ct: &Datatype) -> String {
-    let mut key = format!("{:?}:{}:{}", ct.get_metatype(), ct.get_size(), ct.get_name());
+    use std::fmt::Write;
+    let mut key = String::with_capacity(48);
+    let _ = write!(key, "{:?}:{}:{}", ct.get_metatype(), ct.get_size(), ct.get_name());
     let mut next = ct.get_ptr_to();
     for _ in 0..MAX_POINTEE_DEPTH {
         let Some(p) = next else { break };
-        key.push_str(&format!(">{:?}:{}:{}", p.get_metatype(), p.get_size(), p.get_name()));
+        let _ = write!(key, ">{:?}:{}:{}", p.get_metatype(), p.get_size(), p.get_name());
         next = p.get_ptr_to();
     }
     key
@@ -318,7 +328,7 @@ impl Layout {
     }
 
     /// Does this layout answer for `other` while `other` does not answer back?
-    fn strictly_subsumes(&self, other: &Layout) -> bool {
+    pub(crate) fn strictly_subsumes(&self, other: &Layout) -> bool {
         self.answers_for(other) && !other.answers_for(self)
     }
 }
@@ -394,6 +404,32 @@ pub(crate) fn layout_of(ct: &Datatype) -> Option<Layout> {
     Some(Layout { size: ct.get_size(), fields })
 }
 
+/// How many fields [`layout_of`] would claim for `ct`, and the offset of the
+/// first, without spelling their keys; `None` where it reads no layout.
+fn claims_of(ct: &Datatype) -> Option<(usize, Option<int4>)> {
+    if ct.get_metatype() != type_metatype::TYPE_STRUCT {
+        return None;
+    }
+    let (mut claimed, mut first) = (0, None);
+    for i in 0..ct.num_depend() {
+        let f = ct.get_field(i)?;
+        if !f.name.starts_with(FIELD_PREFIX) {
+            return None;
+        }
+        if f.field_type.get_metatype() != type_metatype::TYPE_ARRAY {
+            claimed += 1;
+            first = first.or(Some(f.offset));
+        }
+    }
+    Some((claimed, first))
+}
+
+/// [`claims_of`] for a structure named as this pass names what it mints.
+pub(crate) fn minted_claims(ct: &Datatype) -> Option<(usize, Option<int4>)> {
+    minted_name(ct)?;
+    claims_of(ct)
+}
+
 /// The same reading for a field list that has not been completed yet, the
 /// fields at `selfs` pointing at the structure they will belong to.
 pub(crate) fn layout_of_fields(fields: &[TypeField], size: int4, selfs: &[int4]) -> Layout {
@@ -458,49 +494,79 @@ pub(crate) fn keeps_unclaimed(held: &[Member], own: &[Member], unclaimed: &[(int
     })
 }
 
-/// One minted entry.
-struct Entry {
-    /// The completed type.
-    ct: Rc<Datatype>,
-    /// Its claimed layout.
-    layout: Layout,
+/// A factory's index of its synthesized structures, and the
+/// [`TypeFactory::kuna_struct_generation`] it was read at.
+struct Held {
+    generation: Option<u64>,
+    index: Index<Rc<Datatype>>,
 }
 
-/// Every `struct_N` the factory currently holds whose size lies in `sizes`,
-/// plus the first free name.
-///
-/// The scan stops at the first unused slot, which is where a mint lands, so the
-/// walk is as long as the ledger and no longer. `Err` from the factory ends it
-/// with no mint name: a probe that cannot answer is not evidence that a name is
-/// free. A structure outside `sizes` is skipped before its layout is read.
-fn entries(
-    types: &dyn TypeFactory,
-    sizes: std::ops::RangeInclusive<i64>,
-) -> (Vec<Entry>, Option<String>) {
-    let mut out: Vec<Entry> = Vec::new();
-    let mut free = None;
-    for n in 0..MAX_LEDGER_SLOTS {
-        let name = format!("struct_{n}");
-        match types.find_by_name(&name) {
+/// Run `f` over the index of `types`' synthesized structures, read afresh when
+/// the factory has bound, released or completed a `struct_` name since. A
+/// factory with nowhere to keep it is read afresh every time.
+fn with_index<R>(types: &dyn TypeFactory, f: impl FnOnce(&mut Held) -> R) -> R {
+    let generation = types.kuna_struct_generation();
+    let Some(cell) = types.kuna_ledger_index() else {
+        return f(&mut Held { generation, index: read_index(types) });
+    };
+    let mut slot = cell.borrow_mut();
+    let fresh = generation.is_some()
+        && slot.as_ref().and_then(|b| b.downcast_ref::<Held>()).is_some_and(|h| h.generation == generation);
+    if !fresh {
+        *slot = Some(Box::new(Held { generation, index: read_index(types) }));
+    }
+    match slot.as_mut().and_then(|b| b.downcast_mut::<Held>()) {
+        Some(held) => f(held),
+        None => f(&mut Held { generation, index: read_index(types) }),
+    }
+}
+
+/// The index as the factory holds it now.
+fn read_index(types: &dyn TypeFactory) -> Index<Rc<Datatype>> {
+    let mut index = Index::default();
+    advance(types, &mut index, 0);
+    index
+}
+
+/// Probe the slots from `n` up, filing every synthesized structure, until the
+/// first free one, which is where a mint lands. A probe the factory cannot
+/// answer ends the scan with no free slot: it is not evidence that a name is
+/// free.
+fn advance(types: &dyn TypeFactory, index: &mut Index<Rc<Datatype>>, mut n: u64) {
+    loop {
+        match types.find_by_name(&slot_name(n)) {
             Ok(None) => {
-                free = Some(name);
-                break;
+                index.free = Some(n);
+                return;
             }
             Ok(Some(t)) => {
-                if !sizes.contains(&i64::from(t.get_size())) {
-                    continue;
-                }
                 if let Some(layout) = layout_of(&t) {
-                    out.push(Entry { ct: t, layout });
+                    index.push(n, layout, t);
                 }
             }
-            Err(_) => break,
+            Err(_) => {
+                index.free = None;
+                return;
+            }
         }
+        n += 1;
     }
-    (out, free)
+}
+
+/// The name of slot `n`.
+pub(crate) fn slot_name(n: u64) -> String {
+    format!("struct_{n}")
+}
+
+/// File a mint in slot `n`, and move on to the next free slot.
+fn record(types: &dyn TypeFactory, held: &mut Held, n: u64, ct: Rc<Datatype>) -> Rc<Datatype> {
+    advance(types, &mut held.index, n);
+    held.generation = types.kuna_struct_generation();
+    ct
 }
 
 /// Does some other entry say strictly more than entry `i`?
+#[cfg(test)]
 pub(super) fn is_superseded(layouts: &[&Layout], i: usize) -> bool {
     layouts.iter().enumerate().any(|(j, l)| j != i && l.strictly_subsumes(layouts[i]))
 }
@@ -518,7 +584,10 @@ pub(super) fn is_superseded(layouts: &[&Layout], i: usize) -> bool {
 /// superseded entry still answers when nothing live does. Minting there instead
 /// would give a name that entry supersedes the moment it exists. A new name is
 /// therefore minted only when nothing held answers at all. `fits` is the
-/// per-reader veto of [`keeps_unclaimed`].
+/// per-reader veto of [`keeps_unclaimed`]. The ledger asks its
+/// [`Index`](super::index::Index), which reads only the entries that can answer
+/// and decides the same way.
+#[cfg(test)]
 pub(super) fn best_of(
     layouts: &[&Layout],
     want: &Layout,
@@ -567,38 +636,46 @@ pub(crate) fn lookup_or_mint(
     merge: crate::kuna_structmerge::StructMergeMode,
 ) -> Option<Rc<Datatype>> {
     let want = layout_of_fields(&fields, size, selfs);
-    let (held, free) = entries(types, lookup_window(size));
-    let layouts: Vec<&Layout> = held.iter().map(|e| &e.layout).collect();
     let own: Vec<Member> = fields.iter().map(|f| Member::of_with(f, selfs)).collect();
-    let fits = |i: usize| unclaimed.is_empty() || keeps_unclaimed(&members_of(&held[i].ct), &own, unclaimed);
-    if let Some(i) = best_of(&layouts, &want, fits) {
-        return Some(Rc::clone(&held[i].ct));
-    }
-    let free = free?;
-    // Nothing held answers for this layout. Under `structmerge` a held
-    // structure measured over the same record may still be merged with it and
-    // the union minted in its place; the union strictly contains that entry, so
-    // the convergence sweep moves its readers onto it.
-    if merge.fires() {
-        let (wide, _) = entries(types, merge_window(size));
-        let pairs: Vec<(Rc<Datatype>, Layout)> =
-            wide.into_iter().map(|e| (e.ct, e.layout)).collect();
-        if let Some((mfields, msize, mselfs)) =
-            crate::kuna_structmerge::merge(types, &pairs, &want, &fields, size, selfs, unclaimed)
-        {
-            // A union that will not mint is not a reason to leave the reader
-            // untyped: the layout it measured is still minted below, exactly as
-            // `off` mints it.
-            if let Some(ct) = mint(types, &free, mfields, msize, &mselfs) {
-                return Some(ct);
-            }
-            crate::kuna_structmerge::trace_mint_failed(&free, &want);
+    with_index(types, |held| {
+        let index = &held.index;
+        let fits = |i: usize| unclaimed.is_empty() || keeps_unclaimed(&members_of(index.get(i).2), &own, unclaimed);
+        if let Some(i) = index.best(&want, fits) {
+            return Some(Rc::clone(index.get(i).2));
         }
-    }
-    // Minting this layout supersedes every entry it strictly contains; that is
-    // derived from the minted set on the next lookup, so there is nothing to
-    // record here.
-    mint(types, &free, fields, size, selfs)
+        let n = index.free?;
+        let free = slot_name(n);
+        // Nothing held answers for this layout. Under `structmerge` a held
+        // structure measured over the same record may still be merged with it and
+        // the union minted in its place; the union strictly contains that entry, so
+        // the convergence sweep moves its readers onto it.
+        if merge.fires() {
+            let pairs: Vec<(Rc<Datatype>, Layout)> = index
+                .sized(merge_window(size))
+                .into_iter()
+                .map(|i| {
+                    let (_, layout, ct) = index.get(i);
+                    (Rc::clone(ct), layout.clone())
+                })
+                .collect();
+            if let Some((mfields, msize, mselfs)) =
+                crate::kuna_structmerge::merge(types, &pairs, &want, &fields, size, selfs, unclaimed)
+            {
+                // A union that will not mint is not a reason to leave the reader
+                // untyped: the layout it measured is still minted below, exactly as
+                // `off` mints it.
+                if let Some(ct) = mint(types, &free, mfields, msize, &mselfs) {
+                    return Some(record(types, held, n, ct));
+                }
+                crate::kuna_structmerge::trace_mint_failed(&free, &want);
+            }
+        }
+        // Minting this layout supersedes every entry it strictly contains; that is
+        // derived from the minted set on the next lookup, so there is nothing to
+        // record here.
+        let ct = mint(types, &free, fields, size, selfs)?;
+        Some(record(types, held, n, ct))
+    })
 }
 
 /// The sizes a [`crate::kuna_structmerge`] partner search has to read.
@@ -636,8 +713,13 @@ pub fn is_minted(ct: &Datatype) -> bool {
 
 /// The number `N` of a structure this pass minted, or `None` for any other type.
 pub(super) fn minted_number(ct: &Datatype) -> Option<u32> {
+    minted_name(ct).filter(|_| claims_of(ct).is_some())
+}
+
+/// The `N` of a name spelled `struct_N`.
+fn minted_name(ct: &Datatype) -> Option<u32> {
     let n = ct.get_name().strip_prefix("struct_")?;
-    if n.is_empty() || !n.bytes().all(|c| c.is_ascii_digit()) || layout_of(ct).is_none() {
+    if n.is_empty() || !n.bytes().all(|c| c.is_ascii_digit()) {
         return None;
     }
     n.parse().ok()
@@ -671,12 +753,9 @@ pub fn in_name_order(order: Vec<Rc<Datatype>>) -> Vec<Rc<Datatype>> {
 /// of these was decided before the structure that contains it existed, and
 /// deciding it again answers with the survivor.
 pub fn superseded_names(types: &dyn TypeFactory) -> Vec<String> {
-    let (held, _) = entries(types, i64::MIN..=i64::MAX);
-    let layouts: Vec<&Layout> = held.iter().map(|e| &e.layout).collect();
-    (0..held.len())
-        .filter(|&i| is_superseded(&layouts, i))
-        .map(|i| held[i].ct.get_name().to_string())
-        .collect()
+    with_index(types, |held| {
+        held.index.superseded().into_iter().map(|i| held.index.get(i).2.get_name().to_string()).collect()
+    })
 }
 
 #[cfg(test)]
@@ -1076,6 +1155,45 @@ mod tests {
             let some: Vec<&Layout> = kept.iter().map(|&i| &held[i]).collect();
             assert_eq!(best_of(&all, &want, any), best_of(&some, &want, any).map(|k| kept[k]));
         }
+    }
+
+    /// The index answers every lookup the way a pass over the whole ledger
+    /// does, supersession and empty layouts included, and so names the same
+    /// superseded entries.
+    #[test]
+    fn the_index_decides_as_a_pass_over_every_entry() {
+        let chain = |n: int4, size: int4| {
+            let mut fields = vec![p(0, "char")];
+            fields.extend((1..n).map(|i| f(i * 8, 8, type_metatype::TYPE_UINT)));
+            layout(size, fields)
+        };
+        let words = |n: int4, size: int4| layout(size, (0..n).map(|i| f(i * 8, 8, type_metatype::TYPE_UINT)).collect());
+        let held = [
+            chain(1, 8),
+            chain(2, 16),
+            words(0, 16),
+            chain(4, 32),
+            words(3, 24),
+            chain(3, 24),
+            chain(8, 64),
+            words(4, 32),
+            chain(16, 256),
+            words(0, 24),
+            chain(40, 400),
+            chain(4, 32),
+        ];
+        let mut index: super::super::index::Index<()> = Default::default();
+        for (n, l) in held.iter().enumerate() {
+            index.push(n as u64 * 2, l.clone(), ());
+        }
+        let all: Vec<&Layout> = held.iter().collect();
+        let wants = [chain(2, 16), chain(3, 24), chain(4, 32), chain(8, 64), words(0, 16), words(2, 24), words(3, 24), words(0, 8)];
+        for want in &wants {
+            assert_eq!(index.best(want, any), best_of(&all, want, any), "{want:?}");
+            assert_eq!(index.best(want, |i| i % 3 != 0), best_of(&all, want, |i| i % 3 != 0), "{want:?}");
+        }
+        let superseded: Vec<usize> = (0..held.len()).filter(|&i| is_superseded(&all, i)).collect();
+        assert_eq!(index.superseded(), superseded);
     }
 
     /// `rsyslogd` O2 `strgenQueryInterface` fills `{int ifVersion; code *...}`

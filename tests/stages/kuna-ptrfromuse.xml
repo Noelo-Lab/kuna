@@ -23,6 +23,8 @@
     Stage / sub-stage: P5 "type-propagation".  The P0 assertion
     `option ptrfromuse off|byte|void` decides whether a use-derived pointer is
     offered as one more vote in that fold, and what it points at.
+    `structheadless` is pinned `off`: sumfields reads its parameter only past
+    offset 0, which the default makes a record and so hides the pointee.
 
     The fixture is the same shape on SysV x86-64, plus two controls:
 
@@ -64,6 +66,7 @@
 <symbol space="ram" offset="0x100040" name="blindindex"/>
 </binaryimage>
 <script>
+  <com>option structheadless off</com>
   <com>option ptrfromuse off</com>
   <com>lo fu sumfields</com>
   <com>decompile</com>

@@ -122,6 +122,8 @@ def collect():
         pid = w.get("pid")
         if not isinstance(pid, int) or pid <= 0:
             w["alive"] = None            # nothing recorded a pid; unknowable, not "dead"
+        elif os.name == "nt":
+            w["alive"] = state.windows_process_alive(pid)
         else:
             try:
                 os.kill(pid, 0)

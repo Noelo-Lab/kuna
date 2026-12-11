@@ -2314,7 +2314,9 @@ impl Funcdata {
                     .vn_lone_descend(out_vn)
                     .expect("opFlipInPlaceExecute: BOOL_NEGATE out not a lone descendant (C++ UB)");
                 let slot = self.obank().get(otherop).expect("op_flip_in_place_execute: stale otherop").get_slot(out_vn);
-                // Propagate -vn- into otherop.
+                // Move the read before adding it to the consumer: a free
+                // varnode cannot have two readers.
+                self.op_unset_input(op, 0);
                 self.op_set_input(otherop, vn, slot)?;
                 self.op_destroy(op);
             } else if opc == OpCode::CPUI_MAX {

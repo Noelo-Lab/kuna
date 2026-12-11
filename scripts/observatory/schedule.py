@@ -99,7 +99,7 @@ def extract_registry(root: Path | None = None) -> dict:
         known[name] = {
             "kind": "rule",
             "group": group,
-            "definedIn": str(module.relative_to(root)) if module else None,
+            "definedIn": module.relative_to(root).as_posix() if module else None,
         }
 
     struct_group = dict(_BOXED.findall(ua_text))
@@ -121,7 +121,7 @@ def extract_registry(root: Path | None = None) -> dict:
             known[name] = {
                 "kind": "action",
                 "group": group,
-                "definedIn": str(path.relative_to(root)),
+                "definedIn": path.relative_to(root).as_posix(),
             }
 
     for name in _CONTAINER.findall(ua_text):

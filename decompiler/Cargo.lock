@@ -286,14 +286,19 @@ dependencies = [
  "kuna-base",
  "kuna-console",
  "kuna-decomp",
+ "kuna-jvm",
+ "kuna-managed",
  "kuna-num",
  "kuna-slacomp",
  "kuna-sleigh",
+ "md-5",
  "object",
  "regex",
+ "roxmltree",
  "serde",
  "serde_json",
  "sha2",
+ "similar",
  "tempfile",
 ]
 
@@ -328,6 +333,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "kuna-dex"
+version = "0.1.0"
+
+[[package]]
 name = "kuna-ghidra"
 version = "0.1.0"
 dependencies = [
@@ -352,11 +361,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "kuna-jvm"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "kuna-dex",
+ "kuna-managed",
+ "serde",
+ "sha2",
+ "toml",
+]
+
+[[package]]
 name = "kuna-lift-diff"
 version = "0.1.0"
 dependencies = [
  "kuna-harness",
 ]
+
+[[package]]
+name = "kuna-managed"
+version = "0.1.0"
 
 [[package]]
 name = "kuna-num"
@@ -408,6 +433,16 @@ name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+
+[[package]]
+name = "md-5"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
+dependencies = [
+ "cfg-if",
+ "digest",
+]
 
 [[package]]
 name = "memchr"
@@ -539,6 +574,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
+name = "roxmltree"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "rustc-demangle"
 version = "0.1.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -647,6 +691,12 @@ name = "simd-adler32"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "703d5c7ef118737c72f1af64ad2f6f8c5e1921f818cdcb97b8fe6fc69bf66214"
+
+[[package]]
+name = "similar"
+version = "2.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbb5d9659141646ae647b42fe094daf6c6192d1620870b449d9557f748b2daa"
 
 [[package]]
 name = "slab"

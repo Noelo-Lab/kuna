@@ -1,11 +1,14 @@
 {
   "schema": "re-probe/1",
-  "probe_id": "a-da01c622bb32",
+  "probe_id": "a-78f05beaa6fe",
   "kind": "cli",
   "cmd": [
     "{{KUNA}}",
     "decompile-all",
-    "{{BIN}}"
+    "{{BIN}}",
+    "--option",
+    "structheadless",
+    "off"
   ],
   "cwd": "{{WORK}}",
   "env": {
@@ -34,5 +37,5 @@
       "int fill\\(long a0,int a1\\)"
     ]
   },
-  "notes": "DEFAULT on x86-64: ptrfromuse is void by default, so fill's parameter, which the body only ever dereferences (at +0x10 and +0x18), is declared void * rather than long; --option ptrfromuse off gives long back."
+  "notes": "DEFAULT on x86-64: ptrfromuse is void by default, so fill's parameter, which the body only dereferences (at +0x10 and +0x18), is void * rather than long; --option ptrfromuse off gives long back. structheadless is pinned off because the default makes such a parameter a record."
 }

@@ -62,11 +62,11 @@ f2410f104d00f20f114c2410e91fffffff0f1f8000000000488b4c2410ebc290
 <stringmatch name="DUPLABELS #1: the first copy keeps the address label" min="1" max="1">^label_4010a7:</stringmatch>
 <stringmatch name="DUPLABELS #2: the second copy has its own label" min="1" max="1">^label_4010a7_2:</stringmatch>
 <stringmatch name="DUPLABELS #3: the first copy calls intarith" min="1" max="1">label_4010a7:
-v6 = intarith\(a0,a1,v5,v6\);</stringmatch>
-<stringmatch name="DUPLABELS #4: the converted integer path jumps to the first copy" min="1" max="1">v6 = v4;
+v3 = intarith\(a0,a1,v7,v4\);</stringmatch>
+<stringmatch name="DUPLABELS #4: the converted integer path jumps to the first copy" min="1" max="1">v4 = v6;
 goto label_4010a7;</stringmatch>
-<stringmatch name="DUPLABELS #5: the default path jumps to the copy that stores v3" min="1" max="1">v3 = 0x13;
+<stringmatch name="DUPLABELS #5: the default path jumps to the copy that stores v5" min="1" max="1">v5 = 0x13;
 goto label_4010a7_2;</stringmatch>
 <stringmatch name="DUPLABELS #6: the second copy stores the tag the path chose" min="1" max="1">label_4010a7_2:
-a4->field_0x8 = v3;</stringmatch>
+a4->field_0x8 = v5;</stringmatch>
 </decompilertest>

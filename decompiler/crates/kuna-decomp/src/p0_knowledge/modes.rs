@@ -151,7 +151,7 @@ const AGGRESSIVE_OVERRIDES: &[(&str, &str)] = &[
     // Shipped OFF because the decbench O2 sample moved aggregate GED by +60 (it is
     // -163 and +56 GED-perfect at O0); preset membership delivers it to the page.
     ("rettriangle", "on"),
-    ("iteexpr", "on"), // angr-style ?: recovery over computed-expression arms (readability)
+    ("iteexpr", "on"), // the shipped default; kept so the preset owns it
     // Recover the scalar loop for readability. Kept in aggressive mode because
     // this hides the compiler's vector stride and duplicated loop body.
     ("devectorize", "on"),
@@ -350,6 +350,16 @@ pub fn mode_is_automatic(name: &str) -> bool {
 /// also carries `auto`'s own overrides; this list alone drops them.
 pub fn mode_overrides(name: &str) -> Option<&'static [(&'static str, &'static str)]> {
     MODE_TABLE.iter().find(|m| m.name == name && !m.automatic).map(|m| m.overrides)
+}
+
+/// Preset overrides for an already loaded program. File selection and the
+/// PPC32 ABI import walk belong to the next file load in the console.
+pub fn loaded_program_overrides<'a>(
+    overrides: &'a [(&'static str, &'static str)],
+) -> impl Iterator<Item = (&'static str, &'static str)> + 'a {
+    overrides.iter().copied().filter(|(name, _)| {
+        !matches!(*name, "macho-arm64e" | "ppc32picimports")
+    })
 }
 
 /// The shipped mode names, in table order.
@@ -556,6 +566,8 @@ mod tests {
         /// `rustprobestack` did not clear its default wall-time confidence bounds.
         /// `highsliceguard` added 10.8% CPU time when recovering the upstream table.
         /// `rustarrayzero` missed the initial default-on CPU median budget.
+        /// `jnicalls` resolved one Java call across 13 real APK libraries and
+        /// added 8.4% instructions on an ARM `libmonodroid.so` under 500 KiB.
         const EXCLUDED_ON_PURPOSE: &[&str] =
             &["dwarf_lines",
               "nulterminator", "msvcstrappend",
@@ -572,12 +584,34 @@ mod tests {
               // the `__divdi3` quotient its low word or its whole return (see its
               // catalog row), so the preset must not turn it on.
               "libgccsigs",
+              // `importtestedarg` reads a value a caller only tests in an
+              // argument register as an argument of an undeclared import: GCC
+              // tests a flag in `edi` before `call g_io_error_quark@plt`, and
+              // clang -O2 invents arguments at 36 to 43 of 132 generated calls
+              // (see its catalog row), so the preset must not turn it on.
+              "importtestedarg",
               // `regionedgeorder` changes which edge the region structurer cuts,
               // and with it which tail is wrapped and which becomes a guard
               // return. On the decbench corpus the preset's ordering matched the
               // source's control flow in 9 fewer O2 and 82 fewer O0 functions
               // than the default ordering, and in none more.
-              "regionedgeorder"];
+              "regionedgeorder",
+              // `regionfalseclause` folds the false-edge if-then arm (Ghidra
+              // ruleBlockIf i == 0) before the short-circuit/loop/edge-order
+              // passes run; with it on, seven pinned chainassoc / loopcontinue /
+              // regionedgeorder stage assertions re-associate their nested
+              // predicates (semantically equivalent, same evaluation order, but
+              // a different parenthesization/guard-return shape). It is a
+              // deliberate opt-in pending that interaction reconciliation and a
+              // corpus sweep; the preset must not turn it on yet.
+              "regionfalseclause",
+              "jnicalls",
+              // `retpop` states pops that are right, but over 604 i386 crackmes
+              // PEs the right offsets dropped arguments the guessed ones print
+              // at 449 call sites (a GCC SjLj function's stored stack pointer
+              // makes the outgoing slots aliases; an MSVC double's 8-byte slots
+              // absorb other calls' arguments), against 1,638 it gained.
+              "retpop"];
 
         /// Default-off options that predate this test and are **not** in the preset,
         /// i.e. are currently unreachable on the default path. Each is a genuine open
@@ -596,6 +630,9 @@ mod tests {
         /// `gopairreturns` remains explicit while aggregate ABI interactions across
         /// Go corpus sizes are evaluated for automatic selection.
         const UNEVALUATED: &[&str] = &[
+            // `gostringargs` regroups every verified Go string input and its
+            // callers' locals; it ships as an explicit opt-in without a preset sweep.
+            "gostringargs",
             // Stack-address liveness can be incidental; synthetic regressions and
             // a local speed measurement do not justify a broad preset flip.
             "stackaddrargtrial",
@@ -633,6 +670,9 @@ mod tests {
             // preset sweep or speed measurement needed before changing the
             // default output for every aggressive-mode decompile.
             "bytearrayc",
+            // Allocation recovery selects the ordinary function-lifetime stack
+            // model; arbitrary stack switching remains outside that model.
+            "stackalloc",
         ];
 
         let agg = mode_overrides("aggressive").unwrap();

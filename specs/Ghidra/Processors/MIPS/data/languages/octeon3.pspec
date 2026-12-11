@@ -15,8 +15,11 @@
       <set name="RELP" val="1" description="1 if mips16e, 0 if micromips"/>
     </context_set>
   </context_data>
-  <!-- Kernel scratch registers are externally observable across calls. -->
+  <!-- Status, both exception PCs and kernel scratch registers are externally observable across calls. -->
   <volatile inputop="read_volatile" outputop="write_volatile">
+    <range space="register" first="0x2060" last="0x2067"/>
+    <range space="register" first="0x2070" last="0x2077"/>
+    <range space="register" first="0x20f0" last="0x20f7"/>
     <range space="register" first="0x22f8" last="0x22ff"/>
     <range space="register" first="0x23f8" last="0x23ff"/>
     <range space="register" first="0x24f8" last="0x24ff"/>

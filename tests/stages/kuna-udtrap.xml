@@ -1,0 +1,78 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    x86 undefined-instruction traps (always on).
+
+    Issue: x86 SLEIGH lowers `ud2`, `ud1` and `ud0` to
+    `target = invalidInstructionException(); goto [target];`. Jump-table
+    recovery cannot resolve that jump, so flow truncated it to a call followed
+    by a return: a function whose overflow check ends in a compiler trap
+    printed as void, and a free followed by a trap read as a free followed by a
+    call to somewhere unknown that returns.
+
+    Stage / sub-stage: P2 flow classification. `p2_lift/kuna_udtrap.rs` matches
+    a BRANCHIND through the result of an `invalidInstructionException`
+    CALLOTHER with no operand in the same instruction, and `flow.rs` replaces
+    the jump with a no-return halt. A `ud2` that opens Xen's or KVM's
+    forced-emulation prefix (`ud2` followed by the bytes `xen` or `kvm`)
+    resumes, and keeps the jump-as-call.
+
+    Bytes from `clang -O2 -target x86_64-linux-gnu -fsanitize=signed-integer-overflow
+    -fsanitize-trap=signed-integer-overflow -c` (each function 16-byte aligned):
+      0x100000 add_trap       add edi,esi; jo 1f; mov eax,edi; ret; 1: ud2
+                              (if (__builtin_add_overflow(a,b,&r))
+                              __builtin_trap(); return r;)
+      0x100010 add_ubsan      add edi,esi; jo 1f; mov eax,edi; ret;
+                              1: ud1l (%eax),%eax (return a + b; under
+                              -fsanitize-trap, llvm.ubsantrap)
+      0x100020 free_then_trap push rax; call free; ud2
+                              (free(p); __builtin_trap();)
+      0x100030 xen_cpuid      mov eax,edi; ud2; .ascii "xen"; cpuid; ret
+                              (Linux's XEN_CPUID, which Xen emulates)
+      0x100040 free           ret
+      0x100050 kvm_fep        ud2; .ascii "kvm"; cpuid; ret
+                              (KVM's forced-emulation prefix)
+
+    One pass at the default: the checked-arithmetic functions return their
+    value, every compiler trap is a statement that ends the flow, and the two
+    emulation prefixes keep the jump-as-call.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+01f7700389f8c30f0b0f1f800000000001f7700389f8c3670fb9000f1f440000
+50e81a0000000f0b0f1f84000000000089f80f0b78656e0fa2c3660f1f440000
+c3662e0f1f8400000000000f1f4400000f0b6b766d0fa2c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="add_trap"/>
+<symbol space="ram" offset="0x100010" name="add_ubsan"/>
+<symbol space="ram" offset="0x100020" name="free_then_trap"/>
+<symbol space="ram" offset="0x100030" name="xen_cpuid"/>
+<symbol space="ram" offset="0x100040" name="free"/>
+<symbol space="ram" offset="0x100050" name="kvm_fep"/>
+</binaryimage>
+<script>
+  <com>parse line extern void free(void *p);</com>
+  <com>lo fu add_trap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu add_ubsan</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu free_then_trap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu xen_cpuid</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu kvm_fep</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="UDTRAP #1: the two checked adds return int4" min="2" max="2">int4 (add_trap|add_ubsan)\(int4 a0,int4 a1\)</stringmatch>
+<stringmatch name="UDTRAP #2: the non-trapping path returns the sum" min="2" max="2">return a0 \+ a1;</stringmatch>
+<stringmatch name="UDTRAP #3: each compiler trap (ud2, ud1) is a statement" min="3" max="3">[ ]{2}invalidInstructionException\(\);</stringmatch>
+<stringmatch name="UDTRAP #4: no trap path returns a value fabricated from a call through the trap" min="0" max="0">return \(\*v1\)\(\);</stringmatch>
+<stringmatch name="UDTRAP #5: the free before the trap keeps its argument" min="1" max="1">[ ]{2}free\(a0\);</stringmatch>
+<stringmatch name="UDTRAP #6: the Xen and KVM emulation prefixes keep the jump-as-call" min="2" max="2">[ ]{2}\(\*\(code \*\)invalidInstructionException\(\)\)\(\); // jump-as-call</stringmatch>
+<stringmatch name="UDTRAP #7: only the two emulation prefixes are a jump-as-call" min="2" max="2">// jump-as-call</stringmatch>
+</decompilertest>

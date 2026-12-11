@@ -785,6 +785,7 @@ fn assign_map_standard_input_walk() {
         input_storage: Vec::new(),
         kuna_library_names: None,
         kuna_library_table: false,
+        void_prototype_source: None,
     };
     let mut res: Vec<ParameterPieces> = Vec::new();
     model.assign_map(&proto, &tf, &mut res, &mgr).unwrap();
@@ -853,6 +854,7 @@ fn assign_map_standard_out_hidden_return_emits_indirect_output_plus_pointer_para
         input_storage: Vec::new(),
         kuna_library_names: None,
         kuna_library_table: false,
+        void_prototype_source: None,
     };
     let mut res: Vec<ParameterPieces> = Vec::new();
     model.assign_map(&proto, &tf, &mut res, &mgr).unwrap();
@@ -1090,6 +1092,31 @@ fn proto_model_has_effect_internal_space_is_unaffected() {
 }
 
 #[test]
+fn recovered_input_tail_round_trips_independently_of_declared_varargs() {
+    let mgr = AddrSpaceManager::new();
+    let model = Rc::new(three_reg_proto_model(&mgr, &reg_space_le()));
+    let mut fp = FuncProto::new();
+    fp.set_internal(model, Rc::new(Datatype::new(1, type_metatype::TYPE_VOID)));
+    for tail in [PrototypePieces::RECOVERED_INPUT_TAIL, 1, -1] {
+        let pieces = PrototypePieces {
+            outtype: Some(int4_type()),
+            intypes: vec![int4_type()],
+            first_var_arg_slot: tail,
+            ..Default::default()
+        };
+        fp.update_all_types(&pieces, &PanicTypeFactory, &mgr).unwrap();
+        let mut recovered = PrototypePieces::default();
+        fp.get_pieces(&mut recovered);
+        assert_eq!(recovered.first_var_arg_slot, tail);
+        assert_eq!(fp.is_dotdotdot(), tail != -1);
+        let variadic = crate::modelrules::QualifierFilter::Varargs {
+            first_pos: i32::MIN, last_pos: i32::MAX,
+        };
+        assert_eq!(variadic.filter(&recovered, 0), tail == 1);
+    }
+}
+
+#[test]
 fn proto_model_assign_parameter_storage_orders_output_first() {
     let mgr = AddrSpaceManager::new();
     let reg = reg_space_le();
@@ -1105,6 +1132,7 @@ fn proto_model_assign_parameter_storage_orders_output_first() {
         input_storage: Vec::new(),
         kuna_library_names: None,
         kuna_library_table: false,
+        void_prototype_source: None,
     };
     let mut res: Vec<ParameterPieces> = Vec::new();
     model
@@ -1972,10 +2000,32 @@ fn func_call_specs_resolve_and_abort_spacebase_relative() {
     assert!(r.is_err());
     // The offset was read off refvn (stack, 0x10) before the error.
     assert_eq!(fc.get_spacebase_offset(), 0x10);
+    assert_eq!(fc.verified_spacebase_offset(), None);
 
     // abort with no placeholder slot is a no-op (slot stays -1).
     fc.abort_spacebase_relative(&mut fd);
     assert_eq!(fc.get_stack_placeholder_slot(), -1);
+}
+
+#[test]
+fn formatting_frame_proof_requires_canonical_success_and_does_not_survive_clone() {
+    let mgr = fcs_manager();
+    let (mut fd, mut fc, phvn) = build_call_with_placeholder(&mgr);
+    fc.set_stack_placeholder_slot(1);
+    fc.resolve_spacebase_relative(&mut fd, phvn).unwrap();
+    assert_eq!(fc.verified_spacebase_offset(), Some(0x10));
+    assert_eq!(fc.clone_for_op(fc.get_op()).verified_spacebase_offset(), None);
+
+    let (mut fd, mut fc, phvn) = build_call_with_placeholder(&mgr);
+    let load = fd.vbank().get(phvn).unwrap().get_def().unwrap();
+    let ram = fcs_ram(&fd);
+    let foreign = fd.vbank_mut().create(8, Address::new(ram, 0x10),
+        Rc::new(Datatype::new(8, type_metatype::TYPE_UNKNOWN)));
+    fd.op_set_input(load, foreign, 0).unwrap();
+    fc.set_stack_placeholder_slot(1);
+    fc.resolve_spacebase_relative(&mut fd, phvn).unwrap();
+    assert_eq!(fc.get_spacebase_offset(), 0x10);
+    assert_eq!(fc.verified_spacebase_offset(), None);
 }
 
 #[test]
@@ -2125,6 +2175,7 @@ fn modelrule_gotostack_routes_oversized_float_to_aligned_stack_footprint() {
         input_storage: Vec::new(),
         kuna_library_names: None,
         kuna_library_table: false,
+        void_prototype_source: None,
     };
     let mut res: Vec<ParameterPieces> = Vec::new();
     model.assign_map(&proto, &tf, &mut res, &mgr).unwrap();
@@ -2161,6 +2212,7 @@ fn modelrule_precedes_metatype_fallback() {
         input_storage: Vec::new(),
         kuna_library_names: None,
         kuna_library_table: false,
+        void_prototype_source: None,
     };
     let mut res: Vec<ParameterPieces> = Vec::new();
     model.assign_map(&proto, &tf, &mut res, &mgr).unwrap();
@@ -2206,6 +2258,7 @@ fn no_modelrule_falls_through_to_metatype_fallback() {
         input_storage: Vec::new(),
         kuna_library_names: None,
         kuna_library_table: false,
+        void_prototype_source: None,
     };
     let mut res: Vec<ParameterPieces> = Vec::new();
     model.assign_map(&proto, &tf, &mut res, &mgr).unwrap();
@@ -2287,6 +2340,7 @@ fn w10_float_typeclass_failing_rule_does_not_short_circuit_chain() {
         input_storage: Vec::new(),
         kuna_library_names: None,
         kuna_library_table: false,
+        void_prototype_source: None,
     };
     let mut res: Vec<ParameterPieces> = Vec::new();
     model.assign_map(&proto, &tf, &mut res, &mgr).unwrap();
@@ -2327,6 +2381,7 @@ fn w10_float_typeclass_pointermax_rule_appends_after_existing_rules() {
         input_storage: Vec::new(),
         kuna_library_names: None,
         kuna_library_table: false,
+        void_prototype_source: None,
     };
     let mut res: Vec<ParameterPieces> = Vec::new();
     model.assign_map(&proto, &tf, &mut res, &mgr).unwrap();

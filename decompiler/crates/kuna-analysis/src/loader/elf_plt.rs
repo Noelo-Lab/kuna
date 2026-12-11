@@ -40,6 +40,7 @@
 
 pub(crate) mod defined;
 pub(crate) mod undefined;
+mod x86_segments;
 
 use std::collections::{HashMap, HashSet};
 
@@ -67,11 +68,15 @@ pub(crate) struct PltSym {
 ///
 /// `bytes` is the raw image, used only by the `PT_DYNAMIC` fallback below.
 pub(crate) fn resolve_plt_imports(file: &object::File, bytes: &[u8]) -> Vec<PltSym> {
-    resolve_with_source(file, bytes).0
+    resolve_with_source(file, bytes, None).0
 }
 
 /// Whether the decoder had to scan executable segments without PLT section bounds.
-pub(crate) fn resolve_with_source(file: &object::File, bytes: &[u8]) -> (Vec<PltSym>, bool) {
+pub(crate) fn resolve_with_source(
+    file: &object::File,
+    bytes: &[u8],
+    bindings: Option<&super::elf_dynseg::Bindings<'_>>,
+) -> (Vec<PltSym>, bool) {
     let out = resolve_from_sections(file);
     if !out.is_empty() {
         return (out, false);
@@ -79,7 +84,7 @@ pub(crate) fn resolve_with_source(file: &object::File, bytes: &[u8]) -> (Vec<Plt
     // Every input above is keyed on the section table, so an ELF without one
     // yields nothing at all.  Re-derive the same facts from `PT_DYNAMIC`, which
     // is how the run-time loader finds them.  See [`resolve_from_dynamic_segment`].
-    (resolve_from_dynamic_segment(file, bytes), true)
+    (resolve_from_dynamic_segment(file, bytes, bindings), true)
 }
 
 /// The section-driven resolution: `.dynsym`/`SHT_RELA` for the names, `.plt*`
@@ -116,26 +121,6 @@ fn resolve_from_sections(file: &object::File) -> Vec<PltSym> {
     // the higher-priority section.
     let mut named_got: HashSet<u64> = HashSet::new();
 
-    // Scan PLT-bearing sections, `.plt.sec`/`.plt.got` before `.plt` so the
-    // actual call target (CET `.plt.sec`) wins over the lazy `.plt` stub.
-    let mut plt_secs: Vec<(u64, &[u8], u8)> = Vec::new();
-    for sec in file.sections() {
-        let name = match sec.name() {
-            Ok(n) => n,
-            Err(_) => continue,
-        };
-        let prio = match plt_section_priority(name) {
-            Some(p) => p,
-            None => continue,
-        };
-        let data = match sec.data() {
-            Ok(d) => d,
-            Err(_) => continue,
-        };
-        plt_secs.push((sec.address(), data, prio));
-    }
-    plt_secs.sort_by_key(|&(_, _, prio)| prio);
-
     // (kuna) i386-PIE PLT stubs are GOT-relative (`jmp *disp(%ebx)`, `FF A3
     // <disp32>`), so decoding them needs the GOT base that `%ebx` holds at the
     // call site.  Derive it once (angr `test_decompiling_nl_i386_pie`) and thread
@@ -148,7 +133,7 @@ fn resolve_from_sections(file: &object::File) -> Vec<PltSym> {
         None
     };
 
-    for (vma, data, _) in plt_secs {
+    for (vma, data, _) in plt_sections(file) {
         decode_plt_section(file, vma, data, i386_got_base, &got_to_name, &mut out, &mut named_got);
     }
 
@@ -197,28 +182,22 @@ fn resolve_from_sections(file: &object::File) -> Vec<PltSym> {
 /// Sectionless fallback: name the PLT stubs of an ELF whose section table is
 /// missing or unusable, from its `PT_DYNAMIC` segment.
 ///
-/// Only ever runs when [`resolve_from_sections`] produced **nothing**, so it can
-/// add names but never move one: an image with a working section table takes the
-/// path above and never reaches here.
-///
-/// The stubs are found by handing each executable `PT_LOAD` window to the same
-/// per-architecture decoders the section scan uses.  That is deliberate, and the
-/// alternative is worse: with no section names left there is no honest way to
-/// bound the `.plt`, and a guessed sub-range of an executable segment names
-/// stubs off by an entry.  The decoders only ever emit a name for a stub whose
-/// *decoded* GOT target is a symbol-bearing relocation slot, so the relocations
-/// decide which instructions in the window were stubs — the same correlation the
-/// section path relies on, over a wider window.
-///
+/// On x86-64 a named PLT section bounds the section scan. Without those
+/// bounds, recognize complete linker entries outside known function bodies.
 /// PowerPC and MIPS are excluded: neither resolves through a `.plt` code section
 /// at all (PowerPC's stubs are TOC-relative and inline in `.text`, MIPS carries
 /// the correspondence in its GOT layout), so both need a section-derived anchor
 /// this path cannot supply.
-fn resolve_from_dynamic_segment(file: &object::File, bytes: &[u8]) -> Vec<PltSym> {
+fn resolve_from_dynamic_segment(
+    file: &object::File,
+    bytes: &[u8],
+    bindings: Option<&super::elf_dynseg::Bindings<'_>>,
+) -> Vec<PltSym> {
     let arch = file.architecture();
     if super::kuna_mipsabi::is_mips(arch) || matches!(arch, Architecture::PowerPc | Architecture::PowerPc64) {
         return Vec::new();
     }
+    let x86 = matches!(arch, Architecture::X86_64 | Architecture::X86_64_X32);
     let Some(imports) = super::elf_dynseg::dynamic_imports(bytes) else {
         return Vec::new();
     };
@@ -236,6 +215,21 @@ fn resolve_from_dynamic_segment(file: &object::File, bytes: &[u8]) -> Vec<PltSym
 
     let mut out: Vec<PltSym> = Vec::new();
     let mut named_got: HashSet<u64> = HashSet::new();
+    if x86 {
+        // Section bounds can survive the loss of the relocation section.
+        let segments = super::elf_dynseg::exec_segments(bytes);
+        let sections: Vec<_> = plt_sections(file).into_iter()
+            .filter_map(|(vma, data, _)| x86_segments::mapped_section(&segments, vma, data))
+            .collect();
+        // A PLT section, resolver header or PLT relocation supplies the first
+        // boundary. No number of exports can establish one on their own.
+        if sections.is_empty() && imports.pltgot.is_none() && imports.plt_slots.is_empty() {
+            return out;
+        }
+        let recovered = (bindings.is_none() && file.dynamic_symbol_table().is_none())
+            .then(|| super::elf_dynseg::bindings(file, bytes));
+        return x86_segments::stubs(file, segments, sections, &imports, bindings.or(recovered.as_ref()));
+    }
     for (vma, data) in super::elf_dynseg::exec_segments(bytes) {
         decode_plt_section(
             file,
@@ -253,6 +247,15 @@ fn resolve_from_dynamic_segment(file: &object::File, bytes: &[u8]) -> Vec<PltSym
 /// Section-scan priority for the PLT-bearing sections, lowest scanned first.
 /// `.plt.sec`/`.plt.got` (the real CET call targets / GOT-relative stubs) take
 /// precedence over `.plt` (the lazy-resolution stubs) for the same GOT slot.
+fn plt_sections<'a>(file: &object::File<'a>) -> Vec<(u64, &'a [u8], u8)> {
+    let mut sections: Vec<_> = file.sections().filter_map(|section| {
+        let priority = plt_section_priority(section.name().ok()?)?;
+        Some((section.address(), section.data().ok()?, priority))
+    }).collect();
+    sections.sort_by_key(|&(_, _, priority)| priority);
+    sections
+}
+
 fn plt_section_priority(name: &str) -> Option<u8> {
     match name {
         ".plt.sec" => Some(0),
@@ -449,15 +452,19 @@ fn decode_x86_64(
     out: &mut Vec<PltSym>,
     named_got: &mut HashSet<u64>,
 ) {
-    let mut i = 0usize;
-    while i + 6 <= data.len() {
+    visit_x86_jumps(vma, data, 0..data.len(), |stub, _, got| record(stub, got, map, out, named_got));
+}
+
+fn visit_x86_jumps(vma: u64, data: &[u8], range: std::ops::Range<usize>, mut visit: impl FnMut(u64, u64, u64)) {
+    let mut i = range.start;
+    while i + 6 <= range.end {
         if data[i] == 0xFF && data[i + 1] == 0x25 {
             let disp = i32::from_le_bytes([data[i + 2], data[i + 3], data[i + 4], data[i + 5]]);
             let insn_addr = vma + i as u64;
             // rip = insn_addr + 6 (next instruction), GOT = rip + sign(disp32).
             let got = insn_addr.wrapping_add(6).wrapping_add(disp as i64 as u64);
             let stub = vma + x86_stub_start(data, i, /*endbr64*/ &[0xF3, 0x0F, 0x1E, 0xFA]) as u64;
-            record(stub, got, map, out, named_got);
+            visit(stub, insn_addr, got);
             i += 6;
         } else {
             i += 1;
@@ -567,17 +574,22 @@ fn x86_stub_start(data: &[u8], i: usize, endbr: &[u8; 4]) -> usize {
 // no-op, so those arches keep the pre-fix behavior.
 // ---------------------------------------------------------------------------
 
-/// AArch64 standard GNU `ld` import veneer (16-byte entry):
+/// AArch64 PLT entry as GNU `ld` and `lld` write it (16 bytes, or 20 and more
+/// with `bti c` and `autia1716`):
 /// ```text
+///     [bti c]
 ///     adrp x16, GOT_page          ; PC-relative page of the GOT slot
 ///     ldr  x17, [x16, #lo12]      ; 64-bit unsigned-offset load (scaled by 8)
 ///     add  x16, x16, #lo12
+///     [autia1716]
 ///     br   x17
 /// ```
 /// `got = (adrp_addr & !0xFFF) + (sign_extend_21(immhi:immlo) << 12) + imm12*8`.
-/// A64 is fixed 32-bit little-endian, so we scan at 4-byte alignment matching the
-/// `adrp x16` + `ldr x17,[x16]` pair; the 32-byte PLT0 header and any leading
-/// `bti c` fall out of the pattern, and the GOT-vs-map cross-check drops the rest.
+/// A64 is fixed 32-bit little-endian, so we scan at 4-byte alignment for the
+/// shared prefix ([`aarch64_plt_prefix`]). PLT0's `adrp`/`ldr` pair matches it
+/// too, but reads the GOT's first slot, which no import owns, so the
+/// import-slot lookup in `record` drops it. A `bti c` that opens the entry is
+/// where the name goes, since callers branch there.
 fn decode_aarch64(
     vma: u64,
     data: &[u8],
@@ -585,17 +597,68 @@ fn decode_aarch64(
     out: &mut Vec<PltSym>,
     named_got: &mut HashSet<u64>,
 ) {
-    for (i, pair) in data.windows(8).step_by(4).enumerate() {
+    let word = |at: u64| {
+        let from = usize::try_from(at.checked_sub(vma)?).ok()?;
+        Some(u32::from_le_bytes(data.get(from..from.checked_add(4)?)?.try_into().ok()?))
+    };
+    for i in 0..data.len() / 4 {
         let entry = vma.wrapping_add(i as u64 * 4);
-        if let Some(slot) = aarch64_slot(entry, pair) {
-            record(entry, slot, map, out, named_got);
+        if let Some(prefix) = aarch64_plt_prefix(entry, word) {
+            record(entry, prefix.slot, map, out, named_got);
         }
     }
+}
+
+/// The part of an AArch64 PLT entry GNU `ld` and `lld` agree on: an optional
+/// `bti c`, then `adrp x16, page; ldr x17, [x16, #off]`. The one rule the
+/// loader names an entry by and [`aarch64_plt_forwards`] starts from, so the
+/// two cannot drift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Aarch64PltPrefix {
+    /// The GOT slot the `adrp`/`ldr` pair reads.
+    slot: u64,
+    /// The address of the instruction after the `ldr`.
+    next: u64,
+}
+
+/// [`Aarch64PltPrefix`] of the entry that starts at `entry`, reading
+/// instruction words through `word`.
+fn aarch64_plt_prefix(entry: u64, word: impl Fn(u64) -> Option<u32>) -> Option<Aarch64PltPrefix> {
+    const BTI_C: u32 = 0xd503_245f;
+    let adrp_at = if word(entry)? == BTI_C { entry.checked_add(4)? } else { entry };
+    let slot = aarch64_slot_words(adrp_at, word(adrp_at)?, word(adrp_at.checked_add(4)?)?)?;
+    Some(Aarch64PltPrefix { slot, next: adrp_at.checked_add(8)? })
+}
+
+/// Is the AArch64 code at `entry`, read through `word`, a stub that loads its own
+/// GOT slot and branches through it? GNU ld and lld write the template
+/// `[bti c] adrp x16, slot; ldr x17, [x16, #slot]; add x16, x16, #slot`, then
+/// `[autia1716 | autib1716] br x17`, or `braa x17, x16` in lld's PAuth ABI
+/// entry. This is the shape only: it compares no immediate, so it does not say
+/// that the `ldr` and `add` offsets agree, and it does not say that an import
+/// owns the slot (`LoadImage::is_elf_import_entry` does). A caller that needs
+/// the first asks here and the second there, and keeps the instruction layout
+/// in this file.
+pub fn aarch64_plt_forwards(entry: u64, word: impl Fn(u64) -> Option<u32>) -> bool {
+    let Some(prefix) = aarch64_plt_prefix(entry, &word) else {
+        return false;
+    };
+    let at = prefix.next;
+    if !word(at).is_some_and(|w| w & 0xff80_03ff == 0x9100_0210) {
+        return false;
+    }
+    let authenticated = matches!(at.checked_add(4).and_then(&word), Some(0xd503_219f | 0xd503_21df));
+    let branch = if authenticated { at.checked_add(8) } else { at.checked_add(4) };
+    matches!(branch.and_then(word), Some(0xd61f_0220 | 0xd71f_0a30))
 }
 
 fn aarch64_slot(adrp_addr: u64, bytes: &[u8]) -> Option<u64> {
     let adrp = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
     let ldr = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?);
+    aarch64_slot_words(adrp_addr, adrp, ldr)
+}
+
+fn aarch64_slot_words(adrp_addr: u64, adrp: u32, ldr: u32) -> Option<u64> {
     // adrp Xd, imm: op=1 (bit31), bits[28:24]=10000; immlo=bits[30:29],
     // immhi=bits[23:5], Rd=bits[4:0].
     let is_adrp = (adrp >> 31) & 1 == 1 && (adrp >> 24) & 0x1f == 0b1_0000;
@@ -1163,6 +1226,50 @@ mod tests {
             bound.sort_unstable();
             assert_eq!(imports.len(), 3, "{image}");
             assert_eq!(bound, if glibc { imports } else { Vec::new() }, "{image}");
+        }
+    }
+
+    /// GNU ld's, GNU ld's BTI and PAC, and lld's PAuth ABI entries are stubs that
+    /// forward through their slot; a function that stops short, reads another
+    /// register, ends in a call or has no `add` is not.
+    #[test]
+    fn aarch64_plt_forwards_is_the_linkers_template() {
+        const BTI: u32 = 0xd503245f;
+        const ADRP: u32 = 0xb0000010; // adrp x16, +0x1000
+        const LDR: u32 = 0xf9415a11; // ldr x17, [x16, #0x2b0]
+        const ADD: u32 = 0x910ac210; // add x16, x16, #0x2b0
+        const AUTIA1716: u32 = 0xd503219f;
+        const NOP: u32 = 0xd503201f;
+        const BR: u32 = 0xd61f0220; // br x17
+        const BRAA: u32 = 0xd71f0a30; // braa x17, x16
+        const BLR: u32 = 0xd63f0220; // blr x17
+        const LDR_X18: u32 = 0xf9415a12; // ldr x18, [x16, #0x2b0]
+        const ADD_X17: u32 = 0x910ac211; // add x17, x16, #0x2b0
+        let forwards = |entry: u64, words: &[u32]| {
+            aarch64_plt_forwards(entry, |at| {
+                let index = usize::try_from(at.checked_sub(0x1000)? / 4).ok()?;
+                words.get(index).copied()
+            })
+        };
+        for (entry, form, words) in [
+            (0x1000, "GNU ld", vec![ADRP, LDR, ADD, BR]),
+            (0x1000, "GNU ld, BTI and PAC", vec![BTI, ADRP, LDR, ADD, AUTIA1716, BR]),
+            (0x1000, "lld, PAuth ABI", vec![ADRP, LDR, ADD, BRAA, NOP, NOP]),
+            (0x1004, "the entry after a header word", vec![NOP, ADRP, LDR, ADD, BR]),
+        ] {
+            assert!(forwards(entry, &words), "{form}");
+        }
+        for (form, words) in [
+            ("no add", vec![ADRP, LDR, BR]),
+            ("a call, not a branch", vec![ADRP, LDR, ADD, BLR]),
+            ("another register loaded", vec![ADRP, LDR_X18, ADD, BR]),
+            ("the add writes x17", vec![ADRP, LDR, ADD_X17, BR]),
+            ("no ldr", vec![ADRP, ADD, BR, NOP]),
+            ("cut off after the add", vec![ADRP, LDR, ADD]),
+            ("cut off after the authentication", vec![ADRP, LDR, ADD, AUTIA1716]),
+            ("not a PLT entry", vec![NOP, NOP, NOP, NOP]),
+        ] {
+            assert!(!forwards(0x1000, &words), "{form}");
         }
     }
 

@@ -1,6 +1,6 @@
 {
   "schema": "re-probe/1",
-  "probe_id": "a-9f72c4253302",
+  "probe_id": "a-363e62bf347e",
   "kind": "cli",
   "cmd": [
     "{{KUNA}}",
@@ -30,7 +30,7 @@
     "stdout_matches": [
       "float qnanf_\\(void\\)",
       "return NAN;",
-      "v1 = qnanf_\\(\\);",
+      "v2 = qnanf_\\(\\);",
       "\\.from = 0x7fc00123 \\}\\)\\.to;"
     ],
     "stdout_absent": [

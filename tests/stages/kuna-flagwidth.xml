@@ -1,0 +1,126 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    flagwidth on gcc 11 -O2 x86-64: a 0/1 flag kept as a 32-bit int.
+        int count_runs(const int *a, int n)
+        { int in_run = 0, runs = 0;
+          for (int i = 0; i < n; i++)
+            if (a[i] > 0) { if (!in_run) runs++; in_run = 1; } else in_run = 0;
+          return runs; }
+        join_words(char *dst, const char *const *w, int n): an int first = 1
+          that skips the separator before the first word, cleared after it;
+        join_words_b: the same with _Bool first;
+        spill_flag: an int seen flag live across five calls per iteration,
+          which gcc keeps in a stack slot (movl $0x1,0x4(%rsp)).
+    count_runs tests in_run with test eax,eax, join_words tests first with
+    test eax,eax and spill_flag loads seen into eax and tests eax,eax, so
+    all three are 32-bit values; join_words_b tests first with test al,al,
+    the byte a _Bool is.
+    The second chunk is clang 14 -Os over two _Bool flags:
+        struct rec { int key; _Bool live; };
+        int b_field(const struct rec *r, int n)      (0x401400)
+        { _Bool seen = 0; int s = 0;
+          for (int i = 0; i < n; i++) { if (r[i].live) seen = 1;
+            if (seen) s += r[i].key; } return s; }    shape: movzbl %sil,%esi;
+                                                      cmovne; test $0x1,%sil
+        struct st { _Bool b; int v; };
+        int bool_or_seen(const struct st *p, int n)  (0x401434)
+        { _Bool seen = 0; int s = 0;
+          for (int i = 0; i < n; i++) { seen = seen || p[i].b;
+            if (seen) s += p[i].v; } return s; }      shape: xor %esi,%esi;
+                                                      mov $0x1,%sil; test $0x1,%sil
+    clang tests the _Bool through a mask of bit 0 and writes a byte of it,
+    so neither is evidence of an int.
+
+    Stage: P3 simplification.  P0 assertion: option flagwidth on|off.
+    Pass 1 (default on) keeps the int flags in eax and in the stack slot
+    (#1, #2, #5); pass 2 (off) is upstream's one-bit rebuild into zf or a
+    temporary (#4, #6).  Every _Bool is a bool under both values (#3, #7).
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">
+488d047f4801f04829d0c30f1f440000c366662e0f1f8400000000000f1f4000
+f30f1efa85f67e488d46ff4531c0488d54870431c0eb1f660f1f840000000000
+85c075094183c001b8010000004883c7044839d774118b0f85c97fe44883c704
+31c04839d775ef4489c0c30f1f4400004531c04489c0c3660f1f840000000000
+f30f1efa85d20f8e890000008d42ff4531c04c8d54c608b801000000eb0b6690
+4883c6084939f27456488b0e0fb61184d274ed85c0755942c604072c0fb61145
+8d48014d63c184d274d6418d41014d63c948984c29c9662e0f1f840000000000
+885407ff4c63c04883c0010fb65401ff84d275ec4883c60831c04939f275aa49
+63c04801c74489c0c60700c30f1f40004589c1ebb54531c0c607004489c0c390
+f30f1efa85d20f8e890000008d42ff4531c04c8d54c608b801000000eb0b6690
+4883c6084939f27456488b0e0fb61184d274ed84c0755942c604072c0fb61145
+8d48014d63c184d274d6418d41014d63c948984c29c9662e0f1f840000000000
+885407ff4c63c04883c0010fb65401ff84d275ec4883c60831c04939f275aa49
+63c04801c74489c0c60700c30f1f40004589c1ebb54531c0c607004489c0c390
+f30f1efa41574989ff41564d89ce41554989d541544989f4554889cd534883ec
+188b5424504c8944240885d20f8ea6000000c74424040000000031dbeb596690
+8b44240485c07478488b5424084889ee4c89ff83c301e8e5fdffff4c89e74c89
+f64889c24989c7e8d4fdffff4889ee4c89ef4c89f24989c4e8c3fdffff4889ef
+4c89e24c89fe4989c5e8b2fdffff4889c5395c245074414c89ea4c89e64c89ff
+e89bfdffff4885c07f964883f8fab8000000000f4f44240489442404eb8a6690
+89dfe889fdffffc744240401000000e974ffffff0f1f40004b8d04274c01e848
+01e848034424084883c4185b4c01f05d415c415d415e415fc3
+</bytechunk>
+<bytechunk space="ram" offset="0x401400" readonly="true">
+85f67e2d89f131d241b80100000031c031f6807cd70400400fb6f6410f45f040
+f6c60174030304d748ffc24839d175e2c331c0c385f67e2989f131d231c031f6
+40f6c6017506803cd70074110344d70440b60148ffc24839d175e5eb0631f6eb
+f231c0c3
+</bytechunk>
+</binaryimage>
+<script>
+  <com>map function r0x401000 step</com>
+  <com>map function r0x401010 note</com>
+  <com>map function r0x401020 count_runs</com>
+  <com>map function r0x401080 join_words</com>
+  <com>map function r0x401120 join_words_b</com>
+  <com>map function r0x4011c0 spill_flag</com>
+  <com>map function r0x401400 b_field</com>
+  <com>map function r0x401434 bool_or_seen</com>
+  <com>lo fu count_runs</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu join_words</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu join_words_b</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu spill_flag</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu b_field</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu bool_or_seen</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option flagwidth off</com>
+  <com>lo fu count_runs</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu join_words</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu join_words_b</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu spill_flag</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu b_field</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu bool_or_seen</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="FLAGWIDTH #1: default keeps count_runs' int flag in eax" min="1" max="1">^  int4 v2; // eax$</stringmatch>
+<stringmatch name="FLAGWIDTH #2: default keeps join_words' int flag in eax" min="1" max="1">^  int4 v3; // eax$</stringmatch>
+<stringmatch name="FLAGWIDTH #3: gcc's _Bool (test al,al) is a bool under both values, as join_words' flag is under off" min="3" max="3">^  bool v3; // zf$</stringmatch>
+<stringmatch name="FLAGWIDTH #4: off rebuilds count_runs' flag as a bool in zf" min="1" max="1">^  bool v2; // zf$</stringmatch>
+<stringmatch name="FLAGWIDTH #5: default keeps spill_flag's int flag in its stack slot" min="2" max="2">^  int4 v[0-9]+; // eax \| stack - 0x44$</stringmatch>
+<stringmatch name="FLAGWIDTH #6: off rebuilds spill_flag's flag as bools in temporaries" min="2" max="2">^  bool v[0-9]+; // tmp$</stringmatch>
+<stringmatch name="FLAGWIDTH #7: clang's _Bool flags (movzbl, test $1,sil) are bools under both values" min="4" max="4">^  bool v3; // sil \| zf$</stringmatch>
+</decompilertest>

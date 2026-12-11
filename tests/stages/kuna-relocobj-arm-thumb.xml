@@ -1,0 +1,39 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7">
+<!--
+    P1 program prep: Thumb ELF ET_REL instruction relocations. The real object
+    has REL addends in place of PC-relative offsets, absolute addresses and
+    branch targets. For example its first LDR encodes imm8=0xff (-4 as an
+    addend), and both B.n instructions encode -4 rather than their actual
+    cross-section targets. The GNU-linked image is the control at the same
+    section VMAs; the BX LR instructions have no relocations in either image.
+
+    The fixture is synthetic. See arm_thumb_abi_fixture.s for the assembler
+    and linker commands, and arm_thumb_abi_fixture.ld for the section layout.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">1eff2fe1</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/arm_thumb_abi_fixture.o</com>
+  <com>read symbols</com>
+  <com>disassemble 0x400000 0x400022</com>
+  <com>disassemble 0x400034 0x400044</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/arm_thumb_abi_linked.elf</com>
+  <com>read symbols</com>
+  <com>disassemble 0x400000 0x400022</com>
+  <com>disassemble 0x400034 0x400044</com>
+  <com>quit</com>
+</script>
+<stringmatch name="Thumb PC8: narrow LDR reaches the first word" min="2" max="2">^0x00400002: ldr +r0,\[0x400024\]$</stringmatch>
+<stringmatch name="Thumb MOVW: low half includes the addend" min="2" max="2">^0x00400004: movw +r1,#0x28$</stringmatch>
+<stringmatch name="Thumb MOVT: high half resolves to the loaded section" min="2" max="2">^0x00400008: movt +r1,#0x40$</stringmatch>
+<stringmatch name="Thumb ADR.W: forward reference reaches the third word" min="2" max="2">^0x0040000e: adr\.w +r2,0x40002c$</stringmatch>
+<stringmatch name="Thumb PC12: wide LDR reaches the fourth word" min="2" max="2">^0x00400014: ldr\.w +r3,\[0x400030\]$</stringmatch>
+<stringmatch name="Thumb JUMP11: forward branch reaches the tail section" min="2" max="2">^0x00400020: b +0x400034$</stringmatch>
+<stringmatch name="Thumb ADR.W: backward reference reaches the first word" min="2" max="2">^0x00400036: adr\.w +r1,0x400024$</stringmatch>
+<stringmatch name="Thumb JUMP11: backward branch reaches the first function" min="2" max="2">^0x00400042: b +0x400000$</stringmatch>
+<stringmatch name="Thumb control: both unrelocated returns keep their encoding" min="4" max="4">^0x004000(1e|40): bx +lr$</stringmatch>
+</decompilertest>

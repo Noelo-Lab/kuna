@@ -82,7 +82,7 @@ and pushed before stopping, and **those WIP commits are ungated — treat their 
   have caught real wrong-output defects in a large fraction of PRs, including several where every
   gate was green. This is the single most valuable rule in the campaign.
 - **Gates, all of them, on the rebased tree:** `make test` (675/675 PARITY OK), `make test-stages`,
-  `make check-spec` + `python3 tools/check_spec.py --strict`, `make test-cli`, `kuna catalog --check`,
+  `make check-spec` + `python3 -m scripts.spec --strict`, `make test-cli`, `kuna catalog --check`,
   `python3 -m scripts.repipe.counters --check`, `docs/options.md` byte-fresh, and `make rust-test`
   via `/home/mahaloz/kwt/rust-test-lane.sh` (3 flock lanes; CI skips it on internal PRs, so the
   agent is that gate).

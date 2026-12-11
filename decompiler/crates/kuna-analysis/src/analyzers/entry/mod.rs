@@ -95,6 +95,7 @@ pub mod kuna_machomain;
 pub mod kuna_unwindinfo;
 pub mod kuna_pemain;
 pub mod kuna_cortexmvectors;
+pub mod kuna_mapvectors;
 pub mod kuna_coldentry;
 pub mod kuna_fdeinterior;
 pub mod kuna_pdatainterior;
@@ -354,6 +355,31 @@ pub fn full_pattern_starts(file: &object::File) -> Vec<u64> {
         }
         out.push(vma);
     }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// [`full_pattern_starts`] over any image. A view with no object file has no
+/// symbols, so every pattern start in a code region is new.
+pub(crate) fn full_pattern_starts_in(view: &dyn crate::kuna_imageview::ImageView) -> Vec<u64> {
+    if let Some(file) = view.object() {
+        return full_pattern_starts(file);
+    }
+    let Some(set) = patterns::for_arch(view.architecture(), view.is_little_endian()) else {
+        return Vec::new();
+    };
+    let mut out: Vec<u64> = view
+        .regions()
+        .into_iter()
+        .filter(|r| r.code)
+        .filter_map(|r| {
+            let data = r.byte_slice();
+            (!data.is_empty()).then_some((r.address, data))
+        })
+        .flat_map(|(addr, data)| set.scan(addr, data))
+        .filter(|&vma| vma != 0)
+        .collect();
     out.sort_unstable();
     out.dedup();
     out
@@ -1560,14 +1586,15 @@ fn harvest_vector_words(
 /// bare-metal table aims most of its vectors at one shared handler, so distinct
 /// addresses undercount the run badly).
 ///
-/// `relocated` (set only on the `cortexmvectors` path) additionally requires the
-/// lowest handler to lie at or above the table's own base before the
-/// start-of-code stop can fire. The stop reads "the scan has walked far enough to
-/// reach real instructions", which is only true when the code follows the table
-/// in the same address region. betaflight links `.isr_vector` into RAM at
-/// `0x2000_0000` while its handlers live in flash at `0x0800_xxxx`, so the
-/// unconditional stop fires on the *second* slot and the table looks one word
-/// long. With `relocated` clear the stop is exactly as shipped.
+/// `relocated` restricts the start-of-code stop's lowest-handler tracker to
+/// handlers lying at or above the table's own base (`target >= sec_addr`). The
+/// stop reads "the scan has walked far enough to reach real instructions",
+/// which is only true when code follows the table. betaflight links
+/// `.isr_vector` into RAM at `0x2000_0000` while its handlers live in flash at
+/// `0x0800_xxxx`, so tracking handlers below `sec_addr` fired on the second
+/// slot; ignoring below-base handlers in the tracker avoids that while still
+/// stopping before code that follows a mixed table. With `relocated` clear the
+/// stop is exactly as shipped.
 fn harvest_vector_slots(
     sec_addr: u64,
     data: &[u8],
@@ -1575,40 +1602,82 @@ fn harvest_vector_slots(
     in_exec: &dyn Fn(u64) -> bool,
     relocated: bool,
 ) -> Vec<u64> {
-    let mut out: Vec<u64> = Vec::new();
-    let mut min_target = u64::MAX;
-    let mut i = 1usize; // skip word 0 (the initial SP)
-    while i < CORTEXM_MAX_VECTORS {
-        let off = i * 4;
-        if off + 4 > data.len() {
+    harvest_vector_slot_targets(
+        sec_addr,
+        data,
+        le,
+        in_exec,
+        relocated,
+        CORTEXM_MAX_VECTORS,
+        false,
+        false,
+    )
+    .0
+    .into_iter()
+    .map(|(_, target)| target)
+    .collect()
+}
+
+/// (kuna) [`harvest_vector_slots`] returning `(handlers, consumed_slots)`:
+/// `(slot, target)` pairs in table order and how many 4-byte slots belong to
+/// the table (counting word 0), bounded to `max_slots`. With `fixed_slots`
+/// set, the loop walks all `max_slots` slots within `data`, skipping
+/// non-handler words and ignoring the start-of-code stop. With `exclude_self`
+/// set, targets inside `[sec_addr, sec_addr + max_slots * 4)` (when
+/// `fixed_slots`) or `[sec_addr, vma + 4)` (when scanning) are rejected.
+#[allow(clippy::too_many_arguments)]
+fn harvest_vector_slot_targets(
+    sec_addr: u64,
+    data: &[u8],
+    le: bool,
+    in_exec: &dyn Fn(u64) -> bool,
+    relocated: bool,
+    max_slots: usize,
+    fixed_slots: bool,
+    exclude_self: bool,
+) -> (Vec<(usize, u64)>, usize) {
+    let mut out: Vec<(usize, u64)> = Vec::new();
+    let mut min_target: Option<u64> = None;
+    let fixed_table_end = sec_addr.saturating_add((max_slots as u64).saturating_mul(4));
+    let mut i = 1usize;
+    while i < max_slots {
+        let Some(end) = i.checked_mul(4).and_then(|off| off.checked_add(4)) else {
+            break;
+        };
+        if end > data.len() {
             break;
         }
-        let vma = sec_addr + off as u64;
-        // Once the scan reaches the lowest handler address, the table has ended and
-        // we would be reading real instructions — stop ("up to the start of code").
-        if vma >= min_target && (!relocated || min_target >= sec_addr) {
+        let off = end - 4;
+        let vma = sec_addr.saturating_add(off as u64);
+        if !fixed_slots && min_target.is_some_and(|min| vma >= min) {
             break;
         }
         let word = read_u32(&data[off..], le) as u64;
-        i += 1;
         if word == 0 {
-            // Reserved/unused vector slot: keep scanning (Cortex-M tables embed
-            // zeros between defined handlers).
+            i += 1;
             continue;
         }
-        // A Cortex-M handler is a Thumb function → an odd pointer into executable
-        // memory. Any other nonzero word is not a table entry: the table ended, so
-        // stop (a contiguous {zero | Thumb-handler} run defines the table).
         let target = word & !1;
-        if word & 1 == 0 || !in_exec(target) {
+        let in_self = exclude_self
+            && if fixed_slots {
+                (sec_addr..fixed_table_end).contains(&target)
+            } else {
+                (sec_addr..vma.saturating_add(4)).contains(&target)
+            };
+        if word & 1 == 0 || in_self || !in_exec(target) {
+            if fixed_slots {
+                i += 1;
+                continue;
+            }
             break;
         }
-        if target < min_target {
-            min_target = target;
+        if !relocated || target >= sec_addr {
+            min_target = Some(min_target.map_or(target, |min| min.min(target)));
         }
-        out.push(target);
+        out.push((i, target));
+        i += 1;
     }
-    out
+    (out, i)
 }
 
 /// Decode-mode (`TMode`) region paints for a Cortex-M image: once a vector table

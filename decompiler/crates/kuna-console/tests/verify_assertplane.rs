@@ -12,7 +12,7 @@
 //! and inert is worse than one that errors, because an agent cannot tell.
 //!
 //! Fixture: `kuna-analysis/tests/fixtures/fauxware` — a small unstripped x86-64
-//! ELF whose `authenticate` has an 8-byte stack buffer (`v2`, printed as
+//! ELF whose `authenticate` has an 8-byte stack buffer (`v3`, printed as
 //! read's `buf` and reached by either name), two pointer
 //! parameters and a call to a named global (`sneaky`), so every directive has
 //! something observable to move.  It is decompiled with `foldcallret off`:
@@ -132,12 +132,12 @@ fn prototype_type_and_name_all_reach_the_emitted_c() {
             },
         ),
         directive(
-            "type v2 char[16]",
-            Body::Type { func: None, symbol: "v2".into(), decl: "char[16]".into() },
+            "type v3 char[16]",
+            Body::Type { func: None, symbol: "v3".into(), decl: "char[16]".into() },
         ),
         directive(
-            "name v2 credbuf",
-            Body::Name { func: None, symbol: "v2".into(), newname: "credbuf".into() },
+            "name v3 credbuf",
+            Body::Name { func: None, symbol: "v3".into(), newname: "credbuf".into() },
         ),
     ]);
     all_applied(&report);
@@ -146,11 +146,11 @@ fn prototype_type_and_name_all_reach_the_emitted_c() {
         "the declared signature did not reach the C:\n{code}"
     );
     assert!(code.contains("char credbuf [16];"), "the retype+rename did not land:\n{code}");
-    assert!(!code.contains("char v2 [8]"), "the original buffer survived:\n{code}");
+    assert!(!code.contains("char v3 [8]"), "the original buffer survived:\n{code}");
 }
 
 /// Every directive reads its identifier against the first pass's output, so
-/// `name` then `type` on the printed `v2` lands exactly as `type` then `name`
+/// `name` then `type` on the printed `v3` lands exactly as `type` then `name`
 /// does (`prototype_type_and_name_all_reach_the_emitted_c`), and a directive
 /// that misses is reported without rolling back the ones that took: an agent
 /// batching forty renames against a re-decompiled binary does not lose the
@@ -159,16 +159,16 @@ fn prototype_type_and_name_all_reach_the_emitted_c() {
 fn directive_order_does_not_matter_and_a_miss_is_reported() {
     let (code, report) = decompile_with(vec![
         directive(
-            "name v2 credbuf",
-            Body::Name { func: None, symbol: "v2".into(), newname: "credbuf".into() },
+            "name v3 credbuf",
+            Body::Name { func: None, symbol: "v3".into(), newname: "credbuf".into() },
         ),
         directive(
             "name v9 nothing",
             Body::Name { func: None, symbol: "v9".into(), newname: "nothing".into() },
         ),
         directive(
-            "type v2 char[16]",
-            Body::Type { func: None, symbol: "v2".into(), decl: "char[16]".into() },
+            "type v3 char[16]",
+            Body::Type { func: None, symbol: "v3".into(), decl: "char[16]".into() },
         ),
     ]);
     assert_eq!(report[0].status, "applied");
@@ -287,8 +287,8 @@ fn a_typedef_is_nameable_by_a_later_type_directive() {
             Body::Typedef { decl: "struct creds { char raw[16]; };".into() },
         ),
         directive(
-            "type v2 creds",
-            Body::Type { func: None, symbol: "v2".into(), decl: "creds".into() },
+            "type v3 creds",
+            Body::Type { func: None, symbol: "v3".into(), decl: "creds".into() },
         ),
     ]);
     all_applied(&report);
@@ -467,8 +467,8 @@ fn standard_c_scalar_types_reach_the_emitted_c() {
             },
         ),
         directive(
-            "type v2 unsigned char[8]",
-            Body::Type { func: None, symbol: "v2".into(), decl: "unsigned char[8]".into() },
+            "type v3 unsigned char[8]",
+            Body::Type { func: None, symbol: "v3".into(), decl: "unsigned char[8]".into() },
         ),
     ]);
     all_applied(&report);
@@ -794,24 +794,24 @@ fn a_name_no_local_answers_to_is_still_no_symbol_named() {
 
 /// The scope owns the stack slots, so a directive naming a slot an EARLIER
 /// directive in the same batch renamed must reach that Symbol, not fall through
-/// and map a second Symbol over the same slot.  `v2` is `char v2 [8]` on the
-/// stack; after `name v2 credbuf` the pass still printed `v2`, so `type v2`
+/// and map a second Symbol over the same slot.  `v3` is `char v3 [8]` on the
+/// stack; after `name v3 credbuf` the pass still printed `v3`, so `type v3`
 /// retypes `credbuf`, and the slot is declared once.
 #[test]
 fn a_renamed_stack_local_does_not_get_a_second_symbol() {
     let (code, report) = decompile_with(vec![
         directive(
-            "name v2 credbuf",
-            Body::Name { func: None, symbol: "v2".into(), newname: "credbuf".into() },
+            "name v3 credbuf",
+            Body::Name { func: None, symbol: "v3".into(), newname: "credbuf".into() },
         ),
         directive(
-            "type v2 char[8]",
-            Body::Type { func: None, symbol: "v2".into(), decl: "char[8]".into() },
+            "type v3 char[8]",
+            Body::Type { func: None, symbol: "v3".into(), decl: "char[8]".into() },
         ),
     ]);
     all_applied(&report);
     assert_eq!(code.matches("char credbuf [8];").count(), 1, "the slot is not declared once:\n{code}");
-    assert!(!code.contains(" v2 ["), "a second Symbol took the slot:\n{code}");
+    assert!(!code.contains(" v3 ["), "a second Symbol took the slot:\n{code}");
 }
 
 #[test]

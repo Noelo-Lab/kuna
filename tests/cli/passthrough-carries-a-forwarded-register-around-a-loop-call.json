@@ -28,7 +28,7 @@
     },
     "stdout_matches": [
       "long walk\\([a-z *]+a0\\)",
-      "^        add_pair\\(a0\\);$",
+      "^        add_pair\\((?:\\(struct_\\d+ \\*\\))?a0\\);$",
       "^  add_pair\\(a0\\);$"
     ],
     "stdout_absent": [

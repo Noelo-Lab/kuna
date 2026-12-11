@@ -1064,3 +1064,10 @@ define pcodeop getHWRegister;
 
 # gpr = getShadow(sgpr)
 define pcodeop getShadow;
+
+# Octeon Status is volatile. DI and EI already saved its value in RT.
+@ifdef OCTEON
+@define INTERRUPT_STATUS_SAMPLE "RT"
+@else
+@define INTERRUPT_STATUS_SAMPLE "Status"
+@endif

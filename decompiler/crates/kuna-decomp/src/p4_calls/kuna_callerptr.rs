@@ -75,10 +75,10 @@ pub fn pointer_vote(sites: &[&CallSite], j: usize, p: &Typed, void_ptr: &Rc<Data
     }
     let first = passed.first()?;
     let agreed = committed(&first.ct) && passed.iter().all(|a| same_type(&a.ct, &first.ct));
-    let (ct, frame) = if agreed {
-        (Rc::clone(&first.ct), passed.iter().any(|a| a.frame))
+    let (ct, frame, made) = if agreed {
+        (Rc::clone(&first.ct), passed.iter().any(|a| a.frame), passed.iter().any(|a| a.made))
     } else {
-        (Rc::clone(void_ptr), false)
+        (Rc::clone(void_ptr), false, false)
     };
     if trace() {
         eprintln!(
@@ -89,7 +89,7 @@ pub fn pointer_vote(sites: &[&CallSite], j: usize, p: &Typed, void_ptr: &Rc<Data
             sites.len()
         );
     }
-    Some(Typed { addr: p.addr.clone(), size: p.size, ct, frame, null: false, proven: false, by_class: true })
+    Some(Typed { addr: p.addr.clone(), size: p.size, ct, frame, null: false, proven: false, by_class: true, made })
 }
 
 /// Does anything the callee does with its input `vn` outrank the callers'
@@ -175,6 +175,12 @@ pub fn provably_a_pointer(data: &Funcdata, vn: VarnodeId) -> bool {
         if node.is_input() && stated_pointer(data, node.get_addr(), node.get_size()) {
             return true;
         }
+        // (kuna `gostringargs`) the data word of a string
+        if crate::p3_dataflow::kuna_gostringpiece::string_word_field(data, v)
+            .is_some_and(|t| t.get_metatype() == type_metatype::TYPE_PTR)
+        {
+            return true;
+        }
         if let Some(def) = node.get_def() {
             if declared_pointer_result(data, def) {
                 return true;
@@ -222,7 +228,7 @@ fn same_value(data: &Funcdata, vn: VarnodeId) -> Vec<VarnodeId> {
 
 /// Is `v` computed from the stack pointer by copies and literal offsets alone
 /// -- the address of a frame object on every path?
-fn frame_address(data: &Funcdata, v: VarnodeId) -> bool {
+pub(crate) fn frame_address(data: &Funcdata, v: VarnodeId) -> bool {
     let constant = |x: Option<VarnodeId>| x.and_then(|x| data.vbank().get(x)).is_some_and(|c| c.is_constant());
     let mut at = Some(v);
     for _ in 0..16 {
@@ -328,6 +334,11 @@ fn declared_pointer_result(data: &Funcdata, def: OpId) -> bool {
 /// pointer?
 fn declared_pointer_argument(data: &Funcdata, r: OpId, v: VarnodeId) -> bool {
     let Some(o) = data.obank().get(r) else { return false };
+    // (kuna `gostringargs`) The data word of a declared string argument.
+    if matches!(o.code(), OpCode::CPUI_PIECE | OpCode::CPUI_INT_ZEXT) {
+        return crate::kuna_gostringtypes::string_word_type(data, r, v)
+            .is_some_and(|t| t.get_metatype() == type_metatype::TYPE_PTR);
+    }
     if !matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) {
         return false;
     }

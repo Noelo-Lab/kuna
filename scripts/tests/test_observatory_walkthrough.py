@@ -8,9 +8,11 @@ from scripts.observatory import walkthrough
 class ConsoleScriptTests(unittest.TestCase):
     def test_command_order_and_redirects(self):
         out = Path("/tmp/out")
-        script = walkthrough.console_script(Path("/bin/fixture"), "main", out)
+        binary = Path("/bin/fixture")
+        script = walkthrough.console_script(binary, "main", out)
         lines = script.splitlines()
-        self.assertEqual(lines[0], "load file /bin/fixture")
+        # The console takes the host's own spelling of the path.
+        self.assertEqual(lines[0], f"load file {binary}")
         self.assertEqual(lines[1], "load function main")
         self.assertEqual(lines[-1], "quit")
         self.assertEqual(script.count("openfile write"), script.count("closefile"))

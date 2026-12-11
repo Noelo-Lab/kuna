@@ -62,6 +62,40 @@ fn a_reloaded_image_reports_the_mode_its_loader_applied() {
     std::fs::remove_file(path).unwrap();
 }
 
+#[test]
+fn aggressive_mode_preserves_the_live_mode_and_configures_the_next_load() {
+    use kuna_decomp::kuna_loadoptions::EnvSnapshot;
+    use kuna_decomp::kuna_macho_arm64e::MACHO_ARM64E_ENV;
+    let _env = serial();
+    let original = EnvSnapshot::capture();
+    let path = common::scratch_file("aggressive-pic-session", "elf");
+    std::fs::write(&path, fixture::abi_caller()).unwrap();
+    let mut prog = load(&path);
+    let arch = prog.arch_mut();
+    arch.set_kuna_option("ppc32picimports", "on").unwrap();
+    arch.set_kuna_option("macho-arm64e", "off").unwrap();
+
+    let before = EnvSnapshot::capture();
+    let overrides = kuna_decomp::modes::mode_overrides("aggressive").unwrap();
+    for (name, value) in kuna_decomp::modes::loaded_program_overrides(overrides) {
+        arch.set_kuna_option(name, value).unwrap();
+    }
+    assert_eq!(EnvSnapshot::capture(), before);
+    assert_eq!(arch.analysis_ppc32picimports, Mode::On);
+    assert!(!arch.macho_arm64e);
+    assert!(arch.analysis_listing);
+
+    arch.apply_mode("aggressive").unwrap();
+    assert_eq!(arch.analysis_ppc32picimports, Mode::On);
+    assert_eq!(arch.load_options().ppc32picimports, Mode::Abi);
+    assert_eq!(Mode::from_env(), Mode::Abi);
+    assert_eq!(std::env::var(MACHO_ARM64E_ENV).unwrap(), "on");
+    let reloaded = load(&path);
+    original.restore();
+    assert!(reloaded.function_named_at(0x1800).is_some_and(|name| name == "extra"));
+    std::fs::remove_file(path).unwrap();
+}
+
 /// The xrefs proof reads the bindings off one unpublished flow; they equal the
 /// bindings a decompile applies, and leave the comment database untouched.
 #[test]

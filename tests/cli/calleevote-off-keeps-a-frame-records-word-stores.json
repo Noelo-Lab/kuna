@@ -33,13 +33,13 @@
       "void add\\(void \\*a0,char \\*a1\\)",
       "p\\[1\\] = 0x506070801020304;",
       "long drop\\(void \\*a0\\)",
-      "int advance\\(unsigned long \\*a0\\)",
+      "int advance\\(char \\*\\*a0\\)",
       "int mkpipe\\(int \\*a0\\)"
     ],
     "stdout_absent": [
       "\\] = '\\\\x"
     ]
   },
-  "notes": "OFF: the frame-record fixture with nothing flowing from callers: add and drop keep void * with the node's word stores intact, advance keeps unsigned long *, mkpipe keeps the int * pipe declares.",
-  "probe_id": "a-e92ad16fb7c5"
+  "notes": "OFF: the frame-record fixture with nothing flowing from callers: add and drop keep void * with the node's word stores intact, advance takes char ** from its own body (it reads and writes back the one string pointer, option ptrptr), mkpipe keeps the int * pipe declares.",
+  "probe_id": "a-7aa3be2c350a"
 }

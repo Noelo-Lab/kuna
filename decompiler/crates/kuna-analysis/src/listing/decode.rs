@@ -291,6 +291,20 @@ where
     }
 }
 
+/// Decode only p-code, reusing its storage across a sweep or flow walk.
+pub(super) fn decode_ops(
+    translate: &dyn Translate,
+    vma: u64,
+    code_space: &Rc<AddrSpace>,
+    ops: &mut Vec<RawOp>,
+) -> KunaResult<u32> {
+    ops.clear();
+    let mut cap = OpCapture { ops: std::mem::take(ops), ..OpCapture::default() };
+    let length = translate.one_instruction(&mut cap, &Address::new(Rc::clone(code_space), vma));
+    *ops = cap.ops;
+    Ok(length?.max(0) as u32)
+}
+
 /// AIF needs both flow and text for each new speculative decode. The combined
 /// translator operation can reuse its parse without changing either result.
 pub(crate) fn decode_one_with_assembly(

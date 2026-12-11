@@ -40,6 +40,7 @@ use std::rc::Rc;
 
 use kuna_base::types::int4;
 
+use super::index::Index;
 use super::ledger::{self, FieldKey, Layout, Member};
 use crate::dtype::{Datatype, DatatypeKind, TypeFactory, TypeFactoryImpl, TypeField};
 
@@ -420,17 +421,17 @@ pub(super) fn lookup(
 
 // --- the replay ---------------------------------------------------------------
 
-/// What the name `struct_<n>` is, to the ledger.
+/// What a held name `struct_<n>` is, to the ledger. A name held by nothing is
+/// free, and the first free slot is where a mint lands.
 #[derive(Clone, Debug)]
 enum Slot {
-    /// Free: the first free slot is where a mint lands.
-    Free,
     /// Held by something the ledger could not have minted.
     Foreign,
     /// A probe that could not answer; the ledger's scan stops here.
     Unknown,
-    /// A synthesized structure.
-    Synth { size: int4, layout: Layout, members: Vec<Member> },
+    /// A synthesized structure, with its layout and members until the index
+    /// files them.
+    Synth(Option<(Layout, Vec<Member>)>),
 }
 
 /// A non-minting lookup whose answer would have been a mint.
@@ -442,88 +443,80 @@ pub struct WouldMint;
 /// `ledger::lookup_or_mint`, over the answers the workers recorded.
 #[derive(Clone, Debug)]
 pub struct Replay {
-    slots: Vec<Slot>,
+    slots: std::collections::BTreeMap<u64, Slot>,
+    index: Index<Vec<Member>>,
     /// Every mint, in mint order: the table a forced worker installs.
     minted: Vec<(String, SynthRequest)>,
 }
 
-fn slot_name(n: usize) -> String {
-    format!("struct_{n}")
-}
+/// The slots below which a factory that cannot list its names is probed.
+const PROBED_SLOTS: u64 = 1024;
 
 impl Replay {
     /// The ledger as `types` holds it now: the state a run starts from.
     pub fn probe(types: &dyn TypeFactory) -> Replay {
-        let slots = (0..ledger::MAX_LEDGER_SLOTS as usize)
-            .map(|n| match types.find_by_name(&slot_name(n)) {
-                Ok(None) => Slot::Free,
+        let mut slots = std::collections::BTreeMap::new();
+        let held = held_slots(types).unwrap_or_else(|| (0..PROBED_SLOTS).collect());
+        for n in held {
+            let slot = match types.find_by_name(&ledger::slot_name(n)) {
+                Ok(None) => continue,
                 Ok(Some(t)) => match ledger::layout_of(&t) {
-                    Some(layout) => Slot::Synth {
-                        size: t.get_size(),
-                        layout,
-                        members: ledger::members_of(&t),
-                    },
+                    Some(layout) => Slot::Synth(Some((layout, ledger::members_of(&t)))),
                     None => Slot::Foreign,
                 },
                 Err(_) => Slot::Unknown,
-            })
-            .collect();
-        Replay { slots, minted: Vec::new() }
+            };
+            slots.insert(n, slot);
+        }
+        let mut replay = Replay { slots, index: Index::default(), minted: Vec::new() };
+        replay.advance(0);
+        replay
     }
 
-    /// The synthesized slots whose size lies in `sizes`, and the first free
-    /// slot, scanned exactly as `ledger::entries` scans the factory.
-    fn entries(&self, sizes: std::ops::RangeInclusive<i64>) -> (Vec<usize>, Option<usize>) {
-        let mut held = Vec::new();
-        for (n, slot) in self.slots.iter().enumerate() {
-            match slot {
-                Slot::Free => return (held, Some(n)),
-                Slot::Unknown => return (held, None),
-                Slot::Foreign => {}
-                Slot::Synth { size, .. } => {
-                    if sizes.contains(&i64::from(*size)) {
-                        held.push(n);
+    /// File the synthesized slots from `n` up until the first free one.
+    fn advance(&mut self, mut n: u64) {
+        loop {
+            match self.slots.get_mut(&n) {
+                None => {
+                    self.index.free = Some(n);
+                    return;
+                }
+                Some(Slot::Unknown) => {
+                    self.index.free = None;
+                    return;
+                }
+                Some(Slot::Foreign) => {}
+                Some(Slot::Synth(unfiled)) => {
+                    if let Some((layout, members)) = unfiled.take() {
+                        self.index.push(n, layout, members);
                     }
                 }
             }
-        }
-        (held, None)
-    }
-
-    fn synth(&self, n: usize) -> (&Layout, &[Member]) {
-        match &self.slots[n] {
-            Slot::Synth { layout, members, .. } => (layout, members),
-            _ => unreachable!("entries yields synthesized slots only"),
+            n += 1;
         }
     }
 
     /// The held answer for `req`, or the free slot a mint would take.
-    fn decide(&self, req: &SynthRequest) -> Result<usize, Option<usize>> {
-        let (held, free) = self.entries(ledger::lookup_window(req.size));
-        let layouts: Vec<&Layout> = held.iter().map(|&n| self.synth(n).0).collect();
+    fn decide(&self, req: &SynthRequest) -> Result<u64, Option<u64>> {
         let fits = |i: usize| {
-            req.unclaimed.is_empty()
-                || ledger::keeps_unclaimed(self.synth(held[i]).1, &req.own, &req.unclaimed)
+            req.unclaimed.is_empty() || ledger::keeps_unclaimed(self.index.get(i).2, &req.own, &req.unclaimed)
         };
-        match ledger::best_of(&layouts, &req.want, fits) {
-            Some(i) => Ok(held[i]),
-            None => Err(free),
+        match self.index.best(&req.want, fits) {
+            Some(i) => Ok(self.index.get(i).0),
+            None => Err(self.index.free),
         }
     }
 
     /// Answer `req` as the ledger would, minting when nothing held answers.
     pub fn lookup_or_mint(&mut self, req: &SynthRequest) -> Option<String> {
         match self.decide(req) {
-            Ok(n) => Some(slot_name(n)),
+            Ok(n) => Some(ledger::slot_name(n)),
             Err(free) => {
                 let n = free?;
-                self.slots[n] = Slot::Synth {
-                    size: req.size,
-                    layout: req.want.clone(),
-                    members: req.own.clone(),
-                };
-                self.minted.push((slot_name(n), req.clone()));
-                Some(slot_name(n))
+                self.slots.insert(n, Slot::Synth(Some((req.want.clone(), req.own.clone()))));
+                self.advance(n);
+                self.minted.push((ledger::slot_name(n), req.clone()));
+                Some(ledger::slot_name(n))
             }
         }
     }
@@ -531,7 +524,7 @@ impl Replay {
     /// Answer `req` from what is held now, without minting.
     pub fn lookup(&self, req: &SynthRequest) -> Result<Option<String>, WouldMint> {
         match self.decide(req) {
-            Ok(n) => Ok(Some(slot_name(n))),
+            Ok(n) => Ok(Some(ledger::slot_name(n))),
             Err(Some(_)) => Err(WouldMint),
             Err(None) => Ok(None),
         }
@@ -539,12 +532,7 @@ impl Replay {
 
     /// `ledger::superseded_names` over the replayed ledger.
     pub fn superseded_names(&self) -> Vec<String> {
-        let (held, _) = self.entries(i64::MIN..=i64::MAX);
-        let layouts: Vec<&Layout> = held.iter().map(|&n| self.synth(n).0).collect();
-        (0..held.len())
-            .filter(|&i| ledger::is_superseded(&layouts, i))
-            .map(|i| slot_name(held[i]))
-            .collect()
+        self.index.superseded().into_iter().map(|i| ledger::slot_name(self.index.get(i).0)).collect()
     }
 
     /// Every structure the replay minted, in mint order.
@@ -560,12 +548,26 @@ impl Replay {
     /// The `struct_<n>` names held by something the run did not mint.
     pub fn held(&self) -> Vec<String> {
         let minted: HashSet<&str> = self.minted.iter().map(|(n, _)| n.as_str()).collect();
-        (0..self.slots.len())
-            .filter(|&n| matches!(self.slots[n], Slot::Foreign | Slot::Synth { .. }))
-            .map(slot_name)
+        self.slots
+            .iter()
+            .filter(|(_, slot)| matches!(slot, Slot::Foreign | Slot::Synth(_)))
+            .map(|(&n, _)| ledger::slot_name(n))
             .filter(|name| !minted.contains(name.as_str()))
             .collect()
     }
+}
+
+/// The slots `types` holds a `struct_<n>` name in, ascending, or `None` when
+/// the factory cannot list its names.
+fn held_slots(types: &dyn TypeFactory) -> Option<Vec<u64>> {
+    let names = types.kuna_names_starting_with("struct_")?;
+    let mut held: Vec<u64> = names
+        .iter()
+        .filter_map(|name| name.strip_prefix("struct_")?.parse::<u64>().ok().filter(|&n| ledger::slot_name(n) == *name))
+        .collect();
+    held.sort_unstable();
+    held.dedup();
+    Some(held)
 }
 
 // --- renaming -----------------------------------------------------------------
@@ -694,8 +696,10 @@ pub fn rename_identifiers_with(
 
 /// The `struct_<n>` names `types` holds now.
 pub fn held_names(types: &dyn TypeFactory) -> Vec<String> {
-    (0..ledger::MAX_LEDGER_SLOTS as usize)
-        .map(slot_name)
+    held_slots(types)
+        .unwrap_or_else(|| (0..PROBED_SLOTS).collect())
+        .into_iter()
+        .map(ledger::slot_name)
         .filter(|name| types.find_by_name(name).ok().flatten().is_some())
         .collect()
 }
@@ -709,7 +713,8 @@ pub fn held_names(types: &dyn TypeFactory) -> Vec<String> {
 /// reach the old structure through it and declare a name twice.
 pub fn forget_minted(types: &TypeFactoryImpl, held: &[String]) -> Result<(), String> {
     let mut gone: Vec<Rc<Datatype>> = Vec::new();
-    for name in (0..ledger::MAX_LEDGER_SLOTS as usize).map(slot_name) {
+    let slots = held_slots(types).unwrap_or_else(|| (0..PROBED_SLOTS).collect());
+    for name in slots.into_iter().map(ledger::slot_name) {
         if held.contains(&name) {
             continue;
         }

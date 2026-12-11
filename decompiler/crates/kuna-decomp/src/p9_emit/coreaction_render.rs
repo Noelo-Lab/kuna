@@ -1371,7 +1371,8 @@ impl Action for ActionDeindirect {
             let resolved: Option<(String, Address, std::rc::Rc<crate::fspec::FuncProto>)> =
                 if v.is_persist() && v.is_external_ref() {
                     // Check for a possible external reference.
-                    glb.query_function(v.get_addr())
+                    glb.query_function(v.get_addr()).filter(|(_, _, proto)|
+                        !proto.is_no_return() || crate::kuna_x86gotslot::can_bind_import(data, op, v.get_addr()))
                 } else if v.is_constant() {
                     // Assume the function is in the same space as the calling function;
                     // convert the constant to a byte address in that space.
@@ -1405,6 +1406,8 @@ impl Action for ActionDeindirect {
                     let mut declared = crate::fspec::FuncProto::new();
                     declared.copy(data.get_call_specs(i).proto());
                     std::rc::Rc::new(declared)
+                } else if v.is_persist() && v.is_external_ref() && !proto.is_input_locked() {
+                    crate::p4_calls::kuna_slotdeindirect::declared(data, i, &entry, &name).unwrap_or(proto)
                 } else {
                     proto
                 };
@@ -1762,9 +1765,12 @@ impl Action for ActionRestructureVarnode {
         // l1->restructureVarnode(aliasyes): re-derive the stack-frame layout from
         // the live (stack, off) Varnodes that RuleLoad/StoreVarnode produced.
         count += data.restructure_varnode(aliasyes);
-        // (kuna `stackstoreguard`) The drive analyzes a function whose layout
-        // spoiled the guard again without it, so this analysis stops here.
-        if data.stack_store_guard_spoiled() && !data.is_jumptable_recovery_on() {
+        // A layout that spoiled stack protection or allocation recovery must
+        // restart without it before later actions can settle this analysis.
+        if (data.stack_store_guard_spoiled()
+            || (!data.stack_alloc_on() && data.stack_alloc_spoiled().is_some()))
+            && !data.is_jumptable_recovery_on()
+        {
             ctx.abandon = true;
         }
         // syncVarnodesWithSymbols(l1, /*updateDatatypes*/false, aliasyes): paint

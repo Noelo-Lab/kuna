@@ -1,0 +1,56 @@
+<decompilertest>
+<!-- RISC-V lp64d: a structure of one integer and one floating-point field.
+     clang 22 -O2 -march=rv64gc -mabi=lp64d, linked at 0x100000:
+       struct LD { long a; double b; };  struct FI { float a; int b; };
+       struct FD { float a; double b; };
+       long take_ld(struct LD s)  { return s.a - (long)s.b; }
+       long take_fi(struct FI s)  { return s.b - (long)s.a; }
+       double take_fd(struct FD s) { return s.b - s.a; }
+       long take_ld_late(double x0, ..., double x7, struct LD s) { return (long)s.b - s.a; }
+       struct LD ret_ld(long a, double b) { struct LD s = {a, b}; return s; }
+       long call_ld(long a, double b) { struct LD s = {a, b}; return take_ld(s) + 1; }
+     The psABI hardware floating-point convention passes and returns each
+     field in its own class, in field order: a0 + fa0 for LD, fa0 + a0 for FI,
+     fa0 + fa1 for FD. With fa0..fa7 taken, LD falls back to a0 + a1.
+     Stage / sub-stage: P4 calls (riscv64-fp.cspec model rules, no option).
+     Before the fix riscv64-fp.cspec joined LD, FI and FD as a1:a0, so the
+     callees read the floating fields from unnamed fa0/fa1 variables and
+     ret_ld and call_ld stored a stray a1 into s.b. The take_ld_late and
+     "whole structure" asserts are controls that hold before and after. -->
+<binaryimage arch="RISCV:LE:64:default">
+<bytechunk space="ram" offset="0x100000" readonly="true">d31525c20d8d82800125d31525c00d8d8280d307054253f5f50a8280d38705f2d39527c23385a54082808280411106e4eff01ffd0505a26041018280</bytechunk>
+<symbol space="ram" offset="0x100000" name="take_ld"/>
+<symbol space="ram" offset="0x100008" name="take_fi"/>
+<symbol space="ram" offset="0x100012" name="take_fd"/>
+<symbol space="ram" offset="0x10001c" name="take_ld_late"/>
+<symbol space="ram" offset="0x10002a" name="ret_ld"/>
+<symbol space="ram" offset="0x10002c" name="call_ld"/>
+</binaryimage>
+<script>
+<com>option ctypes on</com>
+<com>parse line struct LD { long a; double b; };</com>
+<com>parse line struct FI { float a; int b; };</com>
+<com>parse line struct FD { float a; double b; };</com>
+<com>parse line extern long take_ld(struct LD s);</com>
+<com>parse line extern long take_fi(struct FI s);</com>
+<com>parse line extern double take_fd(struct FD s);</com>
+<com>parse line extern long take_ld_late(double x0, double x1, double x2, double x3, double x4, double x5, double x6, double x7, struct LD s);</com>
+<com>parse line extern struct LD ret_ld(long a, double b);</com>
+<com>parse line extern long call_ld(long a, double b);</com>
+<com>lo fu take_ld</com><com>decompile</com><com>print C</com>
+<com>lo fu take_fi</com><com>decompile</com><com>print C</com>
+<com>lo fu take_fd</com><com>decompile</com><com>print C</com>
+<com>lo fu take_ld_late</com><com>decompile</com><com>print C</com>
+<com>lo fu ret_ld</com><com>decompile</com><com>print C</com>
+<com>lo fu call_ld</com><com>decompile</com><com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="RISC-V LD argument reads s.b from fa0" min="1" max="1">return s.a - \(long\)s.b;</stringmatch>
+<stringmatch name="RISC-V FI argument reads s.a from fa0 and s.b from a0" min="1" max="1">return \(long\)s.b - \(long\)s.a;</stringmatch>
+<stringmatch name="RISC-V FD argument reads both fields" min="1" max="1">return s.b - \(double\)s.a;</stringmatch>
+<stringmatch name="RISC-V LD argument falls back to a0 + a1 without a free FPR" min="1" max="1">return \(long\)s.b - s.a;</stringmatch>
+<stringmatch name="RISC-V LD result returns b in fa0" min="1" max="1">v1.b = b;</stringmatch>
+<stringmatch name="RISC-V LD call passes b in fa0" min="1" max="1">s.b = b;</stringmatch>
+<stringmatch name="RISC-V LD call passes the whole structure" min="1" max="1">return take_ld\(s\) \+ 1;</stringmatch>
+<stringmatch name="RISC-V no field is read from an unnamed register" min="0" max="0">v2</stringmatch>
+</decompilertest>

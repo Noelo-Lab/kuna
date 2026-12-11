@@ -3,7 +3,8 @@ modules, groups, subphases, options, surfaces, sizes), the crate inventory,
 and the real pass schedule. Contract documented in docs/observatory.md."""
 from pathlib import Path
 
-from scripts.observatory import common, crates, phasesdoc, registry, schedule, specmap
+from scripts import spec
+from scripts.observatory import common, crates, phasesdoc, registry, schedule
 
 
 def _by_phase(rows: list, key: str = "phase") -> dict:
@@ -27,7 +28,7 @@ def assemble(doc: dict, reg: dict, code: dict, owners: dict, sched: dict, meta: 
         phases.append(
             {
                 **phase,
-                "specChapter": specmap.chapter_for(owners, "kuna-decomp", folder),
+                "specChapter": owners.get(folder),
                 "files": stats["files"],
                 "loc": stats["loc"],
                 "modules": stats["modules"],
@@ -53,7 +54,7 @@ def assemble(doc: dict, reg: dict, code: dict, owners: dict, sched: dict, meta: 
         extra.append(
             {
                 **info,
-                "specChapter": specmap.chapter_for(owners, "kuna-decomp", info["folder"]),
+                "specChapter": owners.get(info["folder"]),
                 "files": stats["files"],
                 "loc": stats["loc"],
                 "modules": stats["modules"],
@@ -78,7 +79,7 @@ def generate(root: Path | None = None, out: Path | None = None) -> dict:
         doc=phasesdoc.parse(root / "docs" / "phases.md"),
         reg=reg,
         code=crates.collect(root),
-        owners=specmap.folder_chapters(root),
+        owners=spec.decompiler_chapters(root),
         sched=schedule.build(registry.group_phase_map(reg), root),
         meta=common.meta(root),
     )

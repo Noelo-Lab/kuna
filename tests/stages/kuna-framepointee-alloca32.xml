@@ -1,0 +1,61 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    option framepointee (default on): an alloca block does not take the element type of
+    the frame object its address is computed from.
+
+    i386, hand-assembled in gcc's shape after glibc's __wcsxfrm_l (source and
+    recipe in tests/fixtures/framepointee/alloca32.s):
+    unsigned xfrm(int *dest, const char *src, unsigned n). tag is an unsigned
+    char buffer at esp+0x10, and idxarr is an int array, heapfn(len * 4) for
+    a long string and alloca(len * 4) otherwise:
+
+        lea  eax,[ebx*4+0x1e]
+        and  eax,-16
+        sub  esp,eax
+        lea  edi,[esp+0x1f]
+        and  edi,-16              ; idxarr
+        movsx eax,BYTE PTR [esi]
+        mov  DWORD PTR [edi],eax  ; idxarr[0] = src[0]
+
+    The frame fold writes the block as tag's address plus the negated size,
+    &v6[-size], and propagateAddIn2Out hands it tag's uint1, which outranks
+    the int4 its own stores give it: idxarr is declared uint1 * and every
+    element goes through a cast. With framepointee on (the default), an address that a
+    negated offset moves below a frame object takes nothing from the object,
+    and idxarr is int4 *.
+-->
+<bytechunk space="ram" offset="0x8048000" readonly="true">
+5589e557565383ec6c8b750cc644241061c644241162c6442412008d44241089
+0424e88900000031db807c2410807369803c1e00740343ebf781fb0010000076
+138d049d00000000890424e87000000089c7eb138d049d1e00000083e0f029c4
+8d7c241f83e7f0897db80fbe06890731c939d9730d0fbe040e8d044089048f41
+ebef8b550831c939d9730e3b4d1073098b048f89048a41ebee89d88d65f45b5e
+5f5dc38db426000000008db6000000008b4424040fb600c38db4260000000090
+a100a00408c3
+</bytechunk>
+<symbol space="ram" offset="0x8048000" name="xfrm"/>
+<symbol space="ram" offset="0x80480b0" name="tagfn"/>
+<symbol space="ram" offset="0x80480c0" name="heapfn"/>
+</binaryimage>
+<script>
+  <com>lo fu xfrm</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option framepointee on</com>
+  <com>lo fu xfrm</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option framepointee off</com>
+  <com>lo fu xfrm</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="FRAMEPOINTEE alloca32 #1: off (pass 3) the alloca block takes tag's unsigned char" min="1" max="1">^  uint1 \*v2; // eax \| edi$</stringmatch>
+<stringmatch name="FRAMEPOINTEE alloca32 #2: off, every element is stored through an int cast" min="1" max="1">^      \*\(int4 \*\)&amp;v2\[v3 \* 4\] = v1\[v3\] \* 3;$</stringmatch>
+<stringmatch name="FRAMEPOINTEE alloca32 #3: default and on (passes 1 and 2) the alloca block is int *" min="2" max="2">^  int4 \*v2; // eax \| edi$</stringmatch>
+<stringmatch name="FRAMEPOINTEE alloca32 #4: default and on, the block is indexed by element" min="2" max="2">^      v2\[v3\] = v1\[v3\] \* 3;$</stringmatch>
+<stringmatch name="FRAMEPOINTEE alloca32 #5: default and on, the copy loop reads the block as int" min="2" max="2">^      \*\(int4 \*\)\(a0 \+ v4 \* 4\) = v2\[v4\];$</stringmatch>
+<stringmatch name="FRAMEPOINTEE alloca32 #6: tag keeps its unsigned char in every pass" min="3" max="3">^  uint1 v6 \[92\]; // stack - 0x6c$</stringmatch>
+</decompilertest>

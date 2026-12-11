@@ -1,0 +1,49 @@
+<decompilertest>
+<binaryimage arch="MIPS:BE:64:default">
+<!-- The Clang PIC objects contain an OBJECT, an address-only NOTYPE, a weak
+     function, and a read-only pointer with an addend. The loader gives each
+     nullable data word a name at pointer width. See the fixture README. -->
+<bytechunk space="ram" offset="0x100000" readonly="true">03e0000800000000</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/mips-weak-data/slots-o32-be.o</com>
+  <com>read symbols</com>
+  <com>lo fu take_address</com><com>decompile</com><com>print C</com>
+  <com>lo fu read_optional</com><com>decompile</com><com>print C</com>
+  <com>lo fu write_optional</com><com>decompile</com><com>print C</com>
+  <com>lo fu guarded</com><com>decompile</com><com>print C</com>
+  <com>lo fu take_offset</com><com>decompile</com><com>print C</com>
+  <com>lo fu call_optional</com><com>decompile</com><com>print C</com>
+  <com>lo fu address_with_collision</com><com>decompile</com><com>print C</com>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/mips-weak-data/slots-n32-le.o</com>
+  <com>read symbols</com>
+  <com>lo fu take_address</com><com>decompile</com><com>print C</com>
+  <com>lo fu read_optional</com><com>decompile</com><com>print C</com>
+  <com>lo fu write_optional</com><com>decompile</com><com>print C</com>
+  <com>lo fu guarded</com><com>decompile</com><com>print C</com>
+  <com>lo fu take_offset</com><com>decompile</com><com>print C</com>
+  <com>lo fu call_optional</com><com>decompile</com><com>print C</com>
+  <com>lo fu address_with_collision</com><com>decompile</com><com>print C</com>
+  <com>clear architecture</com>
+  <com>load file tests/fixtures/mips-weak-data/slots-64-be.o</com>
+  <com>read symbols</com>
+  <com>lo fu take_address</com><com>decompile</com><com>print C</com>
+  <com>lo fu read_optional</com><com>decompile</com><com>print C</com>
+  <com>lo fu write_optional</com><com>decompile</com><com>print C</com>
+  <com>lo fu guarded</com><com>decompile</com><com>print C</com>
+  <com>lo fu take_offset</com><com>decompile</com><com>print C</com>
+  <com>lo fu call_optional</com><com>decompile</com><com>print C</com>
+  <com>lo fu address_with_collision</com><com>decompile</com><com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="The nullable address-only word has a pointer name" min="3" max="3">return (\(int8\))?ptr_optional_address;</stringmatch>
+<stringmatch name="A weak data read dereferences its pointer" min="6" max="6">return \*ptr_optional_word;</stringmatch>
+<stringmatch name="A weak data store dereferences the same pointer" min="3" max="3">\*ptr_optional_word = a0;</stringmatch>
+<stringmatch name="The weak address still controls the guard" min="3" max="3">if \(ptr_optional_word\)</stringmatch>
+<stringmatch name="A nullable read-only pointer retains its byte addend" min="3" max="3">return ptr_optional_bytes \+ 3;</stringmatch>
+<stringmatch name="The callable import still resolves as a function" min="3" max="3">optional_function\(\);</stringmatch>
+<stringmatch name="A colliding real global is never passed off as the import address" min="0" max="0">return (\(int8\))?ptr_shadow;</stringmatch>
+</decompilertest>

@@ -1036,6 +1036,8 @@ fn may_return_constant_lr(data: &Funcdata, arch: &Architecture) -> bool {
 }
 
 /// Recheck temporary decisions against the complete graph before publishing them.
+/// A debug build runs the proof the pre-pass skips and requires it to find no site,
+/// except against a remote host, where the proof's image reads are host queries.
 #[allow(clippy::mutable_key_type)]
 pub(crate) fn classify(
     data: &mut Funcdata,
@@ -1044,6 +1046,17 @@ pub(crate) fn classify(
     work: &mut usize,
 ) -> KunaResult<Classification> {
     if automatic.is_empty() && !may_return_constant_lr(data, arch) {
+        #[cfg(debug_assertions)]
+        if arch.remote_scope.is_none() {
+            if let Some(Ok(Classification::Sites(found))) = sites(data, arch, automatic, &mut 0) {
+                let found: Vec<u64> = found.keys().map(Address::get_offset).collect();
+                assert!(
+                    found.is_empty(),
+                    "the PPC32 LR pre-pass skipped function {:#x}; its proof finds sites {found:x?}",
+                    data.get_address().get_offset()
+                );
+            }
+        }
         return Ok(Classification::Sites(BranchPlans::new()));
     }
     match sites(data, arch, automatic, work) {

@@ -155,6 +155,22 @@ pub struct PendingReadArg {
     /// Every trial's storage with its index in prototype order, which places
     /// the arguments the list already has.
     order: Vec<(Address, int4)>,
+    /// How many entries in a row may stand between the list and a slot that
+    /// extends it ([`MAX_HOLES`] here, none for `importtestedarg`).
+    holes: usize,
+}
+
+impl PendingReadArg {
+    /// A capture of call `op` whose `row` extends its list through at most
+    /// `holes` entries in a row that do not.
+    pub(crate) fn new(op: OpId, row: Vec<Option<Slot>>, order: Vec<(Address, int4)>, holes: usize) -> Self {
+        PendingReadArg { op, row, order, holes }
+    }
+
+    /// The captured CALL op.
+    pub(crate) fn op(&self) -> OpId {
+        self.op
+    }
 }
 
 /// Is `addr` in the `register` space the callee-body summary answers for?
@@ -343,14 +359,14 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
     let order = (0..active.get_num_trials())
         .map(|i| (active.get_trial(i).get_address().clone(), i))
         .collect();
-    any.then_some(PendingReadArg { op, row, order })
+    any.then_some(PendingReadArg::new(op, row, order, MAX_HOLES))
 }
 
 /// Which slots of the general-purpose row extend the list, given the trial indices
 /// the call's final list already uses: the entries after a leading run of used
-/// ones, up to the last the callee reads, through at most [`MAX_HOLES`] entries
+/// ones, up to the last the callee reads, through at most `max_holes` entries
 /// in a row it does not.
-pub(crate) fn extension<'a>(row: &'a [Option<Slot>], used: &HashSet<int4>) -> Vec<&'a Slot> {
+pub(crate) fn extension<'a>(row: &'a [Option<Slot>], used: &HashSet<int4>, max_holes: usize) -> Vec<&'a Slot> {
     let is_used = |e: &Option<Slot>| e.as_ref().is_some_and(|s| used.contains(&s.index));
     let k = row.iter().take_while(|e| is_used(e)).count();
     if row[k..].iter().any(is_used) {
@@ -370,7 +386,7 @@ pub(crate) fn extension<'a>(row: &'a [Option<Slot>], used: &HashSet<int4>) -> Ve
             take = run.len();
         } else {
             holes += 1;
-            if holes > MAX_HOLES {
+            if holes > max_holes {
                 break;
             }
             run.push(s);
@@ -388,7 +404,7 @@ pub fn extend_pending(data: &mut Funcdata, pending: &[PendingReadArg]) -> int4 {
 }
 
 /// [`extend_pending`] for one call.
-fn extend_one(data: &mut Funcdata, p: &PendingReadArg) -> bool {
+pub(crate) fn extend_one(data: &mut Funcdata, p: &PendingReadArg) -> bool {
     let Some(idx) = data.get_call_specs_index(p.op) else { return false };
     let current = data.get_call_specs(idx).final_input_storage().to_vec();
     let inputs: Vec<VarnodeId> = match data.obank().get(p.op) {
@@ -409,7 +425,7 @@ fn extend_one(data: &mut Funcdata, p: &PendingReadArg) -> bool {
         return false;
     }
     let used: HashSet<int4> = have.iter().map(|h| h.0).collect();
-    let added: Vec<Slot> = extension(&p.row, &used).into_iter().cloned().collect();
+    let added: Vec<Slot> = extension(&p.row, &used, p.holes).into_iter().cloned().collect();
     if added.is_empty() {
         return false;
     }

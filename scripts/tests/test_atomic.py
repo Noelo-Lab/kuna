@@ -41,7 +41,11 @@ class AtomicWriterTests(unittest.TestCase):
         self.assert_no_scratch()
 
     def test_long_destination_name_does_not_extend_the_scratch_name(self):
-        destination = self.directory / ("x" * 220)
+        length = 220
+        if os.name == "nt":
+            # Windows bounds the whole path, not each name, at 260 characters.
+            length = min(length, 255 - len(str(self.directory)))
+        destination = self.directory / ("x" * length)
         with atomic_text_writer(destination) as stream:
             stream.write("complete")
         self.assertEqual(destination.read_text(), "complete")

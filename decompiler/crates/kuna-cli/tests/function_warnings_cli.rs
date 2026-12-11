@@ -249,12 +249,12 @@ fn both_warning_styles_report_the_same_warnings() {
     assert!(seen.contains(&("branch-flip".into(), json!(0x406e9f))), "{seen:?}");
     assert_eq!(instruction(&pe, 0x406e9f).0, "JZ");
     let joined = placed(&inline["functions"][1]);
-    let line49: Vec<&Value> = joined.iter().filter(|w| w["line"] == 49).map(|w| &w["address"]).collect();
-    assert_eq!(line49, [&json!(0x406eba), &json!(0x406ed9)], "{joined:?}");
+    let line52: Vec<&Value> = joined.iter().filter(|w| w["line"] == 52).map(|w| &w["address"]).collect();
+    assert_eq!(line52, [&json!(0x406eba), &json!(0x406ed9)], "{joined:?}");
 
     let stripped = common::fixture("pe_imports_stripped.exe");
     let doc = document(&["decompile", &stripped, "0x140001b30", "--json"]);
-    let message = "returndup: duplicated 5 shared bare-epilogue return(s) for early-return recovery in sub_140001b30";
+    let message = "returndup: duplicated 4 shared bare-epilogue return(s) for early-return recovery in sub_140001b30";
     assert_eq!(
         placed(&doc["functions"][0])[0],
         json!({"kind": "return-dupe", "message": message, "line": 1, "address": 0x140001b30u64})

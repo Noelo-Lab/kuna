@@ -6,8 +6,8 @@
   "repeat": 1,
   "target": {
     "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/upx_packed_x86_64",
-    "binary_sha256": "907b4dc30be0c0e53fda3ad1905ef3d804735a472f1c9484d3cfb5d3180e26c1",
-    "binary_size": 11364,
+    "binary_sha256": "9e40de6b3e731eb49855dc4f95589d56730283112ea0da6be73e9e607f3be147",
+    "binary_size": 11320,
     "binary_source": "in-repo",
     "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/upx_packed_x86_64",
     "selector": null,

@@ -17,17 +17,42 @@
 //! exactly back at its entry value as the `RET` starts; the extrapop is then
 //! the constant the `RET` adds (`RET 0x14` is `ESP += 4; ESP += 0x14`). A
 //! direct call inside the callee moves the stack pointer by that callee's own
-//! proven extrapop, read the same way a bounded number of levels down; any
-//! other call leaves it unknown, so the callee's returns must restore it from a
-//! frame pointer the callee itself set. Every reachable return has to agree.
+//! proven extrapop, read the same way a bounded number of levels down; a call
+//! through an import's address-table slot moves it by what the import's
+//! declaration pops ([`declared_import_pop`]); any other call leaves it
+//! unknown, so the callee's returns must restore it from a frame pointer the
+//! callee itself set. Every reachable return has to agree. A declaration is
+//! not proof that the import returns, or that the spec places its parameters
+//! as the compiler did: when a return reached past such a call finds the stack
+//! pointer off its entry value, the walk is redone with every declared pop
+//! left unknown.
+//! When such a call leaves the stack pointer unplaced at a return, the
+//! return's own constant still states the pop (`ret 4` after `call [p]; add
+//! esp,4` pops 8), since a callee returns to its caller only from its return
+//! address: every reached return must pop the same, the walk must have
+//! followed every path, and no path may have run into a software interrupt or
+//! fallen through into another known function, where a return read past a call
+//! that does not return could be another function's. That pop is recorded only
+//! under `option retpop on` (default off): the right offsets it gives drop
+//! arguments that the solver's guessed ones keep, where a stored stack pointer
+//! (GCC SjLj) or a double's 8-byte slot sits on the outgoing arguments.
+//!
+//! MSVC's `/GS` cookie check (`cmp ecx,[cookie]`, `jne` over a plain `ret`
+//! to `jmp __report_gsfailure`) takes the cookie in ECX and nothing on the
+//! stack. The report it jumps to captures the caller's context for a crash
+//! dump and never returns, so the jump ends the path: walked, the report's
+//! unread Win32 calls and its record of the caller's stack pointer would leave
+//! the check's argument extent unstated ([`cookie_check_report`]). The check
+//! is found through the incremental linker's `jmp` stubs, and its jump counts
+//! only when it reaches a CRT's report ([`is_gs_report`]).
 //!
 //! The CRT helpers that move their caller's stack (`_chkstk`/`_alloca_probe`,
 //! `__SEH_prolog4`/`__SEH_epilog4`, `__EH_prolog3`/`__EH_epilog3`) return with
 //! the stack pointer somewhere else, by their own arithmetic or by loading it
 //! from the caller's frame pointer, and are classified as such so their callers
 //! do not trust the registers they rewrite. An indirect jump, an undecodable
-//! instruction, a return reached with the stack pointer unknown, an import's
-//! address-table slot, or a budget overrun states nothing.
+//! instruction, a return reached with the stack pointer unknown, an import
+//! whose declaration states no pop, or a budget overrun states nothing.
 //!
 //! A proven pop is applied only where it leaves the caller's stack model with
 //! nothing to guess: every call in the function has a pop its prototype states
@@ -48,6 +73,7 @@ use kuna_num::pcoderaw::VarnodeData;
 use kuna_sleigh::translate::PcodeEmit;
 
 use crate::architecture::Architecture;
+use crate::dtype::type_metatype;
 use crate::fspec::EXTRAPOP_UNKNOWN;
 
 /// Distinct instructions decoded per callee before the walk gives up.
@@ -75,6 +101,68 @@ const BP: usize = 5;
 const CALLER_SAVED: [usize; 3] = [0, 1, 2];
 const CALLEE_SAVED: [usize; 4] = [3, 5, 6, 7];
 
+/// What a direct callee's extrapop rests on, strongest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopEvidence {
+    /// Every return the walk reaches finds the stack pointer exactly at its
+    /// entry value ([`callee_extra_pop`]).
+    Proven(int4),
+    /// Every return the walk reaches takes the same immediate, the walk
+    /// followed every path, and the stack pointer there is imprecise only
+    /// through calls it could not read, never through the callee's own code
+    /// ([`callee_return_pop`]).
+    ReturnImmediate(int4),
+    /// What a declared parameter list implies under a model that leaves the
+    /// extrapop unknown (`FuncProto::resolve_extra_pop`).
+    Declared(int4),
+    Unknown,
+}
+
+impl PopEvidence {
+    /// The extrapop the evidence states, if any.
+    pub fn extra_pop(self) -> Option<int4> {
+        match self {
+            PopEvidence::Proven(ep) | PopEvidence::ReturnImmediate(ep) | PopEvidence::Declared(ep) => Some(ep),
+            PopEvidence::Unknown => None,
+        }
+    }
+
+    /// The evidence the callee's own code gives for call spec `fc`.
+    pub fn of_call(fc: &crate::fspec::FuncCallSpecs) -> PopEvidence {
+        match (fc.callee_purge(), fc.callee_return_immediate()) {
+            (Some(ep), _) => PopEvidence::Proven(ep),
+            (None, Some(ep)) => PopEvidence::ReturnImmediate(ep),
+            (None, None) => PopEvidence::Unknown,
+        }
+    }
+
+    /// The evidence the callee's own code gives for call spec `fc` whose
+    /// callee is declared: [`Self::of_call`], with the pop every return takes
+    /// read whether or not `option retpop` records it for the solver.
+    pub fn of_declared(fc: &crate::fspec::FuncCallSpecs) -> PopEvidence {
+        match (fc.callee_purge(), fc.declared_return_immediate()) {
+            (Some(ep), _) => PopEvidence::Proven(ep),
+            (None, Some(ep)) => PopEvidence::ReturnImmediate(ep),
+            (None, None) => PopEvidence::Unknown,
+        }
+    }
+
+    /// [`Self::of_declared`] for a declaration that can take it (`named` when
+    /// it states its convention); [`Self::Unknown`], so the declared pop
+    /// stays, for a callee that reads EAX, ECX or EDX before writing them
+    /// under a declaration that names no convention. Such a declaration lays
+    /// the register parameters (GCC's `regparm` for a local function, a MinGW
+    /// `__thiscall` member) out on the stack, where no caller writes them, and
+    /// with the callee's true pop those slots line up with another call's
+    /// arguments.
+    pub fn of_declared_call(fc: &crate::fspec::FuncCallSpecs, named: bool) -> PopEvidence {
+        if !named && fc.callee_arg_registers() > 0 {
+            return PopEvidence::Unknown;
+        }
+        PopEvidence::of_declared(fc)
+    }
+}
+
 /// The extrapop (`4 + purge`) of the direct call target `entry`, when the
 /// language is x86-32 under a default model that leaves extrapop unknown and
 /// the callee's own returns prove it.
@@ -89,12 +177,48 @@ pub fn callee_extra_pop(arch: &Architecture, entry: &Address) -> Option<int4> {
 }
 
 /// Does every call in `data` have a pop its prototype states or its callee's
-/// returns prove?
+/// returns prove or state? One only the returns' constants state counts where
+/// no call [`shares_cleanup`].
 pub fn every_pop_settled(data: &crate::funcdata::Funcdata) -> bool {
+    let mut stated = false;
+    let all = (0..data.num_calls()).all(|i| {
+        let fc = data.get_call_specs(i);
+        if fc.get_extra_pop() != EXTRAPOP_UNKNOWN || fc.callee_purge().is_some() {
+            return true;
+        }
+        stated = true;
+        fc.callee_return_immediate().is_some()
+    });
+    all && !(stated && shares_cleanup(data))
+}
+
+/// Does every call in `data` have a pop its prototype states or its callee's
+/// returns prove, not only state by their constants?
+pub fn every_pop_proven(data: &crate::funcdata::Funcdata) -> bool {
     (0..data.num_calls()).all(|i| {
         let fc = data.get_call_specs(i);
         fc.get_extra_pop() != EXTRAPOP_UNKNOWN || fc.callee_purge().is_some()
     })
+}
+
+/// Does a direct call in `data` pop arguments above its return address and
+/// leave its caller more to remove right after it? Delphi passes a nested
+/// routine its parent's frame (`push ebp; push x; call f; pop ecx` to a `ret
+/// 4`), GCC before 4.7 a hidden return pointer the callee pops (`ret 4`,
+/// `add esp,4`). With every pop exact the solve gives such a call only the
+/// slots its callee pops, so a pop the returns' constants state does not
+/// settle the function.
+pub fn shares_cleanup(data: &crate::funcdata::Funcdata) -> bool {
+    data.call_specs().iter().any(|fc| fc.caller_cleanup() > 0)
+}
+
+/// The stack bytes the caller removes right after the direct call at
+/// `call_at`, on x86-32 under a default model that leaves extrapop unknown.
+pub fn call_cleanup(arch: &Architecture, call_at: &Address) -> u32 {
+    if !applies(arch) || call_at.is_invalid() {
+        return 0;
+    }
+    caller_cleanup(arch, call_at)
 }
 
 /// (`calleeargs`) The stack bytes the callee of the direct call at `call_at`
@@ -288,7 +412,7 @@ pub struct Summary {
     /// The most any reached return adds to the stack pointer, whether or not
     /// the stack pointer was back at its entry value there.
     pub ret_pops: Option<int4>,
-    /// (`calleeargs`) What every reached return adds to the stack pointer, when
+    /// What every reached return adds to the stack pointer, when
     /// they agree and no path may have left the callee's own code: the walk
     /// followed every path, reached no software interrupt (`int3` padding
     /// after a call that does not return) and fell through into no other known
@@ -395,8 +519,9 @@ fn summary_at(arch: &Architecture, entry: &Address, depth: u8) -> (Summary, u8) 
 }
 
 /// What a call through the pointer at `slot` (an import's address-table entry)
-/// does: it does not return when the slot names a function that does not, and
-/// is otherwise unknown. Cached with the walks.
+/// does: it does not return when the slot names a function that does not, pops
+/// what the import's declaration states ([`declared_import_pop`]), and is
+/// otherwise unknown. Cached with the walks.
 fn slot_effect(arch: &Architecture, slot: &Address) -> Summary {
     let key = (slot.get_offset(), CUT);
     if let Some(&hit) = arch.kuna_callee_purge.borrow().cut.get(&key) {
@@ -404,11 +529,140 @@ fn slot_effect(arch: &Architecture, slot: &Address) -> Summary {
     }
     let found = if crate::p4_calls::kuna_calleenoreturn::is_no_return(arch, slot) {
         Summary { effect: Effect::NoReturn, ..UNKNOWN }
+    } else if let Some(ep) = declared_import_pop(arch, slot) {
+        Summary { effect: Effect::Balanced(ep), ..UNKNOWN }
     } else {
         UNKNOWN
     };
     arch.kuna_callee_purge.borrow_mut().cut.insert(key, found);
     found
+}
+
+/// The extrapop the declaration of the import whose address-table slot is
+/// `slot` states: what the convention it names pops (`__cdecl`, a C runtime
+/// import or an MSVC-mangled name's), or for one that leaves it to the callee
+/// (`__stdcall`, `__thiscall`), what its parameter list takes. A declaration
+/// that names no convention states nothing, nor does a callee-pops one with an
+/// open tail or with a floating-point parameter the spec puts in a register
+/// (MSVC's `__fastcall` passes floats on the stack, `x86win.cspec` in ECX).
+fn declared_import_pop(arch: &Architecture, slot: &Address) -> Option<int4> {
+    if !is_import(arch, slot) {
+        return None;
+    }
+    let (sid, _) = arch.symboltab.find_function_across_scopes(slot)?;
+    let pieces = arch.symboltab.function_proto_pieces_of(sid)?;
+    let model = arch.declared_model_at(slot, &pieces.name)?;
+    if model.get_extra_pop() != EXTRAPOP_UNKNOWN {
+        return Some(model.get_extra_pop());
+    }
+    if pieces.has_open_input_tail() {
+        return None;
+    }
+    let types = arch.types();
+    let mut fp = crate::fspec::FuncProto::new();
+    fp.seed_locked_from_pieces(pieces, Rc::clone(model), types.get_type_void().ok()?, types, arch.manage()).ok()?;
+    let float_in_register = (0..fp.num_params()).filter_map(|i| fp.get_param(i)).any(|p| {
+        p.get_type().is_some_and(|t| t.get_metatype() == type_metatype::TYPE_FLOAT)
+            && p.get_address().get_space().is_some_and(|s| s.get_type() != spacetype::IPTR_SPACEBASE)
+    });
+    if float_in_register {
+        return None;
+    }
+    fp.resolve_extra_pop();
+    Some(fp.get_extra_pop()).filter(|&ep| ep != EXTRAPOP_UNKNOWN)
+}
+
+/// The `N` image bytes at `at`, the read window left as it was.
+fn image_bytes<const N: usize>(arch: &Architecture, at: &Address) -> Option<[u8; N]> {
+    let mut b = [0u8; N];
+    let loader = arch.translate().loader_rc();
+    let mut image = loader.try_borrow_mut().ok()?;
+    let saved = image.read_window();
+    let read = image.load_fill(&mut b, at);
+    if let Some(window) = saved {
+        image.restore_read_window(window);
+    }
+    read.ok()?;
+    Some(b)
+}
+
+/// The first `N` bytes at `at`, or where up to two `jmp rel32` (`E9`) from
+/// it lead: the stubs an incremental (`/INCREMENTAL`) link puts in front of
+/// every function. One read when `at` is no stub.
+fn past_link_stubs<const N: usize>(arch: &Architecture, at: &Address) -> Option<(Address, [u8; N])> {
+    let mut at = at.clone();
+    let mut b: [u8; N] = image_bytes(arch, &at)?;
+    for _ in 0..2 {
+        if b[0] != 0xe9 {
+            break;
+        }
+        let rel = i32::from_le_bytes([b[1], b[2], b[3], b[4]]);
+        at = Address::new(at.get_space()?.clone(), at.get_offset().wrapping_add(5).wrapping_add(rel as i64 as uintb) & 0xffff_ffff);
+        b = image_bytes(arch, &at)?;
+    }
+    Some((at, b))
+}
+
+/// Where the x86 `/GS` cookie check at `entry` goes when the cookie does not
+/// match: `cmp ecx,[cookie]`, a `jne` over a plain `ret` and a `jmp` to
+/// `__report_gsfailure`, each with the `bnd` (`F2`) or `rep` (`F3`) prefix
+/// MSVC's CRTs may emit, reached directly or through incremental-link stubs.
+/// MSVC declares that report `__declspec(noreturn)` with no stack parameter
+/// on x86, and the jump counts only when its target is one ([`is_gs_report`]).
+fn cookie_check_report(arch: &Architecture, entry: &Address) -> Option<uintb> {
+    let (check, b) = past_link_stubs::<17>(arch, entry)?;
+    if b[..2] != [0x3b, 0x0d] {
+        return None;
+    }
+    let mut i = 6 + usize::from(b[6] == 0xf2);
+    if b[i] != 0x75 {
+        return None;
+    }
+    let skip = usize::from(b[i + 1]);
+    i += 2;
+    let ret = i;
+    i += usize::from(matches!(b[i], 0xf2 | 0xf3));
+    if b[i] != 0xc3 || i + 1 - ret != skip {
+        return None;
+    }
+    i += 1;
+    i += usize::from(b[i] == 0xf2);
+    if b[i] != 0xe9 {
+        return None;
+    }
+    let rel = i32::from_le_bytes([b[i + 1], b[i + 2], b[i + 3], b[i + 4]]);
+    let report = check.get_offset().wrapping_add((i + 5) as uintb).wrapping_add(rel as i64 as uintb) & 0xffff_ffff;
+    is_gs_report(arch, &Address::new(check.get_space()?.clone(), report)).then_some(report)
+}
+
+/// Is `at`, past its incremental-link stubs, MSVC's `__report_gsfailure`: by
+/// name, or by the opening of a CRT's? VS2005 and later reserve an exception
+/// record and a CONTEXT (`sub esp,0x324` or `0x328`, after either encoding of
+/// `mov ebp,esp`), VS2002 and VS2003 call `__security_error_handler(1, 0)`
+/// under an SEH frame, and a fast-fail CRT opens with `__fastfail(2)` (`int
+/// 0x29`).
+fn is_gs_report(arch: &Architecture, at: &Address) -> bool {
+    const OPENINGS: [&str; 10] = [
+        "55 8b ec 81 ec 24 03 00 00",
+        "55 8b ec 81 ec 28 03 00 00",
+        "55 89 e5 81 ec 24 03 00 00",
+        "55 89 e5 81 ec 28 03 00 00",
+        "8b ff 55 8b ec 81 ec 24 03 00 00",
+        "8b ff 55 8b ec 81 ec 28 03 00 00",
+        "6a 08 68 ?? ?? ?? ?? e8 ?? ?? ?? ?? 83 65 fc 00 6a 00 6a 01 e8",
+        "55 8b ec 6a ff 68 ?? ?? ?? ?? 68 ?? ?? ?? ?? 64 a1 00 00 00 00 50 64 89 25 00 00 00 00 \
+         83 ec 08 53 56 57 89 65 e8 c7 45 fc 00 00 00 00 6a 00 6a 01 e8",
+        "6a 02 59 cd 29",
+        "b9 02 00 00 00 cd 29",
+    ];
+    let Some((at, b)) = past_link_stubs::<52>(arch, at) else { return false };
+    if arch.symboltab.function_display_name_across_scopes(&at).is_some_and(|n| n.trim_start_matches('_') == "report_gsfailure") {
+        return true;
+    }
+    OPENINGS.iter().any(|shape| {
+        let mut bytes = b.iter();
+        shape.split_whitespace().all(|t| bytes.next().is_some_and(|&x| t == "??" || u8::from_str_radix(t, 16) == Ok(x)))
+    })
 }
 
 /// The instruction at `at`, decoded once for every walk that reaches it.
@@ -560,16 +814,18 @@ fn widen(old: Option<Val>, joined: Option<Val>, is_sp: bool) -> Option<Val> {
 /// The walk's state at an instruction boundary: each general register's value
 /// (`None`, not a stack address), and (`calleeargs`) the general registers
 /// ([`State::lost`]) and the stack slots below the return address
-/// ([`slot_bit`]) that may hold a stack address the walk no longer places.
+/// ([`slot_bit`]) that may hold a stack address the walk no longer places;
+/// and whether the path passed a call whose pop only an import's declaration
+/// states ([`slot_effect`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct State(pub [Option<Val>; 8], pub u8, pub u64);
+pub(crate) struct State(pub [Option<Val>; 8], pub u8, pub u64, pub bool);
 
 impl State {
     pub(crate) fn at_entry() -> State {
         let mut r = [None; 8];
         r[SP] = Some(Val::exact(0));
         r[BP] = Some(Val::CallerFrame);
-        State(r, 0, 0)
+        State(r, 0, 0, false)
     }
 
     fn join(&self, other: &State) -> State {
@@ -577,7 +833,7 @@ impl State {
         for (i, v) in r.iter_mut().enumerate() {
             *v = widen(self.0[i], join(self.0[i], other.0[i]), i == SP);
         }
-        State(r, self.1 | other.1, self.2 | other.2)
+        State(r, self.1 | other.1, self.2 | other.2, self.3 | other.3)
     }
 
     /// Does general register `r` hold a stack address the walk lost?
@@ -634,6 +890,12 @@ impl Regs {
 
 fn kind(v: &VarnodeData) -> Option<spacetype> {
     v.space.as_ref().map(|s| s.get_type())
+}
+
+/// A fixed memory location (`call [slot]` reads its target from one), not a
+/// register.
+fn memory(v: &VarnodeData, regs: &Regs) -> bool {
+    kind(v) == Some(spacetype::IPTR_PROCESSOR) && Regs::space_of(v) != Some(regs.space)
 }
 
 fn konst(v: &VarnodeData) -> Option<i64> {
@@ -767,8 +1029,12 @@ pub(crate) fn step_with(
         };
         let vals: Vec<Option<Val>> = ins.iter().map(|v| eval(v, &s)).collect();
         let any_stack = vals.iter().any(|v| v.is_some());
+        let mut read_from: Option<uintb> = None;
         let result: Option<Val> = match opc {
-            OpCode::CPUI_COPY => vals.first().copied().flatten(),
+            OpCode::CPUI_COPY => {
+                read_from = ins.first().filter(|a| memory(a, regs)).map(|a| a.offset);
+                vals.first().copied().flatten()
+            }
             OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB if ins.len() == 2 => {
                 let plus = *opc == OpCode::CPUI_INT_ADD;
                 let to_sp = out.as_ref().and_then(|o| regs.exact(o)) == Some(SP);
@@ -800,11 +1066,7 @@ pub(crate) fn step_with(
                 }
             }
             OpCode::CPUI_LOAD => {
-                if let (Some(o), Some(a)) = (out.as_ref(), ins.get(1)) {
-                    if unique(o) && kind(a) == Some(spacetype::IPTR_CONSTANT) {
-                        loaded_from.push((o.offset, a.offset));
-                    }
-                }
+                read_from = ins.get(1).filter(|a| kind(a) == Some(spacetype::IPTR_CONSTANT)).map(|a| a.offset);
                 let size = out.as_ref().map_or(4, |o| o.size);
                 let at = vals.get(1).copied().flatten();
                 touch(at, size, &mut s.arg_end, &mut s.unplaced);
@@ -872,9 +1134,12 @@ pub(crate) fn step_with(
                 let interrupt = target.is_some_and(|d| unique(d) && trapped.contains(&d.offset));
                 s.interrupt |= interrupt;
                 if !interrupt {
-                    let slot = target
-                        .filter(|d| unique(d))
-                        .and_then(|d| loaded_from.iter().rev().find(|(o, _)| *o == d.offset).map(|(_, a)| *a));
+                    let slot = target.and_then(|d| {
+                        if memory(d, regs) {
+                            return Some(d.offset);
+                        }
+                        unique(d).then(|| loaded_from.iter().find(|(o, _)| *o == d.offset).map(|(_, a)| *a)).flatten()
+                    });
                     s.call = Some(Call::Indirect(slot));
                 }
                 None
@@ -897,6 +1162,10 @@ pub(crate) fn step_with(
                 lost_temps.push(o.offset);
             }
             temps.push((o.offset, result));
+            loaded_from.retain(|&(t, _)| t != o.offset);
+            if let Some(a) = read_from {
+                loaded_from.push((o.offset, a));
+            }
         } else {
             let partial: Vec<usize> = regs.partial(o).collect();
             if track && (result.is_some() || out_lost) && (o.size >= 4 || !partial.is_empty()) {
@@ -949,13 +1218,26 @@ fn clobber(state: &mut State) {
 }
 
 /// Walk the function at `entry`, with the depth its nested calls needed;
-/// `None` when it cannot be decoded at all.
+/// `None` when it cannot be decoded at all. A walk that a declared import pop
+/// leaves off at a return is redone without declared pops.
 fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)> {
+    match walk_with(arch, entry, depth, true)? {
+        (_, _, true) => walk_with(arch, entry, depth, false).map(|(s, need, _)| (s, need)),
+        (s, need, false) => Some((s, need)),
+    }
+}
+
+/// [`walk`], taking import pops from declarations when `declared`; also
+/// whether one was refuted: a path through such a call reached a return with
+/// the stack pointer off its entry value, or climbed above it.
+fn walk_with(arch: &Architecture, entry: &Address, depth: u8, declared: bool) -> Option<(Summary, u8, bool)> {
     let space: Rc<AddrSpace> = entry.get_space()?.clone();
     let regs = registers(arch)?;
+    let report = cookie_check_report(arch, entry);
     let mut seen: HashMap<uintb, State> = HashMap::default();
     let mut work: Vec<(uintb, State)> = vec![(entry.get_offset(), State::at_entry())];
     let (mut unknown, mut unbalanced, mut incomplete, mut unplaced) = (false, false, false, false);
+    let mut refuted = false;
     let mut arg_end: i64 = 4;
     let mut ret_pops: Option<int4> = None;
     let (mut mixed, mut strayed) = (false, false);
@@ -1010,6 +1292,10 @@ fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)
         }
         strayed |= s.interrupt;
         if s.ret.is_none() && s.state.0[SP].and_then(Val::as_exact).is_some_and(|sp| sp > 0) {
+            if s.state.3 {
+                refuted = true;
+                break;
+            }
             unbalanced = true;
         }
         if let Some((pre, post)) = s.ret {
@@ -1026,12 +1312,17 @@ fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)
                         extrapop = Some(ep);
                     }
                 }
+                _ if s.state.3 => {
+                    refuted = true;
+                    break;
+                }
                 (Some(_), _) => unbalanced = true,
                 _ if pre.own() => unbalanced = true,
                 _ => unknown = true,
             }
         }
         if let Some(call) = s.call {
+            let through_slot = matches!(call, Call::Indirect(Some(_)));
             let effect = match call {
                 Call::Direct(t) if depth == 0 => {
                     let target = Address::new(space.clone(), t);
@@ -1047,7 +1338,10 @@ fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)
                     need = need.max(nested_need.saturating_add(1));
                     nested
                 }
-                Call::Indirect(Some(slot)) => slot_effect(arch, &Address::new(space.clone(), slot)),
+                Call::Indirect(Some(slot)) => match slot_effect(arch, &Address::new(space.clone(), slot)) {
+                    Summary { effect: Effect::Balanced(_), .. } if !declared => UNKNOWN,
+                    found => found,
+                },
                 Call::Indirect(None) => UNKNOWN,
             };
             let sp = s.state.0[SP].unwrap_or(Val::Opaque { own: true });
@@ -1061,7 +1355,10 @@ fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)
                 s.state.1 |= CALLER_SAVED.iter().fold(0, |m, &r| m | 1 << r);
             }
             match effect.effect {
-                Effect::Balanced(ep) => s.state.0[SP] = Some(sp.shift(ep as i64)),
+                Effect::Balanced(ep) => {
+                    s.state.0[SP] = Some(sp.shift(ep as i64));
+                    s.state.3 |= through_slot;
+                }
                 Effect::NoReturn => s.falls_through = false,
                 Effect::Unknown => s.state.0[SP] = Some(after_unread_call(sp)),
                 Effect::Unbalanced => {
@@ -1077,12 +1374,12 @@ fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)
         }
         if s.falls_through {
             let next = at.wrapping_add(*len);
-            if track && !strayed && !seen.contains_key(&next) {
+            if !strayed && !seen.contains_key(&next) {
                 strayed = next != entry.get_offset() && is_entry(arch, &space, next);
             }
             work.push((next, s.state));
         }
-        work.extend(s.targets.iter().map(|&t| (t, s.state)));
+        work.extend(s.targets.iter().filter(|&&t| Some(t) != report).map(|&t| (t, s.state)));
     }
     let arg_bytes = (!incomplete && !unplaced).then(|| (((arg_end + 3) & !3) - 4) as u32);
     let own_pop = ret_pops.filter(|_| !incomplete && !mixed && !strayed);
@@ -1098,7 +1395,7 @@ fn walk(arch: &Architecture, entry: &Address, depth: u8) -> Option<(Summary, u8)
     } else {
         Effect::NoReturn
     };
-    Some((Summary { effect, writes, arg_bytes, ret_pops, own_pop, returns_stack }, need))
+    Some((Summary { effect, writes, arg_bytes, ret_pops, own_pop, returns_stack }, need, refuted))
 }
 
 #[cfg(test)]

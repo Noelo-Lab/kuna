@@ -51,7 +51,7 @@ fn lone(name: &str) -> Rc<Datatype> {
     Rc::new(t)
 }
 
-/// A synthesized record read past its start, as `structheadless closed` mints
+/// A synthesized record read past its start, as `structheadless` mints
 /// it for `tail`'s `parse_obsolete_option`: `field_0x8` and `field_0x10`, nothing
 /// at 0.
 fn headless(name: &str) -> Rc<Datatype> {
@@ -115,7 +115,7 @@ fn long8() -> Rc<Datatype> {
 }
 
 fn typed(space: &Rc<AddrSpace>, off: uintb, ct: &Rc<Datatype>) -> Typed {
-    Typed { addr: at(space, off), size: 8, ct: Rc::clone(ct), frame: false, null: false, proven: false, by_class: false }
+    Typed { addr: at(space, off), size: 8, ct: Rc::clone(ct), frame: false, null: false, proven: false, by_class: false, made: false }
 }
 
 const CALLEE: (int4, uintb) = (1, 0x5c70);
@@ -278,7 +278,7 @@ fn a_declined_function_keeps_the_statement_its_kept_body_used() {
     l.keep(CALLEE);
     // A later round decides something else about it, and the budget is gone.
     let second = ptr_to(record("struct_9"));
-    l.stated.insert(CALLEE, Rc::new(CallerTypes { inputs: vec![typed(&reg(), 0x38, &second)], pointers_only: false }));
+    l.stated.insert(CALLEE, Rc::new(CallerTypes { inputs: vec![typed(&reg(), 0x38, &second)], pointers_only: false, new_headless: false, headless_only: false }));
     l.decline(CALLEE);
     let kept = l.stated.get(&CALLEE).expect("the statement its body was printed with");
     assert!(Rc::ptr_eq(&kept.at(&at(&reg(), 0x38), 8).expect("stated").ct, &first));
@@ -345,7 +345,7 @@ fn only_the_input_naming_a_superseded_record_is_forgotten() {
     let mut l = Ledger::default();
     l.stated.insert(
         CALLEE,
-        Rc::new(CallerTypes { inputs: vec![typed(&r, 0x38, &rec), typed(&r, 0x30, &text)], pointers_only: false }),
+        Rc::new(CallerTypes { inputs: vec![typed(&r, 0x38, &rec), typed(&r, 0x30, &text)], pointers_only: false, new_headless: false, headless_only: false }),
     );
     l.forget_naming(&["struct_2".to_string()]);
     let kept = l.stated.get(&CALLEE).expect("the character pointer is still stated");
@@ -567,4 +567,55 @@ fn a_statement_without_a_pointer_vote_is_not_pointers_only() {
     assert!(!got[0].1.pointers_only);
     let got = decide_ledger(&l, 8, &all_calls(&l));
     assert!(!got[0].1.pointers_only);
+}
+
+/// Filing a function's calls replaces exactly what it filed before, as the scan
+/// of every recorded call it replaces did: the same calls per callee in the
+/// same order, the same emptied lists, after any mix of redos and forgets,
+/// including two functions at one offset in different spaces.
+#[test]
+fn filing_calls_matches_the_scan_of_every_recorded_call() {
+    fn scan(sites: &mut HashMap<(int4, uintb), Vec<CallSite>>, caller: uintb, calls: Vec<((int4, uintb), CallSite)>) {
+        for list in sites.values_mut() {
+            list.retain(|s| s.caller != caller);
+        }
+        for (callee, site) in calls {
+            sites.entry(callee).or_default().push(site);
+        }
+    }
+    fn shape(sites: &HashMap<(int4, uintb), Vec<CallSite>>) -> Vec<((int4, uintb), Vec<(uintb, uintb)>)> {
+        let mut out: Vec<_> = sites.iter().map(|(k, v)| (*k, v.iter().map(|s| (s.caller, s.at)).collect())).collect();
+        out.sort_unstable();
+        out
+    }
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    for round in 0..200 {
+        let mut l = Ledger::default();
+        let mut reference: HashMap<(int4, uintb), Vec<CallSite>> = HashMap::new();
+        for step in 0..60 {
+            let caller = 0x1000 + next(12) * 0x10;
+            let key = (next(2) as int4, caller);
+            if next(5) == 0 {
+                l.forget(key);
+                scan(&mut reference, caller, Vec::new());
+            } else {
+                let calls: Vec<((int4, uintb), CallSite)> = (0..next(5))
+                    .map(|i| {
+                        let callee = (next(2) as int4, 0x1000 + next(12) * 0x10);
+                        (callee, CallSite { caller, at: caller + 4 * i + step, args: Vec::new() })
+                    })
+                    .collect();
+                let copy = calls.iter().map(|(k, s)| (*k, CallSite { caller: s.caller, at: s.at, args: Vec::new() })).collect();
+                l.file_calls(caller, calls);
+                scan(&mut reference, caller, copy);
+            }
+            assert_eq!(shape(&l.sites), shape(&reference), "round {round} step {step}");
+        }
+    }
 }

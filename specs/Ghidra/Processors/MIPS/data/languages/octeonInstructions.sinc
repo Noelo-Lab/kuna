@@ -69,6 +69,63 @@ oct_rt: rt is rt & rt=0 { local discarded:8 = 0; export discarded; }
     RT = value s>> (63 - oct_len);
 }
 
+# Only the normal exception path reads volatile EPC.
+macro octExceptionReturn() {
+    local target:8;
+    local status:8 = Status;
+    if ((status & 4) != 0) goto <error_level>;
+    target = EPC;
+    Status = status & ~2;
+    goto <resume>;
+<error_level>
+    target = ErrorEPC;
+    Status = status & ~4;
+<resume>
+    JXWritePC(target);
+    return[target];
+}
+:eret is $(AMODE) & prime=16 & fct=0x18 & bit25=1 & copfill=0 {
+    octExceptionReturn();
+}
+@ifdef OCTEON3
+:eretnc is $(AMODE) & prime=16 & fct=0x18 & bit25=1 & copfill=1 {
+    octExceptionReturn();
+}
+@endif
+
+OctStatus: RD0 is RD0 & rd=12 & sel=0 { export RD0; }
+# CP0 Status is a word. Config1 reports optional coprocessors on II/III.
+macro octWriteStatus(dest, src) {
+@ifdef OCTEON2
+    local statusMask:8 = 0x10f8ffff | ((Config1 & 0x40) << 24) | ((Config1 & 1) * 0x24000000);
+@ifndef OCTEON3
+    statusMask = statusMask | 0x02000000;
+@endif
+@else
+    local statusMask:8 = 0x50f8ffff;
+@endif
+    dest = src & statusMask;
+}
+:mtc0 RTsrc, OctStatus is $(AMODE) & prime=16 & copop=4 & RTsrc & OctStatus & zero6=0 {
+    octWriteStatus(OctStatus, RTsrc);
+}
+:dmtc0 RTsrc, OctStatus is $(AMODE) & prime=16 & copop=5 & RTsrc & OctStatus & zero6=0 {
+    octWriteStatus(OctStatus, RTsrc);
+}
+
+OctSavedPC: RD0 is RD0 & (rd=14 | rd=30) & sel=0 { export RD0; }
+
+:mfc0 oct_rt, OctSavedPC is $(AMODE) & prime=16 & copop=0 & oct_rt & OctSavedPC & zero6=0 {
+    local value:8 = OctSavedPC;
+    oct_rt = sext(value:4);
+}
+:dmfc0 oct_rt, OctSavedPC is $(AMODE) & prime=16 & copop=1 & oct_rt & OctSavedPC & zero6=0 {
+    oct_rt = OctSavedPC;
+}
+:mtc0 RTsrc, OctSavedPC is $(AMODE) & prime=16 & copop=4 & RTsrc & OctSavedPC & zero6=0 {
+    OctSavedPC = RTsrc;
+}
+
 @ifdef OCTEON2
 # Keep the selector disjunction in one pattern so the enclosing instruction
 # can fall back to generic CP0 transfers for the other selectors.

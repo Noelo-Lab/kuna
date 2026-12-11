@@ -28,9 +28,9 @@
       "eq": 0
     },
     "stdout_matches": [
-      "int big\\(int \\*a0,int a1,long \\*a2\\)",
+      "int big\\(int \\*a0,int a1,int \\*\\*a2\\)",
       "gi = v3;",
-      "\\*a2 = \\(long\\)v1;\\n  v45 = v45 \\+ v10 \\+ v11 \\+ gi\\[1\\];"
+      "\\*a2 = v1;\\n  v46 = v11 \\+ v10 \\+ v12 \\+ gi\\[1\\];"
     ],
     "wall_ms": {
       "stat": "min",

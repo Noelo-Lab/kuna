@@ -724,6 +724,32 @@ fn only_a_global_gp_is_the_linker_gp() {
     }
 }
 
+#[test]
+fn a_processor_specific_weak_symbol_is_not_an_untyped_data_address() {
+    let mut obj = Writer::new(BinaryFormat::Elf, Architecture::Mips64, Endianness::Big);
+    let refs = obj.add_section(Vec::new(), b".rodata".to_vec(), SectionKind::ReadOnlyData);
+    obj.append_section_data(refs, &[0; 16], 8);
+    for (offset, name, kind) in [
+        (0, b"ordinary".as_slice(), object::elf::STT_NOTYPE),
+        (8, b"special".as_slice(), object::elf::STT_LOPROC),
+    ] {
+        let symbol = obj.add_symbol(Symbol {
+            name: name.to_vec(), value: 0, size: 0, kind: SymbolKind::Unknown,
+            scope: SymbolScope::Linkage, weak: true, section: SymbolSection::Undefined,
+            flags: SymbolFlags::Elf { st_info: (object::elf::STB_WEAK << 4) | kind, st_other: 0 },
+        });
+        obj.add_relocation(refs, WriteRelocation {
+            offset, symbol, addend: 0, flags: RelocationFlags::Elf { r_type: R64 },
+        }).unwrap();
+    }
+    let bytes = obj.write().unwrap();
+    let file = object::File::parse(&*bytes).unwrap();
+    let layout = layout(&bytes);
+    assert_eq!(layout.import_slots.len(), 2);
+    let [(idx, _)] = layout.data_slots[..] else { panic!("only the ordinary pointer has a data name") };
+    assert_eq!(file.symbol_by_index(idx).unwrap().name(), Ok("ordinary"));
+}
+
 /// A GCC PIC object's weak function keeps one import slot, inside the GOT, for
 /// both the test of its address and the call through it, holding 0. The
 /// function is named once, at its synthetic extern address, and the slot is

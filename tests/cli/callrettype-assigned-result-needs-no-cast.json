@@ -1,0 +1,47 @@
+{
+  "schema": "re-probe/1",
+  "probe_id": "p-a652f0dccae9",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}",
+    "--option",
+    "callrettype",
+    "on"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callretconv_gcc_O0_x86_64",
+    "binary_sha256": "383ddb8ebcae5fda262f68e0e0799aac0268b85b2086f26e55bceb5ef0903dfe",
+    "binary_size": 16568,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callretconv_gcc_O0_x86_64",
+    "selector": "push",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "void \\* xalloc\\(unsigned long a0\\)",
+      "v1 = xalloc\\(0x18\\);",
+      "ptr = xalloc\\(a0 << 3\\);",
+      "v2 = \\(a0\\) \\? \\(void \\*\\)dup_str\\(a0\\) : \\(void \\*\\)dup_str\\(\"\\.\"\\);",
+      "v1 = \\*\\(long \\*\\)xalloc\\(8\\);",
+      "v1 = \\(unsigned char \\*\\)long_slot\\(a0,a1\\);"
+    ],
+    "stdout_absent": [
+      "\\(long \\*\\)xalloc\\(0x18\\)",
+      "\\(void \\*\\)xalloc\\(a0"
+    ]
+  },
+  "notes": "ON: push and fill_squares refuse xalloc's void * statement (they offset the result), but each assigns the result where C converts it without a cast, so v1 = xalloc(0x18) prints bare. Controls keep theirs: *(long *)xalloc(8), (unsigned char *)long_slot(a0,a1), and set_dir's ?: arms, which C must bring to one type."
+}

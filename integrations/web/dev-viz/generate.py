@@ -80,6 +80,11 @@ def destination(path: str) -> str:
     return path.rsplit(" => ", 1)[-1]
 
 
+def record_slug(path: str) -> str | None:
+    match = re.fullmatch(r"docs/features/(?:records/([^/]+)\.json|([^/]+)/record\.json)", path)
+    return (match[1] or match[2]) if match else None
+
+
 def phase_for(path: str, names: dict[str, str]) -> str | None:
     match = re.search(r"kuna-decomp/src/[ps]([0-9])_[^/]+/", path)
     if match:
@@ -118,8 +123,8 @@ def parse_commits(log: str, names: dict[str, str]) -> list[dict]:
                 continue
             plus, minus, raw_path = fields
             path = destination(raw_path)
-            if re.fullmatch(r"docs/features/[^/]+/record\.json", path):
-                records.append(Path(path).parent.name)
+            if slug := record_slug(path):
+                records.append(slug)
             if plus == "-" or minus == "-" or not is_source(path):
                 continue
             a, d = int(plus), int(minus)
@@ -230,12 +235,15 @@ def export(repo: Path) -> dict:
         for slug in commit.pop("records"):
             first_records.setdefault(slug, {"date": commit["date"], "sha": commit["sha"]})
 
-    records = []
+    record_paths = {}
     for path in tracked(repo, "docs/features"):
-        if not re.fullmatch(r"docs/features/[^/]+/record\.json", path):
-            continue
+        slug = record_slug(path)
+        if slug and (slug not in record_paths or not path.startswith("docs/features/records/")):
+            record_paths[slug] = path
+
+    records = []
+    for slug, path in sorted(record_paths.items()):
         rec = json.loads((repo / path).read_text())
-        slug = Path(path).parent.name
         option = rec.get("option")
         metadata = " ".join(str(rec.get(k, "")) for k in ("pool", "test_name", "inspiration"))
         item = {"slug": slug, "path": path,

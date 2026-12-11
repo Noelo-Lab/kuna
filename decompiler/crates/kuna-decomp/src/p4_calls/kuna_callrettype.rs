@@ -51,6 +51,9 @@ pub struct StatedReturn {
     pub size: int4,
     /// Its recovered type.
     pub ct: Rc<Datatype>,
+    /// (`ptrptr`) A pointer to a pointer every returned value holds only
+    /// because `ptrptr` built it ([`crate::kuna_ptrptr::introduced`]).
+    pub made: bool,
 }
 
 /// The run's statements, keyed like `Architecture::kuna_protoorder_types`.
@@ -114,7 +117,7 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
     let stated = if arch.symboltab.function_proto_pieces_across_scopes(entry).is_some() {
         None
     } else {
-        recovered_return(data)
+        recovered_return(data, false)
     };
     match stated {
         Some(s) => {
@@ -126,18 +129,17 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
     }
 }
 
-/// The function's own recovered return value, or `None` when it returns
-/// nothing, has no recovered prototype, returns something other than a
-/// scalar or pointer, or leaves some live path returning a value it never
-/// computed ([`crate::kuna_returnuncomputed::every_return_computes`]).
-fn recovered_return(data: &Funcdata) -> Option<StatedReturn> {
+/// The computed output of a recovered prototype. A scoped, full-word caller
+/// read can use untyped four-byte storage without making a type assertion.
+pub(crate) fn recovered_return(data: &Funcdata, allow_untyped_word: bool) -> Option<StatedReturn> {
     let proto = data.get_func_proto();
     if !proto.has_store() || !proto.has_model() || proto.is_model_unknown() {
         return None;
     }
     let out = proto.get_output();
     let ct = out.get_type()?;
-    if !states(ct) || ct.get_size() != out.get_size() {
+    let untyped_word = allow_untyped_word && ct.get_size() == 4 && ct.get_metatype() == type_metatype::TYPE_UNKNOWN;
+    if (!untyped_word && !states(ct)) || ct.get_size() != out.get_size() {
         return None;
     }
     let addr = out.get_address();
@@ -147,7 +149,20 @@ fn recovered_return(data: &Funcdata) -> Option<StatedReturn> {
     if !crate::kuna_returnuncomputed::every_return_computes_with(data, true) {
         return None;
     }
-    Some(StatedReturn { addr, size: out.get_size(), ct: Rc::clone(ct) })
+    let made = data
+        .obank()
+        .iter_code(OpCode::CPUI_RETURN)
+        .filter_map(|r| data.obank().get(r)?.get_in(1))
+        .all(|v| crate::kuna_ptrptr::introduced(data, v, ct));
+    Some(StatedReturn { addr, size: out.get_size(), ct: Rc::clone(ct), made })
+}
+
+/// Does the callee of `fc` state a pointer to a pointer for its result that
+/// it holds without `ptrptr`?
+pub(crate) fn stated_without_ptrptr(data: &Funcdata, fc: &FuncCallSpecs) -> bool {
+    key(fc.get_entry_address())
+        .and_then(|k| data.kuna_callret_type(k))
+        .is_some_and(|s| !s.made && crate::kuna_ptrptr::pointer_to_pointer_type(&s.ct))
 }
 
 /// A type a return statement may carry: a pointer, an integer wider than a
@@ -456,6 +471,8 @@ pub fn stated_return_type(data: &Funcdata, op: OpId, fc: &FuncCallSpecs) -> Opti
         return None;
     }
     if crate::kuna_protoorder::output_refuses(data, outvn, &stated.ct)
+        || (stated.made
+            && crate::kuna_ptrptr::received_record(data, &crate::kuna_protoorder::value_family(data, outvn), &stated.ct))
         || declared_contradicts(data, op, outvn, &stated.ct)
         || accesses_disagree(data, outvn, &stated.ct)
     {
@@ -473,7 +490,10 @@ pub fn stated_return_type(data: &Funcdata, op: OpId, fc: &FuncCallSpecs) -> Opti
 /// is not C, where `v1 = (long)sub_eecc(a0,v3)` is.  A float statement is the
 /// token of a result held as a float or as raw bytes, so the call reads as the
 /// `double` it is declared to return (`v5 = sub_70a0(a0,&v4)`, not the identity
-/// `(double)sub_70a0(..)`).
+/// `(double)sub_70a0(..)`).  A result held at the declared type, or in C
+/// assigned to a variable as an object pointer where the callee returns
+/// `void *` (or the reverse), is its own token: no conversion is spelled, so
+/// `v2 = sub_4010(a0)` beside `char *sub_4010(..)` prints no `(char *)`.
 pub fn refused_token(data: &mut Funcdata, op: OpId) -> Option<Rc<Datatype>> {
     let (outvn, ct) = {
         let o = data.obank().get(op)?;
@@ -493,10 +513,36 @@ pub fn refused_token(data: &mut Funcdata, op: OpId) -> Option<Rc<Datatype>> {
         (outvn, Rc::clone(&stated.ct))
     };
     let held = data.high_get_type(outvn)?;
+    if converts_implicitly(data, op, outvn, &held, &ct) {
+        return Some(held);
+    }
     let float = ct.get_metatype() == type_metatype::TYPE_FLOAT
         && held.get_size() == ct.get_size()
         && matches!(held.get_metatype(), type_metatype::TYPE_FLOAT | type_metatype::TYPE_UNKNOWN);
     (other_class(&held, &ct) || float).then_some(ct)
+}
+
+/// Does the output language hand the declared return `ct` of the call `op` to
+/// the caller's `held` with no conversion spelled: the same type, or, in C, a
+/// `void *` to or from a pointer to an object assigned to a variable outside
+/// an arm of a conditional expression (whose arms C brings to one type first)?
+fn converts_implicitly(data: &Funcdata, op: OpId, outvn: VarnodeId, held: &Datatype, ct: &Datatype) -> bool {
+    if crate::kuna_calleevote::same_type(held, ct) {
+        return true;
+    }
+    data.get_arch().call_ret_void_c
+        && data.vbank().get(outvn).is_some_and(|n| !n.is_implied())
+        && (void_beside_object(held, ct) || void_beside_object(ct, held))
+        && !crate::p8_structure::kuna_iteregion::is_arm(data, op)
+}
+
+/// Is `v` a `void *` and `o` a pointer of its width to an object (not code)?
+fn void_beside_object(v: &Datatype, o: &Datatype) -> bool {
+    let pointee = |t: &Datatype| (t.get_metatype() == type_metatype::TYPE_PTR).then(|| t.get_ptr_to()).flatten();
+    let (Some(vp), Some(op)) = (pointee(v), pointee(o)) else { return false };
+    v.get_size() == o.get_size()
+        && vp.get_metatype() == type_metatype::TYPE_VOID
+        && !matches!(op.get_metatype(), type_metatype::TYPE_VOID | type_metatype::TYPE_CODE)
 }
 
 /// The float the call `op` returns when the caller holds the result as an

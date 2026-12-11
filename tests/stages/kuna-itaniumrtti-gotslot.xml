@@ -1,0 +1,43 @@
+<!--
+  Kuna: an ARM32 GOT slot holding a typeinfo address is no vtable.
+  P1 external-refinement (itaniumrtti, default on).
+
+  itaniumrtti_gotslot_arm.so is a stripped ARM32 PIC library. typeid(Tag)
+  loads Tag's typeinfo from a GOT slot with an R_ARM_RELATIVE relocation. The
+  GOT slot before it is an import slot (GLOB_DAT), reading 0 like a vtable's
+  offset-to-top, and the slots after it hold local_fn, the import slot of
+  ext_b and other_fn. A vtable's offset-to-top is a constant no relocation
+  writes, so this is no vtable of Tag, a class with no virtual methods.
+
+  Asserts #1-#3: local_fn and other_fn keep their placeholder names, and no
+  name of Tag's is made (they were Tag::vfunc_0 and Tag::vfunc_2).
+  Assert #4: Real's vtable, in .data.rel.ro, is still recovered.
+-->
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/itaniumrtti_gotslot_arm.so</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>load function 0x10484</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function 0x10494</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function 0x104cc</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function 0x10504</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="itaniumgotslot #1: the function after the typeinfo GOT slot is no virtual method" min="1" max="1">^void sub_10494\(void\)$</stringmatch>
+<stringmatch name="itaniumgotslot #2: nor is the one after the import slot" min="1" max="1">^void sub_104cc\(void\)$</stringmatch>
+<stringmatch name="itaniumgotslot #3: Tag gets no slot names" min="0" max="0">Tag::</stringmatch>
+<stringmatch name="itaniumgotslot #4: Real's vtable is still recovered" min="1" max="1">Real::vfunc_2\(</stringmatch>
+</decompilertest>

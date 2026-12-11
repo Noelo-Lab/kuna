@@ -80,6 +80,13 @@
 //! word (GOTOFF) is an address; a plain copy of the base is a base and files
 //! nothing; a switch's cases receive the dispatch's bases.
 //!
+//! Clang reads a slot with no base register: A32 `ldr r0,[pc,#a]; ldr r0,[pc,r0]`
+//! adds the pool word to the PC inside the load, and Thumb composes the slot's
+//! own address (`add r0,pc`) and loads through it. Both are a `Read` of the slot
+//! from the load, with the slot's word followed as above. The A32 sum is in no
+//! register, so the load is what vouches for it, and it is a `Read` of any
+//! mapped address, in `.got` or not.
+//!
 //! # Pointers
 //!
 //! The slot's word, a PC-composed address and a GOTOFF address are a datum's
@@ -145,12 +152,23 @@ impl<'a> GotImage<'a> {
         })
     }
 
+    /// Every pointer-sized word of the section.
+    pub(super) fn words(&self) -> impl Iterator<Item = u64> + '_ {
+        (self.lo..self.hi).step_by(self.ptr as usize).filter_map(|at| self.word_at(at))
+    }
+
+    /// A GOT of `data` at `lo`, for a test that has no image.
+    #[cfg(test)]
+    pub(super) fn of(lo: u64, data: &'a [u8], little_endian: bool) -> Self {
+        GotImage { lo, hi: lo + data.len() as u64, data, ptr: 4, little_endian }
+    }
+
     fn contains(&self, vma: u64) -> bool {
         vma >= self.lo && vma < self.hi
     }
 
     /// The pointer-sized, pointer-aligned slot word at `vma`.
-    fn word_at(&self, vma: u64) -> Option<u64> {
+    pub(super) fn word_at(&self, vma: u64) -> Option<u64> {
         if !self.contains(vma) || vma % u64::from(self.ptr) != 0 {
             return None;
         }
@@ -602,6 +620,11 @@ struct Eval {
 /// The addresses this instruction forms from the values it was handed, the
 /// registers it writes, and the GOT bases it establishes: a PC-composed value
 /// in `.got`, or a plain copy of a base.
+///
+/// A slot is read through a GOT base plus a pool word, through a PC-composed
+/// address in `.got` itself (`add r0,pc; ldr r0,[r0]`), or through this
+/// instruction's own PC plus a pool word (`ldr r0,[pc,r0]`), whose sum is never
+/// held in a register and is read wherever it is mapped.
 fn evaluate(vma: u64, ops: &[FullOp], ins: &[Fact], img: &Image) -> Eval {
     let (mapped, data, got) = (img.mapped, img.data_space, img.got);
     // Without a base among its inputs or its own PC among its constants, nothing
@@ -652,9 +675,13 @@ fn evaluate(vma: u64, ops: &[FullOp], ins: &[Fact], img: &Image) -> Eval {
     for op in ops {
         let mut slot_word = None;
         if op.opcode == OpCode::CPUI_LOAD {
-            if let (Some(g), Some(addr)) = (got, op.ins.get(1).and_then(|vn| value_of(vn, vma, &vals, data))) {
+            if let Some(addr) = op.ins.get(1).and_then(|vn| value_of(vn, vma, &vals, data)) {
                 let slot = addr.v & mask(op.ins[1].size);
-                if addr.got && addr.seed && !addr.pc && g.contains(slot) {
+                let through_base = addr.got && addr.seed && !addr.pc;
+                let through_pc = addr.seed && addr.pc && !addr.got && (!addr.ptr || addr.alias);
+                let at_base = addr.got && !addr.seed && !addr.pc && !addr.ptr && ins.iter().any(|f| f.base && !f.p.ptr && f.p.word == slot);
+                let in_got = got.filter(|g| (through_base || through_pc || at_base) && g.contains(slot));
+                if let Some(g) = in_got {
                     found.push((slot, XrefKind::Read, addr.deps, addr.origin, 0));
                     if let Some(word) = g.word_at(slot) {
                         if looks_like_address(word) && in_range(mapped, word) {
@@ -664,6 +691,8 @@ fn evaluate(vma: u64, ops: &[FullOp], ins: &[Fact], img: &Image) -> Eval {
                             }
                         }
                     }
+                } else if through_pc && in_range(mapped, slot) {
+                    found.push((slot, XrefKind::Read, addr.deps, addr.origin, 0));
                 }
             }
         }
@@ -1227,10 +1256,10 @@ mod tests {
     }
 
     /// `ldr r1,[pc,#imm]; ldr r1,[pc,r1]` composes its address into a temporary
-    /// and dereferences it. The address is never held in a register and is no
-    /// GOT base, so nothing is filed.
+    /// and dereferences it. The address is never held in a register, so it is
+    /// no address taken; the load reads it.
     #[test]
-    fn a_composed_address_that_stays_in_a_temporary_files_nothing() {
+    fn a_composed_address_that_stays_in_a_temporary_is_read_not_taken() {
         let (s, pool) = (spaces(), image());
         let indirect = vec![
             op(
@@ -1252,7 +1281,7 @@ mod tests {
         let mut w = Walk::new(&s, &pool, &MAPPED);
         w.step(0x660, &ldr(&s, 0x24, 0x6a0), &[]);
         w.step(0x664, &indirect, &[]);
-        assert!(w.finish().refs.is_empty());
+        assert_eq!(refs(&w.finish()), vec![(0x664, 0x4ab, XrefKind::Read)]);
     }
 
     /// A narrow or unaligned pool read is not a slot at all, which is
@@ -1878,5 +1907,100 @@ mod tests {
         w.step(0x664, &add_pc(&s, R0, 0x664), &[]);
         w.step(0x668, &access(&s, R2, R0, 4, true), &[]);
         assert_eq!(refs(&w.finish()), vec![(0x664, 0x4ab, XrefKind::Data), (0x668, 0x4af, XrefKind::Write)]);
+    }
+
+    // --- a slot read through the PC ------------------------------------------
+
+    /// `ldr rN,[pc,rN]` at `vma`: the sum stays in a temporary.
+    fn pc_load(s: &Spaces, reg: u64, vma: u64) -> Vec<FullOp> {
+        vec![
+            op(OpCode::CPUI_INT_ADD, Some(vn(&s.uniq, 0x2f00, 4)), vec![vn(&s.konst, vma, 4), vn(&s.konst, 8, 4)]),
+            op(OpCode::CPUI_INT_ADD, Some(vn(&s.uniq, 0x10900, 4)), vec![vn(&s.uniq, 0x2f00, 4), vn(&s.reg, reg, 4)]),
+            op(OpCode::CPUI_LOAD, Some(vn(&s.reg, reg, 4)), vec![vn(&s.konst, ram_id(s), 8), vn(&s.uniq, 0x10900, 4)]),
+        ]
+    }
+
+    /// Clang's GOT access: `ldr r2,[pc,#a]; ldr r2,[pc,r2]` reads the slot at
+    /// the PC plus the pool word, with no base register at all.
+    #[test]
+    fn a_load_through_the_pc_plus_a_pool_word_reads_the_slot() {
+        let (s, pool, got) = (spaces(), got_pool(), got_image());
+        let mut w = Walk::new(&s, &pool, &GOT_MAP);
+        w.got = Some(&got);
+        w.step(0x610, &ldr(&s, R2, 0x6a0), &[]);
+        w.step(0x614, &pc_load(&s, R2, 0x614), &[]);
+        let v = w.finish();
+        assert_eq!(slot_refs(&v, 0x614), SLOT_REFS.to_vec());
+        assert!(v.displaced.contains(&0x610));
+        let mut w = Walk::new(&s, &pool, &GOT_MAP);
+        w.step(0x610, &ldr(&s, R2, 0x6a0), &[]);
+        w.step(0x614, &pc_load(&s, R2, 0x614), &[]);
+        assert_eq!(slot_refs(&w.finish(), 0x614), vec![(0x810, XrefKind::Read)]);
+    }
+
+    #[test]
+    fn a_pc_load_through_an_overwritten_or_unmapped_word_reads_nothing() {
+        let (s, pool, got) = (spaces(), got_pool(), got_image());
+        let mut w = Walk::new(&s, &pool, &GOT_MAP);
+        w.got = Some(&got);
+        w.step(0x610, &ldr(&s, R2, 0x6a0), &[]);
+        w.step(0x614, &[op(OpCode::CPUI_COPY, Some(vn(&s.reg, R2, 4)), vec![vn(&s.konst, 0x1f4, 4)])], &[]);
+        w.step(0x618, &pc_load(&s, R2, 0x618), &[]);
+        assert!(w.finish().refs.is_empty());
+        let mut w = Walk::new(&s, &pool, &[(0x400, 0x800)]);
+        w.got = Some(&got);
+        w.step(0x810, &ldr(&s, R2, 0x6a0), &[]);
+        w.step(0x814, &pc_load(&s, R2, 0x814), &[]);
+        assert!(w.finish().refs.is_empty());
+    }
+
+    #[test]
+    fn a_pc_load_through_a_word_the_paths_disagree_on_reads_nothing() {
+        let (s, pool, got) = (spaces(), got_pool(), got_image());
+        let mut w = Walk::new(&s, &pool, &GOT_MAP);
+        w.got = Some(&got);
+        w.step(0x600, &ldr(&s, R4, 0x6a0), &[]);
+        w.step(0x604, &cbranch(&s, 0x610), &[0x610]);
+        w.step(0x608, &ldr(&s, R2, 0x6a0), &[]);
+        w.step(0x60c, &jump(&s, 0x614), &[0x614]);
+        w.step(0x610, &ldr(&s, R2, 0x6a4), &[]);
+        w.step(0x614, &pc_load(&s, R2, 0x614), &[]);
+        let v = w.finish();
+        assert!(slot_refs(&v, 0x614).is_empty(), "got {:?}", v.refs);
+    }
+
+    /// Thumb Clang composes the slot's own address and loads through it.
+    #[test]
+    fn a_load_through_a_pc_composed_slot_address_reads_the_slot() {
+        let (s, pool, got) = (spaces(), got_pool(), got_image());
+        let mut w = Walk::new(&s, &pool, &GOT_MAP);
+        w.got = Some(&got);
+        let through = |off: u64| access(&s, R2, R2, off, false);
+        w.step(0x610, &ldr(&s, R2, 0x6a0), &[]);
+        w.step(0x614, &add_pc(&s, R2, 0x614), &[]);
+        w.step(0x618, &through(0), &[]);
+        assert_eq!(slot_refs(&w.finish(), 0x618), SLOT_REFS.to_vec());
+        let mut w = Walk::new(&s, &pool, &GOT_MAP);
+        w.got = Some(&got);
+        w.step(0x610, &ldr(&s, R2, 0x6a0), &[]);
+        w.step(0x614, &add_pc(&s, R2, 0x614), &[]);
+        w.step(0x618, &through(4), &[]);
+        assert!(slot_refs(&w.finish(), 0x618).is_empty());
+    }
+
+    /// A displacement that happens to be a mapped address is tracked as a
+    /// pointer too; the PC-relative load still reads `pc + word`, and consumes
+    /// the word as the displacement it is.
+    #[test]
+    fn a_pc_load_through_a_mapped_looking_displacement_reads_the_sum() {
+        let (s, pool) = (spaces(), ptr_pool());
+        let mut w = Walk::new(&s, &pool, &PTR_MAP);
+        w.deref = true;
+        w.step(0x100, &ldr(&s, R0, 0x6a0), &[]);
+        w.step(0x104, &access(&s, R2, R2, 0, true), &[]);
+        w.step(0x108, &pc_load(&s, R0, 0x108), &[]);
+        let v = w.finish();
+        assert_eq!(refs(&v), vec![(0x108, 0x1610, XrefKind::Read)]);
+        assert!(v.displaced.contains(&0x100));
     }
 }

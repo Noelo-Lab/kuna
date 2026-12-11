@@ -97,7 +97,7 @@ ffffabffffffb2ffffffb9ffffffc0ffffffc7ffffffceffffff6d657373
 <stringmatch name="SWITCHGUARDRELOAD #2: the switch closes after row 4, the last row the guard allows" min="1" max="1">case 4:
 return 0x155;
 default:
-return 0xffffffff;</stringmatch>
+return -1;</stringmatch>
 <stringmatch name="SWITCHGUARDRELOAD #3: no row past the guard sends flow into an instruction interior" min="0" max="0">halt_baddata|Bad instruction</stringmatch>
 <stringmatch name="SWITCHGUARDRELOAD #4: the dispatch is a switch, not a computed call" min="0" max="0">jump-as-call</stringmatch>
 <stringmatch name="SWITCHGUARDRELOAD #5: the neighbouring table keeps its own eight rows" min="8" max="8">return a0 \+ 0x[0-9a-f]+1;</stringmatch>

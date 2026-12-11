@@ -161,12 +161,14 @@ impl References {
         if base != container.entry_addr.get_offset() || extent != ty.get_size() {
             return;
         }
-        let Some((mapped_name, _, _)) =
-            context.name_for_global_varnode(address, 1, &Address::new_invalid())
+        // A namespaced symbol's printed spelling is not a C declarator, and
+        // its bare name may be another object's.
+        let Some((mapped_name, _, _, scopes)) =
+            context.name_for_global_varnode_scoped(address, 1, &Address::new_invalid())
         else {
             return;
         };
-        if name != mapped_name {
+        if name != mapped_name || !scopes.is_empty() {
             return;
         }
         self.objects.entry((base, name.to_string())).or_insert(ty);

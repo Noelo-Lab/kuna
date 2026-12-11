@@ -267,6 +267,15 @@ pub trait FlowEnvironment {
         false
     }
 
+    /// Does the decoded language implement Octeon's conditional exception return here?
+    fn octeon_saved_pcs(&self, _site: &Address) -> Option<[kuna_base::space::VarnodeStorage; 2]> {
+        None
+    }
+
+    /// Size of a decodable Octeon continuation prefix through its first transfer,
+    /// including the delay slot when the transfer has one.
+    fn octeon_resume_span(&self, _entry: &Address) -> Option<u32> { None }
+
     /// The ISA-mode marker does not change general-register values.
     fn is_isa_mode_switch(&self, _userop_index: uintb) -> bool {
         false
@@ -400,6 +409,14 @@ pub trait FlowEnvironment {
         None
     }
 
+    /// (kuna `elfgotimports`) The import slot the CALLIND `op` calls through, when
+    /// the FunctionSymbol there is no-return, so the call is direct from the flow
+    /// on. See [`kuna_msvcimportcall`](crate::kuna_msvcimportcall). The default
+    /// shell reports `None`.
+    fn noreturn_import_slot(&self, _fd: &Funcdata, _op: OpId) -> Option<Address> {
+        None
+    }
+
     /// Complete set of taken targets supplied for this machine instruction.
     fn stated_jump_targets(&self, _site: &Address) -> Option<&crate::jumptable::StatedJump> {
         None
@@ -437,6 +454,13 @@ pub trait FlowEnvironment {
     /// no-return halt.  See [`kuna_brktrap`](crate::kuna_brktrap).
     fn brk_trap(&self, _fd: &Funcdata, _op: OpId) -> Option<crate::kuna_brktrap::BrkTrap> {
         None
+    }
+
+    /// (kuna) Is `op` the BRANCHIND half of an x86 undefined instruction
+    /// (`ud2`, `ud1`, `ud0`) that ends the flow?  Matched, it becomes a
+    /// no-return halt.  See [`kuna_udtrap`](crate::kuna_udtrap).
+    fn is_ud_trap(&self, _fd: &Funcdata, _op: OpId) -> bool {
+        false
     }
 
     /// (kuna) Is `op` the BRANCHIND half of a trap a Linux kernel `__bug_table`
@@ -554,6 +578,27 @@ pub trait FlowEnvironment {
         None
     }
 
+    /// The extrapop every return of the function at the direct-call `entry`
+    /// takes, when its walk followed every path. See
+    /// [`crate::p4_calls::kuna_calleepurge::callee_return_pop`].
+    fn query_call_return_immediate_pop(&self, _entry: &Address) -> Option<int4> {
+        None
+    }
+
+    /// The extrapop every return of the function at the direct-call `entry`
+    /// takes, whether or not `option retpop` hands it to the solver; read only
+    /// where the callee is declared. See
+    /// [`crate::p4_calls::kuna_calleepurge::PopEvidence::of_declared`].
+    fn query_declared_return_immediate_pop(&self, _entry: &Address) -> Option<int4> {
+        None
+    }
+
+    /// The stack bytes the caller removes right after the direct call at
+    /// `call_at`. See [`crate::p4_calls::kuna_calleepurge`].
+    fn query_call_cleanup(&self, _call_at: &Address) -> u32 {
+        0
+    }
+
     /// The stack bytes the caller removes right after the indirect call at
     /// `call_at`. See [`crate::p4_calls::kuna_calleereginputs`].
     fn query_callind_cleanup(&self, _call_at: &Address) -> u32 {
@@ -602,6 +647,11 @@ pub trait FlowEnvironment {
     /// not run off the end of the function into unmapped bytes.  The W3 shell has
     /// no symbol table and reports `false`.
     fn query_call_no_return(&self, _entry: &Address) -> bool {
+        false
+    }
+
+    /// Does analysis prove this particular call has no fall-through?
+    fn terminal_call_site(&self, _site: &Address) -> bool {
         false
     }
 
@@ -1547,9 +1597,19 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                 let branchind = self.env.resolve_typeop(OpCode::CPUI_BRANCHIND);
                 self.data.op_set_opcode(curop, branchind);
             }
-            if self.is_computed_return(curop) {
-                let branchind = self.env.resolve_typeop(OpCode::CPUI_BRANCHIND);
-                self.data.op_set_opcode(curop, branchind);
+            match self.computed_return(curop) {
+                Some(crate::kuna_returnbranch::ReturnTarget::Computed) => {
+                    let branchind = self.env.resolve_typeop(OpCode::CPUI_BRANCHIND);
+                    self.data.op_set_opcode(curop, branchind);
+                }
+                Some(crate::kuna_returnbranch::ReturnTarget::SavedPcs(values)) if cursor.is_none() =>
+                {
+                    self.follow_saved_pcs(curop, values)?;
+                    *isfallthru = false;
+                    *startbasic = true;
+                    return Ok(self.data.obank().dead_back());
+                }
+                _ => {}
             }
             match self.data.obank().get(curop).expect("xref_control_flow: stale op").code() {
                 OpCode::CPUI_CBRANCH => {
@@ -1650,6 +1710,15 @@ impl<'a, E: FlowEnvironment> FlowInfo<'a, E> {
                         }
                         let addr =
                             self.data.obank().get(curop).expect("brktrap: stale op").get_addr().clone();
+                        let halt = self.artificial_halt(&addr, pcodeop_flags::noreturn)?;
+                        self.data.op_dead_insert_after(halt, curop);
+                        self.data.op_destroy_raw(curop)?;
+                        cursor = Some(halt);
+                        continue;
+                    }
+                    if self.env.is_ud_trap(&self.data, curop) {
+                        let addr =
+                            self.data.obank().get(curop).expect("udtrap: stale op").get_addr().clone();
                         let halt = self.artificial_halt(&addr, pcodeop_flags::noreturn)?;
                         self.data.op_dead_insert_after(halt, curop);
                         self.data.op_destroy_raw(curop)?;
@@ -1932,14 +2001,23 @@ following this call as a branch"
     /// Is the RETURN `op` a computed jump? A stated PPC32 link-register jump
     /// already has its complete target set; other deferred LR returns keep the
     /// path-sensitive proof for later.
-    fn is_computed_return(&self, op: OpId) -> bool {
+    fn computed_return(&self, op: OpId) -> Option<crate::kuna_returnbranch::ReturnTarget> {
         if self.env.defers_return_classification(&self.data, op) {
             let ret = self.data.obank().get(op).expect("deferred return");
-            return self.env.stated_jump_targets(ret.get_addr()).is_some();
+            return self.env.stated_jump_targets(ret.get_addr()).map(|_| crate::kuna_returnbranch::ReturnTarget::Computed);
         }
-        crate::kuna_returnbranch::computed_target(
+        crate::kuna_returnbranch::return_target(
             &self.data, op, &self.visited, |index| self.env.is_isa_mode_switch(index),
-        )
+            |site| self.env.octeon_saved_pcs(site),
+        ).map(|candidate| {
+            if matches!(candidate, crate::kuna_returnbranch::ReturnTarget::SavedPcs(_))
+                && self.data.obank().get(op).is_some_and(|ret| self.env.stated_jump_targets(ret.get_addr()).is_some())
+            {
+                crate::kuna_returnbranch::ReturnTarget::Computed
+            } else {
+                candidate
+            }
+        })
     }
 
     /// Is `addr` part of this function's caller-declared extent?  `get_size()`
@@ -2171,6 +2249,10 @@ truncating the fall-through here"
                 insn_ops.push(next);
             }
             crate::kuna_retpushedhalf::observe_instruction(&mut self.data, &insn_ops);
+            if crate::kuna_retpushedhalf::pushes_value(&self.data, &insn_ops) {
+                let fallthrough = (curaddr + step as i64).get_offset();
+                self.data.kuna_pushed_registers_mut().note_push_fallthrough(fallthrough);
+            }
             if flowoverride == crate::overrides::flow_type::NONE {
                 super::kuna_atomicxadd::observe(&mut self.data, &insn_ops);
             }
@@ -3269,6 +3351,15 @@ truncating the fall-through here"
     /// (invalid for an indirect call); the inline/noreturn flow effects were
     /// already copied onto the fspec by [`build_call_specs`].
     fn check_for_flow_modification(&mut self, op: OpId, entry: &Address) -> KunaResult<bool> {
+        if let Some(site) = self.data.obank().get(op).map(|o| o.get_addr()) {
+            if self.env.terminal_call_site(site)
+                && self.data.get_override().get_flow_override(site) == crate::overrides::flow_type::NONE
+            {
+                if let Some(idx) = self.data.get_call_specs_index(op) {
+                    self.data.get_call_specs_mut(idx).proto_mut().set_no_return(true);
+                }
+            }
+        }
         // The flow effects live on the just-built fspec; recover its flags.
         let (is_inline, is_no_return) = match self.data.get_call_specs_index(op) {
             Some(idx) => {
@@ -3341,6 +3432,9 @@ truncating the fall-through here"
         let mut direct = self.data.get_override().find_indirect_override(&op_addr).cloned();
         if direct.is_none() {
             direct = self.env.msvc_import_slot(&self.data, op);
+        }
+        if direct.is_none() {
+            direct = self.env.noreturn_import_slot(&self.data, op);
         }
 
         // C++ flow.cc:730-731: `if (fc != 0 && fc->getEntryAddress() ==
@@ -3443,8 +3537,13 @@ truncating the fall-through here"
             fc.set_callee_reg_model(self.env.query_call_register_model(&callee));
             fc.set_callee_arg_registers(self.env.query_call_arg_registers(&callee));
             fc.set_callee_purge(self.env.query_call_extra_pop(&callee));
+            fc.set_callee_return_immediate(self.env.query_call_return_immediate_pop(&callee));
+            fc.set_declared_return_immediate(self.env.query_declared_return_immediate_pop(&callee));
             let call_at = self.data.obank().get(op).map(|o| o.get_addr().clone());
             if let Some(call_at) = call_at {
+                if crate::p4_calls::kuna_calleepurge::PopEvidence::of_call(&fc).extra_pop().is_some_and(|p| p > 4) {
+                    fc.set_caller_cleanup(self.env.query_call_cleanup(&call_at));
+                }
                 let args = self.env.query_call_stack_arg_bytes(&callee, &call_at);
                 fc.set_callee_stack_arg_bytes(args);
                 if args.is_none() {
@@ -3560,8 +3659,11 @@ truncating the fall-through here"
                         }
                     }
                     if self.env.msvc_locked_entry(&entry) {
+                        let evidence = crate::p4_calls::kuna_calleepurge::PopEvidence::of_call(&fc);
                         crate::p4_calls::kuna_calleeprotostack::resolve_declared_extra_pop(
                             fc.proto_mut(),
+                            evidence,
+                            true,
                         );
                     }
                 }
@@ -4378,15 +4480,20 @@ truncating the fall-through here"
     fn truncate_indirect_jump(&mut self, op: OpId, mode: RecoveryMode) -> KunaResult<()> {
         if mode == RecoveryMode::FailReturn {
             self.data.op_set_opcode_code(op, OpCode::CPUI_RETURN);
-                let addr = self.data.obank().get(op).unwrap().get_addr().clone();
+            let addr = self.data.obank().get(op).unwrap().get_addr().clone();
             self.data.warning("Treating indirect jump as return", &addr);
             return Ok(());
         }
         self.data.op_set_opcode_code(op, OpCode::CPUI_CALLIND);
         self.setup_callind_specs(op)?;
-        // The no-return / thunk fc bookkeeping (fc->setNoReturn /
-        // setInternal) is the W4 FuncCallSpecs surface -- STUB(W4); the op-code
-        // change to CALLIND is the load-bearing CFG effect.
+        if let Some(index) = self.data.get_call_specs_index(op) {
+            let spec = self.data.get_call_specs_mut(index);
+            if matches!(mode, RecoveryMode::FailThunk | RecoveryMode::FailCallother) {
+                spec.mark_silent_jump_fallback();
+            } else {
+                spec.set_bad_jump_table(true);
+            }
+        }
         // Create an artificial return after the call.
         let return_type = if mode == RecoveryMode::FailCallother {
             pcodeop_flags::noreturn
@@ -4394,18 +4501,8 @@ truncating the fall-through here"
             0
         };
         let addr = self.data.obank().get(op).unwrap().get_addr().clone();
-        // Keep the fallback classification on its call through simplification.
-        match mode {
-            RecoveryMode::FailCallother => {
-                // fc->setNoReturn(true) is the STUB(W4) FuncCallSpecs surface.
-                self.data.warning("Does not return", &addr);
-            }
-            RecoveryMode::FailThunk => {}
-            _ => {
-                if let Some(index) = self.data.get_call_specs_index(op) {
-                    self.data.get_call_specs_mut(index).set_bad_jump_table(true);
-                }
-            }
+        if mode == RecoveryMode::FailCallother {
+            self.data.warning("Does not return", &addr);
         }
         let truncop = self.artificial_halt(&addr, return_type)?;
         self.data.op_dead_insert_after(truncop, op);

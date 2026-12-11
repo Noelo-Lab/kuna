@@ -262,3 +262,19 @@ fn external_selection_preserves_precedence_legacy_flags_and_drift_check() {
     );
     assert!(stderr.contains("has no catalog row"), "{stderr}");
 }
+
+#[test]
+fn search_returns_compact_matches_and_keeps_full_json_rows() {
+    let catalog = Catalog::isolated();
+    let text = catalog.run(&["--search", "SWITCH WITH MORE THAN 1024", "--option", "jumptablemax"]);
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert_eq!(text.lines().count(), 1);
+    assert!(text.starts_with("jumptablemax "));
+    let filtered = catalog.run(&["--json", "--search", "JUMPTABLEMAX", "--option", "jumptablemax"]);
+    assert!(filtered.status.success());
+    assert_eq!(filtered.stdout, catalog.run(&["--json", "--option", "jumptablemax"]).stdout);
+    let missing = catalog.run(&["--json", "--search", "absent-search-needle"]);
+    assert!(missing.status.success());
+    assert_eq!(missing.stdout, b"[]\n");
+}

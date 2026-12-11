@@ -76,8 +76,8 @@ const IMAGES: &[(&str, &[(&str, &str, &str)])] = &[
         "tailnoret_gcc_O0_x86_64",
         &[(
             "lookup",
-            "    return ((unsigned int *)v1)[3];\n  abort();",
-            "    abort(); // no-return\n  return ((unsigned int *)v1)[3];",
+            "    return ((int *)v1)[3];\n  abort();",
+            "    abort(); // no-return\n  return ((int *)v1)[3];",
         )],
     ),
 ];

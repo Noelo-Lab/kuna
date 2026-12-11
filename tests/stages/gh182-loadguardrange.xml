@@ -31,7 +31,7 @@
     never assigned anywhere in the function.
 
     The test asserts the fix: one array, all subscripts in bounds, elements 4
-    and 5 read as v7[4]/v7[5], no split-off scalars.  The seven callees are
+    and 5 read as v8[4]/v8[5], no split-off scalars.  The seven callees are
     stubbed `bx lr` at their real addresses.
 -->
 <bytechunk space="ram" offset="0x801b4a4">
@@ -69,12 +69,12 @@ f2e72846fef70efcdae72846fef712fcd6e7bdf91c30062e2ed1002b2cdb072b
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="LOADGUARDRANGE #1: the guard bound sizes the array over all six real elements (filled to the next mapped local, like Ghidra)" min="1" max="1">int2 v7 \[8\]; // ([^\n]+ \| )?stack - 0x24( \| [^\n]+)?$</stringmatch>
+<stringmatch name="LOADGUARDRANGE #1: the guard bound sizes the array over all six real elements (filled to the next mapped local, like Ghidra)" min="1" max="1">int2 v8 \[8\]; // ([^\n]+ \| )?stack - 0x24( \| [^\n]+)?$</stringmatch>
 <stringmatch name="LOADGUARDRANGE #2: the array is never capped at the min_items fallback, two short of the real extent" min="0" max="0">int2 v7 \[4\]; // stack - 0x24</stringmatch>
 <stringmatch name="LOADGUARDRANGE #3: element 4 is never split off as a separate never-assigned scalar" min="0" max="0">int2 v8; // ([^\n]+ \| )?stack - 0x1c( \| [^\n]+)?$</stringmatch>
 <stringmatch name="LOADGUARDRANGE #4: element 5 is never split off as a separate never-assigned scalar" min="0" max="0">int2 v9; // ([^\n]+ \| )?stack - 0x1a( \| [^\n]+)?$</stringmatch>
-<stringmatch name="LOADGUARDRANGE #5: the single indexed store writes the array in bounds" min="1" max="1">v7\[v3\] = cli_atoi\(a1\);</stringmatch>
-<stringmatch name="LOADGUARDRANGE #6: element 4 is read through the array, in bounds" min="1" max="1">-100 &lt;= v7\[4\]</stringmatch>
-<stringmatch name="LOADGUARDRANGE #7: element 5 is read through the array, in bounds" min="1" max="1">v7\[5\] &lt;= 0x11</stringmatch>
+<stringmatch name="LOADGUARDRANGE #5: the single indexed store writes the array in bounds" min="1" max="1">v8\[v6\] = cli_atoi\(a1\);</stringmatch>
+<stringmatch name="LOADGUARDRANGE #6: element 4 is read through the array, in bounds" min="1" max="1">-100 &lt;= v8\[4\]</stringmatch>
+<stringmatch name="LOADGUARDRANGE #7: element 5 is read through the array, in bounds" min="1" max="1">v8\[5\] &lt;= 0x11</stringmatch>
 <stringmatch name="LOADGUARDRANGE #8: the config bytes are never stored from unassigned scalars" min="0" max="0">\*\(char \*\)\(v2 \+ 10\) = v8;</stringmatch>
 </decompilertest>

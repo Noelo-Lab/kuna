@@ -1,0 +1,107 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna review testcase: the format-string resolver types a long double
+    conversion (%Lf, %Le, %Lg, %La) only on x86-64 System V outside Android
+    (kuna_formatstring.rs long_double_vararg, `option formatstring
+    off|static|full`, default static).
+
+    Issue:      kuna PR 2170 review - the resolver declared every x86-64 ELF's
+                %Lf as the 10-byte x87 float in a 16-byte stack slot.
+                Android's x86-64 long double is an IEEE binary128 passed in
+                an XMM register, so the typed argument read the caller's
+                incoming stack: ratio printed `printf("ratio %Lf %d\n",v1,a1)`
+                with v1 a float10 at `stack + 0x8` that nothing assigns, mid
+                lost its multiply into a bare statement, and the unoptimized
+                ratio0 printed `(float10)CONCAT28(v1,v2),(int4)v2`.
+    Stage:      P1 partition, format-string resolution (the load-time
+                resolver and full's loop alike).
+    P0:         option formatstring off | static (default) | full, and the
+                loader's Architecture::image_android fact (the NDK's
+                .note.android.ident note).
+
+    Every pass loads fmtld_android_x86_64.so (source beside it, clang -O2
+    for x86_64-linux-android21). Pass 1 is off, pass 2 the default and
+    pass 3 full. Each prints ratio, mid, last and ratio0, whose %Lf or
+    %.1Lf value is a binary128 in xmm0, and plain, a %d and a %f.
+
+    #1 and #2 are the fix: no Android %Lf is declared as a float10, so none
+    reads a stack slot or is rebuilt from stack pieces. Before the fix both
+    failed in passes 2 and 3. #3 checks that all four calls print in every
+    pass, so #1 and #2 are not vacuous. #4 and #5 check that the decline is
+    narrow: the default and full still type plain's %d and %f, which off
+    leaves the double out of.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fmtld_android_x86_64.so</com>
+  <com>option listing on</com>
+  <com>option formatstring off</com>
+  <com>read symbols</com>
+  <com>load function ratio</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function mid</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function last</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ratio0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function plain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fmtld_android_x86_64.so</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>load function ratio</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function mid</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function last</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ratio0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function plain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fmtld_android_x86_64.so</com>
+  <com>option listing on</com>
+  <com>option formatstring full</com>
+  <com>read symbols</com>
+  <com>load function ratio</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function mid</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function last</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function ratio0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function plain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="FMTANDROID #1: no Android long double conversion is declared as a float10" min="0" max="0">float10</stringmatch>
+<stringmatch name="FMTANDROID #2: no Android long double is rebuilt from stack pieces" min="0" max="0">CONCAT</stringmatch>
+<stringmatch name="FMTANDROID #3: every long double call prints in every pass" min="12" max="12">"(ratio|mid|last|ratio0) [^"]*%[.0-9]*Lf[^"]*",</stringmatch>
+<stringmatch name="FMTANDROID #4: the default and full type plain's int and double" min="2" max="2">printf\("plain %d %f\\n",a1,a0\); // tail-call</stringmatch>
+<stringmatch name="FMTANDROID #5: off leaves plain's double out" min="1" max="1">printf\("plain %d %f\\n",a0\); // tail-call</stringmatch>
+</decompilertest>

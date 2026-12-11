@@ -171,16 +171,17 @@ where `<PHASE>` ∈ analyze, design, code, build, test, docs, commit, pr. If you
   "speed_forced_off": bool, "decisions": [...] }`.
 
 ### 8. commit + PR
-- `git add -A && git commit` with a descriptive subject `{{SLUG}}: <one line>` and the trailer
+- Copy the final record to `docs/features/records/{{SLUG}}.json`. Stage it with the source, tests and spec changes. Keep the working analysis, raw measurements and PR draft local. For an approved proposal, remove the tracked proposal bundle from the final tree.
+- Commit with a descriptive subject `{{SLUG}}: <one line>` and the trailer
   `{{WORKER_TRAILER}}`.
 - Write the PR body to `docs/features/{{SLUG}}/pr_body.md`: a short summary, a link to
-  `docs/features/{{SLUG}}/analysis.md`, the mechanism, the option name + how to flip it, and the
+  `docs/features/records/{{SLUG}}.json`, the mechanism, the option name + how to flip it, and the
   ablation/parity result, ending with `{{WORKER_GENERATED_WITH}}`.
   Do NOT hand-write the before/after decompilation — `open_pr.sh` auto-appends a REAL captured
   before/after (kuna with the option off vs on, on the feature's target function) + the reference
   rendering, generated from `record.json`. So make sure `record.json` has correct `option`, `binary`,
-  `selector`, `func_addr`, `default_on`. (Commit pr_body.md too.)
-- Open the PR robustly: `tools/pipeline/open_pr.sh {{BRANCH}} "{{SLUG}}: <one line>" docs/features/{{SLUG}}/pr_body.md docs/features/{{SLUG}}/record.json`.
+  `selector`, `func_addr`, `default_on`.
+- Open the PR robustly: `tools/pipeline/open_pr.sh {{BRANCH}} "{{SLUG}}: <one line>" docs/features/{{SLUG}}/pr_body.md docs/features/records/{{SLUG}}.json`.
   This pushes the branch (SSH), generates+embeds the before/after demo, then runs `gh pr create`
   (compare-URL fallback if gh can't). The script prints the resulting URL on its last stdout line — capture it.
 - Record the URL: `{{KUNA_PY}} -m scripts.pipeline.state done --worker {{WORKER_ID}} --opportunity "{{OPPORTUNITY_ID}}" --pr "<url>"`.
@@ -188,7 +189,7 @@ where `<PHASE>` ∈ analyze, design, code, build, test, docs, commit, pr. If you
 ## Definition of done
 A pushed `{{BRANCH}}` + open PR adding exactly one `kuna_{{SLUG}}.rs`, one LLM-discoverable `settableTable`
 option (provenance fields populated), one `tests/stages/ghangr-{{SLUG}}.xml` + baseline bump, the doc touches,
-and a complete `docs/features/{{SLUG}}/` bundle — with catalog/parity/stage
+and the completed `docs/features/records/{{SLUG}}.json` — with catalog/parity/stage
 gates all green — opened via `tools/pipeline/open_pr.sh` so the before/after demo is embedded.
 
 **Negative result (you cannot reach a green, shippable feature** — e.g. the gap needs deeper restructuring than

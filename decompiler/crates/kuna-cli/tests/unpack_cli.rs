@@ -12,7 +12,7 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
 }
 
-/// The vendored UPX 3.96 witness; see its `.provenance` sidecar.
+/// The vendored UPX witness; see its `.provenance` sidecar.
 fn packed_fixture() -> String {
     repo_root()
         .join("decompiler/crates/kuna-analysis/tests/fixtures/upx_packed_x86_64")
@@ -160,10 +160,10 @@ fn unpack_json_reports_the_pack_header() {
         "\"format_name\": \"linux/amd64\"",
         "\"method\": 2",
         "\"method_name\": \"NRV2B_LE32\"",
-        "\"packed_size\": 11364",
+        "\"packed_size\": 11320",
         "\"unpacked_size\": 31640",
         "\"count\": 9",
-        "\"pack_header_offset_hex\": \"0x2c40\"",
+        "\"pack_header_offset_hex\": \"0x2c14\"",
     ] {
         assert!(stdout.contains(field), "missing {field} in:\n{stdout}");
     }
@@ -448,7 +448,7 @@ fn win64_arm64_is_refused_by_name_and_writes_nothing() {
 /// checksum repaired, so the walk gets as far as the block decode.
 fn reheaded_fixture(method: u8, to: &str) {
     let mut bytes = std::fs::read(packed_fixture()).expect("fixture");
-    let ph = 0x2c40usize;
+    let ph = 0x2c14usize;
     bytes[ph + 6] = method;
     let sum: u32 = bytes[ph + 4..ph + 31].iter().map(|b| u32::from(*b)).sum();
     bytes[ph + 31] = (sum % 251) as u8;

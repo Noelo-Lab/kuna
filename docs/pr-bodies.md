@@ -18,15 +18,13 @@ mechanism, and keep it easy to read.
    before/after, "no existing expectation moved"); never a paragraph of them.
 
 **Length is the check.** If the body is longer than roughly a screen, it is
-wrong regardless of accuracy — cut, do not reword. Detail that feels too
-valuable to drop belongs in `notes/`, which is where it should have been
-anyway.
+wrong regardless of accuracy — cut, do not reword. Put enduring implementation details in the owning spec chapter.
 
 Other rules for bodies:
 
 - **Never open with the internal mechanism.** "`X()` falls through to `Y()`,
   so `Z` lands outside the enum" is section 2 material at best, and usually
-  belongs in the code or in `notes/`.
+  belongs in the code.
 - **The example must be one the reviewer can run**, against the unpatched tree.
   A fixture path they do not have, or a command needing our harness, is not a
   repro — reduce it to `cstool` / `r2 -qc` / `rasm2` on bytes.

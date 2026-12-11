@@ -33,7 +33,7 @@
       "int compare_z\\(struct_\\d+ \\*a0,struct_\\d+ \\*a1\\)",
       "v1 = compare_z\\(a0,\\(struct_\\d+ \\*\\)&a1\\[v2 \\* 2\\],\\(v4 \\+ v3\\) % 2\\);",
       "int by_name_c2\\(void \\*a0,void \\*a1\\)",
-      "unsigned int ent_before_c2\\(unsigned long \\*a0,unsigned long \\*a1\\)\\n\\{\\n  return \\(unsigned int\\)by_name_c2\\(a0,a1\\) >> 0x1f;",
+      "unsigned int ent_before_c2\\(char \\*\\*a0,char \\*\\*a1\\)\\n\\{\\n  return \\(unsigned int\\)by_name_c2\\(a0,a1\\) >> 0x1f;",
       "void \\* worker_c7\\(void \\*a0\\)",
       "long run_share_c7\\(long a0\\)\\n\\{\\n  return worker_c7\\(a0\\) \\* 3;"
     ],
@@ -43,5 +43,5 @@
     ]
   },
   "notes": "A callback whose direct call contradicts the declaration is not parked: search_z passes three arguments against two, so compare_z keeps its own signature. ent_before_c2 and run_share_c7 forward their registers untouched, and passthrough reads by_name_c2's and worker_c7's bodies, so both calls pass what the declaration takes and both callbacks are parked, as by_name_g2 and worker_g6 are.",
-  "probe_id": "p-2285ecd7a952"
+  "probe_id": "p-52b83f5a3d85"
 }

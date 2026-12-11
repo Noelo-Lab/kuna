@@ -20,7 +20,7 @@
  * and reads the result, and `minimum_*` scans an array of 24-byte records.
  *
  *   by_name_g2 (gcc -O2): parked `int (void *, void *)`; both callers keep
- *   `unsigned long *` and their calls.
+ *   the `char **` its body reads (option off or on) and their calls.
  *   by_name_c2 (clang -O2): ent_before_c2 forwards its registers untouched;
  *   `passthrough` reads by_name_c2's body and passes both, so it is parked
  *   like by_name_g2.

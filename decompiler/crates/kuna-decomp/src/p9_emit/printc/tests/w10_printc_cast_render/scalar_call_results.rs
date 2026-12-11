@@ -15,7 +15,7 @@ fn call(source: Rc<Datatype>, target: Rc<Datatype>, withdrawn: bool) -> (Funcdat
     let output = fd.new_varnode(target.get_size(), &storage, Some(target));
     fd.op_set_output(op, output).unwrap();
     let key = (ram(&fd).get_index(), 0x2000);
-    let statement = Rc::new(StatedReturn { addr: storage, size: source.get_size(), ct: source });
+    let statement = Rc::new(StatedReturn { addr: storage, size: source.get_size(), ct: source, made: false });
     if withdrawn { fd.kuna_set_callret_withdrawn(key, statement); }
     else { fd.kuna_set_callret_type(key, statement); }
     (fd, op)
@@ -121,7 +121,7 @@ fn inconsistent_types_and_recursive_statements_are_ignored() {
     let (mut fd, op) = call(source.clone(), target.clone(), false);
     let key = (ram(&fd).get_index(), 0x2000);
     fd.kuna_set_callret_type(key, Rc::new(StatedReturn {
-        addr: Address::new(ram(&fd), 0x400), size: 4, ct: source.clone(),
+        addr: Address::new(ram(&fd), 0x400), size: 4, ct: source.clone(), made: false,
     }));
     assert_eq!(render(&fd, op, "rust", false), "wide_value()");
 
@@ -135,7 +135,7 @@ fn inconsistent_types_and_recursive_statements_are_ignored() {
     let key = (entry.get_space().unwrap().get_index(), entry.get_offset());
     retarget(&mut fd, op, &entry);
     fd.kuna_set_callret_type(key, Rc::new(StatedReturn {
-        addr: Address::new(ram(&fd), 0x400), size: 8, ct: source,
+        addr: Address::new(ram(&fd), 0x400), size: 8, ct: source, made: false,
     }));
     assert_eq!(render(&fd, op, "rust", false), "wide_value()");
 }
@@ -170,7 +170,7 @@ fn computed_untyped_returns_use_the_parameter_recovery_snapshot() {
     let mut recovered = crate::kuna_protoorder::RecoveredTypes {
         inputs: Vec::new(), arity_sound: false, output: None,
         result: Some((storage.clone(), 8)), vararg_tail: Vec::new(),
-        reads: Vec::new(), passes: Vec::new(),
+        reads: Vec::new(), passes: Vec::new(), priors: Vec::new(), made: Vec::new(),
     };
     fd.kuna_set_protoorder_types(&entry, Rc::new(recovered.clone()));
     assert_eq!(render(&fd, op, "rust", false), "wide_value()");

@@ -4,6 +4,7 @@ specs/**/*.sla.lock
 
 # Rust build output (decompiler/, the Cargo workspace)
 decompiler/target/
+*.profraw
 
 # Golden snapshot dumps produced by the differential harness
 tests/golden/snapshots/

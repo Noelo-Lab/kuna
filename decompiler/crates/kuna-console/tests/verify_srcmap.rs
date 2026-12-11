@@ -24,7 +24,7 @@ fn load(binary: &str, language: Option<&str>) -> ConsoleProgram {
     let specs = vec![repo_root().join("specs").to_string_lossy().into_owned()];
     let mut prog = bootstrap_from_image(binary, "", &specs)
         .expect("bootstrap fixture with built processor specs");
-    prog.arch_mut().apply_mode("aggressive").expect("aggressive mode");
+    crate::apply_aggressive_to_program(prog.arch_mut());
     if let Some(language) = language {
         prog.arch_mut().set_print_language_checked(language).expect("output language");
     }

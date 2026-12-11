@@ -282,7 +282,7 @@ fn a_rename_onto_a_library_name_leaves_the_other_local_addressable() {
     assert!(code.contains("  size = strlen(input);\n") && code.contains("  len = strcmp(input,secret);\n"), "{code}");
 }
 
-/// Two renames in turn, the second naming the local the page showed as `v7`
+/// Two renames in turn, the second naming the local the page showed as `v8`
 /// after the first: both survive and nothing else moves.
 #[test]
 fn two_renames_in_turn_both_survive() {
@@ -290,20 +290,20 @@ fn two_renames_in_turn_both_survive() {
     let renamed = inspected_lines(
         "long.elf",
         "main",
-        &["name main::v6 word_count", "name main::v7 line_count"],
-        &[("word_count", "v6"), ("line_count", "v7")],
+        &["name main::v7 word_count", "name main::v8 line_count"],
+        &[("word_count", "v7"), ("line_count", "v8")],
     );
     assert_eq!(renamed, plain);
 }
 
 /// A rename names the whole printed variable: `long.elf`'s `v2` lives in
 /// `eax` and two stack slots, and renaming it used to split off a new `v15`;
-/// renaming `v3` used to swallow `v1`. `v3` prints as `fopen`'s `fp`
+/// renaming `v4` used to swallow `v1`. `v4` prints as `fopen`'s `fp`
 /// (`libcnames`), and the directive reaches it by its number.
 #[test]
 fn a_rename_names_the_whole_variable() {
     let plain = inspected_lines("long.elf", "main", &[], &[]);
-    for (from, to, printed) in [("v2", "count", "v2"), ("v3", "input", "fp")] {
+    for (from, to, printed) in [("v2", "count", "v2"), ("v4", "input", "fp")] {
         let directive = format!("name main::{from} {to}");
         assert_eq!(inspected_lines("long.elf", "main", &[&directive], &[(to, printed)]), plain, "{directive}");
     }

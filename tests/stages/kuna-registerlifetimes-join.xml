@@ -54,9 +54,11 @@
     <com>print C</com>
     <com>parse line struct Node { struct Node *next; struct Node *previous; uint4 identity; uint1 padding[4]; };</com>
     <com>map addr r0x409038 uint8 observed_hash</com>
+    <com>option ptrptr off</com>
     <com>lo fu value_domains</com>
     <com>decompile</com>
     <com>print C</com>
+    <com>option ptrptr on</com>
     <com>parse line extern struct Node *value_domains(struct Node *first,struct Node *last,struct Node **selected,uint4 choose_last);</com>
     <com>lo fu value_domains</com>
     <com>decompile</com>

@@ -107,6 +107,6 @@ fn typed_vtable_preserves_explicit_msabi_on_sysv_image() {
 #[test]
 fn untyped_vtable_does_not_borrow_the_callers_signature() {
     let c = run(false, false);
-    assert!(c.contains("->set_scale)()"), "{c}");
+    assert!(c.contains("->set_scale)(node)"), "{c}");
     assert!(!c.contains(")(node,scale)"), "invented a signature: {c}");
 }
