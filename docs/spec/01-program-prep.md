@@ -12241,9 +12241,35 @@ guard that falls into it (a branch into the dispatch, or breadth-first order)
 waits at the address the guard read stopped at and is read again, A32 reader
 first, once that code is decoded.
 Without this, the walk stopped at the dispatch and followed only `b default`.
-GCC 14 no longer emits either form from C in ARM state (it compresses the table
-to bytes, `ldrb rN,[rT,rN]; add pc,pc,rN,lsl #2`); that form is not read. Thumb
-`ldr pc` tables are not read either: their PC is 4 bytes ahead, not 8.
+GCC 14 no longer emits either form from C in ARM state. At `-Os` it compresses
+the table to byte or halfword offsets in `.rodata`, reached through a
+literal-pool offset from the PC (`ldr rT,[lit]; add rT,pc,rT; cmp rN,#n; bhi
+default; ldrb rN,[rT,rN]; add pc,pc,rN,lsl #2`, with `add rN,rN,rN; ldrh` for
+cases more than 255 words away). Both walks read that form through the
+register-chain fold (`kuna_switchtable.rs`), as an AArch64 compact table, with
+the case at `pc + 4 * entry` and the count from the range check. The Listing
+walk tries it after the two forms above, on an unpredicated dispatch
+(`A32Tables::compact_targets`), and takes it only when a range check bounds it.
+Without this, the AIF gap walk planted entries among the case bodies: busybox
+1.38 built with GCC 14.3 lists 23 fewer functions, each one inside the symbol
+of the function whose switch it cut. Three rules of the fold make it reach the
+table, and each changes no value it computes:
+
+- A load from a constant address in the read-only image is the word stored
+  there, which gives the literal-pool offset.
+- A temporary survives a call or a `CALLOTHER`, since it lives in its own
+  instruction, and the dispatch slice stops at a call only for the registers
+  read after it. An A32 write to the PC records the instruction set with a
+  `CALLOTHER` between computing the target and taking it.
+- A mask that clears only bits a case address already has clear is passed
+  over. The write to the PC clears bit 0 of `pc + (entry << 2)`, which is even.
+
+GCC also biases a selector with an `add` ahead of its range check (`add
+r3,r0,#11; cmp r3,#9; bhi; ldrb r3,[r2,r3]`). The fold then takes `r0` for the
+index and carries the bias into the table, so a constant added to a register
+that already holds a constant plus the index reads no table at all
+(`Fold::biased`). A bias applied with `sub` folds to an unknown index and reads
+as usual. Thumb `ldr pc` tables are not read: their PC is 4 bytes ahead, not 8.
 
 **AArch64 compact tables** (`decompiler/crates/kuna-analysis/src/listing/kuna_a64switch.rs`,
 always on) are read in both walks by the register-chain fold above. clang and
