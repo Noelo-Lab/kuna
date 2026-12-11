@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7026,
-    7026
+    7037,
+    7037
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3472,6 +3472,17 @@
     "data:SHORT ASCII STRING #1: off, the four bytes remain a raw data word",
     "data:SHORT ASCII STRING #2: default, the four-byte literal is one string copy",
     "data:SHORT ASCII STRING #3: both passes preserve the surrounding string transform",
+    "data:SIGN-MASK #10: gcc's two-lane complex negation keeps both lanes",
+    "data:SIGN-MASK #11: an integer vector sign flip keeps its integer return",
+    "data:SIGN-MASK #1: clang's negated float load returns a float",
+    "data:SIGN-MASK #2: clang's negated double load returns a double",
+    "data:SIGN-MASK #3: a negated float argument is a float",
+    "data:SIGN-MASK #4: fabsf with a mask in every lane returns a float",
+    "data:SIGN-MASK #5: copysignf with masks in every lane returns a float",
+    "data:SIGN-MASK #6: gcc's negated float load returns a float",
+    "data:SIGN-MASK #7: gcc's negated double load returns a double",
+    "data:SIGN-MASK #8: a sign set by a whole-register orps returns a float",
+    "data:SIGN-MASK #9: a negated sum returns a float",
     "data:SIGNED-STACK-INDEX #1: the word written by the loop is read",
     "data:SIGNED-STACK-INDEX #2: no stale initializer is forwarded",
     "data:SIGNED-STACK-INDEX #3: the indexed writes are retained",

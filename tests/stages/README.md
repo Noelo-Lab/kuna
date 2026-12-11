@@ -842,6 +842,15 @@ one function at a time, so the kuna-cli test
 `a_tail_call_returns_a_float_callee_result_in_the_low_lane_of_xmm0`
 (`floatlane_calls_x86_64.s`) checks it.
 
+`kuna-signmask.xml` checks clang and gcc -O2 x86-64 functions that negate a
+`float` or a `double`, take a float's magnitude or copy a sign onto it with
+`xorps`/`xorpd`/`andps`/`orps` and a 16-byte mask in read-only memory, the
+sign or magnitude bits in every lane (clang) or in the low lane only (gcc):
+each returns `float4` or `float8`, and the loads and the negated sum print
+`-*a0` and `-(a0 + a1)`. gcc's two-lane `_Complex float` negation keeps its 8
+bytes, and an integer vector sign flip (`pxor` before `pcmpgtd`) its integer
+return.
+
 `kuna-indexedfloat.xml` checks clang -O2 x86-64 functions that return a
 `float` they load by index through a parameter (`movss xmm0,[rdi+rax*4]`), a
 member of a record's float array among them: each indexes a `float *` (a
@@ -1197,6 +1206,7 @@ writeup, not here.
 | `kuna-callkeep.xml` | kuna-owned (a value gcc -O2 keeps in EAX across a call to a void local function printed as that function's result: bash `v2 = rl_activate_mark();`) | P3 heritage call guards, P4 callee-body proof for the return storage (a memory write is evidence of a body; a callee's call tree is read as one walk, `kuna_callkeep.rs`) | default correctness fix (no option), single pass |
 | `kuna-argkeep.xml` | kuna-owned (an argument register gcc -O2 keeps across a local callee that never writes it, lost at the later call: bash `sh_xfree();` after `set_posix_options(p)`) | P4 argument recovery for a register kept across a call (the earlier callee's call tree never writes it, the reader reads it; `kuna_argkeep.rs`), P3 heritage call guards for a killed argument register | default correctness fix (no option), single pass |
 | `kuna-floatlane.xml` | kuna [#1969](https://github.com/Noelo-Lab/kuna/issues/1969) part 4 (a float returned in the low lane of `xmm0` above a converted double's high half or gcc's cleared register printed as an 8-byte integer: `unsigned long narrow(double *a0) { return CONCAT44(..,(float)*a0); }`) | P4 return recovery, the float output entry's low lane (`kuna_floatlane.rs`) | default correctness fix (no option), single pass |
+| `kuna-signmask.xml` | kuna [#1969](https://github.com/Noelo-Lab/kuna/issues/1969) part 5 (a float negated or masked by a sign mask in read-only memory printed as an 8-byte integer built from the mask's lanes: `unsigned long neg(unsigned int *a0) { return CONCAT44(dat_2004,*a0 ^ dat_2000); }`) | P3 read-only folding of float masks (`kuna_signmask.rs`), P4 return recovery through logical operations (`kuna_floatlane.rs`), P5 the float-register vote through a sign mask (`kuna_floatreg.rs`) | default correctness fix (no option), single pass |
 | `kuna-indexedfloat.xml`, `kuna-indexedfloat-a64.xml` | kuna [#1969](https://github.com/Noelo-Lab/kuna/issues/1969) part 3 (a float loaded by index through a parameter and returned in `xmm0`/`s0` printed as an `unsigned int` element, and a whole-binary run returned it in `eax`/`w0`) | P5 type recovery, the element pointer rule (an element returned as a float is a float use, `kuna_elemptr.rs`) | default correctness fix (no option), single pass |
 | `kuna-preparedreturn.xml` | kuna-owned (a return value placed in the first argument register before a branch printed as the argument of a call on the other arm: GCC PPC32 `__stack_chk_fail_local(v3)`) | P4 active-input trial scoring, callee-body evidence (a callee that takes no argument register, `kuna_preparedreturn.rs`) | default correctness fix (no option), single pass |
 

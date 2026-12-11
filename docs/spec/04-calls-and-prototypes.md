@@ -11173,15 +11173,59 @@ A function whose every path only zero-extends a 4-byte lane is left to the
 trim, which already narrows it, and a two-float aggregate a function assembles
 (`unpcklps`, `cvtpd2ps`, `insertps`) keeps its 8 bytes.
 
+A logical operation (`INT_AND`, `INT_OR`, `INT_XOR`, of any width) works lane
+by lane, and the walk reads each lane of it from the operands' bytes at that
+lane (`kuna_floatlane.rs (logical)`). A constant lane -- a constant, a
+copy, slice, join or common merge of one, or the bytes of a read of read-only
+memory (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_signmask.rs
+(image_lane)`) -- of zero or all ones clears the lane or leaves the other
+operand's bytes. A sign or magnitude lane (`^ 0x80000000`, `& 0x7fffffff`,
+`| 0x80000000`, `& 0x80000000`) is a float sign operation: x86 negates a
+float, takes its magnitude and copies its sign only with such masks
+(chapter 03). It counts the low lane as written apart. Above the low lane it
+leaves the bytes what they were (a sign flip of left-over bytes is left over)
+and turns a zero into the sign bit alone, which counts as left over beside a
+low lane it signed and as data otherwise, but only in an operation SLEIGH
+splits into lanes (`xorps`, `andps`, `andnps` and the `pd` forms, 4- or
+8-byte ops); a whole 16-byte operation is an integer `pand`, `pxor` or `por`
+(or `orps`), and there the bytes above are data, so a `__m128i` masked with
+`pand` keeps its 8 bytes. So clang's
+`float neg(float *p) { return -*p; }` (`movss`; `xorps` with the sign bit in
+every lane) returns the low lane, and gcc's (the sign bit in the low lane only)
+zero-extends it; a `double`'s mask leaves the low lane alone and stops at the
+high half of an 8-byte load, so `-*d` keeps its 8 bytes. Where both operands
+are values the operation writes the bytes itself: the low lane is computed,
+and the bytes above are left over only where one operand's are undefined -- the
+clobber of a call whose callee states it returns nothing there, or returns at
+most a `float` in the low lane (stated or recovered;
+`kuna_floatlane.rs (clobbered)`), or a merge of such clobbers with zeros -- or
+where both are the function's register inputs
+a mask signed (clang's `copysignf(x, y)`, two `andps` and an `orps`); anything
+else there is data. A callee that may return a `double` leaves its high half,
+so `nextdown(x) = -nextup(-x)` keeps its `double`, and so does a callee only
+recovered as returning nothing: a mingw `-O0` DLL calls `sin` and `cos`
+through thunks to imports nothing declares, which are `void` until their
+callers vote, and reading their clobber as undefined narrowed `fabs(sin(x))`
+and `-cos(x)` to a 4-byte return that dropped the mask. And the bytes above a zero
+extension (`movd xmm0,eax`) are zero. libm's float functions take these
+paths beside an untouched input and an `addss` one: `asinhf`'s `copysignf`
+after a call, `scalbnf`'s `movd` path and `__ynf_finite`'s `orps` of
+`FLT_MAX`. An 8-byte trial there that the walk could not read kept the input
+`xmm0` as the returned value's high half, an integer return and no `float`
+parameter.
+
 Some values are not told apart. A `struct { float x, y; }` or `_Complex float`
 whose second member is the caller's own, untouched (`p.x = x; return p;` is
 `movss xmm0,xmm1`), returns its first member, as the 4-byte trial heritage
 gives such a function already did; so does an `__m128` intrinsic result that
 replaces only the low lane (`_mm_move_ss`, `_mm_add_ss`), which no output
-entry describes whole. Sign and absolute-value masks are not covered: an
-`xorps`/`andps` with a 16-byte read-only mask writes every lane, and the mask
-is not folded, so `-*p` still returns 8 bytes. The stage test
-`tests/stages/kuna-floatlane.xml` runs clang and gcc code.
+entry describes whole. clang negates, takes the magnitude of and copies the
+sign of a two-float aggregate or `_Complex float` with the same mask in every
+lane as a `float`, so `-z` of a `_Complex float` argument returns `float` like
+`-x` of a `float` one (and clang's `andps` on an `__m128i` like `fabsf`); gcc's
+builds of those (one lane at a time through the frame, or `pand`) keep their 8
+bytes. The stage tests `tests/stages/kuna-floatlane.xml`
+and `tests/stages/kuna-signmask.xml` run clang and gcc code.
 
 ### (kuna) The quotient beside a floating return (`kuna_quotientreturn.rs`)
 

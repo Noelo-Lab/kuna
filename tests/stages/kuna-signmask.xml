@@ -1,0 +1,140 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+  GH-1969: a float negated, made absolute or given a sign by a mask in
+  read-only memory. clang-14 -O2 -fno-asynchronous-unwind-tables of the first
+  five functions and gcc-11 -O2 -fno-asynchronous-unwind-tables
+  -fcf-protection=none of the rest, linked by ld -Ttext=0x1000 -e 0x1000
+  (.rodata at 0x2000):
+    float neg_c(float *p) { return -*p; }
+    double negd_c(double *p) { return -*p; }
+    float negx_c(float x) { return -x; }
+    float fab_c(float x) { return fabsf(x); }
+    float cps_c(float x, float y) { return copysignf(x, y); }
+    float neg_g(float *p) { return -*p; }
+    double negd_g(double *p) { return -*p; }
+    float nabs_g(float x) { return -fabsf(x); }
+    float negadd_g(float a, float b) { return -(a + b); }
+    _Complex float cneg_g(_Complex float z) { return -z; }
+    int ugt_g(__m128i a, __m128i b) { __m128i s = _mm_set1_epi32(0x80000000);
+      return _mm_movemask_epi8(_mm_cmpgt_epi32(_mm_xor_si128(a, s),
+                                               _mm_xor_si128(b, s))); }
+  x86 negates a float, takes its magnitude and copies its sign with
+  xorps/andps/orps and a 16-byte mask: the sign bit or the magnitude bits in
+  every lane (clang) or in the low lane only (gcc). The mask stayed a global
+  read, so each function printed an 8-byte integer return built from the
+  mask's lanes (unsigned long neg_c(unsigned int *a0) { return
+  CONCAT44(dat_2004,*a0 ^ dat_2000); }) where the binary returns a float or
+  a double in xmm0. The mask now folds to its constant, the lanes above the
+  low one that it only signs are left over, and the sign flip prints as one.
+  Controls: gcc's two-lane complex negation keeps both lanes, and the integer
+  vector sign flip keeps its integer return.
+  Stage: P3 read-only folding (kuna_signmask.rs), P4 return recovery
+  (kuna_floatlane.rs), P5 float-register vote (kuna_floatreg.rs). Default
+  correctness fix, no option, one pass: #1-#9 failed before the fix, #10-#11
+  are controls that pass either way.
+-->
+<bytechunk space="ram" offset="0x1000" readonly="true">
+f30f10070f5705f50f0000c30f1f4000f20f10070f5705f50f0000c30f1f4000
+0f5705d90f0000c30f1f8400000000000f5405e90f0000c30f1f840000000000
+0f540db90f00000f5405d20f00000f56c1c3662e0f1f8400000000000f1f4000
+f30f10070f5705c50f0000c30f1f4000f20f1007660f5705c40f0000c30f1f00
+0f5605a90f0000c30f1f840000000000f30f58c10f5705950f0000c30f1f4000
+660fd64424f8f30f104424f8f30f10157c0f00000f28c8f30f104424fc0f57ca
+0f57c2f30f114c24f0f30f114424f4f30f7e4424f0c3662e0f1f840000000000
+660f6f15180f0000660fefca660fefc2660f66c1660fd7c0c3
+</bytechunk>
+<bytechunk space="ram" offset="0x2000" readonly="true">
+0000008000000080000000800000008000000000000000800000000000000080
+ffffff7fffffff7fffffff7fffffff7f00000080000000000000000000000000
+00000000000000800000000000000000
+</bytechunk>
+<symbol space="ram" offset="0x1000" name="neg_c"/>
+<symbol space="ram" offset="0x1010" name="negd_c"/>
+<symbol space="ram" offset="0x1020" name="negx_c"/>
+<symbol space="ram" offset="0x1030" name="fab_c"/>
+<symbol space="ram" offset="0x1040" name="cps_c"/>
+<symbol space="ram" offset="0x1060" name="neg_g"/>
+<symbol space="ram" offset="0x1070" name="negd_g"/>
+<symbol space="ram" offset="0x1080" name="nabs_g"/>
+<symbol space="ram" offset="0x1090" name="negadd_g"/>
+<symbol space="ram" offset="0x10a0" name="cneg_g"/>
+<symbol space="ram" offset="0x10e0" name="ugt_g"/>
+</binaryimage>
+<script>
+  <com>read symbols</com>
+  <com>lo fu neg_c</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu negd_c</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu negx_c</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu fab_c</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu cps_c</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu neg_g</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu negd_g</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu nabs_g</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu negadd_g</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu cneg_g</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu ugt_g</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="SIGN-MASK #1: clang's negated float load returns a float" min="1" max="1">
+^float4 neg_c\(float4 \*a0\)$
+^\{$
+^  return -\*a0;$
+</stringmatch>
+<stringmatch name="SIGN-MASK #2: clang's negated double load returns a double" min="1" max="1">
+^float8 negd_c\(float8 \*a0\)$
+^\{$
+^  return -\*a0;$
+</stringmatch>
+<stringmatch name="SIGN-MASK #3: a negated float argument is a float" min="1" max="1">
+^float4 negx_c\(float4 a0\)$
+^\{$
+^  return -a0;$
+</stringmatch>
+<stringmatch name="SIGN-MASK #4: fabsf with a mask in every lane returns a float" min="1" max="1">
+^float4 fab_c\(float4 a0\)$
+^\{$
+^  return ABS\(a0\);$
+</stringmatch>
+<stringmatch name="SIGN-MASK #5: copysignf with masks in every lane returns a float" min="1" max="1">^float4 cps_c\(float4 a0,float4 a1\)$</stringmatch>
+<stringmatch name="SIGN-MASK #6: gcc's negated float load returns a float" min="1" max="1">
+^float4 neg_g\(float4 \*a0\)$
+^\{$
+^  return -\*a0;$
+</stringmatch>
+<stringmatch name="SIGN-MASK #7: gcc's negated double load returns a double" min="1" max="1">
+^float8 negd_g\(float8 \*a0\)$
+^\{$
+^  return -\*a0;$
+</stringmatch>
+<stringmatch name="SIGN-MASK #8: a sign set by a whole-register orps returns a float" min="1" max="1">^float4 nabs_g\(float4 a0\)$</stringmatch>
+<stringmatch name="SIGN-MASK #9: a negated sum returns a float" min="1" max="1">
+^float4 negadd_g\(float4 a0,float4 a1\)$
+^\{$
+^  return -\(a0 \+ a1\);$
+</stringmatch>
+<stringmatch name="SIGN-MASK #10: gcc's two-lane complex negation keeps both lanes" min="1" max="1">^(uint8|unsigned long) cneg_g\(uint8 a0\)$</stringmatch>
+<stringmatch name="SIGN-MASK #11: an integer vector sign flip keeps its integer return" min="1" max="1">^uint2 ugt_g\(uint8 a0,uint8 a1\)$</stringmatch>
+</decompilertest>

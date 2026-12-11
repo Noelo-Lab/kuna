@@ -4922,6 +4922,31 @@ the Windows loader writes there. The action also folds to zero any varnode whose
 consumed bits and nonzero mask are
 disjoint (skipping constants and COPYs of nonzero constants, which would
 recurse).
+A float sign or magnitude mask folds whatever the `readonlypropagate` switch
+says (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_signmask.rs`). x86
+has no instruction that negates a float, takes its magnitude or copies its
+sign: compilers apply `xorps`, `andps`, `andnps` or `orps` (and their `pd`
+forms) to a 16-byte constant in `.rodata` that holds the sign bit or the other
+bits in every lane (clang) or in the low lane only (gcc). The constant stayed a
+global read (`*a0 ^ dat_400060`), so no rule saw a sign flip, and the lanes
+above the low one carried the mask into the value a function returns
+(chapter 04). A read-only read folds when its bytes, or those of the aligned
+16-byte block that holds it, are such masks -- every 4-byte lane the sign bit,
+the magnitude bits, zero or all ones, at least one of them a sign or magnitude
+lane, so a `double`'s masks qualify -- and every value read from it reaches,
+through copies, slices, joins, merges and spills, only logical operations
+(`kuna_signmask.rs (folds)`). The SLEIGH `m128` operand of a logical
+instruction reads the 16 bytes whole into a temporary and the lane operations
+read slices of it, which no constant holds and which heritage has not yet
+linked to the temporary, so before heritage the slices are found by storage
+among the instruction's own ops and each is replaced by its constant
+(`kuna_signmask.rs (fold_slices)`); a whole-register `orps` reads the 16 bytes
+directly, and its slices fold once rules have pushed a SUBPIECE through it. The
+fold runs on an unheritaged read only: once ram is heritaged the read is a
+function input that a RETURN's COPY also reads to keep the global live, and a
+constant there would print as a store of the mask to its own address. A float
+constant a sign is copied onto (`orps` of `1.0f` for `copysignf(1.0f, x)`) is
+not a mask and keeps its global.
 With `stackalias on`, or when the function publishes a frame address to memory,
 physical frame writes held by the P6 policy retain that hold across this pass (chapter [06](06-variables-and-merge.md)). Clearing a
 hold that dead-code elimination immediately reinstates would prevent the main
