@@ -138,6 +138,10 @@ pub struct FuncResult {
     pub synth: Option<kuna_decomp::kuna_structsynth::shard::FunctionRecord>,
     /// Internal facts from this render, reconciled only by buffered drivers.
     pub pointerargs: Option<kuna_decomp::kuna_pointerargs::Record>,
+    /// (kuna `varargsave`) The body prints a folded `va_start`, whose
+    /// `va_list` the project header declares by including `<stdarg.h>`; set by
+    /// the printer where it emits that initializer, never read from the text.
+    pub stdarg: bool,
     /// The analysis warnings `code` carries as comments, each at the address
     /// the engine recorded it at (in the target's address units). Empty on
     /// every error record.
@@ -570,6 +574,18 @@ pub fn decompile_pulled(
     sink: &mut dyn FnMut(FuncResult),
 ) {
     crate::kuna_callwide::prepare(prog);
+    // (kuna `varargsave`) An export's header includes <stdarg.h> for a folded
+    // function, so a function of the export named like one of its macros makes
+    // every fold refuse; the inventory is the export's superset.
+    let clash = (prog.arch().vararg_save && prog.arch().archid.starts_with("AARCH64:"))
+        .then(|| {
+            prog.function_entries()
+                .map(|(name, _)| name)
+                .find(|name| kuna_decomp::kuna_varargsave::STDARG_NAMES.contains(name))
+                .map(str::to_owned)
+        })
+        .flatten();
+    prog.arch_mut().kuna_stdarg_clash = clash;
     let android = prog.arch().android_calls.clone();
     let mut sink = |mut result: FuncResult| {
         let entry = result.byte_address;
@@ -661,6 +677,7 @@ pub fn decompile_pulled(
                 ranges: Vec::new(),
                 synth: None,
                 pointerargs: None,
+                stdarg: false,
                 warnings: Vec::new(),
                 detail: None,
             });
@@ -703,6 +720,7 @@ pub fn decompile_pulled(
                 ranges: Vec::new(),
                 synth: None,
                 pointerargs: None,
+                stdarg: false,
                 warnings: Vec::new(),
                 detail: None,
             });
@@ -733,6 +751,7 @@ pub fn decompile_pulled(
                 ranges: Vec::new(),
                 synth: None,
                 pointerargs: None,
+                stdarg: false,
                 warnings: Vec::new(),
                 detail: None,
             });
@@ -947,6 +966,7 @@ pub fn decompile_pulled(
                     // Trim the surrounding newlines the same way `kuna decompile`
                     // does (`decompile.rs::trim_newlines`), so the per-function
                     // `code` is byte-identical to the single-shot path.
+                    prog.arch_mut().print_mut().take_va_start();
                     let (untrimmed, provenance, raw_tokens) = if want_tokens {
                         print_c_with_srcmap(prog.arch_mut(), &fd)
                     } else if want_provenance {
@@ -956,6 +976,7 @@ pub fn decompile_pulled(
                         (print_c(prog.arch_mut(), &fd), Default::default(), Vec::new())
                     };
                     let pointerargs = prog.arch_mut().print_mut().take_pointer_arguments(&untrimmed);
+                    let stdarg = prog.arch_mut().print_mut().take_va_start();
                     let mut warnings = prog.arch_mut().print_mut().take_warnings(&untrimmed);
                     for address in warnings.iter_mut().filter_map(|w| w.address.as_mut()) {
                         *address = prog.output_code_offset(*address);
@@ -1020,7 +1041,7 @@ pub fn decompile_pulled(
                     if budget.spent_in("extracting variables") {
                         return Err(budget.error().map(|e| e.explain().to_string()).unwrap_or_default());
                     }
-                    Ok::<_, String>((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes), proto, line_mappings, callee_hints, detail, (pointerargs, warnings), stack_objects))
+                    Ok::<_, String>((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects))
                 })).unwrap_or_else(|_| {
                     Err(budget.error().map_or_else(
                         || "panic while rendering C / extracting variables".to_string(),
@@ -1032,7 +1053,7 @@ pub fn decompile_pulled(
                 fd.set_display_name(&original_display);
                 let ranges = crate::kuna_coverage::output_ranges(prog, &fd);
                 match rendered {
-                    Ok((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes), proto, line_mappings, callee_hints, detail, (pointerargs, warnings), stack_objects)) => {
+                    Ok((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects)) => {
                     crate::assertions::verify_printed(prog, &fd, &code, &replayed);
                     if replay {
                         crate::assertions::verify_formats(prog, &fd, &name, single_target);
@@ -1069,6 +1090,7 @@ pub fn decompile_pulled(
                         ranges,
                         synth: None,
                         pointerargs,
+                        stdarg,
                         warnings,
                         detail,
                     })
@@ -1097,6 +1119,7 @@ pub fn decompile_pulled(
                         ranges,
                         synth: None,
                         pointerargs: None,
+                        stdarg: false,
                         warnings: Vec::new(),
                         detail: None,
                     }),
@@ -1126,6 +1149,7 @@ pub fn decompile_pulled(
                 ranges: Vec::new(),
                 synth: None,
                 pointerargs: None,
+                stdarg: false,
                 warnings: Vec::new(),
                 detail: None,
             }),
@@ -2273,7 +2297,7 @@ mod tests {
         result.code = Some("int va_start(int flag)\n{\n  return flag;\n}\n".into());
         let plain = super::build_header("sample", "", "", std::slice::from_ref(&result)).unwrap();
         assert!(!plain.contains("<stdarg.h>"), "{plain}");
-        result.code = Some("void report(int a0,...)\n{\n  va_start(*(va_list *)v1,a0);\n}\n".into());
+        result.stdarg = true;
         let folded = super::build_header("sample", "#include <stdbool.h>\n", "", std::slice::from_ref(&result)).unwrap();
         assert!(folded.contains("#include <stdbool.h>\n#include <stdarg.h>\n"), "{folded}");
         // A streamed export keeps the evidence after the body is released.
@@ -2281,6 +2305,34 @@ mod tests {
         result.code = None;
         let streamed = super::build_header_with_names("sample", "", "", std::slice::from_ref(&result), &names).unwrap();
         assert!(streamed.contains("#include <stdarg.h>\n"), "{streamed}");
+    }
+
+    #[test]
+    fn a_string_literal_naming_va_list_does_not_include_stdarg_and_a_va_start_function_compiles() {
+        let mut quoted = streamed("const char *tag(void);", "int");
+        quoted.code = Some("const char *tag(void)\n{\n  return \"(va_list *)\";\n}\n".into());
+        let mut named = streamed("int va_start(int flag);", "int");
+        named.name = "va_start".into();
+        named.byte_address = 0x2000;
+        named.code = Some("int va_start(int flag)\n{\n  return flag + 1;\n}\n".into());
+        let results = [quoted, named];
+        let header = super::build_header("sample", "#include <stdbool.h>\n", "", &results).unwrap();
+        assert!(!header.contains("<stdarg.h>"), "{header}");
+        let gnu = std::process::Command::new("gcc")
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains("Free Software Foundation"));
+        if !gnu {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("kuna-stdarg-literal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("sample.c");
+        let body: String = results.iter().filter_map(|r| r.code.clone()).collect();
+        std::fs::write(&source, format!("{header}\n{body}")).unwrap();
+        let out = std::process::Command::new("gcc").args(["-fsyntax-only", "-std=gnu17", "-w"]).arg(&source).output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
 
     #[test]
@@ -2524,6 +2576,7 @@ mod tests {
             ranges: Vec::new(),
             synth: None,
             pointerargs: None,
+            stdarg: false,
             warnings: Vec::new(),
             detail: None,
         }

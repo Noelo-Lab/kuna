@@ -1285,6 +1285,9 @@ pub struct ArchContext {
     /// spills all eight argument registers. `varargsave` folds the AAPCS64
     /// register-save prologue there.
     pub vararg_save_aapcs64: bool,
+    /// (kuna `varargsave`) The first function name in the export that
+    /// `<stdarg.h>` defines (`Architecture::kuna_stdarg_clash`).
+    pub kuna_stdarg_clash: Option<String>,
     /// (kuna) The language is x86-64 under a Windows compiler spec, whose
     /// argument registers have home slots (`p4_calls/kuna_homespill.rs`).
     pub win64_home_slots: bool,
@@ -1943,6 +1946,7 @@ impl ArchContext {
             remove_cleanup_code: true,   // cleanupcode (DIV-81 default-on; inert on a non-Rust binary)
             vararg_save: true, // varargsave (default-on; x86-64 System V and AAPCS64)
             vararg_save_aapcs64: false, // set from the language in `build_arch_handle`
+            kuna_stdarg_clash: None,
             win64_home_slots: false,
             linux_syscall: false,        // linuxsyscall (the mode resolves against the Linux-ELF fact in build_arch_handle)
             msvc_str_append: false,      // msvcstrappend (opt-in default-off)

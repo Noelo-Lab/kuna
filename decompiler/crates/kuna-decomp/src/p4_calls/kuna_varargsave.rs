@@ -66,7 +66,7 @@
 //! AArch64 ([`fold_aapcs64`]) has no guard: gcc's `va_start`
 //! (`aarch64_setup_incoming_varargs`) stores the incoming general registers from the first unnamed one to `x7` into slots
 //! that end at the entry stack pointer (`__gr_top`), `x(k)` at `-8 * (8 - k)`,
-//! and, unless the function passes no floating-point argument, the vector
+//! and, when the prologue has them, the vector
 //! registers from the first unnamed one to `q7` into 16-byte slots that end
 //! where the general area, rounded up to 16 bytes, begins (`__vr_top`), each
 //! as one 16-byte store or two 8-byte halves. AAPCS64 leaves the frame layout
@@ -86,10 +86,12 @@
 //! proof below, stored or not; a `va_arg` that reloads `__gr_top` is refused.
 //! A store that is not one of the matched register saves and can overlap a
 //! saved slot (a constant, or an address [`untracked_values`] cannot resolve)
-//! refuses as well, since the printed `va_start` builds a new save area that
+//! refuses as well, and so does a load through an address [`untracked_values`]
+//! cannot resolve, which may read a saved slot, since the printed `va_start` builds a new save area that
 //! would not take it. The fold also refuses, with a stated reason ([`refusal`]),
 //! when the prototype is locked without `...`, or the function or a callee has
-//! the name of a `<stdarg.h>` macro or type; the five `va_list` field stores
+//! the name of a `<stdarg.h>` macro or type, or the export holds a function with
+//! such a name (`Architecture::kuna_stdarg_clash`); the five `va_list` field stores
 //! are replaced only where no other operation reads or writes the object
 //! between the first and the last of them ([`list_untouched`]), and only for a
 //! `__stack` that is the entry stack pointer, since a prototype that accounts
@@ -224,17 +226,22 @@ fn fold_aapcs64(fd: &mut Funcdata) -> bool {
 
 /// Names `<stdarg.h>` declares, which a recovered function or callee of the same name
 /// would meet in an export that includes it for a folded function's `va_list`.
-const STDARG_NAMES: [&str; 5] = ["va_start", "va_arg", "va_end", "va_copy", "va_list"];
+pub const STDARG_NAMES: [&str; 5] = ["va_start", "va_arg", "va_end", "va_copy", "va_list"];
 
 /// Why a matched prologue must keep its stores although it matched, checked before
 /// any store is removed: a locked prototype without `...` cannot take the variadic
 /// signature the op's printed `va_start` needs, and an export that includes
 /// `<stdarg.h>` for the fold cannot also hold this function or one of its callees
-/// under a name that header defines.
+/// under a name that header defines. The export's own names are checked too: the
+/// header is shared, so one function named like a stdarg macro anywhere in the
+/// export makes every fold in it refuse, and the header then leaves stdarg out.
 fn refusal(fd: &Funcdata) -> Option<String> {
     let proto = fd.get_func_proto();
     if proto.is_input_locked() && !proto.is_dotdotdot() {
         return Some("its prototype is locked without `...`".to_string());
+    }
+    if let Some(name) = &fd.get_arch().kuna_stdarg_clash {
+        return Some(format!("the export holds a function named `{name}`, which <stdarg.h> defines"));
     }
     let clash = |name: &str| STDARG_NAMES.contains(&name);
     if clash(fd.get_name()) {
@@ -1177,12 +1184,16 @@ fn find_va_lists(fd: &Funcdata, fr: &Frame, saved: &[(i64, i64)], vr_top: i64, g
 }
 
 /// Between the first and the last of the `matched` stores of the list at frame
-/// offset `at`, does no other operation read or write any byte of its 32? The
-/// rewrite defines the whole object at the `__stack` store and deletes the other
-/// field stores, which moves each of them to that point: a read or write of the
-/// list in between would see or leave other bytes than the original. A store
-/// through an address that is neither a frame offset nor a constant counts as a
-/// write, and a call or other user operation may touch the list, so none sits there.
+/// offset `at`, is there no other operation that may read or write any byte of its
+/// 32? The rewrite defines the whole object at the `__stack` store and deletes the
+/// other field stores, which moves each of them to that point, so an access in
+/// between would see or leave other bytes than the original. The guard rejects a
+/// load or a store whose address is a frame offset overlapping the 32 bytes, a load
+/// or a store whose address is neither a frame offset the walk placed nor a
+/// constant (`ap+24+index`: the walk stops at the nonconstant addition, so the
+/// access may land anywhere in the frame), and any call or other user operation,
+/// which may touch the list. A load or store at a placed offset outside the 32
+/// bytes, or at a constant address, passes.
 fn list_untouched(fd: &Funcdata, fr: &Frame, block_ops: &[OpId], matched: &[OpId], at: i64) -> bool {
     let positions: Vec<usize> = matched.iter().filter_map(|m| block_ops.iter().position(|o| o == m)).collect();
     let (Some(&lo), Some(&hi)) = (positions.iter().min(), positions.iter().max()) else { return false };
@@ -1199,7 +1210,14 @@ fn list_untouched(fd: &Funcdata, fr: &Frame, block_ops: &[OpId], matched: &[OpId
                 Some(addr) => constant(fd, addr).is_some(),
                 None => false,
             },
-            OpCode::CPUI_LOAD => o.get_in(1).is_none_or(|addr| !touches(addr, o.get_out().and_then(|v| fd.vbank().get(v)).map_or(1, |v| v.get_size()) as i64)),
+            OpCode::CPUI_LOAD => {
+                let size = o.get_out().and_then(|v| fd.vbank().get(v)).map_or(1, |v| v.get_size()) as i64;
+                match o.get_in(1) {
+                    Some(addr) if fr.values.contains_key(&addr) => !touches(addr, size),
+                    Some(addr) => constant(fd, addr).is_some(),
+                    None => false,
+                }
+            }
             OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_CALLOTHER => false,
             _ => true,
         }
@@ -1510,7 +1528,7 @@ fn aapcs64_body_reads(
     if fd.obank().iter_alive().any(|op| {
         fd.obank()
             .get(op)
-            .is_some_and(|o| o.code() == OpCode::CPUI_STORE && o.get_in(1).is_some_and(|a| untracked.contains(&a)))
+            .is_some_and(|o| matches!(o.code(), OpCode::CPUI_STORE | OpCode::CPUI_LOAD) && o.get_in(1).is_some_and(|a| untracked.contains(&a)))
     }) {
         return true;
     }

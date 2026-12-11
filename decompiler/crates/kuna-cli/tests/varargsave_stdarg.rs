@@ -1,6 +1,7 @@
-//! The project header includes `<stdarg.h>` only for an export that holds a folded AArch64
-//! `va_start`. Its `va_start` is a two-argument macro, so a recovered function of that name
-//! (`int va_start(int flag)`) would not compile beside it.
+//! The project header includes `<stdarg.h>` only for an export whose printer emitted a folded
+//! AArch64 `va_start`. Its `va_start` is a two-argument macro, so a recovered function of that
+//! name (`int va_start(int flag)`) would not compile beside it, and an AArch64 export that holds
+//! one folds nothing.
 use crate::common;
 use common::process;
 use std::process::Command;
@@ -27,15 +28,30 @@ fn an_export_with_no_fold_leaves_stdarg_out_and_a_function_named_va_start_compil
     let (header, body, dir) = export("varargsave_stdarg_name_x86_64", "stdarg-name");
     assert!(!header.contains("<stdarg.h>"), "{header}");
     assert!(body.contains("int va_start(int a0)"), "{body}");
-    // clang treats `va_start` as a builtin with or without the header; GCC does not.
+    compiles_with_gcc(&dir, "varargsave_stdarg_name_x86_64.c");
+}
+
+/// clang treats `va_start` as a builtin with or without the header; GCC does not.
+fn compiles_with_gcc(dir: &std::path::Path, source: &str) {
     let gnu = process::optional_output(Command::new("gcc").arg("--version"))
         .is_some_and(|out| String::from_utf8_lossy(&out.stdout).contains("Free Software Foundation"));
     if !gnu {
         return;
     }
-    let source = dir.join("varargsave_stdarg_name_x86_64.c");
     process::required_output(
-        Command::new("gcc").args(["-fsyntax-only", "-std=gnu17", "-w", "-I"]).arg(&dir).arg(&source),
+        Command::new("gcc").args(["-fsyntax-only", "-std=gnu17", "-w", "-I"]).arg(dir).arg(dir.join(source)),
+    );
+}
+
+#[test]
+fn an_aarch64_export_holding_a_function_named_va_start_folds_nothing() {
+    let (header, body, _dir) = export("varargsave_stdarg_mixed_a64", "stdarg-mixed");
+    assert!(!header.contains("<stdarg.h>"), "{header}");
+    assert!(!body.contains("va_start(*(va_list *)"), "{body}");
+    assert!(body.contains("int va_start(int a0)"), "{body}");
+    assert!(
+        body.contains("Did not fold the va_start register saves: the export holds a function named `va_start`"),
+        "{body}"
     );
 }
 

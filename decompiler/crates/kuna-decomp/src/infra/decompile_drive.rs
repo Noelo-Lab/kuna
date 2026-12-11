@@ -3186,8 +3186,8 @@ pub fn print_c_prototype(arch: &mut Architecture, fd: &Funcdata) -> String {
 /// by `#include <stdbool.h>`; `char`/`void` are real C and emit nothing.
 /// `<stdarg.h>` is no part of it: a recovered function may be named `va_start`,
 /// which that header turns into a macro, so the project header includes it only
-/// for an export that holds a folded AArch64 variadic function, whose `va_start`
-/// names the `va_list` it is printed on (`varargsave`, `build_header`).
+/// for an export whose printer emitted a folded AArch64 `va_start`, which names the
+/// `va_list` it is printed on (`FuncResult::stdarg`, `varargsave`, `build_header`).
 /// `KUNA_ANY_ARGS` is the parameter list of a helper the header declares
 /// ([`crate::kuna_unitcalls`]): `...` where `()` means no parameters (C23,
 /// and the c2x modes of gcc 13 and clang 16 on), and empty before.

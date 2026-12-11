@@ -126,7 +126,7 @@ pub struct GlobalAliasNames {
 
 impl GlobalAliasNames {
     pub fn observe(&mut self, result: &crate::project::FuncResult) {
-        self.stdarg |= result.code.as_deref().is_some_and(|code| code.contains("(va_list *)"));
+        self.stdarg |= result.stdarg;
         if result.code.is_some() {
             self.observed
                 .insert((result.byte_address, result.name.clone()));
@@ -182,7 +182,9 @@ impl GlobalAliasNames {
         })
     }
 
-    /// Whether an observed body holds a folded `va_start`, which names `va_list`.
+    /// Whether the printer emitted a folded `va_start` initializer in an observed
+    /// result ([`FuncResult::stdarg`](crate::project::FuncResult::stdarg)); the C
+    /// text is never searched, so a string literal cannot say so.
     pub(crate) fn stdarg(&self) -> bool {
         self.stdarg
     }

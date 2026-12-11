@@ -1610,6 +1610,11 @@ pub struct Architecture {
     /// naming pass hands out, because a directive batch may be replayed
     /// against it; set and cleared by that caller.
     pub kuna_record_names: bool,
+    /// (kuna `varargsave`) The first function name in the export that
+    /// `<stdarg.h>` defines as a macro or type, set by the project driver before
+    /// any function is decompiled; every AArch64 fold then refuses, since the
+    /// shared header would include that header beside the function.
+    pub kuna_stdarg_clash: Option<String>,
 
     // --- kuna analysis-pass gates (per-run `--option <id> on|off`) ----------
     // One boolean per `kuna_analysis::passes` pass id; the console's
@@ -2859,6 +2864,7 @@ impl Architecture {
             kuna_pending_proto_model: None,     // (ghidra Phase 4) staged per drive
             kuna_prior_names: Default::default(),
             kuna_record_names: false,
+            kuna_stdarg_clash: None,
 
             // Analysis-pass gates: placeholder values -- `Architecture::new` calls
             // `reset_defaults_internal()` below, the SINGLE source of every
@@ -4027,6 +4033,7 @@ impl Architecture {
         ctx.outline_spec = self.outline_spec.clone(); // outline
         ctx.remove_cleanup_code = self.remove_cleanup_code; // cleanupcode
         ctx.vararg_save = self.vararg_save; // varargsave
+        ctx.kuna_stdarg_clash = self.kuna_stdarg_clash.clone();
         ctx.vararg_save_aapcs64 =
             self.archid.starts_with("AARCH64:") && !self.archid.ends_with(":windows") && !self.image_apple;
         ctx.win64_home_slots = self.archid.starts_with("x86:LE:64:")

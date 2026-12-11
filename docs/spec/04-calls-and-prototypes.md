@@ -9454,7 +9454,7 @@ language under no Windows compiler spec, whose image is not Apple's) the
 prologue has no guard. gcc's `va_start` (`aarch64_setup_incoming_varargs`)
 stores the incoming general registers from the first unnamed one to `x7` into
 slots that end at the entry stack pointer (`__gr_top`), `x(k)` at
-`-8*(8-k)`, and, unless the function passes no floating-point argument, the
+`-8*(8-k)`, and, when the prologue has them, the
 vector registers from the first unnamed one to `q7` into 16-byte slots that
 end where the general area, rounded up to 16 bytes, begins (`__vr_top`), `q(j)`
 at `__vr_top - 16*(8-j)`, as one 16-byte store or two 8-byte halves (gcc
@@ -9483,7 +9483,8 @@ the copied `va_list` sits, and a `va_arg` on them is refused. A store that is
 not one of the matched register saves and can overlap a saved slot, whether
 its address is a constant offset or one the frame walk cannot resolve (an
 index added to the stack pointer), refuses the fold, because the printed
-`va_start` builds a new save area that would not take it. The
+`va_start` builds a new save area that would not take it. A load through an
+address the walk cannot resolve refuses it too, since it may read a saved slot. The
 body must store `__gr_top` into a field, as `va_start` does. Two uses stay
 allowed, because a register still holds the value when the first heritage pass
 lists every argument register as a call's trial input: a top (the value the body
@@ -9516,10 +9517,12 @@ that block is not matched and the fold is refused), `__gr_top` zero,
 `__vr_top` the value the layout gives, and the offsets the constants the saved
 registers give (`-8*(8-n)`, and `-16*(8-m)`, or zero with no vector save; gcc
 moves each offset into a 32-bit register first, which the matcher sees through),
-and no other operation reads or writes any byte of the 32-byte object between
-the first and the last of the five stores (a store through an address that is
-neither a frame offset nor a constant counts as a write, and a call there
-refuses), since the rewrite moves them all to the `__stack` store, the fold
+and no other operation may read or write any byte of the 32-byte object between
+the first and the last of the five stores (a load or a store at a frame offset
+that overlaps the 32 bytes, a load or a store through an address that is
+neither a frame offset nor a constant, such as `ap+24+index`, and a call there
+all refuse; a load or a store at a frame offset outside the object, or at a
+constant address, does not), since the rewrite moves them all to the `__stack` store, the fold
 destroys the four stores after the first and turns the `__stack` store into a `CALLOTHER` of the built-in `va_start` user-op (`BUILTIN_VA_START`)
 that writes the 32 bytes of the object, so the copy gcc makes to hand the list
 to a callee still reads it. It prints as the statement
@@ -9528,8 +9531,10 @@ parameter. The recovered prototype holds the layout's named registers, `x0` to
 `x(n-1)` and `v0` to `v(m-1)`, even where the body never reads one, so a
 recompiling compiler, which counts the prototype's registers, rebuilds the same
 `__gr_offs` and `__vr_offs` and the save area itself; the project header
-includes `<stdarg.h>` for `va_list` only in an export that holds a folded
-function (see the emission chapter). The object and each copy of it are each
+includes `<stdarg.h>` for `va_list` only in an export whose printer emitted a
+folded `va_start` initializer (a flag the printer sets, not a search of the C
+text), and no fold happens in an AArch64 export that holds a function named
+like a stdarg macro or type (see the emission chapter). The object and each copy of it are each
 one 32-byte frame variable (`kuna_varargsave.rs (coalesce)`; every 32-byte run of
 copied words is one, so a list copied to two places, or a copy copied again,
 gets one per run), and the type pass

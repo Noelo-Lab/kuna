@@ -61,8 +61,9 @@
                                  tag + fmt[0] + va_arg(ap, int) at 0x280, both
                                  bl patched to it) va_copy(aq, ap), sink2(tag,
                                  fmt, ap), then sink2(tag + 1, fmt, aq)
-    #1-#3 prove the fold (report and scaled print `...` after their named
-    parameters, and pass them on); #10 calls the folded report with an unnamed
+    #1-#3 check the emitted signature and the forwarding call (report and scaled
+    print `...` after their named parameters and pass those, and the copy of the
+    list, on to vsink); #10 calls the folded report with an unnamed
     argument; #4-#7, #9 and #11-#14 are the refused controls: a body that reads
     its own save area, or may through a pointer the matcher cannot follow, keeps
     its stores. #4-#7 and #9 only match a prototype without `...`: their bodies
@@ -84,9 +85,11 @@
     function printed which. No refused control and not the option-off report
     prints one. The cast pins the compiling form:
     va_start takes a va_list, which the object's own printed type is not.
-    A va_list handed to a callee that reads it (report to vsink) is still folded
-    on purpose: the `...` stands for what va_start saved, as on System V. The
-    sink here ignores ap, so #1-#3 do not exercise that.
+    A va_list handed to a callee is still folded on purpose: the `...` stands
+    for what va_start saved, as on System V. vsink ignores ap, so #1-#3 check
+    text only; sink2, which twosink calls, is the consuming callee (it reads an
+    unnamed integer with va_arg), and #20-#20c check the copies it receives. No
+    check here runs the recompiled output.
     #16-#19 cover the shapes gcc gives real code. tagged (int, const char *unused,
     ...) keeps both named parameters (#16): the layout's __gr_offs counts the
     unused one. TIFFErrorExtR (libtiff 4.5, gcc 12, bytes from an arm64 build)
@@ -99,15 +102,16 @@
     16-byte object with the copy reading two unwritten locals made a recompiled
     va_start overflow it. #3 pins the decayed copy, and #3b the option-off
     report, which passes the address of its hand-built list.
-    #20 and #21 cover the two shapes a review found. A list handed on twice
+    #20-#21 cover a list handed on twice and a raw top passed to a helper. A list handed on twice
     (twosink) is copied to two frame objects, ap to the call's temporary and to
     aq, and the temporary again from aq: each 32-byte run of copied words is its
-    own variable, so both calls get a copy that holds the list (#20), and #18/#19
-    count its three arrays and word copies. rawtop2 passes the stored __gr_top
+    own variable, so both calls get a copy that holds the list (#20, with word 1
+    of the first copy set from the list in #20c), and #18/#19 count its three
+    arrays and word copies. rawtop2 passes the stored __gr_top
     to a helper that reads the slot below it (#21, x7 is a parameter again). gcc
     stores the top with an `stp`, so the register the helper gets is a copy and
     not the stored value, and it is refused for that reason too.
-    #23-#31 cover what the second review found. Each of the first six is a
+    #23-#31 are refusal controls. Each of the first six is a
     function whose matched prologue the fold must refuse, and each prints
     without `...` and keeps all eight parameters (a7 is the last), as the other
     controls do. overlapwrite and readat24 (hand-assembled from report's gcc
@@ -116,7 +120,9 @@
     resolved at link) put a one-byte store at ap+25, or a load of the word at
     ap+24, between the first and the last of the five field stores, where the
     rewrite moves them (#23, #24); unresolvedwrite stores through the stack
-    pointer plus a register there (#25). ninth names nine double parameters and
+    pointer plus a register there (#25), and readindexed (chunk at 0x101400, the
+    code of readat24 with a load of ap+24+index through a register in place of
+    the load at ap+24) reads an address the walk cannot resolve there (#24b). ninth names nine double parameters and
     an int, so __stack is the entry stack pointer plus 8 and the prototype would
     not account for the named stack argument (#26). store99 overwrites the saved
     x2 slot at the entry stack pointer minus 48 with 99 after a call (#27).
@@ -287,6 +293,12 @@ fd7bbfa9020080d2010080d2fd030091000080d200000094020080d2010080d2
 000080d200000094020080d2010080d2000080d200000094fd7bc1a8020080d2
 010080d2000080d200000014
 </bytechunk>
+<bytechunk space="ram" offset="0x101400">
+fd7bb0a9e9058012e80f8012fd030091ea430391eb030491eb2f03a9ea2300f9
+ed230191a0696cb8e9230929e08702adfeff41ade28f03ade49704adfeff00ad
+e69f05ade20f0da9e2430091e4170ea9e61f0fa91ffbff97fd7bd0a8c0035fd6
+1f2003d5
+</bytechunk>
 <symbol space="ram" offset="0x100000" name="first0"/>
 <symbol space="ram" offset="0x1000d0" name="vsink"/>
 <symbol space="ram" offset="0x1000e4" name="report"/>
@@ -324,6 +336,7 @@ fd7bbfa9020080d2010080d2fd030091000080d200000094020080d2010080d2
 <symbol space="ram" offset="0x101240" name="overlapwrite"/>
 <symbol space="ram" offset="0x1012a0" name="readat24"/>
 <symbol space="ram" offset="0x101300" name="unresolvedwrite"/>
+<symbol space="ram" offset="0x101400" name="readindexed"/>
 </binaryimage>
 <script>
   <com>lo fu report</com>
@@ -395,6 +408,9 @@ fd7bbfa9020080d2010080d2fd030091000080d200000094020080d2010080d2
   <com>lo fu unresolvedwrite</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu readindexed</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>lo fu ninth</com>
   <com>decompile</com>
   <com>print C</com>
@@ -442,10 +458,20 @@ v2\[0\] = v4\[0\];
 v2\[2\] = v4\[2\];
 v2\[3\] = v4\[3\];
 return v3 \+ sink2\([^,]*,a1,v2\);</stringmatch>
+<stringmatch name="varargsave-a64 #20c: twosink's first call gets a copy whose word 1 (ap+8, __gr_top) is set from the initialized list" min="1" max="1">v2\[1\] = v1\[1\];
+v2\[0\] = v1\[0\];
+v4\[1\] = v1\[1\];
+v4\[0\] = v1\[0\];
+v4\[2\] = v1\[2\];
+v4\[3\] = v1\[3\];
+v2\[2\] = v1\[2\];
+v2\[3\] = v1\[3\];
+v3 = sink2\([^,]*,a1,v2\);</stringmatch>
 <stringmatch name="varargsave-a64 #21: rawtop2 passes the stored __gr_top to a helper that reads below it and is not folded" min="1" max="1">rawtop2\([^.)]*a7\)</stringmatch>
 <stringmatch name="varargsave-a64 #22: with no recovered callee prototype (one function per image here), a stale top above the list is unproven and leftdirect, leftindirect, leftreads and leftvariadic are not folded" min="4" max="4">left(direct|indirect|reads|variadic)\([^.)]*a7\)</stringmatch>
 <stringmatch name="varargsave-a64 #23: overlapwrite stores into the list between its field stores and is not folded" min="1" max="1">overlapwrite\([^.)]*a7\)</stringmatch>
 <stringmatch name="varargsave-a64 #24: readat24 reads the list's word at ap+24 between its field stores and is not folded" min="1" max="1">readat24\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #24b: readindexed reads ap+24+index, an address the frame walk cannot resolve, between its field stores and is not folded" min="1" max="1">readindexed\([^.)]*a7,[^.)]*\)</stringmatch>
 <stringmatch name="varargsave-a64 #25: unresolvedwrite stores through the stack pointer plus a register between its field stores and is not folded" min="1" max="1">unresolvedwrite\([^.)]*a7\)</stringmatch>
 <stringmatch name="varargsave-a64 #26: ninth's __stack is above the entry stack pointer (a named stack argument) and it is not folded" min="1" max="1">ninth\([^.)]*a7\)</stringmatch>
 <stringmatch name="varargsave-a64 #27: store99 overwrites its saved x2 slot with a constant and is not folded" min="1" max="1">store99\([^.)]*a7\)</stringmatch>

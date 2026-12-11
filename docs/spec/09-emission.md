@@ -4678,9 +4678,12 @@ standard-C typedef per interned *core* scalar type (`typedef unsigned int
 uint4;`, …; 8-byte integers always spell `long long` so the text is
 data-model independent; `bool` is covered by `#include <stdbool.h>`,
 and `#include <stdarg.h>` names the `va_list` a folded variadic prints
-`va_start` on, and is written into the project header only for an export with
-such a function, since a recovered function named `va_start` would meet the
-header's macro; `char`/`void` are real C and emit nothing), then the fixed Ghidra/kuna
+`va_start` on, and is written into the project header only for an export in
+which the printer emitted such an initializer (a flag the printer sets on the
+result, carried over the worker wire, never a search of the C text, so a string
+literal cannot enable it), since a recovered function named `va_start` would
+meet the header's macro; an AArch64 export that holds such a function folds
+nothing; `char`/`void` are real C and emit nothing), then the fixed Ghidra/kuna
 `undefined` family — `undefined`, `undefined1..8` (3/5/6/7 mapped to the next
 larger unsigned integer, each carrying a sizeof-divergence note),
 `undefined16` as a one-byte-aligned `unsigned __int128` where the compiler has

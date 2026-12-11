@@ -1666,6 +1666,9 @@ pub struct PrintC {
     /// Pointer-argument facts are recorded only for a buffered driver that asked
     /// ([`set_record_pointer_arguments`](Self::set_record_pointer_arguments)).
     record_pointer_arguments: bool,
+    /// (kuna varargsave) Whether a folded `va_start` initializer was emitted since
+    /// [`take_va_start`](Self::take_va_start).
+    va_start_printed: bool,
     pointer_record: Option<crate::kuna_pointerargs::Record>,
     pointer_candidate: Option<crate::kuna_pointerargs::Candidate>,
     /// (kuna `signedness`) The declared-signedness decision for the function
@@ -1758,6 +1761,7 @@ impl PrintC {
             declared_entry: None,
             pointer_decls: crate::kuna_pointerargs::Declarations::default(),
             record_pointer_arguments: false,
+            va_start_printed: false,
             pointer_record: None,
             pointer_candidate: None,
             sign_plan: crate::kuna_typeround::SignPlan::default(),
@@ -2640,6 +2644,12 @@ impl PrintC {
         let mut record = self.pointer_record.take()?;
         record.trim_lines(untrimmed);
         Some(record)
+    }
+
+    /// Whether the renders since the last call emitted a folded `va_start`
+    /// initializer, the one place the printer names `va_list`; clears the mark.
+    pub fn take_va_start(&mut self) -> bool {
+        std::mem::take(&mut self.va_start_printed)
     }
 
     /// The analysis warnings the last plain render, whose text was `untrimmed`,
@@ -8026,6 +8036,7 @@ impl PrintC {
     /// object, so it prints as a statement and not as an assignment.
     fn push_va_start_ir(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) {
         let key = Some(op_key(op));
+        self.va_start_printed = true;
         let proto = fd.get_func_proto();
         let last = (proto.num_params() > 0).then(|| {
             let i = proto.num_params() - 1;

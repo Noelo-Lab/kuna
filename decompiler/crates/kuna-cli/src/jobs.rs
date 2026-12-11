@@ -1661,6 +1661,7 @@ fn lost_result(t: &TargetSpec, reason: &str) -> FuncResult {
         ranges: Vec::new(),
         synth: None,
         pointerargs: None,
+        stdarg: false,
         warnings: Vec::new(),
         detail: None,
     }
@@ -2180,6 +2181,7 @@ mod tests {
             ranges: vec![(0x401200, 0x401210), (0x401220, 0x401233)],
             synth: None,
             pointerargs: None,
+            stdarg: false,
             warnings: Vec::new(),
             detail: None,
         }
@@ -2202,6 +2204,7 @@ mod tests {
             && a.ranges == b.ranges
             && a.field_calls == b.field_calls
             && a.pointerargs == b.pointerargs
+            && a.stdarg == b.stdarg
             && a.warnings == b.warnings
             && a.synth == b.synth
             && a.line_mappings == b.line_mappings
@@ -2294,6 +2297,7 @@ mod tests {
             ranges: Vec::new(),
             synth: None,
             pointerargs: None,
+            stdarg: false,
             warnings: Vec::new(),
             detail: None,
         };
@@ -2325,7 +2329,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_thirteen_wire_layout() {
+    fn result_encoding_matches_the_version_fourteen_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2352,11 +2356,12 @@ mod tests {
             ranges: Vec::new(),
             synth: None,
             pointerargs: None,
+            stdarg: false,
             warnings: Vec::new(),
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES13\x01\x59\0\0\0".as_slice(),
+            b"KUNAJOBRES14\x01\x5a\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",
@@ -2374,6 +2379,7 @@ mod tests {
             b"\0\0\0\0", // warnings
             b"\0\0\0\0", // call declarations
             b"\0\0\0\0", // callwide prototypes
+            b"\0", // stdarg
         ]
         .concat();
         ResultWriter::create(&path).unwrap().push(&result).unwrap();
@@ -2907,6 +2913,7 @@ mod tests {
             ranges: Vec::new(),
             synth: None,
             pointerargs: None,
+            stdarg: false,
             warnings: Vec::new(),
             detail: None,
         };
