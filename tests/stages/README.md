@@ -597,11 +597,26 @@ an import. The first three free through `operator delete` (`__cdecl`) or
 from its declaration, so the destructors settle and the methods' calls use
 proven pops. Each method keeps its stack parameters, reads them instead of
 the SEH state slot, restores `fs:[0]` from the saved link and passes no
-`/GS` cookie (GH-2121). The other two destructors are framed. One reaches
-`std::_Throw_C_error`, which does not return and is on no list; the other
-reaches a `__fastcall` import with a `float` parameter. In neither case may
-the declared pop make the helper a stack mover (#8, #9). Main fails #1-#6,
-and a walk that takes a declaration for proof fails #8 and #9.
+`/GS` cookie (GH-2121). The other three destructors are framed. One reaches
+`std::_Throw_C_error`, which the PE no-return list names; one reaches
+`?Fail@@YAXH@Z`, which does not return and is on no list; the third reaches a
+`__fastcall` import with a `float` parameter. In no case may the declared pop
+make the helper a stack mover (#8-#10). Main fails #1-#6, and a walk that
+takes a declaration for proof fails #9 and #10.
+
+`kuna-gscookie.xml` checks a clean-room PE written after the x86 CRT's `/GS`
+cookie check and `std::thread`'s launch helper. The check's failure jump goes
+to `__report_gsfailure`, which records the caller's context after an unread
+Win32 call, so a walk through it stated no stack extent and the trial test
+took the caller's lowest local as a second argument. The purge walk now
+recognizes the check by shape and ends the path at that jump. The launch
+helper's `std::_Throw_Cpp_error` calls print `// no-return` (#1), and both
+the launch helper and a plain `/GS` function pass the check only the cookie
+(#2, #3). A function calling the check through an incremental-link stub does
+too (#4), and a look-alike whose jump goes to a function that reads its stack
+argument keeps that argument (#5). Main fails #1 to #4; listing the throwers
+without the shape fails #2 to #4; matching the shape only at the walk's entry
+and taking any jump target for the report fails #4 and #5.
 
 `kuna-varargsave.xml` checks option `varargsave` on gcc -O2 x86-64 variadic
 functions. `report` and `scaled` hand their `va_list` to a callee, so the
@@ -1099,6 +1114,7 @@ writeup, not here.
 | `kuna-condcall.xml` | [Kuna #299](https://github.com/Noelo-Lab/kuna/issues/299) | P1 code/data partition (a predicated call's skip to the next instruction is its fall-through, not a second call target, so the next instruction is not a function and the callee is not no-return) | default correctness fix (no option) |
 | `kuna-thumbswitch.xml` | [Kuna #299](https://github.com/Noelo-Lab/kuna/issues/299) | P1 code/data partition (the Listing walk reads a range-checked Thumb `tbb`/`tbh` offset table and decodes the case bodies as the dispatcher's own code, so no gap entry lands on a case) | always on |
 | `kuna-x86listingswitch.xml` | [Kuna #299](https://github.com/Noelo-Lab/kuna/issues/299) | P1 code/data partition (a locally proved i386 switch decodes exactly four cases before the gap walk; the independent function between cases remains and a case's real callee is recovered) | `option x86listingswitch off\|on` |
+| `kuna-switchcount.xml` | [Kuna #1824](https://github.com/Noelo-Lab/kuna/issues/1824) | P1 code/data partition (the Listing walk reads a `cmp $c; jae` table as `c` cases, so the routine the word after it names is listed) | always on |
 | `kuna-aifpoolslide.xml` | [Kuna #299](https://github.com/Noelo-Lab/kuna/issues/299) | P1 code/data partition (an AIF gap candidate on a word a PC-relative load reads is pool data: its accept moves to the code after the pool) | `option aifpoolslide on\|off` |
 | `kuna-pushimmediateret.xml` | RE-friction duplicate needs `entry-point-push-return` + `push-immediate-ret-transfer` | S2 flow classification (a proven one-store `push immediate; ret` becomes a terminal branch; no target function is synthesized) | always on (P2 `flow-classification`, `kuna_pushimmediateret.rs`) |
 | `kuna-subcommuteshift.xml` | RE-friction need `cancelling-byte-arithmetic-splits` | S3 simplification quiescence (exact modulo-256 multiply/shift cancellation) | always on |
@@ -1603,6 +1619,24 @@ GNU's zero-length array `char data[0]`, over clang's x86-64 getters for them:
 the reads at offsets 5, 2 and 4 + i print as `h->port`, `p->b` and
 `m->data[i]`. On main the grammar refuses the `_Pragma` string and `[0]`.
 
+`kuna-framepointee-alias64.xml`, `kuna-framepointee-alloca32.xml`,
+`kuna-framepointee-elements64.xml` and `kuna-framepointee-mix32.xml` check
+option `framepointee` (default on). Their sources and recipes are in
+`tests/fixtures/framepointee/`. Each file decompiles its function three
+times: with the default, with the option on and with it off.
+- In the hand-assembled Windows x64 function, MSVC's alias checks compare
+  `out` and `in` with a frame buffer of `unsigned int`. With the option off,
+  `in` takes the buffer's element type and `out` stays an integer. With it
+  on, both are byte pointers, and the check casts the buffer to `out`'s type.
+- In the hand-assembled i386 function, gcc's `alloca` block sits below an
+  `unsigned char` local. With the option off, the block is that local's
+  `unsigned char *`. With it on, it is the `int *` its stores give it.
+- The clang Windows x64 `ovl_same` reads its `int *dst` as `dst[i]` and
+  copies over it with an inlined byte `memmove`. `dst` and the return keep
+  the `int` from the local `int` array they are compared with in every pass.
+- The gcc i386 `mix_ovl` compares a local `int` array with a struct pointer.
+  The array keeps `int` in every pass.
+
 `kuna-c-bitfield-layout.xml` asserts three records through `parse line` over
 gcc's x86-64 getters for them: `struct X { char a; int4 b : 3; int4 c; }`, one
 with an unnamed `int4 : 3` and one with a zero-width `int4 : 0`. GCC puts `b`
@@ -1633,3 +1667,14 @@ counting the stored `r10` as a stack argument gave it `,0,0,0,0` more.
 forwards `r0`) of a callee that returns a buffer slot its own call filled
 (`spi_read32`): the callee states its return, so `get_id` returns the tail
 call's value.
+
+`gh2180-data-symbol-demangle.xml` loads a linked gcc -O2 C++ image and two
+x86-64 Rust objects, one mangled legacy and one v0, from
+`tests/fixtures/data-symbol-names`. Their data objects print demangled the way
+their functions do: `ns::counter`, `get_static::guarded` and its guard variable
+`get_static::guarded_guard_variable`, read and by address,
+`anonymous_namespace::hidden`, and `names::startup::allocator::ALLOCATOR` and
+`names::TABLE` under both schemes. Inside `ns::Foo::f` the namespace variable
+and the static member read `counter` and `sval`. Two static locals of `pick`
+that both reduce to `pick::n` keep their symbol-table names. On main every one
+of these objects prints its mangled name.

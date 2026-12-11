@@ -3224,7 +3224,8 @@ pub fn print_c_prototype(arch: &mut Architecture, fd: &Funcdata) -> String {
 /// by `#include <stdbool.h>`; `char`/`void` are real C and emit nothing.
 /// `NULL`, which the bodies print for a null pointer, is defined unless a
 /// header already did: `<stddef.h>` itself would clash with a recovered
-/// `typedef struct max_align_t max_align_t;`.
+/// `typedef struct max_align_t max_align_t;`, and its `size_t` and `offsetof`
+/// may be the names of recovered functions.
 /// `KUNA_ANY_ARGS` is the parameter list of a helper the header declares
 /// ([`crate::kuna_unitcalls`]): `...` where `()` means no parameters (C23,
 /// and the c2x modes of gcc 13 and clang 16 on), and empty before.

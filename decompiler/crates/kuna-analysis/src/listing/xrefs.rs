@@ -996,6 +996,18 @@ fn descend(
         let hi = extent_entries.range(from + 1..).next().copied();
         function_tables.as_ref()?.next_after(translate, &code_space, data_space.as_ref(), &exec, lo, hi, table)
     };
+    // (kuna `switchchain`) The seeds around a dispatch bound its function,
+    // and the function's own next table, or any other address its code
+    // names, bounds a table whatever `switchextent` says.
+    let within = |from: u64, table: u64, end: u64, cases: &[u64]| {
+        let Some(lo) = extent_entries.range(..=from).next_back().copied() else { return false };
+        let hi = extent_entries.range(from + 1..).next().copied();
+        let Some(tables) = function_tables.as_ref() else { return false };
+        let data = data_space.as_ref();
+        cases.iter().all(|&to| to >= lo && hi.is_none_or(|hi| to < hi))
+            && tables.next_after(translate, &code_space, data, &exec, lo, hi, table).is_none_or(|next| next >= end)
+            && !tables.names_inside(translate, &code_space, data, &exec, lo, hi, table, end)
+    };
     let reach = kuna_switchtable::Reach {
         max_entries,
         preserved: &preserved,
@@ -1004,6 +1016,7 @@ fn descend(
         next_table: arch.switch_extent.then_some(&next_table),
         entered: None,
         drained: false,
+        within: Some(&within),
     };
     let arm = view.architecture() == object::Architecture::Arm;
     let pic_image = pool.as_ref().map(|pool| kuna_picpool::Image {
@@ -1667,14 +1680,40 @@ fn descend(
                     let mut unbounded = false;
                     for &(base, kind) in &drefs {
                         if unpredicated && kind == XrefKind::Data && stated.is_none() && a32.gap.is_none() {
-                            cases.extend(kuna_switchtable::targets(
-                                base,
-                                vma,
-                                p,
-                                exec,
-                                None,
-                                max_entries,
-                            ));
+                            let mut run = kuna_switchtable::targets(base, vma, p, exec, None, max_entries);
+                            // A table the jump names in its operand (`jmp
+                            // *T(,%rax,8)`) has the entries the range check
+                            // above it states, read as one reached through a
+                            // register is. A mask does not bound it: the `and`
+                            // may end one case body falling into a loop's
+                            // latch, which re-dispatches every case. With no
+                            // check it runs to the first word that is not
+                            // code, and (kuna `switchextent`) ends where the
+                            // next table begins.
+                            if !run.is_empty() {
+                                let read = branch_cases(
+                                    translate,
+                                    &code_space,
+                                    data_space.as_ref(),
+                                    &st,
+                                    vma,
+                                    branch,
+                                    p,
+                                    exec,
+                                    &reach,
+                                    thumb_tables.as_ref(),
+                                );
+                                if read.table == Some(base) && read.stated.is_some() && !read.masked && !read.cases.is_empty() {
+                                    run = read.cases;
+                                } else if arch.switch_extent {
+                                    let lo = extent_entries.range(..=vma).next_back().copied().unwrap_or(vma);
+                                    let hi = extent_entries.range(vma + 1..).next().copied();
+                                    let within = |to: u64| to >= lo && hi.is_none_or(|hi| to < hi);
+                                    let end = kuna_switchtable::run_end(base, p, &run, next_table(vma, base), &named, within);
+                                    run.truncate(end);
+                                }
+                            }
+                            cases.extend(run);
                         }
                     }
                     // The base is on an instruction of its own and the entries

@@ -1769,9 +1769,16 @@ that machinery.
   interior chunk inside another function's extent. After the pass
   (`custom_reg_callers.rs (decide)`) only the callees whose own reads include a
   custom register are examined. A callee is left alone when it also reads ECX or
-  EDX on entry, by its own post-heritage reads or the opening-line decode (it keeps
-  the ordinary `__thiscall`/`__fastcall` resolution, whose register parameter a
-  synthesized model would drop), when it is a stack-moving CRT helper
+  EDX on entry, by its own post-heritage reads, the opening-line decode or its
+  finished decompile, which also counts a register handed on only as a call's
+  stack argument in front of another (`kuna_calleereginputs.rs (used_inputs)`;
+  a `push edx` for an import, which the opening-line decode takes for a save).
+  Such a callee keeps the ordinary `__thiscall`/`__fastcall` resolution, whose
+  register parameter a synthesized model would drop, and with it the stack
+  arguments behind the register's slot. A call's last stack argument does not
+  count: the slot a prologue `push ecx` reserves lands there when copy
+  propagation folds it into the call, and the model costs the call only that
+  slot. A callee is also left alone when it is a stack-moving CRT helper
   (`_chkstk`/`__SEH_prolog`), or when some decompile printed a call to it from a
   site the call graph does not attribute to that caller (a `__finally` funclet
   two functions' flows reach, a call trampoline). Its callers are then decoded by
@@ -1866,7 +1873,9 @@ that machinery.
   MSVC Rich header), whose `register` convention passes EAX, EDX and ECX to every
   function, takes `custom` alone (`custom_reg_callers.rs (borland_image)`). A
   callee every site of which writes every register it reads takes them all;
-  otherwise it falls back to its callee-saved registers, and the callees
+  otherwise it falls back to the callee-saved registers `custom` would give it
+  (none when its finished body uses ECX or EDX, or hands either on in front of
+  another stack argument, as above), and the callees
   `custom` alone decides are budgeted first, in its order. The registers lead
   the parameter list in the order EAX, EDX, ECX (ECX before EDX without EAX, as
   `__fastcall` has them), then EBX, ESI, EDI. A second round
@@ -2370,8 +2379,28 @@ classified:
   helper such as `__SEH_prolog4` set, a stack pointer moved by a call the walk
   cannot read, an argument address indexed at run time), or an address at or
   above the return address that is stored, returned or live in a register at a
-  call (`va_start`, a by-value `this` in `ecx`) states nothing. The bound a call
-  site uses widens the extent to what the callee's returns pop (`ret 8` takes
+  call (`va_start`, a by-value `this` in `ecx`) states nothing. The x86 `/GS`
+  cookie check is read by its shape instead
+  (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleepurge.rs
+  (cookie_check_report)`): `cmp ecx,[cookie]`, a `jne` over a plain `ret` and a
+  `jmp` to `__report_gsfailure`, each with the `bnd` or `rep` prefix MSVC's CRTs
+  may emit, found at the call's target or past up to two `jmp rel32` stubs an
+  incremental (`/INCREMENTAL`) link puts in front of it, as debug builds do.
+  The jump counts only when its target, past such stubs too, is a CRT's report
+  (`is_gs_report`): a function of that name, or one opening as a CRT's does
+  (VS2005 and later reserve an exception record and a CONTEXT, `push ebp;
+  mov ebp,esp; sub esp,0x324` or `0x328`; VS2002 and VS2003 call
+  `__security_error_handler(1, 0)` under an SEH frame; a fast-fail CRT opens
+  with `__fastfail(2)`). The same bytes jumping anywhere else are walked like
+  any code, so a look-alike whose jump reads a stack argument keeps it. That report is declared no-return and
+  takes nothing on the stack, so the walk ends the path at the jump and the
+  check states an empty extent.
+  Walked, the report's unread Win32 calls and its record of the caller's flags
+  and stack pointer left the check unstated, and the upstream test then took
+  the caller's lowest local as a second argument wherever every path to the
+  check had stored it: `sub_408947(cookie, h)` for the thread handle a
+  `std::thread` launcher keeps there, once its `std::_Throw_Cpp_error` calls were
+  known not to return. The bound a call site uses widens the extent to what the callee's returns pop (`ret 8` takes
   two slots whether or not both are read) and to what the caller removes in the
   run of instructions right after the call (`pop ecx`, `add esp,8`: a `__cdecl`
   cleanup covers the arguments pushed for that call). The run ends at the
@@ -11313,9 +11342,9 @@ the Ghidra front-end all state nothing, and the option then changes nothing.
 
 On such an image the library prototypes that declare a `float` or `double`
 are parked before the first decompile
-(`kuna_armfloatreturn.rs (park_float_library_prototypes)`): the libc rows that
-x86 and AArch64 take at load, and the `<math.h>` table chapter 01 describes, on
-the names the image imports. They are parked before the first function's
+(`kuna_armfloatreturn.rs (park_float_library_prototypes)`): the libc float rows
+and the `<math.h>` table that x86 and AArch64 take at load (chapter 01), on the
+names the image imports. They are parked before the first function's
 `Funcdata` is built, since each `Funcdata` takes its snapshot of the parked
 callee prototypes when it is created: parked any later, the first function
 decompiled (the only one, for `kuna decompile`) reads none of them. A function

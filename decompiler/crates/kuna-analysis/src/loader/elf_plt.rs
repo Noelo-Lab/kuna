@@ -574,17 +574,22 @@ fn x86_stub_start(data: &[u8], i: usize, endbr: &[u8; 4]) -> usize {
 // no-op, so those arches keep the pre-fix behavior.
 // ---------------------------------------------------------------------------
 
-/// AArch64 standard GNU `ld` import veneer (16-byte entry):
+/// AArch64 PLT entry as GNU `ld` and `lld` write it (16 bytes, or 20 and more
+/// with `bti c` and `autia1716`):
 /// ```text
+///     [bti c]
 ///     adrp x16, GOT_page          ; PC-relative page of the GOT slot
 ///     ldr  x17, [x16, #lo12]      ; 64-bit unsigned-offset load (scaled by 8)
 ///     add  x16, x16, #lo12
+///     [autia1716]
 ///     br   x17
 /// ```
 /// `got = (adrp_addr & !0xFFF) + (sign_extend_21(immhi:immlo) << 12) + imm12*8`.
-/// A64 is fixed 32-bit little-endian, so we scan at 4-byte alignment matching the
-/// `adrp x16` + `ldr x17,[x16]` pair; the 32-byte PLT0 header and any leading
-/// `bti c` fall out of the pattern, and the GOT-vs-map cross-check drops the rest.
+/// A64 is fixed 32-bit little-endian, so we scan at 4-byte alignment for the
+/// shared prefix ([`aarch64_plt_prefix`]). PLT0's `adrp`/`ldr` pair matches it
+/// too, but reads the GOT's first slot, which no import owns, so the
+/// import-slot lookup in `record` drops it. A `bti c` that opens the entry is
+/// where the name goes, since callers branch there.
 fn decode_aarch64(
     vma: u64,
     data: &[u8],
@@ -592,17 +597,68 @@ fn decode_aarch64(
     out: &mut Vec<PltSym>,
     named_got: &mut HashSet<u64>,
 ) {
-    for (i, pair) in data.windows(8).step_by(4).enumerate() {
+    let word = |at: u64| {
+        let from = usize::try_from(at.checked_sub(vma)?).ok()?;
+        Some(u32::from_le_bytes(data.get(from..from.checked_add(4)?)?.try_into().ok()?))
+    };
+    for i in 0..data.len() / 4 {
         let entry = vma.wrapping_add(i as u64 * 4);
-        if let Some(slot) = aarch64_slot(entry, pair) {
-            record(entry, slot, map, out, named_got);
+        if let Some(prefix) = aarch64_plt_prefix(entry, word) {
+            record(entry, prefix.slot, map, out, named_got);
         }
     }
+}
+
+/// The part of an AArch64 PLT entry GNU `ld` and `lld` agree on: an optional
+/// `bti c`, then `adrp x16, page; ldr x17, [x16, #off]`. The one rule the
+/// loader names an entry by and [`aarch64_plt_forwards`] starts from, so the
+/// two cannot drift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Aarch64PltPrefix {
+    /// The GOT slot the `adrp`/`ldr` pair reads.
+    slot: u64,
+    /// The address of the instruction after the `ldr`.
+    next: u64,
+}
+
+/// [`Aarch64PltPrefix`] of the entry that starts at `entry`, reading
+/// instruction words through `word`.
+fn aarch64_plt_prefix(entry: u64, word: impl Fn(u64) -> Option<u32>) -> Option<Aarch64PltPrefix> {
+    const BTI_C: u32 = 0xd503_245f;
+    let adrp_at = if word(entry)? == BTI_C { entry.checked_add(4)? } else { entry };
+    let slot = aarch64_slot_words(adrp_at, word(adrp_at)?, word(adrp_at.checked_add(4)?)?)?;
+    Some(Aarch64PltPrefix { slot, next: adrp_at.checked_add(8)? })
+}
+
+/// Is the AArch64 code at `entry`, read through `word`, a stub that loads its own
+/// GOT slot and branches through it? GNU ld and lld write the template
+/// `[bti c] adrp x16, slot; ldr x17, [x16, #slot]; add x16, x16, #slot`, then
+/// `[autia1716 | autib1716] br x17`, or `braa x17, x16` in lld's PAuth ABI
+/// entry. This is the shape only: it compares no immediate, so it does not say
+/// that the `ldr` and `add` offsets agree, and it does not say that an import
+/// owns the slot (`LoadImage::is_elf_import_entry` does). A caller that needs
+/// the first asks here and the second there, and keeps the instruction layout
+/// in this file.
+pub fn aarch64_plt_forwards(entry: u64, word: impl Fn(u64) -> Option<u32>) -> bool {
+    let Some(prefix) = aarch64_plt_prefix(entry, &word) else {
+        return false;
+    };
+    let at = prefix.next;
+    if !word(at).is_some_and(|w| w & 0xff80_03ff == 0x9100_0210) {
+        return false;
+    }
+    let authenticated = matches!(at.checked_add(4).and_then(&word), Some(0xd503_219f | 0xd503_21df));
+    let branch = if authenticated { at.checked_add(8) } else { at.checked_add(4) };
+    matches!(branch.and_then(word), Some(0xd61f_0220 | 0xd71f_0a30))
 }
 
 fn aarch64_slot(adrp_addr: u64, bytes: &[u8]) -> Option<u64> {
     let adrp = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
     let ldr = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?);
+    aarch64_slot_words(adrp_addr, adrp, ldr)
+}
+
+fn aarch64_slot_words(adrp_addr: u64, adrp: u32, ldr: u32) -> Option<u64> {
     // adrp Xd, imm: op=1 (bit31), bits[28:24]=10000; immlo=bits[30:29],
     // immhi=bits[23:5], Rd=bits[4:0].
     let is_adrp = (adrp >> 31) & 1 == 1 && (adrp >> 24) & 0x1f == 0b1_0000;
@@ -1170,6 +1226,50 @@ mod tests {
             bound.sort_unstable();
             assert_eq!(imports.len(), 3, "{image}");
             assert_eq!(bound, if glibc { imports } else { Vec::new() }, "{image}");
+        }
+    }
+
+    /// GNU ld's, GNU ld's BTI and PAC, and lld's PAuth ABI entries are stubs that
+    /// forward through their slot; a function that stops short, reads another
+    /// register, ends in a call or has no `add` is not.
+    #[test]
+    fn aarch64_plt_forwards_is_the_linkers_template() {
+        const BTI: u32 = 0xd503245f;
+        const ADRP: u32 = 0xb0000010; // adrp x16, +0x1000
+        const LDR: u32 = 0xf9415a11; // ldr x17, [x16, #0x2b0]
+        const ADD: u32 = 0x910ac210; // add x16, x16, #0x2b0
+        const AUTIA1716: u32 = 0xd503219f;
+        const NOP: u32 = 0xd503201f;
+        const BR: u32 = 0xd61f0220; // br x17
+        const BRAA: u32 = 0xd71f0a30; // braa x17, x16
+        const BLR: u32 = 0xd63f0220; // blr x17
+        const LDR_X18: u32 = 0xf9415a12; // ldr x18, [x16, #0x2b0]
+        const ADD_X17: u32 = 0x910ac211; // add x17, x16, #0x2b0
+        let forwards = |entry: u64, words: &[u32]| {
+            aarch64_plt_forwards(entry, |at| {
+                let index = usize::try_from(at.checked_sub(0x1000)? / 4).ok()?;
+                words.get(index).copied()
+            })
+        };
+        for (entry, form, words) in [
+            (0x1000, "GNU ld", vec![ADRP, LDR, ADD, BR]),
+            (0x1000, "GNU ld, BTI and PAC", vec![BTI, ADRP, LDR, ADD, AUTIA1716, BR]),
+            (0x1000, "lld, PAuth ABI", vec![ADRP, LDR, ADD, BRAA, NOP, NOP]),
+            (0x1004, "the entry after a header word", vec![NOP, ADRP, LDR, ADD, BR]),
+        ] {
+            assert!(forwards(entry, &words), "{form}");
+        }
+        for (form, words) in [
+            ("no add", vec![ADRP, LDR, BR]),
+            ("a call, not a branch", vec![ADRP, LDR, ADD, BLR]),
+            ("another register loaded", vec![ADRP, LDR_X18, ADD, BR]),
+            ("the add writes x17", vec![ADRP, LDR, ADD_X17, BR]),
+            ("no ldr", vec![ADRP, ADD, BR, NOP]),
+            ("cut off after the add", vec![ADRP, LDR, ADD]),
+            ("cut off after the authentication", vec![ADRP, LDR, ADD, AUTIA1716]),
+            ("not a PLT entry", vec![NOP, NOP, NOP, NOP]),
+        ] {
+            assert!(!forwards(0x1000, &words), "{form}");
         }
     }
 

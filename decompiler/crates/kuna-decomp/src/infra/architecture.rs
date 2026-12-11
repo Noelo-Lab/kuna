@@ -453,6 +453,10 @@ pub struct Architecture {
     /// through as `T **` when the address family reads as an array of
     /// pointers.  See [`kuna_ptrptr`](crate::p5_types::kuna_ptrptr).
     pub ptr_ptr: bool,
+    /// (kuna `framepointee`) Keep a frame object's element type off a pointer
+    /// a compare relates to other storage, and off an address moved below the
+    /// object. See [`kuna_framepointee`](crate::p5_types::kuna_framepointee).
+    pub frame_pointee: bool,
     /// (kuna `calltargettype`) Give an indirect call's target the
     /// function-pointer type the call states (`kuna_calltargettype`).
     pub call_target_type: bool,
@@ -1121,6 +1125,18 @@ pub struct Architecture {
     /// structurer is already forced to emit one).  Port of angr SAILR
     /// `phoenix._last_resort_refinement` + `sailr._order_virtualizable_edges`.
     pub region_edge_order: bool,
+    /// (kuna) Region structurer false-clause if-then arm (Ghidra
+    /// `CollapseStructure::ruleBlockIf` `i == 0`): fold a two-out condition whose
+    /// false successor is a single-in/single-out clause falling through to the true
+    /// successor, via `negateCondition` (edge swap + deferred data-flow flip).
+    /// Option `regionfalseclause`, default-OFF opt-in: OFF ⇒ the ITE schema keeps
+    /// only if/else and the true-edge arm, byte-identical to the base region
+    /// structurer.  ON makes dense families of false-clause diamonds (e.g. a VM
+    /// dispatcher with thousands of them) fold natively instead of being declined
+    /// and virtualized; it can re-associate nested short-circuit/loop shapes that
+    /// the chainassoc/loopcontinue/regionedgeorder passes pin, which is why it
+    /// ships opt-in until those interactions are reconciled.
+    pub region_false_clause: bool,
     /// (kuna) Short-circuit condition folding across a **complex sibling block**
     /// (angr Phoenix's `MultiStatementExpression` relaxation of
     /// `_match_acyclic_short_circuit_conditions`).  Ghidra's `ruleBlockOr` declines
@@ -2637,6 +2653,7 @@ impl Architecture {
             rodata_string: false, // (kuna) option rodatastring; reset_defaults sets the shipped default
             ptrdepthcap: false, // (kuna) option ptrdepthcap; reset_defaults sets the shipped default
             ptr_ptr: false, // (kuna) option ptrptr; reset_defaults sets the shipped default
+            frame_pointee: false, // (kuna) option framepointee; reset_defaults sets the shipped default
             call_target_type: false, // (kuna) option calltargettype; reset_defaults sets the shipped default
             float_globals: true, // (kuna) option floatglobals; reset_defaults sets the shipped default
             kuna_float_scan: None,
@@ -2807,6 +2824,7 @@ impl Architecture {
             loop_cond_hoist: crate::p8_structure::kuna_loopcond::LoopCondHoist::Off, // (kuna) option loopcondhoist; reset_defaults sets the shipped default
             region_loop_refine: false,
             region_edge_order: false,
+            region_false_clause: false,
             outline_spec: String::new(),
             cond_fold: 0,
             cond_fold_chain: crate::p8_structure::kuna_fatalchain::ChainFold::Off,
@@ -3173,6 +3191,7 @@ impl Architecture {
         self.post_increment = true;
         self.region_loop_refine = true; // (kuna) DIV-13 default-on (region structurer multi-exit/irreducible loop-successor refinement; 0/675 ablation)
         self.region_edge_order = false; // (kuna) SAILR P2 default-OFF opt-in (H2 post-dominator + dominance-tiered edge-virtualization ordering; only reorders which goto is chosen when virtualizing, so OFF is byte-identical)
+        self.region_false_clause = false; // (kuna) regionfalseclause default-OFF opt-in (Ghidra ruleBlockIf i==0 false-clause fold; moves nested chain/loop pinning when on)
         self.outline_spec = String::new(); // (kuna) default-OFF opt-in (excise a supplied single-entry region into a synthesized pseudofunction call; destructive, and inert with no region supplied)
         self.cond_stmts = crate::p8_structure::kuna_condstmts::DEFAULT_CAP; // (kuna) condstmts default-on: a folded condition operand prints at most 3 statements before its test (0/675 ablation)
         self.cond_fold_chain = crate::p8_structure::kuna_fatalchain::ChainFold::Auto; // (kuna) condfold default `auto`: a chain of tests into one no-return call folds into one condition, and in an optimized function a chain into any block it alone enters
@@ -3236,6 +3255,7 @@ impl Architecture {
         self.call_target_type = true; // (kuna) option calltargettype default-on; acts only with `ctypes` on, and `option calltargettype off` keeps the upstream `code *` spellings
         self.ptrdepthcap = false; // (kuna) DIV-108: default-OFF in the catalog because it changes INFERRED types and the datatest corpus pins the upstream spellings; ON in the `aggressive` preset, which `auto` selects under 500 KiB, so the cap is the default rendering for every real binary
         self.ptr_ptr = true; // (kuna) option ptrptr default-on: see the phases.toml row
+        self.frame_pointee = true; // (kuna) option framepointee default-on: see the phases.toml row
         self.bool_byte = true; // (kuna) option boolbyte default-on: measured 0/675 datatest assertions moved, stages PARITY OK, decbench type_match improved with none worse, speed within budget; docs/features/boolbyte/record.json carries the evidence
         self.arm_constant_shift = crate::p9_emit::kuna_armconstantshift::ConstShiftMode::Off;
         self.arm_shift_guard = crate::p9_emit::kuna_armshiftguard::ShiftGuardMode::Wide; // (kuna) option armshiftguard default `wide`: only the counts of a lowered double-word shift keep the guard; `needed` adds every count not proven below 32, `always` every guard
@@ -3996,6 +4016,7 @@ impl Architecture {
         ctx.rodata_string = self.rodata_string; // (kuna) rodatastring
         ctx.ptrdepthcap = self.ptrdepthcap; // (kuna) ptrdepthcap
         ctx.ptr_ptr = self.ptr_ptr; // (kuna) ptrptr
+        ctx.frame_pointee = self.frame_pointee; // (kuna) framepointee
         ctx.call_target_type = self.call_target_type && self.ctypes; // (kuna) calltargettype: only C's own spelling needs it
         ctx.call_target_c = ctx.call_target_type && self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) calltargettype
         ctx.call_ret_void_c = self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) callrettype
@@ -4074,6 +4095,7 @@ impl Architecture {
         ctx.loop_cond_hoist = self.loop_cond_hoist; // loopcondhoist
         ctx.region_loop_refine = self.region_loop_refine; // regionlooprefine
         ctx.region_edge_order = self.region_edge_order; // regionedgeorder
+        ctx.region_false_clause = self.region_false_clause; // regionfalseclause
         ctx.outline_spec = self.outline_spec.clone(); // outline
         ctx.remove_cleanup_code = self.remove_cleanup_code; // cleanupcode
         ctx.vararg_save = self.vararg_save; // varargsave

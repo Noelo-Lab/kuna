@@ -144,8 +144,14 @@ fn resolve_split_parts(
 }
 
 fn demangle_funcsym_name(name: Vec<u8>, mode: NameChars) -> Vec<u8> {
+    demangled_symbol_name(name, mode, crate::demangle::demangle_name)
+}
+
+/// `name` as `demangle` spells it, or its raw bytes when it is not a textual or
+/// recognized mangled name, through the `symbolnamechars` byte pass.
+fn demangled_symbol_name(name: Vec<u8>, mode: NameChars, demangle: fn(&str) -> Option<String>) -> Vec<u8> {
     let name = match std::str::from_utf8(&name) {
-        Ok(s) => match crate::demangle::demangle_name(s) {
+        Ok(s) => match demangle(s) {
             Some(d) => d.into_bytes(),
             None => name,
         },
@@ -522,6 +528,9 @@ struct DataSym {
     name: Vec<u8>,
     /// `st_size` (bytes); `0` when the object declares no size.
     size: u64,
+    /// The symbol table's own spelling when `name` is its demangled form, kept
+    /// so a lookup by the mangled name still finds the object.
+    raw: Option<Vec<u8>>,
 }
 
 /// \brief A [`LoadImage`] over a real ELF executable, backed by the [`object`]
@@ -699,20 +708,66 @@ fn collect_data_sym<'a>(
     if size == 0 {
         return;
     }
-    let Some(name) = data_symbol_name(sym, mode) else { return };
+    let Some((name, raw)) = data_symbol_names(sym, mode) else { return };
     if seen.insert(addr) {
-        out.push(DataSym { addr, name, size });
+        out.push(DataSym { addr, name, size, raw });
     }
 }
 
 fn data_symbol_name<'a>(sym: &impl object::ObjectSymbol<'a>, mode: NameChars) -> Option<Vec<u8>> {
+    data_symbol_names(sym, mode).map(|(name, _)| name)
+}
+
+/// A data symbol's name ([`data_names`]), `@VERSION` stripped.
+fn data_symbol_names<'a>(sym: &impl object::ObjectSymbol<'a>, mode: NameChars) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
     let name = crate::loader::elf_plt::strip_version(sym.name_bytes().ok()?);
     if name.is_empty() {
         return None;
     }
-    // Defer identifier folding until all data names can be reserved together.
+    Some(data_names(name, mode))
+}
+
+/// The name a data symbol spelled `raw` is installed under
+/// ([`crate::demangle::demangle_data_name`], then the `symbolnamechars` byte
+/// pass), and `raw` itself when that differs, for lookups. Identifier folding
+/// waits until all data names can be reserved together.
+fn data_names(raw: Vec<u8>, mode: NameChars) -> (Vec<u8>, Option<Vec<u8>>) {
     let data_mode = if mode == NameChars::Ident { NameChars::Safe } else { mode };
-    Some(sanitize_symbol_name_bytes(&name, data_mode).into_owned())
+    let name = demangled_symbol_name(raw.clone(), data_mode, crate::demangle::demangle_data_name);
+    let raw = sanitize_symbol_name_bytes(&raw, data_mode).into_owned();
+    let raw = (name != raw).then_some(raw);
+    (name, raw)
+}
+
+/// `datasyms` with the raw spelling back on each demangled name that objects
+/// of different raw names share (`main::x` for both `_ZZ4mainE1x` and
+/// `_ZZ4mainE1x_0`), or that a function in `functions` has (`f::n`), so
+/// distinct objects keep distinct names.
+fn distinct_data_names(mut datasyms: Vec<DataSym>, functions: &[&[FuncSym]]) -> Vec<DataSym> {
+    let mut spellings: std::collections::HashMap<Vec<u8>, HashSet<Vec<u8>>> = std::collections::HashMap::new();
+    for s in &datasyms {
+        spellings.entry(s.name.clone()).or_default().insert(s.raw.clone().unwrap_or_else(|| s.name.clone()));
+    }
+    let mut function_names: std::collections::HashMap<&[u8], Vec<u64>> = std::collections::HashMap::new();
+    for f in functions.iter().flat_map(|f| f.iter()) {
+        function_names.entry(f.name.as_slice()).or_default().push(f.addr);
+    }
+    for s in &mut datasyms {
+        let function = function_names.get(s.name.as_slice()).is_some_and(|at| at.iter().any(|&a| a != s.addr));
+        if function || spellings.get(&s.name).is_some_and(|raw| raw.len() > 1) {
+            if let Some(raw) = s.raw.take() {
+                s.name = raw;
+            }
+        }
+    }
+    datasyms
+}
+
+/// The name of the pointer word that holds the address of data named `name`:
+/// `ptr_` before its last `::` component (`ns::ptr_counter`).
+fn pointer_slot_name(name: &[u8]) -> Vec<u8> {
+    let at = name.windows(2).rposition(|w| w == b"::").map_or(0, |at| at + 2);
+    [&name[..at], b"ptr_".as_slice(), &name[at..]].concat()
 }
 
 /// (kuna `dynrelocs`) Store `value` into the `width`-byte slot at `vma`, in the
@@ -1141,16 +1196,11 @@ impl ObjectLoadImage {
 
         // A Mach-O `nlist` records no size; `data_symbols` guesses one from
         // the next symbol of its section, capped at 8 bytes. Demangled as the
-        // function stream's names are.
+        // ELF data names are ([`data_names`]).
         for (addr, name, size) in crate::loader::macho_stubs::data_symbols(&file) {
-            let name = match std::str::from_utf8(&name).ok().and_then(crate::demangle::demangle_name) {
-                Some(demangled) => demangled.into_bytes(),
-                None => name,
-            };
-            let data_mode = if namechars == NameChars::Ident { NameChars::Safe } else { namechars };
-            let name = sanitize_symbol_name_bytes(&name, data_mode).into_owned();
+            let (name, raw) = data_names(name, namechars);
             if !name.is_empty() && seen_data.insert(addr) {
-                datasyms.push(DataSym { addr, name, size });
+                datasyms.push(DataSym { addr, name, size, raw });
             }
         }
 
@@ -1333,12 +1383,12 @@ impl ObjectLoadImage {
             segment_info,
             executable_segments,
             inaccessible_segments,
+            datasyms: distinct_data_names(datasyms, &[&funcsyms, &funcsym_aliases]),
             funcsyms,
             funcsym_aliases,
             func_split_parts,
             reloc_sections: Vec::new(),
             reloc_symbols: Vec::new(),
-            datasyms,
             data_exports: crate::loader::pe_iat::data_exports(&file)
                 .into_iter()
                 .chain(crate::loader::macho_stubs::data_exports(&file))
@@ -1513,10 +1563,11 @@ impl ObjectLoadImage {
             let size = if file.is_64() { 8 } else { 4 };
             for (idx, addr) in layout.data_slots {
                 let Ok(sym) = file.symbol_by_index(idx) else { continue };
-                let Some(symbol) = data_symbol_name(&sym, namechars) else { continue };
-                let name = [b"ptr_".as_slice(), &symbol].concat();
+                let Some((symbol, raw)) = data_symbol_names(&sym, namechars) else { continue };
+                let name = pointer_slot_name(&symbol);
+                let raw = raw.map(|raw| pointer_slot_name(&raw));
                 if names.insert(name.clone()) {
-                    datasyms.push(DataSym { addr, name, size });
+                    datasyms.push(DataSym { addr, name, size, raw });
                 }
             }
         }
@@ -1542,12 +1593,12 @@ impl ObjectLoadImage {
             segment_info: Vec::new(),
             executable_segments: Vec::new(),
             inaccessible_segments: Vec::new(),
+            datasyms: distinct_data_names(datasyms, &[&funcsyms, &funcsym_aliases]),
             funcsyms,
             funcsym_aliases,
             func_split_parts: Vec::new(),
             reloc_sections,
             reloc_symbols,
-            datasyms,
             data_exports: Vec::new(),
             data_objects,
             flash_objects: Vec::new(),
@@ -1795,6 +1846,19 @@ impl ObjectLoadImage {
         self.datasyms
             .iter()
             .map(|s| (s.addr, String::from_utf8_lossy(&s.name).into_owned(), s.size))
+            .collect()
+    }
+
+    /// The symbol table's own spelling of each [`Self::data_symbols`] entry whose
+    /// name is demangled, as `(vma, name, raw name)`: `_ZN2ns7counterE` for
+    /// `ns::counter`.
+    pub fn data_symbol_raw_names(&self) -> Vec<(u64, String, String)> {
+        self.datasyms
+            .iter()
+            .filter_map(|s| {
+                let raw = String::from_utf8_lossy(s.raw.as_ref()?).into_owned();
+                Some((s.addr, String::from_utf8_lossy(&s.name).into_owned(), raw))
+            })
             .collect()
     }
 
@@ -3489,6 +3553,41 @@ mod tests {
                     .map(|(addr, name, size)| (addr + 0x2000, name, size)).collect::<Vec<_>>());
             }
         }
+    }
+
+    /// C++ and Rust data names are demangled; the symbol-table spelling stays a
+    /// lookup name, and objects that reduce to one name keep their own.
+    #[test]
+    fn data_symbol_names_are_demangled() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures/data-symbol-names");
+        let image = ObjectLoadImage::open(dir.join("names-cxx").to_str().unwrap()).unwrap();
+        let names: std::collections::HashMap<String, u64> =
+            image.data_symbols().into_iter().map(|(addr, name, _)| (name, addr)).collect();
+        let raw: std::collections::HashMap<String, u64> =
+            image.data_symbol_raw_names().into_iter().map(|(addr, _, raw)| (raw, addr)).collect();
+        for (name, mangled) in [
+            ("ns::counter", "_ZN2ns7counterE"),
+            ("ns::Foo::sval", "_ZN2ns3Foo4svalE"),
+            ("anonymous_namespace::hidden", "_ZN12_GLOBAL__N_16hiddenE"),
+            ("get_static::guarded", "_ZZ10get_staticiE7guarded"),
+            ("get_static::guarded_guard_variable", "_ZGVZ10get_staticiE7guarded"),
+        ] {
+            assert!(names.contains_key(name), "{name}: {names:?}");
+            assert_eq!(names.get(name), raw.get(mangled), "{name}");
+        }
+        assert!(names.contains_key("_ZZ4pickiE1n") && names.contains_key("_ZZ4pickiE1n_0"), "{names:?}");
+        assert!(!names.contains_key("pick::n"));
+        assert!(names.contains_key("completed.0") && !raw.values().any(|addr| names.get("completed.0") == Some(addr)));
+        for object in ["names-legacy.o", "names-v0.o"] {
+            let image = ObjectLoadImage::open(dir.join(object).to_str().unwrap()).unwrap();
+            let mut names: Vec<_> = image.data_symbols().into_iter().map(|(_, name, _)| name).collect();
+            names.sort_unstable();
+            assert_eq!(names, ["names::TABLE", "names::startup::allocator::ALLOCATOR"], "{object}");
+            assert_eq!(image.data_symbol_raw_names().len(), 2, "{object}");
+        }
+        assert_eq!(pointer_slot_name(b"ns::counter"), b"ns::ptr_counter");
+        assert_eq!(pointer_slot_name(b"counter"), b"ptr_counter");
     }
 
     #[test]

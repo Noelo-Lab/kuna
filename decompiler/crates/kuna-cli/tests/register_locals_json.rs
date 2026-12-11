@@ -104,3 +104,17 @@ fn a_declaration_the_c_places_on_the_stack_is_not_a_register_row() {
     assert!(rows(f, "register").is_empty(), "{f}");
     assert!(rows(f, "stack").iter().any(|v| v["stack_offset"] == -0x38), "{f}");
 }
+
+#[test]
+fn a_local_in_the_slot_at_the_entry_stack_pointer_is_a_register_row() {
+    // `_start` pops argc from the slot the stack pointer addresses on entry,
+    // which no frame row covers.
+    let doc = run_on("aliasoverlap_x86_64", "_start", "1");
+    let f = function(&doc, "_start");
+    let code = f["code"].as_str().expect("code");
+    assert!(code.contains("unsigned long v2; // rsi | stack + 0x0"), "{code}");
+    let registers = rows(f, "register");
+    assert_eq!(registers.len(), 1, "{f}");
+    assert_eq!(registers[0]["name"], "v2", "{f}");
+    assert_eq!(registers[0]["type"], "unsigned long", "{f}");
+}

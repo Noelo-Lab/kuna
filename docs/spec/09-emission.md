@@ -4746,16 +4746,36 @@ in place of `(void)`, in its prototype and its definition line alike, or in
 neither (`kuna_unitcalls.rs (unknown_stub_params)`). A jump stub
 (`project.rs (is_jump_stub)`) is one indirect jump, perhaps after `endbr64` or
 `endbr32`: an x86 PLT stub, a CET `.plt.sec` stub (GNU ld's `bnd jmp` decodes as
-one jump), or a PE or Mach-O import thunk. A stub kuna recovered parameters for
-keeps them, and so does one whose input list is locked, as a library
-declaration's `void abort(void)` is: its callers pass what it says. A direct
-`jmp` to a decompiled function is not a stub, and an AArch64 PLT or Mach-O stub
-(`adrp; ldr; br`) or an ARM PLT stub (`add; add; ldr pc`) is several
-instructions. gcc before 13 at `-std=c2x` has no spelling for such a
-definition: it rejects `f(...)` and reads the definition `f()` as taking
-nothing, so there a call with arguments that follows the stub's definition
-still fails. Function bodies, every other prototype and the output
-of `kuna decompile` and `decompile-all` are unchanged.
+one jump), or a PE or Mach-O import thunk. On an AArch64 image it is also a PLT
+entry the loader named for an import (`ObjectLoadImage::is_elf_import_entry`)
+that has the shape GNU ld and lld write (`project.rs (is_aarch64_plt_entry)`):
+`adrp x16; ldr x17, [x16, #off]; add x16, x16, #off; br x17`, after a `bti c`
+in a BTI entry, with `autia1716` or `autib1716` before the branch in a PAC
+entry, or `braa x17, x16` as the branch in lld's PAuth ABI entry. The
+shape is the loader crate's
+(`elf_plt.rs (aarch64_plt_forwards)`, which starts from the same
+`bti c; adrp; ldr` rule that names the entry), and the export only asks it,
+so the linker's instruction layout stays in one crate. It matches by encoding
+and compares no immediate, so it proves the shape and does not prove the
+`ldr` and `add` offsets agree. The shape alone is not enough: a function with
+the same four instructions that the loader did not name for an import keeps
+`(void)`. A call that passes such an
+import its arguments compiles. A stub kuna recovered parameters for keeps
+them, and so does one whose input list is locked, as a library declaration's
+`void abort(void)` is: its callers pass what it says. A direct `jmp` to a
+decompiled function is not a stub, and neither is a Mach-O arm64 stub
+(`adrp; ldr x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`). gcc before
+13 at `-std=c2x` has no spelling for such a definition: it rejects `f(...)` and
+reads the definition `f()` as taking nothing, so there a call with arguments
+that follows the stub's definition still fails. The open parameter list is
+written only in C project exports. Function bodies and every other prototype
+do not change with it, and neither does the output of `kuna decompile` and
+`decompile-all`, with one exception that sits in the loader, not the export:
+the loader names a BTI PLT entry at its opening `bti c`, where callers branch,
+and not at the `adrp` after it (`elf_plt.rs (decode_aarch64)`). Every command
+that loads an ELF sees that name and address, so `kuna decompile` and
+`decompile-all` of an AArch64 BTI binary name the import at the `bti c` and no
+longer decompile an empty function holding only `bti c` where a call lands.
 
 **The prototype — one token stream, two documents.** The prototype segment of
 §9.2's document walk was extracted verbatim into `printc.rs
@@ -4780,12 +4800,50 @@ uint4;`, …; 8-byte integers always spell `long long` so the text is
 data-model independent; `bool` is covered by `#include <stdbool.h>`;
 `char`/`void` are real C and emit nothing), a guarded `#define NULL ((void
 *)0)` for the null pointers the bodies print (not `<stddef.h>`, whose
-`max_align_t` would clash with a recovered record of that name), then the fixed Ghidra/kuna
+`max_align_t` would clash with a recovered record of that name and whose
+`size_t` and `offsetof` a recovered function may be named), then the fixed Ghidra/kuna
 `undefined` family — `undefined`, `undefined1..8` (3/5/6/7 mapped to the next
 larger unsigned integer, each carrying a sizeof-divergence note),
 `undefined16` as a one-byte-aligned `unsigned __int128` where the compiler has
 the type (and is not clang on Windows) and a byte-array struct where it does
-not, and `undefined32` as a byte-array struct. The non-printer half of
+not, and `undefined32` as a byte-array struct. Any other width a project
+names (a 9-byte global's `undefined9`) is defined by the header right after
+the prelude as a byte-array struct of that width
+(`decompiler/crates/kuna-console/src/kuna_undefinedwidths.rs (typedefs)`). The
+scan reads tokens, not C, so it yields evidence, not a resolved type: a word
+`undefinedN` is a candidate when it stands where a type could go (it starts the
+text or follows `;`, `{`, `}`, `(`, `,` or a qualifier such as `extern`, past any
+`__attribute__((...))` group), and not when `(` follows it, a member access
+precedes it, `=` or `}` follows it, or a declarator position holds it
+(`int undefined9;`, `char *undefined9`). Comments and literals are not read
+(each becomes one space and the newlines it held), and a non-ASCII character is
+an identifier character. Each candidate width also carries a flag: some use is
+one C's grammar gives only to a type. In prototypes, call declarations, the
+type block and the globals, a declarator after the word is that; in a body, only
+a qualifier before it, an identifier right after it, or stars closed by `)` or
+`,` (`(undefined9 *)p`) is, so `consume(undefined9)` and `consume(undefined9 *
+scale)` stay candidates. Each function's own text is scanned once, by the
+observer (`GlobalAliasNames::observe`, which a streamed export fills before it
+releases a body); the header scans only the type block and globals it composes
+and any record the observer never saw. A width gets
+no typedef where a typedef in the prelude or the type block declares that name
+(read from the declarations, statement by statement, so a record member named
+`undefined9` does not count, a multi-line enum typedef does, and
+`typedef unsigned char undefined9[9];` does), where it is only a candidate (the
+flag is clear) and the header emits a function or object of that name: a
+prototype that is kept, a call target declared once (several signatures for a
+name emit only a comment, which declares nothing), or an `extern` line or string
+view `#define` of a global (a comment beside the line is not read; an omitted
+global declares nothing), where an enumerator of the type block has that name,
+where it has a leading zero, or where it is wider than an `int4`, the widest size
+a datatype holds. A width typedef is a type name like any other: a function of
+that spelling gets the treatment `stat`'s does, its prototype omitted and
+reported. A width the flag proves a type, whose name an emitted global object
+also has, fails the export with a stated reason: the global's uses are already
+written into the bodies (a streamed export has released them), so the header
+cannot rename it, and a typedef beside it would not compile.
+The
+non-printer half of
 the export (section enumeration, one-instruction disassembly, raw image
 bytes, named data symbols for the `.asm`/`README.md` artifacts) lives on the
 console engine, `decompiler/crates/kuna-console/src/engine.rs
@@ -5245,7 +5303,15 @@ when synthetic address naming is disabled. Whole symbol types describe the
 object declaration, rather than the scalar type of a partial access. A volatile
 read or write through an annotation also records the symbol at its storage
 base, so an imported MMIO register that the body names gets its declared
-volatile type in the project header.
+volatile type in the project header. A symbol in a namespace is not recorded:
+its printed spelling is not a C declarator, and its leaf may be another
+object's name. A project export (`decompile-project`, its `--jobs` workers and
+`--stream`, and the browser's project) first moves each loader data symbol
+installed under a namespaced demangled name back to the global scope under its
+symbol-table spelling (`decompiler/crates/kuna-console/src/engine.rs
+(ConsoleProgram::use_linkage_data_names)`), so the `.c` reads
+`_ZN2ns7counterE` and the header declares it, the one name C can link
+against. `decompile` and `decompile-all` print `ns::counter`.
 
 For SVD fields, `kuna_mmiomask` names a C `INT_AND` constant only when the
 other operand traces through copies or same-width casts to a volatile read
@@ -5615,10 +5681,17 @@ output retain their existing names. The original display is restored after
 rendering. Namespaced and nonidentifier spellings are not guessed. A separate
 optional emitted C name travels through worker records and survives stream
 compaction, so the header checks every successful prototype record, including
-streamed bodies whose text was released. Multiple entries claiming one C name
-(duplicate static functions from separate translation units, or a PLT stub
-beside the definition it reaches), or a function conflicting with a data or
-typedef declaration, are listed in address-only header comments. They are not
+streamed bodies whose text was released. A PLT stub the image's own
+relocations bind to a function it defines under the same name (`pltlocal`)
+carries the definition's name, so its definition and prototype take
+`<name>_plt` instead: `<name>_plt_<k>` for the k-th later stub of the same
+definition in address order, and `_x<n>` appended for the first free `n` when a
+global symbol, a type or an enumerator already holds that spelling. A definition printed under another name (an alias) is no clash,
+and its stub keeps the name its callers print. Calls through the
+stub keep the definition's name, so the unit defines the export once. Other
+entries claiming one C name (duplicate static functions from separate
+translation units), or a function conflicting with a data or typedef
+declaration, are listed in address-only header comments. They are not
 fatal: the export still writes every artifact and keeps its exit status, and a
 typedef collision keeps the commented-out prototype so the header itself still
 parses. Source selection names and alias metadata retain their existing meaning.

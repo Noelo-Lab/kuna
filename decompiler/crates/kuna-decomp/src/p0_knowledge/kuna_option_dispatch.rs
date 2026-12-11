@@ -545,6 +545,10 @@ kuna_options! { self, p1;
         region_edge_order,
         "Region structurer H2 post-dominator + dominance-tiered edge-virtualization ordering"
     ),
+    "regionfalseclause" => on_off!(
+        region_false_clause,
+        "Region structurer false-clause if-then arm (Ghidra ruleBlockIf i==0, negateCondition)"
+    ),
     "outline" => {
         let (val, msg) =
             crate::p8_structure::kuna_outline::OptionOutline.apply(p1)?;
@@ -735,6 +739,7 @@ kuna_options! { self, p1;
     },
     "ptrdepthcap" => on_off!(ptrdepthcap, "inferred pointer-nesting cap"),
     "ptrptr" => on_off!(ptr_ptr, "pointer-to-pointer typing through loads and stores"),
+    "framepointee" => on_off!(frame_pointee, "frame object element types kept off other storage"),
     "calltargettype" => on_off!(call_target_type, "indirect-call target types"),
     "floatglobals" => on_off!(float_globals, "float typing of globals moved only through float registers"),
     "boolbyte" => on_off!(bool_byte, "truth-valued byte typing"),
