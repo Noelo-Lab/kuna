@@ -2162,6 +2162,71 @@ rule but has no entry proof (including one whose guard stays); it is wrong
 when the source was a do-while whose first test can fail. The plan applies to
 the C do-while form only.
 
+### testsink — a latch the exit test was scheduled in front of
+
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_testsink.rs
+(ActionTestSink)`, `option testsink`. An optimizing compiler often schedules a
+bottom-tested loop's exit test before the latch's own work: the block `T` that
+ends in the test branches out of the loop to `E` or into a latch block `L` that
+only computes the next iteration's values (a reload of a global a call may have
+changed, a step) and jumps back to the header `H`. Register allocation does the
+same when it computes a variable's next value early and copies it into place on
+the back edge: copy propagation empties `L`, but upstream's immediate-COPY rule
+keeps the block until merging, and the merge puts the COPY back in it. Either
+way the structurer sees no bottom test and prints
+`while( true ) { B; if (C) break; S; }`, so `looptest` never sees the loop.
+
+The action runs after variable merging, right before `ActionLateDoNothing`, when
+the latch's statements (its own ops and the merge's COPYs) are final, and moves
+every op of `L` but a trailing `BRANCH` to the end of `T`, ahead of the
+`CBRANCH`. `L` is then empty; it is marked delayed-do-nothing, the late
+do-nothing pass removes it, the header MULTIEQUAL's input from `L` becomes the
+one from `T`, and `ActionBlockStructure` finds the bottom test:
+`do { B; S; } while (!C);`, which `looptest` may then print top-tested.
+
+*Pattern:* `L` has one in edge, from `T`, and one out edge, a reducible back edge
+to `H`; `T` ends in a `CBRANCH` whose other target `E` is none of `L`, `H`, `T`.
+A loop whose header also leaves it (`H` != `T` with an out edge outside the
+natural loop of `L`) is left alone: it prints `while (c) { ...; if (C) break;
+S; }` with the latch statements as the source's. So is a loop whose test block
+is its header and prints nothing but the test (`T` == `H`): that is
+`while (c) { S }`, whose whole body is the latch. Unoptimized functions
+(`p3_dataflow/kuna_unoptimized.rs`) are left alone too.
+
+*Exactness.* The printed program reads each HighVariable as a variable, so the
+move is checked on HighVariables:
+- each moved op writes a variable held in a register or temporary (register
+  or unique space; not address-tied, persistent or volatile) and has no other
+  effect, and cannot
+  fault: no load, store, call, user op, `MULTIEQUAL`/`INDIRECT`, or division
+  by anything but a nonzero constant; an input in memory must be a global
+  inside an allocated section of the load image (so a memory-mapped register
+  is never read an extra time);
+- on the loop path every statement keeps its order, and evaluating the test
+  writes nothing, so the moved ops read the values they read before;
+- no variable a moved op writes is read on the exit path before it is written
+  again: the reads of its member varnodes, followed through the expressions
+  printed inline to where they print, are searched forward from `E` block by
+  block (a read before or at a write in a block, since an op such as an
+  INDIRECT or `x = x + 1` reads before it writes, or a MULTIEQUAL input on an
+  edge out of a block not yet written, refuses), and a MULTIEQUAL in `E`
+  reading it on the edge from `T` refuses. A search that gets back to `T` or
+  `L` refuses too: `E` is then still inside a loop through `T` (the bottom test
+  of an inner loop whose other edge is that loop's back edge), so the moved ops
+  would run again on that path and read what they wrote. Only a temporary that
+  the moved ops alone write and read is exempt;
+- the test's expression tree reads none of those variables, except through a
+  subtree whose root is the input of a moved `COPY` that no later moved op
+  overwrites: the test then reads the `COPY`'s output, which holds the same
+  value (`if (n <= (int)(i + 1)) break; i += 1;` becomes `i += 1; } while
+  ((int)i < n)`). Every inline expression between the `CBRANCH` and that root
+  must have one reader, so no other statement sees the change;
+- a test that calls or stores keeps its latch when a moved op, or an expression
+  it prints inline, reads memory.
+
+A latch that loads the next element (software pipelining: `if (!p) break; v =
+p->val;`) is refused by the load rule: the load may fault on the exit path.
+
 ### returndup — the whole-block duplicator (angr `ReturnDuplicatorHigh`)
 
 `decompiler/crates/kuna-decomp/src/p8_structure/kuna_returndup.rs

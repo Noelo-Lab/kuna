@@ -2463,7 +2463,7 @@ mod tests {
         // and kuna-switchcount / a `cmp $4; jae` jump table is read as four cases
         // and kuna-regionite-falseclause / a false-edge if-then prints one guard with option regionfalseclause off and on
         // and kuna-gscookie / the x86 /GS cookie check takes only the cookie
-        assert_eq!(count, 1093, "corpus file count drifted");
+        assert_eq!(count, 1094, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

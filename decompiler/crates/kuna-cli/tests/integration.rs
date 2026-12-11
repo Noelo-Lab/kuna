@@ -384,6 +384,8 @@ mod rangetest_round_trip;
 mod chainassoc_round_trip;
 #[path = "loopexitcond_round_trip.rs"]
 mod loopexitcond_round_trip;
+#[path = "testsink_round_trip.rs"]
+mod testsink_round_trip;
 
 #[path = "dropjump_round_trip.rs"]
 mod dropjump_round_trip;
