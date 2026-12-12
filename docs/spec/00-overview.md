@@ -4445,6 +4445,24 @@ a partial clone beside it. The root label is set where the variant is selected
 point: it changes nothing the engine emits, and with the variable unset it costs
 one cached read per `apply`.
 
+A rule pool also answers to a per-thread rule cap
+(`decompiler/crates/kuna-decomp/src/infra/kuna_rulecap.rs`), for a differential
+checker that looks for the rule application after which a decompile computes
+something other than the binary. Armed, every rule application is counted by
+rule name, in order, with the address of the op it rewrote. One named rule can
+be limited to its first `n` applications (`ActionPool::process_op` skips it
+after that), while every other rule and every action runs as usual, so the
+decompile still completes. Unarmed, the default and the only state the `kuna`
+binary uses, the pool reads one thread-local flag per rule attempt and nothing
+else changes.
+
+The same checker starts the machine with the stack pointer the IR assumes.
+`Funcdata::assumed_entry_push` reads it back from
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_framealign.rs`: on x86, 8
+(x86-64) or 4 (i386 gcc) below a multiple of 16 in a function a call enters
+whose frame is not realigned, and 0 elsewhere, where every reading the IR makes
+holds at a multiple of 256. It only reports; nothing in the engine calls it.
+
 ## 0.7 Feedback edges
 
 The pipeline is a fixpoint machine wearing a pipeline's clothes. Beyond the
