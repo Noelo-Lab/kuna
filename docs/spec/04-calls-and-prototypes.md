@@ -1766,7 +1766,10 @@ that machinery.
   address is a 4-byte word anywhere in a data section or an aligned word of a code
   section, or a Data reference in code; it is exported or the entry point; another
   function branches to it; a call to it comes from no known function; or it is an
-  interior chunk inside another function's extent. After the pass
+  interior chunk inside another function's extent. A `--raw-image` dump has no
+  sections, so there a word at any offset of the loaded bytes counts, an
+  `--entry` address is the entry point, and the vendor strings alone mark a
+  Borland image (`custom_reg_callers.rs (headerless_address_taken)`). After the pass
   (`custom_reg_callers.rs (decide)`) only the callees whose own reads include a
   custom register are examined. A callee is left alone when it also reads ECX or
   EDX on entry, by its own post-heritage reads, the opening-line decode or its
@@ -3285,9 +3288,14 @@ classified:
   when the call's callee stated nothing (no `protoorder` statement, an unlocked
   and non-variadic prototype) and the same entry walk shows the callee reading
   the register's low byte before writing it, for a value that reaches something
-  other than a store of the register itself. The trial is then the callee's
-  argument whatever the caller's data flow says, so it skips the realism and
-  only-use scoring: gcc -O2 `main` loads `-7.5f` with `movss` and calls
+  other than a store of the register itself. A `protoorder` statement counts
+  only where the image states its float convention (x86 and AArch64 always, an
+  ELF by its attributes): a raw ARM image states none, so `armfloatargs` cannot
+  pass a stated callee's `s` or `d` registers there and the body answers as for
+  a callee that stated nothing. Crazyflie's `kalmanCorePredict` kept the
+  argument of `sqrtf` on a raw dump only while the run stated no callee. An
+  active trial is the callee's argument whatever the caller's data flow says,
+  so it skips the realism and only-use scoring: gcc -O2 `main` loads `-7.5f` with `movss` and calls
   `set_gi_bits`, which stores `xmm0`, and printed `set_gi_bits()`; a caller that
   forwards its own `d0` (`double a3(double x) { if (x > 1.0) return half(x);
   ... }`) scored that input as no argument and printed `half()`. Where the model
@@ -7981,8 +7989,9 @@ call's result* below), not its inputs or types, so the call site recovers its
 arguments exactly as before. A raw Thumb image skips these callees: there a
 caller that reads the return register decides whether a wrapper returns
 (`with_caller_return_types`), which bounds each callee by its declared extent
-and declines one whose directives cannot be replayed alone, and `decompile-all`
-of a raw image has no callee-first order to state one either. A callee recovered `void`, one that returns a value
+and declines one whose directives cannot be replayed alone. A whole
+`decompile-all` of a raw image takes the callee-first order instead, where each
+callee's `protoorder` statement carries its output. A callee recovered `void`, one that returns a value
 on some paths only and one that ends in a call that does not return state no
 output, and the function stays `void`. So does an x86 function whose call is
 followed by gcc's `-O0` end of a `void` function (`void_call_end`: `call f;

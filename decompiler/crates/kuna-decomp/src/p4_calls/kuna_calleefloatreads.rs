@@ -28,8 +28,9 @@
 //! A variadic callee's register-save prologue reads every float argument
 //! register, so a callee that reads the model's last one, or that tests the
 //! SysV vector-register count in `al` first ([`tests_vector_count`]), is left
-//! alone. So are a callee's `protoorder` statement, a locked or variadic
-//! prototype, an import, and a body the decode could not finish.
+//! alone. So are a locked or variadic prototype, an import, a body the decode
+//! could not finish, and a callee's `protoorder` statement where the statement
+//! is what passes its float arguments ([`statement_passes_floats`]).
 
 use kuna_base::address::Address;
 use kuna_base::types::int4;
@@ -58,7 +59,7 @@ pub fn read_width(data: &Funcdata, call: &FuncCallSpecs, addr: &Address, size: i
         return None;
     }
     let entry = call.get_entry_address();
-    if entry.is_invalid() || data.kuna_protoorder_types(entry).is_some() {
+    if entry.is_invalid() || (data.kuna_protoorder_types(entry).is_some() && statement_passes_floats(data)) {
         return None;
     }
     let probe = data.kuna_callee_entry_dead(entry)?;
@@ -78,6 +79,18 @@ pub fn read_width(data: &Funcdata, call: &FuncCallSpecs, addr: &Address, size: i
         probe.reads_low_byte(&last, e.get_size(), true, false)
     });
     (!saves_all && !tests_vector_count(probe, call)).then_some(width)
+}
+
+/// Does a callee's `protoorder` statement answer for its float arguments? Only
+/// where the image states its float convention
+/// ([`crate::kuna_typedcallabi::image_evidence`]): x86 and AArch64 always, an
+/// ELF by its attributes. A raw ARM image states none, so `armfloatargs` is
+/// inert and nothing reads a stated callee's `s` or `d` registers; its body
+/// answers for them as for a callee that stated nothing. Crazyflie's
+/// `sqrtf(x)` kept its argument on a raw dump only while the run stated no
+/// callee.
+fn statement_passes_floats(data: &Funcdata) -> bool {
+    data.get_arch().float_arg_registers.is_some()
 }
 
 /// Does the callee only store the model float slot after `[addr, addr+size)`

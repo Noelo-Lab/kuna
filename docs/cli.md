@@ -2054,10 +2054,11 @@ callee's own recovery over-counted; it is opt-in for that reason.
 It is a whole-binary surface only: `kuna decompile` forks one `decomp_dbg` per
 function and cannot see what another function's decompile stated, so the two
 surfaces may disagree about a call's argument types. A run narrowed by
-`--functions`, `--addr` or a triage filter, one that selects a single function,
-or a `--raw-image` run (which has no call graph), decompiles in address order and
-builds no call graph, unless the option is given by name; then it orders the selection and says on stderr that a callee
-outside it states nothing. An explicit `--option protoorder` is refused alongside
+`--functions`, `--addr` or a triage filter, or one that selects a single function,
+decompiles in address order and builds no call graph, unless the option is given by
+name; then it orders the selection and says on stderr that a callee outside it states
+nothing. A whole `--raw-image` run is ordered like an object file: its call graph is
+walked over the bytes loaded at `--base`. An explicit `--option protoorder` is refused alongside
 `--jobs N` (a statement is per-load state that does not cross a worker process);
 a `--jobs` run that does not ask for it states nothing and says so on stderr, so
 its output can differ from the serial run's (see the `--jobs` contract below).
