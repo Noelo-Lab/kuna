@@ -1394,7 +1394,31 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   in `halt_missing()`, so the jump is a tail call and keeps the arguments the
   caller sets, `ext(a0 + 1); // tail-call`;
 - the destination is a function a callee-first `decompile-all` decompiled
-  earlier and filed (`kuna_gottailcall.rs (callable)`).
+  earlier and filed (`kuna_gottailcall.rs (callable)`);
+- the function is a PLT stub that `pltlocal` binds to the destination
+  (`kuna_gottailcall.rs (callable)`, `kuna_pltlocal.rs (target_of)`): an image
+  linked `-z now` has the loader fill the stub's read-only slot with the
+  destination, so the table has that one entry, and following it would print
+  the destination's whole body at the stub's own address. The stub is a tail
+  call to the destination, `export_it(a0); // tail-call`, as it already was
+  where the destination stated a prototype. The binding is evidence of the
+  destination and nothing more: the call is not filed as one that loses
+  nothing. `record` runs the argument and return check on it, and
+  `kuna_gottailcall.rs (note_unproven)` warns,
+  `gottailcall: arguments of this tail call are unknown`, at a call that
+  nothing accounts for. A destination with a declared prototype (an
+  `--assert prototype`, a library signature, DWARF or a demangled name) is
+  accounted for by that prototype when it is a fixed list. One with none is
+  accounted for by its `protoorder` statement, with `passthrough` on. Either
+  fails on a parameter the call lacks (a stack argument is never forwarded)
+  or a return the stub does not hand back, and a variadic declared prototype
+  or a missing statement accounts for nothing. An `--assert prototype` on the
+  export's address alone leaves the stub recovered as returning nothing, so
+  the stub does not hand the return back and keeps the warning. `protoorder` never states a
+  recovery that takes and returns nothing, so the stub of an undeclared export
+  recovered as `void f(void)` keeps the warning. The C then names the destination and
+  prints the arguments it recovered, none when none were, and never the
+  destination's body.
 
 After each function of a callee-first run, `kuna_gottailcall.rs (record)`
 files it when a call to it loses nothing a copied-in body would show. A

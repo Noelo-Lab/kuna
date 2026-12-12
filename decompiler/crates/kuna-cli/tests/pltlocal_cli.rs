@@ -51,6 +51,117 @@ fn an_x86_64_gcc_library_passes_its_own_export_the_argument() {
     assert!(reader.contains("  bump(a0);\n"), "{reader}");
 }
 
+/// The name a function's C declares: the identifier before the first `(` of its first line.
+fn declared_name(text: &str) -> &str {
+    let head = text.lines().next().expect("a declaration line");
+    let head = head.split('(').next().expect("a parameter list");
+    head.rsplit([' ', '*']).next().expect("a name")
+}
+
+/// The stub of `lib` at `stub` is a tail call to its export at `export`, which keeps its body.
+/// The stub's C declares a name of its own, so its call to the export does not read as a call
+/// to itself; its `// Function:` header keeps the loader's name.
+fn assert_stub_is_a_tail_call(lib: &str, stub: &str, export: &str) {
+    let out = decompile_all(lib, &[]);
+    let export = function(&out, "export_it", export);
+    assert!(export.contains("printf(\"exported %d\\n\""), "{lib}: {export}");
+    let stub = function(&out, "export_it", stub);
+    assert!(!stub.contains("printf"), "{lib}: {stub}");
+    assert!(stub.contains("\n  return export_it(a0); // tail-call\n"), "{lib}: {stub}");
+    assert_eq!(declared_name(export), "export_it", "{lib}: {export}");
+    assert_eq!(declared_name(stub), "export_it_plt", "{lib}: {stub}");
+}
+
+#[test]
+fn a_plt_stub_bound_at_load_is_a_tail_call_to_its_export_not_a_copy_of_its_body() {
+    assert_stub_is_a_tail_call("pltstub_bindnow_x86_64.so", "0x1430", "0x13d0");
+}
+
+#[test]
+fn a_cet_plt_sec_stub_bound_at_load_is_a_tail_call_to_its_export() {
+    assert_stub_is_a_tail_call("pltstub_ibt_x86_64.so", "0x1550", "0x14b0");
+}
+
+#[test]
+fn an_aarch64_plt_stub_bound_at_load_is_a_tail_call_to_its_export() {
+    assert_stub_is_a_tail_call("pltstub_bindnow_aarch64.so", "0x10490", "0x1041c");
+}
+
+#[test]
+fn a_caller_that_tail_calls_a_bound_stub_keeps_its_tail_call() {
+    let out = decompile_all("pltstub_ibt_x86_64.so", &[]);
+    let tail = function(&out, "tail_it", "0x1500");
+    assert!(tail.contains("\n  return export_it(a0 + 5); // tail-call\n"), "{tail}");
+}
+
+#[test]
+fn a_lazily_bound_plt_stub_stays_a_jump_through_its_slot() {
+    let out = decompile_all("pltstub_lazy_x86_64.so", &[]);
+    let stub = function(&out, "export_it", "0x14c0");
+    assert!(stub.contains("(*dat_35e8)(); // jump-as-call") && !stub.contains("printf"), "{stub}");
+}
+
+/// The stub's call to `export`, whose arguments nothing proves: its line names the export, says
+/// the arguments are unknown, and the text holds neither the export's body nor `unproven`.
+fn assert_stub_says_arguments_are_unknown(stub: &str, export: &str, unproven: &[&str]) {
+    let call = stub
+        .lines()
+        .find(|line| line.contains(&format!("{export}(")) && line.contains("tail-call"))
+        .unwrap_or_else(|| panic!("a call to {export}: {stub}"));
+    assert!(
+        call.contains("// tail-call") && call.contains("gottailcall: arguments of this tail call are unknown"),
+        "{call}\n{stub}"
+    );
+    assert!(!stub.contains("printf") && !stub.contains("exported") && !stub.contains("stacked"), "{stub}");
+    for argument in unproven {
+        assert!(!stub.contains(argument), "an argument nobody recovered, {argument}: {stub}");
+    }
+}
+
+#[test]
+fn a_bound_stub_whose_arguments_nothing_proves_names_its_export_and_says_so() {
+    let out = decompile_all("pltstub_bindnow_x86_64.so", &["--option", "passthrough", "off"]);
+    let stub = function(&out, "export_it", "0x1430");
+    assert_stub_says_arguments_are_unknown(stub, "export_it", &["a0"]);
+}
+
+/// DWARF declares the export, so its prototype accounts for the stub's call. An `--assert
+/// prototype` on the export's address alone would not: the stub would hand back no return.
+#[test]
+fn a_bound_stub_of_an_export_whose_prototype_is_declared_passes_its_arguments() {
+    let out = decompile_all("pltstub_bindnow_dwarf_x86_64.so", &[]);
+    assert!(function(&out, "export_it", "0x13d0").starts_with("int export_it(int x)\n"), "{out}");
+    let stub = function(&out, "export_it", "0x1430");
+    let call = stub.lines().find(|line| line.contains("export_it(")).unwrap_or_else(|| panic!("{stub}"));
+    assert!(call.contains("return export_it(") && call.contains("// tail-call"), "{stub}");
+    assert!(!stub.contains("arguments of this tail call are unknown") && !stub.contains("printf"), "{stub}");
+}
+
+#[test]
+fn a_bound_stub_of_an_export_recovered_as_taking_nothing_says_its_arguments_are_unknown() {
+    let out = decompile_all("pltstub_void_x86_64.so", &[]);
+    assert!(function(&out, "tick", "0x13b0").starts_with("void tick(void)\n"), "{out}");
+    let stub = function(&out, "tick", "0x13f0");
+    assert_stub_says_arguments_are_unknown(stub, "tick", &[]);
+    assert!(!stub.contains("ticks"), "{stub}");
+}
+
+#[test]
+fn a_bound_stub_of_an_export_with_a_stack_argument_says_its_arguments_are_unknown() {
+    let out = decompile_all("pltstub_stack_x86_64.so", &[]);
+    let stub = function(&out, "export_stack", "0x1470");
+    assert_stub_says_arguments_are_unknown(stub, "export_stack", &["a6"]);
+    assert_eq!(declared_name(stub), "export_stack_plt", "{stub}");
+    assert!(function(&out, "export_stack", "0x13d0").contains("stacked %d"), "{out}");
+}
+
+#[test]
+fn a_real_jump_table_of_one_entry_stays_a_table() {
+    let out = decompile_all("jumptable_one_x86_64", &[]);
+    let text = function(&out, "one_entry", "0x100113b");
+    assert!(text.contains("switch(") && text.contains("case 0x100114f:") && !text.contains("tail-call"), "{text}");
+}
+
 #[test]
 fn a_project_defines_the_export_once_and_its_stub_under_a_name_of_its_own() {
     let lib = common::fixture("selfplt_x86_64.so");
@@ -66,7 +177,7 @@ fn a_project_defines_the_export_once_and_its_stub_under_a_name_of_its_own() {
     assert!(h.contains("void bump_plt(KUNA_ANY_ARGS);\n"), "{h}");
     assert!(!h.contains("multiple owning entries"), "{h}");
     let all = decompile_all("selfplt_x86_64.so", &[]);
-    assert!(function(&all, "bump", "0x1050").starts_with("void bump("), "{all}");
+    assert!(function(&all, "bump", "0x1050").starts_with("void bump_plt("), "{all}");
     let workers = common::scratch_file("pltlocal-project-jobs", "d");
     let (out, err, code) =
         common::run_kuna(&["decompile-project", &lib, "-o", workers.to_str().unwrap(), "--jobs", "2"]);
