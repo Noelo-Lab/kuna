@@ -2477,6 +2477,8 @@ mod tests {
         // and kuna-stdiomacro / glibc's inlined putc_unlocked and getc_unlocked fast paths print as the call
         // and kuna-errtail / a cross-jumped error tail splits back into one per guard (option errtail)
         // and kuna-armtail / a nested block's last constant guard wraps the statements after it (option armtail)
+        // and kuna-calleereadarg-zeroing / a zeroing idiom in the entry block is no vector-register count
+        // and kuna-calleereadarg-calleepad-thumb / gcc's alignment pad in a callee's entry is no register save
         // and kuna-thumb-function-names / a re-homed Thumb function symbol keeps its demangled name
         // and kuna-varargsave-a64 / an AArch64 va_start folds its register save area only where every store and read is proven
         // and kuna-importslot / an import's address slot is never decoded as code
@@ -2487,7 +2489,7 @@ mod tests {
         // and kuna-heaprodatastring-be / a big-endian immediate tail of a heap rodata copy reads in address order
         // and kuna-heaprodatastring-escape / no byte a call may change, and a read before the copy stays before it
         // and kuna-revisitcalls / a revisit keeps a call's narrower creations, joined after the call
-        assert_eq!(count, 1118, "corpus file count drifted");
+        assert_eq!(count, 1120, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

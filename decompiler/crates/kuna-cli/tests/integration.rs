@@ -1116,5 +1116,8 @@ mod post_call_resume;
 #[path = "avr_ptr_machine_cast.rs"]
 mod avr_ptr_machine_cast;
 
+#[path = "calleereadarg_forwarded.rs"]
+mod calleereadarg_forwarded;
+
 #[path = "varargsave_stdarg.rs"]
 mod varargsave_stdarg;

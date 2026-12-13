@@ -562,6 +562,13 @@ pub fn build_input_from_trials(
     // (kuna) `calleearityfwd` / `calleearitylive`: capture the retry candidate
     // while the trials and the CALL's pre-rewrite inputs are both still there.
     let read_arg = crate::p4_calls::kuna_calleereadarg::capture(fc, data);
+    // (kuna) A callee that rule takes past gcc's alignment pad does not take
+    // the register the pad pushes, which `passthrough` would otherwise forward
+    // once that rule's arguments reach it.
+    let pass_through = match read_arg.as_ref().and_then(|r| r.pad()) {
+        Some(pad) => pass_through.and_then(|p| p.without(pad)),
+        None => pass_through,
+    };
     // (kuna `importtestedarg`) And the register an undeclared import takes that
     // the caller also tests.
     let import_arg = crate::p4_calls::kuna_importtestedarg::capture(fc, data);
