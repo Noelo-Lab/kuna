@@ -646,6 +646,40 @@ fn a_libc_record_handed_to_a_function_of_the_program_compiles() {
     }
 }
 
+/// `libctypes_shared_x86_64` puts another object in the frame slot `fstat` or
+/// `stat` fills on another branch: words `memcpy`, `read` or a helper fill,
+/// pairs handed on through a join, a struct member or a variable element, a
+/// pair read at a variable element, and the `int[2]` `open_pair` fills, which
+/// its own decompile states as `int *` (gnulib's `make_dir_parents`). None of
+/// them is tied to a call taking the record by name, so none names a `stat`
+/// member; `member_out` and `times_out`, whose record `stat` takes by name,
+/// keep theirs.
+#[test]
+fn a_libc_record_keeps_a_shared_slot_only_where_a_call_takes_it_by_name() {
+    let dir = project("libctypes_shared_x86_64", "shared");
+    let (c, _h, _asm, _r) = artifacts(&dir, "libctypes_shared_x86_64");
+    let body = std::fs::read_to_string(&c).unwrap();
+    let text_of = |name: &str| {
+        body.split("// Function: ")
+            .find(|chunk| chunk.starts_with(&format!("{name} @")))
+            .unwrap_or_else(|| panic!("the export has no `{name}`:\n{body}"))
+    };
+    for name in
+        ["from_heap", "from_read", "from_helper", "via_join", "via_request", "via_index", "local_only", "make_dirs"]
+    {
+        let text = text_of(name);
+        assert!(!text.contains("buf.st_"), "another object in the slot `fstat` fills names no `stat` member:\n{text}");
+    }
+    let dirs = text_of("make_dirs");
+    assert!(
+        dirs.contains("own_dir(*(unsigned int *)&buf,"),
+        "make_dir_parents: the descriptor open_pair filled is no st_dev:\n{dirs}"
+    );
+    assert!(text_of("member_out").contains("show_ts(&buf.st_mtim)"), "{}", text_of("member_out"));
+    let times = text_of("times_out");
+    assert!(times.contains("&buf.st_atim") && times.contains("buf.st_mode"), "{times}");
+}
+
 #[test]
 fn arm_thumb_project_smoke() {
     let dir = project("arm_thumb_linked_le32", "arm");

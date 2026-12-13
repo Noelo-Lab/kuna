@@ -307,13 +307,15 @@ fn an_object_the_program_builds_for_a_hand_off_releases_the_slot() {
     assert!(released(&sent[0], 32), "write(fd, pair, 16): a declared void * takes the pair the function wrote");
 
     let mut filled = shared();
-    release_shared(&mut filled, &branches(Some(false), &[], &st), &mut Vec::new(), &unknown, &f);
+    let mut after = branches(Some(false), &[], &st);
+    after.handoffs[0].1 = (1, 12);
+    release_shared(&mut filled, &after, &mut Vec::new(), &unknown, &f);
     assert_eq!(filled[0].type_.get_name(), "stat", "fstat(fd, &st) then a helper reading it keeps the record");
     assert_eq!(filled[0].type_.num_depend(), 5);
 
-    let mut kept = shared();
-    release_shared(&mut kept, &branches(None, &writes, &st), &mut Vec::new(), &unknown, &f);
-    assert_eq!(kept[0].type_.num_depend(), 5, "a member the program writes, with no hand-off, stays a member");
+    let mut apart = shared();
+    release_shared(&mut apart, &branches(Some(false), &[], &st), &mut Vec::new(), &unknown, &f);
+    assert!(released(&apart[0], 32), "a helper handed the slot on the branch fstat is not on takes another object");
 
     let mut beside = shared();
     let mut past = branches(Some(false), &writes, &st);
@@ -433,7 +435,8 @@ fn a_pair_no_type_names_gives_the_slot_back() {
     assert!(released(&hints[0], 32), "dpkg tarobject: utimes takes the slot as a timeval pair the image never names");
 
     let mut beside = vec![hint(-0xd8, &st, RangeType::Open)];
-    release_shared(&mut beside, &Evidence { pairs: vec![-0xb8], ..Default::default() }, &mut Vec::new(), &unknown, &f);
+    let past = Evidence { pairs: vec![-0xb8], ..given(&[(-0xd8, Rc::clone(&st), false)]) };
+    release_shared(&mut beside, &past, &mut Vec::new(), &unknown, &f);
     assert_eq!(beside[0].type_.num_depend(), 5, "a pair past the record's end is a neighbour's");
 }
 
@@ -554,7 +557,8 @@ fn a_declared_scalar_pointer_claims_only_a_member_of_its_kind_and_width() {
     assert_eq!(hints[2].type_.get_metatype(), type_metatype::TYPE_INT, "the second descriptor is untouched");
 
     let mut own = vec![hint(-0xd8, &stat64, RangeType::Open)];
-    release_shared(&mut own, &given(&[(-0xd0, Rc::clone(&word), false)]), &mut Vec::new(), &unknown, &f);
+    let ino = given(&[(-0xd8, Rc::clone(&stat64), false), (-0xd0, Rc::clone(&word), false)]);
+    release_shared(&mut own, &ino, &mut Vec::new(), &unknown, &f);
     assert_eq!(own[0].type_.get_name(), "stat64", "a call handed &st.st_ino as a word takes the member itself");
 }
 
@@ -572,7 +576,8 @@ fn a_program_struct_a_callee_states_keeps_the_record_only_on_its_members() {
         vec![TypeField::new(0, 0, "field_0x0", Rc::clone(&word)), TypeField::new(1, 24, "field_0x18", Rc::clone(&id))],
     );
     let mut hints = vec![hint(-0x68, &st, RangeType::Open)];
-    release_shared(&mut hints, &given(&[(-0x68, Rc::clone(&same), false)]), &mut Vec::new(), &unknown, &f);
+    let abbr = given(&[(-0x68, Rc::clone(&st), false), (-0x68, Rc::clone(&same), false)]);
+    release_shared(&mut hints, &abbr, &mut Vec::new(), &unknown, &f);
     assert!(Rc::ptr_eq(&hints[0].type_, &st), "diffutils mktime_z: save_abbr states the same record as struct_6");
 
     let half = base(&f, 2, type_metatype::TYPE_UINT);
@@ -603,7 +608,7 @@ fn a_slot_an_earlier_pass_gave_back_stays_given_back() {
     release_shared(&mut later, &given(&[]), &mut released, &unknown, &f);
     assert!(shell_of(&later[0], "stat"), "the next pass gives the slot back again");
     let mut elsewhere = vec![hint(-0x40, &st, RangeType::Open)];
-    release_shared(&mut elsewhere, &given(&[]), &mut released, &unknown, &f);
+    release_shared(&mut elsewhere, &given(&[(-0x40, Rc::clone(&st), false)]), &mut released, &unknown, &f);
     assert!(Rc::ptr_eq(&elsewhere[0].type_, &st), "another slot keeps its record");
 }
 
@@ -660,4 +665,201 @@ fn the_shell_passes_where_its_record_is_asked_for() {
     assert!(!passes_as_its_record(&p(&shell), &p(&st)), "the record's own address is no shell");
     let (act, _) = sigaction(&f);
     assert!(!passes_as_its_record(&p(&act), &p(&shell)), "another record still takes its cast");
+}
+
+#[test]
+fn a_slot_no_call_takes_by_the_records_name_gives_it_back() {
+    let f = factory();
+    let unknown = base(&f, 1, type_metatype::TYPE_UNKNOWN);
+    let st = stat(&f);
+    let mut alone = vec![hint(-0xd8, &st, RangeType::Open)];
+    release_shared(&mut alone, &given(&[]), &mut Vec::new(), &unknown, &f);
+    assert!(released(&alone[0], 32), "no call ties the bytes to a struct stat");
+
+    let mut taken = vec![hint(-0xd8, &st, RangeType::Open)];
+    release_shared(&mut taken, &given(&[(-0xd8, Rc::clone(&st), false)]), &mut Vec::new(), &unknown, &f);
+    assert_eq!(taken[0].type_.num_depend(), 5, "fstat(fd, &st) takes the record by its name");
+
+    // gnulib make_dir_parents: savewd_chdir states its int open_result[2].
+    let int = base(&f, 4, type_metatype::TYPE_INT);
+    let mut pair = vec![hint(-0xd8, &st, RangeType::Open)];
+    let chdir = given(&[(-0xd8, Rc::clone(&st), false), (-0xd8, int, false)]);
+    release_shared(&mut pair, &chdir, &mut Vec::new(), &unknown, &f);
+    assert!(released(&pair[0], 32), "a callee's own int * at the slot is another object, not st_dev");
+}
+
+#[test]
+fn a_record_a_call_takes_as_a_member_of_its_own_record_is_tied_to_it() {
+    let f = factory();
+    let unknown = base(&f, 1, type_metatype::TYPE_UNKNOWN);
+    let word = base(&f, 8, type_metatype::TYPE_INT);
+    let ts = record(
+        &f,
+        "timespec",
+        16,
+        vec![TypeField::new(0, 0, "tv_sec", Rc::clone(&word)), TypeField::new(1, 8, "tv_nsec", Rc::clone(&word))],
+    );
+    let st = record(
+        &f,
+        "stat",
+        0x90,
+        vec![TypeField::new(0, 0, "st_dev", Rc::clone(&word)), TypeField::new(1, 0x58, "st_mtim", Rc::clone(&ts))],
+    );
+    let own = program_record(
+        &f,
+        "struct_0",
+        16,
+        vec![TypeField::new(0, 0, "field_0x0", Rc::clone(&word)), TypeField::new(1, 8, "field_0x8", word)],
+    );
+    // stat(p, &st); show_ts(&st.st_mtim) with show_ts stating struct_0 *.
+    let seen = Evidence {
+        claims: vec![(-0xa8, Rc::clone(&st), false, (0, 2)), (-0x50, own, false, (0, 6))],
+        pred: vec![vec![]],
+        ..Default::default()
+    };
+    let mut hints = vec![hint(-0xa8, &st, RangeType::Open), hint(-0x50, &ts, RangeType::Open)];
+    release_shared(&mut hints, &seen, &mut Vec::new(), &unknown, &f);
+    assert_eq!(hints[0].type_.get_name(), "stat");
+    assert_eq!(hints[1].type_.num_depend(), 2, "stat takes the timespec as its st_mtim");
+}
+
+/// `if (which) { fstat(fd, &st); ... } else { ... }` as in [`branches`], with
+/// a hand-off of the slot to a parameter nothing types and an escape of its
+/// address at `handoff` and `escape`.
+fn on_paths(handoff: Option<At>, escape: Option<At>, st: &Rc<Datatype>) -> Evidence {
+    Evidence {
+        claims: vec![(-0xd8, Rc::clone(st), false, (1, 10))],
+        handoffs: handoff.map(|at| (-0xd8, at, false)).into_iter().collect(),
+        escapes: escape.map(|at| (-0xd8, at)).into_iter().collect(),
+        pred: vec![vec![], vec![0], vec![0], vec![1, 2]],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_hand_off_or_escape_on_no_path_through_the_call_gives_the_slot_back() {
+    let f = factory();
+    let unknown = base(&f, 1, type_metatype::TYPE_UNKNOWN);
+    let st = stat(&f);
+    let decide = |seen: &Evidence| {
+        let mut hints = vec![hint(-0xd8, &st, RangeType::Open)];
+        release_shared(&mut hints, seen, &mut Vec::new(), &unknown, &f);
+        !released(&hints[0], 32)
+    };
+    assert!(!decide(&on_paths(Some((2, 5)), None, &st)), "o_fill: fill2(v) on the other branch fills another object");
+    assert!(decide(&on_paths(Some((1, 12)), None, &st)), "a helper handed the record after fstat");
+    assert!(decide(&on_paths(Some((3, 1)), None, &st)), "a helper handed the slot past the join, after fstat");
+    assert!(!decide(&on_paths(None, Some((2, 3)), &st)), "p_phi: the address joins another on the other branch");
+    assert!(decide(&on_paths(None, Some((1, 3)), &st)), "an escape before fstat reaches it");
+}
+
+/// The frame values of one slot, with their users as `set_libc_flow` links them.
+fn with_nodes(mut seen: Evidence, nodes: Vec<(i64, i64, Def)>, reads: Vec<(u32, At)>) -> Evidence {
+    let mut users = vec![Vec::new(); nodes.len()];
+    for (i, (_, _, def)) in nodes.iter().enumerate() {
+        let from = match def {
+            Def::Call(_, Some(b)) | Def::Store(_, Some(b)) => vec![*b],
+            Def::Join(values) | Def::Write(_, _, values) => values.clone(),
+            _ => Vec::new(),
+        };
+        for b in from {
+            users[b as usize].push(i as u32);
+        }
+    }
+    seen.nodes = nodes.into_iter().map(|(lo, hi, def)| Node { lo, hi, def }).collect();
+    seen.users = users;
+    seen.reads = reads;
+    seen
+}
+
+#[test]
+fn each_read_and_write_of_the_record_is_tied_to_a_call_that_takes_it() {
+    let f = factory();
+    let unknown = base(&f, 1, type_metatype::TYPE_UNKNOWN);
+    let st = stat(&f);
+    let decide = |seen: &Evidence| {
+        let mut hints = vec![hint(-0xd8, &st, RangeType::Open)];
+        release_shared(&mut hints, seen, &mut Vec::new(), &unknown, &f);
+        !released(&hints[0], 32)
+    };
+    let fstat = (0, 2);
+    let base = || Evidence { claims: vec![(-0xd8, Rc::clone(&st), false, fstat)], pred: vec![vec![]], ..Default::default() };
+    let filled = |more: Vec<(i64, i64, Def)>, reads: Vec<(u32, At)>| {
+        let mut nodes = vec![(-0xd8, -0xd0, Def::Open), (-0xd8, -0xd0, Def::Call(fstat, Some(0)))];
+        nodes.extend(more);
+        (nodes, reads)
+    };
+
+    let (nodes, reads) = filled(vec![], vec![(1, (0, 3))]);
+    assert!(decide(&with_nodes(base(), nodes, reads)), "st.st_dev read after fstat");
+
+    // fstat(fd, &st); read(fd, &st, 16); return st.st_dev;
+    let mut more = base();
+    more.handoffs.push((-0xd8, (0, 4), true));
+    let (nodes, reads) = filled(vec![(-0xd8, -0xd0, Def::Call((0, 4), Some(1)))], vec![(2, (0, 5))]);
+    assert!(!decide(&with_nodes(more, nodes, reads)), "o_read: the value read came from read(), not fstat");
+
+    let mut peek = base();
+    peek.handoffs.push((-0xd8, (0, 4), true));
+    peek.reads_only.push((-0xd8, (0, 4)));
+    let (nodes, reads) = filled(vec![(-0xd8, -0xd0, Def::Call((0, 4), Some(1)))], vec![(2, (0, 5))]);
+    assert!(decide(&with_nodes(peek, nodes, reads)), "write(fd, &st, n) only reads what fstat filled");
+
+    let (nodes, reads) = filled(vec![(-0xd8, -0xd0, Def::Call((0, 4), Some(1)))], vec![(2, (0, 5))]);
+    assert!(decide(&with_nodes(base(), nodes, reads)), "a call not handed the slot leaves what fstat filled");
+    let mut escaped = base();
+    escaped.escapes.push((-0xd8, (0, 1)));
+    let (nodes, reads) = filled(vec![(-0xd8, -0xd0, Def::Call((0, 4), Some(1)))], vec![(2, (0, 5))]);
+    assert!(!decide(&with_nodes(escaped, nodes, reads)), "with the address stored away, any call may refill the slot");
+
+    // p_local: the function writes words fstat never sees.
+    let (nodes, reads) = filled(vec![(-0xd8, -0xd0, Def::Write((0, 6), false, vec![]))], vec![(2, (0, 7))]);
+    assert!(!decide(&with_nodes(base(), nodes, reads)), "p_local: a write that reaches no call taking the record");
+
+    // st.st_dev += 1 after fstat, and a write fstat then takes.
+    let (nodes, reads) = filled(vec![(-0xd8, -0xd0, Def::Write((0, 6), false, vec![1]))], vec![(2, (0, 7))]);
+    assert!(decide(&with_nodes(base(), nodes, reads)), "an update of what fstat filled");
+    let nodes = vec![(-0xd8, -0xd0, Def::Write((0, 1), false, vec![])), (-0xd8, -0xd0, Def::Call(fstat, Some(0)))];
+    assert!(decide(&with_nodes(base(), nodes, vec![])), "a write the call then takes, as sigaction's");
+
+    // st.st_mode &= 0777, folded into a helper's effect: still an update.
+    let mut helper = base();
+    helper.handoffs.push((-0xd8, (0, 4), false));
+    let (nodes, reads) = filled(vec![(-0xd8, -0xd0, Def::Write((0, 4), true, vec![1]))], vec![(1, (0, 3))]);
+    assert!(decide(&with_nodes(helper, nodes, reads)), "an update of what fstat filled, handed on");
+
+    // sscanf fills a member, the function reads it, and mktime takes the record.
+    let (sscanf, mktime) = ((0, 2), (0, 6));
+    let mut parse = Evidence { claims: vec![(-0xd8, Rc::clone(&st), false, mktime)], pred: vec![vec![]], ..Default::default() };
+    parse.handoffs.push((-0xd8, sscanf, false));
+    let nodes = vec![
+        (-0xd8, -0xd0, Def::Open),
+        (-0xd8, -0xd0, Def::Call(sscanf, Some(0))),
+        (-0xd8, -0xd0, Def::Call(mktime, Some(1))),
+    ];
+    assert!(decide(&with_nodes(parse, nodes, vec![(1, (0, 4))])), "the value read goes on to mktime");
+
+    // dash's init: a loop updates the slot before stat64 takes it. The walk
+    // back from the update passes the loop's join, and the walk on through it
+    // still reaches stat64.
+    let stat64 = (0, 9);
+    let looped = Evidence { claims: vec![(-0xd8, Rc::clone(&st), false, stat64)], pred: vec![vec![]], ..Default::default() };
+    let nodes = vec![
+        (-0xd8, -0xd0, Def::Open),
+        (-0xd8, -0xd0, Def::Write((0, 3), true, vec![3, 0])),
+        (-0xd8, -0xd0, Def::Call((0, 4), Some(1))),
+        (-0xd8, -0xd0, Def::Join(vec![2, 1])),
+        (-0xd8, -0xd0, Def::Call(stat64, Some(3))),
+    ];
+    assert!(decide(&with_nodes(looped, nodes, vec![])), "an update in a loop whose value stat64 takes");
+
+    // parsetm copies the whole tm before mktime, members nothing set included.
+    let only = || Evidence { claims: vec![(-0xd8, Rc::clone(&st), false, mktime)], pred: vec![vec![]], ..Default::default() };
+    let nodes = vec![(-0xd8, -0xd0, Def::Open)];
+    assert!(decide(&with_nodes(only(), nodes, vec![(0, (0, 4))])), "a member nothing set, read before mktime");
+    let mut apart = only();
+    apart.claims[0].3 = (1, 2);
+    apart.pred = vec![vec![], vec![0], vec![0]];
+    let nodes = vec![(-0xd8, -0xd0, Def::Open)];
+    assert!(!decide(&with_nodes(apart, nodes, vec![(0, (2, 4))])), "read on a branch mktime is not on");
 }

@@ -116,14 +116,54 @@ pub(crate) struct Evidence {
     /// A call hands the address to a parameter nothing types, or to a declared
     /// `void *` or byte pointer: (offset, the call, declared).
     pub handoffs: Vec<(i64, At, bool)>,
+    /// The hand-offs to a declared `void *` or byte pointer the callee only
+    /// reads ([`Claim::Reads`]): (offset, the call).
+    pub reads_only: Vec<(i64, At)>,
     /// A call takes the address as a pair of records no type of the image
     /// names ([`Claim::Pair`]).
     pub pairs: Vec<i64>,
     /// One of the function's own ops writes the bytes `[lo, hi)`: (lo, hi, op).
     pub writes: Vec<(i64, i64, At)>,
+    /// The address escapes other than as a call's argument, through a join,
+    /// a store of it, a variable index, or an op that is no access: (offset,
+    /// the op).
+    pub escapes: Vec<(i64, At)>,
     /// Each basic block's predecessors, by index; gathered only when a
-    /// hand-off and a write may meet.
+    /// call takes an address in the frame.
     pub pred: Vec<Vec<u32>>,
+    /// Every frame Varnode, signed bytes and how its value came to be, for
+    /// [`tied`].
+    pub nodes: Vec<Node>,
+    /// The nodes whose value each node's value flows into (a call's effect or
+    /// a join).
+    pub users: Vec<Vec<u32>>,
+    /// The function's own reads of frame values: (node, the reading op).
+    pub reads: Vec<(u32, At)>,
+}
+
+/// A frame Varnode: the signed bytes `[lo, hi)` and its [`Def`].
+pub(crate) struct Node {
+    pub lo: i64,
+    pub hi: i64,
+    pub def: Def,
+}
+
+/// How the value a frame Varnode holds came to be.
+pub(crate) enum Def {
+    /// The effect of the call at `At` on the frame, and the node it holds the
+    /// value of from before the call, if any.
+    Call(At, Option<u32>),
+    /// The effect of a store through a pointer at `At`, and the node it holds
+    /// the value of from before the store.
+    Store(At, Option<u32>),
+    /// A join of frame values, or a piece or truncation of what the frame held.
+    Join(Vec<u32>),
+    /// One of the function's own ops at `At` wrote it: whether the store
+    /// folded into that call's effect (`s0x58 = u0x1000005b [] call`), and the
+    /// nodes of its own bytes the op read (`st.st_mode &= 0777`).
+    Write(At, bool, Vec<u32>),
+    /// What the frame held on entry, or a value nothing here explains.
+    Open,
 }
 
 /// Release every libc record hint whose slot is shared. A record the table
@@ -225,8 +265,62 @@ pub(crate) fn release_shared(
                 .chain(claims.iter().filter(|(at, p, _, _)| inside(*at) && program(p)).map(|c| c.3));
             handoffs.any(|to| reached(&seen.pred, to, &writes, &stops))
         };
+        // The record keeps the slot only on evidence that ties it to a call
+        // that takes it by its name, or a record it is a member of by that
+        // record's name (a stop): every other call that takes an address
+        // inside it, and every other escape of such an address, lies on a
+        // path through a stop, and each of the function's own reads and
+        // writes of its bytes is tied to a stop ([`Flow::tied`]).
+        let untied = || {
+            let by_name = |at: i64, p: &Rc<Datatype>| {
+                (inside(at) && p.get_name() == rec.get_name())
+                    || (at < lo
+                        && member_at(p, lo - at, rec.get_size() as i64).is_some_and(|m| m.get_name() == rec.get_name()))
+            };
+            let mut takers: Vec<(i64, i64, At, bool)> = claims
+                .iter()
+                .filter(|(at, p, _, _)| inside(*at) || (*at < lo && at + p.get_size() as i64 > lo))
+                .map(|(at, p, _, call)| {
+                    let stop = by_name(*at, p);
+                    let end = if stop || (inside(*at) && takes(&h.type_, rec, at - lo, p)) {
+                        at + p.get_size().max(1) as i64
+                    } else {
+                        hi.max(at + p.get_size() as i64)
+                    };
+                    (*at, end, *call, stop)
+                })
+                .collect();
+            let stops: Vec<At> = takers.iter().filter(|t| t.3).map(|t| t.2).collect();
+            if stops.is_empty() {
+                return true;
+            }
+            // A callee that only reads the bytes writes none of them.
+            let (peeks, writers): (Vec<(i64, i64, At, bool)>, Vec<_>) = seen
+                .handoffs
+                .iter()
+                .filter(|&&(at, _, bytes)| inside(at) && !(bytes && opens_a_member(&h.type_, rec, at - lo)))
+                .map(|&(at, call, _)| (at, hi, call, false))
+                .partition(|t| seen.reads_only.contains(&(t.0, t.2)));
+            takers.extend(writers);
+            let on_a_stop = |at: At| stops.iter().any(|&s| path(&seen.pred, s, at) || path(&seen.pred, at, s));
+            let escapes: Vec<At> = seen.escapes.iter().filter(|(at, _)| inside(*at)).map(|e| e.1).collect();
+            let others = takers.iter().chain(&peeks).filter(|t| !t.3).map(|t| t.2);
+            if others.chain(escapes.iter().copied()).any(|at| !on_a_stop(at)) {
+                return true;
+            }
+            let flow = Flow { seen, takers: &takers, escaped: !escapes.is_empty(), stops: &stops };
+            let mine = |n: &Node| overlaps((n.lo, n.hi), (lo, hi));
+            let reads = seen.reads.iter().filter(|(n, _)| mine(&seen.nodes[*n as usize])).map(|&(n, at)| (n, Some(at)));
+            let writes = (0..seen.nodes.len() as u32)
+                .filter(|&n| mine(&seen.nodes[n as usize]) && matches!(seen.nodes[n as usize].def, Def::Write(..)))
+                .map(|n| (n, None));
+            let mut budget = TIE_BUDGET;
+            reads.chain(writes).any(|(n, read_at)| {
+                !flow.tied(n, &mut budget) && !read_at.is_some_and(|at| flow.unfilled_on_a_stop(n, at, &mut budget))
+            })
+        };
         let before = || released_before.iter().any(|(at, name)| *at == h.sstart && name == rec.get_name());
-        if before() || misfit() || claimed() || built() {
+        if before() || misfit() || claimed() || built() || untied() {
             released.push(i);
         }
     }
@@ -244,6 +338,177 @@ pub(crate) fn release_shared(
                 release(h, &rec, untyped, unknown, types);
             }
         }
+    }
+}
+
+/// How many nodes the ties of one slot may visit before the slot counts as
+/// untied.
+const TIE_BUDGET: usize = 1 << 16;
+
+/// The calls that take an address inside one slot, and the frame values.
+struct Flow<'a> {
+    seen: &'a Evidence,
+    /// (first byte, end of the bytes the call may write, the call, whether it
+    /// takes the record by its name).
+    takers: &'a [(i64, i64, At, bool)],
+    /// An address inside the slot escapes other than as a call's argument, so
+    /// any call or store may write it.
+    escaped: bool,
+    /// The calls that take the record by its name.
+    stops: &'a [At],
+}
+
+impl Flow<'_> {
+    /// Does the call at `call` take an address inside the slot whose bytes it
+    /// may write overlap `[lo, hi)`, and is one such a call that takes the
+    /// record by its name?
+    fn taken_by(&self, call: At, lo: i64, hi: i64) -> Option<bool> {
+        let mut here = self.takers.iter().filter(|t| t.2 == call && overlaps((t.0, t.1), (lo, hi))).peekable();
+        if here.peek().is_none() {
+            return self.escaped.then_some(false);
+        }
+        Some(here.any(|t| t.3))
+    }
+
+    /// May the store at `at` write the slot? Only when its address escaped.
+    fn stored_by(&self) -> Option<bool> {
+        self.escaped.then_some(false)
+    }
+
+    /// Is the value of node `n`, one the function reads or writes, tied to a
+    /// call that takes the record by its name? A read is when the value came
+    /// from such a call's effect, past only calls that take no address of
+    /// those bytes, or from one of the function's own writes that is tied, or
+    /// when the value read goes on to such a call (`sscanf` fills `tm`'s
+    /// members, the function reads them and `mktime` takes the record). A
+    /// write is when its value reaches such a call before any other call that
+    /// takes an address of those bytes, or when it updates a value that is
+    /// tied. A join is tied when any of its values is.
+    fn tied(&self, n: u32, budget: &mut usize) -> bool {
+        let mut seen = vec![false; self.seen.nodes.len()];
+        match self.seen.nodes.get(n as usize).map(|x| &x.def) {
+            Some(Def::Write(..)) => self.write_tied(n, &mut seen, budget),
+            Some(_) => {
+                self.read_tied(n, &mut seen, budget) || {
+                    let mut seen = vec![false; self.seen.nodes.len()];
+                    self.reaches(n, &mut seen, budget)
+                }
+            }
+            None => false,
+        }
+    }
+
+    fn read_tied(&self, n: u32, seen: &mut [bool], budget: &mut usize) -> bool {
+        if !self.visit(n, seen, budget) {
+            return false;
+        }
+        let node = &self.seen.nodes[n as usize];
+        match &node.def {
+            Def::Call(call, before) => match self.taken_by(*call, node.lo, node.hi) {
+                Some(by_name) => by_name,
+                None => before.is_some_and(|b| self.read_tied(b, seen, budget)),
+            },
+            Def::Store(_, before) => match self.stored_by() {
+                Some(by_name) => by_name,
+                None => before.is_some_and(|b| self.read_tied(b, seen, budget)),
+            },
+            Def::Join(values) => values.iter().any(|&v| self.read_tied(v, seen, budget)),
+            Def::Write(..) => {
+                seen[n as usize] = false;
+                self.write_tied(n, seen, budget)
+            }
+            Def::Open => false,
+        }
+    }
+
+    fn write_tied(&self, n: u32, seen: &mut [bool], budget: &mut usize) -> bool {
+        if !self.visit(n, seen, budget) {
+            return false;
+        }
+        let node = &self.seen.nodes[n as usize];
+        let Def::Write(at, folded, updated) = &node.def else { return false };
+        if updated.iter().any(|&u| self.read_tied(u, seen, budget)) {
+            return true;
+        }
+        if *folded {
+            if let Some(by_name) = self.taken_by(*at, node.lo, node.hi) {
+                return by_name;
+            }
+        }
+        // The walk back marked what it passed; the walk on starts afresh.
+        let mut onward = vec![false; self.seen.nodes.len()];
+        onward[n as usize] = true;
+        self.reaches(n, &mut onward, budget)
+    }
+
+    /// Is the value of node `n`, which the op at `at` reads, one nothing in
+    /// the function wrote or filled, read on a path to or from a call that
+    /// takes the record by its name? A copy of the whole record before such a
+    /// call reads the members nothing set (sysvinit's `parsetm` copies the
+    /// `tm` that `sscanf` partly filled before `mktime`).
+    fn unfilled_on_a_stop(&self, n: u32, at: At, budget: &mut usize) -> bool {
+        let mut seen = vec![false; self.seen.nodes.len()];
+        self.unfilled(n, &mut seen, budget)
+            && self.stops.iter().any(|&s| path(&self.seen.pred, s, at) || path(&self.seen.pred, at, s))
+    }
+
+    fn unfilled(&self, n: u32, seen: &mut [bool], budget: &mut usize) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        if !self.visit(n, seen, budget) {
+            return true;
+        }
+        let node = &self.seen.nodes[n as usize];
+        match &node.def {
+            Def::Open => true,
+            Def::Call(call, before) => {
+                self.taken_by(*call, node.lo, node.hi).is_none() && before.is_some_and(|b| self.unfilled(b, seen, budget))
+            }
+            Def::Join(values) => !values.is_empty() && values.iter().all(|&v| self.unfilled(v, seen, budget)),
+            Def::Store(..) | Def::Write(..) => false,
+        }
+    }
+
+    /// Does the value of node `n` reach a call that takes the record by its
+    /// name before any other call that takes an address of its bytes?
+    fn reaches(&self, n: u32, seen: &mut [bool], budget: &mut usize) -> bool {
+        for &u in self.seen.users.get(n as usize).map_or(&[][..], |u| &u[..]) {
+            let node = &self.seen.nodes[u as usize];
+            let onward = match &node.def {
+                Def::Call(call, _) => match self.taken_by(*call, node.lo, node.hi) {
+                    Some(true) => return true,
+                    Some(false) => false,
+                    None => true,
+                },
+                Def::Store(..) => self.stored_by().is_none(),
+                Def::Join(_) => true,
+                // An update of the value; one folded into a call's effect is
+                // taken by that call.
+                Def::Write(at, true, _) => match self.taken_by(*at, node.lo, node.hi) {
+                    Some(true) => return true,
+                    Some(false) => false,
+                    None => true,
+                },
+                Def::Write(..) => true,
+                Def::Open => false,
+            };
+            if onward && self.visit(u, seen, budget) && self.reaches(u, seen, budget) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Mark node `n` seen, spending the budget: false when it was seen or the
+    /// budget is gone.
+    fn visit(&self, n: u32, seen: &mut [bool], budget: &mut usize) -> bool {
+        if *budget == 0 || seen.get(n as usize).is_none_or(|s| *s) {
+            return false;
+        }
+        *budget -= 1;
+        seen[n as usize] = true;
+        true
     }
 }
 
@@ -325,9 +590,12 @@ pub(crate) enum Claim {
     /// A parameter nothing types: not declared, and the callee's own decompile
     /// states no pointer to a struct there.
     Untyped,
-    /// A declared `void *` or byte pointer (`write`, `memcpy`), which takes
-    /// whatever bytes it is handed.
+    /// A declared `void *` or byte pointer (`read`, `memcpy`'s destination),
+    /// which takes whatever bytes it is handed.
     Bytes,
+    /// A declared `void *` or byte pointer the callee only reads (`write`,
+    /// `memcpy`'s source).
+    Reads,
     /// A `void *` that takes a pair of records
     /// ([`crate::kuna_libctypes::RECORD_PAIR_PARAMS`]) whose record no type of
     /// the image names. No record laid out there holds one as a member, so
@@ -337,11 +605,14 @@ pub(crate) enum Claim {
 
 /// What the calls `base`, a frame address, is handed to take it as, and the
 /// call: a declared parameter's pointee, or the struct the callee's own
-/// decompile states (`protoorder`). Copies and casts of the address are
-/// followed.
-pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> Vec<(Claim, OpId)> {
+/// decompile states (`protoorder`); and the ops it escapes through other than
+/// a call, a load or store through it, a comparison, or an offset from it
+/// (the alias walk's own bases). Copies, casts and joins of the address
+/// outside memory are followed.
+pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> (Vec<(Claim, OpId)>, Vec<OpId>) {
     use kuna_num::opcodes::OpCode;
     let mut out = Vec::new();
+    let mut escapes = Vec::new();
     let mut seen: crate::kuna_fasthash::FxHashSet<VarnodeId> = Default::default();
     let mut work = vec![base];
     while let Some(v) = work.pop() {
@@ -352,7 +623,15 @@ pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> Vec<(Claim, OpId)> {
         for r in node.descend_iter() {
             let Some(op) = data.obank().get(r) else { continue };
             match op.code() {
-                OpCode::CPUI_COPY | OpCode::CPUI_CAST => work.extend(op.get_out()),
+                // A join of the address with others may be any of them.
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL => {
+                    let held = op.get_out().and_then(|o| data.vbank().get(o)).is_some_and(|o| o.is_addr_tied());
+                    if held {
+                        escapes.push(r);
+                    } else {
+                        work.extend(op.get_out());
+                    }
+                }
                 OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
                     for slot in 1..op.num_input() {
                         if op.get_in(slot) == Some(v) {
@@ -360,11 +639,24 @@ pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> Vec<(Claim, OpId)> {
                         }
                     }
                 }
-                _ => {}
+                OpCode::CPUI_LOAD => {}
+                OpCode::CPUI_STORE if op.get_in(2) != Some(v) => {}
+                OpCode::CPUI_INT_ADD
+                | OpCode::CPUI_INT_SUB
+                | OpCode::CPUI_PTRADD
+                | OpCode::CPUI_PTRSUB
+                | OpCode::CPUI_SEGMENTOP
+                | OpCode::CPUI_INT_EQUAL
+                | OpCode::CPUI_INT_NOTEQUAL
+                | OpCode::CPUI_INT_LESS
+                | OpCode::CPUI_INT_SLESS
+                | OpCode::CPUI_INT_LESSEQUAL
+                | OpCode::CPUI_INT_SLESSEQUAL => {}
+                _ => escapes.push(r),
             }
         }
     }
-    out
+    (out, escapes)
 }
 
 /// The cast a call argument needs where the callee's own decompile states a
@@ -433,20 +725,30 @@ fn claimed_pointee(data: &Funcdata, op: OpId, slot: int4) -> Option<Claim> {
     };
     match pointee.get_metatype() {
         type_metatype::TYPE_STRUCT => (pointee.get_size() > 0).then_some(Claim::As(pointee, gained)),
-        // A declared pointer to a scalar wider than a byte (`pipe`'s `int *`)
-        // says what the object there is; a byte pointer views any object.
+        // A pointer to a scalar wider than a byte, declared (`pipe`'s `int *`)
+        // or stated by the callee's own decompile (gnulib's `savewd_chdir`
+        // and its `int open_result[2]`), says what the object there is; a
+        // byte pointer views any object.
         type_metatype::TYPE_INT
         | type_metatype::TYPE_UINT
         | type_metatype::TYPE_BOOL
         | type_metatype::TYPE_FLOAT
         | type_metatype::TYPE_PTR
-            if locked && pointee.get_size() > 1 =>
+            if pointee.get_size() > 1 =>
         {
             Some(Claim::As(pointee, false))
         }
-        type_metatype::TYPE_VOID | type_metatype::TYPE_UNKNOWN if locked => Some(Claim::Bytes),
-        _ if locked && is_integer(&pointee) && pointee.get_size() == 1 => Some(Claim::Bytes),
+        type_metatype::TYPE_VOID | type_metatype::TYPE_UNKNOWN if locked => Some(bytes(fc.get_name(), slot)),
+        _ if locked && is_integer(&pointee) && pointee.get_size() == 1 => Some(bytes(fc.get_name(), slot)),
         _ => untyped,
+    }
+}
+
+/// A declared `void *` or byte pointer of `callee` at input `slot`.
+fn bytes(callee: &str, slot: int4) -> Claim {
+    match super::kuna_arraysize::only_reads(callee, (slot - 1) as usize) {
+        true => Claim::Reads,
+        false => Claim::Bytes,
     }
 }
 
@@ -478,6 +780,27 @@ fn reached(pred: &[Vec<u32>], to: At, writes: &[At], stops: &[At]) -> bool {
             Some(false) => {}
             None => work.extend(pred[b as usize].iter().copied()),
         }
+    }
+    false
+}
+
+/// Is there a path from the op at `from` to the op at `to`? Searched
+/// backwards from `to` over `pred`; an op reaches itself.
+fn path(pred: &[Vec<u32>], from: At, to: At) -> bool {
+    if from.0 == to.0 && from.1 <= to.1 {
+        return true;
+    }
+    let mut seen = vec![false; pred.len()];
+    let mut work: Vec<u32> = pred.get(to.0 as usize).cloned().unwrap_or_default();
+    while let Some(b) = work.pop() {
+        if b == from.0 {
+            return true;
+        }
+        match seen.get_mut(b as usize) {
+            Some(s) if !*s => *s = true,
+            _ => continue,
+        }
+        work.extend(pred[b as usize].iter().copied());
     }
     false
 }

@@ -683,22 +683,25 @@ What still goes wrong, all of it outside the tables:
   buf.st_ino = ...`. A pair handed to `write`'s `void *` or to a helper whose
   decompile states a struct of its own printed the same way, and dpkg's
   `tarobject` stored the `timeval` pair it hands `utimes` into `buf_3.st_dev`,
-  since nothing else in dpkg names `timeval`. A call that takes an address
-  inside the record as something that is not the record now releases it when
-  one of the function's own writes reaches the call without passing a call
-  that takes the record by name (chapter 06), and the slot prints at byte
-  offsets as under `opaque`. A libc call that takes the pair directly claims it
-  (`RECORD_PAIR_PARAMS`), whether or not the image names its record. A record
-  a call filled and the function only reads or updates keeps its members when
-  it is handed on, and so does one the function writes before a call takes it
-  by name: `mktime_z`'s `tm`, bash's `rlimit` for `setrlimit`, the `pollfd`
-  pair `sftp_server_main` hands `poll` and then `sshfatal`. The rule cannot
-  tell such an object from the record itself when the writes reach the
-  hand-off another way, so those print at byte offsets as under `opaque` too:
-  coreutils `do_copy` clears `st_mode` and has `stat` fill its `stat` only while
-  it is clear, before handing it to a helper, and bash's `time_command` zeroes
-  the `rusage` and `timeval` it filled on its POSIX path before handing them to
-  `difftimeval`.
+  since nothing else in dpkg names `timeval`. coreutils `mkdir` and
+  `install` (gnulib's `make_dir_parents`) passed the `int open_result[2]`
+  that `savewd_chdir` fills as `(unsigned int)buf.st_dev`. A record now keeps
+  a slot it shares only on evidence that ties it to a call that takes it by
+  name (chapter 06): every other call that takes an address in the slot, and
+  every escape of one, lies on a path through such a call, and each of the
+  function's reads and writes of the slot reaches or comes from one. A
+  callee's stated `int *` is another object, and a libc call that takes the
+  pair directly claims it (`RECORD_PAIR_PARAMS`), whether or not the image
+  names its record. Anything less gives the slot back, and it prints at byte
+  offsets as under `opaque`. A record a call fills and the function reads,
+  updates or builds for that call keeps its members (dpkg's `tarobject`,
+  dash's `init`, sysvinit's `parsetm`). The cost is members where the
+  evidence does not reach: a slot holding both the record and another
+  object is given back whole (`make_dir_parents` reads `st_mode` at its
+  offset), `mktime_z` reads its `tm` back after handing it to `save_abbr`,
+  bash's `ulimit_builtin` hands its `rlimit` words to `get_limit` off the
+  `getrlimit` path, and `time_command` zeroes the `rusage` and `timeval` it
+  filled on its POSIX path before handing them to `difftimeval`.
 - **A byte test of `_flags` voted against `FILE *`.** `join`'s `get_line` and
   `getseq` inline `ferror_unlocked`, a one-byte read inside the `int` at offset
   0, and `protoorder` took a read inside a member as evidence against the

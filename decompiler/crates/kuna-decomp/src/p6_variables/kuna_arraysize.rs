@@ -191,6 +191,13 @@ const LENGTH_CALLS: &[(&str, usize, &[usize], Says)] = &[
     ("__confstr_chk", 1, &[3], Says::Object),
 ];
 
+/// Does the library function `callee` only read the buffer it takes as
+/// argument `arg` (`memcpy`'s source, `write`'s buffer)?
+pub(crate) fn only_reads(callee: &str, arg: usize) -> bool {
+    LENGTH_CALLS.iter().any(|&(c, ptr, _, says)| c == callee && ptr == arg && says == Says::Reads)
+        || (arg == 1 && matches!(callee, "__memcpy_chk" | "__memmove_chk" | "__mempcpy_chk"))
+}
+
 /// Library functions whose result is how many bytes they stored at the buffer,
 /// at most their length argument.
 const RETURNS_STORED: &[&str] =

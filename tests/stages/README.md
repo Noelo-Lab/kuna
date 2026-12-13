@@ -1778,3 +1778,12 @@ glibc code. Inlined `putchar_unlocked`, `putc_unlocked`, `getchar_unlocked` and
 tested result. Under `off` each keeps its buffer-pointer diamond around
 `__overflow` or `__uflow`, and a loop-carried `getc_unlocked` keeps it under both
 values.
+
+`kuna-libcslot.xml` checks option `libctypes` (default `glibc`) on gcc -O2
+x86-64 code where `fstat` or `stat` fills a `struct stat` on one branch and
+another object takes the same frame slot on the other: words `memcpy`, `read`
+or a helper fill, pairs handed on through a join, a struct member or a variable
+element, a pair read at a variable element, and the `int[2]` a helper fills
+(gnulib's `make_dir_parents`). None of them names a `stat` member and the slot
+prints at byte offsets, while a record `stat` takes by name keeps the members
+it hands `show_ts` and `utimensat`. Under `off` no record is laid out.

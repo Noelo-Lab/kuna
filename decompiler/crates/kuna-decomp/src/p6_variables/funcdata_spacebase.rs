@@ -947,6 +947,10 @@ impl Funcdata {
                     == Some(space.get_index())
             })
             .collect();
+        if state.libc_records.is_some() {
+            let (nodes, reads) = self.libc_flow(space, &vlist);
+            state.set_libc_flow(nodes, reads);
+        }
         for vn in vlist {
             let v = match self.vbank().get(vn) {
                 Some(v) => v,
@@ -1108,6 +1112,173 @@ impl Funcdata {
             .collect()
     }
 
+    /// (kuna `libctypes`) Every frame Varnode in `vlist` as a node: its offset,
+    /// size and how its value came to be (`kuna_libcslot::Def`), with node
+    /// numbers for the frame Varnodes it came from; and the function's own
+    /// reads of them, by the reading op. A marker, and a piece or truncation
+    /// into the frame, reads nothing of its own.
+    fn libc_flow(
+        &self,
+        space: &Rc<kuna_base::space::AddrSpace>,
+        vlist: &[VarnodeId],
+    ) -> (Vec<(uintb, int4, super::kuna_libcslot::Def)>, Vec<(u32, (u32, u32))>) {
+        use super::kuna_libcslot::Def;
+        let live: Vec<VarnodeId> =
+            vlist.iter().copied().filter(|&vn| self.vbank().get(vn).is_some_and(|v| !v.is_free())).collect();
+        let index: crate::kuna_fasthash::FxHashMap<VarnodeId, u32> =
+            live.iter().enumerate().map(|(i, &vn)| (vn, i as u32)).collect();
+        let node = |v: Option<VarnodeId>| v.and_then(|v| index.get(&v).copied());
+        let in_frame = |v: VarnodeId| {
+            self.vbank().get(v).and_then(|x| x.get_addr().get_space().map(|s| s.get_index())) == Some(space.get_index())
+        };
+        let mut nodes = Vec::with_capacity(live.len());
+        let mut reads = Vec::new();
+        for &vn in &live {
+            let Some(v) = self.vbank().get(vn) else { continue };
+            let def = match v.get_def().and_then(|d| self.obank().get(d).map(|o| (d, o))) {
+                None => Def::Open,
+                Some((d, o)) => match o.code() {
+                    OpCode::CPUI_INDIRECT => {
+                        let call = o
+                            .get_in(1)
+                            .and_then(|iv| self.vbank().get(iv))
+                            .filter(|iop| iop.get_space().get_type() == kuna_base::space::spacetype::IPTR_IOP)
+                            .map(|iop| OpId::from(slotmap::KeyData::from_ffi(iop.get_offset())))
+                            .filter(|&c| self.obank().get(c).is_some_and(|c| c.is_call()));
+                        let updated = |o: &crate::op::PcodeOp| -> Vec<u32> {
+                            self.libc_updated(o.get_in(0).into_iter().collect(), v, space)
+                                .into_iter()
+                                .filter_map(|x| node(Some(x)))
+                                .collect()
+                        };
+                        match call {
+                            // A store folded into the call's effect.
+                            Some(c) if self.writes_the_frame(d, space) => Def::Write(self.libc_op_at(c), true, updated(o)),
+                            Some(c) => match node(o.get_in(0)) {
+                                // An update of what the slot held, folded in
+                                // (`tm_year -= 1900` before `mktime`); not
+                                // the slot's own value copied back.
+                                None if !o.is_indirect_creation()
+                                    && !updated(o).is_empty()
+                                    && o.get_in(0).is_some_and(|i| self.libc_copied_from(i, v, space).is_empty()) =>
+                                {
+                                    Def::Write(self.libc_op_at(c), true, updated(o))
+                                }
+                                before => Def::Call(self.libc_op_at(c), before),
+                            },
+                            None => {
+                                let effect = o
+                                    .get_in(1)
+                                    .and_then(|iv| self.vbank().get(iv))
+                                    .filter(|iop| iop.get_space().get_type() == kuna_base::space::spacetype::IPTR_IOP)
+                                    .map(|iop| OpId::from(slotmap::KeyData::from_ffi(iop.get_offset())))
+                                    .filter(|&s| self.obank().get(s).is_some_and(|s| s.code() == OpCode::CPUI_STORE));
+                                match effect {
+                                    Some(st) => Def::Store(self.libc_op_at(st), node(o.get_in(0))),
+                                    // Another op's effect leaves the value.
+                                    None => Def::Join(node(o.get_in(0)).into_iter().collect()),
+                                }
+                            }
+                        }
+                    }
+                    OpCode::CPUI_MULTIEQUAL => Def::Join((0..o.num_input()).filter_map(|i| node(o.get_in(i))).collect()),
+                    OpCode::CPUI_PIECE | OpCode::CPUI_SUBPIECE if !self.writes_the_frame(d, space) => {
+                        Def::Join((0..o.num_input()).filter_map(|i| node(o.get_in(i))).collect())
+                    }
+                    OpCode::CPUI_COPY if !self.libc_copied_back(d, space).is_empty() => {
+                        Def::Join(self.libc_copied_back(d, space).into_iter().filter_map(|x| node(Some(x))).collect())
+                    }
+                    _ => {
+                        let ins = (0..o.num_input()).filter_map(|i| o.get_in(i)).collect();
+                        let updated = self.libc_updated(ins, v, space).into_iter().filter_map(|x| node(Some(x))).collect();
+                        Def::Write(self.libc_op_at(d), false, updated)
+                    }
+                },
+            };
+            nodes.push((v.get_offset(), v.get_size(), def));
+            let me = index[&vn];
+            for r in v.descend_iter() {
+                let Some(o) = self.obank().get(r) else { continue };
+                let structural = matches!(o.code(), OpCode::CPUI_PIECE | OpCode::CPUI_SUBPIECE)
+                    && o.get_out().is_some_and(|ov| in_frame(ov));
+                if !o.is_marker() && !structural {
+                    reads.push((me, self.libc_op_at(r)));
+                }
+            }
+        }
+        (nodes, reads)
+    }
+
+    /// (kuna `libctypes`) The frame Varnodes at `out`'s bytes that the value a
+    /// write of `out` stores is computed from, `ins` and what defines them
+    /// outside the frame (`st.st_mode &= 0777`, and `tm.tm_year -= 1900` with
+    /// the store folded into the next call's indirect effect).
+    fn libc_updated(&self, ins: Vec<VarnodeId>, out: &crate::varnode::Varnode, space: &Rc<kuna_base::space::AddrSpace>) -> Vec<VarnodeId> {
+        let mut found = Vec::new();
+        let mut seen: crate::kuna_fasthash::FxHashSet<VarnodeId> = Default::default();
+        let mut work = ins;
+        while let Some(v) = work.pop() {
+            if seen.len() > 16 || !seen.insert(v) {
+                continue;
+            }
+            let Some(x) = self.vbank().get(v) else { continue };
+            if x.get_addr().get_space().map(|s| s.get_index()) == Some(space.get_index()) {
+                if addr_eq(x.get_addr(), out.get_addr()) && x.get_size() == out.get_size() {
+                    found.push(v);
+                }
+                continue;
+            }
+            if let Some(d) = x.get_def().and_then(|d| self.obank().get(d)).filter(|d| !d.is_call() && d.code() != OpCode::CPUI_LOAD) {
+                work.extend((0..d.num_input()).filter_map(|i| d.get_in(i)));
+            }
+        }
+        found
+    }
+
+    /// (kuna `libctypes`) The frame Varnodes whose value the COPY `op` puts
+    /// back where it found it, through copies and joins outside the frame (a
+    /// split block's `u = s0x40; ... s0x40 = u`); empty when anything else
+    /// feeds it.
+    fn libc_copied_back(&self, op: OpId, space: &Rc<kuna_base::space::AddrSpace>) -> Vec<VarnodeId> {
+        let Some(o) = self.obank().get(op) else { return Vec::new() };
+        match (o.get_in(0), o.get_out().and_then(|x| self.vbank().get(x))) {
+            (Some(i), Some(out)) => self.libc_copied_from(i, out, space),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The frame Varnodes of `out`'s storage whose value `v` is, through
+    /// copies and joins outside the frame; empty when anything else feeds it.
+    fn libc_copied_from(&self, v: VarnodeId, out: &crate::varnode::Varnode, space: &Rc<kuna_base::space::AddrSpace>) -> Vec<VarnodeId> {
+        let out = (out.get_addr().clone(), out.get_size());
+        let mut found = Vec::new();
+        let mut seen: crate::kuna_fasthash::FxHashSet<VarnodeId> = Default::default();
+        let mut work: Vec<VarnodeId> = vec![v];
+        while let Some(v) = work.pop() {
+            if seen.len() > 64 {
+                return Vec::new();
+            }
+            if !seen.insert(v) {
+                continue;
+            }
+            let Some(x) = self.vbank().get(v) else { return Vec::new() };
+            if x.get_addr().get_space().map(|s| s.get_index()) == Some(space.get_index()) {
+                if !addr_eq(x.get_addr(), &out.0) || x.get_size() != out.1 {
+                    return Vec::new();
+                }
+                found.push(v);
+                continue;
+            }
+            match x.get_def().and_then(|d| self.obank().get(d)) {
+                Some(d) if matches!(d.code(), OpCode::CPUI_COPY | OpCode::CPUI_MULTIEQUAL) => {
+                    work.extend((0..d.num_input()).filter_map(|i| d.get_in(i)));
+                }
+                _ => return Vec::new(),
+            }
+        }
+        found
+    }
+
     /// (kuna `libctypes`) Does `op`, the definition of a frame Varnode, write
     /// a value of the function's own there? A call's effect and a join do not,
     /// nor does a piece or a truncation of what the frame already held, nor
@@ -1229,8 +1400,19 @@ impl Funcdata {
         let base_offsets: Vec<uintb> = addbase.iter().map(|&(offset, _, _)| offset).collect();
         for (offset, index, base) in addbase {
             if state.libc_records.is_some() && index.is_none() {
-                for (claim, call) in super::kuna_libcslot::claims(self, base) {
+                let (claims, escapes) = super::kuna_libcslot::claims(self, base);
+                for (claim, call) in claims {
                     state.add_libc_claim(offset, claim, self.libc_op_at(call));
+                }
+                for op in escapes {
+                    state.add_libc_escape(offset, self.libc_op_at(op));
+                }
+            } else if state.libc_records.is_some() {
+                // An address at a variable index escapes wherever a call takes
+                // it or it escapes.
+                let (claims, escapes) = super::kuna_libcslot::claims(self, base);
+                for op in claims.into_iter().map(|c| c.1).chain(escapes) {
+                    state.add_libc_escape(offset, self.libc_op_at(op));
                 }
             }
             // ct = base->getType(); if PTR -> getPtrTo, strip arrays; else None.

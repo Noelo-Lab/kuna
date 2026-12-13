@@ -3342,6 +3342,10 @@ impl MapState {
             Claim::As(pointee, gained) => seen.claims.push((sst, pointee, gained, at)),
             Claim::Untyped => seen.handoffs.push((sst, at, false)),
             Claim::Bytes => seen.handoffs.push((sst, at, true)),
+            Claim::Reads => {
+                seen.handoffs.push((sst, at, true));
+                seen.reads_only.push((sst, at));
+            }
             Claim::Pair => seen.pairs.push(sst),
         }
     }
@@ -3353,16 +3357,51 @@ impl MapState {
         self.libc_seen.writes.push((sst, sst.saturating_add(size.max(1) as intb), at));
     }
 
-    /// (kuna `libctypes`) Whether a hand-off and a write may meet, so the
-    /// basic blocks' predecessors are wanted ([`Self::set_libc_pred`]).
+    /// (kuna `libctypes`) Record that the frame address `st` escapes through
+    /// the op at `at` other than as a call's argument.
+    pub(crate) fn add_libc_escape(&mut self, st: uintb, at: (u32, u32)) {
+        let sst = self.signed_frame_offset(st);
+        self.libc_seen.escapes.push((sst, at));
+    }
+
+    /// (kuna `libctypes`) Whether a call takes a frame address, so the basic
+    /// blocks' predecessors are wanted ([`Self::set_libc_pred`]).
     pub(crate) fn libc_wants_flow(&self) -> bool {
-        let seen = &self.libc_seen;
-        !seen.writes.is_empty() && (!seen.handoffs.is_empty() || !seen.claims.is_empty())
+        !self.libc_seen.claims.is_empty()
     }
 
     /// (kuna `libctypes`) Each basic block's predecessors, by index.
     pub(crate) fn set_libc_pred(&mut self, pred: Vec<Vec<u32>>) {
         self.libc_seen.pred = pred;
+    }
+
+    /// (kuna `libctypes`) The frame Varnodes, (offset, size, how its value
+    /// came to be), and the function's own reads of them, (node, op).
+    pub(crate) fn set_libc_flow(
+        &mut self,
+        nodes: Vec<(uintb, int4, crate::p6_variables::kuna_libcslot::Def)>,
+        reads: Vec<(u32, (u32, u32))>,
+    ) {
+        use crate::p6_variables::kuna_libcslot::{Def, Node};
+        let mut users: Vec<Vec<u32>> = vec![Vec::new(); nodes.len()];
+        let mut out = Vec::with_capacity(nodes.len());
+        for (i, (st, size, def)) in nodes.into_iter().enumerate() {
+            let from: Vec<u32> = match &def {
+                Def::Call(_, Some(b)) | Def::Store(_, Some(b)) => vec![*b],
+                Def::Join(values) | Def::Write(_, _, values) => values.clone(),
+                _ => Vec::new(),
+            };
+            for f in from {
+                if let Some(u) = users.get_mut(f as usize) {
+                    u.push(i as u32);
+                }
+            }
+            let lo = self.signed_frame_offset(st);
+            out.push(Node { lo, hi: lo.saturating_add(size.max(1) as intb), def });
+        }
+        self.libc_seen.nodes = out;
+        self.libc_seen.users = users;
+        self.libc_seen.reads = reads;
     }
 
     fn signed_frame_offset(&self, st: uintb) -> intb {
