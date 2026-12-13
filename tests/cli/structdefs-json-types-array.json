@@ -30,7 +30,7 @@
       {
         "path": "functions[0].types[0].definition",
         "op": "contains",
-        "value": "typedef struct FILE FILE; /* opaque */"
+        "value": "struct FILE {\n    int _flags;"
       },
       {
         "path": "functions[0].types[0].size",
@@ -45,7 +45,7 @@
       {
         "path": "functions[0].types[2].definition",
         "op": "contains",
-        "value": "typedef struct option option; /* opaque */"
+        "value": "struct option {\n    char *name;"
       },
       {
         "path": "functions[0].types[2].size",
@@ -55,7 +55,7 @@
       {
         "path": "functions[0].code",
         "op": "contains",
-        "value": "typedef struct option option; /* opaque */"
+        "value": "struct option {\n    char *name;"
       }
     ]
   },
@@ -68,5 +68,5 @@
     "selector": "main",
     "selector_kind": "name"
   },
-  "notes": "structdefs on: main references four libc shells, among them the `FILE` it reads and the `struct option` it hands `getopt_long`; the `types` array carries them definition-before-use, two pinned by name, .h text and size. On x86-64 because the shells carry glibc's x86-64 widths, which libctypes offers nowhere else."
+  "notes": "structdefs on: main references libc records, among them the `FILE` it reads and the `struct option` it hands `getopt_long`; the `types` array carries them definition-before-use, two pinned by name, .h text and size. Under the default `libctypes glibc` the definitions are glibc's published x86-64 layouts, which libctypes offers only on an x86-64 glibc ELF."
 }
