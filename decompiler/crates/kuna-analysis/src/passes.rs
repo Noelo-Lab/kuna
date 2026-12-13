@@ -1318,6 +1318,46 @@ pub fn run_listing_consumers_replaying_observed(
         }
     }
 
+    // The Aggressive Instruction Finder gap-walk (`aif`) is NOT a pure-`ctx`
+    // pass: it speculatively decodes undecoded gap bytes, so it needs the live
+    // SLEIGH decoder (the upstream builds its own `PseudoDisassembler`). Drive it
+    // here with the same `translate`/code-space the Listing build held. Its option
+    // is checked before this speculative work; the output keeps the `aif` id for
+    // the defensive commit gate. A no-op (empty `entries`) when there is no code
+    // space. Where the walk's functions are committed, its accepted entries are
+    // walked like any other root (the frame path above seeds them into its
+    // rebuild), so the functions they call join the inventory and the consumers
+    // below read their code.
+    let mut gap_walk = None;
+    if arch.analysis_listing && arch.analysis_aif.enabled() {
+        if let Some(code_space) = arch.manage().get_default_code_space() {
+            let walked = frame_aif.is_some();
+            let mut checked = frame_aif.unwrap_or_else(|| crate::aif::kuna_entrychecks::run(
+                &listing, None, arch, translate, std::rc::Rc::clone(code_space), ptrentry_out.clone(),
+                bracket(listing.exec_ranges()), None,
+            ));
+            crate::entry::drop_inside_sized_bodies(&file, &mut checked.entries);
+            if !walked && walk_committed {
+                // A function a Go pclntab names is committed already, and so is
+                // everything it calls.
+                let named = if arch.source_lang_detected == kuna_decomp::kuna_sourcelang::SourceLang::Go {
+                    crate::pclntab::function_entries(&file)
+                } else {
+                    Vec::new()
+                };
+                let before = seeds.len();
+                seeds.extend(checked.entries.iter().copied().filter(|entry| named.binary_search(entry).is_err()));
+                seeds.sort_unstable();
+                seeds.dedup();
+                if seeds.len() != before {
+                    listing = listing.resume(
+                        &file, arch, translate, &seeds, &funcsym_seeds, &seed_names, detail, plan,
+                    );
+                }
+            }
+            gap_walk = Some(checked);
+        }
+    }
     // Seed the function model's no-return / call-fixup flags from the load-time
     // Known passes so the consumer skips already-modeled callees and the fixpoint
     // treats a Known-no-return callee as terminal.
@@ -1342,29 +1382,15 @@ pub fn run_listing_consumers_replaying_observed(
         Vec::new()
     };
 
-    // The Aggressive Instruction Finder gap-walk (`aif`) is NOT a pure-`ctx`
-    // pass: it speculatively decodes undecoded gap bytes, so it needs the live
-    // SLEIGH decoder (the upstream builds its own `PseudoDisassembler`). Drive it
-    // here with the same `translate`/code-space the Listing build held. Its option
-    // is checked before this speculative work; the output keeps the `aif` id for
-    // the defensive commit gate. A no-op (empty `entries`) when there is no code
-    // space.
-    if arch.analysis_listing && arch.analysis_aif.enabled() {
-        if let Some(code_space) = arch.manage().get_default_code_space() {
-            let mut aif_out = AnalysisOutput::default();
-            let checked = frame_aif.unwrap_or_else(|| crate::aif::kuna_entrychecks::run(
-                &listing, None, arch, translate, std::rc::Rc::clone(code_space), ptrentry_out.clone(),
-                bracket(listing.exec_ranges()), None,
-            ));
-            aif_out.entries = checked.entries;
-            crate::entry::drop_inside_sized_bodies(&file, &mut aif_out.entries);
-            if !checked.pool_entries.is_empty() {
-                let mut pool_out = AnalysisOutput::default();
-                pool_out.entries = checked.pool_entries;
-                out.push(("poolentry", pool_out));
-            }
-            out.push(("aif", aif_out));
+    if let Some(checked) = gap_walk {
+        let mut aif_out = AnalysisOutput::default();
+        aif_out.entries = checked.entries;
+        if !checked.pool_entries.is_empty() {
+            let mut pool_out = AnalysisOutput::default();
+            pool_out.entries = checked.pool_entries;
+            out.push(("poolentry", pool_out));
         }
+        out.push(("aif", aif_out));
     }
 
     // (kuna, Listing-tier tail-call split) The recursive-descent walk has no notion of a
