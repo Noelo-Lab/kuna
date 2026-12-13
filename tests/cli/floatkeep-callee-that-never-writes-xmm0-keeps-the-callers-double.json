@@ -1,0 +1,45 @@
+{
+  "schema": "re-probe/1",
+  "probe_id": "p-4d200f6c0be6",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/floatkeep_gcc_O2_avx2",
+    "binary_sha256": "837c116b4644574c67c3965a9b3fd352c44e4ef01b7268340a8f17dcf72147af",
+    "binary_size": 16280,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/floatkeep_gcc_O2_avx2",
+    "selector": "keep_int",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "^double keep_int\\(double a0,",
+      "^  return a0 \\* a0 \\+ \\(double\\)v1;$",
+      "^double keep_void\\(double a0,",
+      "^  return a0 \\* a0;$",
+      "^double keep_global\\(double a0,",
+      "^double keep_pure\\(double a0,int a1\\)$"
+    ],
+    "stdout_absent": [
+      "^  return v[0-9]+ \\* v[0-9]+",
+      "= \\(double\\)flip\\(",
+      "^double keep_(global|pure)\\((unsigned|int \\*)"
+    ]
+  },
+  "notes": "gcc -fipa-ra keeps the double argument in xmm0 across calls to bump, flip, setg and mix, which never write it. None takes xmm0's float return slot: bump, setg and mix are stated returning int, and flip's body never writes xmm0. Before: keep_int returned v2 * v2 + (double)v1 with v2 never assigned, keep_void printed v1 = (double)flip(a0), and keep_global lost a0 and returned v3 * v3."
+}

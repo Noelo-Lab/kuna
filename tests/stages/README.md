@@ -973,6 +973,17 @@ read a float argument register: an x86-64 `xmm0` written after a `pxor`, an
 ARM hard-float double forwarded or computed in `d0`, and a variadic callee
 that must not receive a leftover `xmm0`.
 
+`kuna-revisitcalls.xml` loads the committed gcc -O2 -mavx2 `floatcalls`
+fixture and decompiles `kills`, whose four float call results each reach a
+store of a global. A later heritage pass revisits the eight-byte `XMM0_Qa`
+after the first narrowed each call's creation of `xmm0` to the four bytes the
+store reads; each call keeps that creation, joined into one write of the range
+after it, so no store reads the value from before its call and every result is
+stored or summed. Its CLI companion,
+`tests/cli/floatcalls-stated-float-results-reach-their-readers.json`, checks the
+same fixture under the default callee-first `decompile-all`, where stated float
+returns reach callers that move `xmm0` whole.
+
 `kuna-guardrunjoin.xml` loads the committed gcc -O2 `guardrunjoin` object and
 decompiles `ach`, whose tail call reads the eight-byte `XMM0_Qa` after the
 function wrote its low lane apart from the rest. Heritage joins the two halves

@@ -1,0 +1,40 @@
+{
+  "schema": "re-probe/1",
+  "probe_id": "p-caa68d3d836e",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/f128wrap_gcc_O2",
+    "binary_sha256": "39eb584c769e1dbae2994ae483b7e41d796a832641a27b7f5d941ccf1eea0195",
+    "binary_size": 24336,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/f128wrap_gcc_O2",
+    "selector": "wrap",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "^unsigned long wrap\\(double a0\\)$",
+      "^  v[0-9]+ = fin\\(a0\\);$"
+    ],
+    "stdout_absent": [
+      "^[a-z].* wrap\\(void\\)$",
+      "^  (v[0-9]+ = )?fin\\(\\);$"
+    ]
+  },
+  "notes": "fin returns a _Float128 in all of xmm0, as glibc's __expf128_finite does for expf128, and decompile-all states it first. A callee stated returning something other than a float in XMM0_Qa does not take the float return guard, so wrap still hands fin the argument it receives in xmm0. Before: wrap(void) calling fin() with the argument dropped."
+}
