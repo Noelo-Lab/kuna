@@ -2490,7 +2490,8 @@ mod tests {
         // and kuna-heaprodatastring-escape / no byte a call may change, and a read before the copy stays before it
         // and kuna-revisitcalls / a revisit keeps a call's narrower creations, joined after the call
         // and kuna-voidtailloop / a loop exit to a void function's end prints as break (voidtailreturn break)
-        assert_eq!(count, 1121, "corpus file count drifted");
+        // and kuna-looptest-init / a rotated loop's skip-path value prints as an initial assignment
+        assert_eq!(count, 1122, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
