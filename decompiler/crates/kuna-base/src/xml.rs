@@ -2481,7 +2481,9 @@ mod tests {
         // and kuna-varargsave-a64 / an AArch64 va_start folds its register save area only where every store and read is proven
         // and kuna-importslot / an import's address slot is never decoded as code
         // and kuna-revisitcalls / a revisit keeps a call's narrower creations, joined after the call
-        assert_eq!(count, 1112, "corpus file count drifted");
+        // and gh1883-laneglue-x64 / a float cvtdq2ps leaves in xmm0's low lane is the return
+        // and kuna-signmask / a float negated or masked by a read-only sign mask returns a float
+        assert_eq!(count, 1114, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

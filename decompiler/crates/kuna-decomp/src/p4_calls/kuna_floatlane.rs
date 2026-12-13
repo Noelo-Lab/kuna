@@ -40,6 +40,19 @@
 //! which is a lane like any other ([`float_result`]). Each
 //! RETURN then reads the low lane, and the function returns `float` in
 //! `xmm0`.
+//!
+//! x86 negates a float, takes its magnitude and copies its sign only with a
+//! mask (`xorps`, `andps`, `orps` with a constant the sign or magnitude bits
+//! fill, which `kuna_signmask` folds), so a logical operation is read lane
+//! by lane ([`Walk::logical`]): a sign or magnitude mask writes the low lane
+//! and, in an operation SLEIGH splits into float lanes, leaves the bytes above
+//! it what they were, or the sign bit alone where they were zero (a whole
+//! 16-byte `pand` or `pxor` works on integer lanes). clang's `float
+//! neg(float *p) { return -*p; }` (`movss`, then `xorps` with the sign bit in
+//! every lane) returns its low lane. Bytes a call leaves above the float its
+//! callee returns, or where it states it returns nothing, are undefined
+//! ([`clobbered`]), and so is anything a logical operation combines with
+//! them, while a zero extension leaves zero.
 
 use kuna_base::address::Address;
 use kuna_base::space::spacetype;
@@ -70,11 +83,18 @@ enum Bytes {
     /// Bytes `off..` of the value `vn`, in their lane; `at` is the
     /// instruction that wrote `vn`, `None` when it is the function's input,
     /// a call's leftover or a merge of earlier values; `zero` when the
-    /// instruction cleared it (`pxor xmm0,xmm0`).
-    Held { vn: VarnodeId, off: i32, at: Option<u64>, input: bool, zero: bool },
+    /// instruction cleared it (`pxor xmm0,xmm0`); `signed` when a mask has
+    /// flipped, cleared or set their sign bit since.
+    Held { vn: VarnodeId, off: i32, at: Option<u64>, input: bool, zero: bool, signed: bool },
     /// The low lane a call left: the callee's result, which says nothing of
-    /// the type the function returns.
-    Callee,
+    /// the type the function returns unless a mask has `signed` it since.
+    Callee { signed: bool },
+    /// Undefined: what a call stated to return nothing there left above
+    /// the lane, merged or combined by a logical operation with anything.
+    Junk,
+    /// The sign bit alone, which a mask that flips or sets the sign of every
+    /// lane leaves in a zero lane above the one it negates.
+    Signbit,
     /// Moved from another lane, or not traceable.
     Other,
 }
@@ -196,8 +216,15 @@ impl Walk {
         match op.code() {
             OpCode::CPUI_COPY | OpCode::CPUI_CAST => op.get_in(0).is_some_and(|i| self.paths(data, i, off)),
             OpCode::CPUI_INDIRECT | OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => true,
-            OpCode::CPUI_INT_XOR | OpCode::CPUI_INT_SUB => {
-                crate::p4_calls::kuna_zeroidiomuse::op_discards_operand(data, def)
+            OpCode::CPUI_INT_XOR | OpCode::CPUI_INT_SUB
+                if crate::p4_calls::kuna_zeroidiomuse::op_discards_operand(data, def) =>
+            {
+                true
+            }
+            OpCode::CPUI_INT_AND | OpCode::CPUI_INT_OR | OpCode::CPUI_INT_XOR => {
+                let upper = self.bytes(data, vn, off + LANE, LANE);
+                let lower = self.bytes(data, vn, off, 0);
+                self.judge(data, vn, vn, upper, lower)
             }
             OpCode::CPUI_INT_ZEXT => {
                 off == 0 && op.get_in(0).and_then(|i| data.vbank().get(i)).is_some_and(|i| i.get_size() <= LANE)
@@ -258,20 +285,41 @@ impl Walk {
         }
         let upper = self.bytes(data, hi, hoff, LANE);
         let lower = self.bytes(data, lo, loff, 0);
+        self.judge(data, hi, lo, upper, lower)
+    }
+
+    /// Is the high lane `upper` zero or left over above the low lane `lower`?
+    /// `hi` and `lo` hold them. A low lane a mask signed counts as written
+    /// apart from whatever it signed.
+    fn judge(&mut self, data: &Funcdata, hi: VarnodeId, lo: VarnodeId, upper: Bytes, lower: Bytes) -> bool {
         match (upper, lower) {
             (Bytes::Zero, _) => true,
-            (Bytes::Other, _) | (Bytes::Callee, _) => false,
-            (Bytes::Held { .. }, Bytes::Callee) if float_result(data, hi, lo, &self.base) => {
+            (Bytes::Signbit, Bytes::Held { signed: true, .. } | Bytes::Callee { signed: true }) => {
                 self.lane = true;
                 true
             }
-            (_, Bytes::Callee) => true,
-            (Bytes::Held { vn: w, off: k, .. }, Bytes::Held { vn: x, off: j, .. }) if w == x && k == j + LANE => {
-                self.paths(data, w, j)
+            (Bytes::Other | Bytes::Signbit, _) | (Bytes::Callee { .. }, _) => false,
+            (Bytes::Held { .. } | Bytes::Junk, Bytes::Callee { .. }) if float_result(data, hi, lo, &self.base) => {
+                self.lane = true;
+                true
             }
-            (Bytes::Held { input: true, .. }, Bytes::Held { input: true, .. }) => true,
+            (_, Bytes::Callee { signed }) => {
+                self.lane |= signed;
+                true
+            }
+            (Bytes::Held { vn: w, off: k, .. }, Bytes::Held { vn: x, off: j, signed, .. })
+                if w == x && k == j + LANE =>
+            {
+                let fits = self.paths(data, w, j);
+                self.lane |= fits && signed;
+                fits
+            }
+            (Bytes::Held { input: true, .. }, Bytes::Held { input: true, signed, .. }) => {
+                self.lane |= signed;
+                true
+            }
             (Bytes::Held { at: Some(a), zero: z, .. }, Bytes::Held { at: Some(b), zero: y, .. }) if a == b => z && y,
-            (Bytes::Held { .. }, _) => {
+            (Bytes::Held { .. } | Bytes::Junk, _) => {
                 self.lane = true;
                 true
             }
@@ -329,7 +377,9 @@ impl Walk {
             return Bytes::Other;
         }
         if v.is_constant() {
-            return constant_bytes(v.get_offset(), v.get_size(), off);
+            let bytes = constant_bytes(v.get_offset(), v.get_size(), off);
+            let sign = (0..8).contains(&off) && (v.get_offset() >> (8 * off as u32)) as u32 == SIGN;
+            return if pos == LANE && bytes == Bytes::Other && sign { Bytes::Signbit } else { bytes };
         }
         let at = v.get_addr();
         let temporary = at.get_space().is_some_and(|s| s.get_type() == spacetype::IPTR_INTERNAL);
@@ -345,12 +395,16 @@ impl Walk {
             .filter(|o| !matches!(o.code(), OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT))
             .map(|o| o.get_addr().get_offset());
         if upper && !temporary && off == LANE && v.get_size() == HALF && is_double(data, vn) {
-            return Bytes::Held { vn, off, at: written, input: false, zero: false };
+            return Bytes::Held { vn, off, at: written, input: false, zero: false, signed: false };
         }
         let Some((def, op)) = v.get_def().and_then(|d| Some((d, data.obank().get(d)?))) else {
-            return if temporary { Bytes::Other } else { Bytes::Held { vn, off, at: None, input: true, zero: false } };
+            return if temporary {
+                Bytes::Other
+            } else {
+                Bytes::Held { vn, off, at: None, input: true, zero: false, signed: false }
+            };
         };
-        let computed = Bytes::Held { vn, off, at: written, input: false, zero: false };
+        let computed = Bytes::Held { vn, off, at: written, input: false, zero: false, signed: false };
         match op.code() {
             OpCode::CPUI_COPY | OpCode::CPUI_CAST => {
                 let Some(i) = op.get_in(0) else { return Bytes::Other };
@@ -386,9 +440,10 @@ impl Walk {
                     Bytes::Other
                 }
             }
-            OpCode::CPUI_INDIRECT if !upper => Bytes::Callee,
-            OpCode::CPUI_CALL | OpCode::CPUI_CALLIND if !upper => Bytes::Callee,
-            OpCode::CPUI_INDIRECT => Bytes::Held { vn, off, at: None, input: false, zero: false },
+            OpCode::CPUI_INDIRECT if !upper => Bytes::Callee { signed: false },
+            OpCode::CPUI_CALL | OpCode::CPUI_CALLIND if !upper => Bytes::Callee { signed: false },
+            OpCode::CPUI_INDIRECT if clobbered(data, vn, &self.base) => Bytes::Junk,
+            OpCode::CPUI_INDIRECT => Bytes::Held { vn, off, at: None, input: false, zero: false, signed: false },
             OpCode::CPUI_MULTIEQUAL if upper => {
                 if self.seen.contains(&(vn, vn, -1 - off)) {
                     return Bytes::Zero;
@@ -397,24 +452,184 @@ impl Walk {
                 let mut result = Bytes::Zero;
                 for i in 0..op.num_input() {
                     let Some(input) = op.get_in(i) else { return Bytes::Other };
-                    match self.bytes(data, input, off, pos) {
-                        Bytes::Other | Bytes::Callee => return Bytes::Other,
-                        Bytes::Held { .. } => result = Bytes::Held { vn, off, at: None, input: false, zero: false },
-                        Bytes::Zero => {}
+                    match (self.bytes(data, input, off, pos), result) {
+                        (Bytes::Other | Bytes::Callee { .. }, _) => return Bytes::Other,
+                        (Bytes::Junk, Bytes::Zero) => result = Bytes::Junk,
+                        (Bytes::Held { .. } | Bytes::Signbit, _) | (Bytes::Junk, Bytes::Held { .. }) => {
+                            result = Bytes::Held { vn, off, at: None, input: false, zero: false, signed: false }
+                        }
+                        _ => {}
                     }
                 }
                 result
             }
-            OpCode::CPUI_MULTIEQUAL => Bytes::Held { vn, off, at: None, input: false, zero: false },
+            OpCode::CPUI_MULTIEQUAL => Bytes::Held { vn, off, at: None, input: false, zero: false, signed: false },
             OpCode::CPUI_INT_XOR | OpCode::CPUI_INT_SUB
                 if crate::p4_calls::kuna_zeroidiomuse::op_discards_operand(data, def) =>
             {
-                Bytes::Held { vn, off, at: written, input: false, zero: true }
+                Bytes::Held { vn, off, at: written, input: false, zero: true, signed: false }
+            }
+            OpCode::CPUI_INT_AND | OpCode::CPUI_INT_OR | OpCode::CPUI_INT_XOR => {
+                let (Some(a), Some(b)) = (op.get_in(0), op.get_in(1)) else { return Bytes::Other };
+                self.logical(data, op.code(), (a, b), v.get_size() > HALF, off, pos, computed)
+            }
+            OpCode::CPUI_INT_ZEXT if upper => {
+                match op.get_in(0).and_then(|i| data.vbank().get(i).map(|n| (i, n.get_size()))) {
+                    Some((_, n)) if off >= n => Bytes::Zero,
+                    Some((i, n)) if off + LANE <= n => self.bytes(data, i, off, pos),
+                    _ => Bytes::Other,
+                }
             }
             _ if upper => Bytes::Other,
             _ => computed,
         }
     }
+
+    /// The four bytes `[off, off+4)` the logical operation `code` writes from
+    /// its operands `a` and `b` at byte `pos` of the lanes, lane by lane. A
+    /// constant lane of zero or all ones clears the bytes or leaves the other
+    /// operand's; a sign or magnitude mask flips, clears or sets their sign
+    /// bit and marks a low lane `signed`. Above the low lane it leaves the
+    /// bytes what they were (the sign bit alone where they were zero), but
+    /// only where the operation works in float lanes: SLEIGH splits `xorps`,
+    /// `andps` and the `pd` forms into lanes, while a `whole` 16-byte
+    /// operation is `pand`, `pxor` or `por` on integer lanes (or `orps`), and
+    /// there the high lane is data. Where both operands are values the
+    /// operation writes the bytes itself: a low lane is `computed`, and a
+    /// high lane is left over only where one operand's is undefined or both
+    /// are the function's inputs a mask signed (`copysignf`'s two `andps` and
+    /// `orps`), and is data otherwise.
+    #[allow(clippy::too_many_arguments)]
+    fn logical(
+        &mut self,
+        data: &Funcdata,
+        code: OpCode,
+        (a, b): (VarnodeId, VarnodeId),
+        whole: bool,
+        off: i32,
+        pos: i32,
+        computed: Bytes,
+    ) -> Bytes {
+        let upper = pos == LANE;
+        let (x, mask) = match (lane_constant(data, a, off), lane_constant(data, b, off)) {
+            (None, Some(m)) => (a, Some(m)),
+            (Some(m), None) => (b, Some(m)),
+            (None, None) => (a, None),
+            (Some(p), Some(q)) if upper => {
+                return match apply(code, p, q) {
+                    0 => Bytes::Zero,
+                    SIGN if !whole => Bytes::Signbit,
+                    _ => Bytes::Other,
+                };
+            }
+            (Some(_), Some(_)) => return computed,
+        };
+        let and = code == OpCode::CPUI_INT_AND;
+        if let Some(m) = mask {
+            return match m {
+                0 if and => Bytes::Zero,
+                u32::MAX if and => self.bytes(data, x, off, pos),
+                0 => self.bytes(data, x, off, pos),
+                SIGN | MAGNITUDE if and || m == SIGN => match self.bytes(data, x, off, pos) {
+                    Bytes::Zero if and => Bytes::Zero,
+                    _ if upper && whole => Bytes::Other,
+                    Bytes::Zero if upper => Bytes::Signbit,
+                    Bytes::Zero => signed(computed),
+                    Bytes::Callee { .. } => Bytes::Callee { signed: true },
+                    held => signed(held),
+                },
+                _ if upper => Bytes::Other,
+                _ => computed,
+            };
+        }
+        let (p, q) = (self.bytes(data, a, off, pos), self.bytes(data, b, off, pos));
+        match (p, q) {
+            (Bytes::Zero, _) | (_, Bytes::Zero) if and => Bytes::Zero,
+            (Bytes::Zero, h) | (h, Bytes::Zero) => h,
+            _ if !upper => computed,
+            (h @ Bytes::Held { input: true, signed: true, .. }, Bytes::Held { input: true, signed: true, .. }) => h,
+            (Bytes::Junk, _) | (_, Bytes::Junk) => Bytes::Junk,
+            _ => Bytes::Other,
+        }
+    }
+}
+
+/// `bytes` with their sign bit masked since they were written.
+fn signed(bytes: Bytes) -> Bytes {
+    match bytes {
+        Bytes::Held { vn, off, at, input, zero, .. } => Bytes::Held { vn, off, at, input, zero, signed: true },
+        other => other,
+    }
+}
+
+/// The lane `p code q` of a logical operation.
+fn apply(code: OpCode, p: u32, q: u32) -> u32 {
+    match code {
+        OpCode::CPUI_INT_AND => p & q,
+        OpCode::CPUI_INT_OR => p | q,
+        _ => p ^ q,
+    }
+}
+
+/// The sign bit of a float lane.
+const SIGN: u32 = 0x8000_0000;
+
+/// The magnitude bits of a float lane.
+const MAGNITUDE: u32 = 0x7fff_ffff;
+
+/// The four bytes `[off, off+4)` of `vn` when they are a constant: a
+/// constant, a copy, slice or join of one, or a read of read-only memory
+/// ([`crate::p3_dataflow::kuna_signmask::image_lane`]).
+fn lane_constant(data: &Funcdata, vn: VarnodeId, off: i32) -> Option<u32> {
+    let (mut vn, mut off) = (vn, off);
+    for _ in 0..16 {
+        let v = data.vbank().get(vn)?;
+        if off < 0 || off + LANE > v.get_size() {
+            return None;
+        }
+        if v.is_constant() {
+            return (off + LANE <= 8).then(|| (v.get_offset() >> (8 * off as u32)) as u32);
+        }
+        let Some(def) = v.get_def() else {
+            return crate::p3_dataflow::kuna_signmask::image_lane(data, vn, off);
+        };
+        let op = data.obank().get(def)?;
+        (vn, off) = match op.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST => (op.get_in(0)?, off),
+            OpCode::CPUI_MULTIEQUAL => {
+                let mut lanes = (0..op.num_input()).map(|i| op.get_in(i).and_then(|i| merged_lane(data, i, off)));
+                let first = lanes.next()??;
+                return lanes.all(|l| l == Some(first)).then_some(first);
+            }
+            OpCode::CPUI_SUBPIECE => {
+                let k = data.vbank().get(op.get_in(1)?)?.get_offset() as i32;
+                (op.get_in(0)?, off + k)
+            }
+            OpCode::CPUI_PIECE => {
+                let (hi, lo) = (op.get_in(0)?, op.get_in(1)?);
+                let low = data.vbank().get(lo)?.get_size();
+                if off + LANE <= low {
+                    (lo, off)
+                } else if off >= low {
+                    (hi, off - low)
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        };
+    }
+    None
+}
+
+/// [`lane_constant`] of one input of a merge, which does not enter another
+/// merge.
+fn merged_lane(data: &Funcdata, vn: VarnodeId, off: i32) -> Option<u32> {
+    let def = data.vbank().get(vn)?.get_def().and_then(|d| data.obank().get(d));
+    if def.is_some_and(|o| o.code() == OpCode::CPUI_MULTIEQUAL) {
+        return None;
+    }
+    lane_constant(data, vn, off)
 }
 
 /// Is `lo` the 4-byte float a call returns at `base`, and `hi` the bytes above
@@ -436,6 +651,40 @@ fn float_result(data: &Funcdata, hi: VarnodeId, lo: VarnodeId, base: &Address) -
     }
     let Some(fc) = data.get_call_specs_index(call).map(|i| data.get_call_specs(i)) else { return false };
     crate::p3_dataflow::kuna_calloverlap::callee_float_return(data, fc).is_some_and(|(at, n)| n == LANE && &at == base)
+}
+
+/// Is `vn` what a call left in `base`'s register above the low lane where
+/// its callee returns at most a `float` there: an INDIRECT the call creates
+/// for a callee stated returning nothing, a value outside the register, or a
+/// 4-byte float at `base`? A callee that may return a `double` there leaves
+/// its high half, and so does one only recovered returning nothing: a thunk
+/// to an import nothing declares is `void` until its callers vote.
+fn clobbered(data: &Funcdata, vn: VarnodeId, base: &Address) -> bool {
+    let created = data
+        .vbank()
+        .get(vn)
+        .and_then(|v| v.get_def())
+        .and_then(|d| data.obank().get(d))
+        .is_some_and(|o| o.code() == OpCode::CPUI_INDIRECT && o.is_indirect_creation());
+    let Some(call) = writing_call(data, vn).filter(|_| created) else { return false };
+    let Some(fc) = data.get_call_specs_index(call).map(|i| data.get_call_specs(i)) else { return false };
+    let proto = fc.proto();
+    if proto.is_output_locked() {
+        let output = proto.get_output();
+        let at = output.get_address();
+        return output.get_size() == 0 || outside(&at, base) || (at == *base && output.get_size() == LANE);
+    }
+    if let Some((at, size)) = crate::p3_dataflow::kuna_calloverlap::callee_float_return(data, fc) {
+        return at == *base && size == LANE;
+    }
+    let entry = fc.get_entry_address();
+    let Some(key) = entry.get_space().map(|s| (s.get_index(), entry.get_offset())) else { return false };
+    data.kuna_callret_stated(key).is_some_and(|stated| outside(&stated.addr, base))
+}
+
+/// Is `at` outside the vector register `base` starts?
+fn outside(at: &Address, base: &Address) -> bool {
+    !same_space(at, base) || at.get_offset().abs_diff(base.get_offset()) >= VECTOR
 }
 
 /// The call that writes `vn`: its output, or an INDIRECT creation guarding it.
