@@ -2478,9 +2478,10 @@ mod tests {
         // and kuna-errtail / a cross-jumped error tail splits back into one per guard (option errtail)
         // and kuna-armtail / a nested block's last constant guard wraps the statements after it (option armtail)
         // and kuna-thumb-function-names / a re-homed Thumb function symbol keeps its demangled name
+        // and kuna-varargsave-a64 / an AArch64 va_start folds its register save area only where every store and read is proven
         // and kuna-heaprodatastring / heap-destination wide/overlapping rodata STORE copies collapse
         // and kuna-heaprodatastring-be / a big-endian immediate tail of a heap rodata copy reads in address order
-        assert_eq!(count, 1111, "corpus file count drifted");
+        assert_eq!(count, 1112, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
