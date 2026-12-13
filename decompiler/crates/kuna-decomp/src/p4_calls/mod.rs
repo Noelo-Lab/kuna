@@ -30,6 +30,7 @@ pub mod kuna_slotargs; // (kuna) a call through an import slot takes the declare
 pub mod kuna_varargstale; // (kuna) a variadic call's tail slot is an argument only when written for that call
 pub mod kuna_slotdeindirect; // (kuna) a call through a register loaded from an import slot takes the import's declaration on de-indirection
 pub mod kuna_declaredpop; // (kuna) a declared pop on a call through a pointer is the solver's equation, not an early INT_ADD
+pub mod kuna_hostpop; // (kuna) a Ghidra-sent callee pop yields to the callee's returns and the caller's stack
 pub mod kuna_calleeprotostack; // (kuna) a declared callee's prototype states its stack contract
 pub mod kuna_msvcbyval; // (kuna) an MSVC __cdecl import's by-value class argument sized at the call site
 pub(crate) mod kuna_calleenoreturn;

@@ -605,7 +605,9 @@ trampoline and two linked runtime functions with private or foreign exits.
 `kuna-extrapop-function.xml` checks that `option extrapop 12 g` makes a caller
 of the `ret 8` function g see both pushed arguments popped, so a later `[esp+4]`
 reads the caller's own argument. A second caller reaches g through a register
-and sees the same pop.
+and sees the same pop. A third calls h, declared with `parse line extern int
+h(int a);` and then given `option extrapop 12 h`, and sees both popped, since
+the declared prototype carries the extrapop set on it, as upstream's does.
 
 `kuna-dwarfpop.xml` checks a MinGW GCC i386 PE whose DWARF declares
 `__cdecl` callees without naming a convention. A call to `clear` (`ret`, and a
@@ -1736,6 +1738,17 @@ their functions do: `ns::counter`, `get_static::guarded` and its guard variable
 and the static member read `counter` and `sval`. Two static locals of `pick`
 that both reduce to `pick::n` keep their symbol-table names. On main every one
 of these objects prints its mangled name.
+
+`kuna-importslot.xml` loads a hand-assembled x86-64 PE whose unbound IAT slots
+for `terminate` and `__std_terminate` hold hint/name RVAs that decode as
+`and [rcx],ah` and `xor [rcx],ah`. A call bound through a slot names the slot
+as its callee, and the callee-body probe decoded it, so `passthrough` gave the
+`terminate` thunk a parameter and passed `crash`'s zero to `terminate(0)`. The
+probes skip an import slot now, so both thunks take nothing and the call takes
+nothing (#1 to #3), and `__std_terminate` is no-return (#4). Without that
+evidence the trial of a value passed through unchanged stays inactive, so
+`wndproc`, which hands its four inputs to `DefWindowProcW`, gets them from the
+Win32 table's row (#5). Main fails #1, #3, #4 and #5.
 
 `kuna-stdiomacro.xml` checks option `stdiomacro` (default `on`) on gcc 11 -O2
 glibc code. Inlined `putchar_unlocked`, `putc_unlocked`, `getchar_unlocked` and
