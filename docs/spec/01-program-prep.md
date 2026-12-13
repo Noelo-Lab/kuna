@@ -3235,7 +3235,9 @@ the range, so the slot read now carries `persist|externref` and `ActionDeindirec
 resolves it against the `FunctionSymbol` the IAT walk already registered at that
 same slot VA — kuna's `Architecture::query_function` keys on the Varnode's own
 address, where upstream indirects through `ExternRefSymbol::refaddr`, so no extra
-symbol is needed. The flow half rides the same gate: `query_function` also carries
+symbol is needed. The callee of a call bound that way is the slot itself, which
+holds data, so no walk of a callee's body decodes it (chapter 04, *Callee-body
+evidence*). The flow half rides the same gate: `query_function` also carries
 the resolved callee's no-return flag onto the prototype it hands `ActionDeindirect`
 (the snapshot in
 `decompiler/crates/kuna-decomp/src/p0_knowledge/database.rs (Database::build_global_query)`
@@ -3249,10 +3251,10 @@ and x64 manglings msvcp140 exports: `std::_Throw_Cpp_error`,
 `_XGetLastError`, the future and `exception_ptr` rethrows, `_Thrd_exit`,
 `_Thrd_abort`, `__report_gsfailure` and `__report_securityfailure[Ex]`. MSVC
 declares each `[[noreturn]]` or `__declspec(noreturn)`; `_amsg_exit` and
-`_purecall` are not declared so and stay out. `__std_terminate` does not
-return either but stays out: an x64 import thunk the list marks no-return
-gains parameters the `passthrough` probe reads from the bytes of its import
-address table slot. An ELF
+`_purecall` are not declared so and stay out. vcruntime's `__std_terminate`,
+declared `__declspec(noreturn)`, is listed beside upstream's `terminate`; no
+probe reads its x64 thunk's import address table slot as code, so the thunk
+gains no parameters. An ELF
 image runs no such pass, but a MIPS relocatable object's loader makes import
 slots, the GOT entry of each undefined weak function: the engine stashes the
 loader's ranges under this pass's id
@@ -3327,6 +3329,9 @@ decode mode is unrecoverable downstream. `decompiler/crates/kuna-analysis/src/lo
 (ArmMarkerPass)` (`arm_markers`) ports ARM's `ARM_ElfExtension`/`ArmSymbolAnalyzer`:
 `$t`/`$a` mapping symbols and the STT_FUNC odd-address convention become `TMode`
 paints, applied to the engine's `ContextDatabase` at commit, before any decode.
+Each odd function symbol is also installed at its even entry, where a call
+resolves, under the name the loader demangles function symbols to, so a call to
+the Thumb `_ZN5basic4tickEi` prints `basic::tick`.
 (kuna) Those are point paints: each fills up to the next address where the mode was
 set, and so does the `TMode=1` a `blx` commits for its target. In an image with
 function symbols but no mapping symbols nothing set the mode again at an A32
@@ -4499,7 +4504,20 @@ moves.
   typing: the x86 PE default prototype model is `__stdcall` with an unknown
   `extrapop`, so a locked N-parameter prototype also states that the callee pops
   `4 + 4N` bytes, which is why the table admits only callee-cleans `WINAPI` exports
-  and no `__cdecl` CRT spelling. Like the libc passes, the prototypes are parked by
+  and no `__cdecl` CRT spelling; vcruntime's `_CxxThrowException` is the one CRT
+  export it carries, because it is `__stdcall`. `DefWindowProcA`/`W`,
+  `CharNextA`/`W`, `GetDesktopWindow` and `_CxxThrowException` are admitted below
+  the histogram's bar: an import slot is never decoded as a body (chapter 04), and
+  without a body the trial test leaves inactive a value passed through unchanged,
+  such as a window procedure's four inputs handed to `DefWindowProcW`. The
+  `__cdecl` `__std_exception_copy` gets its row in `libcsigs` for the same reason.
+  `GetWindowLongA`/`W`, `SetWindowLongA`/`W` and `CallWindowProcA`/`W` come with
+  them: a subclassing window procedure reads and replaces the old procedure with the
+  first two and hands its inputs on with the third, and `GetClassLongA`/`W` and
+  `SetPropA`/`W` are called beside them. An unlocked one leaves its `extrapop` to a
+  guess that, when wrong, shifts every later stack read, so a locked
+  `DefWindowProcA` or `SetWindowLongA` after it reads the wrong slots.
+  Like the libc passes, the prototypes are parked by
   **entry address**: a PE import is registered as two `FunctionSymbol`s — the size-0 IAT
   slot the engine constant-folds through and the `FF 25` thunk veneer a direct
   `call` targets — the global by-name query answers with the slot, and
@@ -4930,7 +4948,10 @@ moves.
   template/reference type scopes, and anonymous or malformed scope paths rather
   than replacing printable C definitions with invalid qualified spellings.
   Conflicting qualified facts, different names or addresses, and data symbols
-  remain intact. Existing symbols in the database,
+  remain intact. Two qualified names that differ only in `anonymous_namespace`
+  components do not conflict, because DWARF omits the anonymous namespace that a
+  demangled symbol spells out. A Thumb `outer::(anonymous)::helper` therefore
+  keeps the DWARF `outer::helper` instead of its bare leaf. Existing symbols in the database,
   including explicit global aliases and unmangled exports, are never removed.
   Address-keyed prototype application follows generic prototype application.
 - **Aggregate layout**
@@ -10198,7 +10219,12 @@ table slot), and none may lie in the same discovered function as the target itse
 terminating-routine check — the same speculative walk, accepting when it reaches a
 clean `RET`/computed jump or a call into discovered code with no undecodable byte,
 no flow out of the image and no escape into another dark region, with no minimum
-instruction count. This is the kuna form of the line Ghidra draws between
+instruction count. The word right after an unconditional A32 `add pc,pc,...`
+dispatch is refused before that check: the PC reads 8 bytes past the dispatch, so
+no case lands on it. Once the walk reads the dispatch's table, that nop slot is a
+four-byte hole before the first case, and a literal word equal to the slot's
+address plus one would otherwise make it a function. This is the kuna form of the
+line Ghidra draws between
 `OperandReferenceAnalyzer`, which creates functions from *instruction operands*, and
 its data-side sibling `DataOperandReferenceAnalyzer`, which overrides
 `createFunctions` to a no-op; kuna cannot use Ghidra's version directly because the
@@ -10684,7 +10710,14 @@ gated by `funcstart_patterns` and to the non-x86-64 architectures the injection
 covered, so x86-64's seed set is exactly the caller's inventory). The speculative
 gap-walk (`aif`) is run over the instruction partition the query's own walk leaves
 behind (`gap_entries` → `Listing::from_partition`), and every function it accepts is
-walked like any other seed, so the references inside it join the index. That recall
+walked like any other seed, so the references inside it join the index. An accept
+strictly inside a sized function symbol is dropped first, as over the Listing
+(`entry/mod.rs (drop_inside_sized_bodies)`). The walk leaves the cases of a switch
+whose table it cannot read undecoded, and a case can open with a prologue shape.
+Walked as a seed, that case would be a function of its own, the owner's flow would
+stop at it, and every reference past it would belong to the case. Without the drop,
+`--from zxc_vm_process` on busybox 1.38 built for ARMv7 by GCC 14 answers 16 of the
+function's 145 references, cut by an accept 2,984 bytes into its 6,744. That recall
 is not optional decoration: a function whose only inbound edge is an indirect call
 through a data table has no CALL edge for any descent to follow, and without the
 gap-walk a `--to` query loses every call site that lives inside one — measured on a
@@ -11045,6 +11078,55 @@ active inside the scan. Dropping the scope restores values, write boundaries,
 and read/write policies on every exit. Accepted entries are returned as facts;
 the subsequent real walk supplies their interworking effects. Non-ARM walks
 retain their existing context behavior.
+
+Every non-frame-recovery xref walk (where full frame recovery with `armframes
+on` and `funcstart_patterns on` is not active on runtime ARM sections) runs
+inside a `DecodeContextScope` rolled back on return, and `kuna_picbase::detect`
+and `XrefIndex::unread_tables_in` likewise run inside a `DecodeContextScope`
+with `TMode` and `ISA_MODE` writes masked, so an index build or unread-table
+query never leaks `globalset` decode modes into a later build or decompilation.
+On ARM, that private walk uses `WalkContext::carrying`
+(`decompiler/crates/kuna-analysis/src/listing/kuna_walkcontext.rs`): automatic
+SLEIGH `TMode` writes are masked while recorded commits stay readable via
+`last_context_commits`, each direct call records its target's mode (first call
+winning), branches, switch cases and fall-throughs carry the caller's mode
+(yielding to a call's recorded mode when reaching a previously called target),
+accepted decoded spans paint only the rolled-back context (keeping deferred
+disassembly and backward switch slicing in the decoded mode), and unconditional
+direct calls whose targets are all marked no-return in `symboltab` do not queue
+fall-through (so literal pools or adjacent functions after `__stack_chk_fail`
+or `abort` are not decoded in the caller's walk). A direct branch cannot change
+mode, so a mode the loader states beats the mode an edge carries: an edge,
+call or function start inside a `$a`/`$t` mapping-symbol run (unless the input
+states the ISA), an explicit-extent `TMode` paint (Cortex-M, `armfuncmode`) or
+a retained recovery span (`arch.arm_inventory_modes`) decodes in that span's
+mode, as the loader painted it before the walk. A seed starts in a stated
+span's mode, else the mode a call recorded there, else the mode its function
+symbol states (odd `STT_FUNC` Thumb, even A32, unless the input states the
+ISA), else, unless the input states the ISA, the mode a `blx` wrote at the
+nearest call target below it when no paint, mapping symbol or section edge lies
+between them (as far as that write reaches in the database), else the
+database's mode. A change point the database holds before the walk, such as
+the inventory's paint over the code it decoded, also ends that reach, so in a
+stripped static Thumb-2 libc a Thumb function above the A32 `memset` keeps the
+database's Thumb. A seed nothing states and no loader paint reaches is
+walked only once nothing else is left, so a call into it or a `blx` below it
+gives it a mode first. Once nothing else is left to walk, each stopped
+fall-through resumes past the words `Read` rows load (a Thumb call's halfword
+of padding first), and past up to two unread words between them, which a
+`vldr` or `ldrd` literal loads without a `Read` row, in the mode it carried,
+unless that address is already decoded, before the `aif` gap
+walk guesses entries: code no call reaches, such as a static function only a
+pointer names or code a compiler kept after the call, is still indexed, and
+every called function already has its mode. The frame-recovery walk
+(`armframes on`) likewise decodes an edge into a called target in the mode the
+call recorded there. The walk keeps, for each function
+whose mode a `blx` wrote, the instructions it decoded there in that mode
+(`XrefIndex::publish_called_modes`). A headerless image's call graph
+(`decompiler/crates/kuna-cli/src/callgraph.rs`) paints them into the database,
+because its callee-first `protoorder` decompiles such a callee before the
+caller whose decode would commit its mode. The paint ends at the last decoded
+instruction.
 
 A focus preceding its frame claims
 the reachable push as body code before it can become a boundary; an earlier
@@ -12277,9 +12359,35 @@ guard that falls into it (a branch into the dispatch, or breadth-first order)
 waits at the address the guard read stopped at and is read again, A32 reader
 first, once that code is decoded.
 Without this, the walk stopped at the dispatch and followed only `b default`.
-GCC 14 no longer emits either form from C in ARM state (it compresses the table
-to bytes, `ldrb rN,[rT,rN]; add pc,pc,rN,lsl #2`); that form is not read. Thumb
-`ldr pc` tables are not read either: their PC is 4 bytes ahead, not 8.
+GCC 14 no longer emits either form from C in ARM state. At `-Os` it compresses
+the table to byte or halfword offsets in `.rodata`, reached through a
+literal-pool offset from the PC (`ldr rT,[lit]; add rT,pc,rT; cmp rN,#n; bhi
+default; ldrb rN,[rT,rN]; add pc,pc,rN,lsl #2`, with `add rN,rN,rN; ldrh` for
+cases more than 255 words away). Both walks read that form through the
+register-chain fold (`kuna_switchtable.rs`), as an AArch64 compact table, with
+the case at `pc + 4 * entry` and the count from the range check. The Listing
+walk tries it after the two forms above, on an unpredicated dispatch
+(`A32Tables::compact_targets`), and takes it only when a range check bounds it.
+Without this, the AIF gap walk planted entries among the case bodies: busybox
+1.38 built with GCC 14.3 lists 23 fewer functions, each one inside the symbol
+of the function whose switch it cut. Three rules of the fold make it reach the
+table, and each changes no value it computes:
+
+- A load from a constant address in the read-only image is the word stored
+  there, which gives the literal-pool offset.
+- A temporary survives a call or a `CALLOTHER`, since it lives in its own
+  instruction, and the dispatch slice stops at a call only for the registers
+  read after it. An A32 write to the PC records the instruction set with a
+  `CALLOTHER` between computing the target and taking it.
+- A mask that clears only bits a case address already has clear is passed
+  over. The write to the PC clears bit 0 of `pc + (entry << 2)`, which is even.
+
+GCC also biases a selector with an `add` ahead of its range check (`add
+r3,r0,#11; cmp r3,#9; bhi; ldrb r3,[r2,r3]`). The fold then takes `r0` for the
+index and carries the bias into the table, so a constant added to a register
+that already holds a constant plus the index reads no table at all
+(`Fold::biased`). A bias applied with `sub` folds to an unknown index and reads
+as usual. Thumb `ldr pc` tables are not read: their PC is 4 bytes ahead, not 8.
 
 **AArch64 compact tables** (`decompiler/crates/kuna-analysis/src/listing/kuna_a64switch.rs`,
 always on) are read in both walks by the register-chain fold above. clang and

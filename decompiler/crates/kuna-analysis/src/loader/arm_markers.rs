@@ -60,7 +60,7 @@
 //!   with the identical mechanism (var `"ISA_MODE"`) given a MIPS16 fixture.
 //!   Both are deferred — see `docs/history/analysis-port-plan.md` (`arch-markers` risks).
 
-use object::read::{Object, ObjectSymbol};
+use object::read::{Object, ObjectSection, ObjectSymbol};
 use object::SymbolKind;
 
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, ContextPaint, Phase, SymFact, SymKind};
@@ -152,16 +152,88 @@ pub(crate) fn scan_arm_markers(file: &object::File) -> AnalysisOutput {
             // unnamed `.symtab` entry has no name to re-home (a NUL name is skipped
             // by the `is_empty` guard, exactly as Ghidra leaves an unnamed FUNC).
             if !name.is_empty() {
-                out.symbols.push(SymFact {
-                    addr: even,
-                    name: name.to_string(),
-                    kind: SymKind::Function,
-                });
+                // The re-homed name is the one a call resolves to, so it is
+                // demangled as the loader's own function names are.
+                let name = crate::demangle::demangle_name(name).unwrap_or_else(|| name.to_string());
+                out.symbols.push(SymFact { addr: even, name, kind: SymKind::Function });
             }
         }
     }
 
     out
+}
+
+/// The `[start, end, TMode)` runs the `$a`/`$t` mapping symbols state: each
+/// runs to the next `$a`/`$t` symbol at a higher address in its section, or to
+/// the section's end. A `$d` pool inside a run keeps the run's mode, as the
+/// point paints of [`scan_arm_markers`] give it. Empty for a relocatable
+/// object (its section addresses are not where the code runs) and for any
+/// non-ARM or non-ELF object.
+pub(crate) fn mapping_mode_runs(file: &object::File) -> Vec<(u64, u64, u32)> {
+    if file.architecture() != object::Architecture::Arm
+        || !matches!(file.format(), object::BinaryFormat::Elf)
+        || file.kind() == object::ObjectKind::Relocatable
+    {
+        return Vec::new();
+    }
+    let mut marks: Vec<(u64, u32, object::SectionIndex)> = file
+        .symbols()
+        .filter_map(|sym| {
+            let name = sym.name().ok()?;
+            let mode = if is_thumb_marker(name) {
+                1
+            } else if is_arm_marker(name) {
+                0
+            } else {
+                return None;
+            };
+            Some((sym.address(), mode, sym.section_index()?))
+        })
+        .collect();
+    marks.sort_by_key(|&(addr, ..)| addr);
+    let mut runs = Vec::with_capacity(marks.len());
+    for (i, &(addr, mode, index)) in marks.iter().enumerate() {
+        let Ok(section) = file.section_by_index(index) else { continue };
+        let section_end = section.address().saturating_add(section.size());
+        let end = marks[i + 1..]
+            .iter()
+            .find(|&&(next, ..)| next > addr)
+            .filter(|&&(_, _, next_index)| next_index == index)
+            .map_or(section_end, |&(next, ..)| next.min(section_end));
+        if addr < end && marks.get(i + 1).is_none_or(|&(next, ..)| next > addr) {
+            runs.push((addr, end, mode));
+        }
+    }
+    runs
+}
+
+/// The mode each defined ARM function symbol states at its address: Thumb for
+/// an odd `STT_FUNC` value and A32 for an even one (AAELF32 "Symbol Values").
+/// An odd symbol beats an even one at the same address, and the A32 half is
+/// left out of an image whose build attributes rule out A32. Empty under the
+/// same conditions as [`mapping_mode_runs`].
+pub(crate) fn function_symbol_modes(file: &object::File) -> Vec<(u64, u32)> {
+    if file.architecture() != object::Architecture::Arm
+        || !matches!(file.format(), object::BinaryFormat::Elf)
+        || file.kind() == object::ObjectKind::Relocatable
+    {
+        return Vec::new();
+    }
+    let a32 = !super::kuna_armfloatabi::thumb_only(file);
+    let mut modes = std::collections::BTreeMap::new();
+    for sym in file.symbols().chain(file.dynamic_symbols()) {
+        let in_code = sym.section_index().and_then(|index| file.section_by_index(index).ok())
+            .is_some_and(|section| section.kind() == object::SectionKind::Text);
+        if sym.kind() != object::SymbolKind::Text || !sym.is_definition() || sym.address() == 0 || !in_code {
+            continue;
+        }
+        if sym.address() & 1 != 0 {
+            modes.insert(sym.address() & !1, 1);
+        } else if a32 {
+            modes.entry(sym.address()).or_insert(0);
+        }
+    }
+    modes.into_iter().collect()
 }
 
 impl AnalysisPass for ArmMarkerPass {
@@ -195,6 +267,31 @@ mod tests {
             .filter(|p| p.addr == addr && p.var == TMODE)
             .map(|p| p.value)
             .collect()
+    }
+
+    #[test]
+    fn rehomed_thumb_functions_are_demangled() {
+        let mut obj = object::write::Object::new(
+            object::BinaryFormat::Elf,
+            object::Architecture::Arm,
+            object::Endianness::Little,
+        );
+        let text = obj.add_section(vec![], b".text".to_vec(), object::SectionKind::Text);
+        obj.append_section_data(text, &[0; 8], 2);
+        obj.add_symbol(object::write::Symbol {
+            name: b"_ZN5basic4tickEi".to_vec(),
+            value: 0x5,
+            size: 2,
+            kind: SymbolKind::Text,
+            scope: object::SymbolScope::Linkage,
+            weak: false,
+            section: object::write::SymbolSection::Section(text),
+            flags: object::SymbolFlags::None,
+        });
+        let bytes = obj.write().expect("write synthetic ELF");
+        let file = object::File::parse(bytes.as_slice()).expect("parse");
+        let names: Vec<_> = scan_arm_markers(&file).symbols.iter().map(|s| (s.addr, s.name.clone())).collect();
+        assert_eq!(names, [(0x4, "basic::tick".to_string())]);
     }
 
     #[test]

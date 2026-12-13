@@ -636,6 +636,13 @@ pub trait FlowEnvironment {
         false
     }
 
+    /// In Ghidra mode, does the function at the direct-call `entry` reach a
+    /// return after pushing an address in its own code? See
+    /// [`crate::p4_calls::kuna_hostpop`].
+    fn query_call_continues(&self, _entry: &Address) -> bool {
+        false
+    }
+
     /// Does the function at the direct-call `entry` address have its prototype
     /// marked \e noreturn? (C++ `FlowInfo::queryCall` →
     /// `fspecs.copyFlowEffects(otherfunc->getFuncProto())` →
@@ -3536,9 +3543,13 @@ truncating the fall-through here"
         if !indirect && !callee.is_invalid() {
             fc.set_callee_reg_model(self.env.query_call_register_model(&callee));
             fc.set_callee_arg_registers(self.env.query_call_arg_registers(&callee));
+            // (kuna) A return reached after a pushed continuation states no pop.
+            let continues = self.env.query_call_continues(&callee);
             fc.set_callee_purge(self.env.query_call_extra_pop(&callee));
-            fc.set_callee_return_immediate(self.env.query_call_return_immediate_pop(&callee));
-            fc.set_declared_return_immediate(self.env.query_declared_return_immediate_pop(&callee));
+            fc.set_callee_return_immediate(self.env.query_call_return_immediate_pop(&callee).filter(|_| !continues));
+            fc.set_declared_return_immediate(
+                self.env.query_declared_return_immediate_pop(&callee).filter(|_| !continues),
+            );
             let call_at = self.data.obank().get(op).map(|o| o.get_addr().clone());
             if let Some(call_at) = call_at {
                 if crate::p4_calls::kuna_calleepurge::PopEvidence::of_call(&fc).extra_pop().is_some_and(|p| p > 4) {
@@ -3552,6 +3563,7 @@ truncating the fall-through here"
                 }
             }
             fc.set_callee_moves_stack(self.env.query_call_moves_stack(&callee));
+            fc.set_callee_continues(continues);
         }
         if indirect {
             if let Some(call_at) = self.data.obank().get(op).map(|o| o.get_addr().clone()) {

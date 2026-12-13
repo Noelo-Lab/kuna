@@ -1,0 +1,485 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    kuna-varargsave-a64: an AArch64 (AAPCS64) variadic function opens with the
+    register-save prologue that implements va_start: the general argument
+    registers from the first unnamed one to x7 stored into slots that end at
+    the entry stack pointer (__gr_top), and the vector registers from the first
+    unnamed one to q7 into 16-byte slots that end where the general area,
+    rounded up to 16 bytes, begins (__vr_top). It printed with every unnamed
+    general register as a parameter: report(tag, fmt, ...) took eight, and its
+    callers failed with too few arguments.
+    Stage / sub-stage: P4 "own-input-prototype-recovery" (folded right after
+    the first heritage pass, p4_calls/kuna_varargsave.rs, fold_aapcs64).
+    P0 assertion: `option varargsave on|off` (default on).
+    Chunk 0x100000: gcc 14.2 -O2 -fno-inline -fno-stack-protector -c
+    (aarch64-linux-musl), the calls patched to their targets' addresses (the
+    first chunk's four to vsink; user's tail call to report, spill's and
+    rawtop's to vsink, helpercopy's to vcopy, rawtop's to peek, ctxcopy32's to out_init):
+      volatile int seen;
+      __attribute__((noipa))
+      int vsink(int tag, const char *fmt, va_list ap) { seen = tag; return tag + fmt[0]; }
+      int report(int tag, const char *fmt, ...)    hands its va_list on
+      int scaled(double k, const char *fmt, ...)  the same; the vector save
+                                                   starts at q1
+      double firstd(int n, ...)  va_arg(ap, double) once: gcc reads the saved
+                                 q0 slot directly
+      long lsum(int n, ...)      va_arg(ap, long) in a loop: adds __gr_offs to
+                                 __gr_top and loads through the sum
+      long first0(int n, ...)    __attribute__((optimize("O0"))), one
+                                 va_arg(ap, long): reloads __gr_top from the
+                                 va_list and adds __gr_offs
+      long twice(int n, ...)     va_arg(ap, long), vsink(n, "", ap), then
+                                 va_arg(ap, long) again: reloads the fields
+                                 after the call
+      long copied(int n, ...)    va_copy(aq, ap), vsink(n, "", ap), then
+                                 va_arg(aq, long): reloads __gr_top from the
+                                 copy, which the copy's stores filled
+      int user(void)             return report(1, "x", 42L): a caller of the
+                                 recovered variadic definition
+      long spill(int n, ...)     p = (char *)ap.__gr_top - 8 into a volatile
+                                 local, vsink(n, "", ap), return *(long *)p: an
+                                 interior pointer to the x7 slot spilled
+      void vcopy(va_list *dst, va_list *src)   va_copy(*dst, *src), noipa
+      long helpercopy(int n, ...) vcopy(&aq, &ap), then va_arg(aq, long) inline
+      long peek(void *top)       ((long *)top)[-1], noipa
+      long rawtop(int n, ...)    vsink(n, "", ap), then peek(ap.__gr_top): the
+                                 reloaded __gr_top is a real call argument
+      void out_init(struct out *o, va_list *src)  va_copy(o->ap, *src), noipa;
+                                 struct out is four words, then the va_list
+      long ctxcopy32(int n, ...) out_init(&o, &ap), then va_arg(o.ap, long): the
+                                 copy lies 32 bytes into o, past the first
+                                 32 bytes at the address the helper receives
+      long rawtop2(int n, ...)   (separate chunk at 0x100700, gcc 14.2 -O2
+                                 -fno-inline) peek(ap.__gr_top), then
+                                 vsink(n, "", ap): the register that holds the
+                                 stored __gr_top is peek's argument, and no
+                                 va_list goes to the call before it
+      int twosink(int tag, const char *fmt, ...)   (separate chunk at 0x2c0,
+                                 gcc 14.2 -O2 -fno-stack-protector, linked
+                                 with sink2 = vsink returning
+                                 tag + fmt[0] + va_arg(ap, int) at 0x280, both
+                                 bl patched to it) va_copy(aq, ap), sink2(tag,
+                                 fmt, ap), then sink2(tag + 1, fmt, aq)
+    #1-#3 check the emitted signature and the forwarding call (report and scaled
+    print `...` after their named parameters and pass those, and the copy of the
+    list, on to vsink); #10 calls the folded report with an unnamed
+    argument; #4-#7, #9 and #11-#14 are the refused controls: a body that reads
+    its own save area, or may through a pointer the matcher cannot follow, keeps
+    its stores. #4-#7 and #9 only match a prototype without `...`: their bodies
+    read the stores, and the registers they do not use are no parameters.
+    #11 and #13 end in a7, and #12 and #14 in a15 (the vector registers are
+    a0-a7 there): x7 is a parameter only while a store of it survives to read
+    it, which a fold would have destroyed. They do not read the stores' values,
+    only that the stores stayed. #8 proves the bug with the option off (eight parameters).
+    #15 proves the va_list initialisation: where the fold applies and the five
+    fields (__stack, __gr_top, __vr_top, __gr_offs, __vr_offs) are stored as
+    gcc lays them out (the offsets as `mov wN, #imm; stp wN, wM`), they print as
+    one va_start(*(va_list *)&<object>, <last named parameter>) statement in
+    place of the field assignments, which pointed the tops at save slots the
+    fold no longer writes. The op defines the 32 bytes of the object, so the
+    copy that carries the list to vsink is kept (#3), and the prototype holds
+    the named registers the layout proves, so a recompiled va_start rebuilds the
+    offsets. It is an aggregate count of four across the output, with twosink among
+    the four (report, scaled and tagged are the others); it does not say which
+    function printed which. No refused control and not the option-off report
+    prints one. The cast pins the compiling form:
+    va_start takes a va_list, which the object's own printed type is not.
+    A va_list handed to a callee is still folded on purpose: the `...` stands
+    for what va_start saved, as on System V. vsink ignores ap, so #1-#3 check
+    text only; sink2, which twosink calls, is the consuming callee (it reads an
+    unnamed integer with va_arg), and #20-#20c check the copies it receives. No
+    check here runs the recompiled output.
+    #16-#19 cover the shapes gcc gives real code. tagged (int, const char *unused,
+    ...) keeps both named parameters (#16): the layout's __gr_offs counts the
+    unused one. TIFFErrorExtR (libtiff 4.5, gcc 12, bytes from an arm64 build)
+    starts its va_list after a null check, in each of three blocks, and hands it
+    to a callback through a pointer: the stored __vr_top is left in x3 above the
+    list in x2, nothing proves that register is no argument of the call, and it
+    is not folded (#17). The
+    object and the copy handed on are each one 32-byte frame variable (#18, four
+    8-byte words), and the copy reads the words the va_start op wrote (#19): a
+    16-byte object with the copy reading two unwritten locals made a recompiled
+    va_start overflow it. #3 pins the decayed copy, and #3b the option-off
+    report, which passes the address of its hand-built list.
+    #20-#21 cover a list handed on twice and a raw top passed to a helper. A list handed on twice
+    (twosink) is copied to two frame objects, ap to the call's temporary and to
+    aq, and the temporary again from aq: each 32-byte run of copied words is its
+    own variable, so both calls get a copy that holds the list (#20, with word 1
+    of the first copy set from the list in #20c), and #18/#19 count its three
+    arrays and word copies. rawtop2 passes the stored __gr_top
+    to a helper that reads the slot below it (#21, x7 is a parameter again). gcc
+    stores the top with an `stp`, so the register the helper gets is a copy and
+    not the stored value, and it is refused for that reason too.
+    #23-#31 are refusal controls. Each of the first six is a
+    function whose matched prologue the fold must refuse, and each prints
+    without `...` and keeps all eight parameters (a7 is the last), as the other
+    controls do. overlapwrite and readat24 (hand-assembled from report's gcc
+    code, in a separate chunk at 0x101000 beside the gcc 14.2 -O2
+    -fno-inline -fno-stack-protector functions below; calls to vsink and peek
+    resolved at link) put a one-byte store at ap+25, or a load of the word at
+    ap+24, between the first and the last of the five field stores, where the
+    rewrite moves them (#23, #24); unresolvedwrite stores through the stack
+    pointer plus a register there (#25), and readindexed (chunk at 0x101400, the
+    code of readat24 with a load of ap+24+index through a register in place of
+    the load at ap+24) reads an address the walk cannot resolve there (#24b). ninth names nine double parameters and
+    an int, so __stack is the entry stack pointer plus 8 and the prototype would
+    not account for the named stack argument (#26). store99 overwrites the saved
+    x2 slot at the entry stack pointer minus 48 with 99 after a call (#27).
+    rawtop3 reloads __gr_top, stores the value into a volatile and passes the
+    same register to peek, which reads below it (#28). A function named
+    va_start is refused with a stated reason, since the export would include
+    <stdarg.h> beside it (#29). lockedrep has the bytes of report and a locked
+    fixed-arity prototype (`map prototype`): the fold keeps the stores and does
+    not print va_start (#30, #30b, with its reason in #31).
+    A top held in a general argument register at a call (libtiff's x3 holding
+    __vr_top above the list in x2) is exempt only where the call is direct and
+    its callee's recovered prototype is arity-sound with no parameter at that
+    register and the callee's body never reads it. A recovered prototype exists
+    only when the callee was decompiled first, which this harness never does
+    (one function per image), so #22 pins the other side: leftdirect, leftindirect,
+    leftreads and leftvariadic (separate chunk at 0x100800, gcc 14.2 -O2
+    -fno-inline -fno-stack-protector, calls to the static noipa callees lhd, lhd4
+    and lhv resolved by the compiler, leftindirect's through a global pointer)
+    all keep their parameters. The proven case, with the callee decompiled
+    first, is tests/cli/varargsave-folds-a-leftover-top-only-when-the-callee-never-reads-it.json
+    on the fixture varargsave_leftover_a64: leftdirect folds and prints
+    va_start; leftindirect, leftreads (lhd4 reads x3) and leftvariadic (lhv
+    stores x3 in its register save) are refused.
+-->
+<bytechunk space="ram" offset="0x100000">
+ff0304d1e00f00b9e16700f9e26b00f9e36f00f9e47300f9e57700f9e67b00f9
+e77f00f9e013803de117803de21b803de31f803de423803de527803de62b803d
+e72f803de0030491e00f00f9e0030491e01300f9e0030391e01700f9e0068012
+e03300b9e00f8012e03700b9e13340b9e00f40f93f000071ab000054013c0091
+21f07d92e10f00f90d00001422200011e23300b9e23340b95f000071ad000054
+013c009121f07d92e10f00f904000014e21340f9207c40934000008b000040f9
+e01f00f9e01f40f9ff030491c0035fd602000090400000b9210040392000000b
+c0035fd6fd7bb0a9e9058012e80f8012fd030091ea430391eb030491eb2f03a9
+ea2300f9e9230929e08702adfeff41ade28f03ade49704adfeff00ade69f05ad
+e20f0da9e2430091e4170ea9e61f0fa9e8ffff97fd7bd0a8c0035fd61f2003d5
+fd7bb0a9ea068012e90d8012fd030091eb030391e8030491e82303a9e80300aa
+eb2300f90000781eea270929e18b02adfeff41ade39303ade59b04adfeff00ad
+e72f803de18b0ca9e2430091e10308aae3930da9e59b0ea9e77f00f9cdffff97
+fd7bd0a8c0035fd6ffc300d1e0018012e1c30091e10700a9e10b00f9ff030329
+e00b803de01340fdffc30091c0035fd6ff8301d1e803002ae9830091e0068012
+e90b00f9e07f0329e18b02a9e1830191e10700a9e39303a9e59b04a9e72f00f9
+1f0100714d040054e203002a0100805243200011000080d26203f8367f000071
+0d020054e33340f921040011e2a301910000038b1f01016b00010054e30302aa
+2104001142200091630040f90000038b1f01016b41ffff54ff830191c0035fd6
+e48301912104001184c862f8e203032a0000048b1f01016b00ffff5443200011
+e2fcff37e2830191edffff17000080d2ff830191c0035fd61f2003d51f2003d5
+fd7baea9e9058012e80f8012fd030091ea830391eb830491eb2f04a9ea2b00f9
+e9230b2908000090f30b00f9f30301aafe7f42ade00703ade20f04adfe7f01ad
+e41705ade61f06ade18b0ea9e283009101010091e3930fa9e59b10a9e78f00f9
+74ffff97e02740f900005df86002008bf30b40f9fd7bd2a8c0035fd61f2003d5
+fd7bada9ea068012e90f8012fd030091e8c30391ebc30491eb2f03a9e82300f9
+08000090ea270929e08703adfeff41ade28f04ade49705adfeff00adfeff02ad
+e69f06ade18b0fa901010091e2430091e39310a9e59b11a9e79700f955ffff97
+e06b40b9e12b40f98000f837200040f9fd7bd3a8c0035fd61f1c00318affff54
+e12f40f921c0208b200040f9fd7bd3a8c0035fd61f2003d51f2003d51f2003d5
+01000090420580d2210000912000805245ffff171f2003d51f2003d51f2003d5
+fd7baea9ea0f8012e9068012fd030091eb830491e8830391eb2f04a9e82b00f9
+e8630491e92b0b2909000090e81f00f9fe7f42ade00703ade20f04adfeff00ad
+e41705ade61f06ade18b0ea9e243009121010091e3930fa9e59b10a9e78f00f9
+24ffff97e01f40f9000040f9fd7bd2a8c0035fd61f2003d51f2003d51f2003d5
+3f7840ad1f7800adc0035fd6fd7bafa9e9068012e80f8012ea430391eb430491
+fd030091e0c30091eb2f01a9ea1300f9e9230529e08702ade28f03ade49704ad
+e69f05ade18b0da9e1430091e3930ea9e59b0fa9e78700f9eaffff97e04b40b9
+e11b40f98000f837200040f9fd7bd1a8c0035fd61f1c00318affff54e11f40f9
+21c0208b200040f9fd7bd1a8c0035fd600805ff8c0035fd61f2003d51f2003d5
+fd7bafa9ea068012e90f8012fd030091eb430491e8430391eb2f03a9e82300f9
+08000090ea270929e08702adfeff41ade28f03ade49704adfeff00ade69f05ad
+e18b0da9e243009101010091e3930ea9e59b0fa9e78700f9defeff97e01f40f9
+e4ffff97fd7bd1a8c0035fd61f2003d53f7840ad1f7801adc0035fd61f2003d5
+fd7bada9e9068012e80f8012eac30391ebc30491fd030091e0c30091eb2f01a9
+ea1300f9e9230529e08703ade28f04ade49705ade69f06ade18b0fa9e1430091
+e39310a9e59b11a9e79700f9e9ffff97e06b40b9e12b40f98000f837200040f9
+fd7bd3a8c0035fd61f1c00318affff54e12f40f921c0208b200040f9fd7bd3a8
+c0035fd6
+</bytechunk>
+<bytechunk space="ram" offset="0x101000">
+fd7bb7a9e9068012fd030091ea630291e8430191ea1b00f9ea430291ea1f00f9
+e82300f908000090e97f0929fe0fc03de18b05a9e2430091ff13c03d01810d91
+e39306a9feff00ade59b07a9e74700f920fcff97fd7bc9a8c0035fd61f2003d5
+fd7baea9e9058012e80f8012fd030091eac30391f35301a9f4430191eb830491
+f55b02a9f3c30091f503002aeb2f05a9f60301aaea3300f9e9230d29e01f803d
+9e7e40ade10b04ade31305adfeff01ade51b06ade73b803de20f0fa9e20313aa
+e41710a9e61f11a902fcff97630c80d29e7e40ade203002ae10316aaf403022a
+e003152ae20313aafeff01ade37b00f9f8fbff97f55b42a98002000bf35341a9
+fd7bd2a8c0035fd6fd7bada9ea068012e90f8012fd030091ebc30491e8c30391
+eb2f05a9e83300f908000090ea270d29f30b00f9feff42ade08703ade28f04ad
+fe7f01ade49705ade69f06ade18b0fa9e283009101810d91e39310a9e59b11a9
+e79700f9dbfbff97f303002ae02f40f9e02700f9dffcff9700c0338bf30b40f9
+fd7bd3a8c0035fd6fd7bb0a9e9058012e80f8012fd030091ea430391eb030491
+eb2f03a9ea2300f9e9230929e08702adfeff41ade28f03ade49704adfeff00ad
+e69f05ade20f0da9e2430091e4170ea9e61f0fa9bffbff97fd7bd0a8c0035fd6
+fd7bb0a9e9058012e80f8012fd030091ea430391eb030491eb2f03a9ea2300f9
+e9230929e08702adfeff41ade28f03ade49704adfeff00ade69f05ade20f0da9
+e2430091e4170ea9e61f0fa9a9fbff97fd7bd0a8c0035fd61f2003d51f2003d5
+fd7bb0a9e9058012e80f8012fd030091ea430391eb030491eb2f03a9ea2300f9
+ff270139e9230929e08702adfeff41ade28f03ade49704adfeff00ade69f05ad
+e20f0da9e2430091e4170ea9e61f0fa990fbff97fd7bd0a8c0035fd61f2003d5
+fd7bb0a9e9058012e80f8012fd030091ea430391eb030491eb2f03a9ea2300f9
+e04b40b9e9230929e08702adfeff41ade28f03ade49704adfeff00ade69f05ad
+e20f0da9e2430091e4170ea9e61f0fa978fbff97fd7bd0a8c0035fd61f2003d5
+fd7bb0a9e9058012e80f8012fd030091ea430391eb030491eb2f03a9ea2300f9
+ff6b2c38e9230929e08702adfeff41ade28f03ade49704adfeff00ade69f05ad
+e20f0da9e2430091e4170ea9e61f0fa960fbff97fd7bd0a8c0035fd61f2003d5
+</bytechunk>
+<bytechunk space="ram" offset="0x7cc">
+fd7bb0a9ea058012e90f8012fd030091e8030491e1430391e82303a9e8430091
+e12300f901000090ea27092921602191e20f0da9e20308aafeff41ade4170ea9
+e61f0fa9fe07803de08702ade28f03ade49704ade69f05ad1f05803d56ffff97
+fd7bd0a8c0035fd6
+</bytechunk>
+<bytechunk space="ram" offset="0x1cfc0">
+fd7baea9fd030091f35301a9f30300aaf40301aaf51300f9f50302aae01f803d
+e123803de227803de32b803de42f803de533803de637803de73b803de3930fa9
+e59b10a9e78f00f9600200b4016842f9210200b4e3c30391e4830491e2048012
+e10f8012e41305a9e4c30091e33300f9e30315aae2070d29e20314aae08742ad
+800400ad056842f9016c42f9a0003fd6c0040035000300d000d047f9040040f9
+c40100b4e2830491e1048012e00f8012e3c30391e20b05a9e2c30091e33300f9
+e1030d29e10315aae00314aae08742ad400400ad80003fd6000300d0009c47f9
+040040f9240200b4e2c30391e3830491e1048012e00f8012e30f05a9e23300f9
+e1030d29530000b4732a42f9e3c30091e08742ade20315aae10314aae00313aa
+600400ad80003fd6f35341a9f51340f9fd7bd2a8c0035fd6
+</bytechunk>
+<bytechunk space="ram" offset="0x280">
+431840b921004039440040f92100000b8300f837800040b92000000bc0035fd6
+7f1c00318affff54440440f984c0238b800040b92000000bc0035fd6
+</bytechunk>
+<bytechunk space="ram" offset="0x2c0">
+fd7baca9e9058012e80f8012fd030091ea430491eb030591eb2f05a9ea3300f9
+e9230d29f35301a9f4c30191f3c30091feff42adf55b02a9f503002ae20f11a9
+f60301aae20313aae49300f9fe0f803de08704ade28f05ade49706ade69f07ad
+9e7e00adff13803de59b12a9e79f00f9d4ffff979e7e40ade203002ae10316aa
+f403022aa0060011e20313aafeff01adccffff978002000bf35341a9f55b42a9
+fd7bd4a8c0035fd6
+</bytechunk>
+<bytechunk space="ram" offset="0x100700">
+fd7baea9e9068012e80f8012ea830391fd030091f35301a9f403002ae0830491
+e00304a9ea2b00f9e9230b29e00703ade20f04ade41705ade61f06ade18b0ea9
+e3930fa9e59b10a9e78f00f969ffff97fe7f42adf30300aae2830091e003142a
+0100009021000091fe7f01ad59feff9760c2208bf35341a9fd7bd2a8c0035fd6
+</bytechunk>
+<bytechunk space="ram" offset="0x100800">
+431840b92400403900004039410040f90000040b8300f837210040b90000010b
+c0035fd67f1c00318affff54410440f921c0238b210040b90000010bc0035fd6
+0200403960805ff8210040394200010b4000000bc0035fd61f2003d51f2003d5
+ff4301d1e8058012ea830091e87f0329e21300f9ea0b00f92100403909044039
+00004039e39302a90000010be1430191e10700a9e59b03a9e72700f989020034
+e203082a01008052432000116203f8367f0000710d020054e35340b921040011
+e26301910000030b3f00096b00010054e30302aa2104001142200091630040b9
+0000030b3f01016b41ffff54ff430191c0035fd6e44301912104001184c862b8
+e203032a0000040b3f01016b00ffff5443200011e2fcff37e2430191edffff17
+fd7bb0a9fd030091e3930da9e59b0ea9e77f00f9e08702ade28f03ade49704ad
+e69f05ad200200b4e80301aae3430391e4030491e10302aae0048012e20f8012
+e41303a9e32300f9e00b0929e2430091e00308aafeff41adfeff00ada1ffff97
+fd7bd0a8c0035fd600008052fd7bd0a8c0035fd61f2003d51f2003d51f2003d5
+fd7bb0a9fd030091e3930da9e59b0ea9e77f00f9e08702ade28f03ade49704ad
+e69f05ad600200b4e80301aae5030491e10302aae0430391e40f8012e2048012
+03000090e51703a9e02300f9e00308aae2130929e2430091630040f9feff41ad
+feff00ad60003fd6fd7bd0a8c0035fd600008052fd7bd0a8c0035fd61f2003d5
+fd7bb0a9fd030091e3930da9e59b0ea9e77f00f9e08702ade28f03ade49704ad
+e69f05ad200200b4e80301aae3430391e4030491e10302aae0048012e20f8012
+e41303a9e32300f9e00b0929e2430091e00308aafeff41adfeff00ad71ffff97
+fd7bd0a8c0035fd600008052fd7bd0a8c0035fd61f2003d51f2003d51f2003d5
+fd7bb0a9fd030091e3930da9e59b0ea9e77f00f9e08702ade28f03ade49704ad
+e69f05ad200200b4e80301aae3430391e4030491e10302aae0048012e20f8012
+e41303a9e32300f9e00b0929e2430091e00308aafeff41adfeff00ad59ffff97
+fd7bd0a8c0035fd600008052fd7bd0a8c0035fd61f2003d51f2003d51f2003d5
+fd7bbfa9020080d2010080d2fd030091000080d200000094020080d2010080d2
+000080d200000094020080d2010080d2000080d200000094fd7bc1a8020080d2
+010080d2000080d200000014
+</bytechunk>
+<bytechunk space="ram" offset="0x101400">
+fd7bb0a9e9058012e80f8012fd030091ea430391eb030491eb2f03a9ea2300f9
+ed230191a0696cb8e9230929e08702adfeff41ade28f03ade49704adfeff00ad
+e69f05ade20f0da9e2430091e4170ea9e61f0fa91ffbff97fd7bd0a8c0035fd6
+1f2003d5
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="first0"/>
+<symbol space="ram" offset="0x1000d0" name="vsink"/>
+<symbol space="ram" offset="0x1000e4" name="report"/>
+<symbol space="ram" offset="0x100140" name="scaled"/>
+<symbol space="ram" offset="0x1001a8" name="firstd"/>
+<symbol space="ram" offset="0x1001d0" name="lsum"/>
+<symbol space="ram" offset="0x1002a0" name="twice"/>
+<symbol space="ram" offset="0x100320" name="copied"/>
+<symbol space="ram" offset="0x1003c0" name="user"/>
+<symbol space="ram" offset="0x1003e0" name="spill"/>
+<symbol space="ram" offset="0x100460" name="vcopy"/>
+<symbol space="ram" offset="0x10046c" name="helpercopy"/>
+<symbol space="ram" offset="0x1004f0" name="peek"/>
+<symbol space="ram" offset="0x100500" name="rawtop"/>
+<symbol space="ram" offset="0x100570" name="out_init"/>
+<symbol space="ram" offset="0x100580" name="ctxcopy32"/>
+<symbol space="ram" offset="0x7cc" name="tagged"/>
+<symbol space="ram" offset="0x580" name="vsinkt"/>
+<symbol space="ram" offset="0x1cfc0" name="TIFFErrorExtR"/>
+<symbol space="ram" offset="0x100700" name="rawtop2"/>
+<symbol space="ram" offset="0x280" name="sink2"/>
+<symbol space="ram" offset="0x2c0" name="twosink"/>
+<symbol space="ram" offset="0x100800" name="lhd"/>
+<symbol space="ram" offset="0x100840" name="lhd4"/>
+<symbol space="ram" offset="0x100860" name="lhv"/>
+<symbol space="ram" offset="0x100920" name="leftdirect"/>
+<symbol space="ram" offset="0x1009a0" name="leftindirect"/>
+<symbol space="ram" offset="0x100a20" name="leftreads"/>
+<symbol space="ram" offset="0x100aa0" name="leftvariadic"/>
+<symbol space="ram" offset="0x101000" name="ninth"/>
+<symbol space="ram" offset="0x101060" name="store99"/>
+<symbol space="ram" offset="0x101108" name="rawtop3"/>
+<symbol space="ram" offset="0x101188" name="va_start"/>
+<symbol space="ram" offset="0x1011e0" name="lockedrep"/>
+<symbol space="ram" offset="0x101240" name="overlapwrite"/>
+<symbol space="ram" offset="0x1012a0" name="readat24"/>
+<symbol space="ram" offset="0x101300" name="unresolvedwrite"/>
+<symbol space="ram" offset="0x101400" name="readindexed"/>
+</binaryimage>
+<script>
+  <com>lo fu report</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu scaled</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu firstd</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu lsum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu first0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu copied</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu user</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu spill</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu helpercopy</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu rawtop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu ctxcopy32</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu tagged</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu TIFFErrorExtR</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu rawtop2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu twosink</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu leftdirect</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu leftindirect</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu leftreads</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu leftvariadic</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu overlapwrite</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu readat24</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu unresolvedwrite</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu readindexed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu ninth</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu store99</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu rawtop3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu va_start</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>map prototype lockedrep int lockedrep(int tag,char *fmt);</com>
+  <com>lo fu lockedrep</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option varargsave off</com>
+  <com>lo fu report</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="varargsave-a64 #1: report is variadic after its two named parameters" min="1" max="1">report\([^,()]*a0,[^,()]*a1,\.\.\.\)</stringmatch>
+<stringmatch name="varargsave-a64 #15: report, scaled, tagged and twosink start their va_list with va_start after their last named parameter, no other function does" min="4" max="4">va_start\(\*\(va_list \*\)[^,]+,a1\);</stringmatch>
+<stringmatch name="varargsave-a64 #2: scaled keeps its named double, the vector save starts at q1" min="1" max="1">scaled\(float8 a0,[^,()]*a1,\.\.\.\)</stringmatch>
+<stringmatch name="varargsave-a64 #3: report and scaled pass their named parameters and their 32-byte va_list copy on" min="2" max="2">vsink\([^,]*a0,a1,v[0-9]+\);</stringmatch>
+<stringmatch name="varargsave-a64 #3b: with the option off report passes the address of its hand-built va_list (and so do the four refused controls that call vsink with their first two parameters: overlapwrite, unresolvedwrite, store99 and va_start)" min="5" max="5">vsink\([^,]*a0,a1,&amp;v[0-9]+\);</stringmatch>
+<stringmatch name="varargsave-a64 #4: firstd reads its saved q0 slot itself and is not folded" min="1" max="1">firstd\([^.)]*\)</stringmatch>
+<stringmatch name="varargsave-a64 #5: lsum adds __gr_offs to __gr_top itself and is not folded" min="1" max="1">lsum\([^.)]*\)</stringmatch>
+<stringmatch name="varargsave-a64 #6: first0 reloads __gr_top from its va_list and is not folded" min="1" max="1">first0\([^.)]*\)</stringmatch>
+<stringmatch name="varargsave-a64 #7: twice reloads its va_list after a call and is not folded" min="1" max="1">twice\([^.)]*\)</stringmatch>
+<stringmatch name="varargsave-a64 #8: with the option off report takes eight parameters" min="1" max="1">report\([^)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #9: copied reads va_arg from its va_copy after a call and is not folded" min="1" max="1">copied\([^.)]*\)</stringmatch>
+<stringmatch name="varargsave-a64 #10: a caller of the folded report passes its unnamed argument" min="1" max="1">report\(.*,(42|0x2a)\);</stringmatch>
+<stringmatch name="varargsave-a64 #11: spill reads the x7 slot through a spilled interior pointer and is not folded" min="1" max="1">spill\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #12: helpercopy's va_copy is done by a helper and it is not folded" min="1" max="1">helpercopy\([^.)]*a15\)</stringmatch>
+<stringmatch name="varargsave-a64 #13: rawtop hands the reloaded __gr_top to a helper and is not folded" min="1" max="1">rawtop\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #14: ctxcopy32's va_copy lands 32 bytes into the object a helper receives and it is not folded" min="1" max="1">ctxcopy32\([^.)]*a15\)</stringmatch>
+<stringmatch name="varargsave-a64 #16: tagged names its unused second parameter, so a recompiled va_start rebuilds the layout's __gr_offs" min="1" max="1">tagged\([^,()]*a0,[^,()]*a1,\.\.\.\)</stringmatch>
+<stringmatch name="varargsave-a64 #17: TIFFErrorExtR hands its list to a callback through a pointer, the raw top above it is unproven, and it is not folded" min="1" max="1">TIFFErrorExtR\([^.)]*a[0-9]+\)</stringmatch>
+<stringmatch name="varargsave-a64 #18: the va_list object and the copy handed on are each one 32-byte variable (report, scaled, tagged, twosink: three)" min="9" max="9">uint8 v[0-9]+ \[4\];</stringmatch>
+<stringmatch name="varargsave-a64 #19: the copy reads the words va_start wrote, not frame slots nothing writes" min="6" max="6">v[0-9]+\[3\] = v[0-9]+\[3\];</stringmatch>
+<stringmatch name="varargsave-a64 #20: twosink hands both of its calls a decayed 32-byte copy, each refilled from the list or its va_copy" min="2" max="2">sink2\([^,]*,a1,v[0-9]+\);</stringmatch>
+<stringmatch name="varargsave-a64 #20b: twosink's second call gets the temporary after it is refilled from the va_copy, word by word" min="1" max="1">v2\[1\] = v4\[1\];
+v2\[0\] = v4\[0\];
+v2\[2\] = v4\[2\];
+v2\[3\] = v4\[3\];
+return v3 \+ sink2\([^,]*,a1,v2\);</stringmatch>
+<stringmatch name="varargsave-a64 #20c: twosink's first call gets a copy whose word 1 (ap+8, __gr_top) is set from the initialized list" min="1" max="1">v2\[1\] = v1\[1\];
+v2\[0\] = v1\[0\];
+v4\[1\] = v1\[1\];
+v4\[0\] = v1\[0\];
+v4\[2\] = v1\[2\];
+v4\[3\] = v1\[3\];
+v2\[2\] = v1\[2\];
+v2\[3\] = v1\[3\];
+v3 = sink2\([^,]*,a1,v2\);</stringmatch>
+<stringmatch name="varargsave-a64 #21: rawtop2 passes the stored __gr_top to a helper that reads below it and is not folded" min="1" max="1">rawtop2\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #22: with no recovered callee prototype (one function per image here), a stale top above the list is unproven and leftdirect, leftindirect, leftreads and leftvariadic are not folded" min="4" max="4">left(direct|indirect|reads|variadic)\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #23: overlapwrite stores into the list between its field stores and is not folded" min="1" max="1">overlapwrite\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #24: readat24 reads the list's word at ap+24 between its field stores and is not folded" min="1" max="1">readat24\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #24b: readindexed reads ap+24+index, an address the frame walk cannot resolve, between its field stores and is not folded" min="1" max="1">readindexed\([^.)]*a7,[^.)]*\)</stringmatch>
+<stringmatch name="varargsave-a64 #25: unresolvedwrite stores through the stack pointer plus a register between its field stores and is not folded" min="1" max="1">unresolvedwrite\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #26: ninth's __stack is above the entry stack pointer (a named stack argument) and it is not folded" min="1" max="1">ninth\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #27: store99 overwrites its saved x2 slot with a constant and is not folded" min="1" max="1">store99\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #28: rawtop3 passes a reloaded, also stored __gr_top to a helper that reads below it and is not folded" min="1" max="1">rawtop3\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #29: a function named va_start is not folded, since the export would include stdarg.h beside it" min="1" max="1">va_start\([^.)]*a7\)</stringmatch>
+<stringmatch name="varargsave-a64 #29b: the refusal names the reason" min="1" max="1">Did not fold the va_start register saves: the function is named `va_start`, which &lt;stdarg.h&gt; defines</stringmatch>
+<stringmatch name="varargsave-a64 #30: lockedrep's locked fixed-arity prototype keeps the field stores" min="1" max="1">v4 = v1;
+v5 = 0xffffff80ffffffd0;</stringmatch>
+<stringmatch name="varargsave-a64 #30b: lockedrep keeps the locked fixed-arity signature" min="1" max="1">lockedrep\(int4 tag,char \*fmt\)</stringmatch>
+<stringmatch name="varargsave-a64 #31: the locked prototype is the stated reason" min="1" max="1">Did not fold the va_start register saves: its prototype is locked without `\.\.\.`</stringmatch>
+</decompilertest>

@@ -27,7 +27,8 @@
     emit: the guard and both latch tests reach one epilogue.  walk: the null
     test returns before the prologue, the loop's exit through the epilogue,
     and both returns hold heritage's copy of `seen`.  drain: the retry exit
-    returns through a copy gcc made of the epilogue.
+    returns through a copy gcc made of the epilogue; nothing follows the loop,
+    so `voidtailreturn break` (the default) prints that exit as `break;`.
 
     Pass 1 (default on): emit prints `while (a0 != v1)` with no guard (#1),
     walk `while (a0)` (#2), drain `while (a1)` (#3, #6).  Pass 2
@@ -101,6 +102,6 @@
 ^    return;
 ^  v1 = &amp;a0\[a1\];
 ^  while\( true \) \{</stringmatch>
-<stringmatch name="EXITJOIN #6: drain's failed retry returns from inside the loop (passes 1, 3)" min="2" max="2">^    else if \(!put_ok\(0x21\)\)
-^      return;</stringmatch>
+<stringmatch name="EXITJOIN #6: drain's failed retry leaves the loop for the function end, printed as break by voidtailreturn (passes 1, 3)" min="2" max="2">^    else if \(!put_ok\(0x21\)\)
+^      break;</stringmatch>
 </decompilertest>

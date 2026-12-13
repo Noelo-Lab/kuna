@@ -617,6 +617,10 @@ pub fn seed_self_readers(arch: &mut crate::architecture::Architecture, data: &mu
         if !(call.proto().has_model() && is_swift(call.proto().model())) && !counts_as_swift(call.get_name()) {
             continue;
         }
+        // An import's address slot holds data, so nothing is seen of its body.
+        if arch.kuna_is_import_slot(&entry) {
+            continue;
+        }
         let key = (code.get_index(), entry.get_offset());
         let unread = match arch.kuna_swift_self_first_cache.get(&key) {
             Some(&v) => v,

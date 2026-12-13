@@ -1,0 +1,44 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/varargsave_leftover_a64",
+    "binary_sha256": "b8fb20014690402811e9633b9687c0db468452eccb1813be93eb62feff394105",
+    "binary_size": 2760,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/varargsave_leftover_a64",
+    "selector": "leftdirect",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "leftdirect\\(long a0,unsigned char \\*a1,unsigned char \\*a2,\\.\\.\\.\\)",
+      "va_start\\(\\*\\(va_list \\*\\)v[0-9]+,a2\\);",
+      "leftindirect\\(long a0,unsigned long a1,unsigned long a2,unsigned long a3",
+      "leftreads\\(long a0,unsigned char \\*a1,unsigned char \\*a2,unsigned long a3",
+      "leftvariadic\\(long a0,unsigned char \\*a1,unsigned char \\*a2,unsigned long a3"
+    ],
+    "stdout_absent": [
+      "leftindirect\\([^)]*\\.\\.\\.\\)",
+      "leftreads\\([^)]*\\.\\.\\.\\)",
+      "leftvariadic\\([^)]*\\.\\.\\.\\)"
+    ]
+  },
+  "notes": "gcc leaves the stored top in x3 above the va_list in x2 at a call. It folds only where the direct callee's arity-sound recovered prototype has no parameter there and its body never reads it; an indirect call, a reader and a variadic callee refuse.",
+  "probe_id": "p-0305876a69ff"
+}

@@ -50,19 +50,19 @@ fn subphase_count_is_49() {
 }
 
 #[test]
-fn surface_count_is_101() {
-    assert_eq!(kuna_num_surfaces(), 101);
-    assert_eq!(SURFACE_TABLE.len(), 101);
+fn surface_count_is_102() {
+    assert_eq!(kuna_num_surfaces(), 102);
+    assert_eq!(SURFACE_TABLE.len(), 102);
 }
 
 #[test]
-fn settable_count_is_273() {
-    assert_eq!(kuna_num_settables(), 273);
-    assert_eq!(SETTABLE_TABLE.len(), 273);
+fn settable_count_is_274() {
+    assert_eq!(kuna_num_settables(), 274);
+    assert_eq!(SETTABLE_TABLE.len(), 274);
 }
 
 #[test]
-fn tier_counts_are_54_core_152_transform_67_analysis() {
+fn tier_counts_are_54_core_153_transform_67_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_54_core_152_transform_67_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (54, 152, 67));
+    assert_eq!((core, transform, analysis), (54, 153, 67));
 }
 
 #[test]
@@ -586,7 +586,7 @@ fn option_values_live_value_present_for_78() {
                             // `Architecture::struct_synth`.
                             | "structsynth"
                             // (kuna) `structmerge` takes a MODE
-                            // (`off|siblings`) over an enum field, for the same
+                            // (`off|siblings|flow`) over an enum field, for the same
                             // reason.  Its live value is
                             // `Architecture::struct_merge`.
                             | "structmerge"
@@ -639,6 +639,9 @@ fn option_values_live_value_present_for_78() {
                             // over a printer enum; its live value is
                             // `PrintCOptions::loop_exit_cond`.
                             | "loopexitcond"
+                            // (kuna) `voidtailreturn` takes `on|off|break` over
+                            // two flags; its live value is read console-side.
+                            | "voidtailreturn"
                             // (kuna) `constselectjump` takes a MODE
                             // (`off|reentry|on`) over an enum field, for the
                             // same reason.  Its live value is
@@ -958,6 +961,7 @@ fn option_values_live_value_present_for_78() {
     // +1 for `retpop` (live_field = kuna_retpop).
     // +1 for `importtestedarg` (live_field = import_tested_arg).
     // +1 for `framepointee` (live_field = frame_pointee).
+    // +1 for `heaprodatastring` (live_field = heap_rodata_string).
     // +1 for `testsink` (live_field = test_sink).
     // +1 for `stdiomacro` (live_field = stdio_macro).
     // +1 for `testjoin` (live_field = test_join).
@@ -1234,11 +1238,12 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `stackalloc`; its P3 row sits after `panicloc` in phases.toml.
     // +1 for `storesink`; its P8 row sits before `iteboolean`.
     // +1 for `framepointee`; its P5 row sits after `charbyte`.
+    // +1 for `heaprodatastring`; its P5 row sits after `rodatastring`.
     // +1 for `regionfalseclause`; its P8 row sits before `regionedgeorder`.
     // +1 for `armtail`; its P8 row sits after `tailform`.
     // +1 for `exitjoin`; its P8 row sits after `rettriangle`.
     // +1 for `errtail`; its P8 row sits after `guardfold`.
-    assert_eq!(json.matches("},\n").count(), 272);
+    assert_eq!(json.matches("},\n").count(), 273);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

@@ -2595,11 +2595,22 @@ decomp_command!(
             if dcp.conf.is_none() {
                 return Err(IfaceError::execution("No load image present"));
             }
-            let fd = dcp.fd.take().expect("fd checked non-None above");
+            let mut fd = dcp.fd.take().expect("fd checked non-None above");
             let (text, spent) = {
                 let prog = dcp.conf.as_mut().expect("conf checked non-None above");
+                // (kuna `pltlocal`) A PLT stub bound to its own export prints as
+                // `<name>_plt`, as decompile-all does, so its tail call to the
+                // export is not a call to itself.
+                let stub = crate::kuna_projectfunctionnames::stub_display(prog.arch(), &fd)
+                    .map(|name| (fd.get_display_name().to_string(), name));
+                if let Some((_, name)) = &stub {
+                    fd.set_display_name(name);
+                }
                 let budget = kuna_decomp::decompile_drive::RenderBudget::enter(prog.arch(), &fd);
                 let text = print_c(prog.arch_mut(), &fd);
+                if let Some((original, _)) = stub {
+                    fd.set_display_name(&original);
+                }
                 (text, budget.error())
             };
             dcp.fd = Some(fd);

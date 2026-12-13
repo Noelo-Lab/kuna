@@ -1,0 +1,41 @@
+{
+  "schema": "re-probe/1",
+  "probe_id": "p-4ba04eb1198f",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/floatrefuse_gcc_O2_avx2",
+    "binary_sha256": "3b215611c413773ceac39073f08f121c9a094b4e1bed1d92e520c48eea415451",
+    "binary_size": 16256,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/floatrefuse_gcc_O2_avx2",
+    "selector": "getnum",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "^double getnum\\(unsigned int a0,",
+      "^  v[0-9]+ = getnum\\(a2\\);$"
+    ],
+    "stdout_absent": [
+      "^(void|unsigned long) getnum\\(",
+      "\\(double\\)getnum\\(",
+      "\\.from = getnum\\("
+    ]
+  },
+  "notes": "decompile-all states getnum returning double first. packed stores the double into a union and copies its bytes out, as lua's str_pack does with luaL_checknumber; the read the output guard connects for a callee stated returning that double is not filed as a reader that refuses it. Before: unsigned long getnum(..) and packed reading it through a union (or void getnum(..) and (double)getnum(a2))."
+}

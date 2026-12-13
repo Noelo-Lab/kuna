@@ -79,6 +79,9 @@ pub(crate) fn output_type_local(data: &Funcdata, op: OpId) -> Rc<Datatype> {
         if let Some(ty) = crate::kuna_repstring::output_type(data, op) {
             return ty;
         }
+        if let Some(ty) = crate::kuna_varargsave::output_type(data, op) {
+            return ty;
+        }
         if let Some(ty) = crate::kuna_stdiomacro::output_type(data, op) {
             return ty;
         }
