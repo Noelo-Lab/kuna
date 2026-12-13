@@ -1669,6 +1669,9 @@ pub struct PrintC {
     /// Pointer-argument facts are recorded only for a buffered driver that asked
     /// ([`set_record_pointer_arguments`](Self::set_record_pointer_arguments)).
     record_pointer_arguments: bool,
+    /// (kuna varargsave) Whether a folded `va_start` initializer was emitted since
+    /// [`take_va_start`](Self::take_va_start).
+    va_start_printed: bool,
     pointer_record: Option<crate::kuna_pointerargs::Record>,
     pointer_candidate: Option<crate::kuna_pointerargs::Candidate>,
     /// (kuna `signedness`) The declared-signedness decision for the function
@@ -1777,6 +1780,7 @@ impl PrintC {
             declared_entry: None,
             pointer_decls: crate::kuna_pointerargs::Declarations::default(),
             record_pointer_arguments: false,
+            va_start_printed: false,
             pointer_record: None,
             pointer_candidate: None,
             sign_plan: crate::kuna_typeround::SignPlan::default(),
@@ -2521,6 +2525,22 @@ impl PrintC {
             TagType::VarToken => {
                 let n = ident(self, &atom.name);
                 let n = n.as_ref().unwrap_or(&atom.name);
+                if self.options.header_carries_types {
+                    if let (PrintEmit::NoMarkup(emit), Some(record)) = (&mut self.emit, self.pointer_record.as_mut()) {
+                        let site = match atom.data {
+                            crate::printlanguage::AtomData::Vn(key) => self.named_globals.site(key),
+                            _ => None,
+                        };
+                        record.names.push(crate::kuna_pointerargs::Name {
+                            text: n.clone(),
+                            position: emit.position(),
+                            storage: site.map(|(address, _)| *address),
+                            declaration: site
+                                .and_then(|(_, ty)| ty.as_ref())
+                                .map(|ty| declaration_text(ty, n, self.rt_ctx.clone())),
+                        });
+                    }
+                }
                 if self.pointer_candidate.as_ref().is_some_and(|c| match (&c.emitted, &atom.data) {
                     (crate::kuna_pointerargs::Emitted::Value(vn), crate::printlanguage::AtomData::Vn(key)) => {
                         *key == vn_key(*vn)
@@ -2682,6 +2702,12 @@ impl PrintC {
         let mut record = self.pointer_record.take()?;
         record.trim_lines(untrimmed);
         Some(record)
+    }
+
+    /// Whether the renders since the last call emitted a folded `va_start`
+    /// initializer, the one place the printer names `va_list`; clears the mark.
+    pub fn take_va_start(&mut self) -> bool {
+        std::mem::take(&mut self.va_start_printed)
     }
 
     /// The analysis warnings the last plain render, whose text was `untrimmed`,
@@ -7095,6 +7121,10 @@ impl PrintC {
     /// open an assignment to it, then push the op's expression and recurse.
     pub(crate) fn emit_expression_ir(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) {
         if self.rt_ctx.go_pair_types.is_some() && self.emit_go_pair_assignment(fd, arch, op) { return; }
+        if self.out_lang == crate::kuna_lang::OutLang::C && crate::kuna_varargsave::is_va_start(fd, op) {
+            self.push_va_start_ir(fd, arch, op);
+            return;
+        }
         if self.out_lang == crate::kuna_lang::OutLang::C {
             if let Some(assignment) = crate::kuna_stackbytes::assignment(fd, op) {
                 self.emit_byte_assignment_ir(fd, arch, op, assignment);
@@ -8077,6 +8107,45 @@ impl PrintC {
         }
     }
 
+    /// (kuna varargsave) `va_start(*(va_list *)&obj, last)`: the `va_list` the
+    /// folded prologue initialises, whatever type its frame slot prints as, and the
+    /// last named parameter of the recovered prototype, which holds the layout's
+    /// named registers ([`crate::kuna_varargsave::mark_named`]). The op defines the
+    /// object, so it prints as a statement and not as an assignment.
+    fn push_va_start_ir(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) {
+        let key = Some(op_key(op));
+        self.va_start_printed = true;
+        let proto = fd.get_func_proto();
+        let last = (proto.num_params() > 0).then(|| {
+            let i = proto.num_params() - 1;
+            let name = proto.get_param(i).map(|p| p.get_name().to_owned()).unwrap_or_default();
+            if name.is_empty() {
+                crate::database::kuna_materialized_param_name(arch.name_style_angr, i, "")
+            } else {
+                name
+            }
+        });
+        self.push_op(&tokens::FUNCTION_CALL, key);
+        self.push_atom(&Atom::with_op(
+            "va_start".to_string(),
+            TagType::OpToken,
+            crate::printlanguage::SyntaxHighlight::funcname_color,
+            op_key(op),
+        ));
+        if last.is_some() {
+            self.push_op(&tokens::COMMA, key);
+        }
+        if let Some(ap) = fd.obank().get(op).and_then(|o| o.get_in(1)) {
+            self.push_op(&tokens::DEREFERENCE, key);
+            self.push_op(&tokens::TYPECAST, key);
+            self.push_atom(&Atom::syntax("va_list *", TagType::TypeToken, crate::printlanguage::SyntaxHighlight::type_color));
+            self.push_vn_ir(fd, arch, ap, op);
+        }
+        if let Some(name) = last {
+            self.push_atom(&Atom::syntax(&name, TagType::VarToken, crate::printlanguage::SyntaxHighlight::no_color));
+        }
+    }
+
     /// C++ `PrintC::opCallother` (printc.cc:693): render a CALLOTHER (user
     /// p-code op).  The op's in0 constant indexes a `UserPcodeOp` whose
     /// `getDisplay()` selects the form:
@@ -8131,7 +8200,9 @@ impl PrintC {
         };
         let display = userop.map_or(0, |op| op.get_display());
         let nin = fd.obank().get(op).map(|o| o.num_input()).unwrap_or(0);
-        if display == 0 {
+        if display == 0 && !rust && crate::kuna_varargsave::is_va_start(fd, op) {
+            self.push_va_start_ir(fd, arch, op);
+        } else if display == 0 {
             let acle = userop.and_then(|u| {
                 crate::kuna_acleintrinsics::intrinsic(fd, arch, op, u.get_name())
             });
@@ -12589,7 +12660,10 @@ impl PrintC {
                 }
                 if self.out_lang == crate::kuna_lang::OutLang::C {
                     let write = fd.obank().get(op).and_then(|o| o.get_out()) == Some(vn);
-                    self.named_globals.record_named(fd, arch, vn, write, &name);
+                    let site = self.named_globals.record_named(fd, arch, vn, write, &name);
+                    if let Some(site) = site.filter(|_| self.options.header_carries_types) {
+                        self.named_globals.note_site(vn_key(vn), site);
+                    }
                 }
                 // Symbol-mapped struct/union member access (C++ `PrintC::
                 // pushSymbolDetail` -> `pushPartialSymbol`, printlanguage.cc:256-258
@@ -13442,7 +13516,7 @@ impl PrintC {
                 if let Some(address) = spacebase_unnamed_address(arch, fd, op, &ct, in1const, ptr_size) {
                     match ptrsub_value_access(fd, op, valueon && !arrayvalue) {
                         Some((value, write)) => {
-                            self.named_globals.record_access(fd, arch, &address, value, write, !write, &name)
+                            self.named_globals.record_access(fd, arch, &address, value, write, !write, &name);
                         }
                         None => self.named_globals.record(fd, arch, &address, &name),
                     }

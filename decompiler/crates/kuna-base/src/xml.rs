@@ -2479,7 +2479,8 @@ mod tests {
         // and kuna-armtail / a nested block's last constant guard wraps the statements after it (option armtail)
         // and kuna-signmask / a float negated or masked by a read-only sign mask returns a float
         // and kuna-thumb-function-names / a re-homed Thumb function symbol keeps its demangled name
-        assert_eq!(count, 1110, "corpus file count drifted");
+        // and kuna-varargsave-a64 / an AArch64 va_start folds its register save area only where every store and read is proven
+        assert_eq!(count, 1111, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
