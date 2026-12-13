@@ -55,7 +55,7 @@ pub mod locate;
 pub mod walk;
 
 use object::read::pe::{ImageNtHeaders, PeFile, PeFile32, PeFile64};
-use object::{FileKind, Object};
+use object::{FileKind, Object, ObjectSection};
 
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, FidMatch, Phase, SymFact, SymKind};
 
@@ -112,8 +112,22 @@ impl AnalysisPass for PdbPass {
             return out;
         };
 
-        // 4. The fingerprint matched: walk the global symbols and emit the renames.
-        for mut f in walk::walk_functions(&mut pdb, image_base) {
+        // 4. The fingerprint matched: walk the global symbols, then the module
+        //    streams for the procedures the global stream names nowhere (a local
+        //    procedure may have only an `S_LPROCREF` there and no public; see
+        //    `walk::walk_procedure_names`), and emit the renames. A module procedure is taken only
+        //    where no global name is, so a PDB whose global stream names every
+        //    function commits exactly what it did before, and only when its whole
+        //    extent lies in executable code, so a record pointing into data or
+        //    past its section names no function.
+        let globals = walk::walk_functions(&mut pdb, image_base);
+        let named: std::collections::BTreeSet<u64> =
+            globals.iter().filter(|f| !f.name.is_empty()).map(|f| f.vma).collect();
+        let code = executable_ranges(ctx.file);
+        let procedures = walk::walk_procedure_names(&mut pdb, image_base, &code)
+            .into_iter()
+            .filter(|f| !named.contains(&f.vma));
+        for mut f in globals.into_iter().chain(procedures) {
             if f.name.is_empty() {
                 continue;
             }
@@ -197,6 +211,19 @@ pub(crate) fn pe_image_base(bytes: &[u8]) -> Option<u64> {
         FileKind::Pe32 => Some(image_base_of(&PeFile32::parse(bytes).ok()?)),
         _ => None,
     }
+}
+
+/// `[address, address + size)` of every section the image maps executable.
+pub(crate) fn executable_ranges(file: &object::File) -> Vec<(u64, u64)> {
+    file.sections()
+        .filter(|s| match s.flags() {
+            object::SectionFlags::Coff { characteristics } => {
+                characteristics & object::pe::IMAGE_SCN_MEM_EXECUTE != 0
+            }
+            _ => false,
+        })
+        .filter_map(|s| Some((s.address(), s.address().checked_add(s.size())?)))
+        .collect()
 }
 
 /// `relative_address_base()` = the optional-header `ImageBase`.

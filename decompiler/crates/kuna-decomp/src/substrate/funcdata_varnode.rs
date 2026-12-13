@@ -1228,12 +1228,23 @@ impl Funcdata {
             Some(i) => Some((i.display_name, i.sym_off, i.sym_type, i.is_name_undefined)),
             None => {
                 // Global-scope fallback: glb->getGlobalScope()->queryContainer.  A
-                // global `map addr` symbol always has a defined name.
+                // global `map addr` symbol always has a defined name.  A data symbol
+                // in a namespace is qualified as a read of it is (`pushSymbol` ->
+                // `pushSymbolScope`), so `&ns::counter` keeps its path; a function's
+                // path is the printer's (`kuna_funcptrnames`).
                 let invalid = Address::new_invalid();
                 self.get_arch()
-                    .name_for_global_varnode(&addr, 1, &invalid)
-                    .map(|(display_name, sym_off, sym_type)| {
-                        (display_name, sym_off, sym_type, false)
+                    .name_for_global_varnode_scoped(&addr, 1, &invalid)
+                    .map(|(display_name, sym_off, sym_type, scope_path)| {
+                        let code = sym_type
+                            .as_ref()
+                            .is_some_and(|t| t.get_metatype() == crate::dtype::type_metatype::TYPE_CODE);
+                        let name = if scope_path.is_empty() || code {
+                            display_name
+                        } else {
+                            crate::coreaction_cleanup::kuna_global_print_name(self, &display_name, &scope_path)
+                        };
+                        (name, sym_off, sym_type, false)
                     })
             }
         };

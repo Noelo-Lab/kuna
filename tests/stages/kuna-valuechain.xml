@@ -1,0 +1,80 @@
+<decompilertest>
+<!-- P9 emission, option truthycond (default valuechain). gcc 11 -O0 -fno-pic
+     -fno-stack-protector -fcf-protection=none -nostdlib -Wl,-Ttext=0x100000,
+     x86-64:
+
+       struct node { struct node *next; long v; };
+       int check(int n) { return n > 3; }
+       void use(char *p) { *p = 0; }
+       void sized(char *p, unsigned long n) { if (check(1) && p && n) use(p); }
+       void flags(char *p, int a, int b) { if (check(a) && a && b) use(p); }
+       int empty(char *p, unsigned long n) { if (!n || !p) return -1; return 0; }
+       long walk(struct node *s, unsigned long n) { long c = 0; while (n && s) { c += s->v; n -= 1; s = s->next; } return c; }
+       int flag(char *p, _Bool f, int n) { if (check(n) && f) use(p); return n; }
+
+     By default an integer variable wider than a byte that is not a plain int
+     and is an operand of && or || keeps its comparison: sized's n != 0,
+     empty's n == 0 for !n and walk's loop test n != 0. The int flags a and b,
+     the bool f and the pointer s in walk's loop test stay truthy. Under
+     truthycond ptrchain only the pointers outside the loop keep theirs. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">554889e5897dfc837dfc030f9fc00fb6c05dc3554889e548897df8488b45f8c60000905dc3554889e54883ec1048897df8488975f0bf01000000e8c1ffffff85c0741a48837df800741348837df000740c488b45f84889c7e8b6ffffff90c9c3554889e54883ec1048897df88975f48955f08b45f489c7e884ffffff85c07418837df4007412837df000740c488b45f84889c7e87bffffff90c9c3554889e548897df8488975f048837df000740748837df8007507b8ffffffffeb05b8000000005dc3554889e548897de8488975e048c745f800000000eb1c488b45e8488b4008480145f848836de001488b45e8488b00488945e848837de000740748837de80075d6488b45f85dc3554889e54883ec1048897df889f08955f08845f48b45f089c7e8d9feffff85c07412807df400740c488b45f84889c7e8d6feffff8b45f0c9c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="check"/>
+<symbol space="ram" offset="0x100013" name="use"/>
+<symbol space="ram" offset="0x100025" name="sized"/>
+<symbol space="ram" offset="0x100060" name="flags"/>
+<symbol space="ram" offset="0x10009b" name="empty"/>
+<symbol space="ram" offset="0x1000c3" name="walk"/>
+<symbol space="ram" offset="0x100109" name="flag"/>
+</binaryimage>
+<script>
+<com>parse line struct node { struct node *next; int8 v; };</com>
+<com>parse line extern int check(int n);</com>
+<com>parse line extern void use(char *p);</com>
+<com>parse line extern void sized(char *p, uint8 n);</com>
+<com>parse line extern void flags(char *p, int a, int b);</com>
+<com>parse line extern int empty(char *p, uint8 n);</com>
+<com>parse line extern int8 walk(struct node *s, uint8 n);</com>
+<com>parse line extern int flag(char *p, bool f, int n);</com>
+<com>lo fu sized</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu flags</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu empty</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu walk</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu flag</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option truthycond ptrchain</com>
+<com>lo fu sized</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu flags</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu empty</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu walk</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu flag</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="VALUECHAIN #1: an unsigned long beside a pointer keeps its comparison" min="1" max="1">^  if \(\(\(check\(1\)\) &amp;&amp; \(p != NULL\)\) &amp;&amp; \(n != 0\)\)$</stringmatch>
+<stringmatch name="VALUECHAIN #2: a negated unsigned long prints == 0" min="1" max="1">^  if \(\(n == 0\) \|\| \(p == NULL\)\)$</stringmatch>
+<stringmatch name="VALUECHAIN #3: a loop test keeps the integer's comparison, not the pointer's" min="1" max="1">; \(v1 != 0 &amp;&amp; \(v2\)\);</stringmatch>
+<stringmatch name="VALUECHAIN #4: int flags stay truthy under both values" min="2" max="2">^  if \(\(\(check\(a\)\) &amp;&amp; \(a\)\) &amp;&amp; \(b\)\)$</stringmatch>
+<stringmatch name="VALUECHAIN #5: a bool stays truthy under both values" min="2" max="2">^  if \(\(check\(n\)\) &amp;&amp; \(f\)\)$</stringmatch>
+<stringmatch name="VALUECHAIN #6: ptrchain prints the unsigned long truthy" min="1" max="1">^  if \(\(\(check\(1\)\) &amp;&amp; \(p != NULL\)\) &amp;&amp; \(n\)\)$</stringmatch>
+<stringmatch name="VALUECHAIN #7: ptrchain prints the negated unsigned long as !n" min="1" max="1">^  if \(\(!n\) \|\| \(p == NULL\)\)$</stringmatch>
+<stringmatch name="VALUECHAIN #8: ptrchain keeps the loop test truthy" min="1" max="1">; \(v1 &amp;&amp; \(v2\)\);</stringmatch>
+</decompilertest>

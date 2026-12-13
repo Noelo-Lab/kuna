@@ -15,7 +15,9 @@ pub(crate) fn address(
     ptr_size: int4,
 ) -> Option<String> {
     let proto = fd.get_func_proto();
+    // Ghidra's getC() rewrites the punctuation in this one variable token to `_`.
     if arch.archid != "x86:LE:64:default:gcc"
+        || arch.remote_scope.is_some()
         || ptr_size != 8
         || !proto.has_model()
         || proto.model().get_name() != "__stdcall"

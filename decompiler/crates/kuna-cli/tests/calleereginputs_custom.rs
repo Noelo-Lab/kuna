@@ -9,9 +9,11 @@
 //! counterexamples. `calleeregflow_pe_i386.exe` (same recipe) places the
 //! caller's write across a call, in a loop, and on one branch arm.
 //! `vcall_pe_i386.exe` checks that `custom` keeps the virtual-call receiver `on`
-//! gives. `calleeregeax_pe_i386.exe` (same recipe) covers `usercall`: EAX, EDX
-//! and ECX arguments, a call result as the next call's EAX, a second round, and
-//! the slot-reserving, unset-site and SEH-helper counterexamples.
+//! gives, and `calleeregpushedx_pe_i386.exe` that a callee pushing its incoming
+//! EDX for an import keeps the default. `calleeregeax_pe_i386.exe` (same recipe)
+//! covers `usercall`: EAX, EDX and ECX arguments, a call result as the next
+//! call's EAX, a second round, and the slot-reserving, unset-site and SEH-helper
+//! counterexamples.
 use crate::common;
 use common::process;
 use std::process::Command;
@@ -84,6 +86,32 @@ fn custom_recovers_callee_saved_register_argument_two_sided() {
     assert!(custom["0x401030"].contains("sub_401030(void)"), "esiarg takes no argument:\n{}", custom["0x401030"]);
 }
 
+/// A whole `--raw-image` run is callee-first too, so `custom` decides a dump of
+/// the same image. The address-taken counterexample stays unchanged there,
+/// though no section says where its address is stored.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn custom_on_a_raw_dump_keeps_the_address_taken_callee() {
+    let pe = std::fs::read(common::fixture("calleeregcustom_pe_i386.exe")).unwrap();
+    let word = |at: usize, n: usize| pe[at..at + n].iter().rev().fold(0usize, |v, &b| v << 8 | b as usize);
+    let header = word(0x3c, 4);
+    let table = header + 24 + word(header + 20, 2);
+    let mut raw = Vec::new();
+    for s in (0..word(header + 6, 2)).map(|i| table + 40 * i) {
+        let (va, size, at) = (word(s + 12, 4) - 0x1000, word(s + 16, 4), word(s + 20, 4));
+        raw.resize(raw.len().max(va + size), 0);
+        raw[va..va + size].copy_from_slice(&pe[at..at + size]);
+    }
+    let path = common::scratch_file("calleeregcustom-raw", "bin");
+    std::fs::write(&path, &raw).unwrap();
+    let load = ["--raw-image", "--target", "x86:LE:32:default:windows", "--base", "0x401000", "--entry", "0x401060"];
+    let on = bodies_at(path.to_str().unwrap(), "on", &load);
+    let custom = bodies_at(path.to_str().unwrap(), "custom", &load);
+    assert!(custom["0x401000"].contains("int sub_401000(int a0)"), "raw custom:\n{}", custom["0x401000"]);
+    assert!(custom["0x401060"].contains("sub_401000(4,1,2,3,4)"), "raw custom caller:\n{}", custom["0x401060"]);
+    assert_eq!(custom["0x401040"], on["0x401040"], "0x401040 (address-taken) must be unchanged");
+}
+
 /// The caller half takes a write every path from the caller's entry makes before
 /// the call: across a call that keeps the register, and a loop pointer rewritten
 /// after each call. A write one branch bypasses, one a call to a callee that
@@ -98,8 +126,12 @@ fn custom_takes_a_write_on_every_path_across_calls_and_loops() {
     assert!(custom["0x401000"].contains("int sub_401000(struct_0 *a0)"), "custom: ESI is a parameter:\n{}", custom["0x401000"]);
     let caller = &custom["0x401060"];
     assert_eq!(caller.matches("sub_401000(").count(), 3, "three esiptr calls:\n{caller}");
+    // The loop pointer is the integer local `v3`; the batch casts it to the
+    // parameter's pointer type, as C requires.
     assert!(
-        caller.contains("sub_401000(&dat_403000)") && caller.contains("sub_401000(v3)") && caller.contains("sub_401000(&dat_403008)"),
+        caller.contains("sub_401000(&dat_403000)")
+            && caller.contains("sub_401000((struct_0 *)v3)")
+            && caller.contains("sub_401000(&dat_403008)"),
         "custom: every esiptr call passes ESI (after helper, the loop pointer, in block):\n{caller}"
     );
     for (callee, why) in [
@@ -140,6 +172,25 @@ fn custom_keeps_the_virtual_call_receiver() {
     assert!(custom["0x4010c0"].contains("(*a0 + 0x24))(a0,6);"), "ecxcopy:\n{}", custom["0x4010c0"]);
     // gccsret stores this at [esp+4], behind the hidden return pointer.
     assert!(custom["0x4010d0"].contains("(*a1 + 0x28))(a0,a1);") && off["0x4010d0"] == custom["0x4010d0"], "gccsret:\n{}", custom["0x4010d0"]);
+}
+
+/// A callee that reads ESI and hands its incoming EDX on only as an import's
+/// stack argument (`push edx`, which the opening-line walk takes for a save)
+/// keeps the default: an ESI-only model would drop EDX and every argument behind
+/// it, `RegOpenKeyA(v1)`.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn custom_leaves_a_callee_that_pushes_edx_for_a_call() {
+    let on = bodies_of("calleeregpushedx_pe_i386.exe", "on", &[]);
+    let custom = bodies_of("calleeregpushedx_pe_i386.exe", "custom", &[]);
+    let call = |body: &str| {
+        let at = body.find("RegOpenKeyA(").map(|i| i + "RegOpenKeyA(".len());
+        at.and_then(|i| body[i..].find(')').map(|j| body[i..i + j].to_string())).unwrap_or_default()
+    };
+    assert_eq!(call(&on["0x401000"]).matches(',').count(), 2, "on: three arguments:\n{}", on["0x401000"]);
+    for f in ["0x401000", "0x401020"] {
+        assert_eq!(custom[f], on[f], "{f}: custom must match on");
+    }
 }
 
 #[test]

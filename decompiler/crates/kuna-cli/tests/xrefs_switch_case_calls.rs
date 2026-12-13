@@ -146,3 +146,38 @@ fn a_register_bound_reaches_the_case_callees() {
         assert!(callers(path, callee, &[]).is_empty(), "{callee}");
     }
 }
+
+/// Issue #1824's `bound_in_register` and `loop_ifelse_switch` as gcc 11,
+/// clang 14, clang 21 and clang-cl build them, on fixed bytes
+/// (`switchflow4_x86_64`): a range check above a check of another argument, a
+/// range check on the way into a loop the dispatch heads, and a table base set
+/// ahead of the loop give the case callees their dispatcher; a second check of
+/// a value computed from the index or read from memory, and a base another
+/// decoded path sets differently or a call may change, and a check wider
+/// than a table another table follows, give none. A `cmp $4,%dl; jb` into the
+/// dispatch and a loop's head read through the check on the way in give the
+/// callees their dispatcher; a check wider than a table whose follower only
+/// the code naming its address shows gives none.
+#[test]
+fn a_check_or_a_base_on_the_way_into_a_loop_reaches_the_case_callees() {
+    let binary = common::fixture("switchflow4_x86_64");
+    let path = std::path::Path::new(&binary);
+    let read = [
+        ("chain_skip", "t_k"),
+        ("chain_jmp", "t_c"),
+        ("loop_base", "t_b"),
+        ("loop_calls", "t_q"),
+        ("chain_jb", "t_j"),
+        ("chain_jb_next", "t_i"),
+        ("loop_mask", "t_v"),
+    ];
+    for (dispatcher, prefix) in read {
+        for n in 0..4 {
+            let callee = format!("{prefix}_{n}");
+            assert_eq!(callers(path, &callee, &[]), [dispatcher], "{callee}");
+        }
+    }
+    for callee in ["t_d_0", "t_d_1", "t_m_0", "t_w_0", "t_y_0", "t_s_0", "t_p_0", "t_u_0"] {
+        assert!(callers(path, callee, &[]).is_empty(), "{callee}");
+    }
+}

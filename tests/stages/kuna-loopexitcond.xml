@@ -1,5 +1,5 @@
 <decompilertest>
-<!-- P9 emission, option loopexitcond (default on). gcc 11 -O0 -fno-inline,
+<!-- P9 emission, option loopexitcond (default tail). gcc 11 -O0 -fno-inline,
      x86-64; the functions of decompiler/crates/kuna-analysis/tests/fixtures/loopexitcond.c:
 
        int gets_until(char *buf, int n, int k)

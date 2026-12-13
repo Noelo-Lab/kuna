@@ -120,6 +120,7 @@ const L: kuna_libctypes::Layout = kuna_libctypes::Layout::Opaque;
 
 /// A built-in libc signature: return type, parameter types, and the first
 /// variadic slot (`-1` if not variadic).
+#[derive(Clone, Copy)]
 struct Sig {
     ret: Ty,
     params: &'static [Ty],

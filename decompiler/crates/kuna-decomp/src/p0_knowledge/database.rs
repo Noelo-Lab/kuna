@@ -4948,10 +4948,9 @@ impl Database {
                 sym.encode(encoder)?;
                 for eref in &sym.mapentry {
                     let entry = self.entry(scope, *eref);
-                    if !entry.is_piece() && entry.get_addr().is_join() {
-                        let wrapped = super::kuna_wrappedstackmap::is_wrapped_address(entry.get_addr());
+                    if !entry.is_piece() && super::kuna_wrappedstackmap::is_wrapped_address(entry.get_addr()) {
                         if let Some((addr, _)) = wrapped_storage.get(&sym.symbol_id).filter(|(_, size)|
-                            wrapped && *size == entry.get_size()) {
+                            *size == entry.get_size()) {
                             let mut wire_entry = entry.clone();
                             wire_entry.addr = addr.clone();
                             wire_entry.encode(encoder)?;

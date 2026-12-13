@@ -78,6 +78,7 @@ pub mod kuna_wideslice;
 pub mod kuna_devectorize;
 pub mod kuna_strlenscan;
 pub mod kuna_repstring;
+pub mod kuna_stdiomacro;
 pub mod kuna_narrowload; // (kuna) a narrow LOAD keeps its own width
 pub mod kuna_regnarrow;
 pub mod kuna_flagwidth;
@@ -90,3 +91,4 @@ pub(crate) mod kuna_stackreadscope;
 pub(crate) mod kuna_inputrefinement;
 pub(crate) mod kuna_revisitrefine;
 pub(crate) mod kuna_wrapsplit;
+pub(crate) mod kuna_latereaddelay;

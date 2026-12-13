@@ -886,6 +886,7 @@ fn export(
 ) -> Result<crate::decompile_project::ProjectCompletion, String> {
     let load_started = Instant::now();
     let mut prog = load_with_heartbeat(args, run)?;
+    prog.use_linkage_data_names();
     let load_seconds = load_started.elapsed().as_secs_f64();
     crate::decompile_all::arm_fn_budgets(&mut prog, args);
     if prog.arch().print().get_name() != "c-language" {
