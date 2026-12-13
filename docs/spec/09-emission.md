@@ -476,30 +476,40 @@ context bit, so stacked boolean comparisons collapse fully. `option
 truthycond off` restores upstream Ghidra's explicit comparisons, exercised
 by `tests/stages/kuna-cnorm-truthycond.xml`.
 
-The default value, `ptrchain`, makes one exception to the truthy form. When the
-comparison is itself an operand of a printed `&&` or `||` and the value it
-tests prints as a plain pointer variable, the comparison stays: `p && n`
-prints as `(p != NULL) && (n)` and `!p || !n` as `(p == NULL) || (!n)`. Source
-code spells a pointer test that way inside an `if`, ternary or returned chain
-more often than not. Integers, flags, stand-alone conditions such as `if (p)`
-and the chain that is a loop's condition keep the truthy form, because there
-the bare `while (p && ...)` is the common spelling. A second mod bit,
-`CHAIN_OPERAND`, marks the operand of the chain. It is set on each clause of a
-condition block (`printc.rs (PrintC::emit_block_condition)`, through
-`kuna_truthycond.rs (PrintC::mark_chain_operand)`, which covers the `if`,
-ternary and returned forms that print a chain) and on the operands of a
-`&&`/`||` operator inside one expression. The `for`, `while` and `do` emitters
-set a third bit, `LOOP_CONDITION`, while they print the loop's condition, and
-under it no operand is marked. `op_push_ir` keeps the bit only through the comparison
-itself, the branch that carries it and a `!` that is absorbed into the
-comparison. A printed `!`, any other operator and a clause that prints
-statements first (the comma form `(v = f(), !v)`) clear it, so only the direct
-operand of `&&`/`||` qualifies. `kuna_truthycond.rs
-(PrintC::bare_pointer_variable)` accepts a value that prints as a variable
-name and nothing else: not an expression, a constant, a partial or field
-access, an address-of form or a global. Its declared type must be a pointer.
-`option truthycond on` restores the truthy form everywhere. This value is
-exercised by `tests/stages/kuna-ptrchain.xml`.
+The `ptrchain` and `valuechain` values make one exception to the truthy form.
+When the comparison is itself an operand of a printed `&&` or `||` and the value
+it tests prints as a plain variable, the comparison stays where source code
+usually spells one. Under `ptrchain` that is a pointer: `p && n` prints as
+`(p != NULL) && (n)` and `!p || !n` as `(p == NULL) || (!n)`. Source code spells
+a pointer test that way inside an `if`, ternary or returned chain more often
+than not, while the chain that is a loop's condition keeps the bare
+`while (p && *p)`. `valuechain`, the default, also keeps the comparison of an
+integer wider than a byte that is not a plain `int`, in any chain including a
+loop's condition: a size, a count or a value read from memory (`n != 0 && p`,
+`while (len != 0 && *s == c)`). A plain 4-byte signed `int`, a `char`, a
+`bool` (C's flag idiom, `if (bflag || dflag)`), a stand-alone condition such as
+`if (p)` and every other operand keep the truthy form. Only the spelling
+changes, so the printed program computes the same value either way.
+
+A second mod bit, `CHAIN_OPERAND`, marks the operand of the chain. It is set
+on each clause of a condition block (`printc.rs (PrintC::emit_block_condition)`,
+through `kuna_truthycond.rs (PrintC::mark_chain_operand)`, which covers the
+`if`, ternary, returned and loop forms that print a chain) and on the operands
+of a `&&`/`||` operator inside one expression. The `for`, `while` and `do`
+emitters and `loopexitcond`'s folded exit tests set a third bit,
+`LOOP_CONDITION`, while they print the loop's condition. `op_push_ir` keeps
+`CHAIN_OPERAND` only through the comparison itself, the branch that carries it
+and a `!` that is absorbed into the comparison. A printed `!`, any other
+operator and a clause that prints statements first (the comma form
+`(v = f(), !v)`) clear it, so only the direct operand of `&&`/`||` qualifies.
+`kuna_truthycond.rs (PrintC::chain_keeps_comparison)` decides from the value's
+class (`kuna_truthycond.rs (PrintC::bare_variable_kind)`), which accepts a
+value that prints as a variable name and nothing else: not an expression, a
+constant, a partial or field access, an address-of form or a global. Its
+declared type must be a pointer or an integer, never a boolean, float or enum,
+and the printed and symbol types must agree on which. `option truthycond on`
+restores the truthy form everywhere. The values are exercised by
+`tests/stages/kuna-ptrchain.xml` and `tests/stages/kuna-valuechain.xml`.
 
 **Range tests (P9/`condition-form`, `option rangetest`).** An optimizing
 compiler folds the two comparisons `A <= x && x <= C` into one unsigned
@@ -705,7 +715,8 @@ prints as the first statement of the body: `while( true ) { c = f(x); if (c
 == -1) break; if (g(c)) break; body }`. Likewise `while (a && b);` is a test of
 `a` that leaves the loop and a bottom test of `b`, which structures as
 `do { if (!a) break; } while (b);`. Under `option loopexitcond`, whose
-default is `on`, `printc.rs (PrintC::emit_block_while_do_c)` and
+values `on`, `tail` (the default) and `alltail` all do this,
+`printc.rs (PrintC::emit_block_while_do_c)` and
 `printc.rs (PrintC::emit_block_do_while_c)` print such loops through
 `kuna_loopexitcond.rs (PrintC::emit_exit_fold_loop)` as `while ((c = f(x)) !=
 -1 && !g(c)) { body }` and `while (a && b) {}`; `off` prints them as
@@ -732,6 +743,35 @@ evaluates the whole condition, as it ran the head. `kuna_loopexitcond.rs
 (PrintC::do_while_exit_fold)` takes a `BlockDoWhile` whose body is exactly
 such an `if (t) break;` followed by the latch leaf, which prints only its
 test. A loop the `looptest` plan turns keeps that form.
+
+`tail` also folds the exit tests that end a `do` loop's body, in a function
+the unoptimized-code verdict (`kuna_unoptimized.rs (is_unoptimized)`) calls
+unoptimized; `alltail` folds them in every function. gcc -O0 lays
+`do { c = f(); } while (c != '\n' && c != -1);` out as the body, a test that
+leaves the loop and the bottom test, the same blocks as
+`do { c = f(); if (c == 10) break; } while (c != -1);`, and the structurer
+prints the second. `kuna_loopexitcond.rs (PrintC::do_while_tail_fold)` walks
+the `BlockDoWhile` body back from its latch leaf, which must print only its
+test. It opens nested lists, and an `if (t) break;` whose condition component
+is a list (the statements before the test sit in the `if`'s condition), and
+takes each trailing `if (t) break;` (`kuna_loopexitcond.rs (PrintC::break_if)`)
+whose test leaf ends in its test and is no `goto` target
+(`kuna_loopexitcond.rs (PrintC::exit_leaf)`). Only the first test taken (the
+topmost) may print statements before its test; the walk stops there. Every
+test after the first, the latch included, must be a basic block whose only
+predecessor is the block of the test before it, so no `continue` (which in a
+`do` loop goes to the latch) and no `goto` enters the condition between two
+of its tests. `kuna_loopexitcond.rs (PrintC::emit_tail_fold_loop)` then
+prints `do { body; head statements } while (!t1 && ... && b);`, or
+`while (!t1 && b) {}` through `emit_exit_fold_loop` when the body is only the
+tests. The program does the same thing: the statements run in the same
+order, then `&&` evaluates `!t1`, each later test and `b` left to right,
+stopping at the first exit, exactly as the chain of `if (t) break;` and the
+bottom test did, and nothing else could reach the later tests. A test whose
+condition is itself an `&&`/`||` of two blocks is not a leaf and stays in the
+body. An optimizing compiler leaves the same blocks from a rotated
+`while (b) { S; if (t) break; }`, and the decbench corpus measured the fold
+there as a loss, hence the verdict gate.
 
 The tests print as `chainassoc` clauses under `COMMA_SEPARATE` and
 `LOOP_CONDITION` (`kuna_loopexitcond.rs (PrintC::emit_exit_tests)`). An exit
@@ -1302,6 +1342,37 @@ that emitted parameter's type: `sink((unsigned char *)&v1)` for `unsigned long
 v1`. Parameter position and finalized ABI storage must agree. The local keeps
 its declared type and width; C allows a character pointer to access its bytes.
 
+The same reconciliation casts a call where C would refuse the conversion
+between an address and an integer. An argument printed as the whole name of a
+parameter or a local the function declares is cast to the callee's emitted
+parameter type when the variable is a
+pointer or an array and the parameter an integer (`safecat((long)v8,…)` for
+`char v8[64]` passed to a `long` the callee indexes), or the variable an integer
+and the parameter a pointer; an address `&v1` and a string literal are cast to
+an integer parameter too (`png_error(a0,(long)"Missing IHDR")`), whether the
+literal's address starts a string or falls inside one that a linker merged it
+into. Both say exactly the bits the call passes, which is all the machine code
+states. Matching the parameter's finalized storage only identifies the slot: an
+integer variable narrower than its slot is widened by the call with an extension
+the name does not state, so it is cast to a pointer only when it is as wide as
+the slot, which makes the cast bit-preserving. An address of a byte local
+meets an integer parameter like any other address; it abstains only for a
+character pointer, which C accepts for it. With `nocastprinting` set, the
+printer records no value site and no byte local's address, and an address it
+records meets only a character pointer, so no new cast appears. The cast goes in only where the recorded name or address is the whole
+argument, between `(` or `,` and `,` or `)`, so a subscript, member,
+dereference, printed cast or expression around it leaves the call as it was.
+An unknown value counts as an integer only at 1, 2, 4 or 8 bytes, and a
+parameter declared with an array or function suffix is never a cast target.
+A global passed by its name abstains: the export's header declares it at the
+type its accesses settle after the batch, which its symbol's type in the caller
+need not be (`char *Version` for an 8-byte symbol), so the caller cannot tell
+whether its name needs a cast.
+A variadic callee's named parameters take these casts like any other's
+(`report(7,(unsigned long)"Integer overflow in %s")`); the arguments its `...`
+takes have no parameter to meet, and a call whose arity a format string decided
+is left as it is.
+
 The printer records declarations and exact argument positions with each result,
 only for a driver that asks; the batch that returns the final results applies them.
 The buffered driver uses only the accepted results, after any type convergence
@@ -1311,14 +1382,16 @@ re-decompiles a function. Address order, recursive call ordering, filtered
 selections and `protoorder off` do not disable the conversion. `protoorder`
 continues to control inference independently.
 
-Arrays, structures, unions, members, other pointer expressions, varargs and
-per-call prototype overrides abstain. A byte local of another signedness also
+Structures, unions, members, other expressions, the arguments a callee's
+`...` takes, and calls with a per-call prototype override (even when finalized
+argument storage exists) abstain, and an address abstains for a non-character
+pointer parameter. A byte local of another signedness also
 retains the existing spelling. No text search identifies a call: each recorded
 position must still contain its recorded expression before its cast is added. A
 position that does not (an emitter defect) leaves only that argument uncast.
 The inserted text contains no newlines. No buffered driver captures token maps;
 a result that did would have its map withdrawn rather than left misaligned.
-Structure renaming first adjusts the recorded byte columns. Streamed exports, non-C output and standalone `decompile` do not
+Structure renaming first adjusts the recorded byte columns and renames the structures the recorded parameter and argument types spell. Streamed exports, non-C output and standalone `decompile` do not
 reconcile incomplete batches. The worker path still matches
 serial output with `--option protoorder off` on both.
 

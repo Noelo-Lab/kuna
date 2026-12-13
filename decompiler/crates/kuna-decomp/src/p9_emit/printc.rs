@@ -449,9 +449,10 @@ pub struct PrintCOptions {
     /// `option truthycond`).  Float compares, enum-typed and equate-named
     /// zeros are excluded; value contexts (`v = (x != 0)`) never normalize.
     pub truthy_cond: bool,
-    /// (kuna `truthycond ptrchain`) Under `truthy_cond`, a bare pointer variable
-    /// that is an operand of `&&`/`||` keeps its comparison (`p != NULL`).
-    pub truthy_ptr_chain: bool,
+    /// (kuna `truthycond ptrchain|valuechain`) Under `truthy_cond`, which bare
+    /// variables that are operands of `&&`/`||` keep their comparison
+    /// (`p != NULL`, `n != 0`); see `PrintC::chain_keeps_comparison`.
+    pub truthy_chain: crate::kuna_truthycond::TruthyCond,
     /// (kuna) A single-statement if-body drops its braces and prints the
     /// statement indented on the next line (DIV-38, `option braceelide`).
     /// Copy-leaf single-statement bodies only; labels/comments keep braces.
@@ -521,7 +522,7 @@ impl PrintCOptions {
             unplaced: false,
             array_notation: true, // (kuna) DIV-2 default-on (GH-558)
             truthy_cond: true, // (kuna) DIV-37; no upstream equivalent
-            truthy_ptr_chain: true,
+            truthy_chain: crate::kuna_truthycond::TruthyCond::ValueChain,
             brace_elide: true, // (kuna) DIV-38; no upstream equivalent
             inf_loop_top: true,
             warn_inline: true, // (kuna) DIV-39; no upstream equivalent
@@ -531,7 +532,7 @@ impl PrintCOptions {
             struct_defs: false,      // (kuna) no upstream equivalent; opt-in
             global_ref: crate::kuna_globalref::GlobalRefMode::Views, // (kuna) no upstream equivalent
             chain_assoc: crate::kuna_chainassoc::ChainAssoc::Flat, // (kuna) option chainassoc
-            loop_exit_cond: crate::kuna_loopexitcond::LoopExitCond::On, // (kuna) option loopexitcond
+            loop_exit_cond: crate::kuna_loopexitcond::LoopExitCond::Tail, // (kuna) option loopexitcond
             brace_func: BraceStyle::NextLine,   // (kuna) DIV-34; upstream Emit::skip_line
             brace_ifelse: BraceStyle::SameLine, // Emit::same_line
             brace_loop: BraceStyle::SameLine,   // Emit::same_line
@@ -579,7 +580,7 @@ impl PrintCOptions {
     pub fn set_truthy_mode(&mut self, mode: crate::kuna_truthycond::TruthyCond) {
         use crate::kuna_truthycond::TruthyCond;
         self.truthy_cond = mode != TruthyCond::Off;
-        self.truthy_ptr_chain = mode == TruthyCond::PtrChain;
+        self.truthy_chain = mode;
     }
     /// (kuna) Toggle single-statement if-body brace elision (`option
     /// braceelide`, DIV-38).
@@ -714,6 +715,8 @@ pub fn warning_slug(text: &str) -> String {
         xn("outlined")
     } else if body.starts_with("returndup:") {
         xn("return-dupe")
+    } else if body.starts_with("exitjoin:") {
+        xn("exit-joined")
     } else if body.starts_with("earlyreturn:") {
         xn("early-return")
     } else if body.starts_with("switchreturn:") {
@@ -2400,7 +2403,9 @@ impl PrintC {
                     return;
                 }
                 if std::ptr::eq(entry.tok, &tokens::ADDRESSOF)
-                    && self.pointer_candidate.as_ref().is_some_and(|c| Some(op_key(c.address_op)) == entry.op)
+                    && self.pointer_candidate.as_ref().is_some_and(|c| {
+                        matches!(c.emitted, crate::kuna_pointerargs::Emitted::AddressOf(a) if Some(op_key(a)) == entry.op)
+                    })
                 {
                     if let (Some(mut candidate), PrintEmit::NoMarkup(emit), Some(record)) = (
                         self.pointer_candidate.take(), &mut self.emit, self.pointer_record.as_mut(),
@@ -2516,6 +2521,25 @@ impl PrintC {
                                 .and_then(|(_, ty)| ty.as_ref())
                                 .map(|ty| declaration_text(ty, n, self.rt_ctx.clone())),
                         });
+                    }
+                }
+                if self.pointer_candidate.as_ref().is_some_and(|c| match (&c.emitted, &atom.data) {
+                    (crate::kuna_pointerargs::Emitted::Value(vn), crate::printlanguage::AtomData::Vn(key)) => {
+                        *key == vn_key(*vn)
+                    }
+                    (crate::kuna_pointerargs::Emitted::Name(op), _) => atom.op == Some(op_key(*op)),
+                    _ => false,
+                }) {
+                    if let (Some(mut candidate), PrintEmit::NoMarkup(emit), Some(record)) = (
+                        self.pointer_candidate.take(), &mut self.emit, self.pointer_record.as_mut(),
+                    ) {
+                        if n.starts_with('"') {
+                            candidate.call.expression = n.clone();
+                        }
+                        if !candidate.call.expression.is_empty() {
+                            candidate.call.position = emit.position();
+                            record.calls.push(candidate.call);
+                        }
                     }
                 }
                 self.emit.tag_variable(n, to_emit_hl(atom.highlight), &markup)
@@ -3496,8 +3520,8 @@ impl PrintC {
                         let (front, back) = declarator_parts(&ty, self.rt_ctx.clone());
                         self.cast_implied.record_param(name, format!("{front}{back}"));
                         self.pointer_decls.record(name, &front, &back, false);
-                        if !self.emit.emits_markup() && self.emit_fd.is_some() && !proto.is_dotdotdot()
-                            && crate::kuna_pointerargs::byte_pointer(&ty)
+                        let kind = crate::kuna_pointerargs::kind(&ty).filter(|_| back.is_empty());
+                        if !self.emit.emits_markup() && self.emit_fd.is_some() && kind.is_some()
                         {
                             let slot = self
                                 .pointer_record
@@ -3507,9 +3531,10 @@ impl PrintC {
                             if let (Some(slot), Some(address)) =
                                 (slot, crate::kuna_pointerargs::entry(&param.get_address()))
                             {
-                                *slot = Some(crate::kuna_pointerargs::Parameter {
+                                *slot = kind.map(|kind| crate::kuna_pointerargs::Parameter {
                                     storage: (address, param.get_size()),
                                     spelling: format!("{front}{back}"),
+                                    kind,
                                 });
                             }
                         }
@@ -4744,6 +4769,14 @@ impl PrintC {
         // to an enclosing loop head (`isLabelBumpUp`).
         self.emit_any_label_statement(fd, blk);
         if let Some(under) = fd.sblocks_ref().block(blk).get_copy() {
+            // (kuna `boolbranch tree`) A return leaf that is an operand of a
+            // folded return prints its value; it has no statement.
+            if let Some(ret) = crate::p8_structure::kuna_boolret::value_leaf(fd, blk) {
+                if self.context.is_set(modifiers::ONLY_BRANCH) || self.context.is_set(modifiers::COMMA_SEPARATE) {
+                    self.emit_return_value(fd, arch, ret);
+                }
+                return;
+            }
             // (kuna tailform) A leaf that prints only its return.
             if let Some(ret) = crate::p8_structure::kuna_tailform::only_return(fd, blk) {
                 self.emit.tag_line();
@@ -5597,6 +5630,16 @@ impl PrintC {
         self.context.pop_mod();
     }
 
+    /// (kuna `boolbranch tree`) The value `RETURN` `ret` hands back, as the
+    /// last operand of a folded `&&`/`||` return (the chain printer puts it in
+    /// parentheses).
+    fn emit_return_value(&mut self, fd: &Funcdata, arch: &Architecture, ret: OpId) {
+        self.chain_clause = None;
+        if let Some(vn) = fd.obank().get(ret).and_then(|o| o.get_in(1)) {
+            self.push_vn_ir(fd, arch, vn, ret);
+        }
+    }
+
     /// (kuna) Emit an `iteregion`-selected assignment diamond as a single ternary
     /// statement `dest = ( cond ) ? A : B;` (angr `ITERegionConverter`).  Reuses the
     /// existing renderers: the LHS via `push_vn_explicit_ir`, the condition via the
@@ -6421,7 +6464,7 @@ impl PrintC {
             self.emit_for_loop(fd, arch, blk);
             return;
         }
-        if let Some(fold) = (self.options.loop_exit_cond == crate::kuna_loopexitcond::LoopExitCond::On)
+        if let Some(fold) = (self.options.loop_exit_cond != crate::kuna_loopexitcond::LoopExitCond::Off)
             .then(|| self.while_exit_fold(fd, blk))
             .flatten()
         {
@@ -6501,7 +6544,11 @@ impl PrintC {
             self.emit_block_do_while_top(fd, arch, blk); // (kuna looptest)
             return;
         }
-        if let Some(fold) = (self.options.loop_exit_cond == crate::kuna_loopexitcond::LoopExitCond::On)
+        if let Some(fold) = self.options.loop_exit_cond.folds_tail(fd).then(|| self.do_while_tail_fold(fd, blk)).flatten() {
+            self.emit_tail_fold_loop(fd, arch, blk, fold); // (kuna loopexitcond tail)
+            return;
+        }
+        if let Some(fold) = (self.options.loop_exit_cond != crate::kuna_loopexitcond::LoopExitCond::Off)
             .then(|| self.do_while_exit_fold(fd, blk))
             .flatten()
         {
@@ -7568,9 +7615,7 @@ impl PrintC {
             // not a condition in a language without implicit bool conversion.
             if self.options.truthy_cond && self.lang().caps.implicit_bool_conditions {
                 if let Some(other) = self.truthy_other_operand(fd, op).filter(|&other| {
-                    !(chain_operand
-                        && self.options.truthy_ptr_chain
-                        && self.bare_pointer_variable(fd, other, op))
+                    !(chain_operand && self.chain_keeps_comparison(fd, other, op))
                 }) {
                     if tok.print1 == "==" {
                         self.push_op(&tokens::BOOLEAN_NOT, Some(op_key(op)));
@@ -7597,10 +7642,7 @@ impl PrintC {
             if let Some(v) = fd.obank().get(op).and_then(|o| o.get_in(slot)) {
                 if boolean_operands {
                     self.context.push_mod();
-                    self.context.set_mod(modifiers::CONDITION_CONTEXT);
-                    if !self.context.is_set(modifiers::LOOP_CONDITION) {
-                        self.context.set_mod(modifiers::CHAIN_OPERAND);
-                    }
+                    self.context.set_mod(modifiers::CONDITION_CONTEXT | modifiers::CHAIN_OPERAND);
                     self.push_vn_ir(fd, arch, v, op);
                     self.context.pop_mod();
                 } else if !self.push_mmio_mask(op, v) {
@@ -9910,7 +9952,26 @@ impl PrintC {
                 if let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(i)) {
                     self.pointer_candidate = if self.pointer_record.is_some() && !self.emit.emits_markup() {
                         let view = PointerView { pc: self, fd };
-                        crate::kuna_pointerargs::argument(&view, fd, arch, op, i)
+                        let nocasts = self.options.nocasts;
+                        crate::kuna_pointerargs::argument(&view, fd, arch, op, i, nocasts)
+                            .or_else(|| {
+                                (!nocasts)
+                                    .then(|| crate::kuna_pointerargs::array_argument(&view, fd, op, i))
+                                    .flatten()
+                            })
+                            .or_else(|| {
+                                (!nocasts)
+                                    .then(|| crate::kuna_pointerargs::literal_argument(fd, op, i))
+                                    .flatten()
+                            })
+                            .or_else(|| {
+                            let size = fd.vbank().get(vn).map(|value| value.get_size()).unwrap_or(0);
+                            (!nocasts
+                                && !crate::kuna_indirectargs::is_indirect_value(proto, i, size)
+                                && !self.is_value_indirect_input(fd, vn))
+                            .then(|| crate::kuna_pointerargs::value_argument(&view, fd, op, i))
+                            .flatten()
+                        })
                     } else {
                         None
                     };
@@ -10139,7 +10200,11 @@ impl PrintC {
         };
         if implied {
             if let Some(to) = self.loop_tests.printed_as(vn) {
-                self.push_vn_explicit_ir(fd, arch, to, op); // (kuna looptest)
+                if fd.vbank().get(to).is_some_and(|t| t.is_implied()) {
+                    self.push_vn_ir_body(fd, arch, to, op); // (kuna looptest)
+                } else {
+                    self.push_vn_explicit_ir(fd, arch, to, op); // (kuna looptest)
+                }
                 return;
             }
             // C++ `PrintLanguage::recurse` (printlanguage.cc:533): an implied
@@ -14984,7 +15049,7 @@ fn high_name_has_whole_sibling(
 
 /// A global's high: a `&symbol` reference resolved through the global scope, or
 /// one with persistent storage.  Never declared in the body, never an owner.
-fn high_is_global(fd: &Funcdata, high: crate::context::HighVariableId) -> bool {
+pub(crate) fn high_is_global(fd: &Funcdata, high: crate::context::HighVariableId) -> bool {
     fd.high_bank().get(high).is_some_and(|h| {
         h.kuna_global()
             || (0..h.num_instances())
@@ -15299,6 +15364,20 @@ impl crate::kuna_pointerargs::PrintedPointers for PointerView<'_> {
             return None;
         }
         self.pc.pointer_decls.address(&name).map(|ty| (name, ty))
+    }
+
+    /// A local this function declares, at the type its declaration spells, or
+    /// a whole symbol at its own type; never a part of a symbol. The caller
+    /// keeps globals out of value sites.
+    fn value(&self, vn: crate::context::VarnodeId) -> Option<(String, std::rc::Rc<crate::dtype::Datatype>)> {
+        let v = self.fd.vbank().get(vn)?;
+        let high = v.get_high()?;
+        let (name, offset, symbol_type) = self.pc.emitted_high_symbol(self.fd, high)?;
+        let declared = self.pc.declared_local_index.get(&high).and_then(|&i| self.pc.declared_locals.get(i));
+        if let Some(local) = declared.filter(|local| local.name == name) {
+            return Some((name, local.ty.clone().unwrap_or_else(|| v.get_type().clone())));
+        }
+        (offset == 0).then(|| (name, symbol_type.unwrap_or_else(|| v.get_type().clone())))
     }
 }
 

@@ -205,6 +205,30 @@ only prototype parking; ledger resets, budgets and failed-redo handling remain
 part of the same execution path. Loading and target selection stay in the parent
 command module, while call-graph planning stays in `callgraph.rs`.
 
+A whole `--raw-image` run takes the same order. It has no object file for the
+call graph to parse. Instead, `decompiler/crates/kuna-cli/src/callgraph.rs (CallGraph::load)` walks
+the bytes the program loaded at `--base`
+(`decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::headerless_image)`), which are
+the same addresses the inventory uses. Before, a raw image decompiled in address
+order, and none of the rounds that settle what a callee returns ever ran. A
+forwarding wrapper whose result its callers read was then declared `void` in the
+`decompile-project` header, next to callers assigning that result, and the
+project did not compile. This happened 180 times on a 712 KB AArch64 bootloader
+image. Over nine raw images (that bootloader, six Cortex-M firmware images and
+two x86-64 programs flattened from their ELF files), header-versus-call
+mismatches in `gcc -fsyntax-only` change as follows:
+
+- `void value not ignored`: 402 to 34.
+- argument-type warnings: 4,532 to 2,181.
+- too many arguments: 564 to 465.
+- too few arguments: 2,675 to 2,640.
+
+Arity disagreements largely remain. Each one comes from two independent
+recoveries, the callee's own and the caller's, because `protoorder` states
+types and not arity. On the bootloader, most of them are calls to a variadic
+`printf` whose AArch64 register-save prologue `varargsave` does not fold.
+Object files are unaffected.
+
 FID library ingestion deduplicates across inputs in
 `decompiler/crates/kuna-cli/src/fid.rs (dedup_records)`. Membership is keyed by
 full hash, specific hash and borrowed name; a retain mask preserves input order

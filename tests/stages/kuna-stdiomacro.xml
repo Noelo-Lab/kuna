@@ -1,0 +1,110 @@
+<decompilertest>
+<!-- P3 fullloop tail, option stdiomacro (default on). gcc 11.4 -O2, glibc 2.35,
+     x86-64; functions of decompiler/crates/kuna-analysis/tests/fixtures/stdiomacro.c:
+
+       void sep_puts(const char *s) { if (printed) putchar_unlocked(' '); printed = 1; fputs_unlocked(s, stdout); }
+       void put_nl(FILE *fp)        { putc_unlocked('\n', fp); }
+       int put_checked(int c, FILE *fp) { if (putc_unlocked(c, fp) == EOF) return -1; return 1; }
+       int first_nonblank(void)     { int c; do c = getchar_unlocked(); while (c == ' '); return c; }
+       int echo_byte(FILE *in, FILE *out)
+         { int c = fgetc_unlocked(in); if (c != EOF) { putc_unlocked(c, out); lines += c == '\n'; } return c; }
+       long count_lines(FILE *fp)
+         { long n = 0; int c; while ((c = getc_unlocked(fp)) != EOF) if (c == '\n') n++; return n; }
+
+     glibc's inline bodies compare the stream's buffer pointer (offset 0x28 to
+     write, 0x8 to read) with its end (0x30, 0x10), store through it and step
+     it on the fast arm, and call __overflow or __uflow on the slow one. By
+     default each proved diamond prints as the call: putchar_unlocked and
+     getchar_unlocked for the stdout and stdin globals, putc_unlocked and
+     getc_unlocked for a stream argument. put_nl's arms both return, and
+     put_checked's EOF test of __overflow's result folds into a test of the
+     call. Under stdiomacro off every diamond prints with its __overflow or
+     __uflow call. count_lines keeps the buffer pointer and end in registers
+     around its loop, so its diamond stays under both values. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1230" readonly="true">
+f30f1efa8b05022e0000554889fd85c0741c488b3dc72d0000488b4728483b4730732d488d500148895728c60020488b35ab2d00004889ef5dc705c92d000001
+000000e918feffff0f1f840000000000be20000000e8f6fdffffebd20f1f4000f30f1efa488b4728483b47307312488d500148895728c6000ac3660f1f440000
+be0a000000e9c6fdffff660f1f440000f30f1efa89f8488b56284889f7483b56307315488d4a0148894e288802b801000000c30f1f4400004883ec080fb6f0e8
+8cfdffff83f8ff75054883c408c3b801000000ebf466662e0f1f840000000000f30f1efa85ff7e48558d6fff534889f34883ec080f1f4000488b4328483b4330
+731e488d500148895328c6002083ed0173e64883c4085b5dc30f1f8000000000be200000004889dfe823fdffffebde90c366662e0f1f8400000000000f1f4000
+f30f1efa554889f5534883ec080fb6374084f6742d4889fb0f1f840000000000488b4528483b45307326488d5001488955284088300fb673014883c3014084f6
+75de4883c4085b5dc30f1f80000000004889efe8b8fcffffebdb660f1f440000f30f1efa41544531e4534889fb4883ec08488b4708488b4f10eb1f0f1f440000
+488d5001488953080fb60083f80a0f94c00fb6c04901c44889d04839c177e14889dfe859fcffff83f8ff750b4883c4084c89e05b415cc3488b5308488b4b10eb
+ca66662e0f1f8400000000000f1f4000f30f1efa4883ec080f1f840000000000488b3dc92b0000488b4708483b4710731f488d5001488957080fb60083f82074
+df4883c408c3662e0f1f840000000000e8ebfbffffebe5660f1f840000000000f30f1efa4154554889f54883ec08488b4708483b47107340488d500148895708
+440fb620488b4528483b45307342488d50014889552844882031c04183fc0a0f94c0480105572b00004883c4084489e05d415cc30f1f4000e883fbffff4189c4
+83f8ff75bf4883c4084489e05d415cc3410fb6f44889efe874fbffffebbb6690f30f1efa3b3d1e2b00007e4c5389fb90488b3de92a0000488b4728483b473073
+27488d500148895728c600208b05f62a000083c0018905ed2a000039d87cd15bc30f1f8000000000be20000000e81efbffffebd80f1f4000c3000000
+</bytechunk>
+<bytechunk space="ram" offset="0x4010">000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
+<symbol space="ram" offset="0x1070" name="__uflow"/>
+<symbol space="ram" offset="0x1080" name="__overflow"/>
+<symbol space="ram" offset="0x1090" name="fputs_unlocked"/>
+<symbol space="ram" offset="0x1230" name="sep_puts"/>
+<symbol space="ram" offset="0x1290" name="put_nl"/>
+<symbol space="ram" offset="0x12c0" name="put_checked"/>
+<symbol space="ram" offset="0x1310" name="put_spaces"/>
+<symbol space="ram" offset="0x1370" name="put_str"/>
+<symbol space="ram" offset="0x13d0" name="count_lines"/>
+<symbol space="ram" offset="0x1440" name="first_nonblank"/>
+<symbol space="ram" offset="0x1490" name="echo_byte"/>
+<symbol space="ram" offset="0x1510" name="indent_to"/>
+<symbol space="ram" offset="0x4010" name="stdout"/>
+<symbol space="ram" offset="0x4020" name="stdin"/>
+<symbol space="ram" offset="0x4030" name="lines"/>
+<symbol space="ram" offset="0x4038" name="column"/>
+<symbol space="ram" offset="0x403c" name="printed"/>
+</binaryimage>
+<script>
+<com>parse line extern int __overflow(void *fp, int c);</com>
+<com>parse line extern int __uflow(void *fp);</com>
+<com>parse line extern int fputs_unlocked(char *s, void *fp);</com>
+<com>lo fu sep_puts</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu put_nl</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu put_checked</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu first_nonblank</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu echo_byte</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu count_lines</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option stdiomacro off</com>
+<com>lo fu sep_puts</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu put_nl</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu put_checked</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu first_nonblank</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu echo_byte</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu count_lines</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="STDIOMACRO #1: putchar_unlocked(' ') on stdout prints as the call by default" min="1" max="1">^    putchar_unlocked\(0x20\);$</stringmatch>
+<stringmatch name="STDIOMACRO #2: a putc whose arms both return prints as one tail call by default" min="1" max="1">^  putc_unlocked\(10,a0\); // tail-call$</stringmatch>
+<stringmatch name="STDIOMACRO #3: the EOF test of the slow arm's result tests the call by default" min="1" max="1">^  if \(putc_unlocked\(\(uint4\)a0,a1\) != -1\)$</stringmatch>
+<stringmatch name="STDIOMACRO #4: getchar_unlocked on stdin prints as the call by default" min="1" max="1">^    v1 = getchar_unlocked\(\);$</stringmatch>
+<stringmatch name="STDIOMACRO #5: fgetc_unlocked and its EOF test print as getc_unlocked by default" min="1" max="1">^  v1 = getc_unlocked\(a0\);$</stringmatch>
+<stringmatch name="STDIOMACRO #6: the byte just read is written with putc_unlocked by default" min="1" max="1">^    putc_unlocked\(v1 &amp; 0xff,a1\);$</stringmatch>
+<stringmatch name="STDIOMACRO #7: off keeps every __overflow diamond, the default none" min="4" max="4">__overflow\(</stringmatch>
+<stringmatch name="STDIOMACRO #8: off keeps every __uflow diamond; count_lines keeps its loop-carried one under both" min="4" max="4">__uflow\(</stringmatch>
+</decompilertest>

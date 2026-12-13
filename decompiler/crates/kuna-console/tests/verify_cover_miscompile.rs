@@ -137,8 +137,8 @@ int main(void) {{
 #[test]
 fn independent_selects_do_not_share_one_variable() {
     // The fixture is unoptimized, where `iteregion auto` prints the source's
-    // `?:`; `on` keeps the two diamonds the over-merge needs.
-    let c = decompile_with("two_selects", &["option iteregion on"]);
+    // `?:`; `off` keeps the two diamonds the over-merge needs.
+    let c = decompile_with("two_selects", &["option iteregion off"]);
     eprintln!("---- two_selects ----\n{c}");
 
     // Sanity: both selects must still render as assignment diamonds (this is the

@@ -28,7 +28,9 @@
 //!   the condition, or a `for (;;)` when no latch tests.
 //! * In optimized code ([`Rule::Prefer`]) a conditional latch is the condition
 //!   (a `while` loop is rotated into a guard and a bottom test), else a test at
-//!   the head.
+//!   the head.  In a function where `dedupitetail thread` put a latch test back
+//!   ([`Rule::Threaded`]), a head test with a latch that does not test is the
+//!   condition: the joined test reached the head.
 //!
 //! An arm into a block that ends in a call that does not return is not an exit
 //! for this purpose, so `for (;;) { …; if (n != len) error(); }` stays one.
@@ -66,6 +68,10 @@ pub enum Rule {
     Layout,
     /// A conditional latch, else a head test.
     Prefer,
+    /// [`Rule::Prefer`], except that a head test wins over a conditional latch
+    /// when another latch does not test: in a function where a latch test the
+    /// compiler threaded past was put back (`dedupitetail thread`).
+    Threaded,
 }
 
 /// The block of a loop whose test is its condition.
@@ -114,7 +120,10 @@ impl OptionLoopCondHoist {
 
 /// The rule for `fd`, if its loops' conditions are followed.
 pub fn rule_for(fd: &crate::funcdata::Funcdata) -> Option<Rule> {
-    fd.get_arch().loop_cond_hoist.rule(crate::p3_dataflow::kuna_unoptimized::is_unoptimized(fd))
+    match fd.get_arch().loop_cond_hoist.rule(crate::p3_dataflow::kuna_unoptimized::is_unoptimized(fd)) {
+        Some(Rule::Prefer) if fd.kuna_latch_threads > 0 => Some(Rule::Threaded),
+        r => r,
+    }
 }
 
 /// The condition block of a loop.  `head` is the head's start address and
@@ -138,7 +147,13 @@ pub fn condition(rule: Rule, head: (Option<u64>, bool), latches: &[(Option<u64>,
                 _ => None,
             }
         }
-        Rule::Prefer => {
+        Rule::Prefer | Rule::Threaded => {
+            // The joined test sits at the head once the guard in front of the
+            // loop joins it; a latch that does not test then jumps to it, which
+            // a do-while on another latch's test cannot express.
+            if rule == Rule::Threaded && head_tests && latches.len() > 1 && latches.iter().any(|l| !l.1) {
+                return Some(Cond::Head);
+            }
             let mut testing = latches.iter().enumerate().filter(|(_, l)| l.1);
             match (testing.next(), testing.next()) {
                 (Some((i, _)), None) => Some(Cond::Latch(i)),

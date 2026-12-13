@@ -24,8 +24,8 @@ fn function<'a>(out: &'a str, name: &str, addr: &str) -> &'a str {
 fn a_forwarded_register_reaches_the_definition_through_its_stub() {
     let out = decompile_all("pltlocal_aarch64.so", &[]);
     let wrapper = function(&out, "timer_wrapper", "0x10308");
-    assert!(wrapper.contains("  timer_helper(a0,a1,a2,a3);\n"), "{wrapper}");
-    assert!(wrapper.contains("  send_helper(a0,a1); // tail-call\n"), "{wrapper}");
+    assert!(wrapper.contains("  timer_helper(a0,(unsigned long)a1,a2,a3);\n"), "{wrapper}");
+    assert!(wrapper.contains("  send_helper(a0,(unsigned long)a1); // tail-call\n"), "{wrapper}");
     assert!(wrapper.starts_with("void timer_wrapper(struct_0 *a0,void *a1,unsigned int a2,unsigned int a3)\n"), "{wrapper}");
     let stub = function(&out, "timer_helper", "0x10380");
     assert!(stub.contains("(*dat_30468)(); // jump-as-call"), "{stub}");
@@ -37,10 +37,10 @@ fn a_selection_of_the_caller_and_the_definition_is_enough() {
         "pltlocal_aarch64.so",
         &["--functions", "timer_wrapper,timer_helper", "--option", "protoorder", "cycles"],
     );
-    assert!(function(&out, "timer_wrapper", "0x10308").contains("  timer_helper(a0,a1,a2,a3);\n"), "{out}");
+    assert!(function(&out, "timer_wrapper", "0x10308").contains("  timer_helper(a0,(unsigned long)a1,a2,a3);\n"), "{out}");
     let reached = decompile_all("pltlocal_aarch64.so", &["--reachable-from", "timer_wrapper"]);
     assert!(reached.contains("// Function: timer_helper @ 0x10344\n"), "{reached}");
-    assert!(function(&reached, "timer_wrapper", "0x10308").contains("  timer_helper(a0,a1,a2,a3);\n"), "{reached}");
+    assert!(function(&reached, "timer_wrapper", "0x10308").contains("  timer_helper(a0,(unsigned long)a1,a2,a3);\n"), "{reached}");
 }
 
 #[test]

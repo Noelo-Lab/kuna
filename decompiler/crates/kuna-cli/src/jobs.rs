@@ -2275,13 +2275,38 @@ mod tests {
             entry: ("ram".into(), a.byte_address),
             parameters: vec![None, Some(kuna_decomp::kuna_pointerargs::Parameter {
                 storage: (("register".into(), 0x38), 8), spelling: "unsigned char *".into(),
+                kind: kuna_decomp::kuna_pointerargs::Kind::BytePointer,
             })],
             calls: vec![kuna_decomp::kuna_pointerargs::Call {
                 callee: ("ram".into(), 0x1000), index: 1,
                 storage: (("register".into(), 0x38), 8), actual: "unsigned long *".into(),
                 position: kuna_decomp::kuna_pointerargs::Position { line: 3, column: 7 },
                 expression: "&v1".into(),
-            }],
+                site: kuna_decomp::kuna_pointerargs::Site::AddressOf,
+            }]
+            .into_iter()
+            .chain({
+                use kuna_decomp::kuna_pointerargs::{Kind, Site};
+                // One site of every other shape, so a decoder that reads one as
+                // another (an integer value as a pointer one) fails the frame check.
+                [
+                    ("v2", Site::Value(Kind::Integer)),
+                    ("v3", Site::Value(Kind::Pointer)),
+                    ("v4", Site::Value(Kind::BytePointer)),
+                    ("&v5", Site::ByteAddressOf),
+                    ("&v6", Site::AddressNoCasts),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (expression, site))| kuna_decomp::kuna_pointerargs::Call {
+                    callee: ("ram".into(), 0x1000), index: 1,
+                    storage: (("register".into(), 0x38), 8), actual: String::new(),
+                    position: kuna_decomp::kuna_pointerargs::Position { line: 4 + i, column: 7 },
+                    expression: expression.into(),
+                    site,
+                })
+            })
+            .collect(),
             names: vec![kuna_decomp::kuna_pointerargs::Name {
                 text: "mode".into(),
                 position: kuna_decomp::kuna_pointerargs::Position { line: 4, column: 2 },
@@ -2353,7 +2378,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_fifteen_wire_layout() {
+    fn result_encoding_matches_the_version_sixteen_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2385,7 +2410,7 @@ mod tests {
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES15\x01\x5d\0\0\0".as_slice(),
+            b"KUNAJOBRES16\x01\x5d\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",
@@ -2459,6 +2484,7 @@ mod tests {
             parameters: vec![Some(kuna_decomp::kuna_pointerargs::Parameter {
                 storage: (("register".into(), 0x38), 8),
                 spelling: "unsigned char *".into(),
+                kind: kuna_decomp::kuna_pointerargs::Kind::BytePointer,
             })],
             calls: Vec::new(),
             names: Vec::new(),

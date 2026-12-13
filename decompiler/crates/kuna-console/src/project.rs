@@ -2453,7 +2453,7 @@ mod tests {
     /// the same bytes as a `short`. Its pointer-argument sites move with the text.
     #[test]
     fn a_global_read_at_two_types_is_declared_once_and_cast_where_it_differs() {
-        use kuna_decomp::kuna_pointerargs::{Call, Name, Position, Record};
+        use kuna_decomp::kuna_pointerargs::{Call, Kind, Name, Position, Record, Site};
         let global = |ty: &str| super::GlobalInfo {
             address: 0x5000,
             name: "mode".into(),
@@ -2478,6 +2478,7 @@ mod tests {
             actual: "long *".into(),
             position: Position { line: 3, column },
             expression: expression.into(),
+            site: if expression.starts_with('&') { Site::AddressOf } else { Site::Value(Kind::Integer) },
         };
         let function = |address: u64, code: &str, ty: &str, names: Vec<Name>, calls: Vec<Call>| {
             let mut r = streamed("void f(void);", "long");
@@ -3393,7 +3394,11 @@ mod tests {
         callee.code = Some("void sink(unsigned char *p) {}".into());
         callee.pointerargs = Some(Record {
             entry: ("ram".into(), 0x1000),
-            parameters: vec![Some(Parameter { storage: storage.clone(), spelling: "unsigned char *".into() })],
+            parameters: vec![Some(Parameter {
+                storage: storage.clone(),
+                spelling: "unsigned char *".into(),
+                kind: kuna_decomp::kuna_pointerargs::Kind::BytePointer,
+            })],
             calls: vec![],
             names: vec![],
         });
@@ -3404,6 +3409,7 @@ mod tests {
             calls: vec![Call {
                 callee: ("ram".into(), 0x1000), index: 0, storage, actual: "long *".into(),
                 position: Position { line: 1, column: 5 }, expression: "&v1".into(),
+                site: kuna_decomp::kuna_pointerargs::Site::AddressOf,
             }],
             names: vec![],
         });
