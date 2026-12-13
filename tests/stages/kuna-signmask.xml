@@ -32,7 +32,8 @@
   Stage: P3 read-only folding (kuna_signmask.rs), P4 return recovery
   (kuna_floatlane.rs), P5 float-register vote (kuna_floatreg.rs). Default
   correctness fix, no option, one pass: #1-#9 failed before the fix, #10-#11
-  are controls that pass either way.
+  are controls that pass either way. #12 marks clang's mask volatile and
+  decompiles neg_c again: the read stays and nothing folds its slices.
 -->
 <bytechunk space="ram" offset="0x1000" readonly="true">
 f30f10070f5705f50f0000c30f1f4000f20f10070f5705f50f0000c30f1f4000
@@ -96,6 +97,10 @@ ffffff7fffffff7fffffff7fffffff7f00000080000000000000000000000000
   <com>lo fu ugt_g</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>volatile 0x2000 16</com>
+  <com>lo fu neg_c</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="SIGN-MASK #1: clang's negated float load returns a float" min="1" max="1">
@@ -137,4 +142,8 @@ ffffff7fffffff7fffffff7fffffff7f00000080000000000000000000000000
 </stringmatch>
 <stringmatch name="SIGN-MASK #10: gcc's two-lane complex negation keeps both lanes" min="1" max="1">^(uint8|unsigned long) cneg_g\(uint8 a0\)$</stringmatch>
 <stringmatch name="SIGN-MASK #11: an integer vector sign flip keeps its integer return" min="1" max="1">^uint2 ugt_g\(uint8 a0,uint8 a1\)$</stringmatch>
+<stringmatch name="SIGN-MASK #12: a mask in a range marked volatile is read, not folded" min="1" max="1">
+^  v1 = dat_2000;$
+^  return CONCAT44\(SUB164\(v1,4\),\*a0 \^ SUB164\(v1,0\)\);$
+</stringmatch>
 </decompilertest>

@@ -618,8 +618,9 @@ impl Action for ActionVarnodeProps {
                         });
                 // (kuna) A float sign or magnitude mask a logical operation
                 // reads is its constant whatever the policy; one too wide for
-                // a constant folds slice by slice (`kuna_signmask`).
-                let signmask = is_read_only && !is_external_ref && !is_written;
+                // a constant folds slice by slice (`kuna_signmask`). A range
+                // marked volatile is read every time.
+                let signmask = is_read_only && !is_external_ref && !is_written && !is_volatile;
                 let signmask_fold =
                     signmask && !cachereadonly && crate::p3_dataflow::kuna_signmask::folds(data, vn);
                 if signmask

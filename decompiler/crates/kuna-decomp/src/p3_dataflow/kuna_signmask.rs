@@ -21,7 +21,8 @@
 //! `^`, `~`), through copies, slices, joins, merges and spills. A read of the
 //! whole 16-byte constant (`orps xmm0, m128`) is too wide for a constant, so
 //! [`fold_slices`] folds each slice of it an operation reads instead. The
-//! sign rules then print `-*a0`, `ABS(a0)` or the float bits they mask.
+//! sign rules then print `-*a0`, `ABS(a0)` or the float bits they mask. A
+//! range marked volatile is never folded.
 
 use kuna_num::opcodes::OpCode;
 
@@ -101,7 +102,13 @@ pub(crate) fn fold_slices(data: &mut Funcdata, vn: VarnodeId) -> bool {
 /// The four bytes `[off, off+4)` the read-only `vn` reads out of the image.
 pub(crate) fn image_lane(data: &Funcdata, vn: VarnodeId, off: i32) -> Option<u32> {
     let node = data.vbank().get(vn)?;
-    if !node.is_read_only() || node.is_external_ref() || node.is_written() || off < 0 || off + 4 > node.get_size() {
+    if !node.is_read_only()
+        || node.is_volatile()
+        || node.is_external_ref()
+        || node.is_written()
+        || off < 0
+        || off + 4 > node.get_size()
+    {
         return None;
     }
     let image = bytes(data, vn)?;

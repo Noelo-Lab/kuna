@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7037,
-    7037
+    7038,
+    7038
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3474,6 +3474,7 @@
     "data:SHORT ASCII STRING #3: both passes preserve the surrounding string transform",
     "data:SIGN-MASK #10: gcc's two-lane complex negation keeps both lanes",
     "data:SIGN-MASK #11: an integer vector sign flip keeps its integer return",
+    "data:SIGN-MASK #12: a mask in a range marked volatile is read, not folded",
     "data:SIGN-MASK #1: clang's negated float load returns a float",
     "data:SIGN-MASK #2: clang's negated double load returns a double",
     "data:SIGN-MASK #3: a negated float argument is a float",

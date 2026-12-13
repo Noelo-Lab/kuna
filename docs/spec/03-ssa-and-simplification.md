@@ -4946,7 +4946,8 @@ fold runs on an unheritaged read only: once ram is heritaged the read is a
 function input that a RETURN's COPY also reads to keep the global live, and a
 constant there would print as a store of the mask to its own address. A float
 constant a sign is copied onto (`orps` of `1.0f` for `copysignf(1.0f, x)`) is
-not a mask and keeps its global.
+not a mask and keeps its global, and so does a read of a range marked volatile
+(`--assert 'volatile ADDR+SIZE'`, an SVD register): it is read every time.
 With `stackalias on`, or when the function publishes a frame address to memory,
 physical frame writes held by the P6 policy retain that hold across this pass (chapter [06](06-variables-and-merge.md)). Clearing a
 hold that dead-code elimination immediately reinstates would prevent the main

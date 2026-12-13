@@ -849,7 +849,8 @@ sign or magnitude bits in every lane (clang) or in the low lane only (gcc):
 each returns `float4` or `float8`, and the loads and the negated sum print
 `-*a0` and `-(a0 + a1)`. gcc's two-lane `_Complex float` negation keeps its 8
 bytes, and an integer vector sign flip (`pxor` before `pcmpgtd`) its integer
-return.
+return. With the mask's range marked volatile, `neg_c` reads it and nothing
+folds it.
 
 `kuna-indexedfloat.xml` checks clang -O2 x86-64 functions that return a
 `float` they load by index through a parameter (`movss xmm0,[rdi+rax*4]`), a
