@@ -11091,14 +11091,21 @@ symbol states (odd `STT_FUNC` Thumb, even A32, unless the input states the
 ISA), else, unless the input states the ISA, the mode a `blx` wrote at the
 nearest call target below it when no paint, mapping symbol or section edge lies
 between them (as far as that write reaches in the database), else the
-database's mode. A seed nothing states and no paint reaches is walked only once
-nothing else is left, so a call into it or a `blx` below it gives it a mode
-first. Once nothing else is left to walk, each stopped fall-through resumes past
-the words `Read` rows load (a Thumb call's halfword of padding first), in the
-mode it carried, unless that address is already decoded, before the `aif` gap
+database's mode. A change point the database holds before the walk, such as
+the inventory's paint over the code it decoded, also ends that reach, so in a
+stripped static Thumb-2 libc a Thumb function above the A32 `memset` keeps the
+database's Thumb. A seed nothing states and no loader paint reaches is
+walked only once nothing else is left, so a call into it or a `blx` below it
+gives it a mode first. Once nothing else is left to walk, each stopped
+fall-through resumes past the words `Read` rows load (a Thumb call's halfword
+of padding first), and past up to two unread words between them, which a
+`vldr` or `ldrd` literal loads without a `Read` row, in the mode it carried,
+unless that address is already decoded, before the `aif` gap
 walk guesses entries: code no call reaches, such as a static function only a
 pointer names or code a compiler kept after the call, is still indexed, and
-every called function already has its mode. The walk keeps, for each function
+every called function already has its mode. The frame-recovery walk
+(`armframes on`) likewise decodes an edge into a called target in the mode the
+call recorded there. The walk keeps, for each function
 whose mode a `blx` wrote, the instructions it decoded there in that mode
 (`XrefIndex::publish_called_modes`). A headerless image's call graph
 (`decompiler/crates/kuna-cli/src/callgraph.rs`) paints them into the database,

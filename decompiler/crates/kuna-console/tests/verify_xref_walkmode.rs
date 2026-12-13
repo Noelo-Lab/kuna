@@ -11,13 +11,14 @@
 //! states decodes in that span's mode, whatever mode the edge carries. A seed
 //! starts in the mode a call or its function symbol states, else in the mode
 //! a `blx` wrote below it, as far as that write reaches in the database
-//! decompilation reads. One nothing states and no paint reaches is walked last.
+//! decompilation reads: up to the next point where the loader or the database
+//! sets a mode. One nothing states and no paint reaches is walked last.
 //!
 //! An unconditional direct call to a function the program marks no-return ends
 //! fall-through: the bytes after it are a literal pool or another function,
 //! not the caller. Once nothing else is left, the walk resumes past the pool
-//! words it read. A predicated call to the same no-return function keeps its
-//! fall-through.
+//! words it read and the unread words between them. A predicated call to the
+//! same no-return function keeps its fall-through.
 
 use std::path::PathBuf;
 
@@ -261,6 +262,81 @@ fn an_unstated_seed_takes_the_mode_of_a_call_target_below_it() {
     assert!(refs(&idx, 0x0001_019e, 0x0001_0184, XrefKind::Jump), "t_ptr's Thumb blt");
 }
 
+/// A stripped static Thumb-2 libc states no mode in the file. The database's
+/// modes come from the inventory, which paints the Thumb code it decoded, and
+/// A32 routines such as `memset` sit low in `.text`. Here the Thumb `t_caller`
+/// at 0x10020 calls the A32 `a_set` at 0x10000 with `blx`. The Thumb `t_fn`
+/// above it at 0x10030 is `movs r3,#1; b.n t_common`. The database paints
+/// both Thumb functions, and that paint ends the reach of the A32 the `blx`
+/// wrote, so the walk decompile-all's call graph runs over the inventory
+/// starts `t_fn` in the database's Thumb and keeps its tail call to `t_common`
+/// at 0x10040.
+#[test]
+fn a_seed_the_database_paints_ignores_an_a32_call_target_below_it() {
+    const BASE: u64 = 0x0001_0000;
+    const A_SET: u64 = BASE;
+    const T_CALLER: u64 = BASE + 0x20;
+    const T_FN: u64 = BASE + 0x30;
+    const T_COMMON: u64 = BASE + 0x40;
+
+    let mut code = vec![0u8; 0x48];
+    code[0..4].copy_from_slice(&0xe3a0_0000u32.to_le_bytes());
+    code[4..8].copy_from_slice(&0xe12f_ff1eu32.to_le_bytes());
+    let blx_off = ((A_SET as i64) - ((T_CALLER as i64 + 2 + 4) & !3)) as u32 & 0x01ff_ffff;
+    let s = (blx_off >> 24) & 1;
+    let j1 = (!(((blx_off >> 23) & 1) ^ s)) & 1;
+    let j2 = (!(((blx_off >> 22) & 1) ^ s)) & 1;
+    let hw1 = (0xf000 | (s << 10) | ((blx_off >> 12) & 0x3ff)) as u16;
+    let hw2 = (0xc000 | (j1 << 13) | (j2 << 11) | (((blx_off >> 2) & 0x3ff) << 1)) as u16;
+    let thumb: [(u64, u16); 8] = [
+        (T_CALLER, 0xb510), // push {r4,lr}
+        (T_CALLER + 2, hw1),
+        (T_CALLER + 4, hw2), // blx a_set
+        (T_CALLER + 6, 0x2000), // movs r0,#0
+        (T_CALLER + 8, 0xbd10), // pop {r4,pc}
+        (T_FN, 0x2301), // movs r3,#1
+        (T_FN + 2, 0xe005), // b.n t_common
+        (T_COMMON, 0x18c0), // adds r0,r0,r3
+    ];
+    for (at, hw) in thumb {
+        let at = (at - BASE) as usize;
+        code[at..at + 2].copy_from_slice(&hw.to_le_bytes());
+    }
+    code[0x42..0x44].copy_from_slice(&0x4770u16.to_le_bytes()); // bx lr
+
+    let map = LoadMap::new()
+        .region(LoadRegion::bytes(BASE, code).executable(true))
+        .entry(LoadEntry::new(T_CALLER))
+        .entry(LoadEntry::new(T_FN));
+    let options = LoadOptions::default();
+    let mut prog = Bootstrap::new(&specs_root())
+        .target("ARM:LE:32:v7")
+        .arm_isa(Some(ArmIsa::Arm))
+        .options(&options)
+        .memory_map("stripped_t2.bin", &map)
+        .unwrap();
+    prog.commit_pending_analysis().unwrap();
+    // A memory map needs an ISA; an ELF image states none.
+    prog.arch_mut().input_arm_isa_override = false;
+    let code_space = prog.arch().manage().get_default_code_space().unwrap().clone();
+    prog.arch()
+        .with_context_db_mut(|db| {
+            db.set_variable_region(
+                b"TMode",
+                &Address::new(code_space.clone(), T_CALLER),
+                &Address::new(code_space.clone(), BASE + 0x48),
+                1,
+            )
+        })
+        .unwrap();
+    let view = prog.image_view().unwrap();
+    let idx = xrefs::build_in(&view, prog.arch(), prog.arch().translate(), &[T_CALLER, T_FN]);
+
+    assert!(calls(&idx, T_CALLER + 2, A_SET), "t_caller's blx to a_set");
+    assert!(refs(&idx, T_FN + 2, T_COMMON, XrefKind::Jump), "t_fn's Thumb tail call");
+    assert!(!idx.is_decoded(T_FN + 4), "no A32 decode of t_fn");
+}
+
 /// The even export `arm_export` at 0x414 states A32 above the Thumb
 /// `t_called` its `blx` reaches, while `t_ptr_only` at 0x398, which no symbol
 /// or call states, takes `t_called`'s Thumb.
@@ -390,6 +466,44 @@ fn a_predicated_call_to_a_noreturn_function_keeps_its_fall_through() {
     );
 }
 
+fn a32_bl(from: u64, to: u64) -> u32 {
+    let disp = (((to as i64) - (from as i64 + 8)) >> 2) as u32;
+    0xeb00_0000 | (disp & 0x00ff_ffff)
+}
+
+/// The index over A32 `words` at `base`, walked from `seeds`, with `abort`
+/// marked no-return.
+fn abort_walk(base: u64, words: &[u32], abort: u64, seeds: &[u64]) -> XrefIndex {
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let mut map = LoadMap::new().region(LoadRegion::bytes(base, code).executable(true));
+    for &seed in seeds {
+        let name = if seed == abort { "abort".to_string() } else { format!("f_{seed:x}") };
+        map = map.entry(LoadEntry::new(seed).named(&name));
+    }
+    let options = LoadOptions::default();
+    let mut prog = Bootstrap::new(&specs_root())
+        .target("ARM:LE:32:v7")
+        .arm_isa(Some(ArmIsa::Arm))
+        .options(&options)
+        .memory_map("pool_noreturn.bin", &map)
+        .unwrap();
+    prog.commit_pending_analysis().unwrap();
+
+    let code_space = prog.arch().manage().get_default_code_space().unwrap().clone();
+    let abort_addr = Address::new(code_space, abort);
+    let (abort_sid, _) = prog
+        .arch()
+        .symboltab
+        .find_function_across_scopes(&abort_addr)
+        .expect("abort function symbol");
+    prog.arch_mut()
+        .symboltab
+        .set_function_no_return(abort_sid, true);
+
+    let view = prog.image_view().unwrap();
+    xrefs::build_in(&view, prog.arch(), prog.arch().translate(), seeds)
+}
+
 /// The walk stops at `bl abort` at `0x04` but, once nothing else is left,
 /// resumes past the pool word at `0x08` that the `ldr` at `0x00` loads: the
 /// uncalled code at `0x0c` (`bl helper; bx lr`) is still indexed, and the pool
@@ -401,10 +515,6 @@ fn a_walk_resumes_past_the_pool_after_a_noreturn_call() {
     const ABORT: u64 = BASE + 0x20;
     const HELPER: u64 = BASE + 0x30;
 
-    let a32_bl = |from: u64, to: u64| -> u32 {
-        let disp = (((to as i64) - (from as i64 + 8)) >> 2) as u32;
-        0xeb00_0000 | (disp & 0x00ff_ffff)
-    };
     let mut words = [0xe1a0_0000u32; 16];
     words[0] = 0xe59f_0000; // ldr r0, [pc, #0]: the pool word at 0x08
     words[1] = a32_bl(UNCOND + 4, ABORT);
@@ -413,36 +523,37 @@ fn a_walk_resumes_past_the_pool_after_a_noreturn_call() {
     words[4] = 0xe12f_ff1e;
     words[8] = 0xeaff_fffe;
     words[12] = 0xe12f_ff1e;
-    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    let map = LoadMap::new()
-        .region(LoadRegion::bytes(BASE, code).executable(true))
-        .entry(LoadEntry::new(UNCOND).named("uncond"))
-        .entry(LoadEntry::new(ABORT).named("abort"))
-        .entry(LoadEntry::new(HELPER).named("helper"));
-
-    let options = LoadOptions::default();
-    let mut prog = Bootstrap::new(&specs_root())
-        .target("ARM:LE:32:v7")
-        .arm_isa(Some(ArmIsa::Arm))
-        .options(&options)
-        .memory_map("pool_noreturn.bin", &map)
-        .unwrap();
-    prog.commit_pending_analysis().unwrap();
-
-    let code_space = prog.arch().manage().get_default_code_space().unwrap().clone();
-    let abort_addr = Address::new(code_space, ABORT);
-    let (abort_sid, _) = prog
-        .arch()
-        .symboltab
-        .find_function_across_scopes(&abort_addr)
-        .expect("abort function symbol");
-    prog.arch_mut()
-        .symboltab
-        .set_function_no_return(abort_sid, true);
-
-    let view = prog.image_view().unwrap();
-    let idx = xrefs::build_in(&view, prog.arch(), prog.arch().translate(), &[UNCOND, ABORT, HELPER]);
+    let idx = abort_walk(BASE, &words, ABORT, &[UNCOND, ABORT, HELPER]);
     assert!(calls(&idx, UNCOND + 4, ABORT), "uncond calls abort");
     assert!(!idx.is_decoded(UNCOND + 8), "the pool word after bl abort is not decoded");
     assert!(calls(&idx, UNCOND + 0xc, HELPER), "the uncalled code past the pool is indexed");
+}
+
+/// A `vldr` literal files no Read row, so the pool after `bl abort` at `0x0c`
+/// has an unread word at `0x14` between the words the `ldr`s at `0x00` and
+/// `0x08` load. The walk resumes past the whole pool, at `0x1c`, and never
+/// decodes the word at `0x14`, which reads as `beq 0x5c`.
+#[test]
+fn a_resume_steps_over_a_pool_word_only_a_vldr_loads() {
+    const BASE: u64 = 0x0001_0000;
+    const UNCOND: u64 = BASE;
+    const ABORT: u64 = BASE + 0x30;
+    const HELPER: u64 = BASE + 0x40;
+
+    let mut words = [0xe1a0_0000u32; 24];
+    words[0] = 0xe59f_0008; // ldr r0, [pc, #8]: the pool word at 0x10
+    words[1] = 0xed9f_0a02; // vldr s0, [pc, #8]: the pool word at 0x14
+    words[2] = 0xe59f_1008; // ldr r1, [pc, #8]: the pool word at 0x18
+    words[3] = a32_bl(UNCOND + 0xc, ABORT);
+    words[4] = 0x0000_1234;
+    words[5] = 0x0a00_0010; // reads as beq 0x5c
+    words[6] = 0x0000_5678;
+    words[7] = a32_bl(UNCOND + 0x1c, HELPER);
+    words[8] = 0xe12f_ff1e;
+    words[12] = 0xeaff_fffe;
+    words[16] = 0xe12f_ff1e;
+    let idx = abort_walk(BASE, &words, ABORT, &[UNCOND, ABORT, HELPER]);
+    assert!(calls(&idx, UNCOND + 0xc, ABORT), "uncond calls abort");
+    assert!(!idx.is_decoded(UNCOND + 0x14), "the vldr's pool word is not decoded");
+    assert!(calls(&idx, UNCOND + 0x1c, HELPER), "the uncalled code past the pool is indexed");
 }

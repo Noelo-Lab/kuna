@@ -28,14 +28,16 @@ pub(super) struct WalkContext<'a> {
 
 /// The decode modes the loader states: over `[start, end)` spans (mapping
 /// symbols, explicit-extent paints, retained recovery spans) and at function
-/// symbols, with every address where the database's painted mode changes and
-/// every section edge. A direct branch cannot change mode, so in a carrying
-/// walk a stated span beats the mode an edge carries into it.
+/// symbols, with every address where the loader's painted mode changes, every
+/// change point the database holds before the walk, and every section edge.
+/// A direct branch cannot change mode, so in a carrying walk a stated span
+/// beats the mode an edge carries into it.
 #[derive(Default)]
 pub(super) struct KnownModes {
     spans: BTreeMap<u64, (u64, u32)>,
     points: BTreeMap<u64, u32>,
     changes: BTreeSet<u64>,
+    bounds: BTreeSet<u64>,
     edges: BTreeSet<u64>,
 }
 
@@ -76,14 +78,23 @@ impl KnownModes {
         self.changes.insert(at);
     }
 
+    /// Record a change point the database holds, such as the inventory's
+    /// paint over the code it decoded: a `blx` write does not reach across
+    /// it, but it states no mode and leaves a seed it reaches unpainted.
+    pub fn bound(&mut self, at: u64) {
+        self.bounds.insert(at);
+    }
+
     /// Record a section edge: no mode reaches across it.
     pub fn edge(&mut self, at: u64) {
         self.edges.insert(at);
     }
 
-    /// Whether a change or edge lies in `(from, to]`.
+    /// Whether a change, database change point or edge lies in `(from, to]`.
     fn crossed(&self, from: u64, to: u64) -> bool {
-        (from < to && self.changes.range(from + 1..=to).next().is_some())
+        (from < to
+            && (self.changes.range(from + 1..=to).next().is_some()
+                || self.bounds.range(from + 1..=to).next().is_some()))
             || self.crossed_edge(from, to)
     }
 
@@ -234,9 +245,9 @@ impl<'a> WalkContext<'a> {
     }
 
     /// The mode a `blx` wrote at the nearest call target below `at`, when no
-    /// painted change lies between them and the input does not state the ISA:
-    /// in the database that mode reaches up to the next change, so code
-    /// nothing states decodes in it.
+    /// change point of the loader or the database lies between them and the
+    /// input does not state the ISA: in the database that mode reaches up to
+    /// the next change point, so code nothing states decodes in it.
     fn reached(&self, at: u64) -> Option<u32> {
         if !self.reach {
             return None;
@@ -277,7 +288,7 @@ impl<'a> WalkContext<'a> {
         if self.carrying {
             self.known.at(at).or_else(|| self.calls.get(&at).copied()).or(mode)
         } else {
-            mode
+            self.calls.get(&at).copied().or(mode)
         }
     }
 

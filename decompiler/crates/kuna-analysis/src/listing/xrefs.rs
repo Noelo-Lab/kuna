@@ -1155,6 +1155,19 @@ fn descend(
             for &(start, end) in exec {
                 known.edge(start);
                 known.edge(end);
+                // The database's own paints (the entry point, the inventory's
+                // modes) bound a `blx` write as they bound it in decompilation.
+                arch.with_context_db_mut(|db| {
+                    let mut at = start;
+                    while at < end {
+                        let (_, first, last) =
+                            db.get_context_bounds(&Address::new(Rc::clone(&code_space), at));
+                        if first != 0 {
+                            known.bound(first.max(start));
+                        }
+                        at = last.saturating_add(1).max(at + 1);
+                    }
+                });
             }
             if let Some(file) = view.object().filter(|_| !arch.input_arm_isa_override) {
                 for (start, end, mode) in crate::loader::arm_markers::mapping_mode_runs(file) {
@@ -1404,8 +1417,19 @@ fn descend(
                     if at % 4 == 2 && read(at + 2) {
                         at += 2;
                     }
-                    while read(at) {
-                        at += 4;
+                    // A `vldr` or `ldrd` literal files no Read row for the
+                    // words it loads, so up to two unread words between read
+                    // words are still pool.
+                    if read(at) {
+                        loop {
+                            while read(at) {
+                                at += 4;
+                            }
+                            match (1..=2u64).find(|&words| read(at + 4 * words)) {
+                                Some(words) => at += 4 * words,
+                                None => break,
+                            }
+                        }
                     }
                     if st.decoded.contains(&at) || walked.contains(&at)
                         || (sections_are_runtime && !in_range(&exec_set, at))
