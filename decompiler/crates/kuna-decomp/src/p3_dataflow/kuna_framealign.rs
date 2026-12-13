@@ -108,6 +108,19 @@ fn residue(data: &Funcdata, size: int4) -> (uintb, uintb) {
     }
 }
 
+/// How far below a multiple of 16 the function's IR reads its entry stack
+/// pointer: the `push` of [`residue`] in a function whose frame is not
+/// realigned ([`frame_realigned`]), else 0. Every other reading the IR makes
+/// holds at a multiple of 256.
+pub(crate) fn assumed_entry_push(data: &Funcdata) -> uintb {
+    let push = data.get_arch().stack_entry_push;
+    if push == 0 || frame_realigned(data) || !call_entered(data) {
+        0
+    } else {
+        push
+    }
+}
+
 /// The alignment the stack-pointer input's non-zero mask states: the entry
 /// alignment, or the body's 16 in an x86 block no call enters ([`residue`]).
 pub(crate) fn input_alignment(data: &Funcdata, size: int4) -> uintb {
