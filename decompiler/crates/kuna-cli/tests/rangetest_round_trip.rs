@@ -125,7 +125,19 @@ fn a_split_range_test_round_trips_through_the_printed_c() {
     let funcs = FUNCS.join(",");
     let path = common::fixture("rangetest_gcc_O2_x86_64");
     for value in ["merged", "auto", "split"] {
-        let args = ["decompile-all", path.as_str(), "--functions", funcs.as_str(), "--option", "rangetest", value];
+        // forstep wide would print ctl's step-first loop as a for; the spellings pin the binary's order
+        let args = [
+            "decompile-all",
+            path.as_str(),
+            "--functions",
+            funcs.as_str(),
+            "--option",
+            "rangetest",
+            value,
+            "--option",
+            "forstep",
+            "mid",
+        ];
         let (text, err, rc) = common::run_kuna(&args);
         assert_eq!(rc, 0, "rangetest {value}: {err}");
         for &(values, name, line) in SPELLED {
