@@ -604,6 +604,34 @@ impl CalleeEntryDead {
             && self.takes_none(idx, off, end)
     }
 
+    /// Does every path write `[addr, addr+size)` before it leaves for other
+    /// code (a call, a tail call, an indirect jump or a system call), so no
+    /// callee can be handed the caller's value in the register? A RETURN may
+    /// leave it unwritten. Read by [`crate::p4_calls::kuna_calleereadarg`].
+    pub fn writes_before_leaving(&self, addr: &Address, size: int4) -> bool {
+        let Some(sp) = addr.get_space() else { return false };
+        let (idx, off) = (self.reg_idx, addr.get_offset());
+        let end = off.wrapping_add(size.max(0) as u64);
+        size > 0
+            && end > off
+            && !self.cuts.is_empty()
+            && sp.get_index() == idx
+            && self.writes_before_cuts(idx, off, end)
+    }
+
+    /// [`Self::writes_before_leaving`] over register bytes `[off, end)`,
+    /// including the paths past a conditional return in [`Self::skipped`].
+    fn writes_before_cuts(&self, idx: int4, off: u64, end: u64) -> bool {
+        let written = |c: &ByteSet| (off..end).all(|b| c.contains(&(idx, b)));
+        self.complete
+            && !self.lost
+            && !(off..end).any(|b| self.cond_written.contains(&(idx, b)))
+            && self.opaque_cuts.iter().all(written)
+            && self.named_cuts.iter().all(|(_, c)| written(c))
+            && self.trap_cuts.iter().all(written)
+            && self.skipped.as_deref().map_or(true, |s| s.writes_before_cuts(idx, off, end))
+    }
+
     /// [`Self::never_takes`], except that a path may end at a direct call with
     /// a byte of `[addr, addr+size)` unwritten: the targets of those calls are
     /// returned, and the range is taken only where one of their bodies takes
@@ -1232,6 +1260,11 @@ fn first_stack_arg(arch: &crate::architecture::Architecture, reg_idx: int4) -> O
 }
 
 /// The entry-liveness probe of `entry`, from the run's cache or taken now.
+///
+/// An import's address slot is the callee of a resolved `call [slot]`, but
+/// it holds an address, not code: its probe proves nothing, as for a body
+/// that does not decode. Decoded, the bytes of an x64 IAT entry (the RVA of
+/// the import's name) read `rcx` or `rdx` (`30 59` is `xor [rcx],bl`).
 pub(crate) fn probe_cached(
     arch: &mut crate::architecture::Architecture,
     entry: &Address,
@@ -1239,6 +1272,10 @@ pub(crate) fn probe_cached(
 ) -> Option<Rc<CalleeEntryDead>> {
     let sp = entry.get_space()?;
     let key = (sp.get_index(), entry.get_offset());
+    if !arch.kuna_callee_dead_cache.contains_key(&key) && arch.kuna_is_import_slot(entry) {
+        let none = CalleeEntryDead { reg_idx, complete: false, undecodable: true, ..CalleeEntryDead::default() };
+        arch.kuna_callee_dead_cache.insert(key, Rc::new(none));
+    }
     if !arch.kuna_callee_dead_cache.contains_key(&key) {
         let follow = crate::kuna_armfloatargs::applies(arch);
         let traps = crate::kuna_syscallregs::userop_ids(

@@ -438,6 +438,9 @@ pub struct Architecture {
     /// (kuna `rodatastring`) Recover a read-only string block copy as
     /// `builtin_strncpy`.
     pub rodata_string: bool,
+    /// (kuna `heaprodatastring`) Recover a heap-destination read-only block
+    /// copy (wide/overlapping STOREs) as `builtin_strncpy`.
+    pub heap_rodata_string: bool,
     /// (kuna `ptrdepthcap`) Cap the pointer nesting `ActionInferTypes` will adopt.
     ///
     /// A small-string-optimized C++ object writes the unsatisfiable equation
@@ -1637,6 +1640,9 @@ pub struct Architecture {
     /// (kuna `calleevote`) The whole-binary run's record of call arguments and
     /// what the callers stated.
     pub kuna_calleevote: crate::kuna_calleevote::Ledger,
+    /// (kuna `structmerge flow`) The whole-binary run's per-function pointer
+    /// summaries and the record unions decided from them.
+    pub kuna_structflow: crate::kuna_structflow::Ledger,
     /// (kuna `narrowargs callers`) The whole-binary run's record of what each
     /// call passes in its argument registers, and the parameters it narrows.
     pub kuna_callerargs: crate::kuna_callerargs::Ledger,
@@ -2676,6 +2682,7 @@ impl Architecture {
             return_single: false,
             memset_recover: false,
             rodata_string: false, // (kuna) option rodatastring; reset_defaults sets the shipped default
+            heap_rodata_string: true, // (kuna) option heaprodatastring; default on after datatest/speed/decbench GED sweep evidence
             ptrdepthcap: false, // (kuna) option ptrdepthcap; reset_defaults sets the shipped default
             ptr_ptr: false, // (kuna) option ptrptr; reset_defaults sets the shipped default
             frame_pointee: false, // (kuna) option framepointee; reset_defaults sets the shipped default
@@ -2942,6 +2949,7 @@ impl Architecture {
             kuna_retpop: false,
             kuna_callbacktype: crate::kuna_callbacktype::Ledger::default(),
             kuna_calleevote: crate::kuna_calleevote::Ledger::default(),
+            kuna_structflow: crate::kuna_structflow::Ledger::default(),
             kuna_callerargs: crate::kuna_callerargs::Ledger::default(),
             kuna_callret_types: std::collections::HashMap::new(),
             kuna_narrowret: std::collections::HashMap::new(),
@@ -4057,6 +4065,7 @@ impl Architecture {
         ctx.recover_array_stride = self.recover_array_stride; // GH-8724 arraystride
         ctx.memset_recover = self.memset_recover; // GH-9230/1537 memsetrecover
         ctx.rodata_string = self.rodata_string; // (kuna) rodatastring
+        ctx.heap_rodata_string = self.heap_rodata_string; // (kuna) heaprodatastring
         ctx.ptrdepthcap = self.ptrdepthcap; // (kuna) ptrdepthcap
         ctx.ptr_ptr = self.ptr_ptr; // (kuna) ptrptr
         ctx.frame_pointee = self.frame_pointee; // (kuna) framepointee
@@ -5630,6 +5639,22 @@ impl Architecture {
             }
             self.declared_proto_models_at.insert((space.get_index(), addr.get_offset()), model);
         }
+    }
+
+    /// (kuna) Is `addr` in an import's address slot: a PE IAT entry, an ELF GOT
+    /// or Mach-O bind slot the loaders paint `externref`? A resolved `call [slot]`
+    /// names the slot as its callee, but the run-time loader fills it with the
+    /// import's address, so the slot holds data and no callee body to decode.
+    pub fn kuna_is_import_slot(&self, addr: &Address) -> bool {
+        let externref = crate::varnode::varnode_flags::externref;
+        if addr.get_space().is_none() || addr.is_invalid() {
+            return false;
+        }
+        if self.symboltab.get_property(addr) & externref != 0 {
+            return true;
+        }
+        let Some(global) = self.symboltab.get_global_scope() else { return false };
+        self.symboltab.query_properties(global, addr, 1, addr).1 & externref != 0
     }
 
     /// The convention the function at `addr`, declared as `name`, was declared

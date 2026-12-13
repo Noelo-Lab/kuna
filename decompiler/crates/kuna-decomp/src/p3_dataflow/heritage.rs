@@ -2111,11 +2111,14 @@ impl Heritage {
                             || overlap_level >= super::kuna_calloverlap::LEVEL_FULL)
                             .then(|| super::kuna_calloverlap::float_lane_output(fd, fc, &trans_addr, size))
                             .flatten();
-                        // Only the import clause of `auto_float_output` would guard it.
-                        let by_import = lane.is_none()
+                        // A callee that already returns a value there
+                        // (`import_float_output`, `stated_float_output`); a tail
+                        // call's lane is filed as before.
+                        let known = (lane.is_none() || !super::kuna_calloverlap::is_tail_call(fd, fc))
                             && overlap_level == super::kuna_calloverlap::LEVEL_AUTO
                             && !super::kuna_calloverlap::auto_register(fd.get_arch().manage(), fc.proto(), &trans_addr, size, true)
-                            && super::kuna_calloverlap::import_float_output(fd, fc, &trans_addr, size);
+                            && (super::kuna_calloverlap::import_float_output(fd, fc, &trans_addr, size)
+                                || super::kuna_calloverlap::stated_float_output(fd, fc, &trans_addr, size));
                         if crate::p4_calls::kuna_registerslots::guard_output(
                             fd, fc, addr, &trans_addr, size, write,
                         ) {
@@ -2129,8 +2132,8 @@ impl Heritage {
                             && self
                                 .try_output_overlap_guard(fd, fc, addr, &trans_addr, size, lane, write)
                         {
-                            if by_import {
-                                fd.kuna_note_import_float_read(fc.get_op());
+                            if known {
+                                fd.kuna_note_known_float_read(fc.get_op());
                             }
                             effecttype = effect_type::UNAFFECTED;
                         }
@@ -5433,6 +5436,8 @@ impl Heritage {
             }
             if !removevars.is_empty() && !memrange.new_addresses() {
                 self.decline_late_read_delay(fd, &memrange.addr, &removevars);
+                // (kuna) No guard runs here to replace a call's narrower INDIRECTs.
+                super::kuna_revisitcalls::keep_call_effects(fd, &memrange.addr, size, &mut removevars, &mut writevars);
             }
             if !removevars.is_empty() {
                 // removeRevisitedMarkers (heritage.cc:245): deletes stale

@@ -2994,9 +2994,18 @@ classified:
   named separately because the "written before every terminator" test is a
   conjunction and holds vacuously over an empty list — for every register at
   once. It arises whenever every path closes back onto an address the walk has
-  already visited: a body that is one endless loop, and, in practice, a PE
-  import whose entry address is its IAT slot, so the walk is decoding pointer
-  bytes as instructions. An
+  already visited: a body that is one endless loop. An import's address slot
+  (a PE IAT entry, an ELF GOT or Mach-O bind slot the loaders paint
+  `externref`) is the callee of a call bound through it, but it holds the
+  loader's pointer, so it is never decoded: its probe proves nothing, like a
+  body that does not decode
+  (`decompiler/crates/kuna-decomp/src/infra/architecture.rs (Architecture::kuna_is_import_slot)`).
+  Decoded, an x64 IAT entry still holding its hint/name RVA reads argument
+  registers (RVA `0x2120` is `and [rcx],ah`), which `passthrough` made a
+  parameter of the import's `jmp [slot]` thunk and an argument at each
+  `call [slot]`: `void terminate(unsigned long long a0)` and `terminate(0)`.
+  The return-write, callee-memory, wide-return and `swiftself` probes skip
+  the slot the same way. An
   instruction whose p-code branches inside itself is scored against the set it
   was entered with and credits none of its writes, so a conditionally-executed
   write cannot hide a later read. ARM's conditional execution branches to the
@@ -3220,13 +3229,47 @@ classified:
   SysV, `x7` on AArch64, `r3` on ARM): a variadic register-save prologue reads
   every one through the last, and an LLVM `-Oz` prologue that reserves stack by
   pushing dead registers (`push {r2, r3, r4, lr}`) takes them downward from
-  the first saved register, so it reaches `r3` first. The caller set the call
+  the first saved register, so it reaches `r3` first. gcc's alignment pad
+  is no such read: it pushes `r3` alone beneath a higher register (`push
+  {r3, r4, r5, lr}`), which no save does (see the calling function's
+  entry below), and NuttX `unsetenv` printed `env_removevar(v1)` without
+  the index `env_removevar` reads in `r1` straight after that push
+  (`kuna_calleereadarg.rs (reads_last)`). An `-Oz` pad of two or more
+  dead registers stores `r2` beneath a higher register as well, and
+  still declines. This weighs only the entry walk's own reads: a list
+  `protoorder` states for a padded callee is the callee's own recovery,
+  which takes the pushed `r3` as a parameter (cleanflight's two-argument
+  `i2c_OLED_send_byte` recovers four), and a read only that list shows
+  still declines. Nor does the rule take a register `passthrough` forwards
+  to a padded callee (the caller's own value there, which the callee's
+  stated list takes), with that option on or off (with it off, ChibiOS
+  `chCondWaitTimeout` passes `chCondWaitTimeoutS` neither of its two
+  arguments, as without this rule, rather than only the first):
+  `passthrough` forwards the float registers beside
+  it as well, and cleanflight's `biquadFilterUpdate` printed three of the
+  five arguments it hands `biquadFilterInit`, two of them in `s0` and `s1`,
+  when this rule added the integer ones first. The pushed `r3` itself is no
+  argument where the callee's body reads it no other way and overwrites it
+  before every call it makes, so at a call this rule extends `passthrough`
+  does not forward the caller's own `r3` to it
+  (`kuna_calleereadarg.rs (pad)`): sqlite's `sqlite3KeyInfoAlloc(db, N, X)` sets `r3` for
+  `sqlite3DbMallocRawNN` yet recovers four parameters, and once this rule
+  passed `X`, `multiSelectOrderByKeyInfo` printed
+  `sqlite3KeyInfoAlloc(db,N,1,a3)` and took two parameters it does not have.
+  gcc pads with `r3` whether or not it is an argument, and a callee that
+  still holds it at a call may hand it on there: `fwd4(e, a, b, c)` calls
+  `inner4(e[0], a, b, c)` with `r3` untouched, so `cf4` keeps passing its
+  own `w`. The caller set the call
   up as variadic (SysV's `xor %eax,%eax`, recorded before heritage): gcc saves
   only the registers `va_arg` can reach when it can bound them, and gnulib
   `open_safer` reads `rdx` alone. The calling function is or may be variadic
   itself, which is a read of `al` before it is written in its entry block other
   than by a store (clang's alignment `push %rax` is a store, `test %al,%al` is
-  not), or its own entry reading its last argument register only to store
+  not) or by an op whose result does not depend on it (`xor %eax,%eax`,
+  and `pxor %xmm0,%xmm0`, with which iproute2's `print_fou_mapping` zeroes
+  a local and then printed `parse_rtattr(&v7,0xb,&a0[2].field_0x4)`
+  without the length its 56 other callers in the binary pass), or
+  its own entry reading its last argument register only to store
   it: an argument supplied there can be the `va_list`, and once the
   register-save area escapes through it the function's own recovery takes
   every saved register as a parameter (`cliPrintf(fmt, ...)` handing
@@ -8182,7 +8225,12 @@ at a direct, unlocked, non-variadic CALL is an argument when all of these hold:
   stores the register, directly or through the temporary an instruction copies
   it to, is no such read: clang's `push %rax` (`tmp = RAX; RSP -= 8; *RSP =
   tmp`) reserves an aligned stack slot, and counting it left every clang
-  function that opens with one, Rust `cons` among them, without its forwards;
+  function that opens with one, Rust `cons` among them, without its forwards.
+  A zeroing idiom (`xor %eax,%eax`) still counts here, unlike for the
+  callee-read rule: a wrapper that zeroes `eax` for its own variadic call
+  (gnulib `dup_safer`, `return fcntl(fd, F_DUPFD, 3)`) would otherwise state
+  its `fd` as a variadic tail, which the vararg-tail rule below reads every
+  argument of such a call as, and every caller would drop it;
 - the callee's read of `R` is for something other than a **variadic tail**
   (`kuna_varargtail.rs`). A stated parameter whose value, through
   value-preserving operations (copies, phis, width changes, a mask by a
@@ -11356,7 +11404,7 @@ error on to the caller. The one call result that is a lane is the float a
 callee the run recovered or states returning in exactly the low lane
 returns, read with the bytes above it left undefined by the same call
 (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_floatlane.rs
-(float_result)`, the guard chapter 03 gives such a tail call): gcc's `float
+(float_result)`, the guard chapter 03 gives such a call): gcc's `float
 pick(double *d, int i) { if (i) return narrow(d); return 0.0f; }` hands on
 what `narrow` returns beside a cleared register, and returns a `float`. The
 trial is narrowed
@@ -11369,15 +11417,59 @@ A function whose every path only zero-extends a 4-byte lane is left to the
 trim, which already narrows it, and a two-float aggregate a function assembles
 (`unpcklps`, `cvtpd2ps`, `insertps`) keeps its 8 bytes.
 
+A logical operation (`INT_AND`, `INT_OR`, `INT_XOR`, of any width) works lane
+by lane, and the walk reads each lane of it from the operands' bytes at that
+lane (`kuna_floatlane.rs (logical)`). A constant lane -- a constant, a
+copy, slice, join or common merge of one, or the bytes of a read of read-only
+memory (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_signmask.rs
+(image_lane)`) -- of zero or all ones clears the lane or leaves the other
+operand's bytes. A sign or magnitude lane (`^ 0x80000000`, `& 0x7fffffff`,
+`| 0x80000000`, `& 0x80000000`) is a float sign operation: x86 negates a
+float, takes its magnitude and copies its sign only with such masks
+(chapter 03). It counts the low lane as written apart. Above the low lane it
+leaves the bytes what they were (a sign flip of left-over bytes is left over)
+and turns a zero into the sign bit alone, which counts as left over beside a
+low lane it signed and as data otherwise, but only in an operation SLEIGH
+splits into lanes (`xorps`, `andps`, `andnps` and the `pd` forms, 4- or
+8-byte ops); a whole 16-byte operation is an integer `pand`, `pxor` or `por`
+(or `orps`), and there the bytes above are data, so a `__m128i` masked with
+`pand` keeps its 8 bytes. So clang's
+`float neg(float *p) { return -*p; }` (`movss`; `xorps` with the sign bit in
+every lane) returns the low lane, and gcc's (the sign bit in the low lane only)
+zero-extends it; a `double`'s mask leaves the low lane alone and stops at the
+high half of an 8-byte load, so `-*d` keeps its 8 bytes. Where both operands
+are values the operation writes the bytes itself: the low lane is computed,
+and the bytes above are left over only where one operand's are undefined -- the
+clobber of a call whose callee states it returns nothing there, or returns at
+most a `float` in the low lane (stated or recovered;
+`kuna_floatlane.rs (clobbered)`), or a merge of such clobbers with zeros -- or
+where both are the function's register inputs
+a mask signed (clang's `copysignf(x, y)`, two `andps` and an `orps`); anything
+else there is data. A callee that may return a `double` leaves its high half,
+so `nextdown(x) = -nextup(-x)` keeps its `double`, and so does a callee only
+recovered as returning nothing: a mingw `-O0` DLL calls `sin` and `cos`
+through thunks to imports nothing declares, which are `void` until their
+callers vote, and reading their clobber as undefined narrowed `fabs(sin(x))`
+and `-cos(x)` to a 4-byte return that dropped the mask. And the bytes above a zero
+extension (`movd xmm0,eax`) are zero. libm's float functions take these
+paths beside an untouched input and an `addss` one: `asinhf`'s `copysignf`
+after a call, `scalbnf`'s `movd` path and `__ynf_finite`'s `orps` of
+`FLT_MAX`. An 8-byte trial there that the walk could not read kept the input
+`xmm0` as the returned value's high half, an integer return and no `float`
+parameter.
+
 Some values are not told apart. A `struct { float x, y; }` or `_Complex float`
 whose second member is the caller's own, untouched (`p.x = x; return p;` is
 `movss xmm0,xmm1`), returns its first member, as the 4-byte trial heritage
 gives such a function already did; so does an `__m128` intrinsic result that
 replaces only the low lane (`_mm_move_ss`, `_mm_add_ss`), which no output
-entry describes whole. Sign and absolute-value masks are not covered: an
-`xorps`/`andps` with a 16-byte read-only mask writes every lane, and the mask
-is not folded, so `-*p` still returns 8 bytes. The stage test
-`tests/stages/kuna-floatlane.xml` runs clang and gcc code.
+entry describes whole. clang negates, takes the magnitude of and copies the
+sign of a two-float aggregate or `_Complex float` with the same mask in every
+lane as a `float`, so `-z` of a `_Complex float` argument returns `float` like
+`-x` of a `float` one (and clang's `andps` on an `__m128i` like `fabsf`); gcc's
+builds of those (one lane at a time through the frame, or `pand`) keep their 8
+bytes. The stage tests `tests/stages/kuna-floatlane.xml`
+and `tests/stages/kuna-signmask.xml` run clang and gcc code.
 
 ### (kuna) The quotient beside a floating return (`kuna_quotientreturn.rs`)
 
@@ -11429,15 +11521,81 @@ now returns the `double` member where it returned the `long` one. In
 storage, so the `long` member stays the return there, as before. `void f(int
 a, int b, float *o) { *o = a % b; }` has the same code as the stored-float case
 above and still returns the quotient. MSVC converts an `int` with `movd xmm0,r32; cvtdq2ps
-xmm0,xmm0`, which rebuilds `xmm0` as four 4-byte lanes after a 16-byte write.
-Return recovery does not score `xmm0` as returned there at all, so no floating
-trial is active and those functions keep their quotient (or `void`) return.
+xmm0,xmm0`, which rebuilds `xmm0` as four 4-byte lanes after a 16-byte write;
+the trial walks follow those lanes (`kuna_laneglue.rs`, below), so the floating
+trial is active there as well and the quotient is retired the same way.
 32-bit x86 returns a float in `ST0`, loaded with `fild` from the stack slot the
 remainder is stored to, and is unchanged: `float f(int a, int b) { return a %
 b; }` built with `gcc -m32 -O2` still prints `return a0 / a1;`. A divide that
 writes one register (AArch64 `sdiv` and `msub`) leaves no quotient beside the
 remainder, so those targets are unchanged too. The stage test
 `tests/stages/gh1883-quotientreturn-x64.xml` covers the shapes above.
+
+### (kuna) A trial under heritage's lane joins (`kuna_laneglue.rs`)
+
+x86-64 returns a `float` or `double` in `xmm0`. The floating output entry of
+both x86-64 compiler specs is `XMM0_Qa`, the register's low eight bytes, and
+heritage guards the 16-byte register at each RETURN with a SUBPIECE of it
+(`guard_returns_overlapping`, chapter 03). SLEIGH lifts a packed instruction
+lane by lane. MSVC converts an `int` to a `float` with `movd xmm0,ecx;
+cvtdq2ps xmm0,xmm0`: `movd` writes all sixteen bytes and `cvtdq2ps` then writes
+each 4-byte lane. Heritage joins each lane write into the 16-byte value with a
+PIECE of the new lane and SUBPIECEs of the previous value, so after the last
+lane the eight bytes the RETURN reads sit under `PIECE(lane3, SUB(xmm0,0)[12])`,
+four joins above the first lane. Upstream's `AncestorRealistic` follows a PIECE
+only into an input no wider than the trial, or into the high input when the
+trial starts exactly at it, and fails the trial otherwise, so the 12-byte low
+piece failed it. `ancestorOpUse` spends one of its `trim_recurse_max` levels on
+each SUBPIECE and each PIECE and ran out before it reached a lane. `xmm0` was
+never scored as returned: `int_to_float_cvtdq2ps` and `quot_and_rem_float` of
+kuna #1883 printed `void f(void) { return; }`, and a function whose other path
+returns a `float` lost the converting path's value.
+
+The rule (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_laneglue.rs`, always
+on) changes the two walks in
+`decompiler/crates/kuna-decomp/src/substrate/funcdata_varnode.rs`. Both now step
+into the input of a PIECE that holds all of the trial's bytes, at their offset in
+that input (`piece_holding`), when upstream's two cases do not apply. Only a
+PIECE wider than eight bytes counts: one no wider is a general register's
+partial write (`setz cl`, `mov al,..` inside `rcx`, `rax`) and keeps upstream's
+verdict and level cost, so an obfuscated, control-flow-flattened function whose
+`eax` holds its dispatcher state at the RET still returns `void`. In
+`ancestor_op_use` that step, and a SUBPIECE on the same storage whose input is a
+PIECE, cost no level (`free_step`): neither moves the trial's bytes. A PIECE
+input on other storage, a PIECE that the walk truncates to its low input (the
+upstream case) and every other op still cost one, and one walk takes at most 64
+free steps. The changes only let a walk go on where it used to stop, so a trial
+they make active has a realistic value that only the RETURN reads: a float that
+is stored (`movss [rdx],xmm0`) or compared (`comiss xmm0,xmm1`) after the
+conversion still fails `onlyOpUse`, and paths that join before the RET are
+walked through the MULTIEQUAL input by input.
+
+The same joins hold the zeros `vzeroall` writes into every vector register as
+8-byte lanes (`avx_manual.sinc`). OpenSSL's hand-written AVX routines (ChaCha20,
+AES-GCM) end with it to wipe the registers, and the walks, now reaching its
+lanes, scored them returned: `double f(..) { ..; return 0.0; }` on a `void`
+routine. `ancestor_op_use` finds no use in a COPY of zero made by an instruction
+that clears the register bank (`clears_bank`: at least 32 COPYs of zero at one
+address, into registers or SLEIGH temporaries, and nothing else there but
+heritage's joins), so such a zero is no return value and no argument. A function that is only `vzeroall;
+ret`, which returned `double` before, is now `void` too.
+
+The 8-byte trial holds the converted lane and lane 1, the conversion of the
+zero `movd` extended into it, which constant folding turns into 0. The
+dead-code trim then narrows the return to the 4-byte lane, as it already did
+for `cvtdq2ps` followed by `addss`: `float f(int a0) { return (float)a0; }`,
+`return (float)(int)(a0 % (a1 + 1U) + a0 / (a1 + 1U));` for
+`quot_and_rem_float`, and, with the quotient rule above, `return (float)(int)(a0
+% (a1 + 1U));` where MSVC converts a remainder this way. `cvtdq2pd` writes two
+8-byte lanes, which upstream already followed. Where lane 1 is not known to be
+zero, the return keeps all eight bytes: `movdqu xmm0,[rcx]; cvtdq2ps xmm0,xmm0`
+now returns `CONCAT44((float)a0[1],(float)*a0)` where it returned nothing, as
+`movups xmm0,[rcx]; mulps xmm0,xmm1` already did, since the low half of a
+`__m128` result, a SysV pair of floats and a `float` above which the function
+left a stray lane have the same code. A Windows `float` whose sign an `xorps`
+with a 16-byte mask flips keeps the mask's second lane the same way, as it does
+without a lane write. The stage test
+`tests/stages/gh1883-laneglue-x64.xml` covers the shapes above.
 
 ### (kuna) The registers a zeroing epilogue clears (`kuna_zerocallregs.rs`)
 
@@ -12048,14 +12206,20 @@ tail-calling a complex-double `cboth`, recovered as a 16-byte join, returns
 float holds a float, and a call that writes more of the register than its
 callee returns says nothing (`kuna_voidret.rs (wider_than_return)`): `q0`, read
 whole after a call that returns a `double` in `d0`, is the caller keeping the
-register. Nor does a read of an x86-64 ELF import's result that only the
-import case of `calloverlap`'s output guard connects
-(`Funcdata::kuna_import_float_read`, chapter 03): without that case the read
-was unassigned and filed nothing, and the stub's float is what its callers
-read in `xmm0`, so SQLite's `ieee754func_to_blob`, which byte-swaps the bits
-of `sqlite3_value_double`'s result, no longer turns the stub `void` for every
-other caller. Each of these filed a function whose redo printed the same float
-again. On AArch64 glibc libm, 19 such redos, one of them the 1-second
+register. Nor does a read that `calloverlap`'s output guard connects for a
+callee that already returns a value in that slot
+(`Funcdata::kuna_known_float_read`, chapter 03). For an x86-64 ELF import whose
+PLT stub `decompile-all` already gave a return, the stub's float is what its
+callers read in `xmm0`, so SQLite's `ieee754func_to_blob`, which byte-swaps the
+bits of `sqlite3_value_double`'s result, does not turn the stub `void` for
+every other caller. For a callee stated or recovered to return a float there,
+the float came before the read: lua 5.3's `str_pack`, which stores
+`luaL_checknumber`'s `double` into a union and copies its bytes out, does not
+turn `luaL_checknumber` `void` and its callers into
+`(double)luaL_checknumber(L,1)`, and ucrtbase `sinf`, which keeps the `double` of its
+argument-reduction helper `sub_18002b140` in a `zmm0` it keeps whole, does not
+withdraw the helper's `double` either. Each of these filed a function whose
+redo printed the same float again. On AArch64 glibc libm, 19 such redos, one of them the 1-second
 `__kernel_standard`, made `decompile-all` 10 to 17% slower once doubles stopped
 returning `q0` (`kuna_zerofillreturn.rs`).
 

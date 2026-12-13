@@ -73,8 +73,13 @@ impl CallGraph {
     ) -> Result<CallGraph, String> {
         // A headerless image has no object file: walk the bytes the program
         // loaded at its base, which is where its inventory's entries are.
+        // Its callee-first order (`protoorder`) decompiles a callee before the
+        // caller whose `blx` commits the callee's mode, so the walk publishes
+        // that mode over the callee's decoded instructions first.
         if let Some(image) = prog.headerless_image() {
-            return Ok(CallGraph::walk(prog, &prog.view_of(&image), measured));
+            let graph = CallGraph::walk(prog, &prog.view_of(&image), measured);
+            graph.index.publish_called_modes(prog.arch());
+            return Ok(graph);
         }
         let bytes = image_bytes(binary, pref)?;
         let file = kuna_analysis::loadimage_object::parse_object(&bytes)
