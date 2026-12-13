@@ -947,10 +947,6 @@ impl Funcdata {
                     == Some(space.get_index())
             })
             .collect();
-        if state.libc_records.is_some() {
-            let (nodes, reads) = self.libc_flow(space, &vlist);
-            state.set_libc_flow(nodes, reads);
-        }
         for vn in vlist {
             let v = match self.vbank().get(vn) {
                 Some(v) => v,
@@ -1121,7 +1117,7 @@ impl Funcdata {
         &self,
         space: &Rc<kuna_base::space::AddrSpace>,
         vlist: &[VarnodeId],
-    ) -> (Vec<(uintb, int4, super::kuna_libcslot::Def)>, Vec<(u32, (u32, u32))>) {
+    ) -> (Vec<LibcNode>, Vec<(u32, (u32, u32))>) {
         use super::kuna_libcslot::Def;
         let live: Vec<VarnodeId> =
             vlist.iter().copied().filter(|&vn| self.vbank().get(vn).is_some_and(|v| !v.is_free())).collect();
@@ -1167,16 +1163,16 @@ impl Funcdata {
                                 before => Def::Call(self.libc_op_at(c), before),
                             },
                             None => {
-                                let effect = o
+                                let stored = o
                                     .get_in(1)
                                     .and_then(|iv| self.vbank().get(iv))
                                     .filter(|iop| iop.get_space().get_type() == kuna_base::space::spacetype::IPTR_IOP)
                                     .map(|iop| OpId::from(slotmap::KeyData::from_ffi(iop.get_offset())))
-                                    .filter(|&s| self.obank().get(s).is_some_and(|s| s.code() == OpCode::CPUI_STORE));
-                                match effect {
-                                    Some(st) => Def::Store(self.libc_op_at(st), node(o.get_in(0))),
+                                    .is_some_and(|s| self.obank().get(s).is_some_and(|s| s.code() == OpCode::CPUI_STORE));
+                                match stored {
+                                    true => Def::Store(node(o.get_in(0))),
                                     // Another op's effect leaves the value.
-                                    None => Def::Join(node(o.get_in(0)).into_iter().collect()),
+                                    false => Def::Join(node(o.get_in(0)).into_iter().collect()),
                                 }
                             }
                         }
@@ -1200,7 +1196,7 @@ impl Funcdata {
             for r in v.descend_iter() {
                 let Some(o) = self.obank().get(r) else { continue };
                 let structural = matches!(o.code(), OpCode::CPUI_PIECE | OpCode::CPUI_SUBPIECE)
-                    && o.get_out().is_some_and(|ov| in_frame(ov));
+                    && o.get_out().is_some_and(&in_frame);
                 if !o.is_marker() && !structural {
                     reads.push((me, self.libc_op_at(r)));
                 }
@@ -1302,7 +1298,7 @@ impl Funcdata {
                 !o.is_indirect_creation()
                     && stored.is_some_and(|v| {
                         !addr_eq(v.get_addr(), &out)
-                            && !v.get_def().and_then(|d| self.obank().get(d)).is_some_and(|d| reads_out(d))
+                            && !v.get_def().and_then(|d| self.obank().get(d)).is_some_and(&reads_out)
                     })
             }
             OpCode::CPUI_MULTIEQUAL => false,
@@ -1457,6 +1453,16 @@ impl Funcdata {
         }
         if state.libc_records.is_some() && state.libc_wants_flow() {
             state.set_libc_pred(self.libc_block_preds());
+            let vlist: Vec<VarnodeId> = self
+                .vbank()
+                .iter_loc()
+                .filter(|vn| {
+                    self.vbank().get(*vn).and_then(|v| v.get_addr().get_space().map(|s| s.get_index()))
+                        == Some(space.get_index())
+                })
+                .collect();
+            let (nodes, reads) = self.libc_flow(space, &vlist);
+            state.set_libc_flow(nodes, reads);
         }
         // The LoadGuard/StoreGuard hint loops (C++ varmap.cc:1241-1248): each
         // heritage-recorded indexed LOAD/STORE guard contributes an open hint.
@@ -1786,6 +1792,10 @@ impl Funcdata {
 
 /// Compare two storage addresses by space index + offset (the C++
 /// `vn->getAddr() != op->getOut()->getAddr()` value comparison).
+/// (kuna `libctypes`) A frame Varnode's offset, size and how its value came
+/// to be.
+type LibcNode = (uintb, int4, super::kuna_libcslot::Def);
+
 fn addr_eq(a: &Address, b: &Address) -> bool {
     let sa = a.get_space().map(|s| s.get_index());
     let sb = b.get_space().map(|s| s.get_index());

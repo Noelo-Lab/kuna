@@ -758,7 +758,7 @@ fn with_nodes(mut seen: Evidence, nodes: Vec<(i64, i64, Def)>, reads: Vec<(u32, 
     let mut users = vec![Vec::new(); nodes.len()];
     for (i, (_, _, def)) in nodes.iter().enumerate() {
         let from = match def {
-            Def::Call(_, Some(b)) | Def::Store(_, Some(b)) => vec![*b],
+            Def::Call(_, Some(b)) | Def::Store(Some(b)) => vec![*b],
             Def::Join(values) | Def::Write(_, _, values) => values.clone(),
             _ => Vec::new(),
         };

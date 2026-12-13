@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7198,
-    7198
+    7206,
+    7206
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2215,6 +2215,14 @@
     "data:LD1W: scalar base and full-width word index reach the load",
     "data:LD1W: the merging add result reaches the store",
     "data:LD1W: word index stays live and the fifth argument disappears",
+    "data:LIBCSLOT #1: off, member_out hands show_ts a plain local",
+    "data:LIBCSLOT #2: glibc, stat takes the record by name, so show_ts is handed its st_mtim member",
+    "data:LIBCSLOT #3: glibc, utimensat is handed st_atim and st_mode is read as a member",
+    "data:LIBCSLOT #4: and no word of another object in a slot fstat fills is read or stored through a stat member anywhere in this file",
+    "data:LIBCSLOT #5: glibc, from_read reads the two words read() filled at byte offsets",
+    "data:LIBCSLOT #6: glibc, via_join, via_request, via_index and local_only store the first word of their pair at a byte offset",
+    "data:LIBCSLOT #7: glibc, make_dirs passes the descriptor open_pair filled at a byte offset, not as st_dev",
+    "data:LIBCSLOT #8: glibc, and reads the mode stat filled at its byte offset, since the slot is given back whole",
     "data:LIBCTYPES #10: glibc off, a MINTED stream shell has no members, so the refill body reads a word at an offset",
     "data:LIBCTYPES #11: glibc on, the same two accesses are the published field",
     "data:LIBCTYPES #12: glibc off, a MINTED stat shell reads its size as a word at an offset",

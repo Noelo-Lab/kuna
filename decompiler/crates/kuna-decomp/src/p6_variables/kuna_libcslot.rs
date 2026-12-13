@@ -153,9 +153,9 @@ pub(crate) enum Def {
     /// The effect of the call at `At` on the frame, and the node it holds the
     /// value of from before the call, if any.
     Call(At, Option<u32>),
-    /// The effect of a store through a pointer at `At`, and the node it holds
-    /// the value of from before the store.
-    Store(At, Option<u32>),
+    /// The effect of a store through a pointer, and the node it holds the
+    /// value of from before the store.
+    Store(Option<u32>),
     /// A join of frame values, or a piece or truncation of what the frame held.
     Join(Vec<u32>),
     /// One of the function's own ops at `At` wrote it: whether the store
@@ -408,7 +408,7 @@ impl Flow<'_> {
                 Some(by_name) => by_name,
                 None => before.is_some_and(|b| self.read_tied(b, seen, budget)),
             },
-            Def::Store(_, before) => match self.stored_by() {
+            Def::Store(before) => match self.stored_by() {
                 Some(by_name) => by_name,
                 None => before.is_some_and(|b| self.read_tied(b, seen, budget)),
             },

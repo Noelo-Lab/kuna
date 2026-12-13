@@ -3365,7 +3365,8 @@ impl MapState {
     }
 
     /// (kuna `libctypes`) Whether a call takes a frame address, so the basic
-    /// blocks' predecessors are wanted ([`Self::set_libc_pred`]).
+    /// blocks' predecessors and the frame's values are wanted
+    /// ([`Self::set_libc_pred`], [`Self::set_libc_flow`]).
     pub(crate) fn libc_wants_flow(&self) -> bool {
         !self.libc_seen.claims.is_empty()
     }
@@ -3387,7 +3388,7 @@ impl MapState {
         let mut out = Vec::with_capacity(nodes.len());
         for (i, (st, size, def)) in nodes.into_iter().enumerate() {
             let from: Vec<u32> = match &def {
-                Def::Call(_, Some(b)) | Def::Store(_, Some(b)) => vec![*b],
+                Def::Call(_, Some(b)) | Def::Store(Some(b)) => vec![*b],
                 Def::Join(values) | Def::Write(_, _, values) => values.clone(),
                 _ => Vec::new(),
             };
