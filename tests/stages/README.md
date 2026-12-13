@@ -755,6 +755,16 @@ path returns `-1`, calls `report(head, 1)`, sets `-1`, or keeps a parameter the
 loop would overwrite keep their guards. `option looptest binary` restores every
 guard.
 
+`kuna-looptest-init.xml` checks the initial values of option `looptest` on gcc
+-O2 x86-64 loops whose guard's skip path delivers the value the loop
+overwrites. `eof = 1; while (!st[0]) eof = step(st);`, rotated into `if
+(st[0]) return 1; do ... while (!st[0]); return v1;`, prints `v1 = 1;` and
+`while (!*st)` without the guard, and a list walk whose skip path stores 0 and
+returns 0 where the exit path returns the last call's result prints `v1 = 0;`
+ahead of `while (p)`. A sum the loop carries is unchanged, and a loop whose
+body stores the variable before its first write keeps its guard. `option
+looptest binary` restores the guards.
+
 `kuna-looptest-entry.xml` checks the top tests of option `looptest` that need
 no guard drop, on gcc -O2 x86-64 (one function at -O0). A polling loop with an
 empty body prints `while (poll_busy()) {}`; counted loops whose guard reads a

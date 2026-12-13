@@ -36,6 +36,10 @@ use crate::printc::{tokens, PrintC};
 use crate::printlanguage::OpToken;
 use crate::printlanguage::modifiers;
 
+#[path = "kuna_loopinit.rs"]
+mod loopinit;
+pub use loopinit::Init;
+
 /// The `looptest` option value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoopTestMode {
@@ -115,6 +119,8 @@ pub struct LoopTests {
     pub active_respell: Option<(OpId, &'static OpToken)>,
     /// Implied varnodes that print as another wherever they print.
     pub global: Vec<(VarnodeId, VarnodeId)>,
+    /// Per dropped guard, the assignments printed in its place (`kuna_loopinit`).
+    pub inits: BTreeMap<BlockId, Vec<Init>>,
 }
 
 impl LoopTests {
@@ -171,6 +177,9 @@ pub fn loop_tests(fd: &Funcdata, root: BlockId, mode: LoopTestMode, decl: DeclTy
             }
             if let Some((g, f)) = top.guard {
                 plan.guards.insert(g, f);
+                if !top.inits.is_empty() {
+                    plan.inits.insert(g, top.inits);
+                }
             }
             if let Some((leaf, from, to)) = top.hidden {
                 plan.hidden.insert(leaf);
@@ -184,6 +193,7 @@ pub fn loop_tests(fd: &Funcdata, root: BlockId, mode: LoopTestMode, decl: DeclTy
     plan
 }
 
+#[derive(Default)]
 struct Top {
     /// Varnodes printed as another wherever they print (a bound's wrapped end index).
     global: Vec<(VarnodeId, VarnodeId)>,
@@ -191,11 +201,13 @@ struct Top {
     hidden: Option<(BlockId, OpId, OpId)>,
     subst: Vec<(VarnodeId, VarnodeId)>,
     respell: Option<(OpId, &'static OpToken)>,
+    /// Assignments printed in the dropped guard's place.
+    inits: Vec<Init>,
 }
 
 type Verdict = Result<Top, &'static str>;
 
-type Dropped = (BlockId, Guard, Option<(BlockId, OpId, OpId)>);
+type Dropped = (BlockId, Guard, Option<(BlockId, OpId, OpId)>, Vec<Init>);
 
 fn plan_loop(
     fd: &Funcdata,
@@ -206,7 +218,7 @@ fn plan_loop(
 ) -> Verdict {
     let verdict = plan_tested(fd, leaves, dw, mode, decl);
     if verdict.is_err() && empty_body(fd, dw) {
-        return Ok(Top { global: Vec::new(), guard: None, hidden: None, subst: Vec::new(), respell: None });
+        return Ok(Top::default());
     }
     verdict
 }
@@ -245,14 +257,14 @@ fn plan_tested(
     }
     let cont = lp.entry_cond(&BTreeSet::new());
     if cont.as_ref().is_some_and(|c| c.lit == Lit::True && !c.neg) {
-        return Ok(Top { global: Vec::new(), guard: None, hidden: None, subst, respell: None });
+        return Ok(Top { subst, ..Top::default() });
     }
     let guard = lp.guard(fd);
     let mut proven = guard.as_ref().is_some_and(|g| g.cond.is_some());
     let mut respell = None;
     let mut why = "guard differs";
     if !proven && lp.dominating_fact(cont.as_ref()) {
-        return Ok(Top { global: Vec::new(), guard: None, hidden: None, subst, respell: None });
+        return Ok(Top { subst, ..Top::default() });
     }
     let mut subst = subst;
     let mut global = Vec::new();
@@ -271,7 +283,7 @@ fn plan_tested(
                     }
                 } else if !unwrap && !r.entry.has_load() && lp.dominating_fact(Some(&r.entry)) {
                     // A wrapped end only replaces the bound when it lets a guard go.
-                    return Ok(Top { global, guard: None, hidden: None, subst, respell: Some((r.op, r.tok)) });
+                    return Ok(Top { global, subst, respell: Some((r.op, r.tok)), ..Top::default() });
                 } else {
                     why = "respelled guard differs";
                 }
@@ -282,14 +294,14 @@ fn plan_tested(
     }
     if !proven {
         return match mode {
-            LoopTestMode::Assume => Ok(Top { global: Vec::new(), guard: None, hidden: None, subst, respell: None }),
+            LoopTestMode::Assume => Ok(Top { subst, ..Top::default() }),
             _ => Err(if guard.is_some() { why } else { "no guard" }),
         };
     }
     let g = guard.expect("proven implies a guard");
     match g.droppable(&lp, leaves) {
-        Ok((node, form, hidden)) => Ok(Top { global, guard: Some((node, form)), hidden, subst, respell }),
-        Err(_) if mode == LoopTestMode::Assume => Ok(Top { global: Vec::new(), guard: None, hidden: None, subst, respell: None }),
+        Ok((node, form, hidden, inits)) => Ok(Top { global, guard: Some((node, form)), hidden, subst, respell, inits }),
+        Err(_) if mode == LoopTestMode::Assume => Ok(Top { subst, ..Top::default() }),
         Err(why) => Err(why),
     }
 }
@@ -599,8 +611,15 @@ impl<'a> Loop<'a> {
 
     /// Does the exit block `e` do what the skip block `s` does when the body runs zero
     /// times: the same calls and stores with the same operands, in the same order, and
-    /// the same return value?
-    fn zero_trip_blocks(&self, s: BlockId, e: BlockId, fact: Option<&(Expr, Expr)>) -> bool {
+    /// the same return value?  An operand pair that differs is handed to `differ`
+    /// (the skip op, its operand, the exit op's), which may accept it.
+    fn zero_trip_blocks(
+        &self,
+        s: BlockId,
+        e: BlockId,
+        fact: Option<&(Expr, Expr)>,
+        differ: &mut dyn FnMut(OpId, VarnodeId, VarnodeId) -> bool,
+    ) -> bool {
         let fd = self.fd;
         let (ps, pe) = (effect_ops(fd, s), effect_ops(fd, e));
         if ps.len() != pe.len() || ps.is_empty() {
@@ -639,7 +658,7 @@ impl<'a> Loop<'a> {
             for i in first..a.num_input() {
                 let (Some(x), Some(y)) = (a.get_in(i), b.get_in(i)) else { return false };
                 let z = self.zero_trip(y, &after, &rename, fact);
-                if !same_value(self.skip_value(x, fact), z.clone()) {
+                if !same_value(self.skip_value(x, fact), z.clone()) && !differ(os, x, y) {
                     return false;
                 }
             }
@@ -1131,15 +1150,30 @@ impl GuardSite {
         let bb = fd.bblocks_ref();
         let single = |b: BlockId| (bb.block(b).size_out() == 1).then(|| bb.block(b).get_out(0));
         let mut rets = None;
+        let mut inits = Vec::new();
         let (mut form, s_blk, e_blk, join) = if self.skip == lp.exit {
             (Guard::Wrapped, None, None, lp.exit)
         } else if let (Some(a), Some(b)) = (return_op(fd, self.skip), return_op(fd, lp.exit)) {
+            let mut differ = Vec::new();
             let same = match (bare_return(fd, self.skip), bare_return(fd, lp.exit)) {
-                (Some(_), Some(_)) => same_return(fd, a, b) || lp.zero_trip_return(a, b, fact.as_ref()),
-                _ => lp.zero_trip_blocks(self.skip, lp.exit, fact.as_ref()),
+                (Some(_), Some(_)) => {
+                    let same = same_return(fd, a, b) || lp.zero_trip_return(a, b, fact.as_ref());
+                    if !same {
+                        let ops = |o: OpId| fd.obank().get(o).and_then(|p| p.get_in(1));
+                        differ.extend(ops(a).zip(ops(b)).map(|(x, y)| (a, x, y)));
+                    }
+                    same || !differ.is_empty()
+                }
+                _ => lp.zero_trip_blocks(self.skip, lp.exit, fact.as_ref(), &mut |o, x, y| {
+                    differ.push((o, x, y));
+                    true
+                }),
             };
             if !same {
                 return Err("returns differ");
+            }
+            if !differ.is_empty() {
+                inits = loopinit::return_inits(lp, self, &differ).ok_or("returns differ")?;
             }
             // A return shared beyond the `if (A || !G)` that both reach is checked below.
             if bb.block(self.skip).size_in() > 2 {
@@ -1177,6 +1211,11 @@ impl GuardSite {
         let mut agree = || {
             *joined.get_or_insert_with(|| {
                 lp.joins_agree(join, s_blk.unwrap_or(self.block), e_blk.unwrap_or(lp.latch), &after, fact.as_ref())
+                    || loopinit::join_inits(lp, self, join, s_blk, e_blk, &after, fact.as_ref())
+                        .is_some_and(|v| {
+                            inits = v;
+                            true
+                        })
             })
         };
         if (s_blk.is_some() || e_blk.is_some()) && !agree() {
@@ -1286,15 +1325,18 @@ impl GuardSite {
             } else {
                 return Err("guard arms are not the loop and the skip");
             };
-            return Ok((ifn, form, None));
+            return Ok((ifn, form, None, inits));
         }
         let then = flatten(fd, ib.get_block(1));
+        if split.is_some() && !inits.is_empty() {
+            return Err("guard is not an if condition");
+        }
         let split_form = |f: Guard| split.map_or(f, |(a, g, inside)| Guard::Split(a, g, inside));
         if form == Guard::Wrapped {
             if then != loop_seq {
                 return Err("guard body is not the loop");
             }
-            return Ok((ifn, split_form(form), None));
+            return Ok((ifn, split_form(form), None, inits));
         }
         let skip_leaf = *leaves.get(&self.skip).ok_or("no skip leaf")?;
         let exit_leaf = *leaves.get(&lp.exit).ok_or("no exit leaf")?;
@@ -1316,14 +1358,14 @@ impl GuardSite {
             if !follows(&loop_seq) {
                 return Err("guard not followed by the loop");
             }
-            return Ok((ifn, split_form(Guard::Return), None));
+            return Ok((ifn, split_form(Guard::Return), None, inits));
         }
         if split.is_some() {
             return Err("guard is not an if condition");
         }
         if then == loop_seq && follows(&[skip_leaf]) {
             let (a, b) = rets.ok_or("no returns")?;
-            return Ok((ifn, Guard::Tail, Some((skip_leaf, a, b))));
+            return Ok((ifn, Guard::Tail, Some((skip_leaf, a, b)), inits));
         }
         Err("guard body is not the return")
     }
@@ -2217,6 +2259,7 @@ impl PrintC {
         self.context.set_mod(modifiers::NO_BRANCH);
         self.emit_block(fd, arch, cond);
         self.emit_comment_block_tree(fd, cond);
+        self.emit_loop_inits(fd, arch, blk);
         if form != Guard::Return {
             let arm = if let Guard::Arm(i) = form { i } else { 1 };
             let id = self.emit.begin_block(0);

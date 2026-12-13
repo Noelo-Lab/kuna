@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7134,
-    7134
+    7143,
+    7143
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2355,6 +2355,15 @@
     "data:LOOPTEST-ENTRY #7: free_args tests a->num at the top",
     "data:LOOPTEST-ENTRY #8: reset_free tests a->num at the top",
     "data:LOOPTEST-ENTRY #9: the two a->num guards are printed only under binary",
+    "data:LOOPTEST-INIT #1: charloop and stepsum start their result at 1",
+    "data:LOOPTEST-INIT #2: charloop and stepsum test at the top",
+    "data:LOOPTEST-INIT #3: lasttwice starts last at 0",
+    "data:LOOPTEST-INIT #4: lasttwice tests at the top",
+    "data:LOOPTEST-INIT #5: keepold keeps its guard",
+    "data:LOOPTEST-INIT #6: keepold stores what r held before its first call",
+    "data:LOOPTEST-INIT #7: under binary, charloop returns 1 from its guard",
+    "data:LOOPTEST-INIT #8: under binary, lasttwice keeps its guard",
+    "data:LOOPTEST-INIT #9: the do-whiles print only for keepold and under binary",
     "data:LOOPTEST-LOCATOR #1: both loops call the locator outside any guard",
     "data:LOOPTEST-LOCATOR #2: count_alpha tests its end at the top",
     "data:LOOPTEST-LOCATOR #3: clear_upper tests its character at the top",
