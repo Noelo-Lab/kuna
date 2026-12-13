@@ -2489,7 +2489,8 @@ mod tests {
         // and kuna-heaprodatastring-be / a big-endian immediate tail of a heap rodata copy reads in address order
         // and kuna-heaprodatastring-escape / no byte a call may change, and a read before the copy stays before it
         // and kuna-revisitcalls / a revisit keeps a call's narrower creations, joined after the call
-        assert_eq!(count, 1120, "corpus file count drifted");
+        // and kuna-voidtailloop / a loop exit to a void function's end prints as break (voidtailreturn break)
+        assert_eq!(count, 1121, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
