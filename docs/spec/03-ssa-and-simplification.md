@@ -472,7 +472,9 @@ output. The call creates the bytes no creation covers where its prototype
 kills them, at the far end of its guard run, so the output-trial walk meets
 the kept creations first, and passes the rest through as a SUBPIECE of the
 range read before it, so a byte the call may leave alone keeps the value a
-store gave it. A call whose creations a PIECE of the range already joins
+store gave it. A gap is split byte by byte: after a VEX `float` call the gap
+is bytes 4..64 of `zmm0`, the x86-64 cspec kills `XMM0`, and bytes 4..16 are
+created while 16..64 pass through. A call whose creations a PIECE of the range already joins
 keeps them as they are, and a call that holds a full-size INDIRECT or an
 output of the range retires them as upstream does, as does every INDIRECT
 that is not a creation. No guard runs and no

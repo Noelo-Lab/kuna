@@ -109,8 +109,10 @@ pub(crate) fn keep_call_effects(
 
 /// Join `tiles`, the call's INDIRECT creations in `[addr, addr+size)`, with
 /// the bytes they leave out into one write of the range after `call`: the call
-/// creates the bytes it kills, and the rest pass through. Returns `None`,
-/// building nothing, when two tiles overlap.
+/// creates the bytes it kills, and the rest pass through. A gap is split where
+/// the killed bytes start or stop, so the 64-byte `zmm0` of a VEX caller keeps
+/// bytes 16..64 and loses the rest of `XMM0`, which the cspec kills. Returns
+/// `None`, building nothing, when two tiles overlap.
 fn join_at_call(fd: &mut Funcdata, call: OpId, addr: &Address, size: int4, tiles: &[VarnodeId]) -> Option<VarnodeId> {
     let span = |fd: &Funcdata, vn: VarnodeId| {
         let v = fd.vbank().get(vn).expect("join_at_call: tile");
@@ -124,15 +126,11 @@ fn join_at_call(fd: &mut Funcdata, call: OpId, addr: &Address, size: int4, tiles
         if lo < end {
             return None;
         }
-        if lo > end {
-            parts.push((end, lo, None));
-        }
+        gap(fd, call, addr, end, lo, &mut parts);
         parts.push((lo, hi, Some(vn)));
         end = hi;
     }
-    if end < size {
-        parts.push((end, size, None));
-    }
+    gap(fd, call, addr, end, size, &mut parts);
     // The output-trial walk back from the call (`collectOutputTrialVarnodes`)
     // must meet the kept INDIRECTs before the new creations.
     let mut first = call;
@@ -182,6 +180,21 @@ fn join_at_call(fd: &mut Funcdata, call: OpId, addr: &Address, size: int4, tiles
         after = op;
     }
     Some(whole)
+}
+
+/// Push the bytes `[lo, hi)` of the range at `addr` that no tile covers, in
+/// runs that `call` either kills or not.
+fn gap(fd: &Funcdata, call: OpId, addr: &Address, lo: int4, hi: int4, parts: &mut Vec<(int4, int4, Option<VarnodeId>)>) {
+    let mut start = lo;
+    while start < hi {
+        let kills = killed(fd, call, &(addr + start as i64), 1);
+        let mut stop = start + 1;
+        while stop < hi && killed(fd, call, &(addr + stop as i64), 1) == kills {
+            stop += 1;
+        }
+        parts.push((start, stop, None));
+        start = stop;
+    }
 }
 
 /// Does `call` kill `[at, at+size)`?
