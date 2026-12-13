@@ -3731,7 +3731,13 @@ every spacebase reference — one variable per reference — whose solution
 rewrites the INDIRECT survivors into explicit `INT_ADD SP, #c`; an
 underdetermined call contributes the guessed equation `extrapop = 4`). Once the
 solve succeeds the action latches (`analysis_finished`) until the next restart
-resets it. Its failure mode is honest: an unsolvable system leaves the
+resets it. (kuna) In ghidra mode a call whose pop only the host stated
+(`kuna_hostpop`, chapter [04](04-calls-and-prototypes.md)) contributes that pop
+as a guess, or the pop a fixed-frame caller re-reserves right after it
+(`kuna_calleepopframe`) where the two differ; these go before every other guess,
+and again after each one (`coreaction_stackptr.rs
+(StackSolver::solve_host_first)`), so a guess read off the caller's pushes
+never decides such a call, and an exact equation still overrules it. Its failure mode is honest: an unsolvable system leaves the
 INDIRECTs in place, the affected frame offsets never promote, and the function
 keeps raw pointer arithmetic where locals should be.
 
