@@ -2360,7 +2360,6 @@ mod tests {
         // and kuna-arm-opaque-double / an ARM hard-float double written for an opaque callee is its argument
         // and kuna-passthroughfwdstack / a forwarder's call with a stack argument takes the target's whole run
         // and kuna-gotoreduce-auto / an unoptimized function keeps the goto statements it was written with
-        // and kuna-revisitcalls / a revisit that retires a call's creation guards the call again
         // and kuna-wholeinputarg / a stated parameter the caller hands on whole is passed whole
         // and kuna-wholeinputarg-be / its big-endian twin
         // and kuna-arm-variadic-double / an ARM hard-float double handed on in a core pair is a parameter
@@ -2478,7 +2477,9 @@ mod tests {
         // and kuna-stdiomacro / glibc's inlined putc_unlocked and getc_unlocked fast paths print as the call
         // and kuna-errtail / a cross-jumped error tail splits back into one per guard (option errtail)
         // and kuna-armtail / a nested block's last constant guard wraps the statements after it (option armtail)
-        assert_eq!(count, 1109, "corpus file count drifted");
+        // and kuna-thumb-function-names / a re-homed Thumb function symbol keeps its demangled name
+        // and kuna-revisitcalls / a revisit keeps a call's narrower creations, joined after the call
+        assert_eq!(count, 1110, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

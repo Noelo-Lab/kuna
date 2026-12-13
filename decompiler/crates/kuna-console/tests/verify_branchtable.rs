@@ -12,6 +12,11 @@
 //! `bl __stack_chk_fail` that decodes as `andeq pc,pc,...`, an `addls` with
 //! 8-byte slots, an unscaled `add pc,pc,r0`, and an `ldrls` table whose third
 //! word has bit 0 set.
+//!
+//! Fixture: `a32compact_arm_le32` (built from `a32compact_arm_le32.c` with GCC
+//! at -Os). `byte_dispatch` and `half_dispatch` switch through GCC's compact
+//! tables: a byte or halfword offset read out of `.rodata`, then `add
+//! pc,pc,rN,lsl #2`.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -280,4 +285,60 @@ fn a_dispatch_not_scaled_by_four_reads_no_slots() {
 fn an_odd_ldr_table_word_ends_the_table() {
     let idx = fp_index();
     assert_eq!(jumps_from(idx, 0xff080), vec![0xff094, 0xff09c]);
+}
+
+/// `a32compact_arm_le32` under the default options, built once.
+fn compact_index() -> &'static XrefIndex {
+    static INDEX: OnceLock<XrefIndex> = OnceLock::new();
+    INDEX.get_or_init(|| build_fixture("a32compact_arm_le32", |_| {}))
+}
+
+/// Asserts the dispatch at `dispatch` in `function` jumps to `cases` (the
+/// distinct case addresses, default included) and states `stated` entries,
+/// and that every case is the dispatcher's own code calling each of `calls`.
+fn assert_compact(dispatch: u64, function: u64, cases: &[u64], stated: usize, calls: &[u64]) {
+    let idx = compact_index();
+    let mut jumps = jumps_from(idx, dispatch);
+    jumps.sort_unstable();
+    assert_eq!(jumps, cases, "{dispatch:#x}");
+    let table = idx.switch_tables().iter().find(|t| t.dispatch == dispatch).expect("switch read");
+    assert_eq!(table.cases, Some(stated), "{dispatch:#x}");
+    for &case in cases {
+        assert!(!idx.is_function_entry(case), "{case:#x}");
+        assert_eq!(idx.function_containing(case), Some(function), "{case:#x}");
+    }
+    let called: Vec<u64> = idx
+        .refs_from_function(function)
+        .iter()
+        .filter(|r| r.kind == XrefKind::Call && calls.contains(&r.to))
+        .map(|r| r.to)
+        .collect();
+    assert_eq!(called.len(), calls.len(), "{called:x?}");
+}
+
+/// GCC's -Os switch in ARM state reads a byte offset from a table the code
+/// reaches through a literal-pool offset from the PC, then adds it to the PC
+/// in words: each case is `pc + 4 * entry`.
+#[test]
+fn an_a32_byte_offset_table_walks_every_case() {
+    assert_compact(
+        0x100b8,
+        0x100a0,
+        &[0x100c0, 0x100cc, 0x100d8, 0x100e4, 0x100f0, 0x100fc, 0x10108],
+        14,
+        &[0x10074, 0x10078, 0x1007c, 0x10080, 0x10084, 0x10088],
+    );
+}
+
+/// Cases more than 255 words past the dispatch get halfword offsets, and the
+/// index is doubled after its range check.
+#[test]
+fn an_a32_halfword_offset_table_walks_every_case() {
+    assert_compact(
+        0x10134,
+        0x10114,
+        &[0x1013c, 0x10aac, 0x11418, 0x11d84, 0x11d90],
+        6,
+        &[0x1008c, 0x10090, 0x10094, 0x10098],
+    );
 }

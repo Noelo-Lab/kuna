@@ -256,6 +256,9 @@ impl FlowEnvironment for ArchFlowEnv {
     fn query_call_moves_stack(&self, entry: &Address) -> bool {
         crate::p4_calls::kuna_calleestackargs::callee_moves_stack(self.arch(), entry)
     }
+    fn query_call_continues(&self, entry: &Address) -> bool {
+        self.arch().remote_scope.is_some() && crate::p4_calls::kuna_calleepurge::pushes_continuation(self.arch(), entry)
+    }
     fn query_call_no_return(&self, entry: &Address) -> bool {
         crate::p4_calls::kuna_calleenoreturn::is_no_return(self.arch(), entry)
     }

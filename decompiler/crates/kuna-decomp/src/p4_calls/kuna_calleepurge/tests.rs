@@ -16,7 +16,7 @@ struct Fx {
 
 fn fx() -> Fx {
     let reg: Rc<AddrSpace> = Rc::new(OtherSpace::new(1));
-    let regs = Regs { space: reg.get_index(), offs: [0, 4, 8, 0xc, 0x10, 0x14, 0x18, 0x1c] };
+    let regs = Regs { space: reg.get_index(), offs: [0, 4, 8, 0xc, 0x10, 0x14, 0x18, 0x1c], cs: Some(0x100) };
     Fx {
         cst: Rc::new(ConstantSpace::new()),
         reg,
@@ -136,6 +136,21 @@ fn a_push_and_ret_is_unbalanced_by_an_exact_amount() {
 }
 
 #[test]
+fn a_pushed_constant_is_noted_through_its_temporary() {
+    // x86's `push imm32` copies the constant to a temporary before the store.
+    let f = fx();
+    let t = vn(&f.tmp, 0x100, 4);
+    let push_imm = vec![
+        (OpCode::CPUI_COPY, Some(t.clone()), vec![f.c(0x4011ae)]),
+        f.add(SP, SP, -4),
+        (OpCode::CPUI_STORE, None, vec![vn(&f.cst, 3, 8), f.r(SP), t]),
+    ];
+    let steps = f.run(&[push_imm, f.push(0)]);
+    assert_eq!(steps[0].pushed, Some(0x4011ae));
+    assert_eq!(steps[1].pushed, None);
+}
+
+#[test]
 fn a_call_is_reported_with_the_return_address_pushed() {
     let f = fx();
     let steps = f.run(&[f.call(0x401000)]);
@@ -149,6 +164,36 @@ fn an_unread_call_bounds_the_stack_pointer_by_the_return_address() {
     let after = after_unread_call(Val::exact(-0x14));
     assert_eq!(after, Val::Stack { lo: -INF, hi: 0, own: false });
     assert!(after.as_exact().is_none());
+}
+
+#[test]
+fn a_jump_the_host_made_a_call_and_return_is_followed() {
+    // Ghidra's CALL_RETURN flow override on `jmp 0x40cb72`.
+    let f = fx();
+    let ops = [
+        (OpCode::CPUI_CALL, None, vec![vn(&f.ram, 0x40cb72, 4)]),
+        (OpCode::CPUI_RETURN, None, vec![f.c(0)]),
+    ];
+    let s = step(&ops, &f.regs, State::at_entry());
+    assert_eq!(s.targets, vec![0x40cb72]);
+    assert_eq!(s.call, None);
+    assert!(!s.falls_through);
+    assert_eq!(s.ret, None);
+}
+
+#[test]
+fn a_far_return_is_no_return_the_walk_reads() {
+    // `retf`: pop EIP, pop CS, return.
+    let f = fx();
+    let mut ops = f.pop(0);
+    ops.extend(f.pop(1));
+    ops.push((OpCode::CPUI_SUBPIECE, Some(vn(&f.reg, 0x100, 2)), vec![f.r(1), f.c(0)]));
+    ops.push((OpCode::CPUI_RETURN, None, vec![f.r(0)]));
+    let s = step(&ops, &f.regs, State::at_entry());
+    assert!(s.unknown);
+    assert_eq!(s.ret, None);
+    assert_eq!(s.ret_pop, None);
+    assert!(!s.falls_through);
 }
 
 #[test]
@@ -176,6 +221,15 @@ fn intra_instruction_branch_and_indirect_jump() {
     assert!(rel.targets.is_empty() && rel.falls_through);
     let ind = step(&[(OpCode::CPUI_BRANCHIND, None, vec![f.r(0)])], &f.regs, State::at_entry());
     assert!(!ind.falls_through && ind.unknown);
+    assert_eq!(ind.tail, None);
+}
+
+#[test]
+fn a_jump_through_a_slot_names_the_slot() {
+    let f = fx();
+    let thunk = step(&[(OpCode::CPUI_BRANCHIND, None, vec![vn(&f.ram, 0x402028, 4)])], &f.regs, State::at_entry());
+    assert!(!thunk.falls_through && thunk.unknown);
+    assert_eq!(thunk.tail, Some(0x402028));
 }
 
 #[test]

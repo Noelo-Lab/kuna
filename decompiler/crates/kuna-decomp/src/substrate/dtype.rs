@@ -6732,11 +6732,56 @@ impl TypeFactoryImpl {
         self.make_type_code_proto_with_model(proto, model)
     }
 
+    /// (kuna) [`Self::get_type_code_proto_model`] for one function's own
+    /// declaration. Code types are shared by signature, and a shared one keeps
+    /// the parameter names of the function that made it first, so a function
+    /// whose names differ (`Sleep(dwMilliseconds)` after
+    /// `SetLastError(dwErrCode)`) gets a code type of its own, outside the
+    /// factory. `model` defaults to the default prototype model.
+    pub fn get_type_code_proto_own(
+        &self,
+        proto: &crate::fspec::PrototypePieces,
+        model: Option<Rc<crate::fspec::ProtoModel>>,
+    ) -> KunaResult<Rc<Datatype>> {
+        let model = match model {
+            Some(m) => m,
+            None => self
+                .defaultfp
+                .borrow()
+                .clone()
+                .ok_or_else(|| KunaError::lowlevel("getTypeCode(PrototypePieces): no default prototype model"))?,
+        };
+        let own = self.build_type_code_proto(proto, model)?;
+        let shared = self.find_add(own.clone())?;
+        let names = |ty: &Datatype| {
+            ty.get_code_prototype().map(|fp| {
+                (0..fp.num_params()).map(|i| fp.get_param(i).map(|p| p.get_name().to_string())).collect::<Vec<_>>()
+            })
+        };
+        if names(&shared) == names(&own) {
+            return Ok(shared);
+        }
+        let mut own = own;
+        own.align_size = shared.align_size;
+        own.alignment = shared.alignment;
+        Ok(Rc::new(own))
+    }
+
     fn make_type_code_proto_with_model(
         &self,
         proto: &crate::fspec::PrototypePieces,
         model: Rc<crate::fspec::ProtoModel>,
     ) -> KunaResult<Rc<Datatype>> {
+        let tc = self.build_type_code_proto(proto, model)?;
+        self.find_add(tc)
+    }
+
+    /// The code type [`Self::make_type_code_proto_with_model`] adds.
+    fn build_type_code_proto(
+        &self,
+        proto: &crate::fspec::PrototypePieces,
+        model: Rc<crate::fspec::ProtoModel>,
+    ) -> KunaResult<Datatype> {
         let manager_rc = self.manager.borrow().clone().ok_or_else(|| {
             KunaError::lowlevel(
                 "getTypeCode(PrototypePieces): no address-space manager (set_proto_context \
@@ -6758,7 +6803,7 @@ impl TypeFactoryImpl {
 
         // markComplete(): clear type_incomplete.
         tc.flags &= !flags::type_incomplete;
-        self.find_add(tc)
+        Ok(tc)
     }
 
     /// Create a named "code" data-type (C++ `TypeFactory::getTypeCode(nm)`,

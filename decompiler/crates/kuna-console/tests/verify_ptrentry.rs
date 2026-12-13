@@ -55,7 +55,11 @@ fn repo_root() -> PathBuf {
 }
 
 fn fixture() -> PathBuf {
-    repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/cortexm_ptrentry_le32")
+    fixture_named("cortexm_ptrentry_le32")
+}
+
+fn fixture_named(name: &str) -> PathBuf {
+    repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(name)
 }
 
 /// The reset vector's function — `push {r7,lr} ; bl callee ; pop {r7,pc}`.
@@ -73,9 +77,13 @@ const SWCASE: &str = "sub_800005c";
 /// functions` inject on non-x86-64), optionally flipping `ptrentry` on before the deferred
 /// commit — the live-CLI ordering.
 fn bootstrap(on: bool) -> kuna_console::engine::ConsoleProgram {
+    bootstrap_at(&fixture(), on)
+}
+
+fn bootstrap_at(fixture: &std::path::Path, on: bool) -> kuna_console::engine::ConsoleProgram {
     let specs = repo_root().join("specs");
     let spec_roots = vec![specs.to_str().unwrap().to_string()];
-    let bin = fixture().to_str().expect("UTF-8 fixture path").to_string();
+    let bin = fixture.to_str().expect("UTF-8 fixture path").to_string();
     let mut prog = bootstrap_from_object(&bin, "", &spec_roots)
         .expect("bootstrap fixture with built processor specs");
     // The non-x86-64 discovery set the `decompile-all` / `functions` drivers
@@ -176,4 +184,15 @@ fn ptrentry_only_adds_entries() {
         assert!(off.lookup_symbol(f).is_some() && on.lookup_symbol(f).is_some(), "{f} survives");
     }
     assert!(off.lookup_symbol(LEAF).is_none() && on.lookup_symbol(LEAF).is_some());
+}
+
+/// `a32compactslot_arm_le32`: the walk reads `dispatch`'s compact table at
+/// `0x1007c`, so only the nop slot at `0x10080` stays undecoded before the case
+/// at `0x10084`, and `other`'s literal pool holds `0x10081`. The `add pc,pc,...`
+/// skips that slot, so it is `dispatch`'s padding, not a function.
+#[test]
+fn ptrentry_refuses_the_slot_after_an_a32_compact_dispatch() {
+    let prog = bootstrap_at(&fixture_named("a32compactslot_arm_le32"), true);
+    assert!(prog.lookup_symbol("dispatch").is_some() && prog.lookup_symbol("other").is_some());
+    assert!(prog.lookup_symbol("sub_10080").is_none(), "the slot at 0x10080 is not a function");
 }

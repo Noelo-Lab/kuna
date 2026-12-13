@@ -81,7 +81,8 @@
 //! an escape into another undecoded region, and require the walk to reach a clean
 //! `RET` / computed jump (or a call into already-discovered code) inside the
 //! `MAX_FOLLOW_INSNS` bound. A single `bx lr` passes; a random data word that
-//! happens to decode does not.
+//! happens to decode does not. The slot an A32 `add pc,pc,...` dispatch skips is
+//! refused before the decode ([`Guard::DispatchSlot`]).
 //!
 //! # Wiring: entry facts only, deliberately not walk seeds
 //!
@@ -125,6 +126,9 @@ pub(crate) enum Guard {
     SameFunction,
     /// The speculative decode is not a terminating routine.
     NotTerminating,
+    /// The target is the word an A32 `add pc,pc,...` dispatch skips. The PC
+    /// reads 8 bytes past the dispatch, so nothing jumps to that slot.
+    DispatchSlot,
 }
 
 /// Every 4-byte-aligned Thumb code-pointer word in the object's allocated
@@ -177,6 +181,9 @@ fn probe_target(
     if !listing.is_undefined(target) || claimed.contains(&target) {
         return Err(Guard::NotUndefined);
     }
+    if follows_pc_dispatch(listing, target) {
+        return Err(Guard::DispatchSlot);
+    }
     let target_fn = listing.function_containing(target).map(|f| f.entry);
     for &site in sites {
         if matches!(listing.code_unit_at(site), CodeUnit::Instruction(_)) {
@@ -190,6 +197,19 @@ fn probe_target(
     }
     let gap_hi = listing.next_instruction_start_after(target).unwrap_or(u64::MAX);
     check_terminating_routine(decoder, listing, target, gap_hi).ok_or(Guard::NotTerminating)
+}
+
+/// Whether `target` is the slot right after an unconditional A32 `add pc,pc,...`.
+fn follows_pc_dispatch(listing: &Listing, target: u64) -> bool {
+    let Some(insn) = target.checked_sub(4).and_then(|at| listing.instruction_at(at)) else {
+        return false;
+    };
+    insn.len == 4
+        && insn.fall_through.is_none()
+        && insn.flow.is_computed
+        && insn.flow.is_jump
+        && insn.mnemonic.eq_ignore_ascii_case("add")
+        && insn.operands.to_ascii_lowercase().starts_with("pc,pc,")
 }
 
 /// [`super::check_valid_subroutine`] **without the `MIN_SUBROUTINE_INSNS` floor**:

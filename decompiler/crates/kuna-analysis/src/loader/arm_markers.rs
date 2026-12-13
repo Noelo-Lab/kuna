@@ -152,11 +152,10 @@ pub(crate) fn scan_arm_markers(file: &object::File) -> AnalysisOutput {
             // unnamed `.symtab` entry has no name to re-home (a NUL name is skipped
             // by the `is_empty` guard, exactly as Ghidra leaves an unnamed FUNC).
             if !name.is_empty() {
-                out.symbols.push(SymFact {
-                    addr: even,
-                    name: name.to_string(),
-                    kind: SymKind::Function,
-                });
+                // The re-homed name is the one a call resolves to, so it is
+                // demangled as the loader's own function names are.
+                let name = crate::demangle::demangle_name(name).unwrap_or_else(|| name.to_string());
+                out.symbols.push(SymFact { addr: even, name, kind: SymKind::Function });
             }
         }
     }
@@ -195,6 +194,31 @@ mod tests {
             .filter(|p| p.addr == addr && p.var == TMODE)
             .map(|p| p.value)
             .collect()
+    }
+
+    #[test]
+    fn rehomed_thumb_functions_are_demangled() {
+        let mut obj = object::write::Object::new(
+            object::BinaryFormat::Elf,
+            object::Architecture::Arm,
+            object::Endianness::Little,
+        );
+        let text = obj.add_section(vec![], b".text".to_vec(), object::SectionKind::Text);
+        obj.append_section_data(text, &[0; 8], 2);
+        obj.add_symbol(object::write::Symbol {
+            name: b"_ZN5basic4tickEi".to_vec(),
+            value: 0x5,
+            size: 2,
+            kind: SymbolKind::Text,
+            scope: object::SymbolScope::Linkage,
+            weak: false,
+            section: object::write::SymbolSection::Section(text),
+            flags: object::SymbolFlags::None,
+        });
+        let bytes = obj.write().expect("write synthetic ELF");
+        let file = object::File::parse(bytes.as_slice()).expect("parse");
+        let names: Vec<_> = scan_arm_markers(&file).symbols.iter().map(|s| (s.addr, s.name.clone())).collect();
+        assert_eq!(names, [(0x4, "basic::tick".to_string())]);
     }
 
     #[test]

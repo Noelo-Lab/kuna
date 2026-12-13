@@ -116,7 +116,7 @@ fn the_report_names_the_serial_run_it_can_actually_replay() {
 
 #[test]
 fn a_structure_rename_rebases_recorded_pointer_arguments() {
-    use kuna_decomp::kuna_pointerargs::{Call, Position, Record};
+    use kuna_decomp::kuna_pointerargs::{Call, Name, Position, Record};
     let mut r = sample_result();
     r.code = Some("struct_3 *p; sink(&v1);".into());
     r.pointerargs = Some(Record {
@@ -125,12 +125,27 @@ fn a_structure_rename_rebases_recorded_pointer_arguments() {
             callee: ("ram".into(), 0x1000), index: 0,
             storage: (("register".into(), 0x38), 8), actual: "long *".into(),
             position: Position { line: 1, column: 17 }, expression: "&v1".into(),
+            site: kuna_decomp::kuna_pointerargs::Site::AddressOf,
         }],
+        names: vec![Name { text: "v1".into(), position: Position { line: 1, column: 18 }, storage: Some(0x5000), declaration: None }],
     });
     let own = [Some(("struct_3".into(), Some(request(4))))];
     let serial = [Some(("struct_100".into(), Some(request(4))))];
     let renamed = super::rename_result(&r, Some(&own), &serial, &[]).unwrap();
     assert_eq!(renamed.code.as_deref(), Some("struct_100 *p; sink(&v1);"));
     assert!(renamed.field_calls.iter().all(|f| f.record == "struct_100"));
-    assert_eq!(renamed.pointerargs.unwrap().calls[0].position.column, 19);
+    assert_eq!(renamed.pointerargs.as_ref().unwrap().calls[0].position.column, 19);
+    assert_eq!(renamed.pointerargs.as_ref().unwrap().names[0].position.column, 20);
+    let mut typed = r.clone();
+    let record = typed.pointerargs.as_mut().unwrap();
+    record.calls[0].actual = "struct_3 *".into();
+    record.parameters = vec![Some(kuna_decomp::kuna_pointerargs::Parameter {
+        storage: (("register".into(), 0x38), 8),
+        spelling: "struct_3 *".into(),
+        kind: kuna_decomp::kuna_pointerargs::Kind::Pointer,
+    })];
+    let renamed = super::rename_result(&typed, Some(&own), &serial, &[]).unwrap();
+    let record = renamed.pointerargs.unwrap();
+    assert_eq!(record.calls[0].actual, "struct_100 *");
+    assert_eq!(record.parameters[0].as_ref().unwrap().spelling, "struct_100 *");
 }

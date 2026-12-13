@@ -821,7 +821,17 @@ pub fn build_measured(
     translate: &dyn Translate,
     seeds: &[u64],
 ) -> XrefIndex {
-    descend(&ObjectView::new(file), arch, translate, seeds, &[], (&[], &[]), true)
+    build_measured_in(&ObjectView::new(file), arch, translate, seeds)
+}
+
+/// [`build_measured`] over any image ([`ImageView`]), as [`build_in`] is [`build`].
+pub fn build_measured_in(
+    view: &dyn ImageView,
+    arch: &Architecture,
+    translate: &dyn Translate,
+    seeds: &[u64],
+) -> XrefIndex {
+    descend(view, arch, translate, seeds, &[], (&[], &[]), true)
 }
 
 /// [`build`], plus the addresses the CALLER named.
@@ -1292,7 +1302,7 @@ fn descend(
                 }
                 None if gapwalk && !gapwalk_done => {
                     gapwalk_done = true;
-                    let found = gap_entries(
+                    let mut found = gap_entries(
                         arch,
                         translate,
                         &code_space,
@@ -1303,6 +1313,9 @@ fn descend(
                         frame_partition.as_ref(),
                         Some(&crate::aif::kuna_aifbracket::BracketEvidence::from_view(view, exec, ptr_width)),
                     );
+                    if let Some(file) = view.object() {
+                        crate::entry::drop_inside_sized_bodies(file, &mut found);
+                    }
                     pending_focus.extend(found.into_iter().rev());
                     continue;
                 }

@@ -1694,6 +1694,9 @@ pub struct PrintC {
     /// The helpers and user-defined operations this function's C calls. See
     /// [`crate::kuna_unitcalls`].
     unit_calls: crate::kuna_unitcalls::Calls,
+    /// (kuna) The data imports the function names through their GOT slots, at
+    /// every type it reads each at, for the export to declare.
+    import_data_names: std::collections::BTreeMap<String, ImportDataTypes>,
     /// The registers this function's C names as variables. See
     /// [`crate::kuna_unitregisters`].
     unit_registers: crate::kuna_unitregisters::Registers,
@@ -1721,6 +1724,16 @@ impl Default for PrintC {
     fn default() -> Self {
         PrintC::new()
     }
+}
+
+/// The types one function reads a data import at (`PrintC::import_data_names`):
+/// each distinct type of a load through the import's GOT slot, and each distinct
+/// sized type an address of the import points to, which counts only where no
+/// load names a type.
+#[derive(Default)]
+struct ImportDataTypes {
+    loads: Vec<std::rc::Rc<crate::dtype::Datatype>>,
+    addresses: Vec<std::rc::Rc<crate::dtype::Datatype>>,
 }
 
 impl PrintC {
@@ -1774,6 +1787,7 @@ impl PrintC {
             named_globals: crate::kuna_namedglobals::References::default(),
             mmio_masks: Default::default(),
             unit_calls: crate::kuna_unitcalls::Calls::default(),
+            import_data_names: std::collections::BTreeMap::new(),
             unit_registers: crate::kuna_unitregisters::Registers::default(),
             label_names: std::collections::BTreeMap::new(),
             range_entry: None,
@@ -2403,7 +2417,9 @@ impl PrintC {
                     return;
                 }
                 if std::ptr::eq(entry.tok, &tokens::ADDRESSOF)
-                    && self.pointer_candidate.as_ref().is_some_and(|c| Some(op_key(c.address_op)) == entry.op)
+                    && self.pointer_candidate.as_ref().is_some_and(|c| {
+                        matches!(c.emitted, crate::kuna_pointerargs::Emitted::AddressOf(a) if Some(op_key(a)) == entry.op)
+                    })
                 {
                     if let (Some(mut candidate), PrintEmit::NoMarkup(emit), Some(record)) = (
                         self.pointer_candidate.take(), &mut self.emit, self.pointer_record.as_mut(),
@@ -2505,6 +2521,41 @@ impl PrintC {
             TagType::VarToken => {
                 let n = ident(self, &atom.name);
                 let n = n.as_ref().unwrap_or(&atom.name);
+                if self.options.header_carries_types {
+                    if let (PrintEmit::NoMarkup(emit), Some(record)) = (&mut self.emit, self.pointer_record.as_mut()) {
+                        let site = match atom.data {
+                            crate::printlanguage::AtomData::Vn(key) => self.named_globals.site(key),
+                            _ => None,
+                        };
+                        record.names.push(crate::kuna_pointerargs::Name {
+                            text: n.clone(),
+                            position: emit.position(),
+                            storage: site.map(|(address, _)| *address),
+                            declaration: site
+                                .and_then(|(_, ty)| ty.as_ref())
+                                .map(|ty| declaration_text(ty, n, self.rt_ctx.clone())),
+                        });
+                    }
+                }
+                if self.pointer_candidate.as_ref().is_some_and(|c| match (&c.emitted, &atom.data) {
+                    (crate::kuna_pointerargs::Emitted::Value(vn), crate::printlanguage::AtomData::Vn(key)) => {
+                        *key == vn_key(*vn)
+                    }
+                    (crate::kuna_pointerargs::Emitted::Name(op), _) => atom.op == Some(op_key(*op)),
+                    _ => false,
+                }) {
+                    if let (Some(mut candidate), PrintEmit::NoMarkup(emit), Some(record)) = (
+                        self.pointer_candidate.take(), &mut self.emit, self.pointer_record.as_mut(),
+                    ) {
+                        if n.starts_with('"') {
+                            candidate.call.expression = n.clone();
+                        }
+                        if !candidate.call.expression.is_empty() {
+                            candidate.call.position = emit.position();
+                            record.calls.push(candidate.call);
+                        }
+                    }
+                }
                 self.emit.tag_variable(n, to_emit_hl(atom.highlight), &markup)
             }
             TagType::FuncToken => {
@@ -2897,6 +2948,7 @@ impl PrintC {
         self.rt_ctx = RealTypeCtx::for_function(fd, arch, self.out_lang);
         self.named_globals = crate::kuna_namedglobals::References::default();
         self.unit_calls = crate::kuna_unitcalls::Calls::default();
+        self.import_data_names.clear();
         self.unit_registers = crate::kuna_unitregisters::Registers::default();
         self.globalref = crate::kuna_globalref::plan(
             fd,
@@ -3483,8 +3535,8 @@ impl PrintC {
                         let (front, back) = declarator_parts(&ty, self.rt_ctx.clone());
                         self.cast_implied.record_param(name, format!("{front}{back}"));
                         self.pointer_decls.record(name, &front, &back, false);
-                        if !self.emit.emits_markup() && self.emit_fd.is_some() && !proto.is_dotdotdot()
-                            && crate::kuna_pointerargs::byte_pointer(&ty)
+                        let kind = crate::kuna_pointerargs::kind(&ty).filter(|_| back.is_empty());
+                        if !self.emit.emits_markup() && self.emit_fd.is_some() && kind.is_some()
                         {
                             let slot = self
                                 .pointer_record
@@ -3494,9 +3546,10 @@ impl PrintC {
                             if let (Some(slot), Some(address)) =
                                 (slot, crate::kuna_pointerargs::entry(&param.get_address()))
                             {
-                                *slot = Some(crate::kuna_pointerargs::Parameter {
+                                *slot = kind.map(|kind| crate::kuna_pointerargs::Parameter {
                                     storage: (address, param.get_size()),
                                     spelling: format!("{front}{back}"),
+                                    kind,
                                 });
                             }
                         }
@@ -9914,7 +9967,26 @@ impl PrintC {
                 if let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(i)) {
                     self.pointer_candidate = if self.pointer_record.is_some() && !self.emit.emits_markup() {
                         let view = PointerView { pc: self, fd };
-                        crate::kuna_pointerargs::argument(&view, fd, arch, op, i)
+                        let nocasts = self.options.nocasts;
+                        crate::kuna_pointerargs::argument(&view, fd, arch, op, i, nocasts)
+                            .or_else(|| {
+                                (!nocasts)
+                                    .then(|| crate::kuna_pointerargs::array_argument(&view, fd, op, i))
+                                    .flatten()
+                            })
+                            .or_else(|| {
+                                (!nocasts)
+                                    .then(|| crate::kuna_pointerargs::literal_argument(fd, op, i))
+                                    .flatten()
+                            })
+                            .or_else(|| {
+                            let size = fd.vbank().get(vn).map(|value| value.get_size()).unwrap_or(0);
+                            (!nocasts
+                                && !crate::kuna_indirectargs::is_indirect_value(proto, i, size)
+                                && !self.is_value_indirect_input(fd, vn))
+                            .then(|| crate::kuna_pointerargs::value_argument(&view, fd, op, i))
+                            .flatten()
+                        })
                     } else {
                         None
                     };
@@ -10351,7 +10423,14 @@ impl PrintC {
             Some(v) => v,
             None => return,
         };
-        if let Some(name) = arch.import_data.then(|| import_slot_name(fd, ptr)).flatten() {
+        if let Some((name, function)) = arch.import_data.then(|| import_slot_name(fd, arch, ptr)).flatten() {
+            let read = fd.obank().get(op).and_then(|o| o.get_out()).and_then(|out| fd.vbank().get(out));
+            if let Some(read) = read.filter(|_| !function) {
+                let loads = &mut self.import_data_names.entry(name.clone()).or_default().loads;
+                if !loads.iter().any(|seen| std::rc::Rc::ptr_eq(seen, read.get_type())) {
+                    loads.push(read.get_type().clone());
+                }
+            }
             self.push_atom(&Atom::with_op_vn(
                 name,
                 TagType::VarToken,
@@ -12484,6 +12563,9 @@ impl PrintC {
         }
         if let Some((name, data)) = arch.import_data.then(|| import_slot_address(fd, arch, vn, op)).flatten() {
             if data {
+                if let Some(object) = v.get_type().get_ptr_to() {
+                    self.note_import_address(&name, object);
+                }
                 self.push_op(&tokens::ADDRESSOF, Some(op_key(op)));
             }
             self.push_atom(&Atom::with_op_vn(
@@ -12523,7 +12605,10 @@ impl PrintC {
                 }
                 if self.out_lang == crate::kuna_lang::OutLang::C {
                     let write = fd.obank().get(op).and_then(|o| o.get_out()) == Some(vn);
-                    self.named_globals.record_named(fd, arch, vn, write, &name);
+                    let site = self.named_globals.record_named(fd, arch, vn, write, &name);
+                    if let Some(site) = site.filter(|_| self.options.header_carries_types) {
+                        self.named_globals.note_site(vn_key(vn), site);
+                    }
                 }
                 // Symbol-mapped struct/union member access (C++ `PrintC::
                 // pushSymbolDetail` -> `pushPartialSymbol`, printlanguage.cc:256-258
@@ -12954,6 +13039,62 @@ impl PrintC {
         &self.unit_calls
     }
 
+    /// (kuna) Record the type an address of the import `name` points to, when it
+    /// is sized; every distinct one is kept.
+    fn note_import_address(&mut self, name: &str, object: std::rc::Rc<crate::dtype::Datatype>) {
+        if object.get_size() <= 0 {
+            return;
+        }
+        let addresses = &mut self.import_data_names.entry(name.to_string()).or_default().addresses;
+        if !addresses.iter().any(|seen| std::rc::Rc::ptr_eq(seen, &object)) {
+            addresses.push(object);
+        }
+    }
+
+    /// (kuna) `T name;` for each data import the last function printed names
+    /// through its GOT slot, at every type it reads the import at. The body's
+    /// casts were printed against those types, and a declaration at one of two
+    /// could silently change what the other read computes, so a function that
+    /// reads an import at two types declares both and leaves the header to
+    /// report that they disagree, as it does for two functions.
+    ///
+    /// An address the function only takes is a candidate at each sized type it
+    /// points to (a pointee of positive size), and counts only when no load
+    /// names a type. Two sized pointees are two candidates, so they disagree
+    /// the same way. An address whose pointee has no positive size, a
+    /// `void *` parameter, is no candidate: the body still prints `&name`, and
+    /// an import with no candidate stays undeclared, so the unit does not
+    /// compile until its use is typed, instead of compiling at a guess.
+    ///
+    /// Names that are no C identifier are left out. A name that `macros`
+    /// returns is a macro of the recompile prelude, whose `extern T name;` the
+    /// preprocessor would rewrite, so it is refused (`Err`), and the function
+    /// with it.
+    pub fn import_data_declarations(
+        &self,
+        rt: RealTypeCtx,
+        macros: impl FnOnce() -> std::collections::BTreeSet<String>,
+    ) -> Result<Vec<String>, String> {
+        let names: Vec<_> =
+            self.import_data_names.iter().filter(|(name, _)| crate::kuna_unitcalls::declarable(name)).collect();
+        let prelude = if names.is_empty() { Default::default() } else { macros() };
+        let mut declarations = std::collections::BTreeSet::new();
+        for (name, types) in names {
+            if prelude.contains(name.as_str()) {
+                return Err(format!(
+                    "data import `{name}` is also a macro of the recompile prelude, so its declaration \
+                     cannot be emitted and every use of it would expand as the macro; the engine does not \
+                     rename an import yet"
+                ));
+            }
+            let named = if types.loads.is_empty() { types.addresses.as_slice() } else { types.loads.as_slice() };
+            for ty in named {
+                declarations.insert(format!("{};", declaration_text(ty, name, rt.clone())));
+            }
+        }
+        Ok(declarations.into_iter().collect())
+    }
+
     /// The registers the last function printed names as variables.
     pub fn unit_registers(&self) -> &crate::kuna_unitregisters::Registers {
         &self.unit_registers
@@ -13320,7 +13461,7 @@ impl PrintC {
                 if let Some(address) = spacebase_unnamed_address(arch, fd, op, &ct, in1const, ptr_size) {
                     match ptrsub_value_access(fd, op, valueon && !arrayvalue) {
                         Some((value, write)) => {
-                            self.named_globals.record_access(fd, arch, &address, value, write, !write, &name)
+                            self.named_globals.record_access(fd, arch, &address, value, write, !write, &name);
                         }
                         None => self.named_globals.record(fd, arch, &address, &name),
                     }
@@ -14105,8 +14246,9 @@ impl PrintC {
 /// the import itself. Resolved like `ActionDeindirect` resolves a call through
 /// the same slot: `query_function` on the externref persist address. A pointer
 /// held in a named local resolves only while another statement still reads that
-/// local, so naming the import never leaves the local's assignment dead.
-fn import_slot_name(fd: &Funcdata, mut vn: VarnodeId) -> Option<String> {
+/// local, so naming the import never leaves the local's assignment dead. Also
+/// whether the loader marks the slot as a function import's.
+fn import_slot_name(fd: &Funcdata, arch: &Architecture, mut vn: VarnodeId) -> Option<(String, bool)> {
     let mut named = None;
     while let Some(v) = fd.vbank().get(vn).filter(|v| v.is_written()) {
         if named.is_none() && !v.is_implied() {
@@ -14125,7 +14267,11 @@ fn import_slot_name(fd: &Funcdata, mut vn: VarnodeId) -> Option<String> {
     if named.is_some_and(|local| local != vn && !read_beyond_loads(fd, local, 4)) {
         return None;
     }
-    fd.get_arch().query_function(v.get_addr()).map(|(name, _, _)| name)
+    let function = v
+        .get_addr()
+        .get_space()
+        .is_some_and(|space| arch.function_import_slots.contains(&(space.get_index(), v.get_addr().get_offset())));
+    fd.get_arch().query_function(v.get_addr()).map(|(name, _, _)| (name, function))
 }
 
 /// The import whose address `op` reads when `vn` is an import slot itself, not
@@ -14989,7 +15135,7 @@ fn high_name_has_whole_sibling(
 
 /// A global's high: a `&symbol` reference resolved through the global scope, or
 /// one with persistent storage.  Never declared in the body, never an owner.
-fn high_is_global(fd: &Funcdata, high: crate::context::HighVariableId) -> bool {
+pub(crate) fn high_is_global(fd: &Funcdata, high: crate::context::HighVariableId) -> bool {
     fd.high_bank().get(high).is_some_and(|h| {
         h.kuna_global()
             || (0..h.num_instances())
@@ -15304,6 +15450,20 @@ impl crate::kuna_pointerargs::PrintedPointers for PointerView<'_> {
             return None;
         }
         self.pc.pointer_decls.address(&name).map(|ty| (name, ty))
+    }
+
+    /// A local this function declares, at the type its declaration spells, or
+    /// a whole symbol at its own type; never a part of a symbol. The caller
+    /// keeps globals out of value sites.
+    fn value(&self, vn: crate::context::VarnodeId) -> Option<(String, std::rc::Rc<crate::dtype::Datatype>)> {
+        let v = self.fd.vbank().get(vn)?;
+        let high = v.get_high()?;
+        let (name, offset, symbol_type) = self.pc.emitted_high_symbol(self.fd, high)?;
+        let declared = self.pc.declared_local_index.get(&high).and_then(|&i| self.pc.declared_locals.get(i));
+        if let Some(local) = declared.filter(|local| local.name == name) {
+            return Some((name, local.ty.clone().unwrap_or_else(|| v.get_type().clone())));
+        }
+        (offset == 0).then(|| (name, symbol_type.unwrap_or_else(|| v.get_type().clone())))
     }
 }
 
