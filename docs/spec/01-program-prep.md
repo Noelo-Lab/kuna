@@ -11062,7 +11062,25 @@ accepted decoded spans paint only the rolled-back context (keeping deferred
 disassembly and backward switch slicing in the decoded mode), and unconditional
 direct calls whose targets are all marked no-return in `symboltab` do not queue
 fall-through (so literal pools or adjacent functions after `__stack_chk_fail`
-or `abort` are not decoded).
+or `abort` are not decoded in the caller's walk). A direct branch cannot change
+mode, so a mode the loader states beats the mode an edge carries: an edge,
+call or function start inside a `$a`/`$t` mapping-symbol run (unless the input
+states the ISA), an explicit-extent `TMode` paint (Cortex-M, `armfuncmode`) or
+a retained recovery span (`arch.arm_inventory_modes`) decodes in that span's
+mode, as the loader painted it before the walk. A seed starts in a stated
+span's mode, else the mode a call recorded there, else the mode its function
+symbol states (odd `STT_FUNC` Thumb, even A32, unless the input states the
+ISA), else, unless the input states the ISA, the mode a `blx` wrote at the
+nearest call target below it when no paint, mapping symbol or section edge lies
+between them (as far as that write reaches in the database), else the
+database's mode. A seed nothing states and no paint reaches is walked only once
+nothing else is left, so a call into it or a `blx` below it gives it a mode
+first. Once nothing else is left to walk, each stopped fall-through resumes past
+the words `Read` rows load (a Thumb call's halfword of padding first), in the
+mode it carried, unless that address is already decoded, before the `aif` gap
+walk guesses entries: code no call reaches, such as a static function only a
+pointer names or code a compiler kept after the call, is still indexed, and
+every called function already has its mode.
 
 A focus preceding its frame claims
 the reachable push as body code before it can become a boundary; an earlier

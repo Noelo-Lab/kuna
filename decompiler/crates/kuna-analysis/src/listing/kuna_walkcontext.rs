@@ -1,7 +1,7 @@
 //! ARM modes belong to queued control-flow edges and successful instruction spans.
 //! Decoder mode commits are evidence for successors, never global range writes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use kuna_base::{address::Address, space::AddrSpace};
@@ -16,8 +16,94 @@ pub(super) struct WalkContext<'a> {
     saved_writes: u32,
     original: Vec<(u64, u64, u32)>,
     calls: BTreeMap<u64, u32>,
+    /// The call targets a `blx` commit wrote a mode at.
+    written: BTreeMap<u64, u32>,
     inventory: BTreeMap<u64, u32>,
     carrying: bool,
+    known: KnownModes,
+    /// Whether a call target's mode reaches unstated seeds above it: not when
+    /// the input states the ISA, which then holds for code nothing else states.
+    reach: bool,
+}
+
+/// The decode modes the loader states: over `[start, end)` spans (mapping
+/// symbols, explicit-extent paints, retained recovery spans) and at function
+/// symbols, with every address where the database's painted mode changes and
+/// every section edge. A direct branch cannot change mode, so in a carrying
+/// walk a stated span beats the mode an edge carries into it.
+#[derive(Default)]
+pub(super) struct KnownModes {
+    spans: BTreeMap<u64, (u64, u32)>,
+    points: BTreeMap<u64, u32>,
+    changes: BTreeSet<u64>,
+    edges: BTreeSet<u64>,
+}
+
+impl KnownModes {
+    /// State `mode` over `[start, end)`, replacing what an earlier call stated there.
+    pub fn paint(&mut self, start: u64, end: u64, mode: u32) {
+        if start >= end {
+            return;
+        }
+        self.changes.extend([start, end]);
+        if let Some((&lo, &(hi, old))) = self.spans.range(..start).next_back() {
+            if hi > start {
+                self.spans.insert(lo, (start, old));
+                if hi > end {
+                    self.spans.insert(end, (hi, old));
+                }
+            }
+        }
+        let inside: Vec<u64> = self.spans.range(start..end).map(|(&lo, _)| lo).collect();
+        for lo in inside {
+            if let Some((hi, old)) = self.spans.remove(&lo) {
+                if hi > end {
+                    self.spans.insert(end, (hi, old));
+                }
+            }
+        }
+        self.spans.insert(start, (end, mode));
+    }
+
+    /// State `mode` for the function a symbol starts at `at`. The database
+    /// paints only an odd symbol (see `change`), so this bounds no reach.
+    pub fn point(&mut self, at: u64, mode: u32) {
+        self.points.insert(at, mode);
+    }
+
+    /// Record that the painted mode changes at `at`: a point paint.
+    pub fn change(&mut self, at: u64) {
+        self.changes.insert(at);
+    }
+
+    /// Record a section edge: no mode reaches across it.
+    pub fn edge(&mut self, at: u64) {
+        self.edges.insert(at);
+    }
+
+    /// Whether a change or edge lies in `(from, to]`.
+    fn crossed(&self, from: u64, to: u64) -> bool {
+        (from < to && self.changes.range(from + 1..=to).next().is_some())
+            || self.crossed_edge(from, to)
+    }
+
+    /// Whether a section edge lies in `(from, to]`.
+    fn crossed_edge(&self, from: u64, to: u64) -> bool {
+        from < to && self.edges.range(from + 1..=to).next().is_some()
+    }
+
+    /// Whether a paint reaches `at` from its section's start.
+    fn painted(&self, at: u64) -> bool {
+        self.changes.range(..=at).next_back().is_some_and(|&change| !self.crossed_edge(change, at))
+    }
+
+    pub fn at(&self, at: u64) -> Option<u32> {
+        self.spans
+            .range(..=at)
+            .next_back()
+            .filter(|(_, &(end, _))| at < end)
+            .map(|(_, &(_, mode))| mode)
+    }
 }
 
 impl<'a> WalkContext<'a> {
@@ -71,8 +157,11 @@ impl<'a> WalkContext<'a> {
             saved_writes,
             original,
             calls: BTreeMap::new(),
+            written: BTreeMap::new(),
             inventory: BTreeMap::new(),
             carrying: false,
+            known: KnownModes::default(),
+            reach: false,
         })
     }
 
@@ -81,8 +170,12 @@ impl<'a> WalkContext<'a> {
     /// Automatic SLEIGH `TMode` writes are masked while recorded commits remain
     /// readable through `last_context_commits()`, so a `blx` to a lower callee
     /// cannot overwrite the mode of the rest of the caller or of independent
-    /// seeds above it.
-    pub fn carrying(translate: &'a dyn Translate, arch: &Architecture) -> Option<Self> {
+    /// seeds above it. A mode in `known` beats the mode an edge carries there.
+    pub fn carrying(
+        translate: &'a dyn Translate,
+        arch: &Architecture,
+        known: KnownModes,
+    ) -> Option<Self> {
         let var = arch
             .with_context_db_mut(|db| db.get_variable(b"TMode"))
             .ok()?;
@@ -99,8 +192,11 @@ impl<'a> WalkContext<'a> {
             saved_writes,
             original: Vec::new(),
             calls: BTreeMap::new(),
+            written: BTreeMap::new(),
             inventory: BTreeMap::new(),
             carrying: true,
+            known,
+            reach: !arch.input_arm_isa_override,
         })
     }
 
@@ -124,10 +220,43 @@ impl<'a> WalkContext<'a> {
         })
     }
 
-    /// The mode a carrying walk starts a function at `at` in: the mode a call
-    /// committed there, else the database's.
+    pub fn is_carrying(&self) -> bool {
+        self.carrying
+    }
+
+    /// The mode stated for a function at `at`: a stated span, else the mode a
+    /// call there recorded, else a function symbol's.
+    pub fn stated(&self, at: u64) -> Option<u32> {
+        self.known
+            .at(at)
+            .or_else(|| self.calls.get(&at).copied())
+            .or_else(|| self.known.points.get(&at).copied())
+    }
+
+    /// The mode a `blx` wrote at the nearest call target below `at`, when no
+    /// painted change lies between them and the input does not state the ISA:
+    /// in the database that mode reaches up to the next change, so code
+    /// nothing states decodes in it.
+    fn reached(&self, at: u64) -> Option<u32> {
+        if !self.reach {
+            return None;
+        }
+        let (&target, &mode) = self.written.range(..=at).next_back()?;
+        (!self.known.crossed(target, at)).then_some(mode)
+    }
+
+    /// Whether a carrying walk waits to start a seed at `at` until nothing else
+    /// is left: nothing states its mode and no paint reaches it, so a call into
+    /// it or a `blx` below it can still give it one.
+    pub fn defers(&self, at: u64) -> bool {
+        self.carrying && self.reach && self.stated(at).is_none() && !self.known.painted(at)
+    }
+
+    /// The mode a carrying walk starts a function at `at` in: the stated mode
+    /// there, else the mode a `blx` below reaches it with, else the
+    /// database's.
     pub fn start(&self, arch: &Architecture, space: &Rc<AddrSpace>, at: u64) -> u32 {
-        if let Some(&mode) = self.calls.get(&at) {
+        if let Some(mode) = self.stated(at).or_else(|| self.reached(at)) {
             return mode;
         }
         let (mask, value) = self.translate.set_context_read_override(self.word, 0, 0);
@@ -141,12 +270,12 @@ impl<'a> WalkContext<'a> {
         (((word & !mask) | (value & mask)) & self.bits) >> self.shift
     }
 
-    /// The mode a carrying walk takes from an edge carrying `mode` to `at`: a
-    /// call's mode there wins, so code a call reached in the other mode is not
-    /// read in the mode of code that runs into it.
+    /// The mode a carrying walk takes from an edge carrying `mode` to `at`: the
+    /// stated mode there, else a call's mode there, so code a call reached in
+    /// the other mode is not read in the mode of code that runs into it.
     pub fn carried(&self, at: u64, mode: Option<u32>) -> Option<u32> {
         if self.carrying {
-            self.calls.get(&at).copied().or(mode)
+            self.known.at(at).or_else(|| self.calls.get(&at).copied()).or(mode)
         } else {
             mode
         }
@@ -207,6 +336,14 @@ impl<'a> WalkContext<'a> {
         mode: Option<u32>,
         commits: &[ContextCommitRecord],
     ) -> Option<u32> {
+        if let Some(known) = self.known.at(at) {
+            return Some(known);
+        }
+        self.commit(at, commits).or(mode)
+    }
+
+    /// The mode a decode's context commit writes at `at` (a `blx` target).
+    fn commit(&self, at: u64, commits: &[ContextCommitRecord]) -> Option<u32> {
         commits
             .iter()
             .rev()
@@ -216,7 +353,14 @@ impl<'a> WalkContext<'a> {
                     && c.mask & self.bits == self.bits
             })
             .map(|c| (c.value & self.bits) >> self.shift)
-            .or(mode)
+    }
+
+    /// Record the `mode` a call to `at` takes when a context commit wrote it
+    /// there: the database would carry it up to the next change.
+    pub fn wrote(&mut self, at: u64, mode: Option<u32>, commits: &[ContextCommitRecord]) {
+        if let Some(mode) = mode.filter(|_| self.carrying && self.commit(at, commits).is_some()) {
+            self.written.entry(at).or_insert(mode);
+        }
     }
 
     pub fn called(&mut self, at: u64, mode: Option<u32>) {
@@ -227,6 +371,7 @@ impl<'a> WalkContext<'a> {
 
     pub fn reset(&mut self) {
         self.calls.clear();
+        self.written.clear();
     }
 }
 
@@ -317,5 +462,39 @@ impl Drop for InstructionMode<'_> {
     fn drop(&mut self) {
         self.translate
             .set_context_read_override(self.word, self.saved_read.0, self.saved_read.1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KnownModes;
+
+    #[test]
+    fn a_later_span_replaces_the_part_it_covers() {
+        let mut known = KnownModes::default();
+        known.paint(0x100, 0x200, 1);
+        known.paint(0x140, 0x180, 0);
+        assert_eq!(known.at(0x13e), Some(1));
+        assert_eq!(known.at(0x140), Some(0));
+        assert_eq!(known.at(0x17e), Some(0));
+        assert_eq!(known.at(0x180), Some(1));
+        assert_eq!(known.at(0x200), None);
+    }
+
+    #[test]
+    fn a_paint_reaches_up_to_the_next_section_edge() {
+        let mut known = KnownModes::default();
+        for edge in [0x100, 0x200, 0x300] {
+            known.edge(edge);
+        }
+        known.change(0x120);
+        known.point(0x160, 0);
+        assert!(!known.painted(0x110));
+        assert!(known.painted(0x120) && known.painted(0x1fe));
+        assert!(!known.painted(0x210));
+        assert!(known.crossed(0x110, 0x120));
+        assert!(!known.crossed(0x120, 0x1fe), "a function symbol is no paint");
+        assert!(known.crossed(0x1fe, 0x200));
+        assert!(!known.crossed(0x120, 0x120));
     }
 }
