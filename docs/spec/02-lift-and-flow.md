@@ -1407,7 +1407,12 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   callee-first run plans before its destination (GNU ld puts `.plt.sec`
   ahead of `.text`) waits for the destination as a caller that copied it in
   does, and is decompiled again once the destination is filed, so the redo
-  has the destination's statement. `kuna_gottailcall.rs (note_unproven)` warns,
+  has the destination's statement. The `structsynth` sweep that ends a callee-first run
+  (`kuna-cli/src/decompile_all/callee_first.rs (converge_callee_first)`)
+  forgets every statement that names a superseded structure, so it redoes a
+  bound stub after every other function, once the destination has stated
+  again, and keeps the stub's first decompile when its budget leaves the
+  destination out. `kuna_gottailcall.rs (note_unproven)` warns,
   `gottailcall: arguments of this tail call are unknown`, at a call that
   nothing accounts for. A destination with a declared prototype (an
   `--assert prototype`, a library signature, DWARF or a demangled name) is

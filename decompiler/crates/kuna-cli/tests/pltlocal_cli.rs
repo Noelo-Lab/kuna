@@ -113,6 +113,18 @@ fn a_bound_stub_that_drops_its_exports_return_says_its_arguments_are_unknown() {
     );
 }
 
+/// `big` supersedes the structure `get_ab` minted, so the `structsynth` sweep forgets
+/// `get_ab`'s statement and decompiles both again. The stub, ahead of `get_ab` in `.plt.sec`,
+/// is redone after it and still returns what it forwards.
+#[test]
+fn a_bound_stub_the_struct_sweep_redoes_keeps_its_exports_return() {
+    let out = decompile_all("pltstub_sweep_x86_64.so", &[]);
+    assert!(function(&out, "big", "0x600").contains("long big(struct_"), "{out}");
+    let stub = function(&out, "get_ab", "0x4f0");
+    assert_eq!(declared_name(&stub), "get_ab_plt", "{stub}");
+    assert!(stub.contains("\n  return get_ab(a0); // tail-call\n"), "{stub}");
+}
+
 /// `kuna decompile` prints one function through `decomp_dbg`, and the stub takes its own name
 /// there too.
 #[test]
