@@ -150,36 +150,6 @@ fn a_gap_walk_start_inside_a_sized_symbol_is_walked_as_its_code() {
     }
 }
 
-/// On i386, where no reachable bodies decide owners, the calls past
-/// `xstrtoimax`'s unread switch at `0x4614` are its own.
-#[test]
-fn calls_past_an_unread_switch_belong_to_the_sized_symbol() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../kuna-analysis/tests/fixtures/i386_pie_nl");
-    let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
-        .args(["xrefs", path.to_str().unwrap(), "--to", "__divdi3", "--kind", "call", "--json"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let rows: Vec<_> = doc["xrefs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| (row["from_address"].as_u64().unwrap(), row["from_function"]["name"].clone()))
-        .collect();
-    let owner = Value::from("xstrtoimax");
-    assert_eq!(
-        rows,
-        [(0x4762, owner.clone()), (0x47b7, owner.clone()), (0x4c92, owner.clone()), (0x4ce9, owner)],
-        "{doc}"
-    );
-}
-
 /// The rows `kuna xrefs FIXTURE ARGS... --json` answers, as (from, function name).
 fn interior_rows(fixture: &str, args: &[&str]) -> Vec<(u64, Value)> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../kuna-analysis/tests/fixtures").join(fixture);
@@ -199,30 +169,34 @@ fn interior_rows(fixture: &str, args: &[&str]) -> Vec<(u64, Value)> {
         .collect()
 }
 
-/// With no mapping symbols, `dispatch`'s case is still walked as its code, but
-/// the words after the case's literal are not: the case loads the second one,
-/// so the gap-walk start at the first, which falls into it, was data.
+/// GCC's Thumb-2 table of offsets, addressed with `adr`: `dispatch`'s case past
+/// it is walked as `dispatch`'s code, and the table's words, which decode as the
+/// same case calling `decoy`, stay data under their `$d`. With the mapping
+/// symbols stripped, as `strip -x` does, nothing says which bytes are code, so
+/// the gap-walk starts inside `dispatch` are not walked at all.
 #[test]
-fn an_interior_walk_without_mapping_symbols_stops_at_a_loaded_word() {
+fn an_interior_walk_needs_a_mapping_symbol_to_say_its_start_is_code() {
+    let dispatch = Value::from("dispatch");
     for patterns in ["on", "off"] {
-        let rows = |args: &[&str]| {
+        let rows = |fixture: &str, args: &[&str]| {
             let args = [args, &["--option", "funcstart_patterns", patterns]].concat();
-            interior_rows("interior_literal_arm_le32", &args)
+            interior_rows(fixture, &args)
         };
-        let dispatch = Value::from("dispatch");
-        assert_eq!(rows(&["--to", "0x102b8"]), [(0x10290, dispatch.clone())], "{patterns}");
-        assert_eq!(rows(&["--to", "sink"]), [(0x10298, dispatch)], "{patterns}");
-        assert_eq!(rows(&["--to", "decoy"]), [], "{patterns}");
+        assert_eq!(rows("interior_adrtable_thumb", &["--to", "sink"]), [(0x101cc, dispatch.clone())], "{patterns}");
+        for fixture in ["interior_adrtable_thumb", "interior_adrtable_thumb_nomap"] {
+            assert_eq!(rows(fixture, &["--to", "decoy"]), [], "{patterns} {fixture}");
+        }
+        assert_eq!(rows("interior_adrtable_thumb_nomap", &["--to", "sink"]), [], "{patterns}");
     }
 }
 
-/// `disp`'s cases are walked as its code, but not the bytes past the table it
-/// reads at an index: with no code decoded after the table, they are its.
+/// An i386 image has no mapping symbols: no gap-walk start inside `disp` is
+/// walked, neither its cases nor the bytes past its table that decode as a case
+/// calling `decoy`.
 #[test]
-fn an_interior_start_past_an_inline_table_is_not_walked() {
+fn an_image_without_mapping_symbols_keeps_interior_starts_unwalked() {
     let disp = Value::from("disp");
     let rows = interior_rows("interior_table_i386", &["--to", "sink", "--kind", "call"]);
-    let from_disp: Vec<_> = rows.into_iter().filter(|(_, name)| *name == disp).collect();
-    assert_eq!(from_disp, [(0x804809b, disp.clone()), (0x80480bb, disp)]);
+    assert!(rows.iter().all(|(_, name)| *name != disp), "{rows:?}");
     assert_eq!(interior_rows("interior_table_i386", &["--to", "decoy"]), []);
 }

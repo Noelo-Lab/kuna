@@ -10718,24 +10718,24 @@ seed, that case would be a function of its own, the owner's flow would stop at i
 and every reference past it would belong to the case: `--from zxc_vm_process` on
 busybox 1.38 built for ARMv7 by GCC 14 would answer 16 of the function's 145
 references, cut by an accept 2,984 bytes into its 6,744. Dropped, the case would not
-be decoded at all. So the walk decodes it as the innermost such symbol's own code
-(`listing/xrefs.rs (Interior)`), with no function root and nothing at or past the
-symbol's end, in the mode of the symbol's last ARM mapping symbol at or below the
-start, else the symbol's own. A start under `$d` is data and is not walked. A word
-that an instruction loads from a constant address in executable memory is a literal
-(`listing/xrefs.rs (code_reads)`), and an interior walk neither starts nor decodes
-on one. A walk that reaches one, except past a call that may not return, was
-decoding data: when the walk ends, everything it decoded is withdrawn
-(`listing/xrefs.rs (withdraw_interior_data)`). With no mapping symbol to decide, a
-start past the base of a table the function reads at an index is in the table and
-is not walked, unless the walk decoded code between that base and the start. An
-interior walk's instructions belong to the symbol unless an entry's reachable body
-claims them. On
-busybox 1.36.1 built the same way at `-Os`, this keeps 1,577 references (103 of them
-to strings) that dropping the case lost, each at an instruction objdump lists. With
-the mapping symbols stripped it keeps the same 1,577. Without these guards, it would
-also add 194 references from literal pools decoded as code. ChibiOS and Keil
-CMSIS-DAP firmware with stripped mapping symbols gain no references. The
+be decoded at all. Where a mapping symbol says the case is code, the walk decodes
+it as the innermost such symbol's own code (`listing/xrefs.rs (Interior)`), with no
+function root and nothing at or past the symbol's end. The mapping symbol that
+covers the start (`listing/xrefs.rs (code_markers)`) is the last one at or below it
+in its section. It must be `$a`, `$t` or AArch64's `$x`, and the walk decodes in
+that mode. The walk decodes nothing under `$d` (`listing/xrefs.rs (under_data)`).
+A walk that reaches `$d` other than past a call, which may not return, was decoding
+data. When it ends, everything it decoded is withdrawn
+(`listing/xrefs.rs (withdraw_interior_data)`). Every other start is still dropped.
+That covers every x86 image, and an ARM image after `strip -x`. There, nothing but
+the toolchain knows which bytes are data. A table of offsets read through an `adr`
+base, or a literal pool, decodes as calls that look like any other code. An interior
+walk's instructions belong to the symbol unless an entry's reachable body claims
+them. On busybox 1.36.1 built the same way at `-Os`, this keeps 1,577 references
+(103 of them to strings) that dropping the case lost, each at an instruction objdump
+lists. Built `-mthumb`, it keeps 863. After `strip -x` on that build, walking anyway
+would add 374 references, 8 of them calls decoded from less_main's `adr` table.
+Static glibc gains 994 references on AArch64 and none on i386. The
 call graph a whole-program driver decompiles callees first by still drops the start
 (`listing/xrefs.rs (build_call_order_in)`): its edges into the case would reorder 15
 of that busybox's 3,468 functions, with mixed results. That recall

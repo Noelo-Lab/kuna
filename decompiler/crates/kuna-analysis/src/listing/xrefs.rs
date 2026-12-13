@@ -1159,11 +1159,9 @@ fn descend(
     // Gap-walk starts strictly inside a sized function symbol, walked as that
     // symbol's own code ([`Interior`]).
     let mut interior_roots: HashMap<u64, Interior> = HashMap::new();
-    let markers = std::cell::OnceCell::new();
-    // What the walk reads from its own code, which an interior walk must not
-    // decode (`State::literals`), and the bases of the tables it reads there.
-    let reads_code = interior_walks && gapwalk;
-    let mut tables: BTreeSet<u64> = BTreeSet::new();
+    // The image's ARM and AArch64 mapping symbols, which alone say where an
+    // interior walk may decode ([`code_markers`]), read once.
+    let mut markers: Option<Vec<(u64, u8)>> = None;
 
     loop {
         let mut interior: Option<Interior> = None;
@@ -1354,39 +1352,35 @@ fn descend(
                         crate::entry::drop_inside_sized_bodies(file, &mut found);
                     } else if let Some(file) = view.object() {
                         let owners = crate::entry::sized_owners(file, &found);
-                        let sorted = std::cell::OnceCell::new();
-                        found.retain(|&start| {
-                            let Some(&(owner, end)) = owners.get(&start) else { return true };
-                            if !st.funcs.contains(&owner) || covers(&st.literals, start, 1) {
-                                return false;
-                            }
-                            // A mapping symbol inside the owner, at or below the
-                            // start, says how its bytes decode; `$d` makes them data.
-                            let marks = markers.get_or_init(|| if arm { mapping_markers(file) } else { Vec::new() });
-                            let below = marks.partition_point(|&(at, _)| at <= start);
-                            let mode = match below.checked_sub(1).map(|i| marks[i]).filter(|&(at, _)| at >= owner) {
-                                Some((_, b'd')) => return false,
-                                Some((_, kind)) => Some(u32::from(kind == b't')),
-                                None => {
-                                    // With none to decide, a start past the base of a
-                                    // table the walk reads at an index, short of any
-                                    // code decoded from that base on, is in the table.
-                                    if let Some(&base) = tables.range(owner..=start).next_back() {
-                                        let decoded: &Vec<u64> = sorted.get_or_init(|| {
-                                            let mut decoded: Vec<u64> = st.decoded.iter().copied().collect();
-                                            decoded.sort_unstable();
-                                            decoded
-                                        });
-                                        if decoded.get(decoded.partition_point(|&at| at < base)).is_none_or(|&at| at >= start) {
-                                            return false;
-                                        }
-                                    }
-                                    walk_context.as_ref().and_then(|context| context.entry(owner))
+                        let marks: &[(u64, u8)] = if owners.is_empty() { &[] } else { markers.get_or_insert_with(|| code_markers(file)) };
+                        if marks.is_empty() {
+                            // No mapping symbol says which bytes are code: keep the drop.
+                            found.retain(|start| !owners.contains_key(start));
+                        } else {
+                            let sections: Vec<(u64, u64)> =
+                                file.sections().map(|s| (s.address(), s.address().saturating_add(s.size()))).collect();
+                            found.retain(|&start| {
+                                let Some(&(owner, end)) = owners.get(&start) else { return true };
+                                if !st.funcs.contains(&owner) {
+                                    return false;
                                 }
-                            };
-                            interior_roots.insert(start, Interior { owner, end, mode });
-                            true
-                        });
+                                // Only the mapping symbol that covers the start (the
+                                // last at or below it in its section) says its bytes
+                                // are code, and how they decode.
+                                let Some(&(section, _)) = sections.iter().find(|&&(lo, hi)| lo <= start && start < hi) else {
+                                    return false;
+                                };
+                                let below = marks.partition_point(|&(at, _)| at <= start);
+                                let mode = match below.checked_sub(1).map(|i| marks[i]).filter(|&(at, _)| at >= section) {
+                                    Some((_, b'a')) => Some(0),
+                                    Some((_, b't')) => Some(1),
+                                    Some((_, b'x')) => None,
+                                    _ => return false,
+                                };
+                                interior_roots.insert(start, Interior { owner, end, mode });
+                                true
+                            });
+                        }
                     }
                     pending_focus.extend(found.into_iter().rev());
                     continue;
@@ -1550,14 +1544,6 @@ fn descend(
             }
             insn_queue.pop_front()
         }) {
-            // A word the walk reads as a literal is data. An interior walk stops
-            // there; reaching one other than past a call, it was decoding data.
-            if interior.is_some() && covers(&st.literals, vma, 1) {
-                if !after_call.contains(&vma) {
-                    st.bad_roots.insert(entry);
-                }
-                continue;
-            }
             if st.decoded.contains(&vma) {
                 continue; // already decoded (the VisitStat dedup)
             }
@@ -1594,7 +1580,9 @@ fn descend(
             let Some(len) = cached.or_else(|| decode(translate, vma, &code_space, &mut cap)) else {
                 continue; // undecodable (or zero-length): stop this path
             };
-            if interior.is_some() && covers(&st.literals, vma, u64::from(len)) {
+            // Bytes under `$d` are data. An interior walk stops there; reaching
+            // them other than past a call, it was decoding data.
+            if interior.is_some() && under_data(markers.as_deref().unwrap_or_default(), vma, u64::from(len)) {
                 if !after_call.contains(&vma) {
                     st.bad_roots.insert(entry);
                 }
@@ -1609,11 +1597,7 @@ fn descend(
             }
             st.decoded.insert(vma);
             if interior.is_some() {
-                let after_call = after_call.contains(&vma);
-                st.interior.insert(vma, InteriorInsn { owner: function, root: entry, len: u64::from(len), after_call });
-            }
-            if reads_code {
-                code_reads(cap.ops(), data_space.as_ref(), &exec_set, &mut st.literals, &mut tables);
+                st.interior.insert(vma, InteriorInsn { owner: function, root: entry });
             }
             if gapwalk || prologues {
                 partition.push((vma, len));
@@ -2317,74 +2301,34 @@ struct Interior {
     mode: Option<u32>,
 }
 
-/// An instruction an [`Interior`] walk from `root` decoded, `len` bytes long, and
-/// whether the walk reached it only past a call (one that may not return).
+/// An instruction an [`Interior`] walk from `root` decoded.
 #[derive(Clone, Copy)]
 struct InteriorInsn {
     owner: u64,
     root: u64,
-    len: u64,
-    after_call: bool,
 }
 
-/// Does `[vma, vma + len)` overlap a word in `literals` (start to end)?
-fn covers(literals: &BTreeMap<u64, u64>, vma: u64, len: u64) -> bool {
-    let end = vma.saturating_add(len.max(1));
-    literals.range(vma.saturating_sub(64)..end).any(|(_, &stop)| stop > vma)
+/// The ARM (`$a`, `$t`, `$d`) and AArch64 (`$x`, `$d`) mapping symbols, sorted.
+fn code_markers(file: &object::File) -> Vec<(u64, u8)> {
+    let mut out: Vec<(u64, u8)> = file
+        .symbols()
+        .filter_map(|sym| {
+            let kind = match sym.name_bytes().ok()? {
+                [b'$', kind @ (b'a' | b't' | b'd' | b'x')] | [b'$', kind @ (b'a' | b't' | b'd' | b'x'), b'.', ..] => *kind,
+                _ => return None,
+            };
+            Some((sym.address(), kind))
+        })
+        .collect();
+    out.sort_unstable();
+    out
 }
 
-/// What `ops` read from executable memory: each word read at a constant address
-/// (a PC-relative literal) joins `literals`, and each constant base that a read
-/// address adds an index to (an inline table) joins `tables`.
-fn code_reads(
-    ops: &[FullOp],
-    data_space: Option<&Rc<AddrSpace>>,
-    exec: &[(u64, u64)],
-    literals: &mut BTreeMap<u64, u64>,
-    tables: &mut BTreeSet<u64>,
-) {
-    let constant = |vn: &VarnodeData| vn.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_CONSTANT);
-    let mut note = |at: u64, size: u32| {
-        if in_range(exec, at) {
-            let end = at.saturating_add(u64::from(size.max(1)));
-            literals.entry(at).and_modify(|stop| *stop = (*stop).max(end)).or_insert(end);
-        }
-    };
-    for (n, op) in ops.iter().enumerate() {
-        for (slot, vn) in op.ins.iter().enumerate() {
-            let target = slot == 0 && matches!(
-                op.opcode,
-                OpCode::CPUI_LOAD | OpCode::CPUI_STORE | OpCode::CPUI_CALLOTHER
-                    | OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH | OpCode::CPUI_CALL
-            );
-            if !target && matches!((&vn.space, data_space), (Some(s), Some(d)) if Rc::ptr_eq(s, d)) {
-                note(vn.offset, vn.size);
-            }
-        }
-        if op.opcode != OpCode::CPUI_LOAD {
-            continue;
-        }
-        let (Some(address), Some(out)) = (op.ins.get(1), op.out.as_ref()) else { continue };
-        if constant(address) {
-            note(address.offset, out.size);
-            continue;
-        }
-        let Some(def) = ops[..n].iter().rev().find(|d| d.out.as_ref() == Some(address)) else { continue };
-        match def.opcode {
-            OpCode::CPUI_COPY if def.ins.first().is_some_and(constant) => note(def.ins[0].offset, out.size),
-            OpCode::CPUI_INT_ADD if def.ins.iter().all(constant) => {
-                note(def.ins.iter().fold(0u64, |sum, vn| sum.wrapping_add(vn.offset)), out.size);
-            }
-            OpCode::CPUI_INT_ADD => {
-                if let [base] = def.ins.iter().filter(|vn| constant(vn)).collect::<Vec<_>>()[..] {
-                    if in_range(exec, base.offset) {
-                        tables.insert(base.offset);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
+/// Does `[vma, vma + len)` reach bytes a `$d` mapping symbol in `markers` marks?
+fn under_data(markers: &[(u64, u8)], vma: u64, len: u64) -> bool {
+    let below = markers.partition_point(|&(at, _)| at <= vma);
+    below.checked_sub(1).is_some_and(|i| markers[i].1 == b'd')
+        || markers[below..].iter().take_while(|&&(at, _)| at < vma.saturating_add(len)).any(|&(_, kind)| kind == b'd')
 }
 
 /// The accumulating state of [`build`].
@@ -2422,10 +2366,7 @@ struct State {
     unread: Vec<Unread>,
     /// Each instruction an [`Interior`] walk decoded.
     interior: HashMap<u64, InteriorInsn>,
-    /// The words of executable memory an instruction reads at a constant
-    /// address, start to end: data, which an interior walk does not decode.
-    literals: BTreeMap<u64, u64>,
-    /// The interior walks that reached such a word other than past a call.
+    /// The interior walks that reached bytes under `$d` other than past a call.
     bad_roots: HashSet<u64>,
 }
 
@@ -2482,7 +2423,6 @@ impl State {
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
-            literals: BTreeMap::new(),
             bad_roots: HashSet::new(),
         }
     }
@@ -2554,15 +2494,12 @@ impl State {
         }
     }
 
-    /// Withdraw what an interior walk decoded on a word the whole walk read as a
-    /// literal, and all of an interior walk that reached one other than past a
-    /// call: that walk was decoding data.
+    /// Withdraw everything an interior walk that reached bytes under `$d` other
+    /// than past a call decoded: that walk was decoding data.
     fn withdraw_interior_data(&mut self) {
-        let literal = |at: u64, insn: &InteriorInsn| covers(&self.literals, at, insn.len);
-        let mut bad = std::mem::take(&mut self.bad_roots);
-        bad.extend(self.interior.iter().filter(|&(&at, insn)| !insn.after_call && literal(at, insn)).map(|(_, insn)| insn.root));
+        let bad = std::mem::take(&mut self.bad_roots);
         let removed: HashSet<u64> = self.interior.iter()
-            .filter(|&(&at, insn)| bad.contains(&insn.root) || literal(at, insn))
+            .filter(|&(_, insn)| bad.contains(&insn.root))
             .map(|(&at, _)| at)
             .collect();
         if !removed.is_empty() {
@@ -3636,7 +3573,6 @@ mod tests {
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
-            literals: BTreeMap::new(),
             bad_roots: HashSet::new(),
         };
         for e in edges {
@@ -3701,7 +3637,6 @@ mod tests {
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
-            literals: BTreeMap::new(),
             bad_roots: HashSet::new(),
         };
         st.file(0x1188, 0x4008, XrefKind::Read, "");
@@ -3744,7 +3679,6 @@ mod tests {
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
-            literals: BTreeMap::new(),
             bad_roots: HashSet::new(),
         };
         let index = st.finish(BTreeMap::new(), true);
@@ -3849,27 +3783,29 @@ mod tests {
         assert_eq!(index.refs_from_function(0x1000).len(), 2);
     }
 
-    /// The walk reads the word at 0x1110 as a literal. The interior walk from
-    /// 0x1108 fell into it and is withdrawn whole; the one from 0x1100 reached it
-    /// only past a call and loses that instruction alone; 0x1120's is kept.
+    /// The interior walk from 0x1108 reached bytes under `$d` other than past a
+    /// call, so all it decoded is withdrawn; the walk from 0x1100 is kept.
     #[test]
-    fn an_interior_walk_into_a_literal_is_withdrawn() {
+    fn an_interior_walk_into_data_is_withdrawn() {
         let mut st = State::new(&BTreeSet::from([0x1000]), false);
-        let insn = |at: u64, root: u64, after_call: bool, st: &mut State| {
+        for (at, root) in [(0x1100, 0x1100), (0x1104, 0x1100), (0x1108, 0x1108), (0x110c, 0x1108)] {
             st.decoded.insert(at);
-            st.interior.insert(at, InteriorInsn { owner: 0x1000, root, len: 4, after_call });
+            st.interior.insert(at, InteriorInsn { owner: 0x1000, root });
             st.file(at, 0x2000 + at, XrefKind::Data, "");
-        };
-        insn(0x1100, 0x1100, false, &mut st);
-        insn(0x1110, 0x1100, true, &mut st);
-        insn(0x1108, 0x1108, false, &mut st);
-        insn(0x110c, 0x1108, false, &mut st);
-        insn(0x1112, 0x1108, false, &mut st);
-        insn(0x1120, 0x1120, false, &mut st);
-        st.literals.insert(0x1110, 0x1114);
+        }
+        st.bad_roots.insert(0x1108);
         let index = st.finish(BTreeMap::new(), false);
         let from: Vec<u64> = index.refs_from_function(0x1000).iter().map(|r| r.from).collect();
-        assert_eq!(from, [0x1100, 0x1120]);
-        assert!(!index.decoded.contains(&0x110c) && index.decoded.contains(&0x1100));
+        assert_eq!(from, [0x1100, 0x1104]);
+        assert!(!index.decoded.contains(&0x110c) && index.decoded.contains(&0x1104));
+    }
+
+    /// `$d` covers `[0x1008, 0x1010)`: an instruction at or into it reaches data.
+    #[test]
+    fn data_is_what_a_d_mapping_symbol_covers() {
+        let markers = [(0x1000, b'a'), (0x1008, b'd'), (0x1010, b't')];
+        assert!(!under_data(&markers, 0x1000, 4) && !under_data(&markers, 0x1010, 2));
+        assert!(under_data(&markers, 0x1006, 4) && under_data(&markers, 0x100c, 2));
+        assert!(!under_data(&markers, 0xff0, 4), "below every marker");
     }
 }
