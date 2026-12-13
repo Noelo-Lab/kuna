@@ -2264,13 +2264,38 @@ mod tests {
             entry: ("ram".into(), a.byte_address),
             parameters: vec![None, Some(kuna_decomp::kuna_pointerargs::Parameter {
                 storage: (("register".into(), 0x38), 8), spelling: "unsigned char *".into(),
+                kind: kuna_decomp::kuna_pointerargs::Kind::BytePointer,
             })],
             calls: vec![kuna_decomp::kuna_pointerargs::Call {
                 callee: ("ram".into(), 0x1000), index: 1,
                 storage: (("register".into(), 0x38), 8), actual: "unsigned long *".into(),
                 position: kuna_decomp::kuna_pointerargs::Position { line: 3, column: 7 },
                 expression: "&v1".into(),
-            }],
+                site: kuna_decomp::kuna_pointerargs::Site::AddressOf,
+            }]
+            .into_iter()
+            .chain({
+                use kuna_decomp::kuna_pointerargs::{Kind, Site};
+                // One site of every other shape, so a decoder that reads one as
+                // another (an integer value as a pointer one) fails the frame check.
+                [
+                    ("v2", Site::Value(Kind::Integer)),
+                    ("v3", Site::Value(Kind::Pointer)),
+                    ("v4", Site::Value(Kind::BytePointer)),
+                    ("&v5", Site::ByteAddressOf),
+                    ("&v6", Site::AddressNoCasts),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (expression, site))| kuna_decomp::kuna_pointerargs::Call {
+                    callee: ("ram".into(), 0x1000), index: 1,
+                    storage: (("register".into(), 0x38), 8), actual: String::new(),
+                    position: kuna_decomp::kuna_pointerargs::Position { line: 4 + i, column: 7 },
+                    expression: expression.into(),
+                    site,
+                })
+            })
+            .collect(),
         });
         let warning = |address, text: &str, line| {
             kuna_decomp::kuna_functionwarnings::Warning { address, text: text.into(), line }
@@ -2445,6 +2470,7 @@ mod tests {
             parameters: vec![Some(kuna_decomp::kuna_pointerargs::Parameter {
                 storage: (("register".into(), 0x38), 8),
                 spelling: "unsigned char *".into(),
+                kind: kuna_decomp::kuna_pointerargs::Kind::BytePointer,
             })],
             calls: Vec::new(),
         };

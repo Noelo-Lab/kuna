@@ -176,6 +176,15 @@ fn intra_instruction_branch_and_indirect_jump() {
     assert!(rel.targets.is_empty() && rel.falls_through);
     let ind = step(&[(OpCode::CPUI_BRANCHIND, None, vec![f.r(0)])], &f.regs, State::at_entry());
     assert!(!ind.falls_through && ind.unknown);
+    assert_eq!(ind.tail, None);
+}
+
+#[test]
+fn a_jump_through_a_slot_names_the_slot() {
+    let f = fx();
+    let thunk = step(&[(OpCode::CPUI_BRANCHIND, None, vec![vn(&f.ram, 0x402028, 4)])], &f.regs, State::at_entry());
+    assert!(!thunk.falls_through && thunk.unknown);
+    assert_eq!(thunk.tail, Some(0x402028));
 }
 
 #[test]

@@ -684,6 +684,7 @@ fn put_pointerargs(out: &mut Vec<u8>, record: Option<&kuna_decomp::kuna_pointera
                 out.push(1);
                 put_storage(out, &parameter.storage);
                 put_str(out, &parameter.spelling);
+                out.push(kind_byte(parameter.kind));
             }
         }
     }
@@ -696,6 +697,31 @@ fn put_pointerargs(out: &mut Vec<u8>, record: Option<&kuna_decomp::kuna_pointera
         put_u64(out, call.position.line as u64);
         put_u64(out, call.position.column as u64);
         put_str(out, &call.expression);
+        out.push(match call.site {
+            kuna_decomp::kuna_pointerargs::Site::AddressOf => 0,
+            kuna_decomp::kuna_pointerargs::Site::Value(kind) => 1 + kind_byte(kind),
+            kuna_decomp::kuna_pointerargs::Site::ByteAddressOf => 0x80,
+            kuna_decomp::kuna_pointerargs::Site::AddressNoCasts => 0x81,
+        });
+    }
+}
+
+fn kind_byte(kind: kuna_decomp::kuna_pointerargs::Kind) -> u8 {
+    use kuna_decomp::kuna_pointerargs::Kind;
+    match kind {
+        Kind::BytePointer => 0,
+        Kind::Pointer => 1,
+        Kind::Integer => 2,
+    }
+}
+
+fn byte_kind(byte: u8) -> Option<kuna_decomp::kuna_pointerargs::Kind> {
+    use kuna_decomp::kuna_pointerargs::Kind;
+    match byte {
+        0 => Some(Kind::BytePointer),
+        1 => Some(Kind::Pointer),
+        2 => Some(Kind::Integer),
+        _ => None,
     }
 }
 
@@ -735,7 +761,7 @@ fn read_storage(r: &mut Reader<'_>) -> Option<kuna_decomp::kuna_pointerargs::Sto
 }
 
 fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_pointerargs::Record>> {
-    use kuna_decomp::kuna_pointerargs::{Call, Parameter, Position, Record};
+    use kuna_decomp::kuna_pointerargs::{Call, Parameter, Position, Record, Site};
     match r.u8()? { 0 => return Some(None), 1 => {}, _ => return None }
     let entry = read_entry(r)?;
     let n = r.u32()? as usize;
@@ -743,7 +769,11 @@ fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_point
     for _ in 0..n {
         parameters.push(match r.u8()? {
             0 => None,
-            1 => Some(Parameter { storage: read_storage(r)?, spelling: r.string()? }),
+            1 => Some(Parameter {
+                storage: read_storage(r)?,
+                spelling: r.string()?,
+                kind: byte_kind(r.u8()?)?,
+            }),
             _ => return None,
         });
     }
@@ -755,6 +785,12 @@ fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_point
             storage: read_storage(r)?, actual: r.string()?,
             position: Position { line: r.u64()?.try_into().ok()?, column: r.u64()?.try_into().ok()? },
             expression: r.string()?,
+            site: match r.u8()? {
+                0 => Site::AddressOf,
+                0x80 => Site::ByteAddressOf,
+                0x81 => Site::AddressNoCasts,
+                byte => Site::Value(byte_kind(byte.checked_sub(1)?)?),
+            },
         });
     }
     Some(Some(Record { entry, parameters, calls }))
