@@ -2481,7 +2481,8 @@ mod tests {
         // and kuna-calleereadarg-calleepad-thumb / gcc's alignment pad in a callee's entry is no register save
         // and kuna-thumb-function-names / a re-homed Thumb function symbol keeps its demangled name
         // and kuna-varargsave-a64 / an AArch64 va_start folds its register save area only where every store and read is proven
-        assert_eq!(count, 1112, "corpus file count drifted");
+        // and kuna-importslot / an import's address slot is never decoded as code
+        assert_eq!(count, 1113, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
