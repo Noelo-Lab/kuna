@@ -1009,6 +1009,10 @@ impl HeapSequence {
         let copy_op = data.new_op(4, insert_addr);
         data.op_set_opcode_code(copy_op, OpCode::CPUI_CALLOTHER);
         data.obank_mut().get_mut(copy_op)?.clear_flag(pcodeop_flags::call);
+        // It stands for the STOREs it replaces when a LOAD's printing point is chosen.
+        data.obank_mut()
+            .get_mut(copy_op)?
+            .set_additional_flag(crate::op::pcodeop_addlflags::kuna_storecopy);
         let id_con = data.new_constant(4, built_in_id);
         data.op_set_input(copy_op, id_con, 0).ok();
         data.op_set_input(copy_op, dest_ptr, 1).ok();

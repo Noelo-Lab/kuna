@@ -249,6 +249,11 @@ pub mod pcodeop_addlflags {
     /// (`lea` to `rax`, `mov x0,#0xffffffff`), as decoded, or copies such a
     /// COPY's constant. Set and read by [`crate::p4_calls::kuna_wordreturn`].
     pub const kuna_widecopy: uint4 = 0x20000000;
+    /// (kuna `heaprodatastring`) This builtin copy CALLOTHER replaced STOREs,
+    /// so `ActionMarkImplied` keeps a LOAD that may read its destination ahead
+    /// of it, as it would for those STOREs. Set by `HeapSequence::transform_rodata`
+    /// for [`crate::p5_types::kuna_heaprodatastring`].
+    pub const kuna_storecopy: uint4 = 0x40000000;
 }
 
 // ---------------------------------------------------------------------------

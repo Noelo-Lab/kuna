@@ -1,8 +1,9 @@
 //! Tests for the byte provenance behind heap read-only string recovery (kuna
 //! `heaprodatastring`): value bytes land in the store space's address order,
-//! a pointer held in memory is not mistaken for its pointee, and sign
-//! extension pads with the sign.  The end-to-end recovery is proven by
-//! `tests/stages/kuna-heaprodatastring.xml` and `kuna-heaprodatastring-be.xml`.
+//! a pointer held in memory is not mistaken for its pointee, a value through an
+//! INDIRECT is unknown, and sign extension pads with the sign.  The end-to-end
+//! recovery is proven by `tests/stages/kuna-heaprodatastring.xml`,
+//! `kuna-heaprodatastring-be.xml` and `kuna-heaprodatastring-escape.xml`.
 
 use super::*;
 
@@ -139,4 +140,17 @@ fn sign_extension_pads_with_the_sign() {
     fd.vbank_mut().get_mut(src).unwrap().set_flags_pub(varnode_flags::readonly);
     let v = mk_op(&mut fd, OpCode::CPUI_INT_SEXT, &[src], 2);
     assert_eq!(flatten(&fd, v, PROV_DEPTH, &sp).unwrap(), vec![Prov::Img(0x2000), Prov::Unknown]);
+}
+
+/// A value an INDIRECT passes through may have been changed by its IOP (a
+/// call the local's address went to), so its bytes before the IOP prove
+/// nothing.
+#[test]
+fn indirect_value_is_unknown() {
+    let mut fd = build_fd(false);
+    let sp = image_space(&fd);
+    let before = fd.new_constant(8, 0x0068_6766_6564_6362);
+    let iop = fd.new_constant(8, 0);
+    let v = mk_op(&mut fd, OpCode::CPUI_INDIRECT, &[before, iop], 8);
+    assert_eq!(flatten(&fd, v, PROV_DEPTH, &sp).unwrap(), vec![Prov::Unknown; 8]);
 }

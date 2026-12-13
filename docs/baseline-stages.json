@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7077,
-    7077
+    7084,
+    7084
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -5318,6 +5318,13 @@
     "data:heaprodatastring BE #3: an immediate after an 8-byte load reads in address order",
     "data:heaprodatastring BE #4: no tail is spelled backwards",
     "data:heaprodatastring BE #5: off keeps the immediate store",
+    "data:heaprodatastring escape #1: a byte from a local whose address went to a call is not folded",
+    "data:heaprodatastring escape #2: a read-only initializer a call may have overwritten is not folded",
+    "data:heaprodatastring escape #3: the escaped locals are still copied after the calls",
+    "data:heaprodatastring escape #4: the copies without escapes still fold",
+    "data:heaprodatastring escape #5: no read is printed inside the call after the copy",
+    "data:heaprodatastring escape #6: both reads are made just ahead of the copy",
+    "data:heaprodatastring escape #7: a plain copy still folds",
     "data:hiddenretarg #10: a callee whose svc reads the caller's x8 keeps the syscall number",
     "data:hiddenretarg #11: a callee that reads x8 keeps a null-page constant there",
     "data:hiddenretarg #12: a frame address dropped at one call keeps its place as a later call's result buffer",

@@ -2481,7 +2481,8 @@ mod tests {
         // and kuna-varargsave-a64 / an AArch64 va_start folds its register save area only where every store and read is proven
         // and kuna-heaprodatastring / heap-destination wide/overlapping rodata STORE copies collapse
         // and kuna-heaprodatastring-be / a big-endian immediate tail of a heap rodata copy reads in address order
-        assert_eq!(count, 1112, "corpus file count drifted");
+        // and kuna-heaprodatastring-escape / no byte a call may change, and a read before the copy stays before it
+        assert_eq!(count, 1113, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

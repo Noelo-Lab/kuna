@@ -328,10 +328,9 @@ fn flatten(data: &Funcdata, vn: VarnodeId, depth: u32, sp: &ImageSpace) -> Optio
             }
             Some(b)
         }
-        OpCode::CPUI_INDIRECT => {
-            // in0 is the underlying memory/value varnode; in1 is the IOP.
-            flatten(data, *ins.first()?, depth - 1, sp)
-        }
+        // An INDIRECT's IOP (a call, or a STORE through a pointer) may have
+        // changed the location, so its value before the IOP proves nothing; a
+        // read-only source is already caught above.
         OpCode::CPUI_PIECE => {
             // in0 = high part, in1 = low part; least significant first = low ++ high.
             let hi = flatten(data, ins[0], depth - 1, sp)?;

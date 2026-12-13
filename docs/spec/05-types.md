@@ -4337,8 +4337,11 @@ the concatenation. For each same-block STORE anchored to the same heap pointer
 destination byte interval and flattens the value tree into one provenance tag
 per byte, least significant first: a free read-only varnode or a
 constant-address `LOAD` in the STORE's own space gives `Img(image_offset)`, an
-immediate gives `Const(byte)`, and `PIECE`/`SUBPIECE`/`CAST`/`COPY`/`INDIRECT`
-are decomposed with the Ghidra operand order. The space's byte order then
+immediate gives `Const(byte)`, and `PIECE`/`SUBPIECE`/`CAST`/`COPY` are
+decomposed with the Ghidra operand order. An `INDIRECT` gives unknown bytes: its
+IOP (a call the local's address reached, or a STORE through a pointer) may
+have changed the location, so the value before it proves nothing
+(`tests/stages/kuna-heaprodatastring-escape.xml`). The space's byte order then
 lays those bytes out by address, so on a big-endian target an immediate
 `0x71727374` stored as a word is `"qrst"`
 (`tests/stages/kuna-heaprodatastring-be.xml`). A `LOAD` through a pointer held
@@ -4367,7 +4370,12 @@ driver assembles block-ordered `WriteNode`s and the proven byte array and calls
 `builtin_strncpy(dest, "…", n)` CALLOTHER (the destination pointer is
 `base_pointer + base_offset` typed `char *`, the source is
 `Funcdata::get_internal_string`) and runs the shared indirect-pair
-deduplication plus `remove_store_ops` teardown. Because the rebuilt destination
+deduplication plus `remove_store_ops` teardown. The CALLOTHER carries the
+`kuna_storecopy` addlflag, and `ActionMarkImplied`'s cover check
+(`decompiler/crates/kuna-decomp/src/p6_variables/coreaction_cleanup.rs (check_implied_cover)`) treats it like the STOREs it
+replaced: a LOAD whose value is live across it and whose pointer may alias its
+destination range stays an explicit statement ahead of it, so a read made
+before the copy is never printed after it. Because the rebuilt destination
 is a single `PTRADD(base, const)`, address evaluation must be **strict**: every
 add/index operand has to be a compile-time constant (depth exhaustion counts as
 non-strict). A destination carrying a runtime length/register index (for
