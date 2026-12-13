@@ -11936,20 +11936,20 @@ tail-calling a complex-double `cboth`, recovered as a 16-byte join, returns
 float holds a float, and a call that writes more of the register than its
 callee returns says nothing (`kuna_voidret.rs (wider_than_return)`): `q0`, read
 whole after a call that returns a `double` in `d0`, is the caller keeping the
-register. So does a result whose only readers are PIECEs that put it back
-into a wider register around it (`kuna_voidret.rs (pieced_into_register)`):
-the 8-byte `XMM0_Qa` result the output guard rebuilds inside a `zmm0` the
-caller keeps whole (chapter 03 *calloverlap*), as ucrtbase `sinf` keeps the
-`double` of its argument-reduction helper `sub_18002b140` before reading it
-back with `movsd %xmm0,%xmm2`. Filed, the helper was withdrawn to `void`
-although its body computes and returns the `double`.
-Nor does a read that `calloverlap`'s output guard connects for an x86-64
-ELF import whose PLT stub `decompile-all` already gave a return
-(`Funcdata::kuna_import_float_read`, chapter 03): the stub's float is what its
-callers read in `xmm0`, so SQLite's `ieee754func_to_blob`, which byte-swaps
-the bits of `sqlite3_value_double`'s result, does not turn the stub `void` for
-every other caller. Each of these filed a function whose redo printed the same float
-again. On AArch64 glibc libm, 19 such redos, one of them the 1-second
+register. Nor does a read that `calloverlap`'s output guard connects for a
+callee that already returns a value in that slot
+(`Funcdata::kuna_known_float_read`, chapter 03). For an x86-64 ELF import whose
+PLT stub `decompile-all` already gave a return, the stub's float is what its
+callers read in `xmm0`, so SQLite's `ieee754func_to_blob`, which byte-swaps the
+bits of `sqlite3_value_double`'s result, does not turn the stub `void` for
+every other caller. For a callee stated or recovered to return a float there,
+the float came before the read: lua 5.3's `str_pack`, which stores
+`luaL_checknumber`'s `double` into a union and copies its bytes out, does not
+turn `luaL_checknumber` `void` and its callers into
+`(double)luaL_checknumber(L,1)`, and ucrtbase `sinf`, which keeps the `double` of its
+argument-reduction helper `sub_18002b140` in a `zmm0` it keeps whole, does not
+withdraw the helper's `double` either. Each of these filed a function whose
+redo printed the same float again. On AArch64 glibc libm, 19 such redos, one of them the 1-second
 `__kernel_standard`, made `decompile-all` 10 to 17% slower once doubles stopped
 returning `q0` (`kuna_zerofillreturn.rs`).
 
