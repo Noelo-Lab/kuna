@@ -2479,7 +2479,8 @@ mod tests {
         // and kuna-armtail / a nested block's last constant guard wraps the statements after it (option armtail)
         // and kuna-calleereadarg-zeroing / a zeroing idiom in the entry block is no vector-register count
         // and kuna-calleereadarg-calleepad-thumb / gcc's alignment pad in a callee's entry is no register save
-        assert_eq!(count, 1110, "corpus file count drifted");
+        // and kuna-thumb-function-names / a re-homed Thumb function symbol keeps its demangled name
+        assert_eq!(count, 1111, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
