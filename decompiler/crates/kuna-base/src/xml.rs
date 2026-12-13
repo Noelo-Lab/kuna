@@ -2486,7 +2486,8 @@ mod tests {
         // and kuna-heaprodatastring / heap-destination wide/overlapping rodata STORE copies collapse
         // and kuna-heaprodatastring-be / a big-endian immediate tail of a heap rodata copy reads in address order
         // and kuna-heaprodatastring-escape / no byte a call may change, and a read before the copy stays before it
-        assert_eq!(count, 1117, "corpus file count drifted");
+        // and kuna-revisitcalls / a revisit keeps a call's narrower creations, joined after the call
+        assert_eq!(count, 1118, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
