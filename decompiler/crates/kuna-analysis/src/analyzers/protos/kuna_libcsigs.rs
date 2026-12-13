@@ -674,6 +674,11 @@ pub(super) const LIBC_EXT: &[(&str, Sig)] = &[
     ("strcpy_s", Sig { ret: Ty::Int, params: &[Ty::CharPtr, Ty::Size, Ty::CharPtr], vararg: -1 }),
     ("strncat_s", Sig { ret: Ty::Int, params: &[Ty::CharPtr, Ty::Size, Ty::CharPtr, Ty::Size], vararg: -1 }),
     ("strncpy_s", Sig { ret: Ty::Int, params: &[Ty::CharPtr, Ty::Size, Ty::CharPtr, Ty::Size], vararg: -1 }),
+    // ---- the MSVC C++ runtime (vcruntime) ----
+    // `void __cdecl __std_exception_copy(__std_exception_data const *_From,
+    // __std_exception_data *_To)` (`vcruntime_exception.h`), which every
+    // `std::exception` copy calls. A C-runtime row, since it is `__cdecl`.
+    ("__std_exception_copy", Sig { ret: Ty::Void, params: &[Ty::VoidPtr, Ty::VoidPtr], vararg: -1 }),
 ];
 
 /// The bounds-checked rows of [`LIBC_EXT`], which a program often defines for
