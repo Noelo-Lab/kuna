@@ -2479,7 +2479,8 @@ mod tests {
         // and kuna-armtail / a nested block's last constant guard wraps the statements after it (option armtail)
         // and kuna-thumb-function-names / a re-homed Thumb function symbol keeps its demangled name
         // and kuna-voidtailloop / a loop exit to a void function's end prints as break (voidtailreturn break)
-        assert_eq!(count, 1110, "corpus file count drifted");
+        // and kuna-looplead / the test opening a void function's last while( true ) prints as its condition (loopexitcond)
+        assert_eq!(count, 1111, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

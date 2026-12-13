@@ -1,0 +1,53 @@
+<decompilertest>
+<!-- P9 emission, option loopexitcond (default tail) with voidtailreturn break.
+     gcc 11 -O2, x86-64; functions of
+     decompiler/crates/kuna-analysis/tests/fixtures/looplead.c:
+
+       void drain(void)
+       { while (pending || stops) { int saved[4]; mask(0, saved); int sig = pending;
+                                    if (stops) stops -= 1; handle(sig); mask(2, saved);
+                                    if (!sig) continue; lift(sig); } }
+       void drain_count(void)
+       { the same loop; handled = -handled; }
+
+     drain's loop test leads to the return, which the structurer pulls into
+     the loop, so the loop has no exit and prints as while( true ) opening with
+     if ((!pending) && (!stops)) break; (a return; voidtailreturn prints as
+     break).  Leaving the loop is returning, so by default the test prints as
+     the loop condition, by De Morgan.  drain_count's test leaves the loop for
+     the store and already prints as the condition.  Pass 2 (option
+     loopexitcond off) prints drain's while( true ) again.  pending prints as
+     dat_4024 and stops as dat_4020. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x11e0" readonly="true">f30f1efa013d322e00008305232e000001c366662e0f1f8400000000000f1f00f30f1efa8b05162e0000013d082e000085c07e148b05062e000083e8018905fd2d0000c30f1f4000c705f22d000000000000c366662e0f1f8400000000006690f30f1efa893ec3660f1f840000000000f30f1efa4883ec2864488b042528000000488944241831c04889e20f1f4400008b05ae2d000085c0750a8b05a02d000085c074604889d631ffe8b2ffffff448b058f2d00008b05852d000085c0740f8b057b2d000083e8018905722d00004489c74889d6e827ffffffbf02000000e87dffffff4585c074a84489c7e830ffffff8b054e2d000085c075aa8b05402d000085c075a0488b44241864482b04252800000075054883c428c3e862fdffff6690f30f1efa4883ec2864488b042528000000488944241831c04889e20f1f4400008b05fe2c000085c0750a8b05f02c000085c074604889d631ffe802ffffff448b05df2c00008b05d52c000085c0740f8b05cb2c000083e8018905c22c00004489c74889d6e877feffffbf02000000e8cdfeffff4585c074a84489c7e880feffff8b059e2c000085c075aa8b05902c000085c075a0f71d822c0000488b44241864482b04252800000075054883c428c3e8acfcffff</bytechunk>
+<symbol space="ram" offset="0x1060" name="__stack_chk_fail"/>
+<symbol space="ram" offset="0x11e0" name="handle"/>
+<symbol space="ram" offset="0x1200" name="lift"/>
+<symbol space="ram" offset="0x1240" name="mask"/>
+<symbol space="ram" offset="0x1250" name="drain"/>
+<symbol space="ram" offset="0x1300" name="drain_count"/>
+</binaryimage>
+<script>
+<com>parse line extern void __stack_chk_fail(void);</com>
+<com>parse line extern void handle(int sig);</com>
+<com>parse line extern void lift(int sig);</com>
+<com>parse line extern void mask(int how, int *set);</com>
+<com>parse line extern void drain(void);</com>
+<com>parse line extern void drain_count(void);</com>
+<com>lo fu drain</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu drain_count</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option loopexitcond off</com>
+<com>lo fu drain</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="LOOPLEAD #1: by default drain's loop and drain_count's print the source's condition" min="2" max="2">^  while \(\(dat_4024 \|\| \(dat_4020\)\)\) \{$</stringmatch>
+<stringmatch name="LOOPLEAD #2: with loopexitcond off drain's loop opens with the test (its break on the next line)" min="1" max="1">^    if \(\(!dat_4024\) &amp;&amp; \(!dat_4020\)\)$</stringmatch>
+<stringmatch name="LOOPLEAD #3: only pass 2 prints an outer while( true )" min="1" max="1">^  while\( true \) \{$</stringmatch>
+<stringmatch name="LOOPLEAD #4: every pass printed its function, so #1-#3 cannot pass vacuously" min="3" max="3">^void (drain|drain_count)\(</stringmatch>
+</decompilertest>

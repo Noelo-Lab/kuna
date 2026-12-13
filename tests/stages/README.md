@@ -40,6 +40,14 @@ in the middle of the body or at the top, prints that exit as `break;` where the
 source wrote it; under `option voidtailreturn on` both print `return;`. A loop
 followed by a store keeps its `return;` under both values.
 
+`kuna-looplead.xml` checks option `loopexitcond` (default `tail`) with
+`voidtailreturn break` on gcc -O2 x86-64: the last loop of a void function
+whose test leads straight to the return prints as `while( true )` opening with
+`if ((!a) && (!b)) break;`, and by default prints the source's
+`while (a || b)` instead. The same loop followed by a store already prints its
+condition; under `option loopexitcond off` the first loop prints `while( true )`
+again.
+
 `kuna-typemerge.xml` checks option `typemerge` (default `evident`) on x86-64: a
 gcc -O2 function with two counting loops and a sum, all `int`, and a gcc -O0
 function that keeps two call results in one frame slot. Under
