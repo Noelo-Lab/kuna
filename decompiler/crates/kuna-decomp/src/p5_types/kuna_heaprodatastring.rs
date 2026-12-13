@@ -25,6 +25,7 @@ use crate::constseq::{recover_heap_rodata, ArraySequence, WriteNode};
 use crate::context::{BlockId, OpId, VarnodeId};
 use crate::dtype::TypeFactory;
 use crate::funcdata::Funcdata;
+use crate::varnode::varnode_flags;
 
 const MAX_LEN: usize = ArraySequence::MAXIMUM_SEQUENCE_LENGTH as usize;
 /// Max expression-tree depth for provenance recursion.
@@ -187,21 +188,16 @@ fn eval_addr(data: &Funcdata, vn: VarnodeId, depth: u32) -> AddrEval {
     }
 }
 
-/// Resolve an address expression to an absolute processor-image offset.
-/// Unlike [`eval_addr`], a terminal processor-space memory varnode contributes
-/// its own concrete offset (a heap/register anchor does not resolve).
+/// Resolve an address expression built from constants to an absolute offset.
+/// An unwritten varnode does not resolve: a memory varnode used as an address
+/// holds the pointer, so its own location is not the pointee.
 fn resolve_addr_abs(data: &Funcdata, vn: VarnodeId, depth: u32) -> Option<u64> {
     let v = data.vbank().get(vn)?;
     if v.is_constant() {
         return Some(v.get_offset());
     }
-    let in_proc = v
-        .get_addr()
-        .get_space()
-        .map(|s| s.get_type() == spacetype::IPTR_PROCESSOR)
-        .unwrap_or(false);
     if !v.is_written() {
-        return if in_proc { Some(v.get_offset()) } else { None };
+        return None;
     }
     if depth == 0 {
         return None;
@@ -237,8 +233,9 @@ fn resolve_addr_abs(data: &Funcdata, vn: VarnodeId, depth: u32) -> Option<u64> {
 }
 
 // ---------------------------------------------------------------------------
-// Value provenance: flatten a stored value into one tag per byte, in little
-// endian memory order (low address first).
+// Value provenance: flatten a stored value into one tag per byte, least
+// significant byte first.  A STORE lays these out in memory order with
+// [`mem_order`].
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,14 +248,36 @@ enum Prov {
     Unknown,
 }
 
-fn is_processor_ro_vn(data: &Funcdata, vn: VarnodeId) -> bool {
+/// The space the run is stored to: image bytes count only when read from it,
+/// and its byte order maps value significance to addresses.
+struct ImageSpace {
+    index: int4,
+    big_endian: bool,
+}
+
+impl ImageSpace {
+    /// Image byte of significance `k` in a `size`-byte value read at `base`.
+    fn img(&self, base: u64, size: usize, k: usize) -> Prov {
+        Prov::Img(base + if self.big_endian { (size - 1 - k) as u64 } else { k as u64 })
+    }
+}
+
+/// A STORE's value bytes (least significant first) in address order.
+fn mem_order(mut prov: Vec<Prov>, sp: &ImageSpace) -> Vec<Prov> {
+    if sp.big_endian {
+        prov.reverse();
+    }
+    prov
+}
+
+fn is_processor_ro_vn(data: &Funcdata, vn: VarnodeId, sp: &ImageSpace) -> bool {
     let Some(v) = data.vbank().get(vn) else { return false };
     if !v.is_read_only() {
         return false;
     }
     v.get_addr()
         .get_space()
-        .map(|s| s.get_type() == spacetype::IPTR_PROCESSOR)
+        .map(|s| s.get_type() == spacetype::IPTR_PROCESSOR && s.get_index() == sp.index)
         .unwrap_or(false)
 }
 
@@ -271,7 +290,7 @@ fn const_bytes(data: &Funcdata, vn: VarnodeId, size: usize) -> Option<Vec<Prov>>
     Some((0..size).map(|k| Prov::Const(((val >> (8 * k)) & 0xff) as u8)).collect())
 }
 
-fn flatten(data: &Funcdata, vn: VarnodeId, depth: u32) -> Option<Vec<Prov>> {
+fn flatten(data: &Funcdata, vn: VarnodeId, depth: u32, sp: &ImageSpace) -> Option<Vec<Prov>> {
     let v = data.vbank().get(vn)?;
     let size = v.get_size() as usize;
     if size == 0 || size > 64 {
@@ -283,9 +302,9 @@ fn flatten(data: &Funcdata, vn: VarnodeId, depth: u32) -> Option<Vec<Prov>> {
     // A processor-space read-only varnode names the concrete image source even
     // when an INDIRECT heritage chain defines it (that chain can be dozens of
     // wrappers sharing one address); stop here instead of chasing it.
-    if is_processor_ro_vn(data, vn) {
+    if is_processor_ro_vn(data, vn, sp) {
         let base = v.get_offset();
-        return Some((0..size).map(|k| Prov::Img(base + k as u64)).collect());
+        return Some((0..size).map(|k| sp.img(base, size, k)).collect());
     }
     if !v.is_written() {
         return Some(vec![Prov::Unknown; size]);
@@ -301,7 +320,7 @@ fn flatten(data: &Funcdata, vn: VarnodeId, depth: u32) -> Option<Vec<Prov>> {
     match code {
         OpCode::CPUI_COPY | OpCode::CPUI_CAST => {
             let i0 = *ins.first()?;
-            let mut b = flatten(data, i0, depth - 1)?;
+            let mut b = flatten(data, i0, depth - 1, sp)?;
             if b.len() >= size {
                 b.truncate(size);
             } else {
@@ -311,12 +330,12 @@ fn flatten(data: &Funcdata, vn: VarnodeId, depth: u32) -> Option<Vec<Prov>> {
         }
         OpCode::CPUI_INDIRECT => {
             // in0 is the underlying memory/value varnode; in1 is the IOP.
-            flatten(data, *ins.first()?, depth - 1)
+            flatten(data, *ins.first()?, depth - 1, sp)
         }
         OpCode::CPUI_PIECE => {
-            // in0 = high part, in1 = low part; memory order = low ++ high.
-            let hi = flatten(data, ins[0], depth - 1)?;
-            let lo = flatten(data, ins[1], depth - 1)?;
+            // in0 = high part, in1 = low part; least significant first = low ++ high.
+            let hi = flatten(data, ins[0], depth - 1, sp)?;
+            let lo = flatten(data, ins[1], depth - 1, sp)?;
             let mut out = lo;
             out.extend(hi);
             if out.len() != size {
@@ -325,7 +344,7 @@ fn flatten(data: &Funcdata, vn: VarnodeId, depth: u32) -> Option<Vec<Prov>> {
             Some(out)
         }
         OpCode::CPUI_SUBPIECE => {
-            let base = flatten(data, ins[0], depth - 1)?;
+            let base = flatten(data, ins[0], depth - 1, sp)?;
             let byte_off = const_vn(data, ins[1]).unwrap_or(0) as usize;
             if byte_off + size > base.len() {
                 return None;
@@ -333,22 +352,24 @@ fn flatten(data: &Funcdata, vn: VarnodeId, depth: u32) -> Option<Vec<Prov>> {
             Some(base[byte_off..byte_off + size].to_vec())
         }
         OpCode::CPUI_LOAD => {
-            let addr_vn = op.get_in(1).or_else(|| op.get_in(0))?;
-            if let Some(addr) = resolve_addr_abs(data, addr_vn, 32) {
-                return Some((0..size).map(|k| Prov::Img(addr + k as u64)).collect());
+            let same_space = op.get_in(0).and_then(|i| const_vn(data, i)) == Some(sp.index as u64);
+            let addr = op.get_in(1).and_then(|a| resolve_addr_abs(data, a, 32));
+            match addr {
+                Some(addr) if same_space => Some((0..size).map(|k| sp.img(addr, size, k)).collect()),
+                _ => Some(vec![Prov::Unknown; size]),
             }
-            Some(vec![Prov::Unknown; size])
         }
         OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT => {
             let i0 = *ins.first()?;
-            let mut b = flatten(data, i0, depth - 1)?;
+            let mut b = flatten(data, i0, depth - 1, sp)?;
             if b.len() >= size {
                 b.truncate(size);
             } else {
-                let pad = if code == OpCode::CPUI_INT_SEXT {
-                    *b.last().unwrap_or(&Prov::Const(0))
-                } else {
-                    Prov::Const(0)
+                // Sign extension repeats the top bit, which only a known byte gives.
+                let pad = match (code, b.last()) {
+                    (OpCode::CPUI_INT_SEXT, Some(Prov::Const(c))) => Prov::Const(if c & 0x80 != 0 { 0xff } else { 0 }),
+                    (OpCode::CPUI_INT_SEXT, _) => Prov::Unknown,
+                    _ => Prov::Const(0),
                 };
                 b.resize(size, pad);
             }
@@ -382,7 +403,22 @@ fn attempt_recover(
     let block = root_op.get_parent().ok_or("no-block")?;
     let op_addr = root_op.get_addr().clone();
     let root_val = root_op.get_in(2).ok_or("no-value")?;
-    let root_bytes = flatten(data, root_val, PROV_DEPTH).ok_or("flatten-root")?;
+    let root_space_in = root_op.get_in(0).ok_or("no-space")?;
+    let root_addr_in = root_op.get_in(1).ok_or("no-addr")?;
+
+    // The STORE's destination address space (input 0 is the space id).
+    let space_idx = const_vn(data, root_space_in).ok_or("no-space")?;
+    let store_space = data
+        .get_arch()
+        .manage()
+        .get_space(space_idx as int4)
+        .cloned()
+        .ok_or("no-space-obj")?;
+    if store_space.get_type() != spacetype::IPTR_PROCESSOR {
+        return Err("not-processor-space");
+    }
+    let sp = ImageSpace { index: store_space.get_index(), big_endian: store_space.is_big_endian() };
+    let root_bytes = mem_order(flatten(data, root_val, PROV_DEPTH, &sp).ok_or("flatten-root")?, &sp);
 
     let (first_k, first_img) = root_bytes
         .iter()
@@ -393,7 +429,6 @@ fn attempt_recover(
         })
         .ok_or("no-image-source")?;
 
-    let root_addr_in = root_op.get_in(1).ok_or("no-addr")?;
     let root_eval = eval_addr(data, root_addr_in, 8);
     if !root_eval.strict {
         return Err("runtime-indexed-root-address");
@@ -401,18 +436,6 @@ fn attempt_recover(
     let base = root_eval.base.ok_or("no-heap-base")?;
     let root_off = root_eval.off;
     let first_dst = root_off + first_k as i128;
-
-    // The STORE's destination address space (input 0 is the space id).
-    let space_idx = root_op.get_in(0).and_then(|i| const_vn(data, i)).ok_or("no-space")?;
-    let store_space = data
-        .get_arch()
-        .manage()
-        .get_space(space_idx as int4)
-        .cloned()
-        .ok_or("no-space-obj")?;
-    if store_space.get_type() != spacetype::IPTR_PROCESSOR {
-        return Err("not-processor-space");
-    }
 
     // A covering char-array symbol is the preferred anchor.  It is optional: a
     // split literal whose image prefix is not NUL-terminated (the tail is fused
@@ -464,6 +487,10 @@ fn attempt_recover(
         if o.code() != OpCode::CPUI_STORE {
             continue;
         }
+        // A STORE to another space cannot touch the run.
+        if o.get_in(0).and_then(|i| const_vn(data, i)) != Some(space_idx) {
+            continue;
+        }
         let Some(addr_in) = o.get_in(1) else { continue };
         let e = eval_addr(data, addr_in, 8);
         if e.base != Some(base) {
@@ -476,7 +503,9 @@ fn attempt_recover(
         }
         let Some(val_in) = o.get_in(2) else { continue };
         let width = data.vbank().get(val_in).map(|v| v.get_size() as usize).unwrap_or(0);
-        let prov = flatten(data, val_in, PROV_DEPTH).unwrap_or_else(|| vec![Prov::Unknown; width]);
+        let prov = flatten(data, val_in, PROV_DEPTH, &sp)
+            .map(|p| mem_order(p, &sp))
+            .unwrap_or_else(|| vec![Prov::Unknown; width]);
         let order = o.get_seq_num().get_order();
         facts.push(StoreFact { op, order, dst_off: e.off, width, prov });
     }
@@ -541,6 +570,7 @@ fn attempt_recover(
 
     // Walk the contiguous run to its NUL; mixed image/immediate bytes allowed.
     let mut out_bytes: Vec<u8> = Vec::new();
+    let mut img_end: u64 = str_off;
     let mut pos = dst_start;
     let run_end: i128 = loop {
         if out_bytes.len() > MAX_LEN {
@@ -558,6 +588,7 @@ fn attempt_recover(
                     if a != str_off + j {
                         return Err("lockstep-mismatch");
                     }
+                    img_end = img_end.max(a + 1);
                     let addr = Address::new(Rc::clone(&store_space), a);
                     let mut one = [0u8; 1];
                     data.get_arch()
@@ -591,6 +622,15 @@ fn attempt_recover(
     // feature targets block-copied strings of at least two characters.
     if out_bytes.len() < 3 {
         return Err("run-too-short");
+    }
+    // Every image byte of the literal must be read-only: a writable array's
+    // initial bytes are not what the copy reads at run time.
+    let img_len = (img_end - str_off) as int4;
+    if img_len > 0 {
+        let img_addr = Address::new(Rc::clone(&store_space), str_off);
+        if data.get_arch().query_global_properties(&img_addr, img_len, &op_addr) & varnode_flags::readonly == 0 {
+            return Err("image-source-not-read-only");
+        }
     }
 
     // Select the STOREs to tear down: every overlapping store must lie wholly
@@ -671,3 +711,7 @@ pub fn parse_heap_rodata_string_form(p1: &str) -> KunaResult<(HeapRodataStringFo
     let prop = if val { "on" } else { "off" };
     Ok((form, format!("Heap read-only string recovery turned {prop}")))
 }
+
+#[cfg(test)]
+#[path = "kuna_heaprodatastring/tests.rs"]
+mod tests;

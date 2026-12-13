@@ -4335,10 +4335,14 @@ the concatenation. For each same-block STORE anchored to the same heap pointer
 (the allocation `CALL` result reached through the PTRSUB/PTRADD/INT_ADD forest;
 `PTRSUB(base, off)` is pointer-to-subobject, i.e. `base + off`), it evaluates the
 destination byte interval and flattens the value tree into one provenance tag
-per byte in little-endian order: a free read-only processor varnode or a
-constant-address `LOAD` gives `Img(image_offset)`, an immediate gives
-`Const(byte)`, and `PIECE`/`SUBPIECE`/`CAST`/`COPY`/`INDIRECT` are decomposed
-with the Ghidra operand order. Overlapping stores are merged per destination
+per byte, least significant first: a free read-only varnode or a
+constant-address `LOAD` in the STORE's own space gives `Img(image_offset)`, an
+immediate gives `Const(byte)`, and `PIECE`/`SUBPIECE`/`CAST`/`COPY`/`INDIRECT`
+are decomposed with the Ghidra operand order. The space's byte order then
+lays those bytes out by address, so on a big-endian target an immediate
+`0x71727374` stored as a word is `"qrst"`
+(`tests/stages/kuna-heaprodatastring-be.xml`). A `LOAD` through a pointer held
+in memory reads an unknown pointee, never the bytes of the pointer's own slot. Overlapping stores are merged per destination
 byte and must agree on the *value* — an image byte and an immediate carrying the
 same byte agree, which is what lets an unaligned tail fused into a `MOV`/wide
 constant store be claimed. The run is then walked contiguously from its first
@@ -4351,8 +4355,10 @@ immediate, so string analysis planted no container) the rule falls back to the
 constant `addr - dstpos` shared by all image pairs and the lowest image
 address as byte zero. Every selected STORE must lie wholly inside the span (a
 wider write crossing the boundary declines), at least two STOREs are required,
-and adjacent members must pass `ArraySequence::interfere_between`. Any guard
-miss declines silently and leaves the IR byte-identical to `off`.
+and adjacent members must pass `ArraySequence::interfere_between`. Every image
+byte of the literal must be read-only (`query_global_properties`), since a
+writable array's initial bytes are not what the copy reads at run time. Any
+guard miss declines silently and leaves the IR byte-identical to `off`.
 
 Rewrite reuses the heap teardown rather than a parallel implementation: the
 driver assembles block-ordered `WriteNode`s and the proven byte array and calls

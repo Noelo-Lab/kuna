@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7033,
-    7033
+    7038,
+    7038
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -5311,6 +5311,11 @@
     "data:halfword load stays zero extended",
     "data:heaprodatastring #1: on collapses the overlapping heap rodata copy into one builtin_strncpy",
     "data:heaprodatastring #2: off leaves the overlapping tail as raw indexed copies instead of the literal",
+    "data:heaprodatastring BE #1: an immediate tail stored big-endian reads in address order",
+    "data:heaprodatastring BE #2: a halfword immediate tail reads in address order",
+    "data:heaprodatastring BE #3: an immediate after an 8-byte load reads in address order",
+    "data:heaprodatastring BE #4: no tail is spelled backwards",
+    "data:heaprodatastring BE #5: off keeps the immediate store",
     "data:hiddenretarg #10: a callee whose svc reads the caller's x8 keeps the syscall number",
     "data:hiddenretarg #11: a callee that reads x8 keeps a null-page constant there",
     "data:hiddenretarg #12: a frame address dropped at one call keeps its place as a later call's result buffer",
