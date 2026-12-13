@@ -11080,7 +11080,13 @@ the words `Read` rows load (a Thumb call's halfword of padding first), in the
 mode it carried, unless that address is already decoded, before the `aif` gap
 walk guesses entries: code no call reaches, such as a static function only a
 pointer names or code a compiler kept after the call, is still indexed, and
-every called function already has its mode.
+every called function already has its mode. The walk keeps, for each function
+whose mode a `blx` wrote, the instructions it decoded there in that mode
+(`XrefIndex::publish_called_modes`). A headerless image's call graph
+(`decompiler/crates/kuna-cli/src/callgraph.rs`) paints them into the database,
+because its callee-first `protoorder` decompiles such a callee before the
+caller whose decode would commit its mode. The paint ends at the last decoded
+instruction.
 
 A focus preceding its frame claims
 the reachable push as body code before it can become a boundary; an earlier

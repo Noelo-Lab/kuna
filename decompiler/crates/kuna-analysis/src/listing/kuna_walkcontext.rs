@@ -363,6 +363,11 @@ impl<'a> WalkContext<'a> {
         }
     }
 
+    /// The mode a context commit wrote at the call target `at` ([`Self::wrote`]).
+    pub fn written_at(&self, at: u64) -> Option<u32> {
+        self.written.get(&at).copied()
+    }
+
     pub fn called(&mut self, at: u64, mode: Option<u32>) {
         if let Some(mode) = mode {
             self.calls.entry(at).or_insert(mode);

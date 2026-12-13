@@ -198,6 +198,9 @@ pub struct XrefIndex {
     stopped: BTreeSet<u64>,
     /// Lowest decoded direct call site for each focused, out-of-section target.
     stopped_direct_calls: BTreeMap<u64, u64>,
+    /// The spans a carrying ARM walk decoded in a function whose mode a `blx`
+    /// wrote, `(start, end, mode)` in address order ([`XrefIndex::publish_called_modes`]).
+    called_spans: Vec<(u64, u64, u32)>,
 }
 
 /// Every decoded instruction and its intra-function successors, so each entry's
@@ -562,6 +565,25 @@ impl XrefIndex {
     /// Call rows through import slots and inferred indirect calls cannot set it.
     pub fn stopped_direct_call_site(&self, vma: u64) -> Option<u64> {
         self.stopped_direct_calls.get(&vma).copied()
+    }
+
+    /// Paint into `arch`'s decode context the mode each `blx` wrote at a
+    /// callee, over the instructions the carrying walk decoded there. The walk
+    /// itself paints only its rolled-back scope, so a caller that decompiles a
+    /// callee before the caller whose decode commits that mode (a headerless
+    /// image's callee-first order) publishes it first. Nothing past the decoded
+    /// instructions changes.
+    pub fn publish_called_modes(&self, arch: &Architecture) {
+        let Some(space) = arch.manage().get_default_code_space().map(Rc::clone) else {
+            return;
+        };
+        arch.with_context_db_mut(|db| {
+            for &(start, end, mode) in &self.called_spans {
+                let start = Address::new(Rc::clone(&space), start);
+                let end = Address::new(Rc::clone(&space), end);
+                let _ = db.set_variable_region(b"TMode", &start, &end, mode);
+            }
+        });
     }
 
     /// How many distinct instructions the walk decoded.
@@ -1158,6 +1180,7 @@ fn descend(
     // a `blx` below one, gives it a mode first.
     let mut unstated: VecDeque<u64> = VecDeque::new();
     let mut resumed: Option<Option<u32>> = None;
+    let mut called_spans: Vec<(u64, u64, u32)> = Vec::new();
     if walk_context.as_ref().is_some_and(|context| context.is_carrying()) {
         st.reads = Some(HashSet::new());
     }
@@ -1342,6 +1365,7 @@ fn descend(
                         call_sites.clear();
                         halted.clear();
                         unstated.clear();
+                        called_spans.clear();
                         func_queue = seed_set.iter().copied().collect();
                         frame_candidates = reconciled.into_iter().collect();
                         frame_modes = Some(super::kuna_framemode::FrameModes::new(&frame_candidates));
@@ -1601,6 +1625,11 @@ fn descend(
                 translate.last_context_commits()
             } else { Vec::new() };
             if let Some(selection) = &selection { selection.accept(len); }
+            if let (Some(context), Some(mode)) = (walk_context.as_ref(), mode) {
+                if context.is_carrying() && context.written_at(entry) == Some(mode) {
+                    called_spans.push((vma, vma.saturating_add(u64::from(len)), mode));
+                }
+            }
             if let Some(modes) = &mut frame_modes {
                 modes.record(entry, vma, len, mode);
             }
@@ -2080,6 +2109,13 @@ fn descend(
     }
     index.stopped = stopped;
     index.stopped_direct_calls = stopped_direct_calls;
+    called_spans.sort_unstable();
+    for span in called_spans {
+        match index.called_spans.last_mut() {
+            Some(last) if last.1 == span.0 && last.2 == span.2 => last.1 = span.1,
+            _ => index.called_spans.push(span),
+        }
+    }
     index
 }
 
@@ -2513,6 +2549,7 @@ impl State {
             unread,
             stopped: BTreeSet::new(),
             stopped_direct_calls: BTreeMap::new(),
+            called_spans: Vec::new(),
         }
     }
 }
@@ -2575,6 +2612,7 @@ fn empty() -> XrefIndex {
         unread: Vec::new(),
         stopped: BTreeSet::new(),
         stopped_direct_calls: BTreeMap::new(),
+        called_spans: Vec::new(),
     }
 }
 
