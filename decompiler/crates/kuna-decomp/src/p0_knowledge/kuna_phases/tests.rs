@@ -639,6 +639,9 @@ fn option_values_live_value_present_for_78() {
                             // over a printer enum; its live value is
                             // `PrintCOptions::loop_exit_cond`.
                             | "loopexitcond"
+                            // (kuna) `voidtailreturn` takes `on|off|break` over
+                            // two flags; its live value is read console-side.
+                            | "voidtailreturn"
                             // (kuna) `constselectjump` takes a MODE
                             // (`off|reentry|on`) over an enum field, for the
                             // same reason.  Its live value is
@@ -961,7 +964,7 @@ fn option_values_live_value_present_for_78() {
     // +1 for `heaprodatastring` (live_field = heap_rodata_string).
     // +1 for `testsink` (live_field = test_sink).
     // +1 for `stdiomacro` (live_field = stdio_macro).
-    assert_eq!(with_live, 102);
+    assert_eq!(with_live, 101);
 }
 
 #[test]

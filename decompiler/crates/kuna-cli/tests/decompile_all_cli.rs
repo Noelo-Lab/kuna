@@ -57,20 +57,37 @@ fn arm_thumb() -> String {
         .to_string()
 }
 
+/// Under `--isa arm` the Thumb frames recovery decodes (`sub_460`, `sub_598`)
+/// keep their mode, and no index probe leaks a `blx` target's Thumb into the
+/// A32 exports above it, so `arm_export` and `arm_export2` decompile as A32.
+/// No recovered span covers the Thumb `sub_48a`: only `--isa auto` reads it as
+/// Thumb and reaches its GOT load.
 #[test]
 fn explicit_isa_does_not_pin_uniform_recovery_spans() {
     let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/arm_interwork_stubs_o0_le32");
-    let (stdout, stderr, ok) = run_kuna(&[
-        "decompile-all", bin.to_str().unwrap(), "--json", "--isa", "arm",
-        "--mode", "reliable", "--option", "funcstart_patterns", "on",
-        "--option", "armframes", "on", "--option", "aif", "on",
-    ]);
-    assert!(ok, "{stderr}");
-    let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let function = doc["functions"].as_array().unwrap().iter()
-        .find(|function| function["address"].as_u64() == Some(0x48a)).unwrap();
-    let code = function["code"].as_str().unwrap();
-    assert!(code.contains("dat_2010") && !code.contains("halt_baddata"), "{code}");
+    let code = |isa: &str, addresses: &[u64]| -> Vec<String> {
+        let (stdout, stderr, ok) = run_kuna(&[
+            "decompile-all", bin.to_str().unwrap(), "--json", "--isa", isa,
+            "--mode", "reliable", "--option", "funcstart_patterns", "on",
+            "--option", "armframes", "on", "--option", "aif", "on",
+        ]);
+        assert!(ok, "{stderr}");
+        let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let functions = doc["functions"].as_array().unwrap();
+        addresses.iter().map(|&address| {
+            let function = functions.iter()
+                .find(|function| function["address"].as_u64() == Some(address))
+                .unwrap_or_else(|| panic!("--isa {isa} lost {address:#x}"));
+            function["code"].as_str().unwrap().to_string()
+        }).collect()
+    };
+    let clean = |code: &str| !code.contains("bad instruction data") && !code.contains("halt_")
+        && !code.contains("unmapped memory");
+    let thumb = &code("auto", &[0x48a])[0];
+    assert!(thumb.contains("dat_2010") && clean(thumb), "{thumb}");
+    for code in code("arm", &[0x414, 0x4c0, 0x460, 0x598]) {
+        assert!(clean(&code), "{code}");
+    }
 }
 
 fn arm_thumb_pe() -> String {

@@ -34,6 +34,12 @@ back edge runs the copy ahead of the test, becomes a do-while and prints as
 node, a loop whose header also exits, and an outer step that follows an inner
 loop's bottom test (an assembly function) keep their form under both values.
 
+`kuna-voidtailloop.xml` checks option `voidtailreturn` (default `break`) on gcc
+-O2 x86-64: a loop that leaves through its body for the end of a void function,
+in the middle of the body or at the top, prints that exit as `break;` where the
+source wrote it; under `option voidtailreturn on` both print `return;`. A loop
+followed by a store keeps its `return;` under both values.
+
 `kuna-typemerge.xml` checks option `typemerge` (default `evident`) on x86-64: a
 gcc -O2 function with two counting loops and a sum, all `int`, and a gcc -O0
 function that keeps two call results in one frame slot. Under
@@ -1586,6 +1592,18 @@ no declaration: a Thumb caller whose `push {r3, r4, r5, r6, r7, lr}` stores
 a push of their own (a variadic register save) still loses it, as does one
 that pads with `push {r3, ..., lr}` and saves `r1`-`r3` with `stm` (clang
 -Oz).
+
+`kuna-calleereadarg-calleepad-thumb.xml` checks the pad in the callee's
+entry: NuttX `env_removevar` opens with `push {r3, r4, r5, lr}` and reads the
+index its caller tests (`subs r1, r0, #0; blt`), so the call passes it. A
+callee with the same pad that never reads `r1` gets one argument, and one that
+saves `r2` and `r3` with `push {r2, r3}` for `va_arg` still declines.
+
+`kuna-calleereadarg-zeroing.xml` checks that a zeroing idiom in a function's
+entry block (`xor %eax,%eax`, iproute2 `print_fou_mapping`'s `pxor
+%xmm0,%xmm0`) does not make the function variadic, so a call keeps the length
+its callee reads and the caller tests (`sub $0x14,%ecx; js`). A function with
+a SysV register save behind `test %al,%al` still declines.
 
 `kuna-retvalue.xml` checks that a function its callers read a result from
 returns it though it also stores or loads through it, and that zero stores into
