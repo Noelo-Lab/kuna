@@ -60,7 +60,8 @@ pub struct Win32SigsPass;
 /// The built-in Win32 API prototype table.
 ///
 /// Disjoint from both libc tables by construction (`table_is_disjoint_from_libc`)
-/// and from the CRT entirely: every entry is a `WINAPI` export.
+/// and from the CRT's `__cdecl` names: every entry is a `WINAPI` export, or
+/// vcruntime's `__stdcall` `_CxxThrowException`.
 pub(super) const WIN32: &[(&str, Sig)] = &[
     // --- process / thread (kernel32) ---
     ("CreateThread", Sig { ret: Ty::VoidPtr, params: &[Ty::VoidPtr, Ty::Size, Ty::VoidPtr, Ty::VoidPtr, Ty::UInt, Ty::UIntPtr], vararg: -1 }),
@@ -223,6 +224,26 @@ pub(super) const WIN32: &[(&str, Sig)] = &[
     ("GetDC", Sig { ret: Ty::VoidPtr, params: &[Ty::VoidPtr], vararg: -1 }),
     ("MessageBoxA", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::CharPtr, Ty::CharPtr, Ty::UInt], vararg: -1 }),
     ("MessageBoxW", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::WCharPtr, Ty::WCharPtr, Ty::UInt], vararg: -1 }),
+    ("DefWindowProcA", Sig { ret: Ty::Size, params: &[Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Size], vararg: -1 }),
+    ("DefWindowProcW", Sig { ret: Ty::Size, params: &[Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Size], vararg: -1 }),
+    ("CharNextA", Sig { ret: Ty::CharPtr, params: &[Ty::CharPtr], vararg: -1 }),
+    ("CharNextW", Sig { ret: Ty::WCharPtr, params: &[Ty::WCharPtr], vararg: -1 }),
+    ("GetDesktopWindow", Sig { ret: Ty::VoidPtr, params: &[], vararg: -1 }),
+    ("GetWindowLongA", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::Int], vararg: -1 }),
+    ("GetWindowLongW", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::Int], vararg: -1 }),
+    ("SetWindowLongA", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::Int, Ty::Int], vararg: -1 }),
+    ("SetWindowLongW", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::Int, Ty::Int], vararg: -1 }),
+    ("GetClassLongA", Sig { ret: Ty::UInt, params: &[Ty::VoidPtr, Ty::Int], vararg: -1 }),
+    ("GetClassLongW", Sig { ret: Ty::UInt, params: &[Ty::VoidPtr, Ty::Int], vararg: -1 }),
+    ("SetPropA", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::CharPtr, Ty::VoidPtr], vararg: -1 }),
+    ("SetPropW", Sig { ret: Ty::Int, params: &[Ty::VoidPtr, Ty::WCharPtr, Ty::VoidPtr], vararg: -1 }),
+    ("CallWindowProcA", Sig { ret: Ty::Size, params: &[Ty::VoidPtr, Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Size], vararg: -1 }),
+    ("CallWindowProcW", Sig { ret: Ty::Size, params: &[Ty::VoidPtr, Ty::VoidPtr, Ty::UInt, Ty::Size, Ty::Size], vararg: -1 }),
+    // --- vcruntime's one callee-cleans export ---
+    // `extern "C" __declspec(noreturn) void __stdcall _CxxThrowException(void *,
+    // _ThrowInfo *)` (vcruntime `throw.cpp`): `__stdcall`, unlike the CRT's
+    // `__cdecl` names, so it belongs here rather than in the libc tables.
+    ("_CxxThrowException", Sig { ret: Ty::Void, params: &[Ty::VoidPtr, Ty::VoidPtr], vararg: -1 }),
 ];
 
 /// Every address the import resolver names as a genuine import.
@@ -323,6 +344,36 @@ mod tests {
         assert_eq!(get("VariantInit").params.len(), 1, "pvarg");
         assert_eq!(get("VariantCopy").params.len(), 2, "pvargDest, pvargSrc");
         assert_eq!(get("ioctlsocket").params.len(), 3, "s, cmd, argp");
+    }
+
+    #[test]
+    fn the_pass_through_calls_carry_their_documented_arity() {
+        // An import slot is never decoded as a body, so a value a caller passes
+        // through unchanged reaches these calls only by their rows.
+        let get = |want: &str| &WIN32.iter().find(|(n, _)| *n == want).expect(want).1;
+        assert_eq!(get("DefWindowProcW").params.len(), 4, "hWnd, Msg, wParam, lParam");
+        assert_eq!(get("DefWindowProcA").params.len(), 4, "hWnd, Msg, wParam, lParam");
+        assert_eq!(get("CharNextA").params.len(), 1, "lpsz");
+        assert!(matches!(get("CharNextW").params[0], Ty::WCharPtr), "the W form takes LPCWSTR");
+        assert!(get("GetDesktopWindow").params.is_empty());
+        assert_eq!(get("_CxxThrowException").params.len(), 2, "pExceptionObject, pThrowInfo");
+        // A subclassing window procedure: its x86 pops pin the stack reads after them.
+        assert_eq!(get("GetWindowLongA").params.len(), 2, "hWnd, nIndex");
+        assert!(matches!(get("GetWindowLongW").params[1], Ty::Int), "nIndex is a signed int");
+        assert_eq!(get("SetWindowLongA").params.len(), 3, "hWnd, nIndex, dwNewLong");
+        assert_eq!(get("SetWindowLongW").params.len(), 3, "hWnd, nIndex, dwNewLong");
+        assert_eq!(get("GetClassLongA").params.len(), 2, "hWnd, nIndex");
+        assert_eq!(get("SetPropW").params.len(), 3, "hWnd, lpString, hData");
+        assert_eq!(get("CallWindowProcA").params.len(), 5, "lpPrevWndFunc, hWnd, Msg, wParam, lParam");
+        assert_eq!(get("CallWindowProcW").params.len(), 5, "lpPrevWndFunc, hWnd, Msg, wParam, lParam");
+        assert_eq!(
+            super::super::kuna_libcsigs::LIBC_EXT
+                .iter()
+                .find(|(n, _)| *n == "__std_exception_copy")
+                .map(|(_, sig)| sig.params.len()),
+            Some(2),
+            "__cdecl, so a C-runtime row: _From, _To"
+        );
     }
 
     #[test]

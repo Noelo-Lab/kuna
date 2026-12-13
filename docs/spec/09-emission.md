@@ -4911,8 +4911,14 @@ to syntax-check the header can macro-remap `main` before inclusion. The public d
 generates the typedef block that makes the other two renders compile: one
 standard-C typedef per interned *core* scalar type (`typedef unsigned int
 uint4;`, …; 8-byte integers always spell `long long` so the text is
-data-model independent; `bool` is covered by `#include <stdbool.h>`;
-`char`/`void` are real C and emit nothing), a guarded `#define NULL ((void
+data-model independent; `bool` is covered by `#include <stdbool.h>`,
+and `#include <stdarg.h>` names the `va_list` a folded variadic prints
+`va_start` on, and is written into the project header only for an export in
+which the printer emitted such an initializer (a flag the printer sets on the
+result, carried over the worker wire, never a search of the C text, so a string
+literal cannot enable it), since a recovered function named `va_start` would
+meet the header's macro; an AArch64 export that holds such a function folds
+nothing; `char`/`void` are real C and emit nothing), a guarded `#define NULL ((void
 *)0)` for the null pointers the bodies print (not `<stddef.h>`, whose
 `max_align_t` would clash with a recovered record of that name and whose
 `size_t` and `offsetof` a recovered function may be named), then the fixed Ghidra/kuna
@@ -5802,7 +5808,12 @@ carries the definition's name, so its definition and prototype take
 definition in address order, and `_x<n>` appended for the first free `n` when a
 global symbol, a type or an enumerator already holds that spelling. A definition printed under another name (an alias) is no clash,
 and its stub keeps the name its callers print. Calls through the
-stub keep the definition's name, so the unit defines the export once. Other
+stub keep the definition's name, so the unit defines the export once. Output
+with no project header (`decompile-all`, a server's single function, and
+`kuna decompile`'s `print C` in `ifacedecomp.rs`) gives such a
+stub the same `<name>_plt` name (`kuna_projectfunctionnames.rs (stub_display)`),
+so its tail call to the definition does not read as a call to itself; the
+`// Function:` header and the function inventory keep the loader's name. Other
 entries claiming one C name (duplicate static functions from separate
 translation units), or a function conflicting with a data or typedef
 declaration, are listed in address-only header comments. They are not

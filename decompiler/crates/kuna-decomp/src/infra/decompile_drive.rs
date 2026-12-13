@@ -1704,6 +1704,7 @@ fn drain_pipeline_comments(arch: &mut Architecture, fd: &mut Funcdata) {
         return;
     }
     let func_addr = fd.get_address().clone();
+    crate::kuna_gottailcall::note_unproven(arch, fd);
     // (kuna `tailmerge`) A merged tail call's other sites no longer hold a call.
     if !fd.kuna_tailmerge_dropped.is_empty() {
         let dropped = &fd.kuna_tailmerge_dropped;
@@ -3248,6 +3249,10 @@ pub fn print_c_prototype(arch: &mut Architecture, fd: &Funcdata) -> String {
 /// a record out the Microsoft way, which keeps the 16-byte alignment, so it
 /// takes the struct).  `bool` is covered
 /// by `#include <stdbool.h>`; `char`/`void` are real C and emit nothing.
+/// `<stdarg.h>` is no part of it: a recovered function may be named `va_start`,
+/// which that header turns into a macro, so the project header includes it only
+/// for an export whose printer emitted a folded AArch64 `va_start`, which names the
+/// `va_list` it is printed on (`FuncResult::stdarg`, `varargsave`, `build_header`).
 /// `NULL`, which the bodies print for a null pointer, is defined unless a
 /// header already did: `<stddef.h>` itself would clash with a recovered
 /// `typedef struct max_align_t max_align_t;`, and its `size_t` and `offsetof`
