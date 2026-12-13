@@ -1517,10 +1517,14 @@ pub(crate) fn decompile_entries(
 /// (kuna `protoorder`) Whether this run takes the callee-first order, and
 /// whether the option was named on the command line.
 ///
-/// A narrowed run, or a raw image (which has no call graph), skips the order
-/// unless the option is named.  Every whole-program driver asks here, so the
-/// two that keep a ledger -- `decompile-all` and `decompile-project` -- visit
-/// the program in the same order and a `struct_N` means one record on both.
+/// A narrowed run skips the order unless the option is named. A raw image
+/// takes it like an object file: its call graph is walked over the bytes it
+/// loaded ([`crate::callgraph::CallGraph::build`]), and without the order the
+/// rounds that settle a wrapper's return for the callers reading it never run,
+/// so a project header declared `void` what its own callers assigned. Every
+/// whole-program driver asks here, so the two that keep a ledger --
+/// `decompile-all` and `decompile-project` -- visit the program in the same
+/// order and a `struct_N` means one record on both.
 pub(crate) fn callee_first_decision(
     prog: &ConsoleProgram,
     args: &Args,
@@ -1530,7 +1534,7 @@ pub(crate) fn callee_first_decision(
     let explicit = args.options.iter().any(|(name, _)| name == "protoorder");
     let on = prog.arch().protoorder.is_on()
         && selected > 1
-        && (explicit || (whole && !args.raw_image));
+        && (explicit || whole);
     (on, explicit)
 }
 
@@ -1632,7 +1636,7 @@ pub(crate) fn decide_selected(
         return decompile(prog, targets, true);
     }
     let plan = match CallGraph::build(prog, &args.binary, args.slice_pref()) {
-        Ok(graph) => custom_reg_callers::analyze(prog, &graph, &args.binary, args.slice_pref()),
+        Ok(graph) => custom_reg_callers::analyze(prog, &graph, args),
         Err(e) => {
             let value = if prog.arch().callee_reginputs_usercall { "usercall" } else { "custom" };
             eprintln!("note: --option calleereginputs {value}: no call graph for {}: {e}", args.binary);

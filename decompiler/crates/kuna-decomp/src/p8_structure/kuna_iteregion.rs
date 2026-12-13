@@ -215,11 +215,15 @@ pub(crate) fn is_arm(data: &Funcdata, op: OpId) -> bool {
 /// (which re-derives the same match to emit the ternary), so the schema is defined
 /// once.
 ///
+/// Both arms must write one variable: the same storage, or two storages of
+/// one high variable (a value the compiler builds in a different register in
+/// each arm), which the printer names once.
+///
 /// Under `iteregion auto` the branch's record in an unoptimized function
 /// decides ([`crate::p8_structure::kuna_o0select`]): a recorded statement never
-/// matches, and a recorded conditional value matches with computed arms, with
-/// arms that write the same variable through different storage, as an `if`
-/// without an `else` (`v = c ? A : v`), and over a folded `&&`/`||` condition.
+/// matches, and a recorded conditional value matches with computed arms, as an
+/// `if` without an `else` (`v = c ? A : v`), and over a folded `&&`/`||`
+/// condition.
 ///
 /// A select whose only reader is a store the function returns after prints as
 /// that store in both arms instead ([`crate::p8_structure::kuna_storesink`]).
@@ -272,8 +276,10 @@ fn match_ite_select(data: &Funcdata, n: BlockId) -> Option<IteAssignMatch> {
     let (else_op, dest_else) = single_assign_arm(data, blk.get_block(2), value)?;
 
     // Both arms must write the SAME variable (the post-SSA merge target), so the
-    // ternary has one well-defined destination.
-    if !same_storage(data, dest_true, dest_else) && !(value && same_high(data, dest_true, dest_else)) {
+    // ternary has one well-defined destination.  Arms whose outputs sit in
+    // different registers but belong to one high variable print as that one
+    // variable, so the conditional assigns what each arm assigned.
+    if !same_storage(data, dest_true, dest_else) && !same_high(data, dest_true, dest_else) {
         return None;
     }
 
@@ -368,9 +374,8 @@ fn single_assign_arm(data: &Funcdata, id: BlockId, value: bool) -> Option<(OpId,
     let o = data.obank().get(op)?;
     // A plain `COPY` arm is the shipped `iteregion` behaviour (byte-identical).
     // Any OTHER pure value op (a `LOAD` → `*p`, an `INT_ADD` → `a + b`, …) is the
-    // `iteexpr` extension: angr-style aggressive `?:` recovery over computed arms.
-    // It is gated on `option iteexpr on` (default-off) so the default output — and
-    // the whole datatest corpus — is unchanged.  Side-effecting / control /
+    // `iteexpr` extension: `?:` recovery over computed arms,
+    // gated on `option iteexpr` (default on).  Side-effecting / control /
     // bookkeeping ops (a `STORE`, a call, a branch, an `INDIRECT`/`MULTIEQUAL`)
     // can never be a ternary branch expression and are always rejected.
     if o.code() != OpCode::CPUI_COPY {
