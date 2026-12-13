@@ -12,6 +12,8 @@ fn apply_parses_each_value_and_reports() {
     assert_eq!(val, TruthyCond::PtrChain);
     let (val, _) = OptionTruthyCond.apply("valuechain").unwrap();
     assert_eq!(val, TruthyCond::ValueChain);
+    let (val, _) = OptionTruthyCond.apply("loadchain").unwrap();
+    assert_eq!(val, TruthyCond::LoadChain);
     assert_eq!(OptionTruthyCond.apply("").unwrap().0, TruthyCond::On);
     assert!(OptionTruthyCond.apply("sideways").is_err());
 }
@@ -33,4 +35,6 @@ fn set_truthy_mode_sets_both_flags() {
     assert!(o.truthy_cond && o.truthy_chain == TruthyCond::PtrChain);
     o.set_truthy_mode(TruthyCond::ValueChain);
     assert!(o.truthy_cond && o.truthy_chain == TruthyCond::ValueChain);
+    o.set_truthy_mode(TruthyCond::LoadChain);
+    assert!(o.truthy_cond && o.truthy_chain == TruthyCond::LoadChain);
 }

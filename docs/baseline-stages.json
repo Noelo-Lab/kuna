@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7143,
-    7143
+    7146,
+    7146
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2258,6 +2258,9 @@
     "data:LINUXSYSCALL-X64 #3: compat syscall 1 must never be interpreted as native x86-64 write",
     "data:LINUXSYSCALL-X64 #4: i386 exit arity remains one",
     "data:LINUXSYSCALL-X64 #5: the native SYSCALL control is unchanged across both linuxsyscall passes",
+    "data:LOADCHAIN #1: a loaded byte in a loop test keeps its comparison",
+    "data:LOADCHAIN #2: valuechain prints the loaded byte bare",
+    "data:LOADCHAIN #3: a decremented byte parameter stays bare under both values",
     "data:LOADGUARDRANGE #1: the guard bound sizes the array over all six real elements (filled to the next mapped local, like Ghidra)",
     "data:LOADGUARDRANGE #2: the array is never capped at the min_items fallback, two short of the real extent",
     "data:LOADGUARDRANGE #3: element 4 is never split off as a separate never-assigned scalar",

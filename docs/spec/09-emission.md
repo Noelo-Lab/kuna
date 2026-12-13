@@ -483,13 +483,23 @@ usually spells one. Under `ptrchain` that is a pointer: `p && n` prints as
 `(p != NULL) && (n)` and `!p || !n` as `(p == NULL) || (!n)`. Source code spells
 a pointer test that way inside an `if`, ternary or returned chain more often
 than not, while the chain that is a loop's condition keeps the bare
-`while (p && *p)`. `valuechain`, the default, also keeps the comparison of an
+`while (p && *p)`. `valuechain` also keeps the comparison of an
 integer wider than a byte that is not a plain `int`, in any chain including a
 loop's condition: a size, a count or a value read from memory (`n != 0 && p`,
 `while (len != 0 && *s == c)`). A plain 4-byte signed `int`, a `char`, a
 `bool` (C's flag idiom, `if (bflag || dflag)`), a stand-alone condition such as
-`if (p)` and every other operand keep the truthy form. Only the spelling
-changes, so the printed program computes the same value either way.
+`if (p)` and every other operand keep the truthy form. `loadchain`, the
+default, makes one exception for a one-byte integer tested in a loop's
+condition: when every definition of its variable reads memory (a `LOAD`, or a
+`COPY`, extension, truncation or `CAST` of one, with the phi nodes that merge
+them ignored and a parameter never qualifying), the variable is the temporary
+an optimizing compiler keeps for the source's inline `*p`, and source code
+tests that read as an expression, `while (*p && *p != '\n')`. kuna prints
+`while (c != '\0' && c != '\n')` rather than `while (c && c != '\n')`.
+`kuna_truthycond.rs (reads_memory)` decides the origin. A byte read tested in
+an `if`, and a pointer or wider integer read in a loop, keep their classes'
+rule. Only the spelling changes, so the printed program computes the same value
+either way.
 
 A second mod bit, `CHAIN_OPERAND`, marks the operand of the chain. It is set
 on each clause of a condition block (`printc.rs (PrintC::emit_block_condition)`,
@@ -509,7 +519,8 @@ constant, a partial or field access, an address-of form or a global. Its
 declared type must be a pointer or an integer, never a boolean, float or enum,
 and the printed and symbol types must agree on which. `option truthycond on`
 restores the truthy form everywhere. The values are exercised by
-`tests/stages/kuna-ptrchain.xml` and `tests/stages/kuna-valuechain.xml`.
+`tests/stages/kuna-ptrchain.xml`, `tests/stages/kuna-valuechain.xml` and
+`tests/stages/kuna-loadchain.xml`.
 
 **Range tests (P9/`condition-form`, `option rangetest`).** An optimizing
 compiler folds the two comparisons `A <= x && x <= C` into one unsigned
