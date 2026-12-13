@@ -2403,7 +2403,9 @@ impl PrintC {
                     return;
                 }
                 if std::ptr::eq(entry.tok, &tokens::ADDRESSOF)
-                    && self.pointer_candidate.as_ref().is_some_and(|c| Some(op_key(c.address_op)) == entry.op)
+                    && self.pointer_candidate.as_ref().is_some_and(|c| {
+                        matches!(c.emitted, crate::kuna_pointerargs::Emitted::AddressOf(a) if Some(op_key(a)) == entry.op)
+                    })
                 {
                     if let (Some(mut candidate), PrintEmit::NoMarkup(emit), Some(record)) = (
                         self.pointer_candidate.take(), &mut self.emit, self.pointer_record.as_mut(),
@@ -2505,6 +2507,25 @@ impl PrintC {
             TagType::VarToken => {
                 let n = ident(self, &atom.name);
                 let n = n.as_ref().unwrap_or(&atom.name);
+                if self.pointer_candidate.as_ref().is_some_and(|c| match (&c.emitted, &atom.data) {
+                    (crate::kuna_pointerargs::Emitted::Value(vn), crate::printlanguage::AtomData::Vn(key)) => {
+                        *key == vn_key(*vn)
+                    }
+                    (crate::kuna_pointerargs::Emitted::Name(op), _) => atom.op == Some(op_key(*op)),
+                    _ => false,
+                }) {
+                    if let (Some(mut candidate), PrintEmit::NoMarkup(emit), Some(record)) = (
+                        self.pointer_candidate.take(), &mut self.emit, self.pointer_record.as_mut(),
+                    ) {
+                        if n.starts_with('"') {
+                            candidate.call.expression = n.clone();
+                        }
+                        if !candidate.call.expression.is_empty() {
+                            candidate.call.position = emit.position();
+                            record.calls.push(candidate.call);
+                        }
+                    }
+                }
                 self.emit.tag_variable(n, to_emit_hl(atom.highlight), &markup)
             }
             TagType::FuncToken => {
@@ -3483,8 +3504,8 @@ impl PrintC {
                         let (front, back) = declarator_parts(&ty, self.rt_ctx.clone());
                         self.cast_implied.record_param(name, format!("{front}{back}"));
                         self.pointer_decls.record(name, &front, &back, false);
-                        if !self.emit.emits_markup() && self.emit_fd.is_some() && !proto.is_dotdotdot()
-                            && crate::kuna_pointerargs::byte_pointer(&ty)
+                        let kind = crate::kuna_pointerargs::kind(&ty).filter(|_| back.is_empty());
+                        if !self.emit.emits_markup() && self.emit_fd.is_some() && kind.is_some()
                         {
                             let slot = self
                                 .pointer_record
@@ -3494,9 +3515,10 @@ impl PrintC {
                             if let (Some(slot), Some(address)) =
                                 (slot, crate::kuna_pointerargs::entry(&param.get_address()))
                             {
-                                *slot = Some(crate::kuna_pointerargs::Parameter {
+                                *slot = kind.map(|kind| crate::kuna_pointerargs::Parameter {
                                     storage: (address, param.get_size()),
                                     spelling: format!("{front}{back}"),
+                                    kind,
                                 });
                             }
                         }
@@ -9914,7 +9936,26 @@ impl PrintC {
                 if let Some(vn) = fd.obank().get(op).and_then(|o| o.get_in(i)) {
                     self.pointer_candidate = if self.pointer_record.is_some() && !self.emit.emits_markup() {
                         let view = PointerView { pc: self, fd };
-                        crate::kuna_pointerargs::argument(&view, fd, arch, op, i)
+                        let nocasts = self.options.nocasts;
+                        crate::kuna_pointerargs::argument(&view, fd, arch, op, i, nocasts)
+                            .or_else(|| {
+                                (!nocasts)
+                                    .then(|| crate::kuna_pointerargs::array_argument(&view, fd, op, i))
+                                    .flatten()
+                            })
+                            .or_else(|| {
+                                (!nocasts)
+                                    .then(|| crate::kuna_pointerargs::literal_argument(fd, op, i))
+                                    .flatten()
+                            })
+                            .or_else(|| {
+                            let size = fd.vbank().get(vn).map(|value| value.get_size()).unwrap_or(0);
+                            (!nocasts
+                                && !crate::kuna_indirectargs::is_indirect_value(proto, i, size)
+                                && !self.is_value_indirect_input(fd, vn))
+                            .then(|| crate::kuna_pointerargs::value_argument(&view, fd, op, i))
+                            .flatten()
+                        })
                     } else {
                         None
                     };
@@ -14989,7 +15030,7 @@ fn high_name_has_whole_sibling(
 
 /// A global's high: a `&symbol` reference resolved through the global scope, or
 /// one with persistent storage.  Never declared in the body, never an owner.
-fn high_is_global(fd: &Funcdata, high: crate::context::HighVariableId) -> bool {
+pub(crate) fn high_is_global(fd: &Funcdata, high: crate::context::HighVariableId) -> bool {
     fd.high_bank().get(high).is_some_and(|h| {
         h.kuna_global()
             || (0..h.num_instances())
@@ -15304,6 +15345,20 @@ impl crate::kuna_pointerargs::PrintedPointers for PointerView<'_> {
             return None;
         }
         self.pc.pointer_decls.address(&name).map(|ty| (name, ty))
+    }
+
+    /// A local this function declares, at the type its declaration spells, or
+    /// a whole symbol at its own type; never a part of a symbol. The caller
+    /// keeps globals out of value sites.
+    fn value(&self, vn: crate::context::VarnodeId) -> Option<(String, std::rc::Rc<crate::dtype::Datatype>)> {
+        let v = self.fd.vbank().get(vn)?;
+        let high = v.get_high()?;
+        let (name, offset, symbol_type) = self.pc.emitted_high_symbol(self.fd, high)?;
+        let declared = self.pc.declared_local_index.get(&high).and_then(|&i| self.pc.declared_locals.get(i));
+        if let Some(local) = declared.filter(|local| local.name == name) {
+            return Some((name, local.ty.clone().unwrap_or_else(|| v.get_type().clone())));
+        }
+        (offset == 0).then(|| (name, symbol_type.unwrap_or_else(|| v.get_type().clone())))
     }
 }
 

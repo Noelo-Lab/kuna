@@ -1,6 +1,6 @@
 {
   "schema": "re-probe/1",
-  "probe_id": "a-3db667201086",
+  "probe_id": "a-76f098cd9f06",
   "kind": "cli",
   "cmd": [
     "{{KUNA}}",
@@ -35,7 +35,7 @@
       "unsigned long caller\\(unsigned long a0,int a1\\)",
       "caller\\(0x402000,3\\);",
       "vfmt\\(0x402004\\);",
-      "thunk\\(a0,1,2,3,4\\);"
+      "thunk\\(\\([^)]*\\)a0,1,2,3,4\\);"
     ]
   },
   "notes": "OFF: `callee` recovers `(unsigned char *, int)`, but nothing carries that to `caller`, whose own parameter stays `unsigned long a0` and whose caller passes a bare `0x402000`. `vfmt` and `thunk` are pinned here so the ON arm can be compared argument for argument."
