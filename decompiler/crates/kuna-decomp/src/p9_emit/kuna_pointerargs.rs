@@ -1,4 +1,6 @@
-//! Match scalar addresses to character-pointer declarations in a completed C batch.
+//! Match call arguments to their callees' final declarations in a completed C
+//! batch: a scalar address passed to a character pointer, and a pointer passed
+//! to an integer parameter or an integer to a pointer one.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -16,10 +18,35 @@ pub fn entry(addr: &Address) -> Option<Entry> {
     Some((addr.get_space()?.get_name().to_string(), addr.get_offset()))
 }
 
+/// What a declared parameter, or a value a call passes, is to C.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A character pointer: `char *`, `unsigned char *`, `undefined1 *`.
+    BytePointer,
+    /// Any other pointer, or an array, which a call passes as its address.
+    Pointer,
+    /// An integer, or an unknown value of 1, 2, 4 or 8 bytes.
+    Integer,
+}
+
+/// The [`Kind`] of `ty`, or `None` for one no rule here decides.
+pub fn kind(ty: &Rc<Datatype>) -> Option<Kind> {
+    if byte_pointer(ty) {
+        return Some(Kind::BytePointer);
+    }
+    match ty.get_metatype() {
+        type_metatype::TYPE_PTR | type_metatype::TYPE_ARRAY => Some(Kind::Pointer),
+        type_metatype::TYPE_INT | type_metatype::TYPE_UINT => Some(Kind::Integer),
+        type_metatype::TYPE_UNKNOWN if matches!(ty.get_size(), 1 | 2 | 4 | 8) => Some(Kind::Integer),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Parameter {
     pub storage: Storage,
     pub spelling: String,
+    pub kind: Kind,
 }
 
 /// One-based line and UTF-8 byte column. The printer records positions in its
@@ -31,6 +58,24 @@ pub struct Position {
     pub column: usize,
 }
 
+/// How a recorded argument prints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Site {
+    /// `&name`, the address of a whole scalar local or parameter that is not a
+    /// byte: it meets a character pointer of another spelling, or an integer.
+    AddressOf,
+    /// `&name` of a whole byte local: it meets an integer only, since C accepts
+    /// it for any character pointer.
+    ByteAddressOf,
+    /// `&name` recorded while the printer suppresses casts (`nocastprinting`):
+    /// it meets a character pointer of another spelling only, the one cast made
+    /// before integers were matched.
+    AddressNoCasts,
+    /// A whole variable's name, or a string literal, passed as it is, of this
+    /// kind. `Call.actual` stays empty: only an address uses the caller's spelling.
+    Value(Kind),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Call {
     pub callee: Entry,
@@ -39,6 +84,7 @@ pub struct Call {
     pub actual: String,
     pub position: Position,
     pub expression: String,
+    pub site: Site,
 }
 
 /// Facts from the same successful render as the function's code. A prototype
@@ -122,6 +168,9 @@ pub struct Insertion {
     pub position: Position,
     pub expression: String,
     pub spelling: String,
+    /// The expression must be the whole argument, between `(` or `,` and `,` or
+    /// `)`, as a value passed by its name is.
+    pub whole: bool,
 }
 
 pub fn insertions(record: &Record, definitions: &Definitions) -> Vec<Insertion> {
@@ -134,15 +183,37 @@ pub fn insertions(record: &Record, definitions: &Definitions) -> Vec<Insertion> 
                 .as_ref()?
                 .get(call.index)?
                 .as_ref()?;
-            (target.storage == call.storage && target.spelling != call.actual).then(|| Insertion {
+            (target.storage == call.storage && casts(call, target)).then(|| Insertion {
                 position: call.position,
                 expression: call.expression.clone(),
                 spelling: target.spelling.clone(),
+                whole: matches!(call.site, Site::Value(_)) || target.kind == Kind::Integer,
             })
         })
         .collect();
     out.sort_by_key(|edit| edit.position);
     out
+}
+
+/// Does `call` need a cast to `target`'s spelling? Matching the slot's storage
+/// only says which parameter receives the argument; the sites that reach here
+/// were captured only where the cast passes the same bits. An address meets a
+/// character pointer of another spelling, or any integer; a pointer or array
+/// value meets an integer, and an integer value of the slot's width a pointer.
+/// The cast states the bits the call passes, so the C compiles where C would
+/// otherwise refuse the conversion.
+fn casts(call: &Call, target: &Parameter) -> bool {
+    match call.site {
+        Site::AddressOf => match target.kind {
+            Kind::BytePointer => target.spelling != call.actual,
+            Kind::Integer => true,
+            Kind::Pointer => false,
+        },
+        Site::ByteAddressOf => target.kind == Kind::Integer,
+        Site::AddressNoCasts => target.kind == Kind::BytePointer && target.spelling != call.actual,
+        Site::Value(Kind::Integer) => target.kind != Kind::Integer,
+        Site::Value(_) => target.kind == Kind::Integer,
+    }
 }
 
 /// The cast text and the sites [`apply`] left uncast.
@@ -212,6 +283,11 @@ fn site(code: &str, starts: &[usize], edit: &Insertion) -> Result<usize, &'stati
                         .is_none_or(|c| !c.is_alphanumeric() && c != '_' && c != '$')
             })
         })
+        .filter(|&at| {
+            !edit.whole
+                || (code[..at].ends_with(['(', ','])
+                    && code[at + edit.expression.len()..].starts_with([',', ')']))
+        })
         .ok_or("pointer argument emission position does not match its expression")
 }
 
@@ -243,27 +319,37 @@ fn pointer_to(base: &str) -> String {
 pub(crate) trait PrintedPointers {
     fn spell(&self, ty: &Rc<Datatype>) -> String;
     fn address(&self, high: HighVariableId) -> Option<(String, String)>;
+    /// The name the variable `vn` belongs to prints as, and its declared type.
+    fn value(&self, vn: VarnodeId) -> Option<(String, Rc<Datatype>)>;
+}
+
+/// Where the printer finds a candidate's argument as it emits it.
+pub(crate) enum Emitted {
+    /// The `&` this op prints.
+    AddressOf(OpId),
+    /// The name or string literal this varnode prints as.
+    Value(VarnodeId),
+    /// The name or string literal this op prints, an array's name decaying to
+    /// its address, or a constant address printed as a literal.
+    Name(OpId),
 }
 
 pub(crate) struct Candidate {
-    pub address_op: OpId,
+    pub emitted: Emitted,
     pub call: Call,
 }
 
-pub(crate) fn argument(
-    p: &dyn PrintedPointers,
-    fd: &Funcdata,
-    arch: &crate::architecture::Architecture,
-    call: OpId,
-    slot: i32,
-) -> Option<Candidate> {
+/// The callee, the argument's index and its finalized storage for `slot` of a
+/// direct `call` whose arity no format string decided and which carries no
+/// per-call prototype override, or `None` for any other call. A variadic callee's fixed parameters match by index and storage; the
+/// arguments its `...` takes have no parameter to meet.
+fn slot_of(fd: &Funcdata, call: OpId, slot: i32) -> Option<(Entry, usize, Storage, VarnodeId)> {
     let op = fd.obank().get(call)?;
     if op.code() != OpCode::CPUI_CALL || slot < 1 {
         return None;
     }
     let fc = fd.get_call_specs(fd.get_call_specs_index(call)?);
     if fc.format_arity().is_some()
-        || fc.is_dotdotdot()
         || fd
             .get_override()
             .find_proto_override(op.get_addr())
@@ -273,21 +359,196 @@ pub(crate) fn argument(
     }
     let index = (slot - 1) as usize;
     let (storage, size) = fc.final_input_storage().get(index)?;
-    let (address_op, name, actual) = pointer_type(p, fd, op.get_in(slot)?, 0)?;
-    if byte_spellings(p, arch).any(|b| pointer_to(&b) == actual) {
+    Some((entry(fc.get_entry_address())?, index, (entry(storage)?, *size), op.get_in(slot)?))
+}
+
+pub(crate) fn argument(
+    p: &dyn PrintedPointers,
+    fd: &Funcdata,
+    arch: &crate::architecture::Architecture,
+    call: OpId,
+    slot: i32,
+    nocasts: bool,
+) -> Option<Candidate> {
+    let (callee, index, storage, vn) = slot_of(fd, call, slot)?;
+    let (address_op, name, actual) = pointer_type(p, fd, vn, 0)?;
+    let byte = byte_spellings(p, arch).any(|b| pointer_to(&b) == actual);
+    let site = match (byte, nocasts) {
+        (true, true) => return None,
+        (true, false) => Site::ByteAddressOf,
+        (false, true) => Site::AddressNoCasts,
+        (false, false) => Site::AddressOf,
+    };
+    Some(Candidate {
+        emitted: Emitted::AddressOf(address_op),
+        call: Call {
+            callee,
+            index,
+            storage,
+            actual: if byte { String::new() } else { actual },
+            position: Position::default(),
+            expression: format!("&{name}"),
+            site,
+        },
+    })
+}
+
+/// A whole array local whose address `call` passes in `slot`: C prints it as
+/// the array's name, which decays to that address.
+pub(crate) fn array_argument(
+    p: &dyn PrintedPointers,
+    fd: &Funcdata,
+    call: OpId,
+    slot: i32,
+) -> Option<Candidate> {
+    let (callee, index, storage, vn) = slot_of(fd, call, slot)?;
+    let (address_op, name, _) = array_address(p, fd, vn, 0)?;
+    Some(Candidate {
+        emitted: Emitted::Name(address_op),
+        call: Call {
+            callee,
+            index,
+            storage,
+            actual: String::new(),
+            position: Position::default(),
+            expression: name,
+            site: Site::Value(Kind::Pointer),
+        },
+    })
+}
+
+/// A constant address `call` passes in `slot` through a `PTRSUB`, kept only if
+/// the printer emits it as a string literal, whose text becomes the
+/// expression.
+pub(crate) fn literal_argument(
+    fd: &Funcdata,
+    call: OpId,
+    slot: i32,
+) -> Option<Candidate> {
+    let (callee, index, storage, vn) = slot_of(fd, call, slot)?;
+    let address_op = constant_address(fd, vn, 0)?;
+    let ty = fd.vbank().get(vn)?.get_type().clone();
+    if !matches!(kind(&ty), Some(Kind::Pointer | Kind::BytePointer)) {
         return None;
     }
     Some(Candidate {
-        address_op,
+        emitted: Emitted::Name(address_op),
         call: Call {
-            callee: entry(fc.get_entry_address())?,
+            callee,
             index,
-            storage: (entry(storage)?, *size),
-            actual,
+            storage,
+            actual: String::new(),
             position: Position::default(),
-            expression: format!("&{name}"),
+            expression: String::new(),
+            site: Site::Value(Kind::Pointer),
         },
     })
+}
+
+fn constant_address(fd: &Funcdata, vn: VarnodeId, depth: usize) -> Option<OpId> {
+    if depth == 16 {
+        return None;
+    }
+    let v = fd.vbank().get(vn)?;
+    if !v.is_implied() || v.has_implied_field() {
+        return None;
+    }
+    let id = v.get_def()?;
+    let op = fd.obank().get(id)?;
+    match op.code() {
+        OpCode::CPUI_COPY => constant_address(fd, op.get_in(0)?, depth + 1),
+        OpCode::CPUI_PTRSUB => fd.vbank().get(op.get_in(1)?)?.is_constant().then_some(id),
+        _ => None,
+    }
+}
+
+/// A whole parameter or local `call` passes in `slot` as it is, printed by its
+/// name, or a constant pointer it passes printed as a string literal: the
+/// printer must emit no `&` or `*` before it. A constant's text is taken as it is emitted,
+/// and only a string literal is kept.
+pub(crate) fn value_argument(
+    p: &dyn PrintedPointers,
+    fd: &Funcdata,
+    call: OpId,
+    slot: i32,
+) -> Option<Candidate> {
+    let (callee, index, storage, vn) = slot_of(fd, call, slot)?;
+    let v = fd.vbank().get(vn)?;
+    if v.is_constant() && !v.is_annotation() {
+        let ty = v.get_type().clone();
+        if !matches!(kind(&ty), Some(Kind::Pointer | Kind::BytePointer)) {
+            return None;
+        }
+        return Some(Candidate {
+            emitted: Emitted::Value(vn),
+            call: Call {
+                callee,
+                index,
+                storage,
+                actual: String::new(),
+                position: Position::default(),
+                expression: String::new(),
+                site: Site::Value(Kind::Pointer),
+            },
+        });
+    }
+    if v.is_implied() || v.is_annotation() {
+        return None;
+    }
+    // A global's printed name has the type the export's header settles after
+    // the batch, not the one its symbol holds in this function.
+    if crate::printc::high_is_global(fd, v.get_high()?) {
+        return None;
+    }
+    let (name, ty) = p.value(vn)?;
+    let kind = kind(&ty)?;
+    // An integer narrower than its slot is widened by the call, with an
+    // extension the printed name does not state; a cast to a pointer would
+    // extend by the variable's own signedness instead.
+    if kind == Kind::Integer && i64::from(v.get_size()) != i64::from(storage.1) {
+        return None;
+    }
+    Some(Candidate {
+        emitted: Emitted::Value(vn),
+        call: Call {
+            callee,
+            index,
+            storage,
+            actual: String::new(),
+            position: Position::default(),
+            expression: name,
+            site: Site::Value(kind),
+        },
+    })
+}
+
+fn array_address(
+    p: &dyn PrintedPointers,
+    fd: &Funcdata,
+    vn: VarnodeId,
+    depth: usize,
+) -> Option<(OpId, String, Rc<Datatype>)> {
+    if depth == 16 {
+        return None;
+    }
+    let v = fd.vbank().get(vn)?;
+    if !v.is_implied() || v.has_implied_field() {
+        return None;
+    }
+    let id = v.get_def()?;
+    let op = fd.obank().get(id)?;
+    match op.code() {
+        OpCode::CPUI_COPY => array_address(p, fd, op.get_in(0)?, depth + 1),
+        OpCode::CPUI_PTRSUB => {
+            let base = fd.vbank().get(op.get_in(0)?)?.get_type().get_ptr_to()?;
+            if base.get_metatype() != type_metatype::TYPE_SPACEBASE {
+                return None;
+            }
+            let (name, ty) = p.value(op.get_in(1)?)?;
+            (ty.get_metatype() == type_metatype::TYPE_ARRAY).then_some((id, name, ty))
+        }
+        _ => None,
+    }
 }
 
 fn pointer_type(

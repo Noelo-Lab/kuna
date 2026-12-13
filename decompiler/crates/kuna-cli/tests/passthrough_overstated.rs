@@ -62,12 +62,16 @@ fn params(function: &str) -> usize {
 
 #[test]
 fn a_wrapper_passes_the_registers_an_overstated_callee_takes() {
-    for options in [&[][..], &["--option", "protoorder", "off"]] {
+    // Without the callee-first order the wrappers declare `unsigned int a0`, which
+    // the batch casts to waitS's `unsigned int *`.
+    for (options, call) in
+        [(&[][..], "waitS(a0,a1);"), (&["--option", "protoorder", "off"][..], "waitS((unsigned int *)a0,a1);")]
+    {
         let text = decompile_all(options);
         let wait = function(&text, "wait");
-        assert!(params(wait) == 2 && wait.contains("waitS(a0,a1);\n"), "{options:?}\n{text}");
+        assert!(params(wait) == 2 && wait.contains(&format!("{call}\n")), "{options:?}\n{text}");
         let tail = function(&text, "wait_tail");
-        assert!(params(tail) == 2 && tail.contains("waitS(a0,a1); // tail-call"), "{options:?}\n{text}");
+        assert!(params(tail) == 2 && tail.contains(&format!("{call} // tail-call")), "{options:?}\n{text}");
         assert!(!text.contains("waitS()"), "{options:?}\n{text}");
     }
     let text = decompile_all(&["--option", "passthrough", "off"]);
