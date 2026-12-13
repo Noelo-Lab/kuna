@@ -13,9 +13,11 @@
 //! the same stale value.
 //!
 //! A call that holds no full-size write of the range keeps its narrower
-//! INDIRECTs instead, and they are joined into one write of the range after
-//! it, as `normalizeWriteSize` (heritage.cc:417) joins a narrow call output:
-//! the call creates the bytes it has an effect on and passes the rest through.
+//! INDIRECT creations instead, and they are joined into one write of the range
+//! after it, as `normalizeWriteSize` (heritage.cc:417) joins a narrow call
+//! output: the call creates the bytes it kills and passes the rest through, so
+//! a byte the call may leave alone keeps the value a store gave it before. An
+//! INDIRECT that is not a creation is retired as upstream does.
 
 use kuna_base::address::Address;
 use kuna_base::types::{int4, uintb};
@@ -54,9 +56,9 @@ fn piece_leaves(fd: &Funcdata, vn: VarnodeId, out: &mut Vec<VarnodeId>) {
 }
 
 /// Keep out of `remove`, the markers narrower than `[addr, addr+size)`, the
-/// INDIRECTs of each live call that writes none of `write`, and push onto
-/// `write` a write of the range after each such call unless a PIECE of `write`
-/// already joins them.
+/// INDIRECT creations of each live call that writes none of `write`, and push
+/// onto `write` a write of the range after each such call unless a PIECE of
+/// `write` already joins them.
 pub(crate) fn keep_call_effects(
     fd: &mut Funcdata,
     addr: &Address,
@@ -67,8 +69,8 @@ pub(crate) fn keep_call_effects(
     let whole: Vec<OpId> = write.iter().filter_map(|&vn| writing_call(fd, vn)).collect();
     let mut kept: Vec<(OpId, VarnodeId)> = Vec::new();
     remove.retain(|&vn| {
-        let indirect = fd.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d));
-        if !indirect.is_some_and(|op| op.code() == OpCode::CPUI_INDIRECT) {
+        let def = fd.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d));
+        if !def.is_some_and(|op| op.code() == OpCode::CPUI_INDIRECT && op.is_indirect_creation()) {
             return true;
         }
         let live = |call: OpId| {
@@ -105,8 +107,9 @@ pub(crate) fn keep_call_effects(
     }
 }
 
-/// Join `tiles`, the call's INDIRECTs in `[addr, addr+size)`, with the bytes
-/// they leave out into one write of the range after `call`. Returns `None`,
+/// Join `tiles`, the call's INDIRECT creations in `[addr, addr+size)`, with
+/// the bytes they leave out into one write of the range after `call`: the call
+/// creates the bytes it kills, and the rest pass through. Returns `None`,
 /// building nothing, when two tiles overlap.
 fn join_at_call(fd: &mut Funcdata, call: OpId, addr: &Address, size: int4, tiles: &[VarnodeId]) -> Option<VarnodeId> {
     let span = |fd: &Funcdata, vn: VarnodeId| {
@@ -144,7 +147,7 @@ fn join_at_call(fd: &mut Funcdata, call: OpId, addr: &Address, size: int4, tiles
         let at = addr + lo as i64;
         let piece = match tile {
             Some(vn) => vn,
-            None if has_effect(fd, call, &at, hi - lo) => {
+            None if killed(fd, call, &at, hi - lo) => {
                 let op = fd.new_indirect_creation(call, &at, hi - lo, false);
                 fd.op_uninsert(op);
                 fd.op_insert_before(op, first);
@@ -181,9 +184,9 @@ fn join_at_call(fd: &mut Funcdata, call: OpId, addr: &Address, size: int4, tiles
     Some(whole)
 }
 
-/// Does `call` have an effect on `[at, at+size)` (`callOpIndirectEffect`)?
-fn has_effect(fd: &Funcdata, call: OpId, at: &Address, size: int4) -> bool {
-    fd.get_call_specs_index(call).is_none_or(|i| {
-        fd.get_call_specs(i).has_effect_translate(at, size) != crate::fspec::effect_type::UNAFFECTED
+/// Does `call` kill `[at, at+size)`?
+fn killed(fd: &Funcdata, call: OpId, at: &Address, size: int4) -> bool {
+    fd.get_call_specs_index(call).is_some_and(|i| {
+        fd.get_call_specs(i).has_effect_translate(at, size) == crate::fspec::effect_type::KILLEDBYCALL
     })
 }

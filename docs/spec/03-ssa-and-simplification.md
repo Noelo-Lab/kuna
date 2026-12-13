@@ -464,16 +464,18 @@ made the `main` of a gcc -O2 program take the `xmm0` it never reads
 PIECE that `guardOutputOverlap` built after the call from its narrow
 creations read the same stale value, since the SUBPIECEs go in front of it.
 Now a live call that has no full-size write of the range keeps its narrower
-INDIRECTs out of the retired markers
+INDIRECT creations out of the retired markers
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_revisitcalls.rs
 (keep_call_effects)`), and they are joined into one write of the range after
 the call, as `normalizeWriteSize` (heritage.cc:417) joins a call's narrow
-output: the call creates the bytes no INDIRECT covers where it has an effect
-on them, at the far end of its guard run, so the output-trial walk meets the
-kept INDIRECTs first, and passes the rest through as a SUBPIECE of the range
-read before it. A call whose INDIRECTs a PIECE of the range already joins
+output. The call creates the bytes no creation covers where its prototype
+kills them, at the far end of its guard run, so the output-trial walk meets
+the kept creations first, and passes the rest through as a SUBPIECE of the
+range read before it, so a byte the call may leave alone keeps the value a
+store gave it. A call whose creations a PIECE of the range already joins
 keeps them as they are, and a call that holds a full-size INDIRECT or an
-output of the range retires them as upstream does. No guard runs and no
+output of the range retires them as upstream does, as does every INDIRECT
+that is not a creation. No guard runs and no
 trial is registered, so a call keeps the arguments, output trial and width
 the first pass gave it (`kuna-revisitcalls.xml`).
 
