@@ -1141,6 +1141,7 @@ impl Action for ActionMarkImplied {
         let mut count = 0;
         let stores = StoreBlocks::new(data);
         let memory_ops = crate::kuna_memoryguard::memory_ops(data);
+        let copies = store_copies(data);
         // C++ iterates beginLoc()..endLoc(); iter_loc() is the loc-set order.
         let seeds: Vec<crate::context::VarnodeId> = data.vbank().iter_loc().collect();
         for (i, seed) in seeds.into_iter().enumerate() {
@@ -1163,7 +1164,7 @@ impl Action for ActionMarkImplied {
                 if idx == descs.len() {
                     // All descendants traced -> classify vncur.
                     count += 1; // will be marked explicit or implied
-                    if check_implied_cover(&mut *data, vncur, &stores, &memory_ops) {
+                    if check_implied_cover(&mut *data, vncur, &stores, &memory_ops, &copies) {
                         // Merge::markImplied — the input cover-dirtying is
                         // load-bearing: Cover::rebuild walks forward through
                         // implied consumers, so an operand's Cover only grows to
@@ -1230,6 +1231,19 @@ impl StoreBlocks {
         }
         out
     }
+}
+
+/// (kuna heaprodatastring) The live builtin copies that stand for STOREs.
+fn store_copies(data: &Funcdata) -> Vec<crate::context::OpId> {
+    use crate::op::pcodeop_addlflags::kuna_storecopy;
+    data.obank()
+        .iter_code(OpCode::CPUI_CALLOTHER)
+        .filter(|&op| {
+            data.obank()
+                .get(op)
+                .is_some_and(|o| !o.is_dead() && o.get_addlflags() & kuna_storecopy != 0)
+        })
+        .collect()
 }
 
 /// The `(block_index, CoverPoint)` of `op`, the pair `Cover::contain` keys on
@@ -1492,6 +1506,7 @@ fn check_implied_cover(
     vn: crate::context::VarnodeId,
     stores: &StoreBlocks,
     memory_ops: &[crate::context::OpId],
+    copies: &[crate::context::OpId],
 ) -> bool {
     let def = match data.vbank().get(vn).and_then(|v| v.get_def()) {
         Some(d) => d,
@@ -1565,6 +1580,26 @@ fn check_implied_cover(
                             return false;
                         }
                     }
+                }
+            }
+        }
+        // (kuna heaprodatastring) a builtin copy that replaced STOREs is
+        // checked as they were: its destination pointer and length.
+        for &copy in copies {
+            let (blk, point) = op_cover_pair(data, copy);
+            let crosses = data
+                .vbank()
+                .get(vn)
+                .and_then(|v| v.cover())
+                .is_some_and(|c| c.contain(blk, point, 2));
+            let Some(cop) = data.obank().get(copy).filter(|o| crosses && !o.is_dead()) else {
+                continue;
+            };
+            let len = cop.get_in(3).and_then(|v| data.vbank().get(v)).map_or(1, |v| v.get_offset() as i128);
+            let span = AliasSpan { w1: len.max(1), w2: load_size.max(1) as i128, scale: 1 };
+            if let (Some(dp), Some(lp)) = (cop.get_in(1), load_ptr) {
+                if is_possible_alias(data, dp, lp, span, 2) {
+                    return false;
                 }
             }
         }
