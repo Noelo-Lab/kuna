@@ -323,7 +323,10 @@ pub(super) fn register_targets(
             }
         }
     }
-    let Fold { dispatch, call, index, .. } = fold;
+    let Fold { dispatch, call, index, biased, .. } = fold;
+    if biased {
+        return TableRead::default();
+    }
     let shape = match dispatch {
         Some(Val::Case { table, base }) => Shape::Delta { table, base },
         Some(Val::Entry { table, width, .. }) if width == pool.ptr_width() => Shape::Pointer { table },
@@ -485,6 +488,9 @@ pub(super) struct Fold {
     /// (kuna `switchflow`) The byte and halfword reads out of a constant-based
     /// map at an unknown index, any of which may be what indexes the table.
     pub(super) maps: Vec<MapRead>,
+    /// A constant was added to a register already holding a constant plus the
+    /// index, so the fold cannot tell the table from a bias on the selector.
+    pub(super) biased: bool,
 }
 
 /// The fold of a dispatch slice, in execution order, from `vals`, up to the
@@ -499,16 +505,27 @@ pub(super) fn fold_slice<'s>(
 ) -> Fold {
     let mut index: Option<(u64, usize, Key)> = None;
     let mut maps: Vec<MapRead> = Vec::new();
+    let mut biased = false;
     for (vma, ops) in slice {
         for (i, op) in ops.iter().enumerate() {
             if matches!(op.opcode, OpCode::CPUI_BRANCHIND | OpCode::CPUI_CALLIND) && *vma == from {
                 let dispatch = op.ins.first().and_then(|vn| value_of(vn, &vals, data_space));
-                return Fold { dispatch, call: op.opcode == OpCode::CPUI_CALLIND, index, maps };
+                return Fold { dispatch, call: op.opcode == OpCode::CPUI_CALLIND, index, maps, biased };
             }
             if leaves_registers_unknown(op.opcode) {
                 vals.retain(|(k, _)| survives(*k, preserved));
             }
             let folded = fold(op, &vals, data_space, pool);
+            // GCC biases an A32 selector before its range check (`add r3,r0,#11;
+            // cmp r3,#9; bhi; ldrb r3,[r2,r3]`). The check bounds `r3`, but the
+            // fold carries the bias into the table and takes `r0` for the index.
+            if op.opcode == OpCode::CPUI_INT_ADD {
+                let value = |vn: &VarnodeData| value_of(vn, &vals, data_space);
+                let register = |vn: &VarnodeData| matches!(key_of(vn, data_space), Some(Key::Reg(..)));
+                biased |= matches!(op.ins.as_slice(), [a, b]
+                    if (matches!(value(a), Some(Val::Const(_))) && matches!(value(b), Some(Val::Indexed(_))) && register(b))
+                        || (matches!(value(b), Some(Val::Const(_))) && matches!(value(a), Some(Val::Indexed(_))) && register(a)));
+            }
             if op.opcode == OpCode::CPUI_INT_ADD && matches!(folded, Some(Val::Indexed(_))) {
                 let unknown = op.ins.iter().find(|vn| value_of(vn, &vals, data_space).is_none());
                 if let Some(key) = unknown.and_then(|vn| key_of(vn, data_space)) {
@@ -530,7 +547,7 @@ pub(super) fn fold_slice<'s>(
             }
         }
     }
-    Fold { dispatch: None, call: false, index, maps }
+    Fold { dispatch: None, call: false, index, maps, biased }
 }
 
 /// The table a dispatch reads, as the fold reported it at the branch.
@@ -1309,7 +1326,9 @@ fn dispatch_slice(
         let mut relevant = step == 0;
         let mut stop = false;
         for op in cap.ops().iter().rev() {
-            stop |= leaves_registers_unknown(op.opcode);
+            // A call clobbers only the registers read after it, which are the
+            // ones still wanted when the backward scan reaches it.
+            stop |= leaves_registers_unknown(op.opcode) && !need.iter().all(|k| survives(*k, reach.preserved));
             let Some(vn) = &op.out else { continue };
             let Some(key) = key_of(vn, data) else { continue };
             if !need.iter().any(|n| keys_overlap(*n, key)) {
@@ -1373,6 +1392,8 @@ fn models(op: &FullOp) -> bool {
         OpCode::CPUI_INT_MULT => op.ins.iter().any(|vn| is_constant(vn) && vn.offset == 1),
         // An AArch64 compact table's entry reaches the branch through `lsl #2`.
         OpCode::CPUI_INT_LEFT => op.ins.get(1).is_some_and(|vn| is_constant(vn) && (1..=3).contains(&vn.offset)),
+        // An A32 write to the PC clears bit 0 of the case address.
+        OpCode::CPUI_INT_AND => op.ins.iter().any(is_constant),
         _ => false,
     }
 }
@@ -1473,8 +1494,12 @@ pub(super) fn leaves_registers_unknown(opcode: OpCode) -> bool {
 /// and its dispatch (`lea jt(%rip),%r13; ... call f; cmp $5,%eax; ja; mov
 /// %eax,%eax; movslq 0(%r13,%rax,4),%rax`), and the compiler relied on the
 /// callee keeping it.
+///
+/// A temporary always survives: it lives in its own instruction, and no callee
+/// or user operation writes one. An A32 write to the PC records the new
+/// instruction set with a `CALLOTHER` between computing the target and taking it.
 pub(super) fn survives(key: Key, preserved: &[(u64, u64)]) -> bool {
-    let Key::Reg(off, size) = key else { return false };
+    let Key::Reg(off, size) = key else { return true };
     let end = off.saturating_add(u64::from(size));
     preserved.iter().any(|&(lo, hi)| off >= lo && end <= hi)
 }
@@ -1578,6 +1603,17 @@ pub(super) fn fold(
             }
             _ => None,
         },
+        // A mask that clears only bits the case address already has clear
+        // leaves it as it was: an A32 `add pc,pc,rN,lsl #2` clears bit 0 of
+        // an even `pc + (entry << 2)`.
+        OpCode::CPUI_INT_AND => match (get(0)?, get(1)?) {
+            (v @ Val::Relative { shift, base, .. }, Val::Const(m))
+            | (Val::Const(m), v @ Val::Relative { shift, base, .. }) => {
+                let zero = (1u64 << shift.min(base.trailing_zeros())) - 1;
+                (!m & mask(op.out.as_ref()?.size) & !zero == 0).then_some(v)
+            }
+            _ => None,
+        },
         OpCode::CPUI_INT_SUB => match (get(0)?, get(1)?) {
             (Val::Const(a), Val::Const(b)) => {
                 Some(Val::Const(a.wrapping_sub(b) & mask(op.out.as_ref()?.size)))
@@ -1600,6 +1636,9 @@ pub(super) fn fold(
                 {
                     Some(Val::Entry { table, width, signed: false })
                 }
+                // A literal-pool word, such as the offset an A32 dispatch adds
+                // to the PC to reach its table: the image cannot change it.
+                Val::Const(at) => pool.sword_at(at, width, false).map(|word| Val::Const(word as u64)),
                 _ => None,
             }
         }
@@ -1796,6 +1835,98 @@ mod tests {
         assert_eq!(value_of(&vn(&reg, 4, 4), &vals, None), None, "the high half is not the entry");
         let wide = vec![(Key::Reg(0, 8), Val::Const(0x1_0000_0002))];
         assert_eq!(value_of(&vn(&reg, 0, 4), &wide, None), Some(Val::Const(2)));
+    }
+
+    /// GCC's A32 compact switch: the table is reached through a literal-pool
+    /// offset from the PC, its byte entry counts words past the dispatch's PC,
+    /// and the write to the PC clears bit 0 after a `CALLOTHER` records the
+    /// instruction set.
+    ///
+    /// ```text
+    /// 0x1000  ldr  r1,[0x1100]          ; 0xff4: the table is at 0x1004 + 8 + 0xff4
+    /// 0x1004  add  r1,pc,r1
+    /// 0x1008  ldrb r1,[r1,r2]
+    /// 0x100c  add  pc,pc,r1,lsl #2      ; case = 0x1014 + 4 * entry
+    /// ```
+    #[test]
+    fn an_a32_compact_table_folds_to_its_byte_entries_past_the_pc() {
+        let (reg, uniq, cst) = spaces();
+        let ram = Rc::new(AddrSpace::new_for_decode(spacetype::IPTR_PROCESSOR));
+        let (r1, r2, pc) = (vn(&reg, 0x24, 4), vn(&reg, 0x28, 4), vn(&reg, 0x5c, 4));
+        let c = |v: u64| vn(&cst, v, 4);
+        let t = |o: u64, size: u32| vn(&uniq, o, size);
+        let space = vn(&cst, u64::try_from(ram.get_index()).unwrap(), 8);
+        let slice = vec![
+            (0x1000, vec![op(OpCode::CPUI_LOAD, Some(r1.clone()), vec![space.clone(), c(0x1100)])]),
+            (
+                0x1004,
+                vec![
+                    op(OpCode::CPUI_INT_ADD, Some(t(0x2f00, 4)), vec![c(0x1004), c(8)]),
+                    op(OpCode::CPUI_INT_ADD, Some(r1.clone()), vec![t(0x2f00, 4), r1.clone()]),
+                ],
+            ),
+            (
+                0x1008,
+                vec![
+                    op(OpCode::CPUI_INT_ADD, Some(t(0x10900, 4)), vec![r1.clone(), r2.clone()]),
+                    op(OpCode::CPUI_LOAD, Some(t(0xa7600, 1)), vec![space, t(0x10900, 4)]),
+                    op(OpCode::CPUI_INT_ZEXT, Some(r1.clone()), vec![t(0xa7600, 1)]),
+                ],
+            ),
+            (
+                0x100c,
+                vec![
+                    op(OpCode::CPUI_INT_ADD, Some(t(0x2f00, 4)), vec![c(0x100c), c(8)]),
+                    op(OpCode::CPUI_INT_LEFT, Some(t(0x6b00, 4)), vec![r1, c(2)]),
+                    op(OpCode::CPUI_INT_ADD, Some(t(0xa1100, 4)), vec![t(0x2f00, 4), t(0x6b00, 4)]),
+                    op(OpCode::CPUI_INT_AND, Some(t(0, 4)), vec![t(0xa1100, 4), c(1)]),
+                    op(OpCode::CPUI_INT_NOTEQUAL, Some(vn(&reg, 0x69, 1)), vec![t(0, 4), c(0)]),
+                    op(OpCode::CPUI_CALLOTHER, None, vec![c(0x3e), vn(&reg, 0x69, 1)]),
+                    op(OpCode::CPUI_INT_AND, Some(pc.clone()), vec![t(0xa1100, 4), c(0xffff_fffe)]),
+                    op(OpCode::CPUI_BRANCHIND, None, vec![pc]),
+                ],
+            ),
+        ];
+        const LITERAL: [u8; 4] = [0xf4, 0x0f, 0x00, 0x00];
+        let pool = PoolImage::from_ranges(vec![(0x1100, 0x1104, &LITERAL[..])], 4, true).unwrap();
+        let fold = fold_slice(slice.iter(), Vec::new(), 0x100c, Some(&ram), &pool, &[]);
+        assert_eq!(
+            fold.dispatch,
+            Some(Val::Relative { table: 0x2000, width: 1, signed: false, shift: 2, base: 0x1014 })
+        );
+        assert_eq!(fold.index, Some((0x1008, 0, Key::Reg(0x28, 4))), "the selector is r2");
+    }
+
+    /// A selector biased before its range check (`add r3,r0,#11`) and then
+    /// added to the table leaves the fold unable to place the table.
+    #[test]
+    fn a_selector_biased_before_its_table_is_reported() {
+        let (reg, uniq, cst) = spaces();
+        let (r0, r3) = (vn(&reg, 0x20, 4), vn(&reg, 0x2c, 4));
+        let slice = vec![
+            (0x1000, vec![op(OpCode::CPUI_INT_ADD, Some(r3.clone()), vec![r0, vn(&cst, 11, 4)])]),
+            (0x1004, vec![op(OpCode::CPUI_INT_ADD, Some(vn(&uniq, 0x100, 4)), vec![vn(&cst, 0x2000, 4), r3])]),
+        ];
+        let pool = image();
+        assert!(fold_slice(slice.iter(), Vec::new(), 0x1008, None, &pool, &[]).biased);
+        assert!(!fold_slice(slice[..1].iter(), Vec::new(), 0x1008, None, &pool, &[]).biased);
+    }
+
+    /// A mask is passed over only where it clears bits the case address is
+    /// known to have clear.
+    #[test]
+    fn a_mask_over_a_case_address_bit_that_may_be_set_is_not_folded() {
+        let (_, uniq, cst) = spaces();
+        let sum = vn(&uniq, 0x100, 4);
+        let and = |base: u64, m: u64| {
+            let vals = vec![(Key::Tmp(0x100, 4), Val::Relative { table: 0x2000, width: 1, signed: false, shift: 2, base })];
+            let op = op(OpCode::CPUI_INT_AND, Some(vn(&uniq, 0x200, 4)), vec![sum.clone(), vn(&cst, m, 4)]);
+            fold(&op, &vals, None, &image())
+        };
+        assert!(and(0x1014, 0xffff_fffe).is_some());
+        assert!(and(0x1014, 0xffff_fffc).is_some(), "bit 1 is clear too");
+        assert_eq!(and(0x1015, 0xffff_fffe), None, "an odd base keeps bit 0");
+        assert_eq!(and(0x1014, 0xffff_fff8), None, "bit 2 is the entry's");
     }
 
     /// `cmp $c,sel` as x86 SLEIGH lifts it: CF and ZF for the guard to read.
