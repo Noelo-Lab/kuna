@@ -9925,6 +9925,20 @@ aligned cursor described below, and `precise` adds upstream's second fingerprint
 test to `strict`. The `aggressive` preset sets `strict`; the whole-binary drivers
 inject `on` on a non-x86-64 image when the selected mode names no value.
 
+(kuna) Where the walk's functions are committed (`funcstart_patterns`,
+`fast_funcdisc`), the entries the gap walk accepts are walk roots like the
+others: the Listing resumes from them
+(`decompiler/crates/kuna-analysis/src/passes.rs (run_listing_consumers_replaying_observed)`),
+so a function only they call directly is committed by `funcdisc_recursive`, and
+the consumers after the gap walk read their code. The frame-recovery path does
+the same by seeding its rebuild with them. Before, such an entry was committed
+alone: a callee reached only from gap-walk functions was missing from the
+inventory although `kuna xrefs`, which walks the gap walk's entries, named its
+call sites. An entry a Go pclntab names is not a root: the pclntab commits it and
+every function it calls, so walking it adds no entry. The gap walk itself runs
+once; it does not probe the gaps the resumed walk leaves. With `aif off` nothing
+of this runs.
+
 The gap cursor caches its current undefined span instead of repeating Listing
 lookups at every candidate. The next known instruction still bounds subroutine
 validation; an executable-range boundary only bounds cursor advancement. Once
