@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_269() {
-    assert_eq!(kuna_num_settables(), 269);
-    assert_eq!(SETTABLE_TABLE.len(), 269);
+fn settable_count_is_273() {
+    assert_eq!(kuna_num_settables(), 273);
+    assert_eq!(SETTABLE_TABLE.len(), 273);
 }
 
 #[test]
-fn tier_counts_are_54_core_148_transform_67_analysis() {
+fn tier_counts_are_54_core_152_transform_67_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_54_core_148_transform_67_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (54, 148, 67));
+    assert_eq!((core, transform, analysis), (54, 152, 67));
 }
 
 #[test]
@@ -534,9 +534,18 @@ fn option_values_live_value_present_for_78() {
                             | "iteboolean"
                             | "returndup"
                             | "rettriangle"
+                            // (kuna) `exitjoin` takes `off|keep|on`; its live
+                            // value is `Architecture::exit_join`.
+                            | "exitjoin"
                             // (kuna) `guardfold` refines `returndup auto`; its
                             // live value is `Architecture::ret_shape.guard_fold`.
                             | "guardfold"
+                            // (kuna) `armtail` refines `returndup auto`; its
+                            // live value is `Architecture::ret_shape.arm_tail`.
+                            | "armtail"
+                            // (kuna) `errtail` refines `returndup auto`; its
+                            // live value is `Architecture::ret_shape.err_tail`.
+                            | "errtail"
                             | "earlyreturn"
                             | "switchreturn"
                             | "loopbreak_recovery"
@@ -626,7 +635,7 @@ fn option_values_live_value_present_for_78() {
                             // over a printer enum; its live value is
                             // `PrintCOptions::chain_assoc`.
                             | "chainassoc"
-                            // (kuna) `loopexitcond` takes a MODE (`off|on`)
+                            // (kuna) `loopexitcond` takes a MODE (`off|on|tail|alltail`)
                             // over a printer enum; its live value is
                             // `PrintCOptions::loop_exit_cond`.
                             | "loopexitcond"
@@ -951,7 +960,8 @@ fn option_values_live_value_present_for_78() {
     // +1 for `framepointee` (live_field = frame_pointee).
     // +1 for `heaprodatastring` (live_field = heap_rodata_string).
     // +1 for `testsink` (live_field = test_sink).
-    assert_eq!(with_live, 101);
+    // +1 for `stdiomacro` (live_field = stdio_macro).
+    assert_eq!(with_live, 102);
 }
 
 #[test]
@@ -1226,7 +1236,10 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `framepointee`; its P5 row sits after `charbyte`.
     // +1 for `heaprodatastring`; its P5 row sits after `rodatastring`.
     // +1 for `regionfalseclause`; its P8 row sits before `regionedgeorder`.
-    assert_eq!(json.matches("},\n").count(), 268);
+    // +1 for `armtail`; its P8 row sits after `tailform`.
+    // +1 for `exitjoin`; its P8 row sits after `rettriangle`.
+    // +1 for `errtail`; its P8 row sits after `guardfold`.
+    assert_eq!(json.matches("},\n").count(), 272);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

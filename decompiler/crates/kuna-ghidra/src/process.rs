@@ -1089,8 +1089,10 @@ impl<R: Read + 'static, W: Write + 'static> GhidraProcess<R, W> {
     ) -> KunaResult<Architecture> {
         let registry = build_registry();
         let translate = GhidraTranslate::new(tspec, &registry, Rc::clone(&self.client))?;
-        let mut arch =
-            Architecture::from_engine_translate(&archid.to_string(), Box::new(translate));
+        // The engine's archid is the language id its target passes test
+        // (`x86:LE:32:default:windows`); the slot number stays the wire's.
+        let language = crate::langid::resolve(pspec, cspec, tspec).unwrap_or_else(|| archid.to_string());
+        let mut arch = Architecture::from_engine_translate(&language, Box::new(translate));
         arch.set_cspec_xml(cspec.to_vec());
         arch.set_pspec_xml(pspec.to_vec());
         // Phase 3: decode the wire <coretypes> inside buildCoreTypes (the C++

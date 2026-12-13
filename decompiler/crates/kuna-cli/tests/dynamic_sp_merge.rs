@@ -29,13 +29,17 @@ fn conditional_runtime_reservation_keeps_its_amount() {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let code = String::from_utf8(output.stdout).unwrap();
         let lines: Vec<&str> = code.lines().collect();
-        let arm = lines.iter().position(|line| line.trim() == "else {")
-            .unwrap_or_else(|| panic!("{fixture}: no reservation arm\n{code}"));
+        // The reservation is an `else` arm, or an arm of one `?:` (option iteexpr).
+        let arm: Vec<&str> = match lines.iter().position(|line| line.trim() == "else {") {
+            Some(at) => lines[at + 1..].iter().take_while(|line| line.trim() != "}").copied().collect(),
+            None => lines.iter().filter(|line| line.contains(" ? ")).copied().collect(),
+        };
+        assert!(!arm.is_empty(), "{fixture}: no reservation arm\n{code}");
         // The arm's pointer must be computed from the amount `(n + 1) & ~1`,
         // directly or through the variable that holds it.
         let amount = lines.iter().find_map(|line| line.trim().strip_suffix(" = n + 1 & 0xfffe;"))
             .unwrap_or("n + 1");
-        assert!(lines[arm + 1..].iter().take_while(|line| line.trim() != "}")
+        assert!(arm.iter()
                 .any(|line| line.contains(&format!("-{amount}")) || line.contains("-(n + 1")),
             "{fixture}: the reservation lost its runtime amount\n{code}");
         assert!(lines.iter().any(|line| line.trim().ends_with(" = 7;")),

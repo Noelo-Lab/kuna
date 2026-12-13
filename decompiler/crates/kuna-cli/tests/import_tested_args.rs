@@ -31,11 +31,12 @@ fn an_import_result_read_whole_is_connected_and_keeps_its_type() {
 #[test]
 fn importtestedarg_passes_the_values_a_caller_tests() {
     let off = decompile_all(&[]);
-    assert_eq!(off.matches("elapsed();").count(), 3, "off by default:\n{off}");
+    assert_eq!(off.matches("elapsed()").count(), 3, "off by default:\n{off}");
     assert!(off.contains("    ext1(); // tail-call"), "{off}");
 
     let on = decompile_all(&["--option", "importtestedarg", "on"]);
-    assert_eq!(on.matches("return 0.0 < elapsed(v1,v2);").count(), 2, "{on}");
+    // newer and zeroed return `... && (0.0 < elapsed(v1,v2))` (boolbranch tree).
+    assert_eq!(on.matches("(0.0 < elapsed(v1,v2)));").count(), 2, "{on}");
     assert!(on.contains("return (double)v1 + elapsed(v2,v3);"), "{on}");
     assert!(on.contains("ext1(((long *)a0)[1]); // tail-call"), "{on}");
     assert!(!on.contains("elapsed()"), "{on}");
