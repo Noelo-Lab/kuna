@@ -2099,15 +2099,16 @@ record for that call, which keeps its members: gnulib's `mktime_z` copies a `tm`
 that `mktime` takes before `save_abbr` does, `sigaction` takes the record a
 `memset` cleared before the writes, bash's `ulimit_builtin` raises the `rlimit`
 it hands `setrlimit`, and libbsd's `getentropy_fallback` hashes the `timespec`
-it gave `nanosleep`. A hand-off on a string or struct member of the record is
-that member's (`opens_a_member`): a byte pointer where one starts or inside a
-string (`strncpy(ut.ut_line, ...)`), any other past the record's first byte
-(bash's `time_command` hands `difftimeval` the `ru_stime` of an `rusage` it
-zeroes). A record a call filled and the function only reads or updates keeps
-its members when it is handed on. A record the function writes and hands on
-with no call taking it by name in between is released too, since nothing here
-tells the two apart (coreutils `do_copy` clears `st_mode` and has `stat` fill
-the record only while it is clear), and prints as before the layouts. A struct of the program's that a callee states is the record seen
+it gave `nanosleep`. A byte pointer where a string or struct member of the
+record starts, or inside a string, copies that member (`opens_a_member`:
+`strncpy(ut.ut_line, ...)`, `memcpy(&act.sa_mask, ...)`). A record a call
+filled and the function only reads or updates keeps its members when it is
+handed on. A record the function writes and hands on with no call taking it by
+name in between is released too, since nothing here tells the two apart, and
+prints as before the layouts: coreutils `do_copy` clears `st_mode` and has
+`stat` fill the record only while it is clear, and bash's `time_command`
+zeroes, on its POSIX path, the `rusage` and `timeval` that `getrusage` and
+`gettimeofday` filled before handing them to `difftimeval`. A struct of the program's that a callee states is the record seen
 through the callee when each of its members sits on the record's (`lays_on`:
 gnulib's `mktime_z` hands its `tm` to `save_abbr`, which the callee's decompile
 types as a struct of its own), and claims nothing, though it is a hand-off for

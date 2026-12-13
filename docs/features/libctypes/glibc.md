@@ -692,7 +692,9 @@ What still goes wrong, all of it outside the tables:
   tell such an object from the record itself when the writes reach the
   hand-off another way, so those print at byte offsets as under `opaque` too:
   coreutils `do_copy` clears `st_mode` and has `stat` fill its `stat` only while
-  it is clear, before handing it to a helper.
+  it is clear, before handing it to a helper, and bash's `time_command` zeroes
+  the `rusage` and `timeval` it filled on its POSIX path before handing them to
+  `difftimeval`.
 - **A byte test of `_flags` voted against `FILE *`.** `join`'s `get_line` and
   `getseq` inline `ferror_unlocked`, a one-byte read inside the `int` at offset
   0, and `protoorder` took a read inside a member as evidence against the

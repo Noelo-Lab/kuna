@@ -31,9 +31,9 @@
 //! scalar where no member of that kind and width starts (`pipe`'s `int *`).
 //! A record is also released when a call takes an address inside it as
 //! something that is not the record, a parameter nothing types
-//! ([`Claim::Untyped`]), a declared `void *` or byte pointer ([`Claim::Bytes`],
-//! `write`), or a struct of the program's, off its string and struct members
-//! ([`opens_a_member`]), and one of the function's own writes reaches that call without
+//! ([`Claim::Untyped`]), a declared `void *` or byte pointer off its string
+//! and struct members ([`Claim::Bytes`], `write`, [`opens_a_member`]), or a
+//! struct of the program's, and one of the function's own writes reaches that call without
 //! passing a call that takes the record by its name ([`reached`]): tar's
 //! `set_stat` builds a `timespec` pair for gnulib's `fdutimensat` in the slot
 //! `fstat` fills, while gnulib's `mktime_z` copies a `tm` that `mktime` takes
@@ -203,10 +203,8 @@ pub(crate) fn release_shared(
         // program's (a helper reading two words). A write that only reaches
         // it through `mktime(&tm)` built the record (gnulib's `mktime_z`
         // hands the same `tm` to `save_abbr`), and a `memset` before the
-        // writes clears it. A hand-off on a string or struct member is that
-        // member: a byte pointer where one starts or inside a string, any
-        // other past the record's first byte (bash's `time_command` hands
-        // `difftimeval` the `ru_stime` of an `rusage` it zeroes).
+        // writes clears it. A byte pointer where a string or struct member
+        // starts, or inside a string, copies that member.
         let built = || {
             let writes: Vec<At> =
                 seen.writes.iter().filter(|&&(a, b, _)| overlaps((a, b), (lo, hi))).map(|w| w.2).collect();
@@ -215,10 +213,7 @@ pub(crate) fn release_shared(
             }
             let stops: Vec<At> =
                 claims.iter().filter(|(at, p, _, _)| inside(*at) && p.get_name() == rec.get_name()).map(|c| c.3).collect();
-            let size = rec.get_size().max(1) as i64;
-            let member = |at: i64, bytes: bool| {
-                (bytes || (at - lo).rem_euclid(size) != 0) && opens_a_member(&h.type_, rec, at - lo)
-            };
+            let member = |at: i64, bytes: bool| bytes && opens_a_member(&h.type_, rec, at - lo);
             let program = |p: &Datatype| {
                 p.get_metatype() == type_metatype::TYPE_STRUCT && !is_libc_name(p) && p.get_name() != rec.get_name()
             };
@@ -227,7 +222,7 @@ pub(crate) fn release_shared(
                 .iter()
                 .filter(|&&(at, _, bytes)| inside(at) && !member(at, bytes))
                 .map(|x| x.1)
-                .chain(claims.iter().filter(|(at, p, _, _)| inside(*at) && program(p) && !member(*at, false)).map(|c| c.3));
+                .chain(claims.iter().filter(|(at, p, _, _)| inside(*at) && program(p)).map(|c| c.3));
             handoffs.any(|to| reached(&seen.pred, to, &writes, &stops))
         };
         let before = || released_before.iter().any(|(at, name)| *at == h.sstart && name == rec.get_name());
@@ -488,9 +483,9 @@ fn reached(pred: &[Vec<u32>], to: At, writes: &[At], stops: &[At]) -> bool {
 }
 
 /// Does a string or struct member of the record `rec` start `rel` bytes into
-/// the hint typed `container`, or does a byte of a string fall there? An
-/// address handed over there is that member's (`strncpy(ut.ut_line, ...)`,
-/// `memcpy(&act.sa_mask, ...)`, `difftimeval(..., &ru.ru_stime)`).
+/// the hint typed `container`, or does a byte of a string fall there? A
+/// declared `void *` or byte pointer there copies that member
+/// (`strncpy(ut.ut_line, ...)`, `memcpy(&act.sa_mask, ...)`).
 fn opens_a_member(container: &Rc<Datatype>, rec: &Rc<Datatype>, rel: i64) -> bool {
     let size = rec.get_size() as i64;
     if rel < 0 || size == 0 || (container.get_metatype() != type_metatype::TYPE_ARRAY && rel >= size) {
