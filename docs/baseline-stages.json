@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7113,
-    7113
+    7117,
+    7117
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2270,7 +2270,11 @@
     "data:LIBCTYPES #7: on a binary whose DWARF DOES define the stream type, that definition is what the table points at",
     "data:LIBCTYPES #80: glibc, journal writes the inode at byte offsets, not into st_dev",
     "data:LIBCTYPES #81: and no timespec or inode word is stored into a stat member anywhere in this file",
-    "data:LIBCTYPES #82: glibc, touch builds the timespec pair for set_times at byte offsets in the slot fstat fills",
+    "data:LIBCTYPES #82: glibc, touch, send_pair and check_longs build their pairs at byte offsets in the slot fstat fills",
+    "data:LIBCTYPES #83: glibc, stamp_utimes hands utimes the slot of the fieldless stat though nothing names timeval",
+    "data:LIBCTYPES #84: glibc, send_pair stores the second word write takes at a byte offset",
+    "data:LIBCTYPES #85: glibc, check_longs stores the second word use_longs reads at a byte offset",
+    "data:LIBCTYPES #86: glibc, next_day's tm, which mktime takes before zone_of, keeps its members",
     "data:LIBCTYPES #8: including the parameter the whole option exists for",
     "data:LIBCTYPES #9: with its real field layout, not a shell",
     "data:LINUXSYSCALL #1: both int 0x80 sites render as an indirect call through swi() only in the linuxsyscall-off pass",

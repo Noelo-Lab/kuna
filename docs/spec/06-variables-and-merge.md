@@ -2068,27 +2068,50 @@ parameter's pointee, the pointee the callee's own decompile states through
 `protoorder`, or the record a parameter that stays `void *` takes as a pair,
 `RECORD_PAIR_PARAMS`: `utimensat`'s and `futimens`'s `timespec[2]`, `utimes`'s
 `timeval[2]`, so coreutils `install`'s `install_file_in_file` does not store
-the times it hands `utimensat` into `buf.st_dev`), or a declared parameter takes it as a scalar wider than a byte
+the times it hands `utimensat` into `buf.st_dev`; when no type of the image has
+that record's name, no record laid out there holds one as a member, and the
+pair claims the slot all the same, `Claim::Pair`: nothing else in dpkg names
+`timeval`, and `tarobject` stored the pair it hands `utimes` and `lutimes`
+into `buf_3.st_dev`), or a declared parameter takes it as a scalar wider than a byte
 where no member of that kind and width starts (`takes`: dash's `redirect`
 hands the `stat64` buffer to `pipe`, whose `int *` is two descriptors, not
-`st_dev`). A call that hands an address inside the record to a parameter
-nothing types (`Claim::Untyped`: not declared, and the callee's own decompile
-states no pointer to a struct there) releases it when the function's own ops
-also write the record's bytes (`MapState::libc_writes`, gathered in
-`gather_varnodes`: a frame Varnode defined by anything but a call's indirect
-effect, a join, or a piece or truncation of what the frame already held). The
-program then builds an object there for that callee, not a record libc
-fills: stripped of debug info, tar's `set_stat` builds the `timespec` pair for
-gnulib's `fdutimensat` in the slot `fstat` fills, which printed as
-`buf.st_dev = ...; buf.st_ino = ...`, and `dump_file0` builds the key it
-hands `hash_lookup` there. A record a call filled and the function only reads
-keeps its members when it is handed on to such a callee. A record the function
-fills member by member and hands to such a callee is released too, since
-nothing here tells the two apart (libbsd's `getentropy_fallback` hashes the
-`timespec` it gives `nanosleep`), and prints as before the layouts. A struct of the program's that a callee states is the record seen
+`st_dev`). A call that takes an address inside the record as something that is
+not the record is a hand-off: a parameter nothing types (`Claim::Untyped`: not
+declared, and the callee's own decompile states no pointer to a struct there),
+a declared `void *` or byte pointer (`Claim::Bytes`: `write`, `memcpy`), or a
+struct of the program's that the callee's decompile states (a helper that reads
+two words). A hand-off releases the record when one of the function's own
+writes to the record's bytes reaches the call on a path that passes no call
+taking the record by its name (`reached`, searched backwards over the basic
+blocks from the call, by block index and op order; the writes are
+`MapState::libc_seen`'s, gathered in `gather_varnodes`: a frame Varnode defined
+by anything but a call's indirect effect, a join, a piece or truncation of what
+the frame already held, or an update of what it holds such as `st.st_mode &=
+0777`, while a store folded into a call's indirect effect,
+`s0x58 = u0x1000005b [] call`, counts). The program then builds an object
+there for that callee, not a record libc fills: stripped of debug info, tar's
+`set_stat` builds the `timespec` pair for gnulib's `fdutimensat` in the slot
+`fstat` fills, which printed as `buf.st_dev = ...; buf.st_ino = ...`,
+`dump_file0` builds the key it hands `hash_lookup` there, and a pair handed to
+`write` or to a helper that reads two words printed the same way. Writes that
+reach the hand-off only through a call taking the record by name built the
+record for that call, which keeps its members: gnulib's `mktime_z` copies a `tm`
+that `mktime` takes before `save_abbr` does, `sigaction` takes the record a
+`memset` cleared before the writes, bash's `ulimit_builtin` raises the `rlimit`
+it hands `setrlimit`, and libbsd's `getentropy_fallback` hashes the `timespec`
+it gave `nanosleep`. A hand-off on a string or struct member of the record is
+that member's (`opens_a_member`): a byte pointer where one starts or inside a
+string (`strncpy(ut.ut_line, ...)`), any other past the record's first byte
+(bash's `time_command` hands `difftimeval` the `ru_stime` of an `rusage` it
+zeroes). A record a call filled and the function only reads or updates keeps
+its members when it is handed on. A record the function writes and hands on
+with no call taking it by name in between is released too, since nothing here
+tells the two apart (coreutils `do_copy` clears `st_mode` and has `stat` fill
+the record only while it is clear), and prints as before the layouts. A struct of the program's that a callee states is the record seen
 through the callee when each of its members sits on the record's (`lays_on`:
 gnulib's `mktime_z` hands its `tm` to `save_abbr`, which the callee's decompile
-types as a struct of its own), and claims nothing. A hint sits on the members when it starts where a member
+types as a struct of its own), and claims nothing, though it is a hand-off for
+the rule above. A hint sits on the members when it starts where a member
 starts: a pointer on a pointer member of its own width, a float on a float, a
 struct on a struct member of its width whatever the two spellings
 (`act.sa_mask`, the table's `sigset_t`, is DWARF's `__sigset_t`). An integer

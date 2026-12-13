@@ -676,17 +676,23 @@ What still goes wrong, all of it outside the tables:
   gnulib's `fdutimensat` in the slot `fstat` fills, and `dump_file0` builds
   the key it hands `hash_lookup` there. Neither callee's parameter is typed, so
   no call claims the slot, and the stores printed as `buf.st_dev = ...;
-  buf.st_ino = ...`. A call that hands an address inside the record to a
-  parameter nothing types now releases it when the function's own ops write
-  the record's bytes (chapter 06), and the slot prints at byte offsets as under
-  `opaque`. A record a call filled and the function only reads keeps its
-  members when it is handed on. A libc call that takes the pair directly claims
-  it (`RECORD_PAIR_PARAMS`). The rule cannot tell such an object from the
-  record itself when the function also writes the record's members, so those
-  print at byte offsets as under `opaque` too: libbsd's `getentropy_fallback`
-  hashes the `timespec` it gives `nanosleep`, coreutils `do_copy` clears
-  `st_mode` before handing its `stat` to a helper, and `sftp_server_main`'s
-  `pollfd` pair has its address in a register an `sshfatal` call reads.
+  buf.st_ino = ...`. A pair handed to `write`'s `void *` or to a helper whose
+  decompile states a struct of its own printed the same way, and dpkg's
+  `tarobject` stored the `timeval` pair it hands `utimes` into `buf_3.st_dev`,
+  since nothing else in dpkg names `timeval`. A call that takes an address
+  inside the record as something that is not the record now releases it when
+  one of the function's own writes reaches the call without passing a call
+  that takes the record by name (chapter 06), and the slot prints at byte
+  offsets as under `opaque`. A libc call that takes the pair directly claims it
+  (`RECORD_PAIR_PARAMS`), whether or not the image names its record. A record
+  a call filled and the function only reads or updates keeps its members when
+  it is handed on, and so does one the function writes before a call takes it
+  by name: `mktime_z`'s `tm`, bash's `rlimit` for `setrlimit`, the `pollfd`
+  pair `sftp_server_main` hands `poll` and then `sshfatal`. The rule cannot
+  tell such an object from the record itself when the writes reach the
+  hand-off another way, so those print at byte offsets as under `opaque` too:
+  coreutils `do_copy` clears `st_mode` and has `stat` fill its `stat` only while
+  it is clear, before handing it to a helper.
 - **A byte test of `_flags` voted against `FILE *`.** `join`'s `get_line` and
   `getseq` inline `ferror_unlocked`, a one-byte read inside the `int` at offset
   0, and `protoorder` took a read inside a member as evidence against the

@@ -410,6 +410,20 @@ fn a_byte_pointer_on_a_string_or_struct_member_is_that_member() {
     let mut hints = vec![hint(-0xd8, &act, RangeType::Open)];
     release_shared(&mut hints, &mask, &mut Vec::new(), &unknown, &f);
     assert_eq!(hints[0].type_.get_name(), "sigaction", "memcpy(&act.sa_mask, &set, n) copies the struct member");
+
+    // Past the record's first byte, any hand-off on a struct member is that
+    // member's: bash's time_command hands difftimeval an rusage's ru_stime.
+    let untyped = |at: i64| Evidence {
+        handoffs: vec![(at, (0, 5), false)],
+        writes: vec![(-0xc0, -0xbc, (0, 1))],
+        ..Default::default()
+    };
+    let mut member = vec![hint(-0xd8, &act, RangeType::Open)];
+    release_shared(&mut member, &untyped(-0xd0), &mut Vec::new(), &unknown, &f);
+    assert_eq!(member[0].type_.get_name(), "sigaction", "a helper handed &act.sa_mask takes the member");
+    let mut first = vec![hint(-0xd8, &act, RangeType::Open)];
+    release_shared(&mut first, &untyped(-0xd8), &mut Vec::new(), &unknown, &f);
+    assert!(released(&first[0], 32), "at the record's first byte it takes the record, built by the function");
 }
 
 #[test]
