@@ -2352,6 +2352,66 @@ move is checked on HighVariables:
 A latch that loads the next element (software pipelining: `if (!p) break; v =
 p->val;`) is refused by the load rule: the load may fault on the exit path.
 
+### headsink — a loop's first statement computed before the loop and in the latch
+
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_headsink.rs
+(ActionHeadSink)`, `option headsink`. An optimizing compiler software-pipelines
+a loop's first statement, typically the load of the next element: it computes the
+value once in front of the loop and again at the end of every iteration, after
+the exit test, so the header reads it from a register. The structurer then
+prints `V = E0; while( true ) { B; if (C) break; V = E; }` for a loop the source
+wrote as `while (true) { V = E; B; if (C) break; }`, and neither `testsink`
+(the latch loads) nor `looptest` applies.
+
+The action runs after variable merging, right before `testsink`. For a header
+`H` with exactly two in edges, the entry edge from a block `P` outside the loop
+whose only out edge it is and a reducible back edge from a latch `L` whose only
+out edge it is, it takes `L`'s last statement `V = E` (the op before a trailing
+`BRANCH` and the ops of the expression it prints inline, all in `L`), deletes the
+definition of `V` that reaches `H` from `P` with its inline expression, moves
+`L`'s statement to the top of `H` after its phis, and makes the readers of `V`'s
+phi in `H` read the moved statement's output. It repeats on `L`'s new last
+statement. An emptied `L` is marked delayed-do-nothing, the late do-nothing
+pass removes it, and the loop prints `do { V = E; B; } while (!C);`; `testsink`
+may then move `L`'s remaining statements ahead of the test, and `looptest` may
+print the loop top-tested.
+
+*Pattern:* `V` is held in a register (register or unique space; not
+address-tied, persistent or volatile) and is explicit; the expression has no
+call, store, user op, `NEW`, `MULTIEQUAL` or `INDIRECT`; `V`'s two definitions
+are read only by the phi in `H` (`P`'s one sits in `P`). When `H` itself
+exits, the loop was `V = E0; while (C) { B; V = E; }` and now prints
+`while (V = E, C) { B; }`, the source's `while ((c = *p))` idiom. Unoptimized
+functions are left alone.
+
+*Exactness.* Write `n(q)` for the value of a variable `q` the expression reads
+at the top of `H`: `q` itself when it is defined outside the loop, otherwise
+the output of `H`'s phi whose back-edge input is `q` (none refuses); `e(q)` is
+the same phi's entry input (or `q`).
+- Back edge: nothing runs between the end of `L` and the top of `H`, so the
+  moved expression, reading `n(q)`, computes what it computed at the end of
+  `L`. The ops `L` keeps after the expression's first op write no memory when
+  the expression reads memory (a load or a variable in memory), so a load
+  reads the same bytes.
+- Entry edge: the expression with each `q` replaced by `e(q)` is the
+  definition `P` makes, operation by operation through copy chains (same
+  opcode, size, load space and constants, equal leaves after copies), so it
+  computes the same value; when the expression reads memory every op of the
+  entry definition sits in `P` and no op of `P` after the first of them writes
+  memory (a store, call, user op, `INDIRECT`, or a write to a memory-held
+  variable). Otherwise the definition is a constant `K` and the expression on
+  entry, with every `e(q)` a constant through plain arithmetic, loads bytes of
+  a read-only range of the image that hold `K` (the compiler folded the first
+  iteration's load of a `const` table).
+- Nothing between the entry definition and `H` reads `V` (only the phi reads
+  it), so deleting it changes no read.
+
+So `V` holds the same value at the top of `H` on both edges as the phi gave
+it, and every other statement runs in the same order on every path. A load runs
+on the paths it ran on before, at the same address, except a constant-folded
+first load, which reads read-only image bytes. A latch that calls is left
+alone: its `INDIRECT`s would have to be rethreaded through the header.
+
 ### returndup — the whole-block duplicator (angr `ReturnDuplicatorHigh`)
 
 `decompiler/crates/kuna-decomp/src/p8_structure/kuna_returndup.rs
