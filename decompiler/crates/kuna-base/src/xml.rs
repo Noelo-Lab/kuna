@@ -2480,7 +2480,8 @@ mod tests {
         // and kuna-calleereadarg-zeroing / a zeroing idiom in the entry block is no vector-register count
         // and kuna-calleereadarg-calleepad-thumb / gcc's alignment pad in a callee's entry is no register save
         // and kuna-thumb-function-names / a re-homed Thumb function symbol keeps its demangled name
-        assert_eq!(count, 1111, "corpus file count drifted");
+        // and kuna-varargsave-a64 / an AArch64 va_start folds its register save area only where every store and read is proven
+        assert_eq!(count, 1112, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
