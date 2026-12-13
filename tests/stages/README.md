@@ -373,6 +373,13 @@ statements, and a test that compares the call's result with a variable, keep
 already prints as a comma condition keeps it. Under `option loopexitcond off`
 the first three print as structured.
 
+`kuna-busywait.xml` checks option `loopexitcond` (default `tail`) on gcc -O2
+x86-64. A `do` loop whose one statement calls `poll2` on a local whose address
+escaped, and whose test alone reads the result, prints as the busy wait
+`while (0 < (v1 = poll2(v2))) {}`. A loop whose test compares the result with
+a parameter, and one whose result is returned after it, keep their `do` under
+both values. Under `option loopexitcond off` the busy wait keeps its `do`.
+
 `kuna-loopexittail.xml` checks option `loopexitcond` (default `tail`) on gcc
 -O0 x86-64. The exit tests that end a `do` loop's body print in its condition:
 `do { c = next(k); } while (c != 10 && c != -1);`, a decrement before
