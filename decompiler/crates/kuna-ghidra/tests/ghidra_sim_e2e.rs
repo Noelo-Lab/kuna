@@ -1763,3 +1763,21 @@ fn whole_object_read_and_store_select_the_nested_bitfield() {
         }
     }
 }
+
+/// registerProgram names the language from the sent pspec and cspec, so a pass
+/// gated on `x86:LE:64:` runs in Ghidra mode while the wire still answers the
+/// slot number: `floatlane` returns the low lane of `xmm0` as a `float`. With
+/// the slot number as the language, `narrow` returned `SUB168` of a 16-byte
+/// `xmm0` as an `unsigned long`.
+#[test]
+fn ghidra_sim_target_passes_run_on_the_resolved_language() {
+    let binary =
+        repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/floatlane_calls_x86_64.o");
+    let run = run_session(&binary, &["narrow", "fromint"]);
+    assert_structure(&run);
+    let (narrow, fromint) = (&run.docs[0].c_text, &run.docs[1].c_text);
+    assert!(narrow.contains("float narrow(double *a0)"), "{narrow}");
+    assert!(narrow.contains("return (float)*a0;"), "{narrow}");
+    assert!(fromint.contains("float fromint(int a0)"), "{fromint}");
+    assert!(!narrow.contains("SUB168") && !fromint.contains("SUB168"), "{narrow}\n{fromint}");
+}
