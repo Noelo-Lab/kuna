@@ -438,6 +438,9 @@ pub struct Architecture {
     /// (kuna `rodatastring`) Recover a read-only string block copy as
     /// `builtin_strncpy`.
     pub rodata_string: bool,
+    /// (kuna `heaprodatastring`) Recover a heap-destination read-only block
+    /// copy (wide/overlapping STOREs) as `builtin_strncpy`.
+    pub heap_rodata_string: bool,
     /// (kuna `ptrdepthcap`) Cap the pointer nesting `ActionInferTypes` will adopt.
     ///
     /// A small-string-optimized C++ object writes the unsatisfiable equation
@@ -1637,6 +1640,9 @@ pub struct Architecture {
     /// (kuna `calleevote`) The whole-binary run's record of call arguments and
     /// what the callers stated.
     pub kuna_calleevote: crate::kuna_calleevote::Ledger,
+    /// (kuna `structmerge flow`) The whole-binary run's per-function pointer
+    /// summaries and the record unions decided from them.
+    pub kuna_structflow: crate::kuna_structflow::Ledger,
     /// (kuna `narrowargs callers`) The whole-binary run's record of what each
     /// call passes in its argument registers, and the parameters it narrows.
     pub kuna_callerargs: crate::kuna_callerargs::Ledger,
@@ -1688,6 +1694,11 @@ pub struct Architecture {
     /// naming pass hands out, because a directive batch may be replayed
     /// against it; set and cleared by that caller.
     pub kuna_record_names: bool,
+    /// (kuna `varargsave`) The first function name in the export that
+    /// `<stdarg.h>` defines as a macro or type, set by the project driver before
+    /// any function is decompiled; every AArch64 fold then refuses, since the
+    /// shared header would include that header beside the function.
+    pub kuna_stdarg_clash: Option<String>,
 
     // --- kuna analysis-pass gates (per-run `--option <id> on|off`) ----------
     // One boolean per `kuna_analysis::passes` pass id; the console's
@@ -2671,6 +2682,7 @@ impl Architecture {
             return_single: false,
             memset_recover: false,
             rodata_string: false, // (kuna) option rodatastring; reset_defaults sets the shipped default
+            heap_rodata_string: true, // (kuna) option heaprodatastring; default on after datatest/speed/decbench GED sweep evidence
             ptrdepthcap: false, // (kuna) option ptrdepthcap; reset_defaults sets the shipped default
             ptr_ptr: false, // (kuna) option ptrptr; reset_defaults sets the shipped default
             frame_pointee: false, // (kuna) option framepointee; reset_defaults sets the shipped default
@@ -2937,6 +2949,7 @@ impl Architecture {
             kuna_retpop: false,
             kuna_callbacktype: crate::kuna_callbacktype::Ledger::default(),
             kuna_calleevote: crate::kuna_calleevote::Ledger::default(),
+            kuna_structflow: crate::kuna_structflow::Ledger::default(),
             kuna_callerargs: crate::kuna_callerargs::Ledger::default(),
             kuna_callret_types: std::collections::HashMap::new(),
             kuna_narrowret: std::collections::HashMap::new(),
@@ -2949,6 +2962,7 @@ impl Architecture {
             kuna_pending_proto_model: None,     // (ghidra Phase 4) staged per drive
             kuna_prior_names: Default::default(),
             kuna_record_names: false,
+            kuna_stdarg_clash: None,
 
             // Analysis-pass gates: placeholder values -- `Architecture::new` calls
             // `reset_defaults_internal()` below, the SINGLE source of every
@@ -4051,6 +4065,7 @@ impl Architecture {
         ctx.recover_array_stride = self.recover_array_stride; // GH-8724 arraystride
         ctx.memset_recover = self.memset_recover; // GH-9230/1537 memsetrecover
         ctx.rodata_string = self.rodata_string; // (kuna) rodatastring
+        ctx.heap_rodata_string = self.heap_rodata_string; // (kuna) heaprodatastring
         ctx.ptrdepthcap = self.ptrdepthcap; // (kuna) ptrdepthcap
         ctx.ptr_ptr = self.ptr_ptr; // (kuna) ptrptr
         ctx.frame_pointee = self.frame_pointee; // (kuna) framepointee
@@ -4138,6 +4153,9 @@ impl Architecture {
         ctx.outline_spec = self.outline_spec.clone(); // outline
         ctx.remove_cleanup_code = self.remove_cleanup_code; // cleanupcode
         ctx.vararg_save = self.vararg_save; // varargsave
+        ctx.kuna_stdarg_clash = self.kuna_stdarg_clash.clone();
+        ctx.vararg_save_aapcs64 =
+            self.archid.starts_with("AARCH64:") && !self.archid.ends_with(":windows") && !self.image_apple;
         ctx.win64_home_slots = self.archid.starts_with("x86:LE:64:")
             && crate::kuna_fastfailnoreturn::archid_is_windows(&self.archid);
         ctx.linux_syscall = self.linux_syscall.fires(self.image_linux_elf); // (kuna) linuxsyscall
@@ -5280,7 +5298,7 @@ impl Architecture {
             BUILTIN_MEMSET16, BUILTIN_MEMSET32, BUILTIN_MEMSET64,
             BUILTIN_GETCHAR_UNLOCKED, BUILTIN_GETC_UNLOCKED, BUILTIN_PUTCHAR_UNLOCKED, BUILTIN_PUTC_UNLOCKED,
             BUILTIN_STRINGDATA, BUILTIN_STRLEN, BUILTIN_STRNCPY, BUILTIN_SYSCALL_ERROR,
-            BUILTIN_VOLATILE_READ, BUILTIN_VOLATILE_WRITE, BUILTIN_WCSNCPY,
+            BUILTIN_VA_START, BUILTIN_VOLATILE_READ, BUILTIN_VOLATILE_WRITE, BUILTIN_WCSNCPY,
         };
         // Split the &mut userops borrow from the &self type-factory read by
         // building a small adapter over the (already-populated) factory.
@@ -5316,6 +5334,8 @@ impl Architecture {
             // (kuna kernelbug) the Linux `__bug_table` trap statements.
             userops.register_builtin(BUILTIN_KERNEL_BUG, &adapter)?;
             userops.register_builtin(BUILTIN_KERNEL_WARN, &adapter)?;
+            // (kuna varargsave) the `va_start` an AAPCS64 variadic prologue prints as.
+            userops.register_builtin(BUILTIN_VA_START, &adapter)?;
             // (kuna repstring) the fills and the compare a repeated string
             // instruction prints as.
             for id in [BUILTIN_MEMSET16, BUILTIN_MEMSET32, BUILTIN_MEMSET64, BUILTIN_MEMCMP] {
@@ -5619,6 +5639,22 @@ impl Architecture {
             }
             self.declared_proto_models_at.insert((space.get_index(), addr.get_offset()), model);
         }
+    }
+
+    /// (kuna) Is `addr` in an import's address slot: a PE IAT entry, an ELF GOT
+    /// or Mach-O bind slot the loaders paint `externref`? A resolved `call [slot]`
+    /// names the slot as its callee, but the run-time loader fills it with the
+    /// import's address, so the slot holds data and no callee body to decode.
+    pub fn kuna_is_import_slot(&self, addr: &Address) -> bool {
+        let externref = crate::varnode::varnode_flags::externref;
+        if addr.get_space().is_none() || addr.is_invalid() {
+            return false;
+        }
+        if self.symboltab.get_property(addr) & externref != 0 {
+            return true;
+        }
+        let Some(global) = self.symboltab.get_global_scope() else { return false };
+        self.symboltab.query_properties(global, addr, 1, addr).1 & externref != 0
     }
 
     /// The convention the function at `addr`, declared as `name`, was declared

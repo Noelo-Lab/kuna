@@ -1,0 +1,64 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    heaprodatastring: a read-only string copied into a heap allocation by wide
+    NEON loads/stores with an overlapping unaligned tail fused into an immediate.
+
+    Source:
+      extern void *malloc(unsigned long);
+      extern void sink(void *);
+      void f(void) {
+          char *p = malloc(48);
+          __builtin_memcpy(p, "com.example.vendor.HeapApplication", 35);
+          sink(p);
+      }
+
+    Apple clang -O2 (arm64) lowers the 35-byte copy to two 16-byte
+    ldp/stp q pairs (bytes 0..31) plus a 4-byte immediate `stur w8` at
+    offset 31 writing "ion\0", so byte 31 is written twice with agreeing
+    bytes and the final three characters arrive as a constant.  The
+    destination is the malloc result (a heap pointer), which is the quadrant
+    neither RuleStringStore (constant-only) nor RuleRodataStringCopy
+    (stack COPY) covers.
+
+    The image is placed with .text at 0x100000, .rodata at 0x101000
+    (page aligned so the ADRP+ADD reaches it with add #0), malloc at
+    0x102000 and sink at 0x103000; the BL/B/ADRP relocations are resolved
+    for those addresses.
+
+    Pass 1 (heaprodatastring on): one builtin_strncpy with the literal.
+    Pass 2 (heaprodatastring off): the wide/overlapping field copies remain.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+fd7bbfa9fd03009100068052fd070094
+28ed8d52c80da072090000b029010091
+08f001b8200540ad000400adfd7bc1a8
+f40b0014
+</bytechunk>
+<bytechunk space="ram" offset="0x101000" readonly="true">
+636f6d2e6578616d706c652e76656e64
+6f722e486561704170706c6963617469
+6f6e00
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="f"/>
+<symbol space="ram" offset="0x102000" name="malloc"/>
+<symbol space="ram" offset="0x103000" name="sink"/>
+</binaryimage>
+<script>
+  <com>option partialaccess off</com>
+  <com>parse line extern void *malloc(unsigned long);</com>
+  <com>parse line extern void sink(void *);</com>
+  <com>map address r0x101000 char msg[35]</com>
+  <com>option heaprodatastring on</com>
+  <com>lo fu f</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option heaprodatastring off</com>
+  <com>lo fu f</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="heaprodatastring #1: on collapses the overlapping heap rodata copy into one builtin_strncpy" min="1" max="1">builtin_strncpy\([^;]*"com\.example\.vendor\.HeapApplication",0x23\)</stringmatch>
+<stringmatch name="heaprodatastring #2: off leaves the overlapping tail as raw indexed copies instead of the literal" min="1" max="4">\[0x1f\]</stringmatch>
+</decompilertest>

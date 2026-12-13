@@ -139,7 +139,8 @@ fn evidence_replaced(data: &crate::funcdata::Funcdata, i: int4) -> Option<int4> 
 
 /// Is call spec `i`'s pop exact without the solver: a locked prototype that
 /// does not return, or whose pop its model, an import's or a pointer's
-/// declaration, an `extrapop` option, or its callee's agreeing returns state?
+/// declaration, an `extrapop` option (not a host front-end's pop,
+/// [`crate::p4_calls::kuna_hostpop`]), or its callee's agreeing returns state?
 /// An undeclared callee's arguments are read off the stack at the offsets the
 /// pops give, so it is never exact.
 fn pop_exact(data: &crate::funcdata::Funcdata, i: int4) -> bool {
@@ -166,7 +167,7 @@ fn pop_exact(data: &crate::funcdata::Funcdata, i: int4) -> bool {
     data.obank().get(fc.get_op()).is_some_and(|op| op.code() != kuna_num::opcodes::OpCode::CPUI_CALL)
         || crate::p6_variables::kuna_calleepop::is_imported(data, entry)
         || (fc.proto().has_model() && fc.get_model_extra_pop() != EXTRAPOP_UNKNOWN)
-        || data.get_arch().query_function_extra_pop(entry).is_some()
+        || (data.get_arch().query_function_extra_pop(entry).is_some() && !crate::p4_calls::kuna_hostpop::unconfirmed(fc))
         || PopEvidence::of_declared(fc).extra_pop() == Some(ep)
 }
 

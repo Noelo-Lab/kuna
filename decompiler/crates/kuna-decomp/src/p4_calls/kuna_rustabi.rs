@@ -1176,7 +1176,12 @@ pub fn seed_callee_write_probe(
         let reusable = arch.kuna_callee_write_cache.get(&key)
             .is_some_and(|w| w.call_facts.iter().all(|(target, terminal)| no_return(target) == *terminal));
         if !reusable {
-            let probed = probe_callee_return_writes(arch.translate(), &e, userops, no_return);
+            // An import's address slot holds data: it writes nothing anyone can know.
+            let probed = if arch.kuna_is_import_slot(&e) {
+                CalleeReturnWrites::default()
+            } else {
+                probe_callee_return_writes(arch.translate(), &e, userops, no_return)
+            };
             arch.kuna_callee_write_cache.insert(key, Rc::new(probed));
         }
         if let Some(w) = arch.kuna_callee_write_cache.get(&key).map(Rc::clone) {

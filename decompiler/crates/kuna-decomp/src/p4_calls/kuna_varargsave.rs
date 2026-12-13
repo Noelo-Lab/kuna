@@ -59,19 +59,74 @@
 //! so `al`, the `xmm` registers and the unnamed general registers are not
 //! parameters. [`mark_variadic`] gives the recovered prototype its `...`.
 //!
-//! x86-64 System V only (`VarargFloats::VectorCount`): Windows x64 spills its
-//! four argument registers to the caller's home area without an `al` test, and
-//! no other target has this prologue.
+//! x86-64 System V (`VarargFloats::VectorCount`) and AArch64: Windows x64
+//! spills its four argument registers to the caller's home area without an
+//! `al` test, and Apple's arm64 ABI passes variadic arguments on the stack.
+//!
+//! AArch64 ([`fold_aapcs64`]) has no guard: gcc's `va_start`
+//! (`aarch64_setup_incoming_varargs`) stores the incoming general registers from the first unnamed one to `x7` into slots
+//! that end at the entry stack pointer (`__gr_top`), `x(k)` at `-8 * (8 - k)`,
+//! and, when the prologue has them, the vector
+//! registers from the first unnamed one to `q7` into 16-byte slots that end
+//! where the general area, rounded up to 16 bytes, begins (`__vr_top`), each
+//! as one 16-byte store or two 8-byte halves. AAPCS64 leaves the frame layout
+//! open, and clang allocates both areas as ordinary stack objects, which this
+//! does not match, so a clang build keeps its parameters. The fold destroys
+//! those stores, and turns each `va_list` initialisation it matched into one
+//! `va_start` op that defines the 32 bytes of the object and prints
+//! `va_start(<va_list>, <last named>)` ([`start_site`]); [`mark_named`] keeps the
+//! layout's named registers in the prototype, and [`coalesce`] makes the object
+//! and the copy handed on 32-byte frame variables. It is refused when a load reads a saved slot,
+//! and when a pointer into a saved slot or at either area's top is put to any
+//! use but one: storing exactly a top into a frame slot outside the areas, the
+//! `va_list` field it fills (an inline `va_arg` adds `__gr_offs` to
+//! `__gr_top`; a pointer into the middle of a saved slot is refused wherever it
+//! is stored, since its reload is not followed). A load of such a field is a raw
+//! top: it may be stored again, or returned, and a call that takes it needs the
+//! proof below, stored or not; a `va_arg` that reloads `__gr_top` is refused.
+//! A store that is not one of the matched register saves and can overlap a
+//! saved slot (a constant, or an address [`untracked_values`] cannot resolve)
+//! refuses as well, and so does a load through an address [`untracked_values`]
+//! cannot resolve, which may read a saved slot, since the printed `va_start` builds a new save area that
+//! would not take it. The fold also refuses, with a stated reason ([`refusal`]),
+//! when the prototype is locked without `...`, or the function or a callee has
+//! the name of a `<stdarg.h>` macro or type, or the export holds a function with
+//! such a name (`Architecture::kuna_stdarg_clash`); the five `va_list` field stores
+//! are replaced only where no other operation reads or writes the object
+//! between the first and the last of them ([`list_untouched`]), and only for a
+//! `__stack` that is the entry stack pointer, since a prototype that accounts
+//! for named stack arguments is not recovered.
+//! A call that takes a `va_list` and another frame address may write that
+//! address (a `va_copy` done by a helper), so the span [`object_from`] bounds
+//! counts as fields too.
+//! The body must store `__gr_top` into a field, as `va_start` does. Two uses
+//! stay allowed because a register still holds the value when the first
+//! heritage pass lists every argument register as a call's trial input: a
+//! top (the value the body stored into a field, or one computed for the call)
+//! in a general argument register of a call, but only where [`leftover_proven`]
+//! proves the register no argument of that call (a direct call whose callee has
+//! an arity-sound recovered prototype with no parameter there and a body that
+//! never reads it), and a top may be returned. Any other call, an indirect one
+//! included, may read below the top as its argument, which the pass cannot rule
+//! out and so refuses.
+//! A `va_list` handed to a callee is not refused: the recovered `...` stands for
+//! what `va_start` saved, as on System V. Windows ARM64 spills all eight
+//! argument registers, so it is excluded with Apple. gcc moves an
+//! immediate into a temporary before it adds it to the stack pointer, so
+//! [`frame`] follows such copies here. Apple images are left alone.
 
 use std::collections::{HashMap, HashSet};
 
+use kuna_base::address::Address;
 use kuna_base::space::spacetype;
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
 use crate::context::{BlockId, OpId, VarnodeId};
+use crate::fspec::ParamActive;
 use crate::funcdata::Funcdata;
 use crate::kuna_varargretreg::VarargFloats;
+use crate::userop::BUILTIN_VA_START;
 
 /// The general argument registers in System V order.
 const GP_ARGS: [&str; 6] = ["RDI", "RSI", "RDX", "RCX", "R8", "R9"];
@@ -84,6 +139,8 @@ const GP_AREA: i64 = 48;
 /// Bytes of a `va_list` before its `reg_save_area` field, and of the field.
 const VA_LIST_HEAD: i64 = 16;
 const VA_LIST_FIELD: i64 = 8;
+/// Bytes of an AAPCS64 `va_list`.
+const VA_LIST_SIZE: i64 = 32;
 /// Most frame offsets one value may hold before it counts as a walk.
 const OFFSET_CAP: usize = 8;
 /// Most values [`frame`] follows before it gives up.
@@ -105,11 +162,13 @@ struct Plan {
 /// Fold the prologue of `fd` when it matches; called once, right after the
 /// first heritage pass.
 pub(crate) fn fold(fd: &mut Funcdata) -> bool {
-    if fd.get_heritage_pass() != 1
-        || !fd.get_arch().vararg_save
-        || fd.get_arch().vararg_floats != VarargFloats::VectorCount
-        || fd.kuna_vararg_save
-    {
+    if fd.get_heritage_pass() != 1 || !fd.get_arch().vararg_save || fd.kuna_vararg_save {
+        return false;
+    }
+    if fd.get_arch().vararg_save_aapcs64 {
+        return fold_aapcs64(fd);
+    }
+    if fd.get_arch().vararg_floats != VarargFloats::VectorCount {
         return false;
     }
     let Some(plan) = find(fd) else { return false };
@@ -125,6 +184,310 @@ pub(crate) fn fold(fd: &mut Funcdata) -> bool {
     }
     fd.kuna_vararg_save = true;
     true
+}
+
+/// AArch64 (AAPCS64): destroy the register saves [`find_aapcs64`] matched, and
+/// turn each `va_list` initialisation it matched into one `va_start` op that
+/// defines the whole object (see [`VaStart`]).
+fn fold_aapcs64(fd: &mut Funcdata) -> bool {
+    let Some(found) = find_aapcs64(fd) else { return false };
+    if let Some(reason) = refusal(fd) {
+        fd.warning_header(&format!("Did not fold the va_start register saves: {reason}"));
+        return false;
+    }
+    let Some(stack) = fd.get_arch().manage().get_stack_space().cloned() else { return false };
+    let mut whole = true;
+    let leftovers = found.leftovers;
+    for init in found.va_lists {
+        whole &= start_site(fd, init, &stack, found.first, found.vectors);
+    }
+    if !whole {
+        fd.warning_header("Could not rewrite a va_list initialisation; its register saves stay");
+        return false;
+    }
+    for op in found.saves {
+        if fd.obank().get(op).is_some_and(|o| o.get_parent().is_some()) {
+            fd.op_destroy(op);
+        }
+    }
+    for (op, vn) in leftovers {
+        let Some(idx) = fd.get_call_specs_index(op) else { continue };
+        let Some(slot) = fd.obank().get(op).and_then(|o| (1..o.num_input()).find(|&i| o.get_in(i) == Some(vn))) else {
+            continue;
+        };
+        let active = fd.get_call_specs_mut(idx).get_active_input();
+        if let Some(i) = (0..active.get_num_trials()).find(|&i| active.get_trial(i).get_slot() == slot as int4) {
+            active.get_trial_mut(i).mark_inactive();
+        }
+    }
+    fd.kuna_vararg_save = true;
+    true
+}
+
+/// Names `<stdarg.h>` declares, which a recovered function or callee of the same name
+/// would meet in an export that includes it for a folded function's `va_list`.
+pub const STDARG_NAMES: [&str; 5] = ["va_start", "va_arg", "va_end", "va_copy", "va_list"];
+
+/// Why a matched prologue must keep its stores although it matched, checked before
+/// any store is removed: a locked prototype without `...` cannot take the variadic
+/// signature the op's printed `va_start` needs, and an export that includes
+/// `<stdarg.h>` for the fold cannot also hold this function or one of its callees
+/// under a name that header defines. The export's own names are checked too: the
+/// header is shared, so one function named like a stdarg macro anywhere in the
+/// export makes every fold in it refuse, and the header then leaves stdarg out.
+fn refusal(fd: &Funcdata) -> Option<String> {
+    let proto = fd.get_func_proto();
+    if proto.is_input_locked() && !proto.is_dotdotdot() {
+        return Some("its prototype is locked without `...`".to_string());
+    }
+    if let Some(name) = &fd.get_arch().kuna_stdarg_clash {
+        return Some(format!("the program holds a function named `{name}`, which <stdarg.h> defines"));
+    }
+    let clash = |name: &str| STDARG_NAMES.contains(&name);
+    if clash(fd.get_name()) {
+        return Some(format!("the function is named `{}`, which <stdarg.h> defines", fd.get_name()));
+    }
+    for op in fd.obank().iter_alive() {
+        let Some(i) = fd.get_call_specs_index(op) else { continue };
+        let name = fd.get_call_specs(i).get_name();
+        if clash(name) {
+            return Some(format!("it calls `{name}`, which <stdarg.h> defines"));
+        }
+    }
+    None
+}
+
+/// `vectors` stands in the `va_start` op for a layout that saves no vector
+/// register, which names none to the prototype.
+const NO_VECTORS: u64 = 0xff;
+
+/// Rewrite the store of `__stack` as `va_start(&ap, first, vectors)`, an op that
+/// writes the 32 bytes of the object, so a later copy of the list reads it, and
+/// destroy the stores of the other fields once the object is defined. `first` and
+/// `vectors` are the named general and vector registers the matched layout proves:
+/// the printed prototype must hold them for a recompiled `va_start` to rebuild the
+/// offsets. Reports whether the rewrite completed; the stores stay when it did not.
+fn start_site(
+    fd: &mut Funcdata,
+    init: VaStart,
+    stack: &std::rc::Rc<kuna_base::space::AddrSpace>,
+    first: u32,
+    vectors: Option<u32>,
+) -> bool {
+    let index = fd.new_constant(4, BUILTIN_VA_START as u64);
+    let named = fd.new_constant(4, u64::from(first));
+    let vector = fd.new_constant(4, vectors.map_or(NO_VECTORS, u64::from));
+    let callother = crate::typeop::type_op_for(OpCode::CPUI_CALLOTHER);
+    fd.op_set_opcode(init.site, callother);
+    fd.op_remove_input(init.site, 2);
+    if fd.op_set_input(init.site, index, 0).is_err()
+        || fd.op_insert_input(init.site, named, 2).is_err()
+        || fd.op_insert_input(init.site, vector, 3).is_err()
+    {
+        return false;
+    }
+    let addr = Address::new(stack.clone(), stack.wrap_offset(init.at as u64));
+    if fd.new_varnode_out(VA_LIST_SIZE as int4, &addr, init.site).is_err() {
+        return false;
+    }
+    for op in init.rest {
+        fd.op_destroy(op);
+    }
+    true
+}
+
+/// What [`find_aapcs64`] matched: the register saves, the named registers its
+/// layout proves, and every `va_list` initialisation whose fields the saves back.
+struct Found {
+    saves: Vec<OpId>,
+    va_lists: Vec<VaStart>,
+    first: u32,
+    vectors: Option<u32>,
+    leftovers: Vec<(OpId, VarnodeId)>,
+}
+
+/// One `va_start`: `site` is the store of `__stack`, which becomes the op, `gr`
+/// the store of `__gr_top`, `rest` the stores of the other fields, and `at` the
+/// object's frame offset.
+struct VaStart {
+    site: OpId,
+    gr: OpId,
+    rest: Vec<OpId>,
+    at: i64,
+}
+
+/// Is `op` the `va_start` [`start_site`] made: a CALLOTHER of the built-in with
+/// the object's address and the two named counts.
+pub(crate) fn is_va_start(fd: &Funcdata, op: OpId) -> bool {
+    fd.obank().get(op).is_some_and(|o| {
+        o.code() == OpCode::CPUI_CALLOTHER
+            && o.num_input() == 4
+            && o.get_in(0).and_then(|v| constant(fd, v)) == Some(BUILTIN_VA_START as u64)
+    })
+}
+
+/// The type of the object `va_start` writes: the 32-byte symbol already mapped at
+/// the object (a debug-info `va_list`), so the type pass inserts no cast and the
+/// op stays a statement, else four unsigned 8-byte words.
+pub(crate) fn output_type(fd: &Funcdata, op: OpId) -> Option<std::rc::Rc<crate::dtype::Datatype>> {
+    if !is_va_start(fd, op) {
+        return None;
+    }
+    let o = fd.obank().get(op)?;
+    if let Some(out) = o.get_out().and_then(|v| fd.vbank().get(v)) {
+        let held = fd
+            .get_scope_local()
+            .and_then(|lm| lm.query_container(out.get_addr(), VA_LIST_SIZE as int4, o.get_addr()))
+            .filter(|e| e.first == out.get_offset() && e.size == VA_LIST_SIZE as int4);
+        if let Some(e) = held {
+            return Some(e.sym_type);
+        }
+    }
+    let types = fd.get_arch().types()?;
+    object_type(&*types)
+}
+
+/// The `va_list` object when no symbol types it: four unsigned 8-byte words, the
+/// units its copy moves.
+fn object_type<T: crate::dtype::TypeFactory + ?Sized>(types: &T) -> Option<std::rc::Rc<crate::dtype::Datatype>> {
+    let word = types.get_base(8, crate::dtype::type_metatype::TYPE_UINT).ok()?;
+    types.get_type_array((VA_LIST_SIZE / 8) as int4, word).ok()
+}
+
+/// Frame objects of a folded function: the `va_list` each `va_start` defines and
+/// every copy of it (or of a copy) the body fills one word at a time, which is
+/// handed on as a whole. Each 32-byte run of copied words is its own object, so a
+/// list `va_copy`'d and handed on twice has three. Each is one 32-byte array hint,
+/// so the C declares 32-byte objects, not the halves `ldp`/`stp` happen to touch.
+/// A hint some other evidence locked stays.
+pub(crate) fn coalesce(
+    fd: &Funcdata,
+    state: &mut crate::varmap::MapState,
+    space: &std::rc::Rc<kuna_base::space::AddrSpace>,
+) {
+    use crate::varmap::{RangeType, SHARED_STORAGE, TYPELOCK};
+    if !fd.kuna_vararg_save {
+        return;
+    }
+    let Some(types) = fd.get_arch().types() else { return };
+    let Some(array) = object_type(&*types) else { return };
+    let in_stack = |vn: VarnodeId| {
+        fd.vbank().get(vn).filter(|v| v.get_addr().get_space().is_some_and(|s| s.get_index() == space.get_index()))
+    };
+    let objects: Vec<u64> = fd
+        .obank()
+        .iter_alive()
+        .filter(|&op| is_va_start(fd, op))
+        .filter_map(|op| in_stack(fd.obank().get(op)?.get_out()?).map(|v| v.get_offset()))
+        .collect();
+    let mut targets: Vec<u64> = objects.clone();
+    let mut next_source = 0;
+    while next_source < targets.len() {
+        let at = targets[next_source];
+        next_source += 1;
+        let inside = |off: u64| space.wrap_offset(off.wrapping_sub(at)) < VA_LIST_SIZE as u64;
+        let mut copies: Vec<(u64, u64)> = Vec::new();
+        for op in fd.obank().iter_alive() {
+            let Some(o) = fd.obank().get(op) else { continue };
+            if !matches!(o.code(), OpCode::CPUI_COPY | OpCode::CPUI_SUBPIECE) {
+                continue;
+            }
+            let (Some(src), Some(dst)) = (o.get_in(0).and_then(in_stack), o.get_out().and_then(in_stack)) else {
+                continue;
+            };
+            if inside(src.get_offset()) && !inside(dst.get_offset()) && !targets.contains(&dst.get_offset()) {
+                copies.push((dst.get_offset(), dst.get_size() as u64));
+            }
+        }
+        copies.sort_unstable();
+        copies.dedup();
+        let mut run: Option<(u64, u64)> = None;
+        for &(off, size) in copies.iter().chain(std::iter::once(&(u64::MAX, 0))) {
+            match run {
+                Some((start, end)) if off == end => run = Some((start, end + size)),
+                Some((start, end)) => {
+                    let len = end - start;
+                    if len % VA_LIST_SIZE as u64 == 0 {
+                        for k in 0..len / VA_LIST_SIZE as u64 {
+                            let word = start + k * VA_LIST_SIZE as u64;
+                            if !targets.contains(&word) {
+                                targets.push(word);
+                            }
+                        }
+                    }
+                    run = (off != u64::MAX).then_some((off, off + size));
+                }
+                None => run = Some((off, off + size)),
+            }
+        }
+    }
+    for at in targets {
+        let lo = kuna_base::address::sign_extend(at as i64, space.get_addr_size() as int4 * 8 - 1);
+        let hi = lo + VA_LIST_SIZE;
+        let overlaps = |h: &crate::varmap::RangeHint| h.sstart < hi && h.sstart + h.size as i64 > lo;
+        if !state.covers(at, VA_LIST_SIZE as int4)
+            || state.hints_mut().iter().any(|h| overlaps(h) && h.flags & (TYPELOCK | SHARED_STORAGE) != 0)
+        {
+            continue;
+        }
+        state.hints_mut().retain(|h| !overlaps(h));
+        state.add_range_pub(at, Some(std::rc::Rc::clone(&array)), 0, RangeType::Fixed, -1);
+    }
+}
+
+/// The named registers of a folded function's `va_start` ops: how many general
+/// and, when its layout saves vector registers, how many vector ones. Both come
+/// from the matched layout, not the recovered prototype.
+fn named_layout(fd: &Funcdata) -> Option<(u32, Option<u32>)> {
+    fd.obank().iter_alive().find_map(|op| {
+        if !is_va_start(fd, op) {
+            return None;
+        }
+        let o = fd.obank().get(op)?;
+        let vectors = constant(fd, o.get_in(3)?)?;
+        Some((constant(fd, o.get_in(2)?)? as u32, (vectors != NO_VECTORS).then_some(vectors as u32)))
+    })
+}
+
+/// Make each register `va_start` names an active trial of the function's own
+/// input recovery, so a named parameter the body never reads stays in the
+/// prototype: a recompiled `va_start` counts the prototype's registers.
+pub(crate) fn mark_named(fd: &Funcdata, active: &mut ParamActive) {
+    if !fd.kuna_vararg_save {
+        return;
+    }
+    let Some((first, vectors)) = named_layout(fd) else { return };
+    let named = (0..first as usize)
+        .map(|k| AAPCS_GP[k])
+        .chain((0..vectors.unwrap_or(0) as usize).map(|j| AAPCS_VR[j]));
+    let Some(lookup) = fd.get_arch().manage().register_lookup() else { return };
+    for name in named {
+        let Some(r) = lookup.probe_register(name) else { continue };
+        let Some(space) = r.space.clone() else { continue };
+        let (addr, size) = (Address::new(space, r.offset), 8);
+        if !fd.get_func_proto().possible_input_param(&addr, size) {
+            continue;
+        }
+        let mut covered = false;
+        for i in 0..active.get_num_trials() {
+            let t = active.get_trial(i);
+            let (a, n) = (t.get_address(), t.get_size());
+            let same = a.get_space().map(|s| s.get_index()) == addr.get_space().map(|s| s.get_index());
+            if same && a.get_offset() < addr.get_offset() + size as u64 && addr.get_offset() < a.get_offset() + n as u64 {
+                covered = true;
+                if !t.is_active() {
+                    active.get_trial_mut(i).mark_active();
+                }
+            }
+        }
+        if !covered {
+            let slot = active.get_num_trials();
+            active.register_trial(&addr, size);
+            let t = active.get_trial_mut(slot);
+            t.mark_unref();
+            t.mark_active();
+        }
+    }
 }
 
 /// Give the recovered prototype of a folded function its `...`.
@@ -309,6 +672,54 @@ struct Frame {
 }
 
 fn frame(fd: &Funcdata, sp: VarnodeId) -> Option<Frame> {
+    frame_with(fd, sp, constant)
+}
+
+/// A constant, also one an AArch64 instruction moves into a temporary first
+/// (`add x9, sp, #0x20` adds a copied immediate before constants propagate).
+fn copied_constant(fd: &Funcdata, vn: VarnodeId) -> Option<u64> {
+    let mut vn = vn;
+    for _ in 0..4 {
+        if let Some(c) = constant(fd, vn) {
+            return Some(c);
+        }
+        let o = def(fd, vn)?;
+        if !matches!(o.code(), OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT) {
+            return None;
+        }
+        let input = o.get_in(0)?;
+        if o.code() == OpCode::CPUI_INT_SEXT {
+            let (from, to) = (fd.vbank().get(input)?.get_size(), fd.vbank().get(o.get_out()?)?.get_size());
+            let c = constant(fd, input)?;
+            let bits = 8 * from as u32;
+            let signed = ((c << (64 - bits)) as i64) >> (64 - bits);
+            return (to <= 8).then_some(signed as u64);
+        }
+        vn = input;
+    }
+    None
+}
+
+/// The constant a `va_list` offset store writes: gcc's `mov wN, #imm` writes all
+/// of `xN`, and the `stp wN, wM` after it reads `wN` through the `SUBPIECE`
+/// heritage puts between them; the caller masks the value to the store's size.
+fn stored_constant(fd: &Funcdata, vn: VarnodeId) -> Option<u64> {
+    let mut vn = vn;
+    for _ in 0..4 {
+        if let Some(c) = copied_constant(fd, vn) {
+            return Some(c);
+        }
+        let o = def(fd, vn)?;
+        vn = match o.code() {
+            OpCode::CPUI_COPY => o.get_in(0)?,
+            OpCode::CPUI_SUBPIECE if o.get_in(1).and_then(|c| constant(fd, c)) == Some(0) => o.get_in(0)?,
+            _ => return None,
+        };
+    }
+    None
+}
+
+fn frame_with(fd: &Funcdata, sp: VarnodeId, constant: fn(&Funcdata, VarnodeId) -> Option<u64>) -> Option<Frame> {
     let mut values: HashMap<VarnodeId, Offsets> = HashMap::new();
     values.insert(
         sp,
@@ -605,6 +1016,575 @@ fn find(fd: &Funcdata) -> Option<Plan> {
         edge: blocks.block(candidate).get_out_index(save_block),
         gp_stores: gp_saves.into_iter().map(|(_, op)| op).collect(),
     })
+}
+
+/// The AAPCS64 argument registers, general and vector, in order.
+const AAPCS_GP: [&str; 8] = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"];
+const AAPCS_VR: [&str; 8] = ["q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7"];
+
+/// The AAPCS64 save stores: `x(n)`..`x7` at `-8 * (8 - k)` from the entry
+/// stack pointer, so the general area ends at it (`__gr_top`), and, when
+/// present, `q(m)`..`q7` at `vr_top - 16 * (8 - j)`, where `vr_top` is
+/// the general area's size below it, rounded up to 16 (`__vr_top`). They lie
+/// in the entry block or the straight line of blocks after it.
+fn find_aapcs64(fd: &Funcdata) -> Option<Found> {
+    let gp: Vec<Reg> = AAPCS_GP.iter().map(|n| register(fd, n)).collect::<Option<_>>()?;
+    let vr: Vec<Reg> = AAPCS_VR.iter().map(|n| register(fd, n)).collect::<Option<_>>()?;
+    let stack = fd.get_arch().manage().get_stack_space()?.clone();
+    let sp = fd.find_spacebase_input(&stack)?;
+    if fd.vbank().get(sp)?.get_size() != 8 {
+        return None;
+    }
+    let fr = frame_with(fd, sp, copied_constant)?;
+    let mut gp_saves: Vec<(u32, OpId)> = Vec::new();
+    let mut vr_parts: Vec<(u32, i64, i64, OpId)> = Vec::new();
+    for block in entry_line(fd) {
+        for op in fd.bb_ops(block) {
+            let Some((addr, reg)) = store_of_incoming(fd, op) else {
+                continue;
+            };
+            let Some(at) = fr.values.get(&addr).and_then(|a| a.single()) else {
+                continue;
+            };
+            if let Some(k) = gp.iter().position(|r| is_reg(fd, reg, r)) {
+                if at == -8 * (8 - k as i64) {
+                    gp_saves.push((k as u32, op));
+                }
+            } else if let Some((j, size)) = vector_part(fd, reg, &vr) {
+                vr_parts.push((j, size, at, op));
+            }
+        }
+    }
+    gp_saves.sort_unstable();
+    gp_saves.dedup_by_key(|&mut (k, _)| k);
+    let first = gp_saves.first()?.0;
+    if gp_saves.last()?.0 != 7 || !contiguous(gp_saves.iter().map(|&(k, _)| k)) {
+        return None;
+    }
+    let vr_top = -((8 * (8 - first as i64) + 15) / 16 * 16);
+    let slot = |j: u32| vr_top - 16 * (8 - j as i64);
+    vr_parts.retain(|&(j, size, at, _)| at == slot(j) || (size == 8 && at == slot(j) + 8));
+    let mut vr_saved: Vec<u32> = Vec::new();
+    for j in 0..8u32 {
+        let mut covered: Vec<(i64, i64)> = vr_parts
+            .iter()
+            .filter(|&&(k, _, _, _)| k == j)
+            .map(|&(_, size, at, _)| (at, size))
+            .collect();
+        covered.sort_unstable();
+        covered.dedup();
+        if covered == [(slot(j), 16)] || covered == [(slot(j), 8), (slot(j) + 8, 8)] {
+            vr_saved.push(j);
+        }
+    }
+    if vr_saved.last().is_some_and(|&j| j != 7) || !contiguous(vr_saved.iter().copied()) {
+        return None;
+    }
+    vr_parts.retain(|&(j, _, _, _)| vr_saved.contains(&j));
+    let mut saved: Vec<(i64, i64)> = gp_saves.iter().map(|&(k, _)| (-8 * (8 - k as i64), -8 * (7 - k as i64))).collect();
+    saved.extend(vr_saved.iter().map(|&j| (slot(j), slot(j) + 16)));
+    let tops = [0, vr_top];
+    let mut saves: Vec<OpId> = gp_saves.iter().map(|&(_, op)| op).collect();
+    saves.extend(vr_parts.iter().map(|&(_, _, _, op)| op));
+    let mut leftovers: Vec<(OpId, VarnodeId)> = Vec::new();
+    if aapcs64_body_reads(fd, &fr, sp, &saved, &tops, &saves, &mut leftovers) {
+        return None;
+    }
+    let gr_offs = (-8 * (8 - first as i64)) as i32 as u32;
+    let vr_offs = vr_saved.first().map_or(0, |&j| (-16 * (8 - j as i64)) as i32 as u32);
+    let va_lists = find_va_lists(fd, &fr, &saved, vr_top, gr_offs, vr_offs);
+    // `__stack` is the entry stack pointer too when no named argument is on the stack.
+    let converted: HashSet<OpId> = va_lists.iter().flat_map(|v| [v.site, v.gr]).collect();
+    if top_stores(fd, &fr, &saved, &tops).iter().any(|&(_, top, _, op)| top == 0 && !converted.contains(&op)) {
+        return None;
+    }
+    let vectors = vr_saved.first().copied();
+    Some(Found { saves, va_lists, first, vectors, leftovers })
+}
+
+/// The stores that fill a `va_list` object from the save areas, gcc's
+/// `aarch64_expand_builtin_va_start`: `__stack` (the entry stack pointer plus
+/// the named stack arguments' bytes), `__gr_top` (the entry stack pointer),
+/// `__vr_top`, then `__gr_offs` and `__vr_offs` as two 4-byte stores or one
+/// 8-byte one, at `f`, `f+8`, `f+16`, `f+24` and `f+28`. `__stack` must be the
+/// entry stack pointer: a positive value means named arguments on the stack, which
+/// the printed `va_start` could only rebuild from a prototype that accounts for
+/// them, and [`mark_named`] makes no trial for an unused one, so that declines.
+/// Each block is matched on its own (a `va_start` may follow an early return, and a
+/// function may start several lists); a block yields a site when exactly one object
+/// in it matches every field and [`list_untouched`] holds.
+fn find_va_lists(fd: &Funcdata, fr: &Frame, saved: &[(i64, i64)], vr_top: i64, gr_offs: u32, vr_offs: u32) -> Vec<VaStart> {
+    let mut sites = Vec::new();
+    for i in 0..fd.bblocks_get_size() {
+        let block_ops = fd.bb_ops(fd.bblocks_get_block(i));
+        let mut stores: HashMap<i64, Vec<(OpId, VarnodeId, int4)>> = HashMap::new();
+        for &op in &block_ops {
+            let Some(o) = fd.obank().get(op).filter(|o| o.code() == OpCode::CPUI_STORE) else {
+                continue;
+            };
+            let (Some(addr), Some(value)) = (o.get_in(1), o.get_in(2)) else {
+                continue;
+            };
+            let Some(at) = fr.values.get(&addr).and_then(|a| a.single()) else {
+                continue;
+            };
+            let Some(size) = fd.vbank().get(value).map(|v| v.get_size()) else {
+                continue;
+            };
+            stores.entry(at).or_default().push((op, value, size));
+        }
+        let one = |at: i64| match stores.get(&at).map(Vec::as_slice) {
+            Some(&[store]) => Some(store),
+            _ => None,
+        };
+        let pointer = |at: i64, want: &dyn Fn(i64) -> bool| {
+            one(at)
+                .filter(|&(_, value, size)| {
+                    size == 8 && fr.values.get(&value).and_then(|a| a.single()).is_some_and(want)
+                })
+                .map(|(op, _, _)| op)
+        };
+        let word = |at: i64, size: int4, want: u64| {
+            one(at)
+                .filter(|&(_, value, got)| {
+                    got == size && stored_constant(fd, value).is_some_and(|c| c & u64::MAX >> (64 - 8 * size as u32) == want)
+                })
+                .map(|(op, _, _)| op)
+        };
+        let mut found: Vec<VaStart> = Vec::new();
+        for &at in stores.keys() {
+            if overlaps(at, VA_LIST_SIZE, saved) {
+                continue;
+            }
+            let (Some(site), Some(gr), Some(vr)) =
+                (pointer(at, &|s| s == 0), pointer(at + 8, &|s| s == 0), pointer(at + 16, &|s| s == vr_top))
+            else {
+                continue;
+            };
+            let offsets = match word(at + 24, 8, (u64::from(vr_offs) << 32) | u64::from(gr_offs)) {
+                Some(both) => vec![both],
+                None => match (word(at + 24, 4, u64::from(gr_offs)), word(at + 28, 4, u64::from(vr_offs))) {
+                    (Some(g), Some(v)) => vec![g, v],
+                    _ => continue,
+                },
+            };
+            let mut rest = vec![gr, vr];
+            rest.extend(offsets);
+            let matched: Vec<OpId> = std::iter::once(site).chain(rest.iter().copied()).collect();
+            if !list_untouched(fd, fr, &block_ops, &matched, at) {
+                continue;
+            }
+            found.push(VaStart { site, gr, rest, at });
+        }
+        if found.len() == 1 {
+            sites.extend(found);
+        }
+    }
+    sites
+}
+
+/// Between the first and the last of the `matched` stores of the list at frame
+/// offset `at`, is there no other operation that may read or write any byte of its
+/// 32? The rewrite defines the whole object at the `__stack` store and deletes the
+/// other field stores, which moves each of them to that point, so an access in
+/// between would see or leave other bytes than the original. The guard rejects a
+/// load or a store whose address is a frame offset overlapping the 32 bytes, a load
+/// or a store whose address is neither a frame offset the walk placed nor a
+/// constant (`ap+24+index`: the walk stops at the nonconstant addition, so the
+/// access may land anywhere in the frame), and any call or other user operation,
+/// which may touch the list. A load or store at a placed offset outside the 32
+/// bytes, or at a constant address, passes.
+fn list_untouched(fd: &Funcdata, fr: &Frame, block_ops: &[OpId], matched: &[OpId], at: i64) -> bool {
+    let positions: Vec<usize> = matched.iter().filter_map(|m| block_ops.iter().position(|o| o == m)).collect();
+    let (Some(&lo), Some(&hi)) = (positions.iter().min(), positions.iter().max()) else { return false };
+    let touches = |addr: VarnodeId, size: i64| match fr.values.get(&addr) {
+        Some(offsets) => offsets.wide || offsets.at.iter().any(|&a| a < at + VA_LIST_SIZE && at < a + size),
+        None => false,
+    };
+    block_ops[lo..=hi].iter().filter(|op| !matched.contains(op)).all(|&op| {
+        let Some(o) = fd.obank().get(op) else { return true };
+        let stored = o.get_in(2).and_then(|v| fd.vbank().get(v)).map_or(1, |v| v.get_size()) as i64;
+        match o.code() {
+            OpCode::CPUI_STORE => match o.get_in(1) {
+                Some(addr) if fr.values.contains_key(&addr) => !touches(addr, stored),
+                Some(addr) => constant(fd, addr).is_some(),
+                None => false,
+            },
+            OpCode::CPUI_LOAD => {
+                let size = o.get_out().and_then(|v| fd.vbank().get(v)).map_or(1, |v| v.get_size()) as i64;
+                match o.get_in(1) {
+                    Some(addr) if fr.values.contains_key(&addr) => !touches(addr, size),
+                    Some(addr) => constant(fd, addr).is_some(),
+                    None => false,
+                }
+            }
+            OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_CALLOTHER => false,
+            _ => true,
+        }
+    })
+}
+
+/// The vector argument register `vn` is, whole or one 8-byte half of it (gcc
+/// stores `q0` as two halves when it addresses the slot through another
+/// register), and the bytes it holds.
+fn vector_part(fd: &Funcdata, vn: VarnodeId, vr: &[Reg]) -> Option<(u32, i64)> {
+    let v = fd.vbank().get(vn)?;
+    let (space, offset, size) = (v.get_space().get_index() as usize, v.get_offset(), v.get_size());
+    if size != 16 && size != 8 {
+        return None;
+    }
+    let j = vr.iter().position(|r| {
+        r.space == space && offset >= r.offset && offset + size as u64 <= r.offset + r.size as u64
+    })?;
+    Some((j as u32, size as i64))
+}
+
+/// The frame slots a value loaded from a `va_list` field is stored into,
+/// through the copies and pieces [`only_stored`] follows (a `va_copy`'s
+/// destination, which a later `va_arg` reloads); `false` when the tracking is
+/// incomplete or a store's destination is not one resolved frame slot.
+fn copied_into(fd: &Funcdata, fr: &Frame, vn: VarnodeId, depth: usize, out: &mut Vec<(i64, i64)>) -> bool {
+    let Some(v) = fd.vbank().get(vn) else {
+        return false;
+    };
+    let size = v.get_size() as i64;
+    v.descend_iter().all(|op| {
+        let Some(o) = fd.obank().get(op) else {
+            return false;
+        };
+        match o.code() {
+            OpCode::CPUI_STORE if o.get_in(2) == Some(vn) => {
+                match o.get_in(1).and_then(|a| fr.values.get(&a)).and_then(|a| a.single()) {
+                    Some(at) => {
+                        out.push((at, at + size));
+                        true
+                    }
+                    None => false,
+                }
+            }
+            OpCode::CPUI_COPY | OpCode::CPUI_SUBPIECE | OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL => {
+                depth > 0 && o.get_out().is_some_and(|next| copied_into(fd, fr, next, depth - 1, out))
+            }
+            _ => true,
+        }
+    })
+}
+
+/// Is every use of `vn`, through copies and pieces, the value a store writes, a
+/// call input the callee provably does not read ([`leftover_proven`], recorded in
+/// `leftovers`), or a return input? A loaded `va_list` field is a raw top, and a
+/// call that takes it needs the same proof as one that takes a computed top,
+/// whether or not the value is also stored (a `va_list` copy stores it, and the
+/// register a call then lists as a trial input still holds it); a `va_arg` that
+/// reloads `__gr_top` adds `__gr_offs` to it and loads through the sum.
+fn only_stored(fd: &Funcdata, vn: VarnodeId, depth: usize, leftovers: &mut Vec<(OpId, VarnodeId)>) -> bool {
+    let Some(v) = fd.vbank().get(vn) else {
+        return false;
+    };
+    v.descend_iter().all(|op| {
+        fd.obank().get(op).is_some_and(|o| match o.code() {
+            OpCode::CPUI_STORE => o.get_in(2) == Some(vn) && o.get_in(1) != Some(vn),
+            OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
+                let proven = o.get_in(0) != Some(vn) && leftover_proven(fd, op, vn);
+                if proven {
+                    leftovers.push((op, vn));
+                }
+                proven
+            }
+            OpCode::CPUI_RETURN => o.get_in(0) != Some(vn),
+            OpCode::CPUI_COPY | OpCode::CPUI_SUBPIECE | OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL => {
+                depth > 0 && o.get_out().is_some_and(|out| only_stored(fd, out, depth - 1, &mut *leftovers))
+            }
+            _ => false,
+        })
+    })
+}
+
+/// The entry block and the blocks that follow it in a straight line.
+fn entry_line(fd: &Funcdata) -> Vec<BlockId> {
+    let blocks = fd.bblocks_ref();
+    if fd.bblocks_get_size() == 0 {
+        return Vec::new();
+    }
+    let mut cur = fd.bblocks_get_block(0);
+    let mut line = vec![cur];
+    while blocks.block(cur).size_out() == 1 && line.len() < 8 {
+        let next = blocks.block(cur).get_out(0);
+        if blocks.block(next).size_in() != 1 || line.contains(&next) {
+            break;
+        }
+        line.push(next);
+        cur = next;
+    }
+    line
+}
+
+/// The tracking rule for an address `a` a call receives beside a `va_list`: the
+/// call may write the `va_list` it copies at whatever offset it sits in an object
+/// that starts at `a`, so the bytes from `a` up to the first save slot or field
+/// above it, and in any case at least `VA_LIST_SIZE` of them, count as fields. The
+/// span is a bound on what to track, not a claim about what the callee writes, and
+/// it can end above the entry stack pointer when `a` lies within 32 bytes below it.
+/// This is the one place the bound is stated.
+fn object_from(a: i64, saved: &[(i64, i64)], fields: &[(i64, i64)]) -> (i64, i64) {
+    let end = saved.iter().chain(fields).map(|&(lo, _)| lo).filter(|&lo| lo > a).min().unwrap_or(0);
+    (a, end.max(a + VA_LIST_SIZE))
+}
+
+/// The values computed from a frame value by an operation [`frame`] does not
+/// follow (an index added to the stack pointer, say), and from those onward: an
+/// address among them may name any frame slot. `None` when there are too many.
+fn untracked_values(fd: &Funcdata, fr: &Frame) -> Option<HashSet<VarnodeId>> {
+    let mut seen: HashSet<VarnodeId> = HashSet::new();
+    let mut work: Vec<VarnodeId> = Vec::new();
+    for &(_, op, _) in &fr.uses {
+        let Some(o) = fd.obank().get(op) else { continue };
+        if matches!(
+            o.code(),
+            OpCode::CPUI_STORE
+                | OpCode::CPUI_LOAD
+                | OpCode::CPUI_CALL
+                | OpCode::CPUI_CALLIND
+                | OpCode::CPUI_CALLOTHER
+                | OpCode::CPUI_RETURN
+                | OpCode::CPUI_CBRANCH
+                | OpCode::CPUI_BRANCHIND
+        ) {
+            continue;
+        }
+        if let Some(out) = o.get_out() {
+            if seen.insert(out) {
+                work.push(out);
+            }
+        }
+    }
+    while let Some(vn) = work.pop() {
+        if seen.len() > VALUE_CAP {
+            return None;
+        }
+        let readers: Vec<OpId> = fd.vbank().get(vn)?.descend_iter().collect();
+        for op in readers {
+            if let Some(out) = fd.obank().get(op).and_then(|o| o.get_out()) {
+                if seen.insert(out) {
+                    work.push(out);
+                }
+            }
+        }
+    }
+    Some(seen)
+}
+
+/// The stores of exactly a top (`__gr_top` is 0, `__vr_top` the other one) into
+/// a frame slot outside the save areas, the `va_list` field a `va_start` fills:
+/// the value, the top, the field and the store.
+fn top_stores(fd: &Funcdata, fr: &Frame, saved: &[(i64, i64)], tops: &[i64]) -> Vec<(VarnodeId, i64, i64, OpId)> {
+    fr.uses
+        .iter()
+        .filter_map(|&(vn, op, slot)| {
+            let o = fd.obank().get(op)?;
+            let top = fr.values[&vn].single().filter(|t| tops.contains(t))?;
+            let field = o.get_in(1).and_then(|a| fr.values.get(&a)).and_then(|a| a.single()).filter(|&f| !overlaps(f, 8, saved))?;
+            (o.code() == OpCode::CPUI_STORE && slot == 2).then_some((vn, top, field, op))
+        })
+        .collect()
+}
+
+/// Is the register `top` a leftover of the call `op`, not an argument: the
+/// callee is a direct one whose recovered prototype is an arity claim
+/// ([`crate::kuna_protoorder::RecoveredTypes::arity_sound`]) with no parameter
+/// at the register, whose body never reads it (its entry decode, or what it
+/// hands on to the direct calls it makes), so the stored top it holds goes
+/// nowhere? Anything else is refused, and the fold with it: an indirect call
+/// (libtiff's error handler is a callback through a pointer), a prototype that
+/// is recovered but not arity-sound, a variadic callee, a body the entry decode
+/// cannot answer for.
+fn leftover_proven(fd: &Funcdata, op: OpId, top: VarnodeId) -> bool {
+    if !fd.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_CALL) {
+        return false;
+    }
+    if !AAPCS_GP.iter().any(|n| register(fd, n).is_some_and(|r| is_reg(fd, top, &r))) {
+        return false;
+    }
+    let Some(v) = fd.vbank().get(top) else { return false };
+    let addr = v.get_addr().clone();
+    let size = v.get_size();
+    let Some(fc) = fd.get_call_specs_index(op).map(|i| fd.get_call_specs(i)) else { return false };
+    let entry = fc.get_entry_address();
+    if entry.is_invalid() || fc.plt_stub().is_some() {
+        return false;
+    }
+    let sound = |e: &Address| {
+        fd.kuna_protoorder_types(e).is_some_and(|s| {
+            s.arity_sound
+                && !crate::kuna_entryreads::overlaps(&s.inputs.iter().map(|(a, n, _)| (a.clone(), *n)).collect::<Vec<_>>(), &addr, size)
+                && !crate::kuna_entryreads::overlaps(&s.reads, &addr, size)
+                && !crate::kuna_entryreads::overlaps(&s.passes, &addr, size)
+        }) && !crate::kuna_entryreads::callee_takes(fd, e, &addr, size, false)
+    };
+    if !sound(entry) {
+        return false;
+    }
+    let Some(dead) = fd.kuna_callee_entry_dead(entry).filter(|d| d.answers()) else { return false };
+    !dead.proves_read(&addr, size)
+        && dead.never_takes_but_handed(&addr, size).is_some_and(|handed| handed.iter().all(|t| sound(t)))
+}
+
+/// Does the body read the AAPCS64 save areas itself? A load overlapping a
+/// saved slot does, and so does a pointer into a saved slot or at an area's
+/// top (`tops`: `__gr_top`, the entry stack pointer, and `__vr_top`) put to
+/// any use but one: storing exactly a top into a frame slot outside the areas,
+/// the `va_list` field it fills (an inline `va_arg` adds `__gr_offs` to
+/// `__gr_top`; an interior pointer stored anywhere is refused, as its reload
+/// is not followed). A load from such a field is a raw top, which may be stored
+/// again or returned; a `va_arg` that reloads `__gr_top` adds `__gr_offs` to
+/// it. A call taking a `va_list` and another frame address may write the other
+/// (an out-of-line `va_copy`), so the span [`object_from`] bounds becomes
+/// fields. The body must store `__gr_top` into a field, as `va_start` does. A
+/// call may take a top in a general argument register, whether the body stored
+/// it into a field, computed it again or reloaded it from a field (the first
+/// heritage pass lists every argument register as a trial input, and gcc leaves
+/// such a register unset), but only where [`leftover_proven`] proves the register
+/// no argument of that call; otherwise the callee may read below it as a real
+/// argument, and the fold refuses. A return may take a top, which it does not
+/// read through. A store outside `plan` (the matched register saves) that can
+/// overlap a saved slot refuses, through a resolved offset or an unresolved
+/// address alike. A realigned stack pointer refuses the fold, as for System V.
+fn aapcs64_body_reads(
+    fd: &Funcdata,
+    fr: &Frame,
+    sp: VarnodeId,
+    saved: &[(i64, i64)],
+    tops: &[i64],
+    plan: &[OpId],
+    leftovers: &mut Vec<(OpId, VarnodeId)>,
+) -> bool {
+    let sp_addr = fd.vbank().get(sp).map(|v| v.get_addr().clone());
+    let stored: Vec<(VarnodeId, i64, i64)> =
+        top_stores(fd, fr, saved, tops).into_iter().map(|(vn, top, field, _)| (vn, top, field)).collect();
+    if !stored.iter().any(|&(_, top, _)| top == 0) {
+        return true;
+    }
+    let mut fields: Vec<(i64, i64)> = stored.iter().map(|&(_, _, f)| (f, f + 8)).collect();
+    let mut grew = true;
+    while grew {
+        grew = false;
+        // A call that takes a `va_list` and another frame address may write the
+        // other one (a `va_copy` done out of line): its bytes become fields.
+        for &(_, op, slot) in &fr.uses {
+            let Some(o) = fd
+                .obank()
+                .get(op)
+                .filter(|o| matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) && slot >= 1)
+            else {
+                continue;
+            };
+            let operand = |i: int4| o.get_in(i).and_then(|x| fr.values.get(&x));
+            let lists = |a: i64| fields.iter().any(|&(lo, hi)| a <= lo && hi <= a + VA_LIST_SIZE);
+            if !operand(slot).is_some_and(|f| f.at.iter().any(|&a| lists(a))) {
+                continue;
+            }
+            for i in (1..o.num_input()).filter(|&i| i != slot) {
+                let Some(other) = operand(i) else { continue };
+                if other.wide {
+                    return true;
+                }
+                for &a in other.at.iter().filter(|&&a| !tops.contains(&a)) {
+                    let object = object_from(a, saved, &fields);
+                    if !fields.contains(&object) {
+                        fields.push(object);
+                        grew = true;
+                    }
+                }
+            }
+        }
+        for &(vn, op, slot) in &fr.uses {
+            let Some(o) = fd
+                .obank()
+                .get(op)
+                .filter(|o| o.code() == OpCode::CPUI_LOAD && slot == 1)
+            else {
+                continue;
+            };
+            let Some(out) = o.get_out() else {
+                continue;
+            };
+            let size = fd.vbank().get(out).map_or(1, |v| v.get_size()) as i64;
+            if !fr.values[&vn].at.iter().any(|&a| overlaps(a, size, &fields)) {
+                continue;
+            }
+            let mut to = Vec::new();
+            if !copied_into(fd, fr, out, 16, &mut to) {
+                return true;
+            }
+            for copy in to {
+                if !fields.contains(&copy) {
+                    fields.push(copy);
+                    grew = true;
+                }
+            }
+        }
+    }
+    let Some(untracked) = untracked_values(fd, fr) else { return true };
+    if fd.obank().iter_alive().any(|op| {
+        fd.obank()
+            .get(op)
+            .is_some_and(|o| matches!(o.code(), OpCode::CPUI_STORE | OpCode::CPUI_LOAD) && o.get_in(1).is_some_and(|a| untracked.contains(&a)))
+    }) {
+        return true;
+    }
+    for &(vn, op, slot) in &fr.uses {
+        let Some(o) = fd.obank().get(op) else {
+            continue;
+        };
+        let offsets = &fr.values[&vn];
+        let pointed = offsets.at.iter().any(|&a| overlaps(a, 1, saved) || tops.contains(&a)) || offsets.wide;
+        match (o.code(), slot) {
+            (OpCode::CPUI_STORE, 1) => {
+                let size = o.get_in(2).and_then(|v| fd.vbank().get(v)).map_or(1, |v| v.get_size()) as i64;
+                if plan.contains(&op) || !(offsets.wide || offsets.at.iter().any(|&a| overlaps(a, size, saved))) {
+                    continue;
+                }
+                return true;
+            }
+            (OpCode::CPUI_STORE, 2) => {
+                let field = o.get_in(1).and_then(|a| fr.values.get(&a)).and_then(|a| a.single());
+                let top = offsets.single().is_some_and(|t| tops.contains(&t));
+                if !pointed || (top && field.is_some_and(|f| !overlaps(f, 8, saved))) {
+                    continue;
+                }
+                return true;
+            }
+            (OpCode::CPUI_LOAD, 1) => {
+                let size = o.get_out().and_then(|v| fd.vbank().get(v)).map_or(1, |v| v.get_size()) as i64;
+                if offsets.wide || offsets.at.iter().any(|&a| overlaps(a, size, saved)) {
+                    return true;
+                }
+                if offsets.at.iter().any(|&a| overlaps(a, size, &fields))
+                    && !o.get_out().is_some_and(|out| only_stored(fd, out, 16, &mut *leftovers))
+                {
+                    return true;
+                }
+                continue;
+            }
+            (OpCode::CPUI_INT_AND, _)
+                if o.get_out().and_then(|v| fd.vbank().get(v)).map(|v| v.get_addr().clone()) == sp_addr =>
+            {
+                return true;
+            }
+            (OpCode::CPUI_CALL | OpCode::CPUI_CALLIND, 1..)
+                if offsets.single().is_some_and(|t| tops.contains(&t)) && leftover_proven(fd, op, vn) =>
+            {
+                leftovers.push((op, vn));
+                continue;
+            }
+            (OpCode::CPUI_RETURN, 1..) if offsets.single().is_some_and(|t| tops.contains(&t)) => continue,
+            _ => {}
+        }
+        if pointed && carries_pointer(fd, o) {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]

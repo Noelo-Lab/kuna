@@ -122,6 +122,7 @@ pub struct GlobalAliasNames {
     occupied: BTreeSet<String>,
     widths: BTreeMap<u32, bool>,
     observed: BTreeSet<(u64, String)>,
+    stdarg: bool,
     seen: BTreeSet<(u64, String)>,
 }
 
@@ -134,6 +135,7 @@ impl GlobalAliasNames {
     /// emitted text uses. The header scans only the text it composes itself,
     /// and any record not observed here.
     pub fn observe(&mut self, result: &crate::project::FuncResult) {
+        self.stdarg |= result.stdarg;
         self.seen.insert((result.byte_address, result.name.clone()));
         if result.code.is_some() {
             self.observed
@@ -200,6 +202,13 @@ impl GlobalAliasNames {
                     .observed
                     .contains(&(result.byte_address, result.name.clone()))
         })
+    }
+
+    /// Whether the printer emitted a folded `va_start` initializer in an observed
+    /// result ([`FuncResult::stdarg`](crate::project::FuncResult::stdarg)); the C
+    /// text is never searched, so a string literal cannot say so.
+    pub(crate) fn stdarg(&self) -> bool {
+        self.stdarg
     }
 
     /// The `undefinedN` widths the observed results may use as types: token
