@@ -94,6 +94,21 @@ pub enum Guard {
     Split(BlockId, BlockId, bool),
 }
 
+/// A bound part printed as `ext(n) * mul + add` at `size` bytes: the count `n` cast to
+/// the unsigned (`ext` zero extends) or signed type of its own width when its printed type
+/// has the other sign, then to the part's own `size`-byte type when `mul` or `add` asks
+/// for the arithmetic, which [`Count::fit`] keeps clear of signed overflow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Count {
+    pub n: VarnodeId,
+    pub ext: OpCode,
+    /// `n`'s printed type extends it the other way.
+    pub recast: bool,
+    pub mul: u64,
+    pub add: i64,
+    pub size: i32,
+}
+
 /// The print plan of one function.
 #[derive(Default, Debug)]
 pub struct LoopTests {
@@ -115,6 +130,8 @@ pub struct LoopTests {
     pub active_respell: Option<(OpId, &'static OpToken)>,
     /// Implied varnodes that print as another wherever they print.
     pub global: Vec<(VarnodeId, VarnodeId)>,
+    /// Implied varnodes that print as a count expression wherever they print.
+    pub counts: Vec<(VarnodeId, Count)>,
 }
 
 impl LoopTests {
@@ -132,6 +149,11 @@ impl LoopTests {
     /// printed prints as, when the plan substitutes it.
     pub fn printed_as(&self, vn: VarnodeId) -> Option<VarnodeId> {
         self.active.iter().chain(&self.global).find(|(from, _)| *from == vn).map(|&(_, to)| to)
+    }
+
+    /// The count expression an implied varnode prints as.
+    pub fn count(&self, vn: VarnodeId) -> Option<&Count> {
+        self.counts.iter().find(|(from, _)| *from == vn).map(|(_, c)| c)
     }
 }
 
@@ -166,6 +188,7 @@ pub fn loop_tests(fd: &Funcdata, root: BlockId, mode: LoopTestMode, decl: DeclTy
         if let Ok(top) = verdict {
             plan.top.insert(dw);
             plan.global.extend(top.global);
+            plan.counts.extend(top.counts);
             if !top.subst.is_empty() {
                 plan.subst.insert(dw, top.subst);
             }
@@ -187,6 +210,8 @@ pub fn loop_tests(fd: &Funcdata, root: BlockId, mode: LoopTestMode, decl: DeclTy
 struct Top {
     /// Varnodes printed as another wherever they print (a bound's wrapped end index).
     global: Vec<(VarnodeId, VarnodeId)>,
+    /// Varnodes printed as a count expression wherever they print.
+    counts: Vec<(VarnodeId, Count)>,
     guard: Option<(BlockId, Guard)>,
     hidden: Option<(BlockId, OpId, OpId)>,
     subst: Vec<(VarnodeId, VarnodeId)>,
@@ -206,7 +231,7 @@ fn plan_loop(
 ) -> Verdict {
     let verdict = plan_tested(fd, leaves, dw, mode, decl);
     if verdict.is_err() && empty_body(fd, dw) {
-        return Ok(Top { global: Vec::new(), guard: None, hidden: None, subst: Vec::new(), respell: None });
+        return Ok(Top { global: Vec::new(), counts: Vec::new(), guard: None, hidden: None, subst: Vec::new(), respell: None });
     }
     verdict
 }
@@ -245,23 +270,25 @@ fn plan_tested(
     }
     let cont = lp.entry_cond(&BTreeSet::new());
     if cont.as_ref().is_some_and(|c| c.lit == Lit::True && !c.neg) {
-        return Ok(Top { global: Vec::new(), guard: None, hidden: None, subst, respell: None });
+        return Ok(Top { global: Vec::new(), counts: Vec::new(), guard: None, hidden: None, subst, respell: None });
     }
     let guard = lp.guard(fd);
     let mut proven = guard.as_ref().is_some_and(|g| g.cond.is_some());
     let mut respell = None;
     let mut why = "guard differs";
     if !proven && lp.dominating_fact(cont.as_ref()) {
-        return Ok(Top { global: Vec::new(), guard: None, hidden: None, subst, respell: None });
+        return Ok(Top { global: Vec::new(), counts: Vec::new(), guard: None, hidden: None, subst, respell: None });
     }
     let mut subst = subst;
     let mut global = Vec::new();
-    for unwrap in [true, false] {
+    let mut counts = Vec::new();
+    let enter = guard.as_ref().and_then(|g| g.enter.clone());
+    for unwrap in [Unwrap::End, Unwrap::None, Unwrap::Guard] {
         if proven {
             break;
         }
         let fresh = guard.as_ref().map(|g| g.fresh.clone()).unwrap_or_default();
-        match lp.respell(&fresh, decl, unwrap) {
+        match lp.respell(&fresh, decl, unwrap, enter.as_ref()) {
             Ok(r) => {
                 if guard.as_ref().and_then(|g| g.enter.as_ref()) == Some(&r.entry) {
                     proven = true;
@@ -269,27 +296,28 @@ fn plan_tested(
                     if let Some((w, n, g)) = r.wrap {
                         if g { global.push((w, n)) } else { subst.push((w, n)) }
                     }
-                } else if !unwrap && !r.entry.has_load() && lp.dominating_fact(Some(&r.entry)) {
+                    counts.extend(r.count);
+                } else if unwrap == Unwrap::None && !r.entry.has_load() && lp.dominating_fact(Some(&r.entry)) {
                     // A wrapped end only replaces the bound when it lets a guard go.
-                    return Ok(Top { global, guard: None, hidden: None, subst, respell: Some((r.op, r.tok)) });
+                    return Ok(Top { global, counts: Vec::new(), guard: None, hidden: None, subst, respell: Some((r.op, r.tok)) });
                 } else {
                     why = "respelled guard differs";
                 }
             }
-            Err(_) if unwrap => {}
+            Err(_) if unwrap != Unwrap::None => {}
             Err(w) => why = w,
         }
     }
     if !proven {
         return match mode {
-            LoopTestMode::Assume => Ok(Top { global: Vec::new(), guard: None, hidden: None, subst, respell: None }),
+            LoopTestMode::Assume => Ok(Top { global: Vec::new(), counts: Vec::new(), guard: None, hidden: None, subst, respell: None }),
             _ => Err(if guard.is_some() { why } else { "no guard" }),
         };
     }
     let g = guard.expect("proven implies a guard");
     match g.droppable(&lp, leaves) {
-        Ok((node, form, hidden)) => Ok(Top { global, guard: Some((node, form)), hidden, subst, respell }),
-        Err(_) if mode == LoopTestMode::Assume => Ok(Top { global: Vec::new(), guard: None, hidden: None, subst, respell: None }),
+        Ok((node, form, hidden)) => Ok(Top { global, counts, guard: Some((node, form)), hidden, subst, respell }),
+        Err(_) if mode == LoopTestMode::Assume => Ok(Top { global: Vec::new(), counts: Vec::new(), guard: None, hidden: None, subst, respell: None }),
         Err(why) => Err(why),
     }
 }
@@ -720,7 +748,13 @@ impl<'a> Loop<'a> {
     /// never passes it, so `x != b` and `x < b` (`x > b` when `s` is negative) agree on
     /// every value `x` takes, and the arithmetic cannot wrap.  Returns the comparison op,
     /// the token it prints with, and the entry test `x_entry < b` the guard must equal.
-    fn respell(&self, fresh: &BTreeSet<OpId>, decl: DeclType, unwrap: bool) -> Result<Respelled, &'static str> {
+    fn respell(
+        &self,
+        fresh: &BTreeSet<OpId>,
+        decl: DeclType,
+        unwrap: Unwrap,
+        guard: Option<&Cond>,
+    ) -> Result<Respelled, &'static str> {
         let fd = self.fd;
         let cvn = self.cond_vn();
         let cv = fd.vbank().get(cvn).ok_or("stale")?;
@@ -764,13 +798,26 @@ impl<'a> Loop<'a> {
         let mut budget = 128;
         let ex = builder.build(*self.latch_inputs.get(&x).ok_or("entry")?, 0, &mut budget).ok_or("build")?;
         let mut wrap = None;
+        let mut count = None;
         let mut repl = BTreeMap::new();
-        if unwrap {
-            let (w, n, code, global) = self.wrap_end(b, decl).ok_or("no wrapped end")?;
-            let size = fd.vbank().get(w).ok_or("stale")?.get_size();
-            let en = builder.build(n, 0, &mut budget).ok_or("build")?;
-            repl.insert(w, Expr::Op { code, size, args: vec![en] });
-            wrap = Some((w, n, global));
+        match unwrap {
+            Unwrap::End => {
+                let (w, n, code, global) = self.wrap_end(b, decl).ok_or("no wrapped end")?;
+                let size = fd.vbank().get(w).ok_or("stale")?.get_size();
+                let en = builder.build(n, 0, &mut budget).ok_or("build")?;
+                repl.insert(w, Expr::Op { code, size, args: vec![en] });
+                wrap = Some((w, n, global));
+            }
+            Unwrap::Guard => {
+                let (w, c, e, global) = self.guarded_end(b, guard.ok_or("no guard")?, fresh, decl).ok_or("no guarded end")?;
+                repl.insert(w, e);
+                if c.plain() {
+                    wrap = Some((w, c.n, global));
+                } else {
+                    count = Some((w, c));
+                }
+            }
+            Unwrap::None => {}
         }
         let builder = Builder { repl: Some(&repl), ..builder };
         let eb = builder.build(b, 0, &mut budget).ok_or("build")?;
@@ -789,7 +836,7 @@ impl<'a> Loop<'a> {
             (false, true) => &tokens::GREATER_EQUAL,
             (false, false) => &tokens::LESS_EQUAL,
         };
-        Ok(Respelled { op: def, tok, entry, wrap })
+        Ok(Respelled { op: def, tok, entry, wrap, count })
     }
 
     /// The index `(n - 1) + 1`, widened between the two steps, of an end pointer
@@ -861,6 +908,125 @@ impl<'a> Loop<'a> {
                 }
             }
             stack.extend((0..op.num_input()).filter_map(|i| op.get_in(i)).filter_map(implied_def));
+        }
+        None
+    }
+
+    /// A part `w` of the bound `b` that the guard `g` pins to a count `n`: the implied
+    /// expression `w` equals `n`, extended as C extends `n`'s printed type, whenever `g`
+    /// holds (`(ulong)(uint)(n - i - 1) + 1 + (long)i` is `(long)n` under `i < n`; see
+    /// [`Lin::pin_zext`]).  `n` is a value `w` itself prints (a variable, or an implied
+    /// expression such as `(int)m`), or a variable the guard reads that is never
+    /// reassigned, so it holds its value where the loop test prints it.  As in
+    /// [`Loop::wrap_end`], a bound held in a variable the condition alone reads has `w` in
+    /// its defining statement (the returned flag).
+    fn guarded_end(
+        &self,
+        b: VarnodeId,
+        g: &Cond,
+        fresh: &BTreeSet<OpId>,
+        decl: DeclType,
+    ) -> Option<(VarnodeId, Count, Expr, bool)> {
+        let fd = self.fd;
+        let facts = range_facts(g);
+        if facts.is_empty() {
+            return None;
+        }
+        let bv = fd.vbank().get(b)?;
+        let global = !bv.is_implied();
+        let roots = if global {
+            let d = fd.obank().get(bv.get_def()?)?;
+            if d.get_parent().is_none_or(|p| self.body.contains(&p)) || bv.num_descend() != 1 {
+                return None;
+            }
+            (0..d.num_input()).filter_map(|i| d.get_in(i)).collect()
+        } else {
+            vec![b]
+        };
+        // The implied pure parts of the printed bound, outermost first.
+        let implied_part = |vn: VarnodeId| {
+            let v = fd.vbank().get(vn)?;
+            if !v.is_implied() || !v.is_written() {
+                return None;
+            }
+            let op = fd.obank().get(v.get_def()?)?;
+            (pure_value_op(op.code()) && op.code() != OpCode::CPUI_LOAD).then_some(op)
+        };
+        let below = |w: VarnodeId| {
+            let mut out = Vec::new();
+            let mut stack = vec![w];
+            let mut budget = 64;
+            while let Some(vn) = stack.pop() {
+                budget -= 1;
+                if budget < 0 {
+                    break;
+                }
+                if vn != w && !out.contains(&vn) && fd.vbank().get(vn).is_some_and(|v| !v.is_constant()) {
+                    out.push(vn);
+                }
+                if let Some(op) = implied_part(vn) {
+                    stack.extend((0..op.num_input()).filter_map(|i| op.get_in(i)));
+                }
+            }
+            out
+        };
+        let mut parts: Vec<VarnodeId> = roots.iter().copied().filter(|&r| implied_part(r).is_some()).collect();
+        let mut i = 0;
+        while i < parts.len() && parts.len() < 32 {
+            let op = implied_part(parts[i])?;
+            for vn in (0..op.num_input()).filter_map(|j| op.get_in(j)) {
+                if implied_part(vn).is_some() && !parts.contains(&vn) {
+                    parts.push(vn);
+                }
+            }
+            i += 1;
+        }
+        let single = |vn: VarnodeId| {
+            fd.vbank()
+                .get(vn)
+                .and_then(|v| v.get_high())
+                .and_then(|h| fd.high_bank().get(h))
+                .is_some_and(|h| h.num_instances() == 1)
+        };
+        let mut kept: Vec<VarnodeId> = Vec::new();
+        for f in &facts {
+            for a in [&f.hi, &f.lo] {
+                if let Expr::Leaf(vn, _) = *a {
+                    if !kept.contains(&vn) && single(vn) && fd.vbank().get(vn).is_some_and(|v| !v.is_implied()) {
+                        kept.push(vn);
+                    }
+                }
+            }
+        }
+        let builder = Builder { fd, subst: None, body: &self.body, fresh, repl: None };
+        let count = |n: VarnodeId| -> Option<(Expr, OpCode)> {
+            let v = fd.vbank().get(n)?;
+            if v.is_constant() || !self.invariant(n, 0) {
+                return None;
+            }
+            let class = if v.is_implied() { class_of(v.get_type()) } else { order_class(fd, n, decl) };
+            let ext = match class? {
+                Order::Signed => OpCode::CPUI_INT_SEXT,
+                Order::Unsigned => OpCode::CPUI_INT_ZEXT,
+                Order::Pointer => return None,
+            };
+            let mut budget = 64;
+            Some((builder.build(n, 0, &mut budget)?, ext))
+        };
+        for w in parts {
+            let mut budget = 128;
+            let Some(e) = builder.build(w, 0, &mut budget) else { continue };
+            let Some(pinned) = Lin::of(&e).and_then(|l| l.pin_zext(&facts)) else { continue };
+            for n in below(w).into_iter().chain(kept.iter().copied()) {
+                let Some((en, ext)) = count(n) else { continue };
+                if en.size() >= e.size() {
+                    continue;
+                }
+                if let Some(c) = Count::fit(&pinned, n, &en, ext) {
+                    let repl = c.expr(&en);
+                    return Some((w, c, repl, global));
+                }
+            }
         }
         None
     }
@@ -1329,6 +1495,15 @@ impl GuardSite {
     }
 }
 
+/// How [`Loop::respell`] reads the bound: as it prints, through a wrapped end index
+/// ([`Loop::wrap_end`]), or through a part the guard pins ([`Loop::guarded_end`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unwrap {
+    None,
+    End,
+    Guard,
+}
+
 /// A comparison the latch can print as an ordering test.
 struct Respelled {
     op: OpId,
@@ -1337,6 +1512,8 @@ struct Respelled {
     /// A wrapped end index, the count it prints as, and whether it prints outside the
     /// condition (see [`Loop::wrap_end`]).
     wrap: Option<(VarnodeId, VarnodeId, bool)>,
+    /// A bound part that prints as a count expression (see [`Loop::guarded_end`]).
+    count: Option<(VarnodeId, Count)>,
 }
 
 /// How C orders values of a varnode's printed type.
@@ -1378,6 +1555,9 @@ fn class_of(ty: &Datatype) -> Option<Order> {
 /// not wrap), or `lo + n * k` / `lo + (n << j)` with `k` a power of two
 /// (then the difference is a multiple of `k` modulo the word, hence exactly)?
 fn multiple_of(hi: &Expr, lo: &Expr, k: u64) -> bool {
+    if lin_multiple(hi, lo, k) {
+        return true;
+    }
     if let (Expr::Op { code: OpCode::CPUI_PTRADD, args: h, .. }, Expr::Op { code: OpCode::CPUI_PTRADD, args: l, .. }) =
         (hi, lo)
     {
@@ -1409,6 +1589,45 @@ fn multiple_of(hi: &Expr, lo: &Expr, k: u64) -> bool {
             }
         }
         _ => false,
+    }
+}
+
+/// Is `hi - lo`, read as a sum, a multiple of `k`?  With `k` a power of two, every
+/// coefficient times its term and the constant must be multiples of `k` modulo the word,
+/// which `k` divides, so the difference is one exactly (a term `x & mask` is a multiple of
+/// the mask's lowest set bit).  For another `k`, every term must be a zero extension of a
+/// narrower value with a small coefficient, so the sum cannot wrap and is the difference.
+fn lin_multiple(hi: &Expr, lo: &Expr, k: u64) -> bool {
+    let (Some(mut d), Some(l)) = (Lin::of(hi), Lin::of(lo)) else { return false };
+    if d.size != l.size || k == 0 {
+        return false;
+    }
+    d.add(&l, u64::MAX);
+    d.norm();
+    let bits = 8 * d.size as u32;
+    if k.is_power_of_two() && k.trailing_zeros() < bits {
+        let v = k.trailing_zeros();
+        return d.k % k == 0 && d.terms.iter().all(|(t, &c)| c.trailing_zeros() + low_zero_bits(t) >= v);
+    }
+    let mut top = u128::from(d.k);
+    for (t, &c) in &d.terms {
+        let Expr::Op { code: OpCode::CPUI_INT_ZEXT, args, .. } = t else { return false };
+        if c % k != 0 || c >> 32 != 0 || args.len() != 1 || args[0].size() >= d.size {
+            return false;
+        }
+        top += u128::from(c) << (8 * args[0].size() as u32);
+    }
+    d.k % k == 0 && top >> bits == 0
+}
+
+/// How many low bits of `e` are known zero: `x & mask` keeps the mask's.
+fn low_zero_bits(e: &Expr) -> u32 {
+    match e {
+        Expr::Op { code: OpCode::CPUI_INT_AND, args, .. } if args.len() == 2 => {
+            args.iter().filter_map(|a| a.konst()).map(|m| m.trailing_zeros().min(64)).max().unwrap_or(0)
+        }
+        Expr::Op { code: OpCode::CPUI_INT_ZEXT, args, .. } if args.len() == 1 => low_zero_bits(&args[0]),
+        _ => 0,
     }
 }
 
@@ -1964,6 +2183,200 @@ fn linear_eq(a: &Expr, b: &Expr) -> Option<bool> {
     (ta == tb).then(|| (ka ^ kb) & calc_mask(size) == 0)
 }
 
+/// A sum of terms times constants plus a constant, modulo `2^(8 * size)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Lin {
+    size: i32,
+    terms: BTreeMap<Expr, u64>,
+    k: u64,
+}
+
+impl Lin {
+    /// `e` read through `+`, `-`, negation, multiplication and left shift by constants
+    /// and constant-element `PTRADD`; anything else is a term.
+    fn of(e: &Expr) -> Option<Lin> {
+        let size = e.size();
+        if !(1..=8).contains(&size) {
+            return None;
+        }
+        let mut l = Lin { size, terms: BTreeMap::new(), k: 0 };
+        if !l.walk(e, 1, 0) {
+            return None;
+        }
+        l.norm();
+        Some(l)
+    }
+
+    fn walk(&mut self, e: &Expr, mul: u64, depth: u32) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        let Expr::Op { code, args, size } = e else {
+            match e.konst() {
+                Some(v) => self.k = self.k.wrapping_add(mul.wrapping_mul(v)),
+                None => self.term(e, mul),
+            }
+            return true;
+        };
+        let same = |x: &Expr| x.size() == *size;
+        match code {
+            OpCode::CPUI_INT_ADD if args.len() == 2 && args.iter().all(same) => {
+                self.walk(&args[0], mul, depth + 1) && self.walk(&args[1], mul, depth + 1)
+            }
+            OpCode::CPUI_INT_SUB if args.len() == 2 && args.iter().all(same) => {
+                self.walk(&args[0], mul, depth + 1) && self.walk(&args[1], mul.wrapping_neg(), depth + 1)
+            }
+            OpCode::CPUI_INT_2COMP if args.len() == 1 && same(&args[0]) => self.walk(&args[0], mul.wrapping_neg(), depth + 1),
+            OpCode::CPUI_INT_MULT if args.len() == 2 && args.iter().all(same) && args.iter().any(|a| a.konst().is_some()) => {
+                let (c, x) = if let Some(c) = args[0].konst() { (c, &args[1]) } else { (args[1].konst().unwrap_or(0), &args[0]) };
+                self.walk(x, mul.wrapping_mul(c), depth + 1)
+            }
+            OpCode::CPUI_INT_LEFT if args.len() == 2 && same(&args[0]) && args[1].konst().is_some_and(|j| j < 64) => {
+                let j = args[1].konst().unwrap_or(0);
+                self.walk(&args[0], mul.wrapping_shl(j as u32), depth + 1)
+            }
+            OpCode::CPUI_PTRADD if args.len() == 3 && same(&args[0]) && same(&args[1]) && args[2].konst().is_some() => {
+                let el = args[2].konst().unwrap_or(0);
+                self.walk(&args[0], mul, depth + 1) && self.walk(&args[1], mul.wrapping_mul(el), depth + 1)
+            }
+            _ => {
+                self.term(e, mul);
+                true
+            }
+        }
+    }
+
+    fn term(&mut self, e: &Expr, mul: u64) {
+        let c = self.terms.entry(e.clone()).or_insert(0);
+        *c = c.wrapping_add(mul);
+    }
+
+    fn add(&mut self, o: &Lin, mul: u64) {
+        for (t, &c) in &o.terms {
+            self.term(t, c.wrapping_mul(mul));
+        }
+        self.k = self.k.wrapping_add(o.k.wrapping_mul(mul));
+    }
+
+    fn norm(&mut self) {
+        let m = calc_mask(self.size);
+        self.k &= m;
+        self.terms.retain(|_, c| {
+            *c &= m;
+            *c != 0
+        });
+    }
+
+    /// The sum with each zero extension a guard fact pins replaced by its value; `None`
+    /// when no term is pinned.  For a fact `hi - lo` in `[min, 2^w - 1]` (as integers,
+    /// `w` the width of `hi` and `lo`), a term `zext(t)` with `t = hi - lo - j` modulo
+    /// `2^w` and `0 <= j <= min` is `ext(hi) - ext(lo) - j` exactly: `hi - lo - j` lies
+    /// in `[0, 2^w - 1]`, so it is the unsigned value of `t`.
+    fn pin_zext(&self, facts: &[Fact]) -> Option<Lin> {
+        let mut out = Lin { size: self.size, terms: BTreeMap::new(), k: self.k };
+        let mut pinned = false;
+        for (t, &c) in &self.terms {
+            let r = match t {
+                Expr::Op { code: OpCode::CPUI_INT_ZEXT, size, args } if args.len() == 1 && *size == self.size => {
+                    facts.iter().find_map(|f| f.pin(&args[0], *size))
+                }
+                _ => None,
+            };
+            match r {
+                Some(r) => {
+                    out.add(&r, c);
+                    pinned = true;
+                }
+                None => out.term(t, c),
+            }
+        }
+        out.norm();
+        pinned.then_some(out)
+    }
+}
+
+impl Count {
+    /// `pinned` as `ext(n) * mul + add`, `en` being `n`'s expression and `natural` the
+    /// extension C applies to `n`'s printed type.
+    fn fit(pinned: &Lin, n: VarnodeId, en: &Expr, natural: OpCode) -> Option<Count> {
+        if pinned.terms.len() != 1 {
+            return None;
+        }
+        let (term, &mul) = pinned.terms.iter().next()?;
+        let Expr::Op { code: ext @ (OpCode::CPUI_INT_SEXT | OpCode::CPUI_INT_ZEXT), args, size } = term else { return None };
+        if args.len() != 1 || args[0] != *en || *size != pinned.size || !(1..1 << 16).contains(&mul) {
+            return None;
+        }
+        let add = sext(pinned.k, pinned.size);
+        // |ext(n) * mul + add| < 2^(8 * size - 1): no signed wrap in the printed arithmetic.
+        let reach = (1i128 << (8 * en.size())) * mul as i128 + (add as i128).abs();
+        if en.size() >= *size || *size > 8 || reach >= 1i128 << (8 * *size - 1) {
+            return None;
+        }
+        Some(Count { n, ext: *ext, recast: *ext != natural, mul, add, size: *size })
+    }
+
+    /// Prints as `n` itself.
+    fn plain(&self) -> bool {
+        !self.recast && self.mul == 1 && self.add == 0
+    }
+
+    fn expr(&self, en: &Expr) -> Expr {
+        let x = simplify(Expr::Op { code: self.ext, size: self.size, args: vec![en.clone()] });
+        let m = simplify(Expr::Op { code: OpCode::CPUI_INT_MULT, size: self.size, args: vec![konst(self.size, self.mul), x] });
+        simplify(Expr::Op { code: OpCode::CPUI_INT_ADD, size: self.size, args: vec![konst(self.size, self.add as u64), m] })
+    }
+}
+
+/// What a guard's condition says about two values of width `w`: `hi - lo`, both read
+/// as signed (or unsigned) integers, lies in `[min, 2^w - 1]`.
+struct Fact {
+    hi: Expr,
+    lo: Expr,
+    signed: bool,
+    min: u64,
+}
+
+impl Fact {
+    /// `zext(t)` at `size` bytes as a sum, when `t` is `hi - lo - j` (see [`Lin::pin_zext`]).
+    fn pin(&self, t: &Expr, size: i32) -> Option<Lin> {
+        let w = t.size();
+        if self.hi.size() != w || self.lo.size() != w || w >= size {
+            return None;
+        }
+        let mut d = Lin::of(t)?;
+        d.add(&Lin::of(&self.hi)?, u64::MAX);
+        d.add(&Lin::of(&self.lo)?, 1);
+        d.norm();
+        let j = d.k.wrapping_neg() & calc_mask(w);
+        if !d.terms.is_empty() || j > self.min {
+            return None;
+        }
+        let code = if self.signed { OpCode::CPUI_INT_SEXT } else { OpCode::CPUI_INT_ZEXT };
+        let ext = |e: &Expr| simplify(Expr::Op { code, size, args: vec![e.clone()] });
+        let mut r = Lin::of(&ext(&self.hi))?;
+        r.add(&Lin::of(&ext(&self.lo))?, u64::MAX);
+        r.k = r.k.wrapping_sub(j);
+        r.norm();
+        Some(r)
+    }
+}
+
+/// The facts a guard's enter condition establishes: `p < q` puts `q - p` in
+/// `[1, 2^w - 1]`, `!(a < b)` puts `a - b` in `[0, 2^w - 1]` (same signedness), and
+/// `m != 0` puts `m - 0` in `[1, 2^w - 1]` unsigned.
+fn range_facts(g: &Cond) -> Vec<Fact> {
+    let f = |hi: &Expr, lo: &Expr, signed: bool, min: u64| Fact { hi: hi.clone(), lo: lo.clone(), signed, min };
+    match (&g.lit, g.neg) {
+        (Lit::Lts(p, q), false) => vec![f(q, p, true, 1)],
+        (Lit::Lts(a, b), true) => vec![f(a, b, true, 0)],
+        (Lit::Ltu(p, q), false) => vec![f(q, p, false, 1)],
+        (Lit::Ltu(a, b), true) => vec![f(a, b, false, 0)],
+        (Lit::Eq(m, z), true) if z.konst() == Some(0) => vec![f(m, z, false, 1)],
+        _ => Vec::new(),
+    }
+}
+
 /// `&p[i]` and `&p[j]` over the same element size: two element pointers into one array
 /// compare as their indices (C pointer arithmetic).
 fn same_array(a: &Expr, b: &Expr) -> Option<(Expr, Expr)> {
@@ -2073,6 +2486,10 @@ fn ltu(a: Expr, b: Expr) -> Cond {
     if let Some((i, j)) = same_array(&a, &b) {
         return lts(i, j);
     }
+    // Both zero or both sign extended from one width: either keeps the unsigned order.
+    if let Some((_, x, y)) = both_extended(&a, &b) {
+        return ltu(x, y);
+    }
     if let Expr::Op { code: OpCode::CPUI_PTRADD, args, .. } = &b {
         if args.len() == 3 && args[0] == a {
             let n = args[1].clone();
@@ -2110,6 +2527,13 @@ fn ltu(a: Expr, b: Expr) -> Cond {
     }
 }
 
+/// `ext(x)` and `ext(y)` with the same extension from the same width.
+fn both_extended(a: &Expr, b: &Expr) -> Option<(OpCode, Expr, Expr)> {
+    let (Expr::Op { code: ca, args: x, .. }, Expr::Op { code: cb, args: y, .. }) = (a, b) else { return None };
+    let ext = matches!(ca, OpCode::CPUI_INT_SEXT | OpCode::CPUI_INT_ZEXT);
+    (ext && ca == cb && x.len() == 1 && y.len() == 1 && x[0].size() == y[0].size()).then(|| (*ca, x[0].clone(), y[0].clone()))
+}
+
 /// `ext(x)` compared with a constant that the narrower `x` can hold: the extension keeps
 /// the order (zero extension for unsigned, sign extension for signed comparisons), so the
 /// comparison is the narrow one.
@@ -2138,6 +2562,12 @@ fn narrowed(ext: &Expr, k: &Expr, code: OpCode, signed: bool) -> Option<(Expr, E
 }
 
 fn lts(a: Expr, b: Expr) -> Cond {
+    // Sign extensions keep the signed order; zero extensions are never negative.
+    match both_extended(&a, &b) {
+        Some((OpCode::CPUI_INT_SEXT, x, y)) => return lts(x, y),
+        Some((_, x, y)) => return ltu(x, y),
+        None => {}
+    }
     if let Some((x, c)) = narrowed(&a, &b, OpCode::CPUI_INT_SEXT, true) {
         return lts(x, c);
     }
@@ -2228,6 +2658,46 @@ impl PrintC {
 }
 
 impl PrintC {
+    /// A [`Count`]: `(T)n * mul + add`, with `n` cast to the narrow type of the
+    /// extension's sign first when its own type has the other.
+    pub(crate) fn emit_loop_count(&mut self, fd: &Funcdata, arch: &Architecture, w: VarnodeId, c: &Count, op: OpId) {
+        use crate::dtype::type_metatype::{TYPE_INT, TYPE_UINT};
+        let meta = if c.ext == OpCode::CPUI_INT_SEXT { TYPE_INT } else { TYPE_UINT };
+        let Some(nv) = fd.vbank().get(c.n) else { return };
+        let (implied, nsize) = (nv.is_implied(), nv.get_size());
+        let arith = c.mul != 1 || c.add != 0;
+        // The arithmetic runs in `w`'s own type, so its uses convert as before.
+        let own = fd.vbank().get(w).map(|v| v.get_type().clone()).filter(|t| {
+            t.get_size() == c.size && matches!(t.get_metatype(), TYPE_INT | TYPE_UINT)
+        });
+        let wide = if arith { own.or_else(|| arch.types().get_base(c.size, meta).ok()) } else { None };
+        let narrow = if c.recast { arch.types().get_base(nsize, meta).ok() } else { None };
+        let key = Some(crate::printc::op_key(op));
+        if c.add != 0 {
+            self.push_op(if c.add > 0 { &tokens::BINARY_PLUS } else { &tokens::BINARY_MINUS }, key);
+        }
+        if c.mul != 1 {
+            self.push_op(&tokens::MULTIPLY, key);
+        }
+        for ty in [&wide, &narrow].into_iter().flatten() {
+            self.push_cast_open(ty, op);
+        }
+        if implied {
+            self.push_vn_ir_body(fd, arch, c.n, op);
+        } else {
+            self.push_vn_explicit_ir(fd, arch, c.n, op);
+        }
+        for ty in [&narrow, &wide].into_iter().flatten() {
+            self.push_cast_close(ty);
+        }
+        if c.mul != 1 {
+            self.push_constant_ir(c.mul, c.size, op);
+        }
+        if c.add != 0 {
+            self.push_constant_ir(c.add.unsigned_abs(), c.size, op);
+        }
+    }
+
     /// A guard `if` whose condition is `first` joined with the dropped guard `g`: `if
     /// (first) { g's statements; arm }` (`inside`) or `if (first) arm; g's statements`.
     fn emit_split_guard(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId, first: BlockId, g: BlockId, inside: bool) {

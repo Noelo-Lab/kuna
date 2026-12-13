@@ -399,6 +399,8 @@ mod loopexitcond_round_trip;
 mod latchthread_round_trip;
 #[path = "looptestlocator_round_trip.rs"]
 mod looptestlocator_round_trip;
+#[path = "looptestcount_round_trip.rs"]
+mod looptestcount_round_trip;
 #[path = "looptestwrap_round_trip.rs"]
 mod looptestwrap_round_trip;
 #[path = "loopexittail_round_trip.rs"]
