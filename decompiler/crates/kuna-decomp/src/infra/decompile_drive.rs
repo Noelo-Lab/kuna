@@ -256,6 +256,9 @@ impl FlowEnvironment for ArchFlowEnv {
     fn query_call_moves_stack(&self, entry: &Address) -> bool {
         crate::p4_calls::kuna_calleestackargs::callee_moves_stack(self.arch(), entry)
     }
+    fn query_call_continues(&self, entry: &Address) -> bool {
+        self.arch().remote_scope.is_some() && crate::p4_calls::kuna_calleepurge::pushes_continuation(self.arch(), entry)
+    }
     fn query_call_no_return(&self, entry: &Address) -> bool {
         crate::p4_calls::kuna_calleenoreturn::is_no_return(self.arch(), entry)
     }
@@ -1681,6 +1684,7 @@ pub(crate) fn seed_after_reflow(arch: &mut Architecture, fd: &mut Funcdata) {
     crate::p4_calls::kuna_narrowret::seed(arch, fd);
     crate::p4_calls::kuna_voidret::seed(arch, fd);
     crate::p4_calls::kuna_calleevote::seed(arch, fd);
+    crate::kuna_structflow::seed(arch, fd);
     crate::p4_calls::kuna_callerargs::seed(arch, fd);
     crate::kuna_elemptr::seed(arch, fd);
     // The call-guard seam's view of the callee's writes; shares rustabi's
@@ -1701,6 +1705,7 @@ fn drain_pipeline_comments(arch: &mut Architecture, fd: &mut Funcdata) {
         return;
     }
     let func_addr = fd.get_address().clone();
+    crate::kuna_gottailcall::note_unproven(arch, fd);
     // (kuna `tailmerge`) A merged tail call's other sites no longer hold a call.
     if !fd.kuna_tailmerge_dropped.is_empty() {
         let dropped = &fd.kuna_tailmerge_dropped;
@@ -2728,6 +2733,8 @@ fn decompile_func_full_with_objects_inner(
         crate::p4_calls::kuna_voidret::seed(arch, &mut fd);
         // (kuna `calleevote`) What every caller of this function passes.
         crate::p4_calls::kuna_calleevote::seed(arch, &mut fd);
+        // (kuna `structmerge flow`) The record unions its parameters take.
+        crate::kuna_structflow::seed(arch, &mut fd);
         // (kuna `narrowargs callers`) The parameters every caller passes narrow.
         crate::p4_calls::kuna_callerargs::seed(arch, &mut fd);
         // (kuna `elemptr`) The globals another function of the batch disagrees about.
@@ -3245,6 +3252,10 @@ pub fn print_c_prototype(arch: &mut Architecture, fd: &Funcdata) -> String {
 /// a record out the Microsoft way, which keeps the 16-byte alignment, so it
 /// takes the struct).  `bool` is covered
 /// by `#include <stdbool.h>`; `char`/`void` are real C and emit nothing.
+/// `<stdarg.h>` is no part of it: a recovered function may be named `va_start`,
+/// which that header turns into a macro, so the project header includes it only
+/// for an export whose printer emitted a folded AArch64 `va_start`, which names the
+/// `va_list` it is printed on (`FuncResult::stdarg`, `varargsave`, `build_header`).
 /// `NULL`, which the bodies print for a null pointer, is defined unless a
 /// header already did: `<stddef.h>` itself would clash with a recovered
 /// `typedef struct max_align_t max_align_t;`, and its `size_t` and `offsetof`

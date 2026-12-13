@@ -984,7 +984,11 @@ pub(crate) fn decompile_targets_pooled(
     cfg.elem_objects = targets.len() <= 1;
     cfg.want_pointer_arguments = true;
     let mut pooled = jobs::run_pool(&cfg, &specs, &inventory)?;
-    kuna_console::project::reconcile_pointer_arguments(&mut pooled.results);
+    if want_types && !jobs::Faults::from_env().calls_only() {
+        kuna_console::project::reconcile_export(&mut pooled.results);
+    } else {
+        kuna_console::project::reconcile_pointer_arguments(&mut pooled.results);
+    }
     Ok(pooled)
 }
 
@@ -2908,6 +2912,7 @@ mod provenance_json_tests {
             ranges: Vec::new(),
             synth: None,
             pointerargs: None,
+            stdarg: false,
             warnings: Vec::new(),
             detail: None,
         }

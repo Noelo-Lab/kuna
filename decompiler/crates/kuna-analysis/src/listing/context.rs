@@ -142,6 +142,16 @@ impl ContextPainter {
         &self.a32_extents
     }
 
+    /// The `(start, end, TMode)` paints: an explicit `[start, end)` extent (a
+    /// Cortex-M image's executable sections, `armfuncmode`'s A32 functions), or
+    /// a point paint (`end` is `None`) that reaches up to the next paint.
+    pub(super) fn mode_paints(&self) -> impl Iterator<Item = (u64, Option<u64>, u32)> + '_ {
+        self.paints
+            .iter()
+            .filter(|paint| paint.var == "TMode")
+            .map(|paint| (paint.addr, paint.end, paint.value))
+    }
+
     pub(super) fn paint_all(&self, arch: &Architecture, code_space: &Rc<AddrSpace>) {
         for paint in &self.paints {
             let begin = Address::new(Rc::clone(code_space), paint.addr);
