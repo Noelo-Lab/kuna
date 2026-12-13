@@ -10219,7 +10219,12 @@ table slot), and none may lie in the same discovered function as the target itse
 terminating-routine check — the same speculative walk, accepting when it reaches a
 clean `RET`/computed jump or a call into discovered code with no undecodable byte,
 no flow out of the image and no escape into another dark region, with no minimum
-instruction count. This is the kuna form of the line Ghidra draws between
+instruction count. The word right after an unconditional A32 `add pc,pc,...`
+dispatch is refused before that check: the PC reads 8 bytes past the dispatch, so
+no case lands on it. Once the walk reads the dispatch's table, that nop slot is a
+four-byte hole before the first case, and a literal word equal to the slot's
+address plus one would otherwise make it a function. This is the kuna form of the
+line Ghidra draws between
 `OperandReferenceAnalyzer`, which creates functions from *instruction operands*, and
 its data-side sibling `DataOperandReferenceAnalyzer`, which overrides
 `createFunctions` to a no-op; kuna cannot use Ghidra's version directly because the
@@ -10705,7 +10710,14 @@ gated by `funcstart_patterns` and to the non-x86-64 architectures the injection
 covered, so x86-64's seed set is exactly the caller's inventory). The speculative
 gap-walk (`aif`) is run over the instruction partition the query's own walk leaves
 behind (`gap_entries` → `Listing::from_partition`), and every function it accepts is
-walked like any other seed, so the references inside it join the index. That recall
+walked like any other seed, so the references inside it join the index. An accept
+strictly inside a sized function symbol is dropped first, as over the Listing
+(`entry/mod.rs (drop_inside_sized_bodies)`). The walk leaves the cases of a switch
+whose table it cannot read undecoded, and a case can open with a prologue shape.
+Walked as a seed, that case would be a function of its own, the owner's flow would
+stop at it, and every reference past it would belong to the case. Without the drop,
+`--from zxc_vm_process` on busybox 1.38 built for ARMv7 by GCC 14 answers 16 of the
+function's 145 references, cut by an accept 2,984 bytes into its 6,744. That recall
 is not optional decoration: a function whose only inbound edge is an indirect call
 through a data table has no CALL edge for any descent to follow, and without the
 gap-walk a `--to` query loses every call site that lives inside one — measured on a

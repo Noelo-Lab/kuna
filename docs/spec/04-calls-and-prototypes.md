@@ -2006,10 +2006,41 @@ that machinery.
   (Database::set_function_extra_pop)`). `ActionDefaultParams` copies it into
   every call spec that targets the function, as upstream copies the callee's
   own prototype, and the function's own prototype takes it when it is
-  decompiled (`tests/stages/kuna-extrapop-function.xml`). The prototype
-  `ArchContext::query_function` returns carries it too, so a call through a
-  register or an import slot that resolves to the function pops the same
-  bytes.
+  decompiled (`tests/stages/kuna-extrapop-function.xml`). The prototypes
+  `ArchContext::query_function` and `ArchContext::query_callee_proto` return
+  carry it too, so a call through a register or an import slot that resolves
+  to the function pops the same bytes, and so does a call to a declared
+  function, whose locked prototype flow copies into the call spec before
+  `ActionDefaultParams` runs. In ghidra mode the host's `<prototype extrapop>`
+  for a function is parked the same way (see
+  [the overview](00-overview.md) on the Ghidra front-end), marked as the
+  host's (`FuncProto::set_host_extra_pop`), and kept only as a fallback
+  (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_hostpop.rs`). Ghidra's
+  purge analysis reads the first `ret` it reaches, which in a Delphi
+  try/finally is a pushed continuation's `ret`, not the exit; an applied
+  library signature pads a by-value argument (`SetFilePointerEx` pops 20 and
+  is sent 24); and a callee whose purge was never measured is sent its
+  model's fixed pop (`__cdecl`'s 4). `ActionExtraPopSetup` settles each host
+  pop first (`kuna_hostpop.rs (settle_all)`): the pop `kuna_calleepurge`
+  proves, or reads off every return the walk reaches, replaces it. It is
+  exact where every pop in the caller is then settled, as with a proven pop
+  standalone; next to a call the solver guesses it is that call's first
+  guess (`FuncProto::set_host_guess`), so the guesses stay coherent with each
+  other. Ghidra hands a tail jump it overrode to CALL_RETURN as `CALL t;
+  RETURN 0`, which the walk follows into `t` as it follows the jump
+  standalone, and a far return (`retf`, which writes `CS`) ends the walk's
+  path unread: junk `retf` in an anti-disassembly function is no `ret 4`. A
+  callee the walk finds moving the caller's stack, or reaching a `ret` after
+  pushing an address in its own code it never reached
+  (`kuna_calleepurge.rs (Summary::continues)`, Ghidra mode only; such a
+  callee states no return-immediate pop either), keeps the pop its prototype
+  had without the host's, or else the one its locked parameter list implies
+  (`FuncProto::drop_host_pop`). Otherwise the call takes the stack-pointer
+  INDIRECT, and `StackSolver` tries the host's pop as the call's first guess
+  (chapter [06](06-variables-and-merge.md)), so an exact equation of the
+  caller's own stack overrules it; such a pop does not count as settled or
+  exact for the passes that need every pop known (`every_pop_settled`,
+  `every_pop_proven`, `kuna_calleeprotostack.rs (pop_exact)`).
   On x86-32 under a compiler spec whose default model leaves extrapop unknown
   (`x86win.cspec`'s `__stdcall`, and with it `__thiscall`/`__fastcall` callees
   the image does not declare), a direct call whose prototype states no extrapop
