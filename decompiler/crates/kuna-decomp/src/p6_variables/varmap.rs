@@ -3339,7 +3339,12 @@ impl MapState {
         let sst = self.signed_frame_offset(st);
         let seen = &mut self.libc_seen;
         match claim {
-            Claim::As(pointee, gained) => seen.claims.push((sst, pointee, gained, at)),
+            Claim::As(pointee, gained, reads) => {
+                if reads {
+                    seen.reads_record.push((sst, at));
+                }
+                seen.claims.push((sst, pointee, gained, at));
+            }
             Claim::Untyped => seen.handoffs.push((sst, at, false)),
             Claim::Bytes => seen.handoffs.push((sst, at, true)),
             Claim::Reads => {
@@ -3364,6 +3369,13 @@ impl MapState {
         self.libc_seen.escapes.push((sst, at));
     }
 
+    /// (kuna `libctypes`) Record that the op at `at` loads or stores `size`
+    /// bytes through the frame address `st` itself.
+    pub(crate) fn add_libc_through(&mut self, st: uintb, size: int4, at: (u32, u32), store: bool) {
+        let sst = self.signed_frame_offset(st);
+        self.libc_seen.through.push((sst, sst.saturating_add(size.max(1) as intb), at, store));
+    }
+
     /// (kuna `libctypes`) Whether a call takes a frame address, so the basic
     /// blocks' predecessors and the frame's values are wanted
     /// ([`Self::set_libc_pred`], [`Self::set_libc_flow`]).
@@ -3377,11 +3389,14 @@ impl MapState {
     }
 
     /// (kuna `libctypes`) The frame Varnodes, (offset, size, how its value
-    /// came to be), and the function's own reads of them, (node, op).
+    /// came to be), the function's own reads of them, (node, op), and the
+    /// (join, value, the join's block) where the value comes in over a loop's
+    /// back edge.
     pub(crate) fn set_libc_flow(
         &mut self,
         nodes: Vec<(uintb, int4, crate::p6_variables::kuna_libcslot::Def)>,
         reads: Vec<(u32, (u32, u32))>,
+        carried: Vec<(u32, u32, u32)>,
     ) {
         use crate::p6_variables::kuna_libcslot::{Def, Node};
         let mut users: Vec<Vec<u32>> = vec![Vec::new(); nodes.len()];
@@ -3403,6 +3418,7 @@ impl MapState {
         self.libc_seen.nodes = out;
         self.libc_seen.users = users;
         self.libc_seen.reads = reads;
+        self.libc_seen.carried = carried;
     }
 
     fn signed_frame_offset(&self, st: uintb) -> intb {

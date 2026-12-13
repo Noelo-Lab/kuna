@@ -119,6 +119,12 @@ pub(crate) struct Evidence {
     /// The hand-offs to a declared `void *` or byte pointer the callee only
     /// reads ([`Claim::Reads`]): (offset, the call).
     pub reads_only: Vec<(i64, At)>,
+    /// The claims whose callee reads the record it is handed, not only fills
+    /// it ([`reads_the_record`]): (offset, the call).
+    pub reads_record: Vec<(i64, At)>,
+    /// (join, value, the join's block): a value that reaches the join only
+    /// over a loop's back edge ([`back_edges`]), sorted.
+    pub carried: Vec<(u32, u32, u32)>,
     /// A call takes the address as a pair of records no type of the image
     /// names ([`Claim::Pair`]).
     pub pairs: Vec<i64>,
@@ -128,6 +134,9 @@ pub(crate) struct Evidence {
     /// a store of it, a variable index, or an op that is no access: (offset,
     /// the op).
     pub escapes: Vec<(i64, At)>,
+    /// The function loads or stores through the address itself, not through
+    /// a frame Varnode: (first byte, end, the op, whether it stores).
+    pub through: Vec<(i64, i64, At, bool)>,
     /// Each basic block's predecessors, by index; gathered only when a
     /// call takes an address in the frame.
     pub pred: Vec<Vec<u32>>,
@@ -291,6 +300,11 @@ pub(crate) fn release_shared(
                 })
                 .collect();
             let stops: Vec<At> = takers.iter().filter(|t| t.3).map(|t| t.2).collect();
+            let members: Vec<At> = claims
+                .iter()
+                .filter(|(at, p, _, _)| inside(*at) && !by_name(*at, p) && takes(&h.type_, rec, at - lo, p))
+                .map(|c| c.3)
+                .collect();
             if stops.is_empty() {
                 return true;
             }
@@ -308,15 +322,72 @@ pub(crate) fn release_shared(
             if others.chain(escapes.iter().copied()).any(|at| !on_a_stop(at)) {
                 return true;
             }
-            let flow = Flow { seen, takers: &takers, escaped: !escapes.is_empty(), stops: &stops };
+            let reading: Vec<At> =
+                takers.iter().filter(|t| t.3 && seen.reads_record.contains(&(t.0, t.2))).map(|t| t.2).collect();
+            let cycles = components(&seen.pred);
+            let flow = Flow { seen, takers: &takers, escaped: !escapes.is_empty(), reading: &reading, cycles: &cycles };
             let mine = |n: &Node| overlaps((n.lo, n.hi), (lo, hi));
             let reads = seen.reads.iter().filter(|(n, _)| mine(&seen.nodes[*n as usize])).map(|&(n, at)| (n, Some(at)));
             let writes = (0..seen.nodes.len() as u32)
                 .filter(|&n| mine(&seen.nodes[n as usize]) && matches!(seen.nodes[n as usize].def, Def::Write(..)))
                 .map(|n| (n, None));
+            // A load or store through the address, which no frame Varnode
+            // shows. A load is tied when a call that takes the record reaches
+            // it, around no loop the load is in, with no other call taking its
+            // bytes between. A load or a store is tied when it reaches a call
+            // that reads the record past no call that fills those bytes other
+            // than as the record's own member (`sigemptyset (&sa.sa_mask)`
+            // after a memset); a load does not go around a loop the call is in.
+            // `within` holds the control flow without the back edges of the
+            // loop a block is in, by loop.
+            let through: Vec<_> = seen.through.iter().filter(|t| inside(t.0)).collect();
+            let back = if through.is_empty() { Default::default() } else { back_edges(&seen.pred) };
+            let cycle = |b: u32| cycles.get(b as usize).copied().unwrap_or(u32::MAX);
+            let mut within: Vec<(u32, Vec<Vec<u32>>)> = Vec::new();
+            let loads: Vec<At> = through.iter().filter(|t| !t.3).map(|t| t.2).collect();
+            let ends = loads.iter().chain(if loads.is_empty() { &[][..] } else { &reading[..] }).map(|a| a.0);
+            for c in ends.map(cycle).collect::<Vec<_>>() {
+                if within.iter().all(|w| w.0 != c) {
+                    let keep = |p: u32, h: usize| !(back.contains(&(p, h as u32)) && cycle(h as u32) == c);
+                    let g = seen
+                        .pred
+                        .iter()
+                        .enumerate()
+                        .map(|(h, ps)| ps.iter().copied().filter(|&p| keep(p, h)).collect());
+                    within.push((c, g.collect()));
+                }
+            }
+            let graph = |b: u32| within.iter().find(|w| w.0 == cycle(b)).map_or(&seen.pred, |w| &w.1);
+            let loose = through.into_iter().any(|&(blo, bhi, op, store)| {
+                let hits = |t: &&(i64, i64, At, bool)| overlaps((t.0, t.1), (blo, bhi));
+                let others: Vec<At> = takers.iter().filter(|t| !t.3).filter(hits).map(|t| t.2).collect();
+                let blockers: Vec<At> = takers
+                    .iter()
+                    .filter(|t| if t.3 { !reading.contains(&t.2) } else { !members.contains(&t.2) })
+                    .filter(hits)
+                    .map(|t| t.2)
+                    .collect();
+                let to_reader = reading.iter().any(|&s| {
+                    let g = if store { &seen.pred } else { graph(s.0) };
+                    path(g, op, s) && reached(g, s, &[op], &blockers)
+                });
+                let from_fill = !store && {
+                    let g = graph(op.0);
+                    stops.iter().any(|&s| path(g, s, op)) && !reached(g, op, &others, &stops)
+                };
+                !to_reader && !from_fill
+            });
+            if loose {
+                return true;
+            }
             let mut budget = TIE_BUDGET;
             reads.chain(writes).any(|(n, read_at)| {
-                !flow.tied(n, &mut budget) && !read_at.is_some_and(|at| flow.unfilled_on_a_stop(n, at, &mut budget))
+                let at = read_at.or(match &seen.nodes[n as usize].def {
+                    Def::Write(at, ..) => Some(*at),
+                    _ => None,
+                });
+                !flow.tied(n, at.unwrap_or((u32::MAX, 0)), &mut budget)
+                    && !read_at.is_some_and(|at| flow.unfilled_on_a_stop(n, at, &mut budget))
             })
         };
         let before = || released_before.iter().any(|(at, name)| *at == h.sstart && name == rec.get_name());
@@ -354,20 +425,40 @@ struct Flow<'a> {
     /// An address inside the slot escapes other than as a call's argument, so
     /// any call or store may write it.
     escaped: bool,
-    /// The calls that take the record by its name.
-    stops: &'a [At],
+    /// The calls that take the record by its name and read it.
+    reading: &'a [At],
+    /// Each block's strongly connected component ([`components`]): blocks
+    /// in one loop share one.
+    cycles: &'a [u32],
+}
+
+/// What a call that takes an address inside the slot does to a value there.
+#[derive(Clone, Copy, PartialEq)]
+enum Taken {
+    /// Another object's call: the value goes no further as the record.
+    Other,
+    /// A call that takes the record by its name and only fills it, so the
+    /// value it held is gone and what it leaves is the record.
+    Fills,
+    /// A call that takes the record by its name and reads it.
+    Reads,
 }
 
 impl Flow<'_> {
     /// Does the call at `call` take an address inside the slot whose bytes it
-    /// may write overlap `[lo, hi)`, and is one such a call that takes the
-    /// record by its name?
-    fn taken_by(&self, call: At, lo: i64, hi: i64) -> Option<bool> {
-        let mut here = self.takers.iter().filter(|t| t.2 == call && overlaps((t.0, t.1), (lo, hi))).peekable();
-        if here.peek().is_none() {
-            return self.escaped.then_some(false);
+    /// may write overlap `[lo, hi)`, and as what ([`Taken`])?
+    fn taken_by(&self, call: At, lo: i64, hi: i64) -> Option<Taken> {
+        let here: Vec<_> = self.takers.iter().filter(|t| t.2 == call && overlaps((t.0, t.1), (lo, hi))).collect();
+        if here.is_empty() {
+            return self.escaped.then_some(Taken::Other);
         }
-        Some(here.any(|t| t.3))
+        if here.iter().any(|t| t.3 && self.seen.reads_record.contains(&(t.0, t.2))) {
+            Some(Taken::Reads)
+        } else if here.iter().any(|t| t.3) {
+            Some(Taken::Fills)
+        } else {
+            Some(Taken::Other)
+        }
     }
 
     /// May the store at `at` write the slot? Only when its address escaped.
@@ -375,44 +466,64 @@ impl Flow<'_> {
         self.escaped.then_some(false)
     }
 
+    /// Does `v`, an input of the join `join`, reach it only around a loop
+    /// that the block `at` is in?
+    fn carried(&self, v: u32, join: u32, at: u32) -> bool {
+        v == join
+            || self
+                .seen
+                .carried
+                .binary_search_by(|e| (e.0, e.1).cmp(&(join, v)))
+                .is_ok_and(|i| self.looped(self.seen.carried[i].2) == self.looped(at))
+    }
+
+    /// The loop the block `b` is in, as its component ([`components`]).
+    fn looped(&self, b: u32) -> u32 {
+        self.cycles.get(b as usize).copied().unwrap_or(u32::MAX)
+    }
+
     /// Is the value of node `n`, one the function reads or writes, tied to a
     /// call that takes the record by its name? A read is when the value came
     /// from such a call's effect, past only calls that take no address of
     /// those bytes, or from one of the function's own writes that is tied, or
-    /// when the value read goes on to such a call (`sscanf` fills `tm`'s
-    /// members, the function reads them and `mktime` takes the record). A
-    /// write is when its value reaches such a call before any other call that
-    /// takes an address of those bytes, or when it updates a value that is
-    /// tied. A join is tied when any of its values is.
-    fn tied(&self, n: u32, budget: &mut usize) -> bool {
+    /// when the value read goes on to such a call that reads the record
+    /// (`sscanf` fills `tm`'s members, the function reads them and `mktime`
+    /// takes the record). A write is when its value reaches such a call that
+    /// reads the record before any other call that takes an address of those
+    /// bytes, or when it updates a value that is tied. A call that only fills
+    /// the record (`fstat`) ties nothing that reaches it, since it overwrites
+    /// it. A join is tied when any of its values is that does not reach it
+    /// around a loop.
+    fn tied(&self, n: u32, at: At, budget: &mut usize) -> bool {
         let mut seen = vec![false; self.seen.nodes.len()];
         match self.seen.nodes.get(n as usize).map(|x| &x.def) {
             Some(Def::Write(..)) => self.write_tied(n, &mut seen, budget),
             Some(_) => {
-                self.read_tied(n, &mut seen, budget) || {
+                self.read_tied(n, at.0, &mut seen, budget) || {
                     let mut seen = vec![false; self.seen.nodes.len()];
-                    self.reaches(n, &mut seen, budget)
+                    self.reaches(n, Some(&[]), &mut seen, budget)
                 }
             }
             None => false,
         }
     }
 
-    fn read_tied(&self, n: u32, seen: &mut [bool], budget: &mut usize) -> bool {
+    /// Is the value of node `n`, read at the block `at`, tied (see [`tied`])?
+    fn read_tied(&self, n: u32, at: u32, seen: &mut [bool], budget: &mut usize) -> bool {
         if !self.visit(n, seen, budget) {
             return false;
         }
         let node = &self.seen.nodes[n as usize];
         match &node.def {
             Def::Call(call, before) => match self.taken_by(*call, node.lo, node.hi) {
-                Some(by_name) => by_name,
-                None => before.is_some_and(|b| self.read_tied(b, seen, budget)),
+                Some(taken) => taken != Taken::Other,
+                None => before.is_some_and(|b| self.read_tied(b, at, seen, budget)),
             },
             Def::Store(before) => match self.stored_by() {
                 Some(by_name) => by_name,
-                None => before.is_some_and(|b| self.read_tied(b, seen, budget)),
+                None => before.is_some_and(|b| self.read_tied(b, at, seen, budget)),
             },
-            Def::Join(values) => values.iter().any(|&v| self.read_tied(v, seen, budget)),
+            Def::Join(values) => values.iter().any(|&v| !self.carried(v, n, at) && self.read_tied(v, at, seen, budget)),
             Def::Write(..) => {
                 seen[n as usize] = false;
                 self.write_tied(n, seen, budget)
@@ -427,29 +538,29 @@ impl Flow<'_> {
         }
         let node = &self.seen.nodes[n as usize];
         let Def::Write(at, folded, updated) = &node.def else { return false };
-        if updated.iter().any(|&u| self.read_tied(u, seen, budget)) {
+        if updated.iter().any(|&u| self.read_tied(u, at.0, seen, budget)) {
             return true;
         }
         if *folded {
-            if let Some(by_name) = self.taken_by(*at, node.lo, node.hi) {
-                return by_name;
+            if let Some(taken) = self.taken_by(*at, node.lo, node.hi) {
+                return taken == Taken::Reads;
             }
         }
         // The walk back marked what it passed; the walk on starts afresh.
         let mut onward = vec![false; self.seen.nodes.len()];
         onward[n as usize] = true;
-        self.reaches(n, &mut onward, budget)
+        self.reaches(n, None, &mut onward, budget)
     }
 
     /// Is the value of node `n`, which the op at `at` reads, one nothing in
-    /// the function wrote or filled, read on a path to or from a call that
-    /// takes the record by its name? A copy of the whole record before such a
-    /// call reads the members nothing set (sysvinit's `parsetm` copies the
-    /// `tm` that `sscanf` partly filled before `mktime`).
+    /// the function wrote or filled, read before a call that takes the record
+    /// by its name and reads it, and not again after it? A copy of the whole
+    /// record before such a call reads the members nothing set (sysvinit's
+    /// `parsetm` copies the `tm` that `sscanf` partly filled before `mktime`).
     fn unfilled_on_a_stop(&self, n: u32, at: At, budget: &mut usize) -> bool {
         let mut seen = vec![false; self.seen.nodes.len()];
         self.unfilled(n, &mut seen, budget)
-            && self.stops.iter().any(|&s| path(&self.seen.pred, s, at) || path(&self.seen.pred, at, s))
+            && self.reading.iter().any(|&s| path(&self.seen.pred, at, s) && !path(&self.seen.pred, s, at))
     }
 
     fn unfilled(&self, n: u32, seen: &mut [bool], budget: &mut usize) -> bool {
@@ -471,29 +582,45 @@ impl Flow<'_> {
     }
 
     /// Does the value of node `n` reach a call that takes the record by its
-    /// name before any other call that takes an address of its bytes?
-    fn reaches(&self, n: u32, seen: &mut [bool], budget: &mut usize) -> bool {
+    /// name and reads it before any other call that takes an address of its
+    /// bytes? For a value the function read, `around` holds the loops
+    /// ([`components`]) whose back edge it took on the way: it reaches no call
+    /// in one, which runs a later iteration, but may leave it for one after
+    /// it. A value the function wrote (`None`) may reach the call around a
+    /// loop (`ts = rm` before `nanosleep (&ts, &rm)` runs again).
+    fn reaches(&self, n: u32, around: Option<&[u32]>, seen: &mut [bool], budget: &mut usize) -> bool {
         for &u in self.seen.users.get(n as usize).map_or(&[][..], |u| &u[..]) {
             let node = &self.seen.nodes[u as usize];
+            let mut next = None;
             let onward = match &node.def {
-                Def::Call(call, _) => match self.taken_by(*call, node.lo, node.hi) {
-                    Some(true) => return true,
-                    Some(false) => false,
-                    None => true,
-                },
+                Def::Call(call, _) | Def::Write(call, true, _) => {
+                    match self.taken_by(*call, node.lo, node.hi) {
+                        // An update folded into a call's effect is taken by that
+                        // call.
+                        Some(Taken::Reads) if around.is_none_or(|a| !a.contains(&self.looped(call.0))) => return true,
+                        Some(_) => false,
+                        None => true,
+                    }
+                }
                 Def::Store(..) => self.stored_by().is_none(),
-                Def::Join(_) => true,
-                // An update of the value; one folded into a call's effect is
-                // taken by that call.
-                Def::Write(at, true, _) => match self.taken_by(*at, node.lo, node.hi) {
-                    Some(true) => return true,
-                    Some(false) => false,
-                    None => true,
-                },
+                Def::Join(_) => {
+                    if let Ok(i) = self.seen.carried.binary_search_by(|e| (e.0, e.1).cmp(&(u, n))) {
+                        next = Some(self.looped(self.seen.carried[i].2));
+                    }
+                    n != u
+                }
                 Def::Write(..) => true,
                 Def::Open => false,
             };
-            if onward && self.visit(u, seen, budget) && self.reaches(u, seen, budget) {
+            let more: Vec<u32>;
+            let around = match (around, next) {
+                (Some(a), Some(c)) if !a.contains(&c) => {
+                    more = a.iter().copied().chain([c]).collect();
+                    Some(&more[..])
+                }
+                _ => around,
+            };
+            if onward && self.visit(u, seen, budget) && self.reaches(u, around, seen, budget) {
                 return true;
             }
         }
@@ -584,9 +711,10 @@ pub(crate) fn passes_as_its_record(req: &Datatype, cur: &Datatype) -> bool {
 
 /// What a call takes a frame address as.
 pub(crate) enum Claim {
-    /// A pointer to this struct or declared scalar, and whether the declared
-    /// parameter came with the layouts ([`claimed_pointee`]).
-    As(Rc<Datatype>, bool),
+    /// A pointer to this struct or declared scalar, whether the declared
+    /// parameter came with the layouts ([`claimed_pointee`]), and whether the
+    /// callee reads the record there ([`reads_the_record`]).
+    As(Rc<Datatype>, bool, bool),
     /// A parameter nothing types: not declared, and the callee's own decompile
     /// states no pointer to a struct there.
     Untyped,
@@ -605,14 +733,16 @@ pub(crate) enum Claim {
 
 /// What the calls `base`, a frame address, is handed to take it as, and the
 /// call: a declared parameter's pointee, or the struct the callee's own
-/// decompile states (`protoorder`); and the ops it escapes through other than
-/// a call, a load or store through it, a comparison, or an offset from it
-/// (the alias walk's own bases). Copies, casts and joins of the address
-/// outside memory are followed.
-pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> (Vec<(Claim, OpId)>, Vec<OpId>) {
+/// decompile states (`protoorder`); the ops it escapes through other than a
+/// call, a load or store through it, a comparison, or an offset from it (the
+/// alias walk's own bases); and the loads and stores through it (whether
+/// each stores). Copies, casts and joins of the address outside memory are
+/// followed.
+pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> (Vec<(Claim, OpId)>, Vec<OpId>, Vec<(OpId, bool, int4)>) {
     use kuna_num::opcodes::OpCode;
     let mut out = Vec::new();
     let mut escapes = Vec::new();
+    let mut through = Vec::new();
     let mut seen: crate::kuna_fasthash::FxHashSet<VarnodeId> = Default::default();
     let mut work = vec![base];
     while let Some(v) = work.pop() {
@@ -639,8 +769,14 @@ pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> (Vec<(Claim, OpId)>, V
                         }
                     }
                 }
-                OpCode::CPUI_LOAD => {}
-                OpCode::CPUI_STORE if op.get_in(2) != Some(v) => {}
+                OpCode::CPUI_LOAD => {
+                    let size = op.get_out().and_then(|o| data.vbank().get(o)).map_or(1, |o| o.get_size());
+                    through.push((r, false, size));
+                }
+                OpCode::CPUI_STORE if op.get_in(2) != Some(v) => {
+                    let size = op.get_in(2).and_then(|o| data.vbank().get(o)).map_or(1, |o| o.get_size());
+                    through.push((r, true, size));
+                }
                 OpCode::CPUI_INT_ADD
                 | OpCode::CPUI_INT_SUB
                 | OpCode::CPUI_PTRADD
@@ -656,7 +792,7 @@ pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> (Vec<(Claim, OpId)>, V
             }
         }
     }
-    (out, escapes)
+    (out, escapes, through)
 }
 
 /// The cast a call argument needs where the callee's own decompile states a
@@ -712,9 +848,8 @@ fn claimed_pointee(data: &Funcdata, op: OpId, slot: int4) -> Option<Claim> {
         .find(|&&(name, at, _)| name == fc.get_name() && at as int4 == slot - 1);
     if let Some(&(_, _, record)) = pair {
         return match data.get_arch().types()?.find_by_name(record).ok().flatten() {
-            Some(rec) => {
-                (rec.get_metatype() == type_metatype::TYPE_STRUCT && rec.get_size() > 0).then_some(Claim::As(rec, false))
-            }
+            Some(rec) => (rec.get_metatype() == type_metatype::TYPE_STRUCT && rec.get_size() > 0)
+                .then_some(Claim::As(rec, false, true)),
             None => Some(Claim::Pair),
         };
     }
@@ -724,7 +859,10 @@ fn claimed_pointee(data: &Funcdata, op: OpId, slot: int4) -> Option<Claim> {
         return untyped;
     };
     match pointee.get_metatype() {
-        type_metatype::TYPE_STRUCT => (pointee.get_size() > 0).then_some(Claim::As(pointee, gained)),
+        type_metatype::TYPE_STRUCT => {
+            let reads = locked && reads_the_record(fc.get_name(), (slot - 1) as usize, pointee.get_name());
+            (pointee.get_size() > 0).then_some(Claim::As(pointee, gained, reads))
+        }
         // A pointer to a scalar wider than a byte, declared (`pipe`'s `int *`)
         // or stated by the callee's own decompile (gnulib's `savewd_chdir`
         // and its `int open_result[2]`), says what the object there is; a
@@ -736,12 +874,110 @@ fn claimed_pointee(data: &Funcdata, op: OpId, slot: int4) -> Option<Claim> {
         | type_metatype::TYPE_PTR
             if pointee.get_size() > 1 =>
         {
-            Some(Claim::As(pointee, false))
+            Some(Claim::As(pointee, false, false))
         }
         type_metatype::TYPE_VOID | type_metatype::TYPE_UNKNOWN if locked => Some(bytes(fc.get_name(), slot)),
         _ if locked && is_integer(&pointee) && pointee.get_size() == 1 => Some(bytes(fc.get_name(), slot)),
         _ => untyped,
     }
+}
+
+/// The declared record parameters the callee reads, as input or in and out:
+/// (function, parameter index). A call that only fills its record (the `stat`
+/// family, `getrlimit`, `gettimeofday`, `localtime_r`'s result, `sigaction`'s
+/// `oact`) kills whatever the slot held, so nothing the function wrote there
+/// before is the record's. The pairs of `RECORD_PAIR_PARAMS` are read too.
+const READS_THE_RECORD: &[(&str, usize)] = &[
+    ("adjtime", 0),
+    ("asctime", 0),
+    ("asctime_r", 0),
+    ("bind", 1),
+    ("cfgetispeed", 0),
+    ("cfgetospeed", 0),
+    ("cfmakeraw", 0),
+    ("cfsetispeed", 0),
+    ("cfsetospeed", 0),
+    ("cfsetspeed", 0),
+    ("clock_nanosleep", 2),
+    ("clock_settime", 1),
+    ("connect", 1),
+    ("freeaddrinfo", 0),
+    ("getaddrinfo", 2),
+    ("getnameinfo", 0),
+    ("getopt_long", 3),
+    ("getopt_long_only", 3),
+    ("getutid", 0),
+    ("getutline", 0),
+    ("getutxid", 0),
+    ("getutxline", 0),
+    ("mktime", 0),
+    ("nanosleep", 0),
+    ("poll", 0),
+    ("ppoll", 0),
+    ("ppoll", 2),
+    ("preadv", 1),
+    ("prlimit", 2),
+    ("prlimit64", 2),
+    ("pselect", 1),
+    ("pselect", 2),
+    ("pselect", 3),
+    ("pselect", 4),
+    ("pthread_sigmask", 1),
+    ("putgrent", 0),
+    ("putpwent", 0),
+    ("putspent", 0),
+    ("pututline", 0),
+    ("pututxline", 0),
+    ("pwritev", 1),
+    ("readv", 1),
+    ("recvmsg", 1),
+    ("select", 1),
+    ("select", 2),
+    ("select", 3),
+    ("select", 4),
+    ("sendmsg", 1),
+    ("sendto", 4),
+    ("setitimer", 1),
+    ("setrlimit", 1),
+    ("setrlimit64", 1),
+    ("settimeofday", 0),
+    ("sigaction", 1),
+    ("sigaddset", 0),
+    ("sigandset", 1),
+    ("sigandset", 2),
+    ("sigdelset", 0),
+    ("sigisemptyset", 0),
+    ("sigismember", 0),
+    ("sigorset", 1),
+    ("sigorset", 2),
+    ("sigprocmask", 1),
+    ("sigsuspend", 0),
+    ("sigtimedwait", 0),
+    ("sigtimedwait", 2),
+    ("sigwait", 0),
+    ("sigwaitinfo", 0),
+    ("strftime", 3),
+    ("strftime_l", 3),
+    ("tcsetattr", 2),
+    ("timegm", 0),
+    ("timelocal", 0),
+    ("timer_settime", 2),
+    ("timerfd_settime", 2),
+    ("updwtmp", 1),
+    ("updwtmpx", 1),
+    ("utime", 1),
+    ("wcsftime", 3),
+    ("writev", 1),
+];
+
+/// Records every call that takes one reads: a stream, a directory, a
+/// conversion state, a mutex, a compiled pattern, an obstack.
+const READ_BY_EVERY_CALL: &[&str] =
+    &["DIR", "FILE", "_IO_FILE", "mbstate_t", "obstack", "pthread_mutex_t", "re_pattern_buffer"];
+
+/// Does `callee` read the record `record` it takes as its parameter `index`?
+fn reads_the_record(callee: &str, index: usize, record: &str) -> bool {
+    READ_BY_EVERY_CALL.contains(&record) || READS_THE_RECORD.contains(&(callee, index))
 }
 
 /// A declared `void *` or byte pointer of `callee` at input `slot`.
@@ -782,6 +1018,101 @@ fn reached(pred: &[Vec<u32>], to: At, writes: &[At], stops: &[At]) -> bool {
         }
     }
     false
+}
+
+/// The edges (from, to) of the control flow `pred` describes, by block, that
+/// a depth-first walk from block 0 takes back to a block on its own path: the
+/// back edges of the loops.
+pub(crate) fn back_edges(pred: &[Vec<u32>]) -> crate::kuna_fasthash::FxHashSet<(u32, u32)> {
+    let count = pred.len();
+    let mut succ = vec![Vec::new(); count];
+    for (b, ps) in pred.iter().enumerate() {
+        for &p in ps.iter().filter(|&&p| (p as usize) < count) {
+            succ[p as usize].push(b as u32);
+        }
+    }
+    let mut back: crate::kuna_fasthash::FxHashSet<(u32, u32)> = Default::default();
+    if count == 0 {
+        return back;
+    }
+    // 0: not yet visited, 1: on the walk's path, 2: done.
+    let mut state = vec![0u8; count];
+    let mut walk = vec![(0u32, 0usize)];
+    state[0] = 1;
+    while let Some(&mut (b, ref mut i)) = walk.last_mut() {
+        let Some(&s) = succ[b as usize].get(*i) else {
+            state[b as usize] = 2;
+            walk.pop();
+            continue;
+        };
+        *i += 1;
+        match state[s as usize] {
+            0 => {
+                state[s as usize] = 1;
+                walk.push((s, 0));
+            }
+            1 => {
+                back.insert((b, s));
+            }
+            _ => {}
+        }
+    }
+    back
+}
+
+/// Each block's strongly connected component of the control flow `pred`
+/// describes: the blocks of one loop, and of the loops around it, share one.
+fn components(pred: &[Vec<u32>]) -> Vec<u32> {
+    // Tarjan's algorithm, iterative.
+    let count = pred.len();
+    let (mut index, mut low, mut comp) = (vec![u32::MAX; count], vec![0u32; count], vec![u32::MAX; count]);
+    let (mut on_stack, mut stack, mut next, mut comps) = (vec![false; count], Vec::new(), 0u32, 0u32);
+    for root in 0..count {
+        if index[root] != u32::MAX {
+            continue;
+        }
+        let mut call: Vec<(usize, usize)> = vec![(root, 0)];
+        index[root] = next;
+        low[root] = next;
+        next += 1;
+        stack.push(root);
+        on_stack[root] = true;
+        while let Some(&mut (n, ref mut i)) = call.last_mut() {
+            if let Some(&m) = pred[n].get(*i) {
+                let m = m as usize;
+                *i += 1;
+                if m >= count {
+                    continue;
+                }
+                if index[m] == u32::MAX {
+                    index[m] = next;
+                    low[m] = next;
+                    next += 1;
+                    stack.push(m);
+                    on_stack[m] = true;
+                    call.push((m, 0));
+                } else if on_stack[m] {
+                    low[n] = low[n].min(index[m]);
+                }
+                continue;
+            }
+            call.pop();
+            if let Some(&(p, _)) = call.last() {
+                low[p] = low[p].min(low[n]);
+            }
+            if low[n] == index[n] {
+                while let Some(m) = stack.pop() {
+                    on_stack[m] = false;
+                    comp[m] = comps;
+                    if m == n {
+                        break;
+                    }
+                }
+                comps += 1;
+            }
+        }
+    }
+    comp
 }
 
 /// Is there a path from the op at `from` to the op at `to`? Searched

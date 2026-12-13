@@ -2,7 +2,9 @@
  * (tests/stages/kuna-libcslot.xml and kuna-cli's `decompile_project_cli.rs`).
  *
  * Built: gcc -O2 -o libctypes_shared_x86_64 libctypes_shared_x86_64.c
- *        (no `-g`, so every aggregate is MINTED by the table)
+ *        clang -O2 -Dnoipa=noinline -o libctypes_shared_clang_x86_64 libctypes_shared_x86_64.c
+ *        (gcc 11.4 and clang 14; no `-g`, so every aggregate is MINTED by
+ *        the table)
  *
  * In each `if (which)` function `fstat` or `stat` fills a `struct stat` on one branch,
  * and the other branch puts another object in the same frame slot. The
@@ -18,10 +20,17 @@
  *     `open_pair`, a function of the program, fills (gnulib's
  *     `make_dir_parents`, `savewd_chdir` and `open_result`);
  *   - `member_out` and `times_out` hand a member of a genuine record on, to
- *     a function of the program and to `utimensat`, and keep the record.
+ *     a function of the program and to `utimensat`, and keep the record;
+ *   - `lo_fill` and `lo_read` call `fstat` on odd turns of a loop and fill a
+ *     pair with `fill2` or `read` on even ones, and `lo_vol`, `lo_seq` and
+ *     `lo_memset` write and read a pair (clang shares the slot). `fstat`
+ *     only fills the record, so nothing ties the pair to it, around the loop
+ *     or otherwise;
+ *   - `s_before_vol` writes and reads a pair, then `fstat` fills the record
+ *     in the same slot (clang).
  *
- * `noipa` keeps each one out of its caller, so each one is a function the
- * stage script can load by name out of `.symtab`.
+ * `noipa` (`noinline` under clang) keeps each one out of its caller, so
+ * each one is a function the stage script can load by name out of `.symtab`.
  */
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -128,6 +137,64 @@ __attribute__((noipa)) long times_out(const char *src, const char *dst)
     return utimensat(AT_FDCWD, dst, &st.st_atim, 0) + st.st_mode;
 }
 
+__attribute__((noipa)) long lo_fill(int fd, int n)
+{
+    long tot = 0;
+    for (int i = 0; i < n; i++) {
+        if (i & 1) { struct stat st; if (fstat(fd, &st) == 0) tot += (long)st.st_nlink; }
+        else { long v[2]; fill2(v); tot += v[0] * v[1]; }
+    }
+    return tot;
+}
+
+__attribute__((noipa)) long lo_read(int fd, int n)
+{
+    long tot = 0;
+    for (int i = 0; i < n; i++) {
+        if (i & 1) { struct stat st; if (fstat(fd, &st) == 0) tot += (long)st.st_nlink; }
+        else { long v[2]; if (read(fd, v, sizeof v) == 16) tot += v[0] - v[1]; }
+    }
+    return tot;
+}
+
+__attribute__((noipa)) long lo_vol(int fd, int n)
+{
+    long tot = 0;
+    for (int i = 0; i < n; i++) {
+        if (i & 1) { struct stat st; if (fstat(fd, &st) == 0) tot += (long)st.st_nlink; }
+        else { volatile long v[2]; v[0] = i; v[1] = tot; tot += v[0] ^ v[1]; }
+    }
+    return tot;
+}
+
+__attribute__((noipa)) long lo_seq(int fd, int n)
+{
+    long tot = 0;
+    for (int i = 0; i < n; i++) {
+        { struct stat st; if (fstat(fd, &st) == 0) tot += (long)st.st_nlink; }
+        { volatile long v[2]; v[0] = i; v[1] = tot; tot += v[0] ^ v[1]; }
+    }
+    return tot;
+}
+
+__attribute__((noipa)) long lo_memset(int fd, int n)
+{
+    long tot = 0;
+    for (int i = 0; i < n; i++) {
+        if (i & 1) { struct stat st; if (fstat(fd, &st) == 0) tot += (long)st.st_nlink; }
+        else { volatile long v[4]; memset((void *)v, 0, sizeof v); v[1] = i; tot += v[0] + v[1] + v[3]; }
+    }
+    return tot;
+}
+
+__attribute__((noipa)) long s_before_vol(int fd, long when)
+{
+    long r;
+    { volatile long v[2]; v[0] = when; v[1] = when * 3; r = v[0] ^ v[1]; }
+    { struct stat st; if (fstat(fd, &st) != 0) return -1; r += (long)st.st_nlink; }
+    return r;
+}
+
 int main(int argc, char **argv)
 {
     long src[2] = {argc, argc + 1};
@@ -135,5 +202,7 @@ int main(int argc, char **argv)
     r += via_join(argc, (long)argv, argc > 4, argc & 1) + via_request(argc, (long)argv, argc > 5);
     r += via_index(argc, (long)argv, argc > 6, argc) + local_only(argc, (long)argv, argc > 7, argc);
     r += make_dirs(AT_FDCWD, argv[0], 0755, argc > 8) + member_out(argv[0]) + times_out(argv[0], "/dev/null");
+    r += lo_fill(argc, argc) + lo_read(argc, argc) + lo_vol(argc, argc) + lo_seq(argc, argc);
+    r += lo_memset(argc, argc) + s_before_vol(argc, (long)argv);
     return (int)r;
 }

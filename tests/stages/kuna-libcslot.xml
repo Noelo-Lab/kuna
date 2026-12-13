@@ -30,6 +30,15 @@
     `make_dirs` passes the descriptor `open_pair` filled at a byte offset, not
     as `st_dev` (#7), and reads the mode `stat` filled at its offset (#8).
 
+    The same pass decompiles `lo_fill` and `lo_read`, where `fstat` takes
+    turns in a loop with a pair `fill2` or `read` fills, and a third pass
+    loads the clang build of the same source (`libctypes_shared_clang_x86_64`)
+    for `lo_vol`, `lo_seq` and `lo_memset`, which write a pair in such a loop,
+    and `s_before_vol`, which writes one before `fstat`. `fstat` only fills
+    the record, so no value it overwrites is tied to it, and a read is not
+    tied around the loop: the pairs are read at byte offsets (#9), and the
+    pair's first word is stored at one (#6, #10).
+
     The script ends on the default (`glibc`): the gate is a process environment
     variable, and the corpus runs in one process.
 -->
@@ -85,6 +94,28 @@ c3
   <com>load function times_out</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load function lo_fill</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lo_read</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_shared_clang_x86_64</com>
+  <com>option returndup record</com>
+  <com>read symbols</com>
+  <com>load function lo_vol</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lo_seq</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lo_memset</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function s_before_vol</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="LIBCSLOT #1: off, member_out hands show_ts a plain local" min="1" max="1">return show_ts\(v2\);</stringmatch>
@@ -92,7 +123,9 @@ c3
 <stringmatch name="LIBCSLOT #3: glibc, utimensat is handed st_atim and st_mode is read as a member" min="1" max="1">return utimensat\(-100,a1,&amp;buf\.st_atim,0\) \+ buf\.st_mode;</stringmatch>
 <stringmatch name="LIBCSLOT #4: and no word of another object in a slot fstat fills is read or stored through a stat member anywhere in this file" min="0" max="0">buf\.st_(dev|ino|nlink)</stringmatch>
 <stringmatch name="LIBCSLOT #5: glibc, from_read reads the two words read() filled at byte offsets" min="1" max="1">\(\(uint8 \*\)&amp;buf\)\[2\] = \*\(unsigned long \*\)&amp;buf - \(\(unsigned long \*\)&amp;buf\)\[1\];</stringmatch>
-<stringmatch name="LIBCSLOT #6: glibc, via_join, via_request, via_index and local_only store the first word of their pair at a byte offset" min="4" max="4">\*\(uint8 \*\)&amp;buf = a1;</stringmatch>
+<stringmatch name="LIBCSLOT #6: glibc, via_join, via_request, via_index, local_only and clang s_before_vol store the first word of their pair at a byte offset" min="5" max="5">\*\(uint8 \*\)&amp;buf = a1;</stringmatch>
 <stringmatch name="LIBCSLOT #7: glibc, make_dirs passes the descriptor open_pair filled at a byte offset, not as st_dev" min="1" max="1">return own_dir\(\*\(unsigned int \*\)&amp;buf,a1,a2\);</stringmatch>
 <stringmatch name="LIBCSLOT #8: glibc, and reads the mode stat filled at its byte offset, since the slot is given back whole" min="1" max="1">if \(\(\(\(unsigned int \*\)&amp;buf\)\[6\] &amp; 0xf000\) == 0x4000\)</stringmatch>
+<stringmatch name="LIBCSLOT #9: glibc, lo_fill and lo_read read the pair fill2 or read filled at byte offsets" min="2" max="2">v3 (\+= \*\(unsigned long \*\)&amp;buf \*|= \(v3 \+ \*\(unsigned long \*\)&amp;buf\) -) \(\(unsigned long \*\)&amp;buf\)\[1\];</stringmatch>
+<stringmatch name="LIBCSLOT #10: glibc, clang lo_vol, lo_seq and lo_memset store the first word of their pair at a byte offset" min="3" max="3">\*\(uint8 \*\)&amp;buf = (v4|v5|0);</stringmatch>
 </decompilertest>

@@ -2101,42 +2101,80 @@ Every escape of an address inside the slot other than as a call's argument
 must lie on such a path too: `claims` follows copies, casts and joins of the address
 outside memory, and a copy into memory, a store of the address itself, a
 return or any op but a load, a store through it, a comparison or an offset
-escapes it; an address at a variable index escapes whatever takes it. Then
-each of the function's own reads and writes of a frame value that overlaps
-the slot must be tied to such a call through the frame's values
-(`MapState::libc_seen`, built in `gather_varnodes` by `libc_flow`: each frame
-Varnode is a call's or a store's indirect effect on what the slot held
-before, a join, a write with the values it updates, or an input). A read is
-tied when the value read came from such a call's effect, past only calls that
-take no address of those bytes, or from a tied write; when it goes on to
-such a call (`sscanf` fills members of a `tm` the function reads and `mktime`
-takes); or when nothing in the function wrote or filled it and it is read on
-a path through such a call (sysvinit's `parsetm` copies the whole `tm` before
-`mktime`). A write is tied when it updates a tied value (`st.st_mode &=
-0777`, a store folded into a call's effect, `s0x58 = u0x1000005b [] call`,
-included), when such a call's effect takes it in, or when its value reaches
-such a call before any other call that takes an address of those bytes
-(`sigaction` takes the record a `memset` cleared before the writes). When an
-address inside the slot escapes, any call or store may write it, and no value
-passes one. A record a call fills and the function reads, updates or builds
-for that call keeps its members: dpkg's `tarobject` reads the `stat` that
-`lstat` fills, and dash's `init` compares the `st_dev` and `st_ino` of two
-`stat64` records. Anything else prints at byte offsets as before the layouts:
-words that `memcpy`, `read` or a function of the program fill in the slot and
-the function then reads, a pair built in it and handed on through a pointer a
-branch picks, a struct member or a variable element, and a pair read back at
-a variable element (fixture `libctypes_shared_x86_64`). Stripped of debug
-info, tar's `set_stat` builds the `timespec` pair for gnulib's `fdutimensat`
-in the slot `fstat` fills, which printed as `buf.st_dev = ...; buf.st_ino =
-...`, and `dump_file0` builds the key it hands `hash_lookup` there. The rule
-costs members where the evidence does not reach: a slot that holds both the
-record and another object is given back whole (`make_dir_parents` reads the
-`st_mode` that `stat` filled at its offset), gnulib's `mktime_z` reads
-members of its `tm` back after handing it to `save_abbr`, bash's
-`ulimit_builtin` hands the words of its `rlimit` slot to its own `get_limit`
-on paths no `getrlimit` or `setrlimit` is on, and its `time_command` zeroes the `rusage`
-and `timeval` that `getrusage` and `gettimeofday` filled, on its POSIX path,
-before handing them to `difftimeval`. A struct of the program's that a callee
+escapes it; an address at a variable index escapes whatever takes it.
+
+A call that takes the record by name either reads it or only fills it. It
+reads it where the callee takes the record as input or in and out
+(`READS_THE_RECORD`: `mktime`, `sigaction`'s `act`, `setrlimit`, `select`'s
+sets, `nanosleep`'s request, `poll`, `strftime`'s `tm`, ...), for a record
+every call reads (`READ_BY_EVERY_CALL`: `FILE`, `DIR`, `mbstate_t`, ...), and
+for a pair of `RECORD_PAIR_PARAMS` (`Evidence::reads_record`). Any other call
+only fills it (the `stat` family, `getrlimit`, `gettimeofday`, `getrusage`,
+`uname`, `localtime_r`'s result, `sigaction`'s `oact`): it overwrites what the
+slot held, so it ties nothing that reaches it. Then each of the function's own
+reads and writes of a frame value that overlaps the slot must be tied to such
+a call through the frame's values (`MapState::libc_seen`, built in
+`gather_varnodes` by `libc_flow`: each frame Varnode is a call's or a store's
+indirect effect on what the slot held before, a join, a write with the values
+it updates, or an input; a value of the function's own that copy propagation
+moved into a join is a write on that edge, `libc_join_input`). A read is tied
+when the value read came from such a call's effect, filling or reading, past
+only calls that take no address of those bytes, or from a tied write; when it
+goes on to a call that reads the record (`sscanf` fills members of a `tm` the
+function reads and `mktime` takes); or when nothing in the function wrote or
+filled it and it is read before a call that reads the record and not in a
+loop with it (sysvinit's `parsetm` copies the whole `tm` before `mktime`). A
+read is never tied around a loop it is in: a join's value that comes in over
+a loop's back edge (`back_edges`, a depth-first walk from the entry block,
+recorded per join as `Evidence::carried`) counts only for a read outside that
+loop (`components`, the blocks' strongly connected components, so a loop
+nested in another counts as the outer one), and a value read reaches no call
+in a loop whose back edge it took. A write is tied when it updates a tied
+value (`st.st_mode &= 0777`, a store folded into a call's effect, `s0x58 =
+u0x1000005b [] call`, included), when the effect of a call that reads the
+record takes it in, or when its value reaches such a call before any other
+call that takes an address of those bytes (`sigaction` takes the record a
+`memset` cleared before the writes), around a loop included (openssh's
+`bandwidth_limit` copies `rm` into `ts` before `nanosleep (&ts, &rm)` runs
+again). A load or store through an address inside the slot, which no frame
+Varnode shows (`Evidence::through`, from `claims`), is tied the same way: a
+load when a call that takes the record reaches it around no loop the load is
+in, with no other call taking those bytes between, and a load or store when
+it reaches a call that reads the record past no call that fills those bytes
+other than as the record's own member (an inlined `memset` before
+`sigemptyset (&act.sa_mask)` and `sigaction`, openssh's `ssh_signal`); a load
+does not reach the call around a loop the call is in. When an address inside
+the slot escapes, any call or store may write it, and no value passes one. A
+record a call fills and the function reads, updates or builds for a call that
+reads it keeps its members: dpkg's `tarobject` reads the `stat` that `lstat`
+fills, and dash's `init` compares the `st_dev` and `st_ino` of two `stat64`
+records. Anything else prints at byte offsets as before the layouts: words
+that `memcpy`, `read` or a function of the program fill in the slot and the
+function then reads, a pair built in it and handed on through a pointer a
+branch picks, a struct member or a variable element, a pair read back at a
+variable element, a pair written or filled on the turns of a loop that
+`fstat` does not take, and a pair written before `fstat` (fixtures
+`libctypes_shared_x86_64` and its clang build, where clang printed
+`buf.st_dev = v4;` for the loop counter it stored in the pair). Stripped of
+debug info, tar's `set_stat` builds the `timespec` pair for gnulib's
+`fdutimensat` in the slot `fstat` fills, which printed as `buf.st_dev = ...;
+buf.st_ino = ...`, and `dump_file0` builds the key it hands `hash_lookup`
+there. The rule costs members where the evidence does not reach: a slot that
+holds both the record and another object is given back whole
+(`make_dir_parents` reads the `st_mode` that `stat` filled at its offset),
+gnulib's `mktime_z` reads members of its `tm` back after handing it to
+`save_abbr`, bash's `ulimit_builtin` hands the words of its `rlimit` slot to
+its own `get_limit` on paths no `getrlimit` or `setrlimit` is on, and its
+`time_command` zeroes the `rusage` and `timeval` that `getrusage` and
+`gettimeofday` filled, on its POSIX path, before handing them to
+`difftimeval`. A write into a member that no call reading the record takes
+cannot be told from another object's: readline's `rl_set_signals` and
+`rl_clear_signals` clear the `sa_mask` and `sa_flags` of the record
+`sigaction` then fills as `oact`, df's `filter_mount_list` stores
+`me_dev` into `buf.st_dev` where it calls no `stat`, setfacl's `restore`
+stores the owner it will set into `st_uid` and `st_gid`, and an inlined
+`memset` or copy of a whole `struct stat` before `lstat` or `stat` fills it
+leaves the record at offsets. A struct of the program's that a callee
 states is the record seen through the callee when each of its members sits
 on the record's (`lays_on`: gnulib's `mktime_z` hands its `tm` to
 `save_abbr`, which the callee's decompile types as a struct of its own), and

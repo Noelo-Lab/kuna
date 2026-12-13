@@ -689,19 +689,27 @@ What still goes wrong, all of it outside the tables:
   a slot it shares only on evidence that ties it to a call that takes it by
   name (chapter 06): every other call that takes an address in the slot, and
   every escape of one, lies on a path through such a call, and each of the
-  function's reads and writes of the slot reaches or comes from one. A
-  callee's stated `int *` is another object, and a libc call that takes the
-  pair directly claims it (`RECORD_PAIR_PARAMS`), whether or not the image
-  names its record. Anything less gives the slot back, and it prints at byte
-  offsets as under `opaque`. A record a call fills and the function reads,
-  updates or builds for that call keeps its members (dpkg's `tarobject`,
-  dash's `init`, sysvinit's `parsetm`). The cost is members where the
-  evidence does not reach: a slot holding both the record and another
-  object is given back whole (`make_dir_parents` reads `st_mode` at its
-  offset), `mktime_z` reads its `tm` back after handing it to `save_abbr`,
-  bash's `ulimit_builtin` hands its `rlimit` words to `get_limit` off the
-  `getrlimit` path, and `time_command` zeroes the `rusage` and `timeval` it
-  filled on its POSIX path before handing them to `difftimeval`.
+  function's reads and writes of the slot comes from one or reaches one. A
+  call that only fills the record (`fstat`, `getrlimit`, `sigaction`'s
+  `oact`) overwrites what it reaches, so only a call that reads the record
+  (`mktime`, `sigaction`'s `act`, `utimes`'s pair) ties a write, and a read
+  is never tied around a loop it is in. A callee's stated `int *` is another
+  object, and a libc call that takes the pair directly claims it
+  (`RECORD_PAIR_PARAMS`), whether or not the image names its record. Anything
+  less gives the slot back, and it prints at byte offsets as under `opaque`.
+  A record a call fills and the function reads, updates or builds for a call
+  that reads it keeps its members (dpkg's `tarobject`, dash's `init`,
+  sysvinit's `parsetm`). The cost is members where the evidence does not
+  reach: a slot holding both the record and another object is given back
+  whole (`make_dir_parents` reads `st_mode` at its offset), `mktime_z` reads
+  its `tm` back after handing it to `save_abbr`, bash's `ulimit_builtin`
+  hands its `rlimit` words to `get_limit` off the `getrlimit` path,
+  `time_command` zeroes the `rusage` and `timeval` it filled on its POSIX
+  path before handing them to `difftimeval`, and a member the program writes
+  itself where no call reads the record is another object's for all the
+  rule can tell (readline clears `sa_flags` in the `oact` it hands
+  `sigaction`, setfacl's `restore` stores the owner into `st_uid`, and a
+  `memset` of a `struct stat` before `lstat` fills it).
 - **A byte test of `_flags` voted against `FILE *`.** `join`'s `get_line` and
   `getseq` inline `ferror_unlocked`, a one-byte read inside the `int` at offset
   0, and `protoorder` took a read inside a member as evidence against the

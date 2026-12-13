@@ -1112,13 +1112,20 @@ impl Funcdata {
     /// size and how its value came to be (`kuna_libcslot::Def`), with node
     /// numbers for the frame Varnodes it came from; and the function's own
     /// reads of them, by the reading op. A marker, and a piece or truncation
-    /// into the frame, reads nothing of its own.
+    /// into the frame, reads nothing of its own. A value from outside the
+    /// frame that a join takes is a write of its own, a node after the
+    /// Varnodes'.
     fn libc_flow(
         &self,
         space: &Rc<kuna_base::space::AddrSpace>,
         vlist: &[VarnodeId],
-    ) -> (Vec<LibcNode>, Vec<(u32, (u32, u32))>) {
+    ) -> (Vec<LibcNode>, Vec<(u32, (u32, u32))>, Vec<(u32, u32, u32)>) {
         use super::kuna_libcslot::Def;
+        let preds = self.libc_block_preds();
+        let back = super::kuna_libcslot::back_edges(&preds);
+        // (join, value, the join's block, whether it comes in over a back
+        // edge) for each input.
+        let mut edges: Vec<(u32, u32, u32, bool)> = Vec::new();
         let live: Vec<VarnodeId> =
             vlist.iter().copied().filter(|&vn| self.vbank().get(vn).is_some_and(|v| !v.is_free())).collect();
         let index: crate::kuna_fasthash::FxHashMap<VarnodeId, u32> =
@@ -1128,6 +1135,7 @@ impl Funcdata {
             self.vbank().get(v).and_then(|x| x.get_addr().get_space().map(|s| s.get_index())) == Some(space.get_index())
         };
         let mut nodes = Vec::with_capacity(live.len());
+        let mut extra = Vec::new();
         let mut reads = Vec::new();
         for &vn in &live {
             let Some(v) = self.vbank().get(vn) else { continue };
@@ -1177,7 +1185,19 @@ impl Funcdata {
                             }
                         }
                     }
-                    OpCode::CPUI_MULTIEQUAL => Def::Join((0..o.num_input()).filter_map(|i| node(o.get_in(i))).collect()),
+                    OpCode::CPUI_MULTIEQUAL => {
+                        let me = index[&vn];
+                        let block = self.libc_op_at(d).0;
+                        let mut values = Vec::new();
+                        for (i, x) in (0..o.num_input()).filter_map(|i| o.get_in(i).map(|x| (i, x))) {
+                            let from = preds.get(block as usize).and_then(|p| p.get(i as usize)).copied();
+                            let looped = from.is_some_and(|p| back.contains(&(p, block)));
+                            let had = values.len();
+                            self.libc_join_input(x, v, space, &node, &in_frame, &mut values, &mut extra, live.len(), d);
+                            edges.extend(values[had..].iter().map(|&n| (me, n, block, looped)));
+                        }
+                        Def::Join(values)
+                    }
                     OpCode::CPUI_PIECE | OpCode::CPUI_SUBPIECE if !self.writes_the_frame(d, space) => {
                         Def::Join((0..o.num_input()).filter_map(|i| node(o.get_in(i))).collect())
                     }
@@ -1202,7 +1222,50 @@ impl Funcdata {
                 }
             }
         }
-        (nodes, reads)
+        nodes.extend(extra);
+        let forward: crate::kuna_fasthash::FxHashSet<(u32, u32)> =
+            edges.iter().filter(|e| !e.3).map(|e| (e.0, e.1)).collect();
+        let mut carried: Vec<(u32, u32, u32)> =
+            edges.iter().filter(|e| e.3 && !forward.contains(&(e.0, e.1))).map(|e| (e.0, e.1, e.2)).collect();
+        carried.sort_unstable();
+        carried.dedup_by_key(|e| (e.0, e.1));
+        (nodes, reads, carried)
+    }
+
+    /// (kuna `libctypes`) The node or nodes the join input `x` of the frame
+    /// Varnode `v` stands for: its own node, the frame value a register copy
+    /// carries back, or else a new write node in `extra` (numbered after the
+    /// `live` Varnodes') for a value of the function's own that copy
+    /// propagation moved into the join, so the slot is written on that edge.
+    #[allow(clippy::too_many_arguments)]
+    fn libc_join_input(
+        &self,
+        x: VarnodeId,
+        v: &crate::varnode::Varnode,
+        space: &Rc<kuna_base::space::AddrSpace>,
+        node: &dyn Fn(Option<VarnodeId>) -> Option<u32>,
+        in_frame: &dyn Fn(VarnodeId) -> bool,
+        values: &mut Vec<u32>,
+        extra: &mut Vec<LibcNode>,
+        live: usize,
+        d: OpId,
+    ) {
+        use super::kuna_libcslot::Def;
+        if let Some(n) = node(Some(x)) {
+            values.push(n);
+            return;
+        }
+        if in_frame(x) {
+            return;
+        }
+        let back = self.libc_copied_from(x, v, space);
+        if !back.is_empty() {
+            values.extend(back.into_iter().filter_map(|y| node(Some(y))));
+            return;
+        }
+        let updated = self.libc_updated(vec![x], v, space).into_iter().filter_map(|y| node(Some(y))).collect();
+        values.push((live + extra.len()) as u32);
+        extra.push((v.get_offset(), v.get_size(), Def::Write(self.libc_op_at(d), false, updated)));
     }
 
     /// (kuna `libctypes`) The frame Varnodes at `out`'s bytes that the value a
@@ -1395,20 +1458,24 @@ impl Funcdata {
         };
         let base_offsets: Vec<uintb> = addbase.iter().map(|&(offset, _, _)| offset).collect();
         for (offset, index, base) in addbase {
-            if state.libc_records.is_some() && index.is_none() {
-                let (claims, escapes) = super::kuna_libcslot::claims(self, base);
-                for (claim, call) in claims {
-                    state.add_libc_claim(offset, claim, self.libc_op_at(call));
+            if state.libc_records.is_some() {
+                let (claims, escapes, through) = super::kuna_libcslot::claims(self, base);
+                if index.is_none() {
+                    for (claim, call) in claims {
+                        state.add_libc_claim(offset, claim, self.libc_op_at(call));
+                    }
+                    for op in escapes {
+                        state.add_libc_escape(offset, self.libc_op_at(op));
+                    }
+                } else {
+                    // An address at a variable index escapes wherever a call
+                    // takes it or it escapes.
+                    for op in claims.into_iter().map(|c| c.1).chain(escapes) {
+                        state.add_libc_escape(offset, self.libc_op_at(op));
+                    }
                 }
-                for op in escapes {
-                    state.add_libc_escape(offset, self.libc_op_at(op));
-                }
-            } else if state.libc_records.is_some() {
-                // An address at a variable index escapes wherever a call takes
-                // it or it escapes.
-                let (claims, escapes) = super::kuna_libcslot::claims(self, base);
-                for op in claims.into_iter().map(|c| c.1).chain(escapes) {
-                    state.add_libc_escape(offset, self.libc_op_at(op));
+                for (op, store, size) in through {
+                    state.add_libc_through(offset, size, self.libc_op_at(op), store);
                 }
             }
             // ct = base->getType(); if PTR -> getPtrTo, strip arrays; else None.
@@ -1461,8 +1528,8 @@ impl Funcdata {
                         == Some(space.get_index())
                 })
                 .collect();
-            let (nodes, reads) = self.libc_flow(space, &vlist);
-            state.set_libc_flow(nodes, reads);
+            let (nodes, reads, carried) = self.libc_flow(space, &vlist);
+            state.set_libc_flow(nodes, reads, carried);
         }
         // The LoadGuard/StoreGuard hint loops (C++ varmap.cc:1241-1248): each
         // heritage-recorded indexed LOAD/STORE guard contributes an open hint.

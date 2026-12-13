@@ -819,8 +819,11 @@ fn each_read_and_write_of_the_record_is_tied_to_a_call_that_takes_it() {
     // st.st_dev += 1 after fstat, and a write fstat then takes.
     let (nodes, reads) = filled(vec![(-0xd8, -0xd0, Def::Write((0, 6), false, vec![1]))], vec![(2, (0, 7))]);
     assert!(decide(&with_nodes(base(), nodes, reads)), "an update of what fstat filled");
-    let nodes = vec![(-0xd8, -0xd0, Def::Write((0, 1), false, vec![])), (-0xd8, -0xd0, Def::Call(fstat, Some(0)))];
-    assert!(decide(&with_nodes(base(), nodes, vec![])), "a write the call then takes, as sigaction's");
+    let nodes = || vec![(-0xd8, -0xd0, Def::Write((0, 1), false, vec![])), (-0xd8, -0xd0, Def::Call(fstat, Some(0)))];
+    let mut sigaction = base();
+    sigaction.reads_record.push((-0xd8, fstat));
+    assert!(decide(&with_nodes(sigaction, nodes(), vec![])), "a write the call then reads, as sigaction's act");
+    assert!(!decide(&with_nodes(base(), nodes(), vec![])), "a write fstat overwrites is another object's");
 
     // st.st_mode &= 0777, folded into a helper's effect: still an update.
     let mut helper = base();
@@ -832,6 +835,7 @@ fn each_read_and_write_of_the_record_is_tied_to_a_call_that_takes_it() {
     let (sscanf, mktime) = ((0, 2), (0, 6));
     let mut parse = Evidence { claims: vec![(-0xd8, Rc::clone(&st), false, mktime)], pred: vec![vec![]], ..Default::default() };
     parse.handoffs.push((-0xd8, sscanf, false));
+    parse.reads_record.push((-0xd8, mktime));
     let nodes = vec![
         (-0xd8, -0xd0, Def::Open),
         (-0xd8, -0xd0, Def::Call(sscanf, Some(0))),
@@ -839,27 +843,229 @@ fn each_read_and_write_of_the_record_is_tied_to_a_call_that_takes_it() {
     ];
     assert!(decide(&with_nodes(parse, nodes, vec![(1, (0, 4))])), "the value read goes on to mktime");
 
-    // dash's init: a loop updates the slot before stat64 takes it. The walk
-    // back from the update passes the loop's join, and the walk on through it
-    // still reaches stat64.
-    let stat64 = (0, 9);
-    let looped = Evidence { claims: vec![(-0xd8, Rc::clone(&st), false, stat64)], pred: vec![vec![]], ..Default::default() };
-    let nodes = vec![
-        (-0xd8, -0xd0, Def::Open),
-        (-0xd8, -0xd0, Def::Write((0, 3), true, vec![3, 0])),
-        (-0xd8, -0xd0, Def::Call((0, 4), Some(1))),
-        (-0xd8, -0xd0, Def::Join(vec![2, 1])),
-        (-0xd8, -0xd0, Def::Call(stat64, Some(3))),
-    ];
-    assert!(decide(&with_nodes(looped, nodes, vec![])), "an update in a loop whose value stat64 takes");
+    // A loop updates the slot before a call after it takes the record. The
+    // walk back from the update passes the loop's join, and the walk on
+    // through it leaves the loop for mktime. stat64 only fills its record, so
+    // the update is another object's (dash's init spills a pointer there).
+    let after = (0, 9);
+    let looped = |reads: bool| {
+        let mut seen =
+            Evidence { claims: vec![(-0xd8, Rc::clone(&st), false, after)], pred: vec![vec![]], ..Default::default() };
+        if reads {
+            seen.reads_record.push((-0xd8, after));
+        }
+        let nodes = vec![
+            (-0xd8, -0xd0, Def::Open),
+            (-0xd8, -0xd0, Def::Write((0, 3), true, vec![3, 0])),
+            (-0xd8, -0xd0, Def::Call((0, 4), Some(1))),
+            (-0xd8, -0xd0, Def::Join(vec![2, 1])),
+            (-0xd8, -0xd0, Def::Call(after, Some(3))),
+        ];
+        with_nodes(seen, nodes, vec![])
+    };
+    assert!(decide(&looped(true)), "an update in a loop whose value mktime takes after it");
+    assert!(!decide(&looped(false)), "an update in a loop that stat64 then overwrites");
 
     // parsetm copies the whole tm before mktime, members nothing set included.
-    let only = || Evidence { claims: vec![(-0xd8, Rc::clone(&st), false, mktime)], pred: vec![vec![]], ..Default::default() };
+    let only = || Evidence {
+        claims: vec![(-0xd8, Rc::clone(&st), false, mktime)],
+        reads_record: vec![(-0xd8, mktime)],
+        pred: vec![vec![]],
+        ..Default::default()
+    };
     let nodes = vec![(-0xd8, -0xd0, Def::Open)];
     assert!(decide(&with_nodes(only(), nodes, vec![(0, (0, 4))])), "a member nothing set, read before mktime");
     let mut apart = only();
     apart.claims[0].3 = (1, 2);
+    apart.reads_record[0].1 = (1, 2);
     apart.pred = vec![vec![], vec![0], vec![0]];
     let nodes = vec![(-0xd8, -0xd0, Def::Open)];
     assert!(!decide(&with_nodes(apart, nodes, vec![(0, (2, 4))])), "read on a branch mktime is not on");
+}
+
+#[test]
+fn a_call_that_only_fills_the_record_ties_nothing_that_reaches_it() {
+    let f = factory();
+    let unknown = base(&f, 1, type_metatype::TYPE_UNKNOWN);
+    let st = stat(&f);
+    let decide = |seen: &Evidence| {
+        let mut hints = vec![hint(-0xd8, &st, RangeType::Open)];
+        release_shared(&mut hints, seen, &mut Vec::new(), &unknown, &f);
+        !released(&hints[0], 32)
+    };
+    let (fstat, fill2) = ((1, 2), (2, 2));
+    // Blocks: 0 the loop head, 1 fstat on odd iterations, 2 the other branch.
+    let base = |reads: bool| {
+        let mut seen = Evidence {
+            claims: vec![(-0xd8, Rc::clone(&st), false, fstat)],
+            pred: vec![vec![1, 2], vec![0], vec![0]],
+            ..Default::default()
+        };
+        seen.handoffs.push((-0xd8, fill2, false));
+        if reads {
+            seen.reads_record.push((-0xd8, fstat));
+        }
+        seen
+    };
+    // lo_fill: fill2 fills the pair on even iterations and the function reads
+    // it; the value goes around the loop into fstat, which overwrites it.
+    let lo_fill = |reads: bool| {
+        let nodes = vec![
+            (-0xd8, -0xd0, Def::Open),
+            (-0xd8, -0xd0, Def::Join(vec![0, 4])),
+            (-0xd8, -0xd0, Def::Call(fstat, Some(1))),
+            (-0xd8, -0xd0, Def::Call(fill2, Some(1))),
+            (-0xd8, -0xd0, Def::Join(vec![2, 3])),
+        ];
+        let mut seen = with_nodes(base(reads), nodes, vec![(2, (1, 3)), (3, (2, 3))]);
+        seen.carried = vec![(1, 4, 0)];
+        seen
+    };
+    assert!(!decide(&lo_fill(false)), "lo_fill: the pair fill2 filled is no stat");
+    assert!(!decide(&lo_fill(true)), "nor when the call takes the record around the loop, in a later iteration");
+
+    // s_before_vol: the function writes and reads a pair, then fstat fills
+    // the slot.
+    let s_before = |reads: bool| {
+        let mut seen = Evidence {
+            claims: vec![(-0xd8, Rc::clone(&st), false, fstat)],
+            pred: vec![vec![], vec![0]],
+            ..Default::default()
+        };
+        if reads {
+            seen.reads_record.push((-0xd8, fstat));
+        }
+        let nodes = vec![(-0xd8, -0xd0, Def::Write((0, 1), false, vec![])), (-0xd8, -0xd0, Def::Call(fstat, Some(0)))];
+        with_nodes(seen, nodes, vec![(0, (0, 2))])
+    };
+    assert!(!decide(&s_before(false)), "s_before_vol: a pair fstat then overwrites");
+    assert!(decide(&s_before(true)), "a record built for a call that reads it");
+
+    // A read whose value is the loop head's join ties to no fill on the back
+    // edge, only to one that reaches it from before the loop.
+    let head = |entry: Def| {
+        let nodes = vec![
+            (-0xd8, -0xd0, entry),
+            (-0xd8, -0xd0, Def::Join(vec![0, 2])),
+            (-0xd8, -0xd0, Def::Call(fstat, Some(1))),
+        ];
+        let mut seen = with_nodes(base(false), nodes, vec![(1, (0, 3))]);
+        seen.carried = vec![(1, 2, 0)];
+        seen
+    };
+    assert!(!decide(&head(Def::Open)), "the record fstat filled in the iteration before");
+    let before_loop = (0, 1);
+    let mut first = base(false);
+    first.claims.push((-0xd8, Rc::clone(&st), false, before_loop));
+    let nodes = vec![
+        (-0xd8, -0xd0, Def::Call(before_loop, None)),
+        (-0xd8, -0xd0, Def::Join(vec![0, 2])),
+        (-0xd8, -0xd0, Def::Call(fstat, Some(1))),
+    ];
+    let mut first = with_nodes(first, nodes, vec![(1, (0, 3))]);
+    first.carried = vec![(1, 2, 0)];
+    assert!(decide(&first), "a fill before the loop reaches the read");
+    // After the loop, the same join is the record the last iteration filled.
+    let mut after = head(Def::Open);
+    after.pred.push(vec![0]);
+    after.reads = vec![(1, (3, 1))];
+    assert!(decide(&after), "a read after the loop, of what fstat filled in the last iteration");
+}
+
+#[test]
+fn a_record_written_for_a_call_that_reads_it_keeps_its_slot_around_a_loop() {
+    let f = factory();
+    let unknown = base(&f, 1, type_metatype::TYPE_UNKNOWN);
+    let word = base(&f, 8, type_metatype::TYPE_INT);
+    let ts = record(
+        &f,
+        "timespec",
+        16,
+        vec![TypeField::new(0, 0, "tv_sec", Rc::clone(&word)), TypeField::new(1, 8, "tv_nsec", word)],
+    );
+    let decide = |seen: &Evidence| {
+        let mut hints = vec![hint(-0x40, &ts, RangeType::Open)];
+        release_shared(&mut hints, seen, &mut Vec::new(), &unknown, &f);
+        !released(&hints[0], 16)
+    };
+    // Blocks: 0 the entry, 1 the loop head that calls nanosleep, 2 the body.
+    let (nanosleep, helper) = ((1, 2), (2, 1));
+    let base = || Evidence {
+        claims: vec![(-0x40, Rc::clone(&ts), false, nanosleep)],
+        reads_record: vec![(-0x40, nanosleep)],
+        pred: vec![vec![], vec![0, 2], vec![1]],
+        carried: vec![(1, 3, 1)],
+        ..Default::default()
+    };
+    // `ts = rm` in the body reaches nanosleep again, around the loop.
+    let nodes = vec![
+        (-0x40, -0x38, Def::Write((0, 1), false, vec![])),
+        (-0x40, -0x38, Def::Join(vec![0, 3])),
+        (-0x40, -0x38, Def::Call(nanosleep, Some(1))),
+        (-0x40, -0x38, Def::Write((2, 1), false, vec![])),
+    ];
+    assert!(decide(&with_nodes(base(), nodes, vec![])), "bandwidth_limit: ts = rm before nanosleep runs again");
+    // A pair a function of the program fills in the body and the function
+    // reads there goes around the loop into nanosleep: a read ties to no call
+    // around a loop.
+    let mut pair = base();
+    pair.handoffs.push((-0x40, helper, false));
+    let nodes = vec![
+        (-0x40, -0x38, Def::Write((0, 1), false, vec![])),
+        (-0x40, -0x38, Def::Join(vec![0, 3])),
+        (-0x40, -0x38, Def::Call(nanosleep, Some(1))),
+        (-0x40, -0x38, Def::Call(helper, Some(2))),
+    ];
+    assert!(!decide(&with_nodes(pair, nodes, vec![(3, (2, 2))])), "a pair read in the body is no timespec");
+}
+
+#[test]
+fn a_load_or_store_through_the_address_is_tied_too() {
+    let f = factory();
+    let unknown = base(&f, 1, type_metatype::TYPE_UNKNOWN);
+    let st = stat(&f);
+    let decide = |seen: &Evidence| {
+        let mut hints = vec![hint(-0xd8, &st, RangeType::Open)];
+        release_shared(&mut hints, seen, &mut Vec::new(), &unknown, &f);
+        !released(&hints[0], 32)
+    };
+    // Blocks: 0 the entry, 1 a loop the store runs in, 2 the call after it.
+    let call = (2, 1);
+    let seen = |reads: bool, store: bool| {
+        let mut seen = Evidence {
+            claims: vec![(-0xd8, Rc::clone(&st), false, call)],
+            pred: vec![vec![], vec![0, 1], vec![1]],
+            through: vec![(-0xd8, -0xd0, if store { (1, 1) } else { (2, 3) }, store)],
+            ..Default::default()
+        };
+        if reads {
+            seen.reads_record.push((-0xd8, call));
+        }
+        seen
+    };
+    assert!(decide(&seen(true, true)), "an inlined memset before a call that reads the record");
+    assert!(!decide(&seen(false, true)), "a store fstat then overwrites");
+    assert!(decide(&seen(false, false)), "a load of what the call filled");
+    let mut early = seen(false, false);
+    early.through[0].2 = (0, 1);
+    assert!(!decide(&early), "a load before the call is another object's");
+    // A load in a loop, of what the call filled in the iteration before.
+    let mut looped = seen(false, false);
+    looped.pred = vec![vec![], vec![0, 2], vec![1]];
+    looped.through[0].2 = (1, 1);
+    assert!(!decide(&looped), "a load in the loop, before the call");
+}
+
+#[test]
+fn back_edges_and_loops_of_the_control_flow() {
+    // 0 -> 1 -> 2 -> 1, 2 -> 3, 3 -> 3.
+    let pred = vec![vec![], vec![0, 2], vec![1], vec![2, 3]];
+    let back = back_edges(&pred);
+    let mut edges: Vec<_> = back.into_iter().collect();
+    edges.sort_unstable();
+    assert_eq!(edges, vec![(2, 1), (3, 3)]);
+    let c = components(&pred);
+    assert_eq!(c[1], c[2]);
+    assert_ne!(c[0], c[1]);
+    assert_ne!(c[3], c[1]);
 }

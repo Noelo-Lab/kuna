@@ -650,34 +650,45 @@ fn a_libc_record_handed_to_a_function_of_the_program_compiles() {
 /// `stat` fills on another branch: words `memcpy`, `read` or a helper fill,
 /// pairs handed on through a join, a struct member or a variable element, a
 /// pair read at a variable element, and the `int[2]` `open_pair` fills, which
-/// its own decompile states as `int *` (gnulib's `make_dir_parents`). None of
-/// them is tied to a call taking the record by name, so none names a `stat`
-/// member; `member_out` and `times_out`, whose record `stat` takes by name,
-/// keep theirs.
+/// its own decompile states as `int *` (gnulib's `make_dir_parents`). In the
+/// `lo_*` functions the pair and `fstat`'s record take turns in a loop, and
+/// `s_before_vol` writes and reads the pair before `fstat` (both builds of
+/// the same source; clang shares those slots, gcc shares `lo_fill`'s and
+/// `lo_read`'s). None of them is tied to a call taking the record by name and
+/// reading it, so none names a `stat` member; `member_out` and `times_out`,
+/// whose record `stat` takes by name, keep theirs.
 #[test]
 fn a_libc_record_keeps_a_shared_slot_only_where_a_call_takes_it_by_name() {
-    let dir = project("libctypes_shared_x86_64", "shared");
-    let (c, _h, _asm, _r) = artifacts(&dir, "libctypes_shared_x86_64");
-    let body = std::fs::read_to_string(&c).unwrap();
-    let text_of = |name: &str| {
-        body.split("// Function: ")
-            .find(|chunk| chunk.starts_with(&format!("{name} @")))
-            .unwrap_or_else(|| panic!("the export has no `{name}`:\n{body}"))
-    };
-    for name in
-        ["from_heap", "from_read", "from_helper", "via_join", "via_request", "via_index", "local_only", "make_dirs"]
-    {
-        let text = text_of(name);
-        assert!(!text.contains("buf.st_"), "another object in the slot `fstat` fills names no `stat` member:\n{text}");
+    for fixture in ["libctypes_shared_x86_64", "libctypes_shared_clang_x86_64"] {
+        let dir = project(fixture, fixture);
+        let (c, _h, _asm, _r) = artifacts(&dir, fixture);
+        let body = std::fs::read_to_string(&c).unwrap();
+        let text_of = |name: &str| {
+            body.split("// Function: ")
+                .find(|chunk| chunk.starts_with(&format!("{name} @")))
+                .unwrap_or_else(|| panic!("the {fixture} export has no `{name}`:\n{body}"))
+        };
+        let shared = ["from_heap", "from_read", "from_helper", "via_join", "via_request", "via_index", "local_only"];
+        for name in shared.into_iter().chain(["make_dirs"]) {
+            let text = text_of(name);
+            assert!(!text.contains("buf.st_"), "{fixture}: another object in the slot names no `stat` member:\n{text}");
+        }
+        // The pair's two words lie on `st_dev` and `st_ino`; a slot gcc does
+        // not share keeps the genuine `st_nlink`.
+        for name in ["lo_fill", "lo_read", "lo_vol", "lo_seq", "lo_memset", "s_before_vol"] {
+            let text = text_of(name);
+            let wrong = text.contains("buf.st_dev") || text.contains("buf.st_ino");
+            assert!(!wrong, "{fixture}: the pair in the slot `fstat` fills is no `stat`:\n{text}");
+        }
+        let dirs = text_of("make_dirs");
+        assert!(
+            dirs.contains("*(unsigned int *)&buf,"),
+            "{fixture}: the descriptor open_pair filled is no st_dev:\n{dirs}"
+        );
+        assert!(text_of("member_out").contains("show_ts(&buf.st_mtim)"), "{}", text_of("member_out"));
+        let times = text_of("times_out");
+        assert!(times.contains("&buf.st_atim") && times.contains("buf.st_mode"), "{times}");
     }
-    let dirs = text_of("make_dirs");
-    assert!(
-        dirs.contains("own_dir(*(unsigned int *)&buf,"),
-        "make_dir_parents: the descriptor open_pair filled is no st_dev:\n{dirs}"
-    );
-    assert!(text_of("member_out").contains("show_ts(&buf.st_mtim)"), "{}", text_of("member_out"));
-    let times = text_of("times_out");
-    assert!(times.contains("&buf.st_atim") && times.contains("buf.st_mode"), "{times}");
 }
 
 #[test]
