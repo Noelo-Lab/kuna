@@ -2295,6 +2295,15 @@ pub struct PendingPassThrough {
     pub body_blocked: bool,
 }
 
+impl PendingPassThrough {
+    /// This capture without the register at `addr`, or `None` when it had no
+    /// other: the alignment pad of a callee `calleereadarg` takes past it.
+    pub fn without(self, addr: &Address) -> Option<Self> {
+        let candidates: Vec<_> = self.candidates.into_iter().filter(|(a, _, _)| a != addr).collect();
+        (!candidates.is_empty()).then_some(PendingPassThrough { candidates, ..self })
+    }
+}
+
 /// Record which of `fc`'s unused register trials stand on the function's own
 /// incoming register with the callee's recovered prototype reading it, and
 /// retire the unused trials on a range this pass claimed.

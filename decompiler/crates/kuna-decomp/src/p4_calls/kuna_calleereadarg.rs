@@ -158,18 +158,27 @@ pub struct PendingReadArg {
     /// How many entries in a row may stand between the list and a slot that
     /// extends it ([`MAX_HOLES`] here, none for `importtestedarg`).
     holes: usize,
+    /// The register gcc's alignment pad pushes in a callee this rule takes
+    /// past the pad ([`pads`]), which its body reads no other way.
+    pad: Option<Address>,
 }
 
 impl PendingReadArg {
     /// A capture of call `op` whose `row` extends its list through at most
     /// `holes` entries in a row that do not.
     pub(crate) fn new(op: OpId, row: Vec<Option<Slot>>, order: Vec<(Address, int4)>, holes: usize) -> Self {
-        PendingReadArg { op, row, order, holes }
+        PendingReadArg { op, row, order, holes, pad: None }
     }
 
     /// The captured CALL op.
     pub(crate) fn op(&self) -> OpId {
         self.op
+    }
+
+    /// The padded register of the callee, which is no argument
+    /// (`passthrough` leaves it alone at this call).
+    pub fn pad(&self) -> Option<&Address> {
+        self.pad.as_ref()
     }
 }
 
@@ -390,7 +399,16 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
     let order = (0..active.get_num_trials())
         .map(|i| (active.get_trial(i).get_address().clone(), i))
         .collect();
-    any.then_some(PendingReadArg::new(op, row, order, MAX_HOLES))
+    // The pad itself is no argument, though the callee's own recovery may
+    // state it (sqlite's `sqlite3KeyInfoAlloc(db, N, X)`, which opens with
+    // `push {r3, r4, ..., lr}`, recovers four): once this rule extends a list
+    // up to it, `passthrough` would hand the pad the caller's own `r3`, and
+    // `multiSelectOrderByKeyInfo` would take two parameters it does not have.
+    let pad = live
+        .zip(last.as_ref())
+        .filter(|&(f, (a, s))| padded && !f.reads_low_byte(a, *s, stores, true))
+        .map(|(_, (a, _))| a.clone());
+    any.then(|| PendingReadArg { pad, ..PendingReadArg::new(op, row, order, MAX_HOLES) })
 }
 
 /// Which slots of the general-purpose row extend the list, given the trial indices

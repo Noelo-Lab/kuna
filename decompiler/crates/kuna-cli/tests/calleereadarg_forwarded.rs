@@ -1,7 +1,8 @@
 //! A callee the callee-read rule takes past gcc's alignment pad (`push {r3,
 //! r4, r5, lr}`) leaves the registers `passthrough` forwards to it to
 //! `passthrough`, which forwards the float registers beside them as well
-//! (cleanflight's `biquadFilterUpdate` handing `biquadFilterInit` all five).
+//! (cleanflight's `biquadFilterUpdate` handing `biquadFilterInit` all five),
+//! but is never handed the padded register itself.
 use crate::common;
 use object::write::{Object, Symbol, SymbolSection};
 use object::{
@@ -25,21 +26,30 @@ use std::process::Command;
 ///          bl init; str r6, [r4, #4]; str r5, [r4, #8]; pop {r4, r5, r6, pc}
 /// ```
 fn image() -> Vec<u8> {
-    let code: [u16; 42] = [
-        0xb538, 0xed2d, 0x8b02, 0x4604, 0xee08, 0x1a10, 0xeef0, 0x8a60, 0x4615, 0xeeb8, 0x8a48,
-        0xee28, 0x8a00, 0xeeb0, 0x0a48, 0xf000, 0xf80d, 0xee80, 0x0a28, 0x2d01, 0xd101, 0xee30,
-        0x0a00, 0xed84, 0x0a00, 0x2300, 0x6063, 0xecbd, 0x8b02, 0xbd38, 0xee20, 0x0a00, 0x4770,
-        0xb570, 0x4604, 0x6846, 0x6885, 0xf7ff, 0xffd9, 0x6066, 0x60a5, 0xbd70,
-    ];
+    thumb_object(
+        &[
+            0xb538, 0xed2d, 0x8b02, 0x4604, 0xee08, 0x1a10, 0xeef0, 0x8a60, 0x4615, 0xeeb8, 0x8a48,
+            0xee28, 0x8a00, 0xeeb0, 0x0a48, 0xf000, 0xf80d, 0xee80, 0x0a28, 0x2d01, 0xd101, 0xee30,
+            0x0a00, 0xed84, 0x0a00, 0x2300, 0x6063, 0xecbd, 0x8b02, 0xbd38, 0xee20, 0x0a00, 0x4770,
+            0xb570, 0x4604, 0x6846, 0x6885, 0xf7ff, 0xffd9, 0x6066, 0x60a5, 0xbd70,
+        ],
+        &[
+            ("init", 0x00, 0x3c),
+            ("sinf", 0x3c, 0x06),
+            ("update", 0x42, 0x12),
+        ],
+        true,
+    )
+}
+
+/// A Thumb object of `code` with a Thumb function symbol per `(name, offset,
+/// size)`, and the VFP-arguments build attribute when `hard_float`.
+fn thumb_object(code: &[u16], symbols: &[(&str, u64, u64)], hard_float: bool) -> Vec<u8> {
     let mut object = Object::new(BinaryFormat::Elf, Architecture::Arm, Endianness::Little);
     let text = object.add_section(Vec::new(), b".text".to_vec(), SectionKind::Text);
-    let bytes: Vec<_> = code.into_iter().flat_map(u16::to_le_bytes).collect();
+    let bytes: Vec<_> = code.iter().copied().flat_map(u16::to_le_bytes).collect();
     object.append_section_data(text, &bytes, 4);
-    for (name, value, size) in [
-        ("init", 0x00, 0x3c),
-        ("sinf", 0x3c, 0x06),
-        ("update", 0x42, 0x12),
-    ] {
+    for &(name, value, size) in symbols {
         object.add_symbol(Symbol {
             name: name.as_bytes().to_vec(),
             value: value + 1,
@@ -51,9 +61,11 @@ fn image() -> Vec<u8> {
             flags: SymbolFlags::None,
         });
     }
-    let attributes =
-        object.add_section(Vec::new(), b".ARM.attributes".to_vec(), SectionKind::Other);
-    object.append_section_data(attributes, b"A\x11\0\0\0aeabi\0\x01\x07\0\0\0\x1c\x01", 1);
+    if hard_float {
+        let attributes =
+            object.add_section(Vec::new(), b".ARM.attributes".to_vec(), SectionKind::Other);
+        object.append_section_data(attributes, b"A\x11\0\0\0aeabi\0\x01\x07\0\0\0\x1c\x01", 1);
+    }
     object.write().unwrap()
 }
 
@@ -93,4 +105,60 @@ fn a_forwarder_keeps_the_float_arguments_beside_the_registers_it_hands_on() {
         .nth(1)
         .unwrap_or_else(|| panic!("{text}"));
     assert_eq!(arguments(update, "init"), 5, "{update}");
+}
+
+/// gcc's alignment pad lands the caller's `r3` in the callee's outgoing
+/// stack-argument slot, so the callee's own recovery states `r3` as a
+/// parameter (sqlite's `sqlite3KeyInfoAlloc(db, N, X)` recovers four). The
+/// callee-read rule passes the `X` the callee reads, and `passthrough` must not
+/// then hand the pad the caller's own `r3`: `multiSelectOrderByKeyInfo`
+/// printed `sqlite3KeyInfoAlloc(db,N,1,a3)` and took two parameters it does not
+/// have. GNU as for cortex-m4:
+///
+/// ```text
+/// big:     adds r0, r0, r1; adds r0, r0, r2; adds r0, r0, r3
+///          ldr r1, [sp]; adds r0, r0, r1; bx lr      @ reads a stack argument
+/// alloc3:  push {r3, r4, r5, lr}                     @ gcc's alignment pad
+///          mov r4, r1; mov r5, r2; adds r2, r1, r2; movs r3, #0; bl big
+///          str r4, [r0]; str r5, [r0, #4]; pop {r3, r4, r5, pc}
+/// mk2:     push {r4, lr}; mov r4, r1; ldr r0, [r0]; ldr r1, [r1]
+///          movs r2, #1; add r1, r2; bl alloc3        @ alloc3(*p, *q + 1, 1)
+///          movs r3, #0; str r3, [r4]; pop {r4, pc}
+/// ```
+fn pad_image() -> Vec<u8> {
+    thumb_object(
+        &[
+            0x1840, 0x1880, 0x18c0, 0x9900, 0x1840, 0x4770, 0xb538, 0x460c, 0x4615, 0x188a, 0x2300,
+            0xf7ff, 0xfff3, 0x6004, 0x6045, 0xbd38, 0xb510, 0x460c, 0x6800, 0x6809, 0x2201, 0x4411,
+            0xf7ff, 0xffee, 0x2300, 0x6023, 0xbd10,
+        ],
+        &[
+            ("big", 0x00, 0x0c),
+            ("alloc3", 0x0c, 0x14),
+            ("mk2", 0x20, 0x16),
+        ],
+        false,
+    )
+}
+
+#[test]
+fn a_padded_callee_is_not_handed_the_callers_own_pad_register() {
+    let path = common::scratch_file("calleereadarg-padfwd", "o");
+    std::fs::write(&path, pad_image()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .args(["decompile-all", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mk2 = text
+        .split("// Function: mk2 @")
+        .nth(1)
+        .unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(arguments(mk2, "alloc3"), 3, "{mk2}");
+    assert_eq!(arguments(mk2, "mk2"), 2, "{mk2}");
 }
