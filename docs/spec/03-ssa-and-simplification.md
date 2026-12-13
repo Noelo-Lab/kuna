@@ -443,6 +443,44 @@ the store of those bytes would die. A marker that one partition holds is left
 to that partition's own revisit, as before, so a refinement that cuts no marker
 is unchanged.
 
+**A revisited range keeps its calls' effects (kuna).** A range revisited for
+old addresses alone runs none of the guards (heritage.cc:1157, "we don't add
+guards if we've added them before"); its full-size markers from the earlier
+pass stay as writes. A marker narrower than the range is retired all the
+same: `removeRevisitedMarkers` turns an INDIRECT into a SUBPIECE of the range
+read just after its call and leaves the call's effect to a full-size INDIRECT
+of the earlier pass. Nothing keeps that INDIRECT alive. This is routine after
+AVX code: every VEX instruction writes all of `zmm0`, so the first pass guards
+each call over 64 bytes; a `vmovss %xmm0,sink` after a call reads four of
+them, so `RulePullsubIndirect` narrows the call's creation to those four and
+dead code removes the wide one; and an argument read of the eight-byte
+`XMM0_Qa` that a later pass adds at another call revisits those eight bytes.
+The SUBPIECE then read the value from before a call that killed those bytes
+or returned its result in them: gcc -O2 -mavx2 `sink = i2f_div(n, 5); sink =
+twice(f[1]) + sink;` printed `i2f_div(..,5); sink = v8;` with `v8` the result
+of the call before it; under `calloverlap off` the value carried across every call
+made the `main` of a gcc -O2 program take the `xmm0` it never reads
+(`unsigned long main(unsigned long a0,int a1)`, `kuna-earlyrestart.xml`). A
+PIECE that `guardOutputOverlap` built after the call from its narrow
+creations read the same stale value, since the SUBPIECEs go in front of it.
+Now a live call that has no full-size write of the range keeps its narrower
+INDIRECT creations out of the retired markers
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_revisitcalls.rs
+(keep_call_effects)`), and they are joined into one write of the range after
+the call, as `normalizeWriteSize` (heritage.cc:417) joins a call's narrow
+output. The call creates the bytes no creation covers where its prototype
+kills them, at the far end of its guard run, so the output-trial walk meets
+the kept creations first, and passes the rest through as a SUBPIECE of the
+range read before it, so a byte the call may leave alone keeps the value a
+store gave it. A gap is split byte by byte: after a VEX `float` call the gap
+is bytes 4..64 of `zmm0`, the x86-64 cspec kills `XMM0`, and bytes 4..16 are
+created while 16..64 pass through. A call whose creations a PIECE of the range already joins
+keeps them as they are, and a call that holds a full-size INDIRECT or an
+output of the range retires them as upstream does, as does every INDIRECT
+that is not a creation. No guard runs and no
+trial is registered, so a call keeps the arguments, output trial and width
+the first pass gave it (`kuna-revisitcalls.xml`).
+
 **Accesses that wrap past the top of a space (kuna, #1034).** Address arithmetic
 is modular in the size of the space, so an access can name bytes at both ends
 of it: an 8-byte load from ram `0xfffffffffffffffb` reads five bytes below the
@@ -1075,9 +1113,10 @@ The output side has the mirror exception
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_calloverlap.rs
 (auto_float_output)`): a call whose output is not locked gets the output guard
 when the only model return slot inside the range is the model's first float
-return slot and sits at the range's low end, and nothing in the run states or
-has recovered a returned value for the callee, or the callee is an ELF import.
-gcc -O2 findutils `pred_newer`
+return slot and sits at the range's low end, and the callee is one of three
+kinds: nothing in the run states or has recovered a returned value for it, it
+is an ELF import, or the run states or has recovered it returning a float in
+that slot (`stated_float_output`). gcc -O2 findutils `pred_newer`
 moves the `double` result of an unprototyped `difftime` with `movapd
 %xmm0,%xmm1`, a 16-byte read, and before this rule printed the sum of a
 variable nothing assigns after a bare `difftime();`. The guard proposes the
@@ -1086,46 +1125,77 @@ the call reaches it, and dead-code elimination removes it everywhere else, so a
 call whose `xmm0` the caller overwrites first gains no result. A range holding
 several return slots, a later float slot (x86-64 `XMM1_Qa`, the second half of
 a two-double return) and general slots keep the legacy behavior. So does a
-callee `decompile-all` recovered returning a value (its callee-first ledger,
-chapter 04 `voidret`): a caller that keeps such a callee's float as integer
-bits (`movq %xmm0,%rbx`) has the output trial dropped there, and the guard
-having marked the range unaffected, the pre-call `xmm0` would then pass
-through the call. A callee recovered `void` still takes the guard; the read it
-files is the evidence `voidret` redoes the callee with. Its callers are then
-decompiled again against the recovered return, which they state, so the guard
-does not run there a second time. An ELF import is the exception: in the
-default callee-first `decompile-all` its PLT entry gains the `double` return
-(`double difftime(void)`) from its callers' reads, but the entry is one jump
-through the GOT, so that prototype says nothing about the import's result, and
-a caller that moves `xmm0` whole would keep the read unassigned. Its calls take
-the guard whatever the ledger holds (`Architecture::loader_call_imports`), as
-in a single-function decompile, which connects the result. A read only this
-case connects (`import_float_output`) is noted on the caller
-(`Funcdata::kuna_note_import_float_read`), and `voidret` never files it as a
-reader that refuses the stub's float (chapter 04): SQLite's
-`ieee754func_to_blob` keeps the double's bits as an integer (`movq
-%xmm0,%rax; bswap %rax`), and its refusal would withdraw the stub's `double`
-and leave every caller of `sqlite3_value_double` reading a `void` function.
-Such a caller prints the bits through a union, `((union { double from;
-unsigned long long to; }){ .from = sqlite3_value_double(*a2) }).to`, as a
-caller that reads the slot alone does. A
-`decompile-all` with `protoorder off` and a call through a PE import's IAT slot
-or a function pointer have no ledger entry for the callee, and connect the
-result. A tail call to a callee the run recovered or states returning a
-float narrower than the slot, at the slot's base, takes the guard at that
-width (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_calloverlap.rs
+callee the run states or has recovered returning anything else: the slot then
+holds what the caller left there, not the callee's value. gcc's `-fipa-ra`
+keeps a `double` argument in `xmm0` across a call to `int setg(int x)`, which
+never touches it, and `double keep_global(double x, int *p) { int k =
+setg(*p); *p = k; return x * x; }` printed `return v3 * v3;` with `v3` the slot
+after the call once every stated callee took the guard. A `_Float128` callee
+returns sixteen bytes in `xmm0`, so a caller that hands its own argument on
+(`__float128 wrap(__float128 x) { __float128 r = fin(x); ... }`) printed
+`wrap(void)` and `fin()`, and libopenal's `sub_302a0` gained an `xmm0`
+parameter that it stored where `sub_58140`'s sixteen-byte result belongs. A callee recovered `void` takes
+the guard; the read it files is the evidence `voidret` redoes the callee with.
+Its callers are then decompiled again against the recovered return, which they
+state. A `floatbits` helper whose float is only the bits of its float-register
+input (chapter 05) does not take it as a float callee: its readers keep those
+bits as integers (`fbits(fb_negf(a))`), and the read the guard connected would
+make `voidret` withdraw the float the helper's own body proves, printing `int
+fb_negf(int a0)` for a function the convention calls with a float. Nor does a
+callee whose decoded body proves it never writes the slot (chapter 04
+`calleepreserves`, the same evidence that keeps a killed register): the
+caller's own value is still there after the call. `keep_void`, whose callee
+returns nothing and leaves `xmm0` alone, no longer prints `v1 =
+(double)flip(a0);`. A callee stated or recovered returning a float there was
+left out for fear that a caller dropping the output trial would carry the
+pre-call `xmm0` across the call; the carry was the revisit gap above, now
+closed for every call, and leaving such callees out only left their callers
+reading a variable nothing assigns: SLib `ScrollBar::vfunc_54` printed
+`sub_14006d0b0(a1); v14 = v15;` with `v15` never assigned once
+`sub_14006d0b0` stated its `float` return, and a caller whose AVX code
+heritages all of `zmm0` lost every stated float result the same way. They now
+read the result (`v14 = sub_14006d0b0(a1);`).
+A read the guard connects for such a callee, or for an ELF import whose PLT
+stub `decompile-all` already recovered or states a return for
+(`import_float_output`), is noted on the caller
+(`Funcdata::kuna_note_known_float_read`), and `voidret` never files it as a
+reader that refuses the callee's float (chapter 04). The callee returned that
+float before the read connected: lua 5.3's `str_pack` stores
+`luaL_checknumber`'s `double` into a union and copies its bytes out, and its
+refusal withdrew the `double` and printed `(double)luaL_checknumber(L,1)` in
+every caller. An import's stub is one jump through the GOT, so its prototype
+says nothing about the import's result: SQLite's `ieee754func_to_blob` keeps
+the double's bits as an integer (`movq %xmm0,%rax; bswap %rax`), and its
+refusal would withdraw the stub's `double` and leave every caller of
+`sqlite3_value_double` reading a `void` function. Such a caller prints the bits
+through a union, `((union { double from; unsigned long long to; }){ .from =
+sqlite3_value_double(*a2) }).to`, as a caller that reads the slot alone does.
+A call to a callee the run recovered or states returning a float narrower
+than the slot, at the slot's base, takes the guard at that width
+(`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_calloverlap.rs
 (float_lane_output)`): an x86-64 `float` is the low lane of `XMM0_Qa`
 (chapter 04 *A float returned in the low lane of `xmm0`*), so the call's
-result is those four bytes and the twelve above them are undefined, and a
-caller that clears or moves `xmm0` whole elsewhere returns the float its tail
-call returns: libm's `exp10f` prints `return sub_70b30(0);` for its tail call
-to the `__math_oflowf` helper, not `sub_70b30(0); return v3;` with `v3` never
-assigned. A call with code after it keeps the legacy behavior. There a later
-heritage pass over the 8-byte slot alone (a read the analysis adds, such as
-another call's argument) revisits the 4-byte result as an older marker and,
-the slot's guards counted as placed, rewrites it into the slot's value from
-before the call, so the caller would print its own argument as the callee's
-result.
+result is those four bytes and the twelve above them are undefined. A tail
+call always takes it, and a caller that clears or moves `xmm0` whole
+elsewhere returns the float its tail call returns: libm's `exp10f` prints
+`return sub_70b30(0);` for its tail call to the `__math_oflowf` helper, not
+`sub_70b30(0); return v3;` with `v3` never assigned. A call with code after it
+takes it wherever the rule above gives the call the slot. There a caller that
+keeps `xmm0` whole after the call (a 16-byte spill, a `movq` of the low half)
+read eight bytes the callee never wrote, and that read was evidence for an
+8-byte return: glibc's `logf` and `cosf` ifunc trampolines (`jmp *slot`) were
+recovered returning `double` or nothing, and their callers converted the
+`double` to `float` (`v25 = (float)ifunc_4d250();`). A later heritage pass
+over the 8-byte slot alone (a later call's argument read of `XMM0_Qa`)
+revisits the 4-byte result as an older marker, and the call keeps it (the
+revisit rule above): the result is not rewritten into the slot's value from
+before the call, it stays the four bytes, and the four above it are a value of
+their own. Where the reading argument is the 8-byte slot a call's recovery
+filled by position below a later float argument, it shows the undefined bytes
+above the result (`cc(SUB168(*(unsigned __int128 *)v8,0),v1 + dat_200c)`, the
+bytes from `v18`, never assigned); the argument is not the one the binary
+passes, which reloads `x` into `xmm0` with a `movss` that dead code removed
+before the argument read was added.
 `off` disables the partial-range guards; `in` and `full` retain their broader
 opt-in behavior.
 
@@ -4926,6 +4996,32 @@ the Windows loader writes there. The action also folds to zero any varnode whose
 consumed bits and nonzero mask are
 disjoint (skipping constants and COPYs of nonzero constants, which would
 recurse).
+A float sign or magnitude mask folds whatever the `readonlypropagate` switch
+says (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_signmask.rs`). x86
+has no instruction that negates a float, takes its magnitude or copies its
+sign: compilers apply `xorps`, `andps`, `andnps` or `orps` (and their `pd`
+forms) to a 16-byte constant in `.rodata` that holds the sign bit or the other
+bits in every lane (clang) or in the low lane only (gcc). The constant stayed a
+global read (`*a0 ^ dat_400060`), so no rule saw a sign flip, and the lanes
+above the low one carried the mask into the value a function returns
+(chapter 04). A read-only read folds when its bytes, or those of the aligned
+16-byte block that holds it, are such masks -- every 4-byte lane the sign bit,
+the magnitude bits, zero or all ones, at least one of them a sign or magnitude
+lane, so a `double`'s masks qualify -- and every value read from it reaches,
+through copies, slices, joins, merges and spills, only logical operations
+(`kuna_signmask.rs (folds)`). The SLEIGH `m128` operand of a logical
+instruction reads the 16 bytes whole into a temporary and the lane operations
+read slices of it, which no constant holds and which heritage has not yet
+linked to the temporary, so before heritage the slices are found by storage
+among the instruction's own ops and each is replaced by its constant
+(`kuna_signmask.rs (fold_slices)`); a whole-register `orps` reads the 16 bytes
+directly, and its slices fold once rules have pushed a SUBPIECE through it. The
+fold runs on an unheritaged read only: once ram is heritaged the read is a
+function input that a RETURN's COPY also reads to keep the global live, and a
+constant there would print as a store of the mask to its own address. A float
+constant a sign is copied onto (`orps` of `1.0f` for `copysignf(1.0f, x)`) is
+not a mask and keeps its global, and so does a read of a range marked volatile
+(`--assert 'volatile ADDR+SIZE'`, an SVD register): it is read every time.
 With `stackalias on`, or when the function publishes a frame address to memory,
 physical frame writes held by the P6 policy retain that hold across this pass (chapter [06](06-variables-and-merge.md)). Clearing a
 hold that dead-code elimination immediately reinstates would prevent the main

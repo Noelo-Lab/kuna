@@ -348,6 +348,11 @@ kuna_options! { self, p1;
         self.rodata_string = form.rodata_string();
         Ok(msg)
     },
+    "heaprodatastring" => {
+        let (form, msg) = crate::kuna_heaprodatastring::parse_heap_rodata_string_form(p1)?;
+        self.heap_rodata_string = form.heap_rodata_string();
+        Ok(msg)
+    },
     "switchmodbound" => on_off!(switch_modulo_bound, "Switch modulo/and-mask index bound"),
     "switchextent" => on_off!(switch_extent, "Unchecked jump table ends at the function's next table"),
     "constselectjump" => {

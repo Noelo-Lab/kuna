@@ -1,0 +1,93 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    heaprodatastring must not fold a byte a call may have changed, and must not
+    let a read made before the copy print after it.
+
+    Source (gcc 11 -O2 -fno-pic -fcf-protection=none -fno-stack-protector,
+    .text at 0x100000, .rodata at 0x101000, ext and g2 outside the image):
+
+        extern void ext(char *);
+        extern int g2(char *, int);
+        void x01(char *d)                                        // @0x100000
+        { char x[8] = "bcdefgh"; ext(x);
+          __builtin_memcpy(d, "A_rodata_prefix_", 16); __builtin_memcpy(d + 16, x, 8); }
+        void x16(char *d)                                        // @0x100040
+        { char x[16] = {'a','b','c','d','e','f','g','h','i','j','k','l','m','n','o','p'};
+          ext(x); __builtin_memcpy(d, x, 16); __builtin_memcpy(d + 16, "qrstuvw", 8); }
+        int y01(char *d, int *q)                                 // @0x100080
+        { int v = *q; __builtin_memcpy(d, "abcdefghijklmnop", 17); return g2(d, v); }
+        int y03(char *d)                                         // @0x1000a0
+        { int v = *(int *)d; __builtin_memcpy(d, "abcdefghijklmnop", 17); return g2(d, v); }
+        void ok(char *d)                                         // @0x1000c0
+        { __builtin_memcpy(d, "com.example.vendor.HeapApplication", 35); }
+
+    x01 and x16 pass the local's address to ext, so the bytes copied from it
+    are whatever ext left there. The rule used to read through the call's
+    INDIRECT to the value before the call and printed "A_rodata_prefix_bcdefgh"
+    and "abcdefghijklmnopqrstuvw"; neither copy is a known literal (asserts 1
+    to 3). y01 and y03 read memory the copy may overwrite (y03 reads its first
+    four bytes) before the copy. The STOREs kept that read ahead of them; the
+    builtin that replaces them must too, or the read prints inside the g2 call
+    after the copy (asserts 4 to 6). ok still folds (assert 7).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+48b86263646566676800534889fb4883
+ec10488d7c24084889442408e8df1f00
+00660f6f05d70f0000488b4424080f11
+03488943104883c4105bc30f1f440000
+534889fb4883ec10660f6f05c00f0000
+4889e70f290424e8a41f0000660f6f0c
+2448b87172737475767700488943100f
+110b4883c4105bc30f1f840000000000
+8b36660f6f05860f0000c64710000f11
+07e96a2f0000662e0f1f840000000000
+660f6f05680f00008b37c64710000f11
+07e94a2f0000662e0f1f840000000000
+660f6f05580f0000b86f6e0000c64722
+00668947200f1107660f6f05500f0000
+0f114710c3
+</bytechunk>
+<bytechunk space="ram" offset="0x101000" readonly="true">
+415f726f646174615f7072656669785f
+6162636465666768696a6b6c6d6e6f70
+636f6d2e6578616d706c652e76656e64
+6f722e486561704170706c6963617469
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="x01"/>
+<symbol space="ram" offset="0x100040" name="x16"/>
+<symbol space="ram" offset="0x100080" name="y01"/>
+<symbol space="ram" offset="0x1000a0" name="y03"/>
+<symbol space="ram" offset="0x1000c0" name="ok"/>
+<symbol space="ram" offset="0x102000" name="ext"/>
+<symbol space="ram" offset="0x103000" name="g2"/>
+</binaryimage>
+<script>
+  <com>parse line extern void ext(char *x);</com>
+  <com>parse line extern int g2(char *d,int v);</com>
+  <com>lo fu x01</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu x16</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu y01</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu y03</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu ok</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="heaprodatastring escape #1: a byte from a local whose address went to a call is not folded" min="0" max="0">A_rodata_prefix_b</stringmatch>
+<stringmatch name="heaprodatastring escape #2: a read-only initializer a call may have overwritten is not folded" min="0" max="0">abcdefghijklmnopq</stringmatch>
+<stringmatch name="heaprodatastring escape #3: the escaped locals are still copied after the calls" min="2" max="2">= v1;</stringmatch>
+<stringmatch name="heaprodatastring escape #4: the copies without escapes still fold" min="2" max="2">builtin_strncpy\([^;]*"abcdefghijklmnop",0x11\)</stringmatch>
+<stringmatch name="heaprodatastring escape #5: no read is printed inside the call after the copy" min="0" max="0">g2\([^;]*,\*</stringmatch>
+<stringmatch name="heaprodatastring escape #6: both reads are made just ahead of the copy" min="2" max="2">v = \*[^;]*;
+builtin_strncpy\(</stringmatch>
+<stringmatch name="heaprodatastring escape #7: a plain copy still folds" min="1" max="1">builtin_strncpy\([^;]*"com\.example\.vendor\.HeapApplication",0x23\)</stringmatch>
+</decompilertest>

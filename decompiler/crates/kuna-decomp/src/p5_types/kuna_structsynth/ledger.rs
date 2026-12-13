@@ -258,7 +258,7 @@ pub(crate) struct Layout {
 
 impl Layout {
     /// Does this layout contain every claim `other` makes, field for field?
-    pub(super) fn subsumes(&self, other: &Layout) -> bool {
+    pub(crate) fn subsumes(&self, other: &Layout) -> bool {
         if self.size < other.size {
             return false;
         }
@@ -468,7 +468,7 @@ impl Member {
 }
 
 /// Every member of a completed structure, filler included.
-pub(super) fn members_of(ct: &Datatype) -> Vec<Member> {
+pub(crate) fn members_of(ct: &Datatype) -> Vec<Member> {
     (0..ct.num_depend())
         .filter_map(|i| ct.get_field(i))
         .map(|f| {

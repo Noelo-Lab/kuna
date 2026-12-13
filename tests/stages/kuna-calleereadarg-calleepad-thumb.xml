@@ -1,0 +1,66 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7:default">
+<!--
+    gcc's alignment pad in a callee's entry is no variadic register save, so
+    a call keeps the argument the callee reads.
+
+    Reduced from NuttX unsetenv (Cortex-M, gcc -O2, DWARF ignored):
+    idx = env_findvar(group, name); if (idx >= 0) env_removevar(group, idx);
+    is subs r1, r0, #0; blt; bl env_removevar, and printed
+    env_removevar(v1); without the index.  env_removevar opens with
+    push {r3, r4, r5, lr} and reads r1 as an index straight away.
+
+    onlyOpUse refuses idx, whose subs also sets the flags blt tests, and the
+    callee-read rule (kuna_calleereadarg.rs) declined to add it back because
+    the callee stores r3, its last argument register, which it reads as a
+    possible variadic register-save area.  A save stores the argument
+    registers on their own, r3 highest; gcc pushes r3 beneath a higher
+    register only to keep the stack 8-byte aligned, the pad the rule already
+    accepts in the CALLING function's entry (gh1922-pushpad-caller-readarg-thumb.xml).
+    An LLVM -Oz pad pushes dead registers downward from the first saved one,
+    r2 with r3, and still declines.
+
+    Hand-written Thumb-2 in gcc's shapes, assembled with GNU as for
+    cortex-m4 and linked at 0x10000:
+
+      removevar  push {r3, r4, r5, lr}; ldr.w r0, [r3, r1, lsl #2]: reads r1.
+      unset      idx = find(env, ...); subs r1, r0, #0; blt; bl removevar.
+      keep1      control: the same pad, r1 never read; one argument.
+      vfind      control: int vfind(env, idx, ...) saves r2 and r3 with
+                 push {r2, r3} for va_arg, a save with r3 highest; it still
+                 declines, so the call keeps one argument.
+-->
+<bytechunk space="ram" offset="0x10000">
+38b5c368044653f821000d4600f004f82369013b236138bd0068704740587047
+10b50446fff7faff011e02db2046fff7e7ff10bd38b5c36804461868fff7ecff
+206138bd10b50446fff7e8ff011e02db2046fff7efff10bd0cb410b5c36853f8
+2100029c2044bde8104002b0704710b50446fff7d3ff011e02db2046fff7ecff
+10bd
+</bytechunk>
+<symbol space="ram" offset="0x10000" name="removevar"/>
+<symbol space="ram" offset="0x10018" name="release"/>
+<symbol space="ram" offset="0x1001c" name="find"/>
+<symbol space="ram" offset="0x10020" name="unset"/>
+<symbol space="ram" offset="0x10034" name="keep1"/>
+<symbol space="ram" offset="0x10044" name="unset1"/>
+<symbol space="ram" offset="0x10058" name="vfind"/>
+<symbol space="ram" offset="0x1006e" name="unsetv"/>
+</binaryimage>
+<script>
+  <com>set context TMode 1 [ram,0x10000] [ram,0x10081]</com>
+  <com>lo fu unset</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu unset1</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu unsetv</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="calleereadarg callee pad #1: unset passes the index removevar reads after its push {r3, r4, r5, lr}" min="1" max="1">removevar\(a0,v\d+\);</stringmatch>
+<stringmatch name="calleereadarg callee pad #2: the index is never dropped" min="0" max="0">removevar\(a0\);</stringmatch>
+<stringmatch name="calleereadarg callee pad #3: a callee that pads but never reads r1 gets one argument" min="1" max="1">keep1\(a0\);</stringmatch>
+<stringmatch name="calleereadarg callee pad #4: a callee that saves r2 and r3 for va_arg still declines" min="1" max="1">vfind\(a0\);</stringmatch>
+</decompilertest>
