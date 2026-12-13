@@ -1865,8 +1865,9 @@ fn raw_image_discovers_called_functions_beyond_its_seeds() {
     assert!(ok, "raw decompile-all failed: {stderr}");
     assert!(stdout.contains("\"count\": 3"), "{stdout}");
     assert!(stdout.contains("return 7;"), "the sweep-only body must decompile:\n{stdout}");
-    // A raw image has no call graph, so the default `protoorder` stays out of the
-    // way silently; naming the option is what makes it say it had nothing to order.
+    // A raw image's call graph is walked over the bytes it loaded, so the
+    // default `protoorder` orders it silently, and naming the option finds the
+    // same graph rather than saying it has none.
     assert!(!stderr.contains("protoorder"), "the default spoke on a raw image:\n{stderr}");
     let (named, stderr, ok) = run_kuna(&[
         "decompile-all", &binary, "--json", "--raw-image", "--target", target,
@@ -1874,7 +1875,7 @@ fn raw_image_discovers_called_functions_beyond_its_seeds() {
         "--sleighpath", &sp,
     ]);
     assert!(ok, "raw decompile-all --option protoorder types failed: {stderr}");
-    assert!(stderr.contains("--option protoorder: no call graph"), "{stderr}");
+    assert!(!stderr.contains("no call graph"), "{stderr}");
     assert_eq!(named, stdout, "naming protoorder moved a raw image's output");
 
     // `--addr` still narrows a raw run to the addresses named.
@@ -1886,6 +1887,38 @@ fn raw_image_discovers_called_functions_beyond_its_seeds() {
     assert!(stdout.contains("\"count\": 1"), "{stdout}");
     assert!(stdout.contains("return 7;"), "{stdout}");
 
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A raw image states no float convention, so `armfloatargs` passes no stated
+/// callee's `s0`. Under the callee-first order the callee's body still answers
+/// for it, as for a callee that stated nothing: the caller compares the float
+/// its helper filled and hands it to a `sqrtf`-shaped wrapper that reads `s0`
+/// on entry (crazyflie `kalmanCorePredict` calling `sqrtf`).
+#[test]
+fn raw_hard_float_image_passes_a_stated_callee_its_float_argument() {
+    const CODE: &str = concat!(
+        "10b582b0144601aa00f01af89ded010ab5eec00af1ee10fa05db00f019f884ed000a",
+        "02b010bd9fed010af8e70000000000bf00bf00bf00bf00bf00bf00bf00bf00231360",
+        "704700bf00bf00bf00bf00bf08b52ded028bb0ee408a00f009f830ee080abdec028b",
+        "08bd00bf00bf00bf00bfb1eec00a704700bf00bf00bf00bf00bf",
+    );
+    let bytes: Vec<u8> = (0..CODE.len()).step_by(2).map(|i| u8::from_str_radix(&CODE[i..i + 2], 16).unwrap()).collect();
+    let path = common::scratch_file("raw-vfp-arg", "bin");
+    std::fs::write(&path, bytes).unwrap();
+    let binary = path.to_string_lossy().into_owned();
+    let sp = specs();
+    let spec = PathBuf::from(&sp).join("Ghidra/Processors/ARM/data/languages/ARM7_le.sla");
+    assert!(spec.exists(), "required processor spec missing; build specs before running integration tests");
+    for order in ["cycles", "off"] {
+        let (stdout, stderr, ok) = run_kuna(&[
+            "decompile-all", &binary, "--raw-image", "--target", "ARM:LE:32:Cortex", "--isa", "thumb",
+            "--base", "0x10000", "--entry", "0x10000", "--option", "protoorder", order, "--sleighpath", &sp,
+        ]);
+        assert!(ok, "raw decompile-all failed: {stderr}");
+        assert!(stdout.contains("float sub_10050(float a0)"), "{order}: {stdout}");
+        assert!(stdout.contains("sub_10050(v1)") && !stdout.contains("sub_10050()"), "{order}: {stdout}");
+    }
     std::fs::remove_file(path).unwrap();
 }
 
