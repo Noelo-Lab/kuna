@@ -96,12 +96,9 @@ impl CallGraph {
         entries.sort_unstable();
         entries.dedup_by_key(|(addr, _)| *addr);
         let seeds: Vec<u64> = entries.iter().map(|(addr, _)| *addr).collect();
-        let walk = if measured {
-            kuna_analysis::listing::xrefs::build_measured_in
-        } else {
-            kuna_analysis::listing::xrefs::build_in
-        };
-        let index = walk(view, prog.arch(), prog.arch().translate(), &seeds);
+        let index = kuna_analysis::listing::xrefs::build_call_order_in(
+            view, prog.arch(), prog.arch().translate(), &seeds, measured,
+        );
         // PE names both the IAT slot and its veneer in the canonical inventory;
         // ELF traditionally names only the PLT veneer. Keep the graph vocabulary
         // symmetric by admitting every decoded forwarding slot as a zero-extent

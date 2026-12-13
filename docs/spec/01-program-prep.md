@@ -10696,13 +10696,23 @@ covered, so x86-64's seed set is exactly the caller's inventory). The speculativ
 gap-walk (`aif`) is run over the instruction partition the query's own walk leaves
 behind (`gap_entries` → `Listing::from_partition`), and every function it accepts is
 walked like any other seed, so the references inside it join the index. An accept
-strictly inside a sized function symbol is dropped first, as over the Listing
-(`entry/mod.rs (drop_inside_sized_bodies)`). The walk leaves the cases of a switch
-whose table it cannot read undecoded, and a case can open with a prologue shape.
-Walked as a seed, that case would be a function of its own, the owner's flow would
-stop at it, and every reference past it would belong to the case. Without the drop,
-`--from zxc_vm_process` on busybox 1.38 built for ARMv7 by GCC 14 answers 16 of the
-function's 145 references, cut by an accept 2,984 bytes into its 6,744. That recall
+strictly inside a sized function symbol is not a function, as over the Listing
+(`entry/mod.rs (sized_owners)`). The walk leaves the cases of a switch whose table
+it cannot read undecoded, and a case can open with a prologue shape. Walked as a
+seed, that case would be a function of its own, the owner's flow would stop at it,
+and every reference past it would belong to the case: `--from zxc_vm_process` on
+busybox 1.38 built for ARMv7 by GCC 14 would answer 16 of the function's 145
+references, cut by an accept 2,984 bytes into its 6,744. Dropped, the case would not
+be decoded at all. So the walk decodes it as the innermost such symbol's own code
+(`listing/xrefs.rs (Interior)`), with no function root and nothing at or past the
+symbol's end, in the mode of the symbol's last ARM mapping symbol at or below the
+start, else the symbol's own. A start under `$d` is data and is not walked. Its
+instructions belong to the symbol unless an entry's reachable body claims them. On
+busybox 1.36.1 built the same way at `-Os`, this keeps 1,577 references (103 of them
+to strings) that dropping the case lost, each at an instruction objdump lists. The
+call graph a whole-program driver decompiles callees first by still drops the start
+(`listing/xrefs.rs (build_call_order_in)`): its edges into the case would reorder 15
+of that busybox's 3,468 functions, with mixed results. That recall
 is not optional decoration: a function whose only inbound edge is an indirect call
 through a data table has no CALL edge for any descent to follow, and without the
 gap-walk a `--to` query loses every call site that lives inside one — measured on a
