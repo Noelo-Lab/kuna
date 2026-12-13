@@ -2491,7 +2491,8 @@ mod tests {
         // and kuna-revisitcalls / a revisit keeps a call's narrower creations, joined after the call
         // and kuna-voidtailloop / a loop exit to a void function's end prints as break (voidtailreturn break)
         // and kuna-looptest-init / a rotated loop's skip-path value prints as an initial assignment
-        assert_eq!(count, 1122, "corpus file count drifted");
+        // and kuna-loadchain / a byte read from memory in a loop test keeps its zero comparison (truthycond loadchain)
+        assert_eq!(count, 1123, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
