@@ -2478,7 +2478,8 @@ mod tests {
         // and kuna-errtail / a cross-jumped error tail splits back into one per guard (option errtail)
         // and kuna-armtail / a nested block's last constant guard wraps the statements after it (option armtail)
         // and gh1883-laneglue-x64 / a float cvtdq2ps leaves in xmm0's low lane is the return
-        assert_eq!(count, 1109, "corpus file count drifted");
+        // and kuna-thumb-function-names / a re-homed Thumb function symbol keeps its demangled name
+        assert_eq!(count, 1110, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

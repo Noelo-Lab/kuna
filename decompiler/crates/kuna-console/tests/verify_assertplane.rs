@@ -977,6 +977,36 @@ fn callable_types_keep_distinct_explicit_input_and_output_storage() {
     assert!(proto.is_output_locked());
 }
 
+/// Two functions of one signature share a code type, which keeps the first
+/// one's parameter names; the host-declared prototype parked for the second
+/// (a Ghidra import, whose slot calls take their prototype from this type)
+/// gets a code type of its own instead.
+#[test]
+fn a_parked_code_type_keeps_its_own_parameter_names() {
+    use kuna_console::grammar::{parse_protopieces, DataOrg};
+    use std::rc::Rc;
+
+    let prog = load();
+    let arch = prog.arch();
+    let (addr_size, word_size) = arch.data_org();
+    let parse = |declaration| {
+        parse_protopieces(declaration, arch.types(), DataOrg { addr_size, word_size }).unwrap()
+    };
+    let model = arch.get_model("MSABI").cloned().unwrap();
+    let name = |code: &kuna_decomp::dtype::Datatype| {
+        code.get_code_prototype().unwrap().get_param(0).unwrap().get_name().to_string()
+    };
+    let set = parse("void SetLastError(uint4 dwErrCode);");
+    let sleep = parse("void Sleep(uint4 dwMilliseconds);");
+    let first = arch.types_impl().get_type_code_proto_own(&set, Some(Rc::clone(&model))).unwrap();
+    let second = arch.types_impl().get_type_code_proto_own(&sleep, Some(Rc::clone(&model))).unwrap();
+    assert_eq!(name(&first), "dwErrCode");
+    assert_eq!(name(&second), "dwMilliseconds");
+    let shared = arch.types_impl().get_type_code_proto_model(&sleep, Rc::clone(&model)).unwrap();
+    assert!(Rc::ptr_eq(&first, &shared), "the first keeps the shared code type");
+    assert_eq!(first.compare(&second, 10).unwrap(), 0, "the two differ only in names");
+}
+
 fn check_callable_return_lock(declaration: &str, unknown_first: bool) {
     use kuna_console::grammar::{parse_protopieces, DataOrg};
     use std::rc::Rc;
