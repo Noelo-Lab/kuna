@@ -28,7 +28,9 @@
 //!   [`note_unproven`] warns at a call that the callee's statement, with
 //!   `passthrough` on, does not account for, so the C names the export and says
 //!   its arguments are unknown. It never prints the export's body or an
-//!   argument list nobody recovered.
+//!   argument list nobody recovered. A stub planned before its export (a
+//!   `.plt.sec` ahead of `.text`) waits for the export to be filed and is
+//!   decompiled again, as a caller that copied a callee in is.
 //!
 //! The reference walk behind decompile-all's callee-first plan does not see
 //! these jumps (a MIPS `$gp` slot is not a constant it reads), so the callee is
@@ -148,6 +150,9 @@ pub fn followed(arch: &Architecture, data: &Funcdata, dest: &Address) {
     }
 }
 
+/// What [`note_unproven`] says at a bound stub's tail call nothing accounts for.
+const UNPROVEN: &str = "gottailcall: arguments of this tail call are unknown";
+
 /// The export the image binds the function `data` to, when it is a PLT stub.
 fn bound_target(arch: &Architecture, data: &Funcdata) -> Option<uintb> {
     crate::p4_calls::kuna_pltlocal::target_of(&arch.plt_local, data.get_address().get_offset())
@@ -161,9 +166,12 @@ fn bound_target(arch: &Architecture, data: &Funcdata) -> Option<uintb> {
 /// (a stack argument is never forwarded) and no return the stub does not hand
 /// back. Otherwise the C keeps
 /// the call to the export, says its arguments are unknown, and shows no
-/// argument list it did not recover.
-pub(crate) fn note_unproven(arch: &Architecture, data: &mut Funcdata) {
+/// argument list it did not recover. A redo of the stub drops the warning an
+/// earlier decompile of it published and raises it again only where it holds.
+pub(crate) fn note_unproven(arch: &mut Architecture, data: &mut Funcdata) {
     let Some(dest) = bound_target(arch, data) else { return };
+    let entry = data.get_address().clone();
+    arch.commentdb.retain_comments(|c| c.func_addr != entry || !c.text.ends_with(UNPROVEN));
     let own_returns =
         data.get_func_proto().get_output_type().is_some_and(|t| t.get_metatype() != type_metatype::TYPE_VOID);
     let sites: Vec<Address> = (0..data.num_calls())
@@ -193,7 +201,7 @@ pub(crate) fn note_unproven(arch: &Architecture, data: &mut Funcdata) {
         })
         .collect();
     for site in sites {
-        data.warning("gottailcall: arguments of this tail call are unknown", &site);
+        data.warning(UNPROVEN, &site);
     }
 }
 
@@ -250,8 +258,10 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
         f.retain(|(c, _)| *c != own);
         mine
     };
-    for k in followed {
-        if !arch.kuna_gottailcall.callable.contains_key(&k) {
+    // A bound stub decompiled before its export is filed took the tail call
+    // with nothing stated; it waits like a caller that copied a callee in.
+    for k in followed.into_iter().chain(bound) {
+        if k != own && !arch.kuna_gottailcall.callable.contains_key(&k) {
             arch.kuna_gottailcall.waiting.entry(k).or_default().insert(own);
         }
     }

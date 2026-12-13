@@ -5617,7 +5617,8 @@ definition in address order, and `_x<n>` appended for the first free `n` when a
 global symbol, a type or an enumerator already holds that spelling. A definition printed under another name (an alias) is no clash,
 and its stub keeps the name its callers print. Calls through the
 stub keep the definition's name, so the unit defines the export once. Output
-with no project header (`decompile-all`, a server's single function) gives such a
+with no project header (`decompile-all`, a server's single function, and
+`kuna decompile`'s `print C` in `ifacedecomp.rs`) gives such a
 stub the same `<name>_plt` name (`kuna_projectfunctionnames.rs (stub_display)`),
 so its tail call to the definition does not read as a call to itself; the
 `// Function:` header and the function inventory keep the loader's name. Other

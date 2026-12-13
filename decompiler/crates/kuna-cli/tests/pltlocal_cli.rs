@@ -87,6 +87,28 @@ fn an_aarch64_plt_stub_bound_at_load_is_a_tail_call_to_its_export() {
     assert_stub_is_a_tail_call("pltstub_bindnow_aarch64.so", "0x10490", "0x1041c");
 }
 
+/// GNU ld puts `.plt.sec` ahead of `.text`, so the callee-first run reaches the stub first. It is
+/// decompiled again once the export is filed, and its tail call then needs no warning.
+#[test]
+fn a_bound_stub_planned_before_its_export_is_decompiled_again_with_its_statement() {
+    let out = decompile_all("pltstub_bfd_x86_64.so", &[]);
+    assert!(function(&out, "export_it", "0x660").contains("\"exported %d\\n\""), "{out}");
+    let stub = function(&out, "export_it", "0x580");
+    assert!(stub.contains("\n  return export_it(a0); // tail-call\n"), "{stub}");
+    assert_eq!(declared_name(stub), "export_it_plt", "{stub}");
+}
+
+/// `kuna decompile` prints one function through `decomp_dbg`, and the stub takes its own name
+/// there too.
+#[test]
+fn a_bound_stub_decompiled_alone_is_named_apart_from_its_export() {
+    let lib = common::fixture("pltstub_bindnow_x86_64.so");
+    let (stub, err, code) = common::run_kuna(&["decompile", &lib, "0x1430"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(declared_name(&stub), "export_it_plt", "{stub}");
+    assert!(stub.contains("\n  return export_it(a0); // tail-call") && !stub.contains("printf"), "{stub}");
+}
+
 #[test]
 fn a_caller_that_tail_calls_a_bound_stub_keeps_its_tail_call() {
     let out = decompile_all("pltstub_ibt_x86_64.so", &[]);

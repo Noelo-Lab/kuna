@@ -1403,8 +1403,11 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   call to the destination, `export_it(a0); // tail-call`, as it already was
   where the destination stated a prototype. The binding is evidence of the
   destination and nothing more: the call is not filed as one that loses
-  nothing. `record` runs the argument and return check on it, and
-  `kuna_gottailcall.rs (note_unproven)` warns,
+  nothing. `record` runs the argument and return check on it. A stub that a
+  callee-first run plans before its destination (GNU ld puts `.plt.sec`
+  ahead of `.text`) waits for the destination as a caller that copied it in
+  does, and is decompiled again once the destination is filed, so the redo
+  has the destination's statement. `kuna_gottailcall.rs (note_unproven)` warns,
   `gottailcall: arguments of this tail call are unknown`, at a call that
   nothing accounts for. A destination with a declared prototype (an
   `--assert prototype`, a library signature, DWARF or a demangled name) is
