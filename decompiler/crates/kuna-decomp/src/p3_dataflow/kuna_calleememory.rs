@@ -727,6 +727,9 @@ pub fn seed(arch: &mut crate::architecture::Architecture, fd: &mut Funcdata) {
             continue;
         };
         let key = (space.get_index(), entry.get_offset());
+        if !arch.kuna_callee_memory_cache.contains_key(&key) && arch.kuna_is_import_slot(&entry) {
+            arch.kuna_callee_memory_cache.insert(key, Rc::new(Default::default()));
+        }
         if !arch.kuna_callee_memory_cache.contains_key(&key) {
             let translator = arch.translate();
             let summary = walk(
