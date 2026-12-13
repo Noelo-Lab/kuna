@@ -86,6 +86,32 @@ fn custom_recovers_callee_saved_register_argument_two_sided() {
     assert!(custom["0x401030"].contains("sub_401030(void)"), "esiarg takes no argument:\n{}", custom["0x401030"]);
 }
 
+/// A whole `--raw-image` run is callee-first too, so `custom` decides a dump of
+/// the same image. The address-taken counterexample stays unchanged there,
+/// though no section says where its address is stored.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn custom_on_a_raw_dump_keeps_the_address_taken_callee() {
+    let pe = std::fs::read(common::fixture("calleeregcustom_pe_i386.exe")).unwrap();
+    let word = |at: usize, n: usize| pe[at..at + n].iter().rev().fold(0usize, |v, &b| v << 8 | b as usize);
+    let header = word(0x3c, 4);
+    let table = header + 24 + word(header + 20, 2);
+    let mut raw = Vec::new();
+    for s in (0..word(header + 6, 2)).map(|i| table + 40 * i) {
+        let (va, size, at) = (word(s + 12, 4) - 0x1000, word(s + 16, 4), word(s + 20, 4));
+        raw.resize(raw.len().max(va + size), 0);
+        raw[va..va + size].copy_from_slice(&pe[at..at + size]);
+    }
+    let path = common::scratch_file("calleeregcustom-raw", "bin");
+    std::fs::write(&path, &raw).unwrap();
+    let load = ["--raw-image", "--target", "x86:LE:32:default:windows", "--base", "0x401000", "--entry", "0x401060"];
+    let on = bodies_at(path.to_str().unwrap(), "on", &load);
+    let custom = bodies_at(path.to_str().unwrap(), "custom", &load);
+    assert!(custom["0x401000"].contains("int sub_401000(int a0)"), "raw custom:\n{}", custom["0x401000"]);
+    assert!(custom["0x401060"].contains("sub_401000(4,1,2,3,4)"), "raw custom caller:\n{}", custom["0x401060"]);
+    assert_eq!(custom["0x401040"], on["0x401040"], "0x401040 (address-taken) must be unchanged");
+}
+
 /// The caller half takes a write every path from the caller's entry makes before
 /// the call: across a call that keeps the register, and a loop pointer rewritten
 /// after each call. A write one branch bypasses, one a call to a callee that
