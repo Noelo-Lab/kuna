@@ -2482,7 +2482,8 @@ mod tests {
         // and kuna-importslot / an import's address slot is never decoded as code
         // and gh1883-laneglue-x64 / a float cvtdq2ps leaves in xmm0's low lane is the return
         // and kuna-signmask / a float negated or masked by a read-only sign mask returns a float
-        assert_eq!(count, 1113, "corpus file count drifted");
+        // and structmerge-flow / the merge through calls leaves single-function decompiles and the shape rule alone
+        assert_eq!(count, 1114, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
