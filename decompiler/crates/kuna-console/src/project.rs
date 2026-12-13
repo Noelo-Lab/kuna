@@ -1482,6 +1482,43 @@ fn declarator_name(decl: &str) -> String {
     }
 }
 
+/// Whether `declaration` declares `name` as an object, not a function. Only the
+/// declarator's own name counts: the `feed` of `struct feed *feed(void);` is a
+/// tag, and the declaration declares a function. Walks in from the right as
+/// [`declarator_name`] does, and notes a parameter list met before the name, so
+/// `int f(void)` is a function and `int (*f)(void)` and `int t[4]` are objects.
+fn declares_object(declaration: &str, name: &str) -> bool {
+    let mut text = declaration.trim().trim_end_matches(';').trim_end();
+    let mut parameters = false;
+    loop {
+        let found: String = text
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || !c.is_ascii())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if !found.is_empty() {
+            return found == name && !parameters;
+        }
+        let (open, close) = match text.chars().last() {
+            Some(']') => ('[', ']'),
+            Some(')') => ('(', ')'),
+            _ => return false,
+        };
+        let Some(start) = matching_open(text, open, close) else { return false };
+        let inner = text[start + 1..text.len() - 1].trim();
+        if close == ')' && (inner.starts_with('*') || inner.starts_with('(')) {
+            text = inner;
+            parameters = false;
+        } else {
+            parameters |= close == ')';
+            text = text[..start].trim_end();
+        }
+    }
+}
+
 /// The byte offset of the `open` matching the `close` that ends `text`, or
 /// `None` when the text is unbalanced.
 fn matching_open(text: &str, open: char, close: char) -> Option<usize> {
@@ -1627,6 +1664,10 @@ pub fn deferred_callwide_header<'a>(
 /// mentions it depends on it, while the suppressed prototype is one line, still
 /// printed verbatim in the comment.
 ///
+/// An import the code reads as an object and also calls with no known prototype
+/// keeps both declarations in the disagreement comment, so the object does not
+/// hide the call's.
+///
 /// A C function name claimed by several entries, or also by a data or type
 /// declaration, is listed in an address-only comment (complete records, so
 /// streamed and parallel exports report the same); the export still completes.
@@ -1683,6 +1724,15 @@ pub fn build_header_with_names(
         let name = name_of(declaration);
         if !own.contains(&name) {
             calls.entry(name).or_default().insert(declaration.trim());
+        }
+    }
+    for declaration in results.iter().flat_map(|r| &r.call_declarations).map(|d| d.trim()) {
+        let Some(import) = declaration.strip_prefix("extern ").filter(|_| kuna_decomp::kuna_unitcalls::is_helper(declaration)) else {
+            continue;
+        };
+        let name = name_of(declaration);
+        if let Some(declared) = calls.get_mut(&name).filter(|d| d.iter().any(|d| declares_object(d, &name))) {
+            declared.insert(import);
         }
     }
     // The globals the header emits, by name: an `extern` line, or the `#define`
@@ -2494,6 +2544,30 @@ mod tests {
         }
     }
 
+    /// `source` compiles as C11 with the `cc` flags `flags`, where a `cc` is installed.
+    fn compiles_with(header: &str, flags: &[&str]) {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        let mut cc = match Command::new("cc")
+            .args(["-std=c11", "-fsyntax-only"])
+            .args(flags)
+            .args(["-x", "c", "-"])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(cc) => cc,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipping the compile check: no `cc`");
+                return;
+            }
+            Err(e) => panic!("`cc` is installed but did not start: {e}"),
+        };
+        cc.stdin.take().unwrap().write_all(header.as_bytes()).unwrap();
+        let out = cc.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}\n{header}", String::from_utf8_lossy(&out.stderr));
+    }
+
     #[test]
     fn a_width_the_prelude_lacks_is_declared_as_a_byte_array_of_that_width() {
         let prelude = "typedef unsigned char undefined1;\ntypedef unsigned long long undefined8;\n";
@@ -2800,6 +2874,83 @@ mod tests {
         assert_eq!(header.matches("extern int external_value").count(), 1);
         assert!(!header.contains("extern int local"));
         assert!(!header.contains("extern int split") && !header.contains("extern long split"), "{header}");
+    }
+
+    #[test]
+    fn a_data_import_read_at_two_types_is_left_undeclared_as_a_global_is() {
+        let reader = |proto: &str, address: u64, declarations: &[&str]| {
+            let mut result = streamed(proto, "int");
+            result.name = format!("sub_{address:x}");
+            result.address = address;
+            result.byte_address = address;
+            result.call_declarations = declarations.iter().map(|d| (*d).into()).collect();
+            result
+        };
+        let results = [
+            reader("int first(int a0);", 0x1000, &["unsigned long stderr;", "long feed;", "int feed(int);"]),
+            reader("int second(int a0);", 0x2000, &["unsigned long stderr;"]),
+            reader("int third(int a0);", 0x3000, &["FILE *stderr;", "int optind;"]),
+            reader("int fourth(int a0);", 0x4000, &["unsigned int optind;"]),
+            reader("int fifth(int a0);", 0x5000, &["unsigned int optind;"]),
+            reader("int sixth(int a0);", 0x6000, &["unsigned int stdin;", "FILE *stdin;"]),
+            reader(
+                "int seventh(int a0);",
+                0x7000,
+                &["char **environ;", "extern int environ(KUNA_ANY_ARGS);", "extern long opterr(KUNA_ANY_ARGS);"],
+            ),
+        ];
+        let header = super::build_header("fresh", "", "", &results).unwrap();
+        assert!(!header.contains("extern unsigned long stderr;") && !header.contains("extern FILE *stderr;"), "{header}");
+        assert!(header.contains("/* Call target declarations disagree: FILE *stderr; unsigned long stderr; */"), "{header}");
+        assert!(!header.contains("extern long feed") && !header.contains("extern int feed"), "{header}");
+        assert!(!header.contains("extern unsigned int optind;") && !header.contains("extern int optind;"), "{header}");
+        assert!(header.contains("/* Call target declarations disagree: int optind; unsigned int optind; */"), "{header}");
+        assert!(header.contains("/* Call target declarations disagree: FILE *stdin; unsigned int stdin; */"), "{header}");
+        assert!(!header.contains("extern char **environ;") && !header.contains("extern int environ(KUNA_ANY_ARGS);"), "{header}");
+        assert!(header.contains("/* Call target declarations disagree: char **environ; int environ(KUNA_ANY_ARGS); */"), "{header}");
+        assert!(header.contains("extern long opterr(KUNA_ANY_ARGS);"), "{header}");
+    }
+
+    /// The declarations one function's two sized address-only pointees give (`int
+    /// imported_pair;` and `long imported_pair;`, as the printer's collector
+    /// emits them) are a disagreement: a comment, and no `extern`.
+    #[test]
+    fn two_address_only_pointees_in_one_function_are_left_undeclared() {
+        let mut result = streamed("int both(void);", "int");
+        result.call_declarations = vec!["int imported_pair;".into(), "long imported_pair;".into()];
+        let header = super::build_header("fresh", "", "", &[result]).unwrap();
+        assert!(header.contains("/* Call target declarations disagree: int imported_pair; long imported_pair; */"), "{header}");
+        assert!(!header.lines().any(|line| line.starts_with("extern") && line.contains("imported_pair")), "{header}");
+    }
+
+    /// A struct tag spelled like a function is no object: `struct feed *feed(void);`
+    /// declares a function, so the import fallback `extern int feed(KUNA_ANY_ARGS);`
+    /// does not turn it into a disagreement, and a caller compiles against the
+    /// typed prototype.
+    #[test]
+    fn a_struct_tag_named_like_a_function_does_not_make_it_an_object() {
+        for (declaration, name, object) in [
+            ("struct feed *feed(void);", "feed", false),
+            ("union feed feed(void);", "feed", false),
+            ("enum feed feed(int);", "feed", false),
+            ("struct feed feed;", "feed", true),
+            ("struct feed *feed;", "feed", true),
+            ("struct feed *feed;", "other", false),
+            ("int (*feed)(void);", "feed", true),
+            ("int feed[4];", "feed", true),
+            ("char **environ;", "environ", true),
+            ("int (*feed(int))(void);", "feed", false),
+        ] {
+            assert_eq!(super::declares_object(declaration, name), object, "{declaration} / {name}");
+        }
+        let mut result = streamed("int caller(void);", "int");
+        result.call_declarations = vec!["struct feed *feed(void);".into(), "extern int feed(KUNA_ANY_ARGS);".into()];
+        let prelude = "#define KUNA_ANY_ARGS\n";
+        let header = super::build_header("fresh", prelude, "", &[result]).unwrap();
+        assert!(header.lines().any(|line| line == "extern struct feed *feed(void);"), "{header}");
+        assert!(!header.contains("Call target declarations disagree"), "{header}");
+        let unit = format!("{header}\nstruct feed *use(void) {{ return feed(); }}\n");
+        compiles_with(&unit, &["-Werror=implicit-function-declaration", "-DKUNA_DECLARE_HELPERS"]);
     }
 
     #[test]
