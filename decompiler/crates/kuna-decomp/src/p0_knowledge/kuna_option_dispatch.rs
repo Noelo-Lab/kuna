@@ -736,6 +736,11 @@ kuna_options! { self, p1;
         self.loop_test = mode;
         Ok(msg)
     },
+    "forstep" => {
+        let (mode, msg) = crate::p8_structure::kuna_forstep::parse_for_step(p1)?;
+        self.for_step = mode;
+        Ok(msg)
+    },
     "gotonext" => on_off!(goto_next, "goto-to-next suppression"),
     "testsink" => on_off!(test_sink, "loop latch statements ahead of the exit test"),
     "importdata" => on_off!(import_data, "import-slot data-read rendering"),

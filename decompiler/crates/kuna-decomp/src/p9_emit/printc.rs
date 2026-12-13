@@ -1601,7 +1601,7 @@ pub struct PrintC {
     tailform_skip: Option<OpId>,
     /// (kuna `iteregion auto`) The condition leaves' assignments the selects
     /// being emitted print as their `:` values.
-    select_skip: Vec<OpId>,
+    pub(crate) select_skip: Vec<OpId>,
     /// (kuna `storesink`) The stores printed in both arms of the select they
     /// follow, planned per function before its declarations.
     store_sinks: Vec<crate::p8_structure::kuna_storesink::StoreSink>,
@@ -1620,6 +1620,8 @@ pub struct PrintC {
     pub(crate) switch_plans: crate::p8_structure::kuna_switchmerge::SwitchPlans,
     /// (kuna `looptest`) The loops printed top-tested and the guards dropped.
     pub(crate) loop_tests: crate::p8_structure::kuna_looptest::LoopTests,
+    /// (kuna `forstep`) The top-tested loops printed as `for`, with their headers.
+    pub(crate) for_steps: std::collections::BTreeMap<BlockId, crate::p8_structure::kuna_forstep::Step>,
     /// (kuna) Resolved `realtypes` rendering context for the function currently
     /// being printed — the `Architecture::realtypes` gate plus the data-model fact
     /// (`long` is 8 bytes) needed to relabel residual `TYPE_UNKNOWN` (`xunknownN`)
@@ -1764,6 +1766,7 @@ impl PrintC {
             goto_rewrites: Default::default(),
             switch_plans: Default::default(),
             loop_tests: Default::default(),
+            for_steps: Default::default(),
             rt_ctx: RealTypeCtx::OFF,
             out_lang: crate::kuna_lang::OutLang::C,
             binder_notes: Default::default(),
@@ -4621,11 +4624,24 @@ impl PrintC {
             Default::default()
         };
         self.loop_tests = loop_tests;
+        // (kuna forstep) a top-tested loop's step as the `for` update; its
+        // initializer prints in the header instead of in front of the loop.
+        let for_step = arch.for_step;
+        self.for_steps = self
+            .loop_tests
+            .top
+            .iter()
+            .filter_map(|&dw| crate::p8_structure::kuna_forstep::plan(fd, dw, for_step).map(|st| (dw, st)))
+            .collect();
+        let skip_base = self.select_skip.len();
+        self.select_skip.extend(self.for_steps.values().filter_map(|st| st.init));
         if let Some(&ret) = self.void_tail_return.and_then(|op| self.loop_tests.tail_returns.get(&op)) {
             self.void_tail_return = Some(ret);
         }
         self.assign_label_names(fd, sroot);
         self.emit_block_graph(fd, arch, sroot);
+        self.select_skip.truncate(skip_base);
+        self.for_steps = Default::default();
         self.loop_tests = Default::default();
         self.void_tail_return = None;
         self.void_tail_default = None;
@@ -6565,6 +6581,10 @@ impl PrintC {
     }
 
     fn emit_block_do_while_c(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId) {
+        if let Some(&st) = self.for_steps.get(&blk) {
+            self.emit_block_do_while_for(fd, arch, blk, st); // (kuna forstep)
+            return;
+        }
         if self.loop_tests.top.contains(&blk) {
             self.emit_block_do_while_top(fd, arch, blk); // (kuna looptest)
             return;

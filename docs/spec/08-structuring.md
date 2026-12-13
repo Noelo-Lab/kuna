@@ -2287,6 +2287,60 @@ rule but has no entry proof (including one whose guard stays); it is wrong
 when the source was a do-while whose first test can fail. The plan applies to
 the C do-while form only.
 
+### forstep — the step of a top-tested loop as the `for` update
+
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_forstep.rs (plan)`,
+`option forstep`. An optimizing compiler schedules a counted loop's step
+wherever its register is free, often ahead of the rest of the body: the loop
+the source wrote `for (i = 0; i < 16; i++) { if (!(m >> i & 1)) continue; ...
+}` comes out of `looptest` as `while (i != 0x10) { t = i << 1; i += 1; if (m
+>> t & 1) ...; }`. The plan runs at print time beside the `looptest` plan, for
+each `BlockDoWhile` that plan prints top-tested, and prints it as `for (init;
+c; s) { body }` with `s` left out of the body.
+
+*Pattern:* the latch `L` ends in the `CBRANCH`, its other edge leaves the
+loop, and the header `H` has one edge from outside (`E`) and one from `L`. A
+header MULTIEQUAL `v = phi(e, s_out)` whose latch input is the output of the
+step `s`, printed as a statement in the same HighVariable as `v`, and the loop
+test (the `CBRANCH` and the implied expressions it prints) reads `v`'s
+HighVariable.
+
+*Exactness.* `while (c) { A; s; B; }` and `for (; c; s) { A; B; }` run `A; B;
+s; c` per iteration. The swap of `s` and `B` is checked on HighVariables:
+- `s` is register arithmetic (`INT_ADD`, `INT_SUB`, `PTRADD`, `PTRSUB`,
+  `INT_MULT`, shifts, `INT_AND`/`OR`/`XOR`): no load, store, call or division,
+  so it cannot fault and sees no memory. It reads `v`'s MULTIEQUAL output
+  directly; every other operand is a constant or an explicit register
+  variable. Neither `v` nor `s`'s output is address-tied or persistent;
+- `s`'s block sits in no loop nested in this one, so it runs once per
+  iteration; it dominates `L`, since its output is `L`'s input to the
+  MULTIEQUAL;
+- `B` is the ops after `s` in its block and every block reachable from there
+  without passing `H`: each of its edges stays in the loop except `L`'s exit,
+  no block of it ends the function, and no edge from outside the loop enters
+  it. So `B` leaves the iteration only through `L`, where both forms have run
+  `s` once (a `continue`, a jump to `L`, comes after `s`; a `for`'s
+  `continue` runs the update the body no longer prints);
+- no op of `B` writes `v`'s HighVariable or that of an operand of `s`, and none
+  reads `v`'s HighVariable except the loop test reading `s`'s output. Every
+  reader of `s`'s output is the MULTIEQUAL, the loop test, or an op outside the
+  loop (reached through `L`'s exit, after the update in both forms).
+
+Statements in `A` that leave the loop do so before `s` in both forms.
+
+The statement that sets the entry value `e` prints as the initializer when it
+is in `E`, `E` flows only to `H`, `E`'s leaf is the statement list entry right
+in front of the loop, and the statement is either the last one `E` prints or a
+`COPY`/register arithmetic of constants and register variables that no later
+op of `E` reads (through `v`'s HighVariable) or overwrites (its own or an
+operand's). The statements after it print first, then the `for`.
+
+`option forstep mid` (the default) prints `for` only when `B` prints a
+statement (the step was scheduled ahead of the rest of the body); `on` also
+when `s` is already the last statement, which scores the same on the decbench
+corpus and also rewrites source `while` loops whose step comes last; `off` prints every such loop `while (c)`. The
+plan applies to the C do-while form only.
+
 ### testsink — a latch the exit test was scheduled in front of
 
 `decompiler/crates/kuna-decomp/src/p8_structure/kuna_testsink.rs
