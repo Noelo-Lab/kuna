@@ -3,7 +3,8 @@
  * 20 and 21, and the kuna-cli project round trip
  * `a_libc_record_named_like_a_function_compiles_beside_the_call`).
  *
- * Built: gcc -g -O1 -o libctypes_tags_x86_64 libctypes_tags_x86_64.c
+ * Built: gcc -g -O1 -fdebug-prefix-map=$PWD=. -o libctypes_tags_x86_64 libctypes_tags_x86_64.c
+ *        (gcc 11.4; the map keeps the build directory out of the DWARF)
  *
  *   - `file_size`, `free_bytes` and `free_bytes64` hand `stat64`, `statvfs`
  *     and `statvfs64` a record of the same name as the function, and
