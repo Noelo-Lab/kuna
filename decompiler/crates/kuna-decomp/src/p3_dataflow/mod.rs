@@ -91,5 +91,6 @@ pub(crate) mod kuna_globalfieldstore;
 pub(crate) mod kuna_stackreadscope;
 pub(crate) mod kuna_inputrefinement;
 pub(crate) mod kuna_revisitrefine;
+pub(crate) mod kuna_revisitcalls;
 pub(crate) mod kuna_wrapsplit;
 pub(crate) mod kuna_latereaddelay;

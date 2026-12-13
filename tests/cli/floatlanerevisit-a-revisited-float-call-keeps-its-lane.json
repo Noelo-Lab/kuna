@@ -1,0 +1,41 @@
+{
+  "schema": "re-probe/1",
+  "probe_id": "p-872ce61aaaef",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/floatlanerevisit_clang_O2",
+    "binary_sha256": "f5abdd329f7bfbbb17ee5cb725441f124385b870bd03a589f90f4f81d73caf1a",
+    "binary_size": 16696,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/floatlanerevisit_clang_O2",
+    "selector": "main",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "^float ca\\(float a0\\)$",
+      "^float ce\\(float a0\\)$",
+      "^    (\\*\\(unsigned int \\*\\))?v[0-9]+ = \\(\\(union \\{ float from; unsigned int to; \\}\\)\\{ \\.from = ca\\(\\) \\}\\)\\.to;$",
+      "^    (\\*\\(unsigned int \\*\\))?v[0-9]+ = \\(\\(union \\{ float from; unsigned int to; \\}\\)\\{ \\.from = ce\\(\\) \\}\\)\\.to;$"
+    ],
+    "stdout_absent": [
+      "^    v[0-9]+ = c[ae]\\(\\);$"
+    ]
+  },
+  "notes": "decompile-all states ca and ce returning float first. In main a later call's argument read of XMM0_Qa revisits each call's 4-byte result, and the call keeps that creation through the revisit, so the result stays a float, stored into the low four bytes of xmm0 where main keeps xmm0 whole. Before: ca(); and ce(); with their results dropped."
+}
