@@ -1,0 +1,91 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    looptest, initial values: a rotated loop whose guard's skip path delivers
+    the value the loop overwrites drops its guard and prints that value as an
+    initial assignment in its place.
+
+    Issue: kuna-looptest-init (decbench O2 corpus: readline_internal_charloop,
+    `int eof = 1; while (rl_done == 0) eof = readline_internal_char(); return
+    eof;` printed as `if (rl_done) return 1; do ... while (!rl_done); return
+    v1;`).  Stage P8 (goto-quality), P0 assertion option looptest
+    binary|proven|assume.
+
+    The skip path returns K where the exit path returns v, a value the body
+    writes and nothing carries, so the zero-trip comparison of the two returns
+    fails.  Printing `v = K;` where the guard was is the same program when no
+    read of v is reachable from the loop's entry before the body writes it, and
+    nothing between the guard and the return writes v.
+
+    gcc 11 -O2 -fno-inline -fcf-protection=none, linked at 0x100000:
+      step, twice  opaque callees
+      charloop     eof = 1; while (st[0] == 0) eof = step(st); return eof;
+                   (skip path `return 1`)
+      lasttwice    last = 0; n = 0; while (p) { last = twice(p[1]); n++;
+                   p = (long *)p[0]; } *count = n; return last;
+                   (skip path `*count = 0; return 0;`, the store pairs at zero
+                   trips, the returned value is the initial assignment)
+      stepsum      s = 1; while (st[0] == 0) s += step(st); return s;
+                   (control: s is carried, the existing zero-trip drop)
+      keepold      if (st[0]) return k; r = a; do { st[2] = r; r = step(st); }
+                   while (!st[0]); return r;   (control: the body reads r
+                   before it writes it, so `r = k` before the loop would change
+                   what the first iteration stores)
+
+    Pass 1 (default proven): charloop and lasttwice print the initial
+    assignment and `while (c)` without their guards; stepsum is unchanged and
+    keepold keeps its guard and do-while.  Pass 2 (option looptest binary):
+    charloop and lasttwice keep their guards and do-whiles.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+8b4704c366662e0f1f84000000000090488d043fc366662e0f1f8400000000008b0f85c9751a534889fb660f1f4400004889dfe8c8ffffff8b1385d274f25bc3
+b801000000c3662e0f1f84000000000041544989f455534885ff74344889fb31ed0f1f8000000000488b7b084883c501e89bffffff488b1b4885db75eb49892c
+245b5d415cc3662e0f1f84000000000031ed5b31c049892c245d415cc30f1f004154534883ec088b1785d275334889fb41bc01000000662e0f1f840000000000
+4889dfe838ffffff4101c48b0385c074ef4883c4084489e05b415cc30f1f400041bc010000004883c4084489e05b415cc366662e0f1f8400000000000f1f4000
+8b0f85c975225389f04889fb0f1f40008943084889dfe8e5feffff8b1385d274ef5bc30f1f44000089d0c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="step"/>
+<symbol space="ram" offset="0x100010" name="twice"/>
+<symbol space="ram" offset="0x100020" name="charloop"/>
+<symbol space="ram" offset="0x100050" name="lasttwice"/>
+<symbol space="ram" offset="0x1000a0" name="stepsum"/>
+<symbol space="ram" offset="0x100100" name="keepold"/>
+</binaryimage>
+<script>
+  <com>parse line extern int4 step(int4 *st);</com>
+  <com>parse line extern int8 twice(int8 v);</com>
+  <com>parse line extern int4 charloop(int4 *st);</com>
+  <com>parse line extern int8 lasttwice(int8 *p,int8 *count);</com>
+  <com>parse line extern int4 stepsum(int4 *st);</com>
+  <com>parse line extern int4 keepold(int4 *st,int4 a,int4 k);</com>
+  <com>lo fu charloop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu lasttwice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu stepsum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu keepold</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option looptest binary</com>
+  <com>lo fu charloop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu lasttwice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LOOPTEST-INIT #1: charloop and stepsum start their result at 1" min="2" max="2">^  v1 = 1;$</stringmatch>
+<stringmatch name="LOOPTEST-INIT #2: charloop and stepsum test at the top" min="2" max="2">^  while \(!\*st\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-INIT #3: lasttwice starts last at 0" min="1" max="1">^  v1 = 0;$</stringmatch>
+<stringmatch name="LOOPTEST-INIT #4: lasttwice tests at the top" min="1" max="1">^  while \(p\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-INIT #5: keepold keeps its guard" min="1" max="1">^    return k;$</stringmatch>
+<stringmatch name="LOOPTEST-INIT #6: keepold stores what r held before its first call" min="1" max="1">^    st\[2\] = a;$</stringmatch>
+<stringmatch name="LOOPTEST-INIT #7: under binary, charloop returns 1 from its guard" min="1" max="1">^    return 1;$</stringmatch>
+<stringmatch name="LOOPTEST-INIT #8: under binary, lasttwice keeps its guard" min="1" max="1">^  if \(p\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-INIT #9: the do-whiles print only for keepold and under binary" min="3" max="3">^ +\} while \(</stringmatch>
+</decompilertest>

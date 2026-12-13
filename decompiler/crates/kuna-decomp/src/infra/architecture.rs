@@ -438,6 +438,9 @@ pub struct Architecture {
     /// (kuna `rodatastring`) Recover a read-only string block copy as
     /// `builtin_strncpy`.
     pub rodata_string: bool,
+    /// (kuna `heaprodatastring`) Recover a heap-destination read-only block
+    /// copy (wide/overlapping STOREs) as `builtin_strncpy`.
+    pub heap_rodata_string: bool,
     /// (kuna `ptrdepthcap`) Cap the pointer nesting `ActionInferTypes` will adopt.
     ///
     /// A small-string-optimized C++ object writes the unsatisfiable equation
@@ -1414,6 +1417,10 @@ pub struct Architecture {
     /// one op across several leaves, and suppressing by identity would delete
     /// genuine mid-body early returns).
     pub voidtailreturn: bool,
+    /// (kuna `voidtailreturn break`) A bare `return;` inside the loop a void
+    /// function ends with prints as `break;`
+    /// ([`crate::p9_emit::kuna_voidtailloop`]).
+    pub voidtailbreak: bool,
     /// (kuna `switchmerge`) Print a C `switch` whose `default:` arm is only
     /// another switch on the same selector as one `switch`, and leave out the
     /// labels of arms that jump to the code `default:` runs.
@@ -1641,6 +1648,9 @@ pub struct Architecture {
     /// (kuna `calleevote`) The whole-binary run's record of call arguments and
     /// what the callers stated.
     pub kuna_calleevote: crate::kuna_calleevote::Ledger,
+    /// (kuna `structmerge flow`) The whole-binary run's per-function pointer
+    /// summaries and the record unions decided from them.
+    pub kuna_structflow: crate::kuna_structflow::Ledger,
     /// (kuna `narrowargs callers`) The whole-binary run's record of what each
     /// call passes in its argument registers, and the parameters it narrows.
     pub kuna_callerargs: crate::kuna_callerargs::Ledger,
@@ -2680,6 +2690,7 @@ impl Architecture {
             return_single: false,
             memset_recover: false,
             rodata_string: false, // (kuna) option rodatastring; reset_defaults sets the shipped default
+            heap_rodata_string: true, // (kuna) option heaprodatastring; default on after datatest/speed/decbench GED sweep evidence
             ptrdepthcap: false, // (kuna) option ptrdepthcap; reset_defaults sets the shipped default
             ptr_ptr: false, // (kuna) option ptrptr; reset_defaults sets the shipped default
             frame_pointee: false, // (kuna) option framepointee; reset_defaults sets the shipped default
@@ -2898,6 +2909,7 @@ impl Architecture {
             realtypes: false,
             ctypes: false, // (kuna) option ctypes; reset_defaults sets the shipped default
             voidtailreturn: false, // (kuna) option voidtailreturn; reset_defaults sets the shipped default
+            voidtailbreak: false, // (kuna) option voidtailreturn break; reset_defaults sets the shipped default
             switchmerge: false, // (kuna) option switchmerge; reset_defaults sets the shipped default
             loop_test: crate::p8_structure::kuna_looptest::LoopTestMode::Binary, // (kuna) option looptest; reset_defaults sets the shipped default
             test_sink: false, // (kuna) option testsink; reset_defaults sets the shipped default
@@ -2947,6 +2959,7 @@ impl Architecture {
             kuna_retpop: false,
             kuna_callbacktype: crate::kuna_callbacktype::Ledger::default(),
             kuna_calleevote: crate::kuna_calleevote::Ledger::default(),
+            kuna_structflow: crate::kuna_structflow::Ledger::default(),
             kuna_callerargs: crate::kuna_callerargs::Ledger::default(),
             kuna_callret_types: std::collections::HashMap::new(),
             kuna_narrowret: std::collections::HashMap::new(),
@@ -3273,6 +3286,7 @@ impl Architecture {
         self.ctypes = false; // (kuna) DIV-75: default-OFF in the catalog because the datatest corpus pins `int4`/`float8` spellings in 42 assertions; ON in the `aggressive` and `fast` presets and at every `auto` size, so valid C is the default RENDERING everywhere a real binary is decompiled
         self.goto_next = true; // (kuna) option gotonext default-on: upstream BlockGoto::gotoPrints; only the spelling of a jump changes; 0/675 datatests
         self.voidtailreturn = true; // (kuna) option voidtailreturn default-on (DIV-98); `option voidtailreturn off` restores the trailing `return;`
+        self.voidtailbreak = true; // (kuna) option voidtailreturn default `break`: a bare `return;` inside the loop a void function ends with prints as `break;`; `option voidtailreturn on` keeps the `return;`
         self.switchmerge = true; // (kuna) option switchmerge default-on; `option switchmerge off` prints every jump-table arm of every nested switch
         self.test_sink = true; // (kuna) option testsink default-on: a loop latch's statements run ahead of the exit test in front of them when that is exact
         self.thread_guard = true; // (kuna) option threadguard default-on: a guard skip edge threaded past the post-loop test goes back through it when that is exact
@@ -4063,6 +4077,7 @@ impl Architecture {
         ctx.recover_array_stride = self.recover_array_stride; // GH-8724 arraystride
         ctx.memset_recover = self.memset_recover; // GH-9230/1537 memsetrecover
         ctx.rodata_string = self.rodata_string; // (kuna) rodatastring
+        ctx.heap_rodata_string = self.heap_rodata_string; // (kuna) heaprodatastring
         ctx.ptrdepthcap = self.ptrdepthcap; // (kuna) ptrdepthcap
         ctx.ptr_ptr = self.ptr_ptr; // (kuna) ptrptr
         ctx.frame_pointee = self.frame_pointee; // (kuna) framepointee

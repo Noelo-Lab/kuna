@@ -19,6 +19,7 @@ pub mod coreaction_infertypes;
 pub(crate) mod kuna_stackwordtypes;
 pub mod kuna_memsetsequence;
 pub mod kuna_rodatastring;
+pub mod kuna_heaprodatastring;
 pub mod kuna_fatstr; // (kuna) length-carried (ptr,len) string literals (docs/multilang.md W3/W4)
 pub mod kuna_ptrdepth;
 pub mod kuna_ptrptr; // (kuna) a pointer whose elements are pointers is a pointer to a pointer
@@ -41,6 +42,7 @@ pub mod kuna_valuewitness; // (kuna) a Swift value witness table load through me
 pub mod kuna_libcfit; // (kuna) a libc aggregate vote declines where the caller reads past its end
 pub mod kuna_pebnames; // (kuna) type the Windows TEB segment base so PEB/TEB field reads are named
 pub mod kuna_structmerge; // (kuna) merge a synthesized record with the claims of a sibling reader
+pub mod kuna_structflow; // (kuna) merge the records of every parameter one pointer is passed to
 pub mod kuna_structheadless; // (kuna) a closed function's parameter read only past its start is a record
 pub mod kuna_fieldtype; // (kuna) a synthesized field some access holds as a pointer is declared as that pointer
 pub mod kuna_structsynth; // (kuna) synthesize a struct type from a pointer parameter's constant-offset dereferences

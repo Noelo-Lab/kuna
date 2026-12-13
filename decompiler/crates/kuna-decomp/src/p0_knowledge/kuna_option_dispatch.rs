@@ -348,6 +348,11 @@ kuna_options! { self, p1;
         self.rodata_string = form.rodata_string();
         Ok(msg)
     },
+    "heaprodatastring" => {
+        let (form, msg) = crate::kuna_heaprodatastring::parse_heap_rodata_string_form(p1)?;
+        self.heap_rodata_string = form.heap_rodata_string();
+        Ok(msg)
+    },
     "switchmodbound" => on_off!(switch_modulo_bound, "Switch modulo/and-mask index bound"),
     "switchextent" => on_off!(switch_extent, "Unchecked jump table ends at the function's next table"),
     "constselectjump" => {
@@ -729,7 +734,17 @@ kuna_options! { self, p1;
         self.call_mechanism_mode = mode;
         Ok(msg)
     },
-    "voidtailreturn" => on_off!(voidtailreturn, "void tail-return elision"),
+    "voidtailreturn" => {
+        let (tail, brk, word) = match p1 {
+            "off" => (false, false, "off"),
+            "on" => (true, false, "on"),
+            "break" | "" => (true, true, "break"),
+            _ => return Err(KunaError::parse("voidtailreturn takes on, off or break")),
+        };
+        self.voidtailreturn = tail;
+        self.voidtailbreak = brk;
+        Ok(format!("void tail-return elision turned {word}"))
+    },
     "switchmerge" => on_off!(switchmerge, "nested-switch merge and default-hole folding"),
     "looptest" => {
         let (mode, msg) = crate::p8_structure::kuna_looptest::parse_loop_test(p1)?;

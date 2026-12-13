@@ -121,16 +121,24 @@ pub enum StructMergeMode {
     Off,
     /// A record carries the claims of every compatible reader of the same record.
     Siblings,
+    /// A record carries the claims of every parameter a pointer to it is passed
+    /// to ([`crate::kuna_structflow`]); the shape rule of `Siblings` stays off.
+    Flow,
 }
 
 impl StructMergeMode {
-    /// Does the rule act at all?
+    /// Does the sibling rule act? `Flow` merges through calls instead.
     pub fn fires(self) -> bool {
-        self != StructMergeMode::Off
+        self == StructMergeMode::Siblings
+    }
+
+    /// Does the merge through calls act?
+    pub fn flows(self) -> bool {
+        self == StructMergeMode::Flow
     }
 }
 
-/// (kuna) Parse `option structmerge off|siblings`; the caller writes the live field.
+/// (kuna) Parse `option structmerge off|siblings|flow`; the caller writes the live field.
 pub struct OptionStructMerge;
 
 impl OptionStructMerge {
@@ -142,19 +150,20 @@ impl OptionStructMerge {
         let mode = match p1 {
             "off" => StructMergeMode::Off,
             "siblings" => StructMergeMode::Siblings,
+            "flow" => StructMergeMode::Flow,
             other => {
                 return Err(KunaError::parse(format!(
-                    "Unknown structmerge value: {other} (expected off|siblings)"
+                    "Unknown structmerge value: {other} (expected off|siblings|flow)"
                 )))
             }
         };
-        Ok((mode, format!("Sibling layout merge set to {p1}")))
+        Ok((mode, format!("Synthesized record merge set to {p1}")))
     }
 }
 
 /// The claimed members of a minted structure by offset, its self-pointer offsets
 /// and its size. Filler is array-typed and is not a claim.
-fn claims_of(ct: &Datatype) -> Option<(BTreeMap<int4, Rc<Datatype>>, Vec<int4>, int4)> {
+pub(crate) fn claims_of(ct: &Datatype) -> Option<(BTreeMap<int4, Rc<Datatype>>, Vec<int4>, int4)> {
     let mut claims = BTreeMap::new();
     let mut selfs = Vec::new();
     for i in 0..ct.num_depend() {
@@ -183,7 +192,7 @@ fn claims_of_fields(fields: &[TypeField]) -> BTreeMap<int4, Rc<Datatype>> {
 
 /// How many claims two layouts share, or `None` when one contradicts the other:
 /// a different field at the same offset, or two fields over the same bytes.
-fn shared_claims(a: &Layout, b: &Layout) -> Option<usize> {
+pub(crate) fn shared_claims(a: &Layout, b: &Layout) -> Option<usize> {
     let mut shared = 0usize;
     for ka in a.fields.iter() {
         for kb in b.fields.iter() {
@@ -214,7 +223,7 @@ fn agreement_is_evidence(a: &Layout, b: &Layout, shared: usize) -> bool {
 /// tail covered by `undefined1` filler and the size rounded the way a C compiler
 /// rounds it -- the same layout [`crate::kuna_structsynth`] builds for one
 /// reader, over two readers' claims.
-fn plan(
+pub(crate) fn plan(
     types: &dyn TypeFactory,
     claims: &BTreeMap<int4, Rc<Datatype>>,
     min_size: int4,

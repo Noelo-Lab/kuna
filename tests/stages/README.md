@@ -41,6 +41,12 @@ search index before `i > 3`) print as `while` or `for` loops with no guard,
 and the sum and the return share one variable. Under `option threadguard off`
 each keeps its guard.
 
+`kuna-voidtailloop.xml` checks option `voidtailreturn` (default `break`) on gcc
+-O2 x86-64: a loop that leaves through its body for the end of a void function,
+in the middle of the body or at the top, prints that exit as `break;` where the
+source wrote it; under `option voidtailreturn on` both print `return;`. A loop
+followed by a store keeps its `return;` under both values.
+
 `kuna-typemerge.xml` checks option `typemerge` (default `evident`) on x86-64: a
 gcc -O2 function with two counting loops and a sum, all `int`, and a gcc -O0
 function that keeps two call results in one frame slot. Under
@@ -756,6 +762,16 @@ path returns `-1`, calls `report(head, 1)`, sets `-1`, or keeps a parameter the
 loop would overwrite keep their guards. `option looptest binary` restores every
 guard.
 
+`kuna-looptest-init.xml` checks the initial values of option `looptest` on gcc
+-O2 x86-64 loops whose guard's skip path delivers the value the loop
+overwrites. `eof = 1; while (!st[0]) eof = step(st);`, rotated into `if
+(st[0]) return 1; do ... while (!st[0]); return v1;`, prints `v1 = 1;` and
+`while (!*st)` without the guard, and a list walk whose skip path stores 0 and
+returns 0 where the exit path returns the last call's result prints `v1 = 0;`
+ahead of `while (p)`. A sum the loop carries is unchanged, and a loop whose
+body stores the variable before its first write keeps its guard. `option
+looptest binary` restores the guards.
+
 `kuna-looptest-entry.xml` checks the top tests of option `looptest` that need
 no guard drop, on gcc -O2 x86-64 (one function at -O0). A polling loop with an
 empty body prints `while (poll_busy()) {}`; counted loops whose guard reads a
@@ -850,6 +866,16 @@ A function that tail-calls such a function returns its float only in a
 one function at a time, so the kuna-cli test
 `a_tail_call_returns_a_float_callee_result_in_the_low_lane_of_xmm0`
 (`floatlane_calls_x86_64.s`) checks it.
+
+`kuna-signmask.xml` checks clang and gcc -O2 x86-64 functions that negate a
+`float` or a `double`, take a float's magnitude or copy a sign onto it with
+`xorps`/`xorpd`/`andps`/`orps` and a 16-byte mask in read-only memory, the
+sign or magnitude bits in every lane (clang) or in the low lane only (gcc):
+each returns `float4` or `float8`, and the loads and the negated sum print
+`-*a0` and `-(a0 + a1)`. gcc's two-lane `_Complex float` negation keeps its 8
+bytes, and an integer vector sign flip (`pxor` before `pcmpgtd`) its integer
+return. With the mask's range marked volatile, `neg_c` reads it and nothing
+folds it.
 
 `kuna-indexedfloat.xml` checks clang -O2 x86-64 functions that return a
 `float` they load by index through a parameter (`movss xmm0,[rdi+rax*4]`), a
@@ -963,6 +989,17 @@ not return takes no double.
 read a float argument register: an x86-64 `xmm0` written after a `pxor`, an
 ARM hard-float double forwarded or computed in `d0`, and a variadic callee
 that must not receive a leftover `xmm0`.
+
+`kuna-revisitcalls.xml` loads the committed gcc -O2 -mavx2 `floatcalls`
+fixture and decompiles `kills`, whose four float call results each reach a
+store of a global. A later heritage pass revisits the eight-byte `XMM0_Qa`
+after the first narrowed each call's creation of `xmm0` to the four bytes the
+store reads; each call keeps that creation, joined into one write of the range
+after it, so no store reads the value from before its call and every result is
+stored or summed. Its CLI companion,
+`tests/cli/floatcalls-stated-float-results-reach-their-readers.json`, checks the
+same fixture under the default callee-first `decompile-all`, where stated float
+returns reach callers that move `xmm0` whole.
 
 `kuna-guardrunjoin.xml` loads the committed gcc -O2 `guardrunjoin` object and
 decompiles `ach`, whose tail call reads the eight-byte `XMM0_Qa` after the
@@ -1206,6 +1243,7 @@ writeup, not here.
 | `kuna-callkeep.xml` | kuna-owned (a value gcc -O2 keeps in EAX across a call to a void local function printed as that function's result: bash `v2 = rl_activate_mark();`) | P3 heritage call guards, P4 callee-body proof for the return storage (a memory write is evidence of a body; a callee's call tree is read as one walk, `kuna_callkeep.rs`) | default correctness fix (no option), single pass |
 | `kuna-argkeep.xml` | kuna-owned (an argument register gcc -O2 keeps across a local callee that never writes it, lost at the later call: bash `sh_xfree();` after `set_posix_options(p)`) | P4 argument recovery for a register kept across a call (the earlier callee's call tree never writes it, the reader reads it; `kuna_argkeep.rs`), P3 heritage call guards for a killed argument register | default correctness fix (no option), single pass |
 | `kuna-floatlane.xml` | kuna [#1969](https://github.com/Noelo-Lab/kuna/issues/1969) part 4 (a float returned in the low lane of `xmm0` above a converted double's high half or gcc's cleared register printed as an 8-byte integer: `unsigned long narrow(double *a0) { return CONCAT44(..,(float)*a0); }`) | P4 return recovery, the float output entry's low lane (`kuna_floatlane.rs`) | default correctness fix (no option), single pass |
+| `kuna-signmask.xml` | kuna [#1969](https://github.com/Noelo-Lab/kuna/issues/1969) part 5 (a float negated or masked by a sign mask in read-only memory printed as an 8-byte integer built from the mask's lanes: `unsigned long neg(unsigned int *a0) { return CONCAT44(dat_2004,*a0 ^ dat_2000); }`) | P3 read-only folding of float masks (`kuna_signmask.rs`), P4 return recovery through logical operations (`kuna_floatlane.rs`), P5 the float-register vote through a sign mask (`kuna_floatreg.rs`) | default correctness fix (no option), single pass |
 | `kuna-indexedfloat.xml`, `kuna-indexedfloat-a64.xml` | kuna [#1969](https://github.com/Noelo-Lab/kuna/issues/1969) part 3 (a float loaded by index through a parameter and returned in `xmm0`/`s0` printed as an `unsigned int` element, and a whole-binary run returned it in `eax`/`w0`) | P5 type recovery, the element pointer rule (an element returned as a float is a float use, `kuna_elemptr.rs`) | default correctness fix (no option), single pass |
 | `kuna-preparedreturn.xml` | kuna-owned (a return value placed in the first argument register before a branch printed as the argument of a call on the other arm: GCC PPC32 `__stack_chk_fail_local(v3)`) | P4 active-input trial scoring, callee-body evidence (a callee that takes no argument register, `kuna_preparedreturn.rs`) | default correctness fix (no option), single pass |
 
@@ -1571,6 +1609,18 @@ no declaration: a Thumb caller whose `push {r3, r4, r5, r6, r7, lr}` stores
 a push of their own (a variadic register save) still loses it, as does one
 that pads with `push {r3, ..., lr}` and saves `r1`-`r3` with `stm` (clang
 -Oz).
+
+`kuna-calleereadarg-calleepad-thumb.xml` checks the pad in the callee's
+entry: NuttX `env_removevar` opens with `push {r3, r4, r5, lr}` and reads the
+index its caller tests (`subs r1, r0, #0; blt`), so the call passes it. A
+callee with the same pad that never reads `r1` gets one argument, and one that
+saves `r2` and `r3` with `push {r2, r3}` for `va_arg` still declines.
+
+`kuna-calleereadarg-zeroing.xml` checks that a zeroing idiom in a function's
+entry block (`xor %eax,%eax`, iproute2 `print_fou_mapping`'s `pxor
+%xmm0,%xmm0`) does not make the function variadic, so a call keeps the length
+its callee reads and the caller tests (`sub $0x14,%ecx; js`). A function with
+a SysV register save behind `test %al,%al` still declines.
 
 `kuna-retvalue.xml` checks that a function its callers read a result from
 returns it though it also stores or loads through it, and that zero stores into

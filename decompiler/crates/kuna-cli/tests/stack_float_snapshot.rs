@@ -215,7 +215,7 @@ fn stack_float_snapshots_keep_bits_at_both_point_lanes() {
     assert!(second_off.contains("return v1.y + bias;"), "{second_off}");
     for (body, lane) in [(&first, "view_uint4"), (&second, "view_uint4_at4.value")] {
         assert!(body.contains("uint4 v2;"), "{body}");
-        assert!(body.contains("^ dat_402000"), "{body}");
+        assert!(body.contains("^ 0x80000000"), "{body}");
         assert!(body.contains(lane), "{body}");
         assert!(
             body.contains(".from = v2 }).to + bias;"),
