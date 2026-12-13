@@ -17,7 +17,7 @@ pub fn merge_symbols(symbols: &mut Vec<SymFact>, cpp: Vec<SymFact>) {
         names
             .entry(fact.addr)
             .and_modify(|name| {
-                if *name != Some(fact.name.as_str()) {
+                if name.is_some_and(|name| !same_entity(name, &fact.name)) {
                     *name = None;
                 }
             })
@@ -28,7 +28,7 @@ pub fn merge_symbols(symbols: &mut Vec<SymFact>, cpp: Vec<SymFact>) {
         .filter(|fact| fact.kind == SymKind::Function && fact.name.contains("::"))
     {
         if let Some(name) = names.get_mut(&fact.addr) {
-            if *name != Some(fact.name.as_str()) {
+            if name.is_some_and(|name| !same_entity(name, &fact.name)) {
                 *name = None;
             }
         }
@@ -47,6 +47,18 @@ pub fn merge_symbols(symbols: &mut Vec<SymFact>, cpp: Vec<SymFact>) {
         !valid || leaf != fact.name
     });
     symbols.extend(cpp);
+}
+
+/// Do two qualified names differ at most in `anonymous_namespace` components?
+/// DWARF omits an anonymous namespace that the demangled symbol spells out.
+fn same_entity(a: &str, b: &str) -> bool {
+    let named = |name: &str| {
+        name.split("::")
+            .filter(|part| *part != "anonymous_namespace")
+            .collect::<Vec<_>>()
+            .join("::")
+    };
+    a == b || named(a) == named(b)
 }
 
 #[cfg(test)]
@@ -149,6 +161,42 @@ mod tests {
             merge_symbols(&mut symbols, vec![function(1, name)]);
             assert_eq!(symbols.len(), 2, "{name}");
             assert_eq!(symbols[0].name, "target");
+        }
+    }
+
+    #[test]
+    fn anonymous_namespace_spelling_is_not_a_conflict() {
+        let mut symbols = vec![
+            function(1, "helper"),
+            function(1, "outer::anonymous_namespace::helper"),
+        ];
+        merge_symbols(&mut symbols, vec![function(1, "outer::helper")]);
+        assert_eq!(
+            symbols.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            vec!["outer::anonymous_namespace::helper", "outer::helper"]
+        );
+
+        let mut symbols = vec![function(1, "helper")];
+        merge_symbols(
+            &mut symbols,
+            vec![
+                function(1, "outer::anonymous_namespace::helper"),
+                function(1, "outer::helper"),
+            ],
+        );
+        assert_eq!(symbols[0].name, "outer::anonymous_namespace::helper");
+    }
+
+    #[test]
+    fn other_scope_differences_still_conflict() {
+        for other in [
+            "inner::outer::helper",
+            "outer::detail::helper",
+            "outer::anonymous_namespace::other",
+        ] {
+            let mut symbols = vec![function(1, "helper"), function(1, other)];
+            merge_symbols(&mut symbols, vec![function(1, "outer::helper")]);
+            assert_eq!(symbols[0].name, "helper", "{other}");
         }
     }
 
