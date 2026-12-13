@@ -968,7 +968,7 @@ impl Funcdata {
             };
             let opc = self.obank().get(op).map(|o| o.code());
             if state.libc_records.is_some() && self.writes_the_frame(op, space) {
-                state.add_libc_write(offset, v.get_size());
+                state.add_libc_write(offset, v.get_size(), self.libc_op_at(op));
             }
             match opc {
                 Some(OpCode::CPUI_INDIRECT) => {
@@ -1089,20 +1089,54 @@ impl Funcdata {
         }
     }
 
+    /// (kuna `libctypes`) Where `op` sits: its basic block's index and its
+    /// order in the block (`kuna_libcslot::At`).
+    fn libc_op_at(&self, op: OpId) -> (u32, u32) {
+        let Some(o) = self.obank().get(op) else { return (u32::MAX, 0) };
+        let block = o.get_parent().map_or(u32::MAX, |bl| self.block_index_pub(bl) as u32);
+        (block, o.get_seq_num().get_order())
+    }
+
+    /// (kuna `libctypes`) Each basic block's predecessors, by index.
+    fn libc_block_preds(&self) -> Vec<Vec<u32>> {
+        (0..self.bblocks_get_size())
+            .map(|i| {
+                let b = self.bblocks_ref().block(self.bblocks_get_block(i));
+                (0..b.size_in()).map(|j| self.block_index_pub(b.get_in(j)) as u32).collect()
+            })
+            .collect()
+    }
+
     /// (kuna `libctypes`) Does `op`, the definition of a frame Varnode, write
     /// a value of the function's own there? A call's effect and a join do not,
-    /// nor does a piece or a truncation of what the frame already held.
+    /// nor does a piece or a truncation of what the frame already held, nor
+    /// an update of the bytes there (`st.st_mode &= 0777`). A call's effect
+    /// on a value the function stored just before it does
+    /// (`s0x58 = u0x1000005b [] call`, the store folded into the effect).
     fn writes_the_frame(&self, op: OpId, space: &Rc<kuna_base::space::AddrSpace>) -> bool {
         let Some(o) = self.obank().get(op) else { return false };
         let outside = |slot: int4| {
             o.get_in(slot).and_then(|iv| self.vbank().get(iv)).and_then(|x| x.get_addr().get_space().map(|s| s.get_index()))
                 != Some(space.get_index())
         };
+        let addr = |v: Option<VarnodeId>| v.and_then(|x| self.vbank().get(x)).map(|x| x.get_addr().clone());
+        let Some(out) = addr(o.get_out()) else { return false };
+        let reads_out = |op: &crate::op::PcodeOp| {
+            (0..op.num_input()).any(|i| addr(op.get_in(i)).is_some_and(|a| addr_eq(&a, &out)))
+        };
         match o.code() {
-            OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL => false,
+            OpCode::CPUI_INDIRECT => {
+                let stored = o.get_in(0).and_then(|v| self.vbank().get(v));
+                !o.is_indirect_creation()
+                    && stored.is_some_and(|v| {
+                        !addr_eq(v.get_addr(), &out)
+                            && !v.get_def().and_then(|d| self.obank().get(d)).is_some_and(|d| reads_out(d))
+                    })
+            }
+            OpCode::CPUI_MULTIEQUAL => false,
             OpCode::CPUI_SUBPIECE => outside(0),
             OpCode::CPUI_PIECE => outside(0) || outside(1),
-            _ => true,
+            _ => !reads_out(o),
         }
     }
 
@@ -1194,11 +1228,8 @@ impl Funcdata {
         let base_offsets: Vec<uintb> = addbase.iter().map(|&(offset, _, _)| offset).collect();
         for (offset, index, base) in addbase {
             if state.libc_records.is_some() && index.is_none() {
-                for claim in super::kuna_libcslot::claims(self, base) {
-                    match claim {
-                        super::kuna_libcslot::Claim::As(pointee, gained) => state.add_libc_claim(offset, pointee, gained),
-                        super::kuna_libcslot::Claim::Untyped => state.add_libc_untyped(offset),
-                    }
+                for (claim, call) in super::kuna_libcslot::claims(self, base) {
+                    state.add_libc_claim(offset, claim, self.libc_op_at(call));
                 }
             }
             // ct = base->getType(); if PTR -> getPtrTo, strip arrays; else None.
@@ -1240,6 +1271,9 @@ impl Funcdata {
                 }
             }
             state.add_range_pub(offset, ct, 0, crate::varmap::RangeType::Open, min_items);
+        }
+        if state.libc_records.is_some() && state.libc_wants_flow() {
+            state.set_libc_pred(self.libc_block_preds());
         }
         // The LoadGuard/StoreGuard hint loops (C++ varmap.cc:1241-1248): each
         // heritage-recorded indexed LOAD/STORE guard contributes an open hint.

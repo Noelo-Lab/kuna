@@ -581,7 +581,10 @@ fn a_frame_buffer_two_libc_records_share_compiles_at_each_call() {
 /// `_flags` before handing it to `next_char`. The pair prints at byte offsets,
 /// not as `stat` members, and `get_one` takes the `FILE *` its callee does, so
 /// both compile against the export's header (tar's `set_stat`, join's
-/// `get_line`).
+/// `get_line`). So do the `timeval` pair `stamp_utimes` builds for `utimes`
+/// (dpkg's `tarobject`) and the words `send_pair` and `check_longs` hand to
+/// `write` and to a helper reading two words, while `next_day`'s `tm`, which
+/// `mktime` takes, keeps its members.
 #[test]
 fn a_libc_record_handed_to_a_function_of_the_program_compiles() {
     if process::optional_output(Command::new("cc").arg("--version")).is_none() {
@@ -596,11 +599,14 @@ fn a_libc_record_handed_to_a_function_of_the_program_compiles() {
             .find(|chunk| chunk.starts_with(&format!("{name} @")))
             .unwrap_or_else(|| panic!("the export has no `{name}`:\n{body}"))
     };
-    let touch = text_of("touch");
-    assert!(
-        !touch.contains("buf.st_"),
-        "tar set_stat: the timespec pair built in fstat's slot for a function of the program names no `stat` member:\n{touch}"
-    );
+    for name in ["touch", "stamp_utimes", "send_pair", "check_longs"] {
+        let text = text_of(name);
+        assert!(
+            !text.contains("buf.st_"),
+            "tar set_stat: the pair built in the slot `stat` or `fstat` fills names no `stat` member:\n{text}"
+        );
+    }
+    assert!(text_of("next_day").contains(".tm_mday"), "mktime_z: the copied tm keeps its members:\n{}", text_of("next_day"));
     assert!(
         !text_of("set_times").contains("stat *"),
         "and the helper the pair is handed to does not take the record:\n{}",
@@ -611,7 +617,7 @@ fn a_libc_record_handed_to_a_function_of_the_program_compiles() {
         get_one.contains("get_one(FILE *a0)"),
         "join get_line: a byte test of `_flags` leaves the stream a `FILE *`:\n{get_one}"
     );
-    for name in ["touch", "get_one"] {
+    for name in ["touch", "get_one", "stamp_utimes", "send_pair", "check_longs", "next_day"] {
         let stub = dir.join(format!("fn_{name}.c"));
         std::fs::write(
             &stub,

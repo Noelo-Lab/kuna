@@ -2994,15 +2994,9 @@ pub struct MapState {
     /// (kuna `libctypes`) The type factory, when a shared slot gives up the
     /// laid-out libc record it holds. See `kuna_libcslot`.
     pub(crate) libc_records: Option<Rc<crate::dtype::TypeFactoryImpl>>,
-    /// (kuna `libctypes`) Per signed offset, the struct a call takes that frame
-    /// address as, and whether that parameter came with the layouts.
-    libc_claims: Vec<(intb, Rc<Datatype>, bool)>,
-    /// (kuna `libctypes`) The signed offsets a call hands to a parameter
-    /// nothing types.
-    libc_untyped: Vec<intb>,
-    /// (kuna `libctypes`) The frame bytes `[lo, hi)` the function's own ops
-    /// write.
-    libc_writes: Vec<(intb, intb)>,
+    /// (kuna `libctypes`) What the calls and the function's own ops say about
+    /// the frame. See `kuna_libcslot::Evidence`.
+    libc_seen: crate::p6_variables::kuna_libcslot::Evidence,
     /// (kuna `libctypes`) The slots given back a record, by this pass and the
     /// ones before it: (signed offset, record name).
     pub(crate) libc_released: Vec<(intb, String)>,
@@ -3037,9 +3031,7 @@ impl MapState {
             unproven_indexes: Vec::new(),
             reaches: Vec::new(),
             libc_records: None,
-            libc_claims: Vec::new(),
-            libc_untyped: Vec::new(),
-            libc_writes: Vec::new(),
+            libc_seen: Default::default(),
             libc_released: Vec::new(),
         }
     }
@@ -3199,9 +3191,7 @@ impl MapState {
         if let Some(types) = self.libc_records.clone() {
             crate::p6_variables::kuna_libcslot::release_shared(
                 &mut self.maplist,
-                &self.libc_claims,
-                &self.libc_untyped,
-                &self.libc_writes,
+                &self.libc_seen,
                 &mut self.libc_released,
                 &self.default_type,
                 types.as_ref(),
@@ -3342,26 +3332,37 @@ impl MapState {
         self.reaches = reaches;
     }
 
-    /// (kuna `libctypes`) Record that a call takes the frame address `st` as a
-    /// pointer to the struct `pointee`, through a parameter the tables gained
-    /// with their layouts or not.
-    pub(crate) fn add_libc_claim(&mut self, st: uintb, pointee: Rc<Datatype>, gained: bool) {
+    /// (kuna `libctypes`) Record what the call at `at` takes the frame
+    /// address `st` as.
+    pub(crate) fn add_libc_claim(&mut self, st: uintb, claim: crate::p6_variables::kuna_libcslot::Claim, at: (u32, u32)) {
+        use crate::p6_variables::kuna_libcslot::Claim;
         let sst = self.signed_frame_offset(st);
-        self.libc_claims.push((sst, pointee, gained));
+        let seen = &mut self.libc_seen;
+        match claim {
+            Claim::As(pointee, gained) => seen.claims.push((sst, pointee, gained, at)),
+            Claim::Untyped => seen.handoffs.push((sst, at, false)),
+            Claim::Bytes => seen.handoffs.push((sst, at, true)),
+            Claim::Pair => seen.pairs.push(sst),
+        }
     }
 
-    /// (kuna `libctypes`) Record that a call hands the frame address `st` to a
-    /// parameter nothing types.
-    pub(crate) fn add_libc_untyped(&mut self, st: uintb) {
+    /// (kuna `libctypes`) Record that the function's own op at `at` writes
+    /// the `size` frame bytes at `st`.
+    pub(crate) fn add_libc_write(&mut self, st: uintb, size: int4, at: (u32, u32)) {
         let sst = self.signed_frame_offset(st);
-        self.libc_untyped.push(sst);
+        self.libc_seen.writes.push((sst, sst.saturating_add(size.max(1) as intb), at));
     }
 
-    /// (kuna `libctypes`) Record that one of the function's own ops writes the
-    /// `size` frame bytes at `st`.
-    pub(crate) fn add_libc_write(&mut self, st: uintb, size: int4) {
-        let sst = self.signed_frame_offset(st);
-        self.libc_writes.push((sst, sst.saturating_add(size.max(1) as intb)));
+    /// (kuna `libctypes`) Whether a hand-off and a write may meet, so the
+    /// basic blocks' predecessors are wanted ([`Self::set_libc_pred`]).
+    pub(crate) fn libc_wants_flow(&self) -> bool {
+        let seen = &self.libc_seen;
+        !seen.writes.is_empty() && (!seen.handoffs.is_empty() || !seen.claims.is_empty())
+    }
+
+    /// (kuna `libctypes`) Each basic block's predecessors, by index.
+    pub(crate) fn set_libc_pred(&mut self, pred: Vec<Vec<u32>>) {
+        self.libc_seen.pred = pred;
     }
 
     fn signed_frame_offset(&self, st: uintb) -> intb {

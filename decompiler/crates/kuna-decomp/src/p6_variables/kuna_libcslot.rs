@@ -25,13 +25,19 @@
 //! address inside it as something no member there is ([`claims`]: the declared
 //! parameter's pointee, the struct the callee's own decompile states, or the
 //! record a `void *` takes a pair of,
-//! [`crate::kuna_libctypes::RECORD_PAIR_PARAMS`]): another struct, unless each
-//! of a program struct's members sits on the record's ([`takes`]), or a
-//! declared scalar where no member of that kind and width starts (`pipe`'s
-//! `int *`), or a call hands an address inside it to a parameter nothing types
-//! while the function's own ops write its bytes ([`Claim::Untyped`]: tar's
+//! [`crate::kuna_libctypes::RECORD_PAIR_PARAMS`], even one no type of the image
+//! names, dpkg's `timeval` for `utimes`): another struct, unless each of a
+//! program struct's members sits on the record's ([`takes`]), or a declared
+//! scalar where no member of that kind and width starts (`pipe`'s `int *`).
+//! A record is also released when a call takes an address inside it as
+//! something that is not the record, a parameter nothing types
+//! ([`Claim::Untyped`]), a declared `void *` or byte pointer off its string
+//! and struct members ([`Claim::Bytes`], `write`), or a struct of the
+//! program's, and one of the function's own writes reaches that call without
+//! passing a call that takes the record by its name ([`reached`]): tar's
 //! `set_stat` builds a `timespec` pair for gnulib's `fdutimensat` in the slot
-//! `fstat` fills). A slot one pass released stays released in the passes after it.
+//! `fstat` fills, while gnulib's `mktime_z` copies a `tm` that `mktime` takes
+//! before `save_abbr` does. A slot one pass released stays released in the passes after it.
 //! A record of an older name that the image's DWARF or the program
 //! defined held its slots before the layouts and keeps them, so what shares one
 //! with it is released and the upstream merge settles the slot as before
@@ -95,15 +101,41 @@ fn fits_by(
     }
 }
 
+/// Where an op sits: its basic block's index, and its order among that
+/// block's ops.
+pub(crate) type At = (u32, u32);
+
+/// What the calls and the function's own ops say about the frame, gathered
+/// once per layout for [`release_shared`]. Offsets are signed frame offsets.
+#[derive(Default)]
+pub(crate) struct Evidence {
+    /// A call takes the address as a pointer to this struct or declared
+    /// scalar ([`Claim::As`]): (offset, pointee, whether the parameter came
+    /// with the layouts, the call).
+    pub claims: Vec<(i64, Rc<Datatype>, bool, At)>,
+    /// A call hands the address to a parameter nothing types, or to a declared
+    /// `void *` or byte pointer: (offset, the call, declared).
+    pub handoffs: Vec<(i64, At, bool)>,
+    /// A call takes the address as a pair of records no type of the image
+    /// names ([`Claim::Pair`]).
+    pub pairs: Vec<i64>,
+    /// One of the function's own ops writes the bytes `[lo, hi)`: (lo, hi, op).
+    pub writes: Vec<(i64, i64, At)>,
+    /// Each basic block's predecessors, by index; gathered only when a
+    /// hand-off and a write may meet.
+    pub pred: Vec<Vec<u32>>,
+}
+
 /// Release every libc record hint whose slot is shared. A record the table
 /// laid out, any libc record under a name new to the tables, and a record of an
 /// older name that only a parameter the tables gained with their layouts hands
 /// the slot (`select`'s `timeval *`), is released when a hint overlapping it
 /// does not sit on its members, a call takes an address inside it as
-/// something no member there is (`claims`: signed offset, pointee, and whether
-/// the parameter came with the layouts), or a call hands an address inside it
-/// to a parameter nothing types (`untyped`) while one of the function's own
-/// ops writes its bytes (`writes`, `[lo, hi)`). Every such record overlapping a
+/// something no member there is (`seen.claims`), or as a pair of records no
+/// type of the image names (`seen.pairs`), or an address inside it is handed
+/// over as something that is not the record and one of the function's own
+/// writes reaches that call without passing a call that takes the record by
+/// its name (`seen.handoffs`, `seen.writes`). Every such record overlapping a
 /// released one goes too, so neither is picked over the other. A record the
 /// image's DWARF or the program defined under an older name held its slots
 /// before the layouts and keeps them. A type-locked hint is never touched.
@@ -115,21 +147,20 @@ fn fits_by(
 /// `ext2fs_add_journal_inode3`).
 pub(crate) fn release_shared(
     hints: &mut [RangeHint],
-    claims: &[(i64, Rc<Datatype>, bool)],
-    untyped: &[i64],
-    writes: &[(i64, i64)],
+    seen: &Evidence,
     released_before: &mut Vec<(i64, String)>,
     unknown: &Rc<Datatype>,
     types: &dyn TypeFactory,
 ) {
+    let claims = &seen.claims;
     // The records whose every byte is asked about: the table's, and any under
     // a name the tables gained with their layouts, which no slot held before.
     let asked = |t: &Rc<Datatype>| named_record(t).filter(|r| laid_out(r, types) || new_to_the_tables(r));
     // A record of an older name that reaches its slot only through such a
     // parameter held no slot there before either, and goes back to untyped.
     let gained = |h: &RangeHint, r: &Datatype| {
-        let mut here = claims.iter().filter(|(at, p, _)| *at == h.sstart && p.get_name() == r.get_name()).peekable();
-        here.peek().is_some() && here.all(|(_, _, g)| *g)
+        let mut here = claims.iter().filter(|(at, p, _, _)| *at == h.sstart && p.get_name() == r.get_name()).peekable();
+        here.peek().is_some() && here.all(|(_, _, g, _)| *g)
     };
     let asked_here = |h: &RangeHint| -> Option<(Rc<Datatype>, bool)> {
         if h.range_type == RangeType::Endpoint || h.is_type_lock() {
@@ -155,17 +186,43 @@ pub(crate) fn release_shared(
         };
         // A claim of the record's own name is the record's (two of them
         // overlapping is the upstream merge's business, as in `fits_by`).
+        let inside = |at: i64| lo <= at && at < hi;
         let claimed = || {
-            claims.iter().any(|(at, pointee, _)| {
-                pointee.get_name() != rec.get_name() && lo <= *at && *at < hi && !takes(&h.type_, rec, *at - lo, pointee)
-            })
+            seen.pairs.iter().any(|&at| inside(at))
+                || claims.iter().any(|(at, pointee, _, _)| {
+                    pointee.get_name() != rec.get_name() && inside(*at) && !takes(&h.type_, rec, *at - lo, pointee)
+                })
         };
-        // An address inside the record handed to a parameter nothing types, in
-        // a slot the function's own ops write, is an object the program builds
-        // there for that callee: tar's `set_stat` builds the `timespec` pair for
-        // gnulib's `fdutimensat` in the slot `fstat` fills.
+        // An address inside the record handed over as something that is not
+        // the record, where one of the function's own writes reaches the call
+        // without passing a call that takes the record by its name, is an
+        // object the program builds there for that callee: tar's `set_stat`
+        // builds the `timespec` pair for gnulib's `fdutimensat` in the slot
+        // `fstat` fills. The hand-off is a parameter nothing types, a
+        // declared `void *` or byte pointer off the record's string and
+        // struct members (`write`), or a struct of the program's
+        // (a helper reading two words). A write that only reaches it through
+        // `mktime(&tm)` built the record (gnulib's `mktime_z` hands the same
+        // `tm` to `save_abbr`), and a `memset` before the writes clears it.
         let built = || {
-            untyped.iter().any(|&at| lo <= at && at < hi) && writes.iter().any(|&w| overlaps(w, (lo, hi)))
+            let writes: Vec<At> =
+                seen.writes.iter().filter(|&&(a, b, _)| overlaps((a, b), (lo, hi))).map(|w| w.2).collect();
+            if writes.is_empty() {
+                return false;
+            }
+            let stops: Vec<At> =
+                claims.iter().filter(|(at, p, _, _)| inside(*at) && p.get_name() == rec.get_name()).map(|c| c.3).collect();
+            let bytes_ok = |at: i64| !opens_a_member(&h.type_, rec, at - lo);
+            let program = |p: &Datatype| {
+                p.get_metatype() == type_metatype::TYPE_STRUCT && !is_libc_name(p) && p.get_name() != rec.get_name()
+            };
+            let mut handoffs = seen
+                .handoffs
+                .iter()
+                .filter(|&&(at, _, bytes)| inside(at) && (!bytes || bytes_ok(at)))
+                .map(|x| x.1)
+                .chain(claims.iter().filter(|(at, p, _, _)| inside(*at) && program(p)).map(|c| c.3));
+            handoffs.any(|to| reached(&seen.pred, to, &writes, &stops))
         };
         let before = || released_before.iter().any(|(at, name)| *at == h.sstart && name == rec.get_name());
         if before() || misfit() || claimed() || built() {
@@ -267,12 +324,21 @@ pub(crate) enum Claim {
     /// A parameter nothing types: not declared, and the callee's own decompile
     /// states no pointer to a struct there.
     Untyped,
+    /// A declared `void *` or byte pointer (`write`, `memcpy`), which takes
+    /// whatever bytes it is handed.
+    Bytes,
+    /// A `void *` that takes a pair of records
+    /// ([`crate::kuna_libctypes::RECORD_PAIR_PARAMS`]) whose record no type of
+    /// the image names. No record laid out there holds one as a member, so
+    /// the pair is another object wherever it lands.
+    Pair,
 }
 
-/// What the calls `base`, a frame address, is handed to take it as: a
-/// declared parameter's pointee, or the struct the callee's own decompile
-/// states (`protoorder`). Copies and casts of the address are followed.
-pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> Vec<Claim> {
+/// What the calls `base`, a frame address, is handed to take it as, and the
+/// call: a declared parameter's pointee, or the struct the callee's own
+/// decompile states (`protoorder`). Copies and casts of the address are
+/// followed.
+pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> Vec<(Claim, OpId)> {
     use kuna_num::opcodes::OpCode;
     let mut out = Vec::new();
     let mut seen: crate::kuna_fasthash::FxHashSet<VarnodeId> = Default::default();
@@ -289,7 +355,7 @@ pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> Vec<Claim> {
                 OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
                     for slot in 1..op.num_input() {
                         if op.get_in(slot) == Some(v) {
-                            out.extend(claimed_pointee(data, r, slot));
+                            out.extend(claimed_pointee(data, r, slot).map(|c| (c, r)));
                         }
                     }
                 }
@@ -336,8 +402,10 @@ fn bare(mut t: Rc<Datatype>) -> Rc<Datatype> {
 /// tables gained with their layouts
 /// ([`crate::kuna_libctypes::OLDER_RECORDS_GAINED_WITH_LAYOUTS`]). A `void *`
 /// that takes a pair of records claims their record
-/// ([`crate::kuna_libctypes::RECORD_PAIR_PARAMS`]). A parameter neither
-/// declared nor stated as a pointer to a struct is [`Claim::Untyped`].
+/// ([`crate::kuna_libctypes::RECORD_PAIR_PARAMS`]), or [`Claim::Pair`] when
+/// no type of the image has that record's name. A parameter neither declared
+/// nor stated as a pointer to a struct is [`Claim::Untyped`], and a declared
+/// `void *` or byte pointer is [`Claim::Bytes`].
 fn claimed_pointee(data: &Funcdata, op: OpId, slot: int4) -> Option<Claim> {
     let fc = data.get_call_specs(data.get_call_specs_index(op)?);
     let declared = fc.proto().get_param(slot - 1).filter(|p| p.is_type_locked()).and_then(|p| p.get_type().map(Rc::clone));
@@ -350,8 +418,12 @@ fn claimed_pointee(data: &Funcdata, op: OpId, slot: int4) -> Option<Claim> {
         .iter()
         .find(|&&(name, at, _)| name == fc.get_name() && at as int4 == slot - 1);
     if let Some(&(_, _, record)) = pair {
-        let rec = data.get_arch().types()?.find_by_name(record).ok()??;
-        return (rec.get_metatype() == type_metatype::TYPE_STRUCT && rec.get_size() > 0).then_some(Claim::As(rec, false));
+        return match data.get_arch().types()?.find_by_name(record).ok().flatten() {
+            Some(rec) => {
+                (rec.get_metatype() == type_metatype::TYPE_STRUCT && rec.get_size() > 0).then_some(Claim::As(rec, false))
+            }
+            None => Some(Claim::Pair),
+        };
     }
     let untyped = (!locked).then_some(Claim::Untyped);
     let Some(ct) = declared.or_else(|| crate::kuna_protoorder::stated_type_at(data, op, slot)) else { return untyped };
@@ -371,7 +443,65 @@ fn claimed_pointee(data: &Funcdata, op: OpId, slot: int4) -> Option<Claim> {
         {
             Some(Claim::As(pointee, false))
         }
+        type_metatype::TYPE_VOID | type_metatype::TYPE_UNKNOWN if locked => Some(Claim::Bytes),
+        _ if locked && is_integer(&pointee) && pointee.get_size() == 1 => Some(Claim::Bytes),
         _ => untyped,
+    }
+}
+
+/// Does one of `writes` reach the op at `to` on a path that passes none of
+/// `stops`? Searched backwards from `to` over `pred`.
+fn reached(pred: &[Vec<u32>], to: At, writes: &[At], stops: &[At]) -> bool {
+    // In block `b`, before the order `before` (all of it when `None`): whether
+    // a write comes after the last stop, or `None` when neither is there.
+    let scan = |b: u32, before: Option<u32>| -> Option<bool> {
+        let here = |a: &&At| a.0 == b && before.is_none_or(|u| a.1 < u);
+        let stop = stops.iter().filter(here).map(|a| a.1).max();
+        match (writes.iter().filter(here).map(|a| a.1).max(), stop) {
+            (Some(w), Some(s)) => Some(w > s),
+            (w, s) => w.map(|_| true).or(s.map(|_| false)),
+        }
+    };
+    if let Some(found) = scan(to.0, Some(to.1)) {
+        return found;
+    }
+    let mut seen = vec![false; pred.len()];
+    let mut work: Vec<u32> = pred.get(to.0 as usize).cloned().unwrap_or_default();
+    while let Some(b) = work.pop() {
+        match seen.get_mut(b as usize) {
+            Some(s) if !*s => *s = true,
+            _ => continue,
+        }
+        match scan(b, None) {
+            Some(true) => return true,
+            Some(false) => {}
+            None => work.extend(pred[b as usize].iter().copied()),
+        }
+    }
+    false
+}
+
+/// Does a string or struct member of the record `rec` start `rel` bytes into
+/// the hint typed `container`, or does a byte of a string fall there? A
+/// declared `void *` or byte pointer there copies that member
+/// (`strncpy(ut.ut_line, ...)`, `memcpy(&act.sa_mask, ...)`).
+fn opens_a_member(container: &Rc<Datatype>, rec: &Rc<Datatype>, rel: i64) -> bool {
+    let size = rec.get_size() as i64;
+    if rel < 0 || size == 0 || (container.get_metatype() != type_metatype::TYPE_ARRAY && rel >= size) {
+        return false;
+    }
+    let (mut cur, mut at) = (Rc::clone(rec), rel.rem_euclid(size));
+    loop {
+        let Ok((Some(next), rest)) = cur.get_sub_type(at) else { return false };
+        let meta = next.get_metatype();
+        let string = meta == type_metatype::TYPE_ARRAY && next.get_array_base().is_some_and(|e| e.get_size() == 1);
+        if string || (rest == 0 && matches!(meta, type_metatype::TYPE_ARRAY | type_metatype::TYPE_STRUCT)) {
+            return true;
+        }
+        if !matches!(meta, type_metatype::TYPE_ARRAY | type_metatype::TYPE_STRUCT) {
+            return false;
+        }
+        (cur, at) = (next, rest);
     }
 }
 

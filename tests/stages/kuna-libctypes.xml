@@ -203,11 +203,20 @@
     `struct stat` that `fstat` fills and the `timespec` pair it builds for
     `set_times`, a function of the program, one slot (tar's `set_stat` and
     gnulib's `fdutimensat`). Nothing types `set_times`'s parameter, so no call
-    claimed the slot and the times were stored into `buf.st_dev`; an address
-    handed to a parameter nothing types, in a slot the function's own ops
-    write, now gives the slot back, so the pair is stored at byte offsets
-    (#82) and #81 holds for it too. Passes 21 and 22 leave the option at its
-    default for the tests after this file.
+    claimed the slot and the times were stored into `buf.st_dev`. An address
+    handed over as something that is not the record, where one of the
+    function's own writes reaches the call without passing a call that takes
+    the record by name, now gives the slot back: a parameter nothing types,
+    `write`'s `void *` in `send_pair`, and the struct `use_longs` states in
+    `check_longs`, so each pair is stored at byte offsets (#82, #84, #85).
+    `stamp_utimes` builds a `timeval` pair for `utimes` in the slot `stat`
+    fills, and nothing else in the image names `timeval`; the pair still gives
+    the slot back (#83, dpkg's `tarobject`), and #81 holds for all four.
+    `next_day` fills a `tm`, hands it to `mktime` and then to `zone_of`; the
+    writes reach `zone_of` only through `mktime`, which takes the record by
+    name, so the record keeps its members (#86, gnulib's `mktime_z`).
+    Passes 21 and 22 leave the option at its default for the tests after this
+    file.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -562,6 +571,18 @@ c3
   <com>load function touch</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>load function stamp_utimes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function send_pair</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function check_longs</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function next_day</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="LIBCTYPES #1: off, the stream parameter is an opaque void *" min="1" max="1">int4 fclose\(void \*a0\)</stringmatch>
@@ -645,5 +666,9 @@ return sink\(v1\);</stringmatch>
 <stringmatch name="LIBCTYPES #79: glibc, stamp hands utimensat the slot of the fieldless stat it shares and keeps the result out of st_gid" min="1" max="1">\(\(uint4 \*\)&amp;buf\)\[8\] = utimensat\(-100,a0,&amp;buf,0\);</stringmatch>
 <stringmatch name="LIBCTYPES #80: glibc, journal writes the inode at byte offsets, not into st_dev" min="1" max="1">\(\(unsigned int \*\)&amp;buf\)\[1\] = SUB84\(strlen\(a0\),0\);</stringmatch>
 <stringmatch name="LIBCTYPES #81: and no timespec or inode word is stored into a stat member anywhere in this file" min="0" max="0">buf\.st_(dev|ino|nlink|mode|uid|gid)\)?(\[1\])? = </stringmatch>
-<stringmatch name="LIBCTYPES #82: glibc, touch builds the timespec pair for set_times at byte offsets in the slot fstat fills" min="1" max="1">\*\(uint8 \*\)&amp;buf = a1;</stringmatch>
+<stringmatch name="LIBCTYPES #82: glibc, touch, send_pair and check_longs build their pairs at byte offsets in the slot fstat fills" min="3" max="3">\*\(uint8 \*\)&amp;buf = a1;</stringmatch>
+<stringmatch name="LIBCTYPES #83: glibc, stamp_utimes hands utimes the slot of the fieldless stat though nothing names timeval" min="1" max="1">\(\(uint4 \*\)&amp;buf\)\[8\] = utimes\(a0,&amp;buf\);</stringmatch>
+<stringmatch name="LIBCTYPES #84: glibc, send_pair stores the second word write takes at a byte offset" min="1" max="1">\(\(uint8 \*\)&amp;buf\)\[1\] = a1 \+ 1;</stringmatch>
+<stringmatch name="LIBCTYPES #85: glibc, check_longs stores the second word use_longs reads at a byte offset" min="1" max="1">\(\(uint8 \*\)&amp;buf\)\[1\] = a1 \* 5;</stringmatch>
+<stringmatch name="LIBCTYPES #86: glibc, next_day's tm, which mktime takes before zone_of, keeps its members" min="1" max="1">tp\.tm_mday = a0 \+ 1;</stringmatch>
 </decompilertest>
