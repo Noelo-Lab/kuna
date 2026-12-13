@@ -98,6 +98,21 @@ fn a_bound_stub_planned_before_its_export_is_decompiled_again_with_its_statement
     assert_eq!(declared_name(stub), "export_it_plt", "{stub}");
 }
 
+/// The export hands back an x0:x1 pair its statement does not state. A stub that returns
+/// nothing does not hand it back, so its tail call either returns the value or says so.
+#[test]
+fn a_bound_stub_that_drops_its_exports_return_says_its_arguments_are_unknown() {
+    let out = decompile_all("pltstub_pair_aarch64.so", &[]);
+    assert!(function(&out, "mkpair", "0x660").contains("puts(\"pair\")"), "{out}");
+    let stub = function(&out, "mkpair", "0x540");
+    let call = stub.lines().find(|line| line.contains("mkpair(")).unwrap_or_else(|| panic!("{stub}"));
+    assert!(call.contains("// tail-call") && !stub.contains("puts"), "{stub}");
+    assert!(
+        call.contains("return mkpair(") || call.contains("gottailcall: arguments of this tail call are unknown"),
+        "{stub}"
+    );
+}
+
 /// `kuna decompile` prints one function through `decomp_dbg`, and the stub takes its own name
 /// there too.
 #[test]

@@ -191,9 +191,15 @@ pub(crate) fn note_unproven(arch: &mut Architecture, data: &mut Funcdata) {
                     fixed && op.num_input() - 1 >= inputs as int4 && (!returns || own_returns)
                 }
                 None => {
+                    // A statement with no output is no proof of `void`: a return
+                    // passthrough does not state (an x0:x1 pair) is still handed back.
+                    let returns = key(callee)
+                        .and_then(|k| crate::kuna_voidret::returns(arch, k))
+                        .is_some_and(|r| r != crate::kuna_voidret::Returns::Void);
                     arch.pass_through
                         && data.kuna_protoorder_types(callee).is_some_and(|s| {
-                            op.num_input() - 1 >= s.inputs.len() as int4 && (s.output.is_none() || own_returns)
+                            op.num_input() - 1 >= s.inputs.len() as int4
+                                && ((s.output.is_none() && !returns) || own_returns)
                         })
                 }
             };
