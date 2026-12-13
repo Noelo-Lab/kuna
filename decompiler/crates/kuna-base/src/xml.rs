@@ -2492,7 +2492,8 @@ mod tests {
         // and kuna-voidtailloop / a loop exit to a void function's end prints as break (voidtailreturn break)
         // and kuna-looptest-init / a rotated loop's skip-path value prints as an initial assignment
         // and kuna-loadchain / a byte read from memory in a loop test keeps its zero comparison (truthycond loadchain)
-        assert_eq!(count, 1123, "corpus file count drifted");
+        // and kuna-busywait / a do loop of one call read only by its test prints as a busy wait (option loopexitcond)
+        assert_eq!(count, 1124, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7146,
-    7146
+    7151,
+    7151
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -350,6 +350,11 @@
     "data:BRKTRAP #7: no function with a compiler trap prints void",
     "data:BRKTRAP #8: brk #0xf000, brk #0 and brk #0x800 keep the jump-as-call",
     "data:BRKTRAP #9: only the three resumable breakpoints are a jump-as-call",
+    "data:BUSYWAIT #1: a do loop of one call read only by its test prints as a busy wait by default",
+    "data:BUSYWAIT #2: off keeps drain's do-while",
+    "data:BUSYWAIT #3: a test reading a variable beside the call keeps its do-while under both values",
+    "data:BUSYWAIT #4: a result read after the loop keeps its do-while under both values",
+    "data:BUSYWAIT #5: do prints only where nothing folds by default, everywhere under off",
     "data:BYTEMAPNOGUARD #1: every dispatch is a switch",
     "data:BYTEMAPNOGUARD #2: no row is read from a byte map",
     "data:BYTEMAPNOGUARD #3: the folded map keeps its last real row",
