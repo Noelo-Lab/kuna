@@ -631,6 +631,9 @@ mod stored_return_values;
 #[path = "forced_return_callers.rs"]
 mod forced_return_callers;
 
+#[path = "structmerge_flow.rs"]
+mod structmerge_flow;
+
 #[path = "strings_cli.rs"]
 mod strings_cli;
 
@@ -1112,3 +1115,6 @@ mod post_call_resume;
 
 #[path = "avr_ptr_machine_cast.rs"]
 mod avr_ptr_machine_cast;
+
+#[path = "varargsave_stdarg.rs"]
+mod varargsave_stdarg;
