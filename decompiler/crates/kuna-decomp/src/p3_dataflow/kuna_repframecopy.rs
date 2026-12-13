@@ -398,6 +398,11 @@ fn argument_block(fd: &Funcdata, sp: VarnodeId, rep: &RepMove, moves: &[RepMove]
     }
     let pushed = -offset;
     let Some(fc) = (0..fd.num_calls()).map(|i| fd.get_call_specs(i)).find(|fc| fc.get_op() == call) else { return false };
+    // A locked prototype that reads none of the block (Ghidra's `(void)` for a
+    // by-value struct) makes every expanded store dead: the copy would vanish.
+    if fc.is_input_locked() && !fc.is_dotdotdot() && !locked_inputs_read(fc, pushed, bytes) {
+        return false;
+    }
     if fc.callee_stack_arg_bytes().is_some_and(|s| i64::from(s.read) > pushed) {
         return true;
     }
@@ -427,6 +432,20 @@ fn argument_block(fd: &Funcdata, sp: VarnodeId, rep: &RepMove, moves: &[RepMove]
     let Some(until) = until else { return false };
     let window = path.iter().flat_map(|&b| fd.bb_ops(b)).chain(ops[..until].iter().copied());
     !window.into_iter().any(|id| reads_block(fd, sp, id, start, bytes))
+}
+
+/// Does a locked input of `fc` lie in the block, `pushed` bytes above the
+/// return address and `bytes` long?
+fn locked_inputs_read(fc: &crate::fspec::FuncCallSpecs, pushed: i64, bytes: i64) -> bool {
+    let proto = fc.proto();
+    (0..proto.num_params()).filter_map(|i| proto.get_param(i)).any(|param| {
+        let addr = param.get_address();
+        if !addr.get_space().is_some_and(|s| s.get_type() == kuna_base::space::spacetype::IPTR_SPACEBASE) {
+            return false;
+        }
+        let at = i64::from(addr.get_offset() as u32 as i32) - i64::from(STACK_POINTER_BYTES);
+        at < pushed + bytes && at + i64::from(param.get_size()) > pushed
+    })
 }
 
 /// The pop to state on the call an argument block feeds, when only its
