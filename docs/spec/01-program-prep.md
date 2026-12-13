@@ -10721,10 +10721,21 @@ references, cut by an accept 2,984 bytes into its 6,744. Dropped, the case would
 be decoded at all. So the walk decodes it as the innermost such symbol's own code
 (`listing/xrefs.rs (Interior)`), with no function root and nothing at or past the
 symbol's end, in the mode of the symbol's last ARM mapping symbol at or below the
-start, else the symbol's own. A start under `$d` is data and is not walked. Its
-instructions belong to the symbol unless an entry's reachable body claims them. On
+start, else the symbol's own. A start under `$d` is data and is not walked. A word
+that an instruction loads from a constant address in executable memory is a literal
+(`listing/xrefs.rs (code_reads)`), and an interior walk neither starts nor decodes
+on one. A walk that reaches one, except past a call that may not return, was
+decoding data: when the walk ends, everything it decoded is withdrawn
+(`listing/xrefs.rs (withdraw_interior_data)`). With no mapping symbol to decide, a
+start past the base of a table the function reads at an index is in the table and
+is not walked, unless the walk decoded code between that base and the start. An
+interior walk's instructions belong to the symbol unless an entry's reachable body
+claims them. On
 busybox 1.36.1 built the same way at `-Os`, this keeps 1,577 references (103 of them
-to strings) that dropping the case lost, each at an instruction objdump lists. The
+to strings) that dropping the case lost, each at an instruction objdump lists. With
+the mapping symbols stripped it keeps the same 1,577. Without these guards, it would
+also add 194 references from literal pools decoded as code. ChibiOS and Keil
+CMSIS-DAP firmware with stripped mapping symbols gain no references. The
 call graph a whole-program driver decompiles callees first by still drops the start
 (`listing/xrefs.rs (build_call_order_in)`): its edges into the case would reorder 15
 of that busybox's 3,468 functions, with mixed results. That recall

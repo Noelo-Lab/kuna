@@ -1160,6 +1160,10 @@ fn descend(
     // symbol's own code ([`Interior`]).
     let mut interior_roots: HashMap<u64, Interior> = HashMap::new();
     let markers = std::cell::OnceCell::new();
+    // What the walk reads from its own code, which an interior walk must not
+    // decode (`State::literals`), and the bases of the tables it reads there.
+    let reads_code = interior_walks && gapwalk;
+    let mut tables: BTreeSet<u64> = BTreeSet::new();
 
     loop {
         let mut interior: Option<Interior> = None;
@@ -1350,9 +1354,10 @@ fn descend(
                         crate::entry::drop_inside_sized_bodies(file, &mut found);
                     } else if let Some(file) = view.object() {
                         let owners = crate::entry::sized_owners(file, &found);
+                        let sorted = std::cell::OnceCell::new();
                         found.retain(|&start| {
                             let Some(&(owner, end)) = owners.get(&start) else { return true };
-                            if !st.funcs.contains(&owner) {
+                            if !st.funcs.contains(&owner) || covers(&st.literals, start, 1) {
                                 return false;
                             }
                             // A mapping symbol inside the owner, at or below the
@@ -1362,7 +1367,22 @@ fn descend(
                             let mode = match below.checked_sub(1).map(|i| marks[i]).filter(|&(at, _)| at >= owner) {
                                 Some((_, b'd')) => return false,
                                 Some((_, kind)) => Some(u32::from(kind == b't')),
-                                None => walk_context.as_ref().and_then(|context| context.entry(owner)),
+                                None => {
+                                    // With none to decide, a start past the base of a
+                                    // table the walk reads at an index, short of any
+                                    // code decoded from that base on, is in the table.
+                                    if let Some(&base) = tables.range(owner..=start).next_back() {
+                                        let decoded: &Vec<u64> = sorted.get_or_init(|| {
+                                            let mut decoded: Vec<u64> = st.decoded.iter().copied().collect();
+                                            decoded.sort_unstable();
+                                            decoded
+                                        });
+                                        if decoded.get(decoded.partition_point(|&at| at < base)).is_none_or(|&at| at >= start) {
+                                            return false;
+                                        }
+                                    }
+                                    walk_context.as_ref().and_then(|context| context.entry(owner))
+                                }
                             };
                             interior_roots.insert(start, Interior { owner, end, mode });
                             true
@@ -1442,6 +1462,10 @@ fn descend(
         if interior.is_some() {
             st.carry.enter(entry);
         }
+        // An interior walk's fall-throughs past a call, and the callees it waits
+        // to walk until it is known not to have decoded data.
+        let mut after_call: HashSet<u64> = HashSet::new();
+        let mut callees: Vec<u64> = Vec::new();
         let mut insn_queue = VecDeque::from([(entry, entry_mode)]);
         let body_range = admitted.contains(&entry)
             .then(|| unflagged[unflagged.partition_point(|&(lo, _)| lo <= entry) - 1]);
@@ -1526,6 +1550,14 @@ fn descend(
             }
             insn_queue.pop_front()
         }) {
+            // A word the walk reads as a literal is data. An interior walk stops
+            // there; reaching one other than past a call, it was decoding data.
+            if interior.is_some() && covers(&st.literals, vma, 1) {
+                if !after_call.contains(&vma) {
+                    st.bad_roots.insert(entry);
+                }
+                continue;
+            }
             if st.decoded.contains(&vma) {
                 continue; // already decoded (the VisitStat dedup)
             }
@@ -1562,6 +1594,12 @@ fn descend(
             let Some(len) = cached.or_else(|| decode(translate, vma, &code_space, &mut cap)) else {
                 continue; // undecodable (or zero-length): stop this path
             };
+            if interior.is_some() && covers(&st.literals, vma, u64::from(len)) {
+                if !after_call.contains(&vma) {
+                    st.bad_roots.insert(entry);
+                }
+                continue;
+            }
             let commits = if walk_context.is_some() && cached.is_none() {
                 translate.last_context_commits()
             } else { Vec::new() };
@@ -1571,7 +1609,11 @@ fn descend(
             }
             st.decoded.insert(vma);
             if interior.is_some() {
-                st.interior.insert(vma, function);
+                let after_call = after_call.contains(&vma);
+                st.interior.insert(vma, InteriorInsn { owner: function, root: entry, len: u64::from(len), after_call });
+            }
+            if reads_code {
+                code_reads(cap.ops(), data_space.as_ref(), &exec_set, &mut st.literals, &mut tables);
             }
             if gapwalk || prologues {
                 partition.push((vma, len));
@@ -1717,8 +1759,12 @@ fn descend(
                         .and_then(|context| context.successor(target, mode, &commits));
                     if let Some(context) = &mut walk_context { context.called(target, target_mode); }
                     if let Some(modes) = &mut frame_modes { modes.called(target, target_mode); }
-                    st.funcs.insert(target);
-                    func_queue.push_back(target);
+                    if interior.is_some() {
+                        callees.push(target);
+                    } else {
+                        st.funcs.insert(target);
+                        func_queue.push_back(target);
+                    }
                 } else {
                     let target_mode = walk_context.as_ref()
                         .and_then(|context| context.successor(target, mode, &commits));
@@ -1732,6 +1778,9 @@ fn descend(
                 // Fall-through is not a reference; it is only a walk successor.
                 let fall_mode = walk_context.as_ref()
                     .and_then(|context| context.successor(fall, mode, &commits));
+                if interior.is_some() && c.flow.is_call {
+                    after_call.insert(fall);
+                }
                 insn_queue.push_back((fall, fall_mode));
             }
 
@@ -1843,7 +1892,9 @@ fn descend(
                     if call_table {
                         for t in cases.iter().copied().collect::<BTreeSet<u64>>() {
                             st.file(vma, t, XrefKind::Call, &text);
-                            if st.funcs.insert(t) {
+                            if interior.is_some() {
+                                callees.push(t);
+                            } else if st.funcs.insert(t) {
                                 func_queue.push_back(t);
                             }
                         }
@@ -1879,7 +1930,9 @@ fn descend(
                     }
                     for t in read.cases.into_iter().collect::<BTreeSet<u64>>() {
                         st.file(vma, t, XrefKind::Call, &text);
-                        if st.funcs.insert(t) {
+                        if interior.is_some() {
+                            callees.push(t);
+                        } else if st.funcs.insert(t) {
                             func_queue.push_back(t);
                         }
                     }
@@ -1908,6 +1961,12 @@ fn descend(
             }
         }
 
+        if !st.bad_roots.contains(&entry) {
+            for target in callees {
+                st.funcs.insert(target);
+                func_queue.push_back(target);
+            }
+        }
         for (from, to, text) in plt_stubs.iter_mut().flat_map(PltStubs::drain) {
             st.file(from, to, XrefKind::Data, &text);
         }
@@ -2258,6 +2317,76 @@ struct Interior {
     mode: Option<u32>,
 }
 
+/// An instruction an [`Interior`] walk from `root` decoded, `len` bytes long, and
+/// whether the walk reached it only past a call (one that may not return).
+#[derive(Clone, Copy)]
+struct InteriorInsn {
+    owner: u64,
+    root: u64,
+    len: u64,
+    after_call: bool,
+}
+
+/// Does `[vma, vma + len)` overlap a word in `literals` (start to end)?
+fn covers(literals: &BTreeMap<u64, u64>, vma: u64, len: u64) -> bool {
+    let end = vma.saturating_add(len.max(1));
+    literals.range(vma.saturating_sub(64)..end).any(|(_, &stop)| stop > vma)
+}
+
+/// What `ops` read from executable memory: each word read at a constant address
+/// (a PC-relative literal) joins `literals`, and each constant base that a read
+/// address adds an index to (an inline table) joins `tables`.
+fn code_reads(
+    ops: &[FullOp],
+    data_space: Option<&Rc<AddrSpace>>,
+    exec: &[(u64, u64)],
+    literals: &mut BTreeMap<u64, u64>,
+    tables: &mut BTreeSet<u64>,
+) {
+    let constant = |vn: &VarnodeData| vn.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_CONSTANT);
+    let mut note = |at: u64, size: u32| {
+        if in_range(exec, at) {
+            let end = at.saturating_add(u64::from(size.max(1)));
+            literals.entry(at).and_modify(|stop| *stop = (*stop).max(end)).or_insert(end);
+        }
+    };
+    for (n, op) in ops.iter().enumerate() {
+        for (slot, vn) in op.ins.iter().enumerate() {
+            let target = slot == 0 && matches!(
+                op.opcode,
+                OpCode::CPUI_LOAD | OpCode::CPUI_STORE | OpCode::CPUI_CALLOTHER
+                    | OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH | OpCode::CPUI_CALL
+            );
+            if !target && matches!((&vn.space, data_space), (Some(s), Some(d)) if Rc::ptr_eq(s, d)) {
+                note(vn.offset, vn.size);
+            }
+        }
+        if op.opcode != OpCode::CPUI_LOAD {
+            continue;
+        }
+        let (Some(address), Some(out)) = (op.ins.get(1), op.out.as_ref()) else { continue };
+        if constant(address) {
+            note(address.offset, out.size);
+            continue;
+        }
+        let Some(def) = ops[..n].iter().rev().find(|d| d.out.as_ref() == Some(address)) else { continue };
+        match def.opcode {
+            OpCode::CPUI_COPY if def.ins.first().is_some_and(constant) => note(def.ins[0].offset, out.size),
+            OpCode::CPUI_INT_ADD if def.ins.iter().all(constant) => {
+                note(def.ins.iter().fold(0u64, |sum, vn| sum.wrapping_add(vn.offset)), out.size);
+            }
+            OpCode::CPUI_INT_ADD => {
+                if let [base] = def.ins.iter().filter(|vn| constant(vn)).collect::<Vec<_>>()[..] {
+                    if in_range(exec, base.offset) {
+                        tables.insert(base.offset);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The accumulating state of [`build`].
 struct State {
     /// Every row filed, in filing order; sorted and deduplicated once, in
@@ -2291,8 +2420,13 @@ struct State {
     /// (kuna `unreadtable`) The computed jumps no read resolved when decoded;
     /// [`State::finish`] keeps the ones no later read did.
     unread: Vec<Unread>,
-    /// The owner of each instruction an [`Interior`] walk decoded.
-    interior: HashMap<u64, u64>,
+    /// Each instruction an [`Interior`] walk decoded.
+    interior: HashMap<u64, InteriorInsn>,
+    /// The words of executable memory an instruction reads at a constant
+    /// address, start to end: data, which an interior walk does not decode.
+    literals: BTreeMap<u64, u64>,
+    /// The interior walks that reached such a word other than past a call.
+    bad_roots: HashSet<u64>,
 }
 
 /// (kuna `unreadtable`) A decoded computed jump on a register that no read
@@ -2348,6 +2482,8 @@ impl State {
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
+            literals: BTreeMap::new(),
+            bad_roots: HashSet::new(),
         }
     }
 
@@ -2402,8 +2538,41 @@ impl State {
         }
     }
 
+    /// Forget the instructions in `removed`: what they decoded, the rows they
+    /// filed and what the walk keeps about them.
+    pub(super) fn withdraw(&mut self, removed: &HashSet<u64>) {
+        self.decoded.retain(|at| !removed.contains(at));
+        self.refs.retain(|r| !removed.contains(&r.from));
+        self.indirect_call_sites.retain(|at| !removed.contains(at));
+        self.carry.discard(removed);
+        self.skips.retain(|(from, _, _, _)| !removed.contains(from));
+        self.switches.retain(|table| !removed.contains(&table.dispatch));
+        self.interior.retain(|at, _| !removed.contains(at));
+        if let Some(flow) = &mut self.flow {
+            flow.insns.retain(|(at, _, _)| !removed.contains(at));
+            flow.jumps.retain(|(at, _)| !removed.contains(at));
+        }
+    }
+
+    /// Withdraw what an interior walk decoded on a word the whole walk read as a
+    /// literal, and all of an interior walk that reached one other than past a
+    /// call: that walk was decoding data.
+    fn withdraw_interior_data(&mut self) {
+        let literal = |at: u64, insn: &InteriorInsn| covers(&self.literals, at, insn.len);
+        let mut bad = std::mem::take(&mut self.bad_roots);
+        bad.extend(self.interior.iter().filter(|&(&at, insn)| !insn.after_call && literal(at, insn)).map(|(_, insn)| insn.root));
+        let removed: HashSet<u64> = self.interior.iter()
+            .filter(|&(&at, insn)| bad.contains(&insn.root) || literal(at, insn))
+            .map(|(&at, _)| at)
+            .collect();
+        if !removed.is_empty() {
+            self.withdraw(&removed);
+        }
+    }
+
     /// Use the same owners for incoming rows, outgoing buckets and computed calls.
     fn finish(mut self, veneers: BTreeMap<u64, Veneer>, preserve_bodies: bool) -> XrefIndex {
+        self.withdraw_interior_data();
         if let Some(flow) = self.flow.as_mut() {
             flow.seeds.sort_unstable();
             flow.seeds.dedup();
@@ -2416,12 +2585,12 @@ impl State {
         let interior = std::mem::take(&mut self.interior);
         let interior = match body_owners.as_mut() {
             Some(owners) => {
-                for (vma, owner) in interior {
-                    owners.entry(vma).or_insert(owner);
+                for (vma, insn) in interior {
+                    owners.entry(vma).or_insert(insn.owner);
                 }
                 HashMap::new()
             }
-            None => interior,
+            None => interior.into_iter().map(|(vma, insn)| (vma, insn.owner)).collect(),
         };
         let owner = |vma| body_owners.as_ref().map_or_else(
             || interior.get(&vma).copied().or_else(|| self.funcs.range(..=vma).next_back().copied()),
@@ -3467,6 +3636,8 @@ mod tests {
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
+            literals: BTreeMap::new(),
+            bad_roots: HashSet::new(),
         };
         for e in edges {
             st.file(e.from, e.to, e.kind, "");
@@ -3530,6 +3701,8 @@ mod tests {
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
+            literals: BTreeMap::new(),
+            bad_roots: HashSet::new(),
         };
         st.file(0x1188, 0x4008, XrefKind::Read, "");
         let index = st.finish(BTreeMap::new(), false);
@@ -3571,6 +3744,8 @@ mod tests {
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
             interior: HashMap::new(),
+            literals: BTreeMap::new(),
+            bad_roots: HashSet::new(),
         };
         let index = st.finish(BTreeMap::new(), true);
         assert_eq!(index.function_containing(0x1001), Some(0x1000));
@@ -3672,5 +3847,29 @@ mod tests {
         assert_eq!((rows[1].from, &*rows[1].instruction), (0x1102, "first"));
         assert_eq!(index.refs_from_instruction(0x1102).len(), 1);
         assert_eq!(index.refs_from_function(0x1000).len(), 2);
+    }
+
+    /// The walk reads the word at 0x1110 as a literal. The interior walk from
+    /// 0x1108 fell into it and is withdrawn whole; the one from 0x1100 reached it
+    /// only past a call and loses that instruction alone; 0x1120's is kept.
+    #[test]
+    fn an_interior_walk_into_a_literal_is_withdrawn() {
+        let mut st = State::new(&BTreeSet::from([0x1000]), false);
+        let insn = |at: u64, root: u64, after_call: bool, st: &mut State| {
+            st.decoded.insert(at);
+            st.interior.insert(at, InteriorInsn { owner: 0x1000, root, len: 4, after_call });
+            st.file(at, 0x2000 + at, XrefKind::Data, "");
+        };
+        insn(0x1100, 0x1100, false, &mut st);
+        insn(0x1110, 0x1100, true, &mut st);
+        insn(0x1108, 0x1108, false, &mut st);
+        insn(0x110c, 0x1108, false, &mut st);
+        insn(0x1112, 0x1108, false, &mut st);
+        insn(0x1120, 0x1120, false, &mut st);
+        st.literals.insert(0x1110, 0x1114);
+        let index = st.finish(BTreeMap::new(), false);
+        let from: Vec<u64> = index.refs_from_function(0x1000).iter().map(|r| r.from).collect();
+        assert_eq!(from, [0x1100, 0x1120]);
+        assert!(!index.decoded.contains(&0x110c) && index.decoded.contains(&0x1100));
     }
 }

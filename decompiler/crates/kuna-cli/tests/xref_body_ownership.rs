@@ -179,3 +179,50 @@ fn calls_past_an_unread_switch_belong_to_the_sized_symbol() {
         "{doc}"
     );
 }
+
+/// The rows `kuna xrefs FIXTURE ARGS... --json` answers, as (from, function name).
+fn interior_rows(fixture: &str, args: &[&str]) -> Vec<(u64, Value)> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../kuna-analysis/tests/fixtures").join(fixture);
+    let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .args(["xrefs", path.to_str().unwrap()])
+        .args(args)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+    doc["xrefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["from_address"].as_u64().unwrap(), row["from_function"]["name"].clone()))
+        .collect()
+}
+
+/// With no mapping symbols, `dispatch`'s case is still walked as its code, but
+/// the words after the case's literal are not: the case loads the second one,
+/// so the gap-walk start at the first, which falls into it, was data.
+#[test]
+fn an_interior_walk_without_mapping_symbols_stops_at_a_loaded_word() {
+    for patterns in ["on", "off"] {
+        let rows = |args: &[&str]| {
+            let args = [args, &["--option", "funcstart_patterns", patterns]].concat();
+            interior_rows("interior_literal_arm_le32", &args)
+        };
+        let dispatch = Value::from("dispatch");
+        assert_eq!(rows(&["--to", "0x102b8"]), [(0x10290, dispatch.clone())], "{patterns}");
+        assert_eq!(rows(&["--to", "sink"]), [(0x10298, dispatch)], "{patterns}");
+        assert_eq!(rows(&["--to", "decoy"]), [], "{patterns}");
+    }
+}
+
+/// `disp`'s cases are walked as its code, but not the bytes past the table it
+/// reads at an index: with no code decoded after the table, they are its.
+#[test]
+fn an_interior_start_past_an_inline_table_is_not_walked() {
+    let disp = Value::from("disp");
+    let rows = interior_rows("interior_table_i386", &["--to", "sink", "--kind", "call"]);
+    let from_disp: Vec<_> = rows.into_iter().filter(|(_, name)| *name == disp).collect();
+    assert_eq!(from_disp, [(0x804809b, disp.clone()), (0x80480bb, disp)]);
+    assert_eq!(interior_rows("interior_table_i386", &["--to", "decoy"]), []);
+}
