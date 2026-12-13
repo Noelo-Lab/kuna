@@ -2479,8 +2479,10 @@ mod tests {
         // and kuna-armtail / a nested block's last constant guard wraps the statements after it (option armtail)
         // and kuna-thumb-function-names / a re-homed Thumb function symbol keeps its demangled name
         // and kuna-varargsave-a64 / an AArch64 va_start folds its register save area only where every store and read is proven
+        // and kuna-importslot / an import's address slot is never decoded as code
+        // and gh1883-laneglue-x64 / a float cvtdq2ps leaves in xmm0's low lane is the return
         // and kuna-voidtailloop / a loop exit to a void function's end prints as break (voidtailreturn break)
-        assert_eq!(count, 1111, "corpus file count drifted");
+        assert_eq!(count, 1113, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
