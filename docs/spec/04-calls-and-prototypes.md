@@ -3206,12 +3206,17 @@ classified:
   it as well, and cleanflight's `biquadFilterUpdate` printed three of the
   five arguments it hands `biquadFilterInit`, two of them in `s0` and `s1`,
   when this rule added the integer ones first. The pushed `r3` itself is no
-  argument where the callee's body reads it no other way, so at a call this
-  rule extends `passthrough` does not forward the caller's own `r3` to it
-  (`kuna_calleereadarg.rs (pad)`): sqlite's `sqlite3KeyInfoAlloc(db, N, X)`
-  recovers four parameters, and once this rule passed `X`,
-  `multiSelectOrderByKeyInfo` printed `sqlite3KeyInfoAlloc(db,N,1,a3)` and
-  took two parameters it does not have. The caller set the call
+  argument where the callee's body reads it no other way and overwrites it
+  before every call it makes, so at a call this rule extends `passthrough`
+  does not forward the caller's own `r3` to it
+  (`kuna_calleereadarg.rs (pad)`): sqlite's `sqlite3KeyInfoAlloc(db, N, X)` sets `r3` for
+  `sqlite3DbMallocRawNN` yet recovers four parameters, and once this rule
+  passed `X`, `multiSelectOrderByKeyInfo` printed
+  `sqlite3KeyInfoAlloc(db,N,1,a3)` and took two parameters it does not have.
+  gcc pads with `r3` whether or not it is an argument, and a callee that
+  still holds it at a call may hand it on there: `fwd4(e, a, b, c)` calls
+  `inner4(e[0], a, b, c)` with `r3` untouched, so `cf4` keeps passing its
+  own `w`. The caller set the call
   up as variadic (SysV's `xor %eax,%eax`, recorded before heritage): gcc saves
   only the registers `va_arg` can reach when it can bound them, and gnulib
   `open_safer` reads `rdx` alone. The calling function is or may be variadic

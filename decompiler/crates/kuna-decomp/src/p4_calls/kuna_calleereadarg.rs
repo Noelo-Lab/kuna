@@ -159,7 +159,8 @@ pub struct PendingReadArg {
     /// extends it ([`MAX_HOLES`] here, none for `importtestedarg`).
     holes: usize,
     /// The register gcc's alignment pad pushes in a callee this rule takes
-    /// past the pad ([`pads`]), which its body reads no other way.
+    /// past the pad ([`pads`]), which its body reads no other way and
+    /// overwrites before every call it makes.
     pad: Option<Address>,
 }
 
@@ -399,14 +400,17 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
     let order = (0..active.get_num_trials())
         .map(|i| (active.get_trial(i).get_address().clone(), i))
         .collect();
-    // The pad itself is no argument, though the callee's own recovery may
-    // state it (sqlite's `sqlite3KeyInfoAlloc(db, N, X)`, which opens with
-    // `push {r3, r4, ..., lr}`, recovers four): once this rule extends a list
-    // up to it, `passthrough` would hand the pad the caller's own `r3`, and
-    // `multiSelectOrderByKeyInfo` would take two parameters it does not have.
+    // The pad itself is no argument where the callee also overwrites it
+    // before every call, though its own recovery may state it (sqlite's
+    // `sqlite3KeyInfoAlloc(db, N, X)` opens with `push {r3, r4, ..., lr}` and
+    // sets `r3` for `sqlite3DbMallocRawNN`, yet recovers four): once this rule
+    // extends a list up to it, `passthrough` would hand the pad the caller's
+    // own `r3`, and `multiSelectOrderByKeyInfo` would take two parameters it
+    // does not have. A callee that still holds `r3` at a call may hand it on
+    // there (`fwd4(e, a, b, c)` calling `inner4(e[0], a, b, c)`).
     let pad = live
         .zip(last.as_ref())
-        .filter(|&(f, (a, s))| padded && !f.reads_low_byte(a, *s, stores, true))
+        .filter(|&(f, (a, s))| padded && !f.reads_low_byte(a, *s, stores, true) && f.writes_before_leaving(a, *s))
         .map(|(_, (a, _))| a.clone());
     any.then(|| PendingReadArg { pad, ..PendingReadArg::new(op, row, order, MAX_HOLES) })
 }

@@ -2,7 +2,7 @@
 //! r4, r5, lr}`) leaves the registers `passthrough` forwards to it to
 //! `passthrough`, which forwards the float registers beside them as well
 //! (cleanflight's `biquadFilterUpdate` handing `biquadFilterInit` all five),
-//! but is never handed the padded register itself.
+//! and is not handed the padded register itself unless it may hand that on.
 use crate::common;
 use object::write::{Object, Symbol, SymbolSection};
 use object::{
@@ -161,4 +161,57 @@ fn a_padded_callee_is_not_handed_the_callers_own_pad_register() {
         .unwrap_or_else(|| panic!("{text}"));
     assert_eq!(arguments(mk2, "alloc3"), 3, "{mk2}");
     assert_eq!(arguments(mk2, "mk2"), 2, "{mk2}");
+}
+
+/// gcc pads with `r3` whether or not it is an argument, so a padded callee
+/// that still holds `r3` at a call may hand it on there: `fwd4(e, a, b, c)`
+/// calls `inner4(e[0], a, b, c)` with `r2` and `r3` untouched, and `cf4` passes
+/// its own `w` as `c`. Only a pad the callee overwrites before every call is
+/// left out of `passthrough`. GNU as for cortex-m4 (gcc 14 -O2):
+///
+/// ```text
+/// inner4:  mul r2, r3, r2; mla r0, r1, r0, r2; bx lr; nop
+/// fwd4:    push {r3, r4, r5, lr}                     @ gcc's alignment pad
+///          mov r4, r0; mov r5, r1; ldr r0, [r0]; bl inner4
+///          ldr.w r3, [r4, r5, lsl #2]; add r0, r3; pop {r3, r4, r5, pc}
+/// cf4:     ldr.w r1, [r0, r1, lsl #2]; adds r1, #2; beq 1f
+///          push {r3, lr}; bl fwd4; adds r0, #1; pop {r3, pc}
+/// 1:       mov.w r0, #-1; bx lr
+/// ```
+fn handed_image() -> Vec<u8> {
+    thumb_object(
+        &[
+            0xfb03, 0xf202, 0xfb01, 0x2000, 0x4770, 0xbf00, 0xb538, 0x4604, 0x460d, 0x6800, 0xf7ff,
+            0xfff4, 0xf854, 0x3025, 0x4418, 0xbd38, 0xf850, 0x1021, 0x3102, 0xd004, 0xb508, 0xf7ff,
+            0xffef, 0x3001, 0xbd08, 0xf04f, 0x30ff, 0x4770,
+        ],
+        &[
+            ("inner4", 0x00, 0x0c),
+            ("fwd4", 0x0c, 0x14),
+            ("cf4", 0x20, 0x18),
+        ],
+        false,
+    )
+}
+
+#[test]
+fn a_padded_callee_that_hands_r3_on_still_takes_the_callers_r3() {
+    let path = common::scratch_file("calleereadarg-handed", "o");
+    std::fs::write(&path, handed_image()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .args(["decompile-all", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let cf4 = text
+        .split("// Function: cf4 @")
+        .nth(1)
+        .unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(arguments(cf4, "fwd4"), 4, "{cf4}");
+    assert_eq!(arguments(cf4, "cf4"), 4, "{cf4}");
 }
