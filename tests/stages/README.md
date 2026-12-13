@@ -34,6 +34,13 @@ back edge runs the copy ahead of the test, becomes a do-while and prints as
 node, a loop whose header also exits, and an outer step that follows an inner
 loop's bottom test (an assembly function) keep their form under both values.
 
+`kuna-threadguard.xml` checks option `threadguard` (default `on`) on gcc -O2
+x86-64: three list walks whose `p != NULL` guard's skip edge gcc threaded past
+the test after the loop (a sum before `s == 0`, a length before `n > 10`, a
+search index before `i > 3`) print as `while` or `for` loops with no guard,
+and the sum and the return share one variable. Under `option threadguard off`
+each keeps its guard.
+
 `kuna-typemerge.xml` checks option `typemerge` (default `evident`) on x86-64: a
 gcc -O2 function with two counting loops and a sum, all `int`, and a gcc -O0
 function that keeps two call results in one frame slot. Under

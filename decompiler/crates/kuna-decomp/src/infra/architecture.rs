@@ -1421,6 +1421,10 @@ pub struct Architecture {
     /// (kuna `testsink`) Run a loop latch's statements ahead of the exit test in
     /// front of them; see [`crate::p8_structure::kuna_testsink`].
     pub test_sink: bool,
+    /// (kuna) `threadguard`: send the skip edge of a rotated loop's guard, which
+    /// the compiler threaded past the test after the loop, back through that
+    /// test.  Read by [`crate::p8_structure::kuna_threadguard`].
+    pub thread_guard: bool,
     /// (kuna `looptest`) Where a bottom-tested loop prints its test.
     pub loop_test: crate::p8_structure::kuna_looptest::LoopTestMode,
     /// (kuna `importdata`) Render a data read through a loader-marked import slot
@@ -2897,6 +2901,7 @@ impl Architecture {
             switchmerge: false, // (kuna) option switchmerge; reset_defaults sets the shipped default
             loop_test: crate::p8_structure::kuna_looptest::LoopTestMode::Binary, // (kuna) option looptest; reset_defaults sets the shipped default
             test_sink: false, // (kuna) option testsink; reset_defaults sets the shipped default
+            thread_guard: false, // (kuna) option threadguard; reset_defaults sets the shipped default
             goto_next: false, // (kuna) option gotonext; reset_defaults sets the shipped default
             import_data: false,
             data_import_slots: std::collections::BTreeSet::new(),
@@ -3270,6 +3275,7 @@ impl Architecture {
         self.voidtailreturn = true; // (kuna) option voidtailreturn default-on (DIV-98); `option voidtailreturn off` restores the trailing `return;`
         self.switchmerge = true; // (kuna) option switchmerge default-on; `option switchmerge off` prints every jump-table arm of every nested switch
         self.test_sink = true; // (kuna) option testsink default-on: a loop latch's statements run ahead of the exit test in front of them when that is exact
+        self.thread_guard = true; // (kuna) option threadguard default-on: a guard skip edge threaded past the post-loop test goes back through it when that is exact
         self.loop_test = crate::p8_structure::kuna_looptest::LoopTestMode::Proven; // (kuna) option looptest default `proven`; `option looptest binary` prints every loop where the binary tests it
         self.import_data = true; // (kuna) option importdata default-on; `option importdata off` keeps the `*dat_<slot>` dereference
         self.cast_implied = true; // (kuna) option castimplied default-on: leaves out only a value-preserving integer conversion C performs itself (argument to a type-locked parameter, assignment to a local or parameter declared that spelling, return, or under another conversion); 1/675 datatest assertion moved (Union #26, the intended form, pinned to upstream by a per-test opt-out), 10 stage assertions moved to the new form, speed within budget; docs/features/castimplied/default-on-evaluation.md
@@ -4198,6 +4204,7 @@ impl Architecture {
         ctx.latch_join = self.latch_join; // dedupitetail latch
         ctx.latch_thread = self.latch_thread; // dedupitetail thread
         ctx.test_sink = self.test_sink; // testsink
+        ctx.thread_guard = self.thread_guard; // threadguard
         ctx.iteregion = self.iteregion; // iteregion (diamond -> ?: ternary, runtime-choice)
         ctx.iteregion_record = self.iteregion_record; // iteregion auto
         ctx.null_else = self.null_else; // nullelse
