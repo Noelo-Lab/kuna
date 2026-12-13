@@ -2480,7 +2480,8 @@ mod tests {
         // and kuna-thumb-function-names / a re-homed Thumb function symbol keeps its demangled name
         // and kuna-varargsave-a64 / an AArch64 va_start folds its register save area only where every store and read is proven
         // and kuna-busywait / a do loop of one call read only by its test prints as a busy wait (option loopexitcond)
-        assert_eq!(count, 1111, "corpus file count drifted");
+        // and kuna-nesteddo / a retry of one call in two nested do loops prints as one do-while joined by || (option loopexitcond)
+        assert_eq!(count, 1112, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
