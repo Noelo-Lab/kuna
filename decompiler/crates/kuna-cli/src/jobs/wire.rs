@@ -14,7 +14,7 @@ use kuna_decomp::kuna_structsynth::shard::FunctionRecord;
 use super::TargetSpec;
 
 const SPEC_MAGIC: &[u8; 12] = b"KUNAJOBSPEC3";
-pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES15";
+pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES17";
 
 /// Result-stream frame kinds.  The envelope is what lets a truncated tail be
 /// dropped rather than guessed.
@@ -704,6 +704,26 @@ fn put_pointerargs(out: &mut Vec<u8>, record: Option<&kuna_decomp::kuna_pointera
             kuna_decomp::kuna_pointerargs::Site::AddressNoCasts => 0x81,
         });
     }
+    put_u32(out, record.names.len() as u32);
+    for name in &record.names {
+        put_str(out, &name.text);
+        put_u64(out, name.position.line as u64);
+        put_u64(out, name.position.column as u64);
+        match name.storage {
+            Some(address) => {
+                out.push(1);
+                put_u64(out, address);
+            }
+            None => out.push(0),
+        }
+        match &name.declaration {
+            Some(declaration) => {
+                out.push(1);
+                put_str(out, declaration);
+            }
+            None => out.push(0),
+        }
+    }
 }
 
 fn kind_byte(kind: kuna_decomp::kuna_pointerargs::Kind) -> u8 {
@@ -761,7 +781,7 @@ fn read_storage(r: &mut Reader<'_>) -> Option<kuna_decomp::kuna_pointerargs::Sto
 }
 
 fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_pointerargs::Record>> {
-    use kuna_decomp::kuna_pointerargs::{Call, Parameter, Position, Record, Site};
+    use kuna_decomp::kuna_pointerargs::{Call, Name, Parameter, Position, Record, Site};
     match r.u8()? { 0 => return Some(None), 1 => {}, _ => return None }
     let entry = read_entry(r)?;
     let n = r.u32()? as usize;
@@ -793,5 +813,23 @@ fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_point
             },
         });
     }
-    Some(Some(Record { entry, parameters, calls }))
+    let n = r.u32()? as usize;
+    let mut names = r.sized(n);
+    for _ in 0..n {
+        names.push(Name {
+            text: r.string()?,
+            position: Position { line: r.u64()?.try_into().ok()?, column: r.u64()?.try_into().ok()? },
+            storage: match r.u8()? {
+                0 => None,
+                1 => Some(r.u64()?),
+                _ => return None,
+            },
+            declaration: match r.u8()? {
+                0 => None,
+                1 => Some(r.string()?),
+                _ => return None,
+            },
+        });
+    }
+    Some(Some(Record { entry, parameters, calls, names }))
 }
