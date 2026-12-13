@@ -68,8 +68,9 @@ triggers the workspace suite in CI.
   unconditionally with a one-pass stage test. Extend a related option or add a
   value to it when refining an existing feature.
 - Put new native logic in `kuna_<slug>.rs` in its phase folder. For a new option,
-  fill every `[[settable]]` field in `decompiler/crates/kuna-decomp/phases.toml`,
-  including tier and symptoms, and add a handler in `src/p0_knowledge/kuna_option_dispatch.rs`.
+  add its `[[settable]]` row as `decompiler/crates/kuna-decomp/phases.d/NNNN-<option>.toml`
+  (`NNNN` one past the highest there) with every field filled, including tier and
+  symptoms, and add a handler in `src/p0_knowledge/kuna_option_dispatch.rs`.
   Recapture `tests/fixtures/phase_catalog_rows.json` as `tests/catalog_bytecompat.rs`
   shows. Regenerate `docs/options.md` with `kuna catalog --markdown > docs/options.md`.
 - The catalog gives the product default. Use mode presets for size and risk trade-offs.
