@@ -1,0 +1,69 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `option iteexpr` (default on), P8 goto-quality: an if/else that
+    assigns one variable a computed value in one arm and another value in the
+    other prints as `?:`, also when the compiler builds the value in a
+    different register in each arm, which the printer names as one variable.
+
+    clang 14 -O2 -fno-inline (-fno-pic -fno-asynchronous-unwind-tables
+    -fcf-protection=none) of
+        struct node { struct node *next; long val; int flags; };
+        extern void use(long);
+        int next_flags(struct node *n) { int v = n->next ? n->next->flags : -1; use(v); return v * 3; }
+        long pick(struct node *n, int c) { long v = c ? n->val : n->flags; use(v); return v; }
+        unsigned char second(unsigned char *p, int c) { unsigned char v = c ? p[1] : 7; use(v); return v; }
+        long widen(unsigned int *p, int *q, int c) { long v = c ? (long)*p : (long)*q; use(v); return v; }
+    linked at 0x100000 with use (0x100030) an empty function.
+
+    Pass 1 (default iteexpr on): next_flags (#1), pick (#2, the sign-extended
+    arm keeps its cast), second (#3, al in one arm and bl after the join) and
+    widen (#4, the zero-extended arm needs no cast) each print one ?:.
+    Pass 2 (option iteexpr off): next_flags, pick and second keep their
+    if/else (#5).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+53488b074885c074058b4010eb05b8ffffffff4863d84889dfe8120000008d04
+5b5bc3662e0f1f8400000000000f1f00c3662e0f1f8400000000000f1f440000
+5385f67406488b5f08eb0448635f104889dfe8d9ffffff4889d85bc30f1f4000
+5385f674058a4701eb02b0070fb6d84889dfe8b9ffffff89d85bc30f1f440000
+5385d274048b1feb0348631e4889dfe89cffffff4889d85bc3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="next_flags"/>
+<symbol space="ram" offset="0x100030" name="use"/>
+<symbol space="ram" offset="0x100040" name="pick"/>
+<symbol space="ram" offset="0x100060" name="second"/>
+<symbol space="ram" offset="0x100080" name="widen"/>
+</binaryimage>
+<script>
+  <com>parse line extern void use(int8 x);</com>
+  <com>lo fu next_flags</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu widen</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option iteexpr off</com>
+  <com>lo fu next_flags</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pick</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu second</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="ITEEXPR SAMEVAR #1: next_flags prints the computed flags or -1 as one ?: (pass 1)" min="1" max="1">^  v1 = \(\*a0\) \? \*\(int4 \*\)\(\*a0 \+ 0x10\) : -1;</stringmatch>
+<stringmatch name="ITEEXPR SAMEVAR #2: pick prints one ?: whose sign-extended arm keeps its cast (pass 1)" min="1" max="1">^  x = \(a1\) \? a0-&gt;field_0x8 : \(int8\)a0-&gt;field_0x10;</stringmatch>
+<stringmatch name="ITEEXPR SAMEVAR #3: second's byte built in al in one arm prints as one ?: (pass 1)" min="1" max="1">^  v1 = \(a1\) \? \(\(uint1 \*\)a0\)\[1\] : 7;</stringmatch>
+<stringmatch name="ITEEXPR SAMEVAR #4: widen's zero- and sign-extended loads print as one ?: (pass 1)" min="1" max="1">^  x = \(a2\) \? \*a0 : \(uint8\)\*a1;</stringmatch>
+<stringmatch name="ITEEXPR SAMEVAR #5: with iteexpr off next_flags, pick and second keep their if/else (pass 2)" min="3" max="3">^  if \(</stringmatch>
+</decompilertest>

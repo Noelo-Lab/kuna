@@ -1356,10 +1356,8 @@ pub fn run_listing_consumers_replaying_observed(
                 &listing, None, arch, translate, std::rc::Rc::clone(code_space), ptrentry_out.clone(),
                 bracket(listing.exec_ranges()), None,
             ));
-            let bodies = crate::entry::sized_function_bodies(&file);
-            let named = crate::entry::elfv1_named_starts(&file);
             aif_out.entries = checked.entries;
-            aif_out.entries.retain(|&vma| !crate::entry::inside_body(&bodies, vma) || named.binary_search(&vma).is_ok());
+            crate::entry::drop_inside_sized_bodies(&file, &mut aif_out.entries);
             if !checked.pool_entries.is_empty() {
                 let mut pool_out = AnalysisOutput::default();
                 pool_out.entries = checked.pool_entries;

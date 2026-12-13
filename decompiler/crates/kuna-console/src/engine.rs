@@ -898,13 +898,36 @@ impl ConsoleProgram {
     /// to the object entry points or wrap it in
     /// [`kuna_analysis::kuna_imageview::ObjectView`]).
     pub fn image_view(&self) -> Option<MappedView<'_>> {
-        let bytes = self.memory_map.as_ref()?;
-        let translate = self.arch().translate();
-        Some(MappedView::new(
-            bytes,
-            object_architecture(&self.arch().archid),
-            !translate.is_big_endian(),
-        ))
+        self.memory_map.as_ref().map(|bytes| self.view_of(bytes))
+    }
+
+    /// (kuna `protoorder`) A headerless image (`--raw-image`) as a whole-image
+    /// walk reads it: each section the raw loader publishes, with the bytes the
+    /// loader holds there (overlays included). Read it through
+    /// [`Self::view_of`]. `None` for any other program, including a DOS `MZ`
+    /// module and a memory map ([`Self::image_view`]).
+    pub fn headerless_image(&self) -> Option<MappedBytes> {
+        if self.container != ProgramContainer::Raw || self.mz_evidence.is_some() || self.memory_map.is_some() {
+            return None;
+        }
+        let regions = self
+            .sections()
+            .into_iter()
+            .map(|(vma, size, flags)| {
+                let bytes = self.read_bytes(vma, usize::try_from(size).ok()?)?;
+                Some(
+                    kuna_sleigh::kuna_mappedimage::MappedRegion::bytes(vma, bytes)
+                        .executable(flags & section_flags::CODE != 0)
+                        .writable(flags & section_flags::READONLY == 0),
+                )
+            })
+            .collect::<Option<Vec<_>>>()?;
+        MappedBytes::new(regions).ok()
+    }
+
+    /// The [`MappedView`] of `bytes` at this program's architecture and byte order.
+    pub fn view_of<'a>(&self, bytes: &'a MappedBytes) -> MappedView<'a> {
+        MappedView::new(bytes, object_architecture(&self.arch().archid), !self.arch().translate().is_big_endian())
     }
 
     /// Scale a user-facing raw address to the engine's byte offset without

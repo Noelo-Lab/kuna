@@ -256,6 +256,9 @@ impl FlowEnvironment for ArchFlowEnv {
     fn query_call_moves_stack(&self, entry: &Address) -> bool {
         crate::p4_calls::kuna_calleestackargs::callee_moves_stack(self.arch(), entry)
     }
+    fn query_call_continues(&self, entry: &Address) -> bool {
+        self.arch().remote_scope.is_some() && crate::p4_calls::kuna_calleepurge::pushes_continuation(self.arch(), entry)
+    }
     fn query_call_no_return(&self, entry: &Address) -> bool {
         crate::p4_calls::kuna_calleenoreturn::is_no_return(self.arch(), entry)
     }
@@ -2508,6 +2511,7 @@ fn decompile_func_full_with_objects_inner(
                        condstmts_seed: &std::collections::BTreeSet<Address>,
                        elfmain: Option<&crate::kuna_elfmaindecl::Runtime>,
                        latch_join: bool,
+                       latch_thread: bool,
                        chain_any: bool|
      -> KunaResult<Funcdata> {
         // Kept for the parked-prototype lookup below (the flow build consumes the
@@ -2535,6 +2539,7 @@ fn decompile_func_full_with_objects_inner(
         }
         fd.set_condstmts_seed(condstmts_seed.clone());
         fd.kuna_latch_join_withdrawn = !latch_join;
+        fd.kuna_latch_thread_withdrawn = !latch_thread;
         fd.set_chainfold_withdrawn(!chain_any);
         // The prototype the function is decompiled *against*. Two sources, in
         // precedence order:
@@ -2771,8 +2776,14 @@ fn decompile_func_full_with_objects_inner(
             // (kuna `dedupitetail latch`) A function whose joined loop latch prints
             // gotos is decompiled again without the join; the copy with fewer gotos wins.
             let mut joined: Option<(KunaResult<Funcdata>, int4)> = None;
+            // (kuna `dedupitetail thread`) A function where a latch test was put
+            // back is decompiled again without it; the first copy is kept only when
+            // it prints fewer loops and no more gotos.
+            let mut threaded: Option<(KunaResult<Funcdata>, (usize, int4))> = None;
+            let mut thread_judged = false;
             let result = loop {
                 let latch_join = joined.is_none();
+                let latch_thread = latch_join && threaded.is_none() && !thread_judged;
                 // (kuna `stackstoreguard`) A function whose final layout spoiled what the
                 // guard needs is analyzed again from scratch without it. (kuna
                 // `stackalloc`) So is one whose allocation recovery changed the analysis
@@ -2785,7 +2796,7 @@ fn decompile_func_full_with_objects_inner(
                 let mut withdrawn: Option<Option<String>> = None;
                 let mut reattempts = 0;
                 let mut result =
-                    attempt(prefollowed.take(), false, None, &seed, elfmain, latch_join, chain_any);
+                    attempt(prefollowed.take(), false, None, &seed, elfmain, latch_join, latch_thread, chain_any);
                 loop {
                     let Ok(fd) = &result else { break };
                     // A failed guard or withdrawal reattempt replaces the analysis (a
@@ -2810,9 +2821,24 @@ fn decompile_func_full_with_objects_inner(
                         } else {
                             break;
                         };
-                    match attempt(None, unguarded, withdrawn.as_ref(), &seed, elfmain, latch_join, chain_any) {
+                    match attempt(None, unguarded, withdrawn.as_ref(), &seed, elfmain, latch_join, latch_thread, chain_any) {
                         Err(_) if !replace_on_error => break,
                         next => result = next,
+                    }
+                }
+                if latch_thread {
+                    if let Some(shape) = result.as_ref().ok().and_then(crate::p8_structure::kuna_latchthread::threaded_shape) {
+                        threaded = Some((result, shape));
+                        continue;
+                    }
+                } else if let Some((first, shape)) = threaded.take() {
+                    thread_judged = true;
+                    let keep = match &result {
+                        Ok(plain) => crate::p8_structure::kuna_latchthread::keep_threaded(shape, plain),
+                        Err(_) => true,
+                    };
+                    if keep {
+                        result = first;
                     }
                 }
                 match joined.take() {

@@ -3,21 +3,33 @@
 use crate::common;
 use common::process;
 
-use object::write::{Object, Symbol, SymbolSection};
+use object::write::{Object, Relocation, Symbol, SymbolSection};
 use object::{
-    Architecture, BinaryFormat, Endianness, SectionKind, SymbolFlags, SymbolKind, SymbolScope,
+    Architecture, BinaryFormat, Endianness, RelocationEncoding, RelocationFlags, RelocationKind,
+    SectionKind, SymbolFlags, SymbolKind, SymbolScope,
 };
 use std::path::PathBuf;
 use std::process::Command;
 use crate::common::process::Capped;
 
-/// One function: its name, its bytes, and the offset of the `call rel32`
-/// opcode it makes to another function, if any.
+/// One function: its name, its bytes, and the offset of the `call rel32` or
+/// `jmp rel32` opcode (`e8` or `e9`) it makes to another function, if any. The
+/// offset addresses the opcode; the displacement patched is the four bytes after
+/// it. A string reference's offset, in contrast, addresses the displacement field
+/// itself (see [`object_with_strings`]).
 type Func<'a> = (&'a str, Vec<u8>, Option<(usize, &'a str)>);
 
 /// An x86-64 relocatable object with `funcs` laid out in order and every call
 /// resolved to its callee.
 fn object(funcs: &[Func]) -> PathBuf {
+    object_with_strings(funcs, b"", &[])
+}
+
+/// `object`, plus `strings` in a merged string section and, for each
+/// `(function, offset, at)` in `refs`, a 32-bit PC-relative reference at that
+/// offset of that function (the displacement field's offset, not an opcode's) to
+/// byte `at` of the strings.
+fn object_with_strings(funcs: &[Func], strings: &[u8], refs: &[(usize, usize, i64)]) -> PathBuf {
     let mut at = Vec::new();
     let mut code = Vec::new();
     for (_, bytes, _) in funcs {
@@ -46,6 +58,25 @@ fn object(funcs: &[Func]) -> PathBuf {
             section: SymbolSection::Section(section),
             flags: SymbolFlags::None,
         });
+    }
+    if !strings.is_empty() {
+        let rodata =
+            obj.add_section(Vec::new(), b".rodata.str1.1".to_vec(), SectionKind::ReadOnlyString);
+        obj.append_section_data(rodata, strings, 1);
+        let base = obj.section_symbol(rodata);
+        for &(func, offset, string_at) in refs {
+            obj.add_relocation(section, Relocation {
+                offset: (at[func] + offset) as u64,
+                symbol: base,
+                addend: string_at - 4,
+                flags: RelocationFlags::Generic {
+                    kind: RelocationKind::Relative,
+                    encoding: RelocationEncoding::Generic,
+                    size: 32,
+                },
+            })
+            .unwrap();
+        }
     }
     let path = common::scratch_file("pointer-call", "o");
     std::fs::write(&path, obj.write().unwrap()).unwrap();
@@ -278,5 +309,198 @@ int main(void) {
 }
 "#,
     );
+    std::fs::remove_file(input).unwrap();
+}
+
+#[test]
+fn an_array_or_a_pointer_passed_to_an_integer_parameter_is_cast_to_it() {
+    // put: if (rdi) { rsi += 1; [rdi+rsi-1] = 'A'; [rdi+rsi] = 0; } return rsi.
+    // Kuna reads both registers as integers, so put takes (long, long).
+    let put: Func = (
+        "put",
+        vec![
+            0x48, 0x85, 0xff, 0x74, 0x0d, 0x48, 0x83, 0xc6, 0x01, 0xc6, 0x44, 0x37, 0xff, 0x41,
+            0xc6, 0x04, 0x37, 0x00, 0x48, 0x89, 0xf0, 0xc3,
+        ],
+        None,
+    );
+    // caller: sub rsp,0x48; mov rdi,rsp; mov esi,3; call put; add rsp,0x48; ret.
+    // It passes a local buffer, which prints as an array.
+    let caller: Func = (
+        "caller",
+        vec![
+            0x48, 0x83, 0xec, 0x48, 0x48, 0x89, 0xe7, 0xbe, 3, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0x48,
+            0x83, 0xc4, 0x48, 0xc3,
+        ],
+        Some((12, "put")),
+    );
+    // through: push rbx; mov rbx,rdi; mov esi,3; call put; movzx eax,[rbx]; pop rbx;
+    // ret.  It passes on a pointer it also reads through.
+    let through: Func = (
+        "through",
+        vec![0x53, 0x48, 0x89, 0xfb, 0xbe, 3, 0, 0, 0, 0xe8, 0, 0, 0, 0, 0x0f, 0xb6, 0x03, 0x5b, 0xc3],
+        Some((9, "put")),
+    );
+    let main = r#"
+int main(void) {
+    char b[8] = "xyzw";
+    caller();
+    if ((unsigned char)through((void *)b) != 'x' || b[3] != 'A' || b[4] != 0) return 1;
+    return 0;
+}
+"#;
+    let input = object(&[put, caller, through]);
+    for extra in [vec![], vec!["--option", "protoorder", "off", "--jobs", "2", "--jobs-chunk", "1"]] {
+        let printed = decompile(&input, &extra);
+        assert!(printed.contains("long put(long a0,long a1)"), "{printed}");
+        assert!(printed.contains("put((long)v1,3)"), "an array local: {printed}");
+        assert!(printed.contains("put((long)a0,3)"), "{printed}");
+        round_trip("", &printed, main);
+    }
+}
+
+/// A string literal passed to an integer parameter is cast to it, whether its
+/// address starts a string or, as a linker's tail merging leaves it, falls
+/// inside one.
+#[test]
+fn a_string_literal_passed_to_an_integer_parameter_is_cast_to_it() {
+    // put: as above, (long, long).
+    let put: Func = (
+        "put",
+        vec![
+            0x48, 0x85, 0xff, 0x74, 0x0d, 0x48, 0x83, 0xc6, 0x01, 0xc6, 0x44, 0x37, 0xff, 0x41,
+            0xc6, 0x04, 0x37, 0x00, 0x48, 0x89, 0xf0, 0xc3,
+        ],
+        None,
+    );
+    // whole, inner: lea rdi,[rip+s]; mov esi,3; jmp put.  whole passes the string,
+    // inner the string one byte in.
+    let lea_jmp = vec![0x48, 0x8d, 0x3d, 0, 0, 0, 0, 0xbe, 3, 0, 0, 0, 0xe9, 0, 0, 0, 0];
+    let whole: Func = ("whole", lea_jmp.clone(), Some((12, "put")));
+    let inner: Func = ("inner", lea_jmp, Some((12, "put")));
+    let input = object_with_strings(
+        &[put, whole, inner],
+        b".Too many IDATs found\0",
+        &[(1, 3, 0), (2, 3, 1)],
+    );
+    let main = "int main(void) { return 0; }";
+    for extra in [vec![], vec!["--option", "protoorder", "off", "--jobs", "2", "--jobs-chunk", "1"]] {
+        let printed = decompile(&input, &extra);
+        assert!(printed.contains("long put(long a0,long a1)"), "{printed}");
+        assert!(printed.contains(r#"put((long)".Too many IDATs found",3)"#), "{printed}");
+        assert!(printed.contains(r#"put((long)"Too many IDATs found",3)"#), "an inner address: {printed}");
+        round_trip("", &printed, main);
+    }
+    std::fs::remove_file(input).unwrap();
+}
+
+/// A local the printer names on its own takes the cast as a parameter does.
+#[test]
+fn a_pointer_local_passed_to_an_integer_parameter_is_cast_to_it() {
+    // put: as above, (long, long).
+    let put: Func = (
+        "put",
+        vec![
+            0x48, 0x85, 0xff, 0x74, 0x0d, 0x48, 0x83, 0xc6, 0x01, 0xc6, 0x44, 0x37, 0xff, 0x41,
+            0xc6, 0x04, 0x37, 0x00, 0x48, 0x89, 0xf0, 0xc3,
+        ],
+        None,
+    );
+    // held: push rbx; mov rbx,[rdi+8]; mov rdi,rbx; mov esi,3; call put;
+    // movzx eax,[rbx]; pop rbx; ret.  It loads a char pointer into a local, passes
+    // it to put and reads through it.
+    let held: Func = (
+        "held",
+        vec![
+            0x53, 0x48, 0x8b, 0x5f, 0x08, 0x48, 0x89, 0xdf, 0xbe, 3, 0, 0, 0, 0xe8, 0, 0, 0, 0,
+            0x0f, 0xb6, 0x03, 0x5b, 0xc3,
+        ],
+        Some((13, "put")),
+    );
+    let main = r#"
+int main(void) {
+    char b[8] = "xyzw";
+    char *p[2] = {0, b};
+    if ((unsigned char)held((void *)p) != 'x' || b[3] != 'A' || b[4] != 0) return 1;
+    return 0;
+}
+"#;
+    let input = object(&[put, held]);
+    for extra in [vec![], vec!["--option", "protoorder", "off", "--jobs", "2", "--jobs-chunk", "1"]] {
+        let printed = decompile(&input, &extra);
+        assert!(printed.contains("long put(long a0,long a1)"), "{printed}");
+        assert!(printed.contains("put((long)v1,3)"), "a local: {printed}");
+        round_trip("", &printed, main);
+        // `nocastprinting` suppresses the pass's new casts as it does the printer's.
+        let mut off = extra.clone();
+        off.extend(["--option", "nocastprinting", "on"]);
+        let bare = decompile(&input, &off);
+        assert!(bare.contains("put(") && !bare.contains("(long)v1"), "nocastprinting: {bare}");
+    }
+    std::fs::remove_file(input).unwrap();
+}
+
+/// A global passed by its name keeps the call as printed: the export declares
+/// it at the type its accesses settle (`unsigned long *G`, which `main` indexes),
+/// not at its 8-byte symbol's, so no cast states an integer it is not.
+#[test]
+fn a_global_passed_by_its_name_is_not_cast() {
+    let input = PathBuf::from(common::fixture("callbacktype_width_x86_64"));
+    for extra in [vec![], vec!["--option", "protoorder", "off", "--jobs", "2", "--jobs-chunk", "1"]] {
+        let printed = decompile(&input, &extra);
+        assert!(printed.contains("void cleanup(struct_0 *a0)"), "{printed}");
+        assert!(printed.contains("  cleanup(G);\n"), "{extra:?}: {printed}");
+    }
+}
+
+fn hex(text: &str) -> Vec<u8> {
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+}
+
+/// A variadic callee's fixed parameters take the same casts; the arguments its
+/// `...` takes have no parameter to meet.
+#[test]
+fn a_variadic_callees_fixed_integer_parameter_casts_a_string_literal() {
+    // vsink: lea rax,[rdi+rsi]; ret, so no pointer type reaches report.
+    // report(tag, fmt, ...): gcc 11.4 -O2, as in tests/stages/kuna-varargsave.xml,
+    // hands its va_list to vsink and prints with two integer parameters and `...`.
+    let vsink: Func = ("vsink", hex("488d0437c390662e0f1f840000000000"), None);
+    let report: Func = (
+        "report",
+        hex(concat!(
+            "4881ecd8000000488954243048894c24384c894424404c894c244884c074370f294424500f294c24600f295424700f29",
+            "9c24800000000f29a424900000000f29ac24a00000000f29b424b00000000f29bc24c0000000488d8424e0000000488d",
+            "542408c7442408100000004889442410488d442420c744240c300000004889442418e869ffffff4881c4d8000000c390",
+        )),
+        Some((0x82, "vsink")),
+    );
+    // logger: lea rsi,[rip+s]; lea rdx,[rip+t]; mov edi,7; jmp report.  t goes to
+    // the `...` and stays as it is.
+    let logger: Func = (
+        "logger",
+        vec![
+            0x48, 0x8d, 0x35, 0, 0, 0, 0, 0x48, 0x8d, 0x15, 0, 0, 0, 0, 0xbf, 7, 0, 0, 0, 0xe9, 0,
+            0, 0, 0,
+        ],
+        Some((19, "report")),
+    );
+    let input = object_with_strings(
+        &[vsink, report, logger],
+        b"Integer overflow in %s\0TIFFReadDirectory\0",
+        &[(2, 3, 0), (2, 10, 23)],
+    );
+    for extra in [vec![], vec!["--jobs", "2", "--jobs-chunk", "1"]] {
+        let printed = decompile(&input, &extra);
+        let fmt = printed
+            .lines()
+            .find_map(|line| line.strip_suffix(" a1,...)")?.split_once("void report(")?.1.split_once(" a0,"))
+            .map(|(_, fmt)| fmt.to_string())
+            .unwrap_or_else(|| panic!("report is variadic after two parameters: {printed}"));
+        assert!(fmt.ends_with("long"), "{printed}");
+        assert!(
+            printed.contains(&format!(r#"report(7,({fmt})"Integer overflow in %s","TIFFReadDirectory")"#)),
+            "{printed}"
+        );
+    }
     std::fs::remove_file(input).unwrap();
 }

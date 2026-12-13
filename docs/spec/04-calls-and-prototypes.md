@@ -1649,7 +1649,15 @@ that machinery.
   a recovered register result of its width, as the call output's local type
   (`declared_result_type`, the vote `TypeOpCall::getOutputLocal` otherwise
   casts only for a locked output), so `hModule = LoadLibraryW(a0)` needs no
-  cast. And every declared stack parameter has to be a slot
+  cast. In Ghidra mode the host maps an import's slot as an external reference
+  and resolves the import's own function at the slot (getExternalRef), so in
+  a snapshot the host built (`GlobalQuery::from_host`) a slot with both is the
+  import's, as the loader's import symbol at the slot is, rather than an
+  untyped pointer
+  (`decompiler/crates/kuna-decomp/src/substrate/context.rs (indirect_slot_type)`):
+  before, every `call [slot]` there kept an unknown pop until de-indirection,
+  and a function calling an import never counted its pops as settled. And
+  every declared stack parameter has to be a slot
   the caller wrote for this call (`backed`): a walk back from the call over the
   raw p-code, through blocks entered from a single predecessor, tracks the
   stack pointer; a push or a store through the stack pointer writes a slot, a
@@ -1738,7 +1746,10 @@ that machinery.
   `_chkstk`), or the routine captures every register (`__report_gsfailure`,
   `_invoke_watson`), and an ECX parameter would steal a value the call does not
   take. The import table is never walked, and the answer is cached per callee
-  on the architecture. Arguments in a callee-saved register (a static function
+  on the architecture. In Ghidra mode the cache is dropped at each flush, so a
+  patched callee is read again, and the callee's instructions come from the
+  callee walks' decoded instructions, used only while the host's bytes under
+  them are unchanged (*Pop evidence from the callee's code*, below). Arguments in a callee-saved register (a static function
   MSVC `/O2` passes a count in EDI, a buffer in ESI or EBX) are recovered only
   under the `custom` value (below): reading EBX, ESI or EDI on entry is as often
   a frame or funclet convention as an argument and no spec model states one, so
@@ -1766,7 +1777,10 @@ that machinery.
   address is a 4-byte word anywhere in a data section or an aligned word of a code
   section, or a Data reference in code; it is exported or the entry point; another
   function branches to it; a call to it comes from no known function; or it is an
-  interior chunk inside another function's extent. After the pass
+  interior chunk inside another function's extent. A `--raw-image` dump has no
+  sections, so there a word at any offset of the loaded bytes counts, an
+  `--entry` address is the entry point, and the vendor strings alone mark a
+  Borland image (`custom_reg_callers.rs (headerless_address_taken)`). After the pass
   (`custom_reg_callers.rs (decide)`) only the callees whose own reads include a
   custom register are examined. A callee is left alone when it also reads ECX or
   EDX on entry, by its own post-heritage reads, the opening-line decode or its
@@ -1992,10 +2006,41 @@ that machinery.
   (Database::set_function_extra_pop)`). `ActionDefaultParams` copies it into
   every call spec that targets the function, as upstream copies the callee's
   own prototype, and the function's own prototype takes it when it is
-  decompiled (`tests/stages/kuna-extrapop-function.xml`). The prototype
-  `ArchContext::query_function` returns carries it too, so a call through a
-  register or an import slot that resolves to the function pops the same
-  bytes.
+  decompiled (`tests/stages/kuna-extrapop-function.xml`). The prototypes
+  `ArchContext::query_function` and `ArchContext::query_callee_proto` return
+  carry it too, so a call through a register or an import slot that resolves
+  to the function pops the same bytes, and so does a call to a declared
+  function, whose locked prototype flow copies into the call spec before
+  `ActionDefaultParams` runs. In ghidra mode the host's `<prototype extrapop>`
+  for a function is parked the same way (see
+  [the overview](00-overview.md) on the Ghidra front-end), marked as the
+  host's (`FuncProto::set_host_extra_pop`), and kept only as a fallback
+  (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_hostpop.rs`). Ghidra's
+  purge analysis reads the first `ret` it reaches, which in a Delphi
+  try/finally is a pushed continuation's `ret`, not the exit; an applied
+  library signature pads a by-value argument (`SetFilePointerEx` pops 20 and
+  is sent 24); and a callee whose purge was never measured is sent its
+  model's fixed pop (`__cdecl`'s 4). `ActionExtraPopSetup` settles each host
+  pop first (`kuna_hostpop.rs (settle_all)`): the pop `kuna_calleepurge`
+  proves, or reads off every return the walk reaches, replaces it. It is
+  exact where every pop in the caller is then settled, as with a proven pop
+  standalone; next to a call the solver guesses it is that call's first
+  guess (`FuncProto::set_host_guess`), so the guesses stay coherent with each
+  other. Ghidra hands a tail jump it overrode to CALL_RETURN as `CALL t;
+  RETURN 0`, which the walk follows into `t` as it follows the jump
+  standalone, and a far return (`retf`, which writes `CS`) ends the walk's
+  path unread: junk `retf` in an anti-disassembly function is no `ret 4`. A
+  callee the walk finds moving the caller's stack, or reaching a `ret` after
+  pushing an address in its own code it never reached
+  (`kuna_calleepurge.rs (Summary::continues)`, Ghidra mode only; such a
+  callee states no return-immediate pop either), keeps the pop its prototype
+  had without the host's, or else the one its locked parameter list implies
+  (`FuncProto::drop_host_pop`). Otherwise the call takes the stack-pointer
+  INDIRECT, and `StackSolver` tries the host's pop as the call's first guess
+  (chapter [06](06-variables-and-merge.md)), so an exact equation of the
+  caller's own stack overrules it; such a pop does not count as settled or
+  exact for the passes that need every pop known (`every_pop_settled`,
+  `every_pop_proven`, `kuna_calleeprotostack.rs (pop_exact)`).
   On x86-32 under a compiler spec whose default model leaves extrapop unknown
   (`x86win.cspec`'s `__stdcall`, and with it `__thiscall`/`__fastcall` callees
   the image does not declare), a direct call whose prototype states no extrapop
@@ -2025,7 +2070,16 @@ that machinery.
   when a callee-pops convention meets an open `...` tail, or when it has a
   floating-point parameter that the spec places in a register: MSVC's
   `__fastcall` passes floats on the stack, but `x86win.cspec` gives them ECX
-  and EDX. Without this, a destructor that frees through `operator
+  and EDX. A direct call to an import thunk, a function whose first
+  instruction jumps through such a slot (`jmp [slot]`, which MSVC emits for an
+  import called without `__declspec(dllimport)`), pops what the import's
+  declaration pops (`kuna_calleepurge.rs (thunk_extra_pop)`). That is the
+  call's own pop only: a walk through a caller of the thunk still states
+  nothing past it, as before. Without it, a call to `SetLastError` through a
+  thunk left every pop in its caller unsettled, and in Ghidra mode a helper's
+  proven `ret 8` under a host prototype listing the one parameter it reads
+  went back to that prototype's pop: the caller read its float parameters one
+  slot low (GH-2119, `thunkpop_pe_i386.exe`). Without this, a destructor that frees through `operator
   delete` stays unsettled, so every method that calls it keeps the solver's
   guesses for all of its calls (see `every_pop_settled` below). In an MSVC
   `__thiscall` method under an SEH frame whose helpers end in `ret 8`, those
@@ -2074,7 +2128,12 @@ that machinery.
   itself is not recorded as stack-moving. Every reachable return
   has to agree. An indirect jump, an undecodable instruction, a call target
   that is an import's address-table slot, or a walk past its
-  2048-instruction budget states nothing. `int3` falls through and `ud2` ends
+  2048-instruction budget states nothing. In Ghidra mode the local database
+  holds no import slots, so the slot test asks the host's symbols
+  (`kuna_calleepurge.rs (is_import)`); without that, a `call [slot]` walked the
+  slot's bytes as code and took a pop of 160 from whatever `ret` they decoded
+  to. The pop a slot's import declares is then read off the function the host
+  resolves at the slot (`kuna_calleepurge.rs (declared_import_pop)`). `int3` falls through and `ud2` ends
   its path. Walks are cached on the architecture: one whose nested calls fit
   within the depth it was asked for is the answer at every greater depth, and
   one the depth limit cut short is kept per depth, so the answer never depends
@@ -2088,6 +2147,25 @@ that machinery.
   symbol table: a `map function` after a decompile is read by a walk only after
   `clear architecture`. Decoded instructions are shared between walks in a
   bounded cache, which a flush keeps.
+
+  In Ghidra mode each instruction a walk decodes is a getPcode round trip and
+  each callee's no-return fact a getMappedSymbols one, and the flush after every
+  function would make each decompile walk its callees again. A flush therefore
+  keeps each walk's trace (`kuna_calleepurge.rs (traced_walk)`): the bytes of
+  the code it decoded and of the ones it read without decoding (the `/GS`
+  cookie check's and its report's opening, below), and the reads it made of
+  what it does not decode itself
+  (a callee's no-return fact, a nested walk, what a call through an import slot
+  does, whether a known function starts where a path falls through), each with
+  its answer, in order. After a flush a trace is taken again only if those
+  bytes are the host's now and each read, made again in its order, answers the
+  same; otherwise the callee is walked afresh. The reads made again are the
+  ones a fresh walk makes first, so they leave the symbol table as it would.
+  A decoded instruction kept across a flush is likewise used only while the
+  host's bytes under it are unchanged, read a 4 KiB page at a time once per
+  flush. The p-code of unchanged bytes is taken to be the same, so a flow
+  override or a context value set in Ghidra on unchanged code is not seen by a
+  kept walk.
 
   A proven extrapop, or under `retpop` one the returns' constants state, is
   applied only in a function where every call then has one, stated by its
@@ -3285,9 +3363,14 @@ classified:
   when the call's callee stated nothing (no `protoorder` statement, an unlocked
   and non-variadic prototype) and the same entry walk shows the callee reading
   the register's low byte before writing it, for a value that reaches something
-  other than a store of the register itself. The trial is then the callee's
-  argument whatever the caller's data flow says, so it skips the realism and
-  only-use scoring: gcc -O2 `main` loads `-7.5f` with `movss` and calls
+  other than a store of the register itself. A `protoorder` statement counts
+  only where the image states its float convention (x86 and AArch64 always, an
+  ELF by its attributes): a raw ARM image states none, so `armfloatargs` cannot
+  pass a stated callee's `s` or `d` registers there and the body answers as for
+  a callee that stated nothing. Crazyflie's `kalmanCorePredict` kept the
+  argument of `sqrtf` on a raw dump only while the run stated no callee. An
+  active trial is the callee's argument whatever the caller's data flow says,
+  so it skips the realism and only-use scoring: gcc -O2 `main` loads `-7.5f` with `movss` and calls
   `set_gi_bits`, which stores `xmm0`, and printed `set_gi_bits()`; a caller that
   forwards its own `d0` (`double a3(double x) { if (x > 1.0) return half(x);
   ... }`) scored that input as no argument and printed `half()`. Where the model
@@ -7981,8 +8064,9 @@ call's result* below), not its inputs or types, so the call site recovers its
 arguments exactly as before. A raw Thumb image skips these callees: there a
 caller that reads the return register decides whether a wrapper returns
 (`with_caller_return_types`), which bounds each callee by its declared extent
-and declines one whose directives cannot be replayed alone, and `decompile-all`
-of a raw image has no callee-first order to state one either. A callee recovered `void`, one that returns a value
+and declines one whose directives cannot be replayed alone. A whole
+`decompile-all` of a raw image takes the callee-first order instead, where each
+callee's `protoorder` statement carries its output. A callee recovered `void`, one that returns a value
 on some paths only and one that ends in a call that does not return state no
 output, and the function stays `void`. So does an x86 function whose call is
 followed by gcc's `-O0` end of a `void` function (`void_call_end`: `call f;

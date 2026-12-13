@@ -13,6 +13,9 @@
     The XML wrapper only supplies the harness architecture (the `option` command
     needs one before the first `load file`). Every pass clears it and loads a
     real ELF.
+    The passes that load `libctypes_glibc_x86_64` or `regglobal_fmt_x86_64` set
+    `option stdiomacro off`, which keeps the inlined `getc_unlocked` refill
+    diamond whose `FILE` field reads they check.
 
     Passes 1 and 2 load `libctypes_stat_x86_64` (built from the `.c` beside it),
     which was written to hold the two halves apart:
@@ -152,6 +155,7 @@ c3
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/regglobal_fmt_x86_64</com>
+  <com>option stdiomacro off</com>
   <com>option returndup record</com>
   <com>read symbols</com>
   <com>load function fclose</com>
@@ -163,6 +167,7 @@ c3
   <com>option libctypes opaque</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_glibc_x86_64</com>
+  <com>option stdiomacro off</com>
   <com>option returndup record</com>
   <com>read symbols</com>
   <com>load function next_byte</com>
@@ -174,6 +179,7 @@ c3
   <com>option libctypes glibc</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_glibc_x86_64</com>
+  <com>option stdiomacro off</com>
   <com>option returndup record</com>
   <com>read symbols</com>
   <com>load function next_byte</com>

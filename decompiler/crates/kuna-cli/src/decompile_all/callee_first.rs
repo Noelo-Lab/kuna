@@ -105,7 +105,7 @@ pub(crate) fn decompile_callee_first(
     // (kuna `calleereginputs custom`) Each eligible callee's call sites, listed
     // while the graph is alive; decided after the first pass.
     let mut custom_plan = match &graph {
-        Ok(graph) => super::custom_reg_callers::analyze(prog, graph, &args.binary, args.slice_pref()),
+        Ok(graph) => super::custom_reg_callers::analyze(prog, graph, args),
         _ => super::custom_reg_callers::CustomRegPlan::empty(),
     };
     // A selection knows the reads of its own functions only.
@@ -158,7 +158,9 @@ pub(crate) fn decompile_callee_first(
     prog.arch_mut().kuna_gottailcall = Default::default();
     kuna_decomp::kuna_elemptr::stop(prog.arch_mut());
     let mut results: Vec<FuncResult> = slots.into_results();
-    if base.want_pointer_arguments {
+    if base.want_pointer_arguments && base.header_carries_types {
+        kuna_console::project::reconcile_export(&mut results);
+    } else if base.want_pointer_arguments {
         kuna_console::project::reconcile_pointer_arguments(&mut results);
     }
     results

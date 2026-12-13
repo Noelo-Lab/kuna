@@ -1,0 +1,79 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `option dedupitetail` (default `thread`), P8 structuring: a loop gcc compiles with
+    two back edges because one path through the body jumps past a test whose
+    answer it already knows gets that test back, so the two latches join and
+    the loop prints once with an if/else in it
+    (p8_structure/kuna_latchthread.rs).
+
+    gcc 11 -O2 (-fno-pic -fno-stack-protector -fcf-protection=none -fno-inline),
+    linked with -Ttext 0x100000:
+        extern char *pos, *lim; char *scan(char *p); int refill(void);
+        long skip_lines(long lines)
+        { while (lines) { pos = scan(pos);
+            if (pos == lim) { if (!refill()) break; } else { lines -= 1; ++pos; } }
+          return lines; }
+        long count_amp(const char *s)
+        { long n = 0; do { if (*s == '&') n++; } while (*s++); return n; }
+
+    skip_lines: the refill path leaves `lines` alone and jumps back to the
+    body without testing it; the counting path tests it.  count_amp: the path
+    that counts an `&` jumps back without the `*s != 0` test, which `*s == '&'`
+    answers.
+
+    Pass 1 (default thread): skip_lines is one `while (a0)` loop with the
+    if/else inside (#1); count_amp is one `do` loop with the count in an
+    `if` (#2).  Pass 2 (option dedupitetail latch, no test put back): each
+    prints as a loop directly inside another loop (#3, #4).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+534889fb4885ff74340f1f8000000000488b3df10f0000e874000000483b05dd0f0000488905de0f0000741c4883c001488905d10f00004883eb0175d331c05bc30f1f8000000000e85300000085c075
+bf4889d85bc3662e0f1f8400000000004531c00f1f4400000fb6074883c7013c26740d84c075f14c89c0c30f1f4400004983c001ebe2662e0f1f8400000000004889f8c366662e0f1f84000000000090
+31c0c3
+</bytechunk>
+<bytechunk space="ram" offset="0x101000">
+00000000000000000000000000000000
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="skip_lines"/>
+<symbol space="ram" offset="0x100060" name="count_amp"/>
+<symbol space="ram" offset="0x100090" name="scan"/>
+<symbol space="ram" offset="0x1000a0" name="refill"/>
+</binaryimage>
+<script>
+  <com>lo fu skip_lines</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu count_amp</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option dedupitetail latch</com>
+  <com>lo fu skip_lines</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu count_amp</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LATCHTHREAD #1: skip_lines is one while loop with the if/else inside (pass 1)" min="1" max="1">^  while \(a0\) \{
+^    dat_101008 = scan\(dat_101008\);
+^    if \(dat_101008 != dat_101000\) \{ // branch-flip
+^      dat_101008 \+= 1;
+^      a0 -= 1;
+^    \}
+^    else if \(!refill\(\)\)
+^      return a0;
+^  \}</stringmatch>
+<stringmatch name="LATCHTHREAD #2: count_amp is one do loop with the count in an if (pass 1)" min="1" max="1">^  do \{
+^    v1 = \*a0\+\+;
+^    if \(v1 == '&amp;'\)
+^      v2 \+= 1;
+^  \} while \(v1\);</stringmatch>
+<stringmatch name="LATCHTHREAD #3: dedupitetail latch prints the skip_lines refill path as a loop inside the line loop (pass 2)" min="1" max="1">^  for \(; a0; a0 = a0 \+ -1\) \{
+^    while \(dat_101008 = scan\(dat_101008\), dat_101008 == dat_101000\) \{</stringmatch>
+<stringmatch name="LATCHTHREAD #4: dedupitetail latch prints the count_amp counting path as a loop inside the do loop (pass 2)" min="1" max="1">^  do \{
+^    while\( true \) \{
+^      v1 = \*a0\+\+;
+^      if \(v1 != '&amp;'\) break;</stringmatch>
+</decompilertest>

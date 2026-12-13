@@ -5571,6 +5571,13 @@ pub struct FuncProto {
     /// Number of bytes of return value consumed by callers (0 = all) (C++
     /// `returnBytesConsumed`).
     return_bytes_consumed: int4,
+    /// (kuna) The extrapop a host front-end stated for the callee, which no
+    /// code of the callee confirmed ([`crate::p4_calls::kuna_hostpop`]).
+    host_extrapop: int4,
+    /// (kuna) The extrapop the prototype had before the host's replaced it.
+    pre_host_extrapop: int4,
+    /// (kuna) The host's extrapop is confirmed but stays the solver's guess.
+    host_guess: bool,
 }
 
 impl std::fmt::Debug for FuncProto {
@@ -5606,6 +5613,9 @@ impl FuncProto {
             likelytrash: Vec::new(),
             injectid: -1,
             return_bytes_consumed: 0,
+            host_extrapop: EXTRAPOP_UNKNOWN,
+            pre_host_extrapop: EXTRAPOP_UNKNOWN,
+            host_guess: false,
         }
     }
 
@@ -5618,6 +5628,9 @@ impl FuncProto {
         self.effectlist = op2.effectlist.clone();
         self.likelytrash = op2.likelytrash.clone();
         self.injectid = op2.injectid;
+        self.host_extrapop = op2.host_extrapop;
+        self.pre_host_extrapop = op2.pre_host_extrapop;
+        self.host_guess = op2.host_guess;
     }
 
     /// Copy properties that affect data-flow (C++ `copyFlowEffects`).
@@ -5999,6 +6012,49 @@ impl FuncProto {
     /// Set the general extrapop (C++ `setExtraPop`).
     pub fn set_extra_pop(&mut self, ep: int4) {
         self.extrapop = ep;
+    }
+    /// (kuna) Set the extrapop to `ep`, a host front-end's statement that no
+    /// code of the callee has confirmed ([`Self::is_host_pop`]).
+    pub fn set_host_extra_pop(&mut self, ep: int4) {
+        if !self.is_host_pop() {
+            self.pre_host_extrapop = self.extrapop;
+        }
+        self.extrapop = ep;
+        self.host_extrapop = ep;
+    }
+    /// (kuna) Drop the host's extrapop for the one the prototype had before
+    /// it or, when that was unknown, the one its locked parameter list implies
+    /// ([`Self::resolve_extra_pop`]).
+    pub fn drop_host_pop(&mut self) {
+        if self.is_host_pop() {
+            self.extrapop = self.pre_host_extrapop;
+            if self.extrapop == EXTRAPOP_UNKNOWN {
+                self.resolve_extra_pop();
+            }
+        }
+        self.host_extrapop = EXTRAPOP_UNKNOWN;
+        self.host_guess = false;
+    }
+    /// (kuna) Take the extrapop as confirmed: it is no host statement now.
+    pub fn clear_host_pop(&mut self) {
+        self.host_extrapop = EXTRAPOP_UNKNOWN;
+        self.host_guess = false;
+    }
+    /// (kuna) Keep the confirmed extrapop `ep` as the stack solver's guess for
+    /// the call rather than an exact pop ([`crate::p4_calls::kuna_hostpop`]).
+    pub fn set_host_guess(&mut self, ep: int4) {
+        self.extrapop = ep;
+        self.host_extrapop = ep;
+        self.host_guess = true;
+    }
+    /// (kuna) Is the extrapop a confirmed host pop kept as a guess?
+    pub fn is_host_guess(&self) -> bool {
+        self.host_guess && self.is_host_pop()
+    }
+    /// (kuna) Is the extrapop still the unconfirmed one a host front-end
+    /// stated ([`crate::p4_calls::kuna_hostpop`])?
+    pub fn is_host_pop(&self) -> bool {
+        self.host_extrapop != EXTRAPOP_UNKNOWN && self.host_extrapop == self.extrapop
     }
     /// Get any upon-entry injection id (C++ `getInjectUponEntry`).
     pub fn get_inject_upon_entry(&self) -> int4 {
@@ -7179,6 +7235,9 @@ pub struct FuncCallSpecs {
     callee_stack_arg_bytes: Option<crate::p4_calls::kuna_calleepurge::StackArgs>,
     /// (kuna `calleeargs`) The direct callee moves its caller's stack pointer.
     callee_moves_stack: bool,
+    /// (kuna, Ghidra mode) The direct callee reaches a return after pushing an
+    /// address in its own code. See [`crate::p4_calls::kuna_hostpop`].
+    callee_continues: bool,
     /// (kuna `calleeargs`) For a direct callee with no stated extent, the stack
     /// bytes its returns pop or the caller removes after the call.
     callee_stack_window: Option<u32>,
@@ -7236,6 +7295,7 @@ impl FuncCallSpecs {
             caller_cleanup: 0,
             callee_stack_arg_bytes: None,
             callee_moves_stack: false,
+            callee_continues: false,
             callee_stack_window: None,
             callee_return_pop: None,
             callind_cleanup: 0,
@@ -7280,6 +7340,7 @@ impl FuncCallSpecs {
         res.caller_cleanup = self.caller_cleanup;
         res.callee_stack_arg_bytes = self.callee_stack_arg_bytes;
         res.callee_moves_stack = self.callee_moves_stack;
+        res.callee_continues = self.callee_continues;
         res.callee_stack_window = self.callee_stack_window;
         res.callee_return_pop = self.callee_return_pop;
         res.callind_cleanup = self.callind_cleanup;
@@ -7737,6 +7798,18 @@ impl FuncCallSpecs {
     /// Record whether the direct callee moves its caller's stack pointer.
     pub fn set_callee_moves_stack(&mut self, moves: bool) {
         self.callee_moves_stack = moves;
+    }
+
+    /// Does the direct callee reach a return after pushing an address in its
+    /// own code?
+    pub fn callee_continues(&self) -> bool {
+        self.callee_continues
+    }
+
+    /// Record whether the direct callee reaches a return after pushing an
+    /// address in its own code.
+    pub fn set_callee_continues(&mut self, continues: bool) {
+        self.callee_continues = continues;
     }
 
     /// The stack bytes a direct callee with no stated extent pops or the caller

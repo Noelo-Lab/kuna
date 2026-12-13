@@ -203,6 +203,16 @@ pub fn reconcile_pointer_arguments(results: &mut [FuncResult]) {
     }
 }
 
+/// The reconciliation of a batch whose header declares the globals, a project
+/// export's: a named global the functions read at two types is reconciled
+/// first ([`crate::kuna_globaltypes`]), which moves the calls' recorded sites
+/// with it, then the calls. A surface with no header keeps each function's
+/// own spelling of its globals and reconciles only the calls.
+pub fn reconcile_export(results: &mut [FuncResult]) {
+    crate::kuna_globaltypes::reconcile(results);
+    reconcile_pointer_arguments(results);
+}
+
 /// The run-level verdict of a non-empty decompile batch.
 ///
 /// Per-function failures stay isolated records while at least one body was
@@ -380,7 +390,9 @@ fn decompile_batch(
     converge_synthesized_structs(prog, opts, &replay, &mut out, &mut |_| {});
     converge_element_globals(prog, opts, &replay, &mut out);
     kuna_decomp::kuna_elemptr::stop(prog.arch_mut());
-    if opts.want_pointer_arguments {
+    if opts.want_pointer_arguments && opts.header_carries_types {
+        reconcile_export(&mut out);
+    } else if opts.want_pointer_arguments {
         reconcile_pointer_arguments(&mut out);
     }
     out
@@ -1486,6 +1498,43 @@ fn declarator_name(decl: &str) -> String {
     }
 }
 
+/// Whether `declaration` declares `name` as an object, not a function. Only the
+/// declarator's own name counts: the `feed` of `struct feed *feed(void);` is a
+/// tag, and the declaration declares a function. Walks in from the right as
+/// [`declarator_name`] does, and notes a parameter list met before the name, so
+/// `int f(void)` is a function and `int (*f)(void)` and `int t[4]` are objects.
+fn declares_object(declaration: &str, name: &str) -> bool {
+    let mut text = declaration.trim().trim_end_matches(';').trim_end();
+    let mut parameters = false;
+    loop {
+        let found: String = text
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || !c.is_ascii())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if !found.is_empty() {
+            return found == name && !parameters;
+        }
+        let (open, close) = match text.chars().last() {
+            Some(']') => ('[', ']'),
+            Some(')') => ('(', ')'),
+            _ => return false,
+        };
+        let Some(start) = matching_open(text, open, close) else { return false };
+        let inner = text[start + 1..text.len() - 1].trim();
+        if close == ')' && (inner.starts_with('*') || inner.starts_with('(')) {
+            text = inner;
+            parameters = false;
+        } else {
+            parameters |= close == ')';
+            text = text[..start].trim_end();
+        }
+    }
+}
+
 /// The byte offset of the `open` matching the `close` that ends `text`, or
 /// `None` when the text is unbalanced.
 fn matching_open(text: &str, open: char, close: char) -> Option<usize> {
@@ -1631,6 +1680,10 @@ pub fn deferred_callwide_header<'a>(
 /// mentions it depends on it, while the suppressed prototype is one line, still
 /// printed verbatim in the comment.
 ///
+/// An import the code reads as an object and also calls with no known prototype
+/// keeps both declarations in the disagreement comment, so the object does not
+/// hide the call's.
+///
 /// A C function name claimed by several entries, or also by a data or type
 /// declaration, is listed in an address-only comment (complete records, so
 /// streamed and parallel exports report the same); the export still completes.
@@ -1687,6 +1740,15 @@ pub fn build_header_with_names(
         let name = name_of(declaration);
         if !own.contains(&name) {
             calls.entry(name).or_default().insert(declaration.trim());
+        }
+    }
+    for declaration in results.iter().flat_map(|r| &r.call_declarations).map(|d| d.trim()) {
+        let Some(import) = declaration.strip_prefix("extern ").filter(|_| kuna_decomp::kuna_unitcalls::is_helper(declaration)) else {
+            continue;
+        };
+        let name = name_of(declaration);
+        if let Some(declared) = calls.get_mut(&name).filter(|d| d.iter().any(|d| declares_object(d, &name))) {
+            declared.insert(import);
         }
     }
     // The globals the header emits, by name: an `extern` line, or the `#define`
@@ -1803,6 +1865,67 @@ pub fn build_header_with_names(
     Ok(out)
 }
 
+/// What the header's layout rules read of a batch's globals, made once from
+/// the facts of every function: for each address, the names its facts carry
+/// once the header's own filter has dropped an agnostic integer placeholder (one
+/// that shares its address with a typed integer fact), and the global whose
+/// extent reaches over the address, the extent being the widest fact kept. A
+/// wide store merged from adjacent fields is a typed fact, so it still counts.
+/// [`global_declarations`] reads it to omit a declaration, and
+/// [`crate::kuna_globaltypes`] reads the same layout to leave a global alone
+/// that the header will omit, so the body rewrite and the header cannot
+/// disagree.
+pub(crate) struct GlobalLayout {
+    at: BTreeMap<u64, AddressLayout>,
+}
+
+struct AddressLayout {
+    names: BTreeSet<String>,
+    overlap: Option<String>,
+}
+
+type AddressFacts<'a> = BTreeMap<u64, (Vec<&'a GlobalInfo>, Vec<&'a GlobalInfo>)>;
+
+impl GlobalLayout {
+    pub(crate) fn of(results: &[FuncResult]) -> Self {
+        let mut by_addr: AddressFacts = BTreeMap::new();
+        for g in results.iter().flat_map(|r| r.globals.iter()) {
+            let e = by_addr.entry(g.address).or_default();
+            if g.direct { e.1.push(g) } else { e.0.push(g) }
+        }
+        Self::from_addresses(&by_addr)
+    }
+
+    fn from_addresses(by_addr: &AddressFacts) -> Self {
+        let mut at = BTreeMap::new();
+        let mut reach: Option<(u64, &str)> = None;
+        for (&address, (taken, direct)) in by_addr {
+            let integers = direct.iter().any(|g| !g.unknown) && direct.iter().all(|g| g.unknown || g.integer);
+            let direct: Vec<&GlobalInfo> =
+                direct.iter().copied().filter(|g| !(integers && g.unknown && g.integer)).collect();
+            let name = taken.iter().chain(direct.iter()).next().map_or("", |g| g.name.as_str());
+            let end = taken.iter().chain(direct.iter()).map(|g| address.saturating_add(g.size.max(1) as u64)).max();
+            let end = end.unwrap_or(address).max(address.saturating_add(1));
+            let overlap = reach.filter(|&(r, _)| r > address).map(|(_, n)| n).or_else(|| {
+                let (t, d) = by_addr.range(address.saturating_add(1)..end).next()?.1;
+                t.iter().chain(d.iter()).next().map(|g| g.name.as_str())
+            });
+            if reach.map_or(true, |(r, _)| end > r) {
+                reach = Some((end, name));
+            }
+            let names = taken.iter().chain(direct.iter()).map(|g| g.name.clone()).collect();
+            at.insert(address, AddressLayout { names, overlap: overlap.map(str::to_string) });
+        }
+        GlobalLayout { at }
+    }
+
+    /// Whether the header declares nothing at `address`: another global's extent
+    /// covers it, or a second name shares it.
+    pub(crate) fn omits(&self, address: u64) -> bool {
+        self.at.get(&address).is_some_and(|a| a.overlap.is_some() || a.names.len() > 1)
+    }
+}
+
 /// (kuna `globalref`) One `extern` line per global the functions name by address,
 /// in address order, including direct scalar reads and writes and (kuna
 /// `elemptr`) direct element pointers: a subscript `dat_5068[i]` reads the
@@ -1854,22 +1977,14 @@ fn global_declarations(results: &[FuncResult], names: &GlobalAliasNames, header:
         name_addresses.entry(&g.name).or_default().insert(g.address);
     }
     let mut out = String::new();
-    let mut reach: Option<(u64, &str)> = None;
+    let layout = GlobalLayout::from_addresses(&by_addr);
     for (&address, (taken, direct)) in &by_addr {
         let integers = direct.iter().any(|g| !g.unknown) && direct.iter().all(|g| g.unknown || g.integer);
         let direct: Vec<&GlobalInfo> =
             direct.iter().copied().filter(|g| !(integers && g.unknown && g.integer)).collect();
         let name = taken.iter().chain(direct.iter()).next().map_or("", |g| g.name.as_str());
-        let end = taken.iter().chain(direct.iter()).map(|g| address.saturating_add(g.size.max(1) as u64)).max();
-        let end = end.unwrap_or(address).max(address.saturating_add(1));
-        let overlap = reach.filter(|&(r, _)| r > address).map(|(_, n)| n).or_else(|| {
-            let (t, d) = by_addr.range(address.saturating_add(1)..end).next()?.1;
-            t.iter().chain(d.iter()).next().map(|g| g.name.as_str())
-        });
-        if reach.map_or(true, |(r, _)| end > r) {
-            reach = Some((end, name));
-        }
-        let names: BTreeSet<&str> = taken.iter().chain(direct.iter()).map(|g| g.name.as_str()).collect();
+        let overlap = layout.at[&address].overlap.as_deref();
+        let names: BTreeSet<&str> = layout.at[&address].names.iter().map(String::as_str).collect();
         if names.iter().any(|name| name_addresses[name].len() > 1) {
             let _ = writeln!(out, "/* Global name denotes multiple storage addresses; declaration omitted: {} */",
                 names.iter().map(|name| quote(name)).collect::<Vec<_>>().join(", "));
@@ -2387,6 +2502,315 @@ mod tests {
         assert!(declarations.contains("float dat_5000"), "{declarations}");
     }
 
+    /// `mode` is a `short` to `quarter` and an `unsigned short` to `scaled` and
+    /// `set_mode`: the header declares it `unsigned short`, and `quarter` reads
+    /// the same bytes as a `short`. Its pointer-argument sites move with the text.
+    #[test]
+    fn a_global_read_at_two_types_is_declared_once_and_cast_where_it_differs() {
+        use kuna_decomp::kuna_pointerargs::{Call, Kind, Name, Position, Record, Site};
+        let global = |ty: &str| super::GlobalInfo {
+            address: 0x5000,
+            name: "mode".into(),
+            declaration: format!("{ty} mode"),
+            size: 2,
+            unknown: false,
+            direct: true,
+            aggregate: false,
+            elem: false,
+            integer: true,
+        };
+        let at = |line, column, ty: &str| Name {
+            text: "mode".into(),
+            position: Position { line, column },
+            storage: Some(0x5000),
+            declaration: Some(format!("{ty} mode")),
+        };
+        let call = |column, expression: &str| Call {
+            callee: ("ram".into(), 0x4000),
+            index: 0,
+            storage: (("register".into(), 0x38), 8),
+            actual: "long *".into(),
+            position: Position { line: 3, column },
+            expression: expression.into(),
+            site: if expression.starts_with('&') { Site::AddressOf } else { Site::Value(Kind::Integer) },
+        };
+        let function = |address: u64, code: &str, ty: &str, names: Vec<Name>, calls: Vec<Call>| {
+            let mut r = streamed("void f(void);", "long");
+            r.address = address;
+            r.code = Some(code.into());
+            r.globals = vec![global(ty)];
+            r.pointerargs = Some(Record { entry: ("ram".into(), address), parameters: vec![], calls, names });
+            r
+        };
+        let quarter = function(
+            0x1000,
+            "int quarter(void)\n{\n  sink(mode,&v1);\n  return mode / 4 + mode;\n}",
+            "short",
+            vec![at(3, 7, "short"), at(4, 9, "short"), at(4, 20, "short")],
+            vec![call(7, "mode"), call(12, "&v1")],
+        );
+        let scaled = function(0x2000, "unsigned int scaled(void)\n{\n  return mode >> 2;\n}", "unsigned short", vec![at(3, 9, "unsigned short")], vec![]);
+        let set = function(0x3000, "void set_mode(unsigned short a0)\n{\n  mode = a0;\n}", "unsigned short", vec![at(3, 2, "unsigned short")], vec![]);
+        let mut results = vec![quarter, scaled.clone(), set.clone()];
+        crate::kuna_globaltypes::reconcile(&mut results);
+        assert_eq!(
+            results[0].code.as_deref(),
+            Some("int quarter(void)\n{\n  sink((*(short *)&mode),&v1);\n  return (*(short *)&mode) / 4 + (*(short *)&mode);\n}")
+        );
+        let record = results[0].pointerargs.as_ref().unwrap();
+        assert_eq!((record.calls[0].position.column, record.calls[0].expression.as_str()), (7, "(*(short *)&mode)"));
+        assert_eq!((record.calls[1].position.column, record.calls[1].expression.as_str()), (25, "&v1"));
+        assert_eq!(results[1].code, scaled.code);
+        assert_eq!(results[2].code, set.code);
+        assert!(results.iter().all(|r| r.globals == vec![global("unsigned short")]));
+        assert_eq!(global_declarations(&results), "extern unsigned short mode;\n");
+        let once = results.clone();
+        crate::kuna_globaltypes::reconcile(&mut results);
+        assert!(results.iter().zip(&once).all(|(a, b)| a.code == b.code), "a second pass changes nothing");
+    }
+
+    /// A global is left undeclared, and no text changes, when a function uses
+    /// it at two types or a recorded site no longer spells its name.
+    #[test]
+    fn a_global_that_cannot_be_cast_everywhere_is_left_undeclared() {
+        use kuna_decomp::kuna_pointerargs::{Name, Position, Record};
+        let global = |ty: &str| super::GlobalInfo {
+            address: 0x5000,
+            name: "mode".into(),
+            declaration: format!("{ty} mode"),
+            size: 2,
+            unknown: false,
+            direct: true,
+            aggregate: false,
+            elem: false,
+            integer: true,
+        };
+        let function = |code: &str, types: &[&str], column| {
+            let mut r = streamed("void f(void);", "long");
+            r.code = Some(code.into());
+            r.globals = types.iter().map(|ty| global(ty)).collect();
+            let names = vec![Name {
+                text: "mode".into(),
+                position: Position { line: 1, column },
+                storage: Some(0x5000),
+                declaration: types.first().map(|ty| format!("{ty} mode")),
+            }];
+            r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names });
+            r
+        };
+        let mut wide = function("w = mode;", &["unsigned int"], 4);
+        wide.globals[0].size = 4;
+        let unrecorded = |code: &str, ty: &str| {
+            let mut r = function(code, &[ty], 4);
+            r.pointerargs = None;
+            r
+        };
+        let untyped = |code: &str, ty: &str| {
+            let mut r = function(code, &[ty], 4);
+            if let Some(record) = r.pointerargs.as_mut() {
+                record.names[0].declaration = None;
+            }
+            r
+        };
+        let retyped = |code: &str, ty: &str, emitted: &str| {
+            let mut r = function(code, &[ty], 4);
+            if let Some(record) = r.pointerargs.as_mut() {
+                record.names[0].declaration = Some(format!("{emitted} mode"));
+            }
+            r
+        };
+        let shadowed = |code: &str, ty: &str| {
+            let mut r = function(code, &[ty], 4);
+            if let Some(record) = r.pointerargs.as_mut() {
+                record.names[0].storage = None;
+            }
+            r
+        };
+        for results in [
+            vec![function("x = mode;", &["short", "unsigned short"], 4), function("y = mode;", &["unsigned short"], 4)],
+            vec![function("x = mode;", &["short"], 3), function("y = mode;", &["unsigned short"], 4), function("z = mode;", &["unsigned short"], 4)],
+            vec![wide, function("y = mode;", &["unsigned short"], 4), function("z = mode;", &["unsigned short"], 4)],
+            // Equal widths C does not let alias, and a pointer with an integer.
+            vec![function("x = mode;", &["float"], 4), function("y = mode;", &["unsigned int"], 4), function("z = mode;", &["unsigned int"], 4)],
+            vec![function("x = mode;", &["long"], 4), function("y = mode;", &["long long"], 4), function("z = mode;", &["long long"], 4)],
+            vec![function("x = mode;", &["char *"], 4), function("y = mode;", &["unsigned long"], 4), function("z = mode;", &["unsigned long"], 4)],
+            // A function that already has the chosen type but no record of its access.
+            vec![function("x = mode;", &["short"], 4), function("y = mode;", &["unsigned short"], 4), unrecorded("z = mode;", "unsigned short")],
+            // A site with no emitted type, and one emitted at a type the summary does not hold.
+            vec![function("x = mode;", &["short"], 4), function("y = mode;", &["unsigned short"], 4), untyped("z = mode;", "short")],
+            vec![function("x = mode;", &["short"], 4), function("y = mode;", &["unsigned short"], 4), retyped("z = mode;", "short", "int")],
+            // A token spelled like the global that the render did not resolve to it.
+            vec![function("x = mode;", &["short"], 4), function("y = mode;", &["unsigned short"], 4), shadowed("z = mode;", "unsigned short")],
+        ] {
+            let mut after = results.clone();
+            crate::kuna_globaltypes::reconcile(&mut after);
+            assert!(after.iter().zip(&results).all(|(a, b)| a.code == b.code && a.globals == b.globals));
+            assert!(global_declarations(&after).contains("read at two types"));
+        }
+    }
+
+    /// `dat_5000` read as `long` and `unsigned long` would be cast, but a direct
+    /// `dat_5004` lies inside its eight bytes, so the header omits it: the text
+    /// and the recorded types stay as they were.
+    #[test]
+    fn a_global_the_header_omits_for_overlap_is_not_rewritten() {
+        use kuna_decomp::kuna_pointerargs::{Name, Position, Record};
+        let global = |address: u64, ty: &str, size: i64| super::GlobalInfo {
+            address,
+            name: format!("dat_{address:x}"),
+            declaration: format!("{ty} dat_{address:x}"),
+            size,
+            unknown: false,
+            direct: true,
+            aggregate: false,
+            elem: false,
+            integer: true,
+        };
+        let function = |ty: &str, extra: Option<super::GlobalInfo>| {
+            let mut r = streamed("void f(void);", "long");
+            r.code = Some("x = dat_5000;".into());
+            r.globals = vec![global(0x5000, ty, 8)];
+            r.globals.extend(extra);
+            let names = vec![Name {
+                text: "dat_5000".into(),
+                position: Position { line: 1, column: 4 },
+                storage: Some(0x5000),
+                declaration: Some(format!("{ty} dat_5000")),
+            }];
+            r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names });
+            r
+        };
+        let results = vec![
+            function("long", Some(global(0x5004, "int", 4))),
+            function("unsigned long", None),
+            function("unsigned long", None),
+        ];
+        let mut after = results.clone();
+        crate::kuna_globaltypes::reconcile(&mut after);
+        assert!(after.iter().zip(&results).all(|(a, b)| a.code == b.code && a.globals == b.globals));
+        let header = global_declarations(&after);
+        assert!(!header.contains("extern "), "{header}");
+    }
+
+    /// The header drops an eight-byte agnostic placeholder at `0x5000` only where
+    /// a typed integer fact shares the address, and the pass reads the same
+    /// layout. With a typed `int` at `0x5000` the placeholder goes, the extent
+    /// ends at `0x5004`, and the `short` / `unsigned short` pair at `0x5004` is
+    /// reconciled and declared. With the placeholder alone its eight bytes stay,
+    /// cover `0x5004`, and the pair keeps its text and its header comment.
+    #[test]
+    fn an_agnostic_placeholder_blocks_a_pair_only_where_the_header_keeps_it() {
+        use kuna_decomp::kuna_pointerargs::{Name, Position, Record};
+        let fact = |address: u64, ty: &str, size: i64, unknown: bool| super::GlobalInfo {
+            address,
+            name: format!("dat_{address:x}"),
+            declaration: format!("{ty} dat_{address:x}"),
+            size,
+            unknown,
+            direct: true,
+            aggregate: false,
+            elem: false,
+            integer: true,
+        };
+        let function = |pair: &str, with: Vec<super::GlobalInfo>| {
+            let mut r = streamed("void f(void);", "long");
+            r.code = Some("x = dat_5004;".into());
+            r.globals = with;
+            r.globals.push(fact(0x5004, pair, 2, false));
+            let names = vec![Name {
+                text: "dat_5004".into(),
+                position: Position { line: 1, column: 4 },
+                storage: Some(0x5004),
+                declaration: Some(format!("{pair} dat_5004")),
+            }];
+            r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names });
+            r
+        };
+        let placeholder = fact(0x5000, "unsigned long long", 8, true);
+        let typed = fact(0x5000, "int", 4, false);
+        let results = vec![
+            function("short", vec![typed.clone(), placeholder.clone()]),
+            function("unsigned short", vec![]),
+            function("unsigned short", vec![]),
+        ];
+        let mut after = results.clone();
+        crate::kuna_globaltypes::reconcile(&mut after);
+        assert_eq!(after[0].code.as_deref(), Some("x = (*(short *)&dat_5004);"));
+        let header = global_declarations(&after);
+        assert!(header.contains("extern unsigned short dat_5004;"), "{header}");
+        assert!(header.contains("extern int dat_5000;"), "{header}");
+        assert!(!header.contains("overlapped"), "{header}");
+        let results = vec![
+            function("short", vec![placeholder]),
+            function("unsigned short", vec![]),
+            function("unsigned short", vec![]),
+        ];
+        let mut after = results.clone();
+        crate::kuna_globaltypes::reconcile(&mut after);
+        assert!(after.iter().zip(&results).all(|(a, b)| a.code == b.code && a.globals == b.globals));
+        let header = global_declarations(&after);
+        assert!(!header.contains("extern unsigned short dat_5004;"), "{header}");
+        assert!(header.contains("dat_5004"), "{header}");
+    }
+
+    #[test]
+    fn a_global_read_as_signed_and_unsigned_of_one_rank_is_the_only_pair_reconciled() {
+        for (a, b, ok) in [
+            ("short", "unsigned short", true),
+            ("int", "unsigned int", true),
+            ("long", "unsigned long", true),
+            ("char", "unsigned char", true),
+            ("signed char", "char", true),
+            ("unsigned long long", "long long", true),
+            ("float", "unsigned int", false),
+            ("double", "unsigned long", false),
+            ("long", "long long", false),
+            ("int", "short", false),
+            ("char *", "long", false),
+            ("const int", "unsigned int", false),
+        ] {
+            let rank = |ty: &str| crate::kuna_globaltypes::alias_rank(&format!("{ty} v"), "v");
+            assert_eq!(rank(a).is_some() && rank(a) == rank(b), ok, "{a} and {b}");
+        }
+    }
+
+    #[test]
+    fn a_placeholder_read_yields_to_the_one_typed_read_without_casts() {
+        use kuna_decomp::kuna_pointerargs::{Name, Position, Record};
+        let function = |code: &str, ty: &str, unknown: bool| {
+            let mut r = streamed("void f(void);", "long");
+            r.code = Some(code.into());
+            r.globals = vec![super::GlobalInfo {
+                address: 0x5000,
+                name: "mode".into(),
+                declaration: format!("{ty} mode"),
+                size: 2,
+                unknown,
+                direct: true,
+                aggregate: false,
+                elem: false,
+                integer: true,
+            }];
+            let names = vec![Name {
+                text: "mode".into(),
+                position: Position { line: 1, column: 4 },
+                storage: Some(0x5000),
+                declaration: (!unknown).then(|| format!("{ty} mode")),
+            }];
+            r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names });
+            r
+        };
+        let results = vec![
+            function("x = mode;", "unsigned short", true),
+            function("y = mode;", "unsigned short", true),
+            function("z = mode;", "short", false),
+        ];
+        let mut after = results.clone();
+        crate::kuna_globaltypes::reconcile(&mut after);
+        assert!(after.iter().zip(&results).all(|(a, b)| a.code == b.code && a.globals == b.globals));
+        assert!(global_declarations(&after).contains("extern short mode;\n"), "{}", global_declarations(&after));
+    }
+
     #[test]
     fn overlapping_direct_globals_are_not_split_into_two_objects() {
         let global = |address: u64, ty: &str, size: i64, direct: bool| super::GlobalInfo {
@@ -2496,6 +2920,30 @@ mod tests {
             assert!(header.contains("whole is overlapped by part"), "{header}");
             assert!(!header.contains("#define part (*"), "{header}");
         }
+    }
+
+    /// `source` compiles as C11 with the `cc` flags `flags`, where a `cc` is installed.
+    fn compiles_with(header: &str, flags: &[&str]) {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        let mut cc = match Command::new("cc")
+            .args(["-std=c11", "-fsyntax-only"])
+            .args(flags)
+            .args(["-x", "c", "-"])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(cc) => cc,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipping the compile check: no `cc`");
+                return;
+            }
+            Err(e) => panic!("`cc` is installed but did not start: {e}"),
+        };
+        cc.stdin.take().unwrap().write_all(header.as_bytes()).unwrap();
+        let out = cc.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}\n{header}", String::from_utf8_lossy(&out.stderr));
     }
 
     #[test]
@@ -2807,6 +3255,83 @@ mod tests {
     }
 
     #[test]
+    fn a_data_import_read_at_two_types_is_left_undeclared_as_a_global_is() {
+        let reader = |proto: &str, address: u64, declarations: &[&str]| {
+            let mut result = streamed(proto, "int");
+            result.name = format!("sub_{address:x}");
+            result.address = address;
+            result.byte_address = address;
+            result.call_declarations = declarations.iter().map(|d| (*d).into()).collect();
+            result
+        };
+        let results = [
+            reader("int first(int a0);", 0x1000, &["unsigned long stderr;", "long feed;", "int feed(int);"]),
+            reader("int second(int a0);", 0x2000, &["unsigned long stderr;"]),
+            reader("int third(int a0);", 0x3000, &["FILE *stderr;", "int optind;"]),
+            reader("int fourth(int a0);", 0x4000, &["unsigned int optind;"]),
+            reader("int fifth(int a0);", 0x5000, &["unsigned int optind;"]),
+            reader("int sixth(int a0);", 0x6000, &["unsigned int stdin;", "FILE *stdin;"]),
+            reader(
+                "int seventh(int a0);",
+                0x7000,
+                &["char **environ;", "extern int environ(KUNA_ANY_ARGS);", "extern long opterr(KUNA_ANY_ARGS);"],
+            ),
+        ];
+        let header = super::build_header("fresh", "", "", &results).unwrap();
+        assert!(!header.contains("extern unsigned long stderr;") && !header.contains("extern FILE *stderr;"), "{header}");
+        assert!(header.contains("/* Call target declarations disagree: FILE *stderr; unsigned long stderr; */"), "{header}");
+        assert!(!header.contains("extern long feed") && !header.contains("extern int feed"), "{header}");
+        assert!(!header.contains("extern unsigned int optind;") && !header.contains("extern int optind;"), "{header}");
+        assert!(header.contains("/* Call target declarations disagree: int optind; unsigned int optind; */"), "{header}");
+        assert!(header.contains("/* Call target declarations disagree: FILE *stdin; unsigned int stdin; */"), "{header}");
+        assert!(!header.contains("extern char **environ;") && !header.contains("extern int environ(KUNA_ANY_ARGS);"), "{header}");
+        assert!(header.contains("/* Call target declarations disagree: char **environ; int environ(KUNA_ANY_ARGS); */"), "{header}");
+        assert!(header.contains("extern long opterr(KUNA_ANY_ARGS);"), "{header}");
+    }
+
+    /// The declarations one function's two sized address-only pointees give (`int
+    /// imported_pair;` and `long imported_pair;`, as the printer's collector
+    /// emits them) are a disagreement: a comment, and no `extern`.
+    #[test]
+    fn two_address_only_pointees_in_one_function_are_left_undeclared() {
+        let mut result = streamed("int both(void);", "int");
+        result.call_declarations = vec!["int imported_pair;".into(), "long imported_pair;".into()];
+        let header = super::build_header("fresh", "", "", &[result]).unwrap();
+        assert!(header.contains("/* Call target declarations disagree: int imported_pair; long imported_pair; */"), "{header}");
+        assert!(!header.lines().any(|line| line.starts_with("extern") && line.contains("imported_pair")), "{header}");
+    }
+
+    /// A struct tag spelled like a function is no object: `struct feed *feed(void);`
+    /// declares a function, so the import fallback `extern int feed(KUNA_ANY_ARGS);`
+    /// does not turn it into a disagreement, and a caller compiles against the
+    /// typed prototype.
+    #[test]
+    fn a_struct_tag_named_like_a_function_does_not_make_it_an_object() {
+        for (declaration, name, object) in [
+            ("struct feed *feed(void);", "feed", false),
+            ("union feed feed(void);", "feed", false),
+            ("enum feed feed(int);", "feed", false),
+            ("struct feed feed;", "feed", true),
+            ("struct feed *feed;", "feed", true),
+            ("struct feed *feed;", "other", false),
+            ("int (*feed)(void);", "feed", true),
+            ("int feed[4];", "feed", true),
+            ("char **environ;", "environ", true),
+            ("int (*feed(int))(void);", "feed", false),
+        ] {
+            assert_eq!(super::declares_object(declaration, name), object, "{declaration} / {name}");
+        }
+        let mut result = streamed("int caller(void);", "int");
+        result.call_declarations = vec!["struct feed *feed(void);".into(), "extern int feed(KUNA_ANY_ARGS);".into()];
+        let prelude = "#define KUNA_ANY_ARGS\n";
+        let header = super::build_header("fresh", prelude, "", &[result]).unwrap();
+        assert!(header.lines().any(|line| line == "extern struct feed *feed(void);"), "{header}");
+        assert!(!header.contains("Call target declarations disagree"), "{header}");
+        let unit = format!("{header}\nstruct feed *use(void) {{ return feed(); }}\n");
+        compiles_with(&unit, &["-Werror=implicit-function-declaration", "-DKUNA_DECLARE_HELPERS"]);
+    }
+
+    #[test]
     fn helper_declarations_stay_out_of_the_call_targets_until_asked_for() {
         let mut result = streamed("int local(int a0);", "int");
         result.call_declarations = vec![
@@ -3024,8 +3549,13 @@ mod tests {
         callee.code = Some("void sink(unsigned char *p) {}".into());
         callee.pointerargs = Some(Record {
             entry: ("ram".into(), 0x1000),
-            parameters: vec![Some(Parameter { storage: storage.clone(), spelling: "unsigned char *".into() })],
+            parameters: vec![Some(Parameter {
+                storage: storage.clone(),
+                spelling: "unsigned char *".into(),
+                kind: kuna_decomp::kuna_pointerargs::Kind::BytePointer,
+            })],
             calls: vec![],
+            names: vec![],
         });
         let mut caller = streamed("long caller(void);", "long");
         caller.code = Some("sink(&v1);".into());
@@ -3034,7 +3564,9 @@ mod tests {
             calls: vec![Call {
                 callee: ("ram".into(), 0x1000), index: 0, storage, actual: "long *".into(),
                 position: Position { line: 1, column: 5 }, expression: "&v1".into(),
+                site: kuna_decomp::kuna_pointerargs::Site::AddressOf,
             }],
+            names: vec![],
         });
         for failed in [false, true] {
             let mut results = vec![caller.clone(), callee.clone()];
