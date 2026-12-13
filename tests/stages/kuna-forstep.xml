@@ -1,5 +1,5 @@
 <decompilertest>
-<!-- P8 structuring, option forstep (default mid). gcc 11 -O2 -fno-inline,
+<!-- P8 structuring, option forstep (default wide). gcc 11 -O2 -fno-inline,
      x86-64; functions of decompiler/crates/kuna-analysis/tests/fixtures/forstep.c:
 
        unsigned setbits(unsigned reg, unsigned speed, unsigned short mask)
@@ -9,12 +9,15 @@
        int stepexit(int n)           { while (i < n) { i++; if (pick(n)) break; sink(0, 3); } return i; }
        int grid(int n, int m)        { for (i = 0; i < n; i++) for (j = 0; j < m; j++) { ... sink(i, j); } ... }
 
-     gcc schedules backspace's and sumptr's step ahead of the call: by default
-     and under on they print as `for` with the step as the update, under off as
-     `while` with the step first. setbits' and grid's outer step is already the
-     last statement: `for` under on, `while` by default and under off. stepexit's
-     step is followed by a return of the stepped value and grid's inner step goes
-     through a copy: both stay `while` under every value. -->
+     The script prints every function by default (wide), then under on, mid
+     and off. gcc schedules backspace's and sumptr's step ahead of the call:
+     under every value but off they print as `for` with the step as the update,
+     under off as `while` with the step first. setbits' and grid's outer step is
+     already the last statement: `for` under on only. stepexit's step is
+     followed by a return of the stepped value, which prints the step's
+     expression in the `for` form, and grid's inner step goes through a
+     temporary copied back at the latch: both print as `for` by default and
+     under on, and stay `while` under mid and off. -->
 <binaryimage arch="x86:LE:64:default:gcc">
 <bytechunk space="ram" offset="0x1260" readonly="true">f30f1efa486305d52d000083f83f7f1e4869ffe80300008d50018915c02d0000488d15d92d00004801f748893cc2c390f30f1efa5348c7c6ffffffff4889fbe8bcffffff48b8abaaaaaaaaaaaaaa480fafd848b8aaaaaaaaaaaaaa2a4801c348b854555555555555554839c35b0f96c00fb6c0c366662e0f1f84000000000090f30f1efa89f80fb7d24531c041b903000000660f1f440000440fa3c27313438d0c004489cfd3e7f7d721f889f7d3e709f84183c0014183f81075ddc30f1f4000f30f1efa85ff7e305589fd5331db4883ec08660f1f44000031f6bf0800000083c301e819ffffff39dd75ed4883c40831c05b5dc30f1f400031c0c30f1f440000f30f1efa415455534839f774434889fb4889f54531e4662e0f1f840000000000486303be010000004889c24c01e085d24c0f4fe04883c3044c89e7e8c0feffff4839dd75db4c89e05b5d415cc30f1f004531e45b5d4c89e0415cc30f1f440000f30f1efa4155415455534883ec0885f67e464889fd4189f5448d6601bb010000000f1f80000000008d045b4889dfbe0200000089449dfc4883c301e860feffff4c39e375e34883c4084489e85b5d415c415dc30f1f4400004883c4084531ed5b4489e85d415c415dc30f1f8000000000f30f1efa4154555385ff7e3d89fb4863ef4531e4eb1b662e0f1f84000000000031ffbe03000000e804feffff4439e374104889ef4183c401e823feffff85c074df4489e05b5d415cc34531e4ebf36690f30f1efa415741564155415455534883ec0885ff7e584189f74c63f731ed4531e44c63ee0f1f400031db4585ff7e24904889dfe8d8fdffff4889de4889ef83f8014183dcff4883c301e892fdffff4939dd75dd4883c5014c39f575cc4883c4084489e05b5d415c415d415e415fc34531e4ebe900</bytechunk>
 <bytechunk space="ram" offset="0x4000">0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
@@ -68,6 +71,22 @@
 <com>lo fu grid</com>
 <com>decompile</com>
 <com>print C</com>
+<com>option forstep mid</com>
+<com>lo fu setbits</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu backspace</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu sumptr</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu stepexit</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu grid</com>
+<com>decompile</com>
+<com>print C</com>
 <com>option forstep off</com>
 <com>lo fu setbits</com>
 <com>decompile</com>
@@ -86,12 +105,15 @@
 <com>print C</com>
 <com>quit</com>
 </script>
-<stringmatch name="FORSTEP #1: a step scheduled ahead of a call prints as the for update by default and under on" min="2" max="2">^  for \(v1 = 0; n &gt; v1; v1 = v1 \+ 1\) \{$</stringmatch>
-<stringmatch name="FORSTEP #2: a pointer step ahead of a test and a call prints as the for update by default and under on" min="2" max="2">^  for \(; end != p; p = &amp;p\[1\]\) \{$</stringmatch>
+<stringmatch name="FORSTEP #1: a step scheduled ahead of a call prints as the for update under every value but off" min="3" max="3">^  for \(v1 = 0; n &gt; v1; v1 = v1 \+ 1\) \{$</stringmatch>
+<stringmatch name="FORSTEP #2: a pointer step ahead of a test and a call prints as the for update under every value but off" min="3" max="3">^  for \(; end != p; p = &amp;p\[1\]\) \{$</stringmatch>
 <stringmatch name="FORSTEP #3: off keeps the pointer step where the binary computes it" min="1" max="1">^    p = &amp;p\[1\];$</stringmatch>
 <stringmatch name="FORSTEP #4: a step already last prints as the for update under on only" min="1" max="1">^  for \(v2 = 0; v2 != 0x10; v2 = v2 \+ 1\) \{$</stringmatch>
-<stringmatch name="FORSTEP #5: the default and off keep a step already last as a while" min="2" max="2">^  while \(v2 != 0x10\) \{$</stringmatch>
+<stringmatch name="FORSTEP #5: the default, mid and off keep a step already last as a while" min="3" max="3">^  while \(v2 != 0x10\) \{$</stringmatch>
 <stringmatch name="FORSTEP #6: an outer step after the inner loop prints as the for update under on only" min="1" max="1">^  for \(i_00 = 0; i_00 &lt; n; i_00 = i_00 \+ 1\) \{$</stringmatch>
-<stringmatch name="FORSTEP #7: an inner step through a copy stays a while under every value" min="3" max="3">^    while \(m &gt; i\) \{$</stringmatch>
-<stringmatch name="FORSTEP #8: a step followed by a return of the stepped value stays in the body under every value, and off keeps backspace's" min="4" max="4">^    v1 \+= 1;$</stringmatch>
+<stringmatch name="FORSTEP #7: an inner step through a temporary prints as the for update by default and under on" min="2" max="2">^    for \(; m &gt; i; i = i \+ 1\) \{$</stringmatch>
+<stringmatch name="FORSTEP #8: mid and off keep the inner loop's temporary step as a while" min="2" max="2">^    while \(m &gt; i\) \{$</stringmatch>
+<stringmatch name="FORSTEP #9: a step followed by a return of the stepped value prints as the for update by default and under on" min="2" max="2">^  for \(v1 = 0; n &gt; v1; v1 = v1 \+ 1\) \{ // branch-flip$</stringmatch>
+<stringmatch name="FORSTEP #10: that return prints the step's expression" min="2" max="2">^      return v1 \+ 1;$</stringmatch>
+<stringmatch name="FORSTEP #11: mid and off keep that step in the body, and off keeps backspace's" min="3" max="3">^    v1 \+= 1;$</stringmatch>
 </decompilertest>

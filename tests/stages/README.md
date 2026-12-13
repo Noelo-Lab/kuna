@@ -26,14 +26,15 @@ orders. It keeps a routine with no symbol, a symbol, a call target and a descrip
 code inside other functions, and a routine behind a descriptor symbol that states the
 descriptor's size beside a `.name` symbol.
 
-`kuna-forstep.xml` checks option `forstep` (default `mid`) on gcc -O2 x86-64:
+`kuna-forstep.xml` checks option `forstep` (default `wide`) on gcc -O2 x86-64:
 a counted loop whose step gcc schedules ahead of a call, and a pointer loop
 whose step runs ahead of a test and a call, print as `for` with the step as
-the update by default and under `on`, and as `while` with the step where the
+the update under every value but `off`, and as `while` with the step where the
 binary computes it under `off`. A step that is already the body's last
 statement prints as the update only under `on`. A step followed by a return of
-the stepped value, and an inner loop's step through a copy, stay `while` under
-every value.
+the stepped value (which then prints the step's expression), and an inner
+loop's step through a temporary copied back at the latch, print as `for` by
+default and under `on` and stay `while` under `mid` and `off`.
 
 `kuna-testsink.xml` checks option `testsink` (default `on`) on gcc -O2
 x86-64: a list reversal whose latch holds only the copy the merge put on its
@@ -1270,7 +1271,7 @@ writeup, not here.
 | `kuna-tailform-model.xml` | the C runtime's `__do_global_dtors_aux` (`if (completed) return; ...`) printed as the guard clause by the default `model`, which still wraps a one-call tail; `option tailform on` keeps the four-line tail wrapped by the size threshold (authored C, gcc -O2, the fixture loaded whole) | P8 goto-quality, print-tree edit after final structuring | `option tailform model\|on` |
 | `kuna-tailform-voidreturn.xml` | a void function's last statement `if (!completed) { ...; completed = 1; return; }` printed with the arm's redundant `return;` (the C runtime's `__do_global_dtors_aux`, gcc -O0 fixture loaded whole) | P8 goto-quality, print-tree edit after final structuring | `option tailform off\|on` |
 | `kuna-armtail.xml` | an optimized function printed its source's nested `if (m != 3) { note(..); work(m); } return -1;` as the guard `if (a1 == 3) return -1;` and a second `return -1` (authored C, gcc -O2, the fixture loaded whole); the function's top-level guards stay `tailform`'s | P8 goto-quality, print-tree edit after final structuring | `option armtail on\|off` |
-| `kuna-forstep.xml` | an optimized function printed its source's `for (i = 0; i < n; i++) sink(8, 0);` as `while (n > i) { i += 1; sink(8,0); }` because gcc scheduled the step ahead of the call (authored C, gcc -O2, the fixture's code loaded as bytes); a step followed by a return of the stepped value stays in the body | P8 goto-quality, print plan beside looptest | `option forstep off\|mid\|on` |
+| `kuna-forstep.xml` | an optimized function printed its source's `for (i = 0; i < n; i++) sink(8, 0);` as `while (n > i) { i += 1; sink(8,0); }` because gcc scheduled the step ahead of the call (authored C, gcc -O2, the fixture's code loaded as bytes); a step followed by a return of the stepped value prints the step's expression in that return, and a step through a temporary prints as the update | P8 goto-quality, print plan beside looptest | `option forstep off\|mid\|wide\|on` |
 
 `kuna-minss-nan.xml` pins an authored scalar MINSS and ratio/clamp probe.
 P3 and P9 preserve the negation of an ordered float comparison as `!(a < b)`
