@@ -3242,7 +3242,10 @@ classified:
   `i2c_OLED_send_byte` recovers four), and a read only that list shows
   still declines. Nor does the rule take a register `passthrough` forwards
   to a padded callee (the caller's own value there, which the callee's
-  stated list takes): `passthrough` forwards the float registers beside
+  stated list takes), with that option on or off (with it off, ChibiOS
+  `chCondWaitTimeout` passes `chCondWaitTimeoutS` neither of its two
+  arguments, as without this rule, rather than only the first):
+  `passthrough` forwards the float registers beside
   it as well, and cleanflight's `biquadFilterUpdate` printed three of the
   five arguments it hands `biquadFilterInit`, two of them in `s0` and `s1`,
   when this rule added the integer ones first. The pushed `r3` itself is no

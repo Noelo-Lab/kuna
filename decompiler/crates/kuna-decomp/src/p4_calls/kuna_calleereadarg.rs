@@ -326,10 +326,10 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
     });
     let active = fc.active_input();
     // A callee only the alignment-pad exception admits was `passthrough`'s
-    // alone, and a register `passthrough` forwards to it stays so: it forwards
-    // the float registers beside it as well, and cleanflight's
-    // `biquadFilterUpdate` printed three of the five arguments it hands
-    // `biquadFilterInit` when this rule added the integer ones first.
+    // alone, and a register `passthrough` forwards to it stays so, with that
+    // option on or off: it forwards the float registers beside it as well, and
+    // cleanflight's `biquadFilterUpdate` printed three of the five arguments it
+    // hands `biquadFilterInit` when this rule added the integer ones first.
     let padded = live.zip(last.as_ref()).is_some_and(|(f, l)| f.proves_read(&l.0, l.1) && pads(f, l));
     let mut any = false;
     let mut fresh = false;

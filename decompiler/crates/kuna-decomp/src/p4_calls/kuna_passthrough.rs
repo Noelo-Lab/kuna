@@ -271,7 +271,15 @@ pub struct PassThroughClaim {
 /// refused that way ([`refuses_core_registers`]), are answered by the callee's
 /// body ([`body_width`]).
 pub fn stated_width(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -> Option<int4> {
-    if !data.get_arch().pass_through || size <= 0 || data.kuna_passthrough_variadic() {
+    if !data.get_arch().pass_through {
+        return None;
+    }
+    stated_width_any(data, fc, addr, size)
+}
+
+/// [`stated_width`] whether or not the option is on.
+fn stated_width_any(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -> Option<int4> {
+    if size <= 0 || data.kuna_passthrough_variadic() {
         return None;
     }
     if fc.is_input_locked() || fc.is_dotdotdot() {
@@ -2343,11 +2351,12 @@ pub fn capture(fc: &mut FuncCallSpecs, data: &Funcdata) -> Option<PendingPassThr
     (!candidates.is_empty()).then_some(PendingPassThrough { op, candidates, body_blocked })
 }
 
-/// Does this pass forward `vn`, read by the call `fc` at `[addr, addr+size)`:
-/// the function's own value there, which the callee takes ([`stated_width`])?
-/// Such a register is one [`capture`] records and [`extend_pending`] adds.
+/// Is `vn`, read by the call `fc` at `[addr, addr+size)`, the function's own
+/// value there, which the callee takes ([`stated_width`]): one this pass
+/// forwards when the option is on? Such a register is one [`capture`] records
+/// and [`extend_pending`] adds.
 pub(crate) fn forwards(data: &Funcdata, fc: &FuncCallSpecs, vn: VarnodeId, addr: &Address, size: int4) -> bool {
-    carries_own_value(data, fc.get_op(), vn, addr, size) && stated_width(data, fc, addr, size).is_some()
+    carries_own_value(data, fc.get_op(), vn, addr, size) && stated_width_any(data, fc, addr, size).is_some()
 }
 
 /// Is `vn`, read by the call `op` at `[addr, addr+size)`, the function's own
