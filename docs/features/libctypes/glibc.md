@@ -670,7 +670,11 @@ What still goes wrong, all of it outside the tables:
   records are commitments the vote accepts, so a callee now takes the libc
   pointer every caller passes: 171 debug-info parameters right, 22 wrong, the
   wrong ones fed by the merge above (coreutils `copy_attr`'s path parameters
-  become `stat *`).
+  become `stat *`). A callee whose own decompile types the parameter as a
+  struct of the program's keeps that struct when a caller's body spells it,
+  since that caller printed its argument cast to it and, not decompiled again,
+  would keep the cast against the new prototype: sulogin's `sushell` and
+  sftp-server's `stat_to_attrib` keep `struct_N *`, as without the layouts.
 - **A slot the record shares with an object only the program describes.**
   Stripped of debug info, `tar`'s `set_stat` builds the `timespec` pair for
   gnulib's `fdutimensat` in the slot `fstat` fills, and `dump_file0` builds

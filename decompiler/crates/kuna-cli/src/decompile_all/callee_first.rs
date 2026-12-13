@@ -666,9 +666,24 @@ fn callee_vote_rounds(
     if kuna_decomp::kuna_calleevote::trace() {
         eprintln!("[calleevote] {printed} lines printed, redo budget {budget} lines");
     }
+    let index_of: BTreeMap<u64, usize> =
+        targets.iter().enumerate().filter_map(|(i, t)| vote_key(t).map(|k| (k.1, i))).collect();
     for round in 0..CALLEE_VOTE_ROUNDS {
-        let changed =
-            kuna_decomp::kuna_calleevote::decide(prog.arch_mut(), &|k| expected.get(&k).cloned());
+        // A caller the run holds no body for is taken to spell the name.
+        let mut printed_by = |callers: &[u64], name: &str| {
+            let names = [name.to_string()];
+            callers.iter().any(|c| {
+                index_of
+                    .get(c)
+                    .and_then(|&i| slots.get(i))
+                    .is_none_or(|r| kuna_console::project::names_any_type(&r, &names))
+            })
+        };
+        let changed = kuna_decomp::kuna_calleevote::decide(
+            prog.arch_mut(),
+            &|k| expected.get(&k).cloned(),
+            &mut printed_by,
+        );
         if kuna_decomp::kuna_calleevote::trace() {
             eprintln!(
                 "[calleevote] round {}: {} functions decompiled again",

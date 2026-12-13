@@ -10742,7 +10742,17 @@ of them (a `FILE *`, a `passwd *`, a `stat *`) left gpasswd stripped of debug
 info 6 lines for the 101 of `commonio_update`, whose callers pass `char **`,
 and the export declared it with `unsigned long` and no longer compiled. A
 record the image's DWARF defined is a commitment under any layout and stays in
-the 5% queue.
+the 5% queue. A vote for such a record at a parameter the function's own
+recovery types as a struct of the program's is dropped when the body the run
+holds for one of its callers spells that struct (`keep_own_records`; the
+driver answers from the stored results with `names_any_type`). Such a caller
+printed its argument cast to the struct, and one the round does not decompile
+again kept the cast against the new prototype, which does not compile:
+sulogin's `main` hands `sushell` its `passwd` cast to the `struct_2` `sushell`
+reads past its start, and sftp-server's `process_fstat` hands `stat_to_attrib`
+its `stat` so. A caller decompiled before the callee had a type printed no cast
+and passes the record the vote states (dpkg's `secure_remove` and
+`secure_unlink_statted`).
 
 What it changes in a body is the parameter's spelling and what follows from it.
 An integer use of the value prints its cast (`p[1] = (unsigned long)a0;`,
