@@ -374,6 +374,8 @@ mod retshape_round_trip;
 mod guardfold_round_trip;
 #[path = "errtail_round_trip.rs"]
 mod errtail_round_trip;
+#[path = "voidtailloop_round_trip.rs"]
+mod voidtailloop_round_trip;
 
 #[path = "armtail_round_trip.rs"]
 mod armtail_round_trip;
@@ -395,10 +397,14 @@ mod chainassoc_round_trip;
 mod loopcontinuehead_round_trip;
 #[path = "loopexitcond_round_trip.rs"]
 mod loopexitcond_round_trip;
+#[path = "busywait_round_trip.rs"]
+mod busywait_round_trip;
 #[path = "latchthread_round_trip.rs"]
 mod latchthread_round_trip;
 #[path = "looptestlocator_round_trip.rs"]
 mod looptestlocator_round_trip;
+#[path = "loopinit_round_trip.rs"]
+mod loopinit_round_trip;
 #[path = "looptestwrap_round_trip.rs"]
 mod looptestwrap_round_trip;
 #[path = "loopexittail_round_trip.rs"]
@@ -1115,6 +1121,9 @@ mod post_call_resume;
 
 #[path = "avr_ptr_machine_cast.rs"]
 mod avr_ptr_machine_cast;
+
+#[path = "calleereadarg_forwarded.rs"]
+mod calleereadarg_forwarded;
 
 #[path = "varargsave_stdarg.rs"]
 mod varargsave_stdarg;

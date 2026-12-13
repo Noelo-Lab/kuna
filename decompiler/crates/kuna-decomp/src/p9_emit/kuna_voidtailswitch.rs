@@ -65,7 +65,7 @@ pub(crate) fn elidable_tail_default(fd: &Funcdata, tail_return: Option<OpId>) ->
 
 /// The ops a structured leaf prints, other than branches; `None` for a block
 /// that is not a leaf.
-fn printed_ops(fd: &Funcdata, leaf: BlockId) -> Option<Vec<OpId>> {
+pub(crate) fn printed_ops(fd: &Funcdata, leaf: BlockId) -> Option<Vec<OpId>> {
     let graph = fd.sblocks_ref();
     let blk = graph.block(leaf);
     if !matches!(blk.get_type(), BlockType::Basic | BlockType::Copy) {

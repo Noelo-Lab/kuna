@@ -1,0 +1,59 @@
+<decompilertest>
+<!-- P9 emission, option voidtailreturn (default break). gcc 11 -O2, x86-64;
+     functions of decompiler/crates/kuna-analysis/tests/fixtures/voidtailloop.c:
+
+       void skip(struct filter *f, long lines)
+       { while (lines) { f->pos = rawmemchr(f->pos, '\n');
+                         if (f->pos == f->lim) { if (!refill(f)) break; } else { lines -= 1; f->pos += 1; } } }
+       void sum_until(const int *a, int n, long *out)
+       { for (int i = 0; i < n; i++) { if (step(a[i])) break; *out += a[i]; } }
+       void sum_then_mark(const int *a, int n, long *out)
+       { for (int i = 0; i < n; i++) { if (step(a[i])) return; *out += a[i]; } *out = -*out; }
+
+     gcc gives skip's refill exit an epilogue of its own and sum_until's exit
+     jumps to the shared one, which ActionReturnSplit copies for that jump, so
+     both exits print as `return;`.  Nothing prints after either loop, so by
+     default they print as the `break;` the source wrote.  sum_then_mark's loop
+     is followed by the store, so its `return;` stays.  Pass 2
+     (option voidtailreturn on) prints the two `return;` statements again. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1290" readonly="true">f30f1efa89f88305772d000001c1e81fc366662e0f1f8400000000000f1f4000f30f1efa8b47108305562d00000185c08d50ff0f9fc08957100fb6c0c30f1f00f30f1efa554889f5534889fb4883ec084885f674260f1f00488b3bbe0a000000e88bfdffff488903483b4308741a4883c0014889034883ed0175dd4883c4085b5dc3660f1f4400004889dfe890ffffff85c075c44883c4085b5dc30f1f440000f30f1efa85f67e388d46ff41544c8d648704554889d5534889fbeb140f1f40004863034883c304480145004c39e3740b8b3be829ffffff85c074e55b5d415cc3c366662e0f1f8400000000000f1f4000f30f1efa4154554889d55385f67e358d46ff4889fb4c8d648704eb180f1f40004863034883c30448034500488945004c39e374138b3be8d5feffff85c074e15b5d415cc3488b0248f7d85b488945005d415cc3</bytechunk>
+<symbol space="ram" offset="0x1080" name="rawmemchr"/>
+<symbol space="ram" offset="0x1290" name="step"/>
+<symbol space="ram" offset="0x12b0" name="refill"/>
+<symbol space="ram" offset="0x12d0" name="skip"/>
+<symbol space="ram" offset="0x1330" name="sum_until"/>
+<symbol space="ram" offset="0x1380" name="sum_then_mark"/>
+<symbol space="ram" offset="0x4014" name="calls"/>
+</binaryimage>
+<script>
+<com>parse line struct filter { char *pos; char *lim; int refills; };</com>
+<com>parse line extern void *rawmemchr(void *s, int c);</com>
+<com>parse line extern int step(int v);</com>
+<com>parse line extern int refill(struct filter *f);</com>
+<com>parse line extern void skip(struct filter *f, long lines);</com>
+<com>parse line extern void sum_until(int *a, int n, long *out);</com>
+<com>parse line extern void sum_then_mark(int *a, int n, long *out);</com>
+<com>lo fu skip</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu sum_until</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu sum_then_mark</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option voidtailreturn on</com>
+<com>lo fu skip</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu sum_until</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="VOIDTAILLOOP #1: by default skip's refill exit and sum_until's exit print as break, and nothing else does" min="2" max="2">^ +break;$</stringmatch>
+<stringmatch name="VOIDTAILLOOP #2: with voidtailreturn on the same two exits print as return" min="2" max="2">^      return;$</stringmatch>
+<stringmatch name="VOIDTAILLOOP #3: sum_then_mark's loop is followed by a store, so its return stays" min="1" max="1">^        return;$</stringmatch>
+<stringmatch name="VOIDTAILLOOP #4: every pass printed its function, so #1-#3 cannot pass vacuously" min="5" max="5">^void (skip|sum_until|sum_then_mark)\(</stringmatch>
+</decompilertest>

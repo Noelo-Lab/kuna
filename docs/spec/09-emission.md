@@ -483,13 +483,23 @@ usually spells one. Under `ptrchain` that is a pointer: `p && n` prints as
 `(p != NULL) && (n)` and `!p || !n` as `(p == NULL) || (!n)`. Source code spells
 a pointer test that way inside an `if`, ternary or returned chain more often
 than not, while the chain that is a loop's condition keeps the bare
-`while (p && *p)`. `valuechain`, the default, also keeps the comparison of an
+`while (p && *p)`. `valuechain` also keeps the comparison of an
 integer wider than a byte that is not a plain `int`, in any chain including a
 loop's condition: a size, a count or a value read from memory (`n != 0 && p`,
 `while (len != 0 && *s == c)`). A plain 4-byte signed `int`, a `char`, a
 `bool` (C's flag idiom, `if (bflag || dflag)`), a stand-alone condition such as
-`if (p)` and every other operand keep the truthy form. Only the spelling
-changes, so the printed program computes the same value either way.
+`if (p)` and every other operand keep the truthy form. `loadchain`, the
+default, makes one exception for a one-byte integer tested in a loop's
+condition: when every definition of its variable reads memory (a `LOAD`, or a
+`COPY`, extension, truncation or `CAST` of one, with the phi nodes that merge
+them ignored and a parameter never qualifying), the variable is the temporary
+an optimizing compiler keeps for the source's inline `*p`, and source code
+tests that read as an expression, `while (*p && *p != '\n')`. kuna prints
+`while (c != '\0' && c != '\n')` rather than `while (c && c != '\n')`.
+`kuna_truthycond.rs (reads_memory)` decides the origin. A byte read tested in
+an `if`, and a pointer or wider integer read in a loop, keep their classes'
+rule. Only the spelling changes, so the printed program computes the same value
+either way.
 
 A second mod bit, `CHAIN_OPERAND`, marks the operand of the chain. It is set
 on each clause of a condition block (`printc.rs (PrintC::emit_block_condition)`,
@@ -509,7 +519,8 @@ constant, a partial or field access, an address-of form or a global. Its
 declared type must be a pointer or an integer, never a boolean, float or enum,
 and the printed and symbol types must agree on which. `option truthycond on`
 restores the truthy form everywhere. The values are exercised by
-`tests/stages/kuna-ptrchain.xml` and `tests/stages/kuna-valuechain.xml`.
+`tests/stages/kuna-ptrchain.xml`, `tests/stages/kuna-valuechain.xml` and
+`tests/stages/kuna-loadchain.xml`.
 
 **Range tests (P9/`condition-form`, `option rangetest`).** An optimizing
 compiler folds the two comparisons `A <= x && x <= C` into one unsigned
@@ -744,6 +755,22 @@ evaluates the whole condition, as it ran the head. `kuna_loopexitcond.rs
 such an `if (t) break;` followed by the latch leaf, which prints only its
 test. A loop the `looptest` plan turns keeps that form.
 
+The same function takes a busy wait: a `BlockDoWhile` whose body is one
+leaf printing `x = call(...)` and the bottom test, with `x` read first by the
+test as above, and no `goto` targeting the leaf (`kuna_loopexitcond.rs
+(PrintC::busy_wait_fold)`). `do { x = call(); } while (x != k);` prints
+`while ((x = call()) != k) {}`. Both forms call, then test, on every
+iteration, the first one unconditionally, the test reads nothing before `x`
+but constants, and `x` keeps the last call's value after the loop, so the
+program is the same. A source `do { ret = f(); } while (ret == E);` lays out
+the same block, so the fold is a guess at the spelling; it takes only an `x`
+whose variable nothing but the test reads (`kuna_loopexitcond.rs
+(read_only_by_test)`), the shape of `while (f() != k);`; over the decbench
+corpus, folding a result read after the loop as well was a net loss. foldcallret already
+prints most of those without `x`; the fold covers the calls it keeps explicit,
+such as an ARM call whose argument arrives in the register its result
+leaves in.
+
 `tail` also folds the exit tests that end a `do` loop's body, in a function
 the unoptimized-code verdict (`kuna_unoptimized.rs (is_unoptimized)`) calls
 unoptimized; `alltail` folds them in every function. gcc -O0 lays
@@ -895,6 +922,28 @@ elided trailing `return;`), and the `default:` arm is a leaf that prints nothing
 but a bare `return;`, is not in a fall-through chain and carries no label.
 Leaving such a switch is returning, so the program is unchanged; with
 `option voidtailreturn off` the arm stays.
+
+The same holds for a loop a void function ends with, under `voidtailreturn
+break`, the default. A loop that leaves through its body for the end of the
+function, `while (n) { ...; if (!refill(f)) break; ... }`, has that exit printed
+as `return;` once the epilogue is copied to it: gcc emits a copy per path at -O2,
+and `ActionReturnSplit` copies a shared one for every jump into it, a loop's
+`break` included. `decompiler/crates/kuna-decomp/src/p9_emit/kuna_voidtailloop.rs (break_leaves)`
+picks the leaves whose last printed op is a bare RETURN of a void function and
+whose innermost loop or switch is a loop, and
+`printc.rs (PrintC::emit_statement)` prints their RETURN as `break;`. From that
+loop up to the body each enclosing construct must end where its child does: the
+child is the last statement of a list (followed at most by leaves that carry no
+label and print nothing but the elided trailing `return;`), or an arm of an
+`if`; any other construct (a loop, a switch, a goto block) leaves the return as
+it is. `break` jumps to the end of the loop statement, from which nothing prints
+before the end of the body, so it returns on exactly the paths the `return;`
+did and nothing else changes. A `do` loop (unless `looptest` prints it
+top-tested) and a `while( true )` loop with two or more such returns keep them:
+on the decbench corpus their exit tests are mostly the source's own loop
+condition, or the source returned from a `for (;;)` it leaves in several places,
+and printing `break` there moved no function to an exact match. `on` keeps every
+`return;`. C output only.
 
 **Return-split leaves (`option tailform`).** The P8 `tailform` pass (§8.3)
 flags a structured leaf `F_RET_SKIP` or `F_RET_ONLY`.

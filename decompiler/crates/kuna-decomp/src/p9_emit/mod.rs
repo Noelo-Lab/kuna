@@ -10,6 +10,7 @@ pub mod printc;
 pub(crate) mod kuna_fieldextract;
 mod kuna_mmiomask;
 pub(crate) mod kuna_voidtailswitch;
+pub(crate) mod kuna_voidtailloop;
 pub mod kuna_partialconcat;
 pub mod kuna_piecesign;
 pub mod kuna_partialaccess;
