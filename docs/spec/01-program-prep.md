@@ -3235,7 +3235,9 @@ the range, so the slot read now carries `persist|externref` and `ActionDeindirec
 resolves it against the `FunctionSymbol` the IAT walk already registered at that
 same slot VA — kuna's `Architecture::query_function` keys on the Varnode's own
 address, where upstream indirects through `ExternRefSymbol::refaddr`, so no extra
-symbol is needed. The flow half rides the same gate: `query_function` also carries
+symbol is needed. The callee of a call bound that way is the slot itself, which
+holds data, so no walk of a callee's body decodes it (chapter 04, *Callee-body
+evidence*). The flow half rides the same gate: `query_function` also carries
 the resolved callee's no-return flag onto the prototype it hands `ActionDeindirect`
 (the snapshot in
 `decompiler/crates/kuna-decomp/src/p0_knowledge/database.rs (Database::build_global_query)`
@@ -3249,10 +3251,10 @@ and x64 manglings msvcp140 exports: `std::_Throw_Cpp_error`,
 `_XGetLastError`, the future and `exception_ptr` rethrows, `_Thrd_exit`,
 `_Thrd_abort`, `__report_gsfailure` and `__report_securityfailure[Ex]`. MSVC
 declares each `[[noreturn]]` or `__declspec(noreturn)`; `_amsg_exit` and
-`_purecall` are not declared so and stay out. `__std_terminate` does not
-return either but stays out: an x64 import thunk the list marks no-return
-gains parameters the `passthrough` probe reads from the bytes of its import
-address table slot. An ELF
+`_purecall` are not declared so and stay out. vcruntime's `__std_terminate`,
+declared `__declspec(noreturn)`, is listed beside upstream's `terminate`; no
+probe reads its x64 thunk's import address table slot as code, so the thunk
+gains no parameters. An ELF
 image runs no such pass, but a MIPS relocatable object's loader makes import
 slots, the GOT entry of each undefined weak function: the engine stashes the
 loader's ranges under this pass's id
@@ -4585,7 +4587,20 @@ moves.
   typing: the x86 PE default prototype model is `__stdcall` with an unknown
   `extrapop`, so a locked N-parameter prototype also states that the callee pops
   `4 + 4N` bytes, which is why the table admits only callee-cleans `WINAPI` exports
-  and no `__cdecl` CRT spelling. Like the libc passes, the prototypes are parked by
+  and no `__cdecl` CRT spelling; vcruntime's `_CxxThrowException` is the one CRT
+  export it carries, because it is `__stdcall`. `DefWindowProcA`/`W`,
+  `CharNextA`/`W`, `GetDesktopWindow` and `_CxxThrowException` are admitted below
+  the histogram's bar: an import slot is never decoded as a body (chapter 04), and
+  without a body the trial test leaves inactive a value passed through unchanged,
+  such as a window procedure's four inputs handed to `DefWindowProcW`. The
+  `__cdecl` `__std_exception_copy` gets its row in `libcsigs` for the same reason.
+  `GetWindowLongA`/`W`, `SetWindowLongA`/`W` and `CallWindowProcA`/`W` come with
+  them: a subclassing window procedure reads and replaces the old procedure with the
+  first two and hands its inputs on with the third, and `GetClassLongA`/`W` and
+  `SetPropA`/`W` are called beside them. An unlocked one leaves its `extrapop` to a
+  guess that, when wrong, shifts every later stack read, so a locked
+  `DefWindowProcA` or `SetWindowLongA` after it reads the wrong slots.
+  Like the libc passes, the prototypes are parked by
   **entry address**: a PE import is registered as two `FunctionSymbol`s — the size-0 IAT
   slot the engine constant-folds through and the `FF 25` thunk veneer a direct
   `call` targets — the global by-name query answers with the slot, and
