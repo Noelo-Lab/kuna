@@ -1047,6 +1047,11 @@ arguments resolve to. A spelling the spec does not declare is **rejected**
 rather than ignored, so a misremembered convention name cannot silently leave
 the default in place.
 
+A parameter declared as an array of unknown size is the pointer C makes of it:
+`char *const argv[]` is `char *const *argv`, `int m[][4]` is `int (*m)[4]`, and an
+unnamed `char *[]` is `char **`. A sized array parameter (`char *v[2]`) keeps its
+array type.
+
 Widths come from the target's own compiler spec, so `long` is eight bytes on LP64
 and four on LLP64. Ghidra's sized spellings (`int4`, `uint8`, `float8`,
 `undefined`) still work and take precedence for a name the type factory already
@@ -1482,7 +1487,7 @@ enumerator value or an array bound that is an integer constant expression
 gives it (`0xFFFFFFFFu + 1` is 0, `1 << 31` is -2147483648), and one whose
 value depends on the target's `long` (`~0UL`), on a `char` or `short` cast, or
 on what C leaves undefined (`1 << 32`, a signed overflow) is not, so its
-declaration is reported as rejected; an unsized array parameter (`char *argv[]`) is the pointer it is; and
+declaration is reported as rejected; and
 `__builtin_va_list` is `void *`. Variable declarations are skipped, but a
 `struct`, `union` or `enum` defined beside a variable (`struct s { int a; } v;`)
 is stated without the variable, and a forward declaration (`struct s;`) gets

@@ -1019,6 +1019,12 @@ trailing flexible array member the C grammar once refused, and a prototype takin
 a `Packet *`. gcc -O2 x86-64 code that reads the byte past the header prints as
 `p->data[0]` under the declared signature.
 
+`kuna-arrayparam.xml` states three prototypes whose parameters are arrays of
+unknown size, which the C grammar once refused: `char *const v[]` through
+`map prototype`, `int4 m[][4]` and an unnamed `char *[]` through `parse line
+extern`. Each is the pointer C adjusts it to, so gcc -O2 x86-64 code reading
+`v[1]`, `m[i][2]` and the third pointer prints under the declared signatures.
+
 `kuna-callproto.xml` checks a tail jump through a variadic function pointer with
 nothing stated, with a call-site prototype, and with one parameter placed in a
 register. Its CLI companion covers both decompile surfaces and the rejection of
