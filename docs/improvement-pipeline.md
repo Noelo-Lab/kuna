@@ -215,7 +215,7 @@ The artifact checklist (every item, or the gates fail opaquely):
    ```bash
    decompiler/target/release/kuna test --datatests --datatests-dir tests/stages --save-baseline docs/baseline-stages.json
    ```
-6. Regenerate the catalog doc: `decompiler/target/release/kuna catalog --markdown > docs/options.md`.
+6. Leave `docs/options.md` alone: the `options-md` workflow regenerates it after the merge.
 7. Update the owning `docs/spec/` chapter; `make check-spec`.
 
 ## 4. Verify & ship

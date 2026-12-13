@@ -73,7 +73,7 @@ that option. Only a judgement call gets the full option ritual: one `kuna_<slug>
 owning phase folder, a fully-populated `[[settable]]` row, registration in
 `kuna_option_dispatch.rs`, an Architecture flag, a green `python -m scripts.repipe.counters --check`
 (no counts to bump; the catalog tallies are lower bounds), a two-pass `tests/stages/ghdec-<slug>.xml`, the
-stages baseline re-record, `docs/options.md` regeneration, the owning `docs/spec/` chapter,
+stages baseline re-record, the owning `docs/spec/` chapter,
 the ablation, and `scripts.pipeline.timeit`.
 
 Two standing requirements bite hardest here and are not optional:

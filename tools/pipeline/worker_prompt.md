@@ -159,7 +159,7 @@ where `<PHASE>` ∈ analyze, design, code, build, test, docs, commit, pr. If you
 - `kuna catalog --check`  → "catalog OK"
 - `kuna test --all --baseline docs/baseline.json`  → PARITY OK
 - `make test-stages`  → all pass
-- Regenerate `docs/options.md`: `kuna catalog --markdown > docs/options.md` (freshness-fenced by `make rust-test`)
+- Do not edit `docs/options.md`: a workflow regenerates it after the merge
 
 ### 7. docs + record
 - `docs/spec/`: update the chapter owning the phase you changed (find it via its `Anchors:` block); run `make check-spec`.

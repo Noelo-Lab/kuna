@@ -72,7 +72,8 @@ triggers the workspace suite in CI.
   (`NNNN` one past the highest there) with every field filled, including tier and
   symptoms, and add a handler in `src/p0_knowledge/kuna_option_dispatch.rs`.
   Recapture `tests/fixtures/phase_catalog_rows.json` as `tests/catalog_bytecompat.rs`
-  shows. Regenerate `docs/options.md` with `kuna catalog --markdown > docs/options.md`.
+  shows. Do not edit `docs/options.md`: a workflow regenerates it after each merge,
+  and `kuna docs options` renders the catalog from the build.
 - The catalog gives the product default. Use mode presets for size and risk trade-offs.
   A target-specific feature defaults on for that target. Name it in the first
   sentence of the catalog row and verify byte-identical output off target.

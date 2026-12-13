@@ -5622,10 +5622,10 @@ it needs to drive it.
 | `jvm` | `docs/jvm.md` | the JVM engine: its inputs, the JDK it reads, the options worth knowing, Kotlin output, failures, its limits |
 | `options-jvm` | `docs/options-jvm.md` | the generated `jvm_*` option catalog |
 
-`docs/options.md` is generated (`kuna catalog --markdown > docs/options.md`) and dominates
-the embedded bytes at ~281 KB. A test asserts the embedded copy is byte-identical to the file
-on disk, so a rebuild cannot ship a stale catalog — the same hazard
-`kuna-decomp/tests/options_md_fresh.rs` guards for the file itself.
+The `options` topic is not embedded: `kuna docs options` renders the catalog in-process
+from the registry the binary was built with (the bytes of `kuna catalog --markdown`), so
+it cannot be stale. `docs/options.md` holds the same bytes for reading on GitHub; the
+`options-md` workflow regenerates it after each push to main.
 
 Exit codes: `0` ok, `2` unknown topic (the message lists the valid ones).
 
