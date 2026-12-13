@@ -2477,8 +2477,9 @@ mod tests {
         // and kuna-stdiomacro / glibc's inlined putc_unlocked and getc_unlocked fast paths print as the call
         // and kuna-errtail / a cross-jumped error tail splits back into one per guard (option errtail)
         // and kuna-armtail / a nested block's last constant guard wraps the statements after it (option armtail)
+        // and kuna-thumb-function-names / a re-homed Thumb function symbol keeps its demangled name
         // and kuna-voidtailloop / a loop exit to a void function's end prints as break (voidtailreturn break)
-        assert_eq!(count, 1109, "corpus file count drifted");
+        assert_eq!(count, 1110, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

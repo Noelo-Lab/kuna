@@ -1417,6 +1417,75 @@ Structure renaming first adjusts the recorded byte columns and renames the struc
 reconcile incomplete batches. The worker path still matches
 serial output with `--option protoorder off` on both.
 
+**Globals read at two types
+(`decompiler/crates/kuna-console/src/kuna_globaltypes.rs`).** A project
+export's batch, the one whose header declares the globals, reconciles a named
+global its functions print at two scalar types just before it reconciles
+calls (`project.rs (reconcile_export)`); `decompile-all` and
+`decompile-graph`, which print no header, keep each function's own spelling.
+Each such function reads the global at one type (libtiff's `tiffcp`
+reads `compression` as `short` in one function and `unsigned short` in another).
+No one declaration is right for both, so the header used to declare none, and
+every access failed to compile. The global is declared at the type the most
+functions use, and every access of a function that used another type `T` is
+rewritten `(*(T *)&name)`: the same bytes, read or written at the type that
+function printed, so a signed compare or a division computes what it did. That
+function's `globals` then name the chosen declaration, so
+`global_declarations` declares the global once.
+
+The rewrite is an lvalue of another type over the declared object. The pairs
+reconciled are the exporter's allowlist, a subset of what C11 6.5p7 permits (a
+qualified version of a compatible type is also permitted, and stays rejected):
+a signed or unsigned variant of one integer type, and the character types, which
+may access any object. They are `short` with
+`unsigned short`, `int` with `unsigned int`, `long` with `unsigned long`,
+`long long` with `unsigned long long`, and `char`, `signed char` and `unsigned
+char`. Any other pair of one width (a `float` and an `unsigned int`, a `long`
+and a `long long`, distinct types even where, as on LP64, they share a width (C11 6.2.5p14), a pointer and an
+integer) leaves the global undeclared with the header's comment naming both
+types. Equal width is not enough, and this rewrite does not rely on
+`-fno-strict-aliasing`: every pair it makes is one C defines (and one on the
+allowlist). Two other
+rewrites were weighed and not taken: a value conversion (`(T)name`) changes the
+bits a `float` reader sees, and a `memcpy` through a local would need every
+store, compound assignment and address-of rewritten as statements. The refusal
+keeps what the header did before.
+
+The accesses are found from the same records: in a render for an export the
+printer records every variable token it emits, with where it begins and, for a
+token it printed as a named global, the program-data address it resolved the
+token to and the declaration of the type that access was emitted at
+(`kuna_pointerargs::Record::names`). A `None` there is missing evidence, not
+proof that the token is no global: a path that prints a global without
+resolving it, such as a `PTRSUB` offset or a byte-array read, records none. The
+`--jobs` wire carries the records and a worker's structure rename moves them. A
+token is an access of the global only when that address is the global's own, and
+each validated site must still spell the name as a whole identifier. Its cast
+type is the declaration emitted at that site, never the function's summary: a
+site with no emitted type declines the global, unless its function's only facts
+are an agnostic placeholder. Every function that uses the global, whether or not
+it needs casts, must have such a record; that checks the recorded tokens and
+does not prove the render recorded every access. A function that uses the
+global at two types, functions that use it at two widths (a wide store gcc
+merged from adjacent fields, which the layout below must still see), a
+function whose render recorded none of its accesses, a token that spells the
+name but was not resolved to its address, a site with no emitted type or one off
+the allowlist, a site that no longer spells the name, an aggregate, an array, a
+name two addresses share, or a global the header will omit (another global's
+extent covers it, or a second name shares its address) leaves the global and
+every function's text as before, undeclared with its comment. What the header
+will omit is not decided twice: one layout (`project.rs`, `GlobalLayout`), made
+once per batch from the facts the header reads, gives both the header's
+omission and this pass's guard. Its extents are the header's: an agnostic
+integer placeholder is dropped only where a typed integer fact shares its
+address, so a placeholder alone keeps its extent and blocks a pair beyond it,
+while a typed `int` at its address lets the pair through; a wide store merged
+from adjacent fields is a typed fact and always counts. A function's agnostic
+integer placeholder yields to the typed reads first, as in the declarations, so
+a global with one typed declaration is declared by that rule and gets no casts.
+The calls' recorded sites move with the rewritten text, so a cast argument that
+is such a global is cast around the rewritten access.
+
 **Casts C already performs (kuna `castimplied`).** `is_extension_cast_implied`
 hides an extension only when integer arithmetic, or a comparison against an
 explicit operand of the same metatype, reads it; for every other reader, and for
@@ -4741,6 +4810,45 @@ block declares. A wide call's declaration check
 (`callwide`) does not count these lines. Code that includes a C library header
 declaring such an import's name gets two declarations that disagree.
 
+**A data import read through its GOT slot is declared.** With `importdata` on,
+a read through an import's GOT slot prints as the import itself
+(`return stream != 0;`, `v25 = (void *)stderr;`), the way an arm64 program
+reaches `stderr`, but nothing declared the name, so each use was an undeclared
+identifier. The printer now records each data import it names through its slot
+(`printc.rs (import_data_declarations)`) at every type it reads the import at,
+since the body's casts were printed against those types; an import whose
+address the function only takes is recorded at the type that address points
+to, unless a load names a type, and only where that pointee has a positive size
+(a `void *` parameter points to no sized type, so the address is no candidate and
+the body prints `&name` with no declaration behind it: the import stays
+undeclared and the unit does not compile until its use is typed). A function
+that reads one import at two types, or takes its address at two sized types,
+records both, so the header sees the disagreement, as it does across functions. The function's call
+declarations take one `T name;` per recorded type, and the header declares the
+name with the other call targets, `extern unsigned long stderr;`, only when
+every function that names it declares the same type. A name that is read at
+two types, in one function or across functions, keeps the comment that the
+declarations disagree, as a global read at two types does, since a declaration
+at either type could silently change what the other reader computes (a signed
+compare turned unsigned, or pointer arithmetic scaled by the pointee). An
+arm64 program whose functions read `stderr` as both `unsigned long` and
+`FILE *` therefore still has `stderr` undeclared; choosing a type there is a
+guess the header does not make. A slot the loader records as a function
+import's is not declared this way, so a function import keeps its
+`(KUNA_ANY_ARGS)` declaration. A slot the loader names but marks as neither
+(an ELF import whose symbol type is unknown) can be read as an object and
+called through with no known prototype; the header then keeps both
+declarations in the disagreement comment, and does not let the object hide the
+call's. Only the declarator's own name counts as an object: `struct feed *feed(void);`
+declares a function, and its tag does not make it one. An import whose name is a
+macro of the recompile prelude (`NULL`, `KUNA_ANY_ARGS`, `bool`; read from the
+prelude's own text) cannot be declared, since `extern void *NULL;` would expand
+the macro, so the export refuses every function that reads it, with a reason that
+names the macro; a rename of the import in the engine would lift it. Code that includes a C library header declaring the import
+(`<stdio.h>`'s `extern FILE *stderr;`) gets two declarations that disagree, as
+for an import the code calls, and a function the program exports under an
+import's name drops the data declaration.
+
 **A register the code names is declared in an export.** A register the code
 reads or writes outside any variable prints by its name: AArch64's system
 registers (`v1 = mpidr_el1;`, `daif = daif | 0x3c0;`). The stack pointer's value
@@ -5292,10 +5400,13 @@ type in a body that takes the address is a diagnosed mismatch. So a record or
 union some function takes the address of wins, the larger first (a scalar
 access of it does not compile at all); otherwise the one type the direct
 accesses agree on; otherwise, when the program reads the address directly at
-two types, nothing is declared and a comment says why; and with no direct
-access, a type is preferred to the unknown byte a `void *` use stands for,
-then the larger object, then the declaration more functions make. Every other
-type is listed in a comment on the line. Over the 45 exports of the cast
+two types, nothing is declared and a comment says why, unless the batch
+reconciled it first (**Globals read at two types**, in the pointer-argument
+section above); and with no direct access, a type is preferred to the unknown
+byte a `void *` use stands for, then the larger object, then the declaration
+more functions make. For a global the batch did not reconcile, every other type
+is listed in a comment on the line; a reconciled one carries its other types in
+the casts. Over the 45 exports of the cast
 corpus that is 891 declarations, 173 of them with such a comment and 60
 addresses left undeclared; `gcc -fsyntax-only` reports 36,471 errors against
 36,648 without the option, because direct reads of a now-declared name

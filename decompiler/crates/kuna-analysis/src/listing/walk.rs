@@ -377,7 +377,11 @@ where
         c.flow.is_computed && c.flow.is_jump && !c.flow.is_call && c.flows.iter().all(|&t| Some(t) == skip)
     }) {
         let decoded = |at: u64| insns.decoded(at);
-        for target in tables.targets(ctx.translate, ctx.code_space, ctx.exec_ranges, &decoded, vma).cases {
+        let mut read = tables.targets(ctx.translate, ctx.code_space, ctx.exec_ranges, &decoded, vma);
+        if read.cases.is_empty() && read.stated.is_none() && read.gap.is_none() {
+            read = tables.compact_targets(ctx.translate, ctx.code_space, ctx.exec_ranges, &decoded, vma);
+        }
+        for target in read.cases {
             out.insn(target);
             refs.file(vma, target, RefKind::Code);
         }
