@@ -296,7 +296,7 @@ fn body_through_calls(
     storage: &[(int4, u64, int4)],
     per_register: bool,
 ) -> Rc<(CalleeReturnWrites, Vec<Address>)> {
-    let Some(key) = key_of(at) else {
+    let Some(key) = key_of(at).filter(|_| !arch.kuna_is_import_slot(at)) else {
         let mut none = CalleeReturnWrites::empty_union();
         none.set_incomplete();
         return Rc::new((none, Vec::new()));

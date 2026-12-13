@@ -860,14 +860,32 @@ fn converge_callee_first(
     kuna_decomp::kuna_protoorder::forget_statements_naming(prog.arch_mut(), &stale);
     kuna_decomp::kuna_calleevote::forget_statements_naming(prog.arch_mut(), &stale);
     kuna_decomp::kuna_callrettype::forget_statements_naming(prog.arch_mut(), &stale);
-    for &(index, park) in plan {
+    // (kuna `pltlocal`) A bound PLT stub has only its export's statement, which
+    // the forgetting above may have dropped: it is redone after every other
+    // function, once the export has stated again, and keeps its first decompile
+    // when the budget left the export out.
+    let planned: Vec<(usize, bool, Option<u64>)> = plan
+        .iter()
+        .map(|&(index, park)| {
+            let export = kuna_decomp::kuna_pltlocal::target_of(&prog.arch().plt_local, targets[index].addr.get_offset());
+            (index, park, export)
+        })
+        .collect();
+    let naming_at: BTreeSet<u64> = naming.iter().map(|&index| targets[index].addr.get_offset()).collect();
+    let mut redone = BTreeSet::new();
+    let stubs_last = planned.iter().filter(|p| p.2.is_none()).chain(planned.iter().filter(|p| p.2.is_some()));
+    for &(index, park, export) in stubs_last {
         let key = vote_key(&targets[index]);
         if !naming.contains(&index) || key.is_some_and(|k| !admitted.contains(&k)) {
+            continue;
+        }
+        if export.is_some_and(|e| naming_at.contains(&e) && !redone.contains(&e)) {
             continue;
         }
         let stated = key.and_then(|k| kuna_decomp::kuna_callrettype::statement(prog.arch(), k));
         let narrow = key.and_then(|k| kuna_decomp::kuna_narrowret::statement(prog.arch(), k));
         let again = decompile_planned(prog, &targets[index], park, base);
+        redone.insert(targets[index].addr.get_offset());
         let kept = key.is_none_or(|k| !narrow_changed(prog, k, narrow.as_deref()));
         if kept && slots.get(index).is_none_or(|first| kuna_console::project::redo_replaces(&first, &again)) {
             slots.put(index, again);

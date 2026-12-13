@@ -2722,7 +2722,8 @@ as a whole identifier. The lookup now answers each with the survivor where the
 survivor is in reach. The callee-first driver's sweep admits its redos within a
 share of the first pass's printed lines, shortest first (chapter
 [00](00-overview.md)); a body it does not reach keeps the superseded name, as a
-reader out of the survivor's reach does.
+reader out of the survivor's reach does. A PLT stub bound to its export is redone last, after
+the export states again (chapter [02](02-lift-and-flow.md)).
 
 It is one sweep, not a fixpoint, and it does not always leave one name per
 record, because the growth bounds are not transitive. Take `fb` claiming four
