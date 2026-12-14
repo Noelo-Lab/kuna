@@ -598,7 +598,9 @@ impl<'a> Loop<'a> {
                         break;
                     }
                 }
-                if !xv.is_written() || !xv.is_implied() && x != gvn {
+                // Only implied ops print inline at the guard, so only their inputs hold
+                // the variable's value there (an explicit temp may be computed before a write).
+                if !xv.is_written() || !xv.is_implied() {
                     continue;
                 }
                 let Some(op) = xv.get_def().and_then(|d| fd.obank().get(d)) else { continue };

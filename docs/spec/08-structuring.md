@@ -2173,7 +2173,9 @@ print at the top when the guard in front of the loop tests that same variable:
 `v2 = l->n; if (0 < v2) { i = 0; do { ...; v2 = l->n; i++; } while (i < v2); }
 use(v2);` prints `v2 = l->n; i = 0; while (i < v2) { ...; v2 = l->n; i++; }`
 (`Loop::resolve_pending`). The guard's test must read a value `w` of the
-leaf's own HighVariable, defined outside the loop, and no op in the blocks
+leaf's own HighVariable, defined outside the loop, through expressions that
+print inline at the guard (an explicit temporary may hold a test computed
+before a later write of the variable), and no op in the blocks
 between the guard and the header may write that HighVariable; `w` then stands
 for the leaf as its entry value. The top test reads the variable: on entry it
 holds `w`, since the guard read `w` and the instances of one HighVariable never
