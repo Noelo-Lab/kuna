@@ -21,6 +21,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use kuna_base::address::Address;
 use kuna_base::error::{KunaError, KunaResult};
@@ -802,8 +803,10 @@ pub struct FlowRefSymbol {
 /// those build fields at their defaults.
 #[derive(Debug, Clone, Default)]
 pub struct SubtableSymbol {
-    construct: Vec<Constructor>,
-    decisiontree: Option<DecisionNode>,
+    // Constructors contain ids and template handles, so copies of the same
+    // decoded language can share these tables across distinct address spaces.
+    construct: Arc<Vec<Constructor>>,
+    decisiontree: Option<Arc<DecisionNode>>,
     /// (kuna build side) C++ `TokenPattern *pattern`.
     pattern: Option<TokenPattern>,
     /// (kuna build side) C++ `bool beingbuilt` (recursion guard).
@@ -817,7 +820,7 @@ impl SubtableSymbol {
     pub fn add_constructor(&mut self, mut ct: Constructor) {
         // size_t -> uintm id assignment as in C++ `ct->setId(construct.size())`
         ct.set_id(self.construct.len() as u32);
-        self.construct.push(ct);
+        Arc::make_mut(&mut self.construct).push(ct);
     }
 
     /// C++ `SubtableSymbol::isBeingBuilt`.
@@ -858,19 +861,18 @@ impl SubtableSymbol {
 
     /// Mutable `getConstructor` (build side).
     fn construct_mut(&mut self, id: u32) -> KunaResult<&mut Constructor> {
-        self.construct
-            .get_mut(id as usize)
+        self.get_constructor_mut(id)
             .ok_or_else(|| KunaError::sleigh("constructor id out of range (C++ indexes unchecked)"))
     }
 
     /// Mutable access to a constructor by its index in this subtable.
     pub fn get_constructor_mut(&mut self, id: u32) -> Option<&mut Constructor> {
-        self.construct.get_mut(id as usize)
+        Arc::make_mut(&mut self.construct).get_mut(id as usize)
     }
 
     /// The decoded decision tree (None for an undecoded shell).
     pub fn get_decision_tree(&self) -> Option<&DecisionNode> {
-        self.decisiontree.as_ref()
+        self.decisiontree.as_deref()
     }
 
     /// C++ `SubtableSymbol::resolve`: `decisiontree->resolve(walker)`
@@ -2661,7 +2663,7 @@ impl SleighSymbol {
             SymbolKind::ValueMap(v) => remap_patval_table(v.value.patval.as_mut(), &map),
             SymbolKind::Name(v) => remap_patval_table(v.value.patval.as_mut(), &map),
             SymbolKind::Subtable(st) => {
-                for ct in st.construct.iter_mut() {
+                for ct in Arc::make_mut(&mut st.construct) {
                     if let Some(p) = ct.parent {
                         ct.parent = Some(map(p));
                     }
@@ -3306,7 +3308,7 @@ impl SleighSymbol {
                 // C++ writeSignedInteger(ATTRIB_NUMCT, construct.size()):
                 // size_t -> intb
                 encoder.write_signed_integer(&sla::ATTRIB_NUMCT, v.construct.len() as i64);
-                for ct in &v.construct {
+                for ct in v.construct.iter() {
                     ct.encode(encoder, templates)?;
                 }
                 v.decisiontree
@@ -4269,7 +4271,7 @@ impl SymbolTable {
             }
         }
         tree.split(props);
-        self.subtable_symbol_mut(table_id)?.decisiontree = Some(tree);
+        self.subtable_symbol_mut(table_id)?.decisiontree = Some(Arc::new(tree));
         Ok(())
     }
 
@@ -4326,7 +4328,7 @@ impl SymbolTable {
                         }
                     }
                     SymbolKind::Subtable(table) => {
-                        for constructor in &table.construct {
+                        for constructor in table.construct.iter() {
                             for &id in constructor.get_operands() {
                                 let _ = self.remove_symbol(id);
                             }
@@ -4915,8 +4917,8 @@ impl SymbolTable {
                 // C++ SubtableSymbol::decode
                 let (construct, decisiontree) = decode_subtable_content(decoder, self, trans, id)?;
                 if let SymbolKind::Subtable(v) = &mut self.kind_of_mut(id) {
-                    v.construct = construct;
-                    v.decisiontree = decisiontree;
+                    v.construct = Arc::new(construct);
+                    v.decisiontree = decisiontree.map(Arc::new);
                 }
             }
             // C++ SleighSymbol::decode base: no content decode for this kind
@@ -5028,6 +5030,30 @@ mod tests {
     use crate::slghpattern::{InstructionPattern, PatternBlock};
 
     use super::*;
+
+    #[test]
+    fn cloned_subtables_share_decoding_and_isolate_constructor_edits() {
+        let mut table = SubtableSymbol::default();
+        table.add_constructor(Constructor::new());
+        table.decisiontree = Some(Arc::new(DecisionNode::default()));
+        let mut copy = table.clone();
+        assert!(std::ptr::eq(
+            table.get_constructor(0).unwrap(),
+            copy.get_constructor(0).unwrap()
+        ));
+        assert!(std::ptr::eq(
+            table.get_decision_tree().unwrap(),
+            copy.get_decision_tree().unwrap()
+        ));
+
+        copy.get_constructor_mut(0).unwrap().set_id(5);
+        assert_eq!(table.get_constructor(0).unwrap().get_id(), 0);
+        assert_eq!(copy.get_constructor(0).unwrap().get_id(), 5);
+        let mut extended = table.clone();
+        extended.add_constructor(Constructor::new());
+        assert_eq!(extended.get_num_constructors(), 2);
+        assert_eq!(table.get_num_constructors(), 1);
+    }
 
     // -- fixtures --------------------------------------------------------------
 
