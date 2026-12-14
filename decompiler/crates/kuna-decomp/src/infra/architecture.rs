@@ -4066,6 +4066,24 @@ impl Architecture {
                 .filter(|op| op.is_unspecialized())
                 .map(|op| op.get_index() as u32);
         }
+        ctx.stack_guard_base_registers =
+            crate::p7_regions::kuna_stackguard::stack_guard_base_register_names(&self.archid)
+                .to_vec();
+        ctx.tls_direct_read_userops =
+            crate::p7_regions::kuna_stackguard::ARM_TLS_READ_USEROP_NAMES
+                .iter()
+                .filter_map(|nm| {
+                    self.userops
+                        .get_op_by_name(nm)
+                        .map(|u| u.get_index() as kuna_base::types::uint4)
+                })
+                .collect();
+        ctx.tls_gethwregister_userop = self
+            .userops
+            .get_op_by_name(
+                crate::p7_regions::kuna_stackguard::MIPS_GETHWREGISTER_USEROP_NAME.as_bytes(),
+            )
+            .map(|u| u.get_index() as kuna_base::types::uint4);
         ctx.float_rounding_userops = crate::kuna_roundingops::USEROP_NAMES
             .iter()
             .filter_map(|nm| self.userops.get_op_by_name(nm).map(|u| u.get_index() as kuna_base::types::uint4))

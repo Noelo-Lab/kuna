@@ -1,0 +1,47 @@
+<decompilertest>
+<binaryimage arch="PowerPC:BE:32:default">
+<!--
+    PowerPC32 glibc stack canary: the thread pointer is the ordinary GPR r13
+    (set up by the ABI/loader; there is no MRS-style system-register read and
+    the PPC pspec declares no register volatile range).  The canary is a plain
+    LOAD at `r13 + 0x28`; the base is therefore a normal register value, never
+    a CALLOTHER, so after the strip there is no orphan call to reclaim.
+
+    Hand-assembled big-endian PPC32 at 0x100000 (BD encoded with its <<2
+    field shift):
+
+        lwz  r3,0x28(r13)
+        stw  r3,8(r1)
+        li   r3,0
+        lwz  r4,8(r1)
+        lwz  r5,0x28(r13)
+        cmpw r4,r5
+        bne  0x100020
+        blr
+    0x100020: bl __stack_chk_fail (0x10002c)
+        b    .
+        nop
+    0x10002c: __stack_chk_fail: blr
+
+    Pass 1 (default stackguard on) strips the compare and leaves a bare
+    `return 0;`.  Pass 2 (off) keeps the two `r13 + 0x28` loads and the fail
+    call.  The exact `+ 0x28` total (2) proves the default pass removes both
+    canary loads without leaving a TLS-base artifact.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">806d002890610008386000008081000880ad00287c042800408200084e8000204800000d48000000000000004e800020</bytechunk>
+<symbol space="ram" offset="0x100000" name="canary_fn"/>
+<symbol space="ram" offset="0x10002c" name="__stack_chk_fail"/>
+</binaryimage>
+<script>
+  <com>lo fu canary_fn</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option stackguard off</com>
+  <com>lo fu canary_fn</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="SG-PPC #1: r13+0x28 canary loads appear only in the stackguard-off pass (twice); default strips them cleanly" min="2" max="2">\+ 0x28</stringmatch>
+<stringmatch name="SG-PPC #2: fail call is named and kept only with stackguard off" min="1" max="1">__stack_chk_fail</stringmatch>
+<stringmatch name="SG-PPC #3: the plain-GPR base is r13 (no special TLS userop)" min="1" max="1">// r13</stringmatch>
+</decompilertest>

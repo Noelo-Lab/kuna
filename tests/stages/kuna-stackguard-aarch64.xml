@@ -1,0 +1,56 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    Cross-architecture stack-guard cleanup: an AArch64 glibc/-fstack-protector
+    function reads the canary from TPIDR_EL0 + 0x28.  The vendored SLEIGH lifts
+    `mrs xN, tpidr_el0` to a BUILTIN_VOLATILE_READ of the processor register,
+    so after ActionStripStackGuard removes the compare and __stack_chk_fail
+    branch the TLS-base read used to survive dead-code as an orphan
+
+        v1 = tpidr_el0;
+
+    (the x86 fs:0x28 form has no separate base op and never had this residue).
+    Dead code now discards a fully-unconsumed volatile read whose address is a
+    processor register (a pure system-register read, not an MMIO load).
+
+    Hand-assembled leaf-ish frame at 0x100000 (-nostdlib style):
+
+        stp x29,x30,[sp,#-16]!
+        mov x29,sp
+        mrs x8,tpidr_el0
+        ldr x9,[x8,#0x28]
+        str x9,[sp,#8]
+        nop
+        ldr x9,[sp,#8]
+        mrs x10,tpidr_el0
+        ldr x10,[x10,#0x28]
+        cmp x9,x10
+        b.ne 0x100034
+        ldp x29,x30,[sp],#16
+        ret
+    0x100034: bl __stack_chk_fail
+        b .
+    0x100040: __stack_chk_fail: ret
+
+    Pass 1 (default stackguard on) strips the whole check and leaves no
+    tpidr_el0.  Pass 2 (stackguard off) keeps the two TPIDR_EL0 reads and the
+    fail call.  The counts below span both printed bodies, so the exact total
+    also fails on the unpatched engine, whose default pass leaves at least one
+    orphan `v = tpidr_el0` (total above 2).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">fd7bbfa9fd03009148d03bd5091540f9e90700f91f2003d5e90740f94ad03bd54a1540f93f010aeb61000054fd7bc1a8c0035fd60300009400000014c0035fd6c0035fd6</bytechunk>
+<symbol space="ram" offset="0x100000" name="canary_fn"/>
+<symbol space="ram" offset="0x100040" name="__stack_chk_fail"/>
+</binaryimage>
+<script>
+  <com>lo fu canary_fn</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option stackguard off</com>
+  <com>lo fu canary_fn</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="SG-A64 #1: TPIDR read appears only in the stackguard-off pass (twice); default leaves no orphan" min="2" max="2">tpidr_el0</stringmatch>
+<stringmatch name="SG-A64 #2: the fail call is kept only with stackguard off" min="1" max="1">__stack_chk_fail</stringmatch>
+</decompilertest>

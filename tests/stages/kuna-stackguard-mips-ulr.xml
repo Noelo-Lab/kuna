@@ -1,0 +1,53 @@
+<decompilertest>
+<binaryimage arch="MIPS:LE:32:default:default">
+<!--
+    MIPS o32 glibc stack canary via the user-local hardware register.  `rdhwr
+    $r3, $29` reads HW_ULR (the TLS pointer); the canary slot is
+    `[$r3 + 0x28]`.  `rdhwr` lowers to the generic CALLOTHER
+    `getHWRegister(HW_ULR)`, not BUILTIN_VOLATILE_READ, so the TLS read needs
+    its own identity match.
+
+    Hand-assembled little-endian MIPS32 at 0x100000, laid out so the fail
+    block stays inside the linearly decoded extent (the merged `jr $ra` is the
+    last real return):
+
+        rdhwr $3, $29
+        lw    $2, 0x28($3)
+        sw    $2, 4($sp)
+        nop
+        lw    $2, 4($sp)
+        rdhwr $3, $29
+        lw    $3, 0x28($3)
+        bne   $2, $3, 0x10002c
+        nop
+        b     0x100034
+        nop
+    0x10002c: bal   0x10003c        # __stack_chk_fail stub
+        nop
+        jr    $ra
+        nop
+    0x10003c: __stack_chk_fail: jr $ra
+        nop
+
+    Pass 1 (default stackguard on) strips the compare and both HW_ULR reads are
+    dead; dead-code destroys the `getHWRegister(HW_ULR)` calls.  Pass 2
+    (stackguard off) keeps both reads and the fail call.  The total
+    `getHWRegister` count (2) also fails on the unpatched engine, whose
+    default pass leaves two orphans (total 4).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">3be8037c2800628c0400a2af000000000400a28f3be8037c2800638c0300431400000000030000100000000003001104000000000800e003000000000800e00300000000</bytechunk>
+<symbol space="ram" offset="0x100000" name="canary_fn"/>
+<symbol space="ram" offset="0x10003c" name="__stack_chk_fail"/>
+</binaryimage>
+<script>
+  <com>lo fu canary_fn</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option stackguard off</com>
+  <com>lo fu canary_fn</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="SG-MIPS #1: HW_ULR getHWRegister read appears only in the stackguard-off pass (twice); default leaves no orphan" min="2" max="2">getHWRegister</stringmatch>
+<stringmatch name="SG-MIPS #2: fail call is kept only with stackguard off" min="1" max="1">__stack_chk_fail</stringmatch>
+</decompilertest>

@@ -1,0 +1,44 @@
+<decompilertest>
+<binaryimage arch="RISCV:LE:64:default">
+<!--
+    RISC-V glibc stack canary: the thread pointer is the ordinary GPR `tp`
+    (x4), read directly with `ld ...,0x28(tp)`; there is no MRS-style
+    system-register read and the RISCV pspec declares no register volatile
+    range.  The base is a normal register value, never a CALLOTHER, so after
+    the strip there is no orphan call to reclaim.
+
+    Hand-assembled little-endian RV64 at 0x100000:
+
+        ld   t0,0x28(tp)
+        sd   t0,8(sp)
+        ld   t1,8(sp)
+        ld   t2,0x28(tp)
+        bne  t1,t2,0x100020
+        ret
+        nop; nop
+    0x100020: jal ra,0x100030      # __stack_chk_fail
+        j    .
+        nop; nop
+    0x100030: __stack_chk_fail: ret
+
+    Pass 1 (default stackguard on) strips the compare and leaves `return;`.
+    Pass 2 (off) keeps the two `tp + 0x28` loads and the fail call.  The exact
+    `tp + 0x28` total (2) proves the default pass removes both canary loads
+    without leaving a TLS-base artifact.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">8332820223345100033381008333820263187300678000001300000013000000ef0000016f00000013000000130000006780000013000000</bytechunk>
+<symbol space="ram" offset="0x100000" name="canary_fn"/>
+<symbol space="ram" offset="0x100030" name="__stack_chk_fail"/>
+</binaryimage>
+<script>
+  <com>lo fu canary_fn</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option stackguard off</com>
+  <com>lo fu canary_fn</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="SG-RISCV #1: tp+0x28 canary loads appear only in the stackguard-off pass (twice); default strips them cleanly" min="2" max="2">tp \+ 0x28</stringmatch>
+<stringmatch name="SG-RISCV #2: fail call is named and kept only with stackguard off" min="1" max="1">__stack_chk_fail</stringmatch>
+</decompilertest>

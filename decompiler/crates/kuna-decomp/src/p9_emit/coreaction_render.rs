@@ -2191,9 +2191,115 @@ fn dc_propagate_consumed(data: &mut Funcdata, worklist: &mut Vec<VarnodeId>) {
     }
 }
 
+/// Peel transparent COPY/CAST off a varnode id, returning the rooted id.
+fn dc_peel_copy_cast(data: &Funcdata, mut vn: VarnodeId) -> VarnodeId {
+    for _ in 0..8 {
+        let Some(v) = data.vbank().get(vn) else { break };
+        let Some(def) = v.get_def() else { break };
+        let Some(dop) = data.obank().get(def) else { break };
+        if matches!(dop.code(), OpCode::CPUI_COPY | OpCode::CPUI_CAST) {
+            let Some(src) = dop.get_in(0) else { break };
+            vn = src;
+        } else {
+            break;
+        }
+    }
+    vn
+}
+
+/// A CALLOTHER that reads the architecture's stack-guard/TLS base register is a
+/// pure register read, not a side-effecting call.  Three lowerings are recognised
+/// from the per-architecture ABI facts in `kuna_stackguard`:
+///
+/// - AArch64/x86: `BUILTIN_VOLATILE_READ` of a declared base register
+///   (`mrs tpidr_el0`, `fs:0x28`);
+/// - ARM32: the specialized `coproc_movefrom_*_Thread_and_Process_ID` userop
+///   (the `mrc p15,…,c13,…` TPIDRURO read), whose signature is baked into the
+///   userop id;
+/// - MIPS: `getHWRegister(HW_ULR)` from `rdhwr …,$29`.
+///
+/// The caller only invokes this when the call's result is already fully
+/// unconsumed, so a live TLS value (used by the canary compare or passed on) is
+/// untouched.  Exact userop/register identity — never "any register-space read"
+/// — keeps Status/EPC/performance-counter reads and genuine volatile MMIO
+/// preserved.  Destroying the dead op removes the orphan TLS-base call left
+/// after the canary strip.
+fn dc_is_pure_tls_base_read(data: &Funcdata, op: OpId) -> bool {
+    let Some(o) = data.obank().get(op) else { return false };
+    if o.code() != OpCode::CPUI_CALLOTHER {
+        return false;
+    }
+    let Some(id) = o.get_in(0).and_then(|vn| data.vbank().get(vn)) else { return false };
+    if !id.is_constant() {
+        return false;
+    }
+    let uid = id.get_offset();
+    let arch = data.get_arch();
+
+    // ARM32 specialized thread/process-ID move-from userops (no register arg).
+    if arch
+        .tls_direct_read_userops
+        .iter()
+        .any(|u| uid == *u as u64)
+    {
+        return true;
+    }
+
+    // MIPS `getHWRegister(HW_ULR)`: match the userop and its ULR operand.
+    if arch.tls_gethwregister_userop.is_some_and(|u| uid == u as u64) {
+        if let Some(arg) = o.get_in(1) {
+            let root = dc_peel_copy_cast(data, arg);
+            if let Some(v) = data.vbank().get(root) {
+                if v.is_constant()
+                    && v.get_offset()
+                        == crate::p7_regions::kuna_stackguard::MIPS_ULR_HW_INDEX
+                {
+                    return true;
+                }
+                if let Some(lookup) = arch.manage().register_lookup() {
+                    let ulr_name =
+                        crate::p7_regions::kuna_stackguard::MIPS_ULR_REGISTER_NAME;
+                    if let Some(ulr) = lookup.probe_register(ulr_name) {
+                        if let Some(sp) = ulr.space {
+                            let same_space = std::rc::Rc::ptr_eq(&sp, v.get_space());
+                            if same_space && v.get_offset() == ulr.offset {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // AArch64/x86: BUILTIN_VOLATILE_READ of a declared base register.
+    if uid != crate::userop::BUILTIN_VOLATILE_READ as u64 {
+        return false;
+    }
+    let Some(vn) = o.get_in(1) else { return false };
+    let vn = dc_peel_copy_cast(data, vn);
+    let Some(v) = data.vbank().get(vn) else { return false };
+    let space = v.get_space();
+    let off = v.get_offset();
+    let Some(lookup) = arch.manage().register_lookup() else {
+        return false;
+    };
+    arch.stack_guard_base_registers
+        .iter()
+        .any(|name| {
+            lookup
+                .probe_register(name)
+                .and_then(|st| st.space.map(|rs| std::rc::Rc::ptr_eq(&rs, space) && st.offset == off))
+                .unwrap_or(false)
+        })
+}
+
 /// Native SVE CNTB and the scalar word broadcast only define their result.
 fn dc_discardable_call(data: &Funcdata, op: OpId) -> bool {
     if crate::kuna_roundingops::is_pure_call(data, op) {
+        return true;
+    }
+    if dc_is_pure_tls_base_read(data, op) {
         return true;
     }
     let arch = data.get_arch();

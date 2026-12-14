@@ -1,0 +1,49 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7">
+<!--
+    ARM32 glibc/-fstack-protector canary on the EABI thread pointer.  The
+    TPIDRURO read is `mrc p15, 0, r3, c13, c0, 3`, which the ARM selector
+    lowers to the specialized CALLOTHER
+    `coproc_movefrom_User_R_Thread_and_Process_ID`; the canary slot is
+    `[r3 + 0x28]`.
+
+    Hand-assembled ARM-state (-marm) function at 0x100000:
+
+        push {r4, lr}
+        mrc  p15,0,r3,c13,c0,3
+        ldr  r2,[r3,#0x28]
+        str  r2,[sp,#4]
+        mov  r0,#0
+        ldr  r2,[sp,#4]
+        mrc  p15,0,r3,c13,c0,3
+        ldr  r3,[r3,#0x28]
+        cmp  r2,r3
+        bne  0x10002c
+        pop  {r4, pc}
+    0x10002c: bl __stack_chk_fail (0x100038)
+        b    .
+    0x100038: __stack_chk_fail: bx lr
+
+    Pass 1 (default stackguard on) strips the compare and both thread-pointer
+    reads are dead; dead-code must destroy the specialized calls rather than
+    leave two orphan `coproc_movefrom_...()` statements.  Pass 2
+    (stackguard off) keeps both reads and the fail call.  The name count spans
+    both bodies, so the exact total 2 fails on the unpatched engine, whose
+    default pass leaves the two orphans (total 4).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">10402de9703f1dee282093e504208de50000a0e304209de5703f1dee283093e5030052e10000001a1080bde8010000ebfeffffea1eff2fe11eff2fe1</bytechunk>
+<symbol space="ram" offset="0x100000" name="canary_fn"/>
+<symbol space="ram" offset="0x100038" name="__stack_chk_fail"/>
+</binaryimage>
+<script>
+  <com>lo fu canary_fn</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option stackguard off</com>
+  <com>lo fu canary_fn</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="SG-ARM #1: TPIDRURO read appears only in the stackguard-off pass (twice); default leaves no orphan" min="2" max="2">coproc_movefrom_User_R_Thread_and_Process_ID</stringmatch>
+<stringmatch name="SG-ARM #2: fail call is named and kept only with stackguard off" min="1" max="1">__stack_chk_fail</stringmatch>
+</decompilertest>

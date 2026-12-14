@@ -347,3 +347,29 @@ fn action_strips_canary_edge_when_on() {
     // sanity: the action name is correct.
     assert_eq!(act.get_name(), "stripstackguard");
 }
+
+#[test]
+fn stack_guard_base_table_covers_only_evidenced_abis() {
+    let a64 = stack_guard_base_register_names("AARCH64:LE:64:v8A:default");
+    assert!(a64.contains(&"tpidr_el0"));
+    assert!(a64.contains(&"tpidrro_el0"));
+    assert!(a64.contains(&"tpidr_el1"));
+
+    let x64 = stack_guard_base_register_names("x86:LE:64:default:gcc");
+    assert!(x64.contains(&"FS_OFFSET"));
+    assert!(x64.contains(&"GS_OFFSET"));
+
+    // These TLS reads do not use BUILTIN_VOLATILE_READ, so the register-NAME
+    // table stays empty for them; they are covered by the dedicated userop
+    // facts below instead.
+    assert!(stack_guard_base_register_names("ARM:LE:32:v7").is_empty());
+    assert!(stack_guard_base_register_names("MIPS:BE:64:octeon-32addr:default").is_empty());
+    assert!(stack_guard_base_register_names("PowerPC:BE:32:default").is_empty());
+    assert!(stack_guard_base_register_names("RISCV:LE:64:default").is_empty());
+
+    assert!(ARM_TLS_READ_USEROP_NAMES
+        .contains(&b"coproc_movefrom_User_R_Thread_and_Process_ID".as_slice()));
+    assert_eq!(MIPS_GETHWREGISTER_USEROP_NAME, "getHWRegister");
+    assert_eq!(MIPS_ULR_REGISTER_NAME, "HW_ULR");
+    assert_eq!(MIPS_ULR_HW_INDEX, 29);
+}

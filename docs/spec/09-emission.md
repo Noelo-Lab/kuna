@@ -984,6 +984,28 @@ bad-jump-table call that is still live. If analysis proves the path
 unreachable and removes that call, no warning is emitted for it, even when
 other operations from the same instruction survive.
 
+Dead-code keeps a `CALLOTHER` op after its output loses every consumer
+(`coreaction_render.rs (dc_never_consumed)`), because a call may have side
+effects; it destroys the op only when `dc_discardable_call` classifies it as
+pure. `dc_is_pure_tls_base_read` adds one such class: a read of the
+architecture's stack-guard/TLS base register, recognised by exact ABI
+identity from `kuna_stackguard` facts resolved onto `ArchContext`. AArch64/x86
+match `BUILTIN_VOLATILE_READ` of `tpidr_el0`/`tpidrro_el0`/`tpidr_el1` or
+`FS_OFFSET`/`GS_OFFSET` by canonical space+offset after peeling COPY/CAST;
+ARM32 matches the specialized `coproc_movefrom_*_Thread_and_Process_ID`
+userop ids (the `mrc …,c13` TPIDRURO read); MIPS matches
+`getHWRegister(HW_ULR)` (`rdhwr …,$29`, operand register or constant 29).
+Matching is never "any register-space read": the MIPS CP0 volatile window also
+holds `Status`/`EPC`/counters, and a broad space rule rewrote their pinned
+types; a genuine volatile MMIO read (pointer in a GP register or RAM) never
+matches and stays preserved even when dead (`deadvolatile`). The rule fires
+only on a fully unconsumed call, so a live TLS value used by the canary
+compare or passed on is retained; this removes the orphan `v = tpidr_el0`,
+`getHWRegister(...)`, or `coproc_movefrom_...()` left after the strip.
+PowerPC32 `r13` and RISC-V `tp` are plain GPRs with no such call. Stages:
+`kuna-stackguard-aarch64`, `-arm32-tpidruro`, `-mips-ulr`, `-ppc32-r13`,
+`-riscv-tp`.
+
 ## 9.1 Casts
 
 An equal-width `CAST` involving a complete struct or union transfers its object

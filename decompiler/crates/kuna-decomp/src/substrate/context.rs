@@ -952,6 +952,20 @@ pub struct ArchContext {
     pub sve_cntb_userop: Option<kuna_base::types::uint4>,
     /// The native AArch64 scalar word broadcast, resolved from the loaded language.
     pub sve_dup_s_userop: Option<kuna_base::types::uint4>,
+    /// SLEIGH register names that anchor the stack-guard/TLS canary base for
+    /// this architecture *when the read lowers to `BUILTIN_VOLATILE_READ`*
+    /// (the single ABI table is
+    /// `kuna_stackguard::stack_guard_base_register_names`).  Dead-code uses
+    /// the exact register identity to reclaim an orphaned base read after the
+    /// canary strip.  ARM32/MIPS use the separate userop fields below because
+    /// their TLS read lowers through a coprocessor / `getHWRegister` userop.
+    pub stack_guard_base_registers: Vec<&'static str>,
+    /// Resolved CALLOTHER ids of ARM32 specialized thread/process-ID read
+    /// userops (`coproc_movefrom_*_Thread_and_Process_ID`); empty off ARM.
+    pub tls_direct_read_userops: Vec<kuna_base::types::uint4>,
+    /// Resolved id of the MIPS `getHWRegister` userop (`rdhwr`); `None` off
+    /// MIPS.  The TLS operand is `HW_ULR`.
+    pub tls_gethwregister_userop: Option<kuna_base::types::uint4>,
     /// (kuna) `returnbranch`, default-on: a RETURN whose target the entry
     /// prefix proves constant flows as an indirect branch
     /// ([`crate::kuna_returnbranch`]). Off keeps the spec's RETURN.
@@ -1919,6 +1933,9 @@ impl ArchContext {
             float_rounding_userops: Vec::new(),
             sve_cntb_userop: None,
             sve_dup_s_userop: None,
+            stack_guard_base_registers: Vec::new(),
+            tls_direct_read_userops: Vec::new(),
+            tls_gethwregister_userop: None,
             return_branch: false,        // returnbranch
             recover_array_stride: false, // GH-8724 arraystride
             memset_recover: false,       // GH-9230/1537 memsetrecover

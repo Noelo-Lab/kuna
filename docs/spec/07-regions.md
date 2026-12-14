@@ -345,8 +345,21 @@ the `fs:0x28` LOAD and the TLS-base residue through its ordinary consume
 fixpoint — so an init store still feeding a live reader (a second,
 not-yet-stripped check in a multi-check function, or a partial match the pass
 declined) is provably never removed, and the `fs_offset` input declaration
-disappears only when truly unreferenced. The
-second-order win is why it sits where it does: the canary check is the single
+disappears only when truly unreferenced.
+
+The TLS-base read is architecture-shaped. x86 reads `fs:0x28` in the segment
+space; AArch64 reads `mrs tpidr_el0`, lifted as a `BUILTIN_VOLATILE_READ` of
+the register and painted volatile by the pspec's register range, so the
+residue is a `CALLOTHER` that ordinary call preservation would otherwise keep
+as an orphan `v = tpidr_el0`. ARM32 (`mrc …,c13` TPIDRURO) and MIPS
+(`rdhwr …,$29` -> `getHWRegister(HW_ULR)`) lower to specialized/generic
+userops; the dead-code discard policy in §9 (`dc_is_pure_tls_base_read`)
+recognises the exact ABI identities. PowerPC32 (`r13`) and RISC-V (`tp`) keep
+the base in a plain GPR with no such call. The ABI facts live in
+`kuna_stackguard.rs (stack_guard_base_register_names,
+ARM_TLS_READ_USEROP_NAMES, MIPS_ULR_*)`.
+
+The second-order win is why it sits where it does: the canary check is the single
 shared return point that forces every deep `return` through a `goto`; once
 stripped, the tail is a bare `return v` that the immediately-following
 `ActionReturnSplit` duplicates into each predecessor, deleting the goto and

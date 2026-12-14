@@ -72,6 +72,59 @@ use crate::block::BlockKind;
 use crate::funcdata::Funcdata;
 use crate::context::{BlockId, OpId, VarnodeId};
 
+/// SLEIGH name of the x86-64 thread/stack-guard segment base (`%fs`).
+/// glibc places the canary at `%fs:0x28`.
+pub(crate) const X86_FS_CANARY_REGISTER: &str = "FS_OFFSET";
+
+/// SLEIGH register names that anchor the per-thread stack-guard/TLS block for
+/// each architecture.  The canary is read at `<base> + 0x28` on the supported
+/// ABIs.  This is the single ABI fact shared by the P7 strip and the P9
+/// dead-code policy that reclaims an orphaned base read.
+///
+/// Only entries backed by a real lowering plus a regression fixture belong
+/// here.  Architectures whose TLS read lowers through another userop are
+/// intentionally absent until that path is handled and evidenced:
+/// - ARM32 reads TPIDRURO via `mrc ... c13,c0,3`, a coprocessor pcodeop (not
+///   `BUILTIN_VOLATILE_READ`), and its pspec declares no register volatile
+///   range;
+/// - MIPS reads the user-local register via `rdhwr` -> `getHWRegister`, a
+///   distinct pcodeop.
+///
+/// Adding a name here alone does not make those architectures converge: the
+/// DCE predicate must also recognise their lowering userop.
+pub(crate) fn stack_guard_base_register_names(archid: &str) -> &'static [&'static str] {
+    if archid.starts_with("AARCH64:") {
+        // `mrs x, tpidr_el0` is the glibc/-fstack-protector base; the other
+        // EL levels are listed for completeness of the identity match.
+        &["tpidr_el0", "tpidrro_el0", "tpidr_el1"]
+    } else if archid.starts_with("x86:") {
+        // x86-64 System V uses FS; GS is the Windows/BSD TLS base.
+        &[X86_FS_CANARY_REGISTER, "GS_OFFSET"]
+    } else {
+        &[]
+    }
+}
+
+/// ARM32 specialized `mrc p15, …, c13, …` thread/process-ID move-from userops.
+/// The coprocessor signature (cp=15, CRn=13, CRm=0, op2=0/3/4) is baked into
+/// the userop by the ARM selector, so each call has only its result and the
+/// userop id identifies the TLS base precisely.  `User_R` is TPIDRURO (the
+/// glibc stack-canary base); the RW and privileged variants are the other
+/// thread-pointer bases.
+pub(crate) const ARM_TLS_READ_USEROP_NAMES: &[&[u8]] = &[
+    b"coproc_movefrom_User_RW_Thread_and_Process_ID",
+    b"coproc_movefrom_User_R_Thread_and_Process_ID",
+    b"coproc_movefrom_Privileged_only_Thread_and_Process_ID",
+];
+
+/// MIPS `rdhwr` lowers to the generic `getHWRegister` userop; the TLS base is
+/// the user-local hardware register `HW_ULR` (hardware register 29).
+pub(crate) const MIPS_GETHWREGISTER_USEROP_NAME: &str = "getHWRegister";
+pub(crate) const MIPS_ULR_REGISTER_NAME: &str = "HW_ULR";
+/// Hardware-register number of [`MIPS_ULR_REGISTER_NAME`] (used as a fallback
+/// when the argument has folded to its constant index).
+pub(crate) const MIPS_ULR_HW_INDEX: u64 = 29;
+
 /// Does Varnode `ptr` address `<base> + 0x28` (the x86-64 TLS canary slot)?
 /// (C++ `ptrIsCanarySlot`, `kuna_stackguard.cc:34`).
 ///
@@ -121,7 +174,7 @@ fn ptr_is_fs_canary(ptr: VarnodeId, data: &Funcdata) -> bool {
         .get_arch()
         .manage()
         .register_lookup()
-        .and_then(|l| l.probe_register("FS_OFFSET"))
+        .and_then(|l| l.probe_register(X86_FS_CANARY_REGISTER))
     else {
         return false;
     };
