@@ -2709,10 +2709,10 @@ impl PrintC {
         let Some(nv) = fd.vbank().get(c.n) else { return };
         let (implied, nsize) = (nv.is_implied(), nv.get_size());
         let arith = c.mul != 1 || c.add != 0;
-        // The arithmetic runs in `w`'s own type, so its uses convert as before.
-        let own = fd.vbank().get(w).map(|v| v.get_type().clone()).filter(|t| {
-            t.get_size() == c.size && matches!(t.get_metatype(), TYPE_INT | TYPE_UINT)
-        });
+        // The arithmetic runs in `w`'s own type, so its uses convert as before, when that
+        // type has the extension's sign: a sign-extended count printed unsigned is a huge
+        // index outside the guard, and C compilers assume such an index never wraps.
+        let own = fd.vbank().get(w).map(|v| v.get_type().clone()).filter(|t| t.get_size() == c.size && t.get_metatype() == meta);
         let wide = if arith { own.or_else(|| arch.types().get_base(c.size, meta).ok()) } else { None };
         let narrow = if c.recast { arch.types().get_base(nsize, meta).ok() } else { None };
         let key = Some(crate::printc::op_key(op));

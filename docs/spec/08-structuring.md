@@ -2235,11 +2235,15 @@ the guard reads that is never reassigned, so it holds its value where the loop
 test prints. The entry test is built with the part read that way, and only
 when it equals the guard does the part print rewritten. It prints as `n` when
 `c = 1`, `d = 0` and `n`'s type extends it as `ext` does; otherwise as
-`(T)n * c + d` in the part's own type `T`, with `n` first cast to the type of
-its own width and `ext`'s signedness when its type extends it the other way
-(`while (p < &a[(unsigned int)n])` behind `if (n != 0)` for a signed `n`;
-`v1 = &sessions[(unsigned long)nsessions * 0x3a]`), and only when `|ext(n) * c
-+ d| < 2^(8 * size(T) - 1)`, so the printed arithmetic never wraps a signed type.
+`(T)n * c + d` in the part's own type `T` when `T` has `ext`'s signedness, else
+in the type of `T`'s width and `ext`'s signedness, with `n` first cast to the
+type of its own width and `ext`'s signedness when its type extends it the other
+way (`while (p < &a[(unsigned int)n])` behind `if (n != 0)` for a signed `n`;
+`v1 = &sessions[(long)nsessions * 0x3a]`), and only when `|ext(n) * c + d| <
+2^(8 * size(T) - 1)`, so the printed arithmetic never wraps a signed type. A
+sign-extended count printed unsigned would be a huge index where the guard fails,
+and a C compiler, which assumes an index never wraps the pointer, would then
+pass the top test.
 The two values agree whenever the guard holds, and where it fails the guard is
 dropped only because the top test then fails at once, as for a wrapped end.
 A variable bound set once outside the loop and read only by the latch takes

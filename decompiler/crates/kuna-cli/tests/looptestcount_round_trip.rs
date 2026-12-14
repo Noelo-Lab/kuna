@@ -75,12 +75,12 @@ int main(void) {
 
 /// The values that print each line of a function.
 const SPELLED: &[(&[&str], &str, &str)] = &[
-    (&["proven"], "find", "  while (v1 < &sessions[(unsigned long)nsessions * 0x3a]) {"),
+    (&["proven"], "find", "  while (v1 < &sessions[(long)nsessions * 0x3a]) {"),
     (&["binary"], "find", "  if (1 <= nsessions) {"),
-    (&["proven"], "tally", "  v1 = &a0[(unsigned long)a1 * 0x3a];"),
+    (&["proven"], "tally", "  v1 = &a0[(long)a1 * 0x3a];"),
     (&["proven"], "tally", "  while (a0 < v1) {"),
     (&["binary"], "tally", "  if (1 <= a1) {"),
-    (&["proven"], "sum", "  v2 = &a0[(unsigned long)a1 * 3];"),
+    (&["proven"], "sum", "  v2 = &a0[(long)a1 * 3];"),
     (&["binary"], "sum", "  if (a1 > 0) {"),
     (&["proven"], "clear", "  while (v1 < &a0[(unsigned int)a1]) {"),
     (&["binary"], "clear", "  if (a1) {"),
