@@ -408,6 +408,9 @@ fn components_stay_apart(graph: &BlockGraph, root: BlockId) -> bool {
     exits > 1 || entries > 1
 }
 
+/// All live components sharing a front-leaf address in one refinement round.
+type LiveByAddress = FxHashMap<uintb, smallvec::SmallVec<[BlockId; 1]>>;
+
 /// The acyclic sequence + virtualize structuring engine, operating on the
 /// seeded `sblocks` [`BlockGraph`] (the `BlockCopy` mirror of `bblocks`).
 struct RegionStructurer<'a> {
@@ -1859,6 +1862,10 @@ impl<'a> RegionStructurer<'a> {
             // matches CollapseStructure.  Refining one head per round (returning
             // true) lets the acyclic schemas re-collapse the freed body before the
             // next loop is considered.
+            // A declined refinement leaves every component in place. The
+            // first change ends this round and drops the shared index.
+            let live = std::cell::OnceCell::new();
+            let index = (ordered.len() > 1).then_some(&live);
             for &head in ordered.iter() {
                 // A switch-bodied loop is owned by `try_fold_switch_loop` (above):
                 // its case→head **continue** back-edges must stay structural so the
@@ -1869,7 +1876,7 @@ impl<'a> RegionStructurer<'a> {
                 if switches && self.is_switch_bodied_loop_head(head) {
                     continue;
                 }
-                match self.refine_loop_edges(head)? {
+                match self.refine_loop_edges(head, index)? {
                     LoopRefineOutcome::Progressed => {
                         if dbg {
                             eprintln!("[rs]   refined loop head#{}", self.graph.block(head).get_index());
@@ -2574,6 +2581,33 @@ impl<'a> RegionStructurer<'a> {
         }
     }
 
+    fn project_loop_body(
+        &self,
+        body: &std::collections::BTreeSet<uintb>,
+        index: Option<&std::cell::OnceCell<LiveByAddress>>,
+    ) -> std::collections::BTreeSet<BlockId> {
+        let n = self.size();
+        // For one head or a large body, scan the smaller live graph directly.
+        let Some(index) = index.filter(|_| body.len() < n as usize) else {
+            return (0..n)
+                .map(|i| self.component(i))
+                .filter(|&b| self.component_addr(b).is_some_and(|addr| body.contains(&addr)))
+                .collect();
+        };
+        let live = index.get_or_init(|| {
+            let mut live = LiveByAddress::default();
+            live.reserve(n as usize);
+            for i in 0..n {
+                let bl = self.component(i);
+                if let Some(addr) = self.component_addr(bl) {
+                    live.entry(addr).or_default().push(bl);
+                }
+            }
+            live
+        });
+        body.iter().filter_map(|addr| live.get(addr)).flatten().copied().collect()
+    }
+
     /// Refine a not-yet-foldable loop by marking its *secondary* control edges as
     /// gotos, so the body collapses to a single self-loop the fold rules accept.
     ///
@@ -2603,7 +2637,11 @@ impl<'a> RegionStructurer<'a> {
     /// Gated by `regionlooprefine` (the `self.loop_refine` flag), and only invoked
     /// on a loop the base cyclic schemas already declined to fold, so a reducible
     /// loop never reaches here and output is byte-identical with the flag off.
-    fn refine_loop_edges(&mut self, head: BlockId) -> KunaResult<LoopRefineOutcome> {
+    fn refine_loop_edges(
+        &mut self,
+        head: BlockId,
+        index: Option<&std::cell::OnceCell<LiveByAddress>>,
+    ) -> KunaResult<LoopRefineOutcome> {
         // Resolve the loop using the region identifier's projection if we have it
         // (the angr refined loop body + successor frontier, which absorbs the
         // dominated switch-case successors a structural natural-loop walk misses).
@@ -2620,25 +2658,11 @@ impl<'a> RegionStructurer<'a> {
         // sees).  A live component is "in the body" when its front-leaf address is
         // in the RI body set.
         let dbg = std::env::var_os("KUNA_RS_DEBUG").is_some();
-        let in_body: std::collections::BTreeSet<BlockId> =
-            match ri_loop {
-                Some(l) => {
-                    let mut s = std::collections::BTreeSet::new();
-                    let n = self.size();
-                    for i in 0..n {
-                        let comp = self.component(i);
-                        if let Some(a) = self.component_addr(comp) {
-                            if l.body.contains(&a) {
-                                s.insert(comp);
-                            }
-                        }
-                    }
-                    // `head` must be in the body set (it carries the head address).
-                    s.insert(head);
-                    s
-                }
-                None => self.natural_loop_body(head).into_iter().collect(),
-            };
+        let mut in_body = match ri_loop {
+            Some(l) => self.project_loop_body(&l.body, index),
+            None => self.natural_loop_body(head).into_iter().collect(),
+        };
+        in_body.insert(head);
 
         // (1) Latch edges: back-edges into `head` from a body component.
         let mut latch_edges: Vec<(BlockId, int4)> = Vec::new();
@@ -2662,8 +2686,7 @@ impl<'a> RegionStructurer<'a> {
         //     a body component; with the RI exit set, a body→exit edge is an exit.
         let mut exit_edges: Vec<(BlockId, int4, BlockId)> = Vec::new();
         let mut mid_entry_edges: Vec<(BlockId, int4)> = Vec::new();
-        let body_vec: Vec<BlockId> = in_body.iter().copied().collect();
-        for &bl in body_vec.iter() {
+        for &bl in &in_body {
             let b = self.graph.block(bl);
             for e in 0..b.size_out() {
                 let dst = b.get_out(e);
@@ -3642,6 +3665,34 @@ mod tests {
             }
         }
         assert!(apart > 500 && stopped_later > 100 && folded > 500, "{apart} {stopped_later} {folded}");
+    }
+
+    #[test]
+    fn loop_body_index_matches_live_components_across_folds() {
+        let (mut g, root, b) = graph(7, &[(0, 1), (1, 2)]);
+        let mut addresses = FxHashMap::default();
+        for (&bl, addr) in b.iter().zip([10, 20, 30, 10, 40, 50]) {
+            let bb = g.arena.insert(FlowBlock::new_kind(BlockKind::Graph));
+            *g.block_mut(bl).kind_mut() = BlockKind::Copy { copy: Some(bb) };
+            addresses.insert(bb, addr);
+        }
+        let st = RegionStructurer::new(&mut g, root).with_loop_refine(true, None, addresses);
+        let test_round = |st: &RegionStructurer<'_>| {
+            let live = std::cell::OnceCell::new();
+            for mask in 1..64 {
+                let body = (1..=6).filter(|i| mask & (1 << (i - 1)) != 0).map(|i| i * 10).collect();
+                assert_eq!(st.project_loop_body(&body, Some(&live)), st.project_loop_body(&body, None));
+            }
+            assert!(live.get().is_some());
+        };
+        test_round(&st);
+        let merged = st.graph.new_block_list(root, &b[..2]).unwrap();
+        test_round(&st);
+        let body = [10].into_iter().collect();
+        let live = std::cell::OnceCell::new();
+        let members = st.project_loop_body(&body, Some(&live));
+        assert_eq!(members, [merged, b[3]].into_iter().collect());
+        assert!(!members.contains(&b[0]));
     }
 
     #[test]
