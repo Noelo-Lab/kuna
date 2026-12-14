@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7279,
-    7279
+    7282,
+    7282
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -17,6 +17,7 @@
     "data:A declared Go pointer pair retains the table from input on both live paths",
     "data:A declared Go pointer pair returns the all-zero record",
     "data:A declared extent keeps the loop back to its entry",
+    "data:A default-version Thumb callee is called by its demangled name",
     "data:A final component with mixed-case digits remains a function name",
     "data:A final uppercase component remains a function name",
     "data:A generic MIPS image keeps its genuine COP2 load",
@@ -51,6 +52,7 @@
     "data:A v0 call inside a v0 function prints demangled",
     "data:A v0 function is named by its demangled path",
     "data:A v0 name is unchanged by legacy hash matching",
+    "data:A versioned Thumb callee is called by the loader's name",
     "data:A weak data read dereferences its pointer",
     "data:A weak data store dereferences the same pointer",
     "data:A writable error slot retains fall-through for the same instructions",
@@ -2881,6 +2883,7 @@
     "data:Narrow tail result #8: a range one callee takes narrow keeps its trial at the other call",
     "data:Narrow tail result #9: a float result's register does not become the 16-byte vector register",
     "data:No O64 Octeon image ends in bad instruction data",
+    "data:No call prints a mangled or versioned symbol",
     "data:No call prints the mangled symbol",
     "data:No field offset prints as a subscript of a function",
     "data:No raw offset into a packed record",
