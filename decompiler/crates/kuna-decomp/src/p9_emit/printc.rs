@@ -10773,7 +10773,6 @@ impl PrintC {
         mods: uint4,
         read_op: Option<OpId>,
     ) {
-        use crate::printlanguage::SyntaxHighlight;
         if let Some(load) = crate::kuna_stackbytes::safe_load_op(fd, source, op) {
             // Address-tied LOAD outputs can share the destination stackview
             // HighVariable. Expand the proved-safe read itself, bypassing that
