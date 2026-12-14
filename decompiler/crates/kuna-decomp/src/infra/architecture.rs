@@ -1349,6 +1349,11 @@ pub struct Architecture {
     /// (kuna) Strip the glibc -fstack-protector canary epilogue
     /// (C++ `strip_stack_guard`).
     pub strip_stack_guard: bool,
+    /// (kuna) `option stackguard fold`: keep the canary check but fold the
+    /// AArch64 TLS-base local into its `+0x28` slot accesses using kuna's own
+    /// register spelling. Mutually exclusive with
+    /// [`Self::strip_stack_guard`]; only the C printer reads it.
+    pub stack_guard_fold: bool,
     /// (kuna) Strip the MSVC `/GS` frame-cookie boilerplate -- the entry-side
     /// `cookie ^ SP` scramble and the epilogue `__security_check_cookie((cookie
     /// ^ SP) ^ SP)` call (option `msvcstackguard`, default-off).  The sibling of
@@ -2911,6 +2916,7 @@ impl Architecture {
             mark_indirect_only: false,
             type_merge: crate::kuna_typemerge::TypeMerge::Evident,
             strip_stack_guard: false,
+            stack_guard_fold: false,
             strip_msvc_stack_guard: true, // (kuna) option msvcstackguard; shape-gated on the MSVC /GS cookie
             go_bounds: true,
             rust_fmt: crate::kuna_rustfmt::RustFmtMode::On,
@@ -3296,6 +3302,7 @@ impl Architecture {
         self.rust_fmt = crate::kuna_rustfmt::RustFmtMode::On;
         self.strip_security_check = true; // (kuna) DIV-82 default-on: REMOVES CODE (strips rustc's bounds/slice/divide-by-zero panic branches, the SEFCOM Oxidizer SecurityCheckRemover port). Name-triggered on seven Rust-only `core::panicking`/`core::slice::index`/`core::str` helpers, so it is structurally inert on a C binary: 0/675 datatests and 0 changed lines over the C fixtures
         self.strip_stack_guard = true; // (kuna) DIV-14 default-on: REMOVES CODE (strips the -fstack-protector canary epilogue). Per-test opt-out (`option stackguard off`) on the 2 Partial-splitting datatests keeps the corpus byte-identical
+        self.stack_guard_fold = false; // (kuna) `option stackguard fold`: native TLS-base folding; off unless selected
         self.branch_flip = true; // (kuna) DIV-13 default-on (angr negated-guard branch flipping; per-test opt-out on the datatests it changes)
         self.name_style_angr = true; // (kuna) default-on: angr-style default naming
         self.dedup_var_decls = true; // (kuna) DIV-7 default-on: collapse duplicate local decls (angr)
@@ -4262,6 +4269,7 @@ impl Architecture {
         ctx.mark_indirect_only = self.mark_indirect_only; // indirectonly
         ctx.type_merge = self.type_merge; // typemerge
         ctx.strip_stack_guard = self.strip_stack_guard; // stackguard
+        ctx.stack_guard_fold = self.stack_guard_fold; // stackguard fold
         ctx.strip_msvc_stack_guard = self.strip_msvc_stack_guard; // msvcstackguard
         ctx.go_bounds = self.go_bounds;
         ctx.go_keep_divide_checks = self.archid.starts_with("AARCH64:");

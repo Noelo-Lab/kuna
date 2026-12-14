@@ -1560,6 +1560,10 @@ pub struct ArchContext {
     /// `strip_stack_guard`, opt-in default-off).  Read by
     /// [`crate::kuna_stackguard`]'s `ActionStripStackGuard`.
     pub strip_stack_guard: bool,
+    /// (kuna) `option stackguard fold`: remove only the epilogue comparison
+    /// and `__stack_chk_fail` block (IDA-style elision); the C printer folds
+    /// the TLS base and keeps the prologue cookie init.
+    pub stack_guard_fold: bool,
     /// (kuna) strip rustc's bounds / slice / divide-by-zero panic branches
     /// (kuna) Strip the MSVC `/GS` frame-cookie boilerplate (option
     /// `msvcstackguard`, default-off).  Read by
@@ -2094,6 +2098,7 @@ impl ArchContext {
             mark_indirect_only: false, // indirectonly (opt-in default-off)
             type_merge: crate::kuna_typemerge::TypeMerge::Evident, // typemerge (default evident)
             strip_stack_guard: false,    // stackguard (opt-in default-off)
+            stack_guard_fold: false,     // stackguard fold (IDA-style epilogue elision)
             strip_msvc_stack_guard: true, // msvcstackguard (the live gate rides build_arch_handle)
             go_bounds: true,
             go_keep_divide_checks: false,

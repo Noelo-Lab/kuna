@@ -3611,6 +3611,27 @@ impl PrintC {
         }
     }
 
+    /// Whether every instance of `high` reaches a foldable TLS base read, so the
+    /// variable is fully inlined and needs no declaration under `stackguard fold`.
+    fn tls_fold_covers_high(
+        &self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        high: crate::context::HighVariableId,
+    ) -> bool {
+        let Some(h) = fd.high_bank().get(high) else {
+            return false;
+        };
+        let n = h.num_instances();
+        if n == 0 {
+            return false;
+        }
+        (0..n).all(|i| {
+            let vn = h.get_instance(i);
+            crate::p9_emit::kuna_tlsfold::is_fold_base_vn(fd, arch, vn)
+        })
+    }
+
     /// Emit one `<type> <name>;  // <storage>` declaration per named local
     /// HighVariable, in the order `declorder` picks, returning `true` if any were emitted (C++
     /// `emitLocalVarDecls` + `emitVarDeclStatement`, printc.cc:2652).  The W4
@@ -3675,6 +3696,16 @@ impl PrintC {
                 None => continue,
             };
             seen.insert(high);
+            // `stackguard fold`: the TLS base high is inlined at every use and its
+            // statement is suppressed, so its declaration is dead. Only omit it
+            // when EVERY instance reaches the same foldable read; a merged high
+            // with an unrelated instance keeps its declaration (and its name).
+            if arch.stack_guard_fold
+                && self.out_lang == crate::kuna_lang::OutLang::C
+                && self.tls_fold_covers_high(fd, arch, high)
+            {
+                continue;
+            }
             // (kuna storesink) A select printed as stores in its arms is no longer read.
             if self.store_sinks.iter().any(|sink| sink.high == high) {
                 continue;
@@ -6901,6 +6932,14 @@ impl PrintC {
                 {
                     continue;
                 }
+                // `stackguard fold`: the TLS base read is inlined at its slot
+                // uses; drop its standalone statement before any line/indent.
+                if arch.stack_guard_fold
+                    && self.out_lang == crate::kuna_lang::OutLang::C
+                    && crate::p9_emit::kuna_tlsfold::is_fold_base_vn(fd, arch, out)
+                {
+                    continue;
+                }
             }
             if separator {
                 if self.context.is_set(modifiers::COMMA_SEPARATE) {
@@ -6956,6 +6995,15 @@ impl PrintC {
 
     /// C++ `PrintC::emitStatement` (printc.cc:2361).
     fn emit_statement(&mut self, fd: &Funcdata, arch: &Architecture, inst: OpId) {
+        // `stackguard fold`: the TLS base read is inlined at its slot uses, so its
+        // standalone `base = _ReadStatusReg(...)` statement has no text role.
+        if arch.stack_guard_fold && self.out_lang == crate::kuna_lang::OutLang::C {
+            if let Some(out) = fd.obank().get(inst).and_then(|o| o.get_out()) {
+                if crate::p9_emit::kuna_tlsfold::is_fold_base_vn(fd, arch, out) {
+                    return;
+                }
+            }
+        }
         if crate::p3_dataflow::kuna_stackalloc::is_scoped_allocation(fd, inst) {
             let name = self.stack_scope_array_name(fd, inst);
             let markup = self.op_markup(fd, inst);
@@ -10324,6 +10372,26 @@ impl PrintC {
     }
 
     pub(crate) fn push_vn_ir_body(&mut self, fd: &Funcdata, arch: &Architecture, vn: VarnodeId, op: OpId) {
+        // `stackguard fold`: inline the TLS base register at every use (the
+        // base variable itself is suppressed as a statement/declaration).
+        if arch.stack_guard_fold && self.out_lang == crate::kuna_lang::OutLang::C {
+            if let Some(target) = crate::p9_emit::kuna_tlsfold::target_for_vn(fd, arch, vn) {
+                match target {
+                    crate::p9_emit::kuna_tlsfold::FoldTarget::Annotation(annot) => {
+                        self.push_vn_explicit_ir(fd, arch, annot, op);
+                    }
+                    crate::p9_emit::kuna_tlsfold::FoldTarget::Name(name) => {
+                        self.push_atom(&Atom::with_op(
+                            name.to_string(),
+                            TagType::VarToken,
+                            crate::printlanguage::SyntaxHighlight::special_color,
+                            op_key(op),
+                        ));
+                    }
+                }
+                return;
+            }
+        }
         let (implied, has_field, def) = {
             let v = match fd.vbank().get(vn) {
                 Some(v) => v,

@@ -2507,7 +2507,9 @@ mod tests {
         // and gh2193-postloop-stackstore / a register stored into an array stays on the binary's side of a loop or call that may write it
         // and kuna-thumb-versioned-names / a re-homed Thumb function keeps the loader's version-stripped name
         // and kuna-outline-report / each inlined copy of a helper names its out-of-line twin (outline report)
-        assert_eq!(count, 1139, "corpus file count drifted");
+        // and kuna-stackguard-fold-aarch64 / fold hides the canary epilogue and keeps the tpidr cookie line
+        // and kuna-stackguard-fold-x86_64 / the same IDA-style fold for the FS_OFFSET + 0x28 canary
+        assert_eq!(count, 1141, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

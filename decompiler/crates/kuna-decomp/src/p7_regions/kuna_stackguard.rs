@@ -64,6 +64,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use kuna_base::address::Address;
+use kuna_base::error::{KunaError, KunaResult};
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
@@ -525,7 +526,17 @@ impl Action for ActionStripStackGuard {
         // C++ `if (!data.getArch()->strip_stack_guard) return 0;` — the live gate
         // is carried on the boundary Architecture (`build_arch_handle`); `enabled`
         // stays as the unit-test OR-override (action registered false).
-        if !self.enabled && !data.get_arch().strip_stack_guard {
+        //
+        // `stackguard fold` reuses the same structural epilogue removal (IDA-style
+        // elision of the compare + `__stack_chk_fail`) but does not release the
+        // saved-canary slot, so a real frame's prologue cookie init survives as the
+        // write-only `cookie = *(tp + 0x28)` line Hex-Rays shows.
+        let fold_epilogue_only =
+            data.get_arch().stack_guard_fold && !data.get_arch().strip_stack_guard;
+        if !self.enabled
+            && !data.get_arch().strip_stack_guard
+            && !data.get_arch().stack_guard_fold
+        {
             return 0; // P0 assertion not set
         }
 
@@ -620,16 +631,80 @@ impl Action for ActionStripStackGuard {
             data.remove_branch(h, idx).expect("ActionStripStackGuard: removeBranch");
             data.remove_unreachable_blocks(false, true)
                 .expect("ActionStripStackGuard: removeUnreachableBlocks");
-            // The check is stripped; release the entry-side canary init (the
-            // angr `statements.pop(stmt_idx)` step) so the following
-            // ActionDeadCode collects it with the compare/reload residue.
-            release_canary_slots(data, &slots);
+            // Full `on` strip releases the entry-side canary init (the angr
+            // `statements.pop(stmt_idx)` step) so ActionDeadCode collects it with
+            // the compare/reload residue. `fold` keeps that init (IDA cookie line).
+            if !fold_epilogue_only {
+                release_canary_slots(data, &slots);
+            }
             self.base.count += 1;
             // One canary per apply; the fullloop re-invokes and self-gates (the
             // compare/handler are gone on the next pass).
             return 1;
         }
         0
+    }
+}
+
+/// Processor registers that hold the stack-guard/TLS base for the `fold`
+/// rendering. AArch64 folds the `mrs` thread-pointer family and x86/x86-64
+/// the `fs`/`gs` segment bases (both lower to a `BUILTIN_VOLATILE_READ` of the
+/// register). The ARM/MIPS specialized reads and the PPC/RISC-V plain GPR
+/// bases are not folded by this path. Names are the SLEIGH register names.
+pub(crate) fn stack_guard_base_register_names(archid: &str) -> &'static [&'static str] {
+    if archid.starts_with("AARCH64:") {
+        &["tpidr_el0", "tpidrro_el0", "tpidr_el1"]
+    } else if archid.starts_with("x86:") {
+        &["FS_OFFSET", "GS_OFFSET"]
+    } else {
+        &[]
+    }
+}
+
+/// The `stackguard` option value. `on` removes the whole canary (default,
+/// DIV-14); `off` keeps the raw instructions; `fold` is the IDA/Hex-Rays view
+/// — the same structural epilogue cut as `on` but it keeps the prologue cookie
+/// init and folds the TLS base into it. The cut is shape-gated and
+/// architecture-neutral; the register fold is only emitted on the verified
+/// AArch64 / x86-64 (`base + 0x28`) layouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StackGuardMode {
+    Strip,
+    Keep,
+    Fold,
+}
+
+impl StackGuardMode {
+    /// Parse the `on|off|fold` value. An empty string means `on`, matching
+    /// the toggle convention of [`crate::options::on_or_off`].
+    pub fn parse(value: &str) -> KunaResult<Self> {
+        match value {
+            "" | "on" => Ok(StackGuardMode::Strip),
+            "off" => Ok(StackGuardMode::Keep),
+            "fold" => Ok(StackGuardMode::Fold),
+            other => Err(KunaError::parse(format!(
+                "Must specify stackguard value on/off/fold, got {other}"
+            ))),
+        }
+    }
+
+    /// Whether the strip action removes the canary check.
+    pub fn strips(self) -> bool {
+        matches!(self, StackGuardMode::Strip)
+    }
+
+    /// Whether the C printer folds the surviving TLS-base access.
+    pub fn folds(self) -> bool {
+        matches!(self, StackGuardMode::Fold)
+    }
+
+    /// Confirmation message for the option dispatcher.
+    pub fn message(self) -> &'static str {
+        match self {
+            StackGuardMode::Strip => "Stack-guard canary stripping turned on",
+            StackGuardMode::Keep => "Stack-guard canary stripping turned off",
+            StackGuardMode::Fold => "Stack-guard canary folding turned on",
+        }
     }
 }
 
