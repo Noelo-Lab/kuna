@@ -630,6 +630,10 @@ Three tiers:
 | guard if (n > 0) { v = __ctype_b_loc(); do ... } kept in front of a loop | [`looptest`](#looptest----binary--carried--proven--assume-default-proven) |
 | loop guard folded into the if condition, if ((p) && (v = *p, v)) { do ... } while (v); | [`looptest`](#looptest----binary--carried--proven--assume-default-proven) |
 | if (c) return 1; do { v = f(); } while (!c); return v; where the source starts v at 1 | [`looptest`](#looptest----binary--carried--proven--assume-default-proven) |
+| loop counter incremented in the middle of a while body | [`forstep`](#forstep----off--mid--on-default-mid) |
+| for loop printed as while with i += 1 before the rest of the body | [`forstep`](#forstep----off--mid--on-default-mid) |
+| counted loop printed as while (i < n) { ...; i += 1; } | [`forstep`](#forstep----off--mid--on-default-mid) |
+| pointer step p = &p[1] scheduled before the loop body's calls | [`forstep`](#forstep----off--mid--on-default-mid) |
 | while( true ) loop ending in if (...) break; followed by assignments | [`testsink`](#testsink----off--on-default-on) |
 | loop variable incremented after the break | [`testsink`](#testsink----off--on-default-on) |
 | do-while loop printed as while( true ) with a break | [`testsink`](#testsink----off--on-default-on) |
@@ -2343,6 +2347,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** PROVEN by default. Flip to binary to see each loop where the compiler placed its test (and every rotation guard), for example when matching the output against the disassembly. assume is speculative: it also prints `while (c)` for a loop whose first test the binary skips, which is wrong when the source was a do-while whose test can fail on entry.
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-looptest
 - **Example:** `option looptest binary`
+
+### `forstep` -- off | mid | on, default `mid`
+
+- **Symptoms:** loop counter incremented in the middle of a while body; for loop printed as while with i += 1 before the rest of the body; counted loop printed as while (i < n) { ...; i += 1; }; pointer step p = &p[1] scheduled before the loop body's calls.
+- **What it does:** Print a loop that `looptest` prints top-tested as `for (init; c; step) { body }` when its step can run at the end of each iteration. An optimizing compiler schedules a counted loop's step `v += k` wherever its register is free, often ahead of the rest of the body, so a loop the source wrote `for (i = 0; i < n; i++) { A; B; }` printed `while (i < n) { A; i += 1; B; }`. `kuna_forstep` takes the statement that computes the value a header MULTIEQUAL carries into the next iteration and prints it as the `for` update when that is exact: the statement is register arithmetic (add, subtract, pointer add, multiply, shift, and/or/xor; no load, call or division) of the carried variable itself and of constants or register variables, its block sits in no nested loop, the loop test reads the variable, and on every path from the statement to the latch nothing reads the variable or the new value except the loop test, nothing writes the variable or an operand of the statement, and nothing leaves the loop except the latch's exit edge. The rest of the iteration then neither sees the update nor changes what it computes, a `continue` runs after it on every path, and code after the loop reads the updated value either way. The statement that sets the entry value prints as the initializer when it is the last statement in front of the loop, or a register assignment that the statements after it in that block neither read nor change. `mid` prints `for` only when statements follow the step; `on` also when the step is already the body's last statement; `off` prints `while`. C output only.
+- **When to flip:** `mid` by default: a step scheduled ahead of the rest of the body prints as the update, and a loop whose step is already its last statement stays `while (c) { ...; i += 1; }`. Use on to print that loop as `for` as well (the same decbench corpus GED, more loops spelled `for`, including source `while` loops such as `while (x) { c += x & 1; x >>= 1; }`), or off to print every top-tested loop as `while`, the step where the binary computes it.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-forstep
+- **Example:** `option forstep off`
 
 ### `testsink` -- off | on, default `on`
 
