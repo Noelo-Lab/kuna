@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7221,
-    7221
+    7229,
+    7229
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1849,6 +1849,14 @@
     "data:HALTLOOPGUARD #5: the wfi loop is kept",
     "data:HALTLOOPGUARD #6: the toggle of a register the loop reads only to write back is kept",
     "data:HALTLOOPGUARD #7: a store of the irreducible loop is kept",
+    "data:HEADSINK #1: install's first load runs at the loop top by default",
+    "data:HEADSINK #2: off keeps the constant first value in front of install's loop",
+    "data:HEADSINK #3: sumarr's load moves to the loop top and the loop prints do-while by default",
+    "data:HEADSINK #4: the load stays after the break in sumarr under off and in clobber under both values",
+    "data:HEADSINK #5: clobber's first load stays in front of the store under both values",
+    "data:HEADSINK #6: findpid's load moves into its loop, which prints do-while, by default",
+    "data:HEADSINK #7: while( true ) prints in install and clobber by default, in install, sumarr and clobber under off",
+    "data:HEADSINK #8: off keeps findpid's top-tested while",
     "data:HOMESPILL-WIN64 #10: gcc's variadic register save without va_start is no parameter either",
     "data:HOMESPILL-WIN64 #1: caller keeps its four spilled parameters, also once callee is declared",
     "data:HOMESPILL-WIN64 #2: caller never prints without parameters",
@@ -2055,7 +2063,7 @@
     "data:KUNA-CATALOG #4: v850indirectbranch is a V850-gated default ()",
     "data:KUNA-CATALOG #5: each settable carries symptom-keyed use_when guidance for the operator",
     "data:KUNA-CATALOG #6: angr-derived features carry source_decompiler provenance (loweredswitch, namestyle, stackguard, branchflip, foldcallret, dedupvardecls, noreturn_propagate, loopbreak_recovery, gotoreduce, crossjumprevert, taildup, dedupitetail, returndup, iteregion, iteexpr, switchguardbound, switchsharedcase, switchmultipred, unrolledguard, tailcalljump, regionstructure, regionlooprefine, regionedgeorder, ifelseflatten, earlyreturn, switchreturn, condfold, securitycheck, structsynth, protoorder, calleevote, rustprobestack, gostringargs)",
-    "data:KUNA-CATALOG #7: change_kind structure-recovery tags the switch/array/loader/loop/tail-call reconstructors (loweredswitch, switchselector, constselectjump, arraystride, noreturn_propagate, loopbreak_recovery, gotoreduce, crossjumprevert, taildup, dedupitetail, returndup, iteregion, iteexpr, tailcalljump, regionstructure, regionlooprefine, regionedgeorder, regionfalseclause, ifelseflatten, earlyreturn, switchreturn, condfold, iteboolean, paramcopyhoist, guardarm, loopcondhoist, endptrbound, structsynth, structmerge, structheadless, devectorize, gomorestack, gowritebarrier, ptrauthtrap, rustprobestack, chkstkdarwin, opaquepredicate, switchextent, boolbranch, selectarith, guardfold, storesink, exitjoin, errtail, armtail)",
+    "data:KUNA-CATALOG #7: change_kind structure-recovery tags the switch/array/loader/loop/tail-call reconstructors (loweredswitch, switchselector, constselectjump, arraystride, noreturn_propagate, loopbreak_recovery, gotoreduce, crossjumprevert, taildup, dedupitetail, returndup, iteregion, iteexpr, tailcalljump, regionstructure, regionlooprefine, regionedgeorder, regionfalseclause, ifelseflatten, earlyreturn, switchreturn, condfold, iteboolean, paramcopyhoist, guardarm, loopcondhoist, endptrbound, structsynth, structmerge, structheadless, devectorize, gomorestack, gowritebarrier, ptrauthtrap, rustprobestack, chkstkdarwin, opaquepredicate, switchextent, boolbranch, selectarith, guardfold, storesink, exitjoin, errtail, armtail, headsink)",
     "data:KUNA-CATALOG #8: the opt-in-tool change_kind counts explicitly opted transformations ()",
     "data:KUNA-CATALOG #9: every settable carries a machine-readable change_kind so an LLM can judge default-on eligibility",
     "data:KUNA-CATALOG FID defaults off",
