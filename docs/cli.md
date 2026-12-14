@@ -3743,7 +3743,8 @@ count once the function's walk is done, so that a branch into the run below a
 check is known. The count stands only for a table of code in the dispatching
 function with nothing else inside it. Checks of that value that provably do not
 bound the index read no table, rather than one as long as the nearer check of
-another value admits.
+another value admits; where that check admits more than a table holds, the
+table is read as far as its entries are code, as before.
 An index built from comparisons, such as the region code MSVC and clang build
 from float compares out of `setae`, `cmov` and `sbb`, takes known values, but a
 `default` the compiler knows is unreachable makes the table only as long as the

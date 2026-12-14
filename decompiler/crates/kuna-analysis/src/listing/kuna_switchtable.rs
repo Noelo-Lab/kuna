@@ -850,6 +850,9 @@ fn guard_limit(
         kuna_guardvalue::number(translate, code_space, data, decoded, entered, reach.preserved, from, index);
     let out = match values.and_then(|values| values.index_check(data, reach.max_entries)) {
         Some(Some(n)) => Ok(n),
+        // A nearer count past the cap bounds nothing either, and the table is
+        // read as far as its entries are code, as before.
+        Some(None) if nearest.is_ok_and(|n| n > reach.max_entries) => nearest,
         Some(None) => nearest.and(Err(None)),
         None => nearest,
     };

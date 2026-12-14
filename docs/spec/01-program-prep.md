@@ -12311,7 +12311,10 @@ sides. A 32- or 64-bit index in the top half of its range would read before
 the table or gigabytes past it, so those values are no entries: `cmp $0xff,%esi;
 ja` above `lea -1(%rsi),%eax` states 255. `lea 5(%r9)` wraps the byte, so 251
 to 255 pass as well, and such a check leaves no count at all rather than the
-nearer check's. A check that compares fewer bytes than the index has of a value
+nearer check's, unless that count is past the table cap and so no bound either:
+then the table is read as far as its entries are code, as before (clang 21's
+libclang-cpp checks `lea -0x3f(%rcx),%edx; cmp $0xfffffffb,%edx; jae` above a
+26-entry table indexed by ecx less 0x2b). A check that compares fewer bytes than the index has of a value
 the run does not know to be narrow is passed over, and the nearest check's
 count stands where no other check decides, or where none bounds the index from
 above and the width it is computed from leaves more values than a table holds

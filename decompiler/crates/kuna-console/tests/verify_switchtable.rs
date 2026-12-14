@@ -915,6 +915,13 @@ const BYTEGUARD_UNREAD: [(&str, u64, u64); 4] = [
 /// callee); its six case bodies are 7 bytes apart and callees 2.
 const UNUSED_HEAD: (u64, u64, u64, u64, u64) = (0x100570, 0x1005b4, 0x1005b8, 0x1005e2, 0x1005e9);
 
+/// `byteguard_x86_64`'s `wide_open` (clang 21's libclang-cpp): `cmp $-5,%edx;
+/// jae` on `lea -0x3f(%rcx),%edx` lets all but five values through, so the
+/// index's own check bounds nothing, and nor does the count it states, past
+/// the table cap. (dispatching function, jump, first case body, first
+/// callee); its four case bodies are 7 bytes apart and callees 2.
+const WIDE_OPEN: (u64, u64, u64, u64) = (0x1005f5, 0x100616, 0x100619, 0x10064c);
+
 /// The index's own check bounds its table where the code compares the value
 /// in another register, so each dispatch reaches exactly its eight cases and
 /// not the next table's entries, and a table whose first entries no index
@@ -962,6 +969,29 @@ fn a_check_of_the_index_value_in_another_register_reaches_exactly_the_cases() {
         for callee in (0..8).map(|i| callee0 + 2 * i) {
             assert!(idx.refs_to(callee).is_empty(), "{shape}: {callee:#x} is reached");
         }
+    }
+}
+
+/// An index whose own check bounds nothing, under a count past the table cap,
+/// has its table read as far as its entries are code, as before, rather than
+/// none.
+#[test]
+fn an_own_check_that_bounds_nothing_leaves_a_count_past_the_cap_read() {
+    let idx = index_of("byteguard_x86_64");
+    let (dispatch, branch, case0, callee0) = WIDE_OPEN;
+    let mut to: Vec<u64> =
+        idx.refs_from_instruction(branch).iter().filter(|r| r.kind == XrefKind::Jump).map(|r| r.to).collect();
+    to.sort_unstable();
+    let want: Vec<u64> = (0..4).map(|i| case0 + 7 * i).collect();
+    assert_eq!(to, want);
+    for callee in (0..4).map(|i| callee0 + 2 * i) {
+        let owners: Vec<Option<u64>> = idx
+            .refs_to(callee)
+            .iter()
+            .filter(|r| r.kind == XrefKind::Call)
+            .map(|r| idx.function_containing(r.from))
+            .collect();
+        assert_eq!(owners, [Some(dispatch)], "{callee:#x}");
     }
 }
 

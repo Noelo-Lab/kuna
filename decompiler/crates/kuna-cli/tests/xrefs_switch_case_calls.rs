@@ -188,7 +188,8 @@ fn a_check_or_a_base_on_the_way_into_a_loop_reaches_the_case_callees() {
 /// index the code recomputes in r9d, so its case callees have their
 /// dispatcher although a check of another value sits nearer the jump, within
 /// sixteen instructions or past them, and so do those of a table whose first
-/// two entries no index reaches; a byte check
+/// two entries no index reaches, and those of a table whose own check bounds
+/// nothing under a count past the cap, read as before; a byte check
 /// the biased value wraps, one of a 32-bit load, and one a path with another
 /// index bypasses give none.
 #[test]
@@ -204,6 +205,10 @@ fn a_check_of_the_index_value_in_another_register_reaches_the_case_callees() {
     for n in 2..8 {
         let callee = format!("t_uh_{n}");
         assert_eq!(callers(path, &callee, &[]), ["unused_head"], "{callee}");
+    }
+    for n in 0..4 {
+        let callee = format!("t_wo_{n}");
+        assert_eq!(callers(path, &callee, &[]), ["wide_open"], "{callee}");
     }
     for callee in ["t_nw_0", "t_fw_0", "t_fp_0", "t_fj_0"] {
         assert!(callers(path, callee, &[]).is_empty(), "{callee}");

@@ -72,7 +72,11 @@
 //! its own function throughout and ends where nothing else does (the caller's
 //! `ends_clear`): an outer check admits more values than a switch inside it
 //! whose `default` the compiler knows is unreachable has entries. Where the
-//! index's own checks provably do not bound it, no table is read; a check of
+//! index's own checks provably do not bound it, no table is read, unless the
+//! nearest check's count is past the table cap: that bounds nothing either,
+//! and the table is read as far as its entries are code, as before (clang 21's
+//! libclang-cpp checks `lea -0x3f(%rcx),%edx; cmp $0xfffffffb,%edx; jae`
+//! above a 26-entry table indexed by ecx less 0x2b); a check of
 //! fewer bytes than the index has, of a value the run does not know to be
 //! narrow, decides nothing, since the code may know more, and nor do checks
 //! none of which bounds the index from above, unless the width of what it is

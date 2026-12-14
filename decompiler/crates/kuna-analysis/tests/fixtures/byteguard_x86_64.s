@@ -650,6 +650,57 @@ unused_head:
 	ret
 	.endr
 
+# Read, four cases, as before: `cmp $-5,%edx; jae` on `lea -0x3f(%rcx),%edx`
+# sends five values away and lets every other through, so the index's own
+# check bounds nothing, and nor does its count, past the table cap. The table
+# is read as far as its entries are code, to the word after it (clang 21's
+# libclang-cpp, whose 26-entry table is indexed by the `and $0x7f` less 0x2b).
+# Not called from _start; its table sits in .text so the tables above keep
+# their reads.
+	.globl	wide_open
+	.type	wide_open, @function
+wide_open:
+	mov	0x1c(%rdi), %eax
+	mov	%eax, %ecx
+	and	$0x7f, %ecx
+	lea	-0x3f(%rcx), %edx
+	cmp	$-5, %edx
+	jae	.Lwo_def
+	add	$-0x2b, %ecx
+	lea	.Lwo_jt(%rip), %rax
+	movslq	(%rax,%rcx,4), %rcx
+	add	%rax, %rcx
+	notrack jmp	*%rcx
+.Lwo_c0:
+	call	t_wo_0
+	jmp	.Lwo_ret
+.Lwo_c1:
+	call	t_wo_1
+	jmp	.Lwo_ret
+.Lwo_c2:
+	call	t_wo_2
+	jmp	.Lwo_ret
+.Lwo_c3:
+	call	t_wo_3
+	jmp	.Lwo_ret
+.Lwo_def:
+	xor	%eax, %eax
+.Lwo_ret:
+	ret
+	.p2align	2
+.Lwo_jt:
+	.long	.Lwo_c0-.Lwo_jt, .Lwo_c1-.Lwo_jt, .Lwo_c2-.Lwo_jt, .Lwo_c3-.Lwo_jt
+	.long	0x7fff0000
+	.size	wide_open, .-wide_open
+
+	.irp	f, t_wo_0, t_wo_1, t_wo_2, t_wo_3
+	.globl	\f
+	.type	\f, @function
+\f:
+	nop
+	ret
+	.endr
+
 	.section	.rodata
 	.p2align	2
 .Luh_jt:
