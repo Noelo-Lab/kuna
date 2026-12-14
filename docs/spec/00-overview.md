@@ -4501,6 +4501,12 @@ adjacency, root-filter behavior and the empty `UNPORTED_ALLOWLIST`
 require an intentional schedule change; matching it alone does not prove
 decompilation parity, which remains covered by the output regression suites.
 
+After a sweep consisting only of dead-operation removal or input replacement,
+the next rule wave includes the affected operations, definitions and readers.
+The wave expands long reader lists once. Removals cannot add a reader, and
+each input replacement explicitly records the new reader. A different rewrite
+discards the wave and its record of expanded lists. Rule order stays unchanged.
+
 Flow-follow itself runs *before* the tree (the upstream `followFlow` →
 `startProcessing` order), bounded by the P0 flow options — decode-error policy
 `error_toomanyinstructions` and a 100000-instruction ceiling by default
