@@ -403,6 +403,8 @@ mod busywait_round_trip;
 mod latchthread_round_trip;
 #[path = "looptestlocator_round_trip.rs"]
 mod looptestlocator_round_trip;
+#[path = "looptestcount_round_trip.rs"]
+mod looptestcount_round_trip;
 #[path = "loopinit_round_trip.rs"]
 mod loopinit_round_trip;
 #[path = "looptestwrap_round_trip.rs"]
@@ -415,6 +417,8 @@ mod testsink_round_trip;
 mod stdiomacro_round_trip;
 #[path = "looptestsplit_round_trip.rs"]
 mod looptestsplit_round_trip;
+#[path = "testjoin_round_trip.rs"]
+mod testjoin_round_trip;
 
 #[path = "dropjump_round_trip.rs"]
 mod dropjump_round_trip;

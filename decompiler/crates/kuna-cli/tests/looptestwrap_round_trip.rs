@@ -62,7 +62,8 @@ const SPELLED: &[(&[&str], &str, &str)] = &[
     (&["binary"], "fill", "    } while (a0 != v1);"),
     (&["proven"], "freeall", "  while (v2 < &a0[a1]) {"),
     (&["binary"], "freeall", "  if (1 <= a1) {"),
-    (&["proven", "binary"], "fillu", "    } while (a0 != v1);"),
+    (&["proven"], "fillu", "  v1 = &a0[(unsigned int)a1];"),
+    (&["binary"], "fillu", "    } while (a0 != v1);"),
     (&["proven", "binary"], "visit", "  if (1 <= a1) {"),
 ];
 
