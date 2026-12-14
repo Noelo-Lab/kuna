@@ -8424,6 +8424,11 @@ deferred entry pass at the commit point, and its entries join the inventory *aft
 the `fdeinterior` filter (which would otherwise reject every one of them by
 construction). x86/x86-64 ELF only; inert without `.eh_frame`.
 
+A reduced-load `--jobs` worker uses the parent's confirmed cold entries,
+including an empty list. The worker installs them before building its Listing
+and applies the same FDE filter to the rest of the inventory. A missing
+record or `--jobs-full-load` keeps the local scan.
+
 **(kuna) `.pdata` interiors are not function starts either** (`pdatainterior`,
 always on, DIV-155;
 `decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_pdatainterior.rs`). The
