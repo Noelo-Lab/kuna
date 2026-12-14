@@ -181,3 +181,25 @@ fn a_check_or_a_base_on_the_way_into_a_loop_reaches_the_case_callees() {
         assert!(callers(path, callee, &[]).is_empty(), "{callee}");
     }
 }
+
+/// Issue #1824's third follow-up on fixed bytes (`switchflow5_x86_64`): a
+/// switch whose `default` body is also one of its own table's targets, entered
+/// by the range check's `ja` and by the table jump right below it, gives the
+/// case callees of the switch after that body's `&&` chain their dispatcher;
+/// a run that loads that switch's base between the two, a run another branch
+/// enters, and a case body that loads another base and jumps into the
+/// `default` body give none.
+#[test]
+fn a_default_body_its_own_table_enters_reaches_the_case_callees() {
+    let binary = common::fixture("switchflow5_x86_64");
+    let path = std::path::Path::new(&binary);
+    for (dispatcher, first) in [("shared_plain", 0x100380u64), ("shared_map", 0x1003c0)] {
+        for n in 0..4 {
+            let callee = format!("{:#x}", first + 0x10 * n);
+            assert_eq!(callers(path, &callee, &[]), [dispatcher], "{callee}");
+        }
+    }
+    for callee in ["0x100400", "0x100440", "0x100480"] {
+        assert!(callers(path, callee, &[]).is_empty(), "{callee}");
+    }
+}
