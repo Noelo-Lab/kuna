@@ -314,6 +314,8 @@ mod selection_files_cli;
 mod rva_selection_cli;
 #[path = "define_function_spellings_cli.rs"]
 mod define_function_spellings_cli;
+#[path = "boundaries_cli.rs"]
+mod boundaries_cli;
 
 #[path = "explicit_branch_assertion_cli.rs"]
 mod explicit_branch_assertion_cli;
@@ -417,6 +419,8 @@ mod looptestwrap_round_trip;
 mod loopexittail_round_trip;
 #[path = "testsink_round_trip.rs"]
 mod testsink_round_trip;
+#[path = "headsink_round_trip.rs"]
+mod headsink_round_trip;
 #[path = "stdiomacro_round_trip.rs"]
 mod stdiomacro_round_trip;
 #[path = "looptestsplit_round_trip.rs"]
@@ -1138,3 +1142,6 @@ mod varargsave_stdarg;
 
 #[path = "compactc_cli.rs"]
 mod compactc_cli;
+
+#[path = "tokens_cli.rs"]
+mod tokens_cli;

@@ -11,13 +11,14 @@
 //! `Varnode`s in a `Funcdata`-owned slotmap arena keyed by [`VarnodeId`]; here
 //! [`VarnodeBank`] owns that arena directly (the bank *is* the varnode store).
 //! `def` becomes `Option<OpId>`, `descend` a [`SmallVec`] of [`OpId`] with the
-//! exact C++ `push_back`/erase-by-value order. Each node caches one [`LocKey`]
-//! snapshot; the definition index derives its [`DefKey`] from that snapshot.
+//! exact C++ `push_back`/erase-by-value order. Each node caches its indexed
+//! class and definition sequence to reconstruct its [`LocKey`] and [`DefKey`].
 //!
 //! ## ADR 0002 (ordered containers) realization
 //!
-//! `loc_tree` holds all Varnodes in location order; `def_tree` holds inputs and
-//! written Varnodes in definition order. Free Varnodes have the same relative
+//! `loc_tree` holds all Varnodes in location order. The definition index
+//! keeps the input range current and builds its write range only on demand.
+//! Free Varnodes have the same relative
 //! order in both indexes, so definition queries use a filtered location view
 //! for their free tail instead of maintaining duplicate entries.
 //!
@@ -28,6 +29,7 @@
 //! sequence's uniq slot. Constructed range bounds mirror the C++ `searchvn`
 //! assignments and lower_bound/upper_bound operations.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::rc::Rc;
@@ -168,7 +170,7 @@ pub mod addl_flags {
 /// Number of inline `OpId` slots a `descend` list keeps before spilling to the
 /// heap.  Most varnodes have very few reads; this just trims allocations and
 /// has no semantic effect (order and contents match the C++ `list` exactly).
-type DescendVec = SmallVec<[OpId; 4]>;
+type DescendVec = SmallVec<[OpId; 2]>;
 
 // ---------------------------------------------------------------------------
 // Comparator keys (ADR 0002): transcribe VarnodeCompareLocDef / DefLoc exactly
@@ -358,6 +360,18 @@ pub struct DefKey {
     seqnum: SeqKey,
 }
 
+impl DefKey {
+    /// Shared end of the input range and start of the written range.
+    fn first_write() -> Self {
+        Self {
+            addr: AddrKey::of(&Address::new_extreme(mach_extreme::m_minimal)),
+            size: 0,
+            flagclass: flag_class_of(varnode_flags::written),
+            seqnum: SeqKey::of(&SeqNum::new_extreme(mach_extreme::m_minimal)),
+        }
+    }
+}
+
 impl From<LocKey> for DefKey {
     fn from(k: LocKey) -> Self {
         Self {
@@ -499,6 +513,27 @@ impl DefProbe {
     }
 }
 
+/// The mutable part of a Varnode's index key. Its storage address, size and
+/// creation index never change. The indexed class can outlive the definition
+/// during immediate teardown, so it cannot be inferred from the live flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IndexedDef {
+    Free,
+    Input,
+    Written { pc: AddrKey, uniq: uint4 },
+}
+
+impl IndexedDef {
+    fn loc_key(self, vn: &Varnode) -> LocKey {
+        let (flags, sequence) = match self {
+            Self::Free => (0, SeqKey { uniq: vn.create_index, ..SeqKey::default() }),
+            Self::Input => (varnode_flags::input, SeqKey::default()),
+            Self::Written { pc, uniq } => (varnode_flags::written, SeqKey { pc, uniq }),
+        };
+        LocKey::new(AddrKey::of(&vn.loc), vn.size, flag_class_of(flags), sequence)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Varnode
 // ---------------------------------------------------------------------------
@@ -537,7 +572,7 @@ pub struct Varnode {
     /// `ActionInferTypes`; `None` outside a propagation pass.
     temp_type: Option<Rc<Datatype>>,
     /// Shared ordering snapshot for the location and definition indexes.
-    lociter: Option<LocKey>,
+    lociter: Option<IndexedDef>,
     /// Every op reading this varnode as input (C++ `list<PcodeOp *> descend`)
     descend: DescendVec,
     /// Addresses covered by def->use of this Varnode (STUB(W7))
@@ -1630,8 +1665,10 @@ pub struct VarnodeBank {
     arena: Arena<VarnodeId, Varnode>,
     /// Varnodes sorted by location then def (C++ `loc_tree`)
     loc_tree: BTreeMap<LocKey, VarnodeId>,
-    /// Inputs and written Varnodes sorted by def then location (C++ `def_tree`).
-    def_tree: BTreeMap<DefKey, VarnodeId>,
+    /// The input prefix of the C++ `def_tree`, used throughout recovery.
+    inputs: BTreeMap<DefKey, VarnodeId>,
+    /// Its written suffix, first needed late in the native schedule.
+    writes: OnceCell<BTreeMap<DefKey, VarnodeId>>,
     /// The unique space, cached at construction (C++ `uniq_space`)
     uniq_space: Rc<AddrSpace>,
     /// HighVariables whose member's Cover went stale since the last drain
@@ -1668,7 +1705,8 @@ impl VarnodeBank {
             create_index: 0,
             arena: Arena::with_key(),
             loc_tree: BTreeMap::new(),
-            def_tree: BTreeMap::new(),
+            inputs: BTreeMap::new(),
+            writes: OnceCell::new(),
             uniq_space,
             cover_dirty_highs: Vec::new(),
         })
@@ -1690,7 +1728,8 @@ impl VarnodeBank {
     pub fn clear(&mut self) {
         self.arena.clear();
         self.loc_tree.clear();
-        self.def_tree.clear();
+        self.inputs.clear();
+        self.writes.take();
         self.uniqid = self.uniqbase; // Reset counter to base value
         self.create_index = 0; // Reset varnode creation index
         self.cover_dirty_highs.clear();
@@ -1752,7 +1791,7 @@ impl VarnodeBank {
         vn.create_index = index;
         let id = self.arena.insert(vn);
         // Frees can always be inserted without duplication.
-        self.arena[id].lociter = Some(lk);
+        self.arena[id].lociter = Some(IndexedDef::Free);
         self.loc_tree.insert(lk, id);
         id
     }
@@ -1769,6 +1808,23 @@ impl VarnodeBank {
         addr
     }
 
+    /// Remove the exact keys installed on the last insertion.
+    fn unindex(&mut self, vn: VarnodeId) -> LocKey {
+        let v = &mut self.arena[vn];
+        let indexed = v.lociter.take().expect("unindex: missing lociter");
+        let lk = indexed.loc_key(v);
+        self.loc_tree.remove(&lk);
+        if indexed != IndexedDef::Free {
+            let key = DefKey::from(lk);
+            if key < DefKey::first_write() {
+                self.inputs.remove(&key);
+            } else if let Some(tree) = self.writes.get_mut() {
+                tree.remove(&key);
+            }
+        }
+        lk
+    }
+
     /// Check deletion eligibility before any cross-bank cleanup.
     pub(crate) fn check_destroy(&self, vn: VarnodeId) -> KunaResult<()> {
         let v = &self.arena[vn];
@@ -1781,11 +1837,7 @@ impl VarnodeBank {
     /// Remove a Varnode from the container and reclaim it (C++ `destroy`).
     pub fn destroy(&mut self, vn: VarnodeId) -> KunaResult<()> {
         self.check_destroy(vn)?;
-        let lk = self.arena[vn].lociter.take().expect("destroy: missing lociter");
-        self.loc_tree.remove(&lk);
-        if lk.flag_class().raw() != 0 {
-            self.def_tree.remove(&DefKey::from(lk));
-        }
+        self.unindex(vn);
         self.arena.remove(vn);
         Ok(())
     }
@@ -1822,9 +1874,17 @@ impl VarnodeBank {
             return Ok(othervn);
         }
         self.arena[vn].set_flags(varnode_flags::insert);
-        self.arena[vn].lociter = Some(lk);
+        self.arena[vn].lociter = Some(match lk.flag_class().raw() {
+            varnode_flags::input => IndexedDef::Input,
+            varnode_flags::written => IndexedDef::Written { pc: lk.seqnum.pc, uniq: lk.seqnum.uniq },
+            _ => unreachable!("xref only indexes inputs and writes"),
+        });
         let dk = DefKey::from(lk);
-        self.def_tree.insert(dk, vn); // new in def_tree
+        if dk < DefKey::first_write() {
+            self.inputs.insert(dk, vn);
+        } else if let Some(tree) = self.writes.get_mut() {
+            tree.insert(dk, vn);
+        }
         Ok(vn)
     }
 
@@ -1842,11 +1902,7 @@ impl VarnodeBank {
             return Err(KunaError::lowlevel("Making input out of constant varnode"));
         }
         // Erase the previous ordering snapshot.
-        let lk = self.arena[vn].lociter.take().expect("set_input: missing lociter");
-        self.loc_tree.remove(&lk);
-        if lk.flag_class().raw() != 0 {
-            self.def_tree.remove(&DefKey::from(lk));
-        }
+        let lk = self.unindex(vn);
         self.arena[vn].set_input_flag(); // Set the input flag
         // A free Varnode has no defining op, so its def sequence is the null one.
         let lk = lk.with_class(flag_class_of(varnode_flags::input), SeqKey::default());
@@ -1871,11 +1927,7 @@ impl VarnodeBank {
         if v.is_constant() {
             return Err(KunaError::lowlevel("Assignment to constant"));
         }
-        let lk = self.arena[vn].lociter.take().expect("set_def: missing lociter");
-        self.loc_tree.remove(&lk);
-        if lk.flag_class().raw() != 0 {
-            self.def_tree.remove(&DefKey::from(lk));
-        }
+        let lk = self.unindex(vn);
         self.arena[vn].set_def(Some(def.id)); // Change the varnode to be defined
         self.note_cover_dirty(vn);
         let seqnum = SeqKey::of(&def.seqnum);
@@ -1885,11 +1937,7 @@ impl VarnodeBank {
 
     /// Convert a Varnode to be \e free (C++ `makeFree`).
     pub fn make_free(&mut self, vn: VarnodeId) {
-        let lk = self.arena[vn].lociter.take().expect("make_free: missing lociter");
-        self.loc_tree.remove(&lk);
-        if lk.flag_class().raw() != 0 {
-            self.def_tree.remove(&DefKey::from(lk));
-        }
+        let lk = self.unindex(vn);
 
         self.arena[vn].set_free();
         self.note_cover_dirty(vn);
@@ -1897,7 +1945,7 @@ impl VarnodeBank {
         // Re-insert as free varnode.
         let seqnum = SeqKey { uniq: self.arena[vn].create_index, ..SeqKey::default() };
         let lk = lk.with_class(flag_class_of(0), seqnum);
-        self.arena[vn].lociter = Some(lk);
+        self.arena[vn].lociter = Some(IndexedDef::Free);
         self.loc_tree.insert(lk, vn);
     }
 
@@ -1966,6 +2014,11 @@ impl VarnodeBank {
 
     // --- Iteration & lookup ----------------------------------------------
 
+    /// Indexed members in arena order. Only for order-independent sweeps.
+    pub(crate) fn iter_unordered(&self) -> impl Iterator<Item = (VarnodeId, &Varnode)> {
+        self.arena.iter().filter(|(_, v)| v.lociter.is_some())
+    }
+
     /// Iterate all varnode ids in location order (C++ `beginLoc()`..`endLoc()`).
     pub fn iter_loc(&self) -> impl Iterator<Item = VarnodeId> + '_ {
         self.loc_tree.values().copied()
@@ -2010,9 +2063,7 @@ impl VarnodeBank {
 
     /// Iterate all varnode ids in definition order (C++ `beginDef()`..`endDef()`).
     pub fn iter_def(&self) -> impl Iterator<Item = VarnodeId> + '_ {
-        self.def_tree.values().copied().chain(
-            self.loc_tree.iter().filter_map(|(k, &id)| (k.flag_class().raw() == 0).then_some(id))
-        )
+        self.iter_def_probe(DefProbe::Begin, DefProbe::End)
     }
 
     /// Iterate varnode ids whose location lies in `[start, end)` of the loc
@@ -2256,6 +2307,21 @@ impl VarnodeBank {
 
     // --- Definition-tree range queries ------------------------------------
 
+    /// Build from installed keys, including any write awaiting immediate
+    /// destruction whose live `def` was already cleared. Once built, keep
+    /// the tree current through the same insertion and removal hooks as inputs.
+    fn written_defs(&self) -> &BTreeMap<DefKey, VarnodeId> {
+        self.writes.get_or_init(|| {
+            self.loc_tree.iter().filter_map(|(&k, &id)| {
+                if k.flag_class().raw() != varnode_flags::written {
+                    return None;
+                }
+                let key = DefKey::from(k);
+                (key >= DefKey::first_write()).then_some((key, id))
+            }).collect()
+        })
+    }
+
     /// Iterate varnode ids whose definition lies in `[start, end)` of the def
     /// tree, with the bounds given as [`DefProbe`]s.
     fn iter_def_probe(
@@ -2264,7 +2330,17 @@ impl VarnodeBank {
         end: DefProbe,
     ) -> impl DoubleEndedIterator<Item = VarnodeId> + '_ {
         let bounds = (start.into_start(), end.into_end());
-        self.def_tree.range(bounds).map(|(_, &id)| id).chain(self.iter_free_def(bounds))
+        let includes_writes = match bounds.1 {
+            Bound::Excluded(k) => k > DefKey::first_write(),
+            Bound::Included(k) => k >= DefKey::first_write(),
+            Bound::Unbounded => true,
+        };
+        let writes = includes_writes.then_some(()).into_iter().flat_map(move |()| {
+            self.written_defs().range(bounds).map(|(_, &id)| id)
+        });
+        self.inputs.range(bounds).map(|(_, &id)| id)
+            .chain(writes)
+            .chain(self.iter_free_def(bounds))
     }
 
     /// Free nodes have identical relative order in the location and definition indexes.
@@ -2298,12 +2374,7 @@ impl VarnodeBank {
         }
         if fl == varnode_flags::written {
             // searchvn{loc=minimal, flags=written, def=&searchop(minimal seq)} ; lower_bound
-            return DefProbe::Lower(DefKey {
-                addr: AddrKey::of(&(Address::new_extreme(mach_extreme::m_minimal))),
-                size: 0,
-                flagclass: flag_class_of(varnode_flags::written),
-                seqnum: SeqKey::of(&(SeqNum::new_extreme(mach_extreme::m_minimal))),
-            });
+            return DefProbe::Lower(DefKey::first_write());
         }
         // fl == 0 (free): searchvn{loc=maximal, flags=written, def=&searchop(maximal seq)} ; upper_bound
         DefProbe::Upper(DefKey {
@@ -2318,12 +2389,7 @@ impl VarnodeBank {
     fn end_def_flag(&self, fl: uint4) -> DefProbe {
         if fl == varnode_flags::input {
             // searchvn{loc=minimal, flags=written, def=&searchop(minimal seq)} ; lower_bound
-            return DefProbe::Lower(DefKey {
-                addr: AddrKey::of(&(Address::new_extreme(mach_extreme::m_minimal))),
-                size: 0,
-                flagclass: flag_class_of(varnode_flags::written),
-                seqnum: SeqKey::of(&(SeqNum::new_extreme(mach_extreme::m_minimal))),
-            });
+            return DefProbe::Lower(DefKey::first_write());
         }
         if fl == varnode_flags::written {
             // searchvn{loc=maximal, flags=written, def=&searchop(maximal seq)} ; upper_bound
@@ -2445,7 +2511,7 @@ impl VarnodeBank {
                     // step back one: the last element strictly before the `begin`
                     // iterator position (so `begin` is used as an *end* bound)
                     match self
-                        .def_tree
+                        .inputs
                         .range((Bound::Unbounded, begin.into_end()))
                         .next_back()
                         .map(|(_, &i)| i)
@@ -2481,7 +2547,7 @@ impl VarnodeBank {
             }
         }
         // (the `begin` probe is used as an *end* bound to step back one)
-        if let Some((_, &id)) = self.def_tree.range((Bound::Unbounded, begin.into_end())).next_back() {
+        if let Some((_, &id)) = self.inputs.range((Bound::Unbounded, begin.into_end())).next_back() {
             let vn = &self.arena[id];
             if vn.is_input() && vn.intersects_range(loc, s) {
                 return Ok(true);
@@ -3012,13 +3078,46 @@ mod tests {
 
 
     #[test]
+    fn input_queries_leave_writes_unindexed_and_late_edits_update_the_tree() {
+        let m = build_manager();
+        let mut bank = VarnodeBank::new(&m, 0).unwrap();
+        let addr = |n| Address::new(space(&m, 2), n);
+        let mut idc = 0;
+        let mut write = |bank: &mut VarnodeBank, pc| {
+            let def = def_info(&mut idc, addr(pc), pc as uint4);
+            bank.create_def(4, addr(32), dt(4), def, &mut no_replace()).unwrap()
+        };
+        let later = write(&mut bank, 200);
+        let removed = write(&mut bank, 30);
+        bank.make_free(removed);
+        bank.destroy(removed).unwrap();
+        let input = bank.create(4, addr(8), dt(4));
+        bank.set_input(input, &mut no_replace()).unwrap();
+        assert_eq!(bank.iter_def_flag(varnode_flags::input).collect::<Vec<_>>(), vec![input]);
+        assert_eq!(bank.find_covered_input(8, &addr(4)).unwrap(), Some(input));
+        assert_eq!(bank.find_covering_input(4, &addr(8)).unwrap(), Some(input));
+        assert!(bank.writes.get().is_none());
+
+        let earlier = write(&mut bank, 80);
+        bank.make_free_for_destroy(later);
+        assert_eq!(bank.iter_def().collect::<Vec<_>>(), vec![input, earlier, later]);
+        assert!(bank.writes.get().is_some());
+        bank.destroy(later).unwrap();
+        let first = write(&mut bank, 10);
+        assert_eq!(bank.iter_def().collect::<Vec<_>>(), vec![input, first, earlier]);
+        bank.clear();
+        assert!(bank.writes.get().is_none());
+        assert!(bank.iter_def_flag(varnode_flags::input).next().is_none());
+    }
+
+    #[test]
     fn free_definition_ranges_match_full_tree() {
         eprintln!(
             "index layout: LocKey={} DefKey={} Varnode={} snapshot={}",
             std::mem::size_of::<LocKey>(),
             std::mem::size_of::<DefKey>(),
             std::mem::size_of::<Varnode>(),
-            std::mem::size_of::<Option<LocKey>>()
+            std::mem::size_of::<Option<IndexedDef>>()
         );
         let m = build_manager();
         let mut bank = VarnodeBank::new(&m, 0).unwrap();
@@ -3298,16 +3397,56 @@ mod tests {
         let def = def_info(&mut idc, Address::new(space(&m, 2), 0x30), 1);
         bank.set_def(written, def, &mut no_replace()).unwrap();
         assert!(bank.destroy(written).is_err());
-        let key = bank.arena[written].lociter.unwrap();
+        let key = bank.arena[written].lociter.unwrap().loc_key(&bank.arena[written]);
         bank.make_free_for_destroy(written);
         assert!(bank.arena[written].is_free());
         assert!(bank.arena[written].get_def().is_none());
-        assert_eq!(bank.arena[written].lociter, Some(key));
+        assert_eq!(bank.arena[written].lociter.unwrap().loc_key(&bank.arena[written]), key);
         assert_eq!(bank.loc_tree.get(&key), Some(&written));
         bank.destroy(written).unwrap();
         assert_eq!(bank.iter_loc().collect::<Vec<_>>(), vec![free]);
         assert_eq!(bank.iter_def().collect::<Vec<_>>(), vec![free]);
         assert_eq!(bank.num_varnodes(), 1);
+    }
+
+    #[test]
+    fn snapshot_reproduces_installed_keys_through_reindexing() {
+        let m = build_manager();
+        let mut bank = VarnodeBank::new(&m, 0).unwrap();
+        let addr = Address::new(space(&m, 2), 0x780);
+        let check = |bank: &VarnodeBank| {
+            let mut definitions = 0;
+            for (key, &id) in &bank.loc_tree {
+                let vn = &bank.arena[id];
+                let rebuilt = vn.lociter.unwrap().loc_key(vn);
+                assert_eq!(rebuilt.addr, key.addr);
+                assert_eq!(rebuilt.size_class, key.size_class);
+                assert_eq!(rebuilt.seqnum, key.seqnum);
+                if key.flag_class().raw() != 0 {
+                    let dk = DefKey::from(rebuilt);
+                    let tree = if dk < DefKey::first_write() { &bank.inputs } else { bank.written_defs() };
+                    assert_eq!(tree.get(&dk), Some(&id));
+                    definitions += 1;
+                }
+            }
+            assert_eq!(bank.inputs.len() + bank.written_defs().len(), definitions);
+        };
+        let first = bank.reserve_create_index(3);
+        let a = bank.create_reserved(4, addr.clone(), dt(4), first + 2);
+        let b = bank.create_reserved(4, addr.clone(), dt(4), first);
+        let c = bank.create_reserved(4, addr, dt(4), first + 1);
+        check(&bank);
+        let mut ids = 0;
+        let def = def_info(&mut ids, Address::new(space(&m, 2), 0x810), u32::MAX);
+        bank.set_def(a, def, &mut no_replace()).unwrap();
+        bank.set_input(b, &mut no_replace()).unwrap();
+        check(&bank);
+        bank.make_free_for_destroy(a);
+        check(&bank);
+        bank.destroy(a).unwrap();
+        bank.make_free(b);
+        check(&bank);
+        assert_eq!(bank.iter_loc().collect::<Vec<_>>(), vec![b, c]);
     }
 
     /// destroy removes a free varnode; rejects an integrated one.
@@ -3347,6 +3486,9 @@ mod tests {
         bank.erase_descend(v, o1);
         let got: Vec<OpId> = bank.get(v).unwrap().descend_iter().collect();
         assert_eq!(got, vec![o0, o2]);
+        bank.add_descend(v, o0).unwrap();
+        bank.erase_descend(v, o0);
+        assert_eq!(bank.get(v).unwrap().descend_iter().collect::<Vec<_>>(), vec![o2, o0]);
     }
 
     /// A free (non-spacebase) varnode rejects a second descendant.

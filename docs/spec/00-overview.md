@@ -2469,6 +2469,30 @@ landing on top of the export's own. The previous export's `.c`, `.h` and `.asm`
 are removed where `--stream` would truncate them, so the folder never
 pairs a new feed with an old body.
 
+(kuna, issue #1971) **One file per function.** `decompile-project --layout
+per-function` replaces `<name>.c` with one file per function, so a consumer of a
+large export reads one function without slicing a whole-program file. The file of
+the function at `addr` is `funcs/0x<window>/0x<addr>.c`, `window` being `addr`
+rounded down to 64 KiB
+(`decompiler/crates/kuna-console/src/project.rs (function_file_path)`). It holds
+the block `render_c` writes for that function in the single `.c`, after an include of
+the header two folders up (`project.rs (render_function_file)`), so the files in index
+order concatenate to the single export's `.c`. A second result at one address takes a
+`_2` suffix. `index.jsonl` then carries `path` in place of `c_offset`/`c_len`
+(`decompiler/crates/kuna-cli/src/project_stream.rs (IndexSpan)`). The non-stream
+export writes it address-ordered, the streamed writer appends a line after each file,
+and `--progress` writes `path: null` feed lines before the final index. The `.h`, the
+`.asm` and the function set are the single layout's, and the single layout itself is
+unchanged byte for byte. A per-function export removes the function files a
+previous one left under `funcs/`, matched by name (`0x<window>/0x<addr>[_<n>].c` as
+`function_file_path` spells it, `addr` inside `window`), then the folders that leaves
+empty, and `<name>.c`, before it writes, so another run's bodies never sit beside
+its index and a file it did not write is kept
+(`decompiler/crates/kuna-cli/src/decompile_project.rs (clear_function_files)`). It
+never follows a link: a symlinked `funcs/`, window folder or function file is
+unlinked, and the writer (`FunctionFiles::write`) makes each folder below the export
+a real one before it writes into it.
+
 (kuna) **Declared function boundaries.** Every function boundary the engine knows
 is derived: discovery supplies the entries, and the extent is the
 address-contiguous clip `[entry, next_entry)` over an unbounded flow follow
@@ -2579,6 +2603,40 @@ is why an address lookup is a binary search of the cached, address-ordered inven
 rather than a scan of a fresh copy of it. The copy cost every address the size of the
 whole inventory, about 40 ms per address on a 98,598-function library, so a list of
 that library's own entries took over an hour to resolve.
+
+(kuna, issue #1971) **Exact boundaries.** A declaration is layered on discovery:
+the entries discovery found stay, including one inside the declared extent, which
+is right for a correction and wrong for a caller that holds an authoritative map.
+`--boundaries <range | @file | @->` (`functions`, `decompile-all`,
+`decompile-project`, `decompile-graph`;
+`decompiler/crates/kuna-cli/src/boundaries.rs`) states that each range is one
+whole function. A line is a declaration that states its end, parsed by
+`decompiler/crates/kuna-console/src/assertsyntax.rs (parse_boundary_lines)`, and the
+map is refused before the load when two ranges share a byte or a
+`--define-function` start lies strictly inside a range. The engine half is
+`decompiler/crates/kuna-console/src/engine/kuna_boundaries.rs`. The ranges are
+installed before the analysis commit (`ConsoleProgram::set_exact_boundaries`), each
+keeping its size when its start carries an ARM Thumb state bit (a symbol table's
+`0x20009+14` is `[0x20008, 0x20016)`, the extent its declaration gets; the overlap
+check runs before the load, on the addresses as written, so a Thumb range whose odd
+end abuts an even ARM start is refused), and the
+commit drops every discovered entry strictly inside one, beside the `fdeinterior` /
+`pdatainterior` rejection, so such a start never gets a symbol. After the commit
+each range is declared as `--define-function` declares it, and a sweep
+(`ConsoleProgram::apply_exact_boundaries`) removes from the inventory every other
+entry inside a range, such as a symbol-table name, while its symbol stays to name
+the calls to it. Discovery outside the ranges is unchanged.
+`--strict-boundaries` extends both halves to the outside: the commit keeps no
+discovered entry that is not a listed start, and the sweep removes every entry outside
+the ranges that names code in the image and that no caller declared. Import slots
+and undefined externals stay. The sweep's `BoundaryReport` (ranges, starts dropped
+inside, entries outside) becomes the `boundaries` object of the `functions`,
+`functions --summary` and `decompile-all` documents, and under strict mode one
+`warnings` entry per dropped outside entry. A `--jobs` worker reads the same map, and
+the `--define-function` declarations, from the pool's scratch directory
+(`decompiler/crates/kuna-cli/src/jobs.rs (DECLARATIONS_FILE)`), because 300,000
+declarations do not fit in an argument vector, so its load drops what the parent's
+dropped. A list with a `#` in a name, which a file line would cut, stays in argv.
 
 (kuna, issue #1438) **A declaration the image does not map** is still honored:
 the entry enumerates, resolves by name and names its call sites, which is what a
@@ -3972,32 +4030,46 @@ One comparison therefore retains the original size-then-class ordering,
 including negative sizes and extreme range bounds. Converting a location key
 to a definition key restores the signed size and class without consulting the
 live Varnode.
-Storage address and size are immutable within a Varnode. Changing its input,
-written, or free class therefore reuses those fields from the old snapshot and
-replaces only the class and sequence payload, avoiding another address-space
-lookup (`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (LocKey::with_class)`).
-Creation constructs the key directly from the allocation's address, size,
-creation index, and optional definition; its free or written class is already
-known. A newly allocated node does not need a separate general key reconstruction.
-Written keys retain SeqNum's uniq-only equality check before comparing PC and
-time; free keys use the same uniq slot for their creation index. Each Varnode
-caches one location snapshot, from which definition keys are copied, so removals
-use the indexed state even if other Varnode flags have changed. Insertion takes
-a single location-tree descent (`decompiler/crates/kuna-decomp/src/substrate/varnode.rs
-(VarnodeBank::xref)`): the equivalent-node lookup and insertion share one search,
-and the subsequent `insert` flag is outside the key's input/written mask.
+Storage address, size and creation index are immutable within a Varnode.
+The node records only its indexed class (free, input or written) and, for a
+write, the defining PC and sequence number. Removal rebuilds the location key
+from that snapshot and the immutable fields, then derives the definition key
+from it. This preserves the indexed class even if the live flags changed or
+the definition was cleared during teardown
+(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (VarnodeBank::unindex)`).
+A write retains the sequence's uniq-only equality check before comparing PC
+and time. A free key uses the creation index as its uniq field and an input
+takes a null sequence. Reindexing reuses the reconstructed address and size
+(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (LocKey::with_class)`).
+Insertion takes a single location-tree descent
+(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (VarnodeBank::xref)`).
+The equivalent-node lookup and insertion share one search, and the subsequent
+`insert` flag is outside the key's input/written mask.
 
-A Varnode keeps no copy of its defining op's `SeqNum`: the definition order the
-trees sort on is already in its location snapshot, and a Varnode that becomes an
-input is free at that moment, so its input key takes the null sequence
-(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (VarnodeBank::set_input)`).
-Every PcodeOp owns its `TypeOp`, and the op-code name in it borrows the
-architecture's static name rather than copying it into a heap string for each op
-(`decompiler/crates/kuna-decomp/src/substrate/context.rs (TypeOp)`). A big
-function's banks hold millions of Varnodes and ops at once, retired ops included
+The definition index keeps its input range current. A query that reaches
+the written range builds that part of the index from the installed location
+keys, then later inserts and removals update both orders. An input lookup
+that finishes before reaching writes does no work on the written range.
+The shared lower bound of the written range also splits reverse iteration
+and queries that span both ranges
+(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (VarnodeBank::written_defs)`).
+
+The first two reader ids fit inside the node. Additional reads spill into an
+ordered list, including repeated reads by the same operation. Together the
+smaller snapshot and reader list reduce a Varnode arena slot on x86-64
+from 232 to 184 bytes including its key.
+
+A PcodeOp stores the opcode id directly and shares the standard `TypeOp`
+for that opcode. Supplied descriptors with a different name or flags, and
+owned names, stay attached to the individual op. This leaves room for two
+nullable inputs in the record without increasing its size on x86-64.
+Further inputs occupy a vector in slot order. Shrinks and erases clear
+unused inline slots so out-of-range reads still return no value
+(`decompiler/crates/kuna-decomp/src/substrate/op.rs (PcodeOp, shared_opcode)`).
+A big function's banks hold millions of Varnodes and ops at once, retired ops included
 (heritage's placeholders and guards in serde-hkx 0.7.3's `hkxc.exe`, `0x1406198f0`,
 put 10.8 million Varnodes and 4.3 million ops in the arenas in one pass), so these
-are 32 bytes off every Varnode slot (264 to 232) and one allocation off every op.
+changes save space per Varnode and an input allocation on unary and binary ops.
 
 A Varnode created without a data-type has the unnamed unknown base of its size
 (`Datatype::is_unknown_placeholder`), and it allocates that 168-byte skeleton the
@@ -4477,13 +4549,15 @@ resumable status machine (an action with `rule_repeatapply` loops until its
 change count stops rising; `rule_onceperfunc` latches done), and
 `ActionPool::process_op` walks each op's per-opcode rule list *resetting the walk
 to index 0 whenever a rule changes the op's opcode* — rules observe each other's
-effects mid-op, and the reset order is part of the observable output. The C++
-cursor is a map iterator whose `++` is O(1); kuna models it as the last consumed
-`SeqNum` (so it survives the op's own deletion) and reads a short *run* of
-successors per tree descent rather than one search per op, discarding the run
-whenever the optree epoch above moves — any op created or destroyed by anything
-other than the pool's own consumption of the op it just left. The visit order is
-the search's, one buffered value at a time.
+effects mid-op, and the reset order is part of the observable output. The rule slice is
+resolved once for each opcode and refreshed on a change. During a pass, the
+pool keeps the last consumed operation id and reads a run of successor ids
+per tree descent. Insertion and removal invalidate the run via the optree
+epoch. The pool can retain the remaining successors when it retires the
+operation it just consumed. Its arena slot remains valid until the bank is
+cleared. Only a breakpoint needs a copy of the last consumed `SeqNum`.
+Resuming searches for the first key strictly greater than it and continues
+at the saved rule index, even after another breakpoint at the same op.
 
 The `decompile` listing is checked byte-for-byte against a maintained kuna
 schedule snapshot, including its added passes, flags, numbering and separators.
@@ -4492,6 +4566,12 @@ adjacency, root-filter behavior and the empty `UNPORTED_ALLOWLIST`
 (`decompiler/crates/kuna-decomp/src/infra/universalaction.rs`). Snapshot changes
 require an intentional schedule change; matching it alone does not prove
 decompilation parity, which remains covered by the output regression suites.
+
+After a sweep consisting only of dead-operation removal or input replacement,
+the next rule wave includes the affected operations, definitions and readers.
+The wave expands long reader lists once. Removals cannot add a reader, and
+each input replacement explicitly records the new reader. A different rewrite
+discards the wave and its record of expanded lists. Rule order stays unchanged.
 
 Flow-follow itself runs *before* the tree (the upstream `followFlow` →
 `startProcessing` order), bounded by the P0 flow options — decode-error policy

@@ -86,6 +86,12 @@ run to a fixpoint *before* everything else by `blockaction.rs
 (CollapseStructure::collapse_conditions)`, so cascading guards fold into one
 compound condition before the if-rules can consume them separately.
 
+The cascade checks successor degrees before trying the rules. A binary
+branch without a goto or self-loop needs a single-entry arm with one exit
+for the immediate rules or no exits for the deferred rule. Switches always
+stay eligible. Only the last unchanged scan supplies the deferred candidates
+in component order. Each fold discards the list and checks degrees again.
+
 **`guardarm` — which arm becomes the `if` clause.** `rule_block_if_no_exit`
 folds the condition block and *one* terminal out-arm into a `BlockIf`; the
 other arm survives as that node's fall-through, so the choice decides which
@@ -158,7 +164,11 @@ error(); }` stays an infinite loop. With a condition block known,
 `ruleBlockIfNoExit` scan skips it in a first pass over the other blocks; while
 its loop still holds an unstructured inner loop it skips it in the second pass
 too, so `select_goto` resolves the inner loop before the outer condition can be
-folded away. The region structurer's refinement keeps the condition's exit
+folded away. Each deferred scan marks the proper ancestors of live loops,
+stopping at the first ancestor already marked. Conditions now in the same
+component share the protection if any one of their loops has a live inner
+loop. The marks expire after the scan because folding changes the components.
+The region structurer's refinement keeps the condition's exit
 edge structural (`region_structurer.rs (condition_exit)`). In an unoptimized
 function `ActionReturnSplit` leaves an in-edge of a return block alone when
 the goto it comes from is a `break` of its innermost loop
@@ -889,6 +899,14 @@ precomputed switch maps and complexity set `ActionBlockStructure` builds for
 `CollapseStructure`, so the switch-finalization and rendering paths
 downstream are unchanged.
 
+When several loop heads need refinement, the structurer can look up live
+components by front-leaf address (`region_structurer.rs
+(RegionStructurer::project_loop_body)`). Every component at a matching
+address participates, in the same block-id order as a direct scan. The
+index lasts only until the first successful refinement or the end of
+that round. A single head or a body as large as the live graph still
+uses a direct scan.
+
 **The schema loop.** `region_structurer.rs (RegionStructurer::structure)`
 first folds short-circuit conditions to a fixpoint
 (`match_acyclic_short_circuit_conditions`, the mirror of `ruleBlockOr` —
@@ -990,7 +1008,15 @@ switch-loop schema is not shattered by its own fallback). The default
 ordering (`region_structurer.rs
 (RegionStructurer::order_virtualizable_edges)`) applies SAILR's H1 — fewest
 siblings into the destination — then H3 — prefer an edge to a simple return
-block — then a deterministic address-keyed base order. **(angr) `option
+block — then a deterministic address-keyed base order. Ties keep component
+and out-edge order. With no live switches, loop heads or pending loop folds,
+the flat ordering can queue a leading run of false edges of two-way branches.
+Each mark keeps the degrees and addresses unchanged and can only disqualify
+sequence and conditional folds. The goto wrapper waits for a true edge.
+Each queued mark still costs one round and checks the deadline. The first
+different edge goes through the full schema search again.
+
+**(angr) `option
 regionedgeorder`** upgrades this to the full SAILR machinery
 (`region_structurer.rs (RegionStructurer::order_virtualizable_edges_sailr)`,
 the port of `phoenix._last_resort_refinement` +
@@ -2463,6 +2489,66 @@ move is checked on HighVariables:
 
 A latch that loads the next element (software pipelining: `if (!p) break; v =
 p->val;`) is refused by the load rule: the load may fault on the exit path.
+
+### headsink — a loop's first statement computed before the loop and in the latch
+
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_headsink.rs
+(ActionHeadSink)`, `option headsink`. An optimizing compiler software-pipelines
+a loop's first statement, typically the load of the next element: it computes the
+value once in front of the loop and again at the end of every iteration, after
+the exit test, so the header reads it from a register. The structurer then
+prints `V = E0; while( true ) { B; if (C) break; V = E; }` for a loop the source
+wrote as `while (true) { V = E; B; if (C) break; }`, and neither `testsink`
+(the latch loads) nor `looptest` applies.
+
+The action runs after variable merging, right before `testsink`. For a header
+`H` with exactly two in edges, the entry edge from a block `P` outside the loop
+whose only out edge it is and a reducible back edge from a latch `L` whose only
+out edge it is, it takes `L`'s last statement `V = E` (the op before a trailing
+`BRANCH` and the ops of the expression it prints inline, all in `L`), deletes the
+definition of `V` that reaches `H` from `P` with its inline expression, moves
+`L`'s statement to the top of `H` after its phis, and makes the readers of `V`'s
+phi in `H` read the moved statement's output. It repeats on `L`'s new last
+statement. An emptied `L` is marked delayed-do-nothing, the late do-nothing
+pass removes it, and the loop prints `do { V = E; B; } while (!C);`; `testsink`
+may then move `L`'s remaining statements ahead of the test, and `looptest` may
+print the loop top-tested.
+
+*Pattern:* `V` is held in a register (register or unique space; not
+address-tied, persistent or volatile) and is explicit; the expression has no
+call, store, user op, `NEW`, `MULTIEQUAL` or `INDIRECT`; `V`'s two definitions
+are read only by the phi in `H` (`P`'s one sits in `P`). When `H` itself
+exits, the loop was `V = E0; while (C) { B; V = E; }` and now prints
+`while (V = E, C) { B; }`, the source's `while ((c = *p))` idiom. Unoptimized
+functions are left alone.
+
+*Exactness.* Write `n(q)` for the value of a variable `q` the expression reads
+at the top of `H`: `q` itself when it is defined outside the loop, otherwise
+the output of `H`'s phi whose back-edge input is `q` (none refuses); `e(q)` is
+the same phi's entry input (or `q`).
+- Back edge: nothing runs between the end of `L` and the top of `H`, so the
+  moved expression, reading `n(q)`, computes what it computed at the end of
+  `L`. The ops `L` keeps after the expression's first op write no memory when
+  the expression reads memory (a load or a variable in memory), so a load
+  reads the same bytes.
+- Entry edge: the expression with each `q` replaced by `e(q)` is the
+  definition `P` makes, operation by operation through copy chains (same
+  opcode, size, load space and constants, equal leaves after copies), so it
+  computes the same value; when the expression reads memory every op of the
+  entry definition sits in `P` and no op of `P` after the first of them writes
+  memory (a store, call, user op, `INDIRECT`, or a write to a memory-held
+  variable). Otherwise the definition is a constant `K` and the expression on
+  entry, with every `e(q)` a constant through plain arithmetic, loads bytes of
+  a read-only range of the image that hold `K` (the compiler folded the first
+  iteration's load of a `const` table).
+- Nothing between the entry definition and `H` reads `V` (only the phi reads
+  it), so deleting it changes no read.
+
+So `V` holds the same value at the top of `H` on both edges as the phi gave
+it, and every other statement runs in the same order on every path. A load runs
+on the paths it ran on before, at the same address, except a constant-folded
+first load, which reads read-only image bytes. A latch that calls is left
+alone: its `INDIRECT`s would have to be rethreaded through the header.
 
 ### returndup — the whole-block duplicator (angr `ReturnDuplicatorHigh`)
 

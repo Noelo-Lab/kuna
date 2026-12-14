@@ -30,6 +30,8 @@ pub(super) fn write(
         error,
         notes: declared.notes(),
         fid_databases: fid_databases.as_ref().map(JsonView),
+        boundaries: declared.boundaries().map(JsonView),
+        warnings: declared.boundary_warnings(),
         functions: Entries {
             entries,
             display_address,
@@ -57,6 +59,10 @@ struct Document<'a> {
     notes: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     fid_databases: Option<JsonView<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    boundaries: Option<JsonView<'a>>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    warnings: &'a [String],
     functions: Entries<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     limits: Option<JsonView<'a>>,
