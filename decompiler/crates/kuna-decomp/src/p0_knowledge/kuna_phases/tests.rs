@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_277() {
-    assert_eq!(kuna_num_settables(), 277);
-    assert_eq!(SETTABLE_TABLE.len(), 277);
+fn settable_count_is_278() {
+    assert_eq!(kuna_num_settables(), 278);
+    assert_eq!(SETTABLE_TABLE.len(), 278);
 }
 
 #[test]
-fn tier_counts_are_54_core_156_transform_67_analysis() {
+fn tier_counts_are_55_core_156_transform_67_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_54_core_156_transform_67_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (54, 156, 67));
+    assert_eq!((core, transform, analysis), (55, 156, 67));
 }
 
 #[test]
@@ -698,6 +698,9 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `globalref` is a PrintC option too:
                             // `PrintC::options.global_ref`.
                             | "globalref"
+                            // (kuna) `compactc` is a PrintC option too:
+                            // `PrintC::options.compact_c`.
+                            | "compactc"
                             | "mixedtailret"
                             | "calloverlap"
                             | "indexaliasguard"
@@ -1252,7 +1255,7 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `headsink`; its P8 row sits after `testsink`.
     // +1 for `volatileshape`; its P8 row sits after `testsink`.
     // +1 for `forstep`; its P8 row sits before `testsink`.
-    assert_eq!(json.matches("},\n").count(), 276);
+    assert_eq!(json.matches("},\n").count(), 277);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

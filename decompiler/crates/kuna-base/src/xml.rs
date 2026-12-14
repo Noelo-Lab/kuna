@@ -2508,7 +2508,8 @@ mod tests {
         // and kuna-thumb-versioned-names / a re-homed Thumb function keeps the loader's version-stripped name
         // and kuna-outline-report / each inlined copy of a helper names its out-of-line twin (outline report)
         // and kuna-forstep / a top-tested loop's step prints as the for update (option forstep)
-        assert_eq!(count, 1140, "corpus file count drifted");
+        // and kuna-compactc / option compactc leaves out storage comments and structuring notes and shortens union puns
+        assert_eq!(count, 1141, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
