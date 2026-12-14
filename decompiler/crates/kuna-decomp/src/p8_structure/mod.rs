@@ -31,6 +31,7 @@ pub mod kuna_loopcontinue;
 pub mod kuna_loopcond;
 mod kuna_loopmasks;
 pub mod kuna_looptest;
+pub mod kuna_forstep;
 pub mod kuna_o0gotos;
 pub mod kuna_o0jumps;
 pub mod kuna_o0returns;

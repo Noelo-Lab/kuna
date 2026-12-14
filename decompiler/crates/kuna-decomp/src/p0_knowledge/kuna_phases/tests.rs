@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_276() {
-    assert_eq!(kuna_num_settables(), 276);
-    assert_eq!(SETTABLE_TABLE.len(), 276);
+fn settable_count_is_277() {
+    assert_eq!(kuna_num_settables(), 277);
+    assert_eq!(SETTABLE_TABLE.len(), 277);
 }
 
 #[test]
-fn tier_counts_are_54_core_155_transform_67_analysis() {
+fn tier_counts_are_54_core_156_transform_67_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_54_core_155_transform_67_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (54, 155, 67));
+    assert_eq!((core, transform, analysis), (54, 156, 67));
 }
 
 #[test]
@@ -651,6 +651,10 @@ fn option_values_live_value_present_for_78() {
                             // (`binary|carried|proven|assume`) over an enum field; its
                             // live value is `Architecture::loop_test`.
                             | "looptest"
+                            // (kuna) `forstep` takes a MODE (`off|mid|on`)
+                            // over an enum field; its live value is
+                            // `Architecture::for_step`.
+                            | "forstep"
                             // (kuna) `declorder` takes a MODE (`natural|name`)
                             // over an enum field, for the same reason.  Its live
                             // value is `Architecture::decl_order`.
@@ -1247,7 +1251,8 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `errtail`; its P8 row sits after `guardfold`.
     // +1 for `headsink`; its P8 row sits after `testsink`.
     // +1 for `volatileshape`; its P8 row sits after `testsink`.
-    assert_eq!(json.matches("},\n").count(), 275);
+    // +1 for `forstep`; its P8 row sits before `testsink`.
+    assert_eq!(json.matches("},\n").count(), 276);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }
