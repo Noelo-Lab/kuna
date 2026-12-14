@@ -193,6 +193,9 @@ pub struct Funcdata {
     /// (kuna) The argument registers the first heritage saw spilled to their
     /// Windows x64 home slots (`p4_calls/kuna_homespill.rs`).
     pub(crate) kuna_home_spills: Vec<(Address, int4)>,
+    /// (kuna) The undeclared argument registers the first heritage saw written
+    /// for each locked call (`p4_calls/kuna_lockedcallargs.rs`).
+    pub(crate) kuna_locked_call_writes: Vec<crate::kuna_lockedcallargs::UndeclaredWrites>,
     /// (kuna) The instructions whose `INT_AND` realigns the frame, recorded at
     /// the first heritage pass (`p3_dataflow/kuna_framealign.rs`).
     pub(crate) kuna_frame_realigns: Vec<Address>,
@@ -977,6 +980,7 @@ impl Funcdata {
             kuna_flag_tests: Box::default(),
             kuna_vararg_save: false,
             kuna_home_spills: Vec::new(),
+            kuna_locked_call_writes: Vec::new(),
             kuna_frame_realigns: Vec::new(),
             kuna_frame_bases_subtracted: false,
             kuna_call_entered: std::cell::Cell::new(None),
@@ -1349,6 +1353,12 @@ impl Funcdata {
     /// (kuna) The flow overrides this function's flow follow refused.
     pub fn kuna_rejected_flow_overrides(&self) -> &[(Address, kuna_base::types::uint4, String)] {
         &self.kuna_rejected_flow
+    }
+
+    /// (kuna) The undeclared argument registers written for each locked call
+    /// (`p4_calls/kuna_lockedcallargs.rs`).
+    pub fn kuna_locked_call_writes(&self) -> &[crate::kuna_lockedcallargs::UndeclaredWrites] {
+        &self.kuna_locked_call_writes
     }
 
     /// (kuna) Record a stated indirect-call destination the flow did not apply.
@@ -5177,6 +5187,7 @@ impl Funcdata {
         *self.kuna_flag_tests = Default::default();
         self.kuna_vararg_save = false;
         self.kuna_home_spills.clear();
+        self.kuna_locked_call_writes.clear();
         self.kuna_frame_realigns.clear();
         self.kuna_frame_bases_subtracted = false;
         self.kuna_frame_inherited = false;

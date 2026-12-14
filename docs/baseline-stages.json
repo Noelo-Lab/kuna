@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7269,
-    7269
+    7274,
+    7274
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2154,6 +2154,11 @@
     "data:KUNA-POSTINC #3: a step through a copy the loop compares is left",
     "data:KUNA-POSTINC #4: postinc off keeps each step as its own statement",
     "data:KUNA-POSTINC #5: postinc off prints no post-increment",
+    "data:KUNA-PROTOTYPE-CALLS-WIN64 #1: the two-parameter callee still reads the R8 and R9 it was not given",
+    "data:KUNA-PROTOTYPE-CALLS-WIN64 #2: caller's call takes exactly the two declared arguments",
+    "data:KUNA-PROTOTYPE-CALLS-WIN64 #3: undeclared, forwarder takes no parameters and passes callee one",
+    "data:KUNA-PROTOTYPE-CALLS-WIN64 #4: declared with four, forwarder takes the three registers it hands on",
+    "data:KUNA-PROTOTYPE-CALLS-WIN64 #5: and passes them to callee",
     "data:KUNA-QUALITY #1: full pipeline reports the single if-goto edge (before and after the sub-query)",
     "data:KUNA-QUALITY #2: unstructured total is the goto-count quality signal",
     "data:KUNA-REGIONS #1: region tree finds the single-block self-loop as a cyclic region at 0x3e0",

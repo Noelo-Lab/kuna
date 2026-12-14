@@ -1111,10 +1111,16 @@ pub(crate) fn pool_config<'a>(
 ///
 /// The human surface has no `assertions[]` to read, and a directive that was
 /// silently dropped is the failure mode this plane exists to end -- so a
-/// rejection is always spoken, on both surfaces.
+/// rejection is always spoken, on both surfaces. So is each warning an outcome
+/// carries, which never counts as a rejection.
 pub(crate) fn report_rejected_assertions(
     outcomes: &[kuna_console::assertions::Outcome],
 ) -> bool {
+    for outcome in outcomes {
+        for warning in &outcome.warnings {
+            eprintln!("warning: --assert {:?}: {warning}", outcome.directive);
+        }
+    }
     let mut any = false;
     for outcome in outcomes.iter().filter(|o| o.status == "rejected") {
         let reason = outcome.detail.as_deref().unwrap_or("no reason given");
@@ -2759,6 +2765,10 @@ fn assertions_json(outcomes: &[kuna_console::assertions::Outcome]) -> Json {
                         o.detail.clone().map(Json::Str).unwrap_or(Json::Null),
                     ),
                     ("fatal".into(), Json::Bool(o.fatal)),
+                    (
+                        "warnings".into(),
+                        Json::Array(o.warnings.iter().cloned().map(Json::Str).collect()),
+                    ),
                 ])
             })
             .collect(),

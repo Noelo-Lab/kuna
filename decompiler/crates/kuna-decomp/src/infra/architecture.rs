@@ -1662,6 +1662,9 @@ pub struct Architecture {
     /// (kuna `narrowargs callers`) The whole-binary run's record of what each
     /// call passes in its argument registers, and the parameters it narrows.
     pub kuna_callerargs: crate::kuna_callerargs::Ledger,
+    /// (kuna) Record how callers fill the argument registers of locked calls,
+    /// for the console's prototype check (`p4_calls/kuna_lockedcallargs.rs`).
+    pub kuna_locked_call_audit: bool,
     /// (kuna `callrettype`) The recovered return value each callee stated for
     /// the callers decompiled after it.  Copied per function by
     /// [`crate::kuna_callrettype::seed`].
@@ -2971,6 +2974,7 @@ impl Architecture {
             kuna_calleevote: crate::kuna_calleevote::Ledger::default(),
             kuna_structflow: crate::kuna_structflow::Ledger::default(),
             kuna_callerargs: crate::kuna_callerargs::Ledger::default(),
+            kuna_locked_call_audit: false,
             kuna_callret_types: std::collections::HashMap::new(),
             kuna_narrowret: std::collections::HashMap::new(),
             kuna_callret_refused: std::collections::HashSet::new(),
@@ -4180,6 +4184,7 @@ impl Architecture {
             self.archid.starts_with("AARCH64:") && !self.archid.ends_with(":windows") && !self.image_apple;
         ctx.win64_home_slots = self.archid.starts_with("x86:LE:64:")
             && crate::kuna_fastfailnoreturn::archid_is_windows(&self.archid);
+        ctx.kuna_locked_call_audit = self.kuna_locked_call_audit;
         ctx.linux_syscall = self.linux_syscall.fires(self.image_linux_elf); // (kuna) linuxsyscall
         ctx.msvc_str_append = self.msvc_str_append; // msvcstrappend
         ctx.octeon_effects = self.octeon_effects; // octeoneffects
