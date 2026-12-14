@@ -190,7 +190,7 @@ fn materialized(listing: &Listing, runs: &[Run], ptr: u64) -> BTreeMap<u64, BTre
         by_start
             .range(..=x)
             .next_back()
-            .is_some_and(|(&s, &e)| x < e && (x - s) % ptr == 0)
+            .is_some_and(|(&s, &e)| x < e && (x - s).is_multiple_of(ptr))
     };
     let mut out: BTreeMap<u64, BTreeSet<u64>> = BTreeMap::new();
     for (&addr, insn) in listing.instructions() {
@@ -214,10 +214,11 @@ fn materialized(listing: &Listing, runs: &[Run], ptr: u64) -> BTreeMap<u64, BTre
 /// installs a table at offset 0 also installs what it stores at a positive
 /// offset (the secondary vftables of a class with several bases).
 fn installed(walker: &Walker, refs: &BTreeMap<u64, BTreeSet<u64>>, tables: &[Table]) -> BTreeSet<u64> {
+    // The walker's own map type; only looked up, never iterated.
     let owner_of: HashMap<u64, (usize, bool)> =
         refs.keys().enumerate().map(|(i, &a)| (a, (i, true))).collect();
-    let by_base: HashMap<u64, &Table> = tables.iter().map(|t| (t.base, t)).collect();
-    let mut derefs: HashMap<u64, bool> = HashMap::new();
+    let by_base: BTreeMap<u64, &Table> = tables.iter().map(|t| (t.base, t)).collect();
+    let mut derefs: BTreeMap<u64, bool> = BTreeMap::new();
     let mut method = |f: u64| {
         *derefs
             .entry(f)
