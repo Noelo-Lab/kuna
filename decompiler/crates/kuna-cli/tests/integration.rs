@@ -1127,3 +1127,6 @@ mod calleereadarg_forwarded;
 
 #[path = "varargsave_stdarg.rs"]
 mod varargsave_stdarg;
+
+#[path = "compactc_cli.rs"]
+mod compactc_cli;

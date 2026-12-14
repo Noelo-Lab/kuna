@@ -2608,6 +2608,15 @@ default size, and a whole-binary run of `cmp` or `ln` takes 3-6% less time. For 
 two-instruction function exported under 600 names of 177 bytes each, those three
 leave 114,080 bytes, and adding `aliases` takes it to 836 (its C is 217).
 
+`--omit` trims the document around `code`; `--option compactc comments` trims
+`code` itself for a reader that pays per token. It leaves out each local's
+storage comment (`int v2; // eax | r12d`) and the notes structuring leaves
+(`// branch-flip`, `// early-return x2`), keeping the engine's warnings
+(`// no-return`, `// jump-as-call`); `compactc on` also prints a float's bits as
+`KUNA_BITCAST(float, unsigned int, x)`, which a `decompile-project` header
+defines. Over 7,495 decbench O2 functions the C shrinks by 9.7% (`comments`)
+and 10.0% (`on`) in cl100k tokens (`kuna catalog --option compactc`).
+
 `types` is the layout side of the same record: one object per composite, enum or
 typedef the function's C names, carrying its name, its definition text (the same
 line(s) the `decompile-project` header gives it) and its size. It is present

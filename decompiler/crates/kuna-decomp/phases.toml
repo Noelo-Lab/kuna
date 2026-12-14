@@ -1654,6 +1654,25 @@ tier = "core"
 symptoms = "full-line WARNING banner comments clutter the output|warning text wanted inline at the end of the statement it describes|terse warning slugs unwanted; full upstream warning text needed|warning style needs to match upstream ghidra for diffing"
 
 [[settable]]
+option = "compactc"
+values = "off|comments|on"
+default = "off"
+destructive = false
+phase = "P9"
+subphase = "compact-c"
+strength = "HARD"
+rewind = "P9"
+issue = "GH-2123"
+summary = "Print C without the notes that say how the code was printed rather than what it does, for a consumer that pays per token. COMMENTS leaves out the storage comment of every local declaration (`int v2; // eax | r12d`, `// tmp`, `// rbx | stack - 0x20`) and the note a P8 structuring rewrite leaves on the line it reshaped: `branch-flip`, `return-dupe`, `crossjump-dupe`, `exit-joined`, `early-return`, `switch-return`, `ite-dedupe`, `ternary` and `else-flattened`, as an end-of-line slug or, under `warnstyle banner`, a banner line. The engine's warnings stay (`no-return`, `jump-as-call`, `tail-call`, `int3-pad`, `outlined`, a full `warn:` text): they say something about the program. A note left out is not listed in the JSON `warnings` either, which names the warnings the code carries. ON does the same and prints a bit reinterpretation as `KUNA_BITCAST(F, T, x)` instead of the C99 union compound literal `((union { F from; T to; }){ .from = x }).to`: the value whose bytes are those of `x` converted to `F`, read as a `T`. A `decompile-project` header defines the macro as that literal, so the export compiles exactly as before; a single-function render prints the name with no definition. A type whose spelling holds a comma keeps the literal. Nothing else moves: every declaration and statement is the one OFF prints, and under the default `warnstyle inline` the line count is the same. Over the 7,495 functions of ten decbench O2 binaries (x86-64 gzip, bzip2, grep, ls, xmlwf and mirai, the i386 PE minipig.exe, and the Cortex-M FreeRTOS RTOSDemo, crazyflie cf2 and betaflight F405 images) COMMENTS takes the C from 2,184,310 to 1,971,791 cl100k tokens (-9.7%) and ON to 1,966,464 (-10.0%); in C-lexer tokens, 1,671,158 to 1,514,581 and 1,503,908. Comments were 9.9% of the lexer tokens, and the engine warnings left are 0.6%. The two flight controllers print 820 of the 821 union reinterpretations, and each `KUNA_BITCAST` saves 13 lexer tokens (6-7 cl100k) over its literal. OFF output is byte-identical to the build without the option on all ten, and `decompile-project` exports of gzip, bzip2, xmlwf and mirai under ON fail `gcc -fsyntax-only` with exactly the errors of OFF."
+use_when = "Off by default: the storage comments and structuring notes are there for a reader mapping the C back to the machine code. Turn COMMENTS on when the C goes to an LLM or another consumer that pays for tokens and reads only the program; every line stays self-contained C. Use ON to also shorten each union reinterpretation (most common in float code and Cortex-M firmware) when the code is read as text or compiled from a `decompile-project` export, whose header defines `KUNA_BITCAST`."
+example = "option compactc on"
+source_decompiler = "kuna"
+inspiration = "GH-2123: an agent pipeline measured kuna's raw C tokens 10-25% above Ghidra 12.2's on MSVC DLLs although its comment-stripped tokens were lower, with comments 32% of the tokens of one DLL and one float test spending 18 tokens on a union where Ghidra printed a 3-token cast"
+change_kind = "presentation-default"
+tier = "core"
+symptoms = "per-local storage comments like // eax | stack - 0x20 waste tokens|// branch-flip, // return-dupe or // early-return x2 notes are noise for an LLM reading the code|a float read as an integer prints as ((union { float from; unsigned int to; }){ .from = x }).to|the C output is too long for an agent's context window"
+
+[[settable]]
 option = "devectorize"
 values = "on|off"
 default = "off"

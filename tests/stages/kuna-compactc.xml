@@ -1,0 +1,112 @@
+<decompilertest>
+<!-- P9 emission, option compactc (default off). gcc 11 -O2 -fno-inline,
+     x86-64; functions of decompiler/crates/kuna-analysis/tests/fixtures/compactc.c:
+
+       unsigned int fbits(float f)   { union { float f; unsigned int u; } x; x.f = f; return (x.u >> 23) & 0xff; }
+       float mkf(unsigned int u)     { ... x.u = (u & 0x7fffff) | 0x3f800000u; return x.f * 2.0f; }
+       int pick(int *p, int n)       { if (p == 0) { r = g(n) * 3; sink(r); } else { r = *p + n; sink(r + 1); } return r; }
+       int classify(int c)           { if (c == 1) return 10; if (c == 7) return 3; ... } (no declared prototype)
+       void rd(const char *name)     { ... if (e == 0) p1(name); else { *ep = e; p2(name); } done(); }
+       void callp(void (**f)(void))  { (*f)(); }
+
+     By default each local declaration carries its storage comment, rd's
+     flipped guard carries the slug branch-flip, classify's prototype carries
+     early-return x2, rd's tail jump tail-call and callp's indirect jump
+     jump-as-call, and fbits and mkf read float bits through a union compound
+     literal. Under compactc comments the storage comments and the two
+     structuring notes are gone, the two engine warnings stay, and the unions
+     stay. Under compactc on the unions print as KUNA_BITCAST(F, T, x), and
+     with warnstyle banner as well the tail-call banner prints and the two
+     structuring banners do not. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1270" readonly="true">f30f1efa8b05ca2d00008d500183e00f8915be2d0000488d15d32d0000893c82c366662e0f1f8400000000000f1f4000f30f1efabf63000000ebc50f1f440000f30f1efa8d44bff9c30f1f8000000000f30f1efa488d05752d0000c30f1f4000f30f1efa0fbe3feb970f1f8000000000f30f1efa0fbe3ff7dfeb850f1f440000f30f1efa660f7ec0c1e8170fb6c0c390f30f1efa81e7ffff7f0081cf0000803f660f6ec7f30f58c0c30f1f8000000000f30f1efa41544189f44885ff741a440327418d7c2401e835ffffff4489e0415cc30f1f800000000089f7e861ffffff448d24404489e7e815ffffff4489e0415cc366662e0f1f8400000000000f1f4000f30f1efa83ff01743755b80300000089fd534883ec0883ff077416e820ffffff89c385c0782089c7e8d3feffff8d441d004883c4085b5dc30f1f840000000000b80a000000c3b8ffffffffebe40f1f00f30f1efa554889fde8f3feffff4889ef8b0085c07512e8f5feffff5de9bffeffff0f1f8000000000e8f3feffff5de9adfeffff66662e0f1f8400000000006690f30f1efaff270000</bytechunk>
+<symbol space="ram" offset="0x1270" name="sink"/>
+<symbol space="ram" offset="0x12a0" name="done"/>
+<symbol space="ram" offset="0x12b0" name="g"/>
+<symbol space="ram" offset="0x12c0" name="errp"/>
+<symbol space="ram" offset="0x12d0" name="p1"/>
+<symbol space="ram" offset="0x12e0" name="p2"/>
+<symbol space="ram" offset="0x12f0" name="fbits"/>
+<symbol space="ram" offset="0x1300" name="mkf"/>
+<symbol space="ram" offset="0x1320" name="pick"/>
+<symbol space="ram" offset="0x1370" name="classify"/>
+<symbol space="ram" offset="0x13c0" name="rd"/>
+<symbol space="ram" offset="0x1400" name="callp"/>
+</binaryimage>
+<script>
+<com>parse line extern void sink(int v);</com>
+<com>parse line extern int g(int v);</com>
+<com>parse line extern int *errp(void);</com>
+<com>parse line extern void p1(char *s);</com>
+<com>parse line extern void p2(char *s);</com>
+<com>parse line extern void done(void);</com>
+<com>parse line extern unsigned int fbits(float f);</com>
+<com>parse line extern float mkf(unsigned int u);</com>
+<com>parse line extern int pick(int *p, int n);</com>
+<com>parse line extern void rd(char *name);</com>
+<com>lo fu pick</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu classify</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu rd</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu callp</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu fbits</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu mkf</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option compactc comments</com>
+<com>lo fu pick</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu classify</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu rd</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu callp</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu fbits</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu mkf</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option compactc on</com>
+<com>lo fu fbits</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu mkf</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option warnstyle banner</com>
+<com>lo fu classify</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu rd</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="KUNA-COMPACTC #1: default keeps the storage comments" min="1" max="1">int4 v; // eax \| r12d</stringmatch>
+<stringmatch name="KUNA-COMPACTC #2: storage comments print only in the default pass" min="4" max="4">; // [a-z0-9_]+( \| [a-z0-9_]+)*$</stringmatch>
+<stringmatch name="KUNA-COMPACTC #3: default keeps the header structuring note" min="1" max="1">classify\(int4 a0\) // early-return x2</stringmatch>
+<stringmatch name="KUNA-COMPACTC #4: default keeps the inline structuring note" min="1" max="1">\) // branch-flip</stringmatch>
+<stringmatch name="KUNA-COMPACTC #5: compactc prints classify's prototype bare (comments, and on with banner)" min="2" max="2">classify\(int4 a0\)$</stringmatch>
+<stringmatch name="KUNA-COMPACTC #6: engine warnings print in both passes" min="2" max="2">done\(\); // tail-call</stringmatch>
+<stringmatch name="KUNA-COMPACTC #11: warnstyle banner prints the engine warning under compactc" min="1" max="1">/\* WARNING: tailcalljump: </stringmatch>
+<stringmatch name="KUNA-COMPACTC #12: warnstyle banner prints no structuring note under compactc" min="0" max="0">WARNING: (branchflip|earlyreturn):</stringmatch>
+<stringmatch name="KUNA-COMPACTC #7: engine warnings print in both passes" min="2" max="2">\(\); // jump-as-call</stringmatch>
+<stringmatch name="KUNA-COMPACTC #8: the union literal prints under off and comments" min="4" max="4">\(\(union \{ [a-z ]+ from; [a-z ]+ to; \}\)\{ \.from = </stringmatch>
+<stringmatch name="KUNA-COMPACTC #9: compactc on prints the float read as KUNA_BITCAST" min="1" max="1">return KUNA_BITCAST\(float, unsigned int, f\) >> 0x17 &amp; 0xff;</stringmatch>
+<stringmatch name="KUNA-COMPACTC #10: compactc on prints the float written as KUNA_BITCAST" min="1" max="1">v1 = KUNA_BITCAST\(unsigned int, float, u &amp; 0x7fffff \| 0x3f800000\);</stringmatch>
+</decompilertest>
