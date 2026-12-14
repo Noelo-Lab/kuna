@@ -4865,6 +4865,13 @@ enables the INDIRECT-propagating variant, `decompiler/crates/kuna-decomp/src/inf
 (ActionUnjustifiedParams)`, the fullloop-tail repair that re-justifies an
 input recovered off-center in its containing entry.
 
+`coreaction_render.rs (directwrite_apply)` computes the initial marks in
+arena order. The seed tests read storage, prototypes and definitions, so
+no seed depends on another mark. After resetting the flags, one stack
+holds the readers of the propagating seeds and of each newly marked
+assignment. A locally marked INDIRECT stays out of the stack when
+INDIRECT propagation is disabled. A cycle ends on an already marked output.
+
 ## 4.3 Call-site ops
 
 ### How a CALL op carries its spec
