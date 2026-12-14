@@ -12183,9 +12183,15 @@ one), and the run holds as many branches to the head as the walk filed. Every
 path into the head then leaves the run's first branch with the values the slice
 wants, so the slice goes on from it. That is MSVC's `if (a && b && c) { ...;
 continue; }` above a switch, each failed test a jump to the dispatch block and
-the guarded arm ending in `jmp`. Branches from two runs, a run another branch
-enters, or a run that loads another base between its branches stop the slice as
-before. The branches are the ones decoded when the walk reaches the jump, and
+the guarded arm ending in `jmp`. The last branch of the run may be a table
+jump that has the head among its cases. MSVC sends the in-range selector values
+that have no case of their own to the `default` body. The range check's `ja` and
+the table jump right below it then both enter that body, and an `&&` chain in it
+ahead of a second switch is crossed back through it to the base above the loop.
+A table jump does not fall through, so it can only end the run, and the walk
+filed it as entering the head when it read the table. Branches from two runs, a
+run another branch enters, a case body that jumps into the head, or a run that
+loads another base between its branches stop the slice as before. The branches are the ones decoded when the walk reaches the jump, and
 the breadth-first walk may not have decoded the end of the run yet, so the
 straight code the last decoded branch falls into is decoded here up to where it
 stops falling through: once it writes such a register, calls where the calling
