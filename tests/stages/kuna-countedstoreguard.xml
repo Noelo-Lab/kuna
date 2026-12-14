@@ -1,0 +1,53 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A loop that sets bits through an indexed byte store into a zeroed
+    stack array, then copies the array out with 16-byte moves (GH-2192).
+    The store's index is the loop counter shifted right, which its known
+    bits do not bound, so the stack layout split the array into separate
+    locals, the store guard was withdrawn, and the copy read the zero
+    initializer: the output was a run of '= 0' stores.  The counter's own
+    loop bound (i != 128) bounds the index, so the array is one local and
+    the copy reads it.
+
+    clang 14 -O2, -nostdlib -static -Ttext=0x401000, -fno-stack-protector
+    -fcf-protection=none:
+
+        void permute16(unsigned char *out, const unsigned char *in,
+                       const unsigned short *p) {
+            unsigned char nx[16] = {0};
+            for (int i = 0; i < 128; i++) {
+                unsigned b = p[i];
+                if ((in[b >> 3] >> (b & 7)) & 1) nx[i >> 3] |= 1 << (i & 7);
+                else nx[i >> 3] &= ~(1 << (i & 7));
+            }
+            __builtin_memcpy(out, nx, 16);
+        }
+        void rounds(unsigned char *out, const unsigned char *in,
+                    const unsigned short *p, int n) {
+            unsigned char st[46];
+            __builtin_memcpy(st, in, 46);
+            for (int r = 0; r < n; r++) {
+                unsigned char nx[46] = {0};
+                for (int i = 0; i < 368; i++) { ... the same on st, nx ... }
+                __builtin_memcpy(st, nx, 46);
+            }
+            __builtin_memcpy(out, st, 46);
+        }
+-->
+<bytechunk space="ram" offset="0x401000">530f57c00f294424f04531c00f1f4000420fb704424889c148c1e903440fb60c0e2407440fb6d04489c180e107b001d2e04589c341c1eb03b3fe4489c1d2c3420fb64c1cf020cb08c8450fa3d10fb6cb0fb6c00f43c14288441cf04983c0014981f88000000075a80f284424f00f11075bc3662e0f1f8400000000000f1f40004156530f10060f104e100f10561e0f115424b60f294c24a80f2944249885c90f8eac0000004189c84531c90f57c066900f114424e60f294424d80f294424c831f6662e0f1f8400000000000f1f4400000fb704724889c148c1e903440fb6540c982407440fb6d889f180e107b001d2e04189f641c1ee03b3fe89f1d2c3420fb64c34c820cb08c8450fa3da0fb6cb0fb6c00f43c142884434c84883c6014881fe7001000075aa0f104c24e60f114c24b60f284c24c80f285424d80f295424a80f294c24984183c1014539c10f855fffffff0f104424b60f11471e0f284424980f284c24a80f114f100f11075b415ec3</bytechunk>
+<symbol space="ram" offset="0x401000" name="permute16"/>
+<symbol space="ram" offset="0x401080" name="rounds"/>
+</binaryimage>
+<script>
+<com>parse line extern void permute16(unsigned char *out, unsigned char *in, unsigned short *p);</com>
+<com>parse line extern void rounds(unsigned char *out, unsigned char *in, unsigned short *p, int n);</com>
+<com>load function permute16</com><com>decompile</com><com>print C</com>
+<com>load function rounds</com><com>decompile</com><com>print C</com>
+</script>
+<stringmatch name="COUNTED STORE #1: permute16 copies the bits its loop set" min="1" max="1">\*\(unsigned long \*\)out = \*\(unsigned long \*\)v[0-9]+;</stringmatch>
+<stringmatch name="COUNTED STORE #2: permute16 stores no zero initializer into out" min="0" max="0">out[^=]* = 0;</stringmatch>
+<stringmatch name="COUNTED STORE #3: rounds carries the permuted array into the next round" min="1" max="1">^ +v[0-9]+ = \*\(unsigned long \*\)v[0-9]+;$</stringmatch>
+<stringmatch name="COUNTED STORE #4: rounds does not reset its state to zero after the bit loop" min="0" max="0">v[0-9]+ = 0;
+^\s*v[0-9]+ \+= 1;</stringmatch>
+</decompilertest>

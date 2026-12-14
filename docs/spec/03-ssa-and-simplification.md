@@ -1890,7 +1890,22 @@ its initializer replace a later read. Within any of these windows, the STORE
 writes no byte outside its pointer's own bound (`kuna_storereach.rs (store_window)`, cached per pass): the stack
 base plus constants plus indices bounded by their known-bits masks, by the
 divisor of an unsigned remainder, and by any constant they are multiplied or
-shifted by (`b[(i >> 4) % 12]` with `int b[12]` writes 48 bytes). A STORE with
+shifted by (`b[(i >> 4) % 12]` with `int b[12]` writes 48 bytes). A right shift
+or mask by a constant, the addition of a constant that cannot wrap, and the low
+piece of an index that fits it keep its bound, and a counted loop's counter is
+bounded by its own exit test (`kuna_counterbound.rs (counter_bound)`): a loop
+header `MULTIEQUAL` whose entry inputs are constants and whose every back edge
+adds one positive constant step, tested with `==`, `!=`, `<` or `<=` (unsigned,
+or signed when no value reaches the sign bit) against a constant by a branch
+that leaves the loop and dominates every back edge. A `!=` or `==` test bounds
+the counter only when it starts at or below the limit and the step divides the
+distance, so the counter meets the limit instead of wrapping past it; the test
+of the stepped value the back edges carry stops the counter one step earlier.
+Without that bound, `for (i = 0; i != 128; i++) nx[i >> 3] |= ...` into a
+zeroed `char nx[16]` (clang's 32-bit `i >> 3`, whose known bits reach
+`0x1fffffff`) had no reach, the layout split `nx` at the 8-byte halves of its
+SSE zero store, chapter 06 withdrew the guard as spoiled, and the copy of `nx`
+after the loop printed as two stores of 0 (GH-2192). A STORE with
 neither a locked window nor such a bound writes at most four elements of its
 width. This count matches the fallback extent used for open stack-array hints
 (upstream `MapState::gatherOpen` and `MapState::addGuard`), but the provisional
