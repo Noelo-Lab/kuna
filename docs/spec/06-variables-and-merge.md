@@ -180,6 +180,14 @@ an intervening write at the same address, and the dominance range
 `funcdata.rs (Funcdata::build_copy_pair_range)` used by the redundant-COPY test
 in the phalanx tail below.
 
+For repeated single-read tests in a block with at least 16 definitions,
+`merge.rs (DefinitionWindow)` records the greatest definition point in
+each prefix and the least in each suffix. A contiguous cover can skip
+prefixes ending before its start and suffixes beginning after its end.
+The remaining candidates keep their location order and the usual boundary
+checks. Wrapped covers use the full scan. Inserting a trim copy invalidates
+the bounds because operation order numbers can change.
+
 The reads a Cover walks are not only the Varnode's own: `cover.rs
 (Cover::rebuild)` follows every read whose output is *implied* and keeps walking
 that value's reads, transitively. An inlined expression is printed where its

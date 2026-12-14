@@ -122,6 +122,65 @@ impl BlockVarnode {
     }
 }
 
+/// Bounds on definition points in the last block probed by a tied range.
+/// Location order need not agree with definition order. Prefix maxima and
+/// suffix minima let us discard the two ends without permuting any rows.
+#[derive(Default)]
+struct DefinitionWindow {
+    first: Option<usize>,
+    bounds: Vec<(uintm, uintm)>,
+}
+
+impl DefinitionWindow {
+    fn candidates(
+        &mut self,
+        rows: &[BlockVarnode],
+        first: usize,
+        cover: &crate::cover::CoverBlock,
+        mut point: impl FnMut(VarnodeId) -> Option<(int4, crate::cover::CoverPoint)>,
+    ) -> std::ops::Range<usize> {
+        let all = first..rows.len();
+        let block = rows[first].index;
+        if rows.get(first + 15).is_none_or(|row| row.index != block) {
+            return all;
+        }
+        let (Some(start), Some(stop)) = (cover.get_start(), cover.get_stop()) else {
+            return all;
+        };
+        let (lo, hi) = (start.get_uindex(), stop.get_uindex());
+        if lo > hi {
+            return all;
+        }
+        if self.first != Some(first) {
+            self.first = Some(first);
+            self.bounds.clear();
+            return all; // Build only if another read probes this block.
+        }
+        if self.bounds.is_empty() {
+            let mut max = 0;
+            for row in rows[first..].iter().take_while(|row| row.index == block) {
+                let (b, p) = point(row.vn).unwrap_or((0, crate::cover::CoverPoint::Input));
+                // Keep an unresolved or cross-block definition in the scan.
+                let (lower, upper) = if b == block {
+                    (p.get_uindex(), p.get_uindex())
+                } else {
+                    (0, uintm::MAX)
+                };
+                max = max.max(upper);
+                self.bounds.push((max, lower));
+            }
+            let mut min = uintm::MAX;
+            for (_, lower) in self.bounds.iter_mut().rev() {
+                min = min.min(*lower);
+                *lower = min;
+            }
+        }
+        let begin = self.bounds.partition_point(|&(max, _)| max < lo);
+        let end = self.bounds.partition_point(|&(_, min)| min <= hi);
+        first + begin..first + end
+    }
+}
+
 // =============================================================================
 // MergeContext — the Funcdata/Varnode/Symbol surface the Merge passes drive
 // =============================================================================
@@ -2074,9 +2133,10 @@ impl Merge {
                 std::cmp::Ordering::Equal
             }
         });
+        let mut window = DefinitionWindow::default();
         for &vn in &isectlist {
             self.budget()?;
-            self.eliminate_intersect(ctx, vn, &blocksort)?;
+            self.eliminate_intersect(ctx, vn, &blocksort, &mut window)?;
         }
         Ok(())
     }
@@ -2088,25 +2148,26 @@ impl Merge {
         ctx: &mut dyn MergeContext,
         vn: VarnodeId,
         blocksort: &[BlockVarnode],
+        window: &mut DefinitionWindow,
     ) -> KunaResult<()> {
         let mut markedop: Vec<OpId> = Vec::new();
         let descend = ctx.vn_descend(vn);
         for op in descend {
             let mut insertop = false;
             let single = ctx.single_read_cover(vn, op);
-            // iterate single.begin()..end() — the CoverBlocks (block numbers).
-            let blocks: Vec<int4> = single.iter().map(|(blk, _)| blk).collect();
-            'blocks: for blocknum in blocks {
-                let mut slot = BlockVarnode::find_front(blocknum, blocksort);
-                if slot == -1 {
+            'blocks: for (blocknum, cover) in single.iter() {
+                let first = BlockVarnode::find_front(blocknum, blocksort);
+                if first == -1 {
                     continue;
                 }
-                while (slot as usize) < blocksort.len() {
-                    if blocksort[slot as usize].get_index() != blocknum {
+                let candidates = window.candidates(blocksort, first as usize, cover, |id| {
+                    ctx.varnode_def_point(id).0
+                });
+                for slot in candidates {
+                    if blocksort[slot].get_index() != blocknum {
                         break;
                     }
-                    let vn2 = blocksort[slot as usize].get_varnode();
-                    slot += 1;
+                    let vn2 = blocksort[slot].get_varnode();
                     if vn2 == vn {
                         continue;
                     }
@@ -2184,6 +2245,10 @@ impl Merge {
             if insertop {
                 markedop.push(op);
             }
+        }
+        if !markedop.is_empty() {
+            // Inserting a COPY may renumber operations in the block.
+            window.first = None;
         }
         self.snip_reads(ctx, vn, &markedop)
     }
@@ -3222,6 +3287,36 @@ mod tests {
     }
 
     // --- BlockVarnode::findFront (merge.cc:43-61) --------------------------
+
+    #[test]
+    fn definition_windows_preserve_unordered_hits_and_refresh_after_edits() {
+        let rows: Vec<_> = (0..48).map(|i| BlockVarnode {
+            index: if i < 4 { 0 } else if i < 44 { 1 } else { 2 },
+            vn: vid(i + 1),
+        }).collect();
+        let point = |uindex| CoverPoint::Op { uindex, multiequal: false };
+        let mut window = DefinitionWindow::default();
+        for step in [1, 7, 23, 0] {
+            window.first = None;
+            let def = |id: VarnodeId| {
+                let n = id.data().as_ffi() as uintm;
+                Some((1, point(n.wrapping_mul(step) % 29)))
+            };
+            for lo in 0..30 {
+                for hi in 0..30 {
+                    let mut block = CoverBlock::new();
+                    block.set_begin(Some(point(lo)));
+                    block.set_end(Some(point(hi)));
+                    let hits = |range: std::ops::Range<usize>| {
+                        range.filter(|&i| rows[i].index == 1
+                            && block.contain(Some(def(rows[i].vn).unwrap().1)))
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(hits(window.candidates(&rows, 4, &block, def)), hits(4..44));
+                }
+            }
+        }
+    }
 
     #[test]
     fn block_varnode_find_front_binary_search() {
