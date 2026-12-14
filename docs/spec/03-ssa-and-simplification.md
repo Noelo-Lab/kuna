@@ -3466,6 +3466,14 @@ rules enforce the same limits. Valid shifts through bit 63 and byte seven
 remain eligible; an oversized amount never wraps into a smaller shift in a
 release build.
 
+For a low-bit flag (mask 1) outside sign-extension mode,
+`kuna_lowbit.rs (requires_input)` looks ahead on one mandatory backward
+path as the ordinary trace runs. Reaching a function input proves the
+trace must fail the sub-byte input check. A constant, a byte-sized
+boolean result or an unrecognized edge ends the lookahead. Each worklist
+step permits at most 32 edges, bounding the extra work on cycles and
+traces that fail early. The cursor lives only for this trace.
+
 **When it refuses** (`subflow.rs (SubvariableFlow::set_replacement)`), roughly
 in decision order (the constant-sext check actually sits in the constant arm
 first; the sext size-mismatched-input refusal is bypassed in aggressive mode;
