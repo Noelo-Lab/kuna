@@ -1002,7 +1002,15 @@ switch-loop schema is not shattered by its own fallback). The default
 ordering (`region_structurer.rs
 (RegionStructurer::order_virtualizable_edges)`) applies SAILR's H1 — fewest
 siblings into the destination — then H3 — prefer an edge to a simple return
-block — then a deterministic address-keyed base order. **(angr) `option
+block — then a deterministic address-keyed base order. Ties keep component
+and out-edge order. With no live switches, loop heads or pending loop folds,
+the flat ordering can queue a leading run of false edges of two-way branches.
+Each mark keeps the degrees and addresses unchanged and can only disqualify
+sequence and conditional folds. The goto wrapper waits for a true edge.
+Each queued mark still costs one round and checks the deadline. The first
+different edge goes through the full schema search again.
+
+**(angr) `option
 regionedgeorder`** upgrades this to the full SAILR machinery
 (`region_structurer.rs (RegionStructurer::order_virtualizable_edges_sailr)`,
 the port of `phoenix._last_resort_refinement` +
