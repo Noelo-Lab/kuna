@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7282,
-    7282
+    7290,
+    7290
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -17,6 +17,7 @@
     "data:A declared Go pointer pair retains the table from input on both live paths",
     "data:A declared Go pointer pair returns the all-zero record",
     "data:A declared extent keeps the loop back to its entry",
+    "data:A default-version Thumb callee is called by its demangled name",
     "data:A final component with mixed-case digits remains a function name",
     "data:A final uppercase component remains a function name",
     "data:A generic MIPS image keeps its genuine COP2 load",
@@ -51,6 +52,7 @@
     "data:A v0 call inside a v0 function prints demangled",
     "data:A v0 function is named by its demangled path",
     "data:A v0 name is unchanged by legacy hash matching",
+    "data:A versioned Thumb callee is called by the loader's name",
     "data:A weak data read dereferences its pointer",
     "data:A weak data store dereferences the same pointer",
     "data:A writable error slot retains fall-through for the same instructions",
@@ -2881,6 +2883,7 @@
     "data:Narrow tail result #8: a range one callee takes narrow keeps its trial at the other call",
     "data:Narrow tail result #9: a float result's register does not become the 16-byte vector register",
     "data:No O64 Octeon image ends in bad instruction data",
+    "data:No call prints a mangled or versioned symbol",
     "data:No call prints the mangled symbol",
     "data:No field offset prints as a subscript of a function",
     "data:No raw offset into a packed record",
@@ -6132,6 +6135,11 @@
     "data:outline #5: ON - the excised body is gone, so its multiply appears in pass 1 only",
     "data:outline #6: the surrounding function is untouched in both passes (off plus on = 2)",
     "data:outline #7: the guard that reaches the region is untouched in both passes (off plus on = 2)",
+    "data:outline report #1: site_a's contiguous copy",
+    "data:outline report #2: site_b's copy with one interleaved load",
+    "data:outline report #3: site_c's copy inside the loop",
+    "data:outline report #4: site_d's copy with three interleaved instructions",
+    "data:outline report #5: only the four sites report, in neither pass the twin nor the controls",
     "data:outline-proto #1: OFF is the bug - the region is inline (pass 1 only)",
     "data:outline-proto #2: ON - the region becomes one call, and the RETURN VALUE is recovered as its result, not dropped (pass 2 only)",
     "data:outline-proto #3: ON - the report shows one argument AND one result; a 0-result banner here is defect 2 (pass 2 only)",

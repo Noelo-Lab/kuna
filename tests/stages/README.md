@@ -48,6 +48,14 @@ with no frame pointer that reloads its parameter from the frame is unoptimized
 and keeps its source's early `return;`; under `option framelesshome off` it is
 called optimized and its body nests under the negated test.
 
+`kuna-outline-report.xml` checks option `outline` (default `off`) with the
+value `report` on gcc -O2 x86-64: a static helper inlined at four sites, one
+copy contiguous and three with caller instructions interleaved by the
+scheduler, is named in each site's header as the twin the region repeats, with
+the region's range, op count and agreement. The helper itself and four
+unrelated functions of the same size report nothing, and under `off` no
+header carries a report.
+
 `kuna-headsink.xml` checks option `headsink` (default `on`) on gcc -O2 x86-64:
 a loop whose first load gcc folded to a constant in front of the loop, and two
 assembly loops that load their first element in front of the loop and again

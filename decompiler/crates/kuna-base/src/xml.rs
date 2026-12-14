@@ -2505,8 +2505,10 @@ mod tests {
         // and kuna-looptest-bodyvar / a bound the body reloads, tested by the guard by name, prints at the top
         // and kuna-prototype-calls-win64 / a declared Windows x64 callee governs its calls; a forwarder takes what it hands on
         // and gh2193-postloop-stackstore / a register stored into an array stays on the binary's side of a loop or call that may write it
+        // and kuna-thumb-versioned-names / a re-homed Thumb function keeps the loader's version-stripped name
+        // and kuna-outline-report / each inlined copy of a helper names its out-of-line twin (outline report)
         // and kuna-framelesshome / a frameless -O0 function homes its parameter (option framelesshome)
-        assert_eq!(count, 1138, "corpus file count drifted");
+        assert_eq!(count, 1140, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

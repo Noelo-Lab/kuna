@@ -39,6 +39,7 @@ pub mod kuna_orchain;
 pub mod kuna_rettriangle;
 pub mod kuna_exitjoin;
 pub mod kuna_outline;
+pub mod kuna_outlinetwin;
 pub mod kuna_earlyreturn;
 pub mod kuna_fatalchain;
 pub(crate) mod kuna_foldentry;

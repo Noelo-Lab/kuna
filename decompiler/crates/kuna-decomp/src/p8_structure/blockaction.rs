@@ -2955,18 +2955,6 @@ impl<'a> CollapseStructure<'a> {
             }
         } else if let Some(e) = exitblock {
             // From here we have a determined exitblock
-            for i in 0..self.graph.block(e).size_in() {
-                // No in gotos to exitblock
-                if self.graph.block(e).is_goto_in(i) {
-                    return Ok(false);
-                }
-            }
-            for i in 0..self.graph.block(e).size_out() {
-                // No out gotos from exitblock
-                if self.graph.block(e).is_goto_out(i) {
-                    return Ok(false);
-                }
-            }
             for i in 0..sizeout {
                 let curbl = self.graph.block(bl).get_out(i);
                 if curbl == e {
@@ -2991,6 +2979,20 @@ impl<'a> CollapseStructure<'a> {
                 }
                 if self.graph.block(curbl).is_switch_out() {
                     return Ok(false); // Nested switch must be resolved first
+                }
+            }
+            // The common exit can have many predecessors. Check it only
+            // once the case bodies agree on the exit.
+            for i in 0..self.graph.block(e).size_in() {
+                // No in gotos to exitblock
+                if self.graph.block(e).is_goto_in(i) {
+                    return Ok(false);
+                }
+            }
+            for i in 0..self.graph.block(e).size_out() {
+                // No out gotos from exitblock
+                if self.graph.block(e).is_goto_out(i) {
+                    return Ok(false);
                 }
             }
         }
@@ -3083,9 +3085,9 @@ impl<'a> CollapseStructure<'a> {
         Ok(true)
     }
 
-    /// Can an immediate or deferred rule match this component? Keep all
-    /// switches. Apart from gotos and self-loops, binary rules need a
-    /// single-entry successor, with one exit now or no exits when deferred.
+    /// Reject impossible schemas before the ordered rule cascade. A
+    /// single-entry arm can loop, join the opposite arm, or join its
+    /// successor. Terminal arms belong to the deferred scan.
     fn collapse_candidates(&self, bl: BlockId) -> (bool, bool) {
         let b = self.graph.block(bl);
         if b.is_switch_out() {
@@ -3094,20 +3096,34 @@ impl<'a> CollapseStructure<'a> {
         match b.size_out() {
             1 => {
                 let out = b.get_out(0);
-                (b.is_goto_out(0) || out == bl || self.graph.block(out).size_in() == 1, false)
+                if b.is_goto_out(0) || out == bl {
+                    return (true, false);
+                }
+                let next = self.graph.block(out);
+                let start = next.size_in() == 1
+                    && !next.is_switch_out()
+                    && b.is_decision_out(0)
+                    && (b.size_in() != 1 || self.graph.block(b.get_in(0)).size_out() != 1);
+                (start, false)
             }
             2 => {
                 let mut immediate = false;
                 let mut deferred = false;
+                let mut join = None;
                 for i in 0..2 {
                     let out = b.get_out(i);
                     if out == bl || b.is_goto_out(i) {
                         return (true, false);
                     }
                     let arm = self.graph.block(out);
-                    if arm.size_in() == 1 {
-                        immediate |= arm.size_out() == 1;
-                        deferred |= arm.size_out() == 0;
+                    if arm.size_in() != 1 {
+                        continue;
+                    }
+                    deferred |= arm.size_out() == 0;
+                    if arm.size_out() == 1 && !arm.is_switch_out() {
+                        let exit = arm.get_out(0);
+                        immediate |= exit == bl || exit == b.get_out(1 - i) || join == Some(exit);
+                        join = Some(exit);
                     }
                 }
                 (immediate, deferred)
