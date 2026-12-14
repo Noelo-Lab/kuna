@@ -295,8 +295,10 @@ pub struct Architecture {
     pub loader_transfer_sites: Rc<std::collections::BTreeSet<Address>>,
     /// MIPS GOT import entries identified by the loader, never ordinary definitions.
     pub loader_mips_imports: Rc<std::collections::BTreeSet<Address>>,
-    /// The entries of an ELF image's imports: its PLT stubs, and an object's
-    /// undefined functions at their synthetic addresses.
+    /// The entries of an ELF image's imports: its PLT stubs, the GOT slots of
+    /// its code imports (a `-fno-plt` call through one resolves to the import's
+    /// FunctionSymbol at the slot), and an object's undefined functions at their
+    /// synthetic addresses.
     pub loader_call_imports: Rc<std::collections::BTreeSet<Address>>,
     /// The [`Self::loader_mips_imports`] whose symbol version binds them to glibc,
     /// with the versioned symbol's name.
@@ -1428,6 +1430,10 @@ pub struct Architecture {
     /// (kuna `testsink`) Run a loop latch's statements ahead of the exit test in
     /// front of them; see [`crate::p8_structure::kuna_testsink`].
     pub test_sink: bool,
+    /// (kuna `volatileshape`) The P8 cost and shape models read a volatile read as a
+    /// load and a volatile write as a store; see
+    /// [`crate::p8_structure::kuna_volatileshape`].
+    pub volatile_shape: bool,
     /// (kuna `headsink`) Run the statement a loop latch and the loop entry both
     /// end with once at the loop top; see [`crate::p8_structure::kuna_headsink`].
     pub head_sink: bool,
@@ -2918,6 +2924,7 @@ impl Architecture {
             switchmerge: false, // (kuna) option switchmerge; reset_defaults sets the shipped default
             loop_test: crate::p8_structure::kuna_looptest::LoopTestMode::Binary, // (kuna) option looptest; reset_defaults sets the shipped default
             test_sink: false, // (kuna) option testsink; reset_defaults sets the shipped default
+            volatile_shape: false, // (kuna) option volatileshape; reset_defaults sets the shipped default
             head_sink: false, // (kuna) option headsink; reset_defaults sets the shipped default
             test_join: false, // (kuna) option testjoin; reset_defaults sets the shipped default
             test_step: false, // (kuna) option testsink step; reset_defaults sets the shipped default
@@ -3296,6 +3303,7 @@ impl Architecture {
         self.voidtailbreak = true; // (kuna) option voidtailreturn default `break`: a bare `return;` inside the loop a void function ends with prints as `break;`; `option voidtailreturn on` keeps the `return;`
         self.switchmerge = true; // (kuna) option switchmerge default-on; `option switchmerge off` prints every jump-table arm of every nested switch
         self.test_sink = true; // (kuna) option testsink default-on: a loop latch's statements run ahead of the exit test in front of them when that is exact
+        self.volatile_shape = true; // (kuna) option volatileshape default-on: the shaping passes read a volatile read or write as a load or store, not a call
         self.head_sink = true; // (kuna) option headsink default-on: a loop latch statement the loop entry also ends with runs once at the loop top when that is exact
         self.test_join = true; // (kuna) option testjoin default-on: two copies of a conditional test the compiler duplicated join into one block
         self.test_step = true; // (kuna) option testsink default `step`: a single-exit loop's latch test of a counter before its step tests the stepped value
@@ -4226,6 +4234,7 @@ impl Architecture {
         ctx.latch_join = self.latch_join; // dedupitetail latch
         ctx.latch_thread = self.latch_thread; // dedupitetail thread
         ctx.test_sink = self.test_sink; // testsink
+        ctx.volatile_shape = self.volatile_shape; // volatileshape
         ctx.head_sink = self.head_sink; // headsink
         ctx.test_join = self.test_join; // testjoin
         ctx.test_step = self.test_step; // testsink step

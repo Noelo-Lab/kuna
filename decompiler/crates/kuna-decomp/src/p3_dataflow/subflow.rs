@@ -440,7 +440,7 @@ impl SubvariableFlow {
             def: None,
         });
         self.varmap.insert(vn, res);
-        data.vbank_mut().get_mut(vn).expect("set_replacement: stale vn").set_mark();
+        data.vbank_mut().set_trace_mark(vn);
 
         let mut inworklist = true;
         // Check if vn already represents the logical variable being traced
@@ -791,7 +791,7 @@ impl SubvariableFlow {
     fn add_leaf(&mut self, data: &mut Funcdata, vn: VarnodeId, mask: uintb) -> RvId {
         let res = self.new_rv(ReplaceVarnode { vn: Some(vn), replacement: None, mask, val: 0, def: None });
         self.varmap.insert(vn, res);
-        data.vbank_mut().get_mut(vn).expect("add_leaf: stale vn").set_mark();
+        data.vbank_mut().set_trace_mark(vn);
         self.leaves.push(res);
         res
     }
@@ -2468,9 +2468,7 @@ impl SubvariableFlow {
     /// path so a failed construction does not leak marks).
     fn clear_marks(&self, data: &mut Funcdata) {
         for &vn in self.varmap.keys() {
-            if let Some(v) = data.vbank_mut().get_mut(vn) {
-                v.clear_mark();
-            }
+            data.vbank_mut().clear_trace_mark(vn);
         }
     }
 
@@ -2488,12 +2486,18 @@ impl SubvariableFlow {
         self.pullcount = 0;
         let mut retval = false;
         let mut traced: KunaResult<()> = Ok(());
+        let root = low_bit;
         if self.valid {
             retval = true;
             while !self.worklist.is_empty() {
-                if low_bit.is_some() && super::kuna_lowbit::requires_input(data, &mut low_bit) {
-                    retval = false;
-                    break;
+                if let Some(cursor) = low_bit {
+                    if super::kuna_lowbit::requires_input(data, &mut low_bit) {
+                        if let Some(root) = root.filter(|&id| id != cursor) {
+                            super::kuna_lowbit::remember(data, root);
+                        }
+                        retval = false;
+                        break;
+                    }
                 }
                 match self.process_next_work(data) {
                     Ok(true) => {}
@@ -7287,6 +7291,46 @@ mod tests {
                 assert_eq!(fast.varmap, full.varmap);
             }
             assert!(fast.varmap.keys().all(|&v| !fd.vbank().get(v).unwrap().is_mark()));
+        }
+    }
+
+    #[test]
+    fn long_low_bit_proofs_survive_marks_but_end_on_dataflow_edits() {
+        use super::super::kuna_lowbit::requires_input;
+        let mut fd = build_fd();
+        let input = mk_input(&mut fd, 0x40, 4);
+        let constant = fd.new_constant(4, 3);
+        let cmp = mk_op(&mut fd, 0x90, 2, OpCode::CPUI_INT_EQUAL);
+        let mut root = input;
+        let mut copies = Vec::new();
+        for i in 0..130 {
+            let copy = mk_op(&mut fd, 0x100 + i, 1, OpCode::CPUI_COPY);
+            let out = mk_reg(&mut fd, 0x400 + i * 4, 4);
+            wire_in(&mut fd, copy, root, 0);
+            root = wire_out(&mut fd, copy, out);
+            copies.push(copy);
+        }
+        low_bit_pull(&mut fd, root);
+        let prove = |fd: &mut Funcdata| {
+            let mut flow = SubvariableFlow::new(fd, root, 1, false, false, false).unwrap();
+            assert!(!flow.trace_with_lookahead(fd, Some(root)).unwrap());
+            assert!(!fd.vbank().get(root).unwrap().is_mark());
+            assert!(requires_input(fd, &mut Some(root)));
+        };
+        prove(&mut fd);
+        fd.obank_mut().change_opcode(cmp, TypeOp::new(OpCode::CPUI_INT_NOTEQUAL, 0, "ne"));
+        assert!(requires_input(&fd, &mut Some(root)));
+        fd.vbank_mut().get_mut(input).unwrap().set_consume(1);
+        assert!(!requires_input(&fd, &mut Some(root)));
+        prove(&mut fd);
+        let first = copies[0];
+        fd.obank_mut().change_opcode(first, TypeOp::new(OpCode::CPUI_COPY, 0, "copy"));
+        assert!(!requires_input(&fd, &mut Some(root)));
+        prove(&mut fd);
+        fd.obank_mut().get_mut(first).unwrap().set_input(Some(constant), 0);
+        let mut cursor = Some(root);
+        while cursor.is_some() {
+            assert!(!requires_input(&fd, &mut cursor));
         }
     }
 

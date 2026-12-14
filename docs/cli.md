@@ -1632,8 +1632,12 @@ Kuna expands `derivedFrom` and peripheral, cluster, register, and field arrays. 
 imports byte-addressed 8-, 16-, 32-, and 64-bit registers as unsigned volatile
 globals, named from their peripheral, clusters, and register (for example,
 `RCC_CR`). Read-only hardware registers are still volatile: their values can
-change between reads. For aliases at the same address, Kuna prefers the first
-non-alternate definition. An explicit `--assert 'data …'` at the same address
+change between reads. Without an SVD, an ELF that kuna recognizes as Cortex-M
+firmware by its hardware vector table still reads the architecture's device
+regions as volatile: the Peripheral (`0x40000000`-`0x5FFFFFFF`), External
+device (`0xA0000000`-`0xDFFFFFFF`) and System (`0xE0000000`-`0xFFFFFFFF`)
+regions, except where the image loads bytes. For aliases at the same address,
+Kuna prefers the first non-alternate definition. An explicit `--assert 'data …'` at the same address
 can override the imported name and type.
 
 In C output, an exact `&` mask on a proven full-width register read can use

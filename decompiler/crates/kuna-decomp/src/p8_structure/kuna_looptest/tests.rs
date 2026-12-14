@@ -101,6 +101,7 @@ fn loads_compare_by_time() {
 fn parse_values() {
     assert_eq!(parse_loop_test("proven").unwrap().0, LoopTestMode::Proven);
     assert_eq!(parse_loop_test("binary").unwrap().0, LoopTestMode::Binary);
+    assert_eq!(parse_loop_test("carried").unwrap().0, LoopTestMode::Carried);
     assert_eq!(parse_loop_test("assume").unwrap().0, LoopTestMode::Assume);
     assert!(parse_loop_test("on").is_err());
 }

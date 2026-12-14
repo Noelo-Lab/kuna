@@ -34,6 +34,14 @@ back edge runs the copy ahead of the test, becomes a do-while and prints as
 node, a loop whose header also exits, and an outer step that follows an inner
 loop's bottom test (an assembly function) keep their form under both values.
 
+`kuna-volatileshape.xml` checks option `volatileshape` (default `on`) on
+Thumb-2 code with its device registers declared volatile: a function whose
+arm writes a register keeps its one merged `return status;`, and a guard
+clause in front of register writes stays `if (!line) return;`. Under `option
+volatileshape off` the writes count as calls with no result, so the first
+function returns early and the second is wrapped. Every register write prints
+once, in binary order, under both values.
+
 `kuna-headsink.xml` checks option `headsink` (default `on`) on gcc -O2 x86-64:
 a loop whose first load gcc folded to a constant in front of the loop, and two
 assembly loops that load their first element in front of the loop and again
@@ -1341,6 +1349,7 @@ writeup, not here.
 | `kuna-tailform-model.xml` | the C runtime's `__do_global_dtors_aux` (`if (completed) return; ...`) printed as the guard clause by the default `model`, which still wraps a one-call tail; `option tailform on` keeps the four-line tail wrapped by the size threshold (authored C, gcc -O2, the fixture loaded whole) | P8 goto-quality, print-tree edit after final structuring | `option tailform model\|on` |
 | `kuna-tailform-voidreturn.xml` | a void function's last statement `if (!completed) { ...; completed = 1; return; }` printed with the arm's redundant `return;` (the C runtime's `__do_global_dtors_aux`, gcc -O0 fixture loaded whole) | P8 goto-quality, print-tree edit after final structuring | `option tailform off\|on` |
 | `kuna-armtail.xml` | an optimized function printed its source's nested `if (m != 3) { note(..); work(m); } return -1;` as the guard `if (a1 == 3) return -1;` and a second `return -1` (authored C, gcc -O2, the fixture loaded whole); the function's top-level guards stay `tailform`'s | P8 goto-quality, print-tree edit after final structuring | `option armtail on\|off` |
+| `kuna-countedstoreguard.xml` | kuna [#2192](https://github.com/Noelo-Lab/kuna/issues/2192) (clang -O2 sets bits through `nx[i >> 3]` in a counted loop over a zeroed stack array, then copies it out with 16-byte moves; the copy printed as stores of 0: `*(unsigned long *)out = 0;`, and a round loop reset its state to 0; the same for a loop counting down) | P3 stack STORE guard and P6 store reach (a counted loop's counter is bounded by its exit test, `kuna_counterbound.rs`, through `kuna_storereach.rs (index_bound)`, so the array is one local and the guard is not withdrawn; a clang -O0 loop body sees the counter below its limit, so `key[i]` does not reach the spilled argument after `key`; clang -O2's count-down `for (i = 127; i >= 0; i--)`, two counters stepping by -2 and one tested, bounds both) | default correctness fix (no option), single pass |
 
 `kuna-minss-nan.xml` pins an authored scalar MINSS and ratio/clamp probe.
 P3 and P9 preserve the negation of an ordered float comparison as `!(a < b)`
@@ -1861,3 +1870,12 @@ same source, and the loops `lo_fill`, `lo_read`, `lo_vol`, `lo_seq` and
 that shares their slot. None of them names a `stat` member and the slot
 prints at byte offsets, while a record `stat` takes by name keeps the members
 it hands `show_ts` and `utimensat`. Under `off` no record is laid out.
+
+`kuna-gotimportcalls.xml` checks calls that a `-fno-plt` build makes through an
+import's GOT slot on x86-64, i386 and AArch64, which behave as calls through
+the import's PLT stub do. On x86-64 `later` keeps the two values it tests and
+passes to the undeclared `elapsed` under `option importtestedarg on`, and
+`fmod` and `difftime` return their declared `double` with no cast. On i386
+`fmod` takes two doubles instead of four stacked words. On AArch64 `twice`
+passes the 64 that GCC sets once and copies into an earlier register
+(`copiedconst`), `ext4(a0,0x40,0,0x40)`.

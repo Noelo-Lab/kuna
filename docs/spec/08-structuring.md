@@ -713,7 +713,14 @@ enormously for output quality, and the machinery is layered:
   comparison (`BadEdgeScore` `compare_final`) prefers, in order: fewest
   sibling edges into the same exit; a destination with no exits of its own
   (a terminal); a greater distance between the conflicting branch points; a
-  deeper branch point. After the trace, the loop's own exit edges are
+  deeper branch point. The stable sort reads the exit index, branch index
+  and outgoing slot once per trace. For a small group sharing an exit,
+  `blockaction.rs (TraceDAG::process_exit_conflict)` walks each pair up to
+  its common ancestor. When the group is large relative to the tree, it
+  counts traces at each branch and finds nearest neighbors in two passes.
+  The upward pass records the two closest directions at each parent so the
+  downward pass can exclude the path through the child being updated.
+  After the trace, the loop's own exit edges are
   appended (`blockaction.rs (LoopBody::emit_likely_edges)`).
 - *Consumption.* Each `select_goto` call takes the next still-live likely
   edge and marks it (`set_goto_branch`); `blockaction.rs
@@ -2201,9 +2208,27 @@ An implied expression of the condition that computes a latch input again --
 the same pure ops over the same varnodes, reading no memory, such as `&v2[1]`
 beside `v1 = &v2[1]` -- has that input's value, so it prints as the carried
 variable while the condition is printed, and the entry test reads that
-variable's entry value in its place. A condition that reads any other body
-value (`do c = getc(); while (c != '\n')`) keeps the bottom test, and so does a
-loop whose carried variable has an instance in the stack frame in a function
+variable's entry value in its place. A leaf that the body assigns without a
+header MULTIEQUAL carrying it (the body never reads the old value) may also
+print at the top when the guard in front of the loop tests that same variable:
+`v2 = l->n; if (0 < v2) { i = 0; do { ...; v2 = l->n; i++; } while (i < v2); }
+use(v2);` prints `v2 = l->n; i = 0; while (i < v2) { ...; v2 = l->n; i++; }`
+(`Loop::resolve_pending`). The guard's test must read a value `w` of the
+leaf's own HighVariable, defined outside the loop, through expressions that
+print inline at the guard (an explicit temporary may hold a test computed
+before a later write of the variable), and no op in the blocks
+between the guard and the header may write that HighVariable; `w` then stands
+for the leaf as its entry value. The top test reads the variable: on entry it
+holds `w`, since the guard read `w` and the instances of one HighVariable never
+overlap, and `w` passes the test because the guard's test equals the entry
+test; on every later entry it holds the leaf, assigned in the iteration just
+ended and live until the latch's `CBRANCH` that tested it. After zero
+iterations the variable still holds `w`, which is what the skip path merges.
+A global the body's calls may write is one HighVariable too, so `for (i = 0;
+i < count; i++) f();` behind `if (count > 0)` turns the same way. `looptest
+carried` keeps the bottom test of such loops. A condition that reads any other
+body value (`do c = getc(); while (c != '\n')`) keeps the bottom test, and so
+does a loop whose carried variable has an instance in the stack frame in a function
 the unoptimized-code detector
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_unoptimized.rs`) flags: there
 every counter lives in the frame and a bottom test is the source's own. In an
@@ -2428,7 +2453,7 @@ guard that is an `else` arm, or whose shape is anything else, stays, and then
 the loop stays a do-while too: a source author does not write a test twice.
 
 `option looptest binary` prints every loop where the binary tests it.
-`assume` also prints the test at the top for a loop that passes the top-test
+`carried` is `proven` without the guarded body-assigned leaf above. `assume` also prints the test at the top for a loop that passes the top-test
 rule but has no entry proof (including one whose guard stays); it is wrong
 when the source was a do-while whose first test can fail. The plan applies to
 the C do-while form only.
@@ -2543,6 +2568,57 @@ new inputs are defined earlier in `L` or outside the loop, so every path
 computes the same branch condition from the same values. Nothing but the
 condition changes: no op is added to a path that did not run it before except
 the pure, non-faulting `INT_ADD`/`PTRADD` of the bound.
+
+### volatileshape — device registers are memory to the shaping passes
+
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_volatileshape.rs`,
+`option volatileshape` (default on). Heritage rewrites every access to a
+volatile range (a Cortex-M firmware's peripheral and system regions, the DOS
+PC memory map, `--assert volatile`, `--svd`) as a `CALLOTHER` of the
+`read_volatile` / `write_volatile` built-ins. The printer shows them as the
+read of a global and an assignment to it, but a pass that classifies a block's
+ops by opcode saw a call, and a register write as a call with no result.
+`shape_code` gives such a pass the opcode it should read: `LOAD` for a volatile
+read, `STORE` for a volatile write; `is_call` is `PcodeOp::is_call` without
+them. The readers:
+
+- the `tailform` model's features (`kuna_tailform/features.rs`): a register
+  write is an assignment and can be the part's last statement; a register read
+  in a test is the global it prints as (a leaf of the condition, `truthy` when
+  tested alone);
+- `returndup auto`'s merged-value returns (`kuna_retshape.rs (arm_returns)`):
+  an arm that writes a register keeps the merge. An arm that writes an
+  ordinary global leaves a `MULTIEQUAL` of that global at the join, which
+  `value_tail` refuses; a volatile global is not heritaged and leaves none, so
+  `arm_writes_volatile` looks for the write in the blocks of one out-edge that
+  run into the join's in-edges, walking back to the nearest branch. The limit
+  test of `guardfold` reads a register like a global;
+- `errtail`'s test-only guard block and `exitjoin`'s guard path (`has_effect`):
+  a register read is no call, a register write is a store;
+- condition folding (`kuna_condfold.rs`, the shape score and the printed comma
+  chain) and upstream's `BlockBasic::isComplex` for the short-circuit rule
+  (`funcdata_block.rs (Funcdata::bb_is_complex)`): a register read is a
+  calculation, a register write a store, both printed as plain expressions;
+- tail duplication (`crossjumprevert`, `kuna_taildup.rs`): an access is
+  duplicated like the global read or assignment it prints as, counting neither
+  against the call budget nor as a store (each path still runs its own copy
+  once);
+- the unoptimized-function passes `kuna_o0select.rs (stores)` and
+  `kuna_o0returns.rs (statement_only)`.
+
+`iteregion` keeps refusing a register read as a `?:` arm: device-register
+selects are written as `if`/`else` in firmware sources.
+
+*Exactness.* Only which printed form a pass picks changes. None of these
+readers moves, drops, merges or re-evaluates an op: a fold into a condition
+keeps statement order, and a split return copies only the return. A
+duplicated tail is the one place an access is copied: the copies sit on
+disjoint paths, so every path still makes the access once. The passes that
+move or skip statements (`looptest`, `loopinit`, `testsink`, `latchjoin`,
+`tailmerge`, `storesink`, `truthselect`, the call-tail and error-tail node
+splits) and `guardfold`'s statement fold (`pure_lead`) keep testing the
+opcode, so a volatile access still stops them. A function without a volatile
+access prints the same.
 
 ### headsink — a loop's first statement computed before the loop and in the latch
 

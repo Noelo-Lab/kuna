@@ -1,0 +1,56 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    looptest, a condition variable the body assigns: the loop reloads its
+    bound after a call that may change it, and uses the reloaded value after
+    the loop, so the guard in front of the loop and the latch test one
+    variable while no header MULTIEQUAL carries it.
+
+    Issue: kuna-looptest (decbench O2 corpus: openssh add_local_forward,
+    coreutils ls print_current_files).  Stage P8 (goto-quality), P0 assertion
+    option looptest binary|carried|proven|assume.
+
+    The top test reads the variable.  On entry it holds the value the guard
+    tested (nothing between the guard and the loop writes it), and on every
+    later entry it holds the value the iteration just assigned, which the
+    latch tested.
+
+    gcc 11 -O2 -fno-inline -fno-tree-vectorize (looptestbody.c):
+      append_unique  for (int i = 0; i < l->n; i++) if (same(l->v[i], x)) return 0;
+                     l->v[l->n++] = x; return 1;
+      index_of       for (i = 0; i < l->n; i++) if (same(l->v[i], x)) return i;
+                     return -1 - l->n;
+    Pass 1 (default proven): both loops print while (...) without the guard.
+    Pass 2 (option looptest carried): the guards and the do-while loops print
+    as the binary has them.
+-->
+<bytechunk space="ram" offset="0x11e0" readonly="true">
+f30f1efa31c04839f70f94c0c30f1f00f30f1efa41544989f4554889fd5348630785c07e3b31dbeb130f1f8000000000486345004883c30139d87e24488b45084c89e6488b3cd8e8b4ffffff85c074e05b31c05d415cc3660f1f840000000000488b55088d4801894d004c8924c2b8010000005b5d415cc30f1f840000000000f30f1efa4155415455534883ec088b0785c07e3c4889fd4989f531dbeb0d66908b45004883c30139d87e25488b45084c89ee4189dc488b3cd8e842ffffff85c074de4883c4084489e05b5d415c415dc3f7d04883c4084189c45b5d4489e0415c415dc3
+</bytechunk>
+<symbol space="ram" offset="0x11e0" name="same"/>
+<symbol space="ram" offset="0x11f0" name="append_unique"/>
+<symbol space="ram" offset="0x1260" name="index_of"/>
+</binaryimage>
+<script>
+  <com>parse line extern int4 same(int8 a,int8 b);</com>
+  <com>lo fu append_unique</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu index_of</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option looptest carried</com>
+  <com>lo fu append_unique</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu index_of</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LOOPTEST-BODYVAR #1: both loops test the reloaded bound at the top" min="2" max="2">^  while \(\(int4\)v2 &lt; (v1|\(int4\)v1)\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-BODYVAR #2: the bound is loaded once in front of each loop" min="4" max="4">^  v1 = a0-&gt;field_0x0;$</stringmatch>
+<stringmatch name="LOOPTEST-BODYVAR #3: the while body still reloads the bound" min="2" max="2">^    v1 = a0-&gt;field_0x0;$</stringmatch>
+<stringmatch name="LOOPTEST-BODYVAR #4: under carried, the guards print" min="2" max="2">^  if \(1 &lt;= (v1|\(int4\)v1)\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-BODYVAR #5: under carried, the do-while loops print" min="2" max="2">^    \} while \(\(int4\)v2 &lt; (v1|\(int4\)v1)\);$</stringmatch>
+</decompilertest>

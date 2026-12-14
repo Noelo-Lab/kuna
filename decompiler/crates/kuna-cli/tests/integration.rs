@@ -237,6 +237,12 @@ mod dos_fpuemu_cli;
 #[path = "dos_pcmemory_cli.rs"]
 mod dos_pcmemory_cli;
 
+#[path = "cortexm_device_cli.rs"]
+mod cortexm_device_cli;
+
+#[path = "volatileshape_cli.rs"]
+mod volatileshape_cli;
+
 #[path = "dos_mz_cli.rs"]
 mod dos_mz_cli;
 
@@ -429,6 +435,8 @@ mod headsink_round_trip;
 mod stdiomacro_round_trip;
 #[path = "looptestsplit_round_trip.rs"]
 mod looptestsplit_round_trip;
+#[path = "looptestbody_round_trip.rs"]
+mod looptestbody_round_trip;
 #[path = "testjoin_round_trip.rs"]
 mod testjoin_round_trip;
 

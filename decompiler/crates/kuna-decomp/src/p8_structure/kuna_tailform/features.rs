@@ -16,6 +16,7 @@ use crate::block::{BlockKind, BlockType};
 use crate::context::{BlockId, VarnodeId};
 use crate::funcdata::Funcdata;
 use crate::p8_structure::kuna_tailform_weights as weights;
+use crate::p8_structure::kuna_volatileshape as vs;
 
 /// What the conditional part ends with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,7 +278,7 @@ fn tally(data: &Funcdata, b: BlockId, conds: &[(BlockId, BlockId)], t: &mut Tall
                 t.ops += 1;
                 if op.code() == OpCode::CPUI_RETURN {
                     t.rets += 1;
-                } else if op.code() == OpCode::CPUI_STORE || op.get_out().is_some() {
+                } else if vs::shape_code(data, op) == OpCode::CPUI_STORE || op.get_out().is_some() {
                     t.assigns += 1;
                 }
             }
@@ -346,7 +347,7 @@ fn last_kind(data: &Funcdata, b: BlockId, skip_ret: bool) -> (LastKind, Option<B
                 if Some(o) == skip || !super::op_prints(data, o) || (skip_ret && op.code() == OpCode::CPUI_RETURN) {
                     continue;
                 }
-                kind = match op.code() {
+                kind = match vs::shape_code(data, op) {
                     OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => LastKind::Call,
                     OpCode::CPUI_RETURN => LastKind::Ret,
                     c if c == OpCode::CPUI_STORE || op.get_out().is_some() => LastKind::Assign,
@@ -410,7 +411,7 @@ fn expr_scan(data: &Funcdata, vn: VarnodeId, ops: &mut u32, call: &mut bool, dep
         return;
     }
     let Some(v) = data.vbank().get(vn) else { return };
-    let Some(def) = v.get_def().and_then(|d| data.obank().get(d)) else { return };
+    let Some(def) = v.get_def().and_then(|d| data.obank().get(d)).filter(|d| !vs::is_access(data, d)) else { return };
     if matches!(def.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) {
         *call = true;
         return;
@@ -440,7 +441,8 @@ fn cond_kind(data: &Funcdata, vn: VarnodeId, neg: bool, depth: u32) -> (CondKind
     if v.is_input() {
         return (flip(CondKind::Truthy), true);
     }
-    let Some(def) = v.get_def().and_then(|d| data.obank().get(d)) else {
+    // A volatile read prints as the global it reads.
+    let Some(def) = v.get_def().and_then(|d| data.obank().get(d)).filter(|d| !vs::is_access(data, d)) else {
         return (flip(CondKind::Truthy), false);
     };
     match def.code() {

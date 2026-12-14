@@ -2815,7 +2815,14 @@ a copy, a zero extension, or a sign extension whose input's sign bit the
 remainder cannot reach, is also at most the divisor less one
 (`kuna_storereach.rs (index_bound)`), so `b[(i >> 4) % 12]` reaches 12 bytes;
 an index multiplied or shifted left by a constant is bounded by its operand's
-bound times that constant. With the option off, `pointer_pieces` bounds an
+bound times that constant. A right shift (an arithmetic one of an operand below
+its sign bit), a mask, a non-wrapping constant addition and a fitting low piece
+keep their operand's bound, and a counted
+loop's counter, counting up or down, is bounded by its loop's exit test
+(`kuna_counterbound.rs (counter_bound)`, chapter 03): `nx[i >> 3]` in `for (i = 0; i != 128; i++)`
+reaches 16 bytes, so the zeroed `nx` is one array the store indexes rather
+than the two 8-byte locals its SSE zero store suggests, and the guard stands
+(GH-2192). With the option off, `pointer_pieces` bounds an
 index by its known-bits mask alone, as `arrayextent` does on main.
 A `MULTIEQUAL` that chooses between different stack addresses (`p = (j &
 2) ? &u.b[0] : &u.b[4]; *p ^= 1;`) gives one such piece per address, and the
