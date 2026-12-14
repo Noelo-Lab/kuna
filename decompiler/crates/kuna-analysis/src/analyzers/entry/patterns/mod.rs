@@ -216,6 +216,10 @@ impl Ditted {
         true
     }
 
+    fn accepts_byte(&self, index: usize, byte: u8) -> bool {
+        index >= self.len() || (byte & self.dits[index]) == self.bits[index]
+    }
+
     /// Count of fixed (non-ditted) bits — the upstream `getNumFixedBits`
     /// (`DittedBitSequence.java:258`). Used only for diagnostics/tests here.
     #[cfg(test)]
@@ -241,6 +245,12 @@ struct PatternPairs {
     post: Vec<Ditted>,
 }
 
+#[derive(Default)]
+struct Candidates {
+    bare: Vec<usize>,
+    post: Vec<(usize, usize)>,
+}
+
 /// The compiled function-start pattern set for one architecture.
 pub struct FuncStartPatterns {
     /// `<patternpairs>` whose post action is a bare `<funcstart/>`.
@@ -251,6 +261,8 @@ pub struct FuncStartPatterns {
     /// Instruction alignment for the arch (`FunctionStartAnalyzer.applyActionToSet`
     /// rejects an unaligned mark: `addr % getInstructionAlignment() != 0`).
     align: u64,
+    candidates: Vec<Candidates>,
+    probe: usize,
 }
 
 impl FuncStartPatterns {
@@ -266,48 +278,24 @@ impl FuncStartPatterns {
     ///
     /// Returns absolute VMAs (`sec_addr + offset`), sorted/deduped.
     pub fn scan(&self, sec_addr: u64, data: &[u8]) -> Vec<u64> {
-        let mut out: Vec<u64> = Vec::new();
-        let n = data.len();
-        for off in 0..n {
-            let vma = sec_addr + off as u64;
-            if vma % self.align != 0 {
-                continue;
-            }
-            let here = &data[off..];
-            let mut hit = false;
-            // Bare <funcstart/> patterns. A pattern may carry a `*` mark: the bytes
-            // before the mark are *context* that must precede the candidate, and the
-            // candidate is the marked byte. So the full sequence must match starting
-            // at `off - mark`, placing the marked byte at `off`. With `mark == 0`
-            // (no `*`) this is just "the sequence matches at the candidate".
-            for b in &self.bare {
-                if b.mark <= off && b.matches(&data[off - b.mark..]) {
-                    hit = true;
-                    break;
-                }
-            }
-            // <patternpairs>: a post at the candidate + a pre ending at it.
-            if !hit {
-                'pairs: for pp in &self.pairs {
-                    // Find a post matching at the candidate first (cheap reject).
-                    if !pp.post.iter().any(|p| p.matches(here)) {
-                        continue;
-                    }
-                    // Then require a pre matching the bytes immediately before.
-                    for pre in &pp.pre {
-                        let plen = pre.len();
-                        if plen <= off {
-                            let pre_slice = &data[off - plen..off];
-                            if pre.matches(pre_slice) {
-                                hit = true;
-                                break 'pairs;
-                            }
-                        }
-                    }
-                }
-            }
-            if hit {
-                out.push(vma);
+        let mut out = Vec::new();
+        let first = (self.align - sec_addr % self.align) % self.align;
+        for off in (first as usize..data.len()).step_by(self.align as usize) {
+            // At a short tail only patterns that ignore this byte can match.
+            let byte = data.get(off + self.probe).copied().unwrap_or(0);
+            let choices = &self.candidates[byte as usize];
+            let bare = choices.bare.iter().any(|&i| {
+                let pat = &self.bare[i];
+                pat.mark <= off && pat.matches(&data[off - pat.mark..])
+            });
+            if bare || choices.post.iter().any(|&(group, i)| {
+                let pair = &self.pairs[group];
+                pair.post[i].matches(&data[off..])
+                    && pair.pre.iter().any(|pre| {
+                        pre.len() <= off && pre.matches(&data[off - pre.len()..off])
+                    })
+            }) {
+                out.push(sec_addr + off as u64);
             }
         }
         out.sort_unstable();
@@ -470,7 +458,36 @@ fn compile(xmls: &[&str], align: u64) -> FuncStartPatterns {
     for xml in xmls {
         parse_patternlist(xml, &mut pairs, &mut bare);
     }
-    FuncStartPatterns { pairs, bare, align }
+    // Choose the byte within the alignment unit admitting the fewest pattern
+    // and byte combinations. Some Thumb prologues leave the first byte open.
+    let probe = (0..align as usize)
+        .min_by_key(|&i| {
+            bare.iter()
+                .map(|p| (p, p.mark))
+                .chain(pairs.iter().flat_map(|pp| pp.post.iter().map(|p| (p, 0))))
+                .map(|(p, start)| {
+                    let mask = p.dits.get(start + i).copied().unwrap_or(0);
+                    256usize >> mask.count_ones()
+                })
+                .sum::<usize>()
+        })
+        .unwrap();
+    let mut candidates: Vec<_> = (0..=u8::MAX).map(|_| Candidates::default()).collect();
+    for (byte, choices) in (0..=u8::MAX).zip(&mut candidates) {
+        for (i, pat) in bare.iter().enumerate() {
+            if pat.accepts_byte(pat.mark + probe, byte) {
+                choices.bare.push(i);
+            }
+        }
+        for (group, pair) in pairs.iter().enumerate() {
+            for (i, post) in pair.post.iter().enumerate() {
+                if post.accepts_byte(probe, byte) {
+                    choices.post.push((group, i));
+                }
+            }
+        }
+    }
+    FuncStartPatterns { pairs, bare, align, candidates, probe }
 }
 
 /// Return the compiled full pattern set for `arch` (little/big-endian aware), or
@@ -635,6 +652,58 @@ mod tests {
             hits.contains(&0x1003),
             "the *-marked SUB RSP after 3 NOPs is the start (0x1003), got {hits:#x?}"
         );
+    }
+
+    #[test]
+    fn byte_dispatch_agrees_with_scanning_every_pattern() {
+        use object::Architecture::*;
+
+        let extra = compile(
+            &["<pattern><data>0xab * 0101....</data><data>0xcd *</data><funcstart/></pattern>"],
+            4,
+        );
+        assert_eq!(extra.scan(3, &[0xab, 0x5e, 0, 0, 0xcd, 0]), vec![4, 8]);
+        let tail = compile(
+            &["<pattern><data>........ 0x99</data><data>........ 0x98</data>\
+               <data>0xab</data><funcstart/></pattern>"],
+            2,
+        );
+        assert_eq!(tail.probe, 1);
+        assert_eq!(tail.scan(0, &[0x12, 0x98, 0xab]), vec![0, 2]);
+
+        let sets = [
+            (X86_64, true), (I386, true), (Arm, true), (Mips, false), (Mips, true), (Riscv64, true),
+        ];
+        for set in sets.iter().map(|&(arch, le)| for_arch(arch, le).unwrap()).chain([&extra]) {
+            let mut data: Vec<u8> = (0..=u8::MAX).collect();
+            for bare in &set.bare {
+                data.extend(&bare.bits);
+            }
+            for pair in &set.pairs {
+                for post in &pair.post {
+                    data.extend(&pair.pre[0].bits);
+                    data.extend(&post.bits);
+                }
+            }
+            for base in 0..set.align {
+                let mut expected = Vec::new();
+                for i in 0..data.len() {
+                    let addr = base + i as u64;
+                    if addr % set.align != 0 {
+                        continue;
+                    }
+                    let bare = set.bare.iter().any(|p| i >= p.mark && p.matches(&data[i - p.mark..]));
+                    let pair = set.pairs.iter().any(|pp| {
+                        pp.post.iter().any(|p| p.matches(&data[i..]))
+                            && pp.pre.iter().any(|p| i >= p.len() && p.matches(&data[i - p.len()..i]))
+                    });
+                    if bare || pair {
+                        expected.push(addr);
+                    }
+                }
+                assert_eq!(set.scan(base, &data), expected);
+            }
+        }
     }
 
     #[test]

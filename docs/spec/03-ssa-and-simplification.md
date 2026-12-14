@@ -2608,7 +2608,9 @@ branch it stopped at
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_3.rs
 (RuleMultiCollapse::fails_again)`). The next application derives the defining
 branch as the walk would (the first input no `MULTIEQUAL` writes, else the first
-unmarked input) and replays the witness. When every link is still an input the
+unmarked input) and replays the witness. One scan remembers that fallback,
+excluding the output itself and already marked branches, while looking for a
+non-phi input. The full walk uses the same defining branch. When every link is still an input the
 walk would expand (unmarked, not the op's own output, not the defining branch,
 not functionally equal to it, and written by the `MULTIEQUAL` the next link
 names) and the last slot still holds a branch that matches nothing, the walk

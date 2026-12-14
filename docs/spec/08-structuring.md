@@ -960,7 +960,9 @@ then iterates until one component remains, each round trying in order:
    `&&`/loop/guard-return shapes; with the option off the schema is byte-identical
    to the base one.
 4. `match_pending_inf_loop` — completes a switch-bodied loop fold queued by
-   the cyclic pass below.
+   the cyclic pass below. A retry borrows the saved address set and can stop
+   at a live switch. Pending heads remain in address order and members are
+   still collected in component order, with the head first.
 5. `region_structurer.rs (RegionStructurer::match_cyclic_schemas)` — loops,
    innermost first: `try_fold_loop` folds a loop whose body has already
    collapsed to a single block with at most one structural exit into a
