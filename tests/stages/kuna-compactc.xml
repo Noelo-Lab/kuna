@@ -102,10 +102,10 @@
 <stringmatch name="KUNA-COMPACTC #3: default keeps the header structuring note" min="1" max="1">classify\(int4 a0\) // early-return x2</stringmatch>
 <stringmatch name="KUNA-COMPACTC #4: default keeps the inline structuring note" min="1" max="1">\) // branch-flip</stringmatch>
 <stringmatch name="KUNA-COMPACTC #5: compactc prints classify's prototype bare (comments, and on with banner)" min="2" max="2">classify\(int4 a0\)$</stringmatch>
-<stringmatch name="KUNA-COMPACTC #6: engine warnings print in both passes" min="2" max="2">done\(\); // tail-call</stringmatch>
+<stringmatch name="KUNA-COMPACTC #6: the tail-call warning prints under off and comments" min="2" max="2">done\(\); // tail-call</stringmatch>
 <stringmatch name="KUNA-COMPACTC #11: warnstyle banner prints the engine warning under compactc" min="1" max="1">/\* WARNING: tailcalljump: </stringmatch>
 <stringmatch name="KUNA-COMPACTC #12: warnstyle banner prints no structuring note under compactc" min="0" max="0">WARNING: (branchflip|earlyreturn):</stringmatch>
-<stringmatch name="KUNA-COMPACTC #7: engine warnings print in both passes" min="2" max="2">\(\); // jump-as-call</stringmatch>
+<stringmatch name="KUNA-COMPACTC #7: the jump-as-call warning prints under off and comments" min="2" max="2">\(\); // jump-as-call</stringmatch>
 <stringmatch name="KUNA-COMPACTC #8: the union literal prints under off and comments" min="4" max="4">\(\(union \{ [a-z ]+ from; [a-z ]+ to; \}\)\{ \.from = </stringmatch>
 <stringmatch name="KUNA-COMPACTC #9: compactc on prints the float read as KUNA_BITCAST" min="1" max="1">return KUNA_BITCAST\(float, unsigned int, f\) >> 0x17 &amp; 0xff;</stringmatch>
 <stringmatch name="KUNA-COMPACTC #10: compactc on prints the float written as KUNA_BITCAST" min="1" max="1">v1 = KUNA_BITCAST\(unsigned int, float, u &amp; 0x7fffff \| 0x3f800000\);</stringmatch>

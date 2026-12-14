@@ -56,9 +56,9 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_274() {
-    assert_eq!(kuna_num_settables(), 274);
-    assert_eq!(SETTABLE_TABLE.len(), 274);
+fn settable_count_is_275() {
+    assert_eq!(kuna_num_settables(), 275);
+    assert_eq!(SETTABLE_TABLE.len(), 275);
 }
 
 #[test]
@@ -694,6 +694,9 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `globalref` is a PrintC option too:
                             // `PrintC::options.global_ref`.
                             | "globalref"
+                            // (kuna) `compactc` is a PrintC option too:
+                            // `PrintC::options.compact_c`.
+                            | "compactc"
                             | "mixedtailret"
                             | "calloverlap"
                             | "indexaliasguard"
@@ -1243,7 +1246,7 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `armtail`; its P8 row sits after `tailform`.
     // +1 for `exitjoin`; its P8 row sits after `rettriangle`.
     // +1 for `errtail`; its P8 row sits after `guardfold`.
-    assert_eq!(json.matches("},\n").count(), 273);
+    assert_eq!(json.matches("},\n").count(), 274);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

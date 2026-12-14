@@ -2496,7 +2496,7 @@ mod tests {
         // and kuna-libcslot / a libc record keeps a shared slot only where a call takes it by name
         // and kuna-testjoin / a test gcc copied in front of a loop joins its copy with option testjoin on and off
         // and kuna-compactc / option compactc leaves out storage comments and structuring notes and shortens union puns
-        assert_eq!(count, 1126, "corpus file count drifted");
+        assert_eq!(count, 1127, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
