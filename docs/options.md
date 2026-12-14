@@ -631,6 +631,10 @@ Three tiers:
 | loop variable incremented after the break | [`testsink`](#testsink----off--on-default-on) |
 | do-while loop printed as while( true ) with a break | [`testsink`](#testsink----off--on-default-on) |
 | i += 1 after if (n <= i + 1) break; | [`testsink`](#testsink----off--on-default-on) |
+| same assignment printed before a loop and again at the end of its body | [`headsink`](#headsink----off--on-default-on) |
+| while( true ) loop ending in if (...) break; v = *p; | [`headsink`](#headsink----off--on-default-on) |
+| next element loaded after the break | [`headsink`](#headsink----off--on-default-on) |
+| v = K; before a loop and v = table[i]; after its break | [`headsink`](#headsink----off--on-default-on) |
 | if (c != ' ') goto label_X; in front of a do-while | [`testjoin`](#testjoin----off--on-default-on) |
 | loop entered past its first test through a goto | [`testjoin`](#testjoin----off--on-default-on) |
 | a while (a or b) loop printed as two nested do-whiles | [`testjoin`](#testjoin----off--on-default-on) |
@@ -2336,6 +2340,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Default on. Turn it off to print such loops as the binary schedules them: while( true ) with the exit test ahead of the latch statements.
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-testsink
 - **Example:** `option testsink off`
+
+### `headsink` -- off | on, default `on`
+
+- **Symptoms:** same assignment printed before a loop and again at the end of its body; while( true ) loop ending in if (...) break; v = *p;; next element loaded after the break; v = K; before a loop and v = table[i]; after its break.
+- **What it does:** Run the statement a loop's latch and the code in front of the loop both end with once, at the top of the loop, so `S; while( true ) { B; if (C) break; S; }` prints as `do { S; B; } while (!C);`. An optimizing compiler software-pipelines a loop's first statement (typically the load of the next element): it computes the value once before the loop and again at the end of every iteration, after the exit test. `kuna_headsink` runs after variable merging, before testsink. For a loop header entered from one block and closed by one latch block, it takes the latch's last statement `V = E` and the definition of `V` that enters the loop, deletes that definition and moves the latch statement to the top of the header when the move is exact: `V` is a register-held variable only the header's phi reads; `E` has no call, store or user op; with each variable replaced by the value it enters the loop with, `E` is the entry definition operation by operation (through copies), or the definition is a constant and `E` on entry loads read-only image bytes that hold it; and when `E` reads memory, nothing between the entry definition and the loop, or after `E` in the latch, writes memory. Every statement then runs in the same order on every path. When the header itself exits, the statement prints in the loop condition, `while (v = *p, v)`. Unoptimized functions are left alone. The emptied latch block is removed by the late do-nothing pass.
+- **When to flip:** Default on. Turn it off to print such loops as the binary schedules them: the first statement in front of the loop and again after the exit test.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-headsink
+- **Example:** `option headsink off`
 
 ### `testjoin` -- off | on, default `on`
 

@@ -2498,7 +2498,8 @@ mod tests {
         // and kuna-looptest-count / a guard-pinned end prints as a scaled or recast count
         // and kuna-thumb-versioned-names / a re-homed Thumb function keeps the loader's version-stripped name
         // and structmerge-flow-members / a member is followed only after a whole-program batch
-        assert_eq!(count, 1129, "corpus file count drifted");
+        // and kuna-headsink / a loop's pipelined first load runs at the loop top (option headsink)
+        assert_eq!(count, 1130, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

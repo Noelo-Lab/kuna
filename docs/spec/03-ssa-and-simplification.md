@@ -3072,6 +3072,11 @@ since a later propagation folds the copy into it. A walk past 256 copies or
 65,536 blocks and operations answers yes.
 Placing the copy of the earlier value at the binary's own load, which would let
 the store stay, is not done.
+The store check remembers up to eight completed walks of at least 128
+blocks, keyed by the store block and the earlier definition that stops
+the walk. A reused walk counts the same blocks against the budget. The
+check still examines current readers and operation order. Mutable access
+to the block graph discards every remembered walk.
 
 A load is any other reader of the store's `COPY`: an operation that writes
 something other than the global itself (a `PIECE` that joins the stored part

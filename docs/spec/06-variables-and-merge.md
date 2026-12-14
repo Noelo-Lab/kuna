@@ -125,6 +125,15 @@ the normal copy chain). A whole-cover test walks both block maps in order and
 reports the strongest per-block verdict (`cover.rs (Cover::intersect)`,
 `(Cover::intersect_list)` at level 2 for the candidate blocks).
 
+A HighVariable with fewer than eight members merges their covers directly.
+For larger groups the internal cover uses the scratch table when both the
+number of block visits and the table size they require fit within four
+times the number of runs. Otherwise it sweeps the runs in order of starting
+block. Only whole blocks can span several indices. At each block the last
+such member still covering it supersedes all earlier members. The sweep
+applies the remaining entries in member order, including empty entries,
+and emits the intervening whole blocks as runs.
+
 Cover points cache numeric operation positions. When inserting an operation
 exhausts an order gap and renumbers its block, the covers of that block's input
 and output Varnodes, and their owning HighVariables, must be marked dirty.
@@ -824,7 +833,10 @@ finds, on some path forward from a write of the value, a guarded LOAD whose
 range holds one of the slot's bytes before any write of the slot. A write is a
 live operation, not a marker, whose output is an instance; a COPY of the slot
 into the value writes what the slot already holds and is not one. A guard on
-dynamically allocated stack does not count. The walk enters a block once and
+dynamically allocated stack does not count. Each check groups the guarded
+loads and slot writes by block in basic-block order. It starts strictly after
+each value definition and considers all events on re-entry, including a load
+at the head of a loop. The walk enters a block once and
 keeps the two apart when it has entered 1024; a function with no LOAD guard is
 not walked. For `st[3] = st[0] & st[1]; x = *(long *)((char *)&st[0] + i * 8);`
 in a devirtualized function, joined, the C printed `v2[1] &= v2[0];
@@ -2002,6 +2014,11 @@ current Varnodes) and fills a `varmap.rs (MapState)` with typed hints — one
   `RangeHint::attempt_join` compares distance against `highind`;
 - `varmap.rs (MapState::gather_symbols)` — a hint per already-mapped Symbol
   (locked ones carry the `TYPELOCK` flag).
+
+Fixed hints, record flow and symbol synchronization read the stack space's
+contiguous run in the location tree. The run matches the space index, covers
+both offset zero and the maximum offset, and preserves location order within
+each group of Varnodes at the same address and size.
 
 The parameter range from the prototype is subtracted from the analyzed range
 up front (`varmap.rs (MapState::new)`), so parameter recovery (chapter 04)

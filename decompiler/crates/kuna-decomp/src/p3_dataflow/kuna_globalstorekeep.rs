@@ -30,7 +30,8 @@
 //! marks the value and the store, and a marked value is joined with the global
 //! as upstream joins it.  Every other propagation is upstream's.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
+use std::rc::Rc;
 
 use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
@@ -38,6 +39,7 @@ use kuna_num::opcodes::OpCode;
 use crate::context::{BlockId, OpId, VarnodeId};
 use crate::expression::functional_equality;
 use crate::funcdata::Funcdata;
+use crate::kuna_fasthash::FxHashSet;
 use crate::jumptable::circlerange_pull_back;
 use crate::rangeutil::CircleRange;
 
@@ -134,6 +136,69 @@ pub fn declines(data: &mut Funcdata, op: OpId, vn: VarnodeId, invn: VarnodeId) -
 /// answers yes.
 const REACH_BOUND: usize = 1 << 16;
 
+/// Completed store walks depend on the block graph alone. The reads and
+/// operation order still come from the current IR on every query.
+#[derive(Default)]
+pub(crate) struct StorePaths {
+    recent: VecDeque<Walk>,
+}
+
+struct Walk {
+    start: BlockId,
+    stop: Option<BlockId>,
+    seen: Rc<FxHashSet<BlockId>>,
+}
+
+impl StorePaths {
+    pub(crate) fn clear(&mut self) {
+        self.recent.clear();
+    }
+
+    /// Return the blocks reachable after leaving `start`, excluding paths
+    /// through `stop`. A read or an exhausted budget ends the entire query.
+    /// Neither case can contribute a partial set to the cache.
+    fn after(
+        &mut self,
+        graph: &crate::block::BlockGraph,
+        start: BlockId,
+        stop: Option<BlockId>,
+        reads: &FxHashSet<BlockId>,
+        budget: &mut usize,
+    ) -> Option<Rc<FxHashSet<BlockId>>> {
+        if let Some(walk) = self.recent.iter().find(|w| w.start == start && w.stop == stop) {
+            *budget = budget.saturating_sub(walk.seen.len());
+            if *budget == 0 || !reads.is_disjoint(&walk.seen) {
+                return None;
+            }
+            return Some(Rc::clone(&walk.seen));
+        }
+        let successors = |b| {
+            let block = graph.block(b);
+            (0..block.size_out()).map(move |i| block.get_out(i))
+        };
+        let mut seen = FxHashSet::default();
+        let mut work: Vec<_> = successors(start).collect();
+        while let Some(b) = work.pop() {
+            if Some(b) == stop || !seen.insert(b) {
+                continue;
+            }
+            *budget -= 1;
+            if *budget == 0 || reads.contains(&b) {
+                return None;
+            }
+            work.extend(successors(b));
+        }
+        let seen = Rc::new(seen);
+        if seen.len() >= 128 {
+            if self.recent.len() == 8 {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(Walk { start, stop, seen: Rc::clone(&seen) });
+        }
+        Some(seen)
+    }
+}
+
 /// Is an earlier value of the global that `vn`'s `COPY` stores to still read
 /// after that store, directly or through a copy that a later propagation can
 /// fold into its reader?  `Merge` then has to give that earlier value its own
@@ -158,33 +223,21 @@ pub(crate) fn old_value_read_after(data: &Funcdata, vn: VarnodeId) -> bool {
         return true;
     };
     let mut budget = REACH_BOUND;
-    let mut tick = || {
-        budget = budget.saturating_sub(1);
-        budget == 0
-    };
-    let succ = |b| {
-        let blk = data.bblocks_ref().block(b);
-        (0..blk.size_out()).map(|i| blk.get_out(i)).collect::<Vec<_>>()
-    };
     let mut later = Vec::new();
     let mut cur = data.obank().get(store).and_then(|s| s.basic_neighbours().1);
     while let Some(o) = cur {
-        if tick() {
+        budget -= 1;
+        if budget == 0 {
             return true;
         }
         later.push(o);
         cur = data.obank().get(o).and_then(|x| x.basic_neighbours().1);
     }
-    let mut reach = BTreeSet::new();
-    let mut work = succ(sb);
-    while let Some(b) = work.pop() {
-        if reach.insert(b) {
-            if tick() {
-                return true;
-            }
-            work.extend(succ(b));
-        }
-    }
+    let graph = data.bblocks_ref();
+    let mut paths = data.store_paths.borrow_mut();
+    let Some(reach) = paths.after(graph, sb, None, &FxHashSet::default(), &mut budget) else {
+        return true;
+    };
     for w in data.vbank().iter_loc_size_addr(v.get_size(), v.get_addr()) {
         let Some(wv) = data.vbank().get(w) else {
             continue;
@@ -200,14 +253,6 @@ pub(crate) fn old_value_read_after(data: &Funcdata, vn: VarnodeId) -> bool {
         let Some((ops, ends)) = reads_of(data, w) else {
             return true;
         };
-        let blocks: BTreeSet<_> = ops
-            .iter()
-            .filter_map(|&o| data.obank().get(o).and_then(|x| x.get_parent()))
-            .chain(ends.iter().copied())
-            .collect();
-        if !blocks.iter().any(|b| reach.contains(b)) && !ends.contains(&sb) && !later.iter().any(|o| ops.contains(o)) {
-            continue;
-        }
         if let Some(i) = later.iter().position(|&o| Some(o) == def || ops.contains(&o)) {
             if Some(later[i]) == def {
                 continue;
@@ -217,19 +262,16 @@ pub(crate) fn old_value_read_after(data: &Funcdata, vn: VarnodeId) -> bool {
         if ends.contains(&sb) {
             return true;
         }
-        let mut work = succ(sb);
-        let mut seen = BTreeSet::new();
-        while let Some(b) = work.pop() {
-            if !seen.insert(b) || Some(b) == def_block {
-                continue;
-            }
-            if tick() {
-                return true;
-            }
-            if blocks.contains(&b) {
-                return true;
-            }
-            work.extend(succ(b));
+        let blocks: FxHashSet<_> = ops
+            .iter()
+            .filter_map(|&o| data.obank().get(o).and_then(|x| x.get_parent()))
+            .chain(ends.iter().copied())
+            .collect();
+        if blocks.is_disjoint(&reach) {
+            continue;
+        }
+        if def_block.is_none() || paths.after(graph, sb, def_block, &blocks, &mut budget).is_none() {
+            return true;
         }
     }
     false
@@ -238,10 +280,10 @@ pub(crate) fn old_value_read_after(data: &Funcdata, vn: VarnodeId) -> bool {
 /// The operations that read `w`, or a copy of it a later propagation can fold
 /// into them, and the blocks at whose end a `MULTIEQUAL` reads one; `None`
 /// past [`WALK_BOUND`] copies.
-fn reads_of(data: &Funcdata, w: VarnodeId) -> Option<(BTreeSet<OpId>, BTreeSet<BlockId>)> {
-    let (mut ops, mut ends) = (BTreeSet::new(), BTreeSet::new());
+fn reads_of(data: &Funcdata, w: VarnodeId) -> Option<(FxHashSet<OpId>, FxHashSet<BlockId>)> {
+    let (mut ops, mut ends) = (FxHashSet::default(), FxHashSet::default());
     let mut stack = vec![w];
-    let mut seen = BTreeSet::new();
+    let mut seen = FxHashSet::default();
     while let Some(x) = stack.pop() {
         if !seen.insert(x) {
             continue;
@@ -485,4 +527,60 @@ fn value_read_sign_sensitively(data: &Funcdata, start: VarnodeId) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::ArchContext;
+    use kuna_base::address::Address;
+    use kuna_base::space::{AddrSpaceManager, ConstantSpace, UniqueSpace};
+
+    #[test]
+    fn blocked_walks_charge_the_same_budget_and_expire_on_graph_edits() {
+        let mut m = AddrSpaceManager::new();
+        m.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+        m.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
+        let arch = Rc::new(ArchContext::new(m));
+        let addr = Address::new(Rc::clone(arch.manage().get_unique_space().unwrap()), 0x1000);
+        let mut fd = Funcdata::new("f", "f", arch, addr, 0x1000, 0x40).unwrap();
+        let root = fd.bblocks_root_pub();
+        let graph = fd.bblocks_mut();
+        let ids: Vec<_> = (0..160).map(|_| graph.new_block(root)).collect();
+        for edge in ids.windows(2) {
+            graph.add_edge(edge[0], edge[1]);
+        }
+        graph.add_edge(ids[159], ids[0]);
+        let walk = |fd: &Funcdata, stop, reads: &[BlockId], mut budget| {
+            let result = fd.store_paths.borrow_mut().after(
+                fd.bblocks_ref(), ids[0], stop, &reads.iter().copied().collect(), &mut budget,
+            );
+            (result, budget)
+        };
+        assert!(walk(&fd, None, &[], 100).0.is_none());
+        assert!(walk(&fd, None, &[ids[140]], 200).0.is_none());
+        assert!(fd.store_paths.borrow().recent.is_empty());
+        let (first, left) = walk(&fd, None, &[], 200);
+        let first = first.unwrap();
+        assert_eq!(left, 40);
+        assert!(first.contains(&ids[0]));
+        let (hit, left) = walk(&fd, None, &[], 200);
+        assert!(Rc::ptr_eq(&first, &hit.unwrap()));
+        assert_eq!(left, 40);
+        assert!(walk(&fd, None, &[], 160).0.is_none());
+        assert!(walk(&fd, None, &[ids[140]], 200).0.is_none());
+        for _ in 0..2 {
+            let (blocked, left) = walk(&fd, Some(ids[140]), &[ids[140]], 200);
+            assert_eq!(blocked.unwrap().len(), 139);
+            assert_eq!(left, 61);
+        }
+        for stop in 141..156 {
+            assert!(walk(&fd, Some(ids[stop]), &[], 200).0.is_some());
+        }
+        assert_eq!(fd.store_paths.borrow().recent.len(), 8);
+        assert!(walk(&fd, None, &[], 200).0.is_some());
+        fd.bblocks_mut().remove_edge(ids[50], ids[51]);
+        assert!(fd.store_paths.borrow().recent.is_empty());
+        assert_eq!(walk(&fd, None, &[ids[140]], 200).0.unwrap().len(), 50);
+    }
 }

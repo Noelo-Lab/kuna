@@ -1444,3 +1444,49 @@ fn normalization_requires_an_initialized_graph() {
     ActionNormalizeBranches::boxed("normalizebranches")
         .apply(&mut data, &mut ActionContext::default());
 }
+
+#[test]
+fn collapse_filter_skips_only_impossible_schemas() {
+    use crate::block::{block_flags, edge_flags};
+
+    for edges in 0..512 {
+        let (mut graph, root, blocks) = build_graph(3);
+        for (i, &a) in blocks.iter().enumerate() {
+            for (j, &b) in blocks.iter().enumerate() {
+                if edges & (1 << (3 * i + j)) != 0 {
+                    graph.add_edge(a, b);
+                }
+            }
+        }
+        let mut c = CollapseStructure::new(&mut graph, root);
+        for &bl in &blocks {
+            let (now, later) = c.collapse_candidates(bl);
+            if !now {
+                assert!(!c.rule_block_goto(bl).unwrap());
+                assert!(!c.rule_block_cat(bl).unwrap());
+                assert!(!c.rule_block_proper_if(bl));
+                assert!(!c.rule_block_if_else(bl));
+                assert!(!c.rule_block_while_do(bl));
+                assert!(!c.rule_block_do_while(bl));
+                assert!(!c.rule_block_inf_loop(bl));
+                assert!(!c.rule_block_switch(bl).unwrap());
+            }
+            if !later {
+                assert!(!c.ifnoexit_eligible(bl));
+                assert!(!c.rule_block_if_no_exit(bl));
+                assert!(!c.rule_case_fallthru(bl).unwrap());
+            }
+            let n = c.graph.block(bl).size_out();
+            if n == 1 || n == 2 {
+                for i in 0..n {
+                    c.graph.set_out_edge_flag(bl, i, edge_flags::f_goto_edge);
+                    assert!(c.collapse_candidates(bl).0);
+                    c.graph.clear_out_edge_flag(bl, i, edge_flags::f_goto_edge);
+                }
+            }
+            c.graph.block_mut(bl).set_flag(block_flags::f_switch_out);
+            assert_eq!(c.collapse_candidates(bl), (true, true));
+            c.graph.block_mut(bl).clear_flag(block_flags::f_switch_out);
+        }
+    }
+}
