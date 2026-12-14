@@ -3992,13 +3992,18 @@ The first two reader ids fit inside the node. Additional reads spill into an
 ordered list, including repeated reads by the same operation. Together the
 smaller snapshot and reader list reduce a Varnode arena slot on x86-64
 from 232 to 184 bytes including its key.
-Every PcodeOp owns its `TypeOp`, and the op-code name in it borrows the
-architecture's static name rather than copying it into a heap string for each op
-(`decompiler/crates/kuna-decomp/src/substrate/context.rs (TypeOp)`). A big
-function's banks hold millions of Varnodes and ops at once, retired ops included
+
+A PcodeOp stores the opcode id directly and shares the standard `TypeOp`
+for that opcode. Supplied descriptors with a different name or flags, and
+owned names, stay attached to the individual op. This leaves room for two
+nullable inputs in the record without increasing its size on x86-64.
+Further inputs occupy a vector in slot order. Shrinks and erases clear
+unused inline slots so out-of-range reads still return no value
+(`decompiler/crates/kuna-decomp/src/substrate/op.rs (PcodeOp, shared_opcode)`).
+A big function's banks hold millions of Varnodes and ops at once, retired ops included
 (heritage's placeholders and guards in serde-hkx 0.7.3's `hkxc.exe`, `0x1406198f0`,
 put 10.8 million Varnodes and 4.3 million ops in the arenas in one pass), so these
-changes save space per Varnode and one allocation per op.
+changes save space per Varnode and an input allocation on unary and binary ops.
 
 A Varnode created without a data-type has the unnamed unknown base of its size
 (`Datatype::is_unknown_placeholder`), and it allocates that 168-byte skeleton the
@@ -4495,6 +4500,12 @@ adjacency, root-filter behavior and the empty `UNPORTED_ALLOWLIST`
 (`decompiler/crates/kuna-decomp/src/infra/universalaction.rs`). Snapshot changes
 require an intentional schedule change; matching it alone does not prove
 decompilation parity, which remains covered by the output regression suites.
+
+After a sweep consisting only of dead-operation removal or input replacement,
+the next rule wave includes the affected operations, definitions and readers.
+The wave expands long reader lists once. Removals cannot add a reader, and
+each input replacement explicitly records the new reader. A different rewrite
+discards the wave and its record of expanded lists. Rule order stays unchanged.
 
 Flow-follow itself runs *before* the tree (the upstream `followFlow` →
 `startProcessing` order), bounded by the P0 flow options — decode-error policy

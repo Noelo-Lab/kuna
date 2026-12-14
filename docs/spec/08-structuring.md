@@ -158,7 +158,11 @@ error(); }` stays an infinite loop. With a condition block known,
 `ruleBlockIfNoExit` scan skips it in a first pass over the other blocks; while
 its loop still holds an unstructured inner loop it skips it in the second pass
 too, so `select_goto` resolves the inner loop before the outer condition can be
-folded away. The region structurer's refinement keeps the condition's exit
+folded away. Each deferred scan marks the proper ancestors of live loops,
+stopping at the first ancestor already marked. Conditions now in the same
+component share the protection if any one of their loops has a live inner
+loop. The marks expire after the scan because folding changes the components.
+The region structurer's refinement keeps the condition's exit
 edge structural (`region_structurer.rs (condition_exit)`). In an unoptimized
 function `ActionReturnSplit` leaves an in-edge of a return block alone when
 the goto it comes from is a `break` of its innermost loop
@@ -889,6 +893,14 @@ precomputed switch maps and complexity set `ActionBlockStructure` builds for
 `CollapseStructure`, so the switch-finalization and rendering paths
 downstream are unchanged.
 
+When several loop heads need refinement, the structurer can look up live
+components by front-leaf address (`region_structurer.rs
+(RegionStructurer::project_loop_body)`). Every component at a matching
+address participates, in the same block-id order as a direct scan. The
+index lasts only until the first successful refinement or the end of
+that round. A single head or a body as large as the live graph still
+uses a direct scan.
+
 **The schema loop.** `region_structurer.rs (RegionStructurer::structure)`
 first folds short-circuit conditions to a fixpoint
 (`match_acyclic_short_circuit_conditions`, the mirror of `ruleBlockOr` —
@@ -990,7 +1002,15 @@ switch-loop schema is not shattered by its own fallback). The default
 ordering (`region_structurer.rs
 (RegionStructurer::order_virtualizable_edges)`) applies SAILR's H1 — fewest
 siblings into the destination — then H3 — prefer an edge to a simple return
-block — then a deterministic address-keyed base order. **(angr) `option
+block — then a deterministic address-keyed base order. Ties keep component
+and out-edge order. With no live switches, loop heads or pending loop folds,
+the flat ordering can queue a leading run of false edges of two-way branches.
+Each mark keeps the degrees and addresses unchanged and can only disqualify
+sequence and conditional folds. The goto wrapper waits for a true edge.
+Each queued mark still costs one round and checks the deadline. The first
+different edge goes through the full schema search again.
+
+**(angr) `option
 regionedgeorder`** upgrades this to the full SAILR machinery
 (`region_structurer.rs (RegionStructurer::order_virtualizable_edges_sailr)`,
 the port of `phoenix._last_resort_refinement` +

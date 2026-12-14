@@ -7377,7 +7377,10 @@ every other binary's pass list is byte-identical to before the pass existed):
   whose own language the `--lang` label does not apply to is refused (a member of
   an archive is skipped, and an archive none of whose object members the label
   applies to is refused), since its hashes were computed with the object's
-  decoder and the label would send them to other images. **Status.** The pass
+  decoder and the label would send them to other images. Within one invocation,
+  the builder reuses the spec scan and decoded language tables across archive
+  members and individual objects. Each object has its own address spaces,
+  processor context and loader. **Status.** The pass
   reports what became of the database `kuna_fid_db` names on
   `AnalysisOutput::fid_databases` — `loaded`, `missing`, `unreadable`, `invalid`
   (the bytes do not parse) or `incompatible` — with the header's record count,
@@ -13073,7 +13076,10 @@ the C++ inheritance chain modeled by composition:
   records, every space reference in the symbol table and the constructor
   templates moves to the space of the same index in it, and the register
   cross-reference and context variables are rebuilt as a decode builds them. The
-  copy equals a fresh decode and shares no space with the template. A spec root is a
+  copy equals a fresh decode and shares no space with the template. Constructor
+  lists and decision trees refer to symbols and templates by index. Copies share
+  both, with edits to constructors detaching that subtable's list on first write.
+  A spec root is a
   directory or a tree held in memory
   (`decompiler/crates/kuna-decomp/src/p1_partition/kuna_memoryspecs.rs
   (MemorySpecs)`): a table of `/`-separated relative paths and their contents.

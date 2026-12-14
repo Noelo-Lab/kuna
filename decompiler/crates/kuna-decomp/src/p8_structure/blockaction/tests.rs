@@ -308,6 +308,34 @@ fn cross_edge_forces_goto_and_terminates() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn live_inner_loops_protect_only_ancestor_conditions() {
+    // Two disjoint trees. Loop 1 contains 0 and 4 through 3. Loops 2
+    // and 3 have conditions that have folded into the same component.
+    let parents = [Some(3), None, None, Some(1), Some(3), Some(2)];
+    let (mut g, root, b) = build_graph(7);
+    let mut cs = CollapseStructure::new(&mut g, root);
+    for (i, parent) in parents.into_iter().enumerate() {
+        let mut body = LoopBody::new(b[i]);
+        body.immed_container = parent;
+        body.add_tail(b[i]);
+        cs.loopbody.push(body);
+        cs.loop_conds.push((i, b[if i == 3 { 2 } else { i }]));
+    }
+    for mask in 0..64 {
+        for (i, body) in cs.loopbody.iter_mut().enumerate() {
+            body.tails[0] = if mask & (1 << i) == 0 { b[i] } else { b[6] };
+        }
+        let nodes = cs.loop_condition_nodes();
+        assert_eq!(nodes.len(), 5);
+        assert_eq!(nodes[&b[1]], mask & 0b011001 != 0);
+        assert_eq!(nodes[&b[2]], mask & 0b110001 != 0);
+        for i in [0, 4, 5] {
+            assert!(!nodes[&b[i]]);
+        }
+    }
+}
+
+#[test]
 fn loopbody_compare_ends_orders_by_head_then_tail() {
     let (mut g, root, b) = build_graph(4);
     g.set_start_block(root, b[0]);

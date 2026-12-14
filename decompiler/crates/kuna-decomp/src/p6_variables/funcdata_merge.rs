@@ -50,7 +50,7 @@ use crate::funcdata::{BlockTable, Funcdata};
 use crate::merge::{AddrTiedRange, HighGroupInfo, MergeContext, MergePieceId};
 use crate::context::{BlockId, HighVariableId, OpId, VarnodeId};
 use crate::variable::{
-    CompareNameView, HighContext, HighIntersectTest, VariablePieceId, VarnodeView, VarnodeViewLoc,
+    CompareNameView, HighContext, HighIntersectTest, VariablePieceId, VarnodeTypeView, VarnodeView, VarnodeViewLoc,
 };
 use kuna_base::space::spacetype;
 use kuna_base::types::{int2, int4, uint4, uintm};
@@ -108,6 +108,12 @@ impl HighContext for Funcdata {
             space_internal,
             create_index: v.get_create_index(),
         }
+    }
+    fn vn_type_view(&self, vn: VarnodeId) -> VarnodeTypeView {
+        self.vbank().get(vn).expect("vn_type_view: stale vn").into()
+    }
+    fn vn_merge_group(&self, vn: VarnodeId) -> int2 {
+        self.vbank().get(vn).expect("vn_merge_group: stale vn").get_merge_group()
     }
     fn vn_flags(&self, vn: VarnodeId) -> uint4 {
         self.vbank().get(vn).expect("vn_flags: stale vn").get_flags()

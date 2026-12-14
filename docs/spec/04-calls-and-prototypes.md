@@ -7330,7 +7330,10 @@ sub_10d3() >> 0x20)` for its get-PC thunk, beside `void sub_10d3(void)`. And an
 op of the function itself must read the register — not a CALL or CALLIND, which may be a later call's phantom
 argument, and not a RETURN or the PIECE return recovery joins a returned pair
 with, which are the function's own unsettled return trial; phis, INDIRECTs and a
-return's injected no-op copy are looked through. A caller whose second-register
+return's injected no-op copy are looked through. The search starts at all unassigned return
+pieces together and follows at most eight forwarding operations. It visits
+each value at the shortest distance from any piece, so cycles and repeated
+phi inputs cannot multiply the work. A caller whose second-register
 read stays unexplained keeps the old rendering: the uninitialized local. The
 shape is pinned by `tests/stages/kuna-callretpairhalf.xml` (ARM and Thumb, with
 controls for a callee that never writes `r1` and for an indirect call) and by the

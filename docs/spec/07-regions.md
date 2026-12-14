@@ -48,7 +48,9 @@ output-affecting way is keyed on that order; membership-only sets are keyed on
 the raw arena id and never drive iteration; per-node predecessor/successor
 lists keep edge insertion order (the networkx adjacency analog), with a sorted
 accessor (`kuna_regiongraph.rs (KunaRegionGraph::get_sorted_succs)`) where the
-algorithm needs the canonical order. The consequence is documented rather than
+algorithm needs the canonical order. A lookup by arena id goes directly to
+the adjacency record, which holds up to two neighbors in each direction
+inline. Whole-graph walks use the separate ordered node set. The consequence is documented rather than
 hidden: on equal-address ties the tree can differ from angr's dict-order tree
 while remaining a valid region tree. One arithmetic wrinkle is preserved
 exactly: angr sorts edges by the arbitrary-precision sum of endpoint
@@ -72,6 +74,10 @@ an address sum crosses 2^64.
   successor of the latest already-ordered node, or on a multi-way entry the
   candidate with the smallest total pairwise shortest-path distance (ties
   resolved last-in-address-order, matching angr's dict-inversion semantics).
+  A breadth-first walk from each candidate adds the distance to each other
+  candidate on first discovery and stops once all are reached. This takes
+  one walk per candidate instead of one per ordered pair. An unreachable
+  candidate still signals inconsistent SCC membership.
   The pathological case has a **panic mode**: an SCC of more than 3000 nodes
   that is denser than 1.4 edges per node would converge one node at a time,
   so back edges are stripped (in edge-sum order) until density falls to 1.4 —
