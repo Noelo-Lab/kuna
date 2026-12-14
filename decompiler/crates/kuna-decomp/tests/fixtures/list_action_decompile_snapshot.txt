@@ -284,50 +284,51 @@
 0277                  structuretransform
 0278        !         armfloatargs
 0279                  returnselector
-0280        !         assignhigh
-0281        !         mergerequired
-0282        !         markexplicit
-0283        !         markimplied
-0284        !         mergemultientry
-0285        !         mergecopy
-0286        !         dominantcopy
-0287        !         dynamicsymbols
-0288        !         markindirectonly
-0289        !         mergeadjacent
-0290        !         mergetype
-0291        !         hideshadow
-0292        !         copymarker
-0293                  typevote
-0294                  testsink
-0295                  latedonothing
-0296                  blockstructure
-0297                  prefercomplement
-0298                  structuretransform
-0299                  branchflip
-0300                  presentcompareform
-0301        !         outputprototype
-0302        !         inputprototype
-0303        !         mapglobals
-0304        !         dynamicsymbols
-0305        !         namevars
-0306                  calltargettype
-0307        !         setcasts
-0308                  finalstructure
-0309                  postinc
-0310                  gotoreduce
-0311                  taildup
-0312                  ifelseflatten
-0313                  crossjumprevert
-0314                  dedupitetail
-0315                  fatalchain
-0316                  retshape
-0317                  tailform
-0318                  armtail
-0319                  boolret
-0320                  iteregion
-0321                  iteboolean
-0322                  nestand
-0323                  paramcopyhoist
-0324                  lowerswitchkeep
-0325        !         prototypewarnings
-0326                  stop
+0280                  teststep
+0281        !         assignhigh
+0282        !         mergerequired
+0283        !         markexplicit
+0284        !         markimplied
+0285        !         mergemultientry
+0286        !         mergecopy
+0287        !         dominantcopy
+0288        !         dynamicsymbols
+0289        !         markindirectonly
+0290        !         mergeadjacent
+0291        !         mergetype
+0292        !         hideshadow
+0293        !         copymarker
+0294                  typevote
+0295                  testsink
+0296                  latedonothing
+0297                  blockstructure
+0298                  prefercomplement
+0299                  structuretransform
+0300                  branchflip
+0301                  presentcompareform
+0302        !         outputprototype
+0303        !         inputprototype
+0304        !         mapglobals
+0305        !         dynamicsymbols
+0306        !         namevars
+0307                  calltargettype
+0308        !         setcasts
+0309                  finalstructure
+0310                  postinc
+0311                  gotoreduce
+0312                  taildup
+0313                  ifelseflatten
+0314                  crossjumprevert
+0315                  dedupitetail
+0316                  fatalchain
+0317                  retshape
+0318                  tailform
+0319                  armtail
+0320                  boolret
+0321                  iteregion
+0322                  iteboolean
+0323                  nestand
+0324                  paramcopyhoist
+0325                  lowerswitchkeep
+0326        !         prototypewarnings
+0327                  stop

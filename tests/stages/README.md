@@ -26,7 +26,7 @@ orders. It keeps a routine with no symbol, a symbol, a call target and a descrip
 code inside other functions, and a routine behind a descriptor symbol that states the
 descriptor's size beside a `.name` symbol.
 
-`kuna-testsink.xml` checks option `testsink` (default `on`) on gcc -O2
+`kuna-testsink.xml` checks option `testsink` (default `step`, which includes `on`) on gcc -O2
 x86-64: a list reversal whose latch holds only the copy the merge put on its
 back edge runs the copy ahead of the test, becomes a do-while and prints as
 `while (v1)` without its guard; under `option testsink off` it prints
@@ -39,6 +39,13 @@ two `while (*s == ' ' || *s == '\t')` loops whose `' '` test gcc copied in front
 of the loop join the copies and print as one `while` with an `||` condition;
 under `option testjoin off` each is entered past its first test with a goto. A
 range test whose copies branch with opposite senses stays apart under both values.
+
+`kuna-teststep.xml` checks option `testsink` value `step` (the default) on gcc
+-O2 x86-64: three loops whose latch tests the count before its step (the borrow
+of `sub $1`, a pointer compared before `lea -1`) test the stepped value, so two
+of them print top-tested and the third keeps its guard; a wait that also
+returns from inside the loop keeps its flag, and `option testsink on` keeps
+every flag.
 
 `kuna-voidtailloop.xml` checks option `voidtailreturn` (default `break`) on gcc
 -O2 x86-64: a loop that leaves through its body for the end of a void function,
