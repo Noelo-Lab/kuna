@@ -2663,7 +2663,9 @@ whose map does not fit has `tokens: null` and the reason in `tokens_error`; a
 failed record (`code: null`) has `null` in both. `--jobs` carries the maps from
 its workers. Over 71 decbench binaries (12,436 functions, x86-64 and 32-bit ARM,
 O0 and O2) every function had tokens and every token list concatenated to its
-`code`. The flag costs TOKCOST in time, and the document grows TOKSIZE.
+`code`. The flag costs about 5% more CPU time than `--json` alone (from -4% to
++9% over five binaries), and the document is about 4.3 times as large, one
+object per token.
 
 `types` is the layout side of the same record: one object per composite, enum or
 typedef the function's C names, carrying its name, its definition text (the same
