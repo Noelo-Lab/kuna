@@ -2963,7 +2963,7 @@ impl PrintC {
         // the live architecture (the gate + the `long`-is-8 data-model fact); every
         // type-name chokepoint below reads `self.rt_ctx`.
         self.rt_ctx = RealTypeCtx::for_function(fd, arch, self.out_lang);
-        self.named_globals = crate::kuna_namedglobals::References::default();
+        self.named_globals = crate::kuna_namedglobals::References::for_function();
         self.unit_calls = crate::kuna_unitcalls::Calls::default();
         self.import_data_names.clear();
         self.unit_registers = crate::kuna_unitregisters::Registers::default();
@@ -3071,6 +3071,7 @@ impl PrintC {
         self.emit.tag_line();
         self.emit.end_function(id1);
         self.emit.flush().expect("PrintC::docFunction: emit flush");
+        self.named_globals.finish_function();
         // (kuna) Retire the scoped fd pointer (see the field doc): it is valid
         // only for this call's dynamic extent.
         self.emit_fd = None;
