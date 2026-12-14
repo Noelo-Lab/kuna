@@ -1108,14 +1108,36 @@ extern <decl>` binds by the declared name and can only confirm a signature for
 a function that is already called that.
 
 When decompiling the body of a function with an explicit fixed-arity x86-64
-System V prototype, Kuna checks whether the body uses an incoming integer
-argument register outside the declared storage. The assertion report names the
+System V or Windows x64 prototype, Kuna checks whether the body uses an incoming
+integer argument register outside the declared storage. The assertion report names the
 function and register, and its JSON row is `rejected` although the C is still
 rendered under the asserted prototype. Normal mode emits the C with a
 diagnostic. With `--assert-strict` the same contradiction gives exit status 1.
 A register is not reported when its entry value reaches a use only where
 control flow merges it with a value the body computed, or when the body only
 passes it to a callee with no declared prototype.
+
+Each decompiled call to such a function is checked too. A caller that sets an
+argument register the prototype leaves out, or whose value for a declared
+register argument was left there by an earlier call, is named in a warning:
+
+```console
+$ kuna decompile-all homespill_pe_x86_64.exe \
+    --assert 'prototype sub_140001200 long long f(long long *a,long long *b)'
+warning: --assert "prototype sub_140001200 ...": sub_140001100 sets R8, R9 for its call at 0x140001171, outside the asserted parameter storage
+warning: --assert "prototype sub_140001200 ..." rejected: sub_140001200 uses incoming R8, R9 outside the asserted parameter storage
+```
+
+A value left by an earlier call is a hint rather than proof: gcc can keep an
+argument in a register across a call to a local function it knows leaves that
+register alone. The call still takes the declared arguments. These warnings go
+in the row's `warnings` list and leave its status `applied`, so
+`--assert-strict` does not fail on them. A caller that hands its own incoming
+registers on to the declared function, as a tail call does, takes them as
+parameters once the prototype says the callee reads them; that is not reported.
+Neither is a register the caller still reads after the call, such as an
+argument gcc set for a later call and kept across a local callee it knows
+leaves that register alone.
 
 **`<func>` may be an entry address instead of a name**, in `prototype` and in a
 `param`/`return` qualifier alike. A name is tried first, so nothing changes for
@@ -1396,8 +1418,12 @@ phase and sub-phase, `applied` or `rejected`, and a reason:
 ```json
 {"directive": "name v9 credbuf", "kind": "name", "phase": "P9",
  "subphase": "naming-policy", "status": "rejected",
- "detail": "No symbol named: v9", "fatal": false}
+ "detail": "No symbol named: v9", "fatal": false, "warnings": []}
 ```
+
+`warnings` lists evidence against a directive that did not stop it applying,
+such as a caller that fills a declared function's argument registers otherwise
+than its `prototype` says.
 
 A rejection is also printed on stderr, on both surfaces. It is **not** fatal by
 default — a batch of forty renames against a re-decompiled binary must not lose the

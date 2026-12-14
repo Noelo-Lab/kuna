@@ -193,6 +193,9 @@ pub struct Funcdata {
     /// (kuna) The argument registers the first heritage saw spilled to their
     /// Windows x64 home slots (`p4_calls/kuna_homespill.rs`).
     pub(crate) kuna_home_spills: Vec<(Address, int4)>,
+    /// (kuna) The undeclared argument registers the first heritage saw written
+    /// for each locked call (`p4_calls/kuna_lockedcallargs.rs`).
+    pub(crate) kuna_locked_call_writes: Vec<crate::kuna_lockedcallargs::UndeclaredWrites>,
     /// (kuna) The instructions whose `INT_AND` realigns the frame, recorded at
     /// the first heritage pass (`p3_dataflow/kuna_framealign.rs`).
     pub(crate) kuna_frame_realigns: Vec<Address>,
@@ -977,6 +980,7 @@ impl Funcdata {
             kuna_flag_tests: Box::default(),
             kuna_vararg_save: false,
             kuna_home_spills: Vec::new(),
+            kuna_locked_call_writes: Vec::new(),
             kuna_frame_realigns: Vec::new(),
             kuna_frame_bases_subtracted: false,
             kuna_call_entered: std::cell::Cell::new(None),
@@ -1349,6 +1353,12 @@ impl Funcdata {
     /// (kuna) The flow overrides this function's flow follow refused.
     pub fn kuna_rejected_flow_overrides(&self) -> &[(Address, kuna_base::types::uint4, String)] {
         &self.kuna_rejected_flow
+    }
+
+    /// (kuna) The undeclared argument registers written for each locked call
+    /// (`p4_calls/kuna_lockedcallargs.rs`).
+    pub fn kuna_locked_call_writes(&self) -> &[crate::kuna_lockedcallargs::UndeclaredWrites] {
+        &self.kuna_locked_call_writes
     }
 
     /// (kuna) Record a stated indirect-call destination the flow did not apply.
@@ -5177,6 +5187,7 @@ impl Funcdata {
         *self.kuna_flag_tests = Default::default();
         self.kuna_vararg_save = false;
         self.kuna_home_spills.clear();
+        self.kuna_locked_call_writes.clear();
         self.kuna_frame_realigns.clear();
         self.kuna_frame_bases_subtracted = false;
         self.kuna_frame_inherited = false;
@@ -6408,6 +6419,37 @@ impl Funcdata {
         let ctx = FuncdataCoverCtx::new(self);
         cover.rebuild(&ctx, vn);
         cover
+    }
+
+    /// After redirecting a shadow COPY within a clean high, its new read
+    /// usually falls inside the member's old live range. Check all endpoints,
+    /// including implied reads, before keeping the high's union.
+    pub(crate) fn unchanged_shadow_cover(&mut self, high: crate::context::HighVariableId, vn: VarnodeId) -> bool {
+        let Some(h) = self.high_bank.get(high) else { return false };
+        if h.is_cover_dirty() || self.high_bank.high_piece_id(high).is_some() {
+            return false;
+        }
+        let Some(v) = self.vbank.get(vn) else { return false };
+        if v.get_high() != Some(high) || !v.has_cover() || !v.is_cover_dirty_flag()
+            || v.cover().is_none_or(|old| *old != self.full_varnode_cover(vn))
+        {
+            return false;
+        }
+        // Consume only the notification for this read. The old source's
+        // variable still needs its normal dirty propagation.
+        let mut skipped = false;
+        for id in self.vbank.take_cover_dirty_highs() {
+            if id == high && !skipped {
+                skipped = true;
+            } else {
+                self.high_bank.cover_dirty(id);
+            }
+        }
+        if !skipped || self.high_bank.get(high).unwrap().is_cover_dirty() {
+            return false;
+        }
+        self.vbank.get_mut(vn).unwrap().clear_cover_dirty();
+        true
     }
 
     /// `outVn->getHigh()->remove(outVn)` across the bank field split (the high
@@ -7828,6 +7870,38 @@ mod tests {
         assert!(!fd.vbank.get(v).unwrap().is_cover_dirty_flag());
         let cover = fd.vbank.get(v).unwrap().cover().expect("cover built");
         assert!(!cover.get_cover_block(0).empty());
+    }
+
+    #[test]
+    fn shadow_copy_can_reuse_a_contained_read_but_not_a_later_one() {
+        use crate::merge::MergeContext;
+        let mut fd = build_fd();
+        let (_, ops) = make_block_with_ops(&mut fd, 3);
+        let a = make_insert_vn(&mut fd, 0x40, unk_type());
+        let b = make_insert_vn(&mut fd, 0x48, unk_type());
+        for vn in [a, b] {
+            fd.vbank.get_mut(vn).unwrap().set_input_for_test();
+        }
+        fd.set_high_level();
+        let ha = fd.vbank.get(a).unwrap().get_high().unwrap();
+        let hb = fd.vbank.get(b).unwrap().get_high().unwrap();
+        fd.op_set_input(ops[0], b, 0).unwrap();
+        fd.op_set_input(ops[1], a, 0).unwrap();
+        fd.bank_update_cover(ha);
+        fd.bank_update_cover(hb);
+        let before = fd.high_get_cover(ha).into_owned();
+
+        fd.op_set_input(ops[0], a, 0).unwrap();
+        assert!(fd.unchanged_shadow_cover(ha, a));
+        assert!(!fd.high_is_cover_dirty(ha));
+        assert!(!fd.vbank.get(a).unwrap().is_cover_dirty_flag());
+        assert!(fd.high_is_cover_dirty(hb));
+        assert_eq!(fd.high_get_cover(ha).as_ref(), &before);
+
+        fd.op_set_input(ops[2], a, 0).unwrap();
+        assert!(!fd.unchanged_shadow_cover(ha, a));
+        fd.bank_update_cover(ha);
+        assert_ne!(fd.high_get_cover(ha).as_ref(), &before);
     }
 
     #[test]

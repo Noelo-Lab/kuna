@@ -486,6 +486,9 @@ impl MergeContext for Funcdata {
     fn vn_refresh_cover(&mut self, vn: VarnodeId) {
         self.update_varnode_cover(vn);
     }
+    fn refresh_shadow_member(&mut self, high: HighVariableId, vn: VarnodeId) -> bool {
+        self.high_num_instances(high) >= 16 && self.unchanged_shadow_cover(high, vn)
+    }
 
     // --- Bank-mediated piece introspection --------------------------------
     //     The `VariableGroup`/`VariablePiece` overlap model lives in the
@@ -570,6 +573,13 @@ impl MergeContext for Funcdata {
     }
     fn bank_update_cover(&mut self, high: HighVariableId) {
         self.refresh_high_cover(high);
+    }
+    fn member_covers_current(&self, high: HighVariableId) -> bool {
+        self.high_bank().get(high).is_some_and(|h| {
+            (0..h.num_instances()).all(|i| {
+                self.vbank().get(h.get_instance(i)).is_some_and(|v| !v.is_cover_dirty_flag())
+            })
+        })
     }
     fn bank_group_with(&mut self, high2: HighVariableId, off: int4, high1: HighVariableId) -> KunaResult<()> {
         if crate::kuna_stackparamviews::separates_parameter(self, high1, high2) {

@@ -12580,12 +12580,20 @@ their original inputs. Implementation:
 
 ### An asserted prototype checked against the registers its body reads (`kuna_prototype_inputs.rs`)
 
-On x86-64 System V, an explicit fixed-arity `prototype` for a decompiled
-function also checks the incoming values of RDI, RSI, RDX, RCX, R8 and R9.
+On x86-64 System V and Windows x64, an explicit fixed-arity `prototype` for a
+decompiled function also checks the incoming values of the convention's
+integer argument registers: RDI, RSI, RDX, RCX, R8 and R9 under the gcc
+compiler spec's `__stdcall`, and RCX, RDX, R8 and R9 under the `windows` or
+`clangwindows` compiler spec's `__fastcall` or `__thiscall`. Windows x64
+assigns one register per argument position, so a register whose position the
+declaration fills with a floating-point argument is outside the declared
+storage too.
 After SSA simplification the assertion compares the parameter storage,
 including hidden result pointers and aggregate pieces, with entry values used
 by memory accesses, control flow, return values, persistent writes or the
-arguments of calls whose prototype is locked. A call result or an INDIRECT
+arguments of calls whose prototype is locked. A store into a Windows x64 home
+slot is a memory access, so an unoptimized function's spill of a register
+counts. A call result or an INDIRECT
 side effect is a new value, so a register only forwarded to an undeclared
 callee does not count. A control-flow merge carries an entry value only when
 every value it merges is computed from that value: a loop counter decremented
@@ -12600,6 +12608,69 @@ Once a prototype resolves to an entry, its signature and explicit calling
 convention apply at that address, including when another local symbol has
 the same spelling. The check lives in
 `decompiler/crates/kuna-console/src/kuna_prototype_inputs.rs`.
+
+Each call to such a function is checked as well, under the same conventions
+(`kuna_prototype_inputs.rs (Checks::check_calls)`), and the call keeps the
+declared arguments either way. A call where the caller writes an argument
+register outside the declared storage, as the last thing that register holds
+before the call and with nothing reading it, gives the directive the warning
+`<caller> sets R8, R9 for its call at <addr>, outside the asserted parameter
+storage`: the caller passes an argument the declaration leaves out. A call
+whose declared register argument holds a value another call left on it gives
+`<caller> passes RDX to its call at <addr> from across the call at <addr>,
+which may change them`: every argument register is caller-saved on both
+conventions, so the caller never set the argument after that call, and the
+declaration probably states more arguments than this call passes. Both are
+listed in the directive's `warnings` and printed on stderr, and neither makes
+the directive rejected or fails `--assert-strict`. The second is not an error
+in itself: gcc's interprocedural register allocation can keep a value in an
+argument register across a call to a function it knows leaves it alone. It is
+how a declaration that overstates its arguments shows up on other functions:
+the locked call reads the register, so the value it finds is used, and when no
+call intervenes between the caller's entry and the locked call that value is
+the caller's own incoming register, which then becomes a parameter of the
+caller. That last case draws no warning. A function that hands an argument
+register on unchanged to a callee that takes it (a tail call `jmp callee`, or
+`lea rcx,[x]; call callee` handing on RDX, R8 and R9) does take that argument,
+and the declaration is what shows it; an undeclared callee's recovered
+prototype is a hint the call's own trials override, and the caller kept no
+parameter for it.
+
+The writes are found by `kuna_lockedcallargs.rs (record)`
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_lockedcallargs.rs`), which
+runs from `ActionHeritage` right after the first heritage pass, before dead
+code goes. For each call whose input is locked and not variadic it walks the
+INDIRECTs heritage placed in front of the call. A register the callee's model
+accepts as an input, outside every declared parameter, is noted when its value
+before the call is written in the call's own block by an op other than an
+INDIRECT or MULTIEQUAL, and that value reaches no memory access, control flow,
+return, write outside the register and unique spaces, declared argument of a
+locked call or call target, through any chain of ops and through the call's
+INDIRECT after it. A register value that also feeds a store or a global keeps
+its warning off, since the caller may have computed it for that and left it
+in place. An argument trial of
+another call does not count as a reader, since every such call comes after
+this one and the convention says the value does not survive it. The walk stops
+at 64 values and then counts the register as read. The console drops a
+recorded register when `kuna_lockedcallargs.rs (read_after)` finds that the
+finished function still reads a value the call left on it, through an
+INDIRECT of the call with a live reader: the caller's value survived the call,
+as gcc's interprocedural register allocation keeps it across a local callee it
+knows leaves the register alone (`mov esi,7; call f1; mov edi,eax; call g2`
+with `f1` declared), so the caller set it for that later reader rather than
+for this call. `kuna_lockedcallargs.rs
+(crossed)` reads the finished function: a declared register argument whose
+definition, through copies and truncations, is an INDIRECT a CALL or CALLIND
+other than this one left. The recorder runs only once a `prototype` directive
+or a console `map prototype` set `Architecture::kuna_locked_call_audit`, and it
+only records; the C is unchanged. `tests/stages/kuna-prototype-calls-win64.xml`
+pins the C under a two-parameter and a four-parameter declaration of a callee
+that reads four registers, including the forwarder that takes three parameters
+once the callee is declared;
+`decompiler/crates/kuna-cli/tests/prototype_calls.rs` checks the reports on
+stderr and in the JSON `warnings`, and `--assert-strict`, and on the gcc
+fixture `lockedcallargs_gcc_O2_x86_64` that a register kept across the call
+for a later one draws no warning while a tail call's extra register does.
 
 ### Qualified register declarations bind to an entry (`kuna_qualifiedstorage.rs`, `kuna_qualifiedcall.rs`)
 

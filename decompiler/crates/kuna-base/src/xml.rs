@@ -2503,8 +2503,9 @@ mod tests {
         // and kuna-countedstoreguard / a counted loop's bit store into a zeroed stack array reaches the copy after it
         // and kuna-formatstring-register / a format pointer copied from a callee-saved register is resolved at load
         // and kuna-looptest-bodyvar / a bound the body reloads, tested by the guard by name, prints at the top
+        // and kuna-prototype-calls-win64 / a declared Windows x64 callee governs its calls; a forwarder takes what it hands on
         // and kuna-teststep / a latch test of a count before its step tests the stepped value (testsink step)
-        assert_eq!(count, 1136, "corpus file count drifted");
+        assert_eq!(count, 1137, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

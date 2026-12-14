@@ -333,6 +333,16 @@ Passing the ladder still only earns the *attempt*: the actual merge
 (`merge.rs (Merge::merge)`) runs the cover-intersection test and refuses on
 collision.
 
+Adjacent merges and required joins within one storage range leave definitions
+and uses intact. Each loop remembers its last successful result. When it grows
+again and already has at least 16 members, only the incoming members need a
+check for stale live ranges. The bank still merges both covers. A dirty result,
+a stale incoming member or a variable piece takes the full refresh path
+(`merge.rs (Merge::merge_in_run)`). Adjacent merges also reuse the input
+check for that result. The merge preserves the order within each member
+list, so the first input of the result already passed the check on one
+side. Input flags stay fixed throughout this loop.
+
 **The intersection test** (`merge.rs (MergeIntersect::intersection)`). Results
 are cached per HighVariable pair (`variable.rs (HighIntersectTest)`, a
 symmetric map keyed on the id pair) because the phalanx asks the same question
@@ -1038,10 +1048,13 @@ contain the other's definition point *strictly interior* (`cover.rs
 demonstrably live and unclobbered where the copy is made to read it. Two copies
 on exclusive branches fail the second test and are left alone, which is the
 common case — over an instrumented sweep of 40 binaries the Cover test accepted
-110 candidate pairs and declined 9,138. The Cover read is preceded by a
-`MergeContext::bank_update_cover` refresh because kuna's `vn_cover_ref` is a
-plain read where the C++ `Varnode::getCover` rebuilds a dirtied cover on the
-spot, and the previous iteration's `op_set_input` is exactly what dirties it.
+110 candidate pairs and declined 9,138. The first comparison refreshes the high and
+its members. A redirected COPY drops out of the candidate list. Its previous
+input was outside the high, so only its replacement gained a read there.
+At the next comparison, an ungrouped high with at least 16 members can keep
+its union when rebuilding that member reproduces every live-range endpoint
+(`funcdata.rs (Funcdata::unchanged_shadow_cover)`). The old source still
+receives its normal dirty notification. Other changes trigger a full refresh.
 Off, the action returns without walking anything, which is what the tree did
 while the body was a stub.
 

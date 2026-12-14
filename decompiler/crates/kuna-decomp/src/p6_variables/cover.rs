@@ -435,7 +435,7 @@ fn with_scratch<R>(runs: &[Run], f: impl FnOnce(&mut Scratch) -> R) -> (Vec<Run>
 
 /// The topological scope of a single variable object (C++ `class Cover`,
 /// `cover.hh:108-131`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Cover {
     /// The C++ `map<int4,CoverBlock> cover` as disjoint runs sorted on block
     /// index; adjacent whole blocks share one run.
