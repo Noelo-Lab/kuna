@@ -10326,6 +10326,10 @@ impl PrintC {
             (v.is_implied(), v.has_implied_field(), v.get_def())
         };
         if implied {
+            if let Some(c) = self.loop_tests.count(vn).cloned() {
+                self.emit_loop_count(fd, arch, vn, &c, op); // (kuna looptest)
+                return;
+            }
             if let Some(to) = self.loop_tests.printed_as(vn) {
                 if fd.vbank().get(to).is_some_and(|t| t.is_implied()) {
                     self.push_vn_ir_body(fd, arch, to, op); // (kuna looptest)

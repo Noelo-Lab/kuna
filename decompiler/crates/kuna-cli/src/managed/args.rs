@@ -84,6 +84,7 @@ const NATIVE_ONLY: &[&str] = &[
     "--base",
     "--entry",
     "--addr",
+    "--rva",
     "--define-function",
     "--assert",
     "--assert-strict",

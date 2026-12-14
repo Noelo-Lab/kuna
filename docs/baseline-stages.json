@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7224,
-    7224
+    7218,
+    7218
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2060,18 +2060,6 @@
     "data:KUNA-CATALOG #9: every settable carries a machine-readable change_kind so an LLM can judge default-on eligibility",
     "data:KUNA-CATALOG FID defaults off",
     "data:KUNA-CATALOG FID strict is live",
-    "data:KUNA-COMPACTC #10: compactc on prints the float written as KUNA_BITCAST",
-    "data:KUNA-COMPACTC #11: warnstyle banner prints the engine warning under compactc",
-    "data:KUNA-COMPACTC #12: warnstyle banner prints no structuring note under compactc",
-    "data:KUNA-COMPACTC #1: default keeps the storage comments",
-    "data:KUNA-COMPACTC #2: storage comments print only in the default pass",
-    "data:KUNA-COMPACTC #3: default keeps the header structuring note",
-    "data:KUNA-COMPACTC #4: default keeps the inline structuring note",
-    "data:KUNA-COMPACTC #5: compactc prints classify's prototype bare (comments, and on with banner)",
-    "data:KUNA-COMPACTC #6: the tail-call warning prints under off and comments",
-    "data:KUNA-COMPACTC #7: the jump-as-call warning prints under off and comments",
-    "data:KUNA-COMPACTC #8: the union literal prints under off and comments",
-    "data:KUNA-COMPACTC #9: compactc on prints the float read as KUNA_BITCAST",
     "data:KUNA-CONDCALL #1: the instruction after a blgt is not a function",
     "data:KUNA-CONDCALL #2: the predicated callers are functions",
     "data:KUNA-CONDCALL #3: ext returns, so other makes both calls",
@@ -2419,6 +2407,12 @@
     "data:LOOPTEST #7: count's latch i != n prints as i < n",
     "data:LOOPTEST #8: the n > 0 guard is printed only for drain under binary",
     "data:LOOPTEST #9: walk tests the variable q is copied into",
+    "data:LOOPTEST-COUNT #1: tally ends at the scaled count",
+    "data:LOOPTEST-COUNT #2: tally tests at the top",
+    "data:LOOPTEST-COUNT #3: wipe ends at the recast count",
+    "data:LOOPTEST-COUNT #4: under binary, the guards print",
+    "data:LOOPTEST-COUNT #5: under binary, tally keeps its scaled wrapped end",
+    "data:LOOPTEST-COUNT #6: under binary, wipe keeps its != test",
     "data:LOOPTEST-ENTRY #10: flip_body's entry test s + 0x48 != s + 8 holds",
     "data:LOOPTEST-ENTRY #11: bump_range stays a do-while",
     "data:LOOPTEST-ENTRY #12: clear_grid tests the carried row pointer at the top",
