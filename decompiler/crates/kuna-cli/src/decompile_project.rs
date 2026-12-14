@@ -210,18 +210,51 @@ pub(crate) fn unique_function_path(address: u64, taken: &mut std::collections::B
 }
 
 /// Remove what a previous export left that this per-function export replaces:
-/// its `funcs/` folder and a single-layout `<name>.c`, so the folder never pairs
-/// this run's index with another run's bodies.
+/// the function files under `funcs/` and a single-layout `<name>.c`, so the
+/// folder never pairs this run's index with another run's bodies. Only names a
+/// per-function export writes (`0x<window>/0x<addr>[_<n>].c`) are removed, and
+/// then any folder that is left empty: `-o` may name a folder that holds other
+/// files.
 pub(crate) fn clear_function_files(out_dir: &Path, file_name: &str) -> Result<(), String> {
     let funcs = out_dir.join(FUNCTION_FILES_DIR);
-    if funcs.is_dir() {
-        std::fs::remove_dir_all(&funcs).map_err(|e| format!("cannot remove {}: {e}", funcs.display()))?;
+    if let Ok(windows) = std::fs::read_dir(&funcs) {
+        for window in windows.flatten() {
+            let is_dir = window.file_type().is_ok_and(|t| t.is_dir());
+            if !is_dir || !window.file_name().to_str().is_some_and(is_hex_name) {
+                continue;
+            }
+            let Ok(files) = std::fs::read_dir(window.path()) else { continue };
+            for file in files.flatten() {
+                let is_file = file.file_type().is_ok_and(|t| t.is_file() || t.is_symlink());
+                if is_file && file.file_name().to_str().is_some_and(is_function_file_name) {
+                    std::fs::remove_file(file.path())
+                        .map_err(|e| format!("cannot remove {}: {e}", file.path().display()))?;
+                }
+            }
+            let _ = std::fs::remove_dir(window.path());
+        }
+        let _ = std::fs::remove_dir(&funcs);
     }
     let single = out_dir.join(format!("{file_name}.c"));
     match std::fs::remove_file(&single) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("cannot remove {}: {e}", single.display())),
+    }
+}
+
+/// `0x` and lowercase hex digits: a window folder's name.
+fn is_hex_name(name: &str) -> bool {
+    name.strip_prefix("0x")
+        .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+/// `0x<addr>.c` or `0x<addr>_<n>.c`: a function file's name.
+fn is_function_file_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".c") else { return false };
+    match stem.split_once('_') {
+        Some((addr, n)) => is_hex_name(addr) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()),
+        None => is_hex_name(stem),
     }
 }
 

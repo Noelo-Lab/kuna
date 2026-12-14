@@ -67,9 +67,14 @@ impl ConsoleProgram {
     /// analysis commit. Each range is also declared, after the commit, by the
     /// caller; [`Self::apply_exact_boundaries`] then sweeps the inventory.
     pub fn set_exact_boundaries(&mut self, ranges: &[(u64, u64)], strict: bool) {
+        // Keep the size, as `declare_function` does: a Thumb `0x20009+14` is
+        // `[0x20008, 0x20016)`, so a function starting at 0x20016 is not inside.
         let mut normalized: Vec<(u64, u64)> = ranges
             .iter()
-            .map(|&(start, end)| (self.thumb_normalized(start), end))
+            .map(|&(start, end)| {
+                let entry = self.thumb_normalized(start);
+                (entry, entry + (end - start))
+            })
             .collect();
         normalized.sort_unstable();
         self.exact_boundaries = ExactBoundaries { ranges: normalized, strict, ..Default::default() };

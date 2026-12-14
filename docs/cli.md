@@ -4859,8 +4859,9 @@ to the export folder, in place of `c_offset`/`c_len`; it is address-ordered, or 
 decompile order under `--stream`, where each line is written after its file. With
 `--progress` it is the feed (`path` null) until the final index replaces it. The `.h`,
 the `.asm` and the README's other sections are the single export's. A
-per-function export first removes the folder's previous `funcs/` and `<name>.c`, so
-it never leaves another run's bodies beside its index. With `--boundaries`, each
+per-function export first removes the function files a previous one left in `funcs/`
+(only `0x<window>/0x<addr>.c` names; other files there stay) and `<name>.c`, so it
+never leaves another run's bodies beside its index. With `--boundaries`, each
 listed range is one function, so the export writes one file per range plus one per
 entry found outside them, or one per range alone under `--strict-boundaries`. Passing
 the map as the selection too exports exactly its ranges:

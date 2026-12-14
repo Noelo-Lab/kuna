@@ -122,6 +122,21 @@ fn a_named_entry_inside_a_range_leaves_the_inventory_but_keeps_its_name() {
     assert!(c.contains("// Function: verdict @ 0x4006ed"), "{c}");
 }
 
+/// A Thumb range written as the symbol table writes it, with the state bit in
+/// the start, keeps its size: `level` is `0x20008..0x20016`, so `pick`, which
+/// starts at its end, is not inside it.
+#[test]
+fn a_thumb_range_with_the_state_bit_keeps_its_size() {
+    let bin = common::fixture("callerargs_thumb");
+    for range in ["0x20009+14", "0x20009-0x20017", "0x20008+14"] {
+        let doc = json(&ok(&["functions", &bin, "--json", "--boundaries", range]).0);
+        let rows = rows(&doc);
+        assert!(rows.contains(&("0x20008".into(), "level".into(), 14)), "{range}: {rows:?}");
+        assert!(rows.contains(&("0x20016".into(), "pick".into(), 12)), "{range}: {rows:?}");
+        assert_eq!(doc["boundaries"]["dropped_inside"], 0, "{range}: {doc}");
+    }
+}
+
 /// `--strict-boundaries`: the inventory is the map, and each entry discovery would
 /// have kept outside it is a `warnings` entry and one stderr line.
 #[test]
@@ -276,16 +291,26 @@ fn a_per_function_export_holds_the_single_c_one_function_per_file() {
     let c = read(&single, &format!("{PE}.c"));
     for mode in [&[][..], &["--progress"], &["--stream"], &["--jobs", "2"]] {
         let dir = root.join(format!("per{}", mode.join("")));
-        // A previous export's bodies are replaced, not left beside the index.
+        // A previous export's bodies are replaced, not left beside the index,
+        // and a file the export did not write is left alone.
         std::fs::create_dir_all(dir.join("funcs/0x0")).unwrap();
         std::fs::write(dir.join("funcs/0x0/0x10.c"), "stale").unwrap();
+        std::fs::write(dir.join("funcs/0x0/0x10_2.c"), "stale").unwrap();
         std::fs::write(dir.join(format!("{PE}.c")), "stale").unwrap();
+        std::fs::create_dir_all(dir.join("funcs/0x140000000")).unwrap();
+        std::fs::create_dir_all(dir.join("funcs/mine")).unwrap();
+        for own in ["funcs/notes.c", "funcs/mine/0x10.c", "funcs/0x140000000/notes.txt"] {
+            std::fs::write(dir.join(own), "mine").unwrap();
+        }
         let mut args = vec!["decompile-project", pe.as_str(), "-o", dir.to_str().unwrap(), "--layout", "per-function"];
         args.extend_from_slice(mode);
         let (stdout, _) = ok(&args);
         assert!(stdout.contains("funcs/ (6 files, "), "{stdout}");
         assert!(!dir.join(format!("{PE}.c")).exists(), "{mode:?}");
         assert!(!dir.join("funcs/0x0").exists(), "{mode:?}");
+        for own in ["funcs/notes.c", "funcs/mine/0x10.c", "funcs/0x140000000/notes.txt"] {
+            assert_eq!(read(&dir, own), "mine", "{mode:?}");
+        }
         let joined = concatenated(&dir, PE);
         if mode == ["--stream"] {
             let sorted = |text: &str| {
