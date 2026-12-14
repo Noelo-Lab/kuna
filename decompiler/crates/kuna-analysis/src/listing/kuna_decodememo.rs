@@ -19,7 +19,7 @@ use kuna_base::address::Address;
 use kuna_base::space::AddrSpace;
 use kuna_sleigh::translate::Translate;
 
-use super::classify::{classify, Classified};
+use super::classify::Classified;
 use super::decode::{decode_one_listing, DecodedListing};
 use super::kuna_decodereuse::ReusableDecode;
 use super::model::{FlowKind, FlowType, Mnemonic};
@@ -241,19 +241,16 @@ pub(super) fn decode(
 ) -> Option<(DecodedListing, Classified)> {
     let memo = ctx.memo.filter(|_| ctx.detail.assembly && !ctx.policy.stack_callbacks);
     let Some(memo) = memo else {
-        let decoded = decode_one_listing(
+        return decode_one_listing(
             ctx.translate, vma, ctx.code_space, ctx.detail.assembly, ctx.policy.stack_callbacks, intern, None,
         )
         .ok()
-        .filter(|d| d.len != 0)?;
-        let c = classify(&decoded.ops, vma, decoded.len);
-        return Some((decoded, c));
+        .filter(|(d, _)| d.len != 0);
     };
     memo.reused.set(false);
     let recalled = memo.recall(ctx.translate, ctx.code_space, vma, |m| {
         let decoded = DecodedListing {
             len: m.len,
-            ops: Vec::new(),
             mnemonic: intern(m.mnemonic),
             operands: m.operands.to_string(),
             stored_scalar_values: Vec::new(),
@@ -267,11 +264,10 @@ pub(super) fn decode(
         return recalled;
     }
     let mut key = None;
-    let decoded =
+    let (decoded, c) =
         decode_one_listing(ctx.translate, vma, ctx.code_space, true, false, intern, Some(&mut key))
             .ok()
-            .filter(|d| d.len != 0)?;
-    let c = classify(&decoded.ops, vma, decoded.len);
+            .filter(|(d, _)| d.len != 0)?;
     if let Some(context) = key {
         memo.keep(vma, &context, decoded.len, c.flow, c.fall_through, &c.flows,
                   c.call_count, &decoded.mnemonic, &decoded.operands);

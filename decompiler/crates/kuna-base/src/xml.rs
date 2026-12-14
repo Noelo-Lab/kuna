@@ -2496,8 +2496,9 @@ mod tests {
         // and kuna-libcslot / a libc record keeps a shared slot only where a call takes it by name
         // and kuna-testjoin / a test gcc copied in front of a loop joins its copy with option testjoin on and off
         // and kuna-looptest-count / a guard-pinned end prints as a scaled or recast count
-        // and gh2193-postloop-stackstore / a register stored into an array after the loop that writes it stays its own variable
-        assert_eq!(count, 1128, "corpus file count drifted");
+        // and gh2193-postloop-stackstore / a register stored into an array stays on the binary's side of a loop or call that may write it
+        // and structmerge-flow-members / a member is followed only after a whole-program batch
+        assert_eq!(count, 1129, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

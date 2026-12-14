@@ -104,9 +104,9 @@ pub type VariableStack = crate::kuna_fasthash::FxHashMap<Address, Vec<crate::con
 /// A block [`Heritage::rename_recurse`] has entered and not yet left: its
 /// dom-children (`next` is the first not yet walked) and what it pops on exit.
 struct RenameFrame {
-    children: Vec<BlockId>,
+    block_index: usize,
     next: usize,
-    writelist: Vec<crate::context::VarnodeId>,
+    write_start: usize,
     guarded: Vec<Address>,
 }
 
@@ -4449,21 +4449,23 @@ impl Heritage {
         bl: BlockId,
         varstack: &mut VariableStack,
     ) -> KunaResult<()> {
-        let mut open = vec![self.rename_block(fd, bl, varstack)?];
+        let mut writes = Vec::new();
+        let mut open = vec![self.rename_block(fd, bl, varstack, &mut writes)?];
         while let Some(top) = open.last_mut() {
-            if let Some(&child) = top.children.get(top.next) {
+            if let Some(&child) = self.domchild[top.block_index].get(top.next) {
                 top.next += 1;
-                let frame = self.rename_block(fd, child, varstack)?;
+                let frame = self.rename_block(fd, child, varstack, &mut writes)?;
                 open.push(frame);
                 continue;
             }
             let done = open.pop().expect("rename_recurse: open block");
-            for vnout in done.writelist {
-                let key = fd.vbank().get(vnout).expect("rename_recurse: pop out").get_addr().clone();
-                if let Some(stack) = varstack.get_mut(&key) {
+            for &vnout in &writes[done.write_start..] {
+                let key = fd.vbank().get(vnout).expect("rename_recurse: pop out").get_addr();
+                if let Some(stack) = varstack.get_mut(key) {
                     stack.pop();
                 }
             }
+            writes.truncate(done.write_start);
             for key in done.guarded.iter().rev() {
                 self.load_reads.pop(key);
             }
@@ -4496,18 +4498,23 @@ impl Heritage {
         fd: &mut crate::funcdata::Funcdata,
         bl: BlockId,
         varstack: &mut VariableStack,
+        writes: &mut Vec<crate::context::VarnodeId>,
     ) -> KunaResult<RenameFrame> {
         use kuna_num::opcodes::OpCode;
-        let mut writelist: Vec<crate::context::VarnodeId> = Vec::new();
+        let write_start = writes.len();
         let mut guarded: Vec<Address> = Vec::new();
 
-        let ops: Vec<crate::context::OpId> = self.block_ops(fd, bl);
+        let block_index = fd.bblocks_ref().block(bl).get_index() as usize;
         let mut halt_marks = if self.halt_loop_marks.is_empty() {
             None
         } else {
-            self.halt_loop_marks.remove(&(fd.bblocks_ref().block(bl).get_index() as usize))
+            self.halt_loop_marks.remove(&block_index)
         };
-        for op in ops {
+        // Input assembly prepends entry ops and load guards go before
+        // already reached loads. Neither changes the unvisited suffix.
+        let mut cursor = fd.bb_op_head(bl);
+        while let Some(op) = cursor {
+            cursor = fd.bb_op_next(op);
             if self.load_reads.has_guards() {
                 self.rename_load_guards(fd, op, varstack, &mut guarded)?;
             }
@@ -4541,15 +4548,7 @@ impl Heritage {
                             },
                             None => continue,
                         };
-                    let mut vnnew = match varstack.get(&key).and_then(|s| s.last().copied()) {
-                        Some(top) => top,
-                        None => {
-                            let nv = self.new_entry_input(fd, in_size, &key)?;
-                            varstack.entry(key.clone()).or_default().push(nv);
-                            nv
-                        }
-                    };
-                    let mut depth = varstack.get(&key).map_or(0, |s| s.len());
+                    let (mut vnnew, mut depth) = self.rename_top(fd, varstack, &key, in_size)?;
                     // INDIRECTs and their op really happen AT SAME TIME.
                     let same_time = {
                         let nvref = fd.vbank().get(vnnew).expect("rename_recurse: vnnew");
@@ -4570,15 +4569,13 @@ impl Heritage {
                         // no-store critical path never produces.
                         let from_op = op_from_const(fd, def);
                         if from_op == Some(op) {
-                            let stacklen = varstack.get(&key).map(|s| s.len()).unwrap_or(0);
-                            if stacklen == 1 {
+                            if depth == 1 {
                                 let nv = self.new_entry_input(fd, in_size, &key)?;
                                 varstack.entry(key.clone()).or_default().insert(0, nv);
                                 vnnew = nv;
-                                depth = 1;
                             } else {
-                                vnnew = varstack[&key][stacklen - 2];
-                                depth = stacklen - 1;
+                                depth -= 1;
+                                vnnew = varstack[&key][depth - 1];
                             }
                         }
                     }
@@ -4606,7 +4603,7 @@ impl Heritage {
             fd.vbank_mut().get_mut(vnout).expect("rename_recurse: out").clear_active_heritage();
             let okey = fd.vbank().get(vnout).expect("rename_recurse: out").get_addr().clone();
             varstack.entry(okey).or_default().push(vnout);
-            writelist.push(vnout);
+            writes.push(vnout);
         }
 
         if let Some(addrs) = halt_marks.take() {
@@ -4617,30 +4614,15 @@ impl Heritage {
         for i in 0..size_out {
             let subbl = fd.bblocks_ref().block(bl).get_out(i);
             let slot = fd.bblocks_ref().block(bl).get_out_rev_index(i);
-            // Only the block's *leading* MULTIEQUALs are visited (the C++ walk
-            // breaks at the first op that is not one), so collect that prefix
-            // instead of materializing every op of the successor: this runs
-            // once per CFG edge per heritage pass and the successors of a large
-            // function's blocks are mostly ordinary code.  Nothing in the body
-            // can change an op's opcode or its position in the block, so the
-            // prefix taken here is the prefix the live walk would see.
-            let subops: Vec<crate::context::OpId> = {
-                let mut leading = Vec::new();
-                let mut cur = fd.bb_op_head(subbl);
-                while let Some(o) = cur {
-                    if fd.obank().get(o).expect("rename_recurse: stale multiop").code()
-                        != OpCode::CPUI_MULTIEQUAL
-                    {
-                        break;
-                    }
-                    leading.push(o);
-                    cur = fd.bb_op_next(o);
+            let mut cursor = fd.bb_op_head(subbl);
+            while let Some(multiop) = cursor {
+                let o = fd.obank().get(multiop).expect("rename_recurse: stale multiop");
+                if o.code() != OpCode::CPUI_MULTIEQUAL {
+                    break;
                 }
-                leading
-            };
-            for multiop in subops {
+                cursor = fd.bb_op_next(multiop);
                 let (vnin, key, in_size) =
-                    match fd.obank().get(multiop).expect("rename_recurse: multiop").get_in(slot) {
+                    match o.get_in(slot) {
                         Some(vnin) => {
                             let vinref = fd.vbank().get(vnin).expect("rename_recurse: multi in");
                             if vinref.is_heritage_known() {
@@ -4656,16 +4638,8 @@ impl Heritage {
                         }
                         None => continue,
                     };
-                let mut vnnew = match varstack.get(&key).and_then(|s| s.last().copied()) {
-                    Some(top) => top,
-                    None => {
-                        let nv = self.new_entry_input(fd, in_size, &key)?;
-                        varstack.entry(key.clone()).or_default().push(nv);
-                        nv
-                    }
-                };
+                let (mut vnnew, depth) = self.rename_top(fd, varstack, &key, in_size)?;
                 if self.load_reads.active() {
-                    let depth = varstack.get(&key).map_or(0, |s| s.len());
                     if let Some(copy) = self.load_guard_copy(fd, &key, depth, vnnew) {
                         vnnew = copy;
                     }
@@ -4679,9 +4653,27 @@ impl Heritage {
             }
         }
 
-        let i = fd.bblocks_ref().block(bl).get_index() as usize;
-        let children: Vec<BlockId> = self.domchild[i].clone();
-        Ok(RenameFrame { children, next: 0, writelist, guarded })
+        Ok(RenameFrame { block_index, next: 0, write_start, guarded })
+    }
+
+    /// The reaching definition and its one-based depth, shared by ordinary
+    /// reads, successor phi inputs, and load guards.
+    #[allow(clippy::mutable_key_type)]
+    fn rename_top(
+        &self,
+        fd: &mut crate::funcdata::Funcdata,
+        varstack: &mut VariableStack,
+        key: &Address,
+        size: int4,
+    ) -> KunaResult<(crate::context::VarnodeId, usize)> {
+        if let Some(stack) = varstack.get(key) {
+            if let Some(&top) = stack.last() {
+                return Ok((top, stack.len()));
+            }
+        }
+        let input = self.new_entry_input(fd, size, key)?;
+        varstack.entry(key.clone()).or_default().push(input);
+        Ok((input, 1))
     }
 
     /// (kuna `loadguardreads`) Read each range guarded at the LOAD `op` as
@@ -4701,15 +4693,7 @@ impl Heritage {
         };
         for (index, pair) in ranges {
             let (key, size) = self.load_reads.range(index).clone();
-            let top = match varstack.get(&key).and_then(|s| s.last().copied()) {
-                Some(top) => top,
-                None => {
-                    let nv = self.new_entry_input(fd, size, &key)?;
-                    varstack.entry(key.clone()).or_default().push(nv);
-                    nv
-                }
-            };
-            let depth = varstack.get(&key).map_or(0, |s| s.len());
+            let (top, depth) = self.rename_top(fd, varstack, &key, size)?;
             self.load_reads.reach(top, op, index, pair, depth);
             guarded.push(key);
         }
@@ -4766,16 +4750,6 @@ impl Heritage {
             fd.op_insert_before(copyop, load);
             self.load_copy_ops.push(copyop);
         }
-    }
-
-    /// Borrow a block's ops in execution order (C++ `bl->beginOp()..endOp()`),
-    /// snapshotting into a `Vec` so the recursive walk can mutate the IR.
-    fn block_ops(
-        &self,
-        fd: &crate::funcdata::Funcdata,
-        bl: BlockId,
-    ) -> Vec<crate::context::OpId> {
-        fd.bb_ops(bl)
     }
 
     /// Perform the renaming algorithm for the current address ranges (C++
@@ -7855,6 +7829,38 @@ mod tests {
         assert_eq!(action.perform(&mut good, &mut next_ctx), 0);
         assert!(next_ctx.error.is_none());
         assert_eq!(good.get_heritage_pass(), 1);
+    }
+
+    #[test]
+    fn rename_keeps_parent_writes_and_pops_each_sibling() {
+        use kuna_num::opcodes::OpCode;
+        let mut fd = build_fd();
+        let b = build_cfg(&mut fd, 4, &[(0, 1), (0, 2), (1, 3)]);
+        let addr = raddr(&fd, 0x100);
+        let mut h = Heritage::new();
+        h.build_info_list(&fd);
+        h.build_adt(&fd);
+        let mut defs = Vec::new();
+        for &bl in &b[..2] {
+            let op = fd.new_op(1, fd.get_address().clone());
+            fd.op_set_opcode_code(op, OpCode::CPUI_COPY);
+            let value = fd.new_constant(4, 1);
+            fd.op_set_input(op, value, 0).unwrap();
+            let out = fd.new_varnode_out(4, &addr, op).unwrap();
+            fd.vbank_mut().get_mut(out).unwrap().set_active_heritage();
+            fd.op_insert_end(op, bl);
+            defs.push(out);
+        }
+        for &bl in &b[2..] {
+            append_read(&mut fd, bl, &addr, 4);
+        }
+        let mut stack = VariableStack::default();
+        h.rename_recurse(&mut fd, b[0], &mut stack).unwrap();
+        assert!(stack[&addr].is_empty());
+        for (&bl, &def) in b[2..].iter().zip(&defs) {
+            let read = fd.bb_op_head(bl).unwrap();
+            assert_eq!(fd.obank().get(read).unwrap().get_in(0), Some(def));
+        }
     }
 
     #[test]

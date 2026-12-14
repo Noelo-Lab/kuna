@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7223,
-    7223
+    7226,
+    7226
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3721,6 +3721,9 @@
     "data:STRUCTMERGE FLOW #1: off, the first reader mints its own record, and keeps it under flow",
     "data:STRUCTMERGE FLOW #2: off, the second reader mints a record of its own, and keeps it under flow",
     "data:STRUCTMERGE FLOW #3: flow merges no two readers by shape: no union is minted",
+    "data:STRUCTMERGE FLOW MEMBERS #1: job_owner keeps the record it measured under flow",
+    "data:STRUCTMERGE FLOW MEMBERS #2: the member is passed as owner_name's record, unchanged by flow",
+    "data:STRUCTMERGE FLOW MEMBERS #3: flow mints no union from one function",
     "data:STRUCTSYNTH #1: off leaves the offset-8 read as raw pointer arithmetic",
     "data:STRUCTSYNTH #2: the parameter is retyped to the synthesized structure",
     "data:STRUCTSYNTH #3: the offset-8 read renders as a field",
