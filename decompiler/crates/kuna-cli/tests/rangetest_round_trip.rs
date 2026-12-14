@@ -85,8 +85,8 @@ const SPELLED: &[(&[&str], &str, &str)] = &[
     (&["auto", "split"], "isdig", "  return 0x30 <= a0 && a0 <= 0x39;"),
     (&["merged"], "scaled", "  if ((unsigned long)(a0 - 1U) <= 0x1ffffffffffffffe)"),
     (&["auto", "split"], "scaled", "  if (1 <= a0 && a0 <= 0x1fffffffffffffff)"),
-    (&["merged", "auto"], "number", "  while ((unsigned char)(v1 - 0x30U) <= 9) {"),
-    (&["split"], "number", "  while (0x30 <= v1 && v1 <= 0x39) {"),
+    (&["merged", "auto"], "number", "  while (v1 = *a0, (unsigned char)(v1 - 0x30U) <= 9) {"),
+    (&["split"], "number", "  while (v1 = *a0, 0x30 <= v1 && v1 <= 0x39) {"),
     (&["merged"], "ctl", "    if ((a0 == 7) || ((2 <= (unsigned int)(a1 - 9U) && (a1 != 5))))"),
     (&["auto", "split"], "ctl", "    if ((a0 == 7) || (((a1 < 9 || 10 < a1) && (a1 != 5))))"),
 ];
