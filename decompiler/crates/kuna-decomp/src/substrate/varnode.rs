@@ -1966,6 +1966,11 @@ impl VarnodeBank {
 
     // --- Iteration & lookup ----------------------------------------------
 
+    /// Indexed members in arena order. Only for order-independent sweeps.
+    pub(crate) fn iter_unordered(&self) -> impl Iterator<Item = (VarnodeId, &Varnode)> {
+        self.arena.iter().filter(|(_, v)| v.lociter.is_some())
+    }
+
     /// Iterate all varnode ids in location order (C++ `beginLoc()`..`endLoc()`).
     pub fn iter_loc(&self) -> impl Iterator<Item = VarnodeId> + '_ {
         self.loc_tree.values().copied()
