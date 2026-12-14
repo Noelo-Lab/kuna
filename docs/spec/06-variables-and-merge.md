@@ -514,7 +514,9 @@ marking (below), three passes fuse variables to reduce clutter:
   `merge.rs (Merge::merge_adjacent)`: for every non-call op, the output merges
   *speculatively* with any same-size input whose *local* op type matches
   (adjacent rung); a speculative merge lands in its own merge class on the
-  HighVariable, keeping it separable from the forced core.
+  HighVariable, keeping it separable from the forced core. Check the current
+  membership of each input first. If it already belongs to the output high,
+  there is no merge to test and no new merge class to create.
 - `coreaction_cleanup.rs (ActionMergeType)` →
   `merge.rs (Merge::merge_by_datatype)` over the whole loc-ordered Varnode
   set: highs of the identical data-type are grouped and fed to
