@@ -166,7 +166,7 @@ impl Loops {
     }
 
     /// The component of block `b`, if it lies on a cycle.
-    fn cycle_of(&self, fd: &Funcdata, b: BlockId) -> Option<usize> {
+    pub(crate) fn cycle_of(&self, fd: &Funcdata, b: BlockId) -> Option<usize> {
         let i = fd.bblocks_ref().block(b).get_index();
         let c = *self.comp.get(usize::try_from(i).ok()?)?;
         (c != UNSEEN && self.cyclic[c]).then_some(c)

@@ -732,6 +732,10 @@ pub fn universal_sched(
             // (kuna) exitjoin (option `exitjoin`): join the identical return
             // blocks a loop's exits reach, once, before the return duplicators.
             act!(crate::p8_structure::kuna_exitjoin::ActionExitJoin::boxed("returnsplit")),
+            // (kuna) exitthread (option `exitthread`): send a loop exit gcc
+            // jump-threaded past the code after the loop, or into its own copy
+            // of that code, back through it.
+            act!(crate::p8_structure::kuna_exitthread::ActionExitThread::boxed("returnsplit")),
             act!(ActionReturnSplit::boxed("returnsplit")),
             // (kuna) angr SAILR gotoless `ReturnDuplicatorHigh` (option `returndup`,
             // default-OFF).  Runs right after ActionReturnSplit (the goto-driven

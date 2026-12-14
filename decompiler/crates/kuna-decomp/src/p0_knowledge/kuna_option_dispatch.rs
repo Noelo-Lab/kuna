@@ -655,6 +655,7 @@ kuna_options! { self, p1;
         self.exit_join = val;
         Ok(msg)
     },
+    "exitthread" => on_off!(exit_thread, "Threaded loop exit rerouting"),
     "rettriangle" => {
         let (val, msg) = crate::p8_structure::kuna_rettriangle::OptionRetTriangle.apply(p1)?;
         self.returndup_triangle = val;
