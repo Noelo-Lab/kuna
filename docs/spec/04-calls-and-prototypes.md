@@ -12605,7 +12605,14 @@ its warning off, since the caller may have computed it for that and left it
 in place. An argument trial of
 another call does not count as a reader, since every such call comes after
 this one and the convention says the value does not survive it. The walk stops
-at 64 values and then counts the register as read. `kuna_lockedcallargs.rs
+at 64 values and then counts the register as read. The console drops a
+recorded register when `kuna_lockedcallargs.rs (read_after)` finds that the
+finished function still reads a value the call left on it, through an
+INDIRECT of the call with a live reader: the caller's value survived the call,
+as gcc's interprocedural register allocation keeps it across a local callee it
+knows leaves the register alone (`mov esi,7; call f1; mov edi,eax; call g2`
+with `f1` declared), so the caller set it for that later reader rather than
+for this call. `kuna_lockedcallargs.rs
 (crossed)` reads the finished function: a declared register argument whose
 definition, through copies and truncations, is an INDIRECT a CALL or CALLIND
 other than this one left. The recorder runs only once a `prototype` directive
@@ -12615,7 +12622,9 @@ pins the C under a two-parameter and a four-parameter declaration of a callee
 that reads four registers, including the forwarder that takes three parameters
 once the callee is declared;
 `decompiler/crates/kuna-cli/tests/prototype_calls.rs` checks the reports on
-stderr and in the JSON `warnings`, and `--assert-strict`.
+stderr and in the JSON `warnings`, and `--assert-strict`, and on the gcc
+fixture `lockedcallargs_gcc_O2_x86_64` that a register kept across the call
+for a later one draws no warning while a tail call's extra register does.
 
 ### Qualified register declarations bind to an entry (`kuna_qualifiedstorage.rs`, `kuna_qualifiedcall.rs`)
 

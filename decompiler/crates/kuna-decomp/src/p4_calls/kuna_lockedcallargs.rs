@@ -146,6 +146,28 @@ fn reaches_effect(fd: &Funcdata, vn: VarnodeId) -> bool {
     false
 }
 
+/// Does the finished function still read a value of `addr`/`size` the call
+/// `call` left on the register: an INDIRECT of the call there that has a
+/// reader? Then the value the caller wrote before the call survived it, as gcc's
+/// interprocedural register allocation keeps a value across a callee it knows
+/// leaves the register alone, and the caller may have set it for that reader.
+pub fn read_after(fd: &Funcdata, call: OpId, addr: &Address, size: int4) -> bool {
+    let Some(space) = addr.get_space().map(|s| s.get_index()) else { return false };
+    let (lo, hi) = (addr.get_offset(), addr.get_offset().wrapping_add(size as u64));
+    fd.obank().iter_alive().any(|id| {
+        let Some(op) = fd.obank().get(id) else { return false };
+        if op.code() != CPUI_INDIRECT || op.is_indirect_creation() || effect_of(fd, id) != Some(call) {
+            return false;
+        }
+        let Some(out) = op.get_out().and_then(|v| fd.vbank().get(v)) else { return false };
+        let at = out.get_addr();
+        at.get_space().map(|s| s.get_index()) == Some(space)
+            && at.get_offset() < hi
+            && lo < at.get_offset().wrapping_add(out.get_size() as u64)
+            && out.descend_iter().any(|d| fd.obank().get(d).is_some_and(|r| !r.is_dead()))
+    })
+}
+
 /// The declared register arguments of the locked call `fc` whose value another
 /// call left on the register: each as (storage, size, that call's instruction).
 pub fn crossed(fd: &Funcdata, fc: &FuncCallSpecs) -> Vec<(Address, int4, Address)> {

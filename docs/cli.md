@@ -1008,11 +1008,16 @@ warning: --assert "prototype sub_140001200 ...": sub_140001100 sets R8, R9 for i
 warning: --assert "prototype sub_140001200 ..." rejected: sub_140001200 uses incoming R8, R9 outside the asserted parameter storage
 ```
 
-The call still takes the declared arguments. These warnings go in the row's
-`warnings` list and leave its status `applied`, so `--assert-strict` does not
-fail on them. A caller that hands its own incoming registers on to the declared
-function, as a tail call does, takes them as parameters once the prototype says
-the callee reads them; that is not reported.
+A value left by an earlier call is a hint rather than proof: gcc can keep an
+argument in a register across a call to a local function it knows leaves that
+register alone. The call still takes the declared arguments. These warnings go
+in the row's `warnings` list and leave its status `applied`, so
+`--assert-strict` does not fail on them. A caller that hands its own incoming
+registers on to the declared function, as a tail call does, takes them as
+parameters once the prototype says the callee reads them; that is not reported.
+Neither is a register the caller still reads after the call, such as an
+argument gcc set for a later call and kept across a local callee it knows
+leaves that register alone.
 
 **`<func>` may be an entry address instead of a name**, in `prototype` and in a
 `param`/`return` qualifier alike. A name is tried first, so nothing changes for

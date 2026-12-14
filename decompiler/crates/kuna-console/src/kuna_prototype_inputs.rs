@@ -105,7 +105,14 @@ impl Checks {
             }
             let call = op.get_addr().get_offset();
             if let Some(extra) = fd.kuna_locked_call_writes().iter().find(|w| w.call == *op.get_addr()) {
-                let names = register_names(arch, proto, &extra.registers, false);
+                // A value the function still reads after the call was not set for it.
+                let unread: Vec<(Address, int4)> = extra
+                    .registers
+                    .iter()
+                    .filter(|(at, size)| !kuna_decomp::kuna_lockedcallargs::read_after(fd, fc.get_op(), at, *size))
+                    .cloned()
+                    .collect();
+                let names = register_names(arch, proto, &unread, false);
                 if !names.is_empty() {
                     found.push((
                         source,
