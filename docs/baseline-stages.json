@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7264,
-    7264
+    7269,
+    7269
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2432,6 +2432,11 @@
     "data:LOOPTEST #7: count's latch i != n prints as i < n",
     "data:LOOPTEST #8: the n > 0 guard is printed only for drain under binary",
     "data:LOOPTEST #9: walk tests the variable q is copied into",
+    "data:LOOPTEST-BODYVAR #1: both loops test the reloaded bound at the top",
+    "data:LOOPTEST-BODYVAR #2: the bound is loaded once in front of each loop",
+    "data:LOOPTEST-BODYVAR #3: the while body still reloads the bound",
+    "data:LOOPTEST-BODYVAR #4: under carried, the guards print",
+    "data:LOOPTEST-BODYVAR #5: under carried, the do-while loops print",
     "data:LOOPTEST-COUNT #1: tally ends at the scaled count",
     "data:LOOPTEST-COUNT #2: tally tests at the top",
     "data:LOOPTEST-COUNT #3: wipe ends at the recast count",

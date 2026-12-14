@@ -2208,9 +2208,27 @@ An implied expression of the condition that computes a latch input again --
 the same pure ops over the same varnodes, reading no memory, such as `&v2[1]`
 beside `v1 = &v2[1]` -- has that input's value, so it prints as the carried
 variable while the condition is printed, and the entry test reads that
-variable's entry value in its place. A condition that reads any other body
-value (`do c = getc(); while (c != '\n')`) keeps the bottom test, and so does a
-loop whose carried variable has an instance in the stack frame in a function
+variable's entry value in its place. A leaf that the body assigns without a
+header MULTIEQUAL carrying it (the body never reads the old value) may also
+print at the top when the guard in front of the loop tests that same variable:
+`v2 = l->n; if (0 < v2) { i = 0; do { ...; v2 = l->n; i++; } while (i < v2); }
+use(v2);` prints `v2 = l->n; i = 0; while (i < v2) { ...; v2 = l->n; i++; }`
+(`Loop::resolve_pending`). The guard's test must read a value `w` of the
+leaf's own HighVariable, defined outside the loop, through expressions that
+print inline at the guard (an explicit temporary may hold a test computed
+before a later write of the variable), and no op in the blocks
+between the guard and the header may write that HighVariable; `w` then stands
+for the leaf as its entry value. The top test reads the variable: on entry it
+holds `w`, since the guard read `w` and the instances of one HighVariable never
+overlap, and `w` passes the test because the guard's test equals the entry
+test; on every later entry it holds the leaf, assigned in the iteration just
+ended and live until the latch's `CBRANCH` that tested it. After zero
+iterations the variable still holds `w`, which is what the skip path merges.
+A global the body's calls may write is one HighVariable too, so `for (i = 0;
+i < count; i++) f();` behind `if (count > 0)` turns the same way. `looptest
+carried` keeps the bottom test of such loops. A condition that reads any other
+body value (`do c = getc(); while (c != '\n')`) keeps the bottom test, and so
+does a loop whose carried variable has an instance in the stack frame in a function
 the unoptimized-code detector
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_unoptimized.rs`) flags: there
 every counter lives in the frame and a bottom test is the source's own. In an
@@ -2435,7 +2453,7 @@ guard that is an `else` arm, or whose shape is anything else, stays, and then
 the loop stays a do-while too: a source author does not write a test twice.
 
 `option looptest binary` prints every loop where the binary tests it.
-`assume` also prints the test at the top for a loop that passes the top-test
+`carried` is `proven` without the guarded body-assigned leaf above. `assume` also prints the test at the top for a loop that passes the top-test
 rule but has no entry proof (including one whose guard stays); it is wrong
 when the source was a do-while whose first test can fail. The plan applies to
 the C do-while form only.

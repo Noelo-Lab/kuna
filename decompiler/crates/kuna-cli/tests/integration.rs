@@ -433,6 +433,8 @@ mod headsink_round_trip;
 mod stdiomacro_round_trip;
 #[path = "looptestsplit_round_trip.rs"]
 mod looptestsplit_round_trip;
+#[path = "looptestbody_round_trip.rs"]
+mod looptestbody_round_trip;
 #[path = "testjoin_round_trip.rs"]
 mod testjoin_round_trip;
 

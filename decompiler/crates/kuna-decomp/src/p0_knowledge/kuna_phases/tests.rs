@@ -648,7 +648,7 @@ fn option_values_live_value_present_for_78() {
                             // `Architecture::const_select_jump`.
                             | "constselectjump"
                             // (kuna) `looptest` takes a MODE
-                            // (`binary|proven|assume`) over an enum field; its
+                            // (`binary|carried|proven|assume`) over an enum field; its
                             // live value is `Architecture::loop_test`.
                             | "looptest"
                             // (kuna) `declorder` takes a MODE (`natural|name`)
