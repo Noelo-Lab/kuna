@@ -3930,7 +3930,7 @@ the CFG, and `sblocks`, the structuring tree — physically distinct, seeded as 
 (`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (seed_sblocks_copy)`).
 
 Basic-block operation orders remain strictly increasing along the intrusive
-operation list. Insertion uses `before + (after - before) / 2`, so odd endpoints
+operation list. Ordinary insertion uses `before + (after - before) / 2`, so odd endpoints
 cannot round the new order down onto the predecessor, including near the
 unsigned maximum. This preserves distinct positions for variable-cover and
 operation-order comparisons. When no integer lies between the neighbors, the
@@ -3950,6 +3950,15 @@ block's operation count. Blocks of up to 255 operations step exactly as
 before; a longer block's gap shrinks as it grows, a renumber then leaves room
 for about as many appends as the block already holds, and the renumbers of a
 block grow with the logarithm of its length.
+
+Heritage can place thousands of INDIRECT guards before one call. The first
+guard takes the midpoint, leaving room for ordinary inserts that skip back
+over the run. Each additional INDIRECT inserted after another guard before
+an existing op takes the next integer. This uses the available gap one slot
+at a time and avoids repeatedly renumbering the block as the run grows.
+An exhausted gap still triggers a full renumber and cover invalidation.
+Each guard's cover point remains the effect's order
+(`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (bb_insert_op, op_uindex_code)`).
 
 Deleting a varnode through `Funcdata::delete_varnode` first checks the bank's
 deletion precondition: the node must have neither a defining operation nor any
@@ -4517,13 +4526,15 @@ resumable status machine (an action with `rule_repeatapply` loops until its
 change count stops rising; `rule_onceperfunc` latches done), and
 `ActionPool::process_op` walks each op's per-opcode rule list *resetting the walk
 to index 0 whenever a rule changes the op's opcode* — rules observe each other's
-effects mid-op, and the reset order is part of the observable output. The C++
-cursor is a map iterator whose `++` is O(1); kuna models it as the last consumed
-`SeqNum` (so it survives the op's own deletion) and reads a short *run* of
-successors per tree descent rather than one search per op, discarding the run
-whenever the optree epoch above moves — any op created or destroyed by anything
-other than the pool's own consumption of the op it just left. The visit order is
-the search's, one buffered value at a time.
+effects mid-op, and the reset order is part of the observable output. The rule slice is
+resolved once for each opcode and refreshed on a change. During a pass, the
+pool keeps the last consumed operation id and reads a run of successor ids
+per tree descent. Insertion and removal invalidate the run via the optree
+epoch. The pool can retain the remaining successors when it retires the
+operation it just consumed. Its arena slot remains valid until the bank is
+cleared. Only a breakpoint needs a copy of the last consumed `SeqNum`.
+Resuming searches for the first key strictly greater than it and continues
+at the saved rule index, even after another breakpoint at the same op.
 
 The `decompile` listing is checked byte-for-byte against a maintained kuna
 schedule snapshot, including its added passes, flags, numbering and separators.
