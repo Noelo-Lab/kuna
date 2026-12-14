@@ -787,14 +787,12 @@ const FLOW4: [Gcc; 4] = [
 
 /// Dispatches of `switchflow4_x86_64` that must read no table: a second check
 /// of a value computed from the index (only two of the four values the first
-/// admits reach the two-entry table), a second check of memory, a base the
-/// latch sets to another table, a base in a register a call on the latch does
-/// not preserve, and a check that admits six values above a four-entry table
-/// (an unreachable `default`) followed by another function's table or by the
-/// same function's next one.
-const UNREAD4: [(&str, u64, [u64; 4]); 6] = [
+/// admits reach the two-entry table), a base the latch sets to another table,
+/// a base in a register a call on the latch does not preserve, and a check
+/// that admits six values above a four-entry table (an unreachable `default`)
+/// followed by another function's table or by the same function's next one.
+const UNREAD4: [(&str, u64, [u64; 4]); 5] = [
     ("second check of a value computed from the index", 0x100181, [0x100279, 0x10027b, 0x100279, 0x10027b]),
-    ("second check of memory", 0x1001ad, [0x10027d, 0x10027f, 0x100281, 0x100283]),
     ("base the latch sets to another table", 0x1001f4, [0x100285, 0x100287, 0x100289, 0x10028b]),
     ("base a call on the latch may change", 0x100235, [0x10028d, 0x10028f, 0x100291, 0x100293]),
     ("check wider than a table another function's follows", 0x100349, [0x1003b8, 0x1003ba, 0x1003bc, 0x1003be]),
@@ -811,10 +809,9 @@ fn a_check_or_a_base_on_the_way_into_a_loop_reaches_exactly_the_cases() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// A second check of a value the index or memory may bound, a base that is
-/// not one constant on every decoded path, or a check whose count would run
-/// the table into another function's code or the function's next table,
-/// reads no table.
+/// A second check of a value the index may bound, a base that is not one
+/// constant on every decoded path, or a check whose count would run the table
+/// into another function's code or the function's next table, reads no table.
 #[test]
 fn a_check_of_a_derived_value_or_a_base_that_varies_reads_no_table() {
     assert_unread(&index_of("switchflow4_x86_64"), &UNREAD4);
@@ -873,16 +870,27 @@ fn a_jb_check_a_named_follower_and_a_latch_mask_bound_exactly() {
     assert!(latch.is_empty(), "the latch read its table through a mask on one path: {latch:#x?}");
 }
 
+/// `switchflow4_x86_64`'s `chain_memory`: `cmp $3,%edi; ja` above a check of
+/// memory (`cmpl $0,(%rsi); je`) bounds the table, which ends clear. The
+/// chain rule finds no bound past a check of memory; the index's own check up
+/// the run does.
+const CHAIN_MEMORY: Gcc = Gcc {
+    shape: "a check of the index above a check of memory",
+    dispatch: 0x100193,
+    branch: 0x1001ad,
+    cases: [0x1001af, 0x1001b4, 0x1001b9, 0x1001be],
+    callees: [0x10027d, 0x10027f, 0x100281, 0x100283],
+};
+
 /// The dispatches of `byteguard_x86_64` (issue #2226, clang's
 /// `PPCTargetLowering::LowerAsmOperandForConstraint` in libLLVM): a byte check
 /// of `lea -0x49(%r9),%eax` bounds the index `add $-0x49,%r9d` recomputes after
 /// eax is reused, with a check of another value (`cmp $0x40,%r11`) nearer the
 /// jump, once within sixteen instructions of it and once past them, with the
 /// check on the whole recomputed value, and with two checks of a copy of the
-/// byte, one each way (`cmp $0x49,%al; jb` and `cmp $0x50,%al; ja`), whose
-/// table comes first. Each is (shape, dispatching
-/// function, jump, first case body, first callee); case bodies are 7 bytes
-/// apart and callees 2.
+/// byte, one each way (`cmp $0x49,%al; jb` and `cmp $0x50,%al; ja`). Each is
+/// (shape, dispatching function, jump, first case body, first callee); case
+/// bodies are 7 bytes apart and callees 2.
 const BYTEGUARD: [(&str, u64, u64, u64, u64); 4] = [
     ("byte check above a near check of another value", 0x10002f, 0x100073, 0x100077, 0x1004f0),
     ("dword check above a near check of another value", 0x10013d, 0x100182, 0x100186, 0x100510),
@@ -901,12 +909,21 @@ const BYTEGUARD_UNREAD: [(&str, u64, u64); 4] = [
     ("another index jumped in below the check", 0x10041e, 0x100550),
 ];
 
+/// `byteguard_x86_64`'s `unused_head`: `lea -0x4b(%r9),%eax; cmp $5,%al` lets
+/// the index be 2 to 7 of a table of eight, whose first two entries go to the
+/// default. (dispatching function, jump, first case body, default, first
+/// callee); its six case bodies are 7 bytes apart and callees 2.
+const UNUSED_HEAD: (u64, u64, u64, u64, u64) = (0x100570, 0x1005b4, 0x1005b8, 0x1005e2, 0x1005e9);
+
 /// The index's own check bounds its table where the code compares the value
 /// in another register, so each dispatch reaches exactly its eight cases and
-/// not the next table's entries; a check that does not bound the index, or
-/// that a path with another index bypasses, reads no table.
+/// not the next table's entries, and a table whose first entries no index
+/// reaches still has them; a check that does not bound the index, or that a
+/// path with another index bypasses, reads no table.
 #[test]
 fn a_check_of_the_index_value_in_another_register_reaches_exactly_the_cases() {
+    let wrong = exact_cases(&index_of("switchflow4_x86_64"), &[CHAIN_MEMORY]);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     let idx = index_of("byteguard_x86_64");
     let jumps = |branch: u64| {
         let mut to: Vec<u64> =
@@ -926,6 +943,19 @@ fn a_check_of_the_index_value_in_another_register_reaches_exactly_the_cases() {
                 .collect();
             assert_eq!(owners, [Some(dispatch)], "{shape}: {callee:#x}");
         }
+    }
+    let (dispatch, branch, case0, default, callee0) = UNUSED_HEAD;
+    let mut want: Vec<u64> = (0..6).map(|i| case0 + 7 * i).collect();
+    want.push(default);
+    assert_eq!(jumps(branch), want, "unused head");
+    for callee in (0..6).map(|i| callee0 + 2 * i) {
+        let owners: Vec<Option<u64>> = idx
+            .refs_to(callee)
+            .iter()
+            .filter(|r| r.kind == XrefKind::Call)
+            .map(|r| idx.function_containing(r.from))
+            .collect();
+        assert_eq!(owners, [Some(dispatch)], "unused head: {callee:#x}");
     }
     for (shape, branch, callee0) in BYTEGUARD_UNREAD {
         assert!(jumps(branch).is_empty(), "{shape}: {:#x?}", jumps(branch));

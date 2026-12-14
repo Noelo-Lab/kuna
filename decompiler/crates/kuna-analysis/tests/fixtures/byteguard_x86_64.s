@@ -582,8 +582,78 @@ two_sided:
 	ret
 	.endr
 
+# Read, eight entries: `cmp $5,%al` on `lea -0x4b(%r9),%eax` lets the index
+# `add $-0x49,%r9d` be 2 to 7, so the table's first two entries, which go to
+# the default, are never taken, but the table still has them (Wine's scrrun
+# checks `lea -2(%rcx),%eax; cmp $6,%ax` above `movzwl %cx,%eax`). Not
+# called from _start, and placed after the callees.
+	.globl	unused_head
+	.type	unused_head, @function
+unused_head:
+	push	%rbp
+	mov	%rsp, %rbp
+	push	%r14
+	push	%rbx
+	movzbl	(%rcx), %r9d
+	lea	-0x4b(%r9), %eax
+	cmp	$0x5, %al
+	ja	.Luh_def
+	mov	0x18(%rsi), %eax
+	cmp	$0x24, %eax
+	je	.Luh_ok
+	cmp	$0xc, %eax
+	jne	.Luh_def
+.Luh_ok:
+	mov	0x58(%rsi), %rax
+	mov	0x20(%rax), %r11d
+	cmp	$0x40, %r11
+	ja	.Luh_def
+	mov	0x18(%rax), %rbx
+.Luh_idx:
+	add	$-0x49, %r9d
+	lea	.Luh_jt(%rip), %rcx
+	movslq	(%rcx,%r9,4), %r9
+	add	%rcx, %r9
+	notrack jmp	*%r9
+.Luh_c2:
+	call	t_uh_2
+	jmp	.Luh_ret
+.Luh_c3:
+	call	t_uh_3
+	jmp	.Luh_ret
+.Luh_c4:
+	call	t_uh_4
+	jmp	.Luh_ret
+.Luh_c5:
+	call	t_uh_5
+	jmp	.Luh_ret
+.Luh_c6:
+	call	t_uh_6
+	jmp	.Luh_ret
+.Luh_c7:
+	call	t_uh_7
+	jmp	.Luh_ret
+.Luh_def:
+	xor	%eax, %eax
+.Luh_ret:
+	pop	%rbx
+	pop	%r14
+	pop	%rbp
+	ret
+	.size	unused_head, .-unused_head
+
+	.irp	f, t_uh_2, t_uh_3, t_uh_4, t_uh_5, t_uh_6, t_uh_7
+	.globl	\f
+	.type	\f, @function
+\f:
+	nop
+	ret
+	.endr
+
 	.section	.rodata
 	.p2align	2
+.Luh_jt:
+	.long	.Luh_def-.Luh_jt, .Luh_def-.Luh_jt, .Luh_c2-.Luh_jt, .Luh_c3-.Luh_jt, .Luh_c4-.Luh_jt, .Luh_c5-.Luh_jt, .Luh_c6-.Luh_jt, .Luh_c7-.Luh_jt
 .Lts_jt:
 	.long	.Lts_c0-.Lts_jt, .Lts_c1-.Lts_jt, .Lts_c2-.Lts_jt, .Lts_c3-.Lts_jt, .Lts_c4-.Lts_jt, .Lts_c5-.Lts_jt, .Lts_c6-.Lts_jt, .Lts_c7-.Lts_jt
 .Lno_jt:

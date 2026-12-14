@@ -12280,9 +12280,12 @@ one address with no store or call between keep the value, and a branch from
 inside the run into it carries its values along. Up the run from the jump,
 every conditional branch that leaves the run is paired with its comparison as
 the near rule pairs it, and the comparisons whose selector has the index's root
-narrow, nearest first, the index values that reach the jump until they are 0
-to one less than their count. With a byte or halfword root every root value is
-tried; otherwise the selector must be at least as wide as the index, and each
+narrow, nearest first, the index values that reach the jump until they are a
+run of values, and the table has an entry up to the run's last (Wine's
+scrrun checks `lea -2(%rcx),%eax; cmp $6,%ax` above `movzwl %cx,%eax`, so the
+index is 2 to 8 and the table has nine entries, the first two unused, which a
+table no longer than the cap allows). With a byte or halfword root every root
+value is tried; otherwise the selector must be at least as wide as the index, and each
 check admits an arc of the index's range. `cmp $7,%al` on the `movzbl` less
 0x49 lets 0x49 to 0x50 through, so the index is 0 to 7 and the table has eight
 entries; `cmp $0x49,%al; jb` above `cmp $0x50,%al; ja` does the same from both
@@ -12296,8 +12299,14 @@ count stands where no other check decides, or where none bounds the index from
 above and the width it is computed from leaves more values than a table holds
 (a `jb` past `cmp $0x5f,%eax` alone). The checks of other values on the
 way are passed over too, since the paths they send away do not reach the jump,
-and so is a check that a branch from above it into the run below it bypasses.
-A count that differs from the nearest check's stands only for a table whose
+and so is a check that a branch from above it into the run below it bypasses;
+a range check above a check of memory, which `chain_limit` refuses, is read
+this way.
+An answer that differs from the nearest check's waits for the dispatching
+body's walk to drain, since a branch the walk has yet to decode may enter the
+run below a check (lld 21 enters `movzbl %al,%eax` below `lea -5(%rax),%ecx;
+cmp $2,%ecx; jae` from a `jne` the walk decodes later), and the read then goes
+as it would have before; a count that differs stands only for a table whose
 entries are all code of the dispatching function and inside which nothing else
 starts, as for a check found on the way into a loop: an outer check admits more
 values than a switch inside it whose `default` the compiler knows is

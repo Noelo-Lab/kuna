@@ -3595,10 +3595,13 @@ straight run above the jump through copies, extensions and constants added, and
 the checks up that run of the same value, together, bound the table: a byte
 check only when the index came from a byte or halfword it provably keeps in
 range (`cmp $7,%al` on a `movzbl` less 0x49 is eight cases, and so is `cmp
-$0x49,%al; jb` above `cmp $0x50,%al; ja`). Such a count stands only for a table
-of code in the dispatching function with nothing else inside it, and checks of
-that value that provably do not bound the index read no table, rather than one
-as long as the nearer check of another value admits.
+$0x49,%al; jb` above `cmp $0x50,%al; ja`). Where the checks leave the index 2
+to 8, the table has nine entries, the first two unused. The walk reads such a
+count once the function's walk is done, so that a branch into the run below a
+check is known. The count stands only for a table of code in the dispatching
+function with nothing else inside it. Checks of that value that provably do not
+bound the index read no table, rather than one as long as the nearer check of
+another value admits.
 An index built from comparisons, such as the region code MSVC and clang build
 from float compares out of `setae`, `cmov` and `sbb`, takes known values, but a
 `default` the compiler knows is unreachable makes the table only as long as the

@@ -50,7 +50,8 @@
 //! conditional branch that leaves it, pairing each with its comparison as
 //! [`super::kuna_switchtable`]'s search does, and takes the checks whose
 //! selector has the index's root, nearest first, each narrowing what the ones
-//! below let through, until the index is bounded to `0..n`. With a byte or
+//! below let through, until the index takes a run of values below `n`, which
+//! may leave the table's first entries unused. With a byte or
 //! halfword root every root value is tried; otherwise the selector must be at
 //! least as wide as the index, and the index values each check admits are an
 //! arc of the circle of the index's width. `cmp $7,%al` on `movzbl` less 0x49
@@ -75,7 +76,9 @@
 //! fewer bytes than the index has, of a value the run does not know to be
 //! narrow, decides nothing, since the code may know more, and nor do checks
 //! none of which bounds the index from above, unless the width of what it is
-//! computed from leaves no more entries than a table holds.
+//! computed from leaves no more entries than a table holds. The count is read
+//! once the function's walk has drained (`Reach::revalue`), since a branch it
+//! decodes later may enter the run below a check.
 
 use std::rc::Rc;
 
@@ -405,12 +408,13 @@ fn split(key: Key) -> (u8, u64, u32) {
 impl Values {
     /// The case count the range checks up the run state for the index's
     /// value: `Some(Some(n))` where the checks of a value with the index's
-    /// root, from the nearest up, bound the index to `0..n`, `Some(None)`
-    /// where they provably do not, and `None` when no check within
-    /// [`MAX_FAR_GUARD_INSNS`] of the dispatch compares such a value, or one
-    /// compares fewer bytes of it than the index has and its root is wider
-    /// than a halfword, which the code may know to be in range, or none
-    /// bounds it from above (or the index is left in two pieces). Each
+    /// root, from the nearest up, bound the index to a run of values below
+    /// `n`, `Some(None)` where they provably do not, and `None` when no check
+    /// within [`MAX_FAR_GUARD_INSNS`] of the dispatch compares such a value,
+    /// or one compares fewer bytes of it than the index has and its root is
+    /// wider than a halfword, which the code may know to be in range, or none
+    /// bounds it from above (or the index is left in two pieces, or in a run
+    /// above zero that ends past a table's cap). Each
     /// further check narrows what the ones below it let through, so `cmp
     /// $0x41,%al; jb` above `cmp $0x5a,%al; ja` bounds an index of the byte
     /// less 0x41 to 26 entries. A branch into the run below it is no check:
@@ -541,8 +545,8 @@ impl<'v> Bound<'v> {
         if self.upper { Admit::Unbounded } else { Admit::Unknown }
     }
 
-    /// Narrows the bound by `c`, and gives the case count once the index is
-    /// `0..n`. A 32- or 64-bit index in the top half of its range would read
+    /// Narrows the bound by `c`, and gives the case count once the index takes
+    /// a run of values below `n`. A 32- or 64-bit index in the top half of its range would read
     /// from before the table or gigabytes past it, so such values, which
     /// `sel - 1` makes of `sel == 0`, are left out of the count; `cmp
     /// $0xff,%esi; ja` above `lea -1(%rsi),%eax` is 255 cases.
@@ -567,8 +571,10 @@ impl<'v> Bound<'v> {
                 .collect();
             idx.sort_unstable();
             idx.dedup();
-            let n = idx.len();
-            return if n > 0 && idx[n - 1] == n as u128 - 1 { self.cases(n) } else { self.unbounded() };
+            return match (idx.first(), idx.last()) {
+                (Some(&lo), Some(&hi)) if hi - lo + 1 == idx.len() as u128 => self.run_to(lo, hi + 1),
+                _ => self.unbounded(),
+            };
         }
         // The index is the selector plus the difference of the biases, cut
         // to the index's width, where the selector is at least that wide.
@@ -586,13 +592,25 @@ impl<'v> Bound<'v> {
         // Index values in two arcs are past what this counts.
         let Some((start, len)) = arc else { return Admit::Unknown };
         self.arc = Some((start, len));
-        let n = match start {
-            0 => len,
+        match start {
+            0 => self.run_to(0, len),
+            // Up from `start`, short of the top half.
+            s if s < before && s + len <= circle => self.run_to(s, (s + len).min(before)),
             // The arc runs up through the top of the range to 0.
-            s if s >= before && s + len > circle => s + len - circle,
-            _ => return self.unbounded(),
-        };
-        usize::try_from(n).map_or(Admit::Unknown, |n| self.cases(n))
+            s if s >= before && s + len > circle => self.run_to(0, s + len - circle),
+            _ => self.unbounded(),
+        }
+    }
+
+    /// The count of a table whose entries from `lo` to below `end` the index
+    /// takes: `end`. One whose first entries no index reaches is no larger
+    /// than a table holds (`lea -2(%rcx),%eax; cmp $6,%ax` above `movzwl
+    /// %cx,%eax` takes entries 2 to 8 of nine).
+    fn run_to(&self, lo: u128, end: u128) -> Admit {
+        match usize::try_from(end) {
+            Ok(n) if lo == 0 || n <= self.max_entries => self.cases(n),
+            _ => Admit::Unknown,
+        }
     }
 }
 

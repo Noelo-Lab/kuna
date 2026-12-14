@@ -249,6 +249,11 @@ pub(super) struct Reach<'a> {
     /// path into the dispatch is decoded but those only an unread table
     /// reaches, so a range check against a register is read.
     pub drained: bool,
+    /// (kuna `guardvalue`) The read of a dispatch whose index's checks up the
+    /// run gave another count than the nearest check, again once the body
+    /// has drained ([`TableRead::revalue`]): the run's values are final, and
+    /// the rest reads as before.
+    pub revalue: bool,
     /// (kuna `switchchain`) Whether a table read from `from`, given
     /// `(from, table, end, targets)`, stays inside its function: every target
     /// lies between the known entry at or below `from` and the next one, and
@@ -397,12 +402,18 @@ pub(super) fn register_targets(
         Some(&held),
         Some(&valued),
     );
-    // (kuna `guardvalue`) A check up the run admits more values than the
-    // table holds where the compiler knows the `default` of a switch inside
-    // it is unreachable, as `ends_clear` has it: its count stands only for a
-    // table that is code of its own function throughout and ends where
-    // nothing else does, and the nearest check's stands otherwise.
-    let guard = match (guard, valued.take()) {
+    // (kuna `guardvalue`) The run's values are believed once every branch the
+    // walk will decode into the run is in, as a far check's are. A check up
+    // the run admits more values than the table holds where the compiler
+    // knows the `default` of a switch inside it is unreachable, as
+    // `ends_clear` has it: its count stands only for a table that is code of
+    // its own function throughout and ends where nothing else does, and the
+    // nearest check's stands otherwise.
+    let valued = valued.take();
+    if valued.is_some() && !reach.drained && !reach.revalue {
+        return TableRead { revalue: true, ..TableRead::default() };
+    }
+    let guard = match (guard, valued) {
         (Ok(n), Some(nearest)) if masked.is_none_or(|m| m >= n) => {
             let k = n.min(max_entries);
             let cases = read(k);
@@ -746,6 +757,10 @@ pub(super) struct TableRead {
     /// (kuna `switchflow`) The range check compares against a register
     /// ([`kuna_switchflow::held_constant`]): read again once the body drains.
     pub deferred: bool,
+    /// (kuna `guardvalue`) The index's checks up the run give another count
+    /// than the nearest check, which a branch decoded later into the run
+    /// would undo: read again with [`Reach::revalue`] once the body drains.
+    pub revalue: bool,
 }
 
 /// How many cases the range check ahead of the dispatch admits, or `None` when
@@ -790,8 +805,9 @@ pub(super) struct TableRead {
 /// branches enter takes the count the checks up the straight run that compare
 /// the index's value state, wherever the code keeps it ([`kuna_guardvalue`]);
 /// checks of that value that provably do not bound the index leave no count.
-/// A count that differs from the nearest check's sets `valued` to the latter,
-/// for the caller to fall back to where the table does not end clear.
+/// An answer that differs from the nearest check's sets `valued` to the
+/// latter, for the caller to wait for the body to drain and to fall back to
+/// where the table does not end clear.
 #[allow(clippy::too_many_arguments)]
 fn guard_limit(
     translate: &dyn Translate,
@@ -834,7 +850,7 @@ fn guard_limit(
         Some(None) => nearest.and(Err(None)),
         None => nearest,
     };
-    if out.is_ok() && out != nearest {
+    if out != nearest {
         if let Some(valued) = valued {
             valued.set(Some(nearest));
         }
