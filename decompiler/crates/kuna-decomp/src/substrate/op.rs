@@ -17,7 +17,7 @@
 //! arena keyed by [`OpId`]; here [`PcodeOpBank`] owns that arena directly (the
 //! bank *is* the op store, exactly as `VarnodeBank` is the varnode store).  The
 //! three `list::iterator`s become prev/next **`OpId`** links stored on the node
-//! ([`IntrusiveLinks`]) and managed by a small [`IntrusiveList`] helper that
+//! and managed by a small [`IntrusiveList`] helper that
 //! reproduces `std::list` `insert`/`erase`/`splice` order and the
 //! iterator-stability the cached-iterator code relies on.  `output` becomes
 //! `Option<VarnodeId>`. The first two nullable inputs live inline and a
@@ -260,7 +260,7 @@ pub mod pcodeop_addlflags {
 // IntrusiveList — std::list<PcodeOp*> realized as prev/next OpId links
 // ---------------------------------------------------------------------------
 
-/// One op's membership links in the three intrusive lists it can belong to
+/// One op's membership links in the block and insertion lists
 /// (ADR 0001).  Each pair is the `std::list::iterator` the C++ caches, encoded
 /// as the neighbouring [`OpId`]s; `None` marks a list end (the sentinel the C++
 /// `std::list` provides).  An op that is not on a given list has both links
@@ -275,6 +275,13 @@ struct IntrusiveLinks {
     insert_prev: Option<OpId>,
     /// Next op in the alive/dead list (C++ `insertiter` successor)
     insert_next: Option<OpId>,
+}
+
+/// Only wide inputs, non-standard descriptors and opcode lists need this storage.
+#[derive(Debug, Clone, Default)]
+struct OpDetails {
+    extra_inputs: smallvec::SmallVec<[Option<VarnodeId>; 1]>,
+    custom_opcode: Option<Box<TypeOp>>,
     /// Previous op in the per-op-code list (C++ `codeiter` predecessor)
     code_prev: Option<OpId>,
     /// Next op in the per-op-code list (C++ `codeiter` successor)
@@ -302,7 +309,7 @@ enum ListKind {
 /// `std::list<PcodeOp *>` whose iterators the C++ caches on each op.
 ///
 /// The list owns only its `head`/`tail` [`OpId`] sentinels; the prev/next links
-/// live on each op's [`IntrusiveLinks`] (selected by [`ListKind`]).  This gives
+/// live on each op (selected by [`ListKind`]).  This gives
 /// O(1) `push_back`/`insert_after`/`erase`/`splice` with the exact ordering and
 /// iterator-stability of `std::list`, which the bank's cached-iterator code
 /// (`markAlive`/`markDead`/`insertAfterDead`/`moveSequenceDead`) relies on.
@@ -316,29 +323,45 @@ struct IntrusiveList {
     len: usize,
 }
 
-impl IntrusiveLinks {
+impl PcodeOp {
+    fn details_mut(&mut self) -> &mut OpDetails {
+        self.details.get_or_insert_with(Default::default)
+    }
+
+    fn tail_mut(&mut self) -> &mut smallvec::SmallVec<[Option<VarnodeId>; 1]> {
+        &mut self.details_mut().extra_inputs
+    }
+
     /// Borrow the (prev, next) link pair for the given list kind.
-    fn get(&self, kind: ListKind) -> (Option<OpId>, Option<OpId>) {
+    fn neighbours(&self, kind: ListKind) -> (Option<OpId>, Option<OpId>) {
         match kind {
-            ListKind::Basic => (self.basic_prev, self.basic_next),
-            ListKind::Insert => (self.insert_prev, self.insert_next),
-            ListKind::Code => (self.code_prev, self.code_next),
+            ListKind::Basic => (self.links.basic_prev, self.links.basic_next),
+            ListKind::Insert => (self.links.insert_prev, self.links.insert_next),
+            ListKind::Code => self.details.as_ref().map_or((None, None), |d| (d.code_prev, d.code_next)),
         }
     }
     /// Set the previous-link for the given list kind.
     fn set_prev(&mut self, kind: ListKind, v: Option<OpId>) {
         match kind {
-            ListKind::Basic => self.basic_prev = v,
-            ListKind::Insert => self.insert_prev = v,
-            ListKind::Code => self.code_prev = v,
+            ListKind::Basic => self.links.basic_prev = v,
+            ListKind::Insert => self.links.insert_prev = v,
+            ListKind::Code => {
+                if v.is_some() || self.details.is_some() {
+                    self.details_mut().code_prev = v;
+                }
+            }
         }
     }
     /// Set the next-link for the given list kind.
     fn set_next(&mut self, kind: ListKind, v: Option<OpId>) {
         match kind {
-            ListKind::Basic => self.basic_next = v,
-            ListKind::Insert => self.insert_next = v,
-            ListKind::Code => self.code_next = v,
+            ListKind::Basic => self.links.basic_next = v,
+            ListKind::Insert => self.links.insert_next = v,
+            ListKind::Code => {
+                if v.is_some() || self.details.is_some() {
+                    self.details_mut().code_next = v;
+                }
+            }
         }
     }
 }
@@ -353,10 +376,10 @@ impl IntrusiveList {
     /// `push_back`).  `op` must not already be on this list.
     fn push_back(&mut self, arena: &mut OpArena, kind: ListKind, op: OpId) {
         let prev = self.tail;
-        arena[op].links.set_prev(kind, prev);
-        arena[op].links.set_next(kind, None);
+        arena[op].set_prev(kind, prev);
+        arena[op].set_next(kind, None);
         match prev {
-            Some(p) => arena[p].links.set_next(kind, Some(op)),
+            Some(p) => arena[p].set_next(kind, Some(op)),
             None => self.head = Some(op),
         }
         self.tail = Some(op);
@@ -367,12 +390,12 @@ impl IntrusiveList {
     /// `iter = after->iter; ++iter; list.insert(iter, op)`).  `after` must be on
     /// the list; `op` must not.
     fn insert_after(&mut self, arena: &mut OpArena, kind: ListKind, after: OpId, op: OpId) {
-        let next = arena[after].links.get(kind).1;
-        arena[op].links.set_prev(kind, Some(after));
-        arena[op].links.set_next(kind, next);
-        arena[after].links.set_next(kind, Some(op));
+        let next = arena[after].neighbours(kind).1;
+        arena[op].set_prev(kind, Some(after));
+        arena[op].set_next(kind, next);
+        arena[after].set_next(kind, Some(op));
         match next {
-            Some(n) => arena[n].links.set_prev(kind, Some(op)),
+            Some(n) => arena[n].set_prev(kind, Some(op)),
             None => self.tail = Some(op),
         }
         self.len += 1;
@@ -381,17 +404,17 @@ impl IntrusiveList {
     /// Unlink `op` from the list (C++ `list.erase(op->iter)`).  `op` must be on
     /// the list; its links are cleared.
     fn erase(&mut self, arena: &mut OpArena, kind: ListKind, op: OpId) {
-        let (prev, next) = arena[op].links.get(kind);
+        let (prev, next) = arena[op].neighbours(kind);
         match prev {
-            Some(p) => arena[p].links.set_next(kind, next),
+            Some(p) => arena[p].set_next(kind, next),
             None => self.head = next,
         }
         match next {
-            Some(n) => arena[n].links.set_prev(kind, prev),
+            Some(n) => arena[n].set_prev(kind, prev),
             None => self.tail = prev,
         }
-        arena[op].links.set_prev(kind, None);
-        arena[op].links.set_next(kind, None);
+        arena[op].set_prev(kind, None);
+        arena[op].set_next(kind, None);
         self.len -= 1;
     }
 
@@ -412,29 +435,29 @@ impl IntrusiveList {
         pos: Option<OpId>,
     ) {
         // Detach [first, last] from its current position.
-        let before = arena[first].links.get(kind).0;
-        let after = arena[last].links.get(kind).1;
+        let before = arena[first].neighbours(kind).0;
+        let after = arena[last].neighbours(kind).1;
         match before {
-            Some(b) => arena[b].links.set_next(kind, after),
+            Some(b) => arena[b].set_next(kind, after),
             None => self.head = after,
         }
         match after {
-            Some(a) => arena[a].links.set_prev(kind, before),
+            Some(a) => arena[a].set_prev(kind, before),
             None => self.tail = before,
         }
         // Reinsert [first, last] before `pos`.
         let new_prev = match pos {
-            Some(p) => arena[p].links.get(kind).0,
+            Some(p) => arena[p].neighbours(kind).0,
             None => self.tail,
         };
-        arena[first].links.set_prev(kind, new_prev);
+        arena[first].set_prev(kind, new_prev);
         match new_prev {
-            Some(np) => arena[np].links.set_next(kind, Some(first)),
+            Some(np) => arena[np].set_next(kind, Some(first)),
             None => self.head = Some(first),
         }
-        arena[last].links.set_next(kind, pos);
+        arena[last].set_next(kind, pos);
         match pos {
-            Some(p) => arena[p].links.set_prev(kind, Some(last)),
+            Some(p) => arena[p].set_prev(kind, Some(last)),
             None => self.tail = Some(last),
         }
     }
@@ -463,7 +486,7 @@ impl Iterator for IntrusiveIter<'_> {
     type Item = OpId;
     fn next(&mut self) -> Option<OpId> {
         let cur = self.cur?;
-        self.cur = self.arena[cur].links.get(self.kind).1;
+        self.cur = self.arena[cur].neighbours(self.kind).1;
         Some(cur)
     }
 }
@@ -488,11 +511,8 @@ fn shared_opcode(code: OpCode) -> &'static TypeOp {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct PcodeOp {
-    /// Basic-block, insertion-order and opcode list memberships.
     links: IntrusiveLinks,
-    extra_inputs: Vec<Option<VarnodeId>>,
-    /// Preserve caller-supplied descriptor flags and display names.
-    custom_opcode: Option<Box<TypeOp>>,
+    details: Option<Box<OpDetails>>,
     start: SeqNum,
     parent: Option<crate::context::BlockId>,
     /// Absent slots stay null, including after shrinking or removing an input.
@@ -520,8 +540,10 @@ impl PcodeOp {
             output: None,
             input_count: s.max(0),
             first_inputs: [None; 2],
-            extra_inputs: vec![None; (s.max(0) as usize).saturating_sub(2)],
-            custom_opcode: None,
+            details: (s > 2).then(|| Box::new(OpDetails {
+                extra_inputs: smallvec::smallvec![None; s as usize - 2],
+                ..OpDetails::default()
+            })),
         }
     }
 
@@ -550,14 +572,16 @@ impl PcodeOp {
         let code = t_op.get_opcode();
         let shared = shared_opcode(code);
         self.opcode = Some(code);
-        self.custom_opcode = if t_op.flags == shared.flags
+        if t_op.flags == shared.flags
             && matches!((&t_op.name, &shared.name),
                 (std::borrow::Cow::Borrowed(a), std::borrow::Cow::Borrowed(b)) if a == b)
         {
-            None
+            if let Some(d) = &mut self.details {
+                d.custom_opcode = None;
+            }
         } else {
-            Some(Box::new(t_op))
-        };
+            self.details_mut().custom_opcode = Some(Box::new(t_op));
+        }
     }
 
     /// Set the output Varnode (C++ `setOutput`).
@@ -575,7 +599,7 @@ impl PcodeOp {
             assert!(slot < self.input_count);
             self.first_inputs[i] = vn;
         } else {
-            self.extra_inputs[i - 2] = vn;
+            self.tail_mut()[i - 2] = vn;
         }
     }
     /// Set specific boolean attribute(s) (C++ `setFlag`).
@@ -604,8 +628,12 @@ impl PcodeOp {
     pub fn set_num_inputs(&mut self, num: int4) {
         self.input_count = num.max(0);
         self.first_inputs = [None; 2];
-        self.extra_inputs.clear();
-        self.extra_inputs.resize((self.input_count as usize).saturating_sub(2), None);
+        if self.input_count > 2 || self.details.is_some() {
+            let len = (self.input_count as usize).saturating_sub(2);
+            let tail = self.tail_mut();
+            tail.clear();
+            tail.resize(len, None);
+        }
     }
 
     /// Eliminate an input and close the gap (C++ `removeInput`, `op.cc:324`).
@@ -619,13 +647,13 @@ impl PcodeOp {
             if i == 0 {
                 self.first_inputs[0] = self.first_inputs[1];
             }
-            self.first_inputs[1] = if self.extra_inputs.is_empty() {
+            self.first_inputs[1] = if self.input_count <= 2 {
                 None
             } else {
-                self.extra_inputs.remove(0)
+                self.tail_mut().remove(0)
             };
         } else {
-            self.extra_inputs.remove(i - 2);
+            self.tail_mut().remove(i - 2);
         }
         self.input_count -= 1;
     }
@@ -636,7 +664,8 @@ impl PcodeOp {
         if i < 2 {
             assert!(slot <= self.input_count);
             if self.input_count >= 2 {
-                self.extra_inputs.insert(0, self.first_inputs[1]);
+                let second = self.first_inputs[1];
+                self.tail_mut().insert(0, second);
             }
             if i == 0 {
                 self.first_inputs[1] = self.first_inputs[0];
@@ -644,7 +673,7 @@ impl PcodeOp {
             self.first_inputs[i] = None;
         } else {
             assert!(self.input_count >= 2);
-            self.extra_inputs.insert(i - 2, None);
+            self.tail_mut().insert(i - 2, None);
         }
         self.input_count += 1;
     }
@@ -677,7 +706,7 @@ impl PcodeOp {
         if i < 2 {
             self.first_inputs[i]
         } else {
-            self.extra_inputs.get(i - 2).copied().flatten()
+            self.details.as_ref()?.extra_inputs.get(i - 2).copied().flatten()
         }
     }
     /// Get the parent basic block (C++ `getParent`).  STUB(W3-block).
@@ -941,7 +970,8 @@ impl PcodeOp {
     /// Get the behavioral class for this op, or `None` (C++ `getOpcode`).
     pub fn get_opcode(&self) -> Option<&TypeOp> {
         let code = self.opcode?;
-        Some(self.custom_opcode.as_deref().unwrap_or_else(|| shared_opcode(code)))
+        let custom = self.details.as_ref().and_then(|d| d.custom_opcode.as_deref());
+        Some(custom.unwrap_or_else(|| shared_opcode(code)))
     }
 
     /// Get the op-code id (enum) for this op (C++ `code` = `opcode->getOpcode()`).
@@ -978,17 +1008,17 @@ impl PcodeOp {
     /// test) consume these, so they are unused in the op crate alone.
     #[allow(dead_code)]
     pub(crate) fn basic_neighbours(&self) -> (Option<OpId>, Option<OpId>) {
-        self.links.get(ListKind::Basic)
+        self.neighbours(ListKind::Basic)
     }
     /// Set the predecessor link in the parent basic-block list (STUB(W3-block)).
     #[allow(dead_code)]
     pub(crate) fn set_basic_prev(&mut self, v: Option<OpId>) {
-        self.links.set_prev(ListKind::Basic, v);
+        self.set_prev(ListKind::Basic, v);
     }
     /// Set the successor link in the parent basic-block list (STUB(W3-block)).
     #[allow(dead_code)]
     pub(crate) fn set_basic_next(&mut self, v: Option<OpId>) {
-        self.links.set_next(ListKind::Basic, v);
+        self.set_next(ListKind::Basic, v);
     }
 
     /// \brief Find the slot for a Varnode that may occupy multiple input slots
@@ -1655,7 +1685,7 @@ pub fn gather_pieces_inner(
 ///
 /// Port of the C++ `class PcodeOpBank` (`op.hh:296-359`).  The op arena lives
 /// here (ADR 0001); the C++ multiple sorts become a `BTreeMap` (`optree`) plus
-/// six [`IntrusiveList`]s sharing the per-op [`IntrusiveLinks`].  The
+/// six [`IntrusiveList`]s sharing the per-op links.  The
 /// `deadandgone` retired list keeps ids alive (the C++ keeps the heap objects
 /// until container teardown so dangling pointers stay valid); here the arena
 /// keeps the slot until [`clear`](PcodeOpBank::clear).
@@ -1898,7 +1928,7 @@ impl PcodeOpBank {
     /// The C++ guards a degenerate move: it splices only when `prev`'s successor
     /// is not already `firstop`.
     pub fn move_sequence_dead(&mut self, firstop: OpId, lastop: OpId, prev: OpId) {
-        let previter = self.arena[prev].links.get(ListKind::Insert).1;
+        let previter = self.arena[prev].neighbours(ListKind::Insert).1;
         // degenerate-move guard
         if previter != Some(firstop) {
             // splice [first, last] to position `previter` (insert before it)
@@ -1912,10 +1942,10 @@ impl PcodeOpBank {
     /// with the cursor advanced before any mutation.
     pub fn mark_incidental_copy(&mut self, firstop: OpId, lastop: OpId) {
         let mut iter = Some(firstop);
-        let enditer = self.arena[lastop].links.get(ListKind::Insert).1;
+        let enditer = self.arena[lastop].neighbours(ListKind::Insert).1;
         while iter != enditer {
             let op = iter.expect("markIncidentalCopy: walked past list end (C++ UB)");
-            iter = self.arena[op].links.get(ListKind::Insert).1; // advance cursor before mutate
+            iter = self.arena[op].neighbours(ListKind::Insert).1; // advance cursor before mutate
             if self.arena[op].code() == OpCode::CPUI_COPY {
                 self.arena[op].set_additional_flag(pcodeop_addlflags::incidental_copy);
             }
@@ -2074,7 +2104,7 @@ impl PcodeOpBank {
                 if !o.is_dead() {
                     return false;
                 }
-                let (prev, next) = o.links.get(ListKind::Insert);
+                let (prev, next) = o.neighbours(ListKind::Insert);
                 prev.is_some() || next.is_some() || self.deadlist.head == Some(op)
             }
         }
@@ -2096,7 +2126,7 @@ impl PcodeOpBank {
         if !self.on_dead_list(op) {
             return None;
         }
-        self.arena[op].links.get(ListKind::Insert).1
+        self.arena[op].neighbours(ListKind::Insert).1
     }
 
     /// The dead-list predecessor of `op` (C++ `--insertiter`), or `None` when
@@ -2105,7 +2135,7 @@ impl PcodeOpBank {
         if !self.on_dead_list(op) {
             return None;
         }
-        self.arena[op].links.get(ListKind::Insert).0
+        self.arena[op].neighbours(ListKind::Insert).0
     }
 
     /// Number of ops in the alive list.
@@ -2635,7 +2665,7 @@ mod tests {
             assert_eq!(op.code(), code);
             assert_eq!(op.get_op_name(), canonical.get_name());
             assert_eq!(op.get_opcode().unwrap().get_flags(), canonical.get_flags());
-            assert!(op.custom_opcode.is_none());
+            assert!(op.details.as_ref().is_none_or(|d| d.custom_opcode.is_none()));
             op.set_opcode(TypeOp::new(code, 0, format!("local {code:?}")));
             let copy = op.clone();
             assert_eq!(copy.get_op_name(), format!("local {code:?}"));
@@ -2643,6 +2673,36 @@ mod tests {
         }
         op.set_opcode(TypeOp::new(OpCode::CPUI_MAX, 0, "sentinel"));
         assert_eq!(op.get_op_name(), "sentinel");
+    }
+
+    #[test]
+    fn opcode_links_coexist_with_extra_inputs_and_descriptors() {
+        let m = build_manager();
+        let mut vbank = VarnodeBank::new(&m, 0).unwrap();
+        let input = vbank.create(4, ram(&m, 0x10), dt(4));
+        let mut bank = PcodeOpBank::new();
+        let a = bank.create_at(2, ram(&m, 0x20));
+        let b = bank.create_at(2, ram(&m, 0x30));
+        let op = bank.get_mut(a).unwrap();
+        op.set_opcode(crate::typeop::type_op_for(OpCode::CPUI_INT_ADD));
+        op.set_prev(ListKind::Code, None);
+        op.set_next(ListKind::Code, None);
+        assert!(op.details.is_none());
+        op.set_next(ListKind::Code, Some(b));
+        op.insert_input(2);
+        op.set_input(Some(input), 2);
+        op.set_opcode(TypeOp::new(OpCode::CPUI_LOAD, 0, "special"));
+        let copy = op.clone();
+        op.set_num_inputs(1);
+        assert_eq!(op.neighbours(ListKind::Code), (None, Some(b)));
+        assert_eq!(op.get_op_name(), "special");
+        op.set_next(ListKind::Code, None);
+        op.set_opcode(crate::typeop::type_op_for(OpCode::CPUI_INT_ADD));
+        assert_eq!(op.get_in(2), None);
+        assert_eq!(op.neighbours(ListKind::Code), (None, None));
+        assert_eq!(copy.get_in(2), Some(input));
+        assert_eq!(copy.get_op_name(), "special");
+        assert_eq!(copy.neighbours(ListKind::Code), (None, Some(b)));
     }
 
     #[test]

@@ -4063,7 +4063,10 @@ A PcodeOp stores the opcode id directly and shares the standard `TypeOp`
 for that opcode. Supplied descriptors with a different name or flags, and
 owned names, stay attached to the individual op. This leaves room for two
 nullable inputs in the record without increasing its size on x86-64.
-Further inputs occupy a vector in slot order. Shrinks and erases clear
+Further inputs, custom descriptors and the previous and next links of the
+opcode dispatch list share one optional allocation per op. The first extra
+input fits in that allocation. The block and insertion list links stay in
+the arena record. Shrinks and erases clear
 unused inline slots so out-of-range reads still return no value
 (`decompiler/crates/kuna-decomp/src/substrate/op.rs (PcodeOp, shared_opcode)`).
 A big function's banks hold millions of Varnodes and ops at once, retired ops included
