@@ -604,5 +604,11 @@ mod verify_immutable_got;
 #[path = "export_unit_calls.rs"]
 mod export_unit_calls;
 
+#[path = "verify_xref_rebuild.rs"]
+mod verify_xref_rebuild;
+
+#[path = "verify_xref_walkmode.rs"]
+mod verify_xref_walkmode;
+
 #[path = "verify_arm_movw_movt.rs"]
 mod verify_arm_movw_movt;

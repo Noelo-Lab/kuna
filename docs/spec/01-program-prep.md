@@ -10726,7 +10726,9 @@ in its section. It must be `$a`, `$t` or AArch64's `$x`, and the walk decodes in
 that mode. The walk decodes nothing under `$d` (`listing/xrefs.rs (under_data)`).
 A walk that reaches `$d` other than past a call, which may not return, was decoding
 data. When it ends, everything it decoded is withdrawn
-(`listing/xrefs.rs (withdraw_interior_data)`). Every other start is still dropped.
+(`listing/xrefs.rs (withdraw_interior_data)`). Unlike other walks, it decodes on past
+a call that never returns: `$d` stops it at a pool, and a resumed walk would leave
+the symbol and its mapping symbols behind. Every other start is still dropped.
 That covers every x86 image, and an ARM image after `strip -x`. There, nothing but
 the toolchain knows which bytes are data. A table of offsets read through an `adr`
 base, or a literal pool, decodes as calls that look like any other code. An interior
@@ -11099,6 +11101,55 @@ active inside the scan. Dropping the scope restores values, write boundaries,
 and read/write policies on every exit. Accepted entries are returned as facts;
 the subsequent real walk supplies their interworking effects. Non-ARM walks
 retain their existing context behavior.
+
+Every non-frame-recovery xref walk (where full frame recovery with `armframes
+on` and `funcstart_patterns on` is not active on runtime ARM sections) runs
+inside a `DecodeContextScope` rolled back on return, and `kuna_picbase::detect`
+and `XrefIndex::unread_tables_in` likewise run inside a `DecodeContextScope`
+with `TMode` and `ISA_MODE` writes masked, so an index build or unread-table
+query never leaks `globalset` decode modes into a later build or decompilation.
+On ARM, that private walk uses `WalkContext::carrying`
+(`decompiler/crates/kuna-analysis/src/listing/kuna_walkcontext.rs`): automatic
+SLEIGH `TMode` writes are masked while recorded commits stay readable via
+`last_context_commits`, each direct call records its target's mode (first call
+winning), branches, switch cases and fall-throughs carry the caller's mode
+(yielding to a call's recorded mode when reaching a previously called target),
+accepted decoded spans paint only the rolled-back context (keeping deferred
+disassembly and backward switch slicing in the decoded mode), and unconditional
+direct calls whose targets are all marked no-return in `symboltab` do not queue
+fall-through (so literal pools or adjacent functions after `__stack_chk_fail`
+or `abort` are not decoded in the caller's walk). A direct branch cannot change
+mode, so a mode the loader states beats the mode an edge carries: an edge,
+call or function start inside a `$a`/`$t` mapping-symbol run (unless the input
+states the ISA), an explicit-extent `TMode` paint (Cortex-M, `armfuncmode`) or
+a retained recovery span (`arch.arm_inventory_modes`) decodes in that span's
+mode, as the loader painted it before the walk. A seed starts in a stated
+span's mode, else the mode a call recorded there, else the mode its function
+symbol states (odd `STT_FUNC` Thumb, even A32, unless the input states the
+ISA), else, unless the input states the ISA, the mode a `blx` wrote at the
+nearest call target below it when no paint, mapping symbol or section edge lies
+between them (as far as that write reaches in the database), else the
+database's mode. A change point the database holds before the walk, such as
+the inventory's paint over the code it decoded, also ends that reach, so in a
+stripped static Thumb-2 libc a Thumb function above the A32 `memset` keeps the
+database's Thumb. A seed nothing states and no loader paint reaches is
+walked only once nothing else is left, so a call into it or a `blx` below it
+gives it a mode first. Once nothing else is left to walk, each stopped
+fall-through resumes past the words `Read` rows load (a Thumb call's halfword
+of padding first), and past up to two unread words between them, which a
+`vldr` or `ldrd` literal loads without a `Read` row, in the mode it carried,
+unless that address is already decoded, before the `aif` gap
+walk guesses entries: code no call reaches, such as a static function only a
+pointer names or code a compiler kept after the call, is still indexed, and
+every called function already has its mode. The frame-recovery walk
+(`armframes on`) likewise decodes an edge into a called target in the mode the
+call recorded there. The walk keeps, for each function
+whose mode a `blx` wrote, the instructions it decoded there in that mode
+(`XrefIndex::publish_called_modes`). A headerless image's call graph
+(`decompiler/crates/kuna-cli/src/callgraph.rs`) paints them into the database,
+because its callee-first `protoorder` decompiles such a callee before the
+caller whose decode would commit its mode. The paint ends at the last decoded
+instruction.
 
 A focus preceding its frame claims
 the reachable push as body code before it can become a boundary; an earlier

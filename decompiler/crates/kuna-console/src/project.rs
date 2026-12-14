@@ -992,6 +992,10 @@ pub fn decompile_pulled(
                 if prog.arch().kuna_calleevote.recording {
                     kuna_decomp::kuna_calleevote::record(prog.arch_mut(), &park_entry, &mut fd);
                 }
+                // (kuna `structmerge flow`) And which pointers it passes on unchanged.
+                if prog.arch().kuna_structflow.recording {
+                    kuna_decomp::kuna_structflow::record(prog.arch_mut(), &park_entry, &mut fd);
+                }
                 // (kuna `callbacktype`) Record every constant it hands to a
                 // declared callback slot.
                 if prog.arch().kuna_callbacktype.recording {
@@ -1004,6 +1008,10 @@ pub fn decompile_pulled(
                     if let Some(display) = crate::kuna_projectfunctionnames::display(prog.arch(), &fd) {
                         fd.set_display_name(&display);
                     }
+                } else if let Some(display) = crate::kuna_projectfunctionnames::stub_display(prog.arch(), &fd) {
+                    // A PLT stub bound to its own export prints under a name of its own, as in
+                    // a project, so its call to the export is not a call to itself.
+                    fd.set_display_name(&display);
                 }
                 let emitted_name = fd.get_display_name().to_string();
                 prog.arch_mut().print_mut().set_record_pointer_arguments(want_pointer_arguments);

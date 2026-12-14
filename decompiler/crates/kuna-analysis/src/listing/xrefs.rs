@@ -201,6 +201,9 @@ pub struct XrefIndex {
     stopped: BTreeSet<u64>,
     /// Lowest decoded direct call site for each focused, out-of-section target.
     stopped_direct_calls: BTreeMap<u64, u64>,
+    /// The spans a carrying ARM walk decoded in a function whose mode a `blx`
+    /// wrote, `(start, end, mode)` in address order ([`XrefIndex::publish_called_modes`]).
+    called_spans: Vec<(u64, u64, u32)>,
 }
 
 /// Every decoded instruction and its intra-function successors, so each entry's
@@ -567,6 +570,25 @@ impl XrefIndex {
         self.stopped_direct_calls.get(&vma).copied()
     }
 
+    /// Paint into `arch`'s decode context the mode each `blx` wrote at a
+    /// callee, over the instructions the carrying walk decoded there. The walk
+    /// itself paints only its rolled-back scope, so a caller that decompiles a
+    /// callee before the caller whose decode commits that mode (a headerless
+    /// image's callee-first order) publishes it first. Nothing past the decoded
+    /// instructions changes.
+    pub fn publish_called_modes(&self, arch: &Architecture) {
+        let Some(space) = arch.manage().get_default_code_space().map(Rc::clone) else {
+            return;
+        };
+        arch.with_context_db_mut(|db| {
+            for &(start, end, mode) in &self.called_spans {
+                let start = Address::new(Rc::clone(&space), start);
+                let end = Address::new(Rc::clone(&space), end);
+                let _ = db.set_variable_region(b"TMode", &start, &end, mode);
+            }
+        });
+    }
+
     /// How many distinct instructions the walk decoded.
     pub fn instruction_count(&self) -> usize {
         self.insns
@@ -661,6 +683,11 @@ impl XrefIndex {
             funcs: &self.funcs,
         };
         let decoded = |at: u64| self.decoded.contains(&at);
+        let probe = translate.decode_context_scope();
+        if let Some(scope) = &probe {
+            let _ = scope.protect_variable(b"TMode");
+            let _ = scope.protect_variable(b"ISA_MODE");
+        }
         asked
             .into_iter()
             .filter(|u| {
@@ -927,6 +954,17 @@ pub fn build_with_unflagged_focus(
 /// (kuna) On an ARM image a PLT stub's partial sums are not
 /// references, its slot is ([`super::kuna_pltstub`]).
 ///
+/// Only ARM frame recovery publishes decode modes, one instruction span at a
+/// time, with the decoder's own mode writes masked ([`super::kuna_walkcontext`]).
+/// Every other walk paints and decodes inside a `DecodeContextScope` rolled back
+/// on return: a `globalset` there writes a mode up to the next change point, past
+/// the code that called for it, and a later walk or decompile would read that
+/// mode. On ARM that walk also carries each edge's mode with `TMode` writes
+/// masked ([`super::kuna_walkcontext::WalkContext::carrying`]), so a `blx` to a
+/// callee below its caller does not turn the rest of the caller or higher seeds
+/// into Thumb, and stops fall-through at unconditional calls to no-return
+/// functions.
+///
 /// A gap-walk start strictly inside a sized function symbol is walked as that
 /// symbol's code ([`Interior`]) with `interior_walks`, and dropped without.
 #[allow(clippy::too_many_arguments)]
@@ -958,6 +996,12 @@ fn descend(
     let stub_sites: HashSet<u64> =
         arch.loader_transfer_sites.iter().map(Address::get_offset).collect();
     let mapped = if sections_are_runtime { range_union(crate::kuna_imageview::mapped_ranges(view)) } else { Vec::new() };
+
+    let preserve_bodies = sections_are_runtime
+        && arch.analysis_funcstart_patterns
+        && view.architecture() == object::Architecture::Arm;
+    let prologues = preserve_bodies && arch.analysis_armframes && arch.analysis_armframes_full;
+    let _private = (!prologues).then(|| translate.decode_context_scope()).flatten();
 
     // Paint the decode-mode context (ARM `TMode` / MIPS `ISA_MODE`) before the
     // first decode, exactly as the Listing walk does — without it a Thumb
@@ -1093,10 +1137,6 @@ fn descend(
         .filter(|_| super::kuna_a32switch::applies(view, arch))
         .map(|pool| super::kuna_a32switch::A32Tables::new(arch, pool));
 
-    let preserve_bodies = sections_are_runtime
-        && arch.analysis_funcstart_patterns
-        && view.architecture() == object::Architecture::Arm;
-    let prologues = preserve_bodies && arch.analysis_armframes && arch.analysis_armframes_full;
     let mut st = State::new(&seed_set, measure || preserve_bodies);
 
     // Reused across every decode in the walk (see [`FullCapture`]).
@@ -1116,13 +1156,68 @@ fn descend(
     let mut frame_candidates = Vec::new();
     let mut frame_cache = crate::aif::ArmFrames::default();
     let mut frame_partition = None;
-    let mut walk_context = super::kuna_walkcontext::WalkContext::new(
-        prologues, translate, arch, &code_space, exec,
-    );
-    if arch.analysis_listing && arch.input_arm_isa_override {
+    let mut walk_context = if prologues {
+        super::kuna_walkcontext::WalkContext::new(true, translate, arch, &code_space, exec)
+    } else {
+        arm.then(|| {
+            // The modes the loader states: explicit-extent paints, retained
+            // recovery spans, then (unless the input states the ISA) mapping
+            // symbols and function symbols. Paints and section edges bound how
+            // far a mode a `blx` wrote reaches.
+            let mut known = super::kuna_walkcontext::KnownModes::default();
+            for (start, end, mode) in painter.mode_paints() {
+                match end {
+                    Some(end) => known.paint(start, end, mode),
+                    None => known.change(start),
+                }
+            }
+            for &(start, end, mode) in &arch.arm_inventory_modes {
+                known.paint(start, end, mode);
+            }
+            for &(start, end) in exec {
+                known.edge(start);
+                known.edge(end);
+                // The database's own paints (the entry point, the inventory's
+                // modes) bound a `blx` write as they bound it in decompilation.
+                arch.with_context_db_mut(|db| {
+                    let mut at = start;
+                    while at < end {
+                        let (_, first, last) =
+                            db.get_context_bounds(&Address::new(Rc::clone(&code_space), at));
+                        if first != 0 {
+                            known.bound(first.max(start));
+                        }
+                        at = last.saturating_add(1).max(at + 1);
+                    }
+                });
+            }
+            if let Some(file) = view.object().filter(|_| !arch.input_arm_isa_override) {
+                for (start, end, mode) in crate::loader::arm_markers::mapping_mode_runs(file) {
+                    known.paint(start, end, mode);
+                }
+                for (at, mode) in crate::loader::arm_markers::function_symbol_modes(file) {
+                    known.point(at, mode);
+                }
+            }
+            super::kuna_walkcontext::WalkContext::carrying(translate, arch, known)
+        }).flatten()
+    };
+    if prologues && arch.analysis_listing && arch.input_arm_isa_override {
         if let Some(context) = &mut walk_context {
             context.seed_inventory_modes(seed_set.iter().copied(), &arch.arm_inventory_modes);
         }
+    }
+    // The fall-throughs a carrying walk stopped at calls that never return, with
+    // the mode each carried, resumed past their pools once nothing else is left.
+    let mut halted: VecDeque<(u64, Option<u32>)> = VecDeque::new();
+    // The seeds a carrying walk takes up once nothing else is left, because
+    // nothing states their mode and no paint reaches them: a call into one, or
+    // a `blx` below one, gives it a mode first.
+    let mut unstated: VecDeque<u64> = VecDeque::new();
+    let mut resumed: Option<Option<u32>> = None;
+    let mut called_spans: Vec<(u64, u64, u32)> = Vec::new();
+    if walk_context.as_ref().is_some_and(|context| context.is_carrying()) {
+        st.reads = Some(HashSet::new());
     }
     let mut frame_context = None;
     let mut frame_modes: Option<super::kuna_framemode::FrameModes> = None;
@@ -1169,7 +1264,14 @@ fn descend(
         // in address order. Earlier entries claim their full instruction spans
         // before an interior candidate can become a boundary.
         let entry = match func_queue.pop_front() {
+            Some(entry) if seed_set.contains(&entry)
+                && walk_context.as_ref().is_some_and(|context| context.defers(entry)) =>
+            {
+                unstated.push_back(entry);
+                continue;
+            }
             Some(entry) => entry,
+            None if !unstated.is_empty() => unstated.pop_front().unwrap(),
             None if prologues && !prologues_done => {
                 prologues_done = true;
                 let mut listing = partition_listing(&partition, &st.funcs, &coverage);
@@ -1308,6 +1410,9 @@ fn descend(
                         gotbase.reset();
                         waiting.clear();
                         call_sites.clear();
+                        halted.clear();
+                        unstated.clear();
+                        called_spans.clear();
                         func_queue = seed_set.iter().copied().collect();
                         frame_candidates = reconciled.into_iter().collect();
                         frame_modes = Some(super::kuna_framemode::FrameModes::new(&frame_candidates));
@@ -1334,6 +1439,40 @@ fn descend(
                         frame_reconciled = true;
                     }
                     continue;
+                }
+                // The bytes after a call that never returns, past the pool
+                // words the walk read: code no call reaches (a static function
+                // only a pointer names) or code a compiler kept after the call.
+                // Taken once every called function has its mode, and before
+                // the gap walk guesses entries inside the same bytes.
+                None if !halted.is_empty() => {
+                    let (fall, mode) = halted.pop_front().unwrap();
+                    let read = |at: u64| st.reads.as_ref().is_some_and(|reads| reads.contains(&at));
+                    let mut at = fall;
+                    if at % 4 == 2 && read(at + 2) {
+                        at += 2;
+                    }
+                    // A `vldr` or `ldrd` literal files no Read row for the
+                    // words it loads, so up to two unread words between read
+                    // words are still pool.
+                    if read(at) {
+                        loop {
+                            while read(at) {
+                                at += 4;
+                            }
+                            match (1..=2u64).find(|&words| read(at + 4 * words)) {
+                                Some(words) => at += 4 * words,
+                                None => break,
+                            }
+                        }
+                    }
+                    if st.decoded.contains(&at) || walked.contains(&at)
+                        || (sections_are_runtime && !in_range(&exec_set, at))
+                    {
+                        continue;
+                    }
+                    resumed = Some(mode);
+                    at
                 }
                 None if gapwalk && !gapwalk_done => {
                     gapwalk_done = true;
@@ -1446,9 +1585,15 @@ fn descend(
         if !walked.insert(entry) {
             continue;
         }
+        let resumed_mode = resumed.take();
+        // An interior walk decodes in the mode its covering mapping symbol states.
         let entry_mode = match interior {
             Some(root) => root.mode,
-            None => walk_context.as_ref().and_then(|context| context.entry(entry)),
+            None => walk_context.as_ref().and_then(|context| match resumed_mode {
+                Some(mode) => context.carried(entry, mode),
+                None if prologues => context.entry(entry),
+                None => Some(context.start(arch, &code_space, entry)),
+            }),
         };
         // The function this walk's code belongs to: the containing symbol's for an
         // interior start, which a switch the walk did not read enters.
@@ -1536,7 +1681,12 @@ fn descend(
                     if got_machine.is_some() {
                         gotbase.cases(vma, &read.cases);
                     }
-                    insn_queue.extend(read.cases.iter().map(|&target| (target, mode)));
+                    insn_queue.extend(read.cases.iter().map(|&target| {
+                        let target_mode = walk_context
+                            .as_ref()
+                            .and_then(|context| context.carried(target, mode));
+                        (target, target_mode)
+                    }));
                 }
                 if !insn_queue.is_empty() {
                     break;
@@ -1572,7 +1722,8 @@ fn descend(
             if interior.is_some_and(|root| vma < root.owner || vma >= root.end) {
                 continue; // an interior walk stays in its symbol
             }
-            let selection = super::kuna_walkcontext::InstructionMode::select(arch, translate, &code_space, vma, mode);
+            let selection = walk_context.as_ref()
+                .and_then(|context| context.select(arch, &code_space, vma, mode));
             if let Some(contexts) = &mut fingerprint_contexts {
                 contexts.record(partition.len(), arch, &Address::new(Rc::clone(&code_space), vma), selection.as_ref());
             }
@@ -1592,6 +1743,11 @@ fn descend(
                 translate.last_context_commits()
             } else { Vec::new() };
             if let Some(selection) = &selection { selection.accept(len); }
+            if let (Some(context), Some(mode)) = (walk_context.as_ref(), mode) {
+                if context.is_carrying() && context.written_at(entry) == Some(mode) {
+                    called_spans.push((vma, vma.saturating_add(u64::from(len)), mode));
+                }
+            }
             if let Some(modes) = &mut frame_modes {
                 modes.record(entry, vma, len, mode);
             }
@@ -1741,7 +1897,10 @@ fn descend(
                 if is_call {
                     let target_mode = walk_context.as_ref()
                         .and_then(|context| context.successor(target, mode, &commits));
-                    if let Some(context) = &mut walk_context { context.called(target, target_mode); }
+                    if let Some(context) = &mut walk_context {
+                        context.called(target, target_mode);
+                        context.wrote(target, target_mode, &commits);
+                    }
                     if let Some(modes) = &mut frame_modes { modes.called(target, target_mode); }
                     if interior.is_some() {
                         callees.push(target);
@@ -1751,17 +1910,29 @@ fn descend(
                     }
                 } else {
                     let target_mode = walk_context.as_ref()
-                        .and_then(|context| context.successor(target, mode, &commits));
+                        .and_then(|context| context.successor(target, context.carried(target, mode), &commits));
                     if pool.is_some() {
                         st.entries.record(target, vma);
                     }
                     insn_queue.push_back((target, target_mode));
                 }
             }
-            if let Some(fall) = c.fall_through {
+            // An interior walk keeps a no-return call's fall-through: `$d` stops
+            // it at a pool and it stays in its symbol, which a resumed root would not.
+            let halts = interior.is_none()
+                && c.flow.is_call
+                && !c.flow.is_conditional
+                && walk_context.as_ref().is_some_and(|context| {
+                    context.halts(arch, &code_space, &c.flows, c.call_count)
+                });
+            if let Some(fall) = c.fall_through.filter(|_| halts) {
+                let fall_mode = walk_context.as_ref().and_then(|context| context.carried(fall, mode));
+                halted.push_back((fall, fall_mode));
+            }
+            if let Some(fall) = c.fall_through.filter(|_| !halts) {
                 // Fall-through is not a reference; it is only a walk successor.
                 let fall_mode = walk_context.as_ref()
-                    .and_then(|context| context.successor(fall, mode, &commits));
+                    .and_then(|context| context.successor(fall, context.carried(fall, mode), &commits));
                 if interior.is_some() && c.flow.is_call {
                     after_call.insert(fall);
                 }
@@ -1888,7 +2059,12 @@ fn descend(
                         if got_machine.is_some() {
                             gotbase.cases(vma, &cases);
                         }
-                        insn_queue.extend(cases.iter().map(|&target| (target, mode)));
+                        insn_queue.extend(cases.iter().map(|&target| {
+                            let target_mode = walk_context
+                                .as_ref()
+                                .and_then(|context| context.carried(target, mode));
+                            (target, target_mode)
+                        }));
                     }
                     let unread = !call_table && (unbounded || cases.is_empty());
                     if branch.is_some_and(|b| unread && kuna_switchtable::key_of(b, data_space.as_ref()).is_some()) {
@@ -2038,7 +2214,9 @@ fn descend(
 
     for (from, to, entry, mode) in std::mem::take(&mut st.skips) {
         if to != entry && st.funcs.contains(&to) {
-            let _selection = super::kuna_walkcontext::InstructionMode::select(arch, translate, &code_space, from, mode);
+            let _selection = walk_context
+                .as_ref()
+                .and_then(|c| c.select(arch, &code_space, from, mode));
             let text = assembly(translate, from, &code_space);
             st.file(from, to, XrefKind::Jump, &text);
         }
@@ -2072,6 +2250,13 @@ fn descend(
     }
     index.stopped = stopped;
     index.stopped_direct_calls = stopped_direct_calls;
+    called_spans.sort_unstable();
+    for span in called_spans {
+        match index.called_spans.last_mut() {
+            Some(last) if last.1 == span.0 && last.2 == span.2 => last.1 = span.1,
+            _ => index.called_spans.push(span),
+        }
+    }
     index
 }
 
@@ -2368,6 +2553,9 @@ struct State {
     interior: HashMap<u64, InteriorInsn>,
     /// The interior walks that reached bytes under `$d` other than past a call.
     bad_roots: HashSet<u64>,
+    /// The addresses `Read` rows load from, kept only for a carrying ARM walk:
+    /// the pool words it steps over after a call that never returns.
+    reads: Option<HashSet<u64>>,
 }
 
 /// (kuna `unreadtable`) A decoded computed jump on a register that no read
@@ -2424,6 +2612,7 @@ impl State {
             unread: Vec::new(),
             interior: HashMap::new(),
             bad_roots: HashSet::new(),
+            reads: None,
         }
     }
 
@@ -2460,6 +2649,11 @@ impl State {
     }
 
     fn file(&mut self, from: u64, to: u64, kind: XrefKind, instruction: &str) {
+        if kind == XrefKind::Read {
+            if let Some(reads) = &mut self.reads {
+                reads.insert(to);
+            }
+        }
         let instruction = match self.texts.get(instruction) {
             Some(text) => Arc::clone(text),
             None => {
@@ -2585,6 +2779,7 @@ impl State {
             unread,
             stopped: BTreeSet::new(),
             stopped_direct_calls: BTreeMap::new(),
+            called_spans: Vec::new(),
         }
     }
 }
@@ -2648,6 +2843,7 @@ fn empty() -> XrefIndex {
         unread: Vec::new(),
         stopped: BTreeSet::new(),
         stopped_direct_calls: BTreeMap::new(),
+        called_spans: Vec::new(),
     }
 }
 
@@ -3574,6 +3770,7 @@ mod tests {
             unread: Vec::new(),
             interior: HashMap::new(),
             bad_roots: HashSet::new(),
+            reads: None,
         };
         for e in edges {
             st.file(e.from, e.to, e.kind, "");
@@ -3638,6 +3835,7 @@ mod tests {
             unread: Vec::new(),
             interior: HashMap::new(),
             bad_roots: HashSet::new(),
+            reads: None,
         };
         st.file(0x1188, 0x4008, XrefKind::Read, "");
         let index = st.finish(BTreeMap::new(), false);
@@ -3680,6 +3878,7 @@ mod tests {
             unread: Vec::new(),
             interior: HashMap::new(),
             bad_roots: HashSet::new(),
+            reads: None,
         };
         let index = st.finish(BTreeMap::new(), true);
         assert_eq!(index.function_containing(0x1001), Some(0x1000));
