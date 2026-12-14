@@ -2266,6 +2266,43 @@ index then prints as `n` in that statement (`end = &a[n]`). Its value differs
 only when the guard fails, and then the guarded loop never reads it, while
 with the guard dropped the top test reads `&a[n]` and fails at once as before.
 
+*A guard-pinned end.* When neither reading of the bound gives the guard, the
+plan asks the guard what it fixes. Each fact the guard states (`lo < hi`,
+`lo <= hi`, `m != 0`, signed or unsigned) bounds `hi - lo` to `[j, 2^w - 1]`
+at width `w`, and a zero extension `(ulong)t` in the bound with `t = hi - lo - i`
+modulo `2^w`, `0 <= i <= j`, is then exactly `ext(hi) - ext(lo) - i`
+(`(ulong)(n - 1) + 1` is `(long)n` under `n > 0` and `(ulong)n` under `n != 0`,
+`(long)i + (ulong)(n - i - 1) + 1` is `(long)n` under `i < n`). The plan reads
+each implied pure part of the printed bound as a sum of terms times constants,
+replaces every pinned extension, and accepts the part when the sum is
+`c * ext(n) + d` for a value `n` narrower than the part: one the part itself
+prints (a variable or an implied expression such as `(int)m`), or a variable
+the guard reads that is never reassigned, so it holds its value where the loop
+test prints. The entry test is built with the part read that way, and only
+when it equals the guard does the part print rewritten. It prints as `n` when
+`c = 1`, `d = 0` and `n`'s type extends it as `ext` does; otherwise as
+`(T)n * c + d` in the part's own type `T` when `T` has `ext`'s signedness, else
+in the type of `T`'s width and `ext`'s signedness, with `n` first cast to the
+type of its own width and `ext`'s signedness when its type extends it the other
+way (`while (p < &a[(unsigned int)n])` behind `if (n != 0)` for a signed `n`;
+`v1 = &sessions[(long)nsessions * 0x3a]`), and only when `|ext(n) * c + d| <
+2^(8 * size(T) - 1)`, so the printed arithmetic never wraps a signed type. A
+sign-extended count printed unsigned would be a huge index where the guard fails,
+and a C compiler, which assumes an index never wraps the pointer, would then
+pass the top test.
+The two values agree whenever the guard holds, and where it fails the guard is
+dropped only because the top test then fails at once, as for a wrapped end.
+A variable bound set once outside the loop and read only by the latch takes
+the part in its defining statement, as there. For such sums the multiple test
+reads `b - x_entry` the same way: with a power-of-two step `s` each term's
+coefficient times the term's known low zero bits (`x & ~7` has three) and the
+constant must be multiples of `s` modulo the word; for another step each term
+must be a zero extension of a narrower value with a coefficient that `s`
+divides, and the sum must stay below `2^w`, so it does not wrap and is the
+difference. In the entry test's normal form, two operands extended the same
+way compare as their unextended values: sign extensions keep either order
+(`(long)a < (long)b` is `a < b`), and zero-extended values order unsigned.
+
 *The guard.* Walking back from the header's entry edge over straight-line
 blocks reaches the guard, a block ending in a `CBRANCH` with one edge toward
 the loop. When its condition (with the edge's polarity) equals the entry test,
