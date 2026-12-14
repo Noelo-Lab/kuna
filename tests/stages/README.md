@@ -1872,3 +1872,12 @@ passes to the undeclared `elapsed` under `option importtestedarg on`, and
 `fmod` takes two doubles instead of four stacked words. On AArch64 `twice`
 passes the 64 that GCC sets once and copies into an earlier register
 (`copiedconst`), `ext4(a0,0x40,0,0x40)`.
+
+`gh2193-postloop-stackstore.xml` checks three gcc -O2 x86-64 functions whose
+variable-step pointer walk leaves the frame unguarded, each storing a register
+into `buf[1]`: `f` after a loop that writes the whole array, `g` before a loop
+that may overwrite it, and `h` after a call that fills the array. Each store
+prints on the binary's side of that loop or call. Main merged the register
+into `buf[1]` in `f` and `h`, so the C assigned `buf[1]` above the loop or call
+that overwrites it; testing the merge's STOREs alone then printed `g`'s store
+after its loop.

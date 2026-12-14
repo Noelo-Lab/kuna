@@ -1663,6 +1663,23 @@ address (`(&v1 | 4) + i`) and a pointer walk with a variable step. When no
 earlier pass guarded the frame, the guard is withdrawn for the whole function
 (`heritage.rs (store_frame_resolves)`), which then decompiles unguarded.
 
+An unguarded function has no `INDIRECT` for a frame slot at a STORE that may
+write it, so the slot's next marker (its `INDIRECT` at a later call) reads the
+value stored before a loop holding such a STORE as if the loop left it alone.
+`RulePropagateCopy` keeps that marker on the slot when the STORE of a
+still-valid store guard whose range covers the slot lies on a path from the
+store to the marker that passes neither of them again
+(`kuna_stackstoreguard.rs (keeps_unguarded_store)`, called from
+`ruleaction_3.rs (RulePropagateCopy)`): a STORE that reaches the marker only
+around a loop through the marker or the store does not count. Feeding the
+marker the stored register instead kills the store's `COPY`, and the merge
+(chapter 06) then prints the store where the register is computed or, when it
+keeps the register apart from the slot, at the marker: in
+`tests/stages/gh2193-postloop-stackstore.xml`, `g` stores `buf[1]` before a
+loop that may overwrite it, and the C printed that store after the loop. A
+store with no such STORE before its marker still gives the marker its
+register, so the store prints where it did.
+
 Right after the first heritage pass, which links the registers but not yet the
 stack, `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_repframecopy.rs
 (expand_all)` expands a `rep movs` that builds a by-value argument block
