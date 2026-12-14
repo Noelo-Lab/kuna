@@ -1971,6 +1971,22 @@ impl VarnodeBank {
         self.loc_tree.values().copied()
     }
 
+    /// The location-ordered run for a space index, including its last byte.
+    /// Frame analysis matches by index even across distinct space objects.
+    pub(crate) fn iter_loc_space(&self, space: &Rc<AddrSpace>) -> impl Iterator<Item = VarnodeId> + '_ {
+        let addr = AddrKey::of(&Address::new(Rc::clone(space), 0));
+        let first = LocKey::new(
+            addr,
+            int4::MIN,
+            flag_class_of(varnode_flags::input),
+            SeqKey::of(&SeqNum::default()),
+        );
+        self.loc_tree
+            .range(first..)
+            .take_while(move |(k, _)| k.addr.space == addr.space)
+            .map(|(_, &id)| id)
+    }
+
     /// Iterate the location set over the half-open address window
     /// `[start, end)` within `start`'s space (C++
     /// `[beginLoc(start), endLoc(end))`, used by
@@ -2953,6 +2969,30 @@ mod tests {
             vec![v100, v104, v110],
             "wrapped window covers the ram tail but not the following space"
         );
+    }
+
+    #[test]
+    fn iter_loc_space_matches_index_filter_at_both_extremes() {
+        let m = build_manager();
+        let other = build_manager();
+        let mut bank = VarnodeBank::new(&m, 0).unwrap();
+        let sp = space(&m, 2);
+        let distinct = space(&other, 2);
+        assert!(!Rc::ptr_eq(&sp, &distinct));
+        bank.create(1, Address::new(space(&m, 1), u64::MAX), dt(1));
+        bank.create(1, Address::new(space(&m, 3), 0), dt(1));
+        assert!(bank.iter_loc_space(&sp).next().is_none());
+
+        let input = bank.create(4, Address::new(Rc::clone(&sp), 0), dt(4));
+        bank.set_input(input, &mut no_replace()).unwrap();
+        bank.create(4, Address::new(Rc::clone(&distinct), 0), dt(4));
+        bank.create(1, Address::new(Rc::clone(&sp), u64::MAX), dt(1));
+        bank.create(1, Address::new(distinct, u64::MAX), dt(1));
+        let expected: Vec<_> = bank.iter_loc().filter(|&id| {
+            bank.get(id).unwrap().get_space().get_index() == sp.get_index()
+        }).collect();
+        assert_eq!(expected.len(), 4);
+        assert_eq!(bank.iter_loc_space(&sp).collect::<Vec<_>>(), expected);
     }
 
     #[test]
