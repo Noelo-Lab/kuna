@@ -1029,6 +1029,10 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
                 forwarded.push("--omit".into());
                 forwarded.push(value);
             }
+            "--tokens" => {
+                record_flag = Some("--tokens");
+                forwarded.push(a.into());
+            }
             "--raw" => raw = true,
             "--raw-image" => raw_image = true,
             "--base" => base = Some(parse_cli_address(&take_value(argv, &mut i, "--base")?)?),
@@ -1173,8 +1177,8 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
         .and_then(|(_, value)| decompile_all::custom_value(value))
         .filter(|_| decompile_all::custom_may_apply(&binary, slice.as_deref(), bfd_target.as_deref()));
     if json || apply_rust_signatures.is_some() || custom.is_some() {
-        if !json && record_flag.is_some() {
-            return Err("--omit and --no-vars require --json".into());
+        if let Some(flag) = record_flag.filter(|_| !json) {
+            return Err(format!("{flag} selects --json record keys; add --json"));
         }
         // Refused, not ignored: each of these is a `decomp_dbg` transcript the
         // in-process JSON path never produces, and silently dropping half a
@@ -1261,7 +1265,7 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
 fn usage() {
     eprintln!(
         "usage: kuna decompile <binary> <name|0xaddr> [--addr] [--json] [--raw] [--regions] \\\n\
-         \x20                     [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] \\\n\
+         \x20                     [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] [--tokens] \\\n\
          \x20                     [--language auto|c|rust|go] [--mode auto|reliable|aggressive|fast] \\\n\
          \x20                     [--option N V].. [--deobfuscate auto|off|TECHNIQUE,..] \\\n\
          \x20                     [--kassert ARGS].. \\\n\
@@ -1281,7 +1285,8 @@ fn usage() {
          record collections out (aliases, ranges, line_mappings, variables -- with\n\
          stack_objects -- and types) and lists them in a top-level `omitted` array;\n\
          name and address always stay.  --no-vars skips the variable extraction\n\
-         and leaves `variables` empty, as on decompile-all.\n\
+         and leaves `variables` empty, as on decompile-all.  --tokens adds `tokens`,\n\
+         the code as typed tokens that concatenate to it, as on decompile-all.\n\
          \n\
          --apply-rust-signatures PATH trusts an explicit hashed Rust signature manifest;\n\
          only a complete unique profile and both-bank name/address agreement propose names.\n\

@@ -181,6 +181,8 @@ pub(crate) struct PoolConfig<'a> {
     pub(crate) no_vars: bool,
     pub(crate) want_proto: bool,
     pub(crate) want_provenance: bool,
+    /// Ask each worker for each record's token map (`--tokens`).
+    pub(crate) want_tokens: bool,
     /// Ask each worker for its rendered user-defined type definitions — the
     /// `decompile-project` `.h` block, which is a whole-program artifact built
     /// after the loop from types the loop itself interns.
@@ -1095,6 +1097,9 @@ impl Worker {
         }
         if cfg.want_provenance {
             cmd.arg("--jobs-provenance");
+        }
+        if cfg.want_tokens {
+            cmd.arg("--jobs-tokens");
         }
         if cfg.want_types {
             cmd.arg("--jobs-types");
@@ -2203,7 +2208,43 @@ mod tests {
             pointerargs: None,
             stdarg: true,
             warnings: Vec::new(),
-            detail: None,
+            // (`--tokens`) A token map, so the codec's detail block is exercised.
+            detail: Some(Box::new(kuna_console::inspect::FuncDetail {
+                tokens: vec![kuna_decomp::kuna_srcmap::CodeToken {
+                    line: 2,
+                    col: 4,
+                    len: 7,
+                    kind: kuna_decomp::prettyprint::TokenKind::Variable,
+                    color: kuna_decomp::prettyprint::SyntaxHighlight::GlobalColor,
+                    text: "frame_é".into(),
+                    address: Some(0x401004),
+                    callee: None,
+                    var: Some(1),
+                    decl: Some("local"),
+                    type_text: Some("struct Pair".into()),
+                }],
+                tokens_error: Some("pointer-argument casts are not in the token map".into()),
+                globals: vec![kuna_console::inspect::GlobalRef {
+                    name: "counter".into(),
+                    address: 0x404020,
+                    size: 4,
+                    type_name: "int".into(),
+                }],
+                token_globals: vec![Some(0)],
+            })),
+        }
+    }
+
+    fn same_detail(a: Option<&kuna_console::inspect::FuncDetail>, b: Option<&kuna_console::inspect::FuncDetail>) -> bool {
+        match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.tokens == b.tokens
+                    && a.tokens_error == b.tokens_error
+                    && a.globals == b.globals
+                    && a.token_globals == b.token_globals
+            }
+            _ => false,
         }
     }
 
@@ -2226,6 +2267,7 @@ mod tests {
             && a.field_calls == b.field_calls
             && a.pointerargs == b.pointerargs
             && a.stdarg == b.stdarg
+            && same_detail(a.detail.as_deref(), b.detail.as_deref())
             && a.warnings == b.warnings
             && a.synth == b.synth
             && a.line_mappings == b.line_mappings
@@ -3005,6 +3047,7 @@ mod tests {
             no_vars: false,
             want_proto: false,
             want_provenance: false,
+            want_tokens: false,
             want_types: false,
             want_callee_hints: false,
             want_pointer_arguments: false,

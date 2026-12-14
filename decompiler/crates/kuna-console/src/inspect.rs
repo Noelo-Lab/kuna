@@ -64,6 +64,57 @@ impl FuncDetail {
         let (globals, token_globals) = global_refs(prog, fd, &tokens);
         FuncDetail { tokens, tokens_error: None, globals, token_globals }
     }
+
+    /// Follow the `(T)` casts written into `before` at the byte offsets
+    /// `inserted` names, in ascending order, giving `after`: each becomes a
+    /// `(`, type, `)` run, as the printer's own casts are, and the tokens
+    /// behind it on its line move right. A map that then fails to rebuild
+    /// `after` is withdrawn with the reason.
+    pub fn follow_casts(&mut self, before: &str, inserted: &[(usize, String)], after: &str) {
+        use kuna_decomp::prettyprint::{SyntaxHighlight, TokenKind};
+        if self.tokens_error.is_some() {
+            return;
+        }
+        let mut tokens: Vec<(CodeToken, Option<usize>)> =
+            std::mem::take(&mut self.tokens).into_iter().zip(std::mem::take(&mut self.token_globals)).collect();
+        for (at, cast) in inserted.iter().rev() {
+            let Some(spelling) = cast.strip_prefix('(').and_then(|c| c.strip_suffix(')')).filter(|_| before.is_char_boundary(*at)) else {
+                self.tokens_error = Some(format!("pointer-argument cast {cast:?} is not a cast"));
+                return;
+            };
+            let head = &before[..*at];
+            let line = head.matches('\n').count() + 1;
+            let col = head[head.rfind('\n').map_or(0, |i| i + 1)..].encode_utf16().count();
+            let width = spelling.encode_utf16().count();
+            let first = tokens.partition_point(|(t, _)| (t.line, t.col) < (line, col));
+            for (t, _) in tokens[first..].iter_mut().take_while(|(t, _)| t.line == line) {
+                t.col += width + 2;
+            }
+            let token = |col: usize, kind: TokenKind, color: SyntaxHighlight, text: &str| CodeToken {
+                line,
+                col,
+                len: text.encode_utf16().count(),
+                kind,
+                color,
+                text: text.to_string(),
+                address: None,
+                callee: None,
+                var: None,
+                decl: None,
+                type_text: (kind == TokenKind::Type).then(|| text.to_string()),
+            };
+            let run = [
+                token(col, TokenKind::Syntax, SyntaxHighlight::NoColor, "("),
+                token(col + 1, TokenKind::Type, SyntaxHighlight::TypeColor, spelling),
+                token(col + 1 + width, TokenKind::Syntax, SyntaxHighlight::NoColor, ")"),
+            ];
+            tokens.splice(first..first, run.into_iter().map(|t| (t, None)));
+        }
+        (self.tokens, self.token_globals) = tokens.into_iter().unzip();
+        if let Err(error) = kuna_srcmap::verify(&self.tokens, after) {
+            *self = FuncDetail { tokens_error: Some(format!("after the pointer-argument casts: {error}")), ..FuncDetail::default() };
+        }
+    }
 }
 
 /// The global data symbol each variable token names: a name the function's own

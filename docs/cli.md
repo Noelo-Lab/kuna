@@ -309,8 +309,8 @@ flag, and exit 1 instead of spinning on.
 
 `--json` emits the `decompile-all` document for the one selected function (see
 *The JSON documents* under `decompile-all`), and takes the same record
-selection: `--no-vars` and `--omit aliases,ranges,line_mappings,variables,types` behave as they
-do there. Without `--json` both are refused, since the C text carries none of
+selection: `--no-vars`, `--omit aliases,ranges,line_mappings,variables,types` and `--tokens`
+behave as they do there. Without `--json` each is refused, since the C text carries none of
 those collections.
 
 An option **name** is checked before anything is loaded, on every surface that takes
@@ -2393,7 +2393,9 @@ numbers a caller orients by are the ones `kuna functions` reports.
 `{binary,count,functions:[{name,address,address_hex,aliases,object_location,size,code,error,
 unstructured_gotos,warnings:[{kind,message,line,address}],
 ranges:[{start,start_hex,end,end_hex}],line_mappings:[{line_number,addresses}],variables:[{name,type,kind,arg_index,
-stack_offset,size,line_numbers,addresses}],types:[{name,definition,size}]}]}` (`kuna functions --json` emits
+stack_offset,size,line_numbers,addresses}],types:[{name,definition,size}]}]}`, and with `--tokens` each record
+also carries `tokens:[{text,kind,address,function,variable,global,decl,type}]` and `tokens_error`
+(see `--tokens` below) (`kuna functions --json` emits
 `name`/`address`/`address_hex`/`aliases`/`object_location`/`size` per function; with
 `--reachable-from`, which already walks the image, it also carries a top-level `limits`
 object shaped like the `--summary` one over the listed functions, and the key is absent
@@ -2607,6 +2609,61 @@ decbench binaries (3,830 functions) the whole-binary document shrinks to 18% of 
 default size, and a whole-binary run of `cmp` or `ln` takes 3-6% less time. For a
 two-instruction function exported under 600 names of 177 bytes each, those three
 leave 114,080 bytes, and adding `aliases` takes it to 836 (its C is 217).
+
+**`--tokens`** (`decompile-all --json` and `decompile --json`, native engine)
+adds two keys to every record, for a front-end that highlights, links or edits
+the C without parsing it. `tokens` is the record's `code` as a list of
+`{text,kind,...}` objects whose `text`s concatenate to `code` exactly, spaces
+and line breaks included; `tokens_error` says why a record that has `code` has
+no tokens. Without the flag neither key appears and the document is unchanged.
+
+```bash
+kuna decompile ./fauxware main --json --tokens
+#   "tokens": [{"text": "int", "kind": "type", "decl": "return", "type": "int"},
+#              {"text": " ", "kind": "whitespace"},
+#              {"text": "main", "kind": "function", "function": 4196125, "decl": "function"}, ...
+#              {"text": "authenticate", "kind": "function", "address": 4196270, "function": 4195940},
+#              {"text": "(", "kind": "punctuation"},
+#              {"text": "buf", "kind": "variable", "address": 4196260, "variable": 3}, ...],
+#   "tokens_error": null
+kuna decompile ./fauxware main --json --tokens | jq -j '.functions[0].tokens[].text'
+#   int main(void)            <- the record's `code`, byte for byte
+#   ...
+```
+
+`kind` is one of `keyword` (`if`, `return`, `goto`), `type`, `function`,
+`variable` (a local), `parameter`, `global`, `field` (a member, or a variable
+piece such as `._4_12_`), `constant` (a number, character, `NULL`, `true`, a
+`case` value), `string` (a string literal), `comment`, `label` (a `goto`
+target and the label line it names), `operator` (`=`, `->`, `*`, `++`, and the
+`CONCAT44`-style p-code operators), `punctuation` (`(`, `{`, `;`, `,`),
+`whitespace` (a run of spaces) or `newline` (one `\n`). A type token spells a
+whole declarator part (`unsigned long *`, and `)(void *,int)` after a function
+pointer's name). The other members appear only when known, and addresses are
+numbers in the units of the record's `address`:
+
+- `address`: the instruction the token was printed for; for a comment or a
+  label, the address it is attached to (a label's is its target block's).
+- `function`: the entry of the function the token names: a call's callee, or
+  the record's own `address` for the name in its prototype.
+- `variable`: the index in the record's `variables` of the variable the token
+  names. It is absent when the record leaves `variables` out, or has none
+  (`--no-vars`).
+- `global`: the address of the global data the token names, a symbol or a
+  `dat_<hex>` the decompiler named.
+- `decl`: `return`, `function`, `param` or `local` for a token inside the
+  prototype or a local declaration.
+- `type`: the type a `type` token spells, or the composite a `field` belongs to.
+
+The tokens come from the markup render that `line_mappings` also comes from,
+with `code` rendered as without the flag, so `code` and every other key are
+the same with and without it. The map is checked against `code` while the list
+is built, after the batch's pointer-argument casts, which it follows. A record
+whose map does not fit has `tokens: null` and the reason in `tokens_error`; a
+failed record (`code: null`) has `null` in both. `--jobs` carries the maps from
+its workers. Over 71 decbench binaries (12,436 functions, x86-64 and 32-bit ARM,
+O0 and O2) every function had tokens and every token list concatenated to its
+`code`. The flag costs TOKCOST in time, and the document grows TOKSIZE.
 
 `types` is the layout side of the same record: one object per composite, enum or
 typedef the function's C names, carrying its name, its definition text (the same
