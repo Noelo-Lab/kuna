@@ -1442,6 +1442,8 @@ pub struct Architecture {
     pub test_join: bool,
     /// (kuna `looptest`) Where a bottom-tested loop prints its test.
     pub loop_test: crate::p8_structure::kuna_looptest::LoopTestMode,
+    /// (kuna `forstep`) Which top-tested loops print as `for` with their step as the update.
+    pub for_step: crate::p8_structure::kuna_forstep::ForStep,
     /// (kuna `importdata`) Render a data read through a loader-marked import slot
     /// (a GOT / `__got` / `__auth_got` / IAT entry holding an import's address) as
     /// the import itself, instead of a dereference of the anonymous slot. Default
@@ -1571,6 +1573,9 @@ pub struct Architecture {
     pub kuna_wide: crate::kuna_bejoin::WideCache,
     /// Immutable whole-image caller proof, published before any function renders.
     pub kuna_callwide: crate::p4_calls::kuna_callwide::ProofSlot,
+    /// (kuna `outline report`) The image's twin index, built on first use and
+    /// rebuilt when the function entries or the thresholds change.
+    pub kuna_outline_twins: Option<Rc<crate::p8_structure::kuna_outlinetwin::TwinIndex>>,
     /// (kuna `calleedeadarg`) Per-image cache of the callee entry-liveness probe
     /// ([`crate::kuna_calleedeadarg::probe_callee_entry_dead`]), keyed by the
     /// callee's `(space index, entry offset)`.  Each distinct function body is
@@ -2923,6 +2928,7 @@ impl Architecture {
             voidtailbreak: false, // (kuna) option voidtailreturn break; reset_defaults sets the shipped default
             switchmerge: false, // (kuna) option switchmerge; reset_defaults sets the shipped default
             loop_test: crate::p8_structure::kuna_looptest::LoopTestMode::Binary, // (kuna) option looptest; reset_defaults sets the shipped default
+            for_step: crate::p8_structure::kuna_forstep::ForStep::Off, // (kuna) option forstep; reset_defaults sets the shipped default
             test_sink: false, // (kuna) option testsink; reset_defaults sets the shipped default
             volatile_shape: false, // (kuna) option volatileshape; reset_defaults sets the shipped default
             head_sink: false, // (kuna) option headsink; reset_defaults sets the shipped default
@@ -2954,6 +2960,7 @@ impl Architecture {
             kuna_callkeep: Default::default(),
             kuna_wide: crate::kuna_bejoin::WideCache::default(),
             kuna_callwide: crate::p4_calls::kuna_callwide::ProofSlot::default(),
+            kuna_outline_twins: None,
             kuna_callee_dead_cache: std::collections::HashMap::new(),
             kuna_callee_memory_cache: std::collections::HashMap::new(),
             kuna_swift_self_first_cache: std::collections::HashMap::new(),
@@ -3307,6 +3314,7 @@ impl Architecture {
         self.head_sink = true; // (kuna) option headsink default-on: a loop latch statement the loop entry also ends with runs once at the loop top when that is exact
         self.test_join = true; // (kuna) option testjoin default-on: two copies of a conditional test the compiler duplicated join into one block
         self.loop_test = crate::p8_structure::kuna_looptest::LoopTestMode::Proven; // (kuna) option looptest default `proven`; `option looptest binary` prints every loop where the binary tests it
+        self.for_step = crate::p8_structure::kuna_forstep::ForStep::Mid; // (kuna) option forstep default `mid`: a top-tested loop's exact step scheduled ahead of the rest of the body prints as the `for` update; `option forstep off` prints `while`
         self.import_data = true; // (kuna) option importdata default-on; `option importdata off` keeps the `*dat_<slot>` dereference
         self.cast_implied = true; // (kuna) option castimplied default-on: leaves out only a value-preserving integer conversion C performs itself (argument to a type-locked parameter, assignment to a local or parameter declared that spelling, return, or under another conversion); 1/675 datatest assertion moved (Union #26, the intended form, pinned to upstream by a per-test opt-out), 10 stage assertions moved to the new form, speed within budget; docs/features/castimplied/default-on-evaluation.md
         self.cast_sign = true; // (kuna) option castsign default-on: a frame local or pointer index only ever compared signed, never an operand of + - * <<, and never met by a top-bit constant in == != & | ^, is declared signed; 0/675 datatest assertions and 0 stage assertions moved, test-cli unchanged, the 444-slice typesweep identical, casts 38,703 -> 38,602 on the census corpus, 41 functions fewer and 0 more; docs/features/castsign/default-on-evaluation.md

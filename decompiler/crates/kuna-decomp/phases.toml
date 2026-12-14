@@ -6001,7 +6001,7 @@ symptoms = "a kext in an Auxiliary kernel collection calls the kernel through a 
 
 [[settable]]
 option = "outline"
-values = "off|<fn>:<head>-<exit>[;...]"
+values = "off|report[:<min_ops>[:<min_agreement>]]|<fn>:<head>-<exit>[;...]"
 default = "off"
 destructive = true
 phase = "P8"
@@ -6009,14 +6009,14 @@ subphase = "goto-quality"
 strength = "HARD"
 rewind = "P8"
 issue = "kuna-inline-identification"
-summary = "Stage 2 of inline identification: excise a SUPPLIED single-entry region and emit a call to a synthesized pseudofunction in its place. Where almostregion finds candidate inlined regions, this acts on one - and the choice does not have to come from almostregion, so a human reading the code or an LLM agent reading almostregion's report can drive the transform directly. The value names the owning function entry as well as the region, because an option value is global to the run and every function is decompiled under it. The region is a block SET re-derived from the CFG with the same single-entry predicate almostregion uses; the value only names the head and the exit, and is re-verified against the live bblocks every time rather than trusted. Runs in the pre-SSA window immediately before heritage, so the edge surgery needs no MULTIEQUAL patching and ActionFuncLink still materializes the call's argument and return varnodes. v1 declines - leaving the function untouched - unless the head/exit really bound a single-entry region, exactly one edge enters the head from outside it, at most one value is live out, and the region contains no call and no STORE. Liveness is computed over the region's continuation (blocks reachable from the exit) with sub-register aliases merged, because an x86 32-bit write zero-extends and would otherwise count one register twice."
-use_when = "Off (default; inert, and inert also when a region is supplied for a different function). Supply a region to pull an inlined callee body back out into a named call - typically taking the head and exit from `--option almostregion report`."
+summary = "Stage 2 of inline identification: excise a SUPPLIED single-entry region and emit a call to a synthesized pseudofunction in its place. Where almostregion finds candidate inlined regions, this acts on one - and the choice does not have to come from almostregion, so a human reading the code or an LLM agent reading almostregion's report can drive the transform directly. The value names the owning function entry as well as the region, because an option value is global to the run and every function is decompiled under it. The region is a block SET re-derived from the CFG with the same single-entry predicate almostregion uses; the value only names the head and the exit, and is re-verified against the live bblocks every time rather than trusted. Runs in the pre-SSA window immediately before heritage, so the edge surgery needs no MULTIEQUAL patching and ActionFuncLink still materializes the call's argument and return varnodes. v1 declines - leaving the function untouched - unless the head/exit really bound a single-entry region, exactly one edge enters the head from outside it, at most one value is live out, and the region contains no call and no STORE. Liveness is computed over the region's continuation (blocks reachable from the exit) with sub-register aliases merged, because an x86 32-bit write zero-extends and would otherwise count one register twice. The value `report` (or `report:<min_ops>:<min_agreement>`, defaults 40 ops and 85 percent) excises nothing: it lists in each function's header the regions whose raw p-code repeats the whole body of another function in the image, its out-of-line twin, as the region's start and end, the twin's name and entry, the twin's op count, the operand agreement, the unrelated instructions interleaved in the region and the ops an outline would save. Registers are compared as values, so the match is register-neutral; up to four unrelated instructions, none of them a call, may sit between two matched ones; branch targets must agree; a stack displacement may differ, but any other constant must be equal and a direct call or a tail jump must reach the same callee, or the region is refused. A twin must be completely walked, return once and hold at least min_ops ops without its return and stack-frame instructions. A region whose interleaved instructions rewrite a value the twin goes on to read, set an argument of one of its matched calls (a register that reaches the call unchanged, or a pushed value) or branch into the region (a function written alike that computes, passes or tests something else, not a copy), a region that matches every instruction of its function, and a region that shares an address with its twin are not listed. The twin index is built once per image from its function symbols, so --jobs and serial runs list the same candidates."
+use_when = "Off (default; inert, and inert also when a region is supplied for a different function). Supply a region to pull an inlined callee body back out into a named call. Use `report` to find the inlined copies of helpers the compiler also kept out of line, with the twin each one repeats; raise min_ops when short twins list idioms rather than inlines."
 example = "--option outline 0x401000:0x40100a-0x401018"
 source_decompiler = "kuna"
 inspiration = "Procedural abstraction / outlining as the inverse of compiler inlining; the region model is the angr RegionIdentifier's single-entry region"
 change_kind = "opt-in-tool"
 tier = "transform"
-symptoms = "an inlined callee body is spliced into the caller and should read as a call|want to pull a chosen region out of a function into a named pseudofunction|acting on an almostregion inline-candidate report by hand or with an llm"
+symptoms = "an inlined callee body is spliced into the caller and should read as a call|want to pull a chosen region out of a function into a named pseudofunction|which regions of a function are inlined copies of another function|the same helper body is printed in full at every call site"
 
 [[settable]]
 option = "callwide"
@@ -6765,6 +6765,26 @@ inspiration = "decbench O2 corpus: kuna printed 4,015 `do ... while` loops where
 change_kind = "structure-recovery"
 tier = "transform"
 symptoms = "for or while loop printed as if (c) { do { ... } while (c); }|for (i = 0; i < p->n; i++) printed as if (0 < n) { do { ...; n = p->n; } while (i < n); }|if (!n) return; followed by a do-while on the same count|do-while loop whose first test always passes|empty do {} while (f()); polling loop|kuna writes do-while where the source and ida write while or for|loop end printed as &p[(uint)(n - 1) + 1UL]|guard if (n > 0) { v = __ctype_b_loc(); do ... } kept in front of a loop|loop guard folded into the if condition, if ((p) && (v = *p, v)) { do ... } while (v);|if (c) return 1; do { v = f(); } while (!c); return v; where the source starts v at 1"
+
+
+[[settable]]
+option = "forstep"
+values = "off|mid|on"
+default = "mid"
+destructive = false
+phase = "P8"
+subphase = "goto-quality"
+strength = "HARD"
+rewind = "P9"
+issue = "kuna-forstep"
+summary = "Print a loop that `looptest` prints top-tested as `for (init; c; step) { body }` when its step can run at the end of each iteration. An optimizing compiler schedules a counted loop's step `v += k` wherever its register is free, often ahead of the rest of the body, so a loop the source wrote `for (i = 0; i < n; i++) { A; B; }` printed `while (i < n) { A; i += 1; B; }`. `kuna_forstep` takes the statement that computes the value a header MULTIEQUAL carries into the next iteration and prints it as the `for` update when that is exact: the statement is register arithmetic (add, subtract, pointer add, multiply, shift, and/or/xor; no load, call or division) of the carried variable itself and of constants or register variables, its block sits in no nested loop, the loop test reads the variable, and on every path from the statement to the latch nothing reads the variable or the new value except the loop test, nothing writes the variable or an operand of the statement, and nothing leaves the loop except the latch's exit edge. The rest of the iteration then neither sees the update nor changes what it computes, a `continue` runs after it on every path, and code after the loop reads the updated value either way. The statement that sets the entry value prints as the initializer when it is the last statement in front of the loop, or a register assignment that the statements after it in that block neither read nor change. `mid` prints `for` only when statements follow the step; `on` also when the step is already the body's last statement; `off` prints `while`. C output only."
+use_when = "`mid` by default: a step scheduled ahead of the rest of the body prints as the update, and a loop whose step is already its last statement stays `while (c) { ...; i += 1; }`. Use on to print that loop as `for` as well (the same decbench corpus GED, more loops spelled `for`, including source `while` loops such as `while (x) { c += x & 1; x >>= 1; }`), or off to print every top-tested loop as `while`, the step where the binary computes it."
+example = "option forstep off"
+source_decompiler = "kuna"
+inspiration = "decbench O2 corpus: libopencm3 gpio_set_output_options/gpio_mode_setup/gpio_set_af `for (i = 0; i < 16; i++) { if (!((1 << i) & gpios)) continue; ... }` printed with the step ahead of the test; bash _rl_backspace"
+change_kind = "structure-recovery"
+tier = "transform"
+symptoms = "loop counter incremented in the middle of a while body|for loop printed as while with i += 1 before the rest of the body|counted loop printed as while (i < n) { ...; i += 1; }|pointer step p = &p[1] scheduled before the loop body's calls"
 
 
 [[settable]]
