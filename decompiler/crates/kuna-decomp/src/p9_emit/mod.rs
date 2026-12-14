@@ -68,6 +68,7 @@ pub mod kuna_chainassoc; // (kuna) a same-operator right operand of && / || prin
 pub mod kuna_braceelide;
 pub mod kuna_labelstmt; // (kuna) every printed C label labels a statement
 pub mod kuna_warnstyle;
+pub mod kuna_compactc; // (kuna) C text without storage comments and structuring notes
 pub mod kuna_infloopstyle;
 pub mod kuna_arraycoverwidth;
 pub mod kuna_bytearrayc;

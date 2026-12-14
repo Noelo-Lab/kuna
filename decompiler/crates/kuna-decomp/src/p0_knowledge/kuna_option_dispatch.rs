@@ -94,6 +94,11 @@ kuna_options! { self, p1;
         self.print_mut().options.set_warn_inline(val);
         Ok(msg)
     },
+    "compactc" => {
+        let (mode, msg) = crate::kuna_compactc::OptionCompactC.apply(p1)?;
+        self.print_mut().options.compact_c = mode;
+        Ok(msg)
+    },
     "partialaccess" => {
         let value = on_or_off(p1)?;
         self.print_mut().options.partial_access = value;
