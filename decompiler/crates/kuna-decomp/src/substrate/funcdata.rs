@@ -6187,23 +6187,19 @@ impl Funcdata {
         }
     }
 
-    /// Drive the bank-level `HighVariable::merge` across the field split,
-    /// returning the deferred `vn->setHigh` writes for the caller to replay once
-    /// the read-view borrow is released (the merge never reads `vn->high`).
-    pub(crate) fn bank_merge_with_log(
+    /// Keep each absorbed member list until the bank releases its read
+    /// view, then update the back-pointers and merge groups together.
+    pub(crate) fn bank_merge_members(
         &mut self,
         high1: crate::context::HighVariableId,
         high2: crate::context::HighVariableId,
         isspeculative: bool,
         cache: &mut crate::variable::HighIntersectTest,
-        set_high_log: &mut Vec<(VarnodeId, crate::context::HighVariableId, int2)>,
-        mark_set: &std::cell::RefCell<std::collections::BTreeSet<crate::context::HighVariableId>>,
     ) -> KunaResult<()> {
         let Funcdata { high_bank, vbank, obank, .. } = self;
         let ctx = HighReadView::new(vbank, obank);
-        let mut set_high = |vn: VarnodeId, id: crate::context::HighVariableId, mg: int2| {
-            set_high_log.push((vn, id, mg));
-        };
+        let mut batches = smallvec::SmallVec::new();
+        let mark_set = std::cell::RefCell::new(std::collections::BTreeSet::new());
         let mut set_mark = |id: crate::context::HighVariableId| {
             mark_set.borrow_mut().insert(id);
         };
@@ -6211,17 +6207,26 @@ impl Funcdata {
             mark_set.borrow_mut().remove(&id);
         };
         let is_mark = |id: crate::context::HighVariableId| mark_set.borrow().contains(&id);
-        high_bank.merge(
+        let result = high_bank.merge_with_writes(
             high1,
             high2,
             isspeculative,
             &ctx,
-            &mut set_high,
+            &mut crate::variable::MemberWrites::Deferred(&mut batches),
             Some(cache),
             &mut set_mark,
             &mut clear_mark,
             &is_mark,
-        )
+        );
+        // A grouped merge can commit several pairs before an error. They
+        // are non-speculative, so repeated moves never add a class offset.
+        for (members, high, offset) in batches {
+            for vn in members {
+                let v = vbank.get_mut(vn).expect("merge: stale member");
+                v.set_high(high, v.get_merge_group() + offset);
+            }
+        }
+        result
     }
 
     /// C++ `Merge::snipReads` insert-point (`merge.cc:454-466`).  Reached by
@@ -6416,7 +6421,7 @@ impl Funcdata {
     }
 
     /// `high1->merge(high2, &testCache, isspeculative)` for the dominant-copy
-    /// path, replaying the deferred `vn->setHigh` writes (see `bank_merge_with_log`).
+    /// path, using the same deferred member updates as ordinary merges.
     /// The intersection cache is local here (the new dominating high has no cached
     /// edges yet), matching the C++ pass of `data.getMerge()`'s `testCache`.
     fn merge_two_highs(
@@ -6427,16 +6432,7 @@ impl Funcdata {
     ) -> KunaResult<()> {
         let opset = crate::cover::PcodeOpSet::new(Box::new(Vec::new), Box::new(|_, _| false));
         let mut cache = crate::variable::HighIntersectTest::new(opset);
-        let mut set_high_log: Vec<(VarnodeId, crate::context::HighVariableId, int2)> = Vec::new();
-        let mark_set: std::cell::RefCell<std::collections::BTreeSet<crate::context::HighVariableId>> =
-            std::cell::RefCell::new(std::collections::BTreeSet::new());
-        let res = self.bank_merge_with_log(high1, high2, isspeculative, &mut cache, &mut set_high_log, &mark_set);
-        for (vn, id, mg) in set_high_log {
-            if let Some(v) = self.vbank_mut().get_mut(vn) {
-                v.set_high(id, mg);
-            }
-        }
-        res
+        self.bank_merge_members(high1, high2, isspeculative, &mut cache)
     }
 
     /// Rebuild a Varnode's Cover, driving `Varnode::updateCover` across the arena

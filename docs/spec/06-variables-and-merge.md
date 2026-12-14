@@ -505,7 +505,10 @@ input; single joins took 3 to 30 s. None of this changes a test's answer.
 
 A merge takes ownership of the second high's instance list and cover after
 checking merge classes (`variable.rs (HighVariableBank::merge_internal)`).
-Reassigning members reads only their merge groups. Choosing the type
+Funcdata holds the consumed list until the read view closes. It then applies
+the new high and merge-class offset in one visit per moved Varnode. Grouped
+merges retain one list per completed pair, in order, even when a later pair
+fails. Such moves have a zero offset. Choosing the type
 representative reads the type, size and lock bits directly, without looking
 up the defining instruction time or address space. Location ties still
 favor the first list, and site locks still undergo the foreign-member check.

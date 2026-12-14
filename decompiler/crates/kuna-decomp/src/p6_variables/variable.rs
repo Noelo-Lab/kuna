@@ -1513,6 +1513,14 @@ impl HighSlots {
     }
 }
 
+/// The public bank interface reports each back-pointer update immediately.
+/// Funcdata can instead take the old member vector and update its Varnodes
+/// in one pass once the shared read view goes out of scope.
+pub(crate) enum MemberWrites<'a> {
+    Immediate(&'a mut dyn FnMut(VarnodeId, HighVariableId, int2)),
+    Deferred(&'a mut smallvec::SmallVec<[(Vec<VarnodeId>, HighVariableId, int2); 1]>),
+}
+
 /// Owns the [`HighVariable`], [`VariableGroup`], and [`VariablePiece`] arenas
 /// for one function (the part of `Funcdata` the C++ `new HighVariable`/`Merge`
 /// allocate into).  Keyed monotonically so [`HighVariableId`] order is stable.
@@ -2014,6 +2022,17 @@ impl HighVariableBank {
         ctx: &dyn HighContext,
         set_high: &mut dyn FnMut(VarnodeId, HighVariableId, int2),
     ) -> kuna_base::error::KunaResult<()> {
+        self.merge_members(id1, id2, isspeculative, ctx, &mut MemberWrites::Immediate(set_high))
+    }
+
+    fn merge_members(
+        &mut self,
+        id1: HighVariableId,
+        id2: HighVariableId,
+        isspeculative: bool,
+        ctx: &dyn HighContext,
+        writes: &mut MemberWrites<'_>,
+    ) -> kuna_base::error::KunaResult<()> {
         // highflags |= flagsdirty|namerepdirty|typedirty;
         if let Some(h) = self.highs.get_mut(&id1) {
             h.highflags |= high_flags::flagsdirty | high_flags::namerepdirty | high_flags::typedirty;
@@ -2044,14 +2063,19 @@ impl HighVariableBank {
         let h2 = self.highs.remove(&id2).unwrap();
         let h1 = self.highs.get_mut(&id1).unwrap();
         let offset = if isspeculative { num1 as int2 } else { 0 };
-        for &vn in &h2.inst {
-            set_high(vn, id1, ctx.vn_merge_group(vn) + offset);
+        if let MemberWrites::Immediate(set_high) = writes {
+            for &vn in &h2.inst {
+                set_high(vn, id1, ctx.vn_merge_group(vn) + offset);
+            }
         }
         if isspeculative {
             h1.num_merge_classes += num2;
         }
         let inst1 = std::mem::take(&mut h1.inst);
         h1.inst = Self::merge_inst_lists(inst1, &h2.inst, ctx);
+        if let MemberWrites::Deferred(batches) = writes {
+            batches.push((h2.inst, id1, offset));
+        }
         if (h1.highflags | h2.highflags) & high_flags::coverdirty == 0 {
             h1.internal_cover.merge(&h2.internal_cover);
         } else {
@@ -2412,6 +2436,25 @@ impl HighVariableBank {
         clear_mark: &mut dyn FnMut(HighVariableId),
         is_mark: &dyn Fn(HighVariableId) -> bool,
     ) -> kuna_base::error::KunaResult<()> {
+        self.merge_with_writes(
+            id1, id2, isspeculative, ctx, &mut MemberWrites::Immediate(set_high),
+            test_cache, set_mark, clear_mark, is_mark,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn merge_with_writes(
+        &mut self,
+        id1: HighVariableId,
+        id2: HighVariableId,
+        isspeculative: bool,
+        ctx: &dyn HighContext,
+        writes: &mut MemberWrites<'_>,
+        test_cache: Option<&mut HighIntersectTest>,
+        set_mark: &mut dyn FnMut(HighVariableId),
+        clear_mark: &mut dyn FnMut(HighVariableId),
+        is_mark: &dyn Fn(HighVariableId) -> bool,
+    ) -> kuna_base::error::KunaResult<()> {
         if id2 == id1 {
             return Ok(());
         }
@@ -2427,18 +2470,18 @@ impl HighVariableBank {
             .and_then(|cache| cache.adjacent_members.as_mut())
             .and_then(|types| types.joined(self, id1, id2, ctx));
         let result = match (p1, p2) {
-            (None, None) => self.merge_internal(id1, id2, isspeculative, ctx, set_high),
+            (None, None) => self.merge_members(id1, id2, isspeculative, ctx, writes),
             (Some(p1), None) => {
                 // Keep group that id1 is already in
                 self.mark_extend_cover_dirty(p1);
-                self.merge_internal(id1, id2, isspeculative, ctx, set_high)
+                self.merge_members(id1, id2, isspeculative, ctx, writes)
             }
             (None, Some(_)) => {
                 // Move ownership of the VariablePiece from the freed high
                 self.transfer_piece(id1, id2);
                 let p1 = self.highs.get(&id1).and_then(|h| h.piece).unwrap();
                 self.mark_extend_cover_dirty(p1);
-                self.merge_internal(id1, id2, isspeculative, ctx, set_high)
+                self.merge_members(id1, id2, isspeculative, ctx, writes)
             }
             (Some(p1), Some(p2)) => {
                 if isspeculative {
@@ -2451,7 +2494,7 @@ impl HighVariableBank {
                     if let Some(tc) = test_cache.as_deref_mut() {
                         tc.move_intersect_tests(high1, high2, set_mark, clear_mark, is_mark);
                     }
-                    self.merge_internal(high1, high2, isspeculative, ctx, set_high)?;
+                    self.merge_members(high1, high2, isspeculative, ctx, writes)?;
                 }
                 let p1 = self.highs.get(&id1).and_then(|h| h.piece).unwrap();
                 self.mark_intersection_dirty(p1);
@@ -2640,6 +2683,29 @@ mod tests {
         assert_eq!(ty.get_metatype(), type_metatype::TYPE_INT);
         // typedirty cleared
         assert_eq!(h.highflags & high_flags::typedirty, 0);
+    }
+
+    #[test]
+    fn deferred_member_writes_reuse_the_source_list_and_carry_the_class_offset() {
+        let mut bank = HighVariableBank::new();
+        let a = bank.new_high(vid(1));
+        let b = bank.new_high(vid(3));
+        bank.get_mut(a).unwrap().inst.push(vid(2));
+        bank.get_mut(a).unwrap().num_merge_classes = 2;
+        bank.get_mut(b).unwrap().inst.push(vid(4));
+        let source = bank.get(b).unwrap().inst.as_ptr();
+        let views = (1..=4).map(|i| {
+            (MapCtx::key(vid(i)), view(0, dt(4, type_metatype::TYPE_INT), false))
+        }).collect();
+        let ctx = MapCtx { views, covers: BTreeMap::new() };
+        let mut batches = smallvec::SmallVec::new();
+        bank.merge_members(a, b, true, &ctx, &mut MemberWrites::Deferred(&mut batches)).unwrap();
+        assert_eq!(batches.len(), 1);
+        let (members, id, offset) = batches.pop().unwrap();
+        assert_eq!(members.as_ptr(), source);
+        assert_eq!(members, [vid(3), vid(4)]);
+        assert_eq!((id, offset), (a, 2));
+        assert_eq!(bank.get(a).unwrap().inst, [vid(1), vid(2), vid(3), vid(4)]);
     }
 
     #[test]

@@ -544,29 +544,7 @@ impl MergeContext for Funcdata {
         isspeculative: bool,
         cache: &mut HighIntersectTest,
     ) -> KunaResult<()> {
-        // Drive the bank-level merge across the field-split.  The bank's `merge`
-        // reads the moved members'
-        // `merge_group`/loc through the read view and reports each `vn->setHigh`
-        // via `set_high`; since the merge never reads `vn->high`, we *defer* the
-        // back-pointer writes into a side buffer (`set_high_log`) so the read
-        // view's `&vbank` borrow does not alias the `&mut vbank` the writes need,
-        // then replay them after the borrow ends.  `set_mark`/`clear_mark`/
-        // `is_mark` only touch `high_bank`, distinct from `vbank`/`obank`.
-        let mut set_high_log: Vec<(VarnodeId, HighVariableId, int2)> = Vec::new();
-        // The test_cache's transient mark state cannot be the HighVariable's own
-        // `mark` bit here (the closures would alias `high_bank.merge`'s `&mut
-        // self`); use a side mark-set, behaviorally equivalent for the
-        // `moveIntersectTests` purge (the marks are cleared before this returns).
-        let mark_set: std::cell::RefCell<std::collections::BTreeSet<HighVariableId>> =
-            std::cell::RefCell::new(std::collections::BTreeSet::new());
-        let res = self.bank_merge_with_log(high1, high2, isspeculative, cache, &mut set_high_log, &mark_set);
-        // Replay the deferred `vn->setHigh` writes now the read view is dropped.
-        for (vn, id, mg) in set_high_log {
-            if let Some(v) = self.vbank_mut().get_mut(vn) {
-                v.set_high(id, mg);
-            }
-        }
-        res
+        self.bank_merge_members(high1, high2, isspeculative, cache)
     }
     fn bank_update_cover(&mut self, high: HighVariableId) {
         self.refresh_high_cover(high);
