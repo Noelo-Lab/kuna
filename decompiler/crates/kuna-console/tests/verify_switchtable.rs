@@ -872,3 +872,65 @@ fn a_jb_check_a_named_follower_and_a_latch_mask_bound_exactly() {
         idx.refs_from_instruction(MASK_LATCH).iter().filter(|r| r.kind == XrefKind::Jump).map(|r| r.to).collect();
     assert!(latch.is_empty(), "the latch read its table through a mask on one path: {latch:#x?}");
 }
+
+/// The dispatches of `byteguard_x86_64` (issue #2226, clang's
+/// `PPCTargetLowering::LowerAsmOperandForConstraint` in libLLVM): a byte check
+/// of `lea -0x49(%r9),%eax` bounds the index `add $-0x49,%r9d` recomputes after
+/// eax is reused, with a check of another value (`cmp $0x40,%r11`) nearer the
+/// jump, once within sixteen instructions of it and once past them, with the
+/// check on the whole recomputed value, and with two checks of a copy of the
+/// byte, one each way (`cmp $0x49,%al; jb` and `cmp $0x50,%al; ja`), whose
+/// table comes first. Each is (shape, dispatching
+/// function, jump, first case body, first callee); case bodies are 7 bytes
+/// apart and callees 2.
+const BYTEGUARD: [(&str, u64, u64, u64, u64); 4] = [
+    ("byte check above a near check of another value", 0x10002f, 0x100073, 0x100077, 0x1004f0),
+    ("dword check above a near check of another value", 0x10013d, 0x100182, 0x100186, 0x100510),
+    ("byte check past sixteen instructions", 0x1001c5, 0x100227, 0x10022b, 0x100520),
+    ("two byte checks, one each way", 0x100466, 0x1004ad, 0x1004b1, 0x100560),
+];
+
+/// Dispatches of `byteguard_x86_64` that must read no table: a byte check the
+/// biased value wraps (with and without a near check of another value), a
+/// byte check of a 32-bit load, and a path loading another index jumping in
+/// below the check. Each is (shape, jump, first callee).
+const BYTEGUARD_UNREAD: [(&str, u64, u64); 4] = [
+    ("wrapping byte check under a near check of another value", 0x1000fa, 0x100500),
+    ("byte check of a 32-bit load", 0x1002cb, 0x100530),
+    ("wrapping byte check", 0x100370, 0x100540),
+    ("another index jumped in below the check", 0x10041e, 0x100550),
+];
+
+/// The index's own check bounds its table where the code compares the value
+/// in another register, so each dispatch reaches exactly its eight cases and
+/// not the next table's entries; a check that does not bound the index, or
+/// that a path with another index bypasses, reads no table.
+#[test]
+fn a_check_of_the_index_value_in_another_register_reaches_exactly_the_cases() {
+    let idx = index_of("byteguard_x86_64");
+    let jumps = |branch: u64| {
+        let mut to: Vec<u64> =
+            idx.refs_from_instruction(branch).iter().filter(|r| r.kind == XrefKind::Jump).map(|r| r.to).collect();
+        to.sort_unstable();
+        to
+    };
+    for (shape, dispatch, branch, case0, callee0) in BYTEGUARD {
+        let want: Vec<u64> = (0..8).map(|i| case0 + 7 * i).collect();
+        assert_eq!(jumps(branch), want, "{shape}");
+        for callee in (0..8).map(|i| callee0 + 2 * i) {
+            let owners: Vec<Option<u64>> = idx
+                .refs_to(callee)
+                .iter()
+                .filter(|r| matches!(r.kind, XrefKind::Call | XrefKind::Jump))
+                .map(|r| idx.function_containing(r.from))
+                .collect();
+            assert_eq!(owners, [Some(dispatch)], "{shape}: {callee:#x}");
+        }
+    }
+    for (shape, branch, callee0) in BYTEGUARD_UNREAD {
+        assert!(jumps(branch).is_empty(), "{shape}: {:#x?}", jumps(branch));
+        for callee in (0..8).map(|i| callee0 + 2 * i) {
+            assert!(idx.refs_to(callee).is_empty(), "{shape}: {callee:#x} is reached");
+        }
+    }
+}

@@ -181,3 +181,40 @@ fn a_check_or_a_base_on_the_way_into_a_loop_reaches_the_case_callees() {
         assert!(callers(path, callee, &[]).is_empty(), "{callee}");
     }
 }
+
+/// Issue #2226 on fixed bytes (`byteguard_x86_64`): a byte or dword check of
+/// the selector in eax, or two byte checks of a copy one each way, bound the
+/// index the code recomputes in r9d, so its case callees have their
+/// dispatcher although a check of another value sits nearer the jump, within
+/// sixteen instructions or past them; a byte check
+/// the biased value wraps, one of a 32-bit load, and one a path with another
+/// index bypasses give none.
+#[test]
+fn a_check_of_the_index_value_in_another_register_reaches_the_case_callees() {
+    let binary = common::fixture("byteguard_x86_64");
+    let path = std::path::Path::new(&binary);
+    for (dispatcher, p) in [("near_other", "no"), ("near_dword", "nd"), ("far_other", "fo"), ("two_sided", "ts")] {
+        for n in 0..8 {
+            let callee = format!("t_{p}_{n}");
+            assert_eq!(callers(path, &callee, &[]), [dispatcher], "{callee}");
+        }
+    }
+    for callee in ["t_nw_0", "t_fw_0", "t_fp_0", "t_fj_0"] {
+        assert!(callers(path, callee, &[]).is_empty(), "{callee}");
+    }
+}
+
+/// `near_other`'s jump lists its eight case bodies, not the 56 entries a
+/// read sized by `cmp $0x40,%r11` ran on to through the tables after it.
+#[test]
+fn a_near_check_of_another_value_does_not_size_the_table() {
+    let binary = common::fixture("byteguard_x86_64");
+    let (stdout, stderr, rc) = common::run_kuna(&["xrefs", &binary, "--from", "0x100073", "--kind", "jump", "--json"]);
+    assert_eq!(rc, 0, "{stderr}\n{stdout}");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let mut to: Vec<u64> =
+        parsed["xrefs"].as_array().unwrap().iter().filter_map(|r| r["to_address"].as_u64()).collect();
+    to.sort_unstable();
+    let want: Vec<u64> = (0..8).map(|i| 0x100077 + 7 * i).collect();
+    assert_eq!(to, want);
+}

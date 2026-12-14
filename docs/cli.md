@@ -3587,6 +3587,18 @@ function's code names, such as another table's address, lies inside them. The
 same holds for any check such a dispatch finds once the function's walk is done,
 and a `jb` into the dispatch after `cmp $c` then admits `c` cases. With no check
 at all, nothing is read.
+A check may also compare the index's value in another register: clang checks
+`lea -0x49(%r9),%eax` with `cmp $7,%al`, reuses eax, tests other values, and
+recomputes the index with `add $-0x49,%r9d`. Where the check nearest the jump
+compares another value, or none is read, the walk follows the values of the
+straight run above the jump through copies, extensions and constants added, and
+the checks up that run of the same value, together, bound the table: a byte
+check only when the index came from a byte or halfword it provably keeps in
+range (`cmp $7,%al` on a `movzbl` less 0x49 is eight cases, and so is `cmp
+$0x49,%al; jb` above `cmp $0x50,%al; ja`). Such a count stands only for a table
+of code in the dispatching function with nothing else inside it, and checks of
+that value that provably do not bound the index read no table, rather than one
+as long as the nearer check of another value admits.
 An index built from comparisons, such as the region code MSVC and clang build
 from float compares out of `setae`, `cmov` and `sbb`, takes known values, but a
 `default` the compiler knows is unreachable makes the table only as long as the
