@@ -9526,11 +9526,15 @@ predicated call and the rest mid-body entries that sat in the functions those
 entries had cut short, with no symbol-table start lost.
 
 The instruction model stores records in 1,024-row chunks. Its private address
-index groups sorted `(address, row number)` pairs into 4 KiB pages, with a B-tree
-of populated page keys for ordered lookup
+index groups sorted `(address, row number)` pairs into 2 KiB pages. A B-tree maps
+populated pages to stable bucket numbers for ordered lookup
 (`decompiler/crates/kuna-analysis/src/listing/kuna_insnstore.rs (InstructionStore)`).
-Exact lookups binary-search one page; range queries visit only intersecting pages
-and slice the boundary pages at their search positions. Growing the walk allocates
+The index remembers the last insertion's bucket and the open interval before
+its next neighbor, bounded by the end of that page. During a forward decode,
+the walker can reject an exact match in that interval and insert at the known
+position. Every insertion replaces the hint. Other lookups binary-search one
+page. Range queries visit only intersecting pages and slice the boundary pages
+at their search positions. Growing the walk allocates
 bounded chunks without copying a whole-image buffer. Every record retains its
 flow targets, assembly and lazy p-code fields. Exact, range and interior queries
 still borrow the original record in address order. The index key remains
