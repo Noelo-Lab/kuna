@@ -1018,6 +1018,38 @@ fn run_copy_chain(n: u64) -> (Vec<crate::context::VarnodeId>, Vec<u64>, std::col
     (inputs, alive, offers, far_offered)
 }
 
+#[test]
+fn a_wave_includes_new_readers_after_expanding_a_shared_input() {
+    let mut fd = build_fd();
+    let def = make_op(&mut fd, 0x1000, OpCode::CPUI_INT_ADD);
+    let addr = ram_addr(&fd, 0x80);
+    let base = fd.new_varnode_out(4, &addr, def).unwrap();
+    let mut readers = Vec::new();
+    for i in 0..128 {
+        let op = make_op(&mut fd, 0x1010 + i * 4, OpCode::CPUI_COPY);
+        fd.op_set_all_input(op, &[base]).unwrap();
+        readers.push(op);
+    }
+
+    let mut wave = RuleWave::default();
+    add_wave_ops(&fd, &mut wave, &[], &[base; 128]);
+    assert_eq!(wave.expanded.len(), 1);
+    assert!(wave.contains(&def));
+    assert!(readers.iter().all(|op| wave.contains(op)));
+
+    let later = make_op(&mut fd, 0x2000, OpCode::CPUI_COPY);
+    let old = fd.new_constant(4, 0);
+    fd.op_set_all_input(later, &[old]).unwrap();
+    fd.start_dead_wave_log();
+    fd.note_wave_input_change(later, old, base);
+    fd.op_set_input(later, base, 0).unwrap();
+    let (ops, vns) = fd.take_dead_wave_log();
+    add_wave_ops(&fd, &mut wave, &ops, &vns);
+    assert!(wave.contains(&later));
+    assert_eq!(wave.ops.len(), readers.len() + 2);
+    assert_eq!(wave.expanded.len(), 1);
+}
+
 /// (kuna `copywaves`) A join whose inputs are copies takes one copy
 /// propagation per pass; the passes after the first are waves over the join's
 /// neighbourhood, and the ops a wave reaches only for their opcode get just
