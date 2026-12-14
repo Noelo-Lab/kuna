@@ -49,3 +49,12 @@ fn the_macro_expands_to_the_union_and_refuses_a_comma() {
     assert!(macro_argument("unsigned int"));
     assert!(!macro_argument("void (*)(int, int)"));
 }
+
+#[test]
+fn each_catalog_symptom_is_one_phrase() {
+    // `|` separates the phrases, so a phrase quoting a storage comment must not hold one.
+    let row = crate::kuna_phases::lookup_settable(OptionCompactC::NAME).unwrap();
+    for phrase in row.symptoms.split('|') {
+        assert_eq!(phrase, phrase.trim(), "split symptom phrase {phrase:?}");
+    }
+}

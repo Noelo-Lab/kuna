@@ -1670,7 +1670,7 @@ source_decompiler = "kuna"
 inspiration = "GH-2123: an agent pipeline measured kuna's raw C tokens 10-25% above Ghidra 12.2's on MSVC DLLs although its comment-stripped tokens were lower, with comments 32% of the tokens of one DLL and one float test spending 18 tokens on a union where Ghidra printed a 3-token cast"
 change_kind = "presentation-default"
 tier = "core"
-symptoms = "per-local storage comments like // eax | stack - 0x20 waste tokens|// branch-flip, // return-dupe or // early-return x2 notes are noise for an LLM reading the code|a float read as an integer prints as ((union { float from; unsigned int to; }){ .from = x }).to|the C output is too long for an agent's context window"
+symptoms = "per-local storage comments like // eax or // stack - 0x20 waste tokens|// branch-flip, // return-dupe or // early-return x2 notes are noise for an LLM reading the code|a float read as an integer prints as ((union { float from; unsigned int to; }){ .from = x }).to|the C output is too long for an agent's context window"
 
 [[settable]]
 option = "devectorize"
