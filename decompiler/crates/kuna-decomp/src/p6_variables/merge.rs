@@ -1651,8 +1651,14 @@ impl Merge {
             let ni = ctx.op_num_input(op);
             for i in 0..ni {
                 let vn2 = ctx.op_in(op, i);
+                let high_in = vn2.and_then(|vn| ctx.vn_high(vn));
+                // Each successful merge retains high_out. A later input may
+                // already belong to it, even within this same operation.
+                if high_in == Some(high_out) {
+                    continue;
+                }
                 if !std::rc::Rc::ptr_eq(&ct, &ctx.op_input_type_local(op, i))
-                    && vn2.and_then(|vn2| ctx.vn_high(vn2)).and_then(|h| ctx.kuna_same_prior_variable(high_out, h)) != Some(true)
+                    && high_in.and_then(|h| ctx.kuna_same_prior_variable(high_out, h)) != Some(true)
                 {
                     continue; // Only merge if types should be the same
                 }
@@ -1672,7 +1678,7 @@ impl Merge {
                 {
                     continue;
                 }
-                let high_in = ctx.vn_high(vn2).expect("merge_adjacent: vn2 no high");
+                let high_in = high_in.expect("merge_adjacent: vn2 no high");
                 if !Self::merge_test_adjacent(ctx, high_out, high_in)
                     || crate::kuna_fputruncviews::keeps_highs_apart(ctx, high_out, high_in)
                     || crate::p6_variables::kuna_globalvalue::keeps_apart(ctx, high_out, high_in)
@@ -2758,6 +2764,8 @@ mod tests {
         copy_shadow: bool,
         merged: Vec<(HighVariableId, HighVariableId, bool)>,
         persist_reads: u64,
+        live_copy: Option<(OpId, VarnodeId)>,
+        input_type_reads: std::cell::Cell<usize>,
     }
 
     impl Mock {
@@ -2781,6 +2789,8 @@ mod tests {
                 copy_shadow: false,
                 merged: Vec::new(),
                 persist_reads: 0,
+                live_copy: None,
+                input_type_reads: std::cell::Cell::new(0),
             }
         }
         fn hs(&self, h: HighVariableId) -> &HighState {
@@ -3072,8 +3082,8 @@ mod tests {
         fn op_code(&self, op: OpId) -> OpCode {
             self.op_code.get(&okey(op)).copied().unwrap_or(OpCode::CPUI_COPY)
         }
-        fn op_out(&self, _op: OpId) -> Option<VarnodeId> {
-            None
+        fn op_out(&self, op: OpId) -> Option<VarnodeId> {
+            self.live_copy.filter(|(id, _)| *id == op).map(|(_, vn)| vn)
         }
         fn op_in(&self, op: OpId, slot: int4) -> Option<VarnodeId> {
             match slot {
@@ -3082,8 +3092,8 @@ mod tests {
                 _ => None,
             }
         }
-        fn op_num_input(&self, _op: OpId) -> int4 {
-            0
+        fn op_num_input(&self, op: OpId) -> int4 {
+            int4::from(self.op_out(op).is_some())
         }
         fn op_parent(&self, _op: OpId) -> crate::context::BlockId {
             crate::context::BlockId::from(KeyData::from_ffi(1))
@@ -3122,6 +3132,7 @@ mod tests {
             dt(1, type_metatype::TYPE_UNKNOWN)
         }
         fn op_input_type_local(&self, _op: OpId, _slot: int4) -> Rc<Datatype> {
+            self.input_type_reads.set(self.input_type_reads.get() + 1);
             dt(1, type_metatype::TYPE_UNKNOWN)
         }
         fn op_cover_point(&self, _op: OpId) -> (int4, CoverPoint) {
@@ -3157,7 +3168,7 @@ mod tests {
             0
         }
         fn ops_alive(&self) -> Vec<OpId> {
-            Vec::new()
+            self.live_copy.iter().map(|&(op, _)| op).collect()
         }
         fn single_read_cover(&self, _vn: VarnodeId, _op: OpId) -> Cover {
             Cover::new()
@@ -3360,6 +3371,25 @@ mod tests {
         m.vn_addr.insert(vkey(vid(2)), Address::new_invalid());
         assert!(compare_high_by_block(&m, hid(1), hid(2)));
         assert!(!compare_high_by_block(&m, hid(2), hid(1)));
+    }
+
+    #[test]
+    fn merge_adjacent_skips_only_inputs_already_in_the_output_high() {
+        let mut m = Mock::new();
+        m.live_copy = Some((oid(1), vid(1)));
+        m.op_in0.insert(okey(oid(1)), vid(2));
+        m.vn_high.insert(vkey(vid(1)), hid(1));
+        m.vn_high.insert(vkey(vid(2)), hid(1));
+        let mut merge = Merge::new(HighIntersectTest::new(PcodeOpSet::new(
+            Box::new(Vec::new),
+            Box::new(|_, _| true),
+        )));
+        merge.merge_adjacent(&mut m).unwrap();
+        assert_eq!(m.input_type_reads.get(), 0);
+
+        m.vn_high.insert(vkey(vid(2)), hid(2));
+        merge.merge_adjacent(&mut m).unwrap();
+        assert_eq!(m.input_type_reads.get(), 1);
     }
 
     // --- mergeTestRequired short-circuits (merge.cc:102-166) ---------------
