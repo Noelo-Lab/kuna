@@ -145,6 +145,9 @@ impl State {
     }
 }
 
+/// An op of the run, by (instruction, op index).
+type Site = (u64, usize);
+
 /// The values of the straight run above one dispatch ([`number`]).
 pub(super) struct Values {
     /// The run, in address order, the dispatch last.
@@ -155,7 +158,7 @@ pub(super) struct Values {
     /// Each root's byte count.
     roots: Vec<u32>,
     /// Each comparison's two inputs, by (instruction, op); `None` for a constant.
-    compares: Vec<((u64, usize), [Option<Sym>; 2])>,
+    compares: Vec<(Site, [Option<Sym>; 2])>,
     /// The table index, unscaled.
     index: Sym,
 }

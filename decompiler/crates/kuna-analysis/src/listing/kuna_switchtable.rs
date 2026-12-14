@@ -763,6 +763,9 @@ pub(super) struct TableRead {
     pub revalue: bool,
 }
 
+/// A range check's case count, or where its read stopped for a gap.
+type Guard = Result<usize, Option<u64>>;
+
 /// How many cases the range check ahead of the dispatch admits, or `None` when
 /// there is no range check to read.
 ///
@@ -820,8 +823,8 @@ fn guard_limit(
     (crossed, based): (bool, bool),
     (map_at, image): (MapAt, Option<&PoolImage>),
     held: Option<&Cell<bool>>,
-    valued: Option<&Cell<Option<Result<usize, Option<u64>>>>>,
-) -> Result<usize, Option<u64>> {
+    valued: Option<&Cell<Option<Guard>>>,
+) -> Guard {
     let other = Cell::new(false);
     let nearest = nearest_guard(
         translate,

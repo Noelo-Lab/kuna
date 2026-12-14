@@ -12283,8 +12283,8 @@ the near rule pairs it, and the comparisons whose selector has the index's root
 narrow, nearest first, the index values that reach the jump until they are a
 run of values, and the table has an entry up to the run's last (Wine's
 scrrun checks `lea -2(%rcx),%eax; cmp $6,%ax` above `movzwl %cx,%eax`, so the
-index is 2 to 8 and the table has nine entries, the first two unused, which a
-table no longer than the cap allows). With a byte or halfword root every root
+index is 2 to 8 and the table has nine entries, the first two unused; such a
+run that starts above zero is a count only up to the table cap). With a byte or halfword root every root
 value is tried; otherwise the selector must be at least as wide as the index, and each
 check admits an arc of the index's range. `cmp $7,%al` on the `movzbl` less
 0x49 lets 0x49 to 0x50 through, so the index is 0 to 7 and the table has eight
