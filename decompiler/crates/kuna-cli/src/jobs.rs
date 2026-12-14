@@ -2424,7 +2424,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_seventeen_wire_layout() {
+    fn result_encoding_matches_the_version_eighteen_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2457,7 +2457,7 @@ mod tests {
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES17\x01\x5e\0\0\0".as_slice(),
+            b"KUNAJOBRES18\x01\x5f\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",
@@ -2476,6 +2476,7 @@ mod tests {
             b"\0\0\0\0", // call declarations
             b"\0\0\0\0", // registers
             b"\0\0\0\0", // callwide prototypes
+            b"\0", // token map
             b"\0", // stdarg
         ]
         .concat();
