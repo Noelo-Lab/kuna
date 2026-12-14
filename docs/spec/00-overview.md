@@ -3972,32 +3972,33 @@ One comparison therefore retains the original size-then-class ordering,
 including negative sizes and extreme range bounds. Converting a location key
 to a definition key restores the signed size and class without consulting the
 live Varnode.
-Storage address and size are immutable within a Varnode. Changing its input,
-written, or free class therefore reuses those fields from the old snapshot and
-replaces only the class and sequence payload, avoiding another address-space
-lookup (`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (LocKey::with_class)`).
-Creation constructs the key directly from the allocation's address, size,
-creation index, and optional definition; its free or written class is already
-known. A newly allocated node does not need a separate general key reconstruction.
-Written keys retain SeqNum's uniq-only equality check before comparing PC and
-time; free keys use the same uniq slot for their creation index. Each Varnode
-caches one location snapshot, from which definition keys are copied, so removals
-use the indexed state even if other Varnode flags have changed. Insertion takes
-a single location-tree descent (`decompiler/crates/kuna-decomp/src/substrate/varnode.rs
-(VarnodeBank::xref)`): the equivalent-node lookup and insertion share one search,
-and the subsequent `insert` flag is outside the key's input/written mask.
+Storage address, size and creation index are immutable within a Varnode.
+The node records only its indexed class (free, input or written) and, for a
+write, the defining PC and sequence number. Removal rebuilds the location key
+from that snapshot and the immutable fields, then derives the definition key
+from it. This preserves the indexed class even if the live flags changed or
+the definition was cleared during teardown
+(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (VarnodeBank::unindex)`).
+A write retains the sequence's uniq-only equality check before comparing PC
+and time. A free key uses the creation index as its uniq field and an input
+takes a null sequence. Reindexing reuses the reconstructed address and size
+(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (LocKey::with_class)`).
+Insertion takes a single location-tree descent
+(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (VarnodeBank::xref)`).
+The equivalent-node lookup and insertion share one search, and the subsequent
+`insert` flag is outside the key's input/written mask.
 
-A Varnode keeps no copy of its defining op's `SeqNum`: the definition order the
-trees sort on is already in its location snapshot, and a Varnode that becomes an
-input is free at that moment, so its input key takes the null sequence
-(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (VarnodeBank::set_input)`).
+The first two reader ids fit inside the node. Additional reads spill into an
+ordered list, including repeated reads by the same operation. Together the
+smaller snapshot and reader list reduce a Varnode arena slot on x86-64
+from 232 to 184 bytes including its key.
 Every PcodeOp owns its `TypeOp`, and the op-code name in it borrows the
 architecture's static name rather than copying it into a heap string for each op
 (`decompiler/crates/kuna-decomp/src/substrate/context.rs (TypeOp)`). A big
 function's banks hold millions of Varnodes and ops at once, retired ops included
 (heritage's placeholders and guards in serde-hkx 0.7.3's `hkxc.exe`, `0x1406198f0`,
 put 10.8 million Varnodes and 4.3 million ops in the arenas in one pass), so these
-are 32 bytes off every Varnode slot (264 to 232) and one allocation off every op.
+changes save space per Varnode and one allocation per op.
 
 A Varnode created without a data-type has the unnamed unknown base of its size
 (`Datatype::is_unknown_placeholder`), and it allocates that 168-byte skeleton the
