@@ -118,11 +118,6 @@ fn vn_is_heritage_known(data: &Funcdata, vn: VarnodeId) -> bool {
     data.vbank().get(vn).expect("vn_is_heritage_known: stale vn").is_heritage_known()
 }
 
-/// `vn->isMark()`.
-fn vn_is_mark(data: &Funcdata, vn: VarnodeId) -> bool {
-    data.vbank().get(vn).expect("vn_is_mark: stale vn").is_mark()
-}
-
 /// `vn->setMark()`.
 fn vn_set_mark(data: &mut Funcdata, vn: VarnodeId) {
     data.vbank_mut().get_mut(vn).expect("vn_set_mark: stale vn").set_mark();
@@ -744,7 +739,11 @@ enum MultiBranch {
 }
 
 fn multi_branch(data: &Funcdata, vn: VarnodeId, out: VarnodeId, def: VarnodeId, nofunc: bool) -> MultiBranch {
-    if vn == out || vn_is_mark(data, vn) {
+    if vn == out {
+        return MultiBranch::Skip;
+    }
+    let branch = data.vbank().get(vn).expect("RuleMultiCollapse: stale branch");
+    if branch.is_mark() {
         return MultiBranch::Skip;
     }
     if vn == def {
@@ -756,8 +755,8 @@ fn multi_branch(data: &Funcdata, vn: VarnodeId, out: VarnodeId, def: VarnodeId, 
     {
         return MultiBranch::Match;
     }
-    match vn_def(data, vn) {
-        Some(d) if vn_is_written(data, vn) && op_code(data, d) == OpCode::CPUI_MULTIEQUAL => MultiBranch::Expand(d),
+    match branch.get_def() {
+        Some(d) if branch.is_written() && op_code(data, d) == OpCode::CPUI_MULTIEQUAL => MultiBranch::Expand(d),
         _ => MultiBranch::Mismatch,
     }
 }
@@ -778,12 +777,13 @@ impl RuleMultiCollapse {
             return false;
         }
         for (i, &(from, slot)) in path.iter().enumerate() {
-            if data.obank().get(from).is_none_or(|o| o.code() != OpCode::CPUI_MULTIEQUAL)
-                || slot >= op_num_input(data, from)
-            {
+            let Some(phi) = data.obank().get(from) else {
+                return false;
+            };
+            if phi.code() != OpCode::CPUI_MULTIEQUAL || slot >= phi.num_input() {
                 return false;
             }
-            let Some(vn) = op_in(data, from, slot) else {
+            let Some(vn) = phi.get_in(slot) else {
                 return false;
             };
             match (multi_branch(data, vn, out, def, nofunc), path.get(i + 1)) {
@@ -828,41 +828,40 @@ impl Rule for RuleMultiCollapse {
             return 1;
         }
 
-        let numinput = op_num_input(data, op);
-        let mut func_eq = false; // Start assuming absolute equality of branches
-        let mut nofunc = false; // Functional equalities are initially allowed
-        let mut defcopyr: Option<VarnodeId> = None;
+        let phi = data.obank().get(op).expect("RuleMultiCollapse: stale op");
+        let numinput = phi.num_input();
+        let outvn = phi.get_out().expect("RuleMultiCollapse: MULTIEQUAL has no output");
+        let mut func_eq = false;
+        let mut defcopyr = None;
+        let mut fallback = None;
 
-        // Find base branch to match (first input not written by a MULTIEQUAL).
+        // Keep the walk's first unmarked branch in case all inputs are phis.
         for i in 0..numinput {
-            let copyr = op_in(data, op, i).expect("RuleMultiCollapse: null input");
-            let is_multi = vn_is_written(data, copyr)
-                && op_code(data, vn_def(data, copyr).expect("written vn has def"))
-                    == OpCode::CPUI_MULTIEQUAL;
-            if !is_multi {
+            let copyr = phi.get_in(i).expect("RuleMultiCollapse: null input");
+            let branch = data.vbank().get(copyr).expect("RuleMultiCollapse: stale input");
+            if !branch.is_written()
+                || op_code(data, branch.get_def().expect("written vn has def")) != OpCode::CPUI_MULTIEQUAL
+            {
                 defcopyr = Some(copyr);
                 break;
             }
+            if fallback.is_none() && copyr != outvn && !branch.is_mark() {
+                fallback = Some(copyr);
+            }
         }
-
-        let outvn = op_out(data, op).expect("RuleMultiCollapse: MULTIEQUAL has no output");
-        let first = match defcopyr {
-            Some(def) => Some((def, false)),
-            None => (0..numinput)
-                .filter_map(|i| op_in(data, op, i))
-                .find(|&vn| vn != outvn && !vn_is_mark(data, vn))
-                .map(|vn| (vn, true)),
-        };
-        if first.is_some_and(|(def, nofunc)| self.fails_again(op, data, outvn, def, nofunc)) {
+        let nofunc = defcopyr.is_none();
+        let defcopyr = defcopyr.or(fallback);
+        if defcopyr.is_some_and(|def| self.fails_again(op, data, outvn, def, nofunc)) {
             return 0;
         }
         for i in 0..numinput {
-            let vi = op_in(data, op, i).expect("RuleMultiCollapse: null input");
+            let vi = phi.get_in(i).expect("RuleMultiCollapse: null input");
             if !vn_is_heritage_known(data, vi) {
                 return 0; // Everything must be heritaged before collapse
             }
         }
 
+        let defcopyr = defcopyr.expect("RuleMultiCollapse: missing defining branch");
         let mut success = true;
         vn_set_mark(data, outvn);
         let mut skiplist: SmallVec<[VarnodeId; 8]> = SmallVec::new();
@@ -887,22 +886,9 @@ impl Rule for RuleMultiCollapse {
                 matchlist[j].1 = slot + 1;
             }
             let copyr = op_in(data, from, slot).expect("RuleMultiCollapse: null input");
-            if vn_is_mark(data, copyr) {
-                continue; // A varnode we have seen before (loop construct) — skip
-            }
-            let Some(def) = defcopyr else {
-                // This is now the defining branch; all others must match.
-                // MULTIEQUAL and unwritten branches cannot match by functional equal.
-                defcopyr = Some(copyr);
-                nofunc = match vn_def(data, copyr) {
-                    Some(d) if vn_is_written(data, copyr) => op_code(data, d) == OpCode::CPUI_MULTIEQUAL,
-                    _ => true,
-                };
-                continue;
-            };
-            match multi_branch(data, copyr, outvn, def, nofunc) {
+            match multi_branch(data, copyr, outvn, defcopyr, nofunc) {
                 MultiBranch::Skip => {}
-                MultiBranch::Match => func_eq |= copyr != def,
+                MultiBranch::Match => func_eq |= copyr != defcopyr,
                 MultiBranch::Expand(newop) => {
                     // A non-matching MULTIEQUAL branch gets one last chance: its
                     // inputs join the list of things to match.
@@ -922,7 +908,6 @@ impl Rule for RuleMultiCollapse {
         }
 
         if success {
-            let defcopyr = defcopyr.expect("RuleMultiCollapse: success implies a defining branch");
             // C++ iterates `skiplist` (fixed at this point — the collapse body never
             // pushes to it). These copied IDs do not borrow or alias `data`.
             for copyr in skiplist.iter().copied() {
