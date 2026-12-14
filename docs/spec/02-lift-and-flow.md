@@ -869,6 +869,11 @@ handles to scalar template reads instead of cloning the handle and all its
 address-space references. Exports and emitted varnodes still own the spaces
 they retain. Other walker implementations can supply owned handles through the
 same interface (`decompiler/crates/kuna-sleigh/src/kuna_handleview.rs`).
+For a template that selects space, offset and size from one operand,
+the p-code builder reads the handle once. Dynamic operands use the
+temporary space and offset and still issue the load or store. Mixed
+templates resolve each field separately. The builder applies the same
+constant mask, unique-space offset or address wrap in both paths.
 Erased walkers still use the same interfaces. Decision branches and terminal
 patterns retain their original order, and matching captures the same pattern
 leaf before any later context changes. Expression leaves evaluate directly;

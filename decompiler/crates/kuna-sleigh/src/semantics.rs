@@ -2037,6 +2037,44 @@ mod tests {
     // -- equality / ordering ----------------------------------------------------
 
     #[test]
+    fn location_reads_one_plain_handle_and_preserves_mixed_fields() {
+        use crate::kuna_handleview::location;
+        let manager = test_manager();
+        let mut walker = TestWalker::new(&manager);
+        walker.handles = vec![static_handle(&manager), dynamic_handle(&manager), const_handle(&manager)];
+        for borrowed in [false, true] {
+            walker.borrowed_handles = borrowed;
+            for i in 0..3 {
+                let plain = VarnodeTpl::new_from_handle(i, false);
+                let mixed = VarnodeTpl::new(
+                    ConstTpl::new_handle(i, VField::VSpace),
+                    ConstTpl::new_handle((i + 1) % 3, VField::VOffset),
+                    ConstTpl::new_handle((i + 2) % 3, VField::VSize),
+                );
+                let partial = VarnodeTpl::new(
+                    ConstTpl::new_handle(i, VField::VSpace),
+                    ConstTpl::new_handle_plus(i, VField::VOffsetPlus, 2),
+                    ConstTpl::new_real(ConstType::Real, 2),
+                );
+                for tpl in [&plain, &mixed, &partial] {
+                    walker.owned_reads.set(0);
+                    let (dynamic, space, size, offset) = location(tpl, &walker).unwrap();
+                    if std::ptr::eq(tpl, &plain) {
+                        assert_eq!(walker.owned_reads.get(), if borrowed { 0 } else { 1 });
+                    }
+                    assert_eq!(dynamic, tpl.is_dynamic(&walker).unwrap());
+                    assert!(Rc::ptr_eq(&space, &tpl.get_space().fix_space(&walker).unwrap().unwrap()));
+                    assert_eq!(size, tpl.get_size().fix(&walker).unwrap() as u32);
+                    assert_eq!(offset, tpl.get_offset().fix(&walker).unwrap());
+                }
+            }
+        }
+        assert!(location(&VarnodeTpl::new_from_handle(3, false), &walker).is_err());
+        walker.handles[1].temp_space = None;
+        assert!(location(&VarnodeTpl::new_from_handle(1, false), &walker).is_err());
+    }
+
+    #[test]
     fn borrowed_handles_preserve_scalar_fields_and_dynamic_exports() {
         let manager = test_manager();
         let mut owned = TestWalker::new(&manager);

@@ -1119,23 +1119,16 @@ impl<'a> SleighBuilder<'a> {
     }
 
     /// C++ `SleighBuilder::generateLocation`.
-    fn generate_location(&self, vntpl: &VarnodeTpl, vn: &mut VarnodeData) -> KunaResult<()> {
-        let walker = self.walker();
-        let space = vntpl
-            .get_space()
-            .fix_space(&walker)?
-            .ok_or_else(|| KunaError::sleigh("generateLocation: null space"))?;
-        vn.size = vntpl.get_size().fix(&walker)? as u32; // C++ uintb -> uint4
-        if Rc::ptr_eq(&space, &self.const_space) {
-            vn.offset = vntpl.get_offset().fix(&walker)? & calc_mask(vn.size as i32);
+    fn generate_location(&self, vntpl: &VarnodeTpl) -> KunaResult<(VarnodeData, bool)> {
+        let (dynamic, space, size, raw) = crate::kuna_handleview::location(vntpl, &self.walker())?;
+        let offset = if Rc::ptr_eq(&space, &self.const_space) {
+            raw & calc_mask(size as i32)
         } else if Rc::ptr_eq(&space, &self.uniq_space) {
-            vn.offset = vntpl.get_offset().fix(&walker)?;
-            vn.offset |= self.uniqueoffset;
+            raw | self.uniqueoffset
         } else {
-            vn.offset = space.wrap_offset(vntpl.get_offset().fix(&walker)?);
-        }
-        vn.space = Some(space);
-        Ok(())
+            space.wrap_offset(raw)
+        };
+        Ok((VarnodeData { space: Some(space), size, offset }, dynamic))
     }
 
     /// C++ `SleighBuilder::generatePointer`.
@@ -1271,9 +1264,7 @@ impl PcodeBuilder for SleighBuilder<'_> {
         let invars = self.cache.allocate_varnodes(isize as u32);
         for i in 0..isize {
             let vn = op.get_in(i);
-            let dynamic = vn.is_dynamic(&self.walker())?;
-            let mut tmp = VarnodeData::default();
-            self.generate_location(vn, &mut tmp)?;
+            let (tmp, dynamic) = self.generate_location(vn)?;
             self.cache.pool[invars + i as usize] = tmp;
             if dynamic {
                 let load_op = self.cache.allocate_instruction();
@@ -1304,11 +1295,9 @@ impl PcodeBuilder for SleighBuilder<'_> {
         self.cache.issued[thisop].invar = if isize > 0 { Some(invars) } else { None };
         self.cache.issued[thisop].isize = isize;
         if let Some(outvn) = op.get_out() {
-            let dynamic = outvn.is_dynamic(&self.walker())?;
+            let (tmp, dynamic) = self.generate_location(outvn)?;
             if dynamic {
                 let storevars = self.cache.allocate_varnodes(3);
-                let mut tmp = VarnodeData::default();
-                self.generate_location(outvn, &mut tmp)?;
                 self.cache.pool[storevars + 2] = tmp;
                 self.cache.issued[thisop].outvar = Some(storevars + 2);
                 let store_op = self.cache.allocate_instruction();
@@ -1326,8 +1315,6 @@ impl PcodeBuilder for SleighBuilder<'_> {
                 }
             } else {
                 let out = self.cache.allocate_varnodes(1);
-                let mut tmp = VarnodeData::default();
-                self.generate_location(outvn, &mut tmp)?;
                 self.cache.pool[out] = tmp;
                 self.cache.issued[thisop].outvar = Some(out);
             }
