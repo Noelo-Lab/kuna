@@ -158,6 +158,7 @@ bf07000000eba9660f1f840000000000
 </binaryimage>
 <script>
   <com>option dedupitetail on</com>
+  <com>option testjoin off</com>
   <com>option noreturn die</com>
   <com>option loweredswitch off</com>
   <com>lo fu nid_name</com>
