@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7310,
-    7310
+    7324,
+    7324
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3286,7 +3286,7 @@
     "data:REPFRAMECOPY #13: the register-argument call takes no stack argument after either local",
     "data:REPFRAMECOPY #14: a block reusing an earlier call's pushes reaches a method whose pop the walk cannot settle",
     "data:REPFRAMECOPY #15: a caller's cleanup is not a __cdecl callee's pop, so the caller still reads its own parameter",
-    "data:REPFRAMECOPY #16: a local copied before an unrelated call is read back as the local",
+    "data:REPFRAMECOPY #16: a local copied before an unrelated call is read back as the local, as a loop and as a memcpy (#25)",
     "data:REPFRAMECOPY #17: the call between a block's copy and its call takes only its own push",
     "data:REPFRAMECOPY #18: a ret the walk reaches past a call that does not return is not the callee's pop",
     "data:REPFRAMECOPY #19: a pop proven by a no-return name holds only while noreturn_known is on",
@@ -3296,6 +3296,7 @@
     "data:REPFRAMECOPY #22: with retpop on, an earlier call whose ret 4 states its pop leaves the block where the copy put it, and the caller adds its own k",
     "data:REPFRAMECOPY #23: a callee locked as taking nothing is called with nothing",
     "data:REPFRAMECOPY #24: the call after it is not handed the block",
+    "data:REPFRAMECOPY #25: under the default repstring frame, local's copy is a memcpy and the return reads the local's second word",
     "data:REPFRAMECOPY #2: paint keeps its three arguments",
     "data:REPFRAMECOPY #3: no pushed return address is printed as a value",
     "data:REPFRAMECOPY #4: src's eight dwords and b reach fill8 through a frame pointer",
@@ -6446,6 +6447,16 @@
     "data:relocrebase-be #3b: nothing at a pre-link address",
     "data:rename after rebuilding updates initializer fields",
     "data:rename after rebuilding updates the call view",
+    "data:repframe #10: a count a call may change keeps its loop in both passes; with repstring on the five frame copies and fills are loops too",
+    "data:repframe #1: by default a zeroed local array is a memset of its 0x40 bytes",
+    "data:repframe #2: and the slot set after it is an element of the same array",
+    "data:repframe #3: a fill of a word whose bytes differ is a 64-bit fill of 8 elements",
+    "data:repframe #4: slots read after the fill read the array, not the values stored before it, in both passes",
+    "data:repframe #5: a record copied into a local is a memcpy",
+    "data:repframe #6: and the slots read after it are elements of the copy, in both passes",
+    "data:repframe #7: a copy between two local arrays",
+    "data:repframe #8: a byte fill in the middle of a buffer",
+    "data:repframe #9: five frame builtins by default, none with repstring on",
     "data:repstring #10: eleven builtins in the default pass, none with the option off",
     "data:repstring #10: ten builtins in the default pass, none with the option off",
     "data:repstring #11: a compare whose final pointer is returned keeps its loop by default, as do four compares with the option off",
@@ -7312,8 +7323,11 @@
     "data:zerofillreturn #8: the aggregate is returned in d0 and d1",
     "data:zerofillreturn #9: a 64-bit vector built lane by lane is unchanged",
     "data:zeroloopfield #1: nl stores req2's type after the loop that zeroes req2",
-    "data:zeroloopfield #2: no request field is copied out of another request",
-    "data:zeroloopfield #3: neither type is stored from the temporary loaded before the loops, as main did"
+    "data:zeroloopfield #2: no request field is copied out of another request in either pass",
+    "data:zeroloopfield #3: with the loops neither type is stored from the temporary loaded before the loops, as main did; with the memsets req's is, from one set after req's memset (#6)",
+    "data:zeroloopfield #4: under repstring frame, req2's type is stored after the memset that zeroes req2",
+    "data:zeroloopfield #5: both passes print nl",
+    "data:zeroloopfield #6: under repstring frame, the temporary req's type is stored from is set after req's memset"
   ],
   "returncode": 0,
   "unit_footer": null

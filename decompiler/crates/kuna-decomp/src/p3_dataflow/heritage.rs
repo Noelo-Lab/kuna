@@ -961,6 +961,9 @@ pub struct Heritage {
     /// (kuna) This pass's user operations with memory effects
     /// ([`super::kuna_memoryguard::memory_ops`]), found at most once.
     memory_ops: Option<Vec<crate::context::OpId>>,
+    /// The copy and fill builtins `repstring frame` placed over the frame
+    /// ([`crate::kuna_repstring::frame_builtins`]), found at most once a pass.
+    frame_builtins: Option<Vec<crate::context::OpId>>,
     /// (kuna `haltloopguard`) This pass's exitless loops, found at most once.
     halt_loops: Option<Vec<BlockId>>,
     /// (kuna `varargstale`) Whether this pass's function has an exact pop at
@@ -1045,6 +1048,7 @@ impl Heritage {
             persist_pruned: Vec::new(),
             persist_skips: None,
             memory_ops: None,
+            frame_builtins: None,
             halt_loops: None,
             vararg_exact: None,
             halt_loop_marks: BTreeMap::new(),
@@ -1728,6 +1732,7 @@ impl Heritage {
                 .then_some((&*read, &full_write_ops[..], &partial_write_ops[..]));
             self.guard_calls(fd, fl, addr, size, write, live.as_ref(), sparse);
             super::kuna_memoryguard::guard_memory(fd, &mut self.memory_ops, fl, addr, size, write);
+            super::kuna_memoryguard::guard_frame_builtins(fd, &mut self.frame_builtins, fl, addr, size, write);
             self.guard_returns(fd, fl, addr, size, write);
             if (fl & varnode_flags::persist) != 0 {
                 let heads = self.halt_loops.get_or_insert_with(|| super::kuna_haltloopguard::exitless_loops(fd));
@@ -5328,6 +5333,7 @@ impl Heritage {
         self.persist_sparse = self.persist_cross_product(fd);
         self.persist_memory.clear();
         self.memory_ops = None;
+        self.frame_builtins = None;
         self.halt_loops = None;
         self.halt_loop_marks.clear();
         self.halt_loop_reach.clear();

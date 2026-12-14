@@ -79,9 +79,10 @@ fn store_bound(
     guard: &super::heritage::LoadGuard,
     bounds: &mut StoreBounds,
 ) -> Option<(u64, u64)> {
-    *bounds
-        .entry(guard.op)
-        .or_insert_with(|| crate::p6_variables::kuna_storereach::store_window(fd, guard.op, &guard.spc))
+    *bounds.entry(guard.op).or_insert_with(|| {
+        crate::p6_variables::kuna_storereach::store_window(fd, guard.op, &guard.spc)
+            .or_else(|| crate::kuna_repstring::rep_store_window(fd, guard.op))
+    })
 }
 
 /// Can this STORE overlap `[lo, lo + size)`? Unanalyzed guards may write

@@ -2510,7 +2510,8 @@ mod tests {
         // and kuna-forstep / a top-tested loop's step prints as the for update (option forstep)
         // and kuna-compactc / option compactc leaves out storage comments and structuring notes and shortens union puns
         // and kuna-framelesshome / a frameless -O0 function homes its parameter (option framelesshome)
-        assert_eq!(count, 1142, "corpus file count drifted");
+        // and kuna-repframe / a rep fill or copy into the function's own frame is a builtin (repstring frame)
+        assert_eq!(count, 1143, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

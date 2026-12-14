@@ -537,6 +537,9 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `exitjoin` takes `off|keep|on`; its live
                             // value is `Architecture::exit_join`.
                             | "exitjoin"
+                            // (kuna) `repstring` takes `off|on|frame`; its live
+                            // value is read console-side via `kuna_live_value`.
+                            | "repstring"
                             // (kuna) `guardfold` refines `returndup auto`; its
                             // live value is `Architecture::ret_shape.guard_fold`.
                             | "guardfold"
@@ -975,7 +978,8 @@ fn option_values_live_value_present_for_78() {
     // +1 for `headsink` (live_field = head_sink).
     // +1 for `volatileshape` (live_field = volatile_shape).
     // +1 for `framelesshome` (live_field = frameless_home).
-    assert_eq!(with_live, 105);
+    // -1: `repstring` became three-valued (off|on|frame), read console-side.
+    assert_eq!(with_live, 104);
 }
 
 #[test]
