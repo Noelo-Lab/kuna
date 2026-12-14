@@ -651,34 +651,49 @@ pub fn kuna_dfs_postorder_deterministic(
 // Quasi-topological sort
 //
 
-/// BFS shortest path length between two nodes; -1 if unreachable
-/// (C++ `kunaShortestPathLength`).
-fn kuna_shortest_path_length(g: &KunaRegionGraph, a: KunaNodeId, b: KunaNodeId) -> KunaResult<int4> {
-    if a == b {
-        return Ok(0);
-    }
-    let mut dist: BTreeMap<KunaNodeId, int4> = BTreeMap::new(); // Membership/lookup only
-    let mut queue: Vec<KunaNodeId> = Vec::new();
-    dist.insert(a, 0);
-    queue.push(a);
-    let mut pos = 0;
-    while pos < queue.len() {
-        let cur = queue[pos];
-        pos += 1;
-        let d = dist[&cur];
-        let succs: Vec<KunaNodeId> = g.get_succs(cur)?.to_vec();
-        for s in succs {
-            if dist.contains_key(&s) {
-                continue;
+/// Pick the last minimum in address order. One breadth-first walk from
+/// each candidate supplies its distances to all the others.
+fn closest_entry(g: &KunaRegionGraph, entries: &[KunaNodeId]) -> KunaResult<KunaNodeId> {
+    let targets: FxHashSet<_> = entries.iter().copied().collect();
+    let mut seen = FxHashSet::default();
+    let mut queue = Vec::new();
+    let mut best = entries[0];
+    let mut minimum = int4::MAX;
+    for &entry in entries {
+        seen.clear();
+        queue.clear();
+        seen.insert(entry);
+        queue.push((entry, 0));
+        let mut total: int4 = 0;
+        let mut remaining = targets.len() - 1;
+        let mut pos = 0;
+        while remaining != 0 {
+            let Some(&(cur, distance)) = queue.get(pos) else {
+                return Err(KunaError::lowlevel(
+                    "kuna regiongraph: SCC members not mutually reachable",
+                ));
+            };
+            pos += 1;
+            for &next in g.get_succs(cur)? {
+                if !seen.insert(next) {
+                    continue;
+                }
+                if targets.contains(&next) {
+                    total += distance + 1;
+                    remaining -= 1;
+                    if remaining == 0 {
+                        break;
+                    }
+                }
+                queue.push((next, distance + 1));
             }
-            if s == b {
-                return Ok(d + 1);
-            }
-            dist.insert(s, d + 1);
-            queue.push(s);
+        }
+        if total <= minimum {
+            minimum = total;
+            best = entry;
         }
     }
-    Ok(-1)
+    Ok(best)
 }
 
 /// Edge sort key: `src.addr + dst.addr` (port of `GraphUtils._sort_edge` /
@@ -1035,11 +1050,9 @@ fn kuna_append_scc(
         let mut scc_succs: Vec<KunaNodeId> = Vec::new();
         {
             let mut seen: KunaNodeSet = KunaNodeSet::new();
-            let succs: Vec<KunaNodeId> = g.get_succs(parent)?.to_vec();
-            for s in succs {
+            for &s in g.get_succs(parent)? {
                 let sk = pool.key(s);
-                if scc.contains(&sk) && !seen.contains(&sk) {
-                    seen.insert(sk);
+                if scc.contains(&sk) && seen.insert(sk) {
                     scc_succs.push(s);
                 }
             }
@@ -1053,26 +1066,7 @@ fn kuna_append_scc(
             // distance tie the LAST one (in addr order) wins, matching angr's
             // dict-inversion {v: k} semantics.
             scc_succs.sort_by(|&a, &b| pool.key(a).cmp(&pool.key(b)));
-            // Overwrites on collision = last wins (C++ map<int4,...>).
-            let mut dist_to_node: BTreeMap<int4, KunaNodeId> = BTreeMap::new();
-            for &j in scc_succs.iter() {
-                let mut total: int4 = 0;
-                for &k in scc_succs.iter() {
-                    if k == j {
-                        continue;
-                    }
-                    let d = kuna_shortest_path_length(g, j, k)?;
-                    if d < 0 {
-                        return Err(KunaError::lowlevel(
-                            "kuna regiongraph: SCC members not mutually reachable",
-                        ));
-                    }
-                    total += d;
-                }
-                dist_to_node.insert(total, j);
-            }
-            // Minimum total distance (C++ `*distToNode.begin()`).
-            loop_head = Some(*dist_to_node.values().next().unwrap());
+            loop_head = Some(closest_entry(g, &scc_succs)?);
             break;
         }
     }
@@ -1942,6 +1936,49 @@ mod tests {
         let pos_d = order.iter().position(|&x| x == d).unwrap();
         assert!(pos_b < pos_c, "loop head b before c");
         assert!(pos_c < pos_d, "scc before d");
+    }
+
+    #[test]
+    fn multi_entry_head_matches_all_pairs_distances() {
+        let mut b = Builder::new();
+        let nodes = [b.node(1), b.node(2), b.node(3), b.node(4)];
+        // All directed four-node graphs, including unreachable and tied
+        // candidates. The fourth node can shorten paths between the first three.
+        for mask in 0..4096 {
+            let mut edges = Vec::new();
+            let mut dist = [[100; 4]; 4];
+            let mut bit = 1;
+            for i in 0..4 {
+                for j in 0..4 {
+                    if i == j {
+                        dist[i][j] = 0;
+                        continue;
+                    }
+                    if mask & bit != 0 {
+                        edges.push((nodes[i], nodes[j]));
+                        dist[i][j] = 1;
+                    }
+                    bit <<= 1;
+                }
+            }
+            for k in 0..4 {
+                for i in 0..4 {
+                    for j in 0..4 {
+                        dist[i][j] = dist[i][j].min(dist[i][k] + dist[k][j]);
+                    }
+                }
+            }
+            let g = b.graph(&edges, &nodes);
+            for n in 2..=4 {
+                let result = closest_entry(&g, &nodes[..n]);
+                if dist[..n].iter().any(|d| d[..n].contains(&100)) {
+                    assert!(result.is_err());
+                } else {
+                    let best = (0..n).rev().min_by_key(|&i| dist[i][..n].iter().sum::<int4>()).unwrap();
+                    assert_eq!(result.unwrap(), nodes[best], "mask {mask}, candidates {n}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -72,6 +72,10 @@ an address sum crosses 2^64.
   successor of the latest already-ordered node, or on a multi-way entry the
   candidate with the smallest total pairwise shortest-path distance (ties
   resolved last-in-address-order, matching angr's dict-inversion semantics).
+  A breadth-first walk from each candidate adds the distance to each other
+  candidate on first discovery and stops once all are reached. This takes
+  one walk per candidate instead of one per ordered pair. An unreachable
+  candidate still signals inconsistent SCC membership.
   The pathological case has a **panic mode**: an SCC of more than 3000 nodes
   that is denser than 1.4 edges per node would converge one node at a time,
   so back edges are stripped (in edge-sum order) until density falls to 1.4 —
