@@ -4046,6 +4046,14 @@ Insertion takes a single location-tree descent
 The equivalent-node lookup and insertion share one search, and the subsequent
 `insert` flag is outside the key's input/written mask.
 
+The definition index keeps its input range current. A query that reaches
+the written range builds that part of the index from the installed location
+keys, then later inserts and removals update both orders. An input lookup
+that finishes before reaching writes does no work on the written range.
+The shared lower bound of the written range also splits reverse iteration
+and queries that span both ranges
+(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (VarnodeBank::written_defs)`).
+
 The first two reader ids fit inside the node. Additional reads spill into an
 ordered list, including repeated reads by the same operation. Together the
 smaller snapshot and reader list reduce a Varnode arena slot on x86-64
