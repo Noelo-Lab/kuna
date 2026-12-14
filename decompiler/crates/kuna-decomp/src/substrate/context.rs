@@ -1470,6 +1470,8 @@ pub struct ArchContext {
     pub latch_thread: bool,
     /// (kuna) run a loop latch's statements ahead of its exit test (`testsink`).
     pub test_sink: bool,
+    /// (kuna) run a latch statement the loop entry shares at the loop top (`headsink`).
+    pub head_sink: bool,
     /// (kuna) join two copies of a conditional test (`testjoin`).
     pub test_join: bool,
     /// (kuna) angr `ITERegionConverter`: rewrite a two-arm assignment *diamond*
@@ -2061,6 +2063,7 @@ impl ArchContext {
             latch_join: false,            // dedupitetail latch
             latch_thread: false,          // dedupitetail thread
             test_sink: false,             // testsink
+            head_sink: false,             // headsink
             test_join: false,             // testjoin
             iteregion: false,             // iteregion (opt-in default-off, runtime-choice)
             iteregion_record: false,      // iteregion auto

@@ -125,6 +125,15 @@ the normal copy chain). A whole-cover test walks both block maps in order and
 reports the strongest per-block verdict (`cover.rs (Cover::intersect)`,
 `(Cover::intersect_list)` at level 2 for the candidate blocks).
 
+A HighVariable with fewer than eight members merges their covers directly.
+For larger groups the internal cover uses the scratch table when both the
+number of block visits and the table size they require fit within four
+times the number of runs. Otherwise it sweeps the runs in order of starting
+block. Only whole blocks can span several indices. At each block the last
+such member still covering it supersedes all earlier members. The sweep
+applies the remaining entries in member order, including empty entries,
+and emits the intervening whole blocks as runs.
+
 Cover points cache numeric operation positions. When inserting an operation
 exhausts an order gap and renumbers its block, the covers of that block's input
 and output Varnodes, and their owning HighVariables, must be marked dirty.
@@ -2020,6 +2029,11 @@ current Varnodes) and fills a `varmap.rs (MapState)` with typed hints — one
   `RangeHint::attempt_join` compares distance against `highind`;
 - `varmap.rs (MapState::gather_symbols)` — a hint per already-mapped Symbol
   (locked ones carry the `TYPELOCK` flag).
+
+Fixed hints, record flow and symbol synchronization read the stack space's
+contiguous run in the location tree. The run matches the space index, covers
+both offset zero and the maximum offset, and preserves location order within
+each group of Varnodes at the same address and size.
 
 The parameter range from the prototype is subtracted from the analyzed range
 up front (`varmap.rs (MapState::new)`), so parameter recovery (chapter 04)

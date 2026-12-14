@@ -2498,7 +2498,9 @@ mod tests {
         // and kuna-looptest-count / a guard-pinned end prints as a scaled or recast count
         // and gh2193-postloop-stackstore / a register stored into an array stays on the binary's side of a loop or call that may write it
         // and structmerge-flow-members / a member is followed only after a whole-program batch
-        assert_eq!(count, 1129, "corpus file count drifted");
+        // and kuna-headsink / a loop's pipelined first load runs at the loop top (option headsink)
+        // and kuna-looplead / the test opening a void function's last while( true ) prints as its condition (loopexitcond)
+        assert_eq!(count, 1131, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

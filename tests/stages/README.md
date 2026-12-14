@@ -34,6 +34,14 @@ back edge runs the copy ahead of the test, becomes a do-while and prints as
 node, a loop whose header also exits, and an outer step that follows an inner
 loop's bottom test (an assembly function) keep their form under both values.
 
+`kuna-headsink.xml` checks option `headsink` (default `on`) on gcc -O2 x86-64:
+a loop whose first load gcc folded to a constant in front of the loop, and two
+assembly loops that load their first element in front of the loop and again
+after the exit test (one top-tested), run the load once at the loop top by
+default; under `option headsink off` they print the binary's schedule. A loop
+whose first load sits in front of a store that may change the loaded element
+keeps its form under both values.
+
 `kuna-testjoin.xml` checks option `testjoin` (default `on`) on gcc -O2 x86-64:
 two `while (*s == ' ' || *s == '\t')` loops whose `' '` test gcc copied in front
 of the loop join the copies and print as one `while` with an `||` condition;
@@ -45,6 +53,14 @@ range test whose copies branch with opposite senses stays apart under both value
 in the middle of the body or at the top, prints that exit as `break;` where the
 source wrote it; under `option voidtailreturn on` both print `return;`. A loop
 followed by a store keeps its `return;` under both values.
+
+`kuna-looplead.xml` checks option `loopexitcond` (default `tail`) with
+`voidtailreturn break` on gcc -O2 x86-64: the last loop of a void function
+whose test leads straight to the return prints as `while( true )` opening with
+`if ((!a) && (!b)) break;`, and by default prints the source's
+`while (a || b)` instead. The same loop followed by a store already prints its
+condition; under `option loopexitcond off` the first loop prints `while( true )`
+again.
 
 `kuna-typemerge.xml` checks option `typemerge` (default `evident`) on x86-64: a
 gcc -O2 function with two counting loops and a sum, all `int`, and a gcc -O0

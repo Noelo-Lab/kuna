@@ -382,6 +382,8 @@ mod guardfold_round_trip;
 mod errtail_round_trip;
 #[path = "voidtailloop_round_trip.rs"]
 mod voidtailloop_round_trip;
+#[path = "looplead_round_trip.rs"]
+mod looplead_round_trip;
 
 #[path = "armtail_round_trip.rs"]
 mod armtail_round_trip;
@@ -419,6 +421,8 @@ mod looptestwrap_round_trip;
 mod loopexittail_round_trip;
 #[path = "testsink_round_trip.rs"]
 mod testsink_round_trip;
+#[path = "headsink_round_trip.rs"]
+mod headsink_round_trip;
 #[path = "stdiomacro_round_trip.rs"]
 mod stdiomacro_round_trip;
 #[path = "looptestsplit_round_trip.rs"]
