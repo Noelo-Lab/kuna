@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7222,
-    7222
+    7223,
+    7223
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -813,6 +813,7 @@
     "data:COUNTED STORE #2: permute16 stores no zero initializer into out",
     "data:COUNTED STORE #3: rounds carries the permuted array into the next round",
     "data:COUNTED STORE #4: rounds does not reset its state to zero after the bit loop",
+    "data:COUNTED STORE #5: fill's loop over key does not reach the spilled argument after it",
     "data:CP selectors #1: region numbers are constants",
     "data:CP selectors #2: CPU data stays dynamic",
     "data:CP selectors #3: read numbers are constants",

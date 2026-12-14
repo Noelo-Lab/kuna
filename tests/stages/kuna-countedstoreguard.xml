@@ -34,20 +34,40 @@
             }
             __builtin_memcpy(out, st, 46);
         }
+
+    An access inside the loop body sees the counter below its limit, so
+    fill's key[i] (i < 16, key after buf) stops at the end of key instead
+    of reaching the spilled argument after it.  clang 14 -O0,
+    -fno-stack-protector, at 0x402000:
+
+        int fill(int seed, const char *in) {
+            char key[16];
+            char buf[32];
+            for (int i = 0; i < 32; i++) buf[i] = '0' + (seed + i) % 10;
+            for (int i = 0; i < 16; i++) key[i] = in[i];
+            int x = 0;
+            for (int i = 0; i < 32; i++) x += buf[i] * key[i & 15];
+            return x;
+        }
 -->
 <bytechunk space="ram" offset="0x401000">530f57c00f294424f04531c00f1f4000420fb704424889c148c1e903440fb60c0e2407440fb6d04489c180e107b001d2e04589c341c1eb03b3fe4489c1d2c3420fb64c1cf020cb08c8450fa3d10fb6cb0fb6c00f43c14288441cf04983c0014981f88000000075a80f284424f00f11075bc3662e0f1f8400000000000f1f40004156530f10060f104e100f10561e0f115424b60f294c24a80f2944249885c90f8eac0000004189c84531c90f57c066900f114424e60f294424d80f294424c831f6662e0f1f8400000000000f1f4400000fb704724889c148c1e903440fb6540c982407440fb6d889f180e107b001d2e04189f641c1ee03b3fe89f1d2c3420fb64c34c820cb08c8450fa3da0fb6cb0fb6c00f43c142884434c84883c6014881fe7001000075aa0f104c24e60f114c24b60f284c24c80f285424d80f295424a80f294c24984183c1014539c10f855fffffff0f104424b60f11471e0f284424980f284c24a80f114f100f11075b415ec3</bytechunk>
 <symbol space="ram" offset="0x401000" name="permute16"/>
 <symbol space="ram" offset="0x401080" name="rounds"/>
+<bytechunk space="ram" offset="0x402000">554889e5897dfc488975f0c745bc00000000837dbc200f8d290000008b45fc0345bcb90a00000099f7f983c23088d1486345bc884c05c08b45bc83c0018945bce9cdffffffc745b800000000837db8100f8d21000000488b45f048634db88a0c08486345b8884c05e08b45b883c0018945b8e9d5ffffffc745b400000000c745b000000000837db0200f8d2e000000486345b00fbe4405c08b4db083e10f4863c90fbe4c0de00fafc10345b48945b48b45b083c0018945b0e9c8ffffff8b45b45dc3</bytechunk>
+<symbol space="ram" offset="0x402000" name="fill"/>
 </binaryimage>
 <script>
 <com>parse line extern void permute16(unsigned char *out, unsigned char *in, unsigned short *p);</com>
 <com>parse line extern void rounds(unsigned char *out, unsigned char *in, unsigned short *p, int n);</com>
 <com>load function permute16</com><com>decompile</com><com>print C</com>
 <com>load function rounds</com><com>decompile</com><com>print C</com>
+<com>parse line extern int fill(int seed, char *in);</com>
+<com>load function fill</com><com>decompile</com><com>print C</com>
 </script>
 <stringmatch name="COUNTED STORE #1: permute16 copies the bits its loop set" min="1" max="1">\*\(unsigned long \*\)out = \*\(unsigned long \*\)v[0-9]+;</stringmatch>
 <stringmatch name="COUNTED STORE #2: permute16 stores no zero initializer into out" min="0" max="0">out[^=]* = 0;</stringmatch>
 <stringmatch name="COUNTED STORE #3: rounds carries the permuted array into the next round" min="1" max="1">^ +v[0-9]+ = \*\(unsigned long \*\)v[0-9]+;$</stringmatch>
 <stringmatch name="COUNTED STORE #4: rounds does not reset its state to zero after the bit loop" min="0" max="0">v[0-9]+ = 0;
 ^\s*v[0-9]+ \+= 1;</stringmatch>
+<stringmatch name="COUNTED STORE #5: fill's loop over key does not reach the spilled argument after it" min="0" max="0">\(unsigned long\)in;</stringmatch>
 </decompilertest>

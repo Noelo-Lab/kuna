@@ -62,7 +62,7 @@ use kuna_base::space::{spacetype, AddrSpace};
 use kuna_base::types::{int4, intb, uintb};
 use kuna_num::opcodes::OpCode;
 
-use crate::context::{OpId, VarnodeId};
+use crate::context::{BlockId, OpId, VarnodeId};
 use crate::dtype::{type_metatype, Datatype, TypeFactory};
 use crate::funcdata::Funcdata;
 use crate::varmap::{MapState, RangeHint, RangeType};
@@ -1411,7 +1411,7 @@ fn pieces_step(fd: &Funcdata, vn: VarnodeId, sb: VarnodeId, depth: u32, memo: &W
             }
             let (index, bias) = offset_index(fd, term).unwrap_or((term, 0));
             let bound = if fd.stack_store_guard() {
-                index_bound(fd, index)?
+                index_bound(fd, index, op.get_parent())?
             } else {
                 fd.vbank().get(index)?.get_nz_mask()
             };
@@ -1436,12 +1436,12 @@ fn pieces_step(fd: &Funcdata, vn: VarnodeId, sb: VarnodeId, depth: u32, memo: &W
 /// while the remainder stays below the sign bit), times any constant it is
 /// multiplied or shifted by. A right shift, mask, non-wrapping constant
 /// addition or low piece of a bounded value, and a counted loop's counter
-/// (`kuna_counterbound.rs`), bound it too.
-fn index_bound(fd: &Funcdata, vn: VarnodeId) -> Option<uintb> {
-    index_bound_at(fd, vn, 0)
+/// (`kuna_counterbound.rs`), bound it too, as block `at` sees it.
+fn index_bound(fd: &Funcdata, vn: VarnodeId, at: Option<BlockId>) -> Option<uintb> {
+    index_bound_at(fd, vn, at, 0)
 }
 
-fn index_bound_at(fd: &Funcdata, vn: VarnodeId, depth: u32) -> Option<uintb> {
+fn index_bound_at(fd: &Funcdata, vn: VarnodeId, at: Option<BlockId>, depth: u32) -> Option<uintb> {
     let value = fd.vbank().get(vn)?;
     let mask = value.get_nz_mask();
     let full = calc_mask(value.get_size());
@@ -1470,7 +1470,7 @@ fn index_bound_at(fd: &Funcdata, vn: VarnodeId, depth: u32) -> Option<uintb> {
                 let Some(c) = op.get_in(1).and_then(|c| fd.vbank().get(c)).filter(|c| c.is_constant()) else {
                     break;
                 };
-                let scaled = index_bound_at(fd, input, depth + 1).and_then(|b| match op.code() {
+                let scaled = index_bound_at(fd, input, at, depth + 1).and_then(|b| match op.code() {
                     OpCode::CPUI_INT_MULT => b.checked_mul(c.get_offset()),
                     _ => u32::try_from(c.get_offset())
                         .ok()
@@ -1483,13 +1483,13 @@ fn index_bound_at(fd: &Funcdata, vn: VarnodeId, depth: u32) -> Option<uintb> {
                 OpCode::CPUI_INT_RIGHT | OpCode::CPUI_INT_AND | OpCode::CPUI_INT_ADD | OpCode::CPUI_SUBPIECE,
                 Some(input),
             ) if depth < 4 => {
-                let Some(b) = op_bound(fd, op, input, depth) else {
+                let Some(b) = op_bound(fd, op, input, at, depth) else {
                     break;
                 };
                 return Some(if b >= sign_bit { mask } else { b.min(mask) });
             }
             (OpCode::CPUI_MULTIEQUAL, _) => {
-                let Some(b) = super::kuna_counterbound::counter_bound(fd, cur) else {
+                let Some(b) = super::kuna_counterbound::counter_bound(fd, cur, at) else {
                     break;
                 };
                 return Some(if b >= sign_bit { mask } else { b.min(mask) });
@@ -1503,10 +1503,16 @@ fn index_bound_at(fd: &Funcdata, vn: VarnodeId, depth: u32) -> Option<uintb> {
 /// The largest value `op` makes of `input`, which `index_bound` bounds: a
 /// logical right shift or a mask by a constant, the addition of a constant
 /// that cannot wrap, or the low piece of a value that fits the piece.
-fn op_bound(fd: &Funcdata, op: &crate::op::PcodeOp, input: VarnodeId, depth: u32) -> Option<uintb> {
+fn op_bound(
+    fd: &Funcdata,
+    op: &crate::op::PcodeOp,
+    input: VarnodeId,
+    at: Option<BlockId>,
+    depth: u32,
+) -> Option<uintb> {
     let out_full = calc_mask(fd.vbank().get(op.get_out()?)?.get_size());
     let c = fd.vbank().get(op.get_in(1)?).filter(|c| c.is_constant())?.get_offset();
-    let b = index_bound_at(fd, input, depth + 1)?;
+    let b = index_bound_at(fd, input, at, depth + 1)?;
     match op.code() {
         OpCode::CPUI_INT_RIGHT => Some(u32::try_from(c).ok().and_then(|s| b.checked_shr(s)).unwrap_or(0)),
         OpCode::CPUI_INT_AND => Some(max_and(b, c)),

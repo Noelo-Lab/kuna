@@ -5,8 +5,11 @@
 //! comparison of that counter, or of the stepped value the back edges carry,
 //! against a constant leaves the loop from a block that dominates every back
 //! edge, the counter never passes the constant: `for (i = 0; i != 368; i++)
-//! b[i >> 3] = ...` indexes 46 bytes. `kuna_storereach.rs (index_bound)` reads
-//! this bound where the counter's known bits give none.
+//! b[i >> 3] = ...` indexes 46 bytes. A use that only the branch staying in
+//! the loop reaches sees the counter below its limit, so `b[i]` in the body of
+//! `for (i = 0; i <= 13; i++)` reads 14 bytes, not 15.
+//! `kuna_storereach.rs (index_bound)` reads this bound where the counter's
+//! known bits give none.
 
 use std::collections::HashSet;
 
@@ -31,8 +34,9 @@ enum Test {
     SignedLess,
 }
 
-/// The largest value the loop counter `vn` takes, if `vn` is one.
-pub(crate) fn counter_bound(fd: &Funcdata, vn: VarnodeId) -> Option<uintb> {
+/// The largest value the loop counter `vn` takes, if `vn` is one, in block
+/// `at` when given.
+pub(crate) fn counter_bound(fd: &Funcdata, vn: VarnodeId, at: Option<BlockId>) -> Option<uintb> {
     let value = fd.vbank().get(vn)?;
     let full = calc_mask(value.get_size());
     let op = fd.obank().get(value.get_def()?).filter(|o| o.code() == OpCode::CPUI_MULTIEQUAL)?;
@@ -76,10 +80,18 @@ pub(crate) fn counter_bound(fd: &Funcdata, vn: VarnodeId) -> Option<uintb> {
                 let Some((test, limit, exit_when)) = comparison(fd, cmp, &names, full) else {
                     continue;
                 };
-                if !leaves_loop(fd, cmp, exit_when, &body, &latches) {
+                let Some(stay) = leaves_loop(fd, cmp, exit_when, &body, &latches) else {
                     continue;
+                };
+                let mut bound = limit_bound(test, limit, after_step, step, &inits, high_init, full);
+                // Past the staying edge the tested counter is below the limit.
+                let passed = at.is_some_and(|u| graph.block(stay).size_in() == 1 && graph.dominates(stay, Some(u)));
+                if passed && !after_step {
+                    bound = bound.and_then(|_| match test {
+                        Test::NotEqual => limit.checked_sub(step),
+                        Test::Less | Test::SignedLess => Some(limit - 1),
+                    });
                 }
-                let bound = limit_bound(test, limit, after_step, step, &inits, high_init, full);
                 if let Some(b) = bound {
                     best = Some(best.map_or(b, |prev| prev.min(b)));
                 }
@@ -165,14 +177,18 @@ fn comparison(fd: &Funcdata, cmp: OpId, names: &[VarnodeId], full: uintb) -> Opt
     }
 }
 
-/// Does `cmp` feed (through `BOOL_NEGATE` and `COPY`) the `CBRANCH` of a loop
-/// block that dominates every latch and leaves the loop exactly when `cmp`
-/// is `exit_when`?
-fn leaves_loop(fd: &Funcdata, cmp: OpId, exit_when: bool, body: &HashSet<BlockId>, latches: &[BlockId]) -> bool {
+/// The block a branch staying in the loop enters, when `cmp` feeds (through
+/// `BOOL_NEGATE` and `COPY`) the `CBRANCH` of a loop block that dominates
+/// every latch and leaves the loop exactly when `cmp` is `exit_when`.
+fn leaves_loop(
+    fd: &Funcdata,
+    cmp: OpId,
+    exit_when: bool,
+    body: &HashSet<BlockId>,
+    latches: &[BlockId],
+) -> Option<BlockId> {
     let graph = fd.bblocks_ref();
-    let Some(out) = fd.obank().get(cmp).and_then(|o| o.get_out()) else {
-        return false;
-    };
+    let out = fd.obank().get(cmp)?.get_out()?;
     let mut seen: Vec<VarnodeId> = Vec::new();
     let mut work = vec![(out, exit_when)];
     while let Some((v, when)) = work.pop() {
@@ -197,14 +213,14 @@ fn leaves_loop(fd: &Funcdata, cmp: OpId, exit_when: bool, body: &HashSet<BlockId
                         continue;
                     }
                     if latches.iter().all(|&l| graph.dominates(b, Some(l))) {
-                        return true;
+                        return Some(fb.get_out(1 - exit));
                     }
                 }
                 _ => {}
             }
         }
     }
-    false
+    None
 }
 
 /// The step `input` adds to the counter `vn`, as `vn + step`, when it is a

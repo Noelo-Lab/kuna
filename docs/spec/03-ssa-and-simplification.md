@@ -1901,6 +1901,10 @@ that leaves the loop and dominates every back edge. A `!=` or `==` test bounds
 the counter only when it starts at or below the limit and the step divides the
 distance, so the counter meets the limit instead of wrapping past it; the test
 of the stepped value the back edges carry stops the counter one step earlier.
+An access in a block that only the branch staying in the loop reaches (the
+branch's target has no other predecessor and dominates the access) sees the
+tested counter below the limit, so `a[i + 4]` in the body of
+`for (i = 0; i <= 13; i++)` reaches `a[17]`, not the buffer after `a`.
 Without that bound, `for (i = 0; i != 128; i++) nx[i >> 3] |= ...` into a
 zeroed `char nx[16]` (clang's 32-bit `i >> 3`, whose known bits reach
 `0x1fffffff`) had no reach, the layout split `nx` at the 8-byte halves of its
