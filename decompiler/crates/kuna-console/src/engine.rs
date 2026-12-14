@@ -4054,6 +4054,8 @@ fn analysis_pass_enabled(arch: &Architecture, pass_id: &str) -> bool {
         // PE-only (the pass + its passes_for registration both self-gate on PE), so
         // a default run / every non-PE binary commits nothing here.
         "rtti" => arch.analysis_rtti,
+        // (kuna) MSVC vftables by shape: a PE-only Listing consumer, default-off.
+        "vftableshape" => arch.analysis_vftableshape,
         // (kuna, NOVEL) Itanium (GCC/Clang) RTTI + vtable recovery — the class
         // names, typeinfo/vtable labels and per-slot virtual-method names are
         // computed at LOAD but COMMITTED only when this gate is on. Default-OFF

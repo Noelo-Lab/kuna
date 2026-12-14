@@ -1,0 +1,73 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna issue testcase: MSVC vftables recovered without RTTI
+    (`option vftableshape on|off`, default off).
+
+    Issue:      kuna GH-1970 - a PE built /GR- emits no CompleteObjectLocator,
+                so the rtti pass names nothing and every constructor stores a
+                raw .rdata address into `this`.
+    Stage:      P1 external-refinement - a Listing consumer
+                (`analyzers/rtti/kuna_vftableshape.rs`).
+    P0 assert:  `option vftableshape on|off`.
+
+    The XML wrapper only provides the harness architecture. Both passes clear
+    it and load `vftableshape_pe_x64.exe` (source and recipe in the fixtures
+    README): clang-cl /GR- /O2, stripped. `Widget`'s constructor at 0x1400011a0
+    stores its three back-to-back tables at this+0, +0x10 and +0x18;
+    `Circle`'s destructor at 0x1400010e0 stores its table; `driver_init` at
+    0x140001010 stores the C dispatch table `driver_ops` (functions of two
+    ints) through its pointer parameter exactly as a constructor would.
+
+    Pass 1 (default, off) keeps every table address raw. Pass 2 (on) names
+    each vftable `vftable_<addr>`, splitting Widget's run at each stored
+    address, and leaves `driver_ops` raw: none of its functions reads through
+    its first argument. The destructor inlines `Shape`'s, so it stores both
+    tables.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftableshape_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>load addr 0x1400011a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1400010e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x140001010</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftableshape_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>read symbols</com>
+  <com>load addr 0x1400011a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1400010e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x140001010</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>phase catalog vftableshape</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-VFTABLESHAPE #1: off, the constructor stores raw table addresses" min="1" max="1">field_0x0 = 0x1400020a0;</stringmatch>
+<stringmatch name="KUNA-VFTABLESHAPE #2: off, the destructor stores a raw table address" min="1" max="1">field_0x0 = 0x140002040;</stringmatch>
+<stringmatch name="KUNA-VFTABLESHAPE #3: on, the primary table is named" min="1" max="1">field_0x0 = vftable_1400020a0;</stringmatch>
+<stringmatch name="KUNA-VFTABLESHAPE #4: on, the back-to-back secondary tables are split and named" min="1" max="1">field_0x10 = vftable_1400020b8;</stringmatch>
+<stringmatch name="KUNA-VFTABLESHAPE #5: on, the last table of the run is named" min="1" max="1">field_0x18 = vftable_1400020c0;</stringmatch>
+<stringmatch name="KUNA-VFTABLESHAPE #6: on, the destructor's table is named" min="1" max="1">field_0x0 = vftable_140002040;</stringmatch>
+<stringmatch name="KUNA-VFTABLESHAPE #7: the C dispatch table stays raw in both passes" min="2" max="2">field_0x0 = 0x140002000;</stringmatch>
+<stringmatch name="KUNA-VFTABLESHAPE #8: no name is minted for the dispatch table" min="0" max="0">vftable_140002000</stringmatch>
+<stringmatch name="KUNA-VFTABLESHAPE #9: the catalog documents it as a default-off P1 option" min="1" max="1">"option": "vftableshape", "values": \["on", "off"\], "default": "off", "destructive_as_default": false, "phase": "P1"</stringmatch>
+</decompilertest>

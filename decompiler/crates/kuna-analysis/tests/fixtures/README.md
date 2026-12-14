@@ -3502,3 +3502,24 @@ and `kuna-cli/tests/prepared_return.rs`.
 (symbols kept, no DWARF). `job_run` hands one `struct job *` to `job_name`, which reads the name and
 the length, and to `job_due`, which reads the name and the deadline. Neither reader's fields contain
 the other's. Used by `kuna-cli/tests/structmerge_flow.rs`.
+
+## vftableshape_pe_x64.exe
+
+`vftableshape_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`7f85d4ccf33b45eb323e793f02ec1f22660fe460cff8c4a1b6bb711381f79237`) is built from
+`vftableshape_pe_x64.cpp` as C++ without RTTI (`/GR-`), freestanding, with no symbols:
+
+```bash
+clang-cl --target=x86_64-pc-windows-msvc /GR- /GS- /O2 /EHs-c- /Zl /Brepro /c \
+  vftableshape_pe_x64.cpp /Fovftableshape_pe_x64.obj
+lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /Brepro \
+  /out:vftableshape_pe_x64.exe vftableshape_pe_x64.obj
+```
+
+(clang 21.1.8.) `.rdata` holds the C dispatch table `driver_ops` at `0x140002000`, whose address
+`driver_init` (`0x140001010`) stores through its pointer parameter, then the vftables of `Shape`
+(`0x140002020`), `Circle` (`0x140002040`), `Square` (`0x140002060`), `Red` and `Blue` (one table at
+`0x140002080`: `/OPT:ICF` folded their methods and then their tables) and `Widget`'s three tables
+back to back at `0x1400020a0`, `0x1400020b8` and `0x1400020c0`, which its constructor
+(`0x1400011a0`) stores at `this+0`, `+0x10` and `+0x18`. `Circle`'s destructor (`0x1400010e0`) stores
+its table too. Used by `tests/stages/kuna-vftableshape.xml`.

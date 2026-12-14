@@ -6177,6 +6177,53 @@ every other binary's pass list is byte-identical to before the pass existed):
   exactly what a search per class would. A search per class is
   `O(classes × image)`: `torch_cpu.dll` (31,623 type descriptors in 309 MB) did
   not finish loading in 30 minutes that way.
+- **(kuna) MSVC vftables by shape** (`vftableshape`, PE-only Listing consumer,
+  off by default;
+  `decompiler/crates/kuna-analysis/src/analyzers/rtti/kuna_vftableshape.rs`): an
+  image built `/GR-` emits no CompleteObjectLocator, so the pass above names
+  nothing there and every constructor stores a raw `.rdata` address. This pass
+  starts from the table instead. A candidate is a run of at least two
+  pointer-width words in a read-only, non-executable section, each an address
+  inside an executable section. Every address inside a run that an instruction
+  operand of the Listing materializes starts a table, and the table ends at the
+  next such address or at the end of the run: MSVC lays `/GR-` tables out back
+  to back, so the starts are the only boundaries. A vftable the `rtti` pass
+  names is also a boundary, and keeps its name.
+
+  A table is kept when a function stores its address through its own `this` at
+  offset 0, and one of the table's slots reads or writes through its own first
+  parameter. `this` is the first parameter of the method convention (`RCX` on
+  x64, `ECX` under `__thiscall` on x86), followed through register copies and
+  frame spills along the fall-through path from the entry, with the walk the
+  Itanium constructor recovery uses (`kuna_itaniumctors.rs (Walker)`). The
+  second test separates a vftable from a C dispatch table stored into a
+  struct: a table of functions of integers never dereferences its first
+  argument. Unoptimized code returns its `this` from a `void` initializer as
+  readily as a constructor returns it, so the store's function is not asked to
+  look like a constructor. A function that installs a table at offset 0 also
+  installs what it stores at a positive offset, the secondary vftables of a
+  class with several bases. Building an object on the stack, passing the
+  table's address or loading through it is no evidence.
+
+  Each kept table gets a `Data` symbol `vftable_<addr>`, each slot after the
+  first `vftable_<addr>_slot_0x<off>` (the first slot is the table's own
+  address), the slot array is marked read-only, and each slot target becomes a
+  function entry, so a virtual method only its table reaches is decompiled.
+  Slot targets keep their names. Tables `/OPT:ICF` folded share one address and
+  so one name. A table whose constructors were all inlined into their callers,
+  with no out-of-line destructor storing it, has no installer and stays
+  unnamed, and a table followed by one no instruction materializes absorbs it.
+  Typing `this` through a recovered table, slot names at virtual call sites and
+  constructor and destructor names for these nameless classes are not done.
+
+  Measured against ground truth with the Listing on, no kept table was false:
+  clang-cl 21 `/GR-` builds at `/O2`, `/O1` and `/Od`, x64 and x86 (map files);
+  two mingw-w64 C++ images, a static libstdc++ program and a 7-Zip DLL (the
+  `_ZTV`/`_ZTC` symbols); and Ghidra's MSVC-built `decompile.exe`, `sleigh.exe`
+  and `pdb.exe` with the `rtti` pass off (its vftables). Recall follows how much
+  construction the compiler inlined: 7 of 7 tables on the fixture, 14 of 18 on
+  a `/Od` build and 5 of 12 at `/O2`, 174 of 232 and 272 of 402 on the mingw
+  images, and 75 of 118 and 378 of 629 on `sleigh.exe` and `decompile.exe`.
 - **(kuna) Itanium RTTI** (`itaniumrtti`, ELF and Mach-O, on by default and inert elsewhere;
   `decompiler/crates/kuna-analysis/src/analyzers/rtti/kuna_itaniumrtti.rs`): the
   GCC/Clang counterpart of the pass above, and a capability with **no Ghidra

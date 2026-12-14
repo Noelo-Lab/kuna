@@ -763,6 +763,9 @@ Three tiers:
 | memcpy and printf in a static binary have no names | [`flirt`](#flirt----on--off-default-off) |
 | msvc c++ class names missing and vftables left as unnamed data | [`rtti`](#rtti----on--off-default-on) |
 | no Class::vftable or RTTI_ labels in a windows pe with polymorphic classes | [`rtti`](#rtti----on--off-default-on) |
+| msvc c++ pe built /GR- has no vftable names | [`vftableshape`](#vftableshape----on--off-default-off) |
+| constructor stores a raw .rdata address into this | [`vftableshape`](#vftableshape----on--off-default-off) |
+| virtual tables of a windows binary without rtti are unnamed data | [`vftableshape`](#vftableshape----on--off-default-off) |
 | Android native methods appear as sub_<addr> despite a RegisterNatives table | [`jniregister`](#jniregister----on--off-default-on) |
 | registered JNI methods have generic integer parameters instead of Java types | [`jniregister`](#jniregister----on--off-default-on) |
 | JNI calls show only an opaque jmethodID | [`jnicalls`](#jnicalls----on--off-default-off) |
@@ -2598,6 +2601,14 @@ Program-prep enablement: what is discovered, decoded, and named before any funct
 - **When to flip:** On by default: a Windows PE built by MSVC (or clang -target ...-windows-msvc) carrying polymorphic C++ classes gets its C++ class names recovered and the RTTI/vftable metadata graph labelled (the raw .rdata bytes / unnamed DAT_* vtable become `Box`/`Shape` class names + `<Class>::vftable` / `<Class>::RTTI_*` labels). Inert on every non-PE image and on a PE with no shared type_info vftable. Flip off to see the raw .rdata without the recovered labels.
 - **Where / provenance:** P1/external-refinement · kuna · analysis-enablement · kuna-analysis-rtti
 - **Example:** `option rtti on`
+
+### `vftableshape` -- on | off, default `off`
+
+- **Symptoms:** msvc c++ pe built /GR- has no vftable names; constructor stores a raw .rdata address into this; virtual tables of a windows binary without rtti are unnamed data.
+- **What it does:** On a Windows PE built without RTTI (MSVC /GR-), recover the vftables the rtti pass cannot reach, from their shape and the code that installs them. A candidate is a run of at least two pointer-width words in a read-only, non-executable section, each an address inside an executable section. Every address inside a run that an instruction operand materializes starts a table, which ends at the next such address or at the end of the run, because MSVC lays tables out back to back. A table is kept when a function stores its address through its own this at offset 0 (the first parameter of the method convention: RCX on x64, ECX for __thiscall on x86), followed through register copies and frame spills along the fall-through path from the entry, and when one of the table's slots reads or writes through its own first parameter, so the table holds methods rather than functions of integers (a C dispatch table stored into a struct is refused). That function also installs what it stores at a positive offset (the secondary vftables of a class with several bases). A function that builds the object on its own stack, passes the address or loads through it is no evidence. Each kept table gets a Data symbol vftable_<addr>, each slot after the first a Data symbol vftable_<addr>::slot_0x<off>, the slot array is marked read-only and each slot target becomes a function entry; tables /OPT:ICF folded share one address and one name. A table the rtti pass names keeps that name and bounds the table before it. Slot targets keep their own names. A Listing consumer (needs listing on, which the decompile commands set below fast mode). PE only and inert without a candidate, so every other image is byte-identical.
+- **When to flip:** Off (default). Turn on for a stripped C++ PE built /GR- (an MSVC or clang-cl image with few or no .?AV strings), where every constructor stores a raw .rdata address into this and the vftables are unnamed: the store reads a0->field_0x0 = vftable_140002040, and virtual methods that only a vftable reaches are listed as functions. Measured with no false table on clang-cl /GR- builds, mingw C++ DLLs and MSVC binaries whose RTTI gives the answer; a table whose constructors were all inlined into their callers, with no out-of-line destructor storing it, stays unnamed. Off keeps the tables unnamed.
+- **Where / provenance:** P1/external-refinement · kuna · analysis-enablement · kuna-analysis-vftableshape
+- **Example:** `kuna decompile app.exe 0x1400010a0 --addr --option vftableshape on`
 
 ### `jniregister` -- on | off, default `on`
 

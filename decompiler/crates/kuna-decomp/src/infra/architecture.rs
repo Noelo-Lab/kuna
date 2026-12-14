@@ -2095,6 +2095,11 @@ pub struct Architecture {
     /// parity gate is byte-identical. Default-off (output-changing: it adds named
     /// data symbols); `--option rtti on` enables it.
     pub analysis_rtti: bool,
+    /// (kuna `vftableshape`) MSVC vftables recovered by shape on a PE built
+    /// without RTTI: a run of code pointers in read-only data whose address a
+    /// function stores through its `this`. A PE-only Listing consumer.
+    /// Default-off.
+    pub analysis_vftableshape: bool,
     /// (kuna, NOVEL) Gate the Itanium (GCC/Clang) RTTI + vtable recovery pass
     /// (`itaniumrtti`); default **off**. Ghidra has no Itanium RTTI analyzer at all
     /// — its `RttiAnalyzer` is Microsoft-only and its GCC class recovery is
@@ -3036,6 +3041,7 @@ impl Architecture {
             analysis_fid_strict: false,
             analysis_flirt: false,
             analysis_rtti: false,
+            analysis_vftableshape: false,
             analysis_itaniumrtti: false,
             itaniumrtti_types: false,
             analysis_jniregister: true,
@@ -3453,6 +3459,7 @@ impl Architecture {
         self.analysis_jnicalls = false;
         self.analysis_ndkbinder = true;
         self.analysis_rtti = true; // MSVC RTTI / vftable recovery (PE-only pass)
+        self.analysis_vftableshape = false; // (kuna) MSVC vftables by shape, no RTTI (PE-only Listing consumer)
         self.analysis_panicloc = true; // (kuna) default-on, Rust images only: the pass is registered for a rustc-detected image and the XML datatest path never runs an analysis pass (0/675)
         self.analysis_itaniumrtti = true; // (kuna, NOVEL) Itanium RTTI / vtable recovery (ELF-only pass)
         self.itaniumrtti_types = true;

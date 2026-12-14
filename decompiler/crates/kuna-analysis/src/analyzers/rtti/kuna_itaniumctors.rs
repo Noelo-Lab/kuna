@@ -69,7 +69,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use kuna_base::address::Address;
-use kuna_decomp::fspec::{effect_type, PrototypePieces, EXTRAPOP_UNKNOWN};
+use kuna_decomp::fspec::{effect_type, ProtoModel, PrototypePieces, EXTRAPOP_UNKNOWN};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
 use kuna_sleigh::translate::PcodeEmit;
@@ -335,6 +335,13 @@ fn dedup(out: &mut Vec<SymFact>) {
     out.dedup_by(|a, b| a.addr == b.addr && a.name == b.name);
 }
 
+impl Walk {
+    /// Every `(vptr, offset)` the walk saw stored through `this`.
+    pub(super) fn this_stores(&self) -> impl Iterator<Item = (u64, i64)> + '_ {
+        self.stores.iter().map(|s| (s.vptr, s.off))
+    }
+}
+
 /// The functions that may materialize a vptr: those with an instruction whose
 /// decoded operand names a vptr value or its 4 KiB page (the first half of an
 /// `adrp`/`add` pair). The Listing keeps control-flow edges only, and its
@@ -363,7 +370,7 @@ fn candidate_functions(listing: &Listing, vptrs: impl Iterator<Item = u64>) -> V
 /// prologue pattern can file a start just past an entry the code falls through
 /// from (`endbr64` before `push rbp`), and `function_containing` answers the
 /// nearer one.
-fn earliest_entry(listing: &Listing, entry: u64) -> u64 {
+pub(super) fn earliest_entry(listing: &Listing, entry: u64) -> u64 {
     let mut best = entry;
     let mut at = entry;
     for _ in 0..4 {
@@ -382,7 +389,7 @@ fn earliest_entry(listing: &Listing, entry: u64) -> u64 {
 }
 
 /// Every `0x…` literal in a disassembly operand string.
-fn hex_literals(text: &str) -> impl Iterator<Item = u64> + '_ {
+pub(super) fn hex_literals(text: &str) -> impl Iterator<Item = u64> + '_ {
     text.match_indices("0x").filter_map(move |(i, _)| {
         let digits = &text[i + 2..];
         let end = digits
@@ -518,6 +525,12 @@ pub(super) struct Walker<'a> {
 
 impl<'a> Walker<'a> {
     fn new(ctx: &'a AnalysisCtx<'a>) -> Option<Self> {
+        Self::with_model(ctx, ctx.arch.default_fp()?)
+    }
+
+    /// A walker whose `this` and second parameter arrive where `model` puts
+    /// them (MSVC's x86 methods use `__thiscall`, not the default model).
+    pub(super) fn with_model(ctx: &'a AnalysisCtx<'a>, model: &Rc<ProtoModel>) -> Option<Self> {
         let stack = ctx.arch.manage().get_stack_space()?;
         let base = stack.get_spacebase(0).ok()?;
         let sp = (
@@ -525,7 +538,6 @@ impl<'a> Walker<'a> {
             base.offset,
             base.size,
         );
-        let model = ctx.arch.default_fp()?;
         let types = ctx.arch.types();
         let (_, word_size) = ctx.arch.data_org();
         let void = types.get_type_void().ok()?;
