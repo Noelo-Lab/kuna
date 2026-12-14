@@ -920,6 +920,15 @@ The boundary walk visits the marked components in block-id order. It
 chooses a normal exit only when multiple exits remain after handling
 extra entries and latches.
 
+For a scan with at least eight heads and eight identified loops,
+`kuna_loopmasks.rs` can check the boundaries of up to 64 large loop
+bodies together. One bit per loop tracks membership at each address.
+Each round projects those bits onto the current components and counts
+crossing edges. A loop with a unique head, no middle entries, and at
+most one preheader, live latch and exit needs no edge edits. All other
+heads retain their original refinement order. Debug traces still visit
+each head individually.
+
 **The schema loop.** `region_structurer.rs (RegionStructurer::structure)`
 first folds short-circuit conditions to a fixpoint
 (`match_acyclic_short_circuit_conditions`, the mirror of `ruleBlockOr` —

@@ -927,6 +927,7 @@ impl<'a> RegionStructurer<'a> {
             }
         }
 
+        let mut masks = None;
         let mut rounds: i64 = 0;
         let mut pending = Vec::<Edge>::new();
         while self.size() > 1 {
@@ -991,7 +992,7 @@ impl<'a> RegionStructurer<'a> {
             //      the seeded sblocks `BlockCopy`s (copied verbatim from `bblocks`
             //      by `build_copy_from`).  Honest-partial: a loop that doesn't match
             //      one of the schemas is left for the virtualize fallback.
-            if self.match_cyclic_schemas()? {
+            if self.match_cyclic_schemas(&mut masks)? {
                 continue;
             }
             // (b) wrap any already-marked goto edges (phoenix: BlockGoto/IfGoto).
@@ -1786,7 +1787,10 @@ impl<'a> RegionStructurer<'a> {
     /// one continue target, turning the remaining edges into `break;`/`continue;`
     /// (kuna `f_break_goto` / `f_continue_goto` / `f_goto_edge`).  Returns `true`
     /// if it folded or refined a loop (made progress).
-    fn match_cyclic_schemas(&mut self) -> KunaResult<bool> {
+    fn match_cyclic_schemas(
+        &mut self,
+        masks: &mut Option<super::kuna_loopmasks::LoopMasks>,
+    ) -> KunaResult<bool> {
         // Locate the innermost natural-loop head: a live component reached by a
         // back-edge whose own loop body contains no *other* (still-live) loop head
         // (so we structure inside-out, matching CollapseStructure's depth order).
@@ -1898,6 +1902,12 @@ impl<'a> RegionStructurer<'a> {
             let live = std::cell::OnceCell::new();
             let index = (ordered.len() > 1).then_some(&live);
             let mut members = LoopMembers::default();
+            let batch = !dbg && ordered.len() >= 8 && self.cyclic_loops.len() >= 8;
+            if batch {
+                let table = masks.get_or_insert_with(|| super::kuna_loopmasks::LoopMasks::new(&self.cyclic_loops));
+                let components = (0..self.size()).map(|i| self.component(i)).map(|b| (b, self.component_addr(b)));
+                table.refresh(self.graph, components);
+            }
             for &head in ordered.iter() {
                 // A switch-bodied loop is owned by `try_fold_switch_loop` (above):
                 // its case→head **continue** back-edges must stay structural so the
@@ -1905,6 +1915,9 @@ impl<'a> RegionStructurer<'a> {
                 // would virtualize all-but-one of those latches to gotos, destroying
                 // the `is_continue_case` shape and shattering the switch — so we skip
                 // such heads here and let the switch-loop path drive them.
+                if batch && masks.as_ref().is_some_and(|table| table.settled(head)) {
+                    continue;
+                }
                 if switches && self.is_switch_bodied_loop_head(head) {
                     continue;
                 }
