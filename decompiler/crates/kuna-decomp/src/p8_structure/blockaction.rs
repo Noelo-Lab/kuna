@@ -1585,22 +1585,25 @@ impl<'a> CollapseStructure<'a> {
     /// (kuna, `option loopcondhoist`) The current nodes of the loop conditions, each
     /// with whether its loop still holds a live loop.
     fn loop_condition_nodes(&self) -> std::collections::BTreeMap<BlockId, bool> {
-        let mut out = std::collections::BTreeMap::new();
-        for &(idx, c) in self.loop_conds.iter() {
-            let Some(top) = self.top_component(c) else {
+        // A live loop protects the conditions of all its proper ancestors.
+        // Stop at a marked parent: its ancestors are already marked too.
+        let mut has_live_inner = vec![false; self.loopbody.len()];
+        for (idx, body) in self.loopbody.iter().enumerate() {
+            let Some(mut parent) = body.immed_container else { continue };
+            if has_live_inner[parent] || !self.loop_live(idx) {
                 continue;
-            };
-            let inner = (0..self.loopbody.len()).any(|j| {
-                let mut up = self.loopbody[j].immed_container;
-                while let Some(u) = up {
-                    if u == idx {
-                        return self.loop_live(j);
-                    }
-                    up = self.loopbody[u].immed_container;
-                }
-                false
-            });
-            *out.entry(top).or_insert(false) |= inner;
+            }
+            while !has_live_inner[parent] {
+                has_live_inner[parent] = true;
+                let Some(next) = self.loopbody[parent].immed_container else { break };
+                parent = next;
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        for &(idx, c) in &self.loop_conds {
+            if let Some(top) = self.top_component(c) {
+                *out.entry(top).or_insert(false) |= has_live_inner[idx];
+            }
         }
         out
     }
