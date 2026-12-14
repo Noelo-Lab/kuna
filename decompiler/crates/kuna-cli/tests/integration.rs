@@ -399,10 +399,14 @@ mod chainassoc_round_trip;
 mod loopcontinuehead_round_trip;
 #[path = "loopexitcond_round_trip.rs"]
 mod loopexitcond_round_trip;
+#[path = "busywait_round_trip.rs"]
+mod busywait_round_trip;
 #[path = "latchthread_round_trip.rs"]
 mod latchthread_round_trip;
 #[path = "looptestlocator_round_trip.rs"]
 mod looptestlocator_round_trip;
+#[path = "loopinit_round_trip.rs"]
+mod loopinit_round_trip;
 #[path = "looptestwrap_round_trip.rs"]
 mod looptestwrap_round_trip;
 #[path = "loopexittail_round_trip.rs"]
@@ -634,6 +638,9 @@ mod repeated_global_pointer_stores;
 mod stored_return_values;
 #[path = "forced_return_callers.rs"]
 mod forced_return_callers;
+
+#[path = "structmerge_flow.rs"]
+mod structmerge_flow;
 
 #[path = "strings_cli.rs"]
 mod strings_cli;
@@ -1116,3 +1123,9 @@ mod post_call_resume;
 
 #[path = "avr_ptr_machine_cast.rs"]
 mod avr_ptr_machine_cast;
+
+#[path = "calleereadarg_forwarded.rs"]
+mod calleereadarg_forwarded;
+
+#[path = "varargsave_stdarg.rs"]
+mod varargsave_stdarg;

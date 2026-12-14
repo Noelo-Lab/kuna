@@ -847,6 +847,99 @@ variable, which is how bash's `glob_vector` still prints one `DIR *` local that
 also holds an unrelated `sh_malloc` result. `tests/stages/kuna-libctypes.xml`
 pass 13 pins the obstack and mutex shapes and a control that keeps its name.
 
+Three more questions ride the same walk. **A frame address cannot point at a
+record the frame cannot hold** (`kuna_libcfit::outgrows_frame`). `select(n,
+(fd_set *)mask, ...)` with an `unsigned long mask[1]` 0x18 bytes below the
+return address hands a 128-byte `fd_set` the address of an 8-byte slot. Typed
+`fd_set *`, that address became an open range hint (chapter 06) running 0x68
+bytes past the frame's top. `RangeList::in_range` compares the last byte without
+carrying, so the wrapped extent passed the filter; the hint merged with the slot
+and swallowed the terminating hint, no symbol was mapped there, and the argument
+printed as an undeclared `&Stackffffffffffffffe8`. Where a constant frame
+address plus the record's width wraps or leaves the range the restructure maps
+locals in (the local scope's, less the parameters'), the vote and the
+propagation both decline, and the slot prints as itself under the call's cast:
+`select(a0 + 1,(fd_set *)&readfds,...)`, and the same for a short `sigset_t`
+mask handed to `sigprocmask`. An extent inside the parameter range is a record
+passed by value and fits (`outside_the_frame`): sysvinit `utmpdump`'s
+`newtoold(struct utmp src)` keeps `src.ut_type`. Both size questions measure a
+pointee only when the table laid it out, when it has no size yet, or under a
+name the tables carried before layouts (`NAMED_BEFORE_LAYOUTS`), which is the
+set the rule measured before; a DWARF `addrinfo` the new names now reach is not
+measured, so ssh's `connect_to_helper` keeps `addrinfo *v3`. **An access
+from inside an array member spans one element** (`reaches_across_elements`,
+asked by the vote and by propagation, and `refuses_piece`, asked by the
+spacebase reference before it types a frame Varnode with a piece of the
+record). A constant-offset access through a pointer to a record the table
+laid out, or to one under a name the tables gained, must not start past the
+first byte of an array member and run beyond the element it starts in. Bytes
+in padding or across two scalar members are a copy's (diffutils' `mktime_z`
+copies a `tm` through `tm_isdst` and the padding after it, and keeps `tm tp`).
+e2fsck's `ext2fs_get_device_size2` hands one frame buffer to `uname`
+and to `ext2fs_fstat`, then reads `st_mode` four bytes into `sysname` and
+returns `st_size` from eight bytes at `sysname[0x30]`; typed `utsname *`, the
+address gave that word the piece `char` and the function returned a `char`.
+The vote declines, `uname` takes the buffer under its cast, and the word is
+returned whole, as with the option off. **A pointer that steps through a laid-out record
+meets a member at every step** (`steps_through_members`, propagation only). An
+access stepping by less than the record must land on a member exactly as wide
+as itself at each step from where it starts. cronie's `child_process` zeroes
+its `struct sigaction` with an inlined word loop from `&act`; at 0x88 the loop
+meets `sa_flags`, four bytes wide, so the loop's pointer is not a `sigaction *`
+and no longer prints `v29 = (sigset_t *)&v29->sa_mask` (an incompatible
+assignment), and the parameter it was copied from keeps its own structure. The
+vote keeps the permissive rule, so the call still names the record. **A record
+held by value goes only onto a value that is not a scalar** (`holds_a_scalar`,
+propagation and the spacebase reference both). Among the values a Varnode's
+copies, phis and indirect effects join, in either direction, arithmetic, a
+comparison, a float operation, a branch condition or an address computed from
+the value makes it a scalar: a record is copied whole and read member by member.
+At `-O2` coreutils `tail` passes one frame word to `poll` as an inlined
+`struct pollfd` and to `xstrtod` and `xstrtoumax` as `sleep_interval` and
+`n_units`. `propagate_ref` gave every value in that word the `pollfd` piece of
+the typed address, and the record rode the phis into fourteen locals, held in
+`xmm` registers among others, one of them tested as a condition. The double and
+the count now keep `double`, as with the option off. These two record rules ask
+only about a record whose members the table installed (`laid_out`, which reads
+`TypeFactory::kuna_libc_layout`); a record of the same name that the image's
+DWARF or the program defined is propagated exactly as before, so ssh's
+`connect_to_helper` keeps `v3->ai_flags` and libedit's `tty_bind_char` keeps
+`t_ed.c_cc[v2]`. **A ctype
+table pointer goes only where it is read as one** (`reads_the_table_pointer`).
+`__ctype_b_loc()` returns an `unsigned short **` the program loads a pointer at
+offset 0 from and never writes through. At `-O2` tar's `from_header` keeps that
+result in a spill slot it also uses for the `char *` it scans and the
+`uintmax_t` bound it compares against, and the type rode the phis onto both
+parameters and the return value. Among the values joined to an accessor's
+result through copies, casts, phis and indirect effects (the only edges a
+pointer type crosses unchanged), propagation now carries the type only onto a
+value with at least one such load and no other access, so those three keep
+their own types. A program's own `int **`, which is never joined to an
+accessor, is not this rule's business. The variables the spill slot itself forms still take the
+table type: the slot's address is taken, so every value it ever holds is one
+variable, and a variable is typed by its most specific member.
+
+(kuna) **A libc record without members is an incomplete type.** A libc record
+the table names but does not lay out (`kuna_libcfit::incomplete`: `sockaddr`,
+`obstack`, `termios`, `utmp` and others under the default, and every named
+record under `libctypes opaque`) is a
+sized struct with no fields, and the header kuna prints declares it as an
+incomplete typedef. `AddTreeState::calc_subtype` used to pretend a field sat at
+any offset inside such a struct, so a pointer plus a constant became a `PTRSUB`
+that printed as `pai->ai_addr->field_0x2`, which compiles against neither the
+real headers nor kuna's own. An offset into such a record now leaves the
+addition alone, and the access prints as a word at a byte offset
+(`((unsigned short *)pai->ai_addr)[1]`, or `*(unsigned int *)(v4 + 0x18)` for
+the `sin6_scope_id` of a `sockaddr_in6`, past the 16 bytes of a `struct
+sockaddr`). For the same reason `SplitDatatype` does not split a load or store
+whose root pointer points at such a record: every piece would be a hole, and
+rsyslog's `wallmsg`, which copies a `getutent` record in words, printed
+`*(unsigned short *)&v10->field_0x2`; the word copy now stays one
+`*(unsigned long *)v16 = *(unsigned long *)v7`. This is a correctness fix with
+no option, and it applies only to the
+names `libctypes` can mint, so a laid-out record and a structure kuna
+synthesizes still name the field at an offset that falls in a gap.
+
 (kuna) **A variadic argument in a floating-point register.** The variadic part
 of a declared prototype has no parameter, so `get_input_local` has no type to
 offer for its arguments, and a value with no other evidence kept an integer
@@ -2722,7 +2815,8 @@ as a whole identifier. The lookup now answers each with the survivor where the
 survivor is in reach. The callee-first driver's sweep admits its redos within a
 share of the first pass's printed lines, shortest first (chapter
 [00](00-overview.md)); a body it does not reach keeps the superseded name, as a
-reader out of the survivor's reach does.
+reader out of the survivor's reach does. A PLT stub bound to its export is redone last, after
+the export states again (chapter [02](02-lift-and-flow.md)).
 
 It is one sweep, not a fixpoint, and it does not always leave one name per
 record, because the growth bounds are not transitive. Take `fb` claiming four
@@ -2752,7 +2846,7 @@ two ceilings it establishes (the reading function itself dereferences 1,469 of
 the 9,443 fields; every function taking a pointer to the same record dereferences
 5,922 between them), is `docs/features/structmerge/recall.md`.
 
-[`structmerge`](../options.md) (`off|siblings`, default `off`) spends the second
+[`structmerge`](../options.md) (`off|siblings|flow`, default `off`) spends the second
 number. When nothing held answers a freshly measured layout, the lookup looks for
 a held structure the layout was measured to AGREE with and mints the UNION of the
 two in place of the layout alone
@@ -2841,6 +2935,47 @@ of a union neither side asked for -- both behave as `off`. The sweep is one pass
 so a union that supersedes a structure whose readers would themselves merge again
 can still leave a record with two names, which is the non-transitivity above
 rather than a new limit.
+
+**(kuna) One record through a call (`structmerge flow`).** Shape is weak
+evidence, which is why the ledger needs its bounds; a pointer passed from one
+function to another is not. The caller's argument and the callee's parameter
+hold the same object, so their records are one record. With
+[`structmerge`](../options.md) set to `flow`, each decompile of a whole-program
+callee-first run files the function's summary in the architecture's flow
+ledger (`decompiler/crates/kuna-decomp/src/p5_types/kuna_structflow.rs
+(record)`): the synthesized record of each parameter, every pointer value passed
+unchanged to a direct call with the record it has, every field loaded from a
+parameter at a constant offset and passed on, and what each RETURN returns.
+After the batch, `kuna_structflow.rs (decide)` joins, through every recorded
+call, the value passed with the parameter it lands in -- only where the callee
+already types that parameter as a synthesized record. Nothing is newly called a
+pointer or a record, so a `void *` sink such as `free` fuses nothing. Two
+classes join only where their records agree wherever both claim, the conflict
+test `siblings` uses (`kuna_structmerge.rs (shared_claims)`). An edge whose
+two sides disagree is dropped, and edges are taken in program order (caller,
+call, argument), so the answer does not depend on the decompile order. The
+union of a class is minted through the ledger, and a reader takes it only
+when the union claims at most four times its fields and eight times its bytes
+and lays out the reader's own measured layout field for field. A reader that
+hands `&p->member` on to a call, a RETURN or a store keeps its own record when
+the union claims bytes there the reader did not, since those bytes are an
+object of their own (gnulib `fts_stat` passes `&p->fts_stat` to `fstatat`,
+and a `long` another reader measured there would retype the `stat *`). The cap is
+looser than the ledger's own (two and four), because the evidence is identity
+rather than shape. The convergence sweep then decompiles every function naming
+a superseded record again. A function the sweep's line budget does not reach
+keeps its protoorder statements, so its callers keep the record it had
+(`decompiler/crates/kuna-cli/src/decompile_all/callee_first.rs`).
+
+Only a pointer passed unchanged joins: `&p->member` is a record inside a
+record, and a returned pointer is not followed. Only parameters are retyped.
+The sibling shape rule stays off under `flow`. Like the sweep, the merge needs
+one process that decompiles the whole program callee first: `kuna decompile`,
+`--jobs N`, `--stream` and `protoorder off|lock` behave as `off`.
+`tests/stages/structmerge-flow.xml` pins that a single-function decompile under
+`flow` is `off`'s, and `kuna-cli/tests/structmerge_flow.rs` is the end-to-end
+witness: `job_run` hands one `struct job *` to `job_name` and `job_due`, which
+share one record under `flow` and have one each under `off`.
 
 The convergence is a property of the eager batch (`decompile_targets`,
 `decompile_export_targets`). The streaming project export has already written a
@@ -3346,6 +3481,25 @@ and joins take in must spell exactly (`kuna_floatreg.rs (spells_exactly)`): the
 printer spells every NaN `NAN` or `-NAN`, which compile back to the canonical
 quiet NaN, so a NaN with any other payload, a signalling NaN included, refuses,
 which is what keeps a literal-pool `vldr s0` of 0x7fc00123 its bits.
+
+A mask that flips or clears the value's sign bit is a float operation on it
+here, not an integer one (`kuna_protoorder.rs (signed_refuses)`, the same
+refusals read with `kuna_protoorder.rs (sign_manipulation)` as a float op): an
+`INT_XOR` with the sign bit of its width is a negation and an `INT_AND` with
+every bit but the sign is a magnitude (upstream's
+`TypeOp::floatSignManipulation`). x86 has no other way to negate a float, so
+`float neg(float *p) { return -*p; }` is `movss xmm0,[rdi]; xorps xmm0,[mask]`,
+and once the mask is a constant (chapter 03) the value returned is `*a0 ^
+0x80000000`; it printed `unsigned int neg(unsigned int *a0)`, returning in
+`eax`. The value the mask reads must take the float too, since the type passes
+carry it through the mask both ways, so each such operand is refused like the
+returned value itself (`kuna_floatreg.rs (signed_operand_refuses)`, four masks
+deep): a function input, a value that crosses a call as no float, or a load
+through a pointer that moves integers refuses the vote. Where it holds the
+function returns a float or a double, the operand's pointer becomes a `float *`
+or `double *`, and `RuleFloatSignCleanup` prints the mask as `-*a0` or
+`ABS(..)`. A mask over a float input is left to `floatbits` (above), which
+types the input with the return.
 
 One of `protoorder`'s refusals gives way here: the one for a value loaded
 through a frame address, which refuses every callee vote because the type
@@ -4316,6 +4470,86 @@ slice assignments. Failure mode: any guard miss declines silently and the
 output is byte-identical to `off` — the destination stack slices the run wrote
 survive as unread declarations, because the local variable map still sees the
 frame carved by the original wide stores.
+
+**(kuna) Heap-destination read-only string copy —**
+[`heaprodatastring`](../options.md)**, default on**.
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_heaprodatastring.rs
+(RuleHeapRodataString)` fills the quadrant the two string rules leave empty:
+a literal already in read-only memory copied into a **heap** allocation by a
+run of wide STOREs. `RuleStringStore` only accepts STOREs whose value is a
+p-code constant of character width, and `RuleRodataStringCopy` only subscribes
+to `CPUI_COPY` into an address-tied `IPTR_SPACEBASE` stack destination, so a
+compiler that lowers the copy to `ldp/stp q` pairs plus an unaligned tail
+store through the `malloc` result reaches the printer as `->field` wide
+copies, `CONCAT`/`SUBPIECE` tails and large hex immediates rather than the
+recovered literal (the AArch64 static-initializer witness `_INIT_39`).
+
+The rule proves the copy with **byte-interval provenance** instead of evaluating
+the concatenation. For each same-block STORE anchored to the same heap pointer
+(the allocation `CALL` result reached through the PTRSUB/PTRADD/INT_ADD forest;
+`PTRSUB(base, off)` is pointer-to-subobject, i.e. `base + off`), it evaluates the
+destination byte interval and flattens the value tree into one provenance tag
+per byte, least significant first: a free read-only varnode or a
+constant-address `LOAD` in the STORE's own space gives `Img(image_offset)`, an
+immediate gives `Const(byte)`, and `PIECE`/`SUBPIECE`/`CAST`/`COPY` are
+decomposed with the Ghidra operand order. An `INDIRECT` gives unknown bytes: its
+IOP (a call the local's address reached, or a STORE through a pointer) may
+have changed the location, so the value before it proves nothing
+(`tests/stages/kuna-heaprodatastring-escape.xml`). The space's byte order then
+lays those bytes out by address, so on a big-endian target an immediate
+`0x71727374` stored as a word is `"qrst"`
+(`tests/stages/kuna-heaprodatastring-be.xml`). A `LOAD` through a pointer held
+in memory reads an unknown pointee, never the bytes of the pointer's own slot. Overlapping stores are merged per destination
+byte and must agree on the *value* — an image byte and an immediate carrying the
+same byte agree, which is what lets an unaligned tail fused into a `MOV`/wide
+constant store be claimed. The run is then walked contiguously from its first
+byte to the single NUL: every byte must be known and printable ASCII, image
+bytes must advance in lockstep with one image base (`img_addr = base +
+(dst_pos - dst_start)`), and the terminator is the first zero. A planted
+char-printable array container anchors the image base authoritatively; when the
+image prefix is not itself NUL-terminated (the tail exists only as an
+immediate, so string analysis planted no container) the rule falls back to the
+constant `addr - dstpos` shared by all image pairs and the lowest image
+address as byte zero. Every selected STORE must lie wholly inside the span (a
+wider write crossing the boundary declines), at least two STOREs are required,
+and adjacent members must pass `ArraySequence::interfere_between`. Every image
+byte of the literal must be read-only (`query_global_properties`), since a
+writable array's initial bytes are not what the copy reads at run time. Any
+guard miss declines silently and leaves the IR byte-identical to `off`.
+
+Rewrite reuses the heap teardown rather than a parallel implementation: the
+driver assembles block-ordered `WriteNode`s and the proven byte array and calls
+`constseq.rs (HeapSequence)` `from_rodata_run` / `transform_rodata` through the
+`pub(crate)` entry `constseq::recover_heap_rodata`, which builds the typed
+`builtin_strncpy(dest, "…", n)` CALLOTHER (the destination pointer is
+`base_pointer + base_offset` typed `char *`, the source is
+`Funcdata::get_internal_string`) and runs the shared indirect-pair
+deduplication plus `remove_store_ops` teardown. The CALLOTHER carries the
+`kuna_storecopy` addlflag, and `ActionMarkImplied`'s cover check
+(`decompiler/crates/kuna-decomp/src/p6_variables/coreaction_cleanup.rs (check_implied_cover)`) treats it like the STOREs it
+replaced: a LOAD whose value is live across it and whose pointer may alias its
+destination range stays an explicit statement ahead of it, so a read made
+before the copy is never printed after it. Because the rebuilt destination
+is a single `PTRADD(base, const)`, address evaluation must be **strict**: every
+add/index operand has to be a compile-time constant (depth exhaustion counts as
+non-strict). A destination carrying a runtime length/register index (for
+example `buf + 13 + strlen(s)` or a length-rounded stack suffix) declines the
+root and any same-base non-strict STORE, since folding that index into the base
+would relocate the copy to the wrong slot; the broad real-binary A/B sweep
+found and rejected exactly that shape. Two further precision guards came out
+of the decbench corpus sweep (770 binaries): the run must contain at least two
+printable characters (a one-character run is indistinguishable from scalar
+control-byte/field initialization, e.g. a termios `c_cc` copy), and the image
+anchor's backing segment must not be executable — a mis-traced heritage once
+landed on the ELF header, whose `e_shentsize` byte is `0x40` (`'@'`) followed
+by NUL and looked like a one-character string. It ships **on** by default
+after the 2026-12 evidence: 675/675 datatest assertions with no baseline
+drift, the `scripts.pipeline.timeit` budget met after caching the block's
+STORE set (+0.87–2.69% on the heavy witness, vs +11.73% uncached), and the
+official `optsweep` bidirectional GED over 12,838 decbench functions showed 0
+improved / 0 worsened (GED-neutral). It is registered in the
+`constsequence` cleanup pool next to `rodatastringcopy` and can be disabled
+with `option heaprodatastring off`.
 
 **Length-carried string literals (kuna, option [`fatstr`](../options.md),
 default auto; `docs/multilang.md` W3/W4).**

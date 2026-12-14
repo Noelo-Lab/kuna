@@ -337,6 +337,10 @@ pub struct Funcdata {
     /// re-declared, as `(offset, size, type)`; read by
     /// [`crate::kuna_castobject::reconcile`] once the variables are merged.
     cast_objects: std::cell::RefCell<Vec<(kuna_base::types::uintb, int4, std::rc::Rc<crate::dtype::Datatype>)>>,
+    /// (kuna `libctypes`) The frame slots a `restructure_varnode` pass gave back
+    /// a libc record, as (signed offset, record name); later passes give them
+    /// back too ([`crate::p6_variables::kuna_libcslot::release_shared`]).
+    libc_released: std::cell::RefCell<Vec<(i64, String)>>,
     /// (kuna `stackstruct`) Every frame record a `restructure_varnode` pass laid
     /// out; later passes keep it while no access contradicts its bounds.
     stack_records: std::cell::RefCell<Vec<crate::p6_variables::kuna_stackstruct::StackRecord>>,
@@ -793,9 +797,10 @@ pub struct Funcdata {
     /// (kuna `importtestedarg`) Each value a finalized call was offered in a
     /// trial slot, with that call, whether or not the call kept it.
     kuna_offered_args: crate::kuna_fasthash::FxHashMap<VarnodeId, Vec<OpId>>,
-    /// (kuna `calloverlap`) The calls to an ELF import whose float result only
-    /// the import clause of the output guard connected.
-    kuna_import_float_reads: Vec<OpId>,
+    /// (kuna `calloverlap`) The calls whose float result the output guard
+    /// connected for a callee that already returns a value there: an ELF
+    /// import whose stub does, or a callee stated or recovered to return it.
+    kuna_known_float_reads: Vec<OpId>,
     /// (kuna `passthrough`) Is this function itself variadic -- does its entry
     /// block read the return register, which carries no argument, before it
     /// writes it (`test %al,%al` in a SysV register-save prologue)?
@@ -815,6 +820,9 @@ pub struct Funcdata {
     /// (kuna `calleevote`) The types every caller of this function passes for its
     /// inputs, copied off the `Architecture` after the flow build.
     kuna_calleevote_inputs: Option<std::rc::Rc<crate::kuna_calleevote::CallerTypes>>,
+    /// (kuna `structmerge flow`) The record unions this function's parameters
+    /// take, copied off the `Architecture` after the flow build.
+    kuna_structflow_unions: Option<std::rc::Rc<crate::kuna_structflow::Unions>>,
     /// (kuna `narrowargs callers`) The parameters every caller passes narrow.
     kuna_callerargs: Option<std::rc::Rc<Vec<crate::kuna_callerargs::NarrowParam>>>,
     /// (kuna `elfmain`) The C runtime's `main` declaration this function's inputs
@@ -1002,6 +1010,7 @@ impl Funcdata {
             frame_slots: std::cell::RefCell::new(std::collections::BTreeMap::new()),
             slot_evidence: std::cell::RefCell::new(Default::default()),
             cast_objects: std::cell::RefCell::new(Vec::new()),
+            libc_released: std::cell::RefCell::new(Vec::new()),
             stack_records: std::cell::RefCell::new(Vec::new()),
             store_reach_committed: std::cell::Cell::new(false),
             store_reach_checks: std::cell::RefCell::new(Default::default()),
@@ -1124,12 +1133,13 @@ impl Funcdata {
             kuna_msvc_byval_sites: Vec::new(),
             kuna_readarg_vararg_calls: Vec::new(),
             kuna_offered_args: Default::default(),
-            kuna_import_float_reads: Vec::new(),
+            kuna_known_float_reads: Vec::new(),
             kuna_passthrough_variadic: false,
             kuna_entry_reads: None,
             kuna_moved_back_returns: Vec::new(),
             kuna_pairs_first_low: false,
             kuna_calleevote_inputs: None,
+            kuna_structflow_unions: None,
             kuna_callerargs: None,
             kuna_elfmain: None,
             kuna_go_receiver: None,
@@ -2021,6 +2031,16 @@ impl Funcdata {
         self.kuna_calleevote_inputs.as_deref()
     }
 
+    /// (kuna `structmerge flow`) Record the unions this function's parameters take.
+    pub fn kuna_set_structflow_unions(&mut self, unions: Option<std::rc::Rc<crate::kuna_structflow::Unions>>) {
+        self.kuna_structflow_unions = unions;
+    }
+
+    /// (kuna `structmerge flow`) The unions this function's parameters take.
+    pub fn kuna_structflow_unions(&self) -> Option<&crate::kuna_structflow::Unions> {
+        self.kuna_structflow_unions.as_deref()
+    }
+
     /// (kuna `narrowargs callers`) Record the parameters every caller passes narrow.
     pub fn kuna_set_callerargs(&mut self, stated: Option<std::rc::Rc<Vec<crate::kuna_callerargs::NarrowParam>>>) {
         self.kuna_callerargs = stated;
@@ -2304,18 +2324,18 @@ impl Funcdata {
         self.kuna_offered_args.get(&vn).is_some_and(|ops| ops.iter().any(|&o| o != op))
     }
 
-    /// (kuna `calloverlap`) Record that only the import clause of the output
-    /// guard connected the float result of call `op`.
-    pub fn kuna_note_import_float_read(&mut self, op: OpId) {
-        if !self.kuna_import_float_reads.contains(&op) {
-            self.kuna_import_float_reads.push(op);
+    /// (kuna `calloverlap`) Record that the output guard connected the float
+    /// result of call `op` to a callee that already returns a value there.
+    pub fn kuna_note_known_float_read(&mut self, op: OpId) {
+        if !self.kuna_known_float_reads.contains(&op) {
+            self.kuna_known_float_reads.push(op);
         }
     }
 
-    /// (kuna `calloverlap`) Did only the import clause of the output guard
-    /// connect the float result of call `op`?
-    pub fn kuna_import_float_read(&self, op: OpId) -> bool {
-        self.kuna_import_float_reads.contains(&op)
+    /// (kuna `calloverlap`) Did the output guard connect the float result of
+    /// call `op` to a callee that already returns a value there?
+    pub fn kuna_known_float_read(&self, op: OpId) -> bool {
+        self.kuna_known_float_reads.contains(&op)
     }
 
     /// (kuna `passthrough`) Record whether this function is itself variadic.
@@ -3003,6 +3023,16 @@ impl Funcdata {
         let mut all = self.stack_records.borrow_mut();
         all.retain(|o| o.start != r.start);
         all.push(r);
+    }
+
+    /// (kuna `libctypes`) The frame slots earlier passes gave back a libc record.
+    pub(crate) fn libc_released(&self) -> Vec<(i64, String)> {
+        self.libc_released.borrow().clone()
+    }
+
+    /// (kuna `libctypes`) Remember the frame slots this pass gave back a record.
+    pub(crate) fn note_libc_released(&self, released: Vec<(i64, String)>) {
+        *self.libc_released.borrow_mut() = released;
     }
 
     /// (kuna `castobject`) Remember the stack objects one pass re-declared.
@@ -5168,6 +5198,7 @@ impl Funcdata {
         self.frame_slots.borrow_mut().clear();
         self.stack_records.borrow_mut().clear();
         self.cast_objects.borrow_mut().clear();
+        self.libc_released.borrow_mut().clear();
 
         // localmap->clearUnlocked(); localmap->resetLocalWindow() (funcdata.cc:95):
         // a restart re-derives every symbol the analysis recovered, as a fresh
@@ -5239,7 +5270,7 @@ impl Funcdata {
         self.kuna_msvc_byval_sites.clear();
         self.kuna_readarg_vararg_calls.clear();
         self.kuna_offered_args.clear();
-        self.kuna_import_float_reads.clear();
+        self.kuna_known_float_reads.clear();
         self.kuna_passthrough_variadic = false;
         self.kuna_entry_reads = None;
         self.kuna_moved_back_returns.clear();

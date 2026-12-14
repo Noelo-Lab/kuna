@@ -1,0 +1,57 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    structmerge flow: the merge through calls acts only in a whole-program
+    callee-first batch, and it leaves the sibling shape rule off.
+
+    The image is the one in structmerge-siblings.xml. `on_a` and `on_b` read
+    {0: int *, 8, 0x20} and {0: int *, 8, 0x18} of what each is handed: two
+    layouts that agree about offsets 0 and 8, one of them a pointer with a
+    pointee, which is the agreement `structmerge siblings` merges on.
+
+    Neither function calls the other, so no call joins their parameters, and the
+    console decompiles one function at a time, so no batch runs. Under `flow`
+    each reader keeps the record it measured, exactly as under `off` (the
+    default): no union is minted and no third record is named. The merge through
+    calls itself is exercised end to end by kuna-cli/tests/structmerge_flow.rs.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+488b070fb600488b57084801d0488b57204801d0c39090909090909090909090
+</bytechunk>
+<bytechunk space="ram" offset="0x100020" readonly="true">
+488b070fb600488b57084801d08b57144801d0c3909090909090909090909090
+</bytechunk>
+<bytechunk space="ram" offset="0x100040" readonly="true">
+488b078b00488b57084801d0488b57204801d0c3909090909090909090909090
+</bytechunk>
+<bytechunk space="ram" offset="0x100060" readonly="true">
+488b078b00488b57084801d0488b57184801d0c3909090909090909090909090
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="off_a"/>
+<symbol space="ram" offset="0x100020" name="off_b"/>
+<symbol space="ram" offset="0x100040" name="on_a"/>
+<symbol space="ram" offset="0x100060" name="on_b"/>
+</binaryimage>
+<script>
+  <com>option structsynth param</com>
+  <com>option structmerge off</com>
+  <com>lo fu on_a</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu on_b</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option structmerge flow</com>
+  <com>lo fu on_a</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu on_b</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>print C types</com>
+  <com>quit</com>
+</script>
+<stringmatch name="STRUCTMERGE FLOW #1: off, the first reader mints its own record, and keeps it under flow" min="2" max="2">on_a\(struct_0 \*a0\)</stringmatch>
+<stringmatch name="STRUCTMERGE FLOW #2: off, the second reader mints a record of its own, and keeps it under flow" min="2" max="2">on_b\(struct_1 \*a0\)</stringmatch>
+<stringmatch name="STRUCTMERGE FLOW #3: flow merges no two readers by shape: no union is minted" min="0" max="0">struct_2</stringmatch>
+</decompilertest>

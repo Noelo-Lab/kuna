@@ -483,13 +483,23 @@ usually spells one. Under `ptrchain` that is a pointer: `p && n` prints as
 `(p != NULL) && (n)` and `!p || !n` as `(p == NULL) || (!n)`. Source code spells
 a pointer test that way inside an `if`, ternary or returned chain more often
 than not, while the chain that is a loop's condition keeps the bare
-`while (p && *p)`. `valuechain`, the default, also keeps the comparison of an
+`while (p && *p)`. `valuechain` also keeps the comparison of an
 integer wider than a byte that is not a plain `int`, in any chain including a
 loop's condition: a size, a count or a value read from memory (`n != 0 && p`,
 `while (len != 0 && *s == c)`). A plain 4-byte signed `int`, a `char`, a
 `bool` (C's flag idiom, `if (bflag || dflag)`), a stand-alone condition such as
-`if (p)` and every other operand keep the truthy form. Only the spelling
-changes, so the printed program computes the same value either way.
+`if (p)` and every other operand keep the truthy form. `loadchain`, the
+default, makes one exception for a one-byte integer tested in a loop's
+condition: when every definition of its variable reads memory (a `LOAD`, or a
+`COPY`, extension, truncation or `CAST` of one, with the phi nodes that merge
+them ignored and a parameter never qualifying), the variable is the temporary
+an optimizing compiler keeps for the source's inline `*p`, and source code
+tests that read as an expression, `while (*p && *p != '\n')`. kuna prints
+`while (c != '\0' && c != '\n')` rather than `while (c && c != '\n')`.
+`kuna_truthycond.rs (reads_memory)` decides the origin. A byte read tested in
+an `if`, and a pointer or wider integer read in a loop, keep their classes'
+rule. Only the spelling changes, so the printed program computes the same value
+either way.
 
 A second mod bit, `CHAIN_OPERAND`, marks the operand of the chain. It is set
 on each clause of a condition block (`printc.rs (PrintC::emit_block_condition)`,
@@ -509,7 +519,8 @@ constant, a partial or field access, an address-of form or a global. Its
 declared type must be a pointer or an integer, never a boolean, float or enum,
 and the printed and symbol types must agree on which. `option truthycond on`
 restores the truthy form everywhere. The values are exercised by
-`tests/stages/kuna-ptrchain.xml` and `tests/stages/kuna-valuechain.xml`.
+`tests/stages/kuna-ptrchain.xml`, `tests/stages/kuna-valuechain.xml` and
+`tests/stages/kuna-loadchain.xml`.
 
 **Range tests (P9/`condition-form`, `option rangetest`).** An optimizing
 compiler folds the two comparisons `A <= x && x <= C` into one unsigned
@@ -743,6 +754,22 @@ evaluates the whole condition, as it ran the head. `kuna_loopexitcond.rs
 (PrintC::do_while_exit_fold)` takes a `BlockDoWhile` whose body is exactly
 such an `if (t) break;` followed by the latch leaf, which prints only its
 test. A loop the `looptest` plan turns keeps that form.
+
+The same function takes a busy wait: a `BlockDoWhile` whose body is one
+leaf printing `x = call(...)` and the bottom test, with `x` read first by the
+test as above, and no `goto` targeting the leaf (`kuna_loopexitcond.rs
+(PrintC::busy_wait_fold)`). `do { x = call(); } while (x != k);` prints
+`while ((x = call()) != k) {}`. Both forms call, then test, on every
+iteration, the first one unconditionally, the test reads nothing before `x`
+but constants, and `x` keeps the last call's value after the loop, so the
+program is the same. A source `do { ret = f(); } while (ret == E);` lays out
+the same block, so the fold is a guess at the spelling; it takes only an `x`
+whose variable nothing but the test reads (`kuna_loopexitcond.rs
+(read_only_by_test)`), the shape of `while (f() != k);`; over the decbench
+corpus, folding a result read after the loop as well was a net loss. foldcallret already
+prints most of those without `x`; the fold covers the calls it keeps explicit,
+such as an ARM call whose argument arrives in the register its result
+leaves in.
 
 A `BlockInfLoop` folds the same way (`kuna_loopexitcond.rs
 (PrintC::inf_exit_fold)`, from `printc.rs (PrintC::emit_block_inf_loop_c)`)
@@ -1437,6 +1464,75 @@ a result that did would have its map withdrawn rather than left misaligned.
 Structure renaming first adjusts the recorded byte columns and renames the structures the recorded parameter and argument types spell. Streamed exports, non-C output and standalone `decompile` do not
 reconcile incomplete batches. The worker path still matches
 serial output with `--option protoorder off` on both.
+
+**Globals read at two types
+(`decompiler/crates/kuna-console/src/kuna_globaltypes.rs`).** A project
+export's batch, the one whose header declares the globals, reconciles a named
+global its functions print at two scalar types just before it reconciles
+calls (`project.rs (reconcile_export)`); `decompile-all` and
+`decompile-graph`, which print no header, keep each function's own spelling.
+Each such function reads the global at one type (libtiff's `tiffcp`
+reads `compression` as `short` in one function and `unsigned short` in another).
+No one declaration is right for both, so the header used to declare none, and
+every access failed to compile. The global is declared at the type the most
+functions use, and every access of a function that used another type `T` is
+rewritten `(*(T *)&name)`: the same bytes, read or written at the type that
+function printed, so a signed compare or a division computes what it did. That
+function's `globals` then name the chosen declaration, so
+`global_declarations` declares the global once.
+
+The rewrite is an lvalue of another type over the declared object. The pairs
+reconciled are the exporter's allowlist, a subset of what C11 6.5p7 permits (a
+qualified version of a compatible type is also permitted, and stays rejected):
+a signed or unsigned variant of one integer type, and the character types, which
+may access any object. They are `short` with
+`unsigned short`, `int` with `unsigned int`, `long` with `unsigned long`,
+`long long` with `unsigned long long`, and `char`, `signed char` and `unsigned
+char`. Any other pair of one width (a `float` and an `unsigned int`, a `long`
+and a `long long`, distinct types even where, as on LP64, they share a width (C11 6.2.5p14), a pointer and an
+integer) leaves the global undeclared with the header's comment naming both
+types. Equal width is not enough, and this rewrite does not rely on
+`-fno-strict-aliasing`: every pair it makes is one C defines (and one on the
+allowlist). Two other
+rewrites were weighed and not taken: a value conversion (`(T)name`) changes the
+bits a `float` reader sees, and a `memcpy` through a local would need every
+store, compound assignment and address-of rewritten as statements. The refusal
+keeps what the header did before.
+
+The accesses are found from the same records: in a render for an export the
+printer records every variable token it emits, with where it begins and, for a
+token it printed as a named global, the program-data address it resolved the
+token to and the declaration of the type that access was emitted at
+(`kuna_pointerargs::Record::names`). A `None` there is missing evidence, not
+proof that the token is no global: a path that prints a global without
+resolving it, such as a `PTRSUB` offset or a byte-array read, records none. The
+`--jobs` wire carries the records and a worker's structure rename moves them. A
+token is an access of the global only when that address is the global's own, and
+each validated site must still spell the name as a whole identifier. Its cast
+type is the declaration emitted at that site, never the function's summary: a
+site with no emitted type declines the global, unless its function's only facts
+are an agnostic placeholder. Every function that uses the global, whether or not
+it needs casts, must have such a record; that checks the recorded tokens and
+does not prove the render recorded every access. A function that uses the
+global at two types, functions that use it at two widths (a wide store gcc
+merged from adjacent fields, which the layout below must still see), a
+function whose render recorded none of its accesses, a token that spells the
+name but was not resolved to its address, a site with no emitted type or one off
+the allowlist, a site that no longer spells the name, an aggregate, an array, a
+name two addresses share, or a global the header will omit (another global's
+extent covers it, or a second name shares its address) leaves the global and
+every function's text as before, undeclared with its comment. What the header
+will omit is not decided twice: one layout (`project.rs`, `GlobalLayout`), made
+once per batch from the facts the header reads, gives both the header's
+omission and this pass's guard. Its extents are the header's: an agnostic
+integer placeholder is dropped only where a typed integer fact shares its
+address, so a placeholder alone keeps its extent and blocks a pair beyond it,
+while a typed `int` at its address lets the pair through; a wide store merged
+from adjacent fields is a typed fact and always counts. A function's agnostic
+integer placeholder yields to the typed reads first, as in the declarations, so
+a global with one typed declaration is declared by that rule and gets no casts.
+The calls' recorded sites move with the rewritten text, so a cast argument that
+is such a global is cast around the rewritten access.
 
 **Casts C already performs (kuna `castimplied`).** `is_extension_cast_implied`
 hides an extension only when integer arithmetic, or a comparison against an
@@ -2585,7 +2681,15 @@ When the walk ends on a member whose declared type is an integer of the same
 size and the other signedness than the Varnode read
 (`kuna_piecesign.rs (changes_sign)`), the read is cast to the Varnode's type,
 `(unsigned char)buf[5] >> 4`, through the same `finalcast` the truncating read
-of a member uses. A write is not cast: the assignment converts.
+of a member uses. A write is not cast: the assignment converts. A member
+declared `void *` (`msghdr::msg_control`) is cast through the same `finalcast`
+where the op dereferences it or steps through it
+(`kuna_piecesign.rs (void_member_access)`): as the address of a LOAD or STORE
+it is cast to a pointer to the value read or written, and as the base of a
+PTRADD or PTRSUB to the Varnode's own pointer type when that points at a sized
+type. `*message.msg_control = message.msg_controllen` is not C and prints
+`*(unsigned long *)message.msg_control = message.msg_controllen`; every other
+read keeps the bare member, which C converts from `void *` implicitly.
 
 **Partial accesses as C (kuna `partialaccess`, default `on`).** Everywhere
 else the walk ends on the artificial member, which is Ghidra's notation and not
@@ -4698,6 +4802,25 @@ header's alone: the body still spells a call to such a function and a cast to
 such a type with the one name they share, so the exported `.c` keeps the clash
 the header sheds.
 
+(kuna `libctypes`) A record the libc tables name and whose name a libc function
+also has (`stat`, `stat64`, `statfs`, `statvfs`, `statvfs64`, `sigaction`) has
+no clash to resolve, because C does not need the typedef: the tables mark it on
+the type factory when they adopt or mint it
+(`kuna_libctypes.rs (named_aggregate)`,
+`dtype.rs (TypeFactory::kuna_mark_tag_spelled)`), and the C speller spells it
+with its keyword everywhere it prints: `struct stat64 *a1` in a prototype,
+`struct sigaction act;` in a body, `(struct statvfs *)` in a cast and in a
+member declaration (`kuna_langc.rs (CSpeller::type_name)`,
+`kuna_langc.rs (CSpeller::declarator)`, `SpellCtx::spells_tag`). The type
+block declares it `struct stat64;` instead of `typedef struct stat64 stat64;`
+(`printc.rs (render_type_definitions)`, `kuna_structdefs.rs
+(definition_text)`), so `typedef_names` does not see the name and the function
+keeps its prototype. A call `stat64(path,&buf)` and a local
+`struct stat64 buf;` then compile side by side, in the header and in the body.
+Only the names the tables resolved for the loaded image are marked: `libctypes
+off` and an image the tables refuse print exactly as before, and a DWARF
+`struct stat` the tables adopt prints with its keyword too.
+
 **(kuna) The header declares, on request, the helpers and user-defined
 operations the code calls.** The printer spells an op C has no
 operator for as a call to a helper named after the op and its operand sizes
@@ -4761,6 +4884,45 @@ that name in the helpers' block, which also leaves out a name the imports'
 block declares. A wide call's declaration check
 (`callwide`) does not count these lines. Code that includes a C library header
 declaring such an import's name gets two declarations that disagree.
+
+**A data import read through its GOT slot is declared.** With `importdata` on,
+a read through an import's GOT slot prints as the import itself
+(`return stream != 0;`, `v25 = (void *)stderr;`), the way an arm64 program
+reaches `stderr`, but nothing declared the name, so each use was an undeclared
+identifier. The printer now records each data import it names through its slot
+(`printc.rs (import_data_declarations)`) at every type it reads the import at,
+since the body's casts were printed against those types; an import whose
+address the function only takes is recorded at the type that address points
+to, unless a load names a type, and only where that pointee has a positive size
+(a `void *` parameter points to no sized type, so the address is no candidate and
+the body prints `&name` with no declaration behind it: the import stays
+undeclared and the unit does not compile until its use is typed). A function
+that reads one import at two types, or takes its address at two sized types,
+records both, so the header sees the disagreement, as it does across functions. The function's call
+declarations take one `T name;` per recorded type, and the header declares the
+name with the other call targets, `extern unsigned long stderr;`, only when
+every function that names it declares the same type. A name that is read at
+two types, in one function or across functions, keeps the comment that the
+declarations disagree, as a global read at two types does, since a declaration
+at either type could silently change what the other reader computes (a signed
+compare turned unsigned, or pointer arithmetic scaled by the pointee). An
+arm64 program whose functions read `stderr` as both `unsigned long` and
+`FILE *` therefore still has `stderr` undeclared; choosing a type there is a
+guess the header does not make. A slot the loader records as a function
+import's is not declared this way, so a function import keeps its
+`(KUNA_ANY_ARGS)` declaration. A slot the loader names but marks as neither
+(an ELF import whose symbol type is unknown) can be read as an object and
+called through with no known prototype; the header then keeps both
+declarations in the disagreement comment, and does not let the object hide the
+call's. Only the declarator's own name counts as an object: `struct feed *feed(void);`
+declares a function, and its tag does not make it one. An import whose name is a
+macro of the recompile prelude (`NULL`, `KUNA_ANY_ARGS`, `bool`; read from the
+prelude's own text) cannot be declared, since `extern void *NULL;` would expand
+the macro, so the export refuses every function that reads it, with a reason that
+names the macro; a rename of the import in the engine would lift it. Code that includes a C library header declaring the import
+(`<stdio.h>`'s `extern FILE *stderr;`) gets two declarations that disagree, as
+for an import the code calls, and a function the program exports under an
+import's name drops the data declaration.
 
 **A register the code names is declared in an export.** A register the code
 reads or writes outside any variable prints by its name: AArch64's system
@@ -4846,8 +5008,14 @@ to syntax-check the header can macro-remap `main` before inclusion. The public d
 generates the typedef block that makes the other two renders compile: one
 standard-C typedef per interned *core* scalar type (`typedef unsigned int
 uint4;`, …; 8-byte integers always spell `long long` so the text is
-data-model independent; `bool` is covered by `#include <stdbool.h>`;
-`char`/`void` are real C and emit nothing), a guarded `#define NULL ((void
+data-model independent; `bool` is covered by `#include <stdbool.h>`,
+and `#include <stdarg.h>` names the `va_list` a folded variadic prints
+`va_start` on, and is written into the project header only for an export in
+which the printer emitted such an initializer (a flag the printer sets on the
+result, carried over the worker wire, never a search of the C text, so a string
+literal cannot enable it), since a recovered function named `va_start` would
+meet the header's macro; an AArch64 export that holds such a function folds
+nothing; `char`/`void` are real C and emit nothing), a guarded `#define NULL ((void
 *)0)` for the null pointers the bodies print (not `<stddef.h>`, whose
 `max_align_t` would clash with a recovered record of that name and whose
 `size_t` and `offsetof` a recovered function may be named), then the fixed Ghidra/kuna
@@ -5313,10 +5481,13 @@ type in a body that takes the address is a diagnosed mismatch. So a record or
 union some function takes the address of wins, the larger first (a scalar
 access of it does not compile at all); otherwise the one type the direct
 accesses agree on; otherwise, when the program reads the address directly at
-two types, nothing is declared and a comment says why; and with no direct
-access, a type is preferred to the unknown byte a `void *` use stands for,
-then the larger object, then the declaration more functions make. Every other
-type is listed in a comment on the line. Over the 45 exports of the cast
+two types, nothing is declared and a comment says why, unless the batch
+reconciled it first (**Globals read at two types**, in the pointer-argument
+section above); and with no direct access, a type is preferred to the unknown
+byte a `void *` use stands for, then the larger object, then the declaration
+more functions make. For a global the batch did not reconcile, every other type
+is listed in a comment on the line; a reconciled one carries its other types in
+the casts. Over the 45 exports of the cast
 corpus that is 891 declarations, 173 of them with such a comment and 60
 addresses left undeclared; `gcc -fsyntax-only` reports 36,471 errors against
 36,648 without the option, because direct reads of a now-declared name
@@ -5734,7 +5905,12 @@ carries the definition's name, so its definition and prototype take
 definition in address order, and `_x<n>` appended for the first free `n` when a
 global symbol, a type or an enumerator already holds that spelling. A definition printed under another name (an alias) is no clash,
 and its stub keeps the name its callers print. Calls through the
-stub keep the definition's name, so the unit defines the export once. Other
+stub keep the definition's name, so the unit defines the export once. Output
+with no project header (`decompile-all`, a server's single function, and
+`kuna decompile`'s `print C` in `ifacedecomp.rs`) gives such a
+stub the same `<name>_plt` name (`kuna_projectfunctionnames.rs (stub_display)`),
+so its tail call to the definition does not read as a call to itself; the
+`// Function:` header and the function inventory keep the loader's name. Other
 entries claiming one C name (duplicate static functions from separate
 translation units), or a function conflicting with a data or typedef
 declaration, are listed in address-only header comments. They are not

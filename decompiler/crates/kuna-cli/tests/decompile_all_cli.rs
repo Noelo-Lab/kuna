@@ -57,20 +57,37 @@ fn arm_thumb() -> String {
         .to_string()
 }
 
+/// Under `--isa arm` the Thumb frames recovery decodes (`sub_460`, `sub_598`)
+/// keep their mode, and no index probe leaks a `blx` target's Thumb into the
+/// A32 exports above it, so `arm_export` and `arm_export2` decompile as A32.
+/// No recovered span covers the Thumb `sub_48a`: only `--isa auto` reads it as
+/// Thumb and reaches its GOT load.
 #[test]
 fn explicit_isa_does_not_pin_uniform_recovery_spans() {
     let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/arm_interwork_stubs_o0_le32");
-    let (stdout, stderr, ok) = run_kuna(&[
-        "decompile-all", bin.to_str().unwrap(), "--json", "--isa", "arm",
-        "--mode", "reliable", "--option", "funcstart_patterns", "on",
-        "--option", "armframes", "on", "--option", "aif", "on",
-    ]);
-    assert!(ok, "{stderr}");
-    let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let function = doc["functions"].as_array().unwrap().iter()
-        .find(|function| function["address"].as_u64() == Some(0x48a)).unwrap();
-    let code = function["code"].as_str().unwrap();
-    assert!(code.contains("dat_2010") && !code.contains("halt_baddata"), "{code}");
+    let code = |isa: &str, addresses: &[u64]| -> Vec<String> {
+        let (stdout, stderr, ok) = run_kuna(&[
+            "decompile-all", bin.to_str().unwrap(), "--json", "--isa", isa,
+            "--mode", "reliable", "--option", "funcstart_patterns", "on",
+            "--option", "armframes", "on", "--option", "aif", "on",
+        ]);
+        assert!(ok, "{stderr}");
+        let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let functions = doc["functions"].as_array().unwrap();
+        addresses.iter().map(|&address| {
+            let function = functions.iter()
+                .find(|function| function["address"].as_u64() == Some(address))
+                .unwrap_or_else(|| panic!("--isa {isa} lost {address:#x}"));
+            function["code"].as_str().unwrap().to_string()
+        }).collect()
+    };
+    let clean = |code: &str| !code.contains("bad instruction data") && !code.contains("halt_")
+        && !code.contains("unmapped memory");
+    let thumb = &code("auto", &[0x48a])[0];
+    assert!(thumb.contains("dat_2010") && clean(thumb), "{thumb}");
+    for code in code("arm", &[0x414, 0x4c0, 0x460, 0x598]) {
+        assert!(clean(&code), "{code}");
+    }
 }
 
 fn arm_thumb_pe() -> String {
@@ -2975,11 +2992,31 @@ fn a_float_register_return_and_a_read_void_result_round_trip() {
     }
 }
 
+/// `signthunk_mingw_O0.dll` (recipe in its `.c`): mingw -O0 takes the
+/// magnitude of `sin(x)` and negates `cos(x)`, `double`s returned through
+/// thunks to imports nothing declares, with an 8-byte mask. The thunks are
+/// `void` until their callers vote, and the high half of the `double` they
+/// leave is not undefined: each function keeps its mask and its 8 bytes.
+#[test]
+fn a_double_masked_after_an_undeclared_import_keeps_its_mask() {
+    let sp = specs();
+    let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/signthunk_mingw_O0.dll");
+    let (stdout, stderr, ok) = run_kuna(&["decompile-all", bin.to_str().unwrap(), "--sleighpath", &sp, "--jobs", "1"]);
+    assert!(ok, "kuna decompile-all failed: {stderr}");
+    for (name, masks) in [("absin ", ["0x7fffffffffffffff", "ABS("]), ("negcos ", ["0x8000000000000000", "-cos("])] {
+        let printed = printed_functions(&stdout, &[name]);
+        assert!(masks.iter().any(|m| printed.contains(m)), "`{name}` lost its mask:\n{stdout}");
+        assert!(!printed.contains("unsigned int ") && !printed.contains("float "), "`{name}` narrowed its double:\n{stdout}");
+    }
+}
+
 /// `floatret_wrap_{gcc,clang}_O0`: `set_tz` and `restore_cwd` return what one
 /// of two calls returns in `eax`, `gi_as_f`/`set_gi_bits` move a float's bits
 /// through the `int` global `gi` that `use_gi` computes with, and `wrapneg`,
-/// `wrapabs`, `wrapnegd` and `twice` hand back the result of a callee whose
-/// recovery computes on the bits (`xorps`, `andps`) and returns an integer.
+/// `wrapnegd` and `twice` hand back the result of a callee whose recovery
+/// computes on the bits (`xor` in a general register) and returns an integer,
+/// while `wrapabs` hands back `absf`'s `andps` with the magnitude mask, which
+/// is a `float`.
 /// Before, `set_tz` returned the rest of `rax` it never set (`unsigned long`,
 /// `return v2;`), `gi_as_f` returned `gi` converted to a float, and the wrappers
 /// returned `(float)absf(a0)` -- each a value the binary does not compute. The
@@ -3010,7 +3047,8 @@ fn a_wrapper_returns_its_callees_result_round_trip() {
     assert!(ok, "kuna decompile-all failed: {stderr}");
     for want in [
         "unsigned int wrapneg(unsigned int a0)",
-        "unsigned int wrapabs(unsigned int a0)",
+        "float absf(float a0)",
+        "float wrapabs(float a0)",
         "unsigned long wrapnegd(unsigned long a0)",
         "unsigned int twice(unsigned int a0)",
     ] {
@@ -3035,21 +3073,32 @@ fn a_wrapper_returns_its_callees_result_round_trip() {
         }
     }
     let src = format!(
-        "#include <stdio.h>\n#include <string.h>\n{BITS}{globals}{printed}\n\
+        "#include <stdio.h>\n#include <string.h>\n{BITS}\
+         #define ABS(x) _Generic((x), float: __builtin_fabsf, double: __builtin_fabs)(x)\n\
+         static float f32(unsigned int u) {{ float f; memcpy(&f, &u, 4); return f; }}\n{globals}{printed}\n\
          int main(void) {{\n{init}  printf(\"%llx %llx %llx %llx\\n\", BITS(wrapneg(0x3fc00000u)) & 0xffffffff, \
-         BITS(wrapabs(0xbfa00000u)) & 0xffffffff, BITS(wrapnegd(0x3ff8000000000000ul)), BITS(twice(0x40400000u)) & 0xffffffff);\n  return 0;\n}}\n"
+         BITS(wrapabs(f32(0xbfa00000u))) & 0xffffffff, BITS(wrapnegd(0x3ff8000000000000ul)), BITS(twice(0x40400000u)) & 0xffffffff);\n  return 0;\n}}\n"
     );
     for (cc, got) in compile_and_run_each("floatret-wrap-clang", &src) {
         assert_eq!(got, "bfc00000 3fa00000 bff8000000000000 40400000", "{cc}: the printed C computes something else:\n{printed}");
     }
 
-    // gcc -O2 tail-jumps to the callee; the wrapper takes no parameter of its own
-    // (a separate gap), so this one is checked as text: the callee's integer bits
+    // gcc -O2 tail-jumps to the callee and negates and masks with `xorps` and
+    // `andps`, so `negf`, `absf` and their wrappers are floats. `wrapnegd` hands
+    // on the bits of a `double` flipped by `xorpd` and takes no parameter of its
+    // own (a separate gap), so it is checked as text: the callee's integer bits
     // are returned as they are, not converted.
     let bin = fixture("floatret_wrap_gcc_O2");
     let (stdout, stderr, ok) = run_kuna(&["decompile-all", &bin, "--sleighpath", &sp]);
     assert!(ok, "kuna decompile-all failed: {stderr}");
-    for want in ["unsigned long wrapneg(void)", "return negf(); // tail-call", "unsigned long wrapnegd(void)", "return negd(); // tail-call"] {
+    for want in [
+        "float negf(float a0)",
+        "float wrapneg(float a0)",
+        "return negf(a0); // tail-call",
+        "float wrapabs(float a0)",
+        "unsigned long wrapnegd(void)",
+        "return negd(); // tail-call",
+    ] {
         assert!(stdout.contains(want), "missing `{want}`:\n{stdout}");
     }
     let printed = printed_functions(&stdout, &["wrapneg ", "wrapabs ", "wrapnegd ", "twice "]);
@@ -5834,6 +5883,9 @@ int main(void) {
 /// clang builds (at -O0 its double conversion prints as partial-variable
 /// assignments, at -O2 its double return is lost, in either arm), and
 /// `pctx_print` out of gcc -O2, whose jump table prints as a call in either arm.
+/// `libctypes` is pinned to `opaque`: the round trip compiles beside the real
+/// `<stdio.h>`, so the libc records `structdefs` prints must stay the one-line
+/// shells it drops.
 #[test]
 fn a_pointer_field_round_trips_through_the_printed_c() {
     const PRELUDE: &str = "#include <stdbool.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\
@@ -5926,7 +5978,7 @@ int main(void) {
         for opt in ["off", "on"] {
             let args = [
                 "decompile-all", bin.as_str(), "--functions", funcs, "--sleighpath", sp.as_str(),
-                "--option", "structdefs", "on", "--option", "fieldtype", opt,
+                "--option", "structdefs", "on", "--option", "fieldtype", opt, "--option", "libctypes", "opaque",
             ];
             let (stdout, stderr, ok) = run_kuna(&args);
             assert!(ok, "kuna decompile-all failed: {stderr}");
@@ -5934,6 +5986,7 @@ int main(void) {
                 let args = [
                     "decompile-all", bin.as_str(), "--functions", "buf_shift,ent_release,ops_run,range_walk",
                     "--sleighpath", sp.as_str(), "--option", "structdefs", "on", "--option", "fieldtype", opt,
+                    "--option", "libctypes", "opaque",
                 ];
                 let (all, stderr, ok) = run_kuna(&args);
                 assert!(ok, "kuna decompile-all failed: {stderr}");
@@ -5997,6 +6050,115 @@ int main(void) {
                     String::from_utf8_lossy(&run.stdout),
                     want,
                     "{fixture} printed with option {opt} and built by {cc} computes a different value:\n{stdout}"
+                );
+            }
+        }
+    }
+}
+
+/// `printed` with each type definition kept only where it first appears.
+fn first_definitions(printed: &str) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = String::new();
+    let mut lines = printed.lines();
+    while let Some(line) = lines.next() {
+        let mut item = format!("{line}\n");
+        if line.starts_with("struct ") && line.ends_with('{') {
+            for l in lines.by_ref() {
+                item.push_str(l);
+                item.push('\n');
+                if l == "};" {
+                    break;
+                }
+            }
+        }
+        if !(line.starts_with("typedef ") || line.starts_with("struct ")) || seen.insert(item.clone()) {
+            out.push_str(&item);
+        }
+    }
+    out
+}
+
+/// (kuna `libctypes`) The table names `struct sockaddr` but gives it no
+/// members, so a read through `ai_addr` is at its byte offset, never a member
+/// of the incomplete type. `port_of` and `scope_of` in `libctypes_layouts_x86_64`
+/// read a `sockaddr_in` and a `sockaddr_in6` through it, `scope_of` 24 bytes in,
+/// past the 16 of a `struct sockaddr`. Under the default the printed C compiles
+/// against the records kuna itself declares and libc's `getaddrinfo`; `opaque`
+/// declares no `addrinfo` either, so it compiles against `<netdb.h>`. Each build,
+/// with gcc and clang at -O0 and -O2, computes what the source does.
+#[test]
+fn a_read_through_a_libc_record_without_members_round_trips() {
+    const MAIN: &str = r#"
+int s_port_of(const char *, const char *);
+long s_scope_of(const char *);
+int printf(const char *, ...);
+int main(void) {
+  const char *h4[] = {"127.0.0.1", "10.1.2.3", "300.1.1.1"}, *p4[] = {"8080", "1", "65535"};
+  const char *h6[] = {"fe80::1%3", "::1", "fe80::ab:cd%7", "127.0.0.1"};
+  int bad = 0;
+  for (int i = 0; i < 3; i++)
+    if ((int)port_of((char *)h4[i], (char *)p4[i]) != s_port_of(h4[i], p4[i])) { printf("port %s\n", h4[i]); bad++; }
+  for (int i = 0; i < 4; i++)
+    if ((long)scope_of((char *)h6[i]) != s_scope_of(h6[i])) { printf("scope %s\n", h6[i]); bad++; }
+  return bad != 0;
+}
+"#;
+    let bin = common::fixture("libctypes_layouts_x86_64");
+    let source = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/libctypes_layouts_x86_64.c");
+    let sp = specs();
+    let compilers: Vec<&str> = ["gcc", "clang"]
+        .into_iter()
+        .filter(|cc| process::optional_output(Command::new(cc).arg("--version")).is_some())
+        .collect();
+    assert!(!compilers.is_empty(), "the round trip requires a C compiler");
+    for arm in ["glibc", "opaque"] {
+        let args = [
+            "decompile-all", bin.as_str(), "--functions", "port_of,scope_of", "--sleighpath", sp.as_str(),
+            "--option", "structdefs", "on", "--option", "libctypes", arm,
+        ];
+        let (stdout, stderr, ok) = run_kuna(&args);
+        assert!(ok, "kuna decompile-all failed (libctypes {arm}): {stderr}");
+        assert!(!stdout.contains("field_0x"), "libctypes {arm}: a read names a member at an offset:\n{stdout}");
+        let (prelude, printed) = if arm == "glibc" {
+            assert!(
+                stdout.contains("typedef struct sockaddr sockaddr; /* opaque */")
+                    && stdout.contains("v1 = ((unsigned short *)pai->ai_addr)[1];"),
+                "libctypes glibc: the port is not read through the incomplete sockaddr:\n{stdout}"
+            );
+            ("#include <stddef.h>\ntypedef unsigned char undefined1;\n", first_definitions(&stdout))
+        } else {
+            let kept: String = stdout.lines().filter(|l| !l.ends_with("/* opaque */")).map(|l| format!("{l}\n")).collect();
+            ("#include <stddef.h>\n#include <netdb.h>\ntypedef struct addrinfo addrinfo;\n", kept)
+        };
+        for cc in &compilers {
+            for level in ["-O0", "-O2"] {
+                let printed_c = common::scratch_file(&format!("libctypes-sockaddr-{arm}-{cc}{level}"), "c");
+                let reference = printed_c.with_extension("o");
+                let exe = printed_c.with_extension("exe");
+                std::fs::write(&printed_c, format!("{prelude}{printed}\n{MAIN}")).unwrap();
+                let out = Command::new(cc)
+                    .args(["-std=gnu11", "-w", level, "-c", "-o", reference.to_str().unwrap(), source.to_str().unwrap()])
+                    .args(["-Dport_of=s_port_of", "-Dscope_of=s_scope_of", "-Dmain=fixture_main"])
+                    .capped_output()
+                    .expect("spawn the C compiler");
+                assert!(out.status.success(), "{cc} {level} rejected the fixture source:\n{}", String::from_utf8_lossy(&out.stderr));
+                let out = Command::new(cc)
+                    .args(["-std=gnu11", "-w", level, "-o", exe.to_str().unwrap(), printed_c.to_str().unwrap()])
+                    .arg(reference.to_str().unwrap())
+                    .args(common::CC_GCC15_DEMOTE)
+                    .capped_output()
+                    .expect("spawn the C compiler");
+                assert!(
+                    out.status.success(),
+                    "{cc} {level} rejected the printed C (libctypes {arm}):\n{}\n{printed}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                let run = Command::new(&exe).capped_output().expect("run the round trip");
+                assert!(
+                    run.status.success(),
+                    "{cc} {level} (libctypes {arm}): the printed C computes a different value:\n{}\n{printed}",
+                    String::from_utf8_lossy(&run.stdout)
                 );
             }
         }

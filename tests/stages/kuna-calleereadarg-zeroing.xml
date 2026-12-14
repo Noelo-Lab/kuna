@@ -1,0 +1,74 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A zeroing idiom in a function's entry block is no read of the vector-register
+    count, so the function is not variadic and keeps the arguments its callees read.
+
+    Reduced from iproute2 print_fou_mapping (Ubuntu gcc 11.4 -O2), which zeroes a
+    16-byte local with pxor %xmm0,%xmm0; movaps %xmm0,0x60(%rsp), then computes
+    len = n->nlmsg_len - 20 with sub $0x14,%ecx; js and calls
+    parse_rtattr(tb, FOU_ATTR_MAX, rta, len). It printed
+    parse_rtattr(&v7,0xb,&a0[2].field_0x4), without len, while the 56 other
+    callers of parse_rtattr in the same binary pass it.
+
+    onlyOpUse refuses len, whose sub also sets the flags js tests, and the
+    callee-read rule (kuna_calleereadarg.rs) declines to add it back in a
+    function that is or may be variadic, which is a read of a register that
+    carries no argument but the return value before it is written in the entry
+    block (SysV test %al,%al). pxor %xmm0,%xmm0 is xmm0 = xmm0 ^ xmm0, and
+    xor %eax,%eax is eax = eax ^ eax: both read the register only formally,
+    their result does not depend on it, as the callee entry decode already
+    scores them (kuna_passthrough.rs, reads_formally).
+
+    Hand-written SysV x86-64 in gcc's shapes, assembled with GNU as and linked
+    at 0x401000:
+
+      take   int take(void **tb, int max, void *rta, int len): reads ecx.
+      zx     xor %eax,%eax first in the entry block (gcc zeroing a return
+             register early), then sub $0x14,%ecx; js; call take.
+      zp     print_fou_mapping's pxor/movaps zeroing of a 16-byte local, then
+             the same call.
+      vz     control: int vz(int *h, ...), a SysV register save behind
+             test %al,%al; it is variadic, so take keeps three arguments.
+      zn     control: zx without the zeroing, which always passed len.
+-->
+<bytechunk space="ram" offset="0x401000">
+31c083f9037e038d0431c30f1f44000031c08b0f83e91478194883ec68488d57
+14be0b0000004889e7e8d2ffffff4883c468c366662e0f1f8400000000006690
+0fbe4703c366662e0f1f840000000000534883ec70660fefc00f294424608b0f
+83e9147825488d5714be0b0000004889e7e88affffff89c3488d7c2460e8beff
+ffff01d84883c4705bc3b8ffffffffebf366662e0f1f8400000000000f1f4000
+4881ecd80000004889742428488954243048894c24384c894424404c894c2448
+84c074370f294424500f294c24600f295424700f299c24800000000f29a42490
+0000000f29ac24a00000000f29b424b00000000f29bc24c00000008b0f83e914
+7811488d5714be0b0000004889e7e8edfeffff4881c4d8000000c30f1f440000
+8b0f83e914781a4883ec68488d5714be0b0000004889e7e8c4feffff4883c468
+c331c0c3
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="take"/>
+<symbol space="ram" offset="0x401010" name="zx"/>
+<symbol space="ram" offset="0x401040" name="use16"/>
+<symbol space="ram" offset="0x401050" name="zp"/>
+<symbol space="ram" offset="0x4010a0" name="vz"/>
+<symbol space="ram" offset="0x401120" name="zn"/>
+</binaryimage>
+<script>
+  <com>lo fu zx</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu zp</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu vz</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu zn</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="calleereadarg zeroing #1: zx and zn pass len, read by take" min="2" max="2">return take\(v\d+,0xb,&amp;a0\[5\],v\d+ \+ -0x14\);</stringmatch>
+<stringmatch name="calleereadarg zeroing #2: zp passes len past its pxor/movaps zeroing" min="1" max="1">take\(v\d+,0xb,&amp;a0\[5\],\*a0 \+ -0x14\);</stringmatch>
+<stringmatch name="calleereadarg zeroing #3: no caller that zeroes a register first drops len" min="0" max="0">return take\(v\d+,0xb,&amp;a0\[5\]\);|= take\(v\d+,0xb,&amp;a0\[5\]\);</stringmatch>
+<stringmatch name="calleereadarg zeroing #4: vz is variadic, so the rule still declines its call" min="1" max="1">^ +take\(v\d+,0xb,&amp;a0\[5\]\);</stringmatch>
+</decompilertest>

@@ -968,6 +968,10 @@ pub struct ArchContext {
     /// `builtin_strncpy`.  Read by
     /// [`RuleRodataStringCopy`](crate::kuna_rodatastring::RuleRodataStringCopy).
     pub rodata_string: bool,
+    /// (kuna `heaprodatastring`) Collapse a heap-destination read-only block
+    /// copy (wide overlapping STOREs) into `builtin_strncpy`.  Read by
+    /// [`RuleHeapRodataString`](crate::kuna_heaprodatastring::RuleHeapRodataString).
+    pub heap_rodata_string: bool,
     /// (kuna `ptrdepthcap`) Refuse to deepen an already unsatisfiable pointer
     /// equation while propagating types: a candidate `ptr(ptr(ptr(..)))` collapses
     /// to `ptr(undefined<N>)`, which is a fixed point.  Read by
@@ -1338,6 +1342,14 @@ pub struct ArchContext {
     /// (kuna) `option varargsave`: fold the x86-64 System V variadic
     /// register-save prologue (`p4_calls/kuna_varargsave.rs`).
     pub vararg_save: bool,
+    /// (kuna) The language is AArch64's, under no Windows compiler spec, and the
+    /// image is not Apple's, whose variadic arguments go on the stack: Windows
+    /// spills all eight argument registers. `varargsave` folds the AAPCS64
+    /// register-save prologue there.
+    pub vararg_save_aapcs64: bool,
+    /// (kuna `varargsave`) The first function name in the export that
+    /// `<stdarg.h>` defines (`Architecture::kuna_stdarg_clash`).
+    pub kuna_stdarg_clash: Option<String>,
     /// (kuna) The language is x86-64 under a Windows compiler spec, whose
     /// argument registers have home slots (`p4_calls/kuna_homespill.rs`).
     pub win64_home_slots: bool,
@@ -1909,6 +1921,7 @@ impl ArchContext {
             recover_array_stride: false, // GH-8724 arraystride
             memset_recover: false,       // GH-9230/1537 memsetrecover
             rodata_string: false,        // (kuna) rodatastring
+            heap_rodata_string: true,    // (kuna) heaprodatastring; default on after sweep evidence
             ptrdepthcap: false,          // (kuna) option ptrdepthcap
             ptr_ptr: false,              // (kuna) option ptrptr
             frame_pointee: false,        // (kuna) option framepointee
@@ -2012,7 +2025,9 @@ impl ArchContext {
             region_false_clause: false,   // regionfalseclause (opt-in default-off)
             outline_spec: String::new(), // outline (opt-in default-off; empty = off)
             remove_cleanup_code: true,   // cleanupcode (DIV-81 default-on; inert on a non-Rust binary)
-            vararg_save: true, // varargsave (default-on; x86-64 System V only)
+            vararg_save: true, // varargsave (default-on; x86-64 System V and AAPCS64)
+            vararg_save_aapcs64: false, // set from the language in `build_arch_handle`
+            kuna_stdarg_clash: None,
             win64_home_slots: false,
             linux_syscall: false,        // linuxsyscall (the mode resolves against the Linux-ELF fact in build_arch_handle)
             msvc_str_append: false,      // msvcstrappend (opt-in default-off)
@@ -2595,7 +2610,9 @@ impl ArchContext {
     /// borrow its code prototype.  Generic over the callee signature: keyed only by
     /// address, no name/value keying.  `None` when no global symbol table is shared
     /// (hand-built fixtures), no entry starts at `entry`, or the entry's type is not
-    /// a code type with a prototype (an unknown callee).
+    /// a code type with a prototype (an unknown callee).  The prototype carries the
+    /// function's own extrapop where one is set ([`Self::query_function_extra_pop`]),
+    /// as the callee's `getFuncProto()` does.
     pub fn query_callee_proto(
         &self,
         entry: &Address,
@@ -2603,14 +2620,27 @@ impl ArchContext {
         let gq = self.effective_global_query(entry)?;
         let space_index = entry.get_space()?.get_index();
         let start = entry.get_offset();
-        for e in gq.entries_starting_at(space_index, start) {
-            if let Some(ct) = &e.symbol_type {
-                if let Some(proto) = ct.get_code_prototype() {
-                    return Some(std::rc::Rc::clone(proto));
-                }
-            }
+        let proto = gq.entries_starting_at(space_index, start).find_map(|e| {
+            e.symbol_type.as_ref().and_then(|ct| ct.get_code_prototype()).map(std::rc::Rc::clone)
+        })?;
+        let Some(expop) = self.query_function_extra_pop(entry) else {
+            return Some(proto);
+        };
+        let mut popped = crate::fspec::FuncProto::new();
+        popped.copy(&proto);
+        self.apply_function_extra_pop(&mut popped, expop);
+        Some(std::rc::Rc::new(popped))
+    }
+
+    /// Give `proto` the extrapop [`Self::query_function_extra_pop`] found. One
+    /// a host front-end sent is marked unconfirmed
+    /// ([`crate::p4_calls::kuna_hostpop`]); `option extrapop` is the user's.
+    pub fn apply_function_extra_pop(&self, proto: &mut crate::fspec::FuncProto, expop: int4) {
+        if self.remote_scope.is_some() {
+            proto.set_host_extra_pop(expop);
+        } else {
+            proto.set_extra_pop(expop);
         }
-        None
     }
 
     /// The extrapop parked on the FunctionSymbol starting at `entry` (C++
@@ -2747,7 +2777,7 @@ impl ArchContext {
         };
         let mut popped = crate::fspec::FuncProto::new();
         popped.copy(&proto);
-        popped.set_extra_pop(expop);
+        self.apply_function_extra_pop(&mut popped, expop);
         Some((name, addr, std::rc::Rc::new(popped)))
     }
 

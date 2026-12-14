@@ -33,6 +33,12 @@
 //!   `continue` re-evaluates the whole condition, as it re-ran the head.
 //! * A `do` loop whose body is exactly `if (t) break;` followed by the bottom
 //!   test `b`, both printing only their tests, prints `while (!t && b) {}`.
+//! * A busy wait, a `do` loop whose body is one block printing `x = call(...)`
+//!   and the bottom test, which reads `x` first as above, prints
+//!   `while ((x = call(...)) != k) {}`: the call still runs before each test,
+//!   the first one unconditionally. The same block is a source
+//!   `do { x = f(); } while (x != k);` too, so only an `x` nothing but the test
+//!   reads folds, the shape of `while (f() != k);`.
 //! * A `while( true )` loop whose body opens with `if (t) break;`, or with
 //!   `if (t) return;` leaving a loop the void function ends with
 //!   (`voidtailreturn break`), prints `while (!t) { rest }`: leaving that loop
@@ -185,6 +191,9 @@ impl PrintC {
     pub(crate) fn do_while_exit_fold(&self, fd: &Funcdata, dw: BlockId) -> Option<Fold> {
         let sb = fd.sblocks_ref();
         let body = sb.block(dw).get_block(0);
+        if sb.block(body).get_type() == BlockType::Copy {
+            return self.busy_wait_fold(fd, body);
+        }
         if sb.block(body).get_type() != BlockType::Ls {
             return None;
         }
@@ -197,6 +206,21 @@ impl PrintC {
             return None;
         }
         Some(Fold { embed: None, tests: vec![(cond, true), (*latch, false)], rest: Vec::new(), dropped: Vec::new() })
+    }
+
+    /// The fold of a `do` loop whose body is the one leaf `body` printing
+    /// `x = call(...)` and the bottom test, which reads `x` before anything
+    /// else, when nothing but that test reads `x`'s variable:
+    /// `while ((x = call(...)) != k) {}`.
+    fn busy_wait_fold(&self, fd: &Funcdata, body: BlockId) -> Option<Fold> {
+        let [stmt, branch] = self.leaf_printed_ops(fd, body)?[..] else {
+            return None;
+        };
+        if fd.sblocks_ref().block(body).is_unstructured_target() {
+            return None;
+        }
+        let x = self.embedded_variable(fd, stmt, branch)?;
+        read_only_by_test(fd, x, branch).then(|| Fold { embed: Some((stmt, x)), tests: vec![(body, false)], rest: Vec::new(), dropped: Vec::new() })
     }
 
     /// The fold of `BlockDoWhile` `dw` whose body ends in one or more
@@ -551,6 +575,34 @@ impl PrintC {
         }
         None
     }
+}
+
+/// Whether the only variable `x` belongs to is read nowhere but in the test
+/// that `branch` prints: one instance, every read inside that expression.
+fn read_only_by_test(fd: &Funcdata, x: VarnodeId, branch: OpId) -> bool {
+    let Some(v) = fd.vbank().get(x) else {
+        return false;
+    };
+    if v.get_high().and_then(|h| fd.high_bank().get(h)).is_none_or(|h| h.num_instances() != 1) {
+        return false;
+    }
+    // The ops the printed test is made of: the branch and the implied
+    // definitions below it.
+    let mut expr = vec![branch];
+    let mut stack: Vec<VarnodeId> = fd.obank().get(branch).and_then(|b| b.get_in(1)).into_iter().collect();
+    while let Some(vn) = stack.pop() {
+        let Some(def) = fd.vbank().get(vn).filter(|v| v.is_implied()).and_then(|v| v.get_def()) else {
+            continue;
+        };
+        if expr.contains(&def) || expr.len() > 64 {
+            continue;
+        }
+        expr.push(def);
+        if let Some(op) = fd.obank().get(def) {
+            stack.extend((0..op.num_input()).filter_map(|i| op.get_in(i)));
+        }
+    }
+    v.descend_iter().all(|op| expr.contains(&op))
 }
 
 #[cfg(test)]
