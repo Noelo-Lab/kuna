@@ -2500,7 +2500,8 @@ mod tests {
         // and kuna-headsink / a loop's pipelined first load runs at the loop top (option headsink)
         // and kuna-looplead / the test opening a void function's last while( true ) prints as its condition (loopexitcond)
         // and kuna-gotimportcalls / a call through an import's GOT slot is a call to that import
-        assert_eq!(count, 1132, "corpus file count drifted");
+        // and kuna-countedstoreguard / a counted loop's bit store into a zeroed stack array reaches the copy after it
+        assert_eq!(count, 1133, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
