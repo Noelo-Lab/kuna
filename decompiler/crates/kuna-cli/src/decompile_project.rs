@@ -334,7 +334,7 @@ pub(crate) fn decompile_project(
             load_seconds,
             synth_base(&prog),
             callee_first,
-            crate::decompile_all::worker_arm_frames(&prog),
+            crate::decompile_all::worker_discovery(&prog),
             watch.map(|w| w as &dyn PoolWatch),
         )?;
         (pooled.results, pooled.types)

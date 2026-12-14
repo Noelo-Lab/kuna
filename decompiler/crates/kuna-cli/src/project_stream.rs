@@ -1229,7 +1229,7 @@ fn run_pooled<'scope, 'env>(
         /* want_callee_hints= */ true,
         load_seconds,
     );
-    cfg.arm_frames = crate::decompile_all::worker_arm_frames(prog);
+    cfg.discovery = crate::decompile_all::worker_discovery(prog);
     let inventory = flatten_targets(&prog.function_entries_canonical());
     let send = Mutex::new(tx.clone());
     let pool = scope.spawn(move || {
