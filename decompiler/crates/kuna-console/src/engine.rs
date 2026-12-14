@@ -6020,8 +6020,11 @@ pub(crate) fn bootstrap_object(
     let elfv1_tocs = loader.elfv1_descriptors().entry_tocs();
     let image_elfv1_toc = !loader.elfv1_descriptors().0.is_empty();
     let elf_functions = loader.elf_function_provenance().clone();
+    // A `-fno-plt` call through a code import's GOT slot resolves to the
+    // import's FunctionSymbol at the slot, so the slot is an entry too.
     let call_imports: Vec<u64> = elf_functions.imports.iter().copied()
         .chain(loader.reloc_symbols().iter().filter(|s| s.undefined).map(|s| s.vma))
+        .chain(loader.got_function_slots().iter().map(|&(slot, _)| slot))
         .collect();
     let loader_aliases = loader.func_symbol_aliases();
 
