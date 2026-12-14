@@ -9513,6 +9513,13 @@ load-bearing gotchas are worth restating: a constant-space branch operand is
 p-code-relative (an intra-instruction branch), never a VMA; fall-through is decided
 by the *last* op only; and delay slots are already folded into the reported length.
 
+The Listing walk feeds each emitted opcode and its borrowed first input to
+the same flow classifier used for a stored operation list. It keeps absolute
+targets, conditional branch positions and the last operation’s fall-through
+decision. The translator reports the final length after delay slots, so only
+then can the classifier discard a predicated call’s conditional skips. The
+public raw decode still returns every operation.
+
 (kuna, GH-299) A predicated call — an A32 `blgt`, or a `bl` inside a Thumb `it`
 block — lifts to a `CBRANCH` to the next instruction (the skip when the condition
 fails) followed by the `CALL`. `classify` collects the target of every branch op,

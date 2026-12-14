@@ -5494,7 +5494,11 @@ records the actual emitted name only when a mapped data object is referenced,
 including field and array accesses. Storage base, extent, and whole symbol type
 must agree with the mapping; split or uncertain mappings are not guessed. The
 per-function collection resets at each print and excludes substituted literals,
-stack objects, and function symbols. Project extraction includes these facts even
+stack objects, and function symbols. A direct reference always takes its own
+data address. For a large merged variable the printer looks up its first
+data-space member once, remembering absence too. This lookup is valid only
+during the immutable function print. Each access still records its own name,
+type and read or write role. Project extraction includes these facts even
 when synthetic address naming is disabled. Whole symbol types describe the
 object declaration, rather than the scalar type of a partial access. A volatile
 read or write through an annotation also records the symbol at its storage
