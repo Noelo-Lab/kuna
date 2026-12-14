@@ -897,6 +897,12 @@ index lasts only until the first successful refinement or the end of
 that round. A single head or a body as large as the live graph still
 uses a direct scan.
 
+During that round, `region_structurer.rs (LoopMembers::fill)` reuses
+membership marks for the current head and clears just the previous body.
+The boundary walk visits the marked components in block-id order. It
+chooses a normal exit only when multiple exits remain after handling
+extra entries and latches.
+
 **The schema loop.** `region_structurer.rs (RegionStructurer::structure)`
 first folds short-circuit conditions to a fixpoint
 (`match_acyclic_short_circuit_conditions`, the mirror of `ruleBlockOr` —

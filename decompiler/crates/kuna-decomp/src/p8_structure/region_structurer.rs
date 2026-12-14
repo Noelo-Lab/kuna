@@ -411,6 +411,32 @@ fn components_stay_apart(graph: &BlockGraph, root: BlockId) -> bool {
 /// All live components sharing a front-leaf address in one refinement round.
 type LiveByAddress = FxHashMap<uintb, smallvec::SmallVec<[BlockId; 1]>>;
 
+/// Reuse dense membership marks within one pass over the live heads.
+/// Keep the block-id order for choosing between otherwise tied exits.
+#[derive(Default)]
+struct LoopMembers {
+    blocks: Vec<BlockId>,
+    present: slotmap::SecondaryMap<BlockId, ()>,
+}
+
+impl LoopMembers {
+    fn fill(&mut self, head: BlockId, blocks: impl Iterator<Item = BlockId>) {
+        for id in self.blocks.drain(..) {
+            self.present.remove(id);
+        }
+        for id in blocks.chain(std::iter::once(head)) {
+            if self.present.insert(id, ()).is_none() {
+                self.blocks.push(id);
+            }
+        }
+        self.blocks.sort_unstable();
+    }
+
+    fn contains(&self, block: BlockId) -> bool {
+        self.present.contains_key(block)
+    }
+}
+
 /// The acyclic sequence + virtualize structuring engine, operating on the
 /// seeded `sblocks` [`BlockGraph`] (the `BlockCopy` mirror of `bblocks`).
 struct RegionStructurer<'a> {
@@ -1866,6 +1892,7 @@ impl<'a> RegionStructurer<'a> {
             // first change ends this round and drops the shared index.
             let live = std::cell::OnceCell::new();
             let index = (ordered.len() > 1).then_some(&live);
+            let mut members = LoopMembers::default();
             for &head in ordered.iter() {
                 // A switch-bodied loop is owned by `try_fold_switch_loop` (above):
                 // its case→head **continue** back-edges must stay structural so the
@@ -1876,7 +1903,7 @@ impl<'a> RegionStructurer<'a> {
                 if switches && self.is_switch_bodied_loop_head(head) {
                     continue;
                 }
-                match self.refine_loop_edges(head, index)? {
+                match self.refine_loop_edges(head, index, &mut members)? {
                     LoopRefineOutcome::Progressed => {
                         if dbg {
                             eprintln!("[rs]   refined loop head#{}", self.graph.block(head).get_index());
@@ -2210,7 +2237,7 @@ impl<'a> RegionStructurer<'a> {
         let in_body: std::collections::BTreeSet<BlockId> = body_vec.iter().copied().collect();
 
         // Single-entry only: an irreducible (multi-entry) head can't fold this way.
-        if self.head_extra_entries(head, &in_body) > 0 {
+        if self.head_extra_entries(head, |id| in_body.contains(&id)) > 0 {
             if dbg { eprintln!("[rs]   sw-loop head#{} bail: multi-entry", self.graph.block(head).get_index()); }
             return Ok(false);
         }
@@ -2583,16 +2610,18 @@ impl<'a> RegionStructurer<'a> {
 
     fn project_loop_body(
         &self,
+        head: BlockId,
         body: &std::collections::BTreeSet<uintb>,
         index: Option<&std::cell::OnceCell<LiveByAddress>>,
-    ) -> std::collections::BTreeSet<BlockId> {
+        members: &mut LoopMembers,
+    ) {
         let n = self.size();
         // For one head or a large body, scan the smaller live graph directly.
         let Some(index) = index.filter(|_| body.len() < n as usize) else {
-            return (0..n)
+            let live = (0..n)
                 .map(|i| self.component(i))
-                .filter(|&b| self.component_addr(b).is_some_and(|addr| body.contains(&addr)))
-                .collect();
+                .filter(|&b| self.component_addr(b).is_some_and(|addr| body.contains(&addr)));
+            return members.fill(head, live);
         };
         let live = index.get_or_init(|| {
             let mut live = LiveByAddress::default();
@@ -2605,7 +2634,7 @@ impl<'a> RegionStructurer<'a> {
             }
             live
         });
-        body.iter().filter_map(|addr| live.get(addr)).flatten().copied().collect()
+        members.fill(head, body.iter().filter_map(|addr| live.get(addr)).flatten().copied());
     }
 
     /// Refine a not-yet-foldable loop by marking its *secondary* control edges as
@@ -2641,6 +2670,7 @@ impl<'a> RegionStructurer<'a> {
         &mut self,
         head: BlockId,
         index: Option<&std::cell::OnceCell<LiveByAddress>>,
+        members: &mut LoopMembers,
     ) -> KunaResult<LoopRefineOutcome> {
         // Resolve the loop using the region identifier's projection if we have it
         // (the angr refined loop body + successor frontier, which absorbs the
@@ -2658,11 +2688,11 @@ impl<'a> RegionStructurer<'a> {
         // sees).  A live component is "in the body" when its front-leaf address is
         // in the RI body set.
         let dbg = std::env::var_os("KUNA_RS_DEBUG").is_some();
-        let mut in_body = match ri_loop {
-            Some(l) => self.project_loop_body(&l.body, index),
-            None => self.natural_loop_body(head).into_iter().collect(),
-        };
-        in_body.insert(head);
+        match ri_loop {
+            Some(l) => self.project_loop_body(head, &l.body, index, members),
+            None => members.fill(head, self.natural_loop_body(head).into_iter()),
+        }
+        let in_body = |id| members.contains(id);
 
         // (1) Latch edges: back-edges into `head` from a body component.
         let mut latch_edges: Vec<(BlockId, int4)> = Vec::new();
@@ -2686,14 +2716,14 @@ impl<'a> RegionStructurer<'a> {
         //     a body component; with the RI exit set, a body→exit edge is an exit.
         let mut exit_edges: Vec<(BlockId, int4, BlockId)> = Vec::new();
         let mut mid_entry_edges: Vec<(BlockId, int4)> = Vec::new();
-        for &bl in &in_body {
+        for &bl in &members.blocks {
             let b = self.graph.block(bl);
             for e in 0..b.size_out() {
                 let dst = b.get_out(e);
                 if dst == bl {
                     continue;
                 }
-                if !in_body.contains(&dst) && !b.is_goto_out(e) && !b.is_back_edge_out(e) {
+                if !in_body(dst) && !b.is_goto_out(e) && !b.is_back_edge_out(e) {
                     exit_edges.push((bl, e, dst));
                 }
             }
@@ -2701,7 +2731,7 @@ impl<'a> RegionStructurer<'a> {
                 let sin = b.size_in();
                 for j in 0..sin {
                     let p = b.get_in(j);
-                    if !in_body.contains(&p) {
+                    if !in_body(p) {
                         let pb = self.graph.block(p);
                         for e in 0..pb.size_out() {
                             if pb.get_out(e) == bl && !pb.is_goto_out(e) && !pb.is_back_edge_out(e) {
@@ -2713,23 +2743,16 @@ impl<'a> RegionStructurer<'a> {
             }
         }
 
-        // (3) Normal exit: prefer the RI successor frontier ordering — the exit
-        //     target whose ADDRESS appears earliest in the RI exit set (the angr
-        //     normal-exit is the post-order-earliest successor; lowest address is a
-        //     deterministic, region-grounded surrogate).  Without RI data, fall
-        //     back to the most-targeted exit (ties by index).
-        let normal_exit = self.choose_normal_exit_grounded(&exit_edges, ri_loop.map(|l| &l.exits));
-
         if dbg {
             eprintln!(
                 "[rs]     refine head=0x{:x} ri={} body={} latches={} exits={} mid={} head_xin={}",
                 head_addr.unwrap_or(0),
                 ri_loop.is_some(),
-                in_body.len(),
+                members.blocks.len(),
                 latch_edges.len(),
                 exit_edges.len(),
                 mid_entry_edges.len(),
-                self.head_extra_entries(head, &in_body),
+                self.head_extra_entries(head, in_body),
             );
         }
 
@@ -2741,11 +2764,11 @@ impl<'a> RegionStructurer<'a> {
         // positive, e.g. a high-in-degree continuation merge the natural-loop walk
         // mistakes for a loop), refinement must not touch it — bail so the merge is
         // handled by the acyclic schemas / virtualize fallback instead.
-        if self.head_extra_entries(head, &in_body) > 0 {
+        if self.head_extra_entries(head, in_body) > 0 {
             if ri_loop.is_none() {
                 return Ok(LoopRefineOutcome::Irreducible);
             }
-            let extra = self.head_extra_entry_edges(head, &in_body);
+            let extra = self.head_extra_entry_edges(head, in_body);
             let mut any = false;
             for (src, e) in extra {
                 self.graph.set_goto_branch(src, e)?;
@@ -2796,6 +2819,8 @@ impl<'a> RegionStructurer<'a> {
         //      back-edge → while/do-while/inf-loop); `scopeBreak` then lowers the
         //      virtualized loop-exit gotos to `break;`.
         if exit_edges.len() > 1 {
+            // Resolve the normal exit only when we have a choice to make.
+            let normal_exit = self.choose_normal_exit_grounded(&exit_edges, ri_loop.map(|l| &l.exits));
             let upstream = self.choose_structural_exit(head, &exit_edges, normal_exit);
             let keep = match self.condition_exit(head, &exit_edges) {
                 Some(k) => {
@@ -2960,7 +2985,7 @@ impl<'a> RegionStructurer<'a> {
     fn head_extra_entries(
         &self,
         head: BlockId,
-        in_body: &std::collections::BTreeSet<BlockId>,
+        in_body: impl Fn(BlockId) -> bool,
     ) -> int4 {
         let hb = self.graph.block(head);
         let mut entries = 0;
@@ -2969,7 +2994,7 @@ impl<'a> RegionStructurer<'a> {
                 continue;
             }
             let p = hb.get_in(j);
-            if !in_body.contains(&p) && !hb.is_goto_in(j) {
+            if !in_body(p) && !hb.is_goto_in(j) {
                 entries += 1;
             }
         }
@@ -2990,7 +3015,7 @@ impl<'a> RegionStructurer<'a> {
     fn head_extra_entry_edges(
         &self,
         head: BlockId,
-        in_body: &std::collections::BTreeSet<BlockId>,
+        in_body: impl Fn(BlockId) -> bool,
     ) -> Vec<(BlockId, int4)> {
         // Collect every non-back-edge, non-goto predecessor from outside the body.
         let mut preds: Vec<BlockId> = Vec::new();
@@ -3001,7 +3026,7 @@ impl<'a> RegionStructurer<'a> {
                     continue;
                 }
                 let p = hb.get_in(j);
-                if !in_body.contains(&p) {
+                if !in_body(p) {
                     preds.push(p);
                 }
             }
@@ -3681,7 +3706,17 @@ mod tests {
             let live = std::cell::OnceCell::new();
             for mask in 1..64 {
                 let body = (1..=6).filter(|i| mask & (1 << (i - 1)) != 0).map(|i| i * 10).collect();
-                assert_eq!(st.project_loop_body(&body, Some(&live)), st.project_loop_body(&body, None));
+                let head = st.component(0);
+                let mut members = LoopMembers::default();
+                st.project_loop_body(head, &body, Some(&live), &mut members);
+                let mut direct = LoopMembers::default();
+                st.project_loop_body(head, &body, None, &mut direct);
+                assert_eq!(members.blocks, direct.blocks);
+                let expected: std::collections::BTreeSet<_> = (0..st.size())
+                    .map(|i| st.component(i))
+                    .filter(|&bl| bl == head || st.component_addr(bl).is_some_and(|a| body.contains(&a)))
+                    .collect();
+                assert!(members.blocks.iter().copied().eq(expected));
             }
             assert!(live.get().is_some());
         };
@@ -3690,9 +3725,28 @@ mod tests {
         test_round(&st);
         let body = [10].into_iter().collect();
         let live = std::cell::OnceCell::new();
-        let members = st.project_loop_body(&body, Some(&live));
-        assert_eq!(members, [merged, b[3]].into_iter().collect());
-        assert!(!members.contains(&b[0]));
+        let mut members = LoopMembers::default();
+        st.project_loop_body(merged, &body, Some(&live), &mut members);
+        assert_eq!(members.blocks.len(), 2);
+        assert!(members.contains(b[3]));
+        assert!(members.contains(merged));
+        assert!(!members.contains(b[0]));
+    }
+
+    #[test]
+    fn loop_membership_is_local_to_each_head() {
+        let (_, _, blocks) = graph(7, &[]);
+        let mut members = LoopMembers::default();
+        for (i, &head) in blocks.iter().enumerate() {
+            let group = blocks[i..].iter().rev().copied();
+            members.fill(head, group.clone().chain(group));
+            let mut expected = blocks[i..].to_vec();
+            expected.sort_unstable();
+            assert_eq!(members.blocks, expected);
+            for &b in &blocks {
+                assert_eq!(members.contains(b), expected.contains(&b));
+            }
+        }
     }
 
     #[test]
