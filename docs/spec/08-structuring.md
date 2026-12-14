@@ -703,7 +703,14 @@ enormously for output quality, and the machinery is layered:
   comparison (`BadEdgeScore` `compare_final`) prefers, in order: fewest
   sibling edges into the same exit; a destination with no exits of its own
   (a terminal); a greater distance between the conflicting branch points; a
-  deeper branch point. After the trace, the loop's own exit edges are
+  deeper branch point. The stable sort reads the exit index, branch index
+  and outgoing slot once per trace. For a small group sharing an exit,
+  `blockaction.rs (TraceDAG::process_exit_conflict)` walks each pair up to
+  its common ancestor. When the group is large relative to the tree, it
+  counts traces at each branch and finds nearest neighbors in two passes.
+  The upward pass records the two closest directions at each parent so the
+  downward pass can exclude the path through the child being updated.
+  After the trace, the loop's own exit edges are
   appended (`blockaction.rs (LoopBody::emit_likely_edges)`).
 - *Consumption.* Each `select_goto` call takes the next still-live likely
   edge and marks it (`set_goto_branch`); `blockaction.rs

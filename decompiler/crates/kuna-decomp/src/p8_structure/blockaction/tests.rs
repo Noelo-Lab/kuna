@@ -30,6 +30,74 @@ fn build_graph(n: usize) -> (BlockGraph, BlockId, Vec<BlockId>) {
     (g, root, blocks)
 }
 
+#[test]
+fn exit_conflicts_match_all_pairs_on_branch_trees() {
+    let (graph, _, ids) = build_graph(2);
+    let mut seed = 47u32;
+    let mut next = |n| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as usize % n
+    };
+    for shape in 0..48 {
+        let mut gotos = Vec::new();
+        let mut dag = TraceDAG::new(&mut gotos);
+        dag.initialize();
+        let mut paths = vec![vec![0]];
+        for i in 1..64 {
+            let p = match shape {
+                0 => i - 1,
+                1 => 0,
+                _ => next(i),
+            };
+            let mut path = paths[p].clone();
+            path.push(i);
+            paths.push(path);
+            dag.branchlist.push(BranchPoint {
+                parent: Some(p), depth: dag.branchlist[p].depth + 1, top: Some(ids[0]),
+                paths: Vec::new(), pathout: 0,
+            });
+        }
+        let mut all = Vec::new();
+        for i in 0..80 {
+            let top = if shape < 2 { i % 64 } else { next(64) };
+            let t = dag.tracelist.len();
+            dag.tracelist.push(BlockTrace {
+                flags: 0, top, pathout: i as int4, bottom: Some(ids[0]),
+                destnode: Some(ids[1]), edgelump: 1, derivedbp: None,
+            });
+            dag.insert_active(t);
+            all.push(BadEdgeScore {
+                exitproto: ids[1], trace: t, sort_key: (0, 0, i as int4),
+                distance: -1, siblingedge: 0, terminal: 1,
+            });
+        }
+
+        for n in [2, 11, 12, 23, 64, 80] {
+            let mut group = all[..n].to_vec();
+            dag.process_exit_conflict(&mut group);
+            for (i, score) in group.iter().enumerate() {
+                let a = &paths[dag.tracelist[i].top];
+                let mut nearest = usize::MAX;
+                let mut siblings = 0;
+                for j in 0..n {
+                    if i == j {
+                        continue;
+                    }
+                    let b = &paths[dag.tracelist[j].top];
+                    let common = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+                    nearest = nearest.min(a.len() + b.len() - 2 * common);
+                    siblings += int4::from(a == b);
+                }
+                assert_eq!((score.distance, score.siblingedge), (nearest as int4, siblings));
+            }
+        }
+        if shape == 0 {
+            // The deepest unique branch wins the remaining distance tie.
+            assert_eq!(dag.select_bad_edge(&graph), 63);
+        }
+    }
+}
+
 /// Wire the spanning tree + dominators (labels back/loop/exit edges) the way the
 /// production pipeline does before structuring, and return the root.
 fn label_loops_and_doms(g: &mut BlockGraph, root: BlockId) {
