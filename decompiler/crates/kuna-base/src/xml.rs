@@ -2507,7 +2507,8 @@ mod tests {
         // and gh2193-postloop-stackstore / a register stored into an array stays on the binary's side of a loop or call that may write it
         // and kuna-thumb-versioned-names / a re-homed Thumb function keeps the loader's version-stripped name
         // and kuna-outline-report / each inlined copy of a helper names its out-of-line twin (outline report)
-        assert_eq!(count, 1139, "corpus file count drifted");
+        // and kuna-forstep / a top-tested loop's step prints as the for update (option forstep)
+        assert_eq!(count, 1140, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
