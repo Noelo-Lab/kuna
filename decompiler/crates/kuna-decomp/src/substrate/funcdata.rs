@@ -6421,6 +6421,37 @@ impl Funcdata {
         cover
     }
 
+    /// After redirecting a shadow COPY within a clean high, its new read
+    /// usually falls inside the member's old live range. Check all endpoints,
+    /// including implied reads, before keeping the high's union.
+    pub(crate) fn unchanged_shadow_cover(&mut self, high: crate::context::HighVariableId, vn: VarnodeId) -> bool {
+        let Some(h) = self.high_bank.get(high) else { return false };
+        if h.is_cover_dirty() || self.high_bank.high_piece_id(high).is_some() {
+            return false;
+        }
+        let Some(v) = self.vbank.get(vn) else { return false };
+        if v.get_high() != Some(high) || !v.has_cover() || !v.is_cover_dirty_flag()
+            || v.cover().is_none_or(|old| *old != self.full_varnode_cover(vn))
+        {
+            return false;
+        }
+        // Consume only the notification for this read. The old source's
+        // variable still needs its normal dirty propagation.
+        let mut skipped = false;
+        for id in self.vbank.take_cover_dirty_highs() {
+            if id == high && !skipped {
+                skipped = true;
+            } else {
+                self.high_bank.cover_dirty(id);
+            }
+        }
+        if !skipped || self.high_bank.get(high).unwrap().is_cover_dirty() {
+            return false;
+        }
+        self.vbank.get_mut(vn).unwrap().clear_cover_dirty();
+        true
+    }
+
     /// `outVn->getHigh()->remove(outVn)` across the bank field split (the high
     /// loses one member; its cover is marked dirty).
     pub(crate) fn high_remove_member(&mut self, high: crate::context::HighVariableId, vn: VarnodeId) {
@@ -7839,6 +7870,38 @@ mod tests {
         assert!(!fd.vbank.get(v).unwrap().is_cover_dirty_flag());
         let cover = fd.vbank.get(v).unwrap().cover().expect("cover built");
         assert!(!cover.get_cover_block(0).empty());
+    }
+
+    #[test]
+    fn shadow_copy_can_reuse_a_contained_read_but_not_a_later_one() {
+        use crate::merge::MergeContext;
+        let mut fd = build_fd();
+        let (_, ops) = make_block_with_ops(&mut fd, 3);
+        let a = make_insert_vn(&mut fd, 0x40, unk_type());
+        let b = make_insert_vn(&mut fd, 0x48, unk_type());
+        for vn in [a, b] {
+            fd.vbank.get_mut(vn).unwrap().set_input_for_test();
+        }
+        fd.set_high_level();
+        let ha = fd.vbank.get(a).unwrap().get_high().unwrap();
+        let hb = fd.vbank.get(b).unwrap().get_high().unwrap();
+        fd.op_set_input(ops[0], b, 0).unwrap();
+        fd.op_set_input(ops[1], a, 0).unwrap();
+        fd.bank_update_cover(ha);
+        fd.bank_update_cover(hb);
+        let before = fd.high_get_cover(ha).into_owned();
+
+        fd.op_set_input(ops[0], a, 0).unwrap();
+        assert!(fd.unchanged_shadow_cover(ha, a));
+        assert!(!fd.high_is_cover_dirty(ha));
+        assert!(!fd.vbank.get(a).unwrap().is_cover_dirty_flag());
+        assert!(fd.high_is_cover_dirty(hb));
+        assert_eq!(fd.high_get_cover(ha).as_ref(), &before);
+
+        fd.op_set_input(ops[2], a, 0).unwrap();
+        assert!(!fd.unchanged_shadow_cover(ha, a));
+        fd.bank_update_cover(ha);
+        assert_ne!(fd.high_get_cover(ha).as_ref(), &before);
     }
 
     #[test]
