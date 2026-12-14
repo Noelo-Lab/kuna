@@ -1014,16 +1014,16 @@ impl Cover {
     /// in `StackAffectingOps::affectsTest`, so we thread the resolved address).
     /// (kuna) Upstream's walk keeps the index of the block it just tested, so
     /// it skips the set's next block after every block it shares with the
-    /// cover. A second walk that reads each block's index tests every guarded
-    /// STORE; CALLs keep upstream's walk.
+    /// cover. A second walk that reads each block's index tests the entries
+    /// marked [`PcodeOpSetEntry::rewalk`].
     pub fn intersect_op_set(&self, op_set: &PcodeOpSet, rep_addr: &Address) -> bool {
         self.walk_op_set(op_set, rep_addr, false)
-            || (op_set.op_list.iter().any(|e| e.store) && self.walk_op_set(op_set, rep_addr, true))
+            || (op_set.op_list.iter().any(|e| e.rewalk) && self.walk_op_set(op_set, rep_addr, true))
     }
 
-    /// The block walk of [`Cover::intersect_op_set`]; `stores` re-reads the
-    /// set's block index after a shared block and tests only STORE entries.
-    fn walk_op_set(&self, op_set: &PcodeOpSet, rep_addr: &Address, stores: bool) -> bool {
+    /// The block walk of [`Cover::intersect_op_set`]; `rewalk` re-reads the
+    /// set's block index after a shared block and tests only `rewalk` entries.
+    fn walk_op_set(&self, op_set: &PcodeOpSet, rep_addr: &Address, rewalk: bool) -> bool {
         if op_set.op_list.is_empty() {
             return false;
         }
@@ -1055,7 +1055,7 @@ impl Cover {
                 }
                 loop {
                     let entry = &op_set.op_list[op_index];
-                    if (!stores || entry.store) && cover_block.contain(Some(entry.point)) {
+                    if (!rewalk || entry.rewalk) && cover_block.contain(Some(entry.point)) {
                         // Does range contain the call?
                         if cover_block.boundary(Some(entry.point)) == 0 {
                             // Is the call on the boundary
@@ -1072,7 +1072,7 @@ impl Cover {
                 if set_block >= op_set.block_start.len() {
                     break;
                 }
-                if stores {
+                if rewalk {
                     set_index = op_set.op_list[op_index].block_index;
                 }
             }
@@ -1121,9 +1121,9 @@ pub struct PcodeOpSetEntry {
     pub point: CoverPoint,
     /// `op->getSeqNum().getOrder()` — the `compareByBlock` within-block key.
     pub order: uintm,
-    /// (kuna) A guarded stack STORE the second walk of
-    /// [`Cover::intersect_op_set`] tests (under `stackstoreguard`).
-    pub store: bool,
+    /// (kuna) Tested by the second walk of [`Cover::intersect_op_set`]: every
+    /// store-guard STORE, and every CALL in a function heritage left unguarded.
+    pub rewalk: bool,
 }
 
 /// A set of PcodeOps that can be tested for Cover intersections (C++ `class
@@ -2109,7 +2109,7 @@ mod tests {
             m
         }
 
-        pub(super) fn walk_op_set(m: &Map, set: &PcodeOpSet, addr: &Address, stores: bool) -> bool {
+        pub(super) fn walk_op_set(m: &Map, set: &PcodeOpSet, addr: &Address, rewalk: bool) -> bool {
             if set.op_list.is_empty() {
                 return false;
             }
@@ -2133,7 +2133,7 @@ mod tests {
                     let op_max = set.block_start.get(set_block).map_or(set.op_list.len(), |&s| s as usize);
                     loop {
                         let e = &set.op_list[op_index];
-                        if (!stores || e.store)
+                        if (!rewalk || e.rewalk)
                             && cover_block.contain(Some(e.point))
                             && cover_block.boundary(Some(e.point)) == 0
                             && set.affects_test(e.id, addr)
@@ -2148,7 +2148,7 @@ mod tests {
                     if set_block >= set.block_start.len() {
                         break;
                     }
-                    if stores {
+                    if rewalk {
                         set_index = set.op_list[op_index].block_index;
                     }
                 }
@@ -2314,7 +2314,7 @@ mod tests {
                         block_index: r.below(60) as int4,
                         point: op_point(u),
                         order: u,
-                        store: r.below(3) == 0,
+                        rewalk: r.below(3) == 0,
                     }
                 })
                 .collect();
@@ -2322,7 +2322,7 @@ mod tests {
             let mut set = PcodeOpSet::new(Box::new(move || listed.clone()), Box::new(|op: OpId, _: &Address| (slotmap::Key::data(&op).as_ffi() & 0xffff_ffff) % 3 != 0));
             set.populate();
             let want = model::walk_op_set(&ma, &set, &addr, false)
-                || (entries.iter().any(|e| e.store) && model::walk_op_set(&ma, &set, &addr, true));
+                || (entries.iter().any(|e| e.rewalk) && model::walk_op_set(&ma, &set, &addr, true));
             assert_eq!(a.intersect_op_set(&set, &addr), want);
         }
     }
@@ -2336,21 +2336,21 @@ mod tests {
                     block_index: 2,
                     point: op_point(50),
                     order: 50,
-                    store: false,
+                    rewalk: false,
                 },
                 PcodeOpSetEntry {
                     id: OpId::from(KeyData::from_ffi(2)),
                     block_index: 0,
                     point: op_point(20),
                     order: 20,
-                    store: false,
+                    rewalk: false,
                 },
                 PcodeOpSetEntry {
                     id: OpId::from(KeyData::from_ffi(3)),
                     block_index: 0,
                     point: op_point(10),
                     order: 10,
-                    store: false,
+                    rewalk: false,
                 },
             ]
         };
@@ -2381,7 +2381,7 @@ mod tests {
             block_index: blk,
             point: op_point(u),
             order: u,
-            store: false,
+            rewalk: false,
         };
         let mut set = PcodeOpSet::new(Box::new(Vec::new), Box::new(|_, _: &Address| false));
         assert!(!set.is_populated());
