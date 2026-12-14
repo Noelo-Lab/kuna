@@ -510,6 +510,14 @@ representative reads the type, size and lock bits directly, without looking
 up the defining instruction time or address space. Location ties still
 favor the first list, and site locks still undergo the foreign-member check.
 
+During adjacent merges the members keep their types and locks. Once a
+union reaches 32 members, `variable.rs (AdjacentMembers)` checks that all
+have the same unlocked type by identity and that the type needs no
+stripping. A later union can reuse that type and combine the two member
+flag words, preserving the high’s own mark. Mixed types, locks and pending
+member cover updates retain the full representative search. The pass
+drops this information on either success or error.
+
 **Copy and speculative merges.** After the forced merges and explicit/implied
 marking (below), three passes fuse variables to reduce clutter:
 

@@ -1635,6 +1635,14 @@ impl Merge {
     /// Speculatively merge input/output Varnodes of the same op when they share a
     /// data-type (C++ `Merge::mergeAdjacent`, `merge.cc:983-1013`).
     pub fn merge_adjacent(&mut self, ctx: &mut dyn MergeContext) -> KunaResult<()> {
+        // This pass merges highs but never edits member types or locks.
+        self.test_cache.adjacent_members = Some(Default::default());
+        let result = self.merge_adjacent_pairs(ctx);
+        self.test_cache.adjacent_members = None;
+        result
+    }
+
+    fn merge_adjacent_pairs(&mut self, ctx: &mut dyn MergeContext) -> KunaResult<()> {
         let ops: Vec<OpId> = ctx.ops_alive();
         for op in ops {
             if ctx.op_is_call(op) {
