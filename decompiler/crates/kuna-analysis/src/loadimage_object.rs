@@ -584,6 +584,8 @@ pub struct ObjectLoadImage {
     /// The container's declared entry as a code address (the Thumb bit folded
     /// on ARM), `None` for a relocatable object or an image that declares none.
     image_entry: Option<u64>,
+    /// (kuna, issue #1971) The static image base ([`static_image_base`]).
+    image_base: Option<u64>,
     /// (kuna) The loadable segments as mapping *metadata*, ascending by vma —
     /// the same `(vma, size, flags)` shape as [`Self::sections`], reported by
     /// `getSegments` so a section-keyed reader has a container to fall back on
@@ -1380,6 +1382,7 @@ impl ObjectLoadImage {
             sections,
             section_metadata,
             image_entry,
+            image_base: static_image_base(&file),
             segment_info,
             executable_segments,
             inaccessible_segments,
@@ -1586,8 +1589,9 @@ impl ObjectLoadImage {
             bytes: Arc::new(SegmentBytes { segments }),
             sections,
             section_metadata,
-            // A pre-link object declares no entry.
+            // A pre-link object declares no entry, and has no static base.
             image_entry: None,
+            image_base: None,
             // No program headers on a relocatable object: the section table is
             // the only mapping story it has, and it always has one.
             segment_info: Vec::new(),
@@ -1669,6 +1673,11 @@ impl ObjectLoadImage {
     /// The container's declared entry as a code address, if it declares one.
     pub fn image_entry(&self) -> Option<u64> {
         self.image_entry
+    }
+
+    /// The static image base ([`static_image_base`]), if the image has one.
+    pub fn image_base(&self) -> Option<u64> {
+        self.image_base
     }
 
     /// The validated PowerPC64 ELFv1 function descriptors; empty for every other image.
@@ -2313,6 +2322,24 @@ pub fn parse_object(bytes: &[u8]) -> object::read::Result<object::File<'_>> {
     } else {
         object::File::parse(bytes)
     }
+}
+
+/// (kuna, issue #1971) The static image base of a linked image, in the address
+/// space its functions are listed in: a PE's optional-header `ImageBase`, else
+/// the lowest address of a segment the file backs (an ELF's first `PT_LOAD`, a
+/// Mach-O's `__TEXT`). `None` for a relocatable object, which is laid out at
+/// synthetic addresses, and for an image that maps no file bytes.
+pub fn static_image_base(file: &object::File) -> Option<u64> {
+    if file.kind() == object::ObjectKind::Relocatable {
+        return None;
+    }
+    if file.format() == object::BinaryFormat::Pe {
+        return Some(file.relative_address_base());
+    }
+    file.segments()
+        .filter(|segment| segment.file_range().1 != 0)
+        .map(|segment| segment.address())
+        .min()
 }
 
 /// Architecture used for language selection when the neutral parser does not

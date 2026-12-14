@@ -122,6 +122,10 @@ pub enum EntryLookupError {
     Unmapped {
         selector: String,
         relocatable: bool,
+        /// (kuna, issue #1971) `(image base, base + address)` when the address
+        /// is unmapped but the same value added to the image base is mapped:
+        /// what an RVA passed as an address looks like.
+        rebased: Option<(u64, u64)>,
     },
     Ambiguous {
         selector: String,
@@ -175,8 +179,15 @@ impl fmt::Display for EntryLookupError {
             Self::Unmapped {
                 selector,
                 relocatable,
+                rebased,
             } => {
                 write!(f, "address {selector} is not mapped in this input")?;
+                if let Some((base, vma)) = rebased {
+                    write!(
+                        f,
+                        "; as an offset from the image base 0x{base:x} it is 0x{vma:x}, which is mapped"
+                    )?;
+                }
                 if *relocatable {
                     write!(
                         f,
