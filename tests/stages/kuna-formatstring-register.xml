@@ -1,0 +1,38 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A format pointer held in a callee-saved register (`option formatstring
+    static`, the default).
+
+    The XML wrapper only provides the harness architecture. The pass loads the
+    in-tree ELF fixture fmtloop_x86_64 (source beside it, gcc -O2
+    -D_FORTIFY_SOURCE=2). gcc keeps each loop's format string in r12, set before
+    the loop, so the block of the __fprintf_chk call only copies r12 into rdx.
+    The string printed is also the value the loop tests, so an untyped call is
+    refused it as an argument and prints without it.
+
+    The load-time resolver follows the copy back over the function's
+    instructions: the one write of r12 reaching the call is the lea before the
+    loop, the calls in between leave a callee-saved register alone, and no path
+    reaches the call from the function entry without passing it. Both calls are
+    typed, print the string, and with the loaded value read in the body each
+    loop tests it at the top.
+-->
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fmtloop_x86_64</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>load function list_names</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function list_flush</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="FMTREG #1: each call passes the string it prints" min="2" max="2">__fprintf_chk\(a0,1,"(%s|&lt;%s&gt;)\\n",v1\);</stringmatch>
+<stringmatch name="FMTREG #2: no call loses its string" min="0" max="0">__fprintf_chk\(a0,1,"[^"]*"\);</stringmatch>
+<stringmatch name="FMTREG #3: both loops test the loaded string at the top" min="2" max="2">^  while \(v1\) \{$</stringmatch>
+<stringmatch name="FMTREG #4: list_flush walks a char ** array" min="1" max="1">void list_flush\(FILE \*a0,char \*\*a1\)</stringmatch>
+</decompilertest>

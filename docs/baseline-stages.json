@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7229,
-    7229
+    7233,
+    7233
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1305,6 +1305,10 @@
     "data:FMTANDROID #3: every long double call prints in every pass",
     "data:FMTANDROID #4: the default and full type plain's int and double",
     "data:FMTANDROID #5: off leaves plain's double out",
+    "data:FMTREG #1: each call passes the string it prints",
+    "data:FMTREG #2: no call loses its string",
+    "data:FMTREG #3: both loops test the loaded string at the top",
+    "data:FMTREG #4: list_flush walks a char ** array",
     "data:FMTSTATIC #10: ARM hard-float keeps the int parameter a %f prints",
     "data:FMTSTATIC #11: ARM hard-float prints the converted value",
     "data:FMTSTATIC #12: ARM hard-float prints a + b, not d0",
