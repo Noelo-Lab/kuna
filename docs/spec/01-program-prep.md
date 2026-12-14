@@ -8942,8 +8942,9 @@ ends the body there (§1.6).
 but mnemonic spellings repeat heavily across a Listing. The walker interns each
 captured mnemonic into an immutable `Mnemonic` handle backed by shared text,
 with one pool per serial walk or parallel decode lane. Records on a lane then
-share one mnemonic allocation per distinct spelling; empty text uses an
-allocation-free sentinel. Parallel lanes keep independent pools, so this does
+share one owned string per distinct spelling. Its length lives with the
+text, so each handle occupies one pointer, including the allocation-free
+empty sentinel. Parallel lanes keep independent pools, so this does
 not add a global lock, and identical spellings in different lanes may still
 have separate allocations. The public `decode_one` result remains `String`;
 `Insn` and `InsnLite` expose the string-like `Mnemonic` wrapper, so clients that
