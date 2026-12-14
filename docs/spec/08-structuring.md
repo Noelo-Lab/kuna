@@ -86,6 +86,12 @@ run to a fixpoint *before* everything else by `blockaction.rs
 (CollapseStructure::collapse_conditions)`, so cascading guards fold into one
 compound condition before the if-rules can consume them separately.
 
+The cascade checks successor degrees before trying the rules. A binary
+branch without a goto or self-loop needs a single-entry arm with one exit
+for the immediate rules or no exits for the deferred rule. Switches always
+stay eligible. Only the last unchanged scan supplies the deferred candidates
+in component order. Each fold discards the list and checks degrees again.
+
 **`guardarm` — which arm becomes the `if` clause.** `rule_block_if_no_exit`
 folds the condition block and *one* terminal out-arm into a `BlockIf`; the
 other arm survives as that node's fall-through, so the choice decides which
