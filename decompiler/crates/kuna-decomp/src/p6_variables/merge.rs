@@ -194,6 +194,10 @@ pub trait MergeContext: HighContext {
     fn sync_cover_dirty(&mut self) {}
     /// Rebuild `vn`'s Cover if it is stale (C++ `Varnode::getCover`).
     fn vn_refresh_cover(&mut self, _vn: VarnodeId) {}
+    /// Can the preceding shadow COPY reuse the already refreshed high?
+    fn refresh_shadow_member(&mut self, _high: HighVariableId, _vn: VarnodeId) -> bool {
+        false
+    }
 
     // --- Bank-mediated HighVariable / piece introspection (boundary: variable.rs
     //     does not expose `high->piece`/group offsets/size publicly) ----------
@@ -2235,6 +2239,8 @@ impl Merge {
             return Ok(false);
         }
         let mut res = false;
+        let mut refreshed = false;
+        let mut changed = None;
         for i in 0..singlelist.len() - 1 {
             let vn1 = match singlelist[i] {
                 None => continue,
@@ -2251,17 +2257,17 @@ impl Merge {
                 if !ctx.vn_copy_shadow(vn1, vn2) {
                     continue;
                 }
-                // C++ reads `vn->getCover()`, which lazily re-runs
-                // `Varnode::updateCover` on a cover the previous iteration's
-                // `opSetInput` dirtied.  `vn_cover_ref` is a plain read, so the
-                // rebuild is driven here; every Varnode in `singlelist` is an
-                // instance of `high`, and `bank_update_cover` rebuilds each
-                // member's cover before re-deriving the high's.
-                ctx.bank_update_cover(high);
+                // Each redirected COPY drops out of the list. Its old input
+                // was outside this high, so only the new input gained a read.
+                if !refreshed || changed.take().is_some_and(|vn| !ctx.refresh_shadow_member(high, vn)) {
+                    ctx.bank_update_cover(high);
+                    refreshed = true;
+                }
                 let vn2cover = ctx.vn_cover_ref(vn2);
                 if single_contain_varnode_def(&vn2cover, ctx, vn1) == 1 {
                     let def1 = ctx.vn_def(vn1).unwrap();
                     ctx.op_set_input(def1, vn2, 0)?;
+                    changed = Some(vn2);
                     res = true;
                     break;
                 }
@@ -2269,6 +2275,7 @@ impl Merge {
                 if single_contain_varnode_def(&vn1cover, ctx, vn2) == 1 {
                     let def2 = ctx.vn_def(vn2).unwrap();
                     ctx.op_set_input(def2, vn1, 0)?;
+                    changed = Some(vn1);
                     singlelist[j] = None;
                     res = true;
                 }

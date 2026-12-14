@@ -486,6 +486,9 @@ impl MergeContext for Funcdata {
     fn vn_refresh_cover(&mut self, vn: VarnodeId) {
         self.update_varnode_cover(vn);
     }
+    fn refresh_shadow_member(&mut self, high: HighVariableId, vn: VarnodeId) -> bool {
+        self.high_num_instances(high) >= 16 && self.unchanged_shadow_cover(high, vn)
+    }
 
     // --- Bank-mediated piece introspection --------------------------------
     //     The `VariableGroup`/`VariablePiece` overlap model lives in the
