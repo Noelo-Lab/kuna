@@ -122,6 +122,65 @@ impl BlockVarnode {
     }
 }
 
+/// Bounds on definition points in the last block probed by a tied range.
+/// Location order need not agree with definition order. Prefix maxima and
+/// suffix minima let us discard the two ends without permuting any rows.
+#[derive(Default)]
+struct DefinitionWindow {
+    first: Option<usize>,
+    bounds: Vec<(uintm, uintm)>,
+}
+
+impl DefinitionWindow {
+    fn candidates(
+        &mut self,
+        rows: &[BlockVarnode],
+        first: usize,
+        cover: &crate::cover::CoverBlock,
+        mut point: impl FnMut(VarnodeId) -> Option<(int4, crate::cover::CoverPoint)>,
+    ) -> std::ops::Range<usize> {
+        let all = first..rows.len();
+        let block = rows[first].index;
+        if rows.get(first + 15).is_none_or(|row| row.index != block) {
+            return all;
+        }
+        let (Some(start), Some(stop)) = (cover.get_start(), cover.get_stop()) else {
+            return all;
+        };
+        let (lo, hi) = (start.get_uindex(), stop.get_uindex());
+        if lo > hi {
+            return all;
+        }
+        if self.first != Some(first) {
+            self.first = Some(first);
+            self.bounds.clear();
+            return all; // Build only if another read probes this block.
+        }
+        if self.bounds.is_empty() {
+            let mut max = 0;
+            for row in rows[first..].iter().take_while(|row| row.index == block) {
+                let (b, p) = point(row.vn).unwrap_or((0, crate::cover::CoverPoint::Input));
+                // Keep an unresolved or cross-block definition in the scan.
+                let (lower, upper) = if b == block {
+                    (p.get_uindex(), p.get_uindex())
+                } else {
+                    (0, uintm::MAX)
+                };
+                max = max.max(upper);
+                self.bounds.push((max, lower));
+            }
+            let mut min = uintm::MAX;
+            for (_, lower) in self.bounds.iter_mut().rev() {
+                min = min.min(*lower);
+                *lower = min;
+            }
+        }
+        let begin = self.bounds.partition_point(|&(max, _)| max < lo);
+        let end = self.bounds.partition_point(|&(_, min)| min <= hi);
+        first + begin..first + end
+    }
+}
+
 // =============================================================================
 // MergeContext — the Funcdata/Varnode/Symbol surface the Merge passes drive
 // =============================================================================
@@ -194,6 +253,10 @@ pub trait MergeContext: HighContext {
     fn sync_cover_dirty(&mut self) {}
     /// Rebuild `vn`'s Cover if it is stale (C++ `Varnode::getCover`).
     fn vn_refresh_cover(&mut self, _vn: VarnodeId) {}
+    /// Can the preceding shadow COPY reuse the already refreshed high?
+    fn refresh_shadow_member(&mut self, _high: HighVariableId, _vn: VarnodeId) -> bool {
+        false
+    }
 
     // --- Bank-mediated HighVariable / piece introspection (boundary: variable.rs
     //     does not expose `high->piece`/group offsets/size publicly) ----------
@@ -227,6 +290,10 @@ pub trait MergeContext: HighContext {
     ) -> KunaResult<()>;
     /// `high->updateCover()`.
     fn bank_update_cover(&mut self, high: HighVariableId);
+    /// Has every member had its individual cover refreshed?
+    fn member_covers_current(&self, _high: HighVariableId) -> bool {
+        false
+    }
     /// `vn2->getHigh()->groupWith(off, vn1->getHigh())`.
     fn bank_group_with(&mut self, high2: HighVariableId, off: int4, high1: HighVariableId) -> KunaResult<()>;
     /// `high->setMark()`.
@@ -688,6 +755,17 @@ impl Merge {
         high_out: HighVariableId,
         high_in: HighVariableId,
     ) -> bool {
+        Self::test_adjacent_after(ctx, high_out, high_in, None)
+    }
+
+    // The merge interleaves the member lists without changing their internal order.
+    // Its first input passed this test on one side of the last successful join.
+    fn test_adjacent_after(
+        ctx: &mut dyn MergeContext,
+        high_out: HighVariableId,
+        high_in: HighVariableId,
+        checked: Option<HighVariableId>,
+    ) -> bool {
         if !Self::merge_test_required(ctx, high_out, high_in) {
             return false;
         }
@@ -709,14 +787,14 @@ impl Merge {
 
         // Isolate the use of illegal inputs: no speculative merges with them
         // unless the illegal input is only used indirectly.
-        if ctx.high_is_input(high_out) {
+        if checked != Some(high_out) && ctx.high_is_input(high_out) {
             if let Some(vn) = ctx.bank_input_varnode(high_out) {
                 if ctx.vn_is_illegal_input(vn) && !ctx.vn_is_indirect_only(vn) {
                     return false;
                 }
             }
         }
-        if ctx.high_is_input(high_in) {
+        if checked != Some(high_in) && ctx.high_is_input(high_in) {
             if let Some(vn) = ctx.bank_input_varnode(high_in) {
                 if ctx.vn_is_illegal_input(vn) && !ctx.vn_is_indirect_only(vn) {
                     return false;
@@ -1305,6 +1383,20 @@ impl Merge {
         high2: HighVariableId,
         isspeculative: bool,
     ) -> KunaResult<bool> {
+        self.merge_in_run(ctx, high1, high2, isspeculative, &mut None)
+    }
+
+    /// Two loops make consecutive joins without editing definitions or uses.
+    /// The previous result already had every member cover refreshed. Check
+    /// just the incoming members when extending it on either side.
+    fn merge_in_run(
+        &mut self,
+        ctx: &mut dyn MergeContext,
+        high1: HighVariableId,
+        high2: HighVariableId,
+        isspeculative: bool,
+        previous: &mut Option<HighVariableId>,
+    ) -> KunaResult<bool> {
         if high1 == high2 {
             return Ok(true); // Already merged
         }
@@ -1314,8 +1406,27 @@ impl Merge {
         {
             return Ok(false);
         }
+        let current = previous.is_some_and(|known| {
+            let other = if known == high1 {
+                high2
+            } else if known == high2 {
+                high1
+            } else {
+                return false;
+            };
+            ctx.high_num_instances(known) >= 16
+                && ctx.high_piece(known).is_none()
+                && ctx.high_piece(other).is_none()
+                && ctx.member_covers_current(other)
+        });
         ctx.bank_merge_highs(high1, high2, isspeculative, &mut self.test_cache)?;
-        ctx.bank_update_cover(high1);
+        if current {
+            ctx.sync_cover_dirty();
+        }
+        if !current || ctx.high_is_cover_dirty(high1) {
+            ctx.bank_update_cover(high1);
+        }
+        *previous = Some(high1);
         Ok(true)
     }
 
@@ -1635,7 +1746,16 @@ impl Merge {
     /// Speculatively merge input/output Varnodes of the same op when they share a
     /// data-type (C++ `Merge::mergeAdjacent`, `merge.cc:983-1013`).
     pub fn merge_adjacent(&mut self, ctx: &mut dyn MergeContext) -> KunaResult<()> {
+        // This pass merges highs but never edits member types or locks.
+        self.test_cache.adjacent_members = Some(Default::default());
+        let result = self.merge_adjacent_pairs(ctx);
+        self.test_cache.adjacent_members = None;
+        result
+    }
+
+    fn merge_adjacent_pairs(&mut self, ctx: &mut dyn MergeContext) -> KunaResult<()> {
         let ops: Vec<OpId> = ctx.ops_alive();
+        let mut previous = None;
         for op in ops {
             if ctx.op_is_call(op) {
                 continue;
@@ -1651,8 +1771,14 @@ impl Merge {
             let ni = ctx.op_num_input(op);
             for i in 0..ni {
                 let vn2 = ctx.op_in(op, i);
+                let high_in = vn2.and_then(|vn| ctx.vn_high(vn));
+                // Each successful merge retains high_out. A later input may
+                // already belong to it, even within this same operation.
+                if high_in == Some(high_out) {
+                    continue;
+                }
                 if !std::rc::Rc::ptr_eq(&ct, &ctx.op_input_type_local(op, i))
-                    && vn2.and_then(|vn2| ctx.vn_high(vn2)).and_then(|h| ctx.kuna_same_prior_variable(high_out, h)) != Some(true)
+                    && high_in.and_then(|h| ctx.kuna_same_prior_variable(high_out, h)) != Some(true)
                 {
                     continue; // Only merge if types should be the same
                 }
@@ -1672,8 +1798,8 @@ impl Merge {
                 {
                     continue;
                 }
-                let high_in = ctx.vn_high(vn2).expect("merge_adjacent: vn2 no high");
-                if !Self::merge_test_adjacent(ctx, high_out, high_in)
+                let high_in = high_in.expect("merge_adjacent: vn2 no high");
+                if !Self::test_adjacent_after(ctx, high_out, high_in, previous)
                     || crate::kuna_fputruncviews::keeps_highs_apart(ctx, high_out, high_in)
                     || crate::p6_variables::kuna_globalvalue::keeps_apart(ctx, high_out, high_in)
                     || crate::p6_variables::kuna_slotloadorder::keeps_apart(ctx, high_out, high_in)
@@ -1681,7 +1807,7 @@ impl Merge {
                     continue;
                 }
                 if !MergeIntersect::intersection(ctx, &mut self.test_cache, high_in, high_out) {
-                    self.merge(ctx, high_out, high_in, true)?;
+                    self.merge_in_run(ctx, high_out, high_in, true, &mut previous)?;
                 }
             }
         }
@@ -2034,13 +2160,14 @@ impl Merge {
         let first = *iter.next().unwrap();
         Self::merge_test_must(ctx, first)?;
         let high = ctx.vn_high(first).expect("mergeRangeMust: first no high");
+        let mut previous = None;
         for &vn in iter {
             let vh = ctx.vn_high(vn).expect("mergeRangeMust: vn no high");
             if vh == high {
                 continue;
             }
             Self::merge_test_must(ctx, vn)?;
-            if !self.merge(ctx, high, vh, false)? {
+            if !self.merge_in_run(ctx, high, vh, false, &mut previous)? {
                 return Err(KunaError::lowlevel("Forced merge caused intersection"));
             }
         }
@@ -2068,9 +2195,10 @@ impl Merge {
                 std::cmp::Ordering::Equal
             }
         });
+        let mut window = DefinitionWindow::default();
         for &vn in &isectlist {
             self.budget()?;
-            self.eliminate_intersect(ctx, vn, &blocksort)?;
+            self.eliminate_intersect(ctx, vn, &blocksort, &mut window)?;
         }
         Ok(())
     }
@@ -2082,25 +2210,26 @@ impl Merge {
         ctx: &mut dyn MergeContext,
         vn: VarnodeId,
         blocksort: &[BlockVarnode],
+        window: &mut DefinitionWindow,
     ) -> KunaResult<()> {
         let mut markedop: Vec<OpId> = Vec::new();
         let descend = ctx.vn_descend(vn);
         for op in descend {
             let mut insertop = false;
             let single = ctx.single_read_cover(vn, op);
-            // iterate single.begin()..end() — the CoverBlocks (block numbers).
-            let blocks: Vec<int4> = single.iter().map(|(blk, _)| blk).collect();
-            'blocks: for blocknum in blocks {
-                let mut slot = BlockVarnode::find_front(blocknum, blocksort);
-                if slot == -1 {
+            'blocks: for (blocknum, cover) in single.iter() {
+                let first = BlockVarnode::find_front(blocknum, blocksort);
+                if first == -1 {
                     continue;
                 }
-                while (slot as usize) < blocksort.len() {
-                    if blocksort[slot as usize].get_index() != blocknum {
+                let candidates = window.candidates(blocksort, first as usize, cover, |id| {
+                    ctx.varnode_def_point(id).0
+                });
+                for slot in candidates {
+                    if blocksort[slot].get_index() != blocknum {
                         break;
                     }
-                    let vn2 = blocksort[slot as usize].get_varnode();
-                    slot += 1;
+                    let vn2 = blocksort[slot].get_varnode();
                     if vn2 == vn {
                         continue;
                     }
@@ -2179,6 +2308,10 @@ impl Merge {
                 markedop.push(op);
             }
         }
+        if !markedop.is_empty() {
+            // Inserting a COPY may renumber operations in the block.
+            window.first = None;
+        }
         self.snip_reads(ctx, vn, &markedop)
     }
 
@@ -2235,6 +2368,8 @@ impl Merge {
             return Ok(false);
         }
         let mut res = false;
+        let mut refreshed = false;
+        let mut changed = None;
         for i in 0..singlelist.len() - 1 {
             let vn1 = match singlelist[i] {
                 None => continue,
@@ -2251,17 +2386,17 @@ impl Merge {
                 if !ctx.vn_copy_shadow(vn1, vn2) {
                     continue;
                 }
-                // C++ reads `vn->getCover()`, which lazily re-runs
-                // `Varnode::updateCover` on a cover the previous iteration's
-                // `opSetInput` dirtied.  `vn_cover_ref` is a plain read, so the
-                // rebuild is driven here; every Varnode in `singlelist` is an
-                // instance of `high`, and `bank_update_cover` rebuilds each
-                // member's cover before re-deriving the high's.
-                ctx.bank_update_cover(high);
+                // Each redirected COPY drops out of the list. Its old input
+                // was outside this high, so only the new input gained a read.
+                if !refreshed || changed.take().is_some_and(|vn| !ctx.refresh_shadow_member(high, vn)) {
+                    ctx.bank_update_cover(high);
+                    refreshed = true;
+                }
                 let vn2cover = ctx.vn_cover_ref(vn2);
                 if single_contain_varnode_def(&vn2cover, ctx, vn1) == 1 {
                     let def1 = ctx.vn_def(vn1).unwrap();
                     ctx.op_set_input(def1, vn2, 0)?;
+                    changed = Some(vn2);
                     res = true;
                     break;
                 }
@@ -2269,6 +2404,7 @@ impl Merge {
                 if single_contain_varnode_def(&vn1cover, ctx, vn2) == 1 {
                     let def2 = ctx.vn_def(vn2).unwrap();
                     ctx.op_set_input(def2, vn1, 0)?;
+                    changed = Some(vn1);
                     singlelist[j] = None;
                     res = true;
                 }
@@ -2758,6 +2894,12 @@ mod tests {
         copy_shadow: bool,
         merged: Vec<(HighVariableId, HighVariableId, bool)>,
         persist_reads: u64,
+        live_copy: Option<(OpId, VarnodeId)>,
+        input_type_reads: std::cell::Cell<usize>,
+        input_probes: std::cell::Cell<usize>,
+        illegal_input: Option<VarnodeId>,
+        cover_updates: usize,
+        dirty_member: Option<HighVariableId>,
     }
 
     impl Mock {
@@ -2781,6 +2923,12 @@ mod tests {
                 copy_shadow: false,
                 merged: Vec::new(),
                 persist_reads: 0,
+                live_copy: None,
+                input_type_reads: std::cell::Cell::new(0),
+                input_probes: std::cell::Cell::new(0),
+                illegal_input: None,
+                cover_updates: 0,
+                dirty_member: None,
             }
         }
         fn hs(&self, h: HighVariableId) -> &HighState {
@@ -2935,7 +3083,11 @@ mod tests {
             Ok(())
         }
         fn bank_update_cover(&mut self, h: HighVariableId) {
+            self.cover_updates += 1;
             self.hs_mut(h).cover_dirty = false;
+        }
+        fn member_covers_current(&self, h: HighVariableId) -> bool {
+            self.dirty_member != Some(h)
         }
         fn bank_group_with(&mut self, _h2: HighVariableId, _off: int4, _h1: HighVariableId) -> KunaResult<()> {
             Ok(())
@@ -2975,8 +3127,9 @@ mod tests {
         fn bank_tied_varnode(&self, _h: HighVariableId) -> Option<VarnodeId> {
             None
         }
-        fn bank_input_varnode(&self, _h: HighVariableId) -> Option<VarnodeId> {
-            None
+        fn bank_input_varnode(&self, h: HighVariableId) -> Option<VarnodeId> {
+            self.input_probes.set(self.input_probes.get() + 1);
+            self.hs(h).instances.first().copied()
         }
         fn vn_high(&self, vn: VarnodeId) -> Option<HighVariableId> {
             self.vn_high.get(&vkey(vn)).copied()
@@ -3008,8 +3161,8 @@ mod tests {
         fn vn_is_annotation(&self, _vn: VarnodeId) -> bool {
             false
         }
-        fn vn_is_illegal_input(&self, _vn: VarnodeId) -> bool {
-            false
+        fn vn_is_illegal_input(&self, vn: VarnodeId) -> bool {
+            self.illegal_input == Some(vn)
         }
         fn vn_is_indirect_only(&self, _vn: VarnodeId) -> bool {
             false
@@ -3072,8 +3225,8 @@ mod tests {
         fn op_code(&self, op: OpId) -> OpCode {
             self.op_code.get(&okey(op)).copied().unwrap_or(OpCode::CPUI_COPY)
         }
-        fn op_out(&self, _op: OpId) -> Option<VarnodeId> {
-            None
+        fn op_out(&self, op: OpId) -> Option<VarnodeId> {
+            self.live_copy.filter(|(id, _)| *id == op).map(|(_, vn)| vn)
         }
         fn op_in(&self, op: OpId, slot: int4) -> Option<VarnodeId> {
             match slot {
@@ -3082,8 +3235,8 @@ mod tests {
                 _ => None,
             }
         }
-        fn op_num_input(&self, _op: OpId) -> int4 {
-            0
+        fn op_num_input(&self, op: OpId) -> int4 {
+            int4::from(self.op_out(op).is_some())
         }
         fn op_parent(&self, _op: OpId) -> crate::context::BlockId {
             crate::context::BlockId::from(KeyData::from_ffi(1))
@@ -3122,6 +3275,7 @@ mod tests {
             dt(1, type_metatype::TYPE_UNKNOWN)
         }
         fn op_input_type_local(&self, _op: OpId, _slot: int4) -> Rc<Datatype> {
+            self.input_type_reads.set(self.input_type_reads.get() + 1);
             dt(1, type_metatype::TYPE_UNKNOWN)
         }
         fn op_cover_point(&self, _op: OpId) -> (int4, CoverPoint) {
@@ -3157,7 +3311,7 @@ mod tests {
             0
         }
         fn ops_alive(&self) -> Vec<OpId> {
-            Vec::new()
+            self.live_copy.iter().map(|&(op, _)| op).collect()
         }
         fn single_read_cover(&self, _vn: VarnodeId, _op: OpId) -> Cover {
             Cover::new()
@@ -3211,6 +3365,36 @@ mod tests {
     }
 
     // --- BlockVarnode::findFront (merge.cc:43-61) --------------------------
+
+    #[test]
+    fn definition_windows_preserve_unordered_hits_and_refresh_after_edits() {
+        let rows: Vec<_> = (0..48).map(|i| BlockVarnode {
+            index: if i < 4 { 0 } else if i < 44 { 1 } else { 2 },
+            vn: vid(i + 1),
+        }).collect();
+        let point = |uindex| CoverPoint::Op { uindex, multiequal: false };
+        let mut window = DefinitionWindow::default();
+        for step in [1, 7, 23, 0] {
+            window.first = None;
+            let def = |id: VarnodeId| {
+                let n = id.data().as_ffi() as uintm;
+                Some((1, point(n.wrapping_mul(step) % 29)))
+            };
+            for lo in 0..30 {
+                for hi in 0..30 {
+                    let mut block = CoverBlock::new();
+                    block.set_begin(Some(point(lo)));
+                    block.set_end(Some(point(hi)));
+                    let hits = |range: std::ops::Range<usize>| {
+                        range.filter(|&i| rows[i].index == 1
+                            && block.contain(Some(def(rows[i].vn).unwrap().1)))
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(hits(window.candidates(&rows, 4, &block, def)), hits(4..44));
+                }
+            }
+        }
+    }
 
     #[test]
     fn block_varnode_find_front_binary_search() {
@@ -3360,6 +3544,51 @@ mod tests {
         m.vn_addr.insert(vkey(vid(2)), Address::new_invalid());
         assert!(compare_high_by_block(&m, hid(1), hid(2)));
         assert!(!compare_high_by_block(&m, hid(2), hid(1)));
+    }
+
+    #[test]
+    fn adjacent_input_checks_reuse_only_the_last_successful_result() {
+        let mut m = Mock::new();
+        let ty = dt(4, type_metatype::TYPE_INT);
+        for n in 1..=3 {
+            let mut high = HighState::default();
+            high.input = true;
+            high.type_ = Some(Rc::clone(&ty));
+            high.instances.push(vid(n as u64));
+            add_high(&mut m, n, high);
+        }
+        assert!(Merge::merge_test_adjacent(&mut m, hid(1), hid(2)));
+        assert_eq!(m.input_probes.get(), 2);
+        let mut cache = HighIntersectTest::new(PcodeOpSet::new(Box::new(Vec::new), Box::new(|_, _| true)));
+        m.bank_merge_highs(hid(1), hid(2), true, &mut cache).unwrap();
+
+        m.illegal_input = Some(vid(3));
+        for (a, b) in [(hid(1), hid(3)), (hid(3), hid(1))] {
+            assert!(!Merge::test_adjacent_after(&mut m, a, b, Some(hid(1))));
+        }
+        assert_eq!(m.input_probes.get(), 4);
+        m.illegal_input = None;
+        assert!(Merge::merge_test_adjacent(&mut m, hid(1), hid(3)));
+        assert_eq!(m.input_probes.get(), 6);
+    }
+
+    #[test]
+    fn merge_adjacent_skips_only_inputs_already_in_the_output_high() {
+        let mut m = Mock::new();
+        m.live_copy = Some((oid(1), vid(1)));
+        m.op_in0.insert(okey(oid(1)), vid(2));
+        m.vn_high.insert(vkey(vid(1)), hid(1));
+        m.vn_high.insert(vkey(vid(2)), hid(1));
+        let mut merge = Merge::new(HighIntersectTest::new(PcodeOpSet::new(
+            Box::new(Vec::new),
+            Box::new(|_, _| true),
+        )));
+        merge.merge_adjacent(&mut m).unwrap();
+        assert_eq!(m.input_type_reads.get(), 0);
+
+        m.vn_high.insert(vkey(vid(2)), hid(2));
+        merge.merge_adjacent(&mut m).unwrap();
+        assert_eq!(m.input_type_reads.get(), 1);
     }
 
     // --- mergeTestRequired short-circuits (merge.cc:102-166) ---------------
@@ -3644,6 +3873,39 @@ mod tests {
     }
 
     // --- mergeLinear speculative ordering + backout (merge.cc:272-292) -----
+
+    #[test]
+    fn consecutive_joins_reuse_clean_covers_on_either_side() {
+        let mut m = Mock::new();
+        for n in 1..=22u32 {
+            let mut s = HighState::default();
+            s.has_cover = true;
+            s.cover = cover_block(n as int4, 0, 5);
+            s.instances = vec![vid(n as u64)];
+            add_high(&mut m, n, s);
+        }
+        let mut merge = Merge::new(HighIntersectTest::new(PcodeOpSet::new(
+            Box::new(Vec::new),
+            Box::new(|_, _| true),
+        )));
+        let mut previous = None;
+        for n in 2..=17 {
+            assert!(merge.merge_in_run(&mut m, hid(1), hid(n), false, &mut previous).unwrap());
+        }
+        assert_eq!(m.cover_updates, 15);
+        assert!(merge.merge_in_run(&mut m, hid(18), hid(1), true, &mut previous).unwrap());
+        assert_eq!(m.cover_updates, 15);
+        m.dirty_member = Some(hid(19));
+        assert!(merge.merge_in_run(&mut m, hid(18), hid(19), true, &mut previous).unwrap());
+        assert_eq!(m.cover_updates, 16);
+        m.pieces.insert(5, (hid(20), Vec::new()));
+        assert!(merge.merge_in_run(&mut m, hid(18), hid(20), true, &mut previous).unwrap());
+        assert_eq!(m.cover_updates, 17);
+        assert!(merge.merge(&mut m, hid(18), hid(21), true).unwrap());
+        assert!(merge.merge(&mut m, hid(18), hid(22), true).unwrap());
+        assert_eq!(m.cover_updates, 19);
+        assert_eq!(m.high_num_instances(hid(18)), 22);
+    }
 
     #[test]
     fn merge_linear_merges_compatible_disjoint_highs() {

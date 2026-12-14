@@ -1,0 +1,81 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna #1918, P4 calls: a call through an import's GOT slot is a call to
+    that import, as a call to its PLT stub is.  A -fno-plt build calls an
+    import through its GOT slot (`call *f@GOTPCREL(%rip)` on x86-64, `call
+    *f@GOT(%ecx)` on i386, `adrp x4,:got:f; ldr x4,[x4,:got_lo12:f]; blr x4`
+    on AArch64).  Such a call resolves to the import's FunctionSymbol at the
+    slot, which the set of ELF import entries did not hold, and its
+    declaration reached it only in part.
+    - x86-64: `later` tests the two values it passes to the undeclared
+      elapsed; with importtestedarg on it keeps them, as through the PLT.
+      `scaled_fmod` and `minutes` take the whole fmod and difftime
+      declarations, result included, so the double needs no cast.
+    - i386: `scaled_fmod` passes fmod's two stacked doubles, not four words,
+      and `minutes` takes difftime's double result.
+    - AArch64: `twice` passes 64 twice to the undeclared ext4 (copiedconst),
+      `ext4(a0,0x40,0,0x40)`, and the declared calls keep their prototypes.
+    Stage: P4 calls (trial scoring, default prototypes, de-indirection).
+    The x86-64 image runs with the default, then importtestedarg on; the
+    i386 and AArch64 images with the default.
+    Images: decompiler/crates/kuna-analysis/tests/fixtures/gotimports_x64.so,
+    gotimports_i386.so and gotimports_a64.so (gotimports_*.s, gotimports.c).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/gotimports_x64.so</com>
+  <com>read symbols</com>
+  <com>load function later</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function scaled_fmod</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function minutes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option importtestedarg on</com>
+  <com>load function later</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option importtestedarg off</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/gotimports_i386.so</com>
+  <com>read symbols</com>
+  <com>load function later</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function scaled_fmod</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function minutes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/gotimports_a64.so</com>
+  <com>read symbols</com>
+  <com>load function twice</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function scaled_fmod</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function minutes</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="gotimportcalls #1: x86-64 default, elapsed's tested arguments drop" min="1" max="1">v1 = \(float8\)elapsed\(\);</stringmatch>
+<stringmatch name="gotimportcalls #2: x86-64 importtestedarg on, the GOT call keeps them" min="1" max="1">v1 = \(float8\)elapsed\(a0->field_0x0,\*a1\);</stringmatch>
+<stringmatch name="gotimportcalls #3: x86-64 and AArch64, fmod returns its declared double" min="2" max="2">v1 = fmod\(a0,a1\);</stringmatch>
+<stringmatch name="gotimportcalls #4: x86-64, and difftime" min="1" max="1">return difftime\(a0,a1\) / dat_2000;</stringmatch>
+<stringmatch name="gotimportcalls #5: i386, elapsed passes its two stacked words" min="1" max="1">v2 = \(float10\)elapsed\(\*a0,\*a1\);</stringmatch>
+<stringmatch name="gotimportcalls #6: i386, fmod takes two doubles, not four words" min="1" max="1">v1 = \(float10\)fmod\(\(\(union \{ unsigned long long from; double to; \}\)\{ \.from = CONCAT44\(a1,a0\) \}\)\.to,\(\(union \{ unsigned long long from; double to; \}\)\{ \.from = CONCAT44\(a3,a2\) \}\)\.to\);</stringmatch>
+<stringmatch name="gotimportcalls #7: i386, difftime's result is divided, not left in a variable" min="1" max="1">return \(float10\)difftime\(a0,a1\) / \(float10\)dat_2000;</stringmatch>
+<stringmatch name="gotimportcalls #8: AArch64, ext4 keeps the 64 it is passed twice" min="1" max="1">ext4\(a0,0x40,0,0x40\);</stringmatch>
+<stringmatch name="gotimportcalls #9: AArch64, difftime keeps its declaration" min="1" max="1">return difftime\(a0,a1\) / 60\.0;</stringmatch>
+<stringmatch name="gotimportcalls #10: no GOT call passes the halves of a double or drops ext4's last argument" min="0" max="0">fmod\(a0,a1,a2,a3\)|ext4\(a0,0x40,0\);</stringmatch>
+</decompilertest>

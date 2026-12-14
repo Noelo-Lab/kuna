@@ -46,6 +46,7 @@ use kuna_num::opcodes::OpCode;
 
 use crate::context::{BlockId, OpId, VarnodeId};
 use crate::funcdata::Funcdata;
+use crate::p8_structure::kuna_volatileshape as vs;
 
 /// Edge-label bits that carry a statement tag (1-based index into
 /// [`Record::tags`]); the ported edge flags use the low bits.
@@ -177,7 +178,7 @@ fn guard_check(fd: &Funcdata, p: BlockId, j: BlockId) -> bool {
     other != j
         && o.size_out() == 0
         && o.size_in() == 1
-        && fd.bb_ops(other).iter().any(|&op| fd.obank().get(op).is_some_and(|op| op.is_call()))
+        && fd.bb_ops(other).iter().any(|&op| fd.obank().get(op).is_some_and(|op| vs::is_call(fd, op)))
 }
 
 fn tail_code(fd: &Funcdata, b: BlockId) -> Option<OpCode> {
@@ -196,7 +197,7 @@ fn statement_only(fd: &Funcdata, x: BlockId) -> bool {
         && ops.iter().all(|&o| {
             fd.obank().get(o).is_some_and(|op| {
                 !matches!(
-                    op.code(),
+                    vs::shape_code(fd, op),
                     OpCode::CPUI_STORE
                         | OpCode::CPUI_CALL
                         | OpCode::CPUI_CALLIND

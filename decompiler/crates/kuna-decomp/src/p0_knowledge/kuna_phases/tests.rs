@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_274() {
-    assert_eq!(kuna_num_settables(), 274);
-    assert_eq!(SETTABLE_TABLE.len(), 274);
+fn settable_count_is_277() {
+    assert_eq!(kuna_num_settables(), 277);
+    assert_eq!(SETTABLE_TABLE.len(), 277);
 }
 
 #[test]
-fn tier_counts_are_54_core_153_transform_67_analysis() {
+fn tier_counts_are_54_core_156_transform_67_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_54_core_153_transform_67_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (54, 153, 67));
+    assert_eq!((core, transform, analysis), (54, 156, 67));
 }
 
 #[test]
@@ -639,13 +639,16 @@ fn option_values_live_value_present_for_78() {
                             // over a printer enum; its live value is
                             // `PrintCOptions::loop_exit_cond`.
                             | "loopexitcond"
+                            // (kuna) `voidtailreturn` takes `on|off|break` over
+                            // two flags; its live value is read console-side.
+                            | "voidtailreturn"
                             // (kuna) `constselectjump` takes a MODE
                             // (`off|reentry|on`) over an enum field, for the
                             // same reason.  Its live value is
                             // `Architecture::const_select_jump`.
                             | "constselectjump"
                             // (kuna) `looptest` takes a MODE
-                            // (`binary|proven|assume`) over an enum field; its
+                            // (`binary|carried|proven|assume`) over an enum field; its
                             // live value is `Architecture::loop_test`.
                             | "looptest"
                             // (kuna) `forstep` takes a MODE (`off|mid|on`)
@@ -965,7 +968,10 @@ fn option_values_live_value_present_for_78() {
     // +1 for `heaprodatastring` (live_field = heap_rodata_string).
     // +1 for `testsink` (live_field = test_sink).
     // +1 for `stdiomacro` (live_field = stdio_macro).
-    assert_eq!(with_live, 102);
+    // +1 for `testjoin` (live_field = test_join).
+    // +1 for `headsink` (live_field = head_sink).
+    // +1 for `volatileshape` (live_field = volatile_shape).
+    assert_eq!(with_live, 104);
 }
 
 #[test]
@@ -1243,8 +1249,10 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `armtail`; its P8 row sits after `tailform`.
     // +1 for `exitjoin`; its P8 row sits after `rettriangle`.
     // +1 for `errtail`; its P8 row sits after `guardfold`.
+    // +1 for `headsink`; its P8 row sits after `testsink`.
+    // +1 for `volatileshape`; its P8 row sits after `testsink`.
     // +1 for `forstep`; its P8 row sits before `testsink`.
-    assert_eq!(json.matches("},\n").count(), 273);
+    assert_eq!(json.matches("},\n").count(), 276);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

@@ -2991,6 +2991,15 @@ pub struct MapState {
     unproven_indexes: Vec<intb>,
     /// (kuna `arraysize`) Where the accesses through each escaped address land.
     reaches: Vec<crate::p6_variables::kuna_arraysize::Reach>,
+    /// (kuna `libctypes`) The type factory, when a shared slot gives up the
+    /// laid-out libc record it holds. See `kuna_libcslot`.
+    pub(crate) libc_records: Option<Rc<crate::dtype::TypeFactoryImpl>>,
+    /// (kuna `libctypes`) What the calls and the function's own ops say about
+    /// the frame. See `kuna_libcslot::Evidence`.
+    libc_seen: crate::p6_variables::kuna_libcslot::Evidence,
+    /// (kuna `libctypes`) The slots given back a record, by this pass and the
+    /// ones before it: (signed offset, record name).
+    pub(crate) libc_released: Vec<(intb, String)>,
 }
 
 impl MapState {
@@ -3021,6 +3030,9 @@ impl MapState {
             stated_sizes: std::collections::BTreeMap::new(),
             unproven_indexes: Vec::new(),
             reaches: Vec::new(),
+            libc_records: None,
+            libc_seen: Default::default(),
+            libc_released: Vec::new(),
         }
     }
 
@@ -3174,6 +3186,17 @@ impl MapState {
 
         // stable_sort(maplist, compareRanges)
         self.maplist.sort_by(RangeHint::compare_ranges);
+        // (kuna `libctypes`) A shared slot gives up its laid-out libc record
+        // before the hints at one offset settle on one type.
+        if let Some(types) = self.libc_records.clone() {
+            crate::p6_variables::kuna_libcslot::release_shared(
+                &mut self.maplist,
+                &self.libc_seen,
+                &mut self.libc_released,
+                &self.default_type,
+                types.as_ref(),
+            );
+        }
         self.reconcile_datatypes()?;
         self.iter = 0;
         Ok(true)
@@ -3307,6 +3330,103 @@ impl MapState {
         self.stated_sizes = sizes;
         self.unproven_indexes = unproven_indexes;
         self.reaches = reaches;
+    }
+
+    /// (kuna `libctypes`) Record what the call at `at` takes the frame
+    /// address `st` as.
+    pub(crate) fn add_libc_claim(&mut self, st: uintb, claim: crate::p6_variables::kuna_libcslot::Claim, at: (u32, u32)) {
+        use crate::p6_variables::kuna_libcslot::Claim;
+        let sst = self.signed_frame_offset(st);
+        let seen = &mut self.libc_seen;
+        match claim {
+            Claim::As(pointee, gained, reads) => {
+                if reads {
+                    seen.reads_record.push((sst, at));
+                }
+                seen.claims.push((sst, pointee, gained, at));
+            }
+            Claim::Untyped => seen.handoffs.push((sst, at, false)),
+            Claim::Bytes => seen.handoffs.push((sst, at, true)),
+            Claim::Reads => {
+                seen.handoffs.push((sst, at, true));
+                seen.reads_only.push((sst, at));
+            }
+            Claim::Pair => seen.pairs.push(sst),
+        }
+    }
+
+    /// (kuna `libctypes`) Record that the function's own op at `at` writes
+    /// the `size` frame bytes at `st`.
+    pub(crate) fn add_libc_write(&mut self, st: uintb, size: int4, at: (u32, u32)) {
+        let sst = self.signed_frame_offset(st);
+        self.libc_seen.writes.push((sst, sst.saturating_add(size.max(1) as intb), at));
+    }
+
+    /// (kuna `libctypes`) Record that the frame address `st` escapes through
+    /// the op at `at` other than as a call's argument.
+    pub(crate) fn add_libc_escape(&mut self, st: uintb, at: (u32, u32)) {
+        let sst = self.signed_frame_offset(st);
+        self.libc_seen.escapes.push((sst, at));
+    }
+
+    /// (kuna `libctypes`) Record that the op at `at` loads or stores `size`
+    /// bytes through the frame address `st` itself.
+    pub(crate) fn add_libc_through(&mut self, st: uintb, size: int4, at: (u32, u32), store: bool) {
+        let sst = self.signed_frame_offset(st);
+        self.libc_seen.through.push((sst, sst.saturating_add(size.max(1) as intb), at, store));
+    }
+
+    /// (kuna `libctypes`) Whether a call takes a frame address, so the basic
+    /// blocks' predecessors and the frame's values are wanted
+    /// ([`Self::set_libc_pred`], [`Self::set_libc_flow`]).
+    pub(crate) fn libc_wants_flow(&self) -> bool {
+        !self.libc_seen.claims.is_empty()
+    }
+
+    /// (kuna `libctypes`) Each basic block's predecessors, by index.
+    pub(crate) fn set_libc_pred(&mut self, pred: Vec<Vec<u32>>) {
+        self.libc_seen.pred = pred;
+    }
+
+    /// (kuna `libctypes`) The frame Varnodes, (offset, size, how its value
+    /// came to be), the function's own reads of them, (node, op), and the
+    /// (join, value, the join's block) where the value comes in over a loop's
+    /// back edge.
+    pub(crate) fn set_libc_flow(
+        &mut self,
+        nodes: Vec<(uintb, int4, crate::p6_variables::kuna_libcslot::Def)>,
+        reads: Vec<(u32, (u32, u32))>,
+        carried: Vec<(u32, u32, u32)>,
+    ) {
+        use crate::p6_variables::kuna_libcslot::{Def, Node};
+        let mut users: Vec<Vec<u32>> = vec![Vec::new(); nodes.len()];
+        let mut out = Vec::with_capacity(nodes.len());
+        for (i, (st, size, def)) in nodes.into_iter().enumerate() {
+            let from: Vec<u32> = match &def {
+                Def::Call(_, Some(b)) | Def::Store(Some(b)) => vec![*b],
+                Def::Join(values) | Def::Write(_, _, values) => values.clone(),
+                _ => Vec::new(),
+            };
+            for f in from {
+                if let Some(u) = users.get_mut(f as usize) {
+                    u.push(i as u32);
+                }
+            }
+            let lo = self.signed_frame_offset(st);
+            out.push(Node { lo, hi: lo.saturating_add(size.max(1) as intb), def });
+        }
+        self.libc_seen.nodes = out;
+        self.libc_seen.users = users;
+        self.libc_seen.reads = reads;
+        self.libc_seen.carried = carried;
+    }
+
+    fn signed_frame_offset(&self, st: uintb) -> intb {
+        let word_size = self.spaceid.get_word_size();
+        let addr_size = self.spaceid.get_addr_size();
+        let mut sst: intb = AddrSpace::byte_to_address(st, word_size) as intb;
+        sst = sign_extend(sst, (addr_size as int4) * 8 - 1);
+        AddrSpace::address_to_byte_int(sst, word_size)
     }
 
     /// (kuna `arraysize`) Where the accesses through each escaped address land.

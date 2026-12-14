@@ -47,8 +47,8 @@ pub struct TypeOp {
     /// Cached pcode-op properties for this op-code (C++ `TypeOp::opflags`,
     /// the `PcodeOp::*` flag bits `setOpcode` ORs in).
     pub flags: uint4,
-    /// Symbol denoting this operation (C++ `TypeOp::name`).  Every op holds its
-    /// own TypeOp, so the architecture's static names are borrowed, not copied.
+    /// Symbol denoting this operation (C++ `TypeOp::name`). Standard
+    /// descriptors borrow static names. Custom descriptors can own theirs.
     pub name: std::borrow::Cow<'static, str>,
 }
 
@@ -1353,6 +1353,9 @@ pub struct ArchContext {
     /// (kuna) The language is x86-64 under a Windows compiler spec, whose
     /// argument registers have home slots (`p4_calls/kuna_homespill.rs`).
     pub win64_home_slots: bool,
+    /// (kuna) Record how callers fill the argument registers of locked calls
+    /// (`p4_calls/kuna_lockedcallargs.rs`); set while a prototype is asserted.
+    pub kuna_locked_call_audit: bool,
     /// (kuna) `option linuxsyscall`: rewrite a 32-bit Linux `int 0x80` from an
     /// indirect call through the `swi` userop into a named call on the syscall
     /// the number in `EAX` selects.  Read by
@@ -1470,6 +1473,13 @@ pub struct ArchContext {
     pub latch_thread: bool,
     /// (kuna) run a loop latch's statements ahead of its exit test (`testsink`).
     pub test_sink: bool,
+    /// (kuna `volatileshape`) The shaping passes read a volatile read or write as a
+    /// load or store; see [`crate::p8_structure::kuna_volatileshape`].
+    pub volatile_shape: bool,
+    /// (kuna) run a latch statement the loop entry shares at the loop top (`headsink`).
+    pub head_sink: bool,
+    /// (kuna) join two copies of a conditional test (`testjoin`).
+    pub test_join: bool,
     /// (kuna) angr `ITERegionConverter`: rewrite a two-arm assignment *diamond*
     /// (`if (c) v = A; else v = B;`) to a `?:` ternary (`v = c ? A : B;`)
     /// (`iteregion`, opt-in default-off — a **runtime choice**: matches source only
@@ -2029,6 +2039,7 @@ impl ArchContext {
             vararg_save_aapcs64: false, // set from the language in `build_arch_handle`
             kuna_stdarg_clash: None,
             win64_home_slots: false,
+            kuna_locked_call_audit: false,
             linux_syscall: false,        // linuxsyscall (the mode resolves against the Linux-ELF fact in build_arch_handle)
             msvc_str_append: false,      // msvcstrappend (opt-in default-off)
             x64_syscall: crate::p2_lift::kuna_x64syscall::X64SyscallMode::Off, // x64syscall (Architecture::reset_defaults sets the shipped default: on)
@@ -2059,6 +2070,9 @@ impl ArchContext {
             latch_join: false,            // dedupitetail latch
             latch_thread: false,          // dedupitetail thread
             test_sink: false,             // testsink
+            volatile_shape: false,        // volatileshape
+            head_sink: false,             // headsink
+            test_join: false,             // testjoin
             iteregion: false,             // iteregion (opt-in default-off, runtime-choice)
             iteregion_record: false,      // iteregion auto
             null_else: false,             // nullelse

@@ -6,7 +6,7 @@ use kuna_base::address::Address;
 use kuna_num::opcodes::OpCode;
 
 use crate::architecture::Architecture;
-use crate::context::VarnodeId;
+use crate::context::{HighVariableId, VarnodeId};
 use crate::dtype::{type_metatype, Datatype, TypeFactory};
 use crate::funcdata::Funcdata;
 
@@ -22,9 +22,20 @@ pub struct References {
     objects: BTreeMap<(u64, String), Rc<Datatype>>,
     accesses: BTreeMap<(u64, String), Accesses>,
     sites: BTreeMap<u64, (u64, Option<Rc<Datatype>>)>,
+    storage: Option<BTreeMap<HighVariableId, Option<Address>>>,
 }
 
 impl References {
+    /// Membership is fixed during one immutable function print. Outside that
+    /// scope, callers may use the same printer with different functions.
+    pub(super) fn for_function() -> Self {
+        Self { storage: Some(BTreeMap::new()), ..Self::default() }
+    }
+
+    pub(super) fn finish_function(&mut self) {
+        self.storage = None;
+    }
+
     /// A whole-width read or write of a mapped scalar at `address`, `value`
     /// being the varnode read or written there, compiles against the type the
     /// printer gave that varnode, and a declaration at the symbol's own type
@@ -84,18 +95,26 @@ impl References {
 
     /// The program-data storage a varnode printed by a global's name is: its
     /// own, or that of the instance merged into its variable that is.
-    fn storage_of(fd: &Funcdata, arch: &Architecture, value: VarnodeId) -> Option<Address> {
+    pub(super) fn storage_of(&mut self, fd: &Funcdata, data: Option<i32>, value: VarnodeId) -> Option<Address> {
         let vn = fd.vbank().get(value)?;
-        let data = arch.manage().get_default_data_space().map(|s| s.get_index());
         let in_data = |v: &crate::varnode::Varnode| v.get_addr().get_space().map(|s| s.get_index()) == data;
         if in_data(vn) {
             return Some(vn.get_addr().clone());
         }
-        let high = vn.get_high().and_then(|h| fd.high_bank().get(h))?;
-        (0..high.num_instances())
-            .filter_map(|i| fd.vbank().get(high.get_instance(i)))
-            .find(|v| in_data(v))
-            .map(|v| v.get_addr().clone())
+        let id = vn.get_high()?;
+        let high = fd.high_bank().get(id)?;
+        let find = || {
+            (0..high.num_instances())
+                .filter_map(|i| fd.vbank().get(high.get_instance(i)))
+                .find(|v| in_data(v))
+                .map(|v| v.get_addr().clone())
+        };
+        // A short scan costs less than maintaining a map entry. Cache misses
+        // as well as hits for large variables, including register-only locals.
+        match &mut self.storage {
+            Some(cache) if high.num_instances() >= 8 => cache.entry(id).or_insert_with(find).clone(),
+            _ => find(),
+        }
     }
 
     /// A varnode printed by a global's name: one in program data is that
@@ -110,7 +129,8 @@ impl References {
         write: bool,
         name: &str,
     ) -> Option<(u64, Option<Rc<Datatype>>)> {
-        let address = Self::storage_of(fd, arch, value)?;
+        let data = arch.manage().get_default_data_space().map(|s| s.get_index());
+        let address = self.storage_of(fd, data, value)?;
         let read = self.record_access(fd, arch, &address, value, write, false, name);
         Some((address.get_offset(), read))
     }

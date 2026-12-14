@@ -2489,8 +2489,23 @@ mod tests {
         // and kuna-heaprodatastring-be / a big-endian immediate tail of a heap rodata copy reads in address order
         // and kuna-heaprodatastring-escape / no byte a call may change, and a read before the copy stays before it
         // and kuna-revisitcalls / a revisit keeps a call's narrower creations, joined after the call
+        // and kuna-voidtailloop / a loop exit to a void function's end prints as break (voidtailreturn break)
+        // and kuna-looptest-init / a rotated loop's skip-path value prints as an initial assignment
+        // and kuna-loadchain / a byte read from memory in a loop test keeps its zero comparison (truthycond loadchain)
+        // and kuna-busywait / a do loop of one call read only by its test prints as a busy wait (option loopexitcond)
+        // and kuna-libcslot / a libc record keeps a shared slot only where a call takes it by name
+        // and kuna-testjoin / a test gcc copied in front of a loop joins its copy with option testjoin on and off
+        // and kuna-looptest-count / a guard-pinned end prints as a scaled or recast count
+        // and structmerge-flow-members / a member is followed only after a whole-program batch
+        // and kuna-headsink / a loop's pipelined first load runs at the loop top (option headsink)
+        // and kuna-looplead / the test opening a void function's last while( true ) prints as its condition (loopexitcond)
+        // and kuna-gotimportcalls / a call through an import's GOT slot is a call to that import
+        // and kuna-countedstoreguard / a counted loop's bit store into a zeroed stack array reaches the copy after it
+        // and kuna-formatstring-register / a format pointer copied from a callee-saved register is resolved at load
+        // and kuna-looptest-bodyvar / a bound the body reloads, tested by the guard by name, prints at the top
+        // and kuna-prototype-calls-win64 / a declared Windows x64 callee governs its calls; a forwarder takes what it hands on
         // and kuna-forstep / a top-tested loop's step prints as the for update (option forstep)
-        assert_eq!(count, 1121, "corpus file count drifted");
+        assert_eq!(count, 1137, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

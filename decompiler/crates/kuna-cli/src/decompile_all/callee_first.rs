@@ -28,7 +28,7 @@ pub(super) fn decompile_entries_callee_first(
         header_carries_types: false,
         park_recovered_proto: false,
         single_target: targets.len() == 1,
-        want_tokens: false,
+        want_tokens: args.omit.tokens,
         want_pointer_arguments: true,
     };
     decompile_callee_first(prog, args, targets, explicit, base, &mut |_| {})
@@ -490,6 +490,13 @@ const CALLER_PTR_BUDGET_PCT: usize = 2;
 /// there is no such budget.
 const HEADLESS_VOTE_BUDGET_PCT: usize = 2;
 
+/// (kuna `libctypes`) The same for a statement new only in pointers to libc
+/// records `libctypes glibc` laid out, which no other layout makes. Those
+/// redos come after every other queue of the round and then take what the
+/// main budget has left, so they never take a redo from a statement the
+/// binary would get without the layouts.
+const LIBC_VOTE_BUDGET_PCT: usize = 2;
+
 /// (kuna `calleevote`) What redoing this function is charged: the lines its
 /// first decompile printed.
 pub(super) fn redo_charge(code: Option<&str>) -> usize {
@@ -659,15 +666,31 @@ fn callee_vote_rounds(
     let mut pointer_budget = printed * CALLER_PTR_BUDGET_PCT / 100;
     let mut headless_budget =
         if prog.arch().struct_headless.fires() { printed * HEADLESS_VOTE_BUDGET_PCT / 100 } else { 0 };
+    let mut libc_budget = printed * LIBC_VOTE_BUDGET_PCT / 100;
     let opening = budget;
     let mut spent = 0usize;
     let mut redone = 0usize;
     if kuna_decomp::kuna_calleevote::trace() {
         eprintln!("[calleevote] {printed} lines printed, redo budget {budget} lines");
     }
+    let index_of: BTreeMap<u64, usize> =
+        targets.iter().enumerate().filter_map(|(i, t)| vote_key(t).map(|k| (k.1, i))).collect();
     for round in 0..CALLEE_VOTE_ROUNDS {
-        let changed =
-            kuna_decomp::kuna_calleevote::decide(prog.arch_mut(), &|k| expected.get(&k).cloned());
+        // A caller the run holds no body for is taken to spell the name.
+        let mut printed_by = |callers: &[u64], name: &str| {
+            let names = [name.to_string()];
+            callers.iter().any(|c| {
+                index_of
+                    .get(c)
+                    .and_then(|&i| slots.get(i))
+                    .is_none_or(|r| kuna_console::project::names_any_type(&r, &names))
+            })
+        };
+        let changed = kuna_decomp::kuna_calleevote::decide(
+            prog.arch_mut(),
+            &|k| expected.get(&k).cloned(),
+            &mut printed_by,
+        );
         if kuna_decomp::kuna_calleevote::trace() {
             eprintln!(
                 "[calleevote] round {}: {} functions decompiled again",
@@ -693,6 +716,8 @@ fn callee_vote_rounds(
             .partition(|(_, key)| caller_ptr && prog.arch().kuna_calleevote.pointers_only(*key));
         let (headless_only, queue): (Vec<_>, Vec<_>) =
             queue.into_iter().partition(|(_, key)| prog.arch().kuna_calleevote.headless_only(*key));
+        let (libc_only, queue): (Vec<_>, Vec<_>) =
+            queue.into_iter().partition(|(_, key)| prog.arch().kuna_calleevote.libc_only(*key));
         let (mut admitted, mut declined) = admit_within_budget(queue, &mut budget, &mut spent);
         let (more, refused) = admit_within_budget(pointers_only, &mut pointer_budget, &mut spent);
         admitted.extend(more);
@@ -700,6 +725,11 @@ fn callee_vote_rounds(
         let (more, refused) = admit_within_budget(headless_only, &mut headless_budget, &mut spent);
         admitted.extend(more);
         let (more, mut declined) = admit_within_budget(declined, &mut headless_budget, &mut spent);
+        admitted.extend(more);
+        declined.extend(refused);
+        let (more, refused) = admit_within_budget(libc_only, &mut libc_budget, &mut spent);
+        admitted.extend(more);
+        let (more, refused) = admit_within_budget(refused, &mut budget, &mut spent);
         admitted.extend(more);
         declined.extend(refused);
         for (charge, key) in declined {

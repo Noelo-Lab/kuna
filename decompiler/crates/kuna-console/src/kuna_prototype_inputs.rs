@@ -1,9 +1,12 @@
-//! Check an explicit prototype against the incoming register values used by its body.
+//! Check an explicit prototype against the incoming register values used by its
+//! body, and against how each caller fills the argument registers of a call to it.
 use std::collections::{BTreeMap, HashSet};
 
 use kuna_base::address::Address;
+use kuna_base::types::int4;
 use kuna_decomp::architecture::Architecture;
 use kuna_decomp::context::VarnodeId;
+use kuna_decomp::fspec::FuncProto;
 use kuna_decomp::funcdata::Funcdata;
 use kuna_decomp::varnode::varnode_flags;
 use kuna_num::opcodes::OpCode::*;
@@ -14,6 +17,11 @@ pub(crate) enum Source {
     Directive(usize),
     Command(String),
 }
+
+/// The integer argument registers of x86-64 System V, in order.
+const SYSV: [&str; 6] = ["RDI", "RSI", "RDX", "RCX", "R8", "R9"];
+/// The integer argument registers of Windows x64, one per slot.
+const WIN64: [&str; 4] = ["RCX", "RDX", "R8", "R9"];
 
 #[derive(Default)]
 pub(crate) struct Checks {
@@ -29,40 +37,17 @@ impl Checks {
         };
     }
 
+    fn source(&self, entry: &Address, name: &str) -> Option<&Source> {
+        self.entries.get(entry).or_else(|| self.names.get(name))
+    }
+
     pub(crate) fn check(&self, arch: &Architecture, fd: &Funcdata) -> Option<(&Source, String)> {
-        let source = self
-            .entries
-            .get(fd.get_address())
-            .or_else(|| self.names.get(fd.get_name()))?;
+        let source = self.source(fd.get_address(), fd.get_name())?;
         let proto = fd.get_func_proto();
-        if arch.archid != "x86:LE:64:default:gcc"
-            || !proto.has_model()
-            || proto.model().get_name() != "__stdcall"
-            || !proto.is_input_locked()
-            || proto.is_dotdotdot()
-        {
+        if !proto.is_input_locked() || proto.is_dotdotdot() {
             return None;
         }
-        let mut candidates = Vec::new();
-        for name in ["RDI", "RSI", "RDX", "RCX", "R8", "R9"] {
-            let reg = arch.get_register_varnode(name.as_bytes()).ok()?;
-            let addr = Address::new(reg.space?, reg.offset);
-            // A narrow argument, the hidden result pointer, and each physical
-            // piece of an aggregate all occupy their ABI register slot.
-            if (0..proto.num_params())
-                .filter_map(|i| proto.get_param(i))
-                .any(|p| {
-                    let at = p.get_address();
-                    !at.is_invalid()
-                        && addr
-                            .overlap_join(0, &at, p.get_size())
-                            .is_ok_and(|off| off >= 0)
-                })
-            {
-                continue;
-            }
-            candidates.push((name, addr, reg.size as i32));
-        }
+        let candidates = undeclared(arch, proto)?;
 
         let inputs: Vec<_> = fd
             .vbank()
@@ -99,6 +84,129 @@ impl Checks {
             )
         })
     }
+
+    /// What `fd`'s calls to a function with an explicit prototype say against
+    /// it: an argument register the caller writes for the call outside the
+    /// declared storage, and a declared register argument whose value reaches
+    /// the call across another call, which the convention lets change it.
+    /// Neither changes the call, which keeps the declared arguments.
+    pub(crate) fn check_calls(&self, arch: &Architecture, fd: &Funcdata) -> Vec<(&Source, String)> {
+        let mut found = Vec::new();
+        if self.entries.is_empty() && self.names.is_empty() {
+            return found;
+        }
+        for i in 0..fd.num_calls() {
+            let fc = fd.get_call_specs(i);
+            let Some(source) = self.source(fc.get_entry_address(), fc.get_name()) else { continue };
+            let Some(op) = fd.obank().get(fc.get_op()) else { continue };
+            let proto = fc.proto();
+            if !proto.is_input_locked() || abi_registers(arch, proto).is_none() {
+                continue;
+            }
+            let call = op.get_addr().get_offset();
+            if let Some(extra) = fd.kuna_locked_call_writes().iter().find(|w| w.call == *op.get_addr()) {
+                // A value the function still reads after the call was not set for it.
+                let unread: Vec<(Address, int4)> = extra
+                    .registers
+                    .iter()
+                    .filter(|(at, size)| !kuna_decomp::kuna_lockedcallargs::read_after(fd, fc.get_op(), at, *size))
+                    .cloned()
+                    .collect();
+                let names = register_names(arch, proto, &unread, false);
+                if !names.is_empty() {
+                    found.push((
+                        source,
+                        format!(
+                            "{} sets {} for its call at {call:#x}, outside the asserted parameter storage",
+                            fd.get_name(),
+                            names.join(", ")
+                        ),
+                    ));
+                }
+            }
+            let crossed = kuna_decomp::kuna_lockedcallargs::crossed(fd, fc);
+            let mut across: BTreeMap<u64, Vec<(Address, int4)>> = BTreeMap::new();
+            for (addr, size, at) in crossed {
+                across.entry(at.get_offset()).or_default().push((addr, size));
+            }
+            for (at, registers) in across {
+                let names = register_names(arch, proto, &registers, true);
+                if !names.is_empty() {
+                    found.push((
+                        source,
+                        format!(
+                            "{} passes {} to its call at {call:#x} from across the call at {at:#x}, which may change them",
+                            fd.get_name(),
+                            names.join(", ")
+                        ),
+                    ));
+                }
+            }
+        }
+        found
+    }
+}
+
+/// The integer argument registers of a fixed-arity x86-64 System V or Windows
+/// x64 prototype, or `None` for any other convention.
+fn abi_registers(arch: &Architecture, proto: &FuncProto) -> Option<&'static [&'static str]> {
+    if !proto.has_model() || proto.is_dotdotdot() {
+        return None;
+    }
+    let model = proto.model().get_name();
+    let id = arch.archid.as_str();
+    if id == "x86:LE:64:default:gcc" && model == "__stdcall" {
+        Some(&SYSV)
+    } else if id.starts_with("x86:LE:64:")
+        && kuna_decomp::kuna_fastfailnoreturn::archid_is_windows(id)
+        && matches!(model, "__fastcall" | "__thiscall")
+    {
+        Some(&WIN64)
+    } else {
+        None
+    }
+}
+
+/// The argument registers of `proto`'s convention outside its declared storage.
+fn undeclared(arch: &Architecture, proto: &FuncProto) -> Option<Vec<(&'static str, Address, i32)>> {
+    let mut candidates = Vec::new();
+    for name in abi_registers(arch, proto)? {
+        let reg = arch.get_register_varnode(name.as_bytes()).ok()?;
+        let addr = Address::new(reg.space?, reg.offset);
+        // A narrow argument, the hidden result pointer, and each physical
+        // piece of an aggregate all occupy their ABI register slot.
+        if (0..proto.num_params())
+            .filter_map(|i| proto.get_param(i))
+            .any(|p| {
+                let at = p.get_address();
+                !at.is_invalid()
+                    && addr
+                        .overlap_join(0, &at, p.get_size())
+                        .is_ok_and(|off| off >= 0)
+            })
+        {
+            continue;
+        }
+        candidates.push((*name, addr, reg.size as i32));
+    }
+    Some(candidates)
+}
+
+/// The convention's names for `registers`, in argument order: each one the
+/// declaration leaves out (`declared` false) or takes (`declared` true).
+fn register_names(arch: &Architecture, proto: &FuncProto, registers: &[(Address, int4)], declared: bool) -> Vec<&'static str> {
+    let Some(all) = abi_registers(arch, proto) else { return Vec::new() };
+    let outside = undeclared(arch, proto).unwrap_or_default();
+    all.iter()
+        .copied()
+        .filter(|name| outside.iter().any(|(n, _, _)| n == name) != declared)
+        .filter(|name| {
+            arch.get_register_varnode(name.as_bytes()).ok().and_then(|reg| {
+                let addr = Address::new(reg.space?, reg.offset);
+                Some(registers.iter().any(|(at, size)| at.contained_by(*size, &addr, reg.size as i32)))
+            }) == Some(true)
+        })
+        .collect()
 }
 
 /// The values memory accesses, control flow, returns, persistent writes and

@@ -734,7 +734,17 @@ kuna_options! { self, p1;
         self.call_mechanism_mode = mode;
         Ok(msg)
     },
-    "voidtailreturn" => on_off!(voidtailreturn, "void tail-return elision"),
+    "voidtailreturn" => {
+        let (tail, brk, word) = match p1 {
+            "off" => (false, false, "off"),
+            "on" => (true, false, "on"),
+            "break" | "" => (true, true, "break"),
+            _ => return Err(KunaError::parse("voidtailreturn takes on, off or break")),
+        };
+        self.voidtailreturn = tail;
+        self.voidtailbreak = brk;
+        Ok(format!("void tail-return elision turned {word}"))
+    },
     "switchmerge" => on_off!(switchmerge, "nested-switch merge and default-hole folding"),
     "looptest" => {
         let (mode, msg) = crate::p8_structure::kuna_looptest::parse_loop_test(p1)?;
@@ -748,6 +758,9 @@ kuna_options! { self, p1;
     },
     "gotonext" => on_off!(goto_next, "goto-to-next suppression"),
     "testsink" => on_off!(test_sink, "loop latch statements ahead of the exit test"),
+    "volatileshape" => on_off!(volatile_shape, "volatile accesses read as loads and stores by the shaping passes"),
+    "headsink" => on_off!(head_sink, "a loop latch statement shared with the loop entry at the loop top"),
+    "testjoin" => on_off!(test_join, "duplicated conditional test join"),
     "importdata" => on_off!(import_data, "import-slot data-read rendering"),
     "castimplied" => on_off!(cast_implied, "C-implied cast elision"),
     "castsign" => on_off!(cast_sign, "signed declarations for signed-only locals"),

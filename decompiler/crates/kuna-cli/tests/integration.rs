@@ -237,6 +237,12 @@ mod dos_fpuemu_cli;
 #[path = "dos_pcmemory_cli.rs"]
 mod dos_pcmemory_cli;
 
+#[path = "cortexm_device_cli.rs"]
+mod cortexm_device_cli;
+
+#[path = "volatileshape_cli.rs"]
+mod volatileshape_cli;
+
 #[path = "dos_mz_cli.rs"]
 mod dos_mz_cli;
 
@@ -310,6 +316,12 @@ mod entry_ret_dispatch_cli;
 mod entry_selectors;
 #[path = "selection_files_cli.rs"]
 mod selection_files_cli;
+#[path = "rva_selection_cli.rs"]
+mod rva_selection_cli;
+#[path = "define_function_spellings_cli.rs"]
+mod define_function_spellings_cli;
+#[path = "boundaries_cli.rs"]
+mod boundaries_cli;
 
 #[path = "explicit_branch_assertion_cli.rs"]
 mod explicit_branch_assertion_cli;
@@ -374,6 +386,10 @@ mod retshape_round_trip;
 mod guardfold_round_trip;
 #[path = "errtail_round_trip.rs"]
 mod errtail_round_trip;
+#[path = "voidtailloop_round_trip.rs"]
+mod voidtailloop_round_trip;
+#[path = "looplead_round_trip.rs"]
+mod looplead_round_trip;
 
 #[path = "armtail_round_trip.rs"]
 mod armtail_round_trip;
@@ -395,10 +411,16 @@ mod chainassoc_round_trip;
 mod loopcontinuehead_round_trip;
 #[path = "loopexitcond_round_trip.rs"]
 mod loopexitcond_round_trip;
+#[path = "busywait_round_trip.rs"]
+mod busywait_round_trip;
 #[path = "latchthread_round_trip.rs"]
 mod latchthread_round_trip;
 #[path = "looptestlocator_round_trip.rs"]
 mod looptestlocator_round_trip;
+#[path = "looptestcount_round_trip.rs"]
+mod looptestcount_round_trip;
+#[path = "loopinit_round_trip.rs"]
+mod loopinit_round_trip;
 #[path = "looptestwrap_round_trip.rs"]
 mod looptestwrap_round_trip;
 #[path = "loopexittail_round_trip.rs"]
@@ -407,10 +429,16 @@ mod loopexittail_round_trip;
 mod testsink_round_trip;
 #[path = "forstep_round_trip.rs"]
 mod forstep_round_trip;
+#[path = "headsink_round_trip.rs"]
+mod headsink_round_trip;
 #[path = "stdiomacro_round_trip.rs"]
 mod stdiomacro_round_trip;
 #[path = "looptestsplit_round_trip.rs"]
 mod looptestsplit_round_trip;
+#[path = "looptestbody_round_trip.rs"]
+mod looptestbody_round_trip;
+#[path = "testjoin_round_trip.rs"]
+mod testjoin_round_trip;
 
 #[path = "dropjump_round_trip.rs"]
 mod dropjump_round_trip;
@@ -1097,6 +1125,8 @@ mod nullable_relocations;
 mod call_site_prototype;
 #[path = "homespill_assert.rs"]
 mod homespill_assert;
+#[path = "prototype_calls.rs"]
+mod prototype_calls;
 
 #[path = "xrefs_immutable_got.rs"]
 mod xrefs_immutable_got;
@@ -1123,3 +1153,6 @@ mod calleereadarg_forwarded;
 
 #[path = "varargsave_stdarg.rs"]
 mod varargsave_stdarg;
+
+#[path = "tokens_cli.rs"]
+mod tokens_cli;

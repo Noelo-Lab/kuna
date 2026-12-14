@@ -550,8 +550,11 @@ impl Action for ActionDefaultParams {
                     // locked pieces (ghidra-mode `<prototype model=…>`); `None`
                     // on the standalone path, keeping the default-model seed.
                     let pieces = arch.callee_proto_pieces(&entry);
+                    // (kuna) An ELF code import's GOT slot is the import, as
+                    // its PLT stub is, and takes the whole declaration.
+                    let input_only = own_slot && !arch.loader_call_imports.contains(&entry);
                     (
-                        if own_slot { pieces.map(crate::p4_calls::kuna_slotargs::input_only) } else { pieces },
+                        if input_only { pieces.map(crate::p4_calls::kuna_slotargs::input_only) } else { pieces },
                         arch.callee_proto_model(&entry),
                         arch.bound_proto_model(&entry),
                     )

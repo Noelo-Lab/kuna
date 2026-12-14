@@ -483,13 +483,23 @@ usually spells one. Under `ptrchain` that is a pointer: `p && n` prints as
 `(p != NULL) && (n)` and `!p || !n` as `(p == NULL) || (!n)`. Source code spells
 a pointer test that way inside an `if`, ternary or returned chain more often
 than not, while the chain that is a loop's condition keeps the bare
-`while (p && *p)`. `valuechain`, the default, also keeps the comparison of an
+`while (p && *p)`. `valuechain` also keeps the comparison of an
 integer wider than a byte that is not a plain `int`, in any chain including a
 loop's condition: a size, a count or a value read from memory (`n != 0 && p`,
 `while (len != 0 && *s == c)`). A plain 4-byte signed `int`, a `char`, a
 `bool` (C's flag idiom, `if (bflag || dflag)`), a stand-alone condition such as
-`if (p)` and every other operand keep the truthy form. Only the spelling
-changes, so the printed program computes the same value either way.
+`if (p)` and every other operand keep the truthy form. `loadchain`, the
+default, makes one exception for a one-byte integer tested in a loop's
+condition: when every definition of its variable reads memory (a `LOAD`, or a
+`COPY`, extension, truncation or `CAST` of one, with the phi nodes that merge
+them ignored and a parameter never qualifying), the variable is the temporary
+an optimizing compiler keeps for the source's inline `*p`, and source code
+tests that read as an expression, `while (*p && *p != '\n')`. kuna prints
+`while (c != '\0' && c != '\n')` rather than `while (c && c != '\n')`.
+`kuna_truthycond.rs (reads_memory)` decides the origin. A byte read tested in
+an `if`, and a pointer or wider integer read in a loop, keep their classes'
+rule. Only the spelling changes, so the printed program computes the same value
+either way.
 
 A second mod bit, `CHAIN_OPERAND`, marks the operand of the chain. It is set
 on each clause of a condition block (`printc.rs (PrintC::emit_block_condition)`,
@@ -509,7 +519,8 @@ constant, a partial or field access, an address-of form or a global. Its
 declared type must be a pointer or an integer, never a boolean, float or enum,
 and the printed and symbol types must agree on which. `option truthycond on`
 restores the truthy form everywhere. The values are exercised by
-`tests/stages/kuna-ptrchain.xml` and `tests/stages/kuna-valuechain.xml`.
+`tests/stages/kuna-ptrchain.xml`, `tests/stages/kuna-valuechain.xml` and
+`tests/stages/kuna-loadchain.xml`.
 
 **Range tests (P9/`condition-form`, `option rangetest`).** An optimizing
 compiler folds the two comparisons `A <= x && x <= C` into one unsigned
@@ -744,6 +755,43 @@ evaluates the whole condition, as it ran the head. `kuna_loopexitcond.rs
 such an `if (t) break;` followed by the latch leaf, which prints only its
 test. A loop the `looptest` plan turns keeps that form.
 
+The same function takes a busy wait: a `BlockDoWhile` whose body is one
+leaf printing `x = call(...)` and the bottom test, with `x` read first by the
+test as above, and no `goto` targeting the leaf (`kuna_loopexitcond.rs
+(PrintC::busy_wait_fold)`). `do { x = call(); } while (x != k);` prints
+`while ((x = call()) != k) {}`. Both forms call, then test, on every
+iteration, the first one unconditionally, the test reads nothing before `x`
+but constants, and `x` keeps the last call's value after the loop, so the
+program is the same. A source `do { ret = f(); } while (ret == E);` lays out
+the same block, so the fold is a guess at the spelling; it takes only an `x`
+whose variable nothing but the test reads (`kuna_loopexitcond.rs
+(read_only_by_test)`), the shape of `while (f() != k);`; over the decbench
+corpus, folding a result read after the loop as well was a net loss. foldcallret already
+prints most of those without `x`; the fold covers the calls it keeps explicit,
+such as an ARM call whose argument arrives in the register its result
+leaves in.
+
+A `BlockInfLoop` folds the same way (`kuna_loopexitcond.rs
+(PrintC::inf_exit_fold)`, from `printc.rs (PrintC::emit_block_inf_loop_c)`)
+when its body opens with `if (t) break;`, or with `if (t) return;` whose arm
+is a leaf printing only a bare `return;` that leaves a loop the void function
+ends with (`kuna_loopexitcond.rs (PrintC::return_exit_test)`). Those leaves are
+`kuna_voidtailloop.rs (void_exits)`'s `exits`: under `voidtailreturn break`,
+every bare `return;` leaf whose innermost loop is followed by nothing that
+prints, before the loop-kind gates that pick the ones printed as `break`.
+When the test of a void function's last loop leads straight to the return,
+the structurer pulls the return block, which has no successor, into the loop
+as that arm, so the loop has no exit and prints `while( true ) { if ((!a) &&
+(!b)) break; ... }` for the source's `while (a || b) { ... }`. Leaving the
+loop is returning, so `while (!t) { rest }` does what the loop did; the arm
+prints nothing and its comments print above the loop. The test may be an
+`&&`/`||` of leaves that print only their tests (`kuna_loopexitcond.rs
+(PrintC::test_only)`) and prints negated by De Morgan: each leaf prints under
+`FALSEBRANCH`, and `PrintC.negate_condition_ops` makes `printc.rs
+(PrintC::emit_block_condition)` print `&&` as `||` and `||` as `&&`. A value
+return keeps its form: `while (!t) { ... } return v;` has the same flow graph
+as `while( true ) { if (t) return v; ... }`.
+
 `tail` also folds the exit tests that end a `do` loop's body, in a function
 the unoptimized-code verdict (`kuna_unoptimized.rs (is_unoptimized)`) calls
 unoptimized; `alltail` folds them in every function. gcc -O0 lays
@@ -895,6 +943,28 @@ elided trailing `return;`), and the `default:` arm is a leaf that prints nothing
 but a bare `return;`, is not in a fall-through chain and carries no label.
 Leaving such a switch is returning, so the program is unchanged; with
 `option voidtailreturn off` the arm stays.
+
+The same holds for a loop a void function ends with, under `voidtailreturn
+break`, the default. A loop that leaves through its body for the end of the
+function, `while (n) { ...; if (!refill(f)) break; ... }`, has that exit printed
+as `return;` once the epilogue is copied to it: gcc emits a copy per path at -O2,
+and `ActionReturnSplit` copies a shared one for every jump into it, a loop's
+`break` included. `decompiler/crates/kuna-decomp/src/p9_emit/kuna_voidtailloop.rs (break_leaves)`
+picks the leaves whose last printed op is a bare RETURN of a void function and
+whose innermost loop or switch is a loop, and
+`printc.rs (PrintC::emit_statement)` prints their RETURN as `break;`. From that
+loop up to the body each enclosing construct must end where its child does: the
+child is the last statement of a list (followed at most by leaves that carry no
+label and print nothing but the elided trailing `return;`), or an arm of an
+`if`; any other construct (a loop, a switch, a goto block) leaves the return as
+it is. `break` jumps to the end of the loop statement, from which nothing prints
+before the end of the body, so it returns on exactly the paths the `return;`
+did and nothing else changes. A `do` loop (unless `looptest` prints it
+top-tested) and a `while( true )` loop with two or more such returns keep them:
+on the decbench corpus their exit tests are mostly the source's own loop
+condition, or the source returned from a `for (;;)` it leaves in several places,
+and printing `break` there moved no function to an exact match. `on` keeps every
+`return;`. C output only.
 
 **Return-split leaves (`option tailform`).** The P8 `tailform` pass (§8.3)
 flags a structured leaf `F_RET_SKIP` or `F_RET_ONLY`.
@@ -1389,8 +1459,12 @@ pointer parameter. A byte local of another signedness also
 retains the existing spelling. No text search identifies a call: each recorded
 position must still contain its recorded expression before its cast is added. A
 position that does not (an emitter defect) leaves only that argument uncast.
-The inserted text contains no newlines. No buffered driver captures token maps;
-a result that did would have its map withdrawn rather than left misaligned.
+The inserted text contains no newlines. A result that carries a token map
+(`--tokens`) has the map follow each cast
+(`decompiler/crates/kuna-console/src/inspect.rs (FuncDetail::follow_casts)`):
+the cast becomes a `(`, type, `)` run, as the printer's own casts are, and the
+tokens behind it on its line move right; a map that then does not rebuild the
+text is withdrawn with the reason rather than left misaligned.
 Structure renaming first adjusts the recorded byte columns and renames the structures the recorded parameter and argument types spell. Streamed exports, non-C output and standalone `decompile` do not
 reconcile incomplete batches. The worker path still matches
 serial output with `--option protoorder off` on both.
@@ -2611,7 +2685,15 @@ When the walk ends on a member whose declared type is an integer of the same
 size and the other signedness than the Varnode read
 (`kuna_piecesign.rs (changes_sign)`), the read is cast to the Varnode's type,
 `(unsigned char)buf[5] >> 4`, through the same `finalcast` the truncating read
-of a member uses. A write is not cast: the assignment converts.
+of a member uses. A write is not cast: the assignment converts. A member
+declared `void *` (`msghdr::msg_control`) is cast through the same `finalcast`
+where the op dereferences it or steps through it
+(`kuna_piecesign.rs (void_member_access)`): as the address of a LOAD or STORE
+it is cast to a pointer to the value read or written, and as the base of a
+PTRADD or PTRSUB to the Varnode's own pointer type when that points at a sized
+type. `*message.msg_control = message.msg_controllen` is not C and prints
+`*(unsigned long *)message.msg_control = message.msg_controllen`; every other
+read keeps the bare member, which C converts from `void *` implicitly.
 
 **Partial accesses as C (kuna `partialaccess`, default `on`).** Everywhere
 else the walk ends on the artificial member, which is Ghidra's notation and not
@@ -2926,8 +3008,31 @@ in order and inside their lines, each slice of the code equals its text, and
 every code unit between them is a space — so joining a line's tokens with the
 gaps as spaces rebuilds that line exactly. A caller ships the tokens only when
 the check passes and otherwise reports an empty list with the reason, never a
-drifted map. The RPN stack carries each op and Varnode reference as the arena
-key's whole 64-bit form (`decompiler/crates/kuna-decomp/src/p9_emit/printlanguage.rs
+drifted map. A label is a label token carrying the address of the block it
+names, both on its own line and after `goto`, as upstream's `emitLabel` tags it
+(`printc.rs (PrintC::emit_label)`); a block with no entry address prints its
+`LAB_` name as syntax. The plain text is the same either way. The `--json`
+surfaces ship the map as a stream when asked (`--tokens`,
+`decompiler/crates/kuna-cli/src/decompile_all/tokens.rs`): the gaps between
+tokens become `whitespace` and `newline` tokens, so the texts concatenate to
+`code` byte for byte, and each mapped token takes one `kind` from its printer
+call and colour. A keyword-coloured op is a `keyword`, a constant-coloured
+`"..."` a `string`, a variable token that names global data a `global`, a
+call's `,` separator `punctuation`, and an uncoloured syntax run
+`punctuation` unless it is a run of operator characters (`++`), the part of a
+declarator after its name (`)(void *,int)`), which is `type`, or a variable
+piece (`_4_12_`), which is `field`. The stream is checked against `code` again
+as it is built, after the batch's pointer-argument casts, so a map that no
+longer matches is reported in `tokens_error` and never shipped. A `--jobs`
+worker sends each record's map to the parent in its result frame, and when the
+parent renames a worker's synthesized structures to the serial run's names the
+map follows each renamed name inside the token that holds it
+(`decompiler/crates/kuna-console/src/inspect.rs (FuncDetail::follow_renames)`).
+The printer tags most parameters, `NULL`, `true` and enum values as variables;
+the stream calls a variable token a `parameter` when it spells a name the
+prototype declares (or its `variables` row is a parameter), and a constant
+when it is `NULL` or constant-coloured. The RPN
+stack carries each op and Varnode reference as the arena key's whole 64-bit form (`decompiler/crates/kuna-decomp/src/p9_emit/printlanguage.rs
 (IrKey)`), and the comment sorter's op cursor likewise: on a 32-bit target — the
 browser build — a `usize` would drop the key's version half and every reference
 resolved from it would dangle.
@@ -4724,6 +4829,25 @@ header's alone: the body still spells a call to such a function and a cast to
 such a type with the one name they share, so the exported `.c` keeps the clash
 the header sheds.
 
+(kuna `libctypes`) A record the libc tables name and whose name a libc function
+also has (`stat`, `stat64`, `statfs`, `statvfs`, `statvfs64`, `sigaction`) has
+no clash to resolve, because C does not need the typedef: the tables mark it on
+the type factory when they adopt or mint it
+(`kuna_libctypes.rs (named_aggregate)`,
+`dtype.rs (TypeFactory::kuna_mark_tag_spelled)`), and the C speller spells it
+with its keyword everywhere it prints: `struct stat64 *a1` in a prototype,
+`struct sigaction act;` in a body, `(struct statvfs *)` in a cast and in a
+member declaration (`kuna_langc.rs (CSpeller::type_name)`,
+`kuna_langc.rs (CSpeller::declarator)`, `SpellCtx::spells_tag`). The type
+block declares it `struct stat64;` instead of `typedef struct stat64 stat64;`
+(`printc.rs (render_type_definitions)`, `kuna_structdefs.rs
+(definition_text)`), so `typedef_names` does not see the name and the function
+keeps its prototype. A call `stat64(path,&buf)` and a local
+`struct stat64 buf;` then compile side by side, in the header and in the body.
+Only the names the tables resolved for the loaded image are marked: `libctypes
+off` and an image the tables refuse print exactly as before, and a DWARF
+`struct stat` the tables adopt prints with its keyword too.
+
 **(kuna) The header declares, on request, the helpers and user-defined
 operations the code calls.** The printer spells an op C has no
 operator for as a call to a helper named after the op and its operand sizes
@@ -5418,7 +5542,11 @@ records the actual emitted name only when a mapped data object is referenced,
 including field and array accesses. Storage base, extent, and whole symbol type
 must agree with the mapping; split or uncertain mappings are not guessed. The
 per-function collection resets at each print and excludes substituted literals,
-stack objects, and function symbols. Project extraction includes these facts even
+stack objects, and function symbols. A direct reference always takes its own
+data address. For a large merged variable the printer looks up its first
+data-space member once, remembering absence too. This lookup is valid only
+during the immutable function print. Each access still records its own name,
+type and read or write role. Project extraction includes these facts even
 when synthetic address naming is disabled. Whole symbol types describe the
 object declaration, rather than the scalar type of a partial access. A volatile
 read or write through an annotation also records the symbol at its storage

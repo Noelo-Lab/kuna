@@ -203,6 +203,34 @@ mod stack_pointer_high_leaf {
         }
     }
 
+    #[test]
+    fn merged_storage_lookup_is_scoped_to_one_print_and_prefers_direct_access() {
+        let (mut fd, register) = build_fd();
+        let data = Rc::clone(fd.get_arch().manage().get_space_by_name("ram").unwrap());
+        let space = Some(data.get_index());
+        let regs: Vec<_> = (0..12)
+            .map(|i| fd.new_varnode(8, &Address::new(Rc::clone(&register), i * 8), Some(unknown8())))
+            .collect();
+        let first = Address::new(Rc::clone(&data), 0x4000);
+        let second = Address::new(data, 0x4008);
+        let a = fd.new_varnode(8, &first, Some(unknown8()));
+        let b = fd.new_varnode(8, &second, Some(unknown8()));
+        merge_highs(&mut fd, regs[0], &regs[1..]);
+
+        let mut refs = crate::kuna_namedglobals::References::for_function();
+        for &reg in &regs {
+            assert_eq!(refs.storage_of(&fd, space, reg), None);
+        }
+        refs.finish_function();
+        merge_highs(&mut fd, regs[0], &[b, a]);
+        assert_eq!(refs.storage_of(&fd, space, regs[0]), Some(first.clone()));
+        let mut refs = crate::kuna_namedglobals::References::for_function();
+        for reg in regs {
+            assert_eq!(refs.storage_of(&fd, space, reg), Some(first.clone()));
+        }
+        assert_eq!(refs.storage_of(&fd, space, b), Some(second));
+    }
+
     fn render_leaf(fd: &Funcdata, vn: VarnodeId, op: OpId) -> String {
         let mut print = PrintC::new();
         print.set_output_stream();
@@ -1446,9 +1474,9 @@ fn option_defaults_match_reset_defaults_printc() {
     // (kuna) DIV-37: boolean-context zero comparisons render in truthy form
     // (`option truthycond off` restores the explicit comparisons).
     assert!(o.truthy_cond);
-    // (kuna `truthycond valuechain`) pointer and non-flag integer operands of
-    // && / || keep their comparison.
-    assert_eq!(o.truthy_chain, crate::kuna_truthycond::TruthyCond::ValueChain);
+    // (kuna `truthycond loadchain`) pointer, non-flag integer and loop-tested
+    // byte read operands of && / || keep their comparison.
+    assert_eq!(o.truthy_chain, crate::kuna_truthycond::TruthyCond::LoadChain);
     // (kuna) DIV-38: single-statement if bodies drop their braces
     // (`option braceelide off` restores the braced form).
     assert!(o.brace_elide);

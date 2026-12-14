@@ -440,7 +440,7 @@ impl SubvariableFlow {
             def: None,
         });
         self.varmap.insert(vn, res);
-        data.vbank_mut().get_mut(vn).expect("set_replacement: stale vn").set_mark();
+        data.vbank_mut().set_trace_mark(vn);
 
         let mut inworklist = true;
         // Check if vn already represents the logical variable being traced
@@ -791,7 +791,7 @@ impl SubvariableFlow {
     fn add_leaf(&mut self, data: &mut Funcdata, vn: VarnodeId, mask: uintb) -> RvId {
         let res = self.new_rv(ReplaceVarnode { vn: Some(vn), replacement: None, mask, val: 0, def: None });
         self.varmap.insert(vn, res);
-        data.vbank_mut().get_mut(vn).expect("add_leaf: stale vn").set_mark();
+        data.vbank_mut().set_trace_mark(vn);
         self.leaves.push(res);
         res
     }
@@ -2467,23 +2467,38 @@ impl SubvariableFlow {
     /// (the C++ `~SubvariableFlow` mark cleanup; also used on the early-abort
     /// path so a failed construction does not leak marks).
     fn clear_marks(&self, data: &mut Funcdata) {
-        let marked: Vec<VarnodeId> = self.varmap.keys().copied().collect();
-        for vn in marked {
-            if let Some(v) = data.vbank_mut().get_mut(vn) {
-                v.clear_mark();
-            }
+        for &vn in self.varmap.keys() {
+            data.vbank_mut().clear_trace_mark(vn);
         }
     }
 
     /// Trace logical value through data-flow, constructing transform
     /// (C++ `SubvariableFlow::doTrace`).
     pub fn do_trace(&mut self, data: &mut Funcdata) -> KunaResult<bool> {
+        self.trace_with_lookahead(data, None)
+    }
+
+    fn trace_with_lookahead(
+        &mut self,
+        data: &mut Funcdata,
+        mut low_bit: Option<VarnodeId>,
+    ) -> KunaResult<bool> {
         self.pullcount = 0;
         let mut retval = false;
         let mut traced: KunaResult<()> = Ok(());
+        let root = low_bit;
         if self.valid {
             retval = true;
             while !self.worklist.is_empty() {
+                if let Some(cursor) = low_bit {
+                    if super::kuna_lowbit::requires_input(data, &mut low_bit) {
+                        if let Some(root) = root.filter(|&id| id != cursor) {
+                            super::kuna_lowbit::remember(data, root);
+                        }
+                        retval = false;
+                        break;
+                    }
+                }
                 match self.process_next_work(data) {
                     Ok(true) => {}
                     Ok(false) => {
@@ -3302,7 +3317,8 @@ fn run_subflow_returning(
         Ok(sf) => sf,
         Err(_) => return (0, false), // construction reached a stub (e.g. sext constant check)
     };
-    match subflow.do_trace(data) {
+    let low_bit = (mask == 1 && !sext).then_some(root);
+    match subflow.trace_with_lookahead(data, low_bit) {
         Ok(true) => {}
         _ => return (0, false),
     }
@@ -4934,6 +4950,9 @@ impl RootPointer {
             return false;
         }
         let parent = ct.get_ptr_to().expect("pointer has ptrTo");
+        if crate::kuna_libcfit::incomplete(&parent) {
+            return false;
+        }
         let meta = parent.get_metatype();
         if meta != type_metatype::TYPE_STRUCT && meta != type_metatype::TYPE_ARRAY {
             let parent_is_implied = match implied_base {
@@ -4991,6 +5010,9 @@ impl RootPointer {
         let _ = (resolver, key);
         self.ptr_type = Some(Rc::clone(&ct));
         let ptr_to = ct.get_ptr_to().expect("pointer ptrTo");
+        if crate::kuna_libcfit::incomplete(&ptr_to) {
+            return Ok(false);
+        }
         if !Rc::ptr_eq(&ptr_to, &value_type) {
             if implied_base.is_some() {
                 return Ok(false);
@@ -7203,6 +7225,139 @@ mod tests {
 
     // ---- rule heads: detection guards return 0 cleanly ---------------------
 
+    fn low_bit_pull(fd: &mut Funcdata, root: VarnodeId) {
+        let mask = fd.new_constant(1, 1);
+        let op = mk_op(fd, 0x800, 2, OpCode::CPUI_INT_AND);
+        let out = mk_reg(fd, 0xf00, 1);
+        wire_in(fd, op, root, 0);
+        wire_in(fd, op, mask, 1);
+        wire_out(fd, op, out);
+    }
+
+    #[test]
+    fn low_bit_lookahead_rejects_only_a_required_input_path() {
+        use OpCode::*;
+        for (opc, n, src_size, size) in [
+            (CPUI_COPY, 1, 4, 4), (CPUI_MULTIEQUAL, 2, 4, 4),
+            (CPUI_INT_NEGATE, 1, 4, 4), (CPUI_INT_XOR, 2, 4, 4),
+            (CPUI_INT_ADD, 2, 4, 4), (CPUI_INT_MULT, 2, 4, 4),
+            (CPUI_INT_SEXT, 1, 1, 4), (CPUI_INT_ZEXT, 1, 1, 4),
+            (CPUI_SUBPIECE, 2, 4, 1),
+        ] {
+            let mut fd = build_fd();
+            let input = mk_input(&mut fd, 0x40, src_size);
+            let op = mk_op(&mut fd, 0x100, n, opc);
+            wire_in(&mut fd, op, input, 0);
+            if n == 2 {
+                let other = fd.new_constant(4, 0);
+                wire_in(&mut fd, op, other, 1);
+            }
+            let out = mk_reg(&mut fd, 0x80, size);
+            let root = wire_out(&mut fd, op, out);
+            low_bit_pull(&mut fd, root);
+            let mut full = SubvariableFlow::new(&mut fd, root, 1, false, false, false).unwrap();
+            assert!(!full.do_trace(&mut fd).unwrap(), "{opc:?}");
+            let mut fast = SubvariableFlow::new(&mut fd, root, 1, false, false, false).unwrap();
+            assert!(!fast.trace_with_lookahead(&mut fd, Some(root)).unwrap());
+            assert!(fast.oplist.is_empty());
+            assert!(!fd.vbank().get(root).unwrap().is_mark());
+        }
+    }
+
+    #[test]
+    fn low_bit_lookahead_resumes_and_preserves_a_constant_path() {
+        for from_input in [false, true] {
+            let mut fd = build_fd();
+            let mut root = if from_input {
+                mk_input(&mut fd, 0x40, 4)
+            } else {
+                fd.new_constant(4, 3)
+            };
+            for i in 0..130 {
+                let copy = mk_op(&mut fd, 0x100 + i, 1, OpCode::CPUI_COPY);
+                let out = mk_reg(&mut fd, 0x400 + i * 4, 4);
+                wire_in(&mut fd, copy, root, 0);
+                root = wire_out(&mut fd, copy, out);
+            }
+            low_bit_pull(&mut fd, root);
+            let mut full = SubvariableFlow::new(&mut fd, root, 1, false, false, false).unwrap();
+            assert_eq!(full.do_trace(&mut fd).unwrap(), !from_input);
+            let mut fast = SubvariableFlow::new(&mut fd, root, 1, false, false, false).unwrap();
+            assert_eq!(fast.trace_with_lookahead(&mut fd, Some(root)).unwrap(), !from_input);
+            if from_input {
+                assert!(fast.varmap.len() < full.varmap.len() / 2);
+            } else {
+                assert_eq!(fast.pullcount, full.pullcount);
+                assert_eq!(fast.varmap, full.varmap);
+            }
+            assert!(fast.varmap.keys().all(|&v| !fd.vbank().get(v).unwrap().is_mark()));
+        }
+    }
+
+    #[test]
+    fn long_low_bit_proofs_survive_marks_but_end_on_dataflow_edits() {
+        use super::super::kuna_lowbit::requires_input;
+        let mut fd = build_fd();
+        let input = mk_input(&mut fd, 0x40, 4);
+        let constant = fd.new_constant(4, 3);
+        let cmp = mk_op(&mut fd, 0x90, 2, OpCode::CPUI_INT_EQUAL);
+        let mut root = input;
+        let mut copies = Vec::new();
+        for i in 0..130 {
+            let copy = mk_op(&mut fd, 0x100 + i, 1, OpCode::CPUI_COPY);
+            let out = mk_reg(&mut fd, 0x400 + i * 4, 4);
+            wire_in(&mut fd, copy, root, 0);
+            root = wire_out(&mut fd, copy, out);
+            copies.push(copy);
+        }
+        low_bit_pull(&mut fd, root);
+        let prove = |fd: &mut Funcdata| {
+            let mut flow = SubvariableFlow::new(fd, root, 1, false, false, false).unwrap();
+            assert!(!flow.trace_with_lookahead(fd, Some(root)).unwrap());
+            assert!(!fd.vbank().get(root).unwrap().is_mark());
+            assert!(requires_input(fd, &mut Some(root)));
+        };
+        prove(&mut fd);
+        fd.obank_mut().change_opcode(cmp, TypeOp::new(OpCode::CPUI_INT_NOTEQUAL, 0, "ne"));
+        assert!(requires_input(&fd, &mut Some(root)));
+        fd.vbank_mut().get_mut(input).unwrap().set_consume(1);
+        assert!(!requires_input(&fd, &mut Some(root)));
+        prove(&mut fd);
+        let first = copies[0];
+        fd.obank_mut().change_opcode(first, TypeOp::new(OpCode::CPUI_COPY, 0, "copy"));
+        assert!(!requires_input(&fd, &mut Some(root)));
+        prove(&mut fd);
+        fd.obank_mut().get_mut(first).unwrap().set_input(Some(constant), 0);
+        let mut cursor = Some(root);
+        while cursor.is_some() {
+            assert!(!requires_input(&fd, &mut cursor));
+        }
+    }
+
+    #[test]
+    fn low_bit_lookahead_leaves_cycles_and_boolean_outputs_to_the_trace() {
+        let mut fd = build_fd();
+        let phi = mk_op(&mut fd, 0x100, 2, OpCode::CPUI_MULTIEQUAL);
+        let out = mk_reg(&mut fd, 0x80, 1);
+        let root = wire_out(&mut fd, phi, out);
+        let zero = fd.new_constant(1, 0);
+        wire_in(&mut fd, phi, root, 0);
+        wire_in(&mut fd, phi, zero, 1);
+        low_bit_pull(&mut fd, root);
+        let mut full = SubvariableFlow::new(&mut fd, root, 1, false, false, false).unwrap();
+        let result = full.do_trace(&mut fd).unwrap();
+        let mut fast = SubvariableFlow::new(&mut fd, root, 1, false, false, false).unwrap();
+        assert_eq!(fast.trace_with_lookahead(&mut fd, Some(root)).unwrap(), result);
+        let input = mk_input(&mut fd, 0x40, 1);
+        let op = mk_op(&mut fd, 0x180, 1, OpCode::CPUI_COPY);
+        fd.obank_mut().get_mut(op).unwrap().set_flag(crate::op::pcodeop_flags::booloutput);
+        wire_in(&mut fd, op, input, 0);
+        let out = mk_reg(&mut fd, 0x90, 1);
+        let mut cursor = Some(wire_out(&mut fd, op, out));
+        assert!(!super::super::kuna_lowbit::requires_input(&fd, &mut cursor));
+        assert!(cursor.is_none());
+    }
+
     #[test]
     fn rule_subvar_and_rejects_nonconstant() {
         // RuleSubvarAnd::applyOp on (a & b) with non-constant b returns 0.
@@ -7574,6 +7729,37 @@ mod tests {
                 assert!(fd.vbank().get(whole).unwrap().is_input());
             }
         }
+    }
+
+    /// A LOAD through `ptr` typed as a pointer to `record`, a 384-byte struct with
+    /// no fields, and whether a split finds a root pointer for it.
+    fn finds_a_root_through(name: &str) -> bool {
+        use crate::dtype::{flags, TypeFactoryImpl};
+        let factory = TypeFactoryImpl::new();
+        factory.set_default_alignment_map();
+        factory.set_max_basetype_size(8);
+        let shell = factory.get_type_struct(name).unwrap();
+        let record = factory
+            .set_fields_struct_raw(&shell, Vec::new(), Vec::new(), 384, 8, flags::type_incomplete)
+            .unwrap();
+        let ptr = factory.get_type_pointer(8, Rc::clone(&record), 1).unwrap();
+        let mut fd = build_fd();
+        let ptr_vn = mk_input(&mut fd, 0x40, 8);
+        fd.vbank_mut().get_mut(ptr_vn).unwrap().update_type(ptr);
+        let space = fd.new_constant(8, 0);
+        let load = mk_op(&mut fd, 0x100, 2, OpCode::CPUI_LOAD);
+        wire_in(&mut fd, load, space, 0);
+        wire_in(&mut fd, load, ptr_vn, 1);
+        let mut resolver = crate::unionresolve::ResolveCache::new();
+        RootPointer::default().find(&fd, &mut resolver, load, &record).unwrap()
+    }
+
+    #[test]
+    fn a_split_never_roots_at_a_libc_record_without_members() {
+        // rsyslog's wallmsg copies a `getutent` record in words; split through the
+        // `utmp *`, every piece was a hole and printed as `v10->field_0x2`.
+        assert!(!finds_a_root_through("utmp"));
+        assert!(finds_a_root_through("struct_3"), "a program's own structure still roots the split");
     }
 
     #[test]
