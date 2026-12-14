@@ -46,6 +46,9 @@ mod aif_lea_padding;
 #[path = "switchextent_cli.rs"]
 mod switchextent_cli;
 
+#[path = "outline_report_cli.rs"]
+mod outline_report_cli;
+
 #[path = "ambiguous_selector_cli.rs"]
 mod ambiguous_selector_cli;
 
@@ -429,6 +432,8 @@ mod loopexittail_round_trip;
 mod testsink_round_trip;
 #[path = "teststep_round_trip.rs"]
 mod teststep_round_trip;
+#[path = "forstep_round_trip.rs"]
+mod forstep_round_trip;
 #[path = "headsink_round_trip.rs"]
 mod headsink_round_trip;
 #[path = "stdiomacro_round_trip.rs"]
