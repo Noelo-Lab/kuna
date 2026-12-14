@@ -313,6 +313,10 @@ mod entry_ret_dispatch_cli;
 mod entry_selectors;
 #[path = "selection_files_cli.rs"]
 mod selection_files_cli;
+#[path = "rva_selection_cli.rs"]
+mod rva_selection_cli;
+#[path = "define_function_spellings_cli.rs"]
+mod define_function_spellings_cli;
 
 #[path = "explicit_branch_assertion_cli.rs"]
 mod explicit_branch_assertion_cli;
@@ -406,6 +410,8 @@ mod busywait_round_trip;
 mod latchthread_round_trip;
 #[path = "looptestlocator_round_trip.rs"]
 mod looptestlocator_round_trip;
+#[path = "looptestcount_round_trip.rs"]
+mod looptestcount_round_trip;
 #[path = "loopinit_round_trip.rs"]
 mod loopinit_round_trip;
 #[path = "looptestwrap_round_trip.rs"]
@@ -418,6 +424,8 @@ mod testsink_round_trip;
 mod stdiomacro_round_trip;
 #[path = "looptestsplit_round_trip.rs"]
 mod looptestsplit_round_trip;
+#[path = "testjoin_round_trip.rs"]
+mod testjoin_round_trip;
 
 #[path = "dropjump_round_trip.rs"]
 mod dropjump_round_trip;

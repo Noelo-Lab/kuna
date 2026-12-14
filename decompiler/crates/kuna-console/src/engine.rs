@@ -245,6 +245,10 @@ pub use kuna_analysis::loadimage_object::ObjectSectionMetadata as ProgramSection
 pub struct ProgramImageMetadata {
     pub entry: Option<u64>,
     pub sections: Vec<ProgramSectionMetadata>,
+    /// (kuna, issue #1971) The static image base of a linked object image
+    /// ([`kuna_analysis::loadimage_object::static_image_base`]); `None` for
+    /// every other input.
+    pub image_base: Option<u64>,
 }
 
 /// Which loader produced the program. Capability follows the container, not
@@ -1627,8 +1631,9 @@ impl ConsoleProgram {
                     .collect();
                 self.resolve_sections(selector, sections, *offset)
             }
-            EntrySelector::Numeric(vma) => {
-                let vma = self.thumb_normalized(*vma);
+            EntrySelector::Numeric(raw) => {
+                let raw = *raw;
+                let vma = self.thumb_normalized(raw);
                 if self.vma_is_mapped(vma) {
                     return Ok(self.entry_at_or_named(vma));
                 }
@@ -1658,6 +1663,7 @@ impl ConsoleProgram {
                 Err(EntryLookupError::Unmapped {
                     selector: selector.display(),
                     relocatable: !self.object_sections.is_empty(),
+                    rebased: self.rebased_vma(raw),
                 })
             }
         }
@@ -1724,6 +1730,7 @@ impl ConsoleProgram {
         Err(EntryLookupError::Unmapped {
             selector,
             relocatable: !self.object_sections.is_empty(),
+            rebased: None,
         })
     }
 
@@ -1975,6 +1982,15 @@ impl ConsoleProgram {
                 offset: vma - section.vma,
             })
         })
+    }
+
+    /// (kuna, issue #1971) An unmapped address read as an offset from the image
+    /// base: `(base, base + offset)` when that sum is mapped, so a caller who
+    /// passed an RVA is told the address it meant.
+    fn rebased_vma(&self, offset: u64) -> Option<(u64, u64)> {
+        let base = self.image_metadata.as_ref()?.image_base.filter(|&base| base != 0)?;
+        let vma = base.checked_add(offset)?;
+        self.vma_is_mapped(self.thumb_normalized(vma)).then_some((base, vma))
     }
 
     fn vma_is_mapped(&self, vma: u64) -> bool {
@@ -5439,7 +5455,8 @@ pub(crate) fn bootstrap_mz_bytes(
     }
     program.arch_mut().fpu_emu_evidence = fpu_emu_evidence;
     kuna_decomp::kuna_fpuemu::apply(program.arch());
-    program.image_metadata = Some(ProgramImageMetadata { entry: Some(entry), sections: Vec::new() });
+    program.image_metadata =
+        Some(ProgramImageMetadata { entry: Some(entry), sections: Vec::new(), image_base: None });
     program.mz_evidence = Some(evidence);
     let mapped = program.sections();
     if let Some(space) = program.analysis_code_space.clone() {
@@ -5572,8 +5589,11 @@ pub(crate) fn bootstrap_te_bytes(
         kuna_decomp::kuna_litpoolconst::code_const_ranges(&loader.file_backed_segments(), &[]);
     let readonly_ranges = loader_readonly_ranges(&loader, sleigh.base().unwrap().manage());
     let entry = loader.entry();
-    let image_metadata =
-        ProgramImageMetadata { entry: Some(entry), sections: loader.section_metadata() };
+    let image_metadata = ProgramImageMetadata {
+        entry: Some(entry),
+        sections: loader.section_metadata(),
+        image_base: None,
+    };
     sleigh.base_mut().unwrap().runtime_code_relocation = loader.runtime_code_relocation();
     sleigh.base_mut().unwrap().set_loader(Box::new(loader));
     let input_context_paints = install_input_isa(
@@ -6062,6 +6082,7 @@ pub(crate) fn bootstrap_object(
     let image_metadata = ProgramImageMetadata {
         entry: loader.image_entry(),
         sections: loader.section_metadata().to_vec(),
+        image_base: loader.image_base(),
     };
 
     // (kuna `sourcelang`) Record the loader's source-language verdict on the

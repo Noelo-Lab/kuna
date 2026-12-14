@@ -71,6 +71,7 @@ c0eb180f1f44000089ca83c00183c110
 </binaryimage>
 <script>
   <com>option dedupitetail on</com>
+  <com>option testjoin off</com>
   <com>lo fu report</com>
   <com>decompile</com>
   <com>print C</com>

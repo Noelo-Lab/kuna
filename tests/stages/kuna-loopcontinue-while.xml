@@ -39,6 +39,7 @@ a87f400000000000a87f400000000000a87f400000000000a87f400000000000a87f400000000000
 </binaryimage>
 <script>
   <com>option dedupitetail on</com>
+  <com>option testjoin off</com>
   <com>lo fu little2_attributeValueTok</com>
   <com>decompile</com>
   <com>print C</com>

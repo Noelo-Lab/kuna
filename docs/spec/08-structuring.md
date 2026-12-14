@@ -158,7 +158,11 @@ error(); }` stays an infinite loop. With a condition block known,
 `ruleBlockIfNoExit` scan skips it in a first pass over the other blocks; while
 its loop still holds an unstructured inner loop it skips it in the second pass
 too, so `select_goto` resolves the inner loop before the outer condition can be
-folded away. The region structurer's refinement keeps the condition's exit
+folded away. Each deferred scan marks the proper ancestors of live loops,
+stopping at the first ancestor already marked. Conditions now in the same
+component share the protection if any one of their loops has a live inner
+loop. The marks expire after the scan because folding changes the components.
+The region structurer's refinement keeps the condition's exit
 edge structural (`region_structurer.rs (condition_exit)`). In an unoptimized
 function `ActionReturnSplit` leaves an in-edge of a return block alone when
 the goto it comes from is a `break` of its innermost loop
@@ -889,6 +893,14 @@ precomputed switch maps and complexity set `ActionBlockStructure` builds for
 `CollapseStructure`, so the switch-finalization and rendering paths
 downstream are unchanged.
 
+When several loop heads need refinement, the structurer can look up live
+components by front-leaf address (`region_structurer.rs
+(RegionStructurer::project_loop_body)`). Every component at a matching
+address participates, in the same block-id order as a direct scan. The
+index lasts only until the first successful refinement or the end of
+that round. A single head or a body as large as the live graph still
+uses a direct scan.
+
 **The schema loop.** `region_structurer.rs (RegionStructurer::structure)`
 first folds short-circuit conditions to a fixpoint
 (`match_acyclic_short_circuit_conditions`, the mirror of `ruleBlockOr` —
@@ -1531,6 +1543,52 @@ the same way, which is exact but prints one loop where the source has two.
 
 `option dedupitetail on` keeps only the if/else hoisting above and prints the
 copies as before; `off` turns both off.
+
+**Duplicated tests (`testjoin`, the default).** The compiler copies other
+small test blocks too: loop rotation puts a copy of a loop's first test in front
+of the loop, so a `while (*s == ' ' || *s == '\t') s++;` compiles to an entry
+test of `' '`, a body that steps and tests `' '` again (looping on itself), and
+one test of `'\t'` that both reach. The structurer sees the loop entered past its
+first test and prints `if (c != ' ') goto label; do { do ... while (c == ' ');
+label: ; } while (c == '\t');`.
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_testjoin.rs
+(ActionTestJoin)` runs right after `ActionLatchJoin` and joins any two blocks
+`A` and `B` that end in a conditional branch to the same two targets, with the
+latch matcher above (`kuna_latchjoin.rs (match_copies)`): the same identity
+rule, refusals and transform, without the header. A copy may branch to itself,
+as the body above does: after the join it falls into `J`, which branches back
+to it. Each block is paired only with the other predecessors of its target with
+fewer in-edges, and at most `kuna_testjoin.rs (MAX_JOINS)` = 16 joins run per
+pass.
+
+*Soundness:* after the join, a path that ran `A` runs `A`'s remaining
+statements, then `J`: the MULTIEQUALs that select the values `A` would have
+used, then `A`'s run, then the branch. `A`'s run read only values computed
+earlier in the run or values from before it, and each of those is now read
+through the new MULTIEQUAL on `A`'s edge, so `J` computes what `A`'s run
+computed and branches the same way; the same holds for `B` with `B`'s values.
+The run holds no call, store, user op or INDIRECT, so moving it into `J`
+reorders no side effect, and its outputs were read only inside the run or by
+the targets' MULTIEQUALs on the copy's own edge, which now read `J`'s outputs
+on `J`'s edge. A self-target is the same argument with `A` among the targets:
+`A`'s MULTIEQUAL input from `A` becomes its input from `J`, which carries the
+value `A`'s run computed.
+
+*Goto guard:* the guard above covers these joins with three changes. A joined
+test that ends up outside every printed loop is rechecked only when the basic
+block graph still loops through it (`kuna_latchjoin.rs (on_cycle)`: the join
+cost the structurer that loop); otherwise it is not looked at: rechecking those
+doubled their decompile cost and left the decbench corpus no closer overall. A function whose joins are all test joins is rechecked only up to
+`kuna_latchjoin.rs (MAX_TEST_RECHECK_OPS)` = 200 ops, or
+`kuna_latchjoin.rs (MAX_UNLOOPED_RECHECK_OPS)` = 400 when a joined test lost its
+loop. And a function with a
+test join keeps the joined result only when it prints strictly fewer gotos than
+the decompile without the joins.
+`skip_space` above prints `while ((c == ' ' || (c == '\t'))) { ... }`.
+Unoptimized functions are left alone, as are tests whose copies branch with
+opposite senses on a condition computed before the run (`count_blanks` in
+`tests/stages/kuna-testjoin.xml`). `option testjoin off` prints each copy where
+the binary has it.
 
 ### iteregion — `?:` recovery (angr `ITERegionConverter`)
 
@@ -2219,6 +2277,43 @@ path's own result. The bound may also be a variable set once outside the loop
 index then prints as `n` in that statement (`end = &a[n]`). Its value differs
 only when the guard fails, and then the guarded loop never reads it, while
 with the guard dropped the top test reads `&a[n]` and fails at once as before.
+
+*A guard-pinned end.* When neither reading of the bound gives the guard, the
+plan asks the guard what it fixes. Each fact the guard states (`lo < hi`,
+`lo <= hi`, `m != 0`, signed or unsigned) bounds `hi - lo` to `[j, 2^w - 1]`
+at width `w`, and a zero extension `(ulong)t` in the bound with `t = hi - lo - i`
+modulo `2^w`, `0 <= i <= j`, is then exactly `ext(hi) - ext(lo) - i`
+(`(ulong)(n - 1) + 1` is `(long)n` under `n > 0` and `(ulong)n` under `n != 0`,
+`(long)i + (ulong)(n - i - 1) + 1` is `(long)n` under `i < n`). The plan reads
+each implied pure part of the printed bound as a sum of terms times constants,
+replaces every pinned extension, and accepts the part when the sum is
+`c * ext(n) + d` for a value `n` narrower than the part: one the part itself
+prints (a variable or an implied expression such as `(int)m`), or a variable
+the guard reads that is never reassigned, so it holds its value where the loop
+test prints. The entry test is built with the part read that way, and only
+when it equals the guard does the part print rewritten. It prints as `n` when
+`c = 1`, `d = 0` and `n`'s type extends it as `ext` does; otherwise as
+`(T)n * c + d` in the part's own type `T` when `T` has `ext`'s signedness, else
+in the type of `T`'s width and `ext`'s signedness, with `n` first cast to the
+type of its own width and `ext`'s signedness when its type extends it the other
+way (`while (p < &a[(unsigned int)n])` behind `if (n != 0)` for a signed `n`;
+`v1 = &sessions[(long)nsessions * 0x3a]`), and only when `|ext(n) * c + d| <
+2^(8 * size(T) - 1)`, so the printed arithmetic never wraps a signed type. A
+sign-extended count printed unsigned would be a huge index where the guard fails,
+and a C compiler, which assumes an index never wraps the pointer, would then
+pass the top test.
+The two values agree whenever the guard holds, and where it fails the guard is
+dropped only because the top test then fails at once, as for a wrapped end.
+A variable bound set once outside the loop and read only by the latch takes
+the part in its defining statement, as there. For such sums the multiple test
+reads `b - x_entry` the same way: with a power-of-two step `s` each term's
+coefficient times the term's known low zero bits (`x & ~7` has three) and the
+constant must be multiples of `s` modulo the word; for another step each term
+must be a zero extension of a narrower value with a coefficient that `s`
+divides, and the sum must stay below `2^w`, so it does not wrap and is the
+difference. In the entry test's normal form, two operands extended the same
+way compare as their unextended values: sign extensions keep either order
+(`(long)a < (long)b` is `a < b`), and zero-extended values order unsigned.
 
 *The guard.* Walking back from the header's entry edge over straight-line
 blocks reaches the guard, a block ending in a `CBRANCH` with one edge toward

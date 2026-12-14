@@ -243,7 +243,10 @@ per-address `VariableStack`, writes push, and the walk pops on exit. The stacks
 are only ever looked up by address, never visited in order, so they live in a
 hash map rather than upstream's ordered map. The walk
 keeps an explicit stack of open blocks instead of recursing, since the dominator
-tree of a large function can be tens of thousands of blocks deep. A read
+tree of a large function can be tens of thousands of blocks deep. Each frame
+indexes its child list and the start of its writes in a shared vector. On
+exit it pops just those writes, preserving the definitions of its ancestors.
+Reads and load guards get both the top and its depth from one lookup. A read
 whose stack is *empty* has no reaching definition — it is materialized as a
 formal **input varnode** of the function; this is how registers read before
 being written become parameters-in-waiting for phase 04. One carve-out: an
@@ -252,9 +255,9 @@ read would resolve to its *own* INDIRECT output takes the next value down the
 stack (or a fresh input) instead (`heritage.rs (op_from_const)`). After a block's
 own ops are renamed the walk fills the in-edge slots of each successor's leading
 MULTIEQUALs; it reads only that leading run (phi ops are always at the head of a
-block and the walk stops at the first op that is not one), so it collects the run
-off the block's intrusive op list rather than materializing every op of every
-successor once per CFG edge per pass.
+block and the walk stops at the first op that is not one). Both walks follow
+the block's intrusive list directly. Entry assembly inserts before ordinary
+reads, and the guard COPYs are placed before loads already reached.
 
 **Heritage's own reads.** Upstream gives each input slot of a new MULTIEQUAL,
 the input of each call or store guard INDIRECT, and the input of each persist
@@ -3465,6 +3468,14 @@ the 64-bit mask precision stops the trace without changing the IR. Trigger
 rules enforce the same limits. Valid shifts through bit 63 and byte seven
 remain eligible; an oversized amount never wraps into a smaller shift in a
 release build.
+
+For a low-bit flag (mask 1) outside sign-extension mode,
+`kuna_lowbit.rs (requires_input)` looks ahead on one mandatory backward
+path as the ordinary trace runs. Reaching a function input proves the
+trace must fail the sub-byte input check. A constant, a byte-sized
+boolean result or an unrecognized edge ends the lookahead. Each worklist
+step permits at most 32 edges, bounding the extra work on cycles and
+traces that fail early. The cursor lives only for this trace.
 
 **When it refuses** (`subflow.rs (SubvariableFlow::set_replacement)`), roughly
 in decision order (the constant-sext check actually sits in the constant arm
