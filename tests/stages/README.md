@@ -42,6 +42,12 @@ volatileshape off` the writes count as calls with no result, so the first
 function returns early and the second is wrapped. Every register write prints
 once, in binary order, under both values.
 
+`kuna-framelesshome.xml` checks option `framelesshome` (default `on`) on a
+hand-written Thumb-2 copy of gcc -O0 -fomit-frame-pointer code: a void function
+with no frame pointer that reloads its parameter from the frame is unoptimized
+and keeps its source's early `return;`; under `option framelesshome off` it is
+called optimized and its body nests under the negated test.
+
 `kuna-headsink.xml` checks option `headsink` (default `on`) on gcc -O2 x86-64:
 a loop whose first load gcc folded to a constant in front of the loop, and two
 assembly loops that load their first element in front of the loop and again

@@ -755,6 +755,7 @@ kuna_options! { self, p1;
     "testsink" => on_off!(test_sink, "loop latch statements ahead of the exit test"),
     "volatileshape" => on_off!(volatile_shape, "volatile accesses read as loads and stores by the shaping passes"),
     "headsink" => on_off!(head_sink, "a loop latch statement shared with the loop entry at the loop top"),
+    "framelesshome" => on_off!(frameless_home, "a value homed in a frameless function's frame as unoptimized evidence"),
     "testjoin" => on_off!(test_join, "duplicated conditional test join"),
     "importdata" => on_off!(import_data, "import-slot data-read rendering"),
     "castimplied" => on_off!(cast_implied, "C-implied cast elision"),
