@@ -75,7 +75,7 @@ use kuna_base::types::{int4, uintb};
 
 use crate::block::BlockGraph;
 use crate::funcdata::Funcdata;
-use crate::kuna_fasthash::FxHashMap;
+use crate::kuna_fasthash::{FxHashMap, FxHashSet};
 use crate::p8_structure::kuna_compgraph::CompGraph;
 use crate::options::on_or_off;
 use crate::context::BlockId;
@@ -502,7 +502,7 @@ struct RegionStructurer<'a> {
     /// virtualizes the break edges).  `match_pending_inf_loop` re-resolves the live
     /// body components through this set and absorbs them into a `BlockInfLoop` once
     /// the switch + conditionals have folded.
-    pending_body_addrs: std::collections::BTreeMap<uintb, std::collections::BTreeSet<uintb>>,
+    pending_body_addrs: std::collections::BTreeMap<uintb, FxHashSet<uintb>>,
     /// (kuna, `option loopcondhoist`) how this function's loop conditions are found.
     loop_cond: Option<crate::p8_structure::kuna_loopcond::Rule>,
     /// (kuna, `option loopcondhoist`) set when a loop's condition exit was kept.
@@ -2367,8 +2367,8 @@ impl<'a> RegionStructurer<'a> {
     fn body_addr_set(
         &self,
         in_body: &std::collections::BTreeSet<BlockId>,
-    ) -> std::collections::BTreeSet<uintb> {
-        let mut s = std::collections::BTreeSet::new();
+    ) -> FxHashSet<uintb> {
+        let mut s = FxHashSet::default();
         for &bl in in_body.iter() {
             if let Some(a) = self.component_addr(bl) {
                 s.insert(a);
@@ -2389,36 +2389,31 @@ impl<'a> RegionStructurer<'a> {
     ///   * every body member's structural out-edges stay inside the body EXCEPT at
     ///     most one retained exit edge (the loop successor / `break` target); other
     ///     boundary edges are already gotos (continues/breaks).
-    fn try_absorb_body_region(
-        &mut self,
-        head_addr: Option<uintb>,
-        body_addrs: &std::collections::BTreeSet<uintb>,
-    ) -> KunaResult<bool> {
-        let head = match self.resolve_head(head_addr) {
-            Some(h) => h,
-            None => return Ok(false),
+    fn try_absorb_body_region(&mut self, head_addr: uintb) -> KunaResult<bool> {
+        let Some(body_addrs) = self.pending_body_addrs.get(&head_addr) else {
+            return Ok(false);
         };
-        // Collect the live body members (in component order, head first).
-        let mut members: Vec<BlockId> = vec![head];
-        let mut member_set: std::collections::BTreeSet<BlockId> =
-            std::collections::BTreeSet::new();
+        let Some(head) = self.resolve_head(Some(head_addr)) else {
+            return Ok(false);
+        };
+        let dbg = std::env::var_os("KUNA_RS_DEBUG").is_some();
+        let mut members = vec![head];
+        let mut member_set = FxHashSet::default();
         member_set.insert(head);
-        let n = self.size();
-        for i in 0..n {
+        for i in 0..self.size() {
             let bl = self.component(i);
-            if bl == head {
+            if bl == head || !self.component_addr(bl).is_some_and(|a| body_addrs.contains(&a)) {
                 continue;
             }
-            if let Some(a) = self.component_addr(bl) {
-                if body_addrs.contains(&a) {
-                    members.push(bl);
-                    member_set.insert(bl);
-                }
+            // A live switch cannot be absorbed. Keep the full diagnostic order.
+            if !dbg && self.graph.block(bl).is_switch_out() {
+                return Ok(false);
             }
+            members.push(bl);
+            member_set.insert(bl);
         }
-        let dbg = std::env::var_os("KUNA_RS_DEBUG").is_some();
         if members.len() < 2 {
-            return Ok(false); // body did not stay multi-membered — not this path
+            return Ok(false);
         }
 
         // Single-entry check: only the head may have an external structural in-edge
@@ -2471,10 +2466,8 @@ impl<'a> RegionStructurer<'a> {
         if dbg { eprintln!("[rs]   absorb OK: wrapping {} members as inf-loop", members.len()); }
 
         // Mark the interior continue gotos (goto→head) as `continue;` before wrapping.
-        if let Some(a) = head_addr {
-            for &m in members.iter() {
-                self.mark_continue_gotos(m, a);
-            }
+        for &m in members.iter() {
+            self.mark_continue_gotos(m, head_addr);
         }
 
         let graph_id = self.graph_id;
@@ -2528,11 +2521,7 @@ impl<'a> RegionStructurer<'a> {
         // pending set.
         let pending: Vec<uintb> = self.pending_inf_loops.iter().copied().collect();
         for addr in pending {
-            let body_addrs = match self.pending_body_addrs.get(&addr).cloned() {
-                Some(s) => s,
-                None => continue,
-            };
-            if self.try_absorb_body_region(Some(addr), &body_addrs)? {
+            if self.try_absorb_body_region(addr)? {
                 self.pending_inf_loops.remove(&addr);
                 self.pending_body_addrs.remove(&addr);
                 return Ok(true);
@@ -3742,6 +3731,31 @@ mod tests {
         let members = st.project_loop_body(&body, Some(&live));
         assert_eq!(members, [merged, b[3]].into_iter().collect());
         assert!(!members.contains(&b[0]));
+    }
+
+    #[test]
+    fn pending_switch_is_retried_in_component_order() {
+        let (mut g, root, b) = graph(4, &[(2, 0), (0, 1), (1, 2), (1, 3)]);
+        let mut addresses = FxHashMap::default();
+        for (&bl, addr) in b.iter().zip([10, 10, 20, 30]) {
+            let bb = g.arena.insert(FlowBlock::new_kind(BlockKind::Graph));
+            *g.block_mut(bl).kind_mut() = BlockKind::Copy { copy: Some(bb) };
+            addresses.insert(bb, addr);
+        }
+        let mut st = RegionStructurer::new(&mut g, root).with_loop_refine(true, None, addresses);
+        st.pending_inf_loops.insert(20);
+        st.pending_body_addrs.insert(20, [10, 20].into_iter().collect());
+        st.graph.block_mut(b[1]).set_flag(crate::block::block_flags::f_switch_out);
+        assert!(!st.match_pending_inf_loop().unwrap());
+        assert_eq!(st.pending_body_addrs[&20].len(), 2);
+        st.graph.block_mut(b[1]).clear_flag(crate::block::block_flags::f_switch_out);
+        assert!(st.match_pending_inf_loop().unwrap());
+        assert!(st.pending_body_addrs.is_empty() && st.pending_inf_loops.is_empty());
+        assert_eq!(st.size(), 2);
+        let wrapped = (0..st.size()).map(|i| st.component(i)).find(|&id| id != b[3]).unwrap();
+        let body = st.graph.block(wrapped).get_block(0);
+        let order: Vec<_> = (0..3).map(|i| st.graph.block(body).get_block(i)).collect();
+        assert_eq!(order, [b[2], b[0], b[1]]);
     }
 
     #[test]
