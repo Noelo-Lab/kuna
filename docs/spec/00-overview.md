@@ -3881,7 +3881,7 @@ the CFG, and `sblocks`, the structuring tree — physically distinct, seeded as 
 (`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (seed_sblocks_copy)`).
 
 Basic-block operation orders remain strictly increasing along the intrusive
-operation list. Insertion uses `before + (after - before) / 2`, so odd endpoints
+operation list. Ordinary insertion uses `before + (after - before) / 2`, so odd endpoints
 cannot round the new order down onto the predecessor, including near the
 unsigned maximum. This preserves distinct positions for variable-cover and
 operation-order comparisons. When no integer lies between the neighbors, the
@@ -3901,6 +3901,15 @@ block's operation count. Blocks of up to 255 operations step exactly as
 before; a longer block's gap shrinks as it grows, a renumber then leaves room
 for about as many appends as the block already holds, and the renumbers of a
 block grow with the logarithm of its length.
+
+Heritage can place thousands of INDIRECT guards before one call. The first
+guard takes the midpoint, leaving room for ordinary inserts that skip back
+over the run. Each additional INDIRECT inserted after another guard before
+an existing op takes the next integer. This uses the available gap one slot
+at a time and avoids repeatedly renumbering the block as the run grows.
+An exhausted gap still triggers a full renumber and cover invalidation.
+Each guard's cover point remains the effect's order
+(`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (bb_insert_op, op_uindex_code)`).
 
 Deleting a varnode through `Funcdata::delete_varnode` first checks the bank's
 deletion precondition: the node must have neither a defining operation nor any
