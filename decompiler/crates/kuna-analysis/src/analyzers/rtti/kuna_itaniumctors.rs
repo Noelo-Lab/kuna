@@ -460,7 +460,7 @@ pub(super) struct Walk {
     /// The constant size of each `operator delete(this, size)` call.
     pub(super) deletes: Vec<u64>,
     /// Every load through `this`: offset, width, and whether the value moves
-    /// through a floating-point register.
+    /// through a floating-point register or feeds a floating-point operation.
     pub(super) reads: Vec<(i64, u32, bool)>,
     /// Every store through `this`: offset, width, whether the value moves
     /// through a floating-point register, and what was stored.
@@ -470,6 +470,8 @@ pub(super) struct Walk {
     pub(super) returns_this: bool,
     /// Whether the walk loaded or stored through the second parameter.
     pub(super) via_second: bool,
+    /// Whether any operation of the walk read the second parameter.
+    pub(super) uses_second: bool,
     /// Where the jump that ended the walk went, when `this` (plus any offset)
     /// was still in its register: the method an adjustor or incremental-link
     /// thunk forwards to.
@@ -656,6 +658,7 @@ impl<'a> Walker<'a> {
             let mut leaves = false;
             let mut raised = None;
             for (i, (opc, out, ins)) in ops.iter().enumerate() {
+                walk.uses_second |= ins.iter().any(|v| matches!(self.value(&st, v), Some(Val::Second(_))));
                 match opc {
                     OpCode::CPUI_CBRANCH => {
                         conditional = true;
@@ -732,7 +735,10 @@ impl<'a> Walker<'a> {
                             if let (Some(o), Some(v)) = (self.through_this(&st, ins), out.as_ref()) {
                                 let float = self.moves_float(&ops, i, v, true);
                                 walk.accesses.push((o, v.size, float));
-                                walk.reads.push((o, v.size, float));
+                                // Also a value an x87 or SSE operation consumes
+                                // straight from memory (`ucomisd xmm0,[rcx]`).
+                                let used = float || feeds_float(&ops, i, v);
+                                walk.reads.push((o, v.size, used));
                             }
                         }
                         if *opc == OpCode::CPUI_CALLOTHER {
@@ -1109,6 +1115,51 @@ fn is_constant(vn: &VarnodeData) -> bool {
         .is_some_and(|s| s.get_type() == kuna_base::space::spacetype::IPTR_CONSTANT)
 }
 
+/// Does the instruction use the value op `i` writes to `vn`, directly or
+/// through copies, as a floating-point operand (`ucomisd xmm0,[rcx]`, `addsd`,
+/// an x87 `fld`)?
+fn feeds_float(ops: &Ops, i: usize, vn: &VarnodeData) -> bool {
+    let Some(k) = key_of(vn) else { return false };
+    let mut keys = vec![k];
+    for (op, out, ins) in &ops[i + 1..] {
+        if !ins.iter().any(|x| key_of(x).is_some_and(|x| keys.contains(&x))) {
+            continue;
+        }
+        if is_float_op(*op) {
+            return true;
+        }
+        if *op == OpCode::CPUI_COPY {
+            keys.extend(out.as_ref().and_then(key_of));
+        }
+    }
+    false
+}
+
+fn is_float_op(op: OpCode) -> bool {
+    use OpCode::*;
+    matches!(
+        op,
+        CPUI_FLOAT_EQUAL
+            | CPUI_FLOAT_NOTEQUAL
+            | CPUI_FLOAT_LESS
+            | CPUI_FLOAT_LESSEQUAL
+            | CPUI_FLOAT_NAN
+            | CPUI_FLOAT_ADD
+            | CPUI_FLOAT_DIV
+            | CPUI_FLOAT_MULT
+            | CPUI_FLOAT_SUB
+            | CPUI_FLOAT_NEG
+            | CPUI_FLOAT_ABS
+            | CPUI_FLOAT_SQRT
+            | CPUI_FLOAT_INT2FLOAT
+            | CPUI_FLOAT_FLOAT2FLOAT
+            | CPUI_FLOAT_TRUNC
+            | CPUI_FLOAT_CEIL
+            | CPUI_FLOAT_FLOOR
+            | CPUI_FLOAT_ROUND
+    )
+}
+
 fn key_of(vn: &VarnodeData) -> Option<Key> {
     let space = vn.space.as_ref()?;
     Some((space.get_index() as usize, vn.offset, vn.size))
@@ -1139,6 +1190,40 @@ fn sign_extend(v: u64, bits: u32) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_load_feeding_a_float_operation_is_a_float_read() {
+        use kuna_base::space::{spacetype, AddrSpace};
+        let reg = Rc::new(AddrSpace::new_for_decode(spacetype::IPTR_PROCESSOR));
+        let uniq = Rc::new(AddrSpace::new_for_decode(spacetype::IPTR_INTERNAL));
+        let vn = |s: &Rc<AddrSpace>, offset: u64, size: u32| VarnodeData {
+            space: Some(Rc::clone(s)),
+            offset,
+            size,
+        };
+        let (rcx, xmm0, flag) = (vn(&reg, 0x8, 8), vn(&reg, 0x1200, 8), vn(&reg, 0x200, 1));
+        // ucomisd xmm0, qword ptr [rcx]: loaded, copied, then compared.
+        let ucomisd: Ops = vec![
+            (OpCode::CPUI_LOAD, Some(vn(&uniq, 0x100, 8)), vec![rcx.clone()]),
+            (OpCode::CPUI_COPY, Some(vn(&uniq, 0x180, 8)), vec![vn(&uniq, 0x100, 8)]),
+            (OpCode::CPUI_FLOAT_NAN, Some(flag.clone()), vec![vn(&uniq, 0x180, 8)]),
+        ];
+        assert!(feeds_float(&ucomisd, 0, &vn(&uniq, 0x100, 8)));
+        // fld qword ptr [rcx]: widened to the x87 format.
+        let fld: Ops = vec![
+            (OpCode::CPUI_LOAD, Some(vn(&uniq, 0x100, 8)), vec![rcx.clone()]),
+            (OpCode::CPUI_FLOAT_FLOAT2FLOAT, Some(vn(&reg, 0x1100, 10)), vec![vn(&uniq, 0x100, 8)]),
+        ];
+        assert!(feeds_float(&fld, 0, &vn(&uniq, 0x100, 8)));
+        // cmp qword ptr [rcx], rax: an integer comparison, and a float
+        // operation on some other value.
+        let cmp: Ops = vec![
+            (OpCode::CPUI_LOAD, Some(vn(&uniq, 0x100, 8)), vec![rcx]),
+            (OpCode::CPUI_INT_EQUAL, Some(flag.clone()), vec![vn(&uniq, 0x100, 8), vn(&reg, 0, 8)]),
+            (OpCode::CPUI_FLOAT_NAN, Some(flag), vec![xmm0]),
+        ];
+        assert!(!feeds_float(&cmp, 0, &vn(&uniq, 0x100, 8)));
+    }
 
     fn class(name: &str, ancestors: &[usize], vptrs: &[u64]) -> ClassVtables {
         ClassVtables {

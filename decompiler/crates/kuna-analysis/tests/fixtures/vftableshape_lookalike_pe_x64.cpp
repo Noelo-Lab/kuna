@@ -102,6 +102,62 @@ struct AB : IA, IB {
 
 NOINLINE int use_ib(IB *b) { return b->fb() + b->gb(); }
 
+// C callback tables stored at offset 0 of a struct whose slots take some
+// other object and store or compare its first word: a pointer into that
+// object, a global's address, a double.
+extern "C" int _fltused = 0;
+struct Buf {
+    char *cur;
+    char data[32];
+};
+typedef void (*buffn)(Buf *);
+NOINLINE static void b_reset(Buf *b) { b->cur = b->data; }
+NOINLINE static void b_skip(Buf *b) { b->data[g_sink & 31] = 1; }
+static const buffn buf_ops[] = {b_reset, b_skip};
+struct BufMgr {
+    const buffn *ops;
+    Buf b;
+};
+NOINLINE void bufmgr_init(BufMgr *m) { m->ops = buf_ops; }
+
+static char g_area[64];
+struct Cur {
+    char *at;
+    int n;
+};
+typedef void (*curfn)(Cur *);
+NOINLINE static void c_rewind(Cur *c) {
+    c->at = g_area;
+    c->n = 0;
+}
+NOINLINE static void c_step(Cur *c) { c->n += 1 + g_sink; }
+static const curfn cur_ops[] = {c_rewind, c_step};
+struct CurMgr {
+    const curfn *ops;
+    int k;
+};
+NOINLINE void curmgr_init(CurMgr *m) {
+    m->ops = cur_ops;
+    m->k = 1;
+}
+
+struct Rec {
+    double w;
+    int key;
+};
+typedef int (*recfn)(const Rec *, const Rec *);
+NOINLINE static int r_key(const Rec *a, const Rec *b) { return a->key - b->key; }
+NOINLINE static int r_w(const Rec *a, const Rec *b) { return a->w < b->w ? -1 : 1; }
+static const recfn rec_cmps[] = {r_key, r_w};
+struct RecSort {
+    const recfn *cmps;
+    Rec *v;
+};
+NOINLINE void recsort_init(RecSort *s, Rec *v) {
+    s->cmps = rec_cmps;
+    s->v = v;
+}
+
 extern "C" int start() {
     Calc *c = new Calc;
     Machine *m = new Machine;
@@ -114,6 +170,17 @@ extern "C" int start() {
     AB *ab = new AB(7);
     int r = c->run(g_sink, 3, 4) + so.cmps[g_sink & 1](so.data, so.data + 1);
     r += use_ib(ab) + ab->fa() + ab->ga();
+    BufMgr bm;
+    bufmgr_init(&bm);
+    bm.ops[g_sink & 1](&bm.b);
+    CurMgr cm;
+    Cur cc;
+    curmgr_init(&cm);
+    cm.ops[g_sink & 1](&cc);
+    Rec rv[2] = {{1.0, 1}, {2.0, 2}};
+    RecSort rs;
+    recsort_init(&rs, rv);
+    r += rs.cmps[g_sink & 1](&rv[0], &rv[1]) + cc.n + bm.b.data[1];
     delete c;
     delete m;
     return r;

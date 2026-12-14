@@ -3547,8 +3547,8 @@ its table too. Used by `tests/stages/kuna-vftableshape.xml`.
 
 ## vftableshape_lookalike_pe_x64.exe
 
-`vftableshape_lookalike_pe_x64.exe` (3584 bytes, PE32+/x86-64, SHA-256
-`a4da044a888e5e7c5d2f3d3f2072bdd05237b6576949488f4796519a37a742de`) is built from
+`vftableshape_lookalike_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`e565e98df3e264182048f638ec506c34a100321aac20381f23c3a30850cfe0cb`) is built from
 `vftableshape_lookalike_pe_x64.cpp` like `vftableshape_pe_x64.exe` above, at image base `0x150000000`
 so that no address collides with that fixture's in the shared stage test:
 
@@ -3559,16 +3559,20 @@ lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /Brepro
   /out:vftableshape_lookalike_pe_x64.exe vftableshape_lookalike_pe_x64.obj
 ```
 
-(clang 21.1.8.) `.rdata` holds four constant function-pointer tables that code stores into an object
+(clang 21.1.8.) `.rdata` holds seven constant function-pointer tables that code stores into an object
 the way a vftable is stored, then the real vftables. `calc_ops` (`0x150002000`, functions of two ints)
 is stored at `this+8` by `Calc`'s constructor (`0x150001000`); `machine_steps` (`0x150002020`, handlers
 of a `Ctx` whose first field is an int) at `this+8` by `Machine`'s constructor (`0x150001070`);
 `engine_steps` (`0x150002040`) at `this+0` by the constructor of the non-polymorphic `Engine`
-(`0x1500010d0`); and `sorter_cmps` (`0x150002060`, comparators of the ints a sorter points at) through
-its first parameter by `sorter_init` (`0x150001100`). The vftables are `Calc`'s (`0x150002070`),
-`Machine`'s (`0x150002080`) and `AB`'s two, which its constructor (`0x1500012b0`) stores at `this+0`
-(`0x150002090`) and `this+8` (`0x1500020a0`, whose slots are adjustor thunks). Used by
-`tests/stages/kuna-vftableshape.xml`.
+(`0x1500010d0`); `sorter_cmps` (`0x150002060`, comparators of the ints a sorter points at) through
+its first parameter by `sorter_init` (`0x150001100`). The C tables `buf_ops` (`0x150002070`, whose
+`b_reset` stores a pointer into its `Buf` argument at that argument's offset 0), `cur_ops`
+(`0x150002080`, whose `c_rewind` stores the address of the global `g_area` there) and `rec_cmps`
+(`0x150002090`, comparators whose `r_w` compares the double at offset 0 with `ucomisd`) are stored at
+offset 0 by `bufmgr_init` (`0x150001140`), `curmgr_init` (`0x150001150`) and `recsort_init`
+(`0x150001170`). The vftables are `Calc`'s (`0x1500020c0`), `Machine`'s (`0x1500020d0`) and `AB`'s two,
+which its constructor (`0x1500013a0`) stores at `this+0` (`0x1500020e0`) and `this+8` (`0x1500020f0`,
+whose slots are adjustor thunks). Used by `tests/stages/kuna-vftableshape.xml`.
 
 ## structnest_x86_64
 

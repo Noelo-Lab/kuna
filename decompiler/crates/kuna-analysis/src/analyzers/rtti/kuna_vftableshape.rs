@@ -19,7 +19,8 @@
 //! slots reads or writes through its own first parameter, so the table holds
 //! methods rather than functions of integers, while none treats that
 //! parameter's first word as anything but a vptr (a comparator or a handler of
-//! a context struct reads or updates an integer there; an Itanium method
+//! a context struct reads, compares or updates a number there, a callback
+//! stores a global's address or a pointer into the object; an Itanium method
 //! returning by value may build its result there), or one of them stores the
 //! table itself at offset 0 (its class's destructor). A thunk that adjusts
 //! `this` and jumps is judged by the method it reaches. That function also
@@ -96,14 +97,14 @@ impl AnalysisPass for VftableShapePass {
             BTreeSet::new()
         };
         let tables = tables(&runs, &refs, &named, ptr);
-        let mapped: Vec<(u64, u64)> = ctx
+        let rodata: Vec<(u64, u64)> = ctx
             .file
             .sections()
-            .filter(|s| s.size() > 0)
+            .filter(|s| s.size() > 0 && read_only_data(s.flags()))
             .map(|s| (s.address(), s.address().saturating_add(s.size())))
             .collect();
-        let is_mapped = |v: u64| mapped.iter().any(|&(lo, hi)| (lo..hi).contains(&v));
-        let kept = installed(&walker, &refs, &tables, ptr, &is_mapped);
+        let in_rodata = |v: u64| rodata.iter().any(|&(lo, hi)| (lo..hi).contains(&v));
+        let kept = installed(&walker, &refs, &tables, ptr, &in_rodata);
         for table in &tables {
             if kept.contains(&table.base) && !named.contains(&table.base) {
                 emit(table, ptr, &mut out);
@@ -238,22 +239,24 @@ enum Slot {
 /// the object it is passed, and list the tables it stores at offset 0. A
 /// method of that object finds its vptr in the first pointer-width word: it
 /// loads it whole, and only a constructor or destructor stores into it, and
-/// then a table's address (a constant, or one loaded from a constant address,
-/// as mingw code loads it from a `.refptr` slot), or two adjacent vptrs at
-/// once with a vector store. A function that reads part of that word, moves
-/// it through a float register or stores a computed value there takes some
-/// other object (a comparator, a handler given a context struct). Under the
-/// Itanium ABI a method returning by value is passed its result slot first
-/// and `this` second, and builds the result in the slot's first word (a
-/// string points it at its own buffer), so a walk that returns its first
-/// parameter or reaches its second may store anything there. A thunk that
-/// adjusts `this` and jumps is judged by the method it reaches.
+/// then a table's address in read-only data (a constant, or one loaded from
+/// a constant read-only address, as mingw code loads it from a `.refptr`
+/// slot), or two adjacent vptrs at once with a vector store. A function that
+/// reads part of that word, uses it as a float or stores there a computed
+/// value or another address takes some other object (a comparator, a handler
+/// given a context struct, a cursor set to a global). Under the Itanium ABI a
+/// method returning by value is passed its result slot first and `this`
+/// second, and builds the result in the slot's first word, so a walk that
+/// returns its first parameter or reaches its second may store anything
+/// there, and one that reads its second parameter may point that word into
+/// the object (a string's result at its own buffer). A thunk that adjusts
+/// `this` and jumps is judged by the method it reaches.
 fn slot(
     walker: &Walker,
     owner_of: &HashMap<u64, (usize, bool)>,
     f: u64,
     ptr: u64,
-    is_mapped: &dyn Fn(u64) -> bool,
+    in_rodata: &dyn Fn(u64) -> bool,
 ) -> (Slot, Vec<u64>) {
     let mut w = walker.walk(f, owner_of, MAX_INSNS);
     if w.accesses.is_empty() {
@@ -263,7 +266,8 @@ fn slot(
     }
     let result_slot = w.returns_this || w.via_second;
     let own: Vec<u64> = w.this_stores().filter(|s| s.1 == 0).map(|s| s.0).collect();
-    (verdict(&w.reads, &w.writes, result_slot, ptr, is_mapped), own)
+    let judged = verdict(&w.reads, &w.writes, result_slot, w.uses_second, ptr, in_rodata);
+    (judged, own)
 }
 
 /// [`slot`]'s judgement of a walk's loads through `this` (offset, width,
@@ -273,8 +277,9 @@ fn verdict(
     reads: &[(i64, u32, bool)],
     writes: &[(i64, u32, bool, Stored)],
     result_slot: bool,
+    uses_second: bool,
     ptr: u64,
-    is_mapped: &dyn Fn(u64) -> bool,
+    in_rodata: &dyn Fn(u64) -> bool,
 ) -> Slot {
     let width = ptr as i64;
     let head = |o: i64, n: u32| o < width && o.saturating_add(i64::from(n)) > 0;
@@ -282,8 +287,8 @@ fn verdict(
     let bad_read = reads.iter().any(|&(o, n, float)| head(o, n) && !word(o, n, float));
     let vptr = |&(o, n, float, s): &(i64, u32, bool, Stored)| {
         let address = match s {
-            Stored::Addr(a) => is_mapped(a),
-            Stored::Inside => true,
+            Stored::Addr(a) => in_rodata(a),
+            Stored::Inside => uses_second,
             Stored::Other => false,
         };
         (word(o, n, float) && address) || (o == 0 && i64::from(n) >= 2 * width)
@@ -315,7 +320,7 @@ fn installed(
     refs: &BTreeMap<u64, BTreeSet<u64>>,
     tables: &[Table],
     ptr: u64,
-    is_mapped: &dyn Fn(u64) -> bool,
+    in_rodata: &dyn Fn(u64) -> bool,
 ) -> BTreeSet<u64> {
     // The walker's own map type; only looked up, never iterated.
     let owner_of: HashMap<u64, (usize, bool)> =
@@ -328,7 +333,7 @@ fn installed(
         for &g in &t.slots {
             let (v, own) = verdicts
                 .entry(g)
-                .or_insert_with(|| slot(walker, &owner_of, g, ptr, is_mapped));
+                .or_insert_with(|| slot(walker, &owner_of, g, ptr, in_rodata));
             if own.contains(&table) {
                 return true;
             }
@@ -490,8 +495,10 @@ mod tests {
     #[test]
     fn a_slot_must_leave_the_first_word_a_vptr() {
         use Stored::{Addr, Inside, Other};
-        let mapped = |v: u64| (0x1000..0x9000).contains(&v);
-        let judge = |rd: &[(i64, u32, bool)], wr: &[(i64, u32, bool, Stored)]| verdict(rd, wr, false, 8, &mapped);
+        let rodata = |v: u64| (0x1000..0x9000).contains(&v);
+        let judge = |rd: &[(i64, u32, bool)], wr: &[(i64, u32, bool, Stored)]| verdict(rd, wr, false, false, 8, &rodata);
+        // A global's address outside read-only data (`c->at = g_area`).
+        assert_eq!(judge(&[], &[(0, 8, false, Addr(0xa000))]), Slot::NotVptr);
         // A field past the vptr, and the vptr loaded whole for a virtual call.
         assert_eq!(judge(&[(8, 4, false), (0, 8, false)], &[]), Slot::Method);
         // A destructor storing a table's address (or the `.refptr` slot it
@@ -511,14 +518,17 @@ mod tests {
         // A negative offset (a vtordisp) is outside the object's first word.
         assert_eq!(judge(&[(-4, 4, false)], &[]), Slot::Method);
         // x86: the vptr is four bytes wide.
-        assert_eq!(verdict(&[(0, 4, false), (4, 4, false)], &[], false, 4, &mapped), Slot::Method);
-        // An Itanium by-value result built in the first word (a string's
-        // buffer pointer, a stream position of -1, an error code's int), but
-        // a read there still refutes.
-        assert_eq!(judge(&[], &[(0, 8, false, Inside)]), Slot::Method);
-        assert_eq!(verdict(&[], &[(0, 8, false, Addr(u64::MAX))], true, 8, &mapped), Slot::Method);
-        assert_eq!(verdict(&[], &[(0, 4, false, Other)], true, 8, &mapped), Slot::Method);
-        assert_eq!(verdict(&[(0, 4, false)], &[], true, 8, &mapped), Slot::NotVptr);
+        assert_eq!(verdict(&[(0, 4, false), (4, 4, false)], &[], false, false, 4, &rodata), Slot::Method);
+        // A pointer into the object stored there (`b->cur = b->data`) by a
+        // function of one parameter; by one that also reads a second, it may
+        // be a string built in an Itanium by-value result slot.
+        assert_eq!(judge(&[], &[(0, 8, false, Inside)]), Slot::NotVptr);
+        assert_eq!(verdict(&[], &[(0, 8, false, Inside)], false, true, 8, &rodata), Slot::Method);
+        // An Itanium by-value result built in the first word (a stream
+        // position of -1, an error code's int), but a read there still refutes.
+        assert_eq!(verdict(&[], &[(0, 8, false, Addr(u64::MAX))], true, false, 8, &rodata), Slot::Method);
+        assert_eq!(verdict(&[], &[(0, 4, false, Other)], true, false, 8, &rodata), Slot::Method);
+        assert_eq!(verdict(&[(0, 4, false)], &[], true, false, 8, &rodata), Slot::NotVptr);
     }
 
     #[test]

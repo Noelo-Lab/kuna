@@ -6223,60 +6223,72 @@ every other binary's pass list is byte-identical to before the pass existed):
   x64, `ECX` under `__thiscall` on x86), followed through register copies and
   frame spills along the fall-through path from the entry, with the walk the
   Itanium constructor recovery uses (`kuna_itaniumctors.rs (Walker)`). The
-  second test separates a vftable from a C dispatch table stored into a
-  struct: a table of functions of integers never dereferences its first
-  argument. No slot may treat that argument's first word as anything but a
-  vptr: a method loads it whole, and only a constructor or destructor stores
-  into it, and then a table's address, either a constant or one loaded from a
-  constant address (mingw code loads it from a `.refptr` slot), or two
+  second test separates a vftable from a C dispatch table stored into a struct:
+  a table of functions of integers never dereferences its first argument. No
+  slot may treat that argument's first word as anything but a vptr: a method
+  loads it whole, and only a constructor or destructor stores into it, and then
+  a table's address in read-only data, either a constant or one loaded from a
+  constant read-only address (mingw code loads it from a `.refptr` slot), or two
   adjacent vptrs at once with a vector store. A slot that reads part of that
-  word, moves it through a float register or stores a computed value there
-  takes some other object (a comparator of the data a sorter points at, a
-  handler of a context struct whose first field is an integer), and its table
-  is refused. A slot whose walk returns its first parameter or reaches its
-  second may store anything there: an Itanium method returning by value is
-  passed its result slot before `this` and builds the result in it (a stream
-  position of -1, an error code's integer); a string's result points that word
-  into itself, which any slot may store. A slot that adjusts `this` and jumps
-  (an adjustor or incremental-link thunk) is judged by the method it reaches.
-  A table one of whose slots stores the table itself at offset 0 (its class's
-  destructor) holds methods whatever the other slots do. Unoptimized code
-  returns its `this` from a `void` initializer as readily as a constructor
-  returns it, so the store's function is not asked to look like a constructor.
-  A function that installs a table at offset 0 also installs what it stores at
-  a positive offset, the secondary vftables of a class with several bases,
-  when that table passes the same test: a constructor also points members at
-  constant callback tables. Building an object on the stack, passing the
-  table's address or loading through it is no evidence.
+  word, uses it as a float (moves it through a float register, or compares it as
+  `ucomisd` does), or stores there a computed value or an address outside
+  read-only data (a global's) takes some other object (a comparator of the data
+  a sorter points at or of records whose first field is a double, a handler of a
+  context struct whose first field is an integer), and its table is refused. A
+  slot whose walk returns its first parameter or reaches its second may store
+  anything there: an Itanium method returning by value is passed its result slot
+  before `this` and builds the result in it (a stream position of -1, an error
+  code's integer); a string's result points that word into itself, which a slot
+  may store only if it also reads its second parameter, so a callback of one
+  parameter that points a buffer's cursor into the buffer refuses its table. A
+  slot that adjusts `this` and jumps (an adjustor or incremental-link thunk) is
+  judged by the method it reaches. A table one of whose slots stores the table
+  itself at offset 0 (its class's destructor) holds methods whatever the other
+  slots do. Unoptimized code returns its `this` from a `void` initializer as
+  readily as a constructor returns it, so the store's function is not asked to
+  look like a constructor. A function that installs a table at offset 0 also
+  installs what it stores at a positive offset, the secondary vftables of a
+  class with several bases, when that table passes the same test: a constructor
+  also points members at constant callback tables. Building an object on the
+  stack, passing the table's address or loading through it is no evidence.
 
   Each kept table gets a `Data` symbol `vftable_<addr>`, each slot after the
   first `vftable_<addr>_slot_0x<off>` (the first slot is the table's own
   address), the slot array is marked read-only, and each slot target becomes a
-  function entry, so a virtual method only its table reaches is decompiled.
-  Slot targets keep their names. Tables `/OPT:ICF` folded share one address and
-  so one name. A table whose constructors were all inlined into their callers,
-  with no out-of-line destructor storing it, has no installer and stays
-  unnamed, and a table followed by one no instruction materializes absorbs it
-  (and is refused when an absorbed slot fails the first-word test).
-  Typing `this` through a recovered table, slot names at virtual call sites and
-  constructor and destructor names for these nameless classes are not done.
-  A C ops struct stored in an object's first field, whose functions take that
-  object, is a vftable in all but name and is named like one; a constant
-  callback table stored there whose functions take some other object is
-  named too when none of them touches that object's first word, or when
-  they read it only whole and each one that stores there also reaches its
-  second parameter. The pass
-  reads the Listing, which `fast` mode (what `auto` picks at 2 MiB and up)
-  turns off: there it needs `--option listing on` or `--mode reliable`.
+  function entry, so a virtual method only its table reaches is decompiled. Slot
+  targets keep their names. Tables `/OPT:ICF` folded share one address and so
+  one name. A table whose constructors were all inlined into their callers, with
+  no out-of-line destructor storing it, has no installer and stays unnamed, and
+  a table followed by one no instruction materializes absorbs it (and is refused
+  when an absorbed slot fails the first-word test). Typing `this` through a
+  recovered table, slot names at virtual call sites and constructor and
+  destructor names for these nameless classes are not done. A C ops struct
+  stored in an object's first field, whose functions take that object, is a
+  vftable in all but name and is named like one; a constant callback table
+  stored there whose functions take some other object is named too when none of
+  them touches that object's first word, or when they read it only whole as an
+  integer and store there only a read-only address or, while also reading a
+  second parameter, a pointer into the object. The pass reads the Listing, which
+  `fast` mode (what `auto` picks at 2 MiB and up) turns off: there it needs
+  `--option listing on` or `--mode reliable`.
 
   Measured against ground truth with the Listing on, no kept table was false:
-  clang-cl 21 `/GR-` builds at `/O2`, `/O1` and `/Od`, x64 and x86 (map files);
-  two mingw-w64 C++ images, a static libstdc++ program and a 7-Zip DLL (the
-  `_ZTV`/`_ZTC` symbols); and Ghidra's MSVC-built `decompile.exe`, `sleigh.exe`
-  and `pdb.exe` with the `rtti` pass off (its vftables). Recall follows how much
-  construction the compiler inlined: 7 of 7 tables on the fixture, 14 of 18 on
-  a `/Od` build and 5 of 12 at `/O2`, 174 of 232 and 272 of 402 on the mingw
-  images, and 75 of 118 and 378 of 629 on `sleigh.exe` and `decompile.exe`.
+  clang-cl 21 `/GR-` builds at `/O2`, `/O1` and `/Od`, x64 and x86 (map files),
+  including builds that store comparator, handler and member callback tables
+  into objects; two mingw-w64 C++ images, a static libstdc++ program and a 7-Zip
+  DLL (the `_ZTV`/`_ZTC` symbols); and MSVC-built images, Ghidra's
+  `decompile.exe`, `sleigh.exe` and `pdb.exe` among them, with the `rtti` pass
+  off (their vftables). Recall follows how much construction the compiler
+  inlined: 7 of 7 tables on the fixture, 14 of 18 on a `/Od` build and 5 of 12
+  at `/O2`, 171 of 232 and 266 of 402 on the mingw images, and 75 of 118 and 379
+  of 629 on `sleigh.exe` and `decompile.exe`. The first-word test trades recall
+  for precision: without it the pass finds 174 of 232 and 272 of 402 on the
+  mingw images (by-value methods whose result slot the walk does not recognize
+  refute their tables) and one more table of 11 in `ucrtbase.dll` (whose run
+  absorbs `_setjmp`), and it refuses an x64 class whose method compares the
+  object bytewise, `memcmp(this, ...)` read as one 16-byte vector. Judging an
+  incremental-link thunk by its target gains three tables on each of two
+  incrementally linked MSVC debug builds.
 - **(kuna) Itanium RTTI** (`itaniumrtti`, ELF and Mach-O, on by default and inert elsewhere;
   `decompiler/crates/kuna-analysis/src/analyzers/rtti/kuna_itaniumrtti.rs`): the
   GCC/Clang counterpart of the pass above, and a capability with **no Ghidra
