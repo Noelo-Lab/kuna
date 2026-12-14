@@ -1756,6 +1756,12 @@ pub(crate) fn cortexm_thumb_paints(file: &object::File, widen: bool) -> Vec<Cont
         .collect()
 }
 
+/// (kuna) Whether `file` is ARM Cortex-M firmware: discovery confirms its hardware
+/// vector table, with the widened `cortexmvectors` signature (the default).
+pub fn cortexm_firmware(file: &object::File) -> bool {
+    cortexm_vector_table(file, true).is_some()
+}
+
 /// Build `got_slot_vma → relative_target_vma` from the dynamic `R_*_RELATIVE`
 /// relocations. The "RELATIVE" relocs are the ones `object` surfaces as
 /// [`object::RelocationTarget::Absolute`] (no symbol): their *target* is a fixed

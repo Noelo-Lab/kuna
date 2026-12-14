@@ -237,6 +237,9 @@ mod dos_fpuemu_cli;
 #[path = "dos_pcmemory_cli.rs"]
 mod dos_pcmemory_cli;
 
+#[path = "cortexm_device_cli.rs"]
+mod cortexm_device_cli;
+
 #[path = "dos_mz_cli.rs"]
 mod dos_mz_cli;
 

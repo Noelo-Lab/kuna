@@ -6240,6 +6240,7 @@ pub(crate) fn bootstrap_object(
     // by the CLI after `load file`, so it is built at the deferred commit
     // (`read symbols`) when the flag is known — not at load. `bytes` is moved
     // here (it is unused below this point).
+    let cortexm_device = kuna_analysis::loader::kuna_cortexmdevice::is_cortexm_firmware(&bytes);
     prog.callwide = crate::kuna_callwide::State::object(&bytes);
     if explicit_isa {
         prog.callwide_unavailable("explicit decode mode requires a new complete image proof");
@@ -6269,6 +6270,12 @@ pub(crate) fn bootstrap_object(
         prog.loader_aliases.entry(vma).or_default().push(name);
     }
     prog.pending_entry_thumb = entry_thumb_walk;
+    // (kuna) A Cortex-M core's device regions are volatile; painted before the
+    // symbols are mapped so a symbol over a register takes the property.
+    if cortexm_device {
+        let mapped = prog.sections();
+        kuna_analysis::loader::kuna_cortexmdevice::paint_volatile(prog.arch_mut(), &code_space, &mapped);
+    }
     // conf->readLoaderSymbols("::"): install the ELF symbols as FunctionSymbols.
     // The deferred analysis commit at `read symbols` REQUIRES this to have run
     // first (no-return/callfixup address+name resolution finds the funcsyms).
