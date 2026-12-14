@@ -3003,7 +3003,14 @@ declarator after its name (`)(void *,int)`), which is `type`, or a variable
 piece (`_4_12_`), which is `field`. The stream is checked against `code` again
 as it is built, after the batch's pointer-argument casts, so a map that no
 longer matches is reported in `tokens_error` and never shipped. A `--jobs`
-worker sends each record's map to the parent in its result frame. The RPN
+worker sends each record's map to the parent in its result frame, and when the
+parent renames a worker's synthesized structures to the serial run's names the
+map follows each renamed name inside the token that holds it
+(`decompiler/crates/kuna-console/src/inspect.rs (FuncDetail::follow_renames)`).
+The printer tags most parameters, `NULL`, `true` and enum values as variables;
+the stream calls a variable token a `parameter` when it spells a name the
+prototype declares (or its `variables` row is a parameter), and a constant
+when it is `NULL` or constant-coloured. The RPN
 stack carries each op and Varnode reference as the arena key's whole 64-bit form (`decompiler/crates/kuna-decomp/src/p9_emit/printlanguage.rs
 (IrKey)`), and the comment sorter's op cursor likewise: on a 32-bit target — the
 browser build — a `usize` would drop the key's version half and every reference

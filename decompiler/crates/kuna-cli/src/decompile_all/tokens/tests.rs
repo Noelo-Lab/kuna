@@ -196,7 +196,50 @@ fn syntax_runs_take_the_kind_of_what_they_spell() {
         assert_eq!(syntax_kind(text), expected, "{text:?}");
     }
     let comma = tok(1, 0, TokenKind::Op, SyntaxHighlight::NoColor, ",");
-    assert_eq!(kind(&comma, false), "punctuation");
+    assert_eq!(kind(&comma, false, false), "punctuation");
     let label = tok(1, 0, TokenKind::Label, SyntaxHighlight::NoColor, "label_401020");
-    assert_eq!(kind(&label, false), "label");
+    assert_eq!(kind(&label, false, false), "label");
+}
+
+/// `NULL`, `true`, `nil` and enum values reach the map as variable tokens,
+/// as upstream tags them; they are constants. A variable named like one is not.
+#[test]
+fn constants_the_printer_tags_as_variables_are_constants() {
+    use SyntaxHighlight as C;
+    for (text, color) in [("NULL", C::VarColor), ("true", C::ConstColor), ("nil", C::ConstColor), ("RED", C::ConstColor)] {
+        assert_eq!(kind(&tok(1, 0, TokenKind::Variable, color, text), false, false), "constant", "{text}");
+    }
+    let row = CodeToken { var: Some(0), ..tok(1, 0, TokenKind::Variable, C::VarColor, "NULL") };
+    assert_eq!(kind(&row, false, false), "variable");
+    assert_eq!(kind(&tok(1, 0, TokenKind::Variable, C::VarColor, "NULL"), true, false), "global");
+}
+
+/// The printer colours most parameters as locals: a variable token is a
+/// parameter when the prototype declares it, its `variables` row is one, or,
+/// with no row, it spells a name the prototype declares.
+#[test]
+fn a_parameter_coloured_as_a_local_is_a_parameter() {
+    let mut tokens = mapped();
+    for t in tokens.iter_mut().filter(|t| t.text == "x") {
+        t.color = SyntaxHighlight::VarColor;
+    }
+    let doc = rendered(&function(tokens.clone()), true);
+    let uses: Vec<_> = doc["tokens"].as_array().unwrap().iter().filter(|t| t["text"] == "x").cloned().collect();
+    assert!(uses.iter().all(|t| t["kind"] == "parameter"), "{uses:?}");
+    // No row (`--omit variables`, or a row under another name): the prototype decides.
+    for t in tokens.iter_mut() {
+        t.var = None;
+    }
+    let doc = rendered(&function(tokens.clone()), false);
+    let uses: Vec<_> = doc["tokens"].as_array().unwrap().iter().filter(|t| t["text"] == "x").cloned().collect();
+    assert!(uses.iter().all(|t| t["kind"] == "parameter"), "{uses:?}");
+    // A local's row keeps it a local.
+    let mut f = function(tokens);
+    f.variables[0].is_param = false;
+    for t in f.detail.as_mut().unwrap().tokens.iter_mut().filter(|t| t.text == "x") {
+        t.decl = None;
+        t.var = Some(0);
+    }
+    let doc = rendered(&f, true);
+    assert!(doc["tokens"].as_array().unwrap().iter().filter(|t| t["text"] == "x").all(|t| t["kind"] == "variable"));
 }

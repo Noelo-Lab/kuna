@@ -7,6 +7,8 @@
 //! against `code` as it is built, so a map that no longer matches the text is
 //! reported in `tokens_error` and never shipped.
 
+use std::collections::BTreeSet;
+
 use kuna_console::inspect::FuncDetail;
 use kuna_console::project::FuncResult;
 use kuna_decomp::kuna_srcmap::CodeToken;
@@ -35,6 +37,14 @@ fn stream(f: &FuncResult, variables: bool) -> Result<Option<Vec<Json>>, String> 
     if let Some(error) = &detail.tokens_error {
         return Err(error.clone());
     }
+    // The names the prototype declares: the printer colours a parameter's
+    // uses, and often its declaration, as a local's.
+    let params: BTreeSet<&str> = detail
+        .tokens
+        .iter()
+        .filter(|t| t.kind == TokenKind::Variable && t.decl == Some("param"))
+        .map(|t| t.text.as_str())
+        .collect();
     let mut out = Vec::with_capacity(detail.tokens.len() * 2);
     let mut mapped = detail.tokens.iter().enumerate().peekable();
     for (i, line) in code.split('\n').enumerate() {
@@ -65,7 +75,7 @@ fn stream(f: &FuncResult, variables: bool) -> Result<Option<Vec<Json>>, String> 
             if t.text.is_empty() || !line[byte..].starts_with(&t.text) {
                 return Err(format!("token {:?} at {}:{} is not in the code", t.text, t.line, t.col));
             }
-            out.push(token_json(f, detail, index, t, variables));
+            out.push(token_json(f, detail, index, t, variables, &params));
             byte += t.text.len();
             col += t.text.encode_utf16().count();
         }
@@ -93,7 +103,14 @@ fn blank(text: &str, kind: &str) -> Json {
 /// One mapped token with what it refers to: the instruction it came from, the
 /// function or global it names, its row in `variables`, the declaration it
 /// sits in, and the type it spells or the composite a field belongs to.
-fn token_json(f: &FuncResult, detail: &FuncDetail, index: usize, t: &CodeToken, variables: bool) -> Json {
+fn token_json(
+    f: &FuncResult,
+    detail: &FuncDetail,
+    index: usize,
+    t: &CodeToken,
+    variables: bool,
+    params: &BTreeSet<&str>,
+) -> Json {
     let number = |n: u64| Json::Number(n.to_string());
     let global = detail
         .token_globals
@@ -109,9 +126,14 @@ fn token_json(f: &FuncResult, detail: &FuncDetail, index: usize, t: &CodeToken, 
                 .flatten()
         });
     let function = t.callee.or_else(|| (t.decl == Some("function")).then_some(f.address));
+    let parameter = t.decl == Some("param")
+        || match t.var {
+            Some(row) => f.variables.get(row).is_some_and(|v| v.is_param),
+            None => params.contains(t.text.as_str()),
+        };
     let mut record = vec![
         ("text".into(), Json::Str(t.text.clone())),
-        ("kind".into(), Json::Str(kind(t, global.is_some()).to_string())),
+        ("kind".into(), Json::Str(kind(t, global.is_some(), parameter).to_string())),
     ];
     if let Some(address) = t.address {
         record.push(("address".into(), number(address)));
@@ -135,8 +157,9 @@ fn token_json(f: &FuncResult, detail: &FuncDetail, index: usize, t: &CodeToken, 
 }
 
 /// A mapped token's `kind`, from the printer call that produced it and the
-/// highlight class it gave the text. `global` is whether it names global data.
-fn kind(t: &CodeToken, global: bool) -> &'static str {
+/// highlight class it gave the text. `global` is whether it names global data,
+/// `parameter` whether a variable token names one of the function's parameters.
+fn kind(t: &CodeToken, global: bool, parameter: bool) -> &'static str {
     use SyntaxHighlight as C;
     use TokenKind as K;
     match (t.kind, t.color) {
@@ -147,7 +170,12 @@ fn kind(t: &CodeToken, global: bool) -> &'static str {
         (K::FuncName, _) | (_, C::FuncnameColor) => "function",
         (_, C::KeywordColor) => "keyword",
         (K::Variable, _) if global => "global",
+        // The printer tags `true`, an enum value, Go's `nil` and C's `NULL` as
+        // variables, as upstream does; they name no variable.
+        (K::Variable, C::ConstColor) => "constant",
+        (K::Variable, C::VarColor) if t.var.is_none() && t.text == "NULL" => "constant",
         (K::Variable, C::ParamColor) => "parameter",
+        (K::Variable, _) if parameter => "parameter",
         (K::Variable, C::GlobalColor) => "global",
         (K::Variable, _) => "variable",
         (K::Value, _) | (_, C::ConstColor) if is_string_literal(&t.text) => "string",

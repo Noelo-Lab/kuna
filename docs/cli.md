@@ -2683,9 +2683,11 @@ kuna decompile ./fauxware main --json --tokens | jq -j '.functions[0].tokens[].t
 ```
 
 `kind` is one of `keyword` (`if`, `return`, `goto`), `type`, `function`,
-`variable` (a local), `parameter`, `global`, `field` (a member, or a variable
-piece such as `._4_12_`), `constant` (a number, character, `NULL`, `true`, a
-`case` value), `string` (a string literal), `comment`, `label` (a `goto`
+`variable` (a local, or a name the map does not resolve, such as a function
+passed by name), `parameter` (a name the prototype declares, wherever it is
+used), `global`, `field` (a member, or a variable
+piece such as `._4_12_`), `constant` (a number, character, `NULL`, `true`, an
+enum value, a `case` value), `string` (a string literal), `comment`, `label` (a `goto`
 target and the label line it names), `operator` (`=`, `->`, `*`, `++`, and the
 `CONCAT44`-style p-code operators), `punctuation` (`(`, `{`, `;`, `,`),
 `whitespace` (a run of spaces) or `newline` (one `\n`). A type token spells a
@@ -2712,7 +2714,8 @@ the same with and without it. The map is checked against `code` while the list
 is built, after the batch's pointer-argument casts, which it follows. A record
 whose map does not fit has `tokens: null` and the reason in `tokens_error`; a
 failed record (`code: null`) has `null` in both. `--jobs` carries the maps from
-its workers. Over 71 decbench binaries (12,436 functions, x86-64 and 32-bit ARM,
+its workers, and they follow the structures the parent renames to the serial
+run's `struct_N` names. Over 71 decbench binaries (12,436 functions, x86-64 and 32-bit ARM,
 O0 and O2) every function had tokens and every token list concatenated to its
 `code`. The flag costs about 5% more CPU time than `--json` alone (from -4% to
 +9% over five binaries), and the document is about 4.3 times as large, one
