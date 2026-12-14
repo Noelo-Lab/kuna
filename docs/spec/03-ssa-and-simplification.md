@@ -1893,7 +1893,35 @@ its initializer replace a later read. Within any of these windows, the STORE
 writes no byte outside its pointer's own bound (`kuna_storereach.rs (store_window)`, cached per pass): the stack
 base plus constants plus indices bounded by their known-bits masks, by the
 divisor of an unsigned remainder, and by any constant they are multiplied or
-shifted by (`b[(i >> 4) % 12]` with `int b[12]` writes 48 bytes). A STORE with
+shifted by (`b[(i >> 4) % 12]` with `int b[12]` writes 48 bytes). A right shift
+by a constant (an arithmetic one only while the index stays below its sign bit),
+a mask by a constant, the addition of a constant that cannot wrap, and the low
+piece of an index that fits it keep its bound, and a counted loop's counter is
+bounded by its loop's exit test (`kuna_counterbound.rs (counter_bound)`). A loop
+header `MULTIEQUAL` whose entry inputs are constants and whose every back edge
+adds one constant step, up or down, is a counter: at the header's m-th visit
+since the loop was entered it holds its entry constant plus m steps, modulo its
+size. A comparison of one of the header's counters, or of the stepped value its
+back edges carry, with a constant (`==`, `!=`, `<` or `<=`, unsigned or signed)
+by a branch that leaves the loop from a block that dominates every back edge
+ends the loop by the first visit at which it fails, counted with wrapping: `!=`
+fails where the counter meets the limit after a whole number of steps, `<` where
+a rising counter reaches the limit before it wraps or a falling one wraps past
+zero to a value at or above it, and a test that may never fail gives no bound.
+Every counter of the header that does not wrap by that visit is bounded by it, a
+rising one by its value there and a falling one by its entry constant. An access
+in a block that only the branch staying in the loop reaches (the branch's target
+has no other predecessor and dominates the access) is at an earlier visit, so
+`a[i + 4]` in the body of `for (i = 0; i <= 13; i++)` reaches `a[17]`, not the
+buffer after `a`. clang -O2 runs `for (i = 127; i >= 0; i--) b[i >> 3] |= ...`
+as two counters, `i` from 127 and `i - 1` from 126, stepping by -2 while the
+stepped second differs from -2: the test ends the loop at the 64th visit, so
+both indices stay at or below 15.
+Without that bound, `for (i = 0; i != 128; i++) nx[i >> 3] |= ...` into a
+zeroed `char nx[16]` (clang's 32-bit `i >> 3`, whose known bits reach
+`0x1fffffff`) had no reach, the layout split `nx` at the 8-byte halves of its
+SSE zero store, chapter 06 withdrew the guard as spoiled, and the copy of `nx`
+after the loop printed as two stores of 0 (GH-2192). A STORE with
 neither a locked window nor such a bound writes at most four elements of its
 width. This count matches the fallback extent used for open stack-array hints
 (upstream `MapState::gatherOpen` and `MapState::addGuard`), but the provisional

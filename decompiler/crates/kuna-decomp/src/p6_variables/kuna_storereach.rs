@@ -62,7 +62,7 @@ use kuna_base::space::{spacetype, AddrSpace};
 use kuna_base::types::{int4, intb, uintb};
 use kuna_num::opcodes::OpCode;
 
-use crate::context::{OpId, VarnodeId};
+use crate::context::{BlockId, OpId, VarnodeId};
 use crate::dtype::{type_metatype, Datatype, TypeFactory};
 use crate::funcdata::Funcdata;
 use crate::varmap::{MapState, RangeHint, RangeType};
@@ -1411,7 +1411,7 @@ fn pieces_step(fd: &Funcdata, vn: VarnodeId, sb: VarnodeId, depth: u32, memo: &W
             }
             let (index, bias) = offset_index(fd, term).unwrap_or((term, 0));
             let bound = if fd.stack_store_guard() {
-                index_bound(fd, index)?
+                index_bound(fd, index, op.get_parent())?
             } else {
                 fd.vbank().get(index)?.get_nz_mask()
             };
@@ -1434,12 +1434,14 @@ fn pieces_step(fd: &Funcdata, vn: VarnodeId, sb: VarnodeId, depth: u32, memo: &W
 /// The largest value `vn` may hold: its known-bits mask, or less than the
 /// divisor of an unsigned remainder it copies or extends (sign-extends only
 /// while the remainder stays below the sign bit), times any constant it is
-/// multiplied or shifted by.
-fn index_bound(fd: &Funcdata, vn: VarnodeId) -> Option<uintb> {
-    index_bound_at(fd, vn, 0)
+/// multiplied or shifted by. A right shift, mask, non-wrapping constant
+/// addition or low piece of a bounded value, and a counted loop's counter
+/// (`kuna_counterbound.rs`), bound it too, as block `at` sees it.
+fn index_bound(fd: &Funcdata, vn: VarnodeId, at: Option<BlockId>) -> Option<uintb> {
+    index_bound_at(fd, vn, at, 0)
 }
 
-fn index_bound_at(fd: &Funcdata, vn: VarnodeId, depth: u32) -> Option<uintb> {
+fn index_bound_at(fd: &Funcdata, vn: VarnodeId, at: Option<BlockId>, depth: u32) -> Option<uintb> {
     let value = fd.vbank().get(vn)?;
     let mask = value.get_nz_mask();
     let full = calc_mask(value.get_size());
@@ -1468,7 +1470,7 @@ fn index_bound_at(fd: &Funcdata, vn: VarnodeId, depth: u32) -> Option<uintb> {
                 let Some(c) = op.get_in(1).and_then(|c| fd.vbank().get(c)).filter(|c| c.is_constant()) else {
                     break;
                 };
-                let scaled = index_bound_at(fd, input, depth + 1).and_then(|b| match op.code() {
+                let scaled = index_bound_at(fd, input, at, depth + 1).and_then(|b| match op.code() {
                     OpCode::CPUI_INT_MULT => b.checked_mul(c.get_offset()),
                     _ => u32::try_from(c.get_offset())
                         .ok()
@@ -1477,10 +1479,67 @@ fn index_bound_at(fd: &Funcdata, vn: VarnodeId, depth: u32) -> Option<uintb> {
                 });
                 return Some(scaled.filter(|&b| b <= full).map_or(mask, |b| b.min(mask)));
             }
+            (
+                OpCode::CPUI_INT_RIGHT
+                | OpCode::CPUI_INT_SRIGHT
+                | OpCode::CPUI_INT_AND
+                | OpCode::CPUI_INT_ADD
+                | OpCode::CPUI_SUBPIECE,
+                Some(input),
+            ) if depth < 4 => {
+                let Some(b) = op_bound(fd, op, input, at, depth) else {
+                    break;
+                };
+                return Some(if b >= sign_bit { mask } else { b.min(mask) });
+            }
+            (OpCode::CPUI_MULTIEQUAL, _) => {
+                let Some(b) = super::kuna_counterbound::counter_bound(fd, cur, at) else {
+                    break;
+                };
+                return Some(if b >= sign_bit { mask } else { b.min(mask) });
+            }
             _ => break,
         }
     }
     Some(mask)
+}
+
+/// The largest value `op` makes of `input`, which `index_bound` bounds: a
+/// right shift by a constant (an arithmetic one of a value below its sign
+/// bit), a mask by a constant, the addition of a constant that cannot wrap,
+/// or the low piece of a value that fits the piece.
+fn op_bound(
+    fd: &Funcdata,
+    op: &crate::op::PcodeOp,
+    input: VarnodeId,
+    at: Option<BlockId>,
+    depth: u32,
+) -> Option<uintb> {
+    let out_full = calc_mask(fd.vbank().get(op.get_out()?)?.get_size());
+    let c = fd.vbank().get(op.get_in(1)?).filter(|c| c.is_constant())?.get_offset();
+    let b = index_bound_at(fd, input, at, depth + 1)?;
+    let shifted = || u32::try_from(c).ok().and_then(|s| b.checked_shr(s)).unwrap_or(0);
+    match op.code() {
+        OpCode::CPUI_INT_RIGHT => Some(shifted()),
+        OpCode::CPUI_INT_SRIGHT => (b <= out_full >> 1).then(shifted),
+        OpCode::CPUI_INT_AND => Some(max_and(b, c)),
+        OpCode::CPUI_INT_ADD => b.checked_add(c).filter(|&v| v <= out_full),
+        OpCode::CPUI_SUBPIECE => (c == 0 && b <= out_full).then_some(b),
+        _ => None,
+    }
+}
+
+/// The largest `x & mask` for any `x <= bound`: `bound` itself, or `bound`
+/// with one of its set bits cleared and every lower bit free.
+fn max_and(bound: uintb, mask: uintb) -> uintb {
+    let mut best = bound & mask;
+    for k in 0..uintb::BITS {
+        let bit = 1 << k;
+        if bound & bit != 0 {
+            best = best.max((bound & mask & !(bit | (bit - 1))) | (mask & (bit - 1)));
+        }
+    }
+    best
 }
 
 /// The stack bytes `[lo, last]`, as offsets in `space`, an indexed STORE of
@@ -1625,4 +1684,21 @@ fn moved_from(fd: &Funcdata, vn: VarnodeId) -> VarnodeId {
         }
     }
     cur
+}
+
+#[cfg(test)]
+mod tests {
+    use super::max_and;
+
+    #[test]
+    fn max_and_is_the_largest_masked_value() {
+        for bound in 0..64u64 {
+            for mask in 0..64u64 {
+                let want = (0..=bound).map(|x| x & mask).max().unwrap();
+                assert_eq!(max_and(bound, mask), want, "bound {bound} mask {mask}");
+            }
+        }
+        // ((i + 1) >> 1) & ~3 for i <= 62: an int element index times four.
+        assert_eq!(max_and(31, 0x7fff_fffc), 28);
+    }
 }
