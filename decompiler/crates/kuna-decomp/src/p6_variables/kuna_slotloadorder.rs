@@ -13,11 +13,13 @@
 
 use std::rc::Rc;
 
+use kuna_base::types::uintm;
 use kuna_num::opcodes::OpCode;
+use smallvec::SmallVec;
 
-use crate::context::{BlockId, HighVariableId, OpId};
+use crate::context::{BlockId, HighVariableId};
 use crate::funcdata::Funcdata;
-use crate::kuna_fasthash::FxHashSet;
+use crate::kuna_fasthash::{FxHashMap, FxHashSet};
 use crate::merge::MergeContext;
 
 /// The blocks one walk enters at most; a longer walk keeps the two apart.
@@ -33,13 +35,13 @@ pub(crate) enum Meets {
 
 /// Does a walk forward from one of `starts` (a block and the position to
 /// scan from) meet a `LOAD` before a write on some path?
-pub(crate) fn load_before_write<B: Copy + Eq + std::hash::Hash>(
-    starts: &[(B, usize)],
-    scan: &mut dyn FnMut(B, usize) -> Meets,
+pub(crate) fn load_before_write<B: Copy + Eq + std::hash::Hash, P: Copy + Default>(
+    starts: &[(B, P)],
+    scan: &mut dyn FnMut(B, P) -> Meets,
     successors: &mut dyn FnMut(B, &mut Vec<B>),
 ) -> bool {
     let mut entered: FxHashSet<B> = FxHashSet::default();
-    let mut pending: Vec<(B, usize)> = starts.to_vec();
+    let mut pending: Vec<(B, P)> = starts.to_vec();
     let mut next: Vec<B> = Vec::new();
     while let Some((block, from)) = pending.pop() {
         match scan(block, from) {
@@ -54,11 +56,34 @@ pub(crate) fn load_before_write<B: Copy + Eq + std::hash::Hash>(
                 if entered.len() > MAX_BLOCKS {
                     return true;
                 }
-                pending.push((to, 0));
+                pending.push((to, P::default()));
             }
         }
     }
     false
+}
+
+type Events = SmallVec<[(uintm, Meets); 2]>;
+
+/// Basic-block order numbers are strictly increasing in list order. Only
+/// guarded loads and writes can end the walk. Load wins when a single
+/// operation does both, just as in the list scan.
+fn walk_events<B: Copy + Eq + std::hash::Hash>(
+    starts: &[(B, Option<uintm>)],
+    mut events: FxHashMap<B, Events>,
+    successors: &mut dyn FnMut(B, &mut Vec<B>),
+) -> bool {
+    for block in events.values_mut() {
+        block.sort_by_key(|&(order, _)| order);
+    }
+    let mut scan = |block, after: Option<uintm>| {
+        let Some(list) = events.get(&block) else {
+            return Meets::Nothing;
+        };
+        let i = after.map_or(0, |start| list.partition_point(|&(order, _)| order <= start));
+        list.get(i).map_or(Meets::Nothing, |&(_, event)| event)
+    };
+    load_before_write(starts, &mut scan, successors)
 }
 
 /// Must the HighVariables `a` and `b` stay apart because one is an
@@ -91,9 +116,9 @@ pub(crate) fn load_sees_write(fd: &Funcdata, slot: HighVariableId, value: HighVa
     let (Some(tied), Some(other)) = (fd.high_bank().get(slot), fd.high_bank().get(value)) else {
         return false;
     };
-    let write = |high: &crate::variable::HighVariable, i: i32| -> Option<OpId> {
+    let write = |high: &crate::variable::HighVariable, i: i32| {
         let def = fd.vbank().get(high.get_instance(i))?.get_def()?;
-        fd.obank().get(def).filter(|op| !op.is_dead() && !op.is_marker()).map(|_| def)
+        fd.obank().get(def).filter(|op| !op.is_dead() && !op.is_marker())
     };
     let bytes = (0..tied.num_instances()).find_map(|i| {
         fd.vbank()
@@ -104,26 +129,28 @@ pub(crate) fn load_sees_write(fd: &Funcdata, slot: HighVariableId, value: HighVa
     let Some((first, last)) = bytes else {
         return false;
     };
-    let loads: FxHashSet<OpId> = guards
-        .iter()
-        .filter(|g| {
-            !g.dynamic_stack
-                && Rc::ptr_eq(&g.spc, stack)
-                && first <= g.maximum_offset
-                && last >= g.minimum_offset
-                && g.is_valid(fd, OpCode::CPUI_LOAD)
-        })
-        .map(|g| g.op)
-        .collect();
-    if loads.is_empty() {
+    let mut events: FxHashMap<BlockId, Events> = FxHashMap::default();
+    let mut has_load = false;
+    for g in guards {
+        if !g.dynamic_stack
+            && Rc::ptr_eq(&g.spc, stack)
+            && first <= g.maximum_offset
+            && last >= g.minimum_offset
+            && g.is_valid(fd, OpCode::CPUI_LOAD)
+        {
+            has_load = true;
+            let op = fd.obank().get(g.op).expect("valid load guard");
+            if let Some(block) = op.get_parent() {
+                events.entry(block).or_default().push((op.get_seq_num().get_order(), Meets::Load));
+            }
+        }
+    }
+    if !has_load {
         return false;
     }
-    let mut starts: Vec<(BlockId, usize)> = Vec::new();
+    let mut starts = Vec::new();
     for i in 0..other.num_instances() {
-        let Some(def) = write(other, i) else {
-            continue;
-        };
-        let Some(op) = fd.obank().get(def) else {
+        let Some(op) = write(other, i) else {
             continue;
         };
         if op.code() == OpCode::CPUI_COPY
@@ -134,30 +161,21 @@ pub(crate) fn load_sees_write(fd: &Funcdata, slot: HighVariableId, value: HighVa
         let Some(block) = op.get_parent() else {
             continue;
         };
-        if let Some(at) = fd.bb_ops(block).iter().position(|&op| op == def) {
-            starts.push((block, at + 1));
-        }
+        starts.push((block, Some(op.get_seq_num().get_order())));
     }
     if starts.is_empty() {
         return false;
     }
-    let writes: FxHashSet<OpId> = (0..tied.num_instances()).filter_map(|i| write(tied, i)).collect();
-    let mut scan = |block: BlockId, from: usize| {
-        for op in fd.bb_ops(block).into_iter().skip(from) {
-            if loads.contains(&op) {
-                return Meets::Load;
-            }
-            if writes.contains(&op) {
-                return Meets::Write;
-            }
+    for op in (0..tied.num_instances()).filter_map(|i| write(tied, i)) {
+        if let Some(block) = op.get_parent() {
+            events.entry(block).or_default().push((op.get_seq_num().get_order(), Meets::Write));
         }
-        Meets::Nothing
-    };
+    }
     let mut successors = |block: BlockId, out: &mut Vec<BlockId>| {
         let flow = fd.bblocks_ref().block(block);
         out.extend((0..flow.size_out()).map(|i| flow.get_out(i)));
     };
-    load_before_write(&starts, &mut scan, &mut successors)
+    walk_events(&starts, events, &mut successors)
 }
 
 #[cfg(test)]
@@ -171,6 +189,36 @@ mod tests {
         };
         let mut successors = |b: usize, out: &mut Vec<usize>| out.extend_from_slice(blocks[b].1);
         load_before_write(starts, &mut scan, &mut successors)
+    }
+
+    #[test]
+    fn sparse_events_match_the_list_scan() {
+        use Meets::*;
+        for mut pattern in 0..729 {
+            let mut rows = [[Nothing; 3]; 2];
+            let mut events: FxHashMap<usize, Events> = FxHashMap::default();
+            let order = [0, 7, uintm::MAX];
+            for (b, row) in rows.iter_mut().enumerate() {
+                for i in (0..3).rev() {
+                    row[i] = [Nothing, Load, Write][pattern % 3];
+                    pattern /= 3;
+                    if row[i] != Nothing {
+                        events.entry(b).or_default().push((order[i], row[i]));
+                    }
+                    if row[i] == Load {
+                        events.entry(b).or_default().push((order[i], Write));
+                    }
+                }
+            }
+            let blocks: &[(&[Meets], &[usize])] = &[(&rows[0], &[1]), (&rows[1], &[0])];
+            for i in 0..3 {
+                let mut successors = |b: usize, out: &mut Vec<usize>| out.extend_from_slice(blocks[b].1);
+                assert_eq!(
+                    walk_events(&[(0, Some(order[i])), (1, Some(order[2]))], events.clone(), &mut successors),
+                    walk(blocks, &[(0, i + 1), (1, 3)]),
+                );
+            }
+        }
     }
 
     #[test]

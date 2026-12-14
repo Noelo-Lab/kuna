@@ -5,9 +5,9 @@
 //! kept between functions: the per-function memory limit charged each function
 //! for every result before it. Each result is written to an anonymous temporary
 //! file as it lands, in the record a `--jobs` worker writes, and read back when
-//! a round or the final document asks for it. A store whose file cannot be made
-//! or written keeps the encoded record in memory instead, and a result carrying
-//! a token map, which the record does not, stays as it is.
+//! a round or the final document asks for it, token map (`--tokens`) included.
+//! A store whose file cannot be made or written keeps the encoded record in
+//! memory instead.
 
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -32,7 +32,6 @@ struct Slot {
 enum Body {
     File { at: u64, len: usize },
     Memory(Box<[u8]>),
-    Value(Box<FuncResult>),
 }
 
 impl ResultStore {
@@ -48,10 +47,6 @@ impl ResultStore {
     /// Keep `r` as slot `index`'s result, replacing any earlier one.
     pub(crate) fn put(&mut self, index: usize, r: FuncResult) {
         let lines = super::callee_first::redo_charge(r.code.as_deref());
-        if r.detail.is_some() {
-            self.slots[index] = Some(Slot { body: Body::Value(Box::new(r)), lines });
-            return;
-        }
         let encoded = encode_result(&r);
         drop(r);
         let body = match self.write(&encoded) {
@@ -65,7 +60,6 @@ impl ResultStore {
     pub(crate) fn get(&mut self, index: usize) -> Option<FuncResult> {
         Some(match &self.slots[index].as_ref()?.body {
             Body::Memory(bytes) => decode(bytes),
-            Body::Value(r) => (**r).clone(),
             &Body::File { at, len } => decode(&read_at(self.file.as_mut(), at, len)),
         })
     }
@@ -89,7 +83,6 @@ impl ResultStore {
             .flatten()
             .map(|slot| match slot.body {
                 Body::Memory(bytes) => decode(&bytes),
-                Body::Value(r) => *r,
                 Body::File { at, len } => decode(&read_at(self.file.as_mut(), at, len)),
             })
             .collect()
@@ -170,7 +163,10 @@ mod tests {
         store.put(0, result("a", None));
         store.put(0, result("a2", Some("void a(void)")));
         let mut tokens = result("d", Some("void d(void)"));
-        tokens.detail = Some(Box::default());
+        tokens.detail = Some(Box::new(kuna_console::inspect::FuncDetail {
+            tokens_error: Some("kept with the record".into()),
+            ..Default::default()
+        }));
         store.put(3, tokens);
         assert_eq!(store.get(1).map(|r| r.name), None);
         assert_eq!(store.get(0).map(|r| r.name).as_deref(), Some("a2"));
@@ -180,7 +176,7 @@ mod tests {
         assert_eq!(all[1].code.as_deref(), Some("int c(void)\n{\n}"));
         assert_eq!(all[1].aliases, ["alias"]);
         assert_eq!(all[1].warnings, [warning]);
-        assert!(all[2].detail.is_some());
+        assert_eq!(all[2].detail.as_ref().and_then(|d| d.tokens_error.as_deref()), Some("kept with the record"));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 
 use crate::assertions::{Body, Directive};
 
-/// One caller-declared function boundary: `START[-END][=NAME]`, `END` exclusive.
+/// One caller-declared function boundary: `START[-END|+SIZE][=NAME]`, `END` exclusive.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionSpec {
     pub start: u64,
@@ -14,59 +14,189 @@ pub struct FunctionSpec {
     pub name: Option<String>,
 }
 
+/// The spellings a declaration may take, which a parse error lists.
+const FUNCTION_SPEC_FORMS: &str = "START, START-END (END exclusive; START-START is the one byte \
+     at START) or START+SIZE (SIZE decimal, or hex with 0x), then optionally =NAME; addresses are \
+     hex with or without 0x";
+
+/// The spellings a `--boundaries` range may take: a declaration with an extent.
+const BOUNDARY_SPEC_FORMS: &str = "START-END (END exclusive; START-START is the one byte at START) \
+     or START+SIZE (SIZE decimal, or hex with 0x), then optionally =NAME; addresses are hex with or \
+     without 0x";
+
+/// How many unparsable lines of an `@FILE` an error lists by line.
+const LISTED_BAD_LINES: usize = 10;
+
 /// Parse one `--define-function` value: either a declaration or `@FILE`, whose
 /// lines are declarations with blank lines and `#` comments skipped.
+///
+/// A file is all or nothing: one line that does not parse rejects it before
+/// anything is declared, so the error names every such line (up to
+/// [`LISTED_BAD_LINES`] of them) and the spellings a line may take.
 pub fn parse_function_flag(value: &str) -> Result<Vec<FunctionSpec>, String> {
     let Some(path) = value.strip_prefix('@') else {
-        return Ok(vec![parse_function_spec(value)?]);
+        return function_spec(value).map(|spec| vec![spec]).map_err(|why| {
+            format!("--define-function {:?}: {why}; a declaration is {FUNCTION_SPEC_FORMS}", value.trim())
+        });
     };
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("--define-function @{path}: {e}"))?;
-    let mut out = Vec::new();
-    for (n, line) in text.lines().enumerate() {
-        let line = line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
-        out.push(parse_function_spec(line).map_err(|e| format!("{path}:{}: {e}", n + 1))?);
-    }
-    Ok(out)
+    let lines = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&text)
+        .lines()
+        .enumerate()
+        .map(|(n, line)| (n + 1, line.split('#').next().unwrap_or("").trim()))
+        .filter(|(_, line)| !line.is_empty());
+    all_or_nothing(&format!("--define-function @{path}"), path, "declaration", FUNCTION_SPEC_FORMS, lines, function_spec)
 }
 
-/// Parse `START[-END][=NAME]`, hex with or without a `0x` prefix.
+/// (kuna, issue #1971) Parse one `--boundaries` range: a declaration that must
+/// state its extent, since the range is the whole function.
+pub fn parse_boundary_spec(spec: &str) -> Result<FunctionSpec, String> {
+    boundary_spec(spec).map_err(|why| {
+        format!("--boundaries {:?}: {why}; a range is {BOUNDARY_SPEC_FORMS}", spec.trim())
+    })
+}
+
+/// (kuna, issue #1971) Parse the entries of a `--boundaries @FILE` (`source` is
+/// the file as the caller named it), each `(line number, text)` with comments
+/// already removed. All or nothing, as a `--define-function` file is.
+pub fn parse_boundary_lines<'a>(
+    source: &str,
+    entries: impl Iterator<Item = (usize, &'a str)>,
+) -> Result<Vec<FunctionSpec>, String> {
+    all_or_nothing(&format!("--boundaries @{source}"), source, "range", BOUNDARY_SPEC_FORMS, entries, boundary_spec)
+}
+
+fn boundary_spec(spec: &str) -> Result<FunctionSpec, String> {
+    let parsed = function_spec(spec)?;
+    if parsed.end.is_none() {
+        return Err("names no end".into());
+    }
+    Ok(parsed)
+}
+
+/// Parse every entry of a file with `parse`, or reject the whole file naming
+/// each line that does not parse (the first [`LISTED_BAD_LINES`]) and `forms`.
+fn all_or_nothing<'a>(
+    what: &str,
+    source: &str,
+    noun: &str,
+    forms: &str,
+    entries: impl Iterator<Item = (usize, &'a str)>,
+    parse: impl Fn(&str) -> Result<FunctionSpec, String>,
+) -> Result<Vec<FunctionSpec>, String> {
+    let mut out = Vec::new();
+    let mut bad = Vec::new();
+    let mut lines = 0usize;
+    for (n, line) in entries {
+        lines += 1;
+        match parse(line) {
+            Ok(spec) => out.push(spec),
+            Err(why) => bad.push(format!("  {source}:{n}: {line:?}: {why}")),
+        }
+    }
+    if bad.is_empty() {
+        return Ok(out);
+    }
+    let count = bad.len();
+    let mut msg = format!(
+        "{what}: {count} of {lines} {noun}{} {} not parse, so none was applied:",
+        if lines == 1 { "" } else { "s" },
+        if count == 1 { "does" } else { "do" }
+    );
+    for line in bad.iter().take(LISTED_BAD_LINES) {
+        msg.push('\n');
+        msg.push_str(line);
+    }
+    if count > LISTED_BAD_LINES {
+        msg.push_str(&format!("\n  ... and {} more", count - LISTED_BAD_LINES));
+    }
+    msg.push_str(&format!("\neach line is {forms}"));
+    Err(msg)
+}
+
+/// Parse `START[-END|+SIZE][=NAME]`, hex with or without a `0x` prefix.
 pub fn parse_function_spec(spec: &str) -> Result<FunctionSpec, String> {
+    function_spec(spec).map_err(|why| format!("--define-function {:?}: {why}", spec.trim()))
+}
+
+/// [`parse_function_spec`], whose error is the reason alone.
+///
+/// (kuna, issue #1971) `START-START` is the one byte at `START`: the engine has
+/// no empty extent, so the empty range has no other reading, and a boundaries
+/// file exported from a loader table can list a one-byte function that way.
+/// `START+SIZE` states the extent as a byte count.
+fn function_spec(spec: &str) -> Result<FunctionSpec, String> {
     let spec = spec.trim();
     let (range, name) = match spec.split_once('=') {
         Some((range, name)) if !name.trim().is_empty() => (range.trim(), Some(name.trim())),
         Some((range, _)) => (range.trim(), None),
         None => (spec, None),
     };
-    // Split on the LAST '-': a range separator can never be the first character
-    // of a hex literal, but `0x-` cannot occur either, so the last one is the
-    // separator whenever there is a non-empty tail after it.
-    let (start, end) = match range.rsplit_once('-') {
-        Some((start, end)) if !start.trim().is_empty() && !end.trim().is_empty() => {
-            (start.trim(), Some(end.trim()))
+    let (start, tail) = match range.split_once('+') {
+        Some((start, size)) if !start.trim().is_empty() && !size.trim().is_empty() => {
+            (start.trim(), Some((size.trim(), true)))
         }
-        _ => (range, None),
+        // Split on the LAST '-': a range separator can never be the first
+        // character of a hex literal, but `0x-` cannot occur either, so the last
+        // one is the separator whenever there is a non-empty tail after it.
+        _ => match range.rsplit_once('-') {
+            Some((start, end)) if !start.trim().is_empty() && !end.trim().is_empty() => {
+                (start.trim(), Some((end.trim(), false)))
+            }
+            _ => (range, None),
+        },
     };
-    let start = parse_vma(start)
-        .ok_or_else(|| format!("--define-function {spec:?}: {start:?} is not a hex address"))?;
-    let end = match end {
+    let start = parse_vma(start).ok_or_else(|| not_hex(start))?;
+    let end = match tail {
         None => None,
-        Some(end) => Some(
-            parse_vma(end)
-                .ok_or_else(|| format!("--define-function {spec:?}: {end:?} is not a hex address"))?,
-        ),
+        Some((size, true)) => {
+            let bytes = parse_size(size)
+                .ok_or_else(|| format!("{size:?} is not a size (decimal, or hex with 0x)"))?;
+            if bytes == 0 {
+                return Err("SIZE must be at least 1".into());
+            }
+            Some(start.checked_add(bytes).ok_or("START+SIZE runs past the address space")?)
+        }
+        Some((end, false)) => {
+            let end = parse_vma(end).ok_or_else(|| not_hex(end))?;
+            if end < start {
+                return Err(format!("end {end:#x} is below start {start:#x}"));
+            }
+            Some(if end == start {
+                start.checked_add(1).ok_or("START-START runs past the address space")?
+            } else {
+                end
+            })
+        }
     };
-    if let Some(end) = end {
-        if end <= start {
-            return Err(format!(
-                "--define-function {spec:?}: end {end:#x} must be above start {start:#x}"
-            ));
+    Ok(FunctionSpec { start, end, name: name.map(str::to_string) })
+}
+
+/// Why `tok` is not an address. Two hex words separated by blanks are the
+/// `START END` / `START SIZE` columns a table exports, so name the spellings
+/// that say each.
+fn not_hex(tok: &str) -> String {
+    let words: Vec<&str> = tok.split_whitespace().collect();
+    if let [a, b] = words[..] {
+        if parse_vma(a).is_some() && parse_vma(b).is_some() {
+            return format!(
+                "{tok:?} is two words; write {a}-{b} if {b} is the exclusive end, or {a}+{b} if it is the size"
+            );
         }
     }
-    Ok(FunctionSpec { start, end, name: name.map(str::to_string) })
+    format!("{tok:?} is not a hex address")
+}
+
+/// A byte count: decimal unless it carries a `0x` (the `readonly <addr>+<size>`
+/// convention).
+fn parse_size(tok: &str) -> Option<u64> {
+    match tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")) {
+        Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None => tok.parse::<u64>().ok(),
+    }
 }
 
 /// Parse one `--assert` value: either a directive or `@FILE`.
@@ -153,10 +283,7 @@ fn parse_range(rest: &str) -> Option<(u64, i32)> {
     if size_tok.is_empty() || size_tok.split_whitespace().count() != 1 {
         return None;
     }
-    let size = match size_tok.strip_prefix("0x").or_else(|| size_tok.strip_prefix("0X")) {
-        Some(hex) => u64::from_str_radix(hex, 16).ok()?,
-        None => size_tok.parse::<u64>().ok()?,
-    };
+    let size = parse_size(size_tok)?;
     if size == 0 || size > i32::MAX as u64 {
         return None;
     }

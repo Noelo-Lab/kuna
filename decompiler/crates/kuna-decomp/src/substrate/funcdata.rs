@@ -429,6 +429,8 @@ pub struct Funcdata {
     obank: PcodeOpBank,
     /// Unstructured basic blocks (C++ `bblocks`)
     bblocks: BlockGraph,
+    /// Reachability of stores in the current unstructured graph.
+    pub(crate) store_paths: std::cell::RefCell<crate::kuna_globalstorekeep::StorePaths>,
     /// Structured block hierarchy on top of basic blocks (C++ `sblocks`)
     sblocks: BlockGraph,
     /// The HighVariable / VariableGroup / VariablePiece arena (W7, STUB(W7)).
@@ -1049,6 +1051,7 @@ impl Funcdata {
             kuna_meaningful_storage_writes: Default::default(),
             obank: PcodeOpBank::new(),
             bblocks,
+            store_paths: Default::default(),
             sblocks,
             high_bank: crate::variable::HighVariableBank::new(),
             heritage: crate::heritage::Heritage::new(),
@@ -4488,6 +4491,7 @@ impl Funcdata {
     }
     /// Mutably borrow the basic blocks container.
     pub fn bblocks_mut(&mut self) -> &mut BlockGraph {
+        self.store_paths.get_mut().clear();
         self.affecting_ops_changed();
         &mut self.bblocks
     }
@@ -4903,7 +4907,8 @@ impl Funcdata {
     /// C++ `BlockBasic::insert` (`block.cc:2262`): set the
     /// op's parent, splice it onto the per-op intrusive basic-block list before
     /// `before`, then compute `ordbefore`/`ordafter` from neighbours and either
-    /// set an overflow-safe midpoint or recompute the whole order. An append that
+    /// set an overflow-safe midpoint, extend a run of INDIRECT guards by one
+    /// order, or recompute the whole order. An append that
     /// finds no room renumbers into the lower half of the order space, and an
     /// append that makes a block 256 ops or longer takes a gap that shrinks with
     /// the block's length, so each renumbering leaves room for as many appends as
@@ -4960,8 +4965,19 @@ impl Funcdata {
             let span = if before.is_none() { uintm::MAX / 2 } else { uintm::MAX };
             self.bb_set_order_within(bl, span);
         } else {
-            let mid = ordbefore.wadd(ordafter.wsub(ordbefore) / 2);
-            self.obank.get_mut(op).expect("bb_insert_op").set_order(mid);
+            // Heritage inserts one INDIRECT per guarded location before the
+            // same effect. Keep the midpoint for the first guard, then spend
+            // one order per guard. Ordinary inserts skip the whole run.
+            let indirect = |id| {
+                self.obank.get(id).and_then(|o| o.get_opcode())
+                    .is_some_and(|t| t.get_opcode() == OpCode::CPUI_INDIRECT)
+            };
+            let step = if before.is_some() && indirect(op) && prev.is_some_and(indirect) {
+                1
+            } else {
+                ordafter.wsub(ordbefore) / 2
+            };
+            self.obank.get_mut(op).expect("bb_insert_op").set_order(ordbefore.wadd(step));
         }
 
         if self.obank.get(op).expect("bb_insert_op").is_branch()
@@ -5334,7 +5350,7 @@ pub type DefOp = DefOpInfo;
 
 use crate::cover::{Cover, CoverContext, CoverPoint};
 use crate::dtype::Datatype;
-use crate::variable::{CompareNameView, HighContext, VarnodeView, VarnodeViewLoc};
+use crate::variable::{CompareNameView, HighContext, VarnodeTypeView, VarnodeView, VarnodeViewLoc};
 use kuna_num::opcodes::OpCode;
 use std::rc::Rc;
 
@@ -7137,6 +7153,12 @@ impl<'a> HighContext for HighReadView<'a> {
             create_index: v.get_create_index(),
         }
     }
+    fn vn_type_view(&self, vn: VarnodeId) -> VarnodeTypeView {
+        self.vbank.get(vn).expect("vn_type_view: stale vn").into()
+    }
+    fn vn_merge_group(&self, vn: VarnodeId) -> int2 {
+        self.vbank.get(vn).expect("vn_merge_group: stale vn").get_merge_group()
+    }
     fn vn_flags(&self, vn: VarnodeId) -> uint4 {
         self.vbank.get(vn).expect("vn_flags: stale vn").get_flags()
     }
@@ -7446,6 +7468,39 @@ mod tests {
         assert_strict_block_order(&fd, block);
         let renumbers = fd.affecting_ops_revision() - start;
         assert!(renumbers <= 16, "{renumbers} renumbers");
+    }
+
+    #[test]
+    fn bb_indirect_guards_share_the_gap_before_their_effect() {
+        let mut manage = build_manager();
+        manage.insert_space(Rc::new(kuna_base::space::IopSpace::new(3))).unwrap();
+        let entry = Address::new(Rc::clone(manage.get_space_by_name("ram").unwrap()), 0x1000);
+        let arch = Rc::new(ArchContext::new(manage));
+        let mut fd = Funcdata::new("func", "func", arch, entry, 0x10000000, 0x40).unwrap();
+        let (block, ops) = make_block_with_ops(&mut fd, 2);
+        let effect = ops[1];
+        let start = fd.affecting_ops_revision();
+        let mut expected = vec![ops[0]];
+        for _ in 0..4096 {
+            let guard = fd.new_op(2, Address::new(ram_space(&fd), 0x1004));
+            fd.op_set_opcode_code(guard, OpCode::CPUI_INDIRECT);
+            let iop = fd.new_varnode_iop(effect);
+            fd.op_set_input(guard, iop, 1).unwrap();
+            fd.op_insert_before(guard, effect);
+            expected.push(guard);
+        }
+        expected.push(effect);
+        let copy = fd.new_op(1, Address::new(ram_space(&fd), 0x1004));
+        fd.op_set_opcode_code(copy, OpCode::CPUI_COPY);
+        fd.op_insert_before(copy, effect);
+        expected.insert(1, copy);
+        assert_eq!(fd.bb_ops(block), expected);
+        assert_strict_block_order(&fd, block);
+        assert_eq!(fd.affecting_ops_revision(), start);
+        let at = fd.op_cover_point_pub(effect).get_uindex();
+        for &guard in &expected[2..expected.len() - 1] {
+            assert_eq!(fd.op_cover_point_pub(guard).get_uindex(), at);
+        }
     }
 
     #[test]

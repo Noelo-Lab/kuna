@@ -34,6 +34,9 @@ mod lazy_inventory;
 mod kuna_thunknames;
 mod kuna_signature_names;
 mod kuna_interiorflow;
+mod kuna_boundaries;
+
+pub use kuna_boundaries::BoundaryReport;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -194,6 +197,29 @@ impl SymbolStream {
         self.compact();
     }
 
+    /// (kuna, issue #1971) Tombstone every live record `keep` rejects, visiting
+    /// them in iteration order.
+    fn retain(&mut self, mut keep: impl FnMut(&ProgramSymbol) -> bool) {
+        let mut removed = 0;
+        for slot in &mut self.records {
+            if slot.as_ref().is_some_and(|record| !keep(record)) {
+                *slot = None;
+                removed += 1;
+            }
+        }
+        if removed == 0 {
+            return;
+        }
+        self.live -= removed;
+        let records = &self.records;
+        self.by_name.retain(|_, slots| {
+            slots.retain(|&slot| records[slot].is_some());
+            !slots.is_empty()
+        });
+        self.revision = next_revision();
+        self.compact();
+    }
+
     /// Reclaim the tombstones once they outnumber the live records, so iteration
     /// stays O(live) however many times a name is re-registered. Rebuilding is
     /// O(live) and cannot recur until as many records are pushed again, so the
@@ -245,6 +271,10 @@ pub use kuna_analysis::loadimage_object::ObjectSectionMetadata as ProgramSection
 pub struct ProgramImageMetadata {
     pub entry: Option<u64>,
     pub sections: Vec<ProgramSectionMetadata>,
+    /// (kuna, issue #1971) The static image base of a linked object image
+    /// ([`kuna_analysis::loadimage_object::static_image_base`]); `None` for
+    /// every other input.
+    pub image_base: Option<u64>,
 }
 
 /// Which loader produced the program. Capability follows the container, not
@@ -711,6 +741,9 @@ pub struct ConsoleProgram {
     /// that this address IS a function, so it outranks the section-flag test
     /// that list otherwise filters by.
     declared_entries: BTreeSet<u64>,
+    /// (kuna, issue #1971) The `--boundaries` ranges and what they dropped
+    /// (`kuna_boundaries`). Empty unless the caller listed ranges.
+    exact_boundaries: kuna_boundaries::ExactBoundaries,
     /// Sorted entries of the loader's own function symbols, before discovery
     /// registers any: the image's declaration of where its functions start.
     /// ISA bits are cleared.
@@ -1627,8 +1660,9 @@ impl ConsoleProgram {
                     .collect();
                 self.resolve_sections(selector, sections, *offset)
             }
-            EntrySelector::Numeric(vma) => {
-                let vma = self.thumb_normalized(*vma);
+            EntrySelector::Numeric(raw) => {
+                let raw = *raw;
+                let vma = self.thumb_normalized(raw);
                 if self.vma_is_mapped(vma) {
                     return Ok(self.entry_at_or_named(vma));
                 }
@@ -1658,6 +1692,7 @@ impl ConsoleProgram {
                 Err(EntryLookupError::Unmapped {
                     selector: selector.display(),
                     relocatable: !self.object_sections.is_empty(),
+                    rebased: self.rebased_vma(raw),
                 })
             }
         }
@@ -1724,6 +1759,7 @@ impl ConsoleProgram {
         Err(EntryLookupError::Unmapped {
             selector,
             relocatable: !self.object_sections.is_empty(),
+            rebased: None,
         })
     }
 
@@ -1975,6 +2011,15 @@ impl ConsoleProgram {
                 offset: vma - section.vma,
             })
         })
+    }
+
+    /// (kuna, issue #1971) An unmapped address read as an offset from the image
+    /// base: `(base, base + offset)` when that sum is mapped, so a caller who
+    /// passed an RVA is told the address it meant.
+    fn rebased_vma(&self, offset: u64) -> Option<(u64, u64)> {
+        let base = self.image_metadata.as_ref()?.image_base.filter(|&base| base != 0)?;
+        let vma = base.checked_add(offset)?;
+        self.vma_is_mapped(self.thumb_normalized(vma)).then_some((base, vma))
     }
 
     fn vma_is_mapped(&self, vma: u64) -> bool {
@@ -3778,6 +3823,9 @@ impl ConsoleProgram {
         // (kuna, `pdbinterior`) The same rejection inside PDB procedures, on its own
         // terms: see `suppress_pdb_interior_entries`.
         suppress_pdb_interior_entries(self.arch(), &code_space, &mut merged);
+        // (kuna, issue #1971) `--boundaries`: no discovered entry inside a caller's
+        // exact range, and under `--strict-boundaries` none outside them either.
+        self.drop_discovered_by_boundaries(&mut merged.entries);
         merged.context_paints.extend(input_context_paints);
         merged.context_paints.extend(raw_mode_paints);
         self.fid_databases = std::mem::take(&mut merged.fid_databases);
@@ -4923,6 +4971,7 @@ fn empty_program(
         data_name_aliases: HashMap::new(),
         declared_extents: BTreeMap::new(),
         declared_entries: BTreeSet::new(),
+        exact_boundaries: Default::default(),
         loader_function_entries: Vec::new(),
         loader_split_parts: Vec::new(),
         loader_max_size: 0,
@@ -5439,7 +5488,8 @@ pub(crate) fn bootstrap_mz_bytes(
     }
     program.arch_mut().fpu_emu_evidence = fpu_emu_evidence;
     kuna_decomp::kuna_fpuemu::apply(program.arch());
-    program.image_metadata = Some(ProgramImageMetadata { entry: Some(entry), sections: Vec::new() });
+    program.image_metadata =
+        Some(ProgramImageMetadata { entry: Some(entry), sections: Vec::new(), image_base: None });
     program.mz_evidence = Some(evidence);
     let mapped = program.sections();
     if let Some(space) = program.analysis_code_space.clone() {
@@ -5572,8 +5622,11 @@ pub(crate) fn bootstrap_te_bytes(
         kuna_decomp::kuna_litpoolconst::code_const_ranges(&loader.file_backed_segments(), &[]);
     let readonly_ranges = loader_readonly_ranges(&loader, sleigh.base().unwrap().manage());
     let entry = loader.entry();
-    let image_metadata =
-        ProgramImageMetadata { entry: Some(entry), sections: loader.section_metadata() };
+    let image_metadata = ProgramImageMetadata {
+        entry: Some(entry),
+        sections: loader.section_metadata(),
+        image_base: None,
+    };
     sleigh.base_mut().unwrap().runtime_code_relocation = loader.runtime_code_relocation();
     sleigh.base_mut().unwrap().set_loader(Box::new(loader));
     let input_context_paints = install_input_isa(
@@ -6062,6 +6115,7 @@ pub(crate) fn bootstrap_object(
     let image_metadata = ProgramImageMetadata {
         entry: loader.image_entry(),
         sections: loader.section_metadata().to_vec(),
+        image_base: loader.image_base(),
     };
 
     // (kuna `sourcelang`) Record the loader's source-language verdict on the

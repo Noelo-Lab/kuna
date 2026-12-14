@@ -17,6 +17,7 @@ pub(crate) mod kuna_switchcaseorder;
 pub(crate) mod kuna_switchcond;
 pub(crate) mod kuna_switchmerge;
 pub mod kuna_gotoreduce;
+pub mod kuna_headsink;
 pub mod kuna_ifelseflatten;
 pub mod kuna_ifnoexit;
 pub mod kuna_iteboolean;

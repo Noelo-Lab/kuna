@@ -24,6 +24,7 @@
 //!     `fall_vma = vma + len` is correct — never re-decode the delay slot.
 
 use kuna_num::opcodes::OpCode;
+use kuna_num::pcoderaw::VarnodeData;
 
 use super::model::{FlowKind, FlowType, RawOp};
 
@@ -49,24 +50,37 @@ pub struct Classified {
 /// `CBRANCH` to the next instruction ahead of its `CALL`. That skip is the
 /// call's fall-through, not a callee, so it is not one of a call's `flows`.
 pub fn classify(ops: &[RawOp], vma: u64, len: u32) -> Classified {
-    let fall_vma = vma.wrapping_add(len as u64);
-    let mut flows: Vec<u64> = Vec::new();
-    let mut call_count = 0;
-    let mut skips: Vec<usize> = Vec::new();
-    let mut flow = FlowType::default();
-
-    // Per-op target collection + kind/predicate accumulation. The op order is
-    // observable in flow.rs; we walk every op so a multi-op instruction's
-    // targets are all collected (the last-op test below decides fall-through).
+    let mut summary = FlowCapture::default();
     for op in ops {
-        match op.opcode {
+        summary.record(op.opcode, op.in0.as_ref());
+    }
+    summary.finish(vma, len)
+}
+
+/// Flow facts available before the translator reports the instruction length.
+/// Conditional target positions are relative to the branch suffix, so adding
+/// a call to the front of the list leaves the positions valid.
+#[derive(Default)]
+pub(super) struct FlowCapture {
+    flow: FlowType,
+    flows: Vec<u64>,
+    call_count: usize,
+    conditional: smallvec::SmallVec<[usize; 2]>,
+    last_stops: bool,
+}
+
+impl FlowCapture {
+    #[inline]
+    pub(super) fn record(&mut self, opcode: OpCode, input: Option<&VarnodeData>) {
+        self.last_stops = matches!(opcode, OpCode::CPUI_BRANCH | OpCode::CPUI_BRANCHIND | OpCode::CPUI_RETURN);
+        let flow = &mut self.flow;
+        let flows = &mut self.flows;
+        match opcode {
             OpCode::CPUI_CBRANCH => {
                 // Conditional branch: target unless the in0 is p-code-relative
                 // (constant space), which resolves to fall-through (gotcha 1).
-                if let Some(target) = absolute_branch_target(op) {
-                    if target == fall_vma {
-                        skips.push(flows.len() - call_count);
-                    }
+                if let Some(target) = absolute_input(input) {
+                    self.conditional.push(flows.len() - self.call_count);
                     flows.push(target);
                 }
                 flow.kind = FlowKind::ConditionalBranch;
@@ -74,7 +88,7 @@ pub fn classify(ops: &[RawOp], vma: u64, len: u32) -> Classified {
                 flow.is_conditional = true;
             }
             OpCode::CPUI_BRANCH => {
-                if let Some(target) = absolute_branch_target(op) {
+                if let Some(target) = absolute_input(input) {
                     flows.push(target);
                 }
                 flow.kind = FlowKind::UnconditionalBranch;
@@ -91,9 +105,9 @@ pub fn classify(ops: &[RawOp], vma: u64, len: u32) -> Classified {
             OpCode::CPUI_CALL => {
                 // CALL target == in0 (flow.rs CALL case; the in0 address is the
                 // callee entry). It is a code address, never constant-relative.
-                if let Some(target) = absolute_branch_target(op) {
-                    flows.insert(call_count, target);
-                    call_count += 1;
+                if let Some(target) = absolute_input(input) {
+                    flows.insert(self.call_count, target);
+                    self.call_count += 1;
                 }
                 flow.kind = FlowKind::Call;
                 flow.is_call = true;
@@ -116,24 +130,20 @@ pub fn classify(ops: &[RawOp], vma: u64, len: u32) -> Classified {
         }
     }
 
-    // Fall-through is the LAST-op test (gotcha 2): falls through unless the last
-    // op is BRANCH / BRANCHIND / RETURN. No ops at all ⇒ falls through.
-    let has_fallthrough = match ops.last() {
-        None => true,
-        Some(last) => !matches!(
-            last.opcode,
-            OpCode::CPUI_BRANCH | OpCode::CPUI_BRANCHIND | OpCode::CPUI_RETURN
-        ),
-    };
-    flow.has_fallthrough = has_fallthrough;
-    let fall_through = has_fallthrough.then_some(fall_vma);
-    if flow.is_call && has_fallthrough {
-        for at in skips.into_iter().rev() {
-            flows.remove(at + call_count);
+    pub(super) fn finish(self, vma: u64, len: u32) -> Classified {
+        let Self { mut flow, mut flows, call_count, conditional, last_stops } = self;
+        let fall_vma = vma.wrapping_add(u64::from(len));
+        flow.has_fallthrough = !last_stops;
+        let fall_through = flow.has_fallthrough.then_some(fall_vma);
+        if flow.is_call && flow.has_fallthrough {
+            for &index in conditional.iter().rev() {
+                if flows[call_count + index] == fall_vma {
+                    flows.remove(call_count + index);
+                }
+            }
         }
+        Classified { flow, flows, call_count, fall_through }
     }
-
-    Classified { flow, flows, call_count, fall_through }
 }
 
 impl Classified {
@@ -189,8 +199,11 @@ impl Classified {
 /// `in0` is constant-space (p-code-relative, intra-instruction — gotcha 1) or
 /// absent.
 pub(super) fn absolute_branch_target(op: &RawOp) -> Option<u64> {
-    let in0 = op.in0.as_ref()?;
-    let addr = in0.get_addr();
+    absolute_input(op.in0.as_ref())
+}
+
+fn absolute_input(input: Option<&VarnodeData>) -> Option<u64> {
+    let addr = input?.get_addr();
     if addr.is_constant() {
         // p-code-relative: resolves to fall-through, never a real target.
         None
@@ -226,6 +239,29 @@ mod tests {
 
     fn op(opcode: OpCode, in0: Option<VarnodeData>) -> RawOp {
         RawOp { opcode, in0 }
+    }
+
+    #[test]
+    fn delayed_length_filters_only_conditional_skips_after_calls_move_to_the_front() {
+        let (ram, _) = spaces();
+        let mut flow = FlowCapture::default();
+        for (opcode, target) in [
+            (OpCode::CPUI_CBRANCH, 2),
+            (OpCode::CPUI_BRANCH, 2),
+            (OpCode::CPUI_CALL, 0x1000),
+            (OpCode::CPUI_CBRANCH, 0x2000),
+            (OpCode::CPUI_CBRANCH, 2),
+            (OpCode::CPUI_CALL, 2),
+            (OpCode::CPUI_CBRANCH, 2),
+            (OpCode::CPUI_RETURN, 0),
+            (OpCode::CPUI_COPY, 0),
+        ] {
+            flow.record(opcode, Some(&vn(&ram, target)));
+        }
+        let classified = flow.finish(u64::MAX - 1, 4);
+        assert_eq!(classified.calls(), &[0x1000, 2]);
+        assert_eq!(classified.branches(), &[2, 0x2000]);
+        assert_eq!(classified.fall_through, Some(2));
     }
 
     /// CBRANCH to an absolute target: two successors (target + fall-through),

@@ -42,6 +42,14 @@ the region's range, op count and agreement. The helper itself and four
 unrelated functions of the same size report nothing, and under `off` no
 header carries a report.
 
+`kuna-headsink.xml` checks option `headsink` (default `on`) on gcc -O2 x86-64:
+a loop whose first load gcc folded to a constant in front of the loop, and two
+assembly loops that load their first element in front of the loop and again
+after the exit test (one top-tested), run the load once at the loop top by
+default; under `option headsink off` they print the binary's schedule. A loop
+whose first load sits in front of a store that may change the loaded element
+keeps its form under both values.
+
 `kuna-testjoin.xml` checks option `testjoin` (default `on`) on gcc -O2 x86-64:
 two `while (*s == ' ' || *s == '\t')` loops whose `' '` test gcc copied in front
 of the loop join the copies and print as one `while` with an `||` condition;

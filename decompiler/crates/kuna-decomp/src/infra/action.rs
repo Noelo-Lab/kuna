@@ -30,13 +30,9 @@
 //!   `perop[opc]` in insertion order, and the **reset-`rule_index`-to-0 when an
 //!   apply changes the op's opcode** rule.  That reset lets rules observe each
 //!   other's effects mid-op and is output-affecting — do not "clean it up".
-//! * Resumability for single-stepping: [`ActionPool`] keeps an `op_state`
-//!   cursor (the C++ `PcodeOpTree::const_iterator`) and the `rule_index`
-//!   breakpoint cursor so a partial (breakpoint) return resumes where it left
-//!   off.  Because Rust cannot hold a live `BTreeMap` iterator across mutation,
-//!   the cursor is modelled as the last-visited [`SeqNum`]; the next op is the
-//!   first optree entry strictly greater than it (same order as the C++ map
-//!   iterator, and stable across `opDeadAndGone` erases).
+//! * On a breakpoint [`ActionPool`] saves the last consumed [`SeqNum`] and
+//!   the next rule index. The first optree entry strictly greater than that
+//!   key resumes the C++ map walk, including across `opDeadAndGone` erases.
 //! * [`Action::perform`] is `action.cc:298-362`: the `status_*` state machine,
 //!   the `rule_repeatapply` loop, the `rule_onceperfunc`/`rule_oneactperfunc`
 //!   end conditions, and the warning/breakpoint emission points.
@@ -1164,25 +1160,8 @@ pub struct ActionPool {
     /// list.  (Was a `BTreeMap<OpCode,_>`; the per-op rule loop probes this
     /// millions of times, so O(1) indexing replaces the O(log n) tree walk.)
     perop: Vec<PerOp>,
-    /// Resumable cursor over the function's ops (C++ `op_state`, a
-    /// `PcodeOpTree::const_iterator`).  `None` before the first op / after the
-    /// last; otherwise the [`SeqNum`] of the *next* op to visit (see module
-    /// docs for why this is a key, not a live iterator).
-    op_state: OpCursor,
-    /// The [`OpId`] the cursor resolves to, memoized by
-    /// [`advance_op_state`](ActionPool::advance_op_state).
-    ///
-    /// The C++ `op_state` is a `std::map::iterator`, so `++op_state` and the
-    /// following deref are both O(1); re-deriving the position from a [`SeqNum`]
-    /// costs an optree range search *per op per rule pass*, and the pool is the
-    /// decompiler's innermost loop.  The advance already performs that search to
-    /// decide `After`/`Done`, so it keeps the answer and
-    /// [`current_op`](ActionPool::current_op) reads it instead of searching
-    /// again.  Only valid within one [`apply`](ActionPool::apply) call: the sole
-    /// mutation between the advance and the next read is the `destroy(op)` of the
-    /// op just consumed, which cannot move its own successor.  Every `apply`
-    /// return path clears it, so a resumed or interleaved pass re-searches.
-    next_op: Option<OpId>,
+    /// At a rule breakpoint, the last fully consumed key, if any.
+    resume_after: Option<SeqNum>,
     /// (kuna perf) A short run of successors read from the optree in one
     /// descent, consumed one per [`advance_op_state`](ActionPool::advance_op_state).
     ///
@@ -1220,28 +1199,12 @@ pub struct ActionPool {
     /// ops read, kept when removal was all that pass changed.
     wave_seed: Option<(Vec<OpId>, Vec<crate::context::VarnodeId>)>,
     /// (kuna `deadwaves`) The ops a wave pass offers the rules, while it is one.
-    wave: Option<crate::kuna_fasthash::FxHashSet<OpId>>,
+    wave: Option<RuleWave>,
     /// (kuna `deadwaves`) The opcodes a rule that walks far fires on
     /// ([`Rule::walks_far`]), indexed by opcode.
     far: Vec<bool>,
     /// (kuna `deadcascade`) Passes made in the current run of the pool.
     run_passes: u32,
-}
-
-/// The resumable op cursor.  Modelled as the last *consumed* [`SeqNum`] so the
-/// next op is "the first optree key strictly greater than this", which is
-/// exactly what the C++ `op_state` map iterator yields and which survives
-/// `opDeadAndGone` erasing the current op (the C++ advances `op_state++` before
-/// the erase for precisely this reason).
-#[derive(Debug, Clone, Default)]
-enum OpCursor {
-    /// Not yet started this pass (C++ iterator == `begin()` not yet taken).
-    #[default]
-    Unstarted,
-    /// The next op to visit is the first optree entry `> last`.
-    After(SeqNum),
-    /// Past the end (C++ iterator == `end()`).
-    Done,
 }
 
 impl ActionPool {
@@ -1252,8 +1215,7 @@ impl ActionPool {
             base: ActionBase::new(f, nm, ""),
             allrules: Vec::new(),
             perop: vec![PerOp::new(); OpCode::CPUI_MAX as usize],
-            op_state: OpCursor::Unstarted,
-            next_op: None,
+            resume_after: None,
             lookahead: Vec::new(),
             lookahead_idx: 0,
             lookahead_epoch: None,
@@ -1319,143 +1281,75 @@ impl ActionPool {
         }
     }
 
-    /// Apply the next possible Rule(s) to a PcodeOp (C++ `ActionPool::processOp`,
-    /// `action.cc:822-877`) — transcribed exactly.
-    ///
-    /// Returns `0` if no breakpoint, `-1` on a breakpoint (the caller then
-    /// re-enters to resume).  The `op_state` cursor and `rule_index` carry the
-    /// resume position.
-    ///
-    /// (kuna `copywaves`) With `far_only`, the rules that do not walk far are
-    /// skipped until one rule applies.
-    fn process_op(&mut self, op: OpId, data: &mut Funcdata, mut far_only: bool) -> int4 {
-        if data.obank().get(op).map(|o| o.is_dead()).unwrap_or(true) {
-            self.advance_op_state(data, op);
-            data.obank_mut().destroy(op);
-            // The destroy removed the key the cursor just left, which sorts
-            // before every buffered successor, so the run is still ordered; take
-            // the new epoch as the run's own rather than throwing it away.
-            if self.lookahead_epoch.is_some() {
-                self.lookahead_epoch = Some(data.obank().optree_epoch());
-            }
-            self.rule_index = 0;
-            return 0;
-        }
-        let mut opc = data.obank().get(op).expect("process_op: live op vanished").code();
-        while self.rule_index < self.perop_len(opc) {
-            let rl_idx = self.perop_idx(opc, self.rule_index);
-            self.rule_index += 1;
-            if self.allrules[rl_idx].state.is_disabled() {
+    /// Apply rules to a live op (C++ `ActionPool::processOp`, `action.cc:822-877`).
+    /// On a breakpoint, save the next rule index and return -1.
+    fn process_op(&mut self, op: OpId, data: &mut Funcdata, mut opc: OpCode, mut far_only: bool) -> int4 {
+        let mut index = std::mem::take(&mut self.rule_index);
+        let rules_for = |code: OpCode| self.perop.get(code as usize).map_or(&[][..], |v| v.as_slice());
+        let mut rules = rules_for(opc);
+        while let Some(&rl_idx) = rules.get(index) {
+            index += 1;
+            let entry = &mut self.allrules[rl_idx];
+            if entry.state.is_disabled() || (far_only && !entry.rule.walks_far()) {
                 continue;
             }
-            if far_only && !self.allrules[rl_idx].rule.walks_far() {
-                continue;
-            }
-            self.allrules[rl_idx].state.count_tests += 1;
-            let res = self.allrules[rl_idx].rule.apply_op(op, data);
+            entry.state.count_tests += 1;
+            let res = entry.rule.apply_op(op, data);
             if res > 0 {
                 far_only = false;
-                if self.allrules[rl_idx].rule.removes_dead_ops()
+                if entry.rule.removes_dead_ops()
                     && data.obank().get(op).is_none_or(|o| o.is_dead())
                 {
                     self.pass_removals += 1;
-                } else if self.allrules[rl_idx].rule.replaces_inputs_only() {
+                } else if entry.rule.replaces_inputs_only() {
                     self.pass_inputs += 1;
                 } else {
                     self.pass_others += 1;
                 }
-                self.allrules[rl_idx].state.count_apply += 1;
+                entry.state.count_apply += 1;
                 self.base.count += res;
                 // Route the rule warning to the pool's stash.
-                self.allrules[rl_idx].state.issue_warning(&mut self.warnings);
-                if self.allrules[rl_idx].state.check_action_break() {
+                entry.state.issue_warning(&mut self.warnings);
+                if entry.state.check_action_break() {
+                    self.rule_index = index;
                     return -1;
                 }
-                if data.obank().get(op).map(|o| o.is_dead()).unwrap_or(true) {
-                    break;
-                }
-                let newopc = data.obank().get(op).expect("process_op: op vanished").code();
-                if opc != newopc {
-                    // Set of rules to apply to this op has changed
-                    opc = newopc;
-                    self.rule_index = 0;
-                }
-            } else {
-                let newopc = match data.obank().get(op) {
-                    Some(o) => o.code(),
-                    None => break, // op went away without returning a result (treat as dead)
-                };
-                if opc != newopc {
-                    // C++ prints an ERROR via glb->printMessage; routed to the
-                    // sink so the invariant violation stays observable. // STUB(W4)
+            }
+            let Some(current) = data.obank().get(op) else { break };
+            if res > 0 && current.is_dead() {
+                break;
+            }
+            let newopc = current.code();
+            if opc != newopc {
+                if res <= 0 {
                     self.pending_error = Some(format!(
                         "ERROR: Rule {} changed op without returning result of 1!",
-                        self.allrules[rl_idx].state.name
+                        entry.state.name
                     ));
-                    opc = newopc;
-                    self.rule_index = 0;
                 }
+                opc = newopc;
+                index = 0;
+                rules = rules_for(opc);
             }
         }
-        self.advance_op_state(data, op);
-        self.rule_index = 0;
         0
     }
 
-    /// Length of `perop[opc]` (C++ `perop[opc].size()`); 0 for an unregistered
-    /// opcode.
-    fn perop_len(&self, opc: OpCode) -> usize {
-        self.perop.get(opc as usize).map(|v| v.len()).unwrap_or(0)
-    }
-
-    /// `perop[opc][i]` (C++ index into the per-opcode rule list).
-    fn perop_idx(&self, opc: OpCode, i: usize) -> usize {
-        self.perop[opc as usize][i]
-    }
-
-    /// Advance `op_state` past `op` (the C++ `op_state++`).  Records `op`'s
-    /// SeqNum as the cursor so the next op is the first optree key strictly
-    /// greater than it; if `op` was already the last, the cursor goes `Done`.
-    fn advance_op_state(&mut self, data: &Funcdata, op: OpId) {
-        // The op may already be destroyed (dead path destroys after this call);
-        // read its SeqNum while it is still live in this function, else fall back
-        // to the recorded cursor.  We always have a live `op` here because the
-        // dead path advances before destroy and the live path advances after.
-        let sq = data
-            .obank()
-            .get(op)
-            .map(|o| o.get_seq_num().clone())
-            .expect("advance_op_state: op already gone");
-        // One optree probe answers both questions the cursor has: whether a
-        // successor exists, and which op it is.  Keep the id so `current_op` does
-        // not repeat the search.  The probe reads a RUN of successors, so the
-        // following LOOKAHEAD_RUN advances are served without touching the tree
-        // (see `lookahead`); an insertion or a foreign removal invalidates it.
+    /// Borrow the sequence key only when a new run of successors is needed.
+    fn advance_op_state(&mut self, data: &Funcdata, op: OpId) -> Option<OpId> {
         let epoch = data.obank().optree_epoch();
         if self.lookahead_epoch != Some(epoch) || self.lookahead_idx >= self.lookahead.len() {
-            data.obank().ops_after_seq(&sq, LOOKAHEAD_RUN, &mut self.lookahead);
+            let sq = data.obank().get(op).expect("advance_op_state: op already gone").get_seq_num();
+            data.obank().ops_after_seq(sq, LOOKAHEAD_RUN, &mut self.lookahead);
             self.lookahead_idx = 0;
             self.lookahead_epoch = Some(epoch);
         }
-        self.next_op = self.lookahead.get(self.lookahead_idx).copied();
+        let next = self.lookahead.get(self.lookahead_idx).copied();
         self.lookahead_idx += 1;
-        self.op_state = if self.next_op.is_some() { OpCursor::After(sq) } else { OpCursor::Done };
+        next
     }
 
-    /// The op the cursor currently points at (C++ `(*op_state).second`), or
-    /// `None` at end.  `Unstarted` points at the first optree entry.
-    fn current_op(&self, data: &Funcdata) -> Option<OpId> {
-        if let Some(op) = self.next_op {
-            return Some(op);
-        }
-        match &self.op_state {
-            OpCursor::Unstarted => data.obank().iter_all().next().map(|(_, id)| id),
-            OpCursor::After(sq) => first_op_after(data, sq),
-            OpCursor::Done => None,
-        }
-    }
-
-    /// Flush the mid-[`process_op`] warning/error stash into the context at the
+    /// Flush the pool's warnings and any invariant violation at the
     /// [`apply`](ActionPool::apply) boundary.
     fn drain_into(&mut self, ctx: &mut ActionContext) {
         ctx.warnings.messages.append(&mut self.warnings.messages);
@@ -1468,7 +1362,6 @@ impl ActionPool {
     /// what dead-op removal recorded for a following wave.
     fn end_pass(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) {
         data.set_dead_cascade_now(false);
-        self.next_op = None;
         self.lookahead_epoch = None;
         self.wave = None;
         self.drain_into(ctx);
@@ -1489,17 +1382,27 @@ impl ActionPool {
     /// same neighbourhood of each change it makes. An op offered only for its
     /// opcode is offered only the far-walking rules, until one of them
     /// applies.
-    fn wave_wants(&self, data: &Funcdata, op: OpId) -> (bool, bool) {
-        let Some(o) = data.obank().get(op) else {
-            return (true, false);
-        };
-        if o.is_dead() || self.wave.as_ref().is_some_and(|w| w.contains(&op)) {
+    fn wave_wants(&self, op: OpId, opc: OpCode) -> (bool, bool) {
+        if self.wave.as_ref().is_some_and(|w| w.contains(&op)) {
             return (true, false);
         }
-        if self.far[o.code() as usize] {
+        if self.far[opc as usize] {
             return (true, true);
         }
         (false, false)
+    }
+}
+
+/// The operations a pass must visit and the long reader lists already added.
+#[derive(Default)]
+pub(crate) struct RuleWave {
+    ops: crate::kuna_fasthash::FxHashSet<OpId>,
+    expanded: crate::kuna_fasthash::FxHashSet<crate::context::VarnodeId>,
+}
+
+impl RuleWave {
+    pub(crate) fn contains(&self, op: &OpId) -> bool {
+        self.ops.contains(op)
     }
 }
 
@@ -1508,18 +1411,26 @@ impl ActionPool {
 /// annotation are guards of the same call or store, not neighbours.
 pub(crate) fn add_wave_ops(
     data: &Funcdata,
-    wave: &mut crate::kuna_fasthash::FxHashSet<OpId>,
+    wave: &mut RuleWave,
     ops: &[OpId],
     vns: &[crate::context::VarnodeId],
 ) {
-    wave.extend(ops.iter().copied());
+    wave.ops.extend(ops.iter().copied());
     for &vn in vns {
         let Some(v) = data.vbank().get(vn) else {
             continue;
         };
-        wave.extend(v.get_def());
-        if v.get_space().get_type() != kuna_base::space::spacetype::IPTR_IOP {
-            wave.extend(v.descend_iter());
+        if let Some(def) = v.get_def() {
+            wave.ops.insert(def);
+        }
+        if v.get_space().get_type() == kuna_base::space::spacetype::IPTR_IOP {
+            continue;
+        }
+        // A wave only removes ops or replaces inputs. Every new reader is
+        // the changed op itself, recorded explicitly in ops above. Any other
+        // rewrite ends the wave. Short lists cost less to scan than to index.
+        if v.num_descend() < 8 || wave.expanded.insert(vn) {
+            wave.ops.extend(v.descend_iter());
         }
     }
 }
@@ -1587,7 +1498,7 @@ impl Action for ActionPool {
             self.run_passes = if self.base.status == statusflags::status_start { 1 } else { self.run_passes + 1 };
             let cascade = data.get_arch().dead_cascade.is_some_and(|n| self.run_passes > n);
             data.set_dead_cascade_now(cascade);
-            self.op_state = OpCursor::Unstarted;
+            self.resume_after = None;
             self.rule_index = 0;
             let quiet =
                 self.base.count > 0 && self.pass_removals + self.pass_inputs > 0 && self.pass_others == 0;
@@ -1598,15 +1509,19 @@ impl Action for ActionPool {
             self.wave = None;
             data.start_dead_wave_log();
             if let Some((ops, vns)) = seed.filter(|_| !self.has_breakpoints()) {
-                let mut wave = crate::kuna_fasthash::FxHashSet::default();
+                let mut wave = RuleWave::default();
                 add_wave_ops(data, &mut wave, &ops, &vns);
                 self.wave = Some(wave);
             }
         }
-        self.next_op = None;
         self.lookahead_epoch = None;
         let mut ops_since_deadline_probe: u32 = 0;
-        while let Some(op) = self.current_op(data) {
+        let mut next = match &self.resume_after {
+            Some(sq) => first_op_after(data, sq),
+            None => data.obank().iter_all().next().map(|(_, id)| id),
+        };
+        let mut last = None;
+        while let Some(op) = next {
             // (kuna decompile-all watchdog) Cooperative deadline in the tight
             // rule loop, probed only every POOL_DEADLINE_STRIDE ops so the hot
             // path stays cheap.  On expiry, stop visiting ops and report
@@ -1619,20 +1534,35 @@ impl Action for ActionPool {
                     return 0;
                 }
             }
-            let (offer, far_only) = if self.wave.is_some() { self.wave_wants(data, op) } else { (true, false) };
+            let previous = last.replace(op);
+            let current = data.obank().get(op).expect("ActionPool: stale op");
+            if current.is_dead() {
+                next = self.advance_op_state(data, op);
+                data.obank_mut().destroy(op);
+                // The erased key precedes every buffered successor.
+                self.lookahead_epoch = Some(data.obank().optree_epoch());
+                self.rule_index = 0;
+                continue;
+            }
+            let opc = current.code();
+            let (offer, far_only) = if self.wave.is_some() { self.wave_wants(op, opc) } else { (true, false) };
             if !offer {
-                self.advance_op_state(data, op);
+                next = self.advance_op_state(data, op);
                 continue;
             }
             let others = self.pass_others;
             let mark = data.dead_wave_log_mark();
-            let r = self.process_op(op, data, far_only);
-            if r != 0 {
-                self.next_op = None;
+            if self.process_op(op, data, opc, far_only) != 0 {
+                // Retired ops stay in the arena. A second stop at the same
+                // op keeps the key saved on the previous stop.
+                if let Some(id) = previous {
+                    self.resume_after = Some(data.obank().get(id).expect("consumed op").get_seq_num().clone());
+                }
                 self.lookahead_epoch = None;
                 self.drain_into(ctx);
                 return -1;
             }
+            next = self.advance_op_state(data, op);
             if self.pass_others != others {
                 self.wave = None;
             } else if let Some(wave) = self.wave.as_mut() {

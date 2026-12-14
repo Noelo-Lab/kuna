@@ -1585,22 +1585,25 @@ impl<'a> CollapseStructure<'a> {
     /// (kuna, `option loopcondhoist`) The current nodes of the loop conditions, each
     /// with whether its loop still holds a live loop.
     fn loop_condition_nodes(&self) -> std::collections::BTreeMap<BlockId, bool> {
-        let mut out = std::collections::BTreeMap::new();
-        for &(idx, c) in self.loop_conds.iter() {
-            let Some(top) = self.top_component(c) else {
+        // A live loop protects the conditions of all its proper ancestors.
+        // Stop at a marked parent: its ancestors are already marked too.
+        let mut has_live_inner = vec![false; self.loopbody.len()];
+        for (idx, body) in self.loopbody.iter().enumerate() {
+            let Some(mut parent) = body.immed_container else { continue };
+            if has_live_inner[parent] || !self.loop_live(idx) {
                 continue;
-            };
-            let inner = (0..self.loopbody.len()).any(|j| {
-                let mut up = self.loopbody[j].immed_container;
-                while let Some(u) = up {
-                    if u == idx {
-                        return self.loop_live(j);
-                    }
-                    up = self.loopbody[u].immed_container;
-                }
-                false
-            });
-            *out.entry(top).or_insert(false) |= inner;
+            }
+            while !has_live_inner[parent] {
+                has_live_inner[parent] = true;
+                let Some(next) = self.loopbody[parent].immed_container else { break };
+                parent = next;
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        for &(idx, c) in &self.loop_conds {
+            if let Some(top) = self.top_component(c) {
+                *out.entry(top).or_insert(false) |= has_live_inner[idx];
+            }
         }
         out
     }
@@ -3080,18 +3083,52 @@ impl<'a> CollapseStructure<'a> {
         Ok(true)
     }
 
+    /// Can an immediate or deferred rule match this component? Keep all
+    /// switches. Apart from gotos and self-loops, binary rules need a
+    /// single-entry successor, with one exit now or no exits when deferred.
+    fn collapse_candidates(&self, bl: BlockId) -> (bool, bool) {
+        let b = self.graph.block(bl);
+        if b.is_switch_out() {
+            return (true, true);
+        }
+        match b.size_out() {
+            1 => {
+                let out = b.get_out(0);
+                (b.is_goto_out(0) || out == bl || self.graph.block(out).size_in() == 1, false)
+            }
+            2 => {
+                let mut immediate = false;
+                let mut deferred = false;
+                for i in 0..2 {
+                    let out = b.get_out(i);
+                    if out == bl || b.is_goto_out(i) {
+                        return (true, false);
+                    }
+                    let arm = self.graph.block(out);
+                    if arm.size_in() == 1 {
+                        immediate |= arm.size_out() == 1;
+                        deferred |= arm.size_out() == 0;
+                    }
+                }
+                (immediate, deferred)
+            }
+            _ => (false, false),
+        }
+    }
+
     /// The main collapsing loop (C++ `CollapseStructure::collapseInternal`,
     /// `blockaction.cc:1768`).  Collapse everything until no additional rules
     /// apply; if handed a particular `targetbl`, try simplifying from it first.
     /// Returns the count of \e isolated FlowBlocks.
     fn collapse_internal(&mut self, mut targetbl: Option<BlockId>) -> KunaResult<int4> {
         let mut isolated_count;
-        let mut fullchange;
+        let mut deferred = smallvec::SmallVec::<[BlockId; 8]>::new();
 
-        loop {
+        'collapse: loop {
             let mut change;
             loop {
                 change = false;
+                deferred.clear();
                 let mut index = 0;
                 isolated_count = 0;
                 while index < self.size() {
@@ -3109,6 +3146,14 @@ impl<'a> CollapseStructure<'a> {
                         // A completely collapsed block
                         isolated_count += 1;
                         continue; // This does not constitute a change
+                    }
+                    let (immediate, later) = self.collapse_candidates(bl);
+                    // Only a complete scan without changes supplies the deferred order.
+                    if !change && (later || self.dbg_ifne) {
+                        deferred.push(bl);
+                    }
+                    if !immediate {
+                        continue;
                     }
                     // Try each rule on the block, in C++ schema-precedence order
                     if self.rule_block_goto(bl)? {
@@ -3150,8 +3195,6 @@ impl<'a> CollapseStructure<'a> {
                 }
             }
             // Applying IfNoExit too early can cause other (preferable) rules to miss.
-            fullchange = false;
-            let mut index = 0;
             if self.dbg_ifne {
                 let order: Vec<String> =
                     (0..self.size()).map(|i| self.dbg_node(self.block_at(i))).collect();
@@ -3167,46 +3210,39 @@ impl<'a> CollapseStructure<'a> {
             // one out-edge and the loop prints as `while (true)`.  The other blocks
             // get a pass first, and a condition block whose loop still holds an
             // unstructured loop waits for `select_goto`.
+            if deferred.is_empty() {
+                break;
+            }
             let conds = if self.loop_conds.is_empty() {
                 std::collections::BTreeMap::new()
             } else {
                 self.loop_condition_nodes()
             };
-            let mut skipped = false;
             if !conds.is_empty() {
-                while index < self.size() {
-                    let bl = self.block_at(index);
+                let mut skipped = false;
+                for &bl in &deferred {
                     if conds.contains_key(&bl) {
                         skipped |= self.ifnoexit_eligible(bl);
                     } else if self.rule_block_if_no_exit(bl) {
-                        fullchange = true;
                         self.rule_changed |= skipped;
-                        break;
+                        continue 'collapse;
                     }
-                    index += 1;
                 }
-                index = 0;
-                skipped = false;
             }
-            while !fullchange && index < self.size() {
-                let bl = self.block_at(index);
+            let mut skipped = false;
+            for &bl in &deferred {
                 if conds.get(&bl) == Some(&true) {
                     skipped |= self.ifnoexit_eligible(bl);
                 } else if self.rule_block_if_no_exit(bl) {
-                    fullchange = true;
                     self.rule_changed |= skipped;
-                    break;
+                    continue 'collapse;
                 }
                 if self.rule_case_fallthru(bl)? {
-                    fullchange = true;
-                    break;
+                    continue 'collapse;
                 }
-                index += 1;
             }
-            if !fullchange {
-                self.rule_changed |= skipped;
-                break;
-            }
+            self.rule_changed |= skipped;
+            break;
         }
         Ok(isolated_count)
     }

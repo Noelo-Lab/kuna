@@ -180,6 +180,14 @@ an intervening write at the same address, and the dominance range
 `funcdata.rs (Funcdata::build_copy_pair_range)` used by the redundant-COPY test
 in the phalanx tail below.
 
+For repeated single-read tests in a block with at least 16 definitions,
+`merge.rs (DefinitionWindow)` records the greatest definition point in
+each prefix and the least in each suffix. A contiguous cover can skip
+prefixes ending before its start and suffixes beginning after its end.
+The remaining candidates keep their location order and the usual boundary
+checks. Wrapped covers use the full scan. Inserting a trim copy invalidates
+the bounds because operation order numbers can change.
+
 The reads a Cover walks are not only the Varnode's own: `cover.rs
 (Cover::rebuild)` follows every read whose output is *implied* and keeps walking
 that value's reads, transitively. An inlined expression is printed where its
@@ -503,6 +511,13 @@ slot's joins of about 187 inputs. A trim that renumbers a block's ops clears
 the cached tests, so a re-test pass could scan those instances again for every
 input; single joins took 3 to 30 s. None of this changes a test's answer.
 
+A merge takes ownership of the second high's instance list and cover after
+checking merge classes (`variable.rs (HighVariableBank::merge_internal)`).
+Reassigning members reads only their merge groups. Choosing the type
+representative reads the type, size and lock bits directly, without looking
+up the defining instruction time or address space. Location ties still
+favor the first list, and site locks still undergo the foreign-member check.
+
 **Copy and speculative merges.** After the forced merges and explicit/implied
 marking (below), three passes fuse variables to reduce clutter:
 
@@ -514,7 +529,9 @@ marking (below), three passes fuse variables to reduce clutter:
   `merge.rs (Merge::merge_adjacent)`: for every non-call op, the output merges
   *speculatively* with any same-size input whose *local* op type matches
   (adjacent rung); a speculative merge lands in its own merge class on the
-  HighVariable, keeping it separable from the forced core.
+  HighVariable, keeping it separable from the forced core. Check the current
+  membership of each input first. If it already belongs to the output high,
+  there is no merge to test and no new merge class to create.
 - `coreaction_cleanup.rs (ActionMergeType)` →
   `merge.rs (Merge::merge_by_datatype)` over the whole loc-ordered Varnode
   set: highs of the identical data-type are grouped and fed to
@@ -807,7 +824,10 @@ finds, on some path forward from a write of the value, a guarded LOAD whose
 range holds one of the slot's bytes before any write of the slot. A write is a
 live operation, not a marker, whose output is an instance; a COPY of the slot
 into the value writes what the slot already holds and is not one. A guard on
-dynamically allocated stack does not count. The walk enters a block once and
+dynamically allocated stack does not count. Each check groups the guarded
+loads and slot writes by block in basic-block order. It starts strictly after
+each value definition and considers all events on re-entry, including a load
+at the head of a loop. The walk enters a block once and
 keeps the two apart when it has entered 1024; a function with no LOAD guard is
 not walked. For `st[3] = st[0] & st[1]; x = *(long *)((char *)&st[0] + i * 8);`
 in a devirtualized function, joined, the C printed `v2[1] &= v2[0];
@@ -4089,7 +4109,14 @@ native and emitted C agree for inputs with both zero and nonzero upper words.
 
 The fallback that ties a return register across its marker definitions requires
 one connected SSA value family, whether the return contract is declared or
-inferred.
+inferred. A non-marker write reading another version of the same storage
+already rules out the tie. Otherwise the cycle check follows output-to-reader
+edges once across the selected marker definitions, using an iterative
+strongly connected component walk. A selected marker must itself be on a
+cycle (including a self-read) to rule out the tie. A cycle merely reachable
+from it does not count.
+
+The separate family check in
 `decompiler/crates/kuna-decomp/src/p6_variables/kuna_registerepochs.rs`
 walks same-width COPY, CAST, MULTIEQUAL and non-creating INDIRECT edges in both
 directions, excluding constants and the INDIRECT operation annotation. Unrelated
