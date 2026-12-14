@@ -1655,6 +1655,8 @@ fn same_space(a: &Address, b: &Address) -> bool {
 /// Tree keys copy the address and sequence-number ordering fields. Exact
 /// definition lookups use a caller-provided accessor for the live op identity.
 pub struct VarnodeBank {
+    /// Shared with the op bank while a low-bit proof is valid.
+    pub(crate) low_bit_input: Option<Rc<VarnodeId>>,
     /// Base for unique addresses (C++ `uniqbase`)
     uniqbase: uintm,
     /// Counter for generating unique offsets (C++ `uniqid`)
@@ -1700,6 +1702,7 @@ impl VarnodeBank {
             .ok_or_else(|| KunaError::lowlevel("VarnodeBank: no unique space registered"))?;
         let uniq_space = Rc::clone(uniq_space);
         Ok(VarnodeBank {
+            low_bit_input: None,
             uniqbase: uniq_start,
             uniqid: uniq_start,
             create_index: 0,
@@ -1727,6 +1730,7 @@ impl VarnodeBank {
     /// Clear out all Varnodes and reset counters (C++ `clear`).
     pub fn clear(&mut self) {
         self.arena.clear();
+        self.low_bit_input = None;
         self.loc_tree.clear();
         self.inputs.clear();
         self.writes.take();
@@ -1760,7 +1764,19 @@ impl VarnodeBank {
     /// Mutably borrow a Varnode by id.
     #[inline(always)]
     pub fn get_mut(&mut self, id: VarnodeId) -> Option<&mut Varnode> {
+        self.low_bit_input = None;
         self.arena.get_mut(id)
+    }
+
+    /// Subvariable trace marks never change a value or its definition.
+    pub(crate) fn set_trace_mark(&mut self, id: VarnodeId) {
+        self.arena[id].set_mark();
+    }
+
+    pub(crate) fn clear_trace_mark(&mut self, id: VarnodeId) {
+        if let Some(v) = self.arena.get_mut(id) {
+            v.clear_mark();
+        }
     }
 
     /// Create a \e free Varnode in the location tree (C++ `create`).
@@ -1810,6 +1826,7 @@ impl VarnodeBank {
 
     /// Remove the exact keys installed on the last insertion.
     fn unindex(&mut self, vn: VarnodeId) -> LocKey {
+        self.low_bit_input = None;
         let v = &mut self.arena[vn];
         let indexed = v.lociter.take().expect("unindex: missing lociter");
         let lk = indexed.loc_key(v);
@@ -1952,6 +1969,7 @@ impl VarnodeBank {
     /// Clear a definition for immediate destruction, retaining the indexed key.
     /// Teardown must not query either index before calling `destroy`.
     pub(crate) fn make_free_for_destroy(&mut self, vn: VarnodeId) {
+        self.low_bit_input = None;
         let v = &mut self.arena[vn];
         v.lociter.as_ref().expect("make_free: missing lociter");
         v.set_free();
