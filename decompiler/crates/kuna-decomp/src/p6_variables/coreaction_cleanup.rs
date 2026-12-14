@@ -277,23 +277,13 @@ fn mark_output_storage_addr_tied(data: &mut Funcdata) {
     // special case: a register joining constants or stack/transient locals (boolless
     // `ACC` joining `#1`, condconst) is NOT all-persist and stays tied, so the
     // byte-identical clusters are unaffected.
-    let marker_writes: Vec<crate::context::VarnodeId> = written
+    let marker_writes: Vec<_> = written
         .iter()
-        .copied()
-        .filter(|&vn| {
-            data.vbank()
-                .get(vn)
-                .and_then(|v| v.get_def())
-                .map(|def| data.obank().get(def).map(|o| o.is_marker()).unwrap_or(false))
-                .unwrap_or(false)
-        })
+        .filter_map(|&vn| data.vbank().get(vn)?.get_def())
+        .filter(|&def| data.obank().get(def).is_some_and(|o| o.is_marker()))
         .collect();
     let all_marker_inputs_persist = !marker_writes.is_empty()
-        && marker_writes.iter().all(|&vn| {
-            let def = match data.vbank().get(vn).and_then(|v| v.get_def()) {
-                Some(d) => d,
-                None => return false,
-            };
+        && marker_writes.iter().all(|&def| {
             let (ni, is_indirect) = match data.obank().get(def) {
                 Some(o) => (o.num_input(), o.code() == OpCode::CPUI_INDIRECT),
                 None => return false,
@@ -460,7 +450,9 @@ fn mark_output_storage_addr_tied(data: &mut Funcdata) {
         // (the marker-write tie itself is the fall-through below).  This runs
         // independently of the proto's output-lock state: C++ `inScope` never ties
         // a transient processor register whether or not the output is locked.
-        let has_marker_write = !marker_writes.is_empty();
+        if marker_writes.is_empty() {
+            return;
+        }
 
         // (kuna LOSS-241 transient-register over-tie fix) Even WITH a control-flow
         // join marker, a return register is NOT a whole-function local C++ ties when
@@ -487,32 +479,27 @@ fn mark_output_storage_addr_tied(data: &mut Funcdata) {
         // ACC write reads another ACC version), so its `// acc` storage rendering is
         // preserved.  This is an IR-shape test (a same-address def-use chain among the
         // return-register SSA versions), not a name/address/value special case.
-        // `targets` is the (small) set of same-size/same-address return-register
-        // Varnodes; a `Vec::contains` membership test keeps the lookup deterministic
-        // (ADR 0002 forbids HashSet) without needing an ordered set for this size.
+        // Test the same size and address key as iter_loc_size_addr without
+        // scanning all versions of the return register for every operand.
         let has_transient_self_chain = written.iter().any(|&vn| {
-            let def = match data.vbank().get(vn).and_then(|v| v.get_def()) {
-                Some(d) => d,
-                None => return false,
-            };
-            let (is_marker, ni) = match data.obank().get(def) {
-                Some(o) => (o.is_marker(), o.num_input()),
-                None => return false,
-            };
-            // A `marker` (phi/indirect) join IS the whole-function variable, not a
-            // transient computation; only an ordinary p-code op that consumes another
-            // same-address SSA version marks an intermediate.
-            if is_marker {
+            let Some(op) = data
+                .vbank()
+                .get(vn)
+                .and_then(|v| v.get_def())
+                .and_then(|d| data.obank().get(d))
+            else {
                 return false;
-            }
-            (0..ni).any(|i| {
-                data.obank()
-                    .get(def)
-                    .and_then(|o| o.get_in(i))
-                    .map(|iv| targets.contains(&iv))
-                    .unwrap_or(false)
-            })
+            };
+            !op.is_marker()
+                && (0..op.num_input()).any(|i| {
+                    op.get_in(i).and_then(|iv| data.vbank().get(iv)).is_some_and(|v| {
+                        v.get_size() == size && v.get_addr().sort_key() == addr.sort_key()
+                    })
+                })
         });
+        if has_transient_self_chain {
+            return;
+        }
 
         // (kuna LOSS-231 loop-carried return-register over-tie fix) A return
         // register whose `marker` (phi) join is LOOP-CARRIED — its phi output
@@ -544,48 +531,7 @@ fn mark_output_storage_addr_tied(data: &mut Funcdata) {
         // preserved.  This is a def-use-cycle IR-shape test on the return-register
         // marker (the structural signature of a loop-carried register), not a
         // name/address/value or loop-flag special case.
-        let has_loop_carried_marker = marker_writes.iter().any(|&mvn| {
-            let mdef = match data.vbank().get(mvn).and_then(|v| v.get_def()) {
-                Some(d) => d,
-                None => return false,
-            };
-            // Forward def-use reachability from the marker's output: if it can
-            // reach its OWN defining op again, the marker is in a cycle (its value
-            // is carried around a loop back-edge).  Bounded by a varnode visited
-            // set (each varnode is enqueued at most once); the merged-tree function
-            // IR is small.
-            let mout = match data.obank().get(mdef).and_then(|o| o.get_out()) {
-                Some(o) => o,
-                None => return false,
-            };
-            let mut visited: Vec<crate::context::VarnodeId> = Vec::new();
-            let mut stack: Vec<crate::context::VarnodeId> = vec![mout];
-            while let Some(cur) = stack.pop() {
-                if visited.contains(&cur) {
-                    continue;
-                }
-                visited.push(cur);
-                let descs: Vec<crate::context::OpId> = match data.vbank().get(cur) {
-                    Some(v) => v.descend_iter().collect(),
-                    None => continue,
-                };
-                for d in descs {
-                    if d == mdef {
-                        // Reached the marker's own defining op via the back-edge —
-                        // the marker is loop-carried.
-                        return true;
-                    }
-                    if let Some(nxt) = data.obank().get(d).and_then(|o| o.get_out()) {
-                        if !visited.contains(&nxt) {
-                            stack.push(nxt);
-                        }
-                    }
-                }
-            }
-            false
-        });
-
-        if !has_marker_write || has_transient_self_chain || has_loop_carried_marker {
+        if crate::kuna_registerepochs::loop_carried_marker(data, &marker_writes) {
             // Leave un-tied so `baseExplicit` marks the value IMPLIED and the
             // printer collapses the return-register round-trip / chain.
             return;

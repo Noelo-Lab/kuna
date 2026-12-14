@@ -1,0 +1,77 @@
+<decompilertest>
+<!-- P8 structuring, option headsink (default on). gcc 11 -O2 -fno-inline,
+     x86-64; functions of decompiler/crates/kuna-analysis/tests/fixtures/headsink.c
+     (findpid, sumarr and clobber are assembly):
+
+       void install(void)        { for (i = 0; i < 6; i++) { v = sigs[i]; if (probe(v)) handle(v); } }
+       long findpid(struct proc *first, int pid)
+         { v = first->pid; p = first; n = 0; while (v != pid) { n++; p = p->next; if (p == first) return -1; v = p->pid; } return n; }
+       int sumarr(int *p, int *end) { v = *p; s = 0; for (;;) { s += v; p++; if (p == end) break; v = *p; } return s; }
+       int clobber(int *p, int *end, int *q) { v = *p; *q = 7; s = 0; for (;;) { s += v; p++; if (p == end) break; v = *p; } return s; }
+
+     gcc folds install's first load of the const table to the constant 2 in
+     front of the loop; sumarr's and findpid's first loads sit in front of the
+     loop and again after the exit test. By default each load runs once at the
+     loop top, and sumarr and findpid print do-while; under headsink off they
+     print the binary's schedule. clobber's first load sits in front of a store
+     that may change the loaded element and keeps its schedule under both
+     values. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1290" readonly="true">8b57084889f931c039f274114883c001488b094839cf74068b5108ebebc348c7c0ffffffffc38b0f31c001c84883c7044839fe74048b0febf1c38b0fc7020700000031c001c84883c7044839fe74048b0febf1c366662e0f1f84000000000090f30f1efa486305452d000083f83f7f148d50018915372d0000488d15502d000048893cc2c366662e0f1f840000000000f30f1efa534889fb488d7f64e8bfffffff4889d85b48f7d083e001c30f1f4000f30f1efa415455bd0200000053488d1dc30c00004c8d6306eb12660f1f4400004883c3014c39e374200fb62b4889efe8acffffff85c074e84889ef4883c301e86cffffff4c39e375e05b5d415cc36690f30f1efa4889f84531c0eb100f1f4000488b004983c0014839c7740c39700875ef4c89c0c30f1f0049c7c0ffffffff4c89c0c366662e0f1f8400000000006690f30f1efa31c0662e0f1f8400000000004883c7040347fc4839f775f4c30f1f00f30f1efa8b074883c704c702070000004839fe740e0f1f0003074883c7044839f775f5c3</bytechunk>
+<bytechunk space="ram" offset="0x2000" readonly="true">01000200256420256c6420256c640a0025642025640a0002030f010d18</bytechunk>
+<bytechunk space="ram" offset="0x4000">00000000000000000840000000000000</bytechunk>
+<bytechunk space="ram" offset="0x4020">000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
+<symbol space="ram" offset="0x1340" name="install"/>
+<symbol space="ram" offset="0x1290" name="findpid"/>
+<symbol space="ram" offset="0x12b6" name="sumarr"/>
+<symbol space="ram" offset="0x12ca" name="clobber"/>
+<symbol space="ram" offset="0x12f0" name="handle"/>
+<symbol space="ram" offset="0x1320" name="probe"/>
+<symbol space="ram" offset="0x2017" name="sigs"/>
+<symbol space="ram" offset="0x4060" name="order"/>
+<symbol space="ram" offset="0x4040" name="norder"/>
+</binaryimage>
+<script>
+<com>parse line struct proc { struct proc *next; int pid; };</com>
+<com>parse line extern void handle(long v);</com>
+<com>parse line extern int probe(long v);</com>
+<com>parse line extern void install(void);</com>
+<com>parse line extern long findpid(struct proc *first, int pid);</com>
+<com>parse line extern int sumarr(int *p, int *end);</com>
+<com>parse line extern int clobber(int *p, int *end, int *q);</com>
+<com>lo fu install</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu findpid</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu sumarr</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu clobber</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option headsink off</com>
+<com>lo fu install</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu findpid</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu sumarr</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu clobber</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="HEADSINK #1: install's first load runs at the loop top by default" min="1" max="1">^    v1 = \(uint1\)\*v2;$</stringmatch>
+<stringmatch name="HEADSINK #2: off keeps the constant first value in front of install's loop" min="1" max="1">^  v2 = 2;$</stringmatch>
+<stringmatch name="HEADSINK #3: sumarr's load moves to the loop top and the loop prints do-while by default" min="1" max="1">^  \} while \(end != p\);$</stringmatch>
+<stringmatch name="HEADSINK #4: the load stays after the break in sumarr under off and in clobber under both values" min="3" max="3">^    v2 = \*p;$</stringmatch>
+<stringmatch name="HEADSINK #5: clobber's first load stays in front of the store under both values" min="2" max="2">^  \*q = 7;$</stringmatch>
+<stringmatch name="HEADSINK #6: findpid's load moves into its loop, which prints do-while, by default" min="1" max="1">^    v1 = v3-&gt;pid;$</stringmatch>
+<stringmatch name="HEADSINK #8: off keeps findpid's top-tested while" min="1" max="1">^  while \(v3 != pid\) \{$</stringmatch>
+<stringmatch name="HEADSINK #7: while( true ) prints in install and clobber by default, in install, sumarr and clobber under off" min="5" max="5">^  while\( true \) \{$</stringmatch>
+</decompilertest>

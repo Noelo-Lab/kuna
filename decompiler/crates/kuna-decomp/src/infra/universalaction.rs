@@ -644,6 +644,7 @@ pub fn universal_sched(
             act!(ActionUnreachable::boxed("unreachable")),
             act!(ActionNodeJoin::boxed("nodejoin")),
             act!(crate::p8_structure::kuna_latchjoin::ActionLatchJoin::boxed("nodejoin")),
+            act!(crate::p8_structure::kuna_testjoin::ActionTestJoin::boxed("nodejoin")),
             act!(Box::new(crate::condexe::ActionConditionalExe::new("conditionalexe"))),
             act!(ActionConditionalConst::boxed("analysis")),
         ],
@@ -855,6 +856,10 @@ pub fn universal_sched(
             // (kuna) testsink: run a loop latch's statements ahead of the exit test
             // in front of them, so the latch block empties and the late
             // do-nothing pass below removes it.
+            // (kuna) headsink: run the statement a loop's latch and its entry
+            // both end with once, at the loop top, ahead of testsink so the
+            // latch's remaining statements can still move.
+            act!(crate::p8_structure::kuna_headsink::ActionHeadSink::boxed("blockrecovery")),
             act!(crate::p8_structure::kuna_testsink::ActionTestSink::boxed("blockrecovery")),
             act!(ActionLateDoNothing::boxed("blockrecovery")),
             act!(ActionBlockStructure::boxed("blockrecovery")),

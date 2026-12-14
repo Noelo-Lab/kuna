@@ -825,6 +825,13 @@ pointer moves while retaining its address and scratch allocations. The engine
 stores no instruction-result cache; ordinary translations
 resolve the bytes and painted context on every call.
 
+When computing an instruction mask, the decoder borrows each matched leaf
+and combines its fixed instruction bits at the constructor's byte offset
+before applying context changes. The mask belongs to that decode alone.
+Its final length is the decoded instruction length, and operand masks
+complement the combined bits inside each operand's span. Ordinary translation
+keeps no pattern or mask in the parser nodes.
+
 Assembly-only rendering borrows the engine's reusable mnemonic and operand
 buffers without keeping their `RefCell` borrow across translation or the emitter
 callback (`decompiler/crates/kuna-sleigh/src/sleigh.rs (Sleigh::print_assembly)`).
@@ -869,6 +876,11 @@ handles to scalar template reads instead of cloning the handle and all its
 address-space references. Exports and emitted varnodes still own the spaces
 they retain. Other walker implementations can supply owned handles through the
 same interface (`decompiler/crates/kuna-sleigh/src/kuna_handleview.rs`).
+For a template that selects space, offset and size from one operand,
+the p-code builder reads the handle once. Dynamic operands use the
+temporary space and offset and still issue the load or store. Mixed
+templates resolve each field separately. The builder applies the same
+constant mask, unique-space offset or address wrap in both paths.
 Erased walkers still use the same interfaces. Decision branches and terminal
 patterns retain their original order, and matching captures the same pattern
 leaf before any later context changes. Expression leaves evaluate directly;

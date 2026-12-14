@@ -116,7 +116,11 @@ fn latch_statements_round_trip_through_the_printed_c() {
     let funcs = FUNCS.join(",");
     let path = common::fixture("testsink_gcc_O2_x86_64");
     for value in ["off", "on"] {
-        let args = ["decompile-all", path.as_str(), "--functions", funcs.as_str(), "--option", "testsink", value];
+        // headsink would run sumlist's pipelined load at its loop top; keep the latch to test here.
+        let args = [
+            "decompile-all", path.as_str(), "--functions", funcs.as_str(), "--option", "testsink", value, "--option",
+            "headsink", "off",
+        ];
         let (text, err, rc) = common::run_kuna(&args);
         assert_eq!(rc, 0, "testsink {value}: {err}");
         for &(values, name, line) in SPELLED {

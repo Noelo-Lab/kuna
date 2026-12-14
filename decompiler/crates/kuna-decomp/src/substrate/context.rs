@@ -47,8 +47,8 @@ pub struct TypeOp {
     /// Cached pcode-op properties for this op-code (C++ `TypeOp::opflags`,
     /// the `PcodeOp::*` flag bits `setOpcode` ORs in).
     pub flags: uint4,
-    /// Symbol denoting this operation (C++ `TypeOp::name`).  Every op holds its
-    /// own TypeOp, so the architecture's static names are borrowed, not copied.
+    /// Symbol denoting this operation (C++ `TypeOp::name`). Standard
+    /// descriptors borrow static names. Custom descriptors can own theirs.
     pub name: std::borrow::Cow<'static, str>,
 }
 
@@ -1473,6 +1473,10 @@ pub struct ArchContext {
     /// (kuna `volatileshape`) The shaping passes read a volatile read or write as a
     /// load or store; see [`crate::p8_structure::kuna_volatileshape`].
     pub volatile_shape: bool,
+    /// (kuna) run a latch statement the loop entry shares at the loop top (`headsink`).
+    pub head_sink: bool,
+    /// (kuna) join two copies of a conditional test (`testjoin`).
+    pub test_join: bool,
     /// (kuna) angr `ITERegionConverter`: rewrite a two-arm assignment *diamond*
     /// (`if (c) v = A; else v = B;`) to a `?:` ternary (`v = c ? A : B;`)
     /// (`iteregion`, opt-in default-off — a **runtime choice**: matches source only
@@ -2063,6 +2067,8 @@ impl ArchContext {
             latch_thread: false,          // dedupitetail thread
             test_sink: false,             // testsink
             volatile_shape: false,        // volatileshape
+            head_sink: false,             // headsink
+            test_join: false,             // testjoin
             iteregion: false,             // iteregion (opt-in default-off, runtime-choice)
             iteregion_record: false,      // iteregion auto
             null_else: false,             // nullelse

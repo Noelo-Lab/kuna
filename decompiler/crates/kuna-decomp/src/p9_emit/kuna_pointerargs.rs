@@ -245,6 +245,9 @@ fn casts(call: &Call, target: &Parameter) -> bool {
 pub struct Applied {
     pub code: String,
     pub skipped: Vec<(Insertion, &'static str)>,
+    /// Each cast written, in order: its byte offset in the original text and
+    /// the text inserted there, so a token map of that text can follow.
+    pub inserted: Vec<(usize, String)>,
 }
 
 /// Validate every emitter-recorded site before editing; no text search or
@@ -273,15 +276,16 @@ pub fn apply(code: &str, edits: &[Insertion]) -> Applied {
         code.len() + sites.iter().map(|(_, e)| e.spelling.len() + 2).sum::<usize>(),
     );
     let mut previous = 0;
+    let mut inserted = Vec::with_capacity(sites.len());
     for &(at, edit) in &sites {
         out.push_str(&code[previous..at]);
-        out.push('(');
-        out.push_str(&edit.spelling);
-        out.push(')');
+        let cast = format!("({})", edit.spelling);
+        out.push_str(&cast);
+        inserted.push((at, cast));
         previous = at;
     }
     out.push_str(&code[previous..]);
-    Applied { code: out, skipped }
+    Applied { code: out, skipped, inserted }
 }
 
 fn site(code: &str, starts: &[usize], edit: &Insertion) -> Result<usize, &'static str> {

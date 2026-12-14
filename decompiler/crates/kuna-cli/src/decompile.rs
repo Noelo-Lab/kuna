@@ -975,6 +975,7 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
     let mut binary: Option<String> = None;
     let mut target: Option<String> = None;
     let mut addr = false;
+    let mut rva: Option<u64> = None;
     let mut json = false;
     let mut apply_rust_signatures: Option<String> = None;
     let mut bfd_target: Option<String> = None;
@@ -1011,6 +1012,12 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
         let a = argv[i].as_str();
         match a {
             "--addr" => addr = true,
+            "--rva" => {
+                let value = take_value(argv, &mut i, "--rva")?;
+                if rva.replace(parse_cli_address(&value)?).is_some() {
+                    return Err("duplicate --rva; kuna decompile takes one function".into());
+                }
+            }
             "--json" => json = true,
             "--apply-rust-signatures" => {
                 let value = take_value(argv, &mut i, "--apply-rust-signatures")?;
@@ -1028,6 +1035,10 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
                 record_flag = Some("--omit");
                 forwarded.push("--omit".into());
                 forwarded.push(value);
+            }
+            "--tokens" => {
+                record_flag = Some("--tokens");
+                forwarded.push(a.into());
             }
             "--raw" => raw = true,
             "--raw-image" => raw_image = true,
@@ -1124,10 +1135,24 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
         i += 1;
     }
 
-    let (binary, target) = match (binary, target) {
-        (Some(b), Some(t)) => (b, t),
+    let (binary, target) = match (binary, target, rva) {
+        (Some(b), Some(t), None) => (b, t),
+        (Some(_), Some(t), Some(_)) => {
+            return Err(format!("--rva selects the function, so {t:?} is one target too many"));
+        }
+        // (kuna, issue #1971) `--rva OFFSET` is `--addr` at the image base plus
+        // OFFSET, so a caller holding RVAs from the headers needs no arithmetic.
+        (Some(b), None, Some(offset)) => {
+            if raw_image {
+                return Err(decompile_all::RVA_RAW_IMAGE.into());
+            }
+            let pref = kuna_analysis::loader::macho_fat::slice_pref(slice.as_deref(), bfd_target.as_deref());
+            let base = decompile_all::rva_image_base(&b, pref)?;
+            let vma = decompile_all::rebase_rva(base, offset)?;
+            (b, format!("{vma:#x}"))
+        }
         _ => {
-            return Err("decompile requires <binary> and <func>".into());
+            return Err("decompile requires <binary> and <func> (or --rva OFFSET)".into());
         }
     };
     if apply_rust_signatures.is_some() && engine.is_some() {
@@ -1173,8 +1198,8 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
         .and_then(|(_, value)| decompile_all::custom_value(value))
         .filter(|_| decompile_all::custom_may_apply(&binary, slice.as_deref(), bfd_target.as_deref()));
     if json || apply_rust_signatures.is_some() || custom.is_some() {
-        if !json && record_flag.is_some() {
-            return Err("--omit and --no-vars require --json".into());
+        if let Some(flag) = record_flag.filter(|_| !json) {
+            return Err(format!("{flag} selects --json record keys; add --json"));
         }
         // Refused, not ignored: each of these is a `decomp_dbg` transcript the
         // in-process JSON path never produces, and silently dropping half a
@@ -1260,8 +1285,8 @@ pub fn main(argv: &[String]) -> Result<i32, String> {
 
 fn usage() {
     eprintln!(
-        "usage: kuna decompile <binary> <name|0xaddr> [--addr] [--json] [--raw] [--regions] \\\n\
-         \x20                     [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] \\\n\
+        "usage: kuna decompile <binary> <name|0xaddr|--rva OFFSET> [--addr] [--json] [--raw] [--regions] \\\n\
+         \x20                     [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] [--tokens] \\\n\
          \x20                     [--language auto|c|rust|go] [--mode auto|reliable|aggressive|fast] \\\n\
          \x20                     [--option N V].. [--deobfuscate auto|off|TECHNIQUE,..] \\\n\
          \x20                     [--kassert ARGS].. \\\n\
@@ -1281,7 +1306,14 @@ fn usage() {
          record collections out (aliases, ranges, line_mappings, variables -- with\n\
          stack_objects -- and types) and lists them in a top-level `omitted` array;\n\
          name and address always stay.  --no-vars skips the variable extraction\n\
-         and leaves `variables` empty, as on decompile-all.\n\
+         and leaves `variables` empty, as on decompile-all.  --tokens adds `tokens`,\n\
+         the code as typed tokens that concatenate to it, as on decompile-all.\n\
+         \n\
+         --rva OFFSET takes the place of <func>: it selects the function at the\n\
+         image base plus OFFSET (a PE's ImageBase, else the lowest address a\n\
+         segment of the file maps), for an address the headers give as an RVA.\n\
+         An address that is not mapped but is mapped with that base added is\n\
+         refused with the address it meant.\n\
          \n\
          --apply-rust-signatures PATH trusts an explicit hashed Rust signature manifest;\n\
          only a complete unique profile and both-bank name/address agreement propose names.\n\
