@@ -648,6 +648,9 @@ Three tiers:
 | while( true ) loop ending in if (...) break; v = *p; | [`headsink`](#headsink----off--on-default-on) |
 | next element loaded after the break | [`headsink`](#headsink----off--on-default-on) |
 | v = K; before a loop and v = table[i]; after its break | [`headsink`](#headsink----off--on-default-on) |
+| -O0 void function nests its body under a negated test where the source had if (c) return; | [`framelesshome`](#framelesshome----on--off-default-on) |
+| -O0 ARM firmware function prints like optimized code | [`framelesshome`](#framelesshome----on--off-default-on) |
+| a function built without a frame pointer keeps one merged return where the source returned early | [`framelesshome`](#framelesshome----on--off-default-on) |
 | if (c != ' ') goto label_X; in front of a do-while | [`testjoin`](#testjoin----off--on-default-on) |
 | loop entered past its first test through a goto | [`testjoin`](#testjoin----off--on-default-on) |
 | a while (a or b) loop printed as two nested do-whiles | [`testjoin`](#testjoin----off--on-default-on) |
@@ -956,6 +959,10 @@ Three tiers:
 | warning text wanted inline at the end of the statement it describes | [`warnstyle`](#warnstyle----inline--banner-default-inline) |
 | terse warning slugs unwanted; full upstream warning text needed | [`warnstyle`](#warnstyle----inline--banner-default-inline) |
 | warning style needs to match upstream ghidra for diffing | [`warnstyle`](#warnstyle----inline--banner-default-inline) |
+| per-local storage comments like // eax or // stack - 0x20 waste tokens | [`compactc`](#compactc----off--comments--on-default-off) |
+| // branch-flip, // return-dupe or // early-return x2 notes are noise for an LLM reading the code | [`compactc`](#compactc----off--comments--on-default-off) |
+| a float read as an integer prints as ((union { float from; unsigned int to; }){ .from = x }).to | [`compactc`](#compactc----off--comments--on-default-off) |
+| the C output is too long for an agent's context window | [`compactc`](#compactc----off--comments--on-default-off) |
 | an AArch64 function that tags a pointer (irg, addg) decompiles to return a0 | [`acleintrinsics`](#acleintrinsics----on--off-default-on) |
 | stg, st2g or stzg leave no trace in the output of MTE-hardened AArch64 code | [`acleintrinsics`](#acleintrinsics----on--off-default-on) |
 | DataMemoryBarrier(2,3) or DataSynchronizationBarrier(3,3,0) where the source called __dmb or __dsb | [`acleintrinsics`](#acleintrinsics----on--off-default-on) |
@@ -2379,6 +2386,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-headsink
 - **Example:** `option headsink off`
 
+### `framelesshome` -- on | off, default `on`
+
+- **Symptoms:** -O0 void function nests its body under a negated test where the source had if (c) return;; -O0 ARM firmware function prints like optimized code; a function built without a frame pointer keeps one merged return where the source returned early.
+- **What it does:** Let a value homed in the frame call a function with no frame pointer unoptimized. The per-function detector p3_dataflow/kuna_unoptimized.rs calls a function unoptimized when a parameter is spilled, or when it sets up or addresses its frame through a frame pointer. Code built without optimization and with `-fomit-frame-pointer`, as ARM firmware is (`push {lr}; sub sp,#20; str r0,[sp,#4]; ...; ldr r0,[sp,#4]`), shows neither when it reloads its parameter into the register it came from, and it printed as optimized code: `returndup auto` did not record its `return` statements and a void guard `if (c) return;` came out wrapped as `if (!c) { ... }`. When on, a function with no frame pointer, no live, spilled or reused callee-saved register and a value homed in its frame (a slot loaded back while the register it was stored from still holds it, the evidence AArch64 already needs) is unoptimized. Two stores are not homes here: a store of a value loaded from memory (the stack protector's canary, a global), which optimized code also checks again; and a load nothing reads, the epilogue's pop of an argument register an optimizing compiler pushed only to keep the stack aligned (`push {r3,lr}; ...; pop {r3,pc}`). An optimized function that reads back a `volatile` local is still called unoptimized.
+- **When to flip:** Default on. Turn it off to have a function without a frame pointer called unoptimized only by a spilled parameter, as before.
+- **Where / provenance:** P3/heritage-guard · kuna · structure-recovery · kuna-framelesshome
+- **Example:** `option framelesshome off`
+
 ### `testjoin` -- off | on, default `on`
 
 - **Symptoms:** if (c != ' ') goto label_X; in front of a do-while; loop entered past its first test through a goto; a while (a or b) loop printed as two nested do-whiles; the same test printed twice, once before the loop and once at its bottom.
@@ -3010,6 +3025,14 @@ Part of the decompiler; not the control surface. Flip only to reproduce upstream
 - **When to flip:** Inline by default (DIV-38): usage(1); // no-return, if (v8) { // branch-flip, prototype-line // early-return x3. Flip to banner to reproduce upstream Ghidra's full warning text or to grep for the long-form messages. Unknown warning texts keep their full text behind a warn: marker; user/dwarf_lines comments always keep banner lines.
 - **Where / provenance:** P9/warning-style · kuna · presentation-default · kuna-cnorm-fmt
 - **Example:** `option warnstyle banner`
+
+### `compactc` -- off | comments | on, default `off`
+
+- **Symptoms:** per-local storage comments like // eax or // stack - 0x20 waste tokens; // branch-flip, // return-dupe or // early-return x2 notes are noise for an LLM reading the code; a float read as an integer prints as ((union { float from; unsigned int to; }){ .from = x }).to; the C output is too long for an agent's context window.
+- **What it does:** Print C without the notes that say how the code was printed rather than what it does, for a consumer that pays per token. COMMENTS leaves out the storage comment of every local declaration (`int v2; // eax | r12d`, `// tmp`, `// rbx | stack - 0x20`) and the note a P8 structuring rewrite leaves on the line it reshaped: `branch-flip`, `return-dupe`, `crossjump-dupe`, `exit-joined`, `early-return`, `switch-return`, `ite-dedupe`, `ternary` and `else-flattened`, as an end-of-line slug or, under `warnstyle banner`, a banner line. The engine's warnings stay (`no-return`, `jump-as-call`, `tail-call`, `int3-pad`, `outlined`, a full `warn:` text): they say something about the program. A note left out is not listed in the JSON `warnings` either, which names the warnings the code carries. ON does the same and prints a bit reinterpretation as `KUNA_BITCAST(F, T, x)` instead of the C99 union compound literal `((union { F from; T to; }){ .from = x }).to`: the value whose bytes are those of `x` converted to `F`, read as a `T`. A `decompile-project` header defines the macro as that literal, so the export compiles exactly as before; a single-function render prints the name with no definition. A type whose spelling holds a comma keeps the literal. Nothing else moves: every declaration and statement is the one OFF prints, and under the default `warnstyle inline` the line count is the same. Over the 7,495 functions of ten decbench O2 binaries (x86-64 gzip, bzip2, grep, ls, xmlwf and mirai, the i386 PE minipig.exe, and the Cortex-M FreeRTOS RTOSDemo, crazyflie cf2 and betaflight F405 images) COMMENTS takes the C from 2,184,310 to 1,971,791 cl100k tokens (-9.7%) and ON to 1,966,464 (-10.0%); in C-lexer tokens, 1,671,158 to 1,514,581 and 1,503,908. Comments were 9.9% of the lexer tokens, and the engine warnings left are 0.6%. The two flight controllers print 820 of the 821 union reinterpretations, and each `KUNA_BITCAST` saves 13 lexer tokens (6-7 cl100k) over its literal. OFF output is byte-identical to the build without the option on all ten, and `decompile-project` exports of gzip, bzip2, xmlwf and mirai under ON fail `gcc -fsyntax-only` with exactly the errors of OFF.
+- **When to flip:** Off by default: the storage comments and structuring notes are there for a reader mapping the C back to the machine code. Turn COMMENTS on when the C goes to an LLM or another consumer that pays for tokens and reads only the program; every line stays self-contained C. Use ON to also shorten each union reinterpretation (most common in float code and Cortex-M firmware) when the code is read as text or compiled from a `decompile-project` export, whose header defines `KUNA_BITCAST`.
+- **Where / provenance:** P9/compact-c · kuna · presentation-default · GH-2123
+- **Example:** `option compactc on`
 
 ### `acleintrinsics` -- on | off, default `on`
 

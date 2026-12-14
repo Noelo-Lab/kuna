@@ -8293,7 +8293,12 @@ non-handler words and ignoring the start-of-code stop.
 faithful `FunctionStartAnalyzer` port over the vendored per-arch pattern XML
 (x86/x86-64, AArch64, ARM, RISC-V, MIPS, PPC): a candidate is a start iff a
 postpattern (the prologue shape) matches at it *and* a prepattern (RET/JMP/NOP
-context) matches immediately before it, at instruction alignment. The
+context) matches immediately before it, at instruction alignment. The compiler chooses a
+byte within the alignment unit where the masks admit the fewest combinations
+of patterns and byte values. It indexes postpatterns and bare patterns by that
+byte relative to the candidate address (the `*` mark for a bare pattern).
+Shorter patterns appear under every value. The scan visits aligned addresses
+and checks the full masked bytes and preceding context of each candidate. The
 `after="defined"`/`validcode` post-rules need a pseudo-disassembler and are a
 documented loss. It is the one **deferred** entry pass (§1.1): the sweep is far too
 expensive to run at load and discard, so it runs at the commit point once its gate
@@ -8418,11 +8423,18 @@ no incoming edge, while a genuine prefixed branch still does. Sources without an
 anchor in the same section are refused; a byte the decoder rejects (an instruction
 SLEIGH does not model, such as `serialize`) is stepped over one byte at a time, as a
 linear sweep does, so it does not hide the real branches after it. The pass costs
-one scan of executable bytes plus the target and source prefix decodes. It uses
+one scan of executable bytes plus the target and source prefix decodes. A
+full lift records branch targets and fall-through as each p-code operation
+arrives, so the scan keeps no intermediate operation list. It uses
 the engine `Translate`, so it runs as a
 deferred entry pass at the commit point, and its entries join the inventory *after*
 the `fdeinterior` filter (which would otherwise reject every one of them by
 construction). x86/x86-64 ELF only; inert without `.eh_frame`.
+
+A reduced-load `--jobs` worker uses the parent's confirmed cold entries,
+including an empty list. The worker installs them before building its Listing
+and applies the same FDE filter to the rest of the inventory. A missing
+record or `--jobs-full-load` keeps the local scan.
 
 **(kuna) `.pdata` interiors are not function starts either** (`pdatainterior`,
 always on, DIV-155;

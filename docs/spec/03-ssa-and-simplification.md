@@ -1876,6 +1876,30 @@ and frame pointer setup) and 24 of 27,627 O2 functions, the same 24 as
 before; it calls none of the optimized ARM firmware functions unoptimized
 that it did not before.
 
+Code built without optimization and with `-fomit-frame-pointer`, as ARM
+firmware is, has no frame pointer to count, and gcc reloads a parameter into
+the register it arrived in (`push {lr}; sub sp,#20; str r0,[sp,#4]; ...;
+ldr r0,[sp,#4]; bl probe`), which is a store, not a spill. Such a function
+printed as optimized code: `returndup auto` recorded none of its `return`
+statements, so `if (probe(dev, n) != 0) return;` came out as
+`if (!probe(dev, n)) { ... }`. With `option framelesshome` (default on) a
+function that neither sets up nor addresses its frame through a frame pointer,
+keeps no parameter live, spills none and reuses no callee-saved register is
+unoptimized when a value is homed in its frame, by the same analysis the
+AArch64 frame record needs (`kuna_unoptimized.rs (homed)`). Two frame accesses
+an optimizing compiler also makes are left out of it there. A store of a
+value loaded from memory is only a kill: the stack protector's canary is
+stored and loaded back for the check on a path that made no call. A load
+whose value nothing reads is no reload: the epilogue `pop {r3,pc}` of an
+argument register pushed only to keep the stack 8-byte aligned
+(`push {r3,lr}`), on an early exit before any call. An optimized function
+that reads back a `volatile` local (CMSIS `SystemInit`'s `__IO` counters) is
+still called unoptimized, as on AArch64. Measured on the decbench corpus,
+125 functions print differently: 117 -O0 functions (crazyflie, sysvinit,
+nuttx, cleanflight, betaflight) and 8 optimized ones, the volatile-local
+functions above; 35 more match their source's control flow and 1 fewer,
+67 move closer and 12 further (`tests/stages/kuna-framelesshome.xml`).
+
 A pass over a switch that `loweredswitch` re-rolled from the compiler's
 compare tree (chapter 02) does not decide again. The record of the switch
 keeps the verdict of the pass that read the tree, and the install hands it on
@@ -2584,7 +2608,9 @@ branch it stopped at
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_3.rs
 (RuleMultiCollapse::fails_again)`). The next application derives the defining
 branch as the walk would (the first input no `MULTIEQUAL` writes, else the first
-unmarked input) and replays the witness. When every link is still an input the
+unmarked input) and replays the witness. One scan remembers that fallback,
+excluding the output itself and already marked branches, while looking for a
+non-phi input. The full walk uses the same defining branch. When every link is still an input the
 walk would expand (unmarked, not the op's own output, not the defining branch,
 not functionally equal to it, and written by the `MULTIEQUAL` the next link
 names) and the last slot still holds a branch that matches nothing, the walk
