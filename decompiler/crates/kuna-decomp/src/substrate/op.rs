@@ -1629,6 +1629,8 @@ pub fn gather_pieces_inner(
 /// until container teardown so dangling pointers stay valid); here the arena
 /// keeps the slot until [`clear`](PcodeOpBank::clear).
 pub struct PcodeOpBank {
+    /// Shared with the Varnode bank while a low-bit proof is valid.
+    pub(crate) low_bit_input: Option<std::rc::Rc<VarnodeId>>,
     /// The op arena: the bank owns the store (ADR 0001)
     arena: OpArena,
     /// The main sequence-number sort (C++ `PcodeOpTree optree`)
@@ -1665,6 +1667,7 @@ impl PcodeOpBank {
     /// Construct an empty op bank (C++ `PcodeOpBank() { uniqid = 0; }`).
     pub fn new() -> PcodeOpBank {
         PcodeOpBank {
+            low_bit_input: None,
             arena: OpArena::with_key(),
             optree: BTreeMap::new(),
             optree_epoch: 0,
@@ -1687,7 +1690,11 @@ impl PcodeOpBank {
     /// Mutably borrow a PcodeOp by id.
     #[inline(always)]
     pub fn get_mut(&mut self, id: OpId) -> Option<&mut PcodeOp> {
-        self.arena.get_mut(id)
+        let op = self.arena.get_mut(id)?;
+        if self.low_bit_input.is_some() && op.opcode.is_some() && crate::kuna_lowbit::follows(op.code()) {
+            self.low_bit_input = None;
+        }
+        Some(op)
     }
 
     /// Set the unique-id counter (C++ `setUniqId`).
@@ -1822,6 +1829,9 @@ impl PcodeOpBank {
     /// STUB(W6): `newopc` is the W6 [`TypeOp`] skeleton.
     pub fn change_opcode(&mut self, op: OpId, newopc: TypeOp) {
         if self.arena[op].opcode.is_some() {
+            if self.low_bit_input.is_some() && crate::kuna_lowbit::follows(self.arena[op].code()) {
+                self.low_bit_input = None;
+            }
             self.remove_from_code_list(op);
         }
         self.arena[op].set_opcode(newopc);
@@ -2091,6 +2101,7 @@ impl PcodeOpBank {
     pub fn clear(&mut self) {
         // The C++ deletes the alive/dead/deadandgone heap objects; here we drop
         // the whole arena.  Clear all lists and the optree, reset uniqid.
+        self.low_bit_input = None;
         self.arena.clear();
         self.optree.clear();
         self.alivelist.clear();

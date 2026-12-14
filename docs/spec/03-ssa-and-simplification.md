@@ -3474,6 +3474,13 @@ boolean result or an unrecognized edge ends the lookahead. Each worklist
 step permits at most 32 edges, bounding the extra work on cycles and
 traces that fail early. The cursor lives only for this trace.
 
+For a path longer than one step, both banks remember its starting value.
+A later walk reaching that value can stop if the banks still share the same
+proof. Changes to Varnode definitions, unrestricted mutable Varnode access,
+and edits of opcodes that can carry such a path invalidate it. Temporary
+trace marks and comparison flips leave the path intact. Failed searches,
+cycles and constants never establish a proof.
+
 **When it refuses** (`subflow.rs (SubvariableFlow::set_replacement)`), roughly
 in decision order (the constant-sext check actually sits in the constant arm
 first; the sext size-mismatched-input refusal is bypassed in aggressive mode;
