@@ -88,8 +88,10 @@ compound condition before the if-rules can consume them separately.
 
 The cascade checks successor degrees before trying the rules. A binary
 branch without a goto or self-loop needs a single-entry arm with one exit
-for the immediate rules or no exits for the deferred rule. Switches always
-stay eligible. Only the last unchanged scan supplies the deferred candidates
+for the immediate rules or no exits for the deferred rule. The one-exit arm
+must return to the head, reach the other arm or join it at a common exit.
+A straight-line sequence must start at the beginning of a chain. Switches
+stay eligible and check the exit for gotos once the case bodies agree on it. Only the last unchanged scan supplies the deferred candidates
 in component order. Each fold discards the list and checks degrees again.
 
 **`guardarm` — which arm becomes the `if` clause.** `rule_block_if_no_exit`
