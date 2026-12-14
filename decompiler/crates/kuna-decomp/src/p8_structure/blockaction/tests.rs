@@ -308,6 +308,34 @@ fn cross_edge_forces_goto_and_terminates() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn live_inner_loops_protect_only_ancestor_conditions() {
+    // Two disjoint trees. Loop 1 contains 0 and 4 through 3. Loops 2
+    // and 3 have conditions that have folded into the same component.
+    let parents = [Some(3), None, None, Some(1), Some(3), Some(2)];
+    let (mut g, root, b) = build_graph(7);
+    let mut cs = CollapseStructure::new(&mut g, root);
+    for (i, parent) in parents.into_iter().enumerate() {
+        let mut body = LoopBody::new(b[i]);
+        body.immed_container = parent;
+        body.add_tail(b[i]);
+        cs.loopbody.push(body);
+        cs.loop_conds.push((i, b[if i == 3 { 2 } else { i }]));
+    }
+    for mask in 0..64 {
+        for (i, body) in cs.loopbody.iter_mut().enumerate() {
+            body.tails[0] = if mask & (1 << i) == 0 { b[i] } else { b[6] };
+        }
+        let nodes = cs.loop_condition_nodes();
+        assert_eq!(nodes.len(), 5);
+        assert_eq!(nodes[&b[1]], mask & 0b011001 != 0);
+        assert_eq!(nodes[&b[2]], mask & 0b110001 != 0);
+        for i in [0, 4, 5] {
+            assert!(!nodes[&b[i]]);
+        }
+    }
+}
+
+#[test]
 fn loopbody_compare_ends_orders_by_head_then_tail() {
     let (mut g, root, b) = build_graph(4);
     g.set_start_block(root, b[0]);
@@ -1415,4 +1443,50 @@ fn normalization_requires_an_initialized_graph() {
     data.bblocks_mut().root = None;
     ActionNormalizeBranches::boxed("normalizebranches")
         .apply(&mut data, &mut ActionContext::default());
+}
+
+#[test]
+fn collapse_filter_skips_only_impossible_schemas() {
+    use crate::block::{block_flags, edge_flags};
+
+    for edges in 0..512 {
+        let (mut graph, root, blocks) = build_graph(3);
+        for (i, &a) in blocks.iter().enumerate() {
+            for (j, &b) in blocks.iter().enumerate() {
+                if edges & (1 << (3 * i + j)) != 0 {
+                    graph.add_edge(a, b);
+                }
+            }
+        }
+        let mut c = CollapseStructure::new(&mut graph, root);
+        for &bl in &blocks {
+            let (now, later) = c.collapse_candidates(bl);
+            if !now {
+                assert!(!c.rule_block_goto(bl).unwrap());
+                assert!(!c.rule_block_cat(bl).unwrap());
+                assert!(!c.rule_block_proper_if(bl));
+                assert!(!c.rule_block_if_else(bl));
+                assert!(!c.rule_block_while_do(bl));
+                assert!(!c.rule_block_do_while(bl));
+                assert!(!c.rule_block_inf_loop(bl));
+                assert!(!c.rule_block_switch(bl).unwrap());
+            }
+            if !later {
+                assert!(!c.ifnoexit_eligible(bl));
+                assert!(!c.rule_block_if_no_exit(bl));
+                assert!(!c.rule_case_fallthru(bl).unwrap());
+            }
+            let n = c.graph.block(bl).size_out();
+            if n == 1 || n == 2 {
+                for i in 0..n {
+                    c.graph.set_out_edge_flag(bl, i, edge_flags::f_goto_edge);
+                    assert!(c.collapse_candidates(bl).0);
+                    c.graph.clear_out_edge_flag(bl, i, edge_flags::f_goto_edge);
+                }
+            }
+            c.graph.block_mut(bl).set_flag(block_flags::f_switch_out);
+            assert_eq!(c.collapse_candidates(bl), (true, true));
+            c.graph.block_mut(bl).clear_flag(block_flags::f_switch_out);
+        }
+    }
 }

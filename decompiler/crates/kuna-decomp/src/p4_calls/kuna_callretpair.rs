@@ -207,7 +207,7 @@ pub fn build_partial_pair(fc: &mut FuncCallSpecs, data: &mut Funcdata, trialvn: 
     let Some(callee) = data.kuna_callee_ret_writes(entry) else { return false };
     if !read_regs.iter().all(|reg| writes(callee, &reg.0, reg.1))
         || !callee_returns_cover(data, entry, &read_regs)
-        || !orphans.iter().any(|r| read_by_the_function(data, r.2, READ_DEPTH))
+        || !read_by_the_function(data, orphans.iter().map(|r| r.2))
     {
         return false;
     }
@@ -324,24 +324,87 @@ fn writes(w: &crate::kuna_rustabi::CalleeReturnWrites, addr: &Address, size: int
     w.written_ranges().iter().any(|&(idx, off, sz)| idx == sp.get_index() && off < end && start < off + sz as u64)
 }
 
-/// Does an op of the function itself read `vn`: anything but a CALL, CALLIND
-/// or RETURN, looking through phis, INDIRECTs, the PIECE return recovery
-/// joins a returned pair with, and the no-op copies a return's mode switch
-/// injects?
-fn read_by_the_function(data: &Funcdata, vn: VarnodeId, depth: u32) -> bool {
-    let Some(v) = data.vbank().get(vn) else { return false };
-    v.descend_iter().any(|op| {
-        let Some(o) = data.obank().get(op) else { return false };
-        match o.code() {
-            OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_RETURN => false,
-            OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT | OpCode::CPUI_PIECE => {
-                depth > 0 && o.get_out().is_some_and(|out| out != vn && read_by_the_function(data, out, depth - 1))
-            }
-            OpCode::CPUI_COPY if crate::kuna_passthrough::is_injected_noop(data, op) => {
-                depth > 0 && o.get_out().is_some_and(|out| read_by_the_function(data, out, depth - 1))
-            }
-            _ => true,
+/// Does the function itself read any orphan? Search all roots breadth
+/// first so a value's first visit always has the most remaining depth.
+fn read_by_the_function(data: &Funcdata, roots: impl IntoIterator<Item = VarnodeId>) -> bool {
+    let mut seen = crate::kuna_fasthash::FxHashSet::default();
+    let mut queue = Vec::new();
+    for root in roots {
+        if seen.insert(root) {
+            queue.push((root, 0));
         }
-    })
+    }
+    let mut pos = 0;
+    while let Some(&(vn, depth)) = queue.get(pos) {
+        pos += 1;
+        let Some(v) = data.vbank().get(vn) else { continue };
+        for op in v.descend_iter() {
+            let Some(o) = data.obank().get(op) else { continue };
+            match o.code() {
+                OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_RETURN => continue,
+                OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT | OpCode::CPUI_PIECE => {}
+                OpCode::CPUI_COPY if crate::kuna_passthrough::is_injected_noop(data, op) => {}
+                _ => return true,
+            }
+            if depth < READ_DEPTH {
+                if let Some(out) = o.get_out().filter(|&out| seen.insert(out)) {
+                    queue.push((out, depth + 1));
+                }
+            }
+        }
+    }
+    false
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::ArchContext;
+    use kuna_base::space::{addrspace_flags, AddrSpace, AddrSpaceManager, ConstantSpace, UniqueSpace};
+    use std::rc::Rc;
+
+    fn fixture() -> Funcdata {
+        let mut m = AddrSpaceManager::new();
+        m.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+        m.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
+        let ram = Rc::new(AddrSpace::new(
+            spacetype::IPTR_PROCESSOR, "ram", false, 8, 1, 2, addrspace_flags::hasphysical, 1, 1,
+        ));
+        m.insert_space(Rc::clone(&ram)).unwrap();
+        m.set_default_code_space(2).unwrap();
+        let arch = Rc::new(ArchContext::new(m));
+        Funcdata::new("f", "f", arch, Address::new(ram, 0x1000), 0x10000000, 0x40).unwrap()
+    }
+
+    #[test]
+    fn shared_return_paths_use_the_shortest_depth_and_ignore_cycles() {
+        let mut fd = fixture();
+        let start = fd.new_op(1, fd.get_address().clone());
+        fd.op_set_opcode_code(start, OpCode::CPUI_MULTIEQUAL);
+        let root = fd.new_unique_out(4, start).unwrap();
+        let mut nodes = vec![root];
+        for _ in 0..=READ_DEPTH {
+            let phi = fd.new_op(16, fd.get_address().clone());
+            fd.op_set_opcode_code(phi, OpCode::CPUI_MULTIEQUAL);
+            for slot in 0..16 {
+                fd.op_set_input(phi, *nodes.last().unwrap(), slot).unwrap();
+            }
+            nodes.push(fd.new_unique_out(4, phi).unwrap());
+        }
+        let tail = *nodes.last().unwrap();
+        fd.op_set_input(start, tail, 0).unwrap();
+        for code in [OpCode::CPUI_CALL, OpCode::CPUI_CALLIND, OpCode::CPUI_RETURN] {
+            let op = fd.new_op(1, fd.get_address().clone());
+            fd.op_set_opcode_code(op, code);
+            fd.op_set_input(op, nodes[1], 0).unwrap();
+        }
+        assert!(!read_by_the_function(&fd, [root, tail]));
+        let read = fd.new_op(1, fd.get_address().clone());
+        fd.op_set_opcode_code(read, OpCode::CPUI_COPY);
+        fd.op_set_input(read, tail, 0).unwrap();
+        fd.new_unique_out(4, read).unwrap();
+        assert!(!read_by_the_function(&fd, [root]));
+        assert!(read_by_the_function(&fd, [root, nodes[1]]));
+        assert!(read_by_the_function(&fd, [nodes[1], root, nodes[1]]));
+    }
+}

@@ -309,8 +309,8 @@ flag, and exit 1 instead of spinning on.
 
 `--json` emits the `decompile-all` document for the one selected function (see
 *The JSON documents* under `decompile-all`), and takes the same record
-selection: `--no-vars` and `--omit aliases,ranges,line_mappings,variables,types` behave as they
-do there. Without `--json` both are refused, since the C text carries none of
+selection: `--no-vars`, `--omit aliases,ranges,line_mappings,variables,types` and `--tokens`
+behave as they do there. Without `--json` each is refused, since the C text carries none of
 those collections.
 
 An option **name** is checked before anything is loaded, on every surface that takes
@@ -660,6 +660,10 @@ each line is START, START-END (END exclusive; START-START is the one byte at STA
 START+SIZE (SIZE decimal, or hex with 0x), then optionally =NAME; addresses are hex with or without 0x
 ```
 
+A `--jobs` worker reads the declarations from a file in the pool's scratch
+directory. A map of this size passed as arguments, as before, exceeded the system's
+argument-list limit, so every worker failed to start (`Argument list too long`).
+
 The flag is accepted by `decompile`, `decompile-all`, `functions`, `decompile-project`,
 `decompile-graph`, `disassemble`, `read` and `raw-pcode`; a declaration is applied
 after analysis has had its say, so it overrides discovery rather than competing with
@@ -697,6 +701,81 @@ entry and exits 0, and a command that needs the bytes of an `unmapped` entry
 (`decompile`, `disassemble`) still refuses it, now after the warning that says why.
 A section flagged non-executable is not a reason to warn; a declaration there is
 honored as described above.
+
+**`--boundaries <start-end[=name] | start+size[=name] | @file | @->`** (repeatable)
+hands kuna a function map it should trust: each range is one whole function, exactly.
+`--define-function` is layered on discovery, so a start discovery finds inside a
+declared extent stays a function of its own. A pipeline that already has the
+boundaries from a loader table or a symbol file wants the opposite, and on a large
+image those extra starts are both duplicate work and bodies cut in the middle.
+`functions`, `decompile-all`, `decompile-project` and `decompile-graph` take it:
+
+```console
+$ printf '0x140001000-0x140001030\n0x140001040+18\n' > map.txt
+$ kuna functions decompiler/crates/kuna-analysis/tests/fixtures/pe_addrtaken_x86_64.exe --boundaries @map.txt
+0x140001000	sub_140001000
+0x140001030	sub_140001030
+0x140001040	sub_140001040
+0x140001052	sub_140001052
+0x1400010b0	sub_1400010b0
+```
+
+`sub_140001010`, which discovery finds at a call target inside the first range, is
+gone: inside a listed range the listed start is the only entry. A start discovery
+finds there is dropped before it is committed, so it never becomes a function, and
+any other inventory entry there, such as a symbol-table name, is left out of the
+inventory while its name still labels calls to it. Each range is then declared as
+`--define-function` declares it, so its extent is exact and its `=name`, if any,
+names it. Discovery still runs outside the ranges, so a function the map misses is
+still found: `sub_140001030`, `sub_140001052` and `sub_1400010b0` above.
+
+A line is a `--define-function` line that states its end: `start-end` (`end`
+exclusive, `start-start` the one byte at `start`) or `start+size`, then optionally
+`=name`. A bare `start` is refused, because a range without an end is not a
+boundary. So is the two-column `start end` / `start size` table form, because its
+second column can be read both ways; the error names both spellings. The file is
+read like an `--addr` file (`#` comments, blank lines skipped, `@-` for standard
+input) and is applied whole or not at all, as a `--define-function` file is. The map
+must also be one: two ranges that share a byte, or a `--define-function` start
+strictly inside a range, refuse it (exit 2) with every conflict named. Repeated
+identical lines collapse.
+
+`--strict-boundaries` makes the map the whole inventory. Discovery adds no entry
+outside the ranges either, and each entry it would have kept there (a discovered
+start, a PLT stub, an export) is dropped and reported, so a pipeline can measure
+what its map misses:
+
+```console
+$ kuna functions ./pe_addrtaken_x86_64.exe --boundaries @map.txt --strict-boundaries
+warning: --strict-boundaries dropped 3 function starts outside every --boundaries range:
+0x140001030, 0x140001052, 0x1400010b0; a --json report lists each in `warnings`
+0x140001000	sub_140001000
+0x140001040	sub_140001040
+```
+
+The `--json` documents of `functions`, `functions --summary` and `decompile-all`
+carry a `boundaries` object whenever `--boundaries` is given: `ranges` (the ranges
+listed), `dropped_inside` (the distinct starts left out inside them), `unlisted` (the
+entries outside every range, kept unless strict) and `strict`. A strict run adds a
+top-level `warnings` array with one entry per dropped start, such as
+`"0x140001030: a start discovery found outside every --boundaries range; dropped by
+--strict-boundaries"`, or `"0x30e10 unlink: an entry outside ..."` for a named one.
+Import slots and undefined externals name nothing in the image, are never
+decompiled, and are not counted. An entry declared with `--define-function` outside
+the ranges is listed by the caller, so it stays under `--strict-boundaries` too.
+Dropped entries are only left out of the inventory: a call to a named one still
+prints its name.
+
+kuna already reads a PE's `.pdata` and an ELF's `.eh_frame`: each `BeginAddress` or
+FDE start is an entry, and a discovered start strictly inside a record that
+describes one function is dropped (`pdatainterior`, `fdeinterior`). What neither
+does is make the record's extent the function's: the inventory still reports the
+clip to the next entry, and an image whose records do not pass that eligibility test
+keeps its interior starts. Feeding the table to `--boundaries` makes it exact. On
+x64, a leaf function needs no `.pdata` record, so a map built from `.pdata` alone
+misses leaf functions. `--strict-boundaries` lists them rather than decompiling
+them. On a 10.8 MB MSVC image with 98,078 records, `kuna functions` finds 114,553
+entries, and strict mode reports the other 16,475.
 
 **`--assert <directive> | @file`** (repeatable) is the other half: where
 `--define-function` tells kuna where a function *is*, `--assert` tells it what
@@ -2444,7 +2523,9 @@ numbers a caller orients by are the ones `kuna functions` reports.
 `{binary,count,functions:[{name,address,address_hex,aliases,object_location,size,code,error,
 unstructured_gotos,warnings:[{kind,message,line,address}],
 ranges:[{start,start_hex,end,end_hex}],line_mappings:[{line_number,addresses}],variables:[{name,type,kind,arg_index,
-stack_offset,size,line_numbers,addresses}],types:[{name,definition,size}]}]}` (`kuna functions --json` emits
+stack_offset,size,line_numbers,addresses}],types:[{name,definition,size}]}]}`, and with `--tokens` each record
+also carries `tokens:[{text,kind,address,function,variable,global,decl,type}]` and `tokens_error`
+(see `--tokens` below) (`kuna functions --json` emits
 `name`/`address`/`address_hex`/`aliases`/`object_location`/`size` per function; with
 `--reachable-from`, which already walks the image, it also carries a top-level `limits`
 object shaped like the `--summary` one over the listed functions, and the key is absent
@@ -2658,6 +2739,66 @@ decbench binaries (3,830 functions) the whole-binary document shrinks to 18% of 
 default size, and a whole-binary run of `cmp` or `ln` takes 3-6% less time. For a
 two-instruction function exported under 600 names of 177 bytes each, those three
 leave 114,080 bytes, and adding `aliases` takes it to 836 (its C is 217).
+
+**`--tokens`** (`decompile-all --json` and `decompile --json`, native engine)
+adds two keys to every record, for a front-end that highlights, links or edits
+the C without parsing it. `tokens` is the record's `code` as a list of
+`{text,kind,...}` objects whose `text`s concatenate to `code` exactly, spaces
+and line breaks included; `tokens_error` says why a record that has `code` has
+no tokens. Without the flag neither key appears and the document is unchanged.
+
+```bash
+kuna decompile ./fauxware main --json --tokens
+#   "tokens": [{"text": "int", "kind": "type", "decl": "return", "type": "int"},
+#              {"text": " ", "kind": "whitespace"},
+#              {"text": "main", "kind": "function", "function": 4196125, "decl": "function"}, ...
+#              {"text": "authenticate", "kind": "function", "address": 4196270, "function": 4195940},
+#              {"text": "(", "kind": "punctuation"},
+#              {"text": "buf", "kind": "variable", "address": 4196260, "variable": 3}, ...],
+#   "tokens_error": null
+kuna decompile ./fauxware main --json --tokens | jq -j '.functions[0].tokens[].text'
+#   int main(void)            <- the record's `code`, byte for byte
+#   ...
+```
+
+`kind` is one of `keyword` (`if`, `return`, `goto`), `type`, `function`,
+`variable` (a local, or a name the map does not resolve, such as a function
+passed by name), `parameter` (a name the prototype declares, wherever it is
+used), `global`, `field` (a member, or a variable
+piece such as `._4_12_`), `constant` (a number, character, `NULL`, `true`, an
+enum value, a `case` value), `string` (a string literal), `comment`, `label` (a `goto`
+target and the label line it names), `operator` (`=`, `->`, `*`, `++`, and the
+`CONCAT44`-style p-code operators), `punctuation` (`(`, `{`, `;`, `,`),
+`whitespace` (a run of spaces) or `newline` (one `\n`). A type token spells a
+whole declarator part (`unsigned long *`, and `)(void *,int)` after a function
+pointer's name). The other members appear only when known, and addresses are
+numbers in the units of the record's `address`:
+
+- `address`: the instruction the token was printed for; for a comment or a
+  label, the address it is attached to (a label's is its target block's).
+- `function`: the entry of the function the token names: a call's callee, or
+  the record's own `address` for the name in its prototype.
+- `variable`: the index in the record's `variables` of the variable the token
+  names. It is absent when the record leaves `variables` out, or has none
+  (`--no-vars`).
+- `global`: the address of the global data the token names, a symbol or a
+  `dat_<hex>` the decompiler named.
+- `decl`: `return`, `function`, `param` or `local` for a token inside the
+  prototype or a local declaration.
+- `type`: the type a `type` token spells, or the composite a `field` belongs to.
+
+The tokens come from the markup render that `line_mappings` also comes from,
+with `code` rendered as without the flag, so `code` and every other key are
+the same with and without it. The map is checked against `code` while the list
+is built, after the batch's pointer-argument casts, which it follows. A record
+whose map does not fit has `tokens: null` and the reason in `tokens_error`; a
+failed record (`code: null`) has `null` in both. `--jobs` carries the maps from
+its workers, and they follow the structures the parent renames to the serial
+run's `struct_N` names. Over 71 decbench binaries (12,436 functions, x86-64 and 32-bit ARM,
+O0 and O2) every function had tokens and every token list concatenated to its
+`code`. The flag costs about 5% more CPU time than `--json` alone (from -4% to
++9% over five binaries), and the document is about 4.3 times as large, one
+object per token.
 
 `types` is the layout side of the same record: one object per composite, enum or
 typedef the function's C names, carrying its name, its definition text (the same
@@ -3565,7 +3706,8 @@ check compares another value, or that a branch enters between the check and the
 jump, is still not followed. A block several branches enter is followed back the
 same way when all of them sit in one straight run that nothing else enters and
 that does not change the base (MSVC's `if (a && b && c) { ...; continue; }` above
-a switch). MSVC's byte-index switch (`movzx eax, byte ptr [rdi+rbx+map]; mov
+a switch). The last of them may be the table jump of a switch whose `default`
+body is also the target of the values the switch has no case for. MSVC's byte-index switch (`movzx eax, byte ptr [rdi+rbx+map]; mov
 ecx,[rdi+rax*4+table]`) is read when its check compares the byte table's index:
 the jump table then has one entry per value the checked byte entries take, which
 must be every value up to the largest. A byte or halfword table indexed at
@@ -4713,6 +4855,7 @@ kuna decompile-project ./a.out -o proj --functions main,parse
 kuna decompile-project ./a.out --jobs 12               # 12 processes, protoorder-off artifacts
 kuna decompile-project ./a.out --stream --jobs 12      # readable while it fills
 kuna decompile-project ./a.out --progress --jobs 12    # progress, artifacts at the end
+kuna decompile-project ./a.out --layout per-function   # funcs/0x<window>/0x<addr>.c + index.jsonl
 ```
 
 The project-export face of the same in-process core
@@ -4721,7 +4864,8 @@ The project-export face of the same in-process core
 web UI's Download-Binary-Source zip and `kuna_wasm project`). Identical
 load-once/decompile-many path and flags —
 `--functions`/`--addr`/`--max-fn-seconds`/`--max-fn-memory`/`--mode`/`--option`/
-`--isa`/`--slice`/`--target`/`--sleighpath`/`--jobs`/`--stream`/`--progress`; no `--json`.
+`--isa`/`--slice`/`--target`/`--sleighpath`/`--jobs`/`--stream`/`--progress`/`--layout`;
+no `--json`.
 `--functions` and `--addr` take `@FILE` lists here too
 ([above](#--functions----addr--a-selection-inline-or-from-a-file)). Omitted mode is the same
 size-based `auto` policy as the other file front-ends. In particular, a project input
@@ -4755,6 +4899,40 @@ measures it, with the NUL bytes no function lifted left out of the total:
 (fauxware above).
 A share short of 100% never rounds up to it. The clause is left out when the
 image publishes no executable bytes.
+
+`--layout per-function` writes one C file per function instead of `<name>.c`, so a
+consumer of a large export reads one function without slicing a whole-program file
+(the default, `--layout single`, is unchanged):
+
+```console
+$ kuna decompile-project ./pe_addrtaken_x86_64.exe -o proj --layout per-function
+wrote proj: funcs/ (6 files, 917 bytes), pe_addrtaken_x86_64.exe.h (2521 bytes), ...
+$ head -2 proj/index.jsonl
+{"seq":0,"name":"sub_140001000","addr":"0x140001000","size":16,"path":"funcs/0x140000000/0x140001000.c","error":null}
+{"seq":1,"name":"sub_140001010","addr":"0x140001010","size":32,"path":"funcs/0x140000000/0x140001010.c","error":null}
+```
+
+A function's file is `funcs/0x<window>/0x<addr>.c`, named by its address, where
+`<window>` is the address rounded down to 64 KiB, so no folder holds more than one
+64 KiB stretch of code. It holds exactly the block the single `.c` holds for that
+function, after `#include "../../<name>.h"`, so the files concatenated in index order
+are the single export's `.c`. A failed function still gets its file, holding the
+error comment. `index.jsonl` has the `--stream` feed's fields with `path`, relative
+to the export folder, in place of `c_offset`/`c_len`; it is address-ordered, or in
+decompile order under `--stream`, where each line is written after its file. With
+`--progress` it is the feed (`path` null) until the final index replaces it. The `.h`,
+the `.asm` and the README's other sections are the single export's. A
+per-function export first removes the function files a previous one left in `funcs/`
+(only the `0x<window>/0x<addr>.c` names it writes; other files there stay, and a
+symlinked `funcs/` or window folder is unlinked, never followed) and `<name>.c`, so it
+never leaves another run's bodies beside its index. With `--boundaries`, each
+listed range is one function, so the export writes one file per range plus one per
+entry found outside them, or one per range alone under `--strict-boundaries`. Passing
+the map as the selection too exports exactly its ranges:
+
+```bash
+kuna decompile-project ./app.exe -o proj --boundaries @map.txt --addr @map.txt --layout per-function
+```
 
 On a JVM input the export is a source tree instead, one `.java` file (`.kt` for a class
 written as Kotlin) per root class under its package path (*JVM inputs* below). For a native binary it writes a

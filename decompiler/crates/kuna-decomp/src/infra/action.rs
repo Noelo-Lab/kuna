@@ -1199,7 +1199,7 @@ pub struct ActionPool {
     /// ops read, kept when removal was all that pass changed.
     wave_seed: Option<(Vec<OpId>, Vec<crate::context::VarnodeId>)>,
     /// (kuna `deadwaves`) The ops a wave pass offers the rules, while it is one.
-    wave: Option<crate::kuna_fasthash::FxHashSet<OpId>>,
+    wave: Option<RuleWave>,
     /// (kuna `deadwaves`) The opcodes a rule that walks far fires on
     /// ([`Rule::walks_far`]), indexed by opcode.
     far: Vec<bool>,
@@ -1393,23 +1393,44 @@ impl ActionPool {
     }
 }
 
+/// The operations a pass must visit and the long reader lists already added.
+#[derive(Default)]
+pub(crate) struct RuleWave {
+    ops: crate::kuna_fasthash::FxHashSet<OpId>,
+    expanded: crate::kuna_fasthash::FxHashSet<crate::context::VarnodeId>,
+}
+
+impl RuleWave {
+    pub(crate) fn contains(&self, op: &OpId) -> bool {
+        self.ops.contains(op)
+    }
+}
+
 /// (kuna `deadwaves`) Add `ops` and the definition and readers of each of
 /// `vns` that still exist to a wave. The other readers of a shared effect
 /// annotation are guards of the same call or store, not neighbours.
 pub(crate) fn add_wave_ops(
     data: &Funcdata,
-    wave: &mut crate::kuna_fasthash::FxHashSet<OpId>,
+    wave: &mut RuleWave,
     ops: &[OpId],
     vns: &[crate::context::VarnodeId],
 ) {
-    wave.extend(ops.iter().copied());
+    wave.ops.extend(ops.iter().copied());
     for &vn in vns {
         let Some(v) = data.vbank().get(vn) else {
             continue;
         };
-        wave.extend(v.get_def());
-        if v.get_space().get_type() != kuna_base::space::spacetype::IPTR_IOP {
-            wave.extend(v.descend_iter());
+        if let Some(def) = v.get_def() {
+            wave.ops.insert(def);
+        }
+        if v.get_space().get_type() == kuna_base::space::spacetype::IPTR_IOP {
+            continue;
+        }
+        // A wave only removes ops or replaces inputs. Every new reader is
+        // the changed op itself, recorded explicitly in ops above. Any other
+        // rewrite ends the wave. Short lists cost less to scan than to index.
+        if v.num_descend() < 8 || wave.expanded.insert(vn) {
+            wave.ops.extend(v.descend_iter());
         }
     }
 }
@@ -1488,7 +1509,7 @@ impl Action for ActionPool {
             self.wave = None;
             data.start_dead_wave_log();
             if let Some((ops, vns)) = seed.filter(|_| !self.has_breakpoints()) {
-                let mut wave = crate::kuna_fasthash::FxHashSet::default();
+                let mut wave = RuleWave::default();
                 add_wave_ops(data, &mut wave, &ops, &vns);
                 self.wave = Some(wave);
             }

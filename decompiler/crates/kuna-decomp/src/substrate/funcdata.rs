@@ -429,6 +429,8 @@ pub struct Funcdata {
     obank: PcodeOpBank,
     /// Unstructured basic blocks (C++ `bblocks`)
     bblocks: BlockGraph,
+    /// Reachability of stores in the current unstructured graph.
+    pub(crate) store_paths: std::cell::RefCell<crate::kuna_globalstorekeep::StorePaths>,
     /// Structured block hierarchy on top of basic blocks (C++ `sblocks`)
     sblocks: BlockGraph,
     /// The HighVariable / VariableGroup / VariablePiece arena (W7, STUB(W7)).
@@ -1049,6 +1051,7 @@ impl Funcdata {
             kuna_meaningful_storage_writes: Default::default(),
             obank: PcodeOpBank::new(),
             bblocks,
+            store_paths: Default::default(),
             sblocks,
             high_bank: crate::variable::HighVariableBank::new(),
             heritage: crate::heritage::Heritage::new(),
@@ -4488,6 +4491,7 @@ impl Funcdata {
     }
     /// Mutably borrow the basic blocks container.
     pub fn bblocks_mut(&mut self) -> &mut BlockGraph {
+        self.store_paths.get_mut().clear();
         self.affecting_ops_changed();
         &mut self.bblocks
     }
@@ -5346,7 +5350,7 @@ pub type DefOp = DefOpInfo;
 
 use crate::cover::{Cover, CoverContext, CoverPoint};
 use crate::dtype::Datatype;
-use crate::variable::{CompareNameView, HighContext, VarnodeView, VarnodeViewLoc};
+use crate::variable::{CompareNameView, HighContext, VarnodeTypeView, VarnodeView, VarnodeViewLoc};
 use kuna_num::opcodes::OpCode;
 use std::rc::Rc;
 
@@ -7148,6 +7152,12 @@ impl<'a> HighContext for HighReadView<'a> {
             space_internal,
             create_index: v.get_create_index(),
         }
+    }
+    fn vn_type_view(&self, vn: VarnodeId) -> VarnodeTypeView {
+        self.vbank.get(vn).expect("vn_type_view: stale vn").into()
+    }
+    fn vn_merge_group(&self, vn: VarnodeId) -> int2 {
+        self.vbank.get(vn).expect("vn_merge_group: stale vn").get_merge_group()
     }
     fn vn_flags(&self, vn: VarnodeId) -> uint4 {
         self.vbank.get(vn).expect("vn_flags: stale vn").get_flags()

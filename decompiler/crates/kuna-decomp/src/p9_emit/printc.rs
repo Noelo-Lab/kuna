@@ -1612,8 +1612,14 @@ pub struct PrintC {
     /// switch a void function ends with, when that arm only returns.
     void_tail_default: Option<(BlockId, usize)>,
     /// (kuna `voidtailreturn break`) The leaves whose bare `return;` prints as
-    /// `break;` ([`crate::p9_emit::kuna_voidtailloop::break_leaves`]).
+    /// `break;`, and every bare `return;` leaf of a loop the function ends with
+    /// ([`crate::p9_emit::kuna_voidtailloop::void_exits`]).
     loop_breaks: Vec<BlockId>,
+    pub(crate) loop_exit_returns: std::collections::BTreeSet<BlockId>,
+    /// (kuna `loopexitcond`) The condition block being emitted prints negated:
+    /// each `&&` prints as `||` and each `||` as `&&` (its leaves print their
+    /// false edges).
+    pub(crate) negate_condition_ops: bool,
     /// (kuna `voidtailreturn break`) The leaf being emitted is in `loop_breaks`.
     return_as_break: bool,
     /// (kuna `gotonext`) The gotos left out or printed as `break;`, and the labels
@@ -1767,6 +1773,8 @@ impl PrintC {
             sink_value: None,
             void_tail_default: None,
             loop_breaks: Vec::new(),
+            loop_exit_returns: Default::default(),
+            negate_condition_ops: false,
             return_as_break: false,
             goto_rewrites: Default::default(),
             switch_plans: Default::default(),
@@ -2963,7 +2971,7 @@ impl PrintC {
         // the live architecture (the gate + the `long`-is-8 data-model fact); every
         // type-name chokepoint below reads `self.rt_ctx`.
         self.rt_ctx = RealTypeCtx::for_function(fd, arch, self.out_lang);
-        self.named_globals = crate::kuna_namedglobals::References::default();
+        self.named_globals = crate::kuna_namedglobals::References::for_function();
         self.unit_calls = crate::kuna_unitcalls::Calls::default();
         self.import_data_names.clear();
         self.unit_registers = crate::kuna_unitregisters::Registers::default();
@@ -3071,6 +3079,7 @@ impl PrintC {
         self.emit.tag_line();
         self.emit.end_function(id1);
         self.emit.flush().expect("PrintC::docFunction: emit flush");
+        self.named_globals.finish_function();
         // (kuna) Retire the scoped fd pointer (see the field doc): it is valid
         // only for this call's dynamic extent.
         self.emit_fd = None;
@@ -4631,18 +4640,20 @@ impl PrintC {
         if let Some(&ret) = self.void_tail_return.and_then(|op| self.loop_tests.tail_returns.get(&op)) {
             self.void_tail_return = Some(ret);
         }
-        self.loop_breaks = if arch.voidtailbreak && self.out_lang == crate::kuna_lang::OutLang::C
-        {
-            crate::p9_emit::kuna_voidtailloop::break_leaves(fd, self.void_tail_return, &self.loop_tests.top)
+        let exits = if arch.voidtailbreak && self.out_lang == crate::kuna_lang::OutLang::C {
+            crate::p9_emit::kuna_voidtailloop::void_exits(fd, self.void_tail_return, &self.loop_tests.top)
         } else {
-            Vec::new()
+            Default::default()
         };
+        self.loop_breaks = exits.breaks;
+        self.loop_exit_returns = exits.exits;
         self.assign_label_names(fd, sroot);
         self.emit_block_graph(fd, arch, sroot);
         self.loop_tests = Default::default();
         self.void_tail_return = None;
         self.void_tail_default = None;
         self.loop_breaks = Vec::new();
+        self.loop_exit_returns = Default::default();
         self.goto_rewrites = Default::default();
         self.switch_plans = Default::default();
         self.label_names.clear();
@@ -4783,7 +4794,9 @@ impl PrintC {
                 return;
             }
 
-            let tok: &'static crate::printlanguage::OpToken = if opc == OpCode::CPUI_BOOL_AND {
+            // (kuna loopexitcond) A negated condition swaps the operator.
+            let and = (opc == OpCode::CPUI_BOOL_AND) != self.negate_condition_ops;
+            let tok: &'static crate::printlanguage::OpToken = if and {
                 &tokens::BOOLEAN_AND
             } else {
                 &tokens::BOOLEAN_OR
@@ -4893,9 +4906,22 @@ impl PrintC {
             return;
         }
         self.emit.tag_line_indent(0);
-        self.emit.print(&self.block_label_name(fd, bl), SyntaxHighlight::NoColor);
+        self.emit_label(fd, bl);
         self.emit.print(self.lang().kw_colon, SyntaxHighlight::NoColor);
         self.emit.note_label();
+    }
+
+    /// C++ `PrintC::emitLabel` (printc.cc:3328): the label name as a label
+    /// token carrying the block's entry address, so a markup consumer can tell
+    /// it from syntax and follow it. A block with no entry address prints the
+    /// name alone.
+    fn emit_label(&mut self, fd: &Funcdata, bl: BlockId) {
+        let name = self.block_label_name(fd, bl);
+        let addr = fd.sblock_entry_addr(bl);
+        match addr.get_space().filter(|_| !addr.is_invalid()) {
+            Some(spc) => self.emit.tag_label(&name, SyntaxHighlight::NoColor, spc, addr.get_offset()),
+            None => self.emit.print(&name, SyntaxHighlight::NoColor),
+        }
     }
 
     /// C++ `PrintC::emitAnyLabelStatement` (printc.cc:3354): find the entry basic
@@ -6644,6 +6670,13 @@ impl PrintC {
     }
 
     fn emit_block_inf_loop_c(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId) {
+        if let Some(fold) = (self.options.loop_exit_cond != crate::kuna_loopexitcond::LoopExitCond::Off)
+            .then(|| self.inf_exit_fold(fd, blk))
+            .flatten()
+        {
+            self.emit_exit_fold_loop(fd, arch, blk, fold); // (kuna loopexitcond)
+            return;
+        }
         self.context.push_mod();
         self.context.unset_mod(modifiers::NO_BRANCH | modifiers::ONLY_BRANCH);
         // Hoist the loop-head label above the loop header.
@@ -6702,7 +6735,7 @@ impl PrintC {
                 crate::kuna_lang::GotoForm::CGoto => {
                     self.emit.print(self.lang().kw_goto, SyntaxHighlight::KeywordColor);
                     self.emit.spaces(1, 0);
-                    self.emit.print(&self.block_label_name(fd, target), SyntaxHighlight::NoColor);
+                    self.emit_label(fd, target);
                 }
                 crate::kuna_lang::GotoForm::Unrepresentable => {
                     self.emit_unrepresentable_goto(fd, target);

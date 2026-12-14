@@ -752,6 +752,7 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "gotonext" => on_off!(goto_next, "goto-to-next suppression"),
+    "headsink" => on_off!(head_sink, "a loop latch statement shared with the loop entry at the loop top"),
     "testjoin" => on_off!(test_join, "duplicated conditional test join"),
     "testsink" => {
         let (sink, step, word) = match p1 {
