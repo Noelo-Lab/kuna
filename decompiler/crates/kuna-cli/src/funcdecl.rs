@@ -177,15 +177,56 @@ pub(crate) struct Declared {
     bytes: BTreeMap<u64, DeclaredBytes>,
     notes: Vec<String>,
     fid_databases: Vec<kuna_analysis::fid::kuna_fidapply::FidDbReport>,
+    /// (issue #1971) The `--boundaries` sweep's report; `None` without
+    /// `--boundaries`. Boxed: most runs have none.
+    boundaries: Option<Box<BoundaryFields>>,
+}
+
+/// The `boundaries` object and the `warnings` a `--strict-boundaries` run reports.
+#[derive(Clone, Debug)]
+struct BoundaryFields {
+    json: Json,
+    warnings: Vec<String>,
 }
 
 impl Declared {
     pub(crate) fn of(prog: &ConsoleProgram) -> Declared {
+        let report = prog.boundary_report();
         Declared {
             bytes: prog.declarations().collect(),
             notes: prog.declaration_notes(),
             fid_databases: prog.fid_databases().to_vec(),
+            boundaries: report.map(|report| {
+                Box::new(BoundaryFields {
+                    json: crate::boundaries::json(report),
+                    warnings: crate::boundaries::warnings(report, &|vma| prog.output_code_offset(vma)),
+                })
+            }),
         }
+    }
+
+    /// The document's `boundaries` field, then its `warnings` field when a
+    /// strict run dropped an entry.
+    pub(crate) fn boundaries_fields(&self) -> Vec<(String, Json)> {
+        let mut fields: Vec<(String, Json)> = Vec::new();
+        if let Some(boundaries) = &self.boundaries {
+            fields.push(("boundaries".into(), boundaries.json.clone()));
+        }
+        if !self.boundary_warnings().is_empty() {
+            fields.push((
+                "warnings".into(),
+                Json::Array(self.boundary_warnings().iter().cloned().map(Json::Str).collect()),
+            ));
+        }
+        fields
+    }
+
+    pub(crate) fn boundaries(&self) -> Option<&Json> {
+        self.boundaries.as_ref().map(|boundaries| &boundaries.json)
+    }
+
+    pub(crate) fn boundary_warnings(&self) -> &[String] {
+        self.boundaries.as_ref().map_or(&[], |boundaries| &boundaries.warnings)
     }
 
     pub(crate) fn bytes_label(&self, byte_address: u64) -> Option<&'static str> {

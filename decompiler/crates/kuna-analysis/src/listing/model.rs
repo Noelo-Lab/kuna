@@ -25,21 +25,13 @@ use kuna_num::pcoderaw::VarnodeData;
 /// pool keeps repeated spellings from owning a separate allocation for every
 /// instruction. The allocation strategy stays private to the Listing model.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Mnemonic(Option<Arc<str>>);
+pub struct Mnemonic(Option<Arc<String>>);
 
 impl Mnemonic {
     /// The decoded mnemonic text, or the empty string when assembly was not
     /// captured.
     pub fn as_str(&self) -> &str {
-        self.0.as_deref().unwrap_or("")
-    }
-
-    fn from_arc(text: Arc<str>) -> Self {
-        if text.is_empty() {
-            Self::default()
-        } else {
-            Self(Some(text))
-        }
+        self.0.as_deref().map_or("", String::as_str)
     }
 }
 
@@ -80,7 +72,7 @@ impl From<&str> for Mnemonic {
         if text.is_empty() {
             Self::default()
         } else {
-            Self(Some(Arc::from(text)))
+            Self(Some(Arc::new(text.to_owned())))
         }
     }
 }
@@ -90,7 +82,7 @@ impl From<String> for Mnemonic {
         if text.is_empty() {
             Self::default()
         } else {
-            Self(Some(Arc::from(text)))
+            Self(Some(Arc::new(text)))
         }
     }
 }
@@ -101,10 +93,21 @@ impl PartialEq<&str> for Mnemonic {
     }
 }
 
+/// Keep the string length with the shared spelling so the handle in every
+/// instruction takes one word. Borrowing lets the pool probe with a slice.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Spelling(Arc<String>);
+
+impl std::borrow::Borrow<str> for Spelling {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
 /// One mnemonic dictionary per serial walk or parallel decode lane.
 #[derive(Clone, Default)]
 pub(super) struct MnemonicPool {
-    values: HashSet<Arc<str>>,
+    values: HashSet<Spelling>,
 }
 
 impl MnemonicPool {
@@ -113,11 +116,11 @@ impl MnemonicPool {
             return Mnemonic::default();
         }
         if let Some(value) = self.values.get(text) {
-            return Mnemonic::from_arc(Arc::clone(value));
+            return Mnemonic(Some(Arc::clone(&value.0)));
         }
-        let value: Arc<str> = Arc::from(text);
-        self.values.insert(Arc::clone(&value));
-        Mnemonic::from_arc(value)
+        let value = Arc::new(text.to_owned());
+        self.values.insert(Spelling(Arc::clone(&value)));
+        Mnemonic(Some(value))
     }
 }
 
@@ -222,6 +225,11 @@ const _: fn() = || {
 mod mnemonic_tests {
     use super::{Mnemonic, MnemonicPool};
     use std::sync::Arc;
+
+    #[test]
+    fn mnemonic_handles_fit_in_one_word() {
+        assert_eq!(std::mem::size_of::<Mnemonic>(), std::mem::size_of::<usize>());
+    }
 
     #[test]
     fn a_lane_reuses_spellings_and_owns_them_after_the_pool_drops() {

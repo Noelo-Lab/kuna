@@ -197,11 +197,8 @@ pub fn reconcile_pointer_arguments(results: &mut [FuncResult]) {
             continue;
         }
         let applied = kuna_pointerargs::apply(original, &edits);
-        if applied.code != original {
-            if let Some(detail) = result.detail.as_mut().filter(|d| d.tokens_error.is_none()) {
-                detail.tokens.clear();
-                detail.tokens_error = Some("pointer-argument casts are not in the token map".into());
-            }
+        if let Some(detail) = result.detail.as_mut() {
+            detail.follow_casts(original, &applied.inserted, &applied.code);
         }
         result.code = Some(applied.code);
     }
@@ -1355,6 +1352,23 @@ pub fn render_c(funcs: &[FuncResult]) -> String {
         }
     }
     out
+}
+
+/// (kuna, issue #1971) The folder a per-function export writes its C files into.
+pub const FUNCTION_FILES_DIR: &str = "funcs";
+
+/// (kuna, issue #1971) Where a per-function export writes the function at
+/// `address`: `funcs/0x<window>/0x<address>.c`, the window being the address
+/// rounded down to 64 KiB, so no folder holds more than a 64 KiB stretch of code.
+pub fn function_file_path(address: u64) -> String {
+    format!("{FUNCTION_FILES_DIR}/0x{:x}/0x{address:x}.c", address & !0xffff)
+}
+
+/// (kuna, issue #1971) A per-function export's file for `f`: the `.c` block
+/// [`render_c`] writes for it, after an include of the export's header two
+/// folders up.
+pub fn render_function_file(file_name: &str, f: &FuncResult) -> String {
+    format!("#include \"../../{file_name}.h\"\n\n{}", render_c(std::slice::from_ref(f)))
 }
 
 // --- .h ------------------------------------------------------------------
@@ -3669,18 +3683,53 @@ mod tests {
         record.calls.push(later);
         caller.code = Some("sink(&v1);\nsink(&v1);\nsink(&v1);".into());
         caller.line_mappings = vec![kuna_decomp::decompile_drive::LineMapping { line_number: 1, addresses: vec![0x2040] }];
-        caller.detail = Some(Box::default());
-        let mut results = vec![caller, callee];
+        // (`--tokens`) The token map follows each cast it is given.
+        let token = |line: usize, col: usize, kind: TokenKind, text: &str| kuna_decomp::kuna_srcmap::CodeToken {
+            line,
+            col,
+            len: text.len(),
+            kind,
+            color: SyntaxHighlight::NoColor,
+            text: text.into(),
+            address: Some(0x2040),
+            callee: None,
+            var: None,
+            decl: None,
+            type_text: None,
+        };
+        use kuna_decomp::prettyprint::{SyntaxHighlight, TokenKind};
+        let line = |n: usize| {
+            [(0, TokenKind::FuncName, "sink"), (4, TokenKind::Syntax, "("), (5, TokenKind::Op, "&"),
+             (6, TokenKind::Variable, "v1"), (8, TokenKind::Syntax, ")"), (9, TokenKind::Syntax, ";")]
+                .map(|(col, kind, text)| token(n, col, kind, text))
+        };
+        let tokens: Vec<_> = (1..=3).flat_map(line).collect();
+        let token_globals = (0..tokens.len()).map(|i| (i % 6 == 3).then_some(0)).collect();
+        caller.detail = Some(Box::new(crate::inspect::FuncDetail { tokens, token_globals, ..Default::default() }));
+        let mut stale = caller.clone();
+        stale.detail = Some(Box::default());
+        let mut results = vec![caller, callee.clone()];
         super::reconcile_pointer_arguments(&mut results);
-        assert_eq!(
-            results[0].code.as_deref(),
-            Some("sink((char *)&v1);\nsink(&v1);\nsink((char *)&v1);")
-        );
+        let code = "sink((char *)&v1);\nsink(&v1);\nsink((char *)&v1);";
+        assert_eq!(results[0].code.as_deref(), Some(code));
         assert!(results[0].error.is_none());
         assert_eq!(results[0].line_mappings.len(), 1);
         let detail = results[0].detail.as_ref().unwrap();
-        assert!(detail.tokens.is_empty() && detail.tokens_error.is_some(), "a stale token map is withdrawn");
+        assert_eq!(detail.tokens_error, None);
+        kuna_decomp::kuna_srcmap::verify(&detail.tokens, code).unwrap();
+        let first: Vec<_> = detail.tokens.iter().filter(|t| t.line == 1).map(|t| (t.col, t.text.as_str())).collect();
+        assert_eq!(first, [(0, "sink"), (4, "("), (5, "("), (6, "char *"), (12, ")"), (13, "&"), (14, "v1"), (16, ")"), (17, ";")]);
+        let cast = &detail.tokens[3];
+        assert_eq!((cast.kind, cast.color, cast.type_text.as_deref()), (TokenKind::Type, SyntaxHighlight::TypeColor, Some("char *")));
+        let named: Vec<_> = detail.tokens.iter().zip(&detail.token_globals).filter(|(_, g)| g.is_some()).map(|(t, _)| t.text.as_str()).collect();
+        assert_eq!(named, ["v1"; 3], "each token keeps the global it names");
         assert!(results.iter().all(|r| r.pointerargs.as_ref().is_some_and(|p| p.calls.is_empty())));
+
+        // A map that does not rebuild the edited text is withdrawn, never shipped.
+        let mut results = vec![stale, callee];
+        super::reconcile_pointer_arguments(&mut results);
+        let detail = results[0].detail.as_ref().unwrap();
+        assert!(detail.tokens.is_empty() && detail.tokens_error.is_some(), "a stale token map is withdrawn");
     }
 
     /// (kuna `structsynth`) The header prune must decide "referenced" without a
@@ -4233,6 +4282,9 @@ pub struct ReadmeFacts {
     /// (kuna #1978) A narrowed export (`--functions`/`--addr`), whose `.asm`
     /// sweeps the selected functions' code instead of every code section.
     pub selection: bool,
+    /// (kuna, issue #1971) `--layout per-function`: the C is one file per
+    /// function under `funcs/`, indexed by `index.jsonl`, instead of one `.c`.
+    pub per_function: bool,
 }
 
 impl ReadmeFacts {
@@ -4246,6 +4298,7 @@ impl ReadmeFacts {
             entry: None,
             sections: Vec::new(),
             selection: false,
+            per_function: false,
         }
     }
 
@@ -4461,6 +4514,14 @@ fn render_readme_stillborn(facts: &ReadmeFacts, progress: &StreamProgress) -> St
     out
 }
 
+/// The README's `.streaming` bullet, for a per-function export that reports
+/// while it runs.
+const STREAMING_STATUS_BULLET: &str = "- `.streaming` — present only while the export is running: a JSON status file\n\
+     \x20 (`schema`, `phase`, `pid`, timestamps, counts, `asm`, `error`), rewritten as\n\
+     \x20 the run progresses and removed when it succeeds. A `failed` phase records\n\
+     \x20 why the run stopped; a `.streaming` left behind with a dead `pid` and no\n\
+     \x20 `failed` phase means the run was killed.\n";
+
 fn render_readme_inner(
     facts: &ReadmeFacts,
     counts: Option<ReadmeCounts>,
@@ -4519,6 +4580,14 @@ fn render_readme_inner(
 
     out.push_str("\n## Files\n\n");
     match layout {
+        _ if facts.per_function => out.push_str(&format!(
+            "- `{FUNCTION_FILES_DIR}/` — one C file per decompiled function,\n\
+             \x20 `{FUNCTION_FILES_DIR}/0x<window>/0x<addr>.c`, where `<window>` is `<addr>` rounded\n\
+             \x20 down to 64 KiB. Each holds the function under a `// Function: <name> @ <addr>`\n\
+             \x20 header (a failure appears as a `// Function: <name> @ <addr>  (error: ...)`\n\
+             \x20 comment) and includes `../../{file_name}.h`. `index.jsonl` maps each function\n\
+             \x20 to its file.\n"
+        )),
         ReadmeLayout::Standard | ReadmeLayout::Progress => out.push_str(&format!(
             "- `{file_name}.c` — every decompiled function, address-ordered, each under a\n\
              \x20 `// Function: <name> @ <addr>` header (failures appear as\n\
@@ -4580,7 +4649,31 @@ fn render_readme_inner(
              \x20 the named globals the `.c` names or that code's operands point into.\n",
         );
     }
-    if layout == ReadmeLayout::Streamed {
+    if facts.per_function {
+        out.push_str(match layout {
+            ReadmeLayout::Standard => {
+                "- `index.jsonl` — one JSON object per function, address-ordered: `{\"seq\",\n\
+                 \x20 \"name\", \"addr\", \"size\", \"path\", \"error\"}`. `path` is the function's file\n\
+                 \x20 under `funcs/`, relative to this folder.\n"
+            }
+            ReadmeLayout::Streamed => {
+                "- `index.jsonl` — one JSON object per function, appended after that function's\n\
+                 \x20 file is written: `{\"seq\", \"name\", \"addr\", \"size\", \"path\", \"error\"}`.\n\
+                 \x20 `path` is the function's file under `funcs/`, relative to this folder, so the\n\
+                 \x20 line is also the proof the file is complete.\n"
+            }
+            ReadmeLayout::Progress => {
+                "- `index.jsonl` — one JSON object per function: `{\"seq\", \"name\", \"addr\",\n\
+                 \x20 \"size\", \"path\", \"error\"}`. While the export runs it is a feed, a line\n\
+                 \x20 appended as each function's first decompile finishes, in completion order\n\
+                 \x20 and with `path` null; when the export completes it is replaced by the\n\
+                 \x20 address-ordered index whose `path` names each function's file under `funcs/`.\n"
+            }
+        });
+    }
+    if layout != ReadmeLayout::Standard && facts.per_function {
+        out.push_str(STREAMING_STATUS_BULLET);
+    } else if layout == ReadmeLayout::Streamed {
         out.push_str(
             "- `index.jsonl` — one JSON object per function, appended after that function's\n\
              \x20 `.c` block is written: `{\"seq\", \"name\", \"addr\", \"size\", \"c_offset\",\n\
@@ -4593,7 +4686,7 @@ fn render_readme_inner(
              \x20 `failed` phase means the run was killed.\n",
         );
     }
-    if layout == ReadmeLayout::Progress {
+    if layout == ReadmeLayout::Progress && !facts.per_function {
         out.push_str(
             "- `index.jsonl` — one JSON object per function: `{\"seq\", \"name\", \"addr\",\n\
              \x20 \"size\", \"c_offset\", \"c_len\", \"error\"}`. While the export runs it is a\n\
@@ -4608,12 +4701,17 @@ fn render_readme_inner(
              \x20 `failed` phase means the run was killed.\n",
         );
     }
+    let c_files = if facts.per_function {
+        format!("its `{FUNCTION_FILES_DIR}/` file")
+    } else {
+        format!("`{file_name}.c`")
+    };
     out.push_str(&format!(
         "- `README.md` — this file.\n\
          \n\
          ## Labeling conventions\n\n\
          - Functions without a symbol name keep the generated `sub_<addr>` /\n\
-         \x20 `FUN_<addr>` name in both `{file_name}.c` and `{file_name}.asm` — the label in the\n\
+         \x20 `FUN_<addr>` name in both {c_files} and `{file_name}.asm` — the label in the\n\
          \x20 `.asm` is the anchor for the same function in the `.c`.\n\
          - Unnamed data referenced by the C appears as `dat_<hex>` (the hex is the VMA);\n\
          \x20 the same spelling labels the bytes in the `.asm` data tail. When a named\n\
@@ -4647,6 +4745,28 @@ fn render_streaming_status(progress: &StreamProgress) -> String {
 fn render_streaming_caveats(facts: &ReadmeFacts, layout: ReadmeLayout) -> String {
     let file_name = &facts.file_name;
     let mut out = String::new();
+    if facts.per_function {
+        let files = match layout {
+            ReadmeLayout::Progress => format!(
+                "- `{FUNCTION_FILES_DIR}/`, `{file_name}.h` and `{file_name}.asm` do not exist yet; they\n\
+                 \x20 are written once, when every function is in, exactly as an export without\n\
+                 \x20 `--progress` writes them.\n\
+                 - `index.jsonl` is the progress feed: one line per finished function, in the\n\
+                 \x20 order they finished, ignoring a last line with no newline. Its `error` is\n\
+                 \x20 the first decompile's; the final index, written at the end, is authoritative.\n"
+            ),
+            _ => format!(
+                "- Each `{FUNCTION_FILES_DIR}/` file is written whole and then announced in `index.jsonl`;\n\
+                 \x20 `{file_name}.asm` is append-only and may end mid-block.\n\
+                 - `{file_name}.h` and `README.md` are rewritten whole every time, so they are always\n\
+                 \x20 readable — but the `.h` carries no type definitions until the export completes,\n\
+                 \x20 and until then it does not compile against the function files.\n"
+            ),
+        };
+        out.push_str("\nWhile `.streaming` exists the export is incomplete:\n\n");
+        out.push_str(&files);
+        return out;
+    }
     if layout == ReadmeLayout::Progress {
         out.push_str(&format!(
             "\nWhile `.streaming` exists the export is incomplete:\n\n\

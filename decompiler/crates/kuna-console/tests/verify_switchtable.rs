@@ -964,3 +964,51 @@ fn a_check_of_the_index_value_in_another_register_reaches_exactly_the_cases() {
         }
     }
 }
+
+/// The second dispatches of `switchflow5_x86_64` (issue #1824's third
+/// follow-up): MSVC's switch whose `default` body is also one of its own
+/// table's targets, entered by the range check's `ja` and by the table jump
+/// right below it, runs an `&&` chain ahead of a second switch on the same
+/// base, once after a plain table and once after a byte-index one.
+const FLOW5: [Gcc; 2] = [
+    Gcc {
+        shape: "MSVC: a second switch after a plain table whose default is one of its cases",
+        dispatch: 0x100010,
+        branch: 0x10007d,
+        cases: [0x10007f, 0x100086, 0x10008d, 0x100094],
+        callees: [0x100380, 0x100390, 0x1003a0, 0x1003b0],
+    },
+    Gcc {
+        shape: "MSVC: a second switch after a byte-index table whose default is one of its cases",
+        dispatch: 0x1000a8,
+        branch: 0x10011e,
+        cases: [0x100120, 0x100127, 0x10012e, 0x100135],
+        callees: [0x1003c0, 0x1003d0, 0x1003e0, 0x1003f0],
+    },
+];
+
+/// Second dispatches of `switchflow5_x86_64` that must read no table: a run
+/// that loads the second table's base between the `ja` and the table jump, a
+/// run another branch enters between them, and a case body that loads another
+/// base and jumps into the `default` body.
+const UNREAD5: [(&str, u64, [u64; 4]); 3] = [
+    ("run that loads the base between the ja and the table jump", 0x1001c6, [0x100400, 0x100410, 0x100420, 0x100430]),
+    ("run another branch enters", 0x100279, [0x100440, 0x100450, 0x100460, 0x100470]),
+    ("case body that loads another base and jumps into the default", 0x100323, [0x100480, 0x100490, 0x1004a0, 0x1004b0]),
+];
+
+/// A `default` body the range check's `ja` and the table jump right below it
+/// both enter leads back to the one base above the loop, so the switch after
+/// its `&&` chain reaches exactly its cases.
+#[test]
+fn a_default_body_its_own_table_enters_reaches_exactly_the_cases() {
+    let wrong = exact_cases(&index_of("switchflow5_x86_64"), &FLOW5);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Branches into the `default` body that do not all leave one run with one
+/// base read no table.
+#[test]
+fn a_default_body_entered_with_another_base_reads_no_table() {
+    assert_unread(&index_of("switchflow5_x86_64"), &UNREAD5);
+}

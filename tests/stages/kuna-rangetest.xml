@@ -131,8 +131,8 @@
 <stringmatch name="RANGETEST #5: a range test that is an operand of &amp;&amp; splits" min="2" max="2">^  return \(uint4\)\(2 &lt; a &amp;&amp; 0x61 &lt;= c &amp;&amp; c &lt;= 0x7a\);$</stringmatch>
 <stringmatch name="RANGETEST #6: a returned range test splits" min="2" max="2">^  return 0x30 &lt;= c &amp;&amp; c &lt;= 0x39;$</stringmatch>
 <stringmatch name="RANGETEST #7: a wrapping range stays merged under every value" min="3" max="3">^  return x \+ 0x10U &lt;= 0x1f;$</stringmatch>
-<stringmatch name="RANGETEST #8: a loop condition stays merged under auto" min="2" max="2">^  while \(\(uint1\)\(v1 - 0x30U\) &lt;= 9\) \{$</stringmatch>
-<stringmatch name="RANGETEST #9: split splits the loop condition" min="1" max="1">^  while \(0x30 &lt;= v1 &amp;&amp; v1 &lt;= 0x39\) \{$</stringmatch>
+<stringmatch name="RANGETEST #8: a loop condition stays merged under auto" min="2" max="2">^  while \(v1 = \*s, \(uint1\)\(v1 - 0x30U\) &lt;= 9\) \{$</stringmatch>
+<stringmatch name="RANGETEST #9: split splits the loop condition" min="1" max="1">^  while \(v1 = \*s, 0x30 &lt;= v1 &amp;&amp; v1 &lt;= 0x39\) \{$</stringmatch>
 <stringmatch name="RANGETEST #10: merged keeps the unsigned char test" min="1" max="1">^  if \(0x5f &gt; \(uint1\)\(c - 0x20\)\)$</stringmatch>
 <stringmatch name="RANGETEST #11: merged keeps the int test" min="1" max="1">^  if \(\(uint4\)\(n - 1U\) &gt; 0x1d\)$</stringmatch>
 <stringmatch name="RANGETEST #12: merged keeps the returned test" min="1" max="1">^  return \(uint4\)\(c - 0x30U\) &lt;= 9;$</stringmatch>

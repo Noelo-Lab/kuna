@@ -8945,8 +8945,9 @@ ends the body there (§1.6).
 but mnemonic spellings repeat heavily across a Listing. The walker interns each
 captured mnemonic into an immutable `Mnemonic` handle backed by shared text,
 with one pool per serial walk or parallel decode lane. Records on a lane then
-share one mnemonic allocation per distinct spelling; empty text uses an
-allocation-free sentinel. Parallel lanes keep independent pools, so this does
+share one owned string per distinct spelling. Its length lives with the
+text, so each handle occupies one pointer, including the allocation-free
+empty sentinel. Parallel lanes keep independent pools, so this does
 not add a global lock, and identical spellings in different lanes may still
 have separate allocations. The public `decode_one` result remains `String`;
 `Insn` and `InsnLite` expose the string-like `Mnemonic` wrapper, so clients that
@@ -9536,11 +9537,15 @@ predicated call and the rest mid-body entries that sat in the functions those
 entries had cut short, with no symbol-table start lost.
 
 The instruction model stores records in 1,024-row chunks. Its private address
-index groups sorted `(address, row number)` pairs into 4 KiB pages, with a B-tree
-of populated page keys for ordered lookup
+index groups sorted `(address, row number)` pairs into 2 KiB pages. A B-tree maps
+populated pages to stable bucket numbers for ordered lookup
 (`decompiler/crates/kuna-analysis/src/listing/kuna_insnstore.rs (InstructionStore)`).
-Exact lookups binary-search one page; range queries visit only intersecting pages
-and slice the boundary pages at their search positions. Growing the walk allocates
+The index remembers the last insertion's bucket and the open interval before
+its next neighbor, bounded by the end of that page. During a forward decode,
+the walker can reject an exact match in that interval and insert at the known
+position. Every insertion replaces the hint. Other lookups binary-search one
+page. Range queries visit only intersecting pages and slice the boundary pages
+at their search positions. Growing the walk allocates
 bounded chunks without copying a whole-image buffer. Every record retains its
 flow targets, assembly and lazy p-code fields. Exact, range and interior queries
 still borrow the original record in address order. The index key remains
@@ -12179,9 +12184,15 @@ one), and the run holds as many branches to the head as the walk filed. Every
 path into the head then leaves the run's first branch with the values the slice
 wants, so the slice goes on from it. That is MSVC's `if (a && b && c) { ...;
 continue; }` above a switch, each failed test a jump to the dispatch block and
-the guarded arm ending in `jmp`. Branches from two runs, a run another branch
-enters, or a run that loads another base between its branches stop the slice as
-before. The branches are the ones decoded when the walk reaches the jump, and
+the guarded arm ending in `jmp`. The last branch of the run may be a table
+jump that has the head among its cases. MSVC sends the in-range selector values
+that have no case of their own to the `default` body. The range check's `ja` and
+the table jump right below it then both enter that body, and an `&&` chain in it
+ahead of a second switch is crossed back through it to the base above the loop.
+A table jump does not fall through, so it can only end the run, and the walk
+filed it as entering the head when it read the table. Branches from two runs, a
+run another branch enters, a case body that jumps into the head, or a run that
+loads another base between its branches stop the slice as before. The branches are the ones decoded when the walk reaches the jump, and
 the breadth-first walk may not have decoded the end of the run yet, so the
 straight code the last decoded branch falls into is decoded here up to where it
 stops falling through: once it writes such a register, calls where the calling

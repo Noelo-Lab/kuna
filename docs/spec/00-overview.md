@@ -2469,6 +2469,30 @@ landing on top of the export's own. The previous export's `.c`, `.h` and `.asm`
 are removed where `--stream` would truncate them, so the folder never
 pairs a new feed with an old body.
 
+(kuna, issue #1971) **One file per function.** `decompile-project --layout
+per-function` replaces `<name>.c` with one file per function, so a consumer of a
+large export reads one function without slicing a whole-program file. The file of
+the function at `addr` is `funcs/0x<window>/0x<addr>.c`, `window` being `addr`
+rounded down to 64 KiB
+(`decompiler/crates/kuna-console/src/project.rs (function_file_path)`). It holds
+the block `render_c` writes for that function in the single `.c`, after an include of
+the header two folders up (`project.rs (render_function_file)`), so the files in index
+order concatenate to the single export's `.c`. A second result at one address takes a
+`_2` suffix. `index.jsonl` then carries `path` in place of `c_offset`/`c_len`
+(`decompiler/crates/kuna-cli/src/project_stream.rs (IndexSpan)`). The non-stream
+export writes it address-ordered, the streamed writer appends a line after each file,
+and `--progress` writes `path: null` feed lines before the final index. The `.h`, the
+`.asm` and the function set are the single layout's, and the single layout itself is
+unchanged byte for byte. A per-function export removes the function files a
+previous one left under `funcs/`, matched by name (`0x<window>/0x<addr>[_<n>].c` as
+`function_file_path` spells it, `addr` inside `window`), then the folders that leaves
+empty, and `<name>.c`, before it writes, so another run's bodies never sit beside
+its index and a file it did not write is kept
+(`decompiler/crates/kuna-cli/src/decompile_project.rs (clear_function_files)`). It
+never follows a link: a symlinked `funcs/`, window folder or function file is
+unlinked, and the writer (`FunctionFiles::write`) makes each folder below the export
+a real one before it writes into it.
+
 (kuna) **Declared function boundaries.** Every function boundary the engine knows
 is derived: discovery supplies the entries, and the extent is the
 address-contiguous clip `[entry, next_entry)` over an unbounded flow follow
@@ -2579,6 +2603,40 @@ is why an address lookup is a binary search of the cached, address-ordered inven
 rather than a scan of a fresh copy of it. The copy cost every address the size of the
 whole inventory, about 40 ms per address on a 98,598-function library, so a list of
 that library's own entries took over an hour to resolve.
+
+(kuna, issue #1971) **Exact boundaries.** A declaration is layered on discovery:
+the entries discovery found stay, including one inside the declared extent, which
+is right for a correction and wrong for a caller that holds an authoritative map.
+`--boundaries <range | @file | @->` (`functions`, `decompile-all`,
+`decompile-project`, `decompile-graph`;
+`decompiler/crates/kuna-cli/src/boundaries.rs`) states that each range is one
+whole function. A line is a declaration that states its end, parsed by
+`decompiler/crates/kuna-console/src/assertsyntax.rs (parse_boundary_lines)`, and the
+map is refused before the load when two ranges share a byte or a
+`--define-function` start lies strictly inside a range. The engine half is
+`decompiler/crates/kuna-console/src/engine/kuna_boundaries.rs`. The ranges are
+installed before the analysis commit (`ConsoleProgram::set_exact_boundaries`), each
+keeping its size when its start carries an ARM Thumb state bit (a symbol table's
+`0x20009+14` is `[0x20008, 0x20016)`, the extent its declaration gets; the overlap
+check runs before the load, on the addresses as written, so a Thumb range whose odd
+end abuts an even ARM start is refused), and the
+commit drops every discovered entry strictly inside one, beside the `fdeinterior` /
+`pdatainterior` rejection, so such a start never gets a symbol. After the commit
+each range is declared as `--define-function` declares it, and a sweep
+(`ConsoleProgram::apply_exact_boundaries`) removes from the inventory every other
+entry inside a range, such as a symbol-table name, while its symbol stays to name
+the calls to it. Discovery outside the ranges is unchanged.
+`--strict-boundaries` extends both halves to the outside: the commit keeps no
+discovered entry that is not a listed start, and the sweep removes every entry outside
+the ranges that names code in the image and that no caller declared. Import slots
+and undefined externals stay. The sweep's `BoundaryReport` (ranges, starts dropped
+inside, entries outside) becomes the `boundaries` object of the `functions`,
+`functions --summary` and `decompile-all` documents, and under strict mode one
+`warnings` entry per dropped outside entry. A `--jobs` worker reads the same map, and
+the `--define-function` declarations, from the pool's scratch directory
+(`decompiler/crates/kuna-cli/src/jobs.rs (DECLARATIONS_FILE)`), because 300,000
+declarations do not fit in an argument vector, so its load drops what the parent's
+dropped. A list with a `#` in a name, which a file line would cut, stays in argv.
 
 (kuna, issue #1438) **A declaration the image does not map** is still honored:
 the entry enumerates, resolves by name and names its call sites, which is what a
@@ -3987,6 +4045,14 @@ Insertion takes a single location-tree descent
 (`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (VarnodeBank::xref)`).
 The equivalent-node lookup and insertion share one search, and the subsequent
 `insert` flag is outside the key's input/written mask.
+
+The definition index keeps its input range current. A query that reaches
+the written range builds that part of the index from the installed location
+keys, then later inserts and removals update both orders. An input lookup
+that finishes before reaching writes does no work on the written range.
+The shared lower bound of the written range also splits reverse iteration
+and queries that span both ranges
+(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (VarnodeBank::written_defs)`).
 
 The first two reader ids fit inside the node. Additional reads spill into an
 ordered list, including repeated reads by the same operation. Together the

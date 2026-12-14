@@ -34,6 +34,9 @@ mod lazy_inventory;
 mod kuna_thunknames;
 mod kuna_signature_names;
 mod kuna_interiorflow;
+mod kuna_boundaries;
+
+pub use kuna_boundaries::BoundaryReport;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -191,6 +194,29 @@ impl SymbolStream {
             self.by_name.remove(name);
         }
         self.live -= removed;
+        self.compact();
+    }
+
+    /// (kuna, issue #1971) Tombstone every live record `keep` rejects, visiting
+    /// them in iteration order.
+    fn retain(&mut self, mut keep: impl FnMut(&ProgramSymbol) -> bool) {
+        let mut removed = 0;
+        for slot in &mut self.records {
+            if slot.as_ref().is_some_and(|record| !keep(record)) {
+                *slot = None;
+                removed += 1;
+            }
+        }
+        if removed == 0 {
+            return;
+        }
+        self.live -= removed;
+        let records = &self.records;
+        self.by_name.retain(|_, slots| {
+            slots.retain(|&slot| records[slot].is_some());
+            !slots.is_empty()
+        });
+        self.revision = next_revision();
         self.compact();
     }
 
@@ -715,6 +741,9 @@ pub struct ConsoleProgram {
     /// that this address IS a function, so it outranks the section-flag test
     /// that list otherwise filters by.
     declared_entries: BTreeSet<u64>,
+    /// (kuna, issue #1971) The `--boundaries` ranges and what they dropped
+    /// (`kuna_boundaries`). Empty unless the caller listed ranges.
+    exact_boundaries: kuna_boundaries::ExactBoundaries,
     /// Sorted entries of the loader's own function symbols, before discovery
     /// registers any: the image's declaration of where its functions start.
     /// ISA bits are cleared.
@@ -3794,6 +3823,9 @@ impl ConsoleProgram {
         // (kuna, `pdbinterior`) The same rejection inside PDB procedures, on its own
         // terms: see `suppress_pdb_interior_entries`.
         suppress_pdb_interior_entries(self.arch(), &code_space, &mut merged);
+        // (kuna, issue #1971) `--boundaries`: no discovered entry inside a caller's
+        // exact range, and under `--strict-boundaries` none outside them either.
+        self.drop_discovered_by_boundaries(&mut merged.entries);
         merged.context_paints.extend(input_context_paints);
         merged.context_paints.extend(raw_mode_paints);
         self.fid_databases = std::mem::take(&mut merged.fid_databases);
@@ -4939,6 +4971,7 @@ fn empty_program(
         data_name_aliases: HashMap::new(),
         declared_extents: BTreeMap::new(),
         declared_entries: BTreeSet::new(),
+        exact_boundaries: Default::default(),
         loader_function_entries: Vec::new(),
         loader_split_parts: Vec::new(),
         loader_max_size: 0,
