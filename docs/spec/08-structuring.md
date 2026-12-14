@@ -86,6 +86,12 @@ run to a fixpoint *before* everything else by `blockaction.rs
 (CollapseStructure::collapse_conditions)`, so cascading guards fold into one
 compound condition before the if-rules can consume them separately.
 
+The cascade checks successor degrees before trying the rules. A binary
+branch without a goto or self-loop needs a single-entry arm with one exit
+for the immediate rules or no exits for the deferred rule. Switches always
+stay eligible. Only the last unchanged scan supplies the deferred candidates
+in component order. Each fold discards the list and checks degrees again.
+
 **`guardarm` — which arm becomes the `if` clause.** `rule_block_if_no_exit`
 folds the condition block and *one* terminal out-arm into a `BlockIf`; the
 other arm survives as that node's fall-through, so the choice decides which
@@ -901,6 +907,12 @@ index lasts only until the first successful refinement or the end of
 that round. A single head or a body as large as the live graph still
 uses a direct scan.
 
+During that round, `region_structurer.rs (LoopMembers::fill)` reuses
+membership marks for the current head and clears just the previous body.
+The boundary walk visits the marked components in block-id order. It
+chooses a normal exit only when multiple exits remain after handling
+extra entries and latches.
+
 **The schema loop.** `region_structurer.rs (RegionStructurer::structure)`
 first folds short-circuit conditions to a fixpoint
 (`match_acyclic_short_circuit_conditions`, the mirror of `ruleBlockOr` —
@@ -938,7 +950,9 @@ then iterates until one component remains, each round trying in order:
    `try_fold_switch_loop` handles the `while (getopt(...)) switch (c) {…}`
    shape (case→head continues kept structural so the switch folds with the
    head as its exit), and `refine_loop_edges` handles everything else (see
-   below).
+   below). A switch case must flow directly to the head. An incoming switch
+   back-edge already puts its source in the natural body. An ordinary switch
+   predecessor still needs the full body check.
 6. `rule_block_goto` — wrap edges already marked unstructured, exactly as
    §8.1's rule 1.
 7. The switch schema once more, splitting: a switch held back only because a
