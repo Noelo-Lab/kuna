@@ -4894,9 +4894,22 @@ impl PrintC {
             return;
         }
         self.emit.tag_line_indent(0);
-        self.emit.print(&self.block_label_name(fd, bl), SyntaxHighlight::NoColor);
+        self.emit_label(fd, bl);
         self.emit.print(self.lang().kw_colon, SyntaxHighlight::NoColor);
         self.emit.note_label();
+    }
+
+    /// C++ `PrintC::emitLabel` (printc.cc:3328): the label name as a label
+    /// token carrying the block's entry address, so a markup consumer can tell
+    /// it from syntax and follow it. A block with no entry address prints the
+    /// name alone.
+    fn emit_label(&mut self, fd: &Funcdata, bl: BlockId) {
+        let name = self.block_label_name(fd, bl);
+        let addr = fd.sblock_entry_addr(bl);
+        match addr.get_space().filter(|_| !addr.is_invalid()) {
+            Some(spc) => self.emit.tag_label(&name, SyntaxHighlight::NoColor, spc, addr.get_offset()),
+            None => self.emit.print(&name, SyntaxHighlight::NoColor),
+        }
     }
 
     /// C++ `PrintC::emitAnyLabelStatement` (printc.cc:3354): find the entry basic
@@ -6703,7 +6716,7 @@ impl PrintC {
                 crate::kuna_lang::GotoForm::CGoto => {
                     self.emit.print(self.lang().kw_goto, SyntaxHighlight::KeywordColor);
                     self.emit.spaces(1, 0);
-                    self.emit.print(&self.block_label_name(fd, target), SyntaxHighlight::NoColor);
+                    self.emit_label(fd, target);
                 }
                 crate::kuna_lang::GotoForm::Unrepresentable => {
                     self.emit_unrepresentable_goto(fd, target);

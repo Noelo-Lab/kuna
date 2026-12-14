@@ -13,6 +13,7 @@ mod custom_reg_callers;
 mod functions_serialize;
 mod omit;
 mod result_store;
+mod tokens;
 
 pub(crate) use callee_first::decompile_callee_first;
 use callee_first::decompile_entries_callee_first;
@@ -141,6 +142,8 @@ pub(crate) struct Args {
     /// block is built from.
     pub(crate) jobs_proto: bool,
     pub(crate) jobs_provenance: bool,
+    /// Internal: the token map `--tokens` asks of a `--jobs` worker.
+    pub(crate) jobs_tokens: bool,
     pub(crate) jobs_types: bool,
     /// Report each function's callee hints — the `--stream` scheduler's
     /// frontier, asked for by `--jobs-callees`.
@@ -194,6 +197,7 @@ impl Args {
             jobs_worker: None,
             jobs_proto: false,
             jobs_provenance: false,
+            jobs_tokens: false,
             jobs_types: false,
             jobs_callees: false,
             jobs_pointerargs: false,
@@ -800,7 +804,7 @@ fn run_jobs_worker(args: &Args) -> Result<(), String> {
                 header_carries_types: args.jobs_types,
                 park_recovered_proto: false,
                 single_target: false,
-                want_tokens: false,
+                want_tokens: args.jobs_tokens,
                 want_pointer_arguments: args.jobs_pointerargs,
             };
             let mut pending = entries.into_iter();
@@ -983,6 +987,7 @@ pub(crate) fn decompile_targets_pooled(
     cfg.watch = watch;
     cfg.elem_objects = targets.len() <= 1;
     cfg.want_pointer_arguments = true;
+    cfg.want_tokens = args.omit.tokens;
     let mut pooled = jobs::run_pool(&cfg, &specs, &inventory)?;
     if want_types && !jobs::Faults::from_env().calls_only() {
         kuna_console::project::reconcile_export(&mut pooled.results);
@@ -1063,6 +1068,7 @@ pub(crate) fn pool_config<'a>(
         no_vars: args.no_vars,
         want_proto,
         want_provenance,
+        want_tokens: false,
         want_types,
         want_callee_hints,
         want_pointer_arguments: false,
@@ -1508,6 +1514,7 @@ pub(crate) fn decompile_entries(
     let opts = DecompileOptions {
         no_vars: args.no_vars,
         want_provenance: args.wants_provenance(),
+        want_tokens: args.omit.tokens,
         single_target: targets.len() == 1,
         want_pointer_arguments: pointer_arguments,
         ..DecompileOptions::default()
@@ -2703,6 +2710,9 @@ fn function_json(
             f.stack_objects.iter().map(stack_object_json).collect(),
         )));
     }
+    if omit.tokens {
+        record.extend(tokens::fields(f, !omit.variables));
+    }
     crate::android_calls::extend(&mut record, f.android_calls.as_deref());
     record.extend(declared.marker(f.byte_address));
     if let Some(inside) = interior.get(&f.byte_address) {
@@ -3154,6 +3164,7 @@ pub(crate) fn parse_args_with_filters(
     let mut jobs_worker: Option<String> = None;
     let mut jobs_proto = false;
     let mut jobs_provenance = false;
+    let mut jobs_tokens = false;
     let mut jobs_types = false;
     let mut jobs_callees = false;
     let mut jobs_pointerargs = false;
@@ -3181,6 +3192,7 @@ pub(crate) fn parse_args_with_filters(
             }
             "--no-vars" => no_vars = true,
             "--omit" if matches!(cmd, "decompile-all" | "decompile") => omit.add(&take(argv, &mut i, "--omit")?)?,
+            "--tokens" if matches!(cmd, "decompile-all" | "decompile") => omit.tokens = true,
             "--coverage" if cmd == "decompile-all" => coverage = true,
             "--functions" => {
                 let v = take(argv, &mut i, "--functions")?;
@@ -3253,6 +3265,7 @@ pub(crate) fn parse_args_with_filters(
             }
             "--jobs-proto" if cmd == "decompile-all" => jobs_proto = true,
             "--jobs-provenance" if cmd == "decompile-all" => jobs_provenance = true,
+            "--jobs-tokens" if cmd == "decompile-all" => jobs_tokens = true,
             "--jobs-types" if cmd == "decompile-all" => jobs_types = true,
             "--jobs-callees" if cmd == "decompile-all" => jobs_callees = true,
             "--jobs-pointerargs" if cmd == "decompile-all" => jobs_pointerargs = true,
@@ -3377,6 +3390,9 @@ pub(crate) fn parse_args_with_filters(
             return Err("--omit selects --json record keys; add --json".into());
         }
         no_vars |= omit.variables;
+    }
+    if omit.tokens && !json {
+        return Err("--tokens adds keys to every --json record; add --json".into());
     }
     if coverage {
         if !json {
@@ -3571,6 +3587,7 @@ pub(crate) fn parse_args_with_filters(
             jobs_worker,
             jobs_proto,
             jobs_provenance,
+            jobs_tokens,
             jobs_types,
             jobs_callees,
             jobs_pointerargs,
@@ -3635,7 +3652,8 @@ fn usage_decompile_all() {
     eprintln!(
         "usage: kuna decompile-all <binary> [--json] [--functions a,b,..|@FILE].. [--addr 0xVMA|@FILE].. \\\n\
          \x20                   [--rva OFFSET|@FILE].. \\\n\
-         \x20                   [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] [--coverage] \\\n\
+         \x20                   [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] [--tokens] \\\n\
+         \x20                   [--coverage] \\\n\
          \x20                   [--max-fn-seconds N] [--max-fn-memory MiB] \\\n\
          \x20                   [--mode auto|reliable|aggressive|fast] \\\n\
          \x20                   [--jobs N|auto] [--jobs-chunk N] [--jobs-full-load] \\\n\
@@ -3657,6 +3675,10 @@ fn usage_decompile_all() {
          every record -- aliases, ranges, line_mappings, variables (with stack_objects),\n\
          types -- and lists them in a top-level `omitted` array, so an omitted\n\
          collection is never mistaken for an empty one.\n\
+         --tokens (with --json) adds `tokens` to every record: `code` as a stream of\n\
+         {{text,kind,..}} tokens whose texts concatenate to it exactly, each naming\n\
+         the instruction, function, variable, global or type it refers to, and\n\
+         `tokens_error`, why a record with code has none.\n\
          --coverage (with --json, whole binary only) adds a top-level `coverage`:\n\
          the executable bytes, the parts decoded and decompiled, and their shares.\n\
          --no-vars skips the variable extraction and leaves `variables` empty.\n\

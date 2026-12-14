@@ -197,11 +197,8 @@ pub fn reconcile_pointer_arguments(results: &mut [FuncResult]) {
             continue;
         }
         let applied = kuna_pointerargs::apply(original, &edits);
-        if applied.code != original {
-            if let Some(detail) = result.detail.as_mut().filter(|d| d.tokens_error.is_none()) {
-                detail.tokens.clear();
-                detail.tokens_error = Some("pointer-argument casts are not in the token map".into());
-            }
+        if let Some(detail) = result.detail.as_mut() {
+            detail.follow_casts(original, &applied.inserted, &applied.code);
         }
         result.code = Some(applied.code);
     }
@@ -3669,18 +3666,53 @@ mod tests {
         record.calls.push(later);
         caller.code = Some("sink(&v1);\nsink(&v1);\nsink(&v1);".into());
         caller.line_mappings = vec![kuna_decomp::decompile_drive::LineMapping { line_number: 1, addresses: vec![0x2040] }];
-        caller.detail = Some(Box::default());
-        let mut results = vec![caller, callee];
+        // (`--tokens`) The token map follows each cast it is given.
+        let token = |line: usize, col: usize, kind: TokenKind, text: &str| kuna_decomp::kuna_srcmap::CodeToken {
+            line,
+            col,
+            len: text.len(),
+            kind,
+            color: SyntaxHighlight::NoColor,
+            text: text.into(),
+            address: Some(0x2040),
+            callee: None,
+            var: None,
+            decl: None,
+            type_text: None,
+        };
+        use kuna_decomp::prettyprint::{SyntaxHighlight, TokenKind};
+        let line = |n: usize| {
+            [(0, TokenKind::FuncName, "sink"), (4, TokenKind::Syntax, "("), (5, TokenKind::Op, "&"),
+             (6, TokenKind::Variable, "v1"), (8, TokenKind::Syntax, ")"), (9, TokenKind::Syntax, ";")]
+                .map(|(col, kind, text)| token(n, col, kind, text))
+        };
+        let tokens: Vec<_> = (1..=3).flat_map(line).collect();
+        let token_globals = (0..tokens.len()).map(|i| (i % 6 == 3).then_some(0)).collect();
+        caller.detail = Some(Box::new(crate::inspect::FuncDetail { tokens, token_globals, ..Default::default() }));
+        let mut stale = caller.clone();
+        stale.detail = Some(Box::default());
+        let mut results = vec![caller, callee.clone()];
         super::reconcile_pointer_arguments(&mut results);
-        assert_eq!(
-            results[0].code.as_deref(),
-            Some("sink((char *)&v1);\nsink(&v1);\nsink((char *)&v1);")
-        );
+        let code = "sink((char *)&v1);\nsink(&v1);\nsink((char *)&v1);";
+        assert_eq!(results[0].code.as_deref(), Some(code));
         assert!(results[0].error.is_none());
         assert_eq!(results[0].line_mappings.len(), 1);
         let detail = results[0].detail.as_ref().unwrap();
-        assert!(detail.tokens.is_empty() && detail.tokens_error.is_some(), "a stale token map is withdrawn");
+        assert_eq!(detail.tokens_error, None);
+        kuna_decomp::kuna_srcmap::verify(&detail.tokens, code).unwrap();
+        let first: Vec<_> = detail.tokens.iter().filter(|t| t.line == 1).map(|t| (t.col, t.text.as_str())).collect();
+        assert_eq!(first, [(0, "sink"), (4, "("), (5, "("), (6, "char *"), (12, ")"), (13, "&"), (14, "v1"), (16, ")"), (17, ";")]);
+        let cast = &detail.tokens[3];
+        assert_eq!((cast.kind, cast.color, cast.type_text.as_deref()), (TokenKind::Type, SyntaxHighlight::TypeColor, Some("char *")));
+        let named: Vec<_> = detail.tokens.iter().zip(&detail.token_globals).filter(|(_, g)| g.is_some()).map(|(t, _)| t.text.as_str()).collect();
+        assert_eq!(named, ["v1"; 3], "each token keeps the global it names");
         assert!(results.iter().all(|r| r.pointerargs.as_ref().is_some_and(|p| p.calls.is_empty())));
+
+        // A map that does not rebuild the edited text is withdrawn, never shipped.
+        let mut results = vec![stale, callee];
+        super::reconcile_pointer_arguments(&mut results);
+        let detail = results[0].detail.as_ref().unwrap();
+        assert!(detail.tokens.is_empty() && detail.tokens_error.is_some(), "a stale token map is withdrawn");
     }
 
     /// (kuna `structsynth`) The header prune must decide "referenced" without a
