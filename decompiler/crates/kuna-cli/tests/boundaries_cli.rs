@@ -219,6 +219,13 @@ fn a_map_that_cannot_be_honored_is_refused() {
         "{stderr}"
     );
 
+    // A bare file name or `-` is a range that does not parse; the error says
+    // how to read the file instead.
+    let stderr = refused(&["functions", &pe, "--boundaries", &path], None);
+    assert!(stderr.contains(&format!("write --boundaries @{path}")), "{stderr}");
+    let stderr = refused(&["functions", &pe, "--boundaries", "-"], None);
+    assert!(stderr.contains("write --boundaries @-"), "{stderr}");
+
     let stderr = refused(&["functions", &pe, "--strict-boundaries"], None);
     assert!(stderr.contains("error: --strict-boundaries needs --boundaries"), "{stderr}");
 

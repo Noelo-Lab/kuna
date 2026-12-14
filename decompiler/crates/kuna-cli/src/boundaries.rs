@@ -35,7 +35,14 @@ const LISTED: usize = 10;
 /// Parse one `--boundaries` value: a range, `@FILE` or `@-`.
 pub(crate) fn parse_flag(lists: &mut ListReader, value: &str) -> Result<Vec<FuncDecl>, String> {
     let specs = match lists.read("--boundaries", value)? {
-        Listed::Inline(range) => vec![kuna_console::assertsyntax::parse_boundary_spec(range)?],
+        Listed::Inline(range) => vec![kuna_console::assertsyntax::parse_boundary_spec(range).map_err(|e| {
+            // A file is `@FILE` and standard input `@-`, as for `--addr`.
+            if range == "-" || std::path::Path::new(range).is_file() {
+                format!("{e}\nto read the ranges from {range:?}, write --boundaries @{range}")
+            } else {
+                e
+            }
+        })?],
         Listed::File { source, entries } => kuna_console::assertsyntax::parse_boundary_lines(
             &source,
             entries.iter().map(|(line, entry)| (*line, entry.as_str())),
