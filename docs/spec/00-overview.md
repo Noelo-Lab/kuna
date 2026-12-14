@@ -2484,10 +2484,14 @@ export writes it address-ordered, the streamed writer appends a line after each 
 and `--progress` writes `path: null` feed lines before the final index. The `.h`, the
 `.asm` and the function set are the single layout's, and the single layout itself is
 unchanged byte for byte. A per-function export removes the function files a
-previous one left under `funcs/`, matched by name (`0x<window>/0x<addr>[_<n>].c`),
-then the folders that leaves empty, and `<name>.c`, before it writes, so another
-run's bodies never sit beside its index and a file it did not write is kept
-(`decompiler/crates/kuna-cli/src/decompile_project.rs (clear_function_files)`).
+previous one left under `funcs/`, matched by name (`0x<window>/0x<addr>[_<n>].c` as
+`function_file_path` spells it, `addr` inside `window`), then the folders that leaves
+empty, and `<name>.c`, before it writes, so another run's bodies never sit beside
+its index and a file it did not write is kept
+(`decompiler/crates/kuna-cli/src/decompile_project.rs (clear_function_files)`). It
+never follows a link: a symlinked `funcs/`, window folder or function file is
+unlinked, and the writer (`FunctionFiles::write`) makes each folder below the export
+a real one before it writes into it.
 
 (kuna) **Declared function boundaries.** Every function boundary the engine knows
 is derived: discovery supplies the entries, and the extent is the
@@ -2613,7 +2617,9 @@ map is refused before the load when two ranges share a byte or a
 `decompiler/crates/kuna-console/src/engine/kuna_boundaries.rs`. The ranges are
 installed before the analysis commit (`ConsoleProgram::set_exact_boundaries`), each
 keeping its size when its start carries an ARM Thumb state bit (a symbol table's
-`0x20009+14` is `[0x20008, 0x20016)`, the extent its declaration gets), and the
+`0x20009+14` is `[0x20008, 0x20016)`, the extent its declaration gets; the overlap
+check runs before the load, on the addresses as written, so a Thumb range whose odd
+end abuts an even ARM start is refused), and the
 commit drops every discovered entry strictly inside one, beside the `fdeinterior` /
 `pdatainterior` rejection, so such a start never gets a symbol. After the commit
 each range is declared as `--define-function` declares it, and a sweep

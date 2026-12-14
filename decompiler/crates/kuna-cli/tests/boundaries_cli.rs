@@ -285,6 +285,20 @@ fn concatenated(dir: &Path, file_name: &str) -> String {
     c
 }
 
+/// Files a per-function export did not write, beside the ones it did: names
+/// outside its scheme (a leading zero, `_1`, `_02`, an address outside its
+/// window, a window that is not 64 KiB-aligned) are left alone.
+const OWN_FILES: [&str; 8] = [
+    "funcs/notes.c",
+    "funcs/mine/0x10.c",
+    "funcs/0x140000000/notes.txt",
+    "funcs/0x140000000/0x0140001000.c",
+    "funcs/0x140000000/0x140001000_1.c",
+    "funcs/0x140000000/0x140001000_02.c",
+    "funcs/0x140000000/0x10.c",
+    "funcs/0x10/0x10.c",
+];
+
 /// `--layout per-function` holds the single export's `.c`, one function per
 /// file, under every writer; the `.h` and `.asm` are the single export's
 /// (`--stream` writes all three in decompile order).
@@ -306,7 +320,8 @@ fn a_per_function_export_holds_the_single_c_one_function_per_file() {
         std::fs::write(dir.join(format!("{PE}.c")), "stale").unwrap();
         std::fs::create_dir_all(dir.join("funcs/0x140000000")).unwrap();
         std::fs::create_dir_all(dir.join("funcs/mine")).unwrap();
-        for own in ["funcs/notes.c", "funcs/mine/0x10.c", "funcs/0x140000000/notes.txt"] {
+        std::fs::create_dir_all(dir.join("funcs/0x10")).unwrap();
+        for own in OWN_FILES {
             std::fs::write(dir.join(own), "mine").unwrap();
         }
         let mut args = vec!["decompile-project", pe.as_str(), "-o", dir.to_str().unwrap(), "--layout", "per-function"];
@@ -315,7 +330,7 @@ fn a_per_function_export_holds_the_single_c_one_function_per_file() {
         assert!(stdout.contains("funcs/ (6 files, "), "{stdout}");
         assert!(!dir.join(format!("{PE}.c")).exists(), "{mode:?}");
         assert!(!dir.join("funcs/0x0").exists(), "{mode:?}");
-        for own in ["funcs/notes.c", "funcs/mine/0x10.c", "funcs/0x140000000/notes.txt"] {
+        for own in OWN_FILES {
             assert_eq!(read(&dir, own), "mine", "{mode:?}");
         }
         let joined = concatenated(&dir, PE);
@@ -358,4 +373,42 @@ fn a_per_function_export_holds_the_single_c_one_function_per_file() {
     let (_, stderr, code) = kuna(&["decompile-project", &pe, "--layout", "files"], None);
     assert_eq!(code, 2, "{stderr}");
     assert!(stderr.contains("invalid --layout value \"files\" (single or per-function)"), "{stderr}");
+}
+
+/// A per-function export never follows a link: a `funcs/` or a window folder
+/// that is a symlink is unlinked and replaced by a real folder, and what it
+/// pointed at is left as it was, under every writer.
+#[cfg(unix)]
+#[test]
+fn a_per_function_export_never_follows_a_symlink() {
+    let pe = common::fixture(PE);
+    let root = common::scratch_file("layout-links", "d");
+    let victims = ["0x140001000.c", "0x140001010.c", "0x999.c"];
+    for mode in [&[][..], &["--progress"], &["--stream"], &["--jobs", "2"]] {
+        for linked in ["funcs", "funcs/0x140000000"] {
+            let tag = format!("{}{}", mode.join(""), linked.replace('/', "-"));
+            let dir = root.join(format!("out{tag}"));
+            let elsewhere = root.join(format!("elsewhere{tag}"));
+            let targets = if linked == "funcs" { elsewhere.join("0x140000000") } else { elsewhere.clone() };
+            std::fs::create_dir_all(&targets).unwrap();
+            for name in victims {
+                std::fs::write(targets.join(name), "mine").unwrap();
+            }
+            std::fs::create_dir_all(dir.join(linked).parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, dir.join(linked)).unwrap();
+
+            let mut args = vec!["decompile-project", pe.as_str(), "-o", dir.to_str().unwrap(), "--layout", "per-function"];
+            args.extend_from_slice(mode);
+            ok(&args);
+            for name in victims {
+                assert_eq!(read(&targets, name), "mine", "{tag}: {name}");
+            }
+            assert_eq!(std::fs::read_dir(&targets).unwrap().count(), victims.len(), "{tag}");
+            for folder in ["funcs", "funcs/0x140000000"] {
+                let meta = std::fs::symlink_metadata(dir.join(folder)).unwrap();
+                assert!(meta.is_dir() && !meta.file_type().is_symlink(), "{tag}: {folder}");
+            }
+            concatenated(&dir, PE);
+        }
+    }
 }

@@ -211,29 +211,40 @@ pub(crate) fn unique_function_path(address: u64, taken: &mut std::collections::B
 
 /// Remove what a previous export left that this per-function export replaces:
 /// the function files under `funcs/` and a single-layout `<name>.c`, so the
-/// folder never pairs this run's index with another run's bodies. Only names a
-/// per-function export writes (`0x<window>/0x<addr>[_<n>].c`) are removed, and
-/// then any folder that is left empty: `-o` may name a folder that holds other
-/// files.
+/// folder never pairs this run's index with another run's bodies. Only the
+/// names this layout writes (`0x<window>/0x<addr>[_<n>].c`, `addr` in `window`)
+/// are removed, and then any folder that is left empty: `-o` may name a folder
+/// that holds other files. A link is never followed: a `funcs/`, window folder
+/// or function file that is a symlink is unlinked, and what it names stays.
 pub(crate) fn clear_function_files(out_dir: &Path, file_name: &str) -> Result<(), String> {
     let funcs = out_dir.join(FUNCTION_FILES_DIR);
-    if let Ok(windows) = std::fs::read_dir(&funcs) {
-        for window in windows.flatten() {
-            let is_dir = window.file_type().is_ok_and(|t| t.is_dir());
-            if !is_dir || !window.file_name().to_str().is_some_and(is_hex_name) {
-                continue;
-            }
-            let Ok(files) = std::fs::read_dir(window.path()) else { continue };
-            for file in files.flatten() {
-                let is_file = file.file_type().is_ok_and(|t| t.is_file() || t.is_symlink());
-                if is_file && file.file_name().to_str().is_some_and(is_function_file_name) {
-                    std::fs::remove_file(file.path())
-                        .map_err(|e| format!("cannot remove {}: {e}", file.path().display()))?;
+    match std::fs::symlink_metadata(&funcs) {
+        Ok(meta) if meta.file_type().is_symlink() => unlink(&funcs)?,
+        Ok(meta) if meta.is_dir() => {
+            let windows = std::fs::read_dir(&funcs).map_err(|e| format!("cannot read {}: {e}", funcs.display()))?;
+            for window in windows.flatten() {
+                let Some(base) = window.file_name().to_str().and_then(window_address) else { continue };
+                // `DirEntry::file_type` does not follow a link.
+                let Ok(kind) = window.file_type() else { continue };
+                if kind.is_symlink() {
+                    unlink(&window.path())?;
+                    continue;
                 }
+                if !kind.is_dir() {
+                    continue;
+                }
+                let Ok(files) = std::fs::read_dir(window.path()) else { continue };
+                for file in files.flatten() {
+                    let ours = file.file_name().to_str().is_some_and(|name| is_function_file_name(base, name));
+                    if ours && file.file_type().is_ok_and(|t| t.is_file() || t.is_symlink()) {
+                        unlink(&file.path())?;
+                    }
+                }
+                let _ = std::fs::remove_dir(window.path());
             }
-            let _ = std::fs::remove_dir(window.path());
+            let _ = std::fs::remove_dir(&funcs);
         }
-        let _ = std::fs::remove_dir(&funcs);
+        _ => {}
     }
     let single = out_dir.join(format!("{file_name}.c"));
     match std::fs::remove_file(&single) {
@@ -243,18 +254,53 @@ pub(crate) fn clear_function_files(out_dir: &Path, file_name: &str) -> Result<()
     }
 }
 
-/// `0x` and lowercase hex digits: a window folder's name.
-fn is_hex_name(name: &str) -> bool {
-    name.strip_prefix("0x")
-        .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+/// Remove `path` itself: a file, or a link to anything (Windows removes a link
+/// to a folder with `remove_dir`).
+fn unlink(path: &Path) -> Result<(), String> {
+    std::fs::remove_file(path)
+        .or_else(|_| std::fs::remove_dir(path))
+        .map_err(|e| format!("cannot remove {}: {e}", path.display()))
 }
 
-/// `0x<addr>.c` or `0x<addr>_<n>.c`: a function file's name.
-fn is_function_file_name(name: &str) -> bool {
+/// The value of a `0x<hex>` name as `format!("0x{:x}")` spells it: lowercase,
+/// no leading zero.
+fn canonical_hex(name: &str) -> Option<u64> {
+    let hex = name.strip_prefix("0x")?;
+    let value = u64::from_str_radix(hex, 16).ok()?;
+    (format!("{value:x}") == hex).then_some(value)
+}
+
+/// The address of a window folder's name: a 64 KiB-aligned `0x<hex>`.
+fn window_address(name: &str) -> Option<u64> {
+    canonical_hex(name).filter(|window| window & 0xffff == 0)
+}
+
+/// Whether `name` is a file [`function_file_path`] or [`unique_function_path`]
+/// puts in the window folder at `window`: `0x<addr>.c` or `0x<addr>_<n>.c`,
+/// `n` from 2, with `addr` in that window.
+fn is_function_file_name(window: u64, name: &str) -> bool {
     let Some(stem) = name.strip_suffix(".c") else { return false };
-    match stem.split_once('_') {
-        Some((addr, n)) => is_hex_name(addr) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()),
-        None => is_hex_name(stem),
+    let addr = match stem.split_once('_') {
+        Some((addr, n)) if n.parse::<u64>().is_ok_and(|v| v >= 2 && v.to_string() == n) => addr,
+        Some(_) => return false,
+        None => stem,
+    };
+    canonical_hex(addr).is_some_and(|addr| addr & !0xffff == window)
+}
+
+/// Make `dir` a real folder: a link there is unlinked first, so a write below it
+/// never lands outside the export.
+fn real_dir(dir: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => return Ok(()),
+        Ok(meta) if meta.file_type().is_symlink() => unlink(dir)?,
+        _ => {}
+    }
+    match std::fs::create_dir(dir) {
+        Err(e) if !std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir()) => {
+            Err(format!("cannot create {}: {e}", dir.display()))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -268,13 +314,23 @@ pub(crate) struct FunctionFiles {
 }
 
 impl FunctionFiles {
+    /// Write `text` to `path` under `out_dir`. Every folder below `out_dir` on
+    /// the way, and the file itself, is made a real one rather than followed if
+    /// it is a link.
     pub(crate) fn write(&mut self, out_dir: &Path, path: &str, text: &str) -> Result<(), String> {
         let full = out_dir.join(path);
         if let Some(dir) = full.parent() {
             if !self.dirs.contains(dir) {
-                std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+                let mut at = out_dir.to_path_buf();
+                for part in Path::new(path).parent().into_iter().flat_map(Path::components) {
+                    at.push(part);
+                    real_dir(&at)?;
+                }
                 self.dirs.insert(dir.to_path_buf());
             }
+        }
+        if std::fs::symlink_metadata(&full).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            unlink(&full)?;
         }
         std::fs::write(&full, text).map_err(|e| format!("cannot write {}: {e}", full.display()))?;
         self.files += 1;
@@ -634,5 +690,36 @@ fn percent(share: f64) -> String {
         "99.9%".to_string()
     } else {
         shown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The cleanup removes exactly the names the per-function layout writes.
+    #[test]
+    fn only_this_layouts_names_are_function_files() {
+        let window = window_address("0x400000").expect("a window");
+        for name in ["0x400500.c", "0x40ffff.c", "0x400500_2.c", "0x400500_10.c"] {
+            assert!(is_function_file_name(window, name), "{name}");
+        }
+        for name in [
+            "0x0400500.c", "0x400500_1.c", "0x400500_02.c", "0x400500_.c", "0x400500_a.c", "0X400500.c",
+            "0x40050A.c", "0x10.c", "0x410000.c", "0x400500.c.bak", ".0x400500.c", "0x400500",
+        ] {
+            assert!(!is_function_file_name(window, name), "{name}");
+        }
+        assert_eq!(window_address("0x0"), Some(0));
+        for name in ["0x10", "0x0400000", "0x", "0xg", "400000", "0X400000"] {
+            assert_eq!(window_address(name), None, "{name}");
+        }
+        let mut taken = std::collections::BTreeSet::new();
+        for _ in 0..3 {
+            let path = unique_function_path(0x400500, &mut taken);
+            let (dir, file) = path.rsplit_once('/').unwrap();
+            let base = window_address(dir.trim_start_matches("funcs/")).unwrap();
+            assert!(is_function_file_name(base, file), "{path}");
+        }
     }
 }
