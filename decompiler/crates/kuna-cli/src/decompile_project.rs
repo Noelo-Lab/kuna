@@ -1,7 +1,8 @@
 //! `kuna decompile-project` — whole-binary **project export**.
 //!
 //! ```text
-//!   kuna decompile-project <binary> [-o|--output DIR] [--functions a,b,..|@FILE]..
+//!   kuna decompile-project <binary> [-o|--output DIR] [--layout single|per-function]
+//!                          [--functions a,b,..|@FILE]..
 //!                          [--addr 0xVMA|@FILE].. [--max-fn-seconds N]
 //!                          [--stream | --progress]
 //!                          [--mode auto|reliable|aggressive|fast] [--option N V]..
@@ -32,6 +33,11 @@
 //! * `README.md`  — binary metadata (size, arch, entry point, sections,
 //!   function counts) and the artifact/labeling conventions.
 //!
+//! `--layout per-function` (issue #1971) replaces `<name>.c` with one file per
+//! function, `funcs/0x<window>/0x<addr>.c`, and an `index.jsonl` whose rows name
+//! each file in `path`, so a consumer of a large export reads one function
+//! without slicing a whole-program `.c`.
+//!
 //! `--stream` writes the same folder INCREMENTALLY — the artifacts appear
 //! before the run finishes, entry-point-first, with an `index.jsonl` per-function
 //! feed and a `.streaming` status file — at the cost of a decompile-ordered
@@ -57,8 +63,8 @@ use std::path::{Path, PathBuf};
 use kuna_console::engine::ConsoleProgram;
 use kuna_console::project::{
     build_asm, build_c, build_header, build_selection_asm, collect_dat_addrs,
-    decompile_export_targets_watched, render_readme, BatchOutcome, FuncResult, ReadmeCounts,
-    ReadmeFacts, ReadmeLayout,
+    decompile_export_targets_watched, function_file_path, render_function_file, render_readme,
+    BatchOutcome, FuncResult, ReadmeCounts, ReadmeFacts, ReadmeLayout, FUNCTION_FILES_DIR,
 };
 use kuna_decomp::decompile_drive::{print_c_recompile_prelude, print_c_types};
 
@@ -76,12 +82,26 @@ pub fn run(argv: &[String]) -> i32 {
     let mut output: Option<String> = None;
     let mut stream = false;
     let mut progress = false;
+    let mut layout = CLayout::Single;
     let mut rest: Vec<String> = Vec::new();
     let mut i = 0;
     while i < argv.len() {
         match argv[i].as_str() {
             "--stream" => stream = true,
             "--progress" => progress = true,
+            "--layout" => {
+                let parsed = argv.get(i + 1).ok_or_else(|| "--layout requires a value".to_string())
+                    .and_then(|value| CLayout::parse(value));
+                match parsed {
+                    Ok(parsed) => layout = parsed,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        usage();
+                        return 2;
+                    }
+                }
+                i += 1;
+            }
             "-o" | "--output" => {
                 if i + 1 >= argv.len() {
                     eprintln!("error: {} requires a value", argv[i]);
@@ -136,9 +156,9 @@ pub fn run(argv: &[String]) -> i32 {
             if mode == StreamMode::Stream {
                 crate::decompile_all::warn_protoorder_inert(&args.options, "decompile-project --stream");
             }
-            crate::project_stream::run(&args, output.as_deref(), mode)
+            crate::project_stream::run(&args, output.as_deref(), mode, layout)
         }
-        None => decompile_project(&args, output.as_deref(), None),
+        None => decompile_project(&args, output.as_deref(), layout, None),
     };
     match run {
         Ok(completion) => emit_completion(completion),
@@ -146,6 +166,92 @@ pub fn run(argv: &[String]) -> i32 {
             eprintln!("error: {e}");
             1
         }
+    }
+}
+
+/// `--layout`: how a project export lays out its C.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CLayout {
+    /// `single`, the default: every function in `<name>.c`.
+    #[default]
+    Single,
+    /// `per-function` (issue #1971): one file per function under `funcs/`,
+    /// named by its address, and an `index.jsonl` row pointing at each.
+    PerFunction,
+}
+
+impl CLayout {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "single" => Ok(Self::Single),
+            "per-function" => Ok(Self::PerFunction),
+            _ => Err(format!("invalid --layout value {value:?} (single or per-function)")),
+        }
+    }
+}
+
+/// Each result's file under `funcs/`, in order. A second result at one address
+/// (two names selected for one entry) gets `_2`, and so on.
+pub(crate) fn function_paths(results: &[FuncResult]) -> Vec<String> {
+    let mut taken = std::collections::HashSet::new();
+    results.iter().map(|r| unique_function_path(r.address, &mut taken)).collect()
+}
+
+pub(crate) fn unique_function_path(address: u64, taken: &mut std::collections::HashSet<String>) -> String {
+    let path = function_file_path(address);
+    if taken.insert(path.clone()) {
+        return path;
+    }
+    let stem = path.strip_suffix(".c").unwrap_or(&path).to_string();
+    (2u64..)
+        .map(|n| format!("{stem}_{n}.c"))
+        .find(|candidate| taken.insert(candidate.clone()))
+        .expect("an unused suffix")
+}
+
+/// Remove what a previous export left that this per-function export replaces:
+/// its `funcs/` folder and a single-layout `<name>.c`, so the folder never pairs
+/// this run's index with another run's bodies.
+pub(crate) fn clear_function_files(out_dir: &Path, file_name: &str) -> Result<(), String> {
+    let funcs = out_dir.join(FUNCTION_FILES_DIR);
+    if funcs.is_dir() {
+        std::fs::remove_dir_all(&funcs).map_err(|e| format!("cannot remove {}: {e}", funcs.display()))?;
+    }
+    let single = out_dir.join(format!("{file_name}.c"));
+    match std::fs::remove_file(&single) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("cannot remove {}: {e}", single.display())),
+    }
+}
+
+/// Writes per-function files, creating each 64 KiB window's folder once.
+#[derive(Default)]
+pub(crate) struct FunctionFiles {
+    dirs: std::collections::HashSet<PathBuf>,
+    /// Files and bytes written.
+    pub(crate) files: usize,
+    pub(crate) bytes: u64,
+}
+
+impl FunctionFiles {
+    pub(crate) fn write(&mut self, out_dir: &Path, path: &str, text: &str) -> Result<(), String> {
+        let full = out_dir.join(path);
+        if let Some(dir) = full.parent() {
+            if !self.dirs.contains(dir) {
+                std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+                self.dirs.insert(dir.to_path_buf());
+            }
+        }
+        std::fs::write(&full, text).map_err(|e| format!("cannot write {}: {e}", full.display()))?;
+        self.files += 1;
+        self.bytes += text.len() as u64;
+        Ok(())
+    }
+
+    /// The completion summary's entry for the folder.
+    pub(crate) fn summary(&self) -> (String, String) {
+        (format!("{FUNCTION_FILES_DIR}/"), format!("{} files, {} bytes", self.files, self.bytes))
     }
 }
 
@@ -167,13 +273,15 @@ pub(crate) fn emit_completion(completion: ProjectCompletion) -> i32 {
 
 fn usage() {
     eprintln!(
-        "usage: kuna decompile-project <binary> [-o|--output DIR] [--functions a,b,..|@FILE].. \\\n\
+        "usage: kuna decompile-project <binary> [-o|--output DIR] [--layout single|per-function] \\\n\
+         \x20                   [--functions a,b,..|@FILE].. \\\n\
          \x20                   [--addr 0xVMA|@FILE].. [--rva OFFSET|@FILE].. \\\n\
          \x20                   [--max-fn-seconds N] [--max-fn-memory MiB] \\\n\
          \x20                   [--mode auto|reliable|aggressive|fast] \\\n\
          \x20                   [--jobs N|auto] [--jobs-chunk N] [--jobs-full-load] \\\n\
          \x20                   [--stream | --progress] \\\n\
          \x20                   [--define-function S[-E][=N]|@FILE].. \\\n\
+         \x20                   [--boundaries S-E[=N]|@FILE].. [--strict-boundaries] \\\n\
          \x20                   [--svd FILE] \\\n\
          \x20                   [--option N V].. [--isa auto|arm|thumb] [--slice ARCH] [--target T] [--sleighpath D]\n\
          \x20                   [--raw-image --target T --base VMA (--entry|--addr VMA)..]\n\
@@ -187,6 +295,11 @@ fn usage() {
          \x20             dat_<hex> data labels with raw bytes); with --functions or\n\
          \x20             --addr, of the selected functions' code only\n\
          \x20 README.md   binary metadata (size, arch, entry, sections, counts)\n\
+         --layout per-function writes funcs/0x<window>/0x<addr>.c, one file per\n\
+         function (<window> is the address rounded down to 64 KiB), plus an\n\
+         index.jsonl row per function whose `path` names its file, in place of\n\
+         <name>.c; --layout single, the default, writes <name>.c.\n\
+{}\
          --functions and --addr are repeatable and add up; @FILE reads either list\n\
          from a file, one entry per line with # comments (see decompile-all -h).\n\
          --rva OFFSET|@FILE selects like --addr at the image base plus OFFSET.\n\
@@ -217,7 +330,8 @@ fn usage() {
          exits 0; a selected set that produced no body exits 1 only after all\n\
          artifacts are complete. A rejected --assert exits 1 the same way under\n\
          --assert-strict, and a directive the pipeline refused always does.\n\
-         Load errors / an empty target set / I/O errors also exit nonzero."
+         Load errors / an empty target set / I/O errors also exit nonzero.",
+        crate::decompile_all::BOUNDARIES_HELP
     );
 }
 
@@ -230,14 +344,16 @@ pub(crate) trait ExportWatch: PoolWatch {
     fn decompiling(&self, prog: &ConsoleProgram, total: usize) -> Result<(), String>;
     /// The artifacts are about to be built and written.
     fn finalizing(&self);
-    /// The four artifacts are written; `results` are in the `.c`'s order.  Returns
-    /// any further files it wrote, for the completion summary.
+    /// The four artifacts are written; `results` are in the `.c`'s order, and
+    /// `paths` are their files in a per-function export.  Returns any further
+    /// files it wrote, for the completion summary.
     fn written(
         &self,
         out_dir: &Path,
         file_name: &str,
         results: &[FuncResult],
-    ) -> Result<Vec<(String, usize)>, String>;
+        paths: Option<&[String]>,
+    ) -> Result<Vec<(String, String)>, String>;
 }
 
 /// The whole flow: load once → decompile every target (with prototypes) →
@@ -245,6 +361,7 @@ pub(crate) trait ExportWatch: PoolWatch {
 pub(crate) fn decompile_project(
     args: &Args,
     output: Option<&str>,
+    layout: CLayout,
     watch: Option<&dyn ExportWatch>,
 ) -> Result<ProjectCompletion, String> {
     let binary_path = std::fs::canonicalize(&args.binary)
@@ -374,7 +491,8 @@ pub(crate) fn decompile_project(
     let types = pooled_types.unwrap_or_else(|| print_c_types(prog.arch_mut()));
 
     let header = build_header(&file_name, &prelude, &types, &results)?;
-    let c_file = build_c(&file_name, &results);
+    let per_function = layout == CLayout::PerFunction;
+    let c_file = if per_function { String::new() } else { build_c(&file_name, &results) };
     let dat_addrs = collect_dat_addrs(&results);
     let asm = if whole {
         build_asm(&prog, &results, &dat_addrs, &file_name)
@@ -385,25 +503,47 @@ pub(crate) fn decompile_project(
     // front-end passes a virtual label instead), so output stays byte-identical.
     let facts = ReadmeFacts {
         selection: !whole,
+        per_function,
         ..ReadmeFacts::snapshot(&binary_path, &binary_path.display().to_string(), &file_name, &prog)
     };
     let readme = render_readme(&facts, Some(ReadmeCounts::of(&results)), ReadmeLayout::Standard);
 
     std::fs::create_dir_all(&out_dir)
         .map_err(|e| format!("cannot create {}: {e}", out_dir.display()))?;
-    let mut sizes: Vec<(String, usize)> = Vec::new();
+    let mut sizes: Vec<(String, String)> = Vec::new();
+    let paths = per_function.then(|| function_paths(&results));
+    if let Some(paths) = &paths {
+        clear_function_files(&out_dir, &file_name)?;
+        let mut files = FunctionFiles::default();
+        for (r, path) in results.iter().zip(paths) {
+            files.write(&out_dir, path, &render_function_file(&file_name, r))?;
+        }
+        sizes.push(files.summary());
+    }
+    let single = format!("{file_name}.c");
     for (base, text) in [
-        (format!("{file_name}.c"), &c_file),
+        (single.clone(), &c_file),
         (format!("{file_name}.h"), &header),
         (format!("{file_name}.asm"), &asm),
         ("README.md".to_string(), &readme),
     ] {
+        if per_function && base == single {
+            continue;
+        }
         let path = out_dir.join(&base);
         std::fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        sizes.push((base, text.len()));
+        sizes.push((base, format!("{} bytes", text.len())));
     }
-    if let Some(watch) = watch {
-        sizes.extend(watch.written(&out_dir, &file_name, &results)?);
+    match watch {
+        Some(watch) => sizes.extend(watch.written(&out_dir, &file_name, &results, paths.as_deref())?),
+        None => {
+            if let Some(paths) = &paths {
+                let index = crate::project_stream::final_index(&results, &file_name, Some(paths));
+                let path = out_dir.join(crate::project_stream::INDEX_FILE);
+                std::fs::write(&path, &index).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+                sizes.push((crate::project_stream::INDEX_FILE.to_string(), format!("{} bytes", index.len())));
+            }
+        }
     }
 
     let ok = results.iter().filter(|r| r.error.is_none()).count();
@@ -421,7 +561,7 @@ pub(crate) fn decompile_project(
     let error = BatchOutcome::of(&results).all_failed_error(&args.binary).or(assertion_error);
     let files = sizes
         .iter()
-        .map(|(n, s)| format!("{n} ({s} bytes)"))
+        .map(|(n, s)| format!("{n} ({s})"))
         .collect::<Vec<_>>()
         .join(", ");
     let coverage = whole.then(|| kuna_console::kuna_coverage::Code::of(&prog).measure_results(&results));

@@ -33,7 +33,7 @@
 
 mod progress;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -44,7 +44,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kuna_console::engine::{ConsoleProgram, EntrySelector, FunctionEntry};
 use kuna_console::project::{
-    build_header_with_names, collect_dat_addrs, decompile_pulled, render_c, render_readme,
+    build_header_with_names, collect_dat_addrs, decompile_pulled, render_c, render_function_file, render_readme,
     render_readme_streaming, deferred_callwide_header, validate_callwide_header, AsmPhase, BatchOutcome, DecompileOptions, FuncResult, ReadmeCounts,
     GlobalAliasNames, ReadmeFacts, ReadmeLayout, StreamPhase, StreamProgress,
 };
@@ -59,12 +59,13 @@ use kuna_sleigh::loadimage::section_flags;
 use crate::decompile_all::{
     flatten_targets, load_program, pool_config, resolve_targets, Args, DriverDefaults,
 };
+use crate::decompile_project::{clear_function_files, unique_function_path, CLayout, FunctionFiles};
 use crate::jobs::{self, ChunkSource, TargetSpec};
 use crate::jsonfmt::{dumps_compact, Json};
 
 /// The status file, present only while an export is running.
 const STATUS_FILE: &str = ".streaming";
-const INDEX_FILE: &str = "index.jsonl";
+pub(crate) const INDEX_FILE: &str = "index.jsonl";
 const README_FILE: &str = "README.md";
 
 /// How long the writer waits for a result before going round its clock again.
@@ -130,13 +131,16 @@ struct Layout {
     /// (kuna #1978) `--functions`/`--addr` narrowed the export, so its `.asm`
     /// sweeps only the selected code, once the decompile has decoded it.
     selection: bool,
+    /// (issue #1971) `--layout per-function`: one file per function under
+    /// `funcs/` instead of `<name>.c`.
+    per_function: bool,
 }
 
 impl Layout {
     /// Resolve the output folder.  The binary has to exist first: a typo'd path
     /// must fail the way the non-stream export fails it, before a folder, a
     /// status file or a README is created anywhere.
-    fn resolve(args: &Args, output: Option<&str>) -> Result<Self, String> {
+    fn resolve(args: &Args, output: Option<&str>, c_layout: CLayout) -> Result<Self, String> {
         let binary_path = std::fs::canonicalize(&args.binary)
             .map_err(|_| format!("binary not found: {}", args.binary))?;
         let file_name = binary_path
@@ -157,6 +161,7 @@ impl Layout {
             file_name,
             out_dir,
             selection: !args.addrs.is_empty() || args.names.is_some(),
+            per_function: c_layout == CLayout::PerFunction,
         })
     }
 }
@@ -620,7 +625,11 @@ struct ProjectWriter {
     dir: PathBuf,
     file_name: String,
     prelude: String,
-    c: File,
+    /// `<name>.c`; `None` in a per-function export, which writes `files`.
+    c: Option<File>,
+    files: Option<FunctionFiles>,
+    /// The per-function paths already given out.
+    paths: HashSet<String>,
     index: File,
     c_bytes: u64,
     seq: usize,
@@ -653,10 +662,15 @@ impl ProjectWriter {
     fn create(layout: &Layout, prelude: String, selected_entries: BTreeSet<u64>) -> Result<Self, String> {
         let dir = layout.out_dir.clone();
         let file_name = layout.file_name.clone();
-        let mut c = create(&dir.join(format!("{file_name}.c")))?;
-        c.write_all(format!("#include \"{file_name}.h\"\n\n").as_bytes())
-            .map_err(|e| format!("cannot write {file_name}.c: {e}"))?;
-        let c_bytes = format!("#include \"{file_name}.h\"\n\n").len() as u64;
+        let (c, files, c_bytes) = if layout.per_function {
+            clear_function_files(&dir, &file_name)?;
+            (None, Some(FunctionFiles::default()), 0)
+        } else {
+            let mut c = create(&dir.join(format!("{file_name}.c")))?;
+            c.write_all(format!("#include \"{file_name}.h\"\n\n").as_bytes())
+                .map_err(|e| format!("cannot write {file_name}.c: {e}"))?;
+            (Some(c), None, format!("#include \"{file_name}.h\"\n\n").len() as u64)
+        };
         let index = create(&dir.join(INDEX_FILE))?;
         let now = Instant::now();
         let writer = Self {
@@ -664,6 +678,8 @@ impl ProjectWriter {
             file_name,
             prelude,
             c,
+            files,
+            paths: HashSet::new(),
             index,
             c_bytes,
             seq: 0,
@@ -726,17 +742,28 @@ impl ProjectWriter {
     }
 
     fn publish(&mut self, mut r: FuncResult, run: &StreamRun) -> Result<(), String> {
-        let block = render_c(std::slice::from_ref(&r));
-        self.c
-            .write_all(block.as_bytes())
-            .map_err(|e| format!("cannot append to {}.c: {e}", self.file_name))?;
-        let offset = self.c_bytes;
-        self.c_bytes += block.len() as u64;
+        let line = match (&mut self.c, &mut self.files) {
+            (Some(c), _) => {
+                let block = render_c(std::slice::from_ref(&r));
+                c.write_all(block.as_bytes())
+                    .map_err(|e| format!("cannot append to {}.c: {e}", self.file_name))?;
+                let offset = self.c_bytes;
+                self.c_bytes += block.len() as u64;
+                index_line(self.seq, &r, IndexSpan::C(Some((offset, block.len()))))
+            }
+            (None, Some(files)) => {
+                let path = unique_function_path(r.address, &mut self.paths);
+                let text = render_function_file(&self.file_name, &r);
+                files.write(&self.dir, &path, &text)?;
+                self.c_bytes += text.len() as u64;
+                index_line(self.seq, &r, IndexSpan::File(Some(&path)))
+            }
+            (None, None) => unreachable!("a project writer writes the .c or the function files"),
+        };
         self.dat.extend(collect_dat_addrs(std::slice::from_ref(&r)));
         if let Some(names) = &mut self.names {
             referenced_names(std::slice::from_ref(&r), names);
         }
-        let line = index_line(self.seq, &r, Some((offset, block.len())));
         self.index
             .write_all(line.as_bytes())
             .map_err(|e| format!("cannot append to {INDEX_FILE}: {e}"))?;
@@ -807,25 +834,60 @@ fn create(path: &Path) -> Result<File, String> {
     File::create(path).map_err(|e| format!("cannot create {}: {e}", path.display()))
 }
 
-/// One `index.jsonl` line: what the function is, and the exact span of the `.c`
-/// its block occupies — `null` in a feed line written before the `.c` exists.
-fn index_line(seq: usize, r: &FuncResult, span: Option<(u64, usize)>) -> String {
+/// Where an `index.jsonl` line says a function's C is.
+pub(crate) enum IndexSpan<'a> {
+    /// The exact span of the `.c` its block occupies (`c_offset`, `c_len`).
+    C(Option<(u64, usize)>),
+    /// Its per-function file, relative to the export folder (`path`).
+    File(Option<&'a str>),
+}
+
+/// One `index.jsonl` line: what the function is, and where its C is — `null` in
+/// a feed line written before the C exists.
+pub(crate) fn index_line(seq: usize, r: &FuncResult, span: IndexSpan) -> String {
     let num = |v: u64| Json::Number(v.to_string());
-    let (offset, len) = match span {
-        Some((offset, len)) => (num(offset), num(len as u64)),
-        None => (Json::Null, Json::Null),
-    };
     let mut fields = vec![
         ("seq".into(), num(seq as u64)),
         ("name".into(), Json::Str(r.name.clone())),
         ("addr".into(), Json::Str(format!("0x{:x}", r.address))),
         ("size".into(), Json::Number(r.size.to_string())),
-        ("c_offset".into(), offset),
-        ("c_len".into(), len),
-        ("error".into(), r.error.clone().map_or(Json::Null, Json::Str)),
     ];
+    match span {
+        IndexSpan::C(span) => {
+            let (offset, len) = match span {
+                Some((offset, len)) => (num(offset), num(len as u64)),
+                None => (Json::Null, Json::Null),
+            };
+            fields.push(("c_offset".into(), offset));
+            fields.push(("c_len".into(), len));
+        }
+        IndexSpan::File(path) => {
+            fields.push(("path".into(), path.map_or(Json::Null, |path| Json::Str(path.into()))));
+        }
+    }
+    fields.push(("error".into(), r.error.clone().map_or(Json::Null, Json::Str)));
     crate::android_calls::extend(&mut fields, r.android_calls.as_deref());
     format!("{}\n", dumps_compact(&Json::Object(fields)))
+}
+
+/// The address-ordered index of a finished export: `results` in the `.c`'s
+/// order, with each block's span, or with its file when `paths` are given.
+pub(crate) fn final_index(results: &[FuncResult], file_name: &str, paths: Option<&[String]>) -> String {
+    let mut index = String::new();
+    let mut offset = format!("#include \"{file_name}.h\"\n\n").len() as u64;
+    for (seq, r) in results.iter().enumerate() {
+        let span = match paths {
+            Some(paths) => IndexSpan::File(Some(&paths[seq])),
+            None => {
+                let len = render_c(std::slice::from_ref(r)).len();
+                let span = IndexSpan::C(Some((offset, len)));
+                offset += len as u64;
+                span
+            }
+        };
+        index.push_str(&index_line(seq, r, span));
+    }
+    index
 }
 
 // --- the export --------------------------------------------------------------
@@ -835,8 +897,9 @@ pub(crate) fn run(
     args: &Args,
     output: Option<&str>,
     mode: StreamMode,
+    c_layout: CLayout,
 ) -> Result<crate::decompile_project::ProjectCompletion, String> {
-    let layout = Layout::resolve(args, output)?;
+    let layout = Layout::resolve(args, output, c_layout)?;
     refuse_a_live_export(&layout.out_dir)?;
     // A previous export's README is the only file in the folder that says which
     // binary the artifacts around it describe.  This run replaces it at t=0 and
@@ -849,6 +912,7 @@ pub(crate) fn run(
         mode.readme(),
         ReadmeFacts {
             selection: layout.selection,
+            per_function: layout.per_function,
             ..ReadmeFacts::pending(&layout.binary_path, &layout.path_label, &layout.file_name)
         },
         args.jobs.max(1),
@@ -859,7 +923,7 @@ pub(crate) fn run(
     let opened = run.publish_status().and_then(|()| run.publish_readme());
     let exported = opened.and_then(|()| match mode {
         StreamMode::Stream => export(args, &layout, &run),
-        StreamMode::Progress => progress::export(args, output, &layout, &run),
+        StreamMode::Progress => progress::export(args, output, c_layout, &layout, &run),
     });
     match exported {
         Ok(summary) => Ok(summary),
@@ -945,6 +1009,7 @@ fn export(
         let mut shared = run.lock();
         shared.facts = ReadmeFacts {
             selection: layout.selection,
+            per_function: layout.per_function,
             ..ReadmeFacts::snapshot(&layout.binary_path, &layout.path_label, &layout.file_name, &prog)
         };
         shared.status.phase = StreamPhase::Decompiling;
@@ -1052,20 +1117,32 @@ fn export(
     std::fs::remove_file(&status)
         .map_err(|e| format!("cannot remove {}: {e}", status.display()))?;
 
-    let files = [
-        format!("{}.c", layout.file_name),
-        format!("{}.h", layout.file_name),
-        format!("{}.asm", layout.file_name),
-        README_FILE.to_string(),
-        INDEX_FILE.to_string(),
-    ]
-    .iter()
-    .map(|name| {
-        let size = std::fs::metadata(layout.out_dir.join(name)).map(|m| m.len()).unwrap_or(0);
-        format!("{name} ({size} bytes)")
-    })
-    .collect::<Vec<_>>()
-    .join(", ");
+    let single = format!("{}.c", layout.file_name);
+    let mut files: Vec<String> = writer
+        .files
+        .as_ref()
+        .map(|files| {
+            let (name, size) = files.summary();
+            format!("{name} ({size})")
+        })
+        .into_iter()
+        .collect();
+    files.extend(
+        [
+            single.clone(),
+            format!("{}.h", layout.file_name),
+            format!("{}.asm", layout.file_name),
+            README_FILE.to_string(),
+            INDEX_FILE.to_string(),
+        ]
+        .iter()
+        .filter(|name| !layout.per_function || **name != single)
+        .map(|name| {
+            let size = std::fs::metadata(layout.out_dir.join(name)).map(|m| m.len()).unwrap_or(0);
+            format!("{name} ({size} bytes)")
+        }),
+    );
+    let files = files.join(", ");
     let whole = args.addrs.is_empty() && args.names.is_none();
     let coverage = whole.then(|| kuna_console::kuna_coverage::Code::of(&prog).measure_results(&writer.records));
     Ok(crate::decompile_project::ProjectCompletion {
@@ -1423,7 +1500,7 @@ mod tests {
                 std::fs::create_dir_all(&dir).unwrap();
                 let layout = Layout {
                     binary_path: dir.join("image"), path_label: "image".into(),
-                    file_name: "image".into(), out_dir: dir.clone(), selection: false,
+                    file_name: "image".into(), out_dir: dir.clone(), selection: false, per_function: false,
                 };
                 let mut caller = result(0x1000, Vec::new());
                 caller.globals = vec![string("whole", 0x5000, 16), string("part", 0x5004, 8)];
@@ -1455,7 +1532,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let layout = Layout {
             binary_path: dir.join("image"), path_label: "image".into(),
-            file_name: "image".into(), out_dir: dir.clone(), selection: false,
+            file_name: "image".into(), out_dir: dir.clone(), selection: false, per_function: false,
         };
         let run = StreamRun::new(dir.clone(), ReadmeLayout::Streamed, ReadmeFacts::default(), 1);
         let mut writer = ProjectWriter::create(&layout, String::new(), BTreeSet::new()).unwrap();
@@ -1512,7 +1589,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let layout = Layout {
                 binary_path: dir.join("image"), path_label: "image".into(),
-                file_name: "image".into(), out_dir: dir.clone(), selection: false,
+                file_name: "image".into(), out_dir: dir.clone(), selection: false, per_function: false,
             };
             let run = StreamRun::new(dir.clone(), ReadmeLayout::Streamed, ReadmeFacts::default(), 1);
             let records = wide_records();
@@ -1551,7 +1628,7 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let layout = Layout {
                 binary_path: dir.join("image"), path_label: "image".into(),
-                file_name: "image".into(), out_dir: dir.clone(), selection: false,
+                file_name: "image".into(), out_dir: dir.clone(), selection: false, per_function: false,
             };
             let run = StreamRun::new(dir.clone(), ReadmeLayout::Streamed, ReadmeFacts::default(), 1);
             let [caller, other, mut producer] = wide_records();
@@ -1626,7 +1703,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let layout = Layout {
             binary_path: image, path_label: "callwide actual records".into(),
-            file_name: "mips32_be_declared.elf".into(), out_dir: dir.clone(), selection: false,
+            file_name: "mips32_be_declared.elf".into(), out_dir: dir.clone(), selection: false, per_function: false,
         };
         let prelude = print_c_recompile_prelude(prog.arch());
         let run = StreamRun::new(dir.clone(), ReadmeLayout::Streamed, ReadmeFacts::default(), 1);
@@ -1914,7 +1991,7 @@ mod tests {
     fn index_records_the_same_android_targets_with_and_without_a_final_span() {
         let mut row = result(0x401000, Vec::new());
         row.android_calls = Some(crate::android_calls::sample());
-        for span in [None, Some((15, 37))] {
+        for span in [IndexSpan::C(None), IndexSpan::C(Some((15, 37))), IndexSpan::File(Some("funcs/a.c"))] {
             let line: serde_json::Value = serde_json::from_str(&index_line(0, &row, span)).unwrap();
             assert_eq!(line["java_calls"][0]["targets"][0]["key"], "Ltest/Bridge;->foo(I)V");
             assert_eq!(line["binder_services"][0]["transactions"][0]["site"], "0x404014");
@@ -1929,7 +2006,7 @@ mod tests {
         let prelude = "#include \"x.h\"\n\n";
         let c = format!("{prelude}{block}");
         let offset = prelude.len();
-        let line = index_line(0, &ok, Some((offset as u64, block.len())));
+        let line = index_line(0, &ok, IndexSpan::C(Some((offset as u64, block.len()))));
         assert!(line.ends_with('\n'));
         assert!(line.contains("\"seq\":0"));
         assert!(line.contains("\"addr\":\"0x401000\""));
@@ -1940,9 +2017,22 @@ mod tests {
         let mut bad = ok;
         bad.code = None;
         bad.error = Some("budget exceeded".into());
-        assert!(index_line(1, &bad, Some((0, 0))).contains("\"error\":\"budget exceeded\""));
+        assert!(index_line(1, &bad, IndexSpan::C(Some((0, 0)))).contains("\"error\":\"budget exceeded\""));
 
-        let feed = index_line(2, &bad, None);
+        let feed = index_line(2, &bad, IndexSpan::C(None));
         assert!(feed.contains("\"c_offset\":null,\"c_len\":null"), "{feed}");
+    }
+
+    /// (issue #1971) A per-function line names the file in place of the span.
+    #[test]
+    fn a_per_function_index_line_names_its_file() {
+        let ok = result(0x401000, Vec::new());
+        let path = kuna_console::project::function_file_path(ok.address);
+        assert_eq!(path, "funcs/0x400000/0x401000.c");
+        let line = index_line(0, &ok, IndexSpan::File(Some(&path)));
+        assert!(line.contains("\"size\":") && line.contains("\"path\":\"funcs/0x400000/0x401000.c\",\"error\":null"), "{line}");
+        assert!(!line.contains("c_offset"), "{line}");
+        let feed = index_line(1, &ok, IndexSpan::File(None));
+        assert!(feed.contains("\"path\":null"), "{feed}");
     }
 }

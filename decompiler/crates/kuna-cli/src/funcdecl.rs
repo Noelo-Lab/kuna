@@ -177,15 +177,51 @@ pub(crate) struct Declared {
     bytes: BTreeMap<u64, DeclaredBytes>,
     notes: Vec<String>,
     fid_databases: Vec<kuna_analysis::fid::kuna_fidapply::FidDbReport>,
+    /// (issue #1971) The `--boundaries` sweep's `boundaries` object and the
+    /// `warnings` a `--strict-boundaries` run reports; `None` and empty without
+    /// `--boundaries`.
+    boundaries: Option<Json>,
+    boundary_warnings: Vec<String>,
 }
 
 impl Declared {
     pub(crate) fn of(prog: &ConsoleProgram) -> Declared {
+        let report = prog.boundary_report();
         Declared {
             bytes: prog.declarations().collect(),
             notes: prog.declaration_notes(),
             fid_databases: prog.fid_databases().to_vec(),
+            boundaries: report.map(crate::boundaries::json),
+            boundary_warnings: report
+                .map(|report| {
+                    crate::boundaries::warnings(report, &|vma| prog.output_code_offset(vma))
+                })
+                .unwrap_or_default(),
         }
+    }
+
+    /// The document's `boundaries` field, then its `warnings` field when a
+    /// strict run dropped an entry.
+    pub(crate) fn boundaries_fields(&self) -> Vec<(String, Json)> {
+        let mut fields: Vec<(String, Json)> = Vec::new();
+        if let Some(boundaries) = &self.boundaries {
+            fields.push(("boundaries".into(), boundaries.clone()));
+        }
+        if !self.boundary_warnings.is_empty() {
+            fields.push((
+                "warnings".into(),
+                Json::Array(self.boundary_warnings.iter().cloned().map(Json::Str).collect()),
+            ));
+        }
+        fields
+    }
+
+    pub(crate) fn boundaries(&self) -> Option<&Json> {
+        self.boundaries.as_ref()
+    }
+
+    pub(crate) fn boundary_warnings(&self) -> &[String] {
+        &self.boundary_warnings
     }
 
     pub(crate) fn bytes_label(&self, byte_address: u64) -> Option<&'static str> {

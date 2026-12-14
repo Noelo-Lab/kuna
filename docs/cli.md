@@ -660,6 +660,10 @@ each line is START, START-END (END exclusive; START-START is the one byte at STA
 START+SIZE (SIZE decimal, or hex with 0x), then optionally =NAME; addresses are hex with or without 0x
 ```
 
+A `--jobs` worker reads the declarations from a file in the pool's scratch
+directory. A map of this size passed as arguments, as before, exceeded the system's
+argument-list limit, so every worker failed to start (`Argument list too long`).
+
 The flag is accepted by `decompile`, `decompile-all`, `functions`, `decompile-project`,
 `decompile-graph`, `disassemble`, `read` and `raw-pcode`; a declaration is applied
 after analysis has had its say, so it overrides discovery rather than competing with
@@ -697,6 +701,81 @@ entry and exits 0, and a command that needs the bytes of an `unmapped` entry
 (`decompile`, `disassemble`) still refuses it, now after the warning that says why.
 A section flagged non-executable is not a reason to warn; a declaration there is
 honored as described above.
+
+**`--boundaries <start-end[=name] | start+size[=name] | @file | @->`** (repeatable)
+hands kuna a function map it should trust: each range is one whole function, exactly.
+`--define-function` is layered on discovery, so a start discovery finds inside a
+declared extent stays a function of its own. A pipeline that already has the
+boundaries from a loader table or a symbol file wants the opposite, and on a large
+image those extra starts are both duplicate work and bodies cut in the middle.
+`functions`, `decompile-all`, `decompile-project` and `decompile-graph` take it:
+
+```console
+$ printf '0x140001000-0x140001030\n0x140001040+18\n' > map.txt
+$ kuna functions decompiler/crates/kuna-analysis/tests/fixtures/pe_addrtaken_x86_64.exe --boundaries @map.txt
+0x140001000	sub_140001000
+0x140001030	sub_140001030
+0x140001040	sub_140001040
+0x140001052	sub_140001052
+0x1400010b0	sub_1400010b0
+```
+
+`sub_140001010`, which discovery finds at a call target inside the first range, is
+gone: inside a listed range the listed start is the only entry. A start discovery
+finds there is dropped before it is committed, so it never becomes a function, and
+any other inventory entry there, such as a symbol-table name, is left out of the
+inventory while its name still labels calls to it. Each range is then declared as
+`--define-function` declares it, so its extent is exact and its `=name`, if any,
+names it. Discovery still runs outside the ranges, so a function the map misses is
+still found: `sub_140001030`, `sub_140001052` and `sub_1400010b0` above.
+
+A line is a `--define-function` line that states its end: `start-end` (`end`
+exclusive, `start-start` the one byte at `start`) or `start+size`, then optionally
+`=name`. A bare `start` is refused, because a range without an end is not a
+boundary. So is the two-column `start end` / `start size` table form, because its
+second column can be read both ways; the error names both spellings. The file is
+read like an `--addr` file (`#` comments, blank lines skipped, `@-` for standard
+input) and is applied whole or not at all, as a `--define-function` file is. The map
+must also be one: two ranges that share a byte, or a `--define-function` start
+strictly inside a range, refuse it (exit 2) with every conflict named. Repeated
+identical lines collapse.
+
+`--strict-boundaries` makes the map the whole inventory. Discovery adds no entry
+outside the ranges either, and each entry it would have kept there (a discovered
+start, a PLT stub, an export) is dropped and reported, so a pipeline can measure
+what its map misses:
+
+```console
+$ kuna functions ./pe_addrtaken_x86_64.exe --boundaries @map.txt --strict-boundaries
+warning: --strict-boundaries dropped 3 function starts outside every --boundaries range:
+0x140001030, 0x140001052, 0x1400010b0; a --json report lists each in `warnings`
+0x140001000	sub_140001000
+0x140001040	sub_140001040
+```
+
+The `--json` documents of `functions`, `functions --summary` and `decompile-all`
+carry a `boundaries` object whenever `--boundaries` is given: `ranges` (the ranges
+listed), `dropped_inside` (the distinct starts left out inside them), `unlisted` (the
+entries outside every range, kept unless strict) and `strict`. A strict run adds a
+top-level `warnings` array with one entry per dropped start, such as
+`"0x140001030: a start discovery found outside every --boundaries range; dropped by
+--strict-boundaries"`, or `"0x30e10 unlink: an entry outside ..."` for a named one.
+Import slots and undefined externals name nothing in the image, are never
+decompiled, and are not counted. An entry declared with `--define-function` outside
+the ranges is listed by the caller, so it stays under `--strict-boundaries` too.
+Dropped entries are only left out of the inventory: a call to a named one still
+prints its name.
+
+kuna already reads a PE's `.pdata` and an ELF's `.eh_frame`: each `BeginAddress` or
+FDE start is an entry, and a discovered start strictly inside a record that
+describes one function is dropped (`pdatainterior`, `fdeinterior`). What neither
+does is make the record's extent the function's: the inventory still reports the
+clip to the next entry, and an image whose records do not pass that eligibility test
+keeps its interior starts. Feeding the table to `--boundaries` makes it exact. On
+x64, a leaf function needs no `.pdata` record, so a map built from `.pdata` alone
+misses leaf functions. `--strict-boundaries` lists them rather than decompiling
+them. On a 10.8 MB MSVC image with 98,078 records, `kuna functions` finds 114,553
+entries, and strict mode reports the other 16,475.
 
 **`--assert <directive> | @file`** (repeatable) is the other half: where
 `--define-function` tells kuna where a function *is*, `--assert` tells it what
@@ -4713,6 +4792,7 @@ kuna decompile-project ./a.out -o proj --functions main,parse
 kuna decompile-project ./a.out --jobs 12               # 12 processes, protoorder-off artifacts
 kuna decompile-project ./a.out --stream --jobs 12      # readable while it fills
 kuna decompile-project ./a.out --progress --jobs 12    # progress, artifacts at the end
+kuna decompile-project ./a.out --layout per-function   # funcs/0x<window>/0x<addr>.c + index.jsonl
 ```
 
 The project-export face of the same in-process core
@@ -4721,7 +4801,8 @@ The project-export face of the same in-process core
 web UI's Download-Binary-Source zip and `kuna_wasm project`). Identical
 load-once/decompile-many path and flags —
 `--functions`/`--addr`/`--max-fn-seconds`/`--max-fn-memory`/`--mode`/`--option`/
-`--isa`/`--slice`/`--target`/`--sleighpath`/`--jobs`/`--stream`/`--progress`; no `--json`.
+`--isa`/`--slice`/`--target`/`--sleighpath`/`--jobs`/`--stream`/`--progress`/`--layout`;
+no `--json`.
 `--functions` and `--addr` take `@FILE` lists here too
 ([above](#--functions----addr--a-selection-inline-or-from-a-file)). Omitted mode is the same
 size-based `auto` policy as the other file front-ends. In particular, a project input
@@ -4755,6 +4836,38 @@ measures it, with the NUL bytes no function lifted left out of the total:
 (fauxware above).
 A share short of 100% never rounds up to it. The clause is left out when the
 image publishes no executable bytes.
+
+`--layout per-function` writes one C file per function instead of `<name>.c`, so a
+consumer of a large export reads one function without slicing a whole-program file
+(the default, `--layout single`, is unchanged):
+
+```console
+$ kuna decompile-project ./pe_addrtaken_x86_64.exe -o proj --layout per-function
+wrote proj: funcs/ (6 files, 917 bytes), pe_addrtaken_x86_64.exe.h (2521 bytes), ...
+$ head -2 proj/index.jsonl
+{"seq":0,"name":"sub_140001000","addr":"0x140001000","size":16,"path":"funcs/0x140000000/0x140001000.c","error":null}
+{"seq":1,"name":"sub_140001010","addr":"0x140001010","size":32,"path":"funcs/0x140000000/0x140001010.c","error":null}
+```
+
+A function's file is `funcs/0x<window>/0x<addr>.c`, named by its address, where
+`<window>` is the address rounded down to 64 KiB, so no folder holds more than one
+64 KiB stretch of code. It holds exactly the block the single `.c` holds for that
+function, after `#include "../../<name>.h"`, so the files concatenated in index order
+are the single export's `.c`. A failed function still gets its file, holding the
+error comment. `index.jsonl` has the `--stream` feed's fields with `path`, relative
+to the export folder, in place of `c_offset`/`c_len`; it is address-ordered, or in
+decompile order under `--stream`, where each line is written after its file. With
+`--progress` it is the feed (`path` null) until the final index replaces it. The `.h`,
+the `.asm` and the README's other sections are the single export's. A
+per-function export first removes the folder's previous `funcs/` and `<name>.c`, so
+it never leaves another run's bodies beside its index. With `--boundaries`, each
+listed range is one function, so the export writes one file per range plus one per
+entry found outside them, or one per range alone under `--strict-boundaries`. Passing
+the map as the selection too exports exactly its ranges:
+
+```bash
+kuna decompile-project ./app.exe -o proj --boundaries @map.txt --addr @map.txt --layout per-function
+```
 
 On a JVM input the export is a source tree instead, one `.java` file (`.kt` for a class
 written as Kotlin) per root class under its package path (*JVM inputs* below). For a native binary it writes a

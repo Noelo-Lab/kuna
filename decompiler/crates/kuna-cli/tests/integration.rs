@@ -314,6 +314,8 @@ mod selection_files_cli;
 mod rva_selection_cli;
 #[path = "define_function_spellings_cli.rs"]
 mod define_function_spellings_cli;
+#[path = "boundaries_cli.rs"]
+mod boundaries_cli;
 
 #[path = "explicit_branch_assertion_cli.rs"]
 mod explicit_branch_assertion_cli;

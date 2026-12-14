@@ -99,6 +99,14 @@ pub(crate) struct Args {
     /// loads through this struct honors them; only the surfaces that parse the
     /// flag can be non-empty.
     pub(crate) func_decls: Vec<crate::funcdecl::FuncDecl>,
+    /// (issue #1971) `--boundaries <range | @FILE | @->` (repeatable): the
+    /// caller's exact function ranges, sorted and disjoint. Each is declared
+    /// like a `--define-function`, and discovery adds no entry inside one
+    /// ([`crate::boundaries`]).
+    pub(crate) boundaries: Vec<crate::funcdecl::FuncDecl>,
+    /// `--strict-boundaries`: discovery adds no entry outside the ranges either;
+    /// each one it found is reported in the document's `warnings`.
+    pub(crate) strict_boundaries: bool,
     /// `--assert <directive> | @FILE` (repeatable): the caller-supplied
     /// assertions, installed by [`load_program`] before the analysis commit for
     /// the image-scoped `bytes` and right after it for the program-scoped rest,
@@ -178,6 +186,8 @@ impl Args {
             max_fn_memory: Some(0),
             options: Vec::new(),
             func_decls: Vec::new(),
+            boundaries: Vec::new(),
+            strict_boundaries: false,
             assertions: Vec::new(),
             assert_strict: false,
             slice: None,
@@ -532,6 +542,9 @@ fn summary_json(
         ),
     ];
     doc.extend(declared.fid_databases_field());
+    if let Some(boundaries) = declared.boundaries() {
+        doc.push(("boundaries".into(), boundaries.clone()));
+    }
     doc.extend(summary.rust_fields.iter().cloned());
     if !summary.assertions.is_empty() {
         doc.push(("assertions".into(), assertions_json(&summary.assertions)));
@@ -1060,6 +1073,8 @@ pub(crate) fn pool_config<'a>(
         options: &args.options,
         jump_assertions: &args.assertions,
         func_decls: args.func_decls.iter().map(crate::funcdecl::FuncDecl::flag_value).collect(),
+        boundaries: args.boundaries.iter().map(crate::funcdecl::FuncDecl::flag_value).collect(),
+        strict_boundaries: args.strict_boundaries,
         no_vars: args.no_vars,
         want_proto,
         want_provenance,
@@ -1327,6 +1342,7 @@ fn run_summary(args: &Args, filters: &Filters) -> i32 {
         .chain(declared.notes())
         .cloned()
         .chain(crate::fid::report::warnings(declared.fid_databases()))
+        .chain(declared.boundary_warnings().iter().cloned())
         .collect();
     let text = if args.json {
         summary_json(
@@ -1995,17 +2011,20 @@ fn finish_program_load(
             prog.request_rust_profiles(request);
         }
     }
+    crate::boundaries::install(&mut prog, &args.boundaries, args.strict_boundaries)?;
     prog.commit_pending_analysis_with_raw_extent_roots(
-        &mut args.func_decls.iter().map(|decl| (decl.start, decl.end)),
+        &mut args.func_decls.iter().chain(&args.boundaries).map(|decl| (decl.start, decl.end)),
     )
     .map_err(|e| format!("read symbols (analysis commit) failed: {}", e.explain()))?;
     // Declarations still override discovery and run before the ordered assertions.
     crate::funcdecl::apply(&mut prog, &args.func_decls)?;
+    crate::boundaries::apply(&mut prog, &args.boundaries)?;
     if !args.assertions.is_empty() {
         kuna_console::assertions::apply_program_scoped(&mut prog);
     }
     if args.jobs_worker.is_none() {
         crate::funcdecl::warn_unmapped(&prog, binary);
+        crate::boundaries::warn(&prog, binary);
         crate::fid::report::warn(&prog, binary);
     }
     crate::kuna_allocrelease::after_analysis();
@@ -2505,6 +2524,7 @@ fn functions_json(
     ];
     doc.extend(declared.notes_field());
     doc.extend(declared.fid_databases_field());
+    doc.extend(declared.boundaries_fields());
     doc.push(("functions".into(), entries_json(entries, display_address, declared)));
     if let Some(limits) = limits {
         doc.push(("limits".into(), limits.clone()));
@@ -2632,6 +2652,7 @@ fn document_fields(
     )]);
     fields.extend(declared.notes_field());
     fields.extend(declared.fid_databases_field());
+    fields.extend(declared.boundaries_fields());
     // (kuna `--assert`) One row per caller-supplied assertion, in the order the
     // caller gave them: what it was, where in the phase model it wrote, and
     // whether it landed. Always present (`[]` when none were passed) so an agent
@@ -3133,6 +3154,8 @@ pub(crate) fn parse_args_with_filters(
     let mut max_fn_memory: Option<u64> = None;
     let mut options: Vec<(String, String)> = Vec::new();
     let mut func_decls: Vec<crate::funcdecl::FuncDecl> = Vec::new();
+    let mut boundaries: Vec<crate::funcdecl::FuncDecl> = Vec::new();
+    let mut strict_boundaries = false;
     let mut assertions: Vec<kuna_console::assertions::Directive> = Vec::new();
     let mut assert_strict = false;
     let mut types: Vec<String> = Vec::new();
@@ -3221,6 +3244,11 @@ pub(crate) fn parse_args_with_filters(
                 let v = take(argv, &mut i, "--define-function")?;
                 func_decls.extend(crate::funcdecl::parse_flag(&v)?);
             }
+            "--boundaries" if jobs_flag => {
+                let v = take(argv, &mut i, "--boundaries")?;
+                boundaries.extend(crate::boundaries::parse_flag(&mut lists, &v)?);
+            }
+            "--strict-boundaries" if jobs_flag => strict_boundaries = true,
             "--assert" => {
                 let v = take(argv, &mut i, "--assert")?;
                 assertions.extend(crate::assertdecl::parse_flag(&v)?);
@@ -3358,6 +3386,10 @@ pub(crate) fn parse_args_with_filters(
         }
     }
     let assertions = crate::assertdecl::with_imports(&types, types_cpp.as_deref(), svd.as_deref(), assertions)?;
+    if strict_boundaries && boundaries.is_empty() {
+        return Err("--strict-boundaries needs --boundaries: it says what lies outside the listed ranges".into());
+    }
+    crate::boundaries::validate(&mut boundaries, &func_decls)?;
     if filters.rust_signature_manifest.is_some() {
         if apply_rust_signatures.is_some() {
             return Err("--rust-signature-manifest and --apply-rust-signatures are exclusive".into());
@@ -3366,7 +3398,7 @@ pub(crate) fn parse_args_with_filters(
             return Err("--rust-signature-manifest requires functions --summary --json".into());
         }
         if raw_image || slice.is_some() || target.is_some() || isa.is_some()
-            || !assertions.is_empty() || !func_decls.is_empty()
+            || !assertions.is_empty() || !func_decls.is_empty() || !boundaries.is_empty()
             || options.iter().any(|(name, _)| matches!(name.as_str(), "dyldimage" | "kernelcache"))
         {
             return Err("--rust-signature-manifest requires an unmodified object image without raw, slice, target, ISA, image-selection, assertion, or function-definition overrides".into());
@@ -3555,6 +3587,8 @@ pub(crate) fn parse_args_with_filters(
             max_fn_memory,
             options,
             func_decls,
+            boundaries,
+            strict_boundaries,
             assertions,
             assert_strict,
             slice,
@@ -3631,6 +3665,16 @@ fn parse_entry_selector(s: &str) -> Result<EntrySelector, String> {
     }
 }
 
+/// The `--boundaries` paragraph every inventory surface's help prints.
+pub(crate) const BOUNDARIES_HELP: &str = "\
+--boundaries <start-end[=name] | start+size[=name] | @file | @-> (repeatable)
+lists whole functions: each range is one function, exactly, and discovery adds
+no entry inside one, though it still runs outside them. The JSON report's
+`boundaries` object counts the ranges, the starts dropped inside them and the
+entries outside them. --strict-boundaries drops those outside entries as well,
+so the inventory is the map, and lists each in the report's `warnings`.
+";
+
 fn usage_decompile_all() {
     eprintln!(
         "usage: kuna decompile-all <binary> [--json] [--functions a,b,..|@FILE].. [--addr 0xVMA|@FILE].. \\\n\
@@ -3642,6 +3686,7 @@ fn usage_decompile_all() {
          \x20                   [--filter REGEX] [--min-size N] [--max-size N] \\\n\
          \x20                   [--reachable-from <name|0xaddr>] [--sort addr|size|name] [--limit N] \\\n\
          \x20                   [--summary] [--define-function S[-E][=N]|@FILE].. \\\n\
+         \x20                   [--boundaries S-E[=N]|@FILE].. [--strict-boundaries] \\\n\
          \x20                   [--svd FILE] \\\n\
          \x20                   [--option N V].. [--isa auto|arm|thumb] [--slice ARCH] [--target T] [--sleighpath D]\n\
          \x20                   [--raw-image --target T --base VMA (--entry|--addr VMA)..]\n\
@@ -3700,6 +3745,7 @@ fn usage_decompile_all() {
          --define-function <start[-end][=name] | @file> (repeatable) declares where a\n\
          function starts and ends: start names an entry discovery missed, the\n\
          exclusive end bounds its flow so it stops swallowing its neighbours.\n\
+{BOUNDARIES_HELP}\
          --svd FILE maps CMSIS-SVD peripheral registers as named volatile globals\n\
          in a serial decompilation (--jobs 1).\n\
          \n\
@@ -3726,6 +3772,7 @@ fn usage_functions() {
          \x20               [--filter REGEX] [--min-size N] [--max-size N] \\\n\
          \x20               [--reachable-from <name|0xaddr>] [--sort addr|size|name] [--limit N] \\\n\
          \x20               [--define-function S[-E][=N]|@FILE].. [--jobs N|auto] \\\n\
+         \x20               [--boundaries S-E[=N]|@FILE].. [--strict-boundaries] \\\n\
          \x20               [--mode auto|reliable|aggressive|fast] [--isa auto|arm|thumb] [--slice ARCH] [--target T] [--sleighpath D]\n\
          \x20               [--raw-image --target T --base VMA (--entry|--addr VMA)..]\n\
          \x20               [--rust-signature-manifest PATH (requires --summary --json)]\n\
@@ -3753,6 +3800,7 @@ fn usage_functions() {
          that means a full prologue-pattern + gap-walk discovery pass.\n\
          --define-function <start[-end][=name] | @file> (repeatable) declares an entry\n\
          discovery missed and its exclusive extent; it enumerates like any other.\n\
+{BOUNDARIES_HELP}\
          --jobs N|auto runs the discovery walk on N decode lanes inside this process\n\
          (`auto` = this machine's parallelism, capped at 32). The inventory is the\n\
          serial one byte for byte; one stderr line says how many lanes ran, or why\n\
