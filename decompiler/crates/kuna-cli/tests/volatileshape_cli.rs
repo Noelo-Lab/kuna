@@ -4,10 +4,12 @@
 use crate::common;
 
 /// The C of `name` in a whole-binary run of the fixture (`decompile-all`, so a
-/// callee's return value is known from its callers).
+/// callee's return value is known from its callers).  `reliable`: the small
+/// file's `aggressive` preset turns on `rettriangle`, which keeps every
+/// one-block `if` merged in front of a shared return anyway.
 fn function(args: &[&str], name: &str) -> String {
     let bin = common::fixture("volatileshape_thumbv7m.elf");
-    let mut all = vec!["decompile-all", bin.as_str()];
+    let mut all = vec!["decompile-all", bin.as_str(), "--mode", "reliable"];
     all.extend_from_slice(args);
     let (out, err, code) = common::run_kuna(&all);
     assert_eq!(code, 0, "{all:?}: {err}");
@@ -25,12 +27,9 @@ fn a_register_write_in_an_arm_keeps_the_merged_return() {
     let off = function(&["--option", "volatileshape", "off"], "sub_8000040");
     assert!(off.contains("  if (v1 != 9)\n    return v1;\n"), "off returns early: {off}");
     for c in [&on, &off] {
-        assert!(
-            c.contains(
-                "dat_40023c10 = dat_40023c10 & 0xfffffcff;\n    dat_40023c10 = dat_40023c10 | 0x200;\n    *a0 = a1;\n"
-            ),
-            "both writes, once, in order: {c}"
-        );
+        let lines: Vec<&str> = c.lines().map(str::trim).collect();
+        let first = ["dat_40023c10 = dat_40023c10 & 0xfffffcff;", "dat_40023c10 = dat_40023c10 | 0x200;", "*a0 = a1;"];
+        assert_eq!(lines.windows(3).filter(|w| *w == first).count(), 1, "both writes, once, in order: {c}");
         assert_eq!(c.matches("dat_40023c10 = dat_40023c10 & 0xfffffffe;").count(), 1, "{c}");
     }
 }
