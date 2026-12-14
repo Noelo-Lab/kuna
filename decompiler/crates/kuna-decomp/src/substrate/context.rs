@@ -1353,6 +1353,9 @@ pub struct ArchContext {
     /// (kuna) The language is x86-64 under a Windows compiler spec, whose
     /// argument registers have home slots (`p4_calls/kuna_homespill.rs`).
     pub win64_home_slots: bool,
+    /// (kuna) Record how callers fill the argument registers of locked calls
+    /// (`p4_calls/kuna_lockedcallargs.rs`); set while a prototype is asserted.
+    pub kuna_locked_call_audit: bool,
     /// (kuna) `option linuxsyscall`: rewrite a 32-bit Linux `int 0x80` from an
     /// indirect call through the `swi` userop into a named call on the syscall
     /// the number in `EAX` selects.  Read by
@@ -2036,6 +2039,7 @@ impl ArchContext {
             vararg_save_aapcs64: false, // set from the language in `build_arch_handle`
             kuna_stdarg_clash: None,
             win64_home_slots: false,
+            kuna_locked_call_audit: false,
             linux_syscall: false,        // linuxsyscall (the mode resolves against the Linux-ELF fact in build_arch_handle)
             msvc_str_append: false,      // msvcstrappend (opt-in default-off)
             x64_syscall: crate::p2_lift::kuna_x64syscall::X64SyscallMode::Off, // x64syscall (Architecture::reset_defaults sets the shipped default: on)

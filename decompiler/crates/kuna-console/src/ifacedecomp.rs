@@ -955,6 +955,7 @@ pub(crate) fn bind_prototype(
     crate::assertions::park_prototype(prog, &target, &mut pieces, model.as_ref());
     crate::kuna_callwide::target_declaration(prog, &target, &pieces, model, kuna_decomp::kuna_callwide::DeclarationSource::Parsed);
     prog.prototype_checks.bind(&target, crate::kuna_prototype_inputs::Source::Command(format!("map prototype {func} {decl}")));
+    prog.arch_mut().kuna_locked_call_audit = true;
     crate::kuna_qualifiedstorage::remember(&mut dcp.pending_prototypes, &mut dcp.pending_prototype_entries, &target, pieces);
     Ok(())
 }
@@ -2634,6 +2635,11 @@ decomp_command!(
                     prog.prototype_checks.check(prog.arch(), fd)
                 {
                     refusals.push(format!("Prototype input warning for {line}\t{reason}\n"));
+                }
+                for (source, warning) in prog.prototype_checks.check_calls(prog.arch(), fd) {
+                    if let crate::kuna_prototype_inputs::Source::Command(line) = source {
+                        refusals.push(format!("Prototype call warning for {line}\t{warning}\n"));
+                    }
                 }
             }
             (text, refusals)

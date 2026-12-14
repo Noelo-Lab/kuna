@@ -2929,6 +2929,14 @@ impl ConsoleProgram {
         }
     }
 
+    /// Add `warning` once to directive `i`'s recorded outcome, whatever its status.
+    pub(crate) fn add_assertion_warning(&mut self, i: usize, warning: String) {
+        let Some(Some(outcome)) = self.assertion_outcomes.get_mut(i) else { return };
+        if !outcome.warnings.contains(&warning) {
+            outcome.warnings.push(warning);
+        }
+    }
+
     /// The per-directive report, one row per installed assertion.
     pub fn assertion_outcomes(&self) -> Vec<crate::assertions::Outcome> {
         self.assertions

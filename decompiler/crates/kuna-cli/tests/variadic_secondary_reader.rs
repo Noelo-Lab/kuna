@@ -122,6 +122,14 @@ fn decompile_imported(binary: &std::path::Path) -> String {
 }
 
 fn decompile_imported_kind(binary: &std::path::Path, floating: bool) -> String {
+    let (stdout, stderr, success) = run_imported(binary, floating, true);
+    assert!(success, "{stdout}\n{stderr}");
+    stdout
+}
+
+/// Decompile the imported fixture, under `--assert-strict` when `strict`;
+/// returns stdout, stderr and whether kuna exited 0.
+fn run_imported(binary: &std::path::Path, floating: bool, strict: bool) -> (String, String, bool) {
     let (name, end, params, format_width) = if floating {
         (
             "caller_imported_float",
@@ -138,12 +146,12 @@ fn decompile_imported_kind(binary: &std::path::Path, floating: bool) -> String {
     .env("KUNA_SPECS", common::repo_root().join("specs"))
     .arg("decompile-all")
     .arg(binary)
+    .args(strict.then_some("--assert-strict"))
     .args([
         "--addr",
         "0x140001000",
         "--mode",
         "reliable",
-        "--assert-strict",
         "--option",
         "realtypes",
         "on",
@@ -158,13 +166,11 @@ fn decompile_imported_kind(binary: &std::path::Path, floating: bool) -> String {
     ])
     .output()
     .unwrap();
-    assert!(
+    (
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
         output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap()
+    )
 }
 
 #[test]
@@ -268,7 +274,12 @@ fn a_stored_variadic_integer_round_trips_without_claiming_unused_registers() {
     let mut unknown = image.clone();
     unknown[0x200 + 4..0x200 + 9].fill(0x90);
     std::fs::write(&imported, unknown).unwrap();
-    let unknown = decompile_imported(&imported);
+    // The body now stores the incoming RDX, which the declaration leaves out:
+    // the Windows x64 prototype check rejects it, so --assert-strict fails.
+    let (unknown, err, success) = run_imported(&imported, false, false);
+    assert!(success, "{unknown}\n{err}");
+    assert!(err.contains("caller_imported_integer uses incoming RDX outside the asserted parameter storage"), "{err}");
+    assert!(!run_imported(&imported, false, true).2, "{err}");
     assert!(!unknown.contains("render_value(\"%i\","), "{unknown}");
     let mut healthy = image;
     healthy[0x200 + 9..0x200 + 11].copy_from_slice(&[0x90, 0x90]);
