@@ -382,6 +382,8 @@ mod guardfold_round_trip;
 mod errtail_round_trip;
 #[path = "voidtailloop_round_trip.rs"]
 mod voidtailloop_round_trip;
+#[path = "looplead_round_trip.rs"]
+mod looplead_round_trip;
 
 #[path = "armtail_round_trip.rs"]
 mod armtail_round_trip;
