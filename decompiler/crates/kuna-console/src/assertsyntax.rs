@@ -19,6 +19,11 @@ const FUNCTION_SPEC_FORMS: &str = "START, START-END (END exclusive; START-START 
      at START) or START+SIZE (SIZE decimal, or hex with 0x), then optionally =NAME; addresses are \
      hex with or without 0x";
 
+/// The spellings a `--boundaries` range may take: a declaration with an extent.
+const BOUNDARY_SPEC_FORMS: &str = "START-END (END exclusive; START-START is the one byte at START) \
+     or START+SIZE (SIZE decimal, or hex with 0x), then optionally =NAME; addresses are hex with or \
+     without 0x";
+
 /// How many unparsable lines of an `@FILE` an error lists by line.
 const LISTED_BAD_LINES: usize = 10;
 
@@ -36,18 +41,60 @@ pub fn parse_function_flag(value: &str) -> Result<Vec<FunctionSpec>, String> {
     };
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("--define-function @{path}: {e}"))?;
+    let lines = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&text)
+        .lines()
+        .enumerate()
+        .map(|(n, line)| (n + 1, line.split('#').next().unwrap_or("").trim()))
+        .filter(|(_, line)| !line.is_empty());
+    all_or_nothing(&format!("--define-function @{path}"), path, "declaration", FUNCTION_SPEC_FORMS, lines, function_spec)
+}
+
+/// (kuna, issue #1971) Parse one `--boundaries` range: a declaration that must
+/// state its extent, since the range is the whole function.
+pub fn parse_boundary_spec(spec: &str) -> Result<FunctionSpec, String> {
+    boundary_spec(spec).map_err(|why| {
+        format!("--boundaries {:?}: {why}; a range is {BOUNDARY_SPEC_FORMS}", spec.trim())
+    })
+}
+
+/// (kuna, issue #1971) Parse the entries of a `--boundaries @FILE` (`source` is
+/// the file as the caller named it), each `(line number, text)` with comments
+/// already removed. All or nothing, as a `--define-function` file is.
+pub fn parse_boundary_lines<'a>(
+    source: &str,
+    entries: impl Iterator<Item = (usize, &'a str)>,
+) -> Result<Vec<FunctionSpec>, String> {
+    all_or_nothing(&format!("--boundaries @{source}"), source, "range", BOUNDARY_SPEC_FORMS, entries, boundary_spec)
+}
+
+fn boundary_spec(spec: &str) -> Result<FunctionSpec, String> {
+    let parsed = function_spec(spec)?;
+    if parsed.end.is_none() {
+        return Err("names no end".into());
+    }
+    Ok(parsed)
+}
+
+/// Parse every entry of a file with `parse`, or reject the whole file naming
+/// each line that does not parse (the first [`LISTED_BAD_LINES`]) and `forms`.
+fn all_or_nothing<'a>(
+    what: &str,
+    source: &str,
+    noun: &str,
+    forms: &str,
+    entries: impl Iterator<Item = (usize, &'a str)>,
+    parse: impl Fn(&str) -> Result<FunctionSpec, String>,
+) -> Result<Vec<FunctionSpec>, String> {
     let mut out = Vec::new();
     let mut bad = Vec::new();
     let mut lines = 0usize;
-    for (n, line) in text.strip_prefix('\u{feff}').unwrap_or(&text).lines().enumerate() {
-        let line = line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
+    for (n, line) in entries {
         lines += 1;
-        match function_spec(line) {
+        match parse(line) {
             Ok(spec) => out.push(spec),
-            Err(why) => bad.push(format!("  {path}:{}: {line:?}: {why}", n + 1)),
+            Err(why) => bad.push(format!("  {source}:{n}: {line:?}: {why}")),
         }
     }
     if bad.is_empty() {
@@ -55,7 +102,7 @@ pub fn parse_function_flag(value: &str) -> Result<Vec<FunctionSpec>, String> {
     }
     let count = bad.len();
     let mut msg = format!(
-        "--define-function @{path}: {count} of {lines} declaration{} {} not parse, so none was applied:",
+        "{what}: {count} of {lines} {noun}{} {} not parse, so none was applied:",
         if lines == 1 { "" } else { "s" },
         if count == 1 { "does" } else { "do" }
     );
@@ -66,7 +113,7 @@ pub fn parse_function_flag(value: &str) -> Result<Vec<FunctionSpec>, String> {
     if count > LISTED_BAD_LINES {
         msg.push_str(&format!("\n  ... and {} more", count - LISTED_BAD_LINES));
     }
-    msg.push_str(&format!("\neach line is {FUNCTION_SPEC_FORMS}"));
+    msg.push_str(&format!("\neach line is {forms}"));
     Err(msg)
 }
 

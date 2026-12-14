@@ -177,6 +177,10 @@ pub(crate) struct PoolConfig<'a> {
     pub(crate) mode: &'static str,
     pub(crate) options: &'a [(String, String)],
     pub(crate) func_decls: Vec<String>,
+    /// (issue #1971) The `--boundaries` ranges, as `--define-function` spells
+    /// them; a worker reads them from the scratch directory.
+    pub(crate) boundaries: Vec<String>,
+    pub(crate) strict_boundaries: bool,
     pub(crate) jump_assertions: &'a [kuna_console::assertions::Directive],
     pub(crate) no_vars: bool,
     pub(crate) want_proto: bool,
@@ -494,6 +498,14 @@ impl Session {
     /// snapshotted there, so workers and retries never reopen the user's file.
     fn open(cfg: &PoolConfig, inventory: &[TargetSpec]) -> Result<Session, String> {
         let scratch = ScratchDir::create()?;
+        for (values, file) in [(&cfg.func_decls, DECLARATIONS_FILE), (&cfg.boundaries, BOUNDARIES_FILE)] {
+            if listed_in_file(values) {
+                let mut lines = values.join("\n");
+                lines.push('\n');
+                std::fs::write(scratch.path().join(file), lines)
+                    .map_err(|e| format!("cannot write the worker's {file}: {e}"))?;
+            }
+        }
         if !cfg.jump_assertions.is_empty() {
             let lines: Vec<_> = cfg.jump_assertions.iter().map(|d|
                 d.raw.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -1126,8 +1138,20 @@ impl Worker {
         if !cfg.jump_assertions.is_empty() {
             cmd.arg("--assert").arg(format!("@{}", scratch.join("jumps.assert").display()));
         }
-        for decl in &cfg.func_decls {
-            cmd.arg("--define-function").arg(decl);
+        for (flag, values, file) in [
+            ("--define-function", &cfg.func_decls, DECLARATIONS_FILE),
+            ("--boundaries", &cfg.boundaries, BOUNDARIES_FILE),
+        ] {
+            if listed_in_file(values) {
+                cmd.arg(flag).arg(format!("@{}", scratch.join(file).display()));
+            } else {
+                for value in values {
+                    cmd.arg(flag).arg(value);
+                }
+            }
+        }
+        if cfg.strict_boundaries {
+            cmd.arg("--strict-boundaries");
         }
         // The parent's resolved options, verbatim — except the one decision a
         // worker must NOT inherit.  `fast_funcdisc` is the whole-binary function
@@ -1772,6 +1796,18 @@ pub(crate) const INVENTORY_FILE: &str = "inventory.spec";
 /// The parent's `armframes` record, replayed by every worker that did not run
 /// its own discovery.
 pub(crate) const ARM_FRAMES_FILE: &str = "armframes.record";
+
+/// (issue #1971) The parent's `--define-function` declarations and
+/// `--boundaries` ranges: files, because a map of 300,000 ranges does not fit in
+/// a worker's argument vector (`E2BIG`).
+pub(crate) const DECLARATIONS_FILE: &str = "declarations.txt";
+pub(crate) const BOUNDARIES_FILE: &str = "boundaries.txt";
+
+/// Whether a worker reads `values` from a scratch file. A file line ends at `#`,
+/// so a list in which a name holds one keeps the argument form.
+fn listed_in_file(values: &[String]) -> bool {
+    !values.is_empty() && !values.iter().any(|value| value.contains('#'))
+}
 
 /// The replayed synthesized structures a [`SynthWorker::Force`] worker installs.
 pub(crate) const SYNTH_TABLE_FILE: &str = "synth.table";
@@ -3044,6 +3080,8 @@ mod tests {
             mode: "fast",
             options: &[],
             func_decls: Vec::new(),
+            boundaries: Vec::new(),
+            strict_boundaries: false,
             jump_assertions: &[],
             no_vars: false,
             want_proto: false,
@@ -3210,6 +3248,16 @@ mod tests {
         let fixed = plan_chunks(&targets, Some(7), 16);
         assert!(fixed[..fixed.len() - 1].iter().all(|c| c.len() == 7));
         assert!(whales.contains(&fixed[0][0]));
+    }
+
+    /// A worker reads a long declaration list from its scratch file, unless a
+    /// name in it holds a `#`, which a file line would cut.
+    #[test]
+    fn a_list_with_a_hash_in_a_name_stays_in_argv() {
+        let list = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        assert!(!listed_in_file(&[]));
+        assert!(listed_in_file(&list(&["0x1000-0x1010=f", "0x1010+4"])));
+        assert!(!listed_in_file(&list(&["0x1000-0x1010=f", "0x1010+4=f::{closure#0}"])));
     }
 
     /// The `.h` merge only claims identity when one shard holds every
