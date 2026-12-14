@@ -48,7 +48,9 @@ output-affecting way is keyed on that order; membership-only sets are keyed on
 the raw arena id and never drive iteration; per-node predecessor/successor
 lists keep edge insertion order (the networkx adjacency analog), with a sorted
 accessor (`kuna_regiongraph.rs (KunaRegionGraph::get_sorted_succs)`) where the
-algorithm needs the canonical order. The consequence is documented rather than
+algorithm needs the canonical order. A lookup by arena id goes directly to
+the adjacency record, which holds up to two neighbors in each direction
+inline. Whole-graph walks use the separate ordered node set. The consequence is documented rather than
 hidden: on equal-address ties the tree can differ from angr's dict-order tree
 while remaining a valid region tree. One arithmetic wrinkle is preserved
 exactly: angr sorts edges by the arbitrary-precision sum of endpoint
