@@ -63,6 +63,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--to",
     "--from",
     "--addr",
+    "--rva",
     "--entry",
     "--count",
     "--bytes",
