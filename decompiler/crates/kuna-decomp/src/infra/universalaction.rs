@@ -644,6 +644,7 @@ pub fn universal_sched(
             act!(ActionUnreachable::boxed("unreachable")),
             act!(ActionNodeJoin::boxed("nodejoin")),
             act!(crate::p8_structure::kuna_latchjoin::ActionLatchJoin::boxed("nodejoin")),
+            act!(crate::p8_structure::kuna_testjoin::ActionTestJoin::boxed("nodejoin")),
             act!(Box::new(crate::condexe::ActionConditionalExe::new("conditionalexe"))),
             act!(ActionConditionalConst::boxed("analysis")),
         ],

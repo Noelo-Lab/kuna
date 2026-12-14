@@ -6793,6 +6793,28 @@ live_true = "on"
 live_false = "off"
 
 [[settable]]
+option = "testjoin"
+values = "off|on"
+default = "on"
+destructive = false
+phase = "P8"
+subphase = "goto-quality"
+strength = "HARD"
+rewind = "P9"
+issue = "kuna-testjoin"
+summary = "Join two copies of a conditional test the compiler duplicated into one block, so a loop whose test gcc copied in front of it and to the bottom of its body (`while (*s == ' ' || *s == '\\t') s++;` rotated) prints as one `while` instead of a loop entered through `goto`. `kuna_testjoin` runs next to `dedupitetail latch` on the p-code graph and uses its matcher: any two blocks that end in a conditional branch to the same two targets are paired op for op from the branch backwards, opposite branch senses included, and the longest identical run moves into a new block both copies fall into; values from before the run that differ between the copies meet in a new MULTIEQUAL. Unlike two latches of one loop, a copy may branch to itself. The join is exact: the run holds no call, store or user op, each run output is read only inside the run or by the targets' MULTIEQUALs on its own edge, and nothing runs between either copy's remaining statements and the joined test, so each path computes the same values in the same order. The goto check of `dedupitetail latch` covers these joins: a function whose joined test sits in a loop that prints a goto, or lost its loop, is decompiled again without the joins (functions of only test joins up to 200 ops, or 400 when the loop was lost), and the joined form is kept only when it prints fewer gotos. Unoptimized functions are left alone."
+use_when = "Default on. Turn it off to print each copy of a duplicated test where the binary has it, for example a rotated loop entered through a goto past its first test."
+example = "option testjoin off"
+source_decompiler = "kuna"
+inspiration = "decbench O2 corpus: gotos into loops whose `a || b` test gcc copies ahead of the loop; bash skip_space, readline _rl_replace_text"
+change_kind = "structure-recovery"
+tier = "transform"
+symptoms = "if (c != ' ') goto label_X; in front of a do-while|loop entered past its first test through a goto|a while (a or b) loop printed as two nested do-whiles|the same test printed twice, once before the loop and once at its bottom"
+live_field = "test_join"
+live_true = "on"
+live_false = "off"
+
+[[settable]]
 option = "panicloc"
 values = "on|off"
 default = "on"

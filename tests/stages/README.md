@@ -42,6 +42,12 @@ default; under `option headsink off` they print the binary's schedule. A loop
 whose first load sits in front of a store that may change the loaded element
 keeps its form under both values.
 
+`kuna-testjoin.xml` checks option `testjoin` (default `on`) on gcc -O2 x86-64:
+two `while (*s == ' ' || *s == '\t')` loops whose `' '` test gcc copied in front
+of the loop join the copies and print as one `while` with an `||` condition;
+under `option testjoin off` each is entered past its first test with a goto. A
+range test whose copies branch with opposite senses stays apart under both values.
+
 `kuna-voidtailloop.xml` checks option `voidtailreturn` (default `break`) on gcc
 -O2 x86-64: a loop that leaves through its body for the end of a void function,
 in the middle of the body or at the top, prints that exit as `break;` where the

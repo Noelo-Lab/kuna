@@ -754,6 +754,7 @@ kuna_options! { self, p1;
     "gotonext" => on_off!(goto_next, "goto-to-next suppression"),
     "testsink" => on_off!(test_sink, "loop latch statements ahead of the exit test"),
     "headsink" => on_off!(head_sink, "a loop latch statement shared with the loop entry at the loop top"),
+    "testjoin" => on_off!(test_join, "duplicated conditional test join"),
     "importdata" => on_off!(import_data, "import-slot data-read rendering"),
     "castimplied" => on_off!(cast_implied, "C-implied cast elision"),
     "castsign" => on_off!(cast_sign, "signed declarations for signed-only locals"),
