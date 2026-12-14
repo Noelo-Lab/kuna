@@ -243,7 +243,10 @@ per-address `VariableStack`, writes push, and the walk pops on exit. The stacks
 are only ever looked up by address, never visited in order, so they live in a
 hash map rather than upstream's ordered map. The walk
 keeps an explicit stack of open blocks instead of recursing, since the dominator
-tree of a large function can be tens of thousands of blocks deep. A read
+tree of a large function can be tens of thousands of blocks deep. Each frame
+indexes its child list and the start of its writes in a shared vector. On
+exit it pops just those writes, preserving the definitions of its ancestors.
+Reads and load guards get both the top and its depth from one lookup. A read
 whose stack is *empty* has no reaching definition — it is materialized as a
 formal **input varnode** of the function; this is how registers read before
 being written become parameters-in-waiting for phase 04. One carve-out: an
@@ -252,9 +255,9 @@ read would resolve to its *own* INDIRECT output takes the next value down the
 stack (or a fresh input) instead (`heritage.rs (op_from_const)`). After a block's
 own ops are renamed the walk fills the in-edge slots of each successor's leading
 MULTIEQUALs; it reads only that leading run (phi ops are always at the head of a
-block and the walk stops at the first op that is not one), so it collects the run
-off the block's intrusive op list rather than materializing every op of every
-successor once per CFG edge per pass.
+block and the walk stops at the first op that is not one). Both walks follow
+the block's intrusive list directly. Entry assembly inserts before ordinary
+reads, and the guard COPYs are placed before loads already reached.
 
 **Heritage's own reads.** Upstream gives each input slot of a new MULTIEQUAL,
 the input of each call or store guard INDIRECT, and the input of each persist
