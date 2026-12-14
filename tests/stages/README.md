@@ -34,6 +34,14 @@ back edge runs the copy ahead of the test, becomes a do-while and prints as
 node, a loop whose header also exits, and an outer step that follows an inner
 loop's bottom test (an assembly function) keep their form under both values.
 
+`kuna-outline-report.xml` checks option `outline` (default `off`) with the
+value `report` on gcc -O2 x86-64: a static helper inlined at four sites, one
+copy contiguous and three with caller instructions interleaved by the
+scheduler, is named in each site's header as the twin the region repeats, with
+the region's range, op count and agreement. The helper itself and four
+unrelated functions of the same size report nothing, and under `off` no
+header carries a report.
+
 `kuna-voidtailloop.xml` checks option `voidtailreturn` (default `break`) on gcc
 -O2 x86-64: a loop that leaves through its body for the end of a void function,
 in the middle of the body or at the top, prints that exit as `break;` where the

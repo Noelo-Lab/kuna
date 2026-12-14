@@ -1705,6 +1705,7 @@ fn drain_pipeline_comments(arch: &mut Architecture, fd: &mut Funcdata) {
         return;
     }
     let func_addr = fd.get_address().clone();
+    crate::p8_structure::kuna_outlinetwin::report(arch, fd);
     crate::kuna_gottailcall::note_unproven(arch, fd);
     // (kuna `tailmerge`) A merged tail call's other sites no longer hold a call.
     if !fd.kuna_tailmerge_dropped.is_empty() {

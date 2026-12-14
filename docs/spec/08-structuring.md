@@ -3642,6 +3642,59 @@ a caller-side branch, and a purity allowlist so compiler intrinsics such as
 `__addvsi3` under `-ftrapv` stop blocking otherwise-clean regions — is the work that
 would make the transform generally applicable.
 
+### Finding the regions: the twin report (`outline report`)
+
+`--option outline report` excises nothing. It lists, in each function's header, the
+regions whose raw p-code repeats the whole body of another function in the image —
+the inlined copies of a helper the compiler also kept out of line, the one signal
+above that beat chance. `p8_structure/kuna_outlinetwin.rs` holds the matcher; the
+decompile drive calls it when it publishes a function's comments, because the index
+it reads is image-wide and lives on the `Architecture`.
+
+```text
+void site_b(int *a0) // warn: outline report: 0x1299-0x12bb repeats clamp_mix at 0x1230:
+                     //   114 ops, 96.8% agreement, 1 interleaved instruction, saves 113 ops
+```
+
+* **The index.** Every function entry in the symbol table is walked once per image
+  over direct branches and fall-through (a call falls through unless its callee is
+  no-return; another entry, a return and an indirect jump end a path) and each
+  instruction is lifted with the raw translator. A function is a twin when the walk
+  saw all of it, exactly one of its instructions returns, and its body without that
+  instruction and without stack-frame instructions (a constant stack-pointer step
+  that otherwise only pushes, pops or sets flags) holds at least `min_ops` p-code
+  ops. The index is keyed by the entry set and the thresholds, so `decompile-all
+  --jobs N` and a serial run list the same candidates.
+* **The shape.** A twin's instructions must appear in the reporting function in
+  order with equal op shapes (opcodes, operand space classes and sizes). Up to four
+  unrelated instructions may sit between two matched ones, because the scheduler
+  interleaves the caller's loads and moves with an inlined body.
+* **The operands.** Registers and temporaries are values: each write starts one,
+  and a value of the twin maps to exactly one value of the region, so the match is
+  register-neutral and a register reused for a second purpose is two values. The
+  next instruction's address (a pushed return address, a `cmov` skip) is relative
+  on both sides. A stack displacement may differ, because an inlined copy
+  addresses its caller's frame (and a pointer argument may become the caller's
+  frame). Any other constant must be equal and a direct call must reach the same
+  callee, or the region is refused whatever its agreement: two functions written
+  alike in the source differ in a field offset, a string or a callee, and an
+  inlined copy does not. A branch must land on the instruction matched to the
+  twin's target, or outside the region where the twin leaves its body.
+  Commutative operands may be swapped. Agreement is the share of agreeing
+  operands, every operand of an interleaved instruction other than a frame
+  instruction counting as a disagreement.
+* **The refusals.** A region below `min_agreement` percent, a region that covers all
+  of its function's non-frame instructions (a copy of the twin, not an inline site)
+  and a region that shares an address with its twin are not listed. Of overlapping
+  regions the one with most ops is kept.
+
+The value is `report[:<min_ops>[:<min_agreement>]]` (defaults 40 and 85) and may join
+excision runs separated by `;`. The fixture
+`decompiler/crates/kuna-analysis/tests/fixtures/outlinetwin.c` inlines one helper at
+four sites, three of them with interleaved caller instructions, beside four unrelated
+bodies of the same size; `tests/stages/kuna-outline-report.xml` pins all four sites
+and no report for the controls.
+
 A switch can itself be a loop header. In `RegionStructurer::try_switch_cases`, a
 case backedge to that same switch is an internal loop edge, not a terminal
 continue to an enclosing loop. It nominates the switch as the exit so

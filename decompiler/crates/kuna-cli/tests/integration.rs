@@ -46,6 +46,9 @@ mod aif_lea_padding;
 #[path = "switchextent_cli.rs"]
 mod switchextent_cli;
 
+#[path = "outline_report_cli.rs"]
+mod outline_report_cli;
+
 #[path = "ambiguous_selector_cli.rs"]
 mod ambiguous_selector_cli;
 
