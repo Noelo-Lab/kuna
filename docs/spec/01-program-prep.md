@@ -7380,7 +7380,10 @@ every other binary's pass list is byte-identical to before the pass existed):
   whose own language the `--lang` label does not apply to is refused (a member of
   an archive is skipped, and an archive none of whose object members the label
   applies to is refused), since its hashes were computed with the object's
-  decoder and the label would send them to other images. **Status.** The pass
+  decoder and the label would send them to other images. Within one invocation,
+  the builder reuses the spec scan and decoded language tables across archive
+  members and individual objects. Each object has its own address spaces,
+  processor context and loader. **Status.** The pass
   reports what became of the database `kuna_fid_db` names on
   `AnalysisOutput::fid_databases` — `loaded`, `missing`, `unreadable`, `invalid`
   (the bytes do not parse) or `incompatible` — with the header's record count,
@@ -8945,8 +8948,9 @@ ends the body there (§1.6).
 but mnemonic spellings repeat heavily across a Listing. The walker interns each
 captured mnemonic into an immutable `Mnemonic` handle backed by shared text,
 with one pool per serial walk or parallel decode lane. Records on a lane then
-share one mnemonic allocation per distinct spelling; empty text uses an
-allocation-free sentinel. Parallel lanes keep independent pools, so this does
+share one owned string per distinct spelling. Its length lives with the
+text, so each handle occupies one pointer, including the allocation-free
+empty sentinel. Parallel lanes keep independent pools, so this does
 not add a global lock, and identical spellings in different lanes may still
 have separate allocations. The public `decode_one` result remains `String`;
 `Insn` and `InsnLite` expose the string-like `Mnemonic` wrapper, so clients that
@@ -9513,6 +9517,13 @@ load-bearing gotchas are worth restating: a constant-space branch operand is
 p-code-relative (an intra-instruction branch), never a VMA; fall-through is decided
 by the *last* op only; and delay slots are already folded into the reported length.
 
+The Listing walk feeds each emitted opcode and its borrowed first input to
+the same flow classifier used for a stored operation list. It keeps absolute
+targets, conditional branch positions and the last operation’s fall-through
+decision. The translator reports the final length after delay slots, so only
+then can the classifier discard a predicated call’s conditional skips. The
+public raw decode still returns every operation.
+
 (kuna, GH-299) A predicated call — an A32 `blgt`, or a `bl` inside a Thumb `it`
 block — lifts to a `CBRANCH` to the next instruction (the skip when the condition
 fails) followed by the `CALL`. `classify` collects the target of every branch op,
@@ -9529,11 +9540,15 @@ predicated call and the rest mid-body entries that sat in the functions those
 entries had cut short, with no symbol-table start lost.
 
 The instruction model stores records in 1,024-row chunks. Its private address
-index groups sorted `(address, row number)` pairs into 4 KiB pages, with a B-tree
-of populated page keys for ordered lookup
+index groups sorted `(address, row number)` pairs into 2 KiB pages. A B-tree maps
+populated pages to stable bucket numbers for ordered lookup
 (`decompiler/crates/kuna-analysis/src/listing/kuna_insnstore.rs (InstructionStore)`).
-Exact lookups binary-search one page; range queries visit only intersecting pages
-and slice the boundary pages at their search positions. Growing the walk allocates
+The index remembers the last insertion's bucket and the open interval before
+its next neighbor, bounded by the end of that page. During a forward decode,
+the walker can reject an exact match in that interval and insert at the known
+position. Every insertion replaces the hint. Other lookups binary-search one
+page. Range queries visit only intersecting pages and slice the boundary pages
+at their search positions. Growing the walk allocates
 bounded chunks without copying a whole-image buffer. Every record retains its
 flow targets, assembly and lazy p-code fields. Exact, range and interior queries
 still borrow the original record in address order. The index key remains
@@ -13030,7 +13045,10 @@ the C++ inheritance chain modeled by composition:
   records, every space reference in the symbol table and the constructor
   templates moves to the space of the same index in it, and the register
   cross-reference and context variables are rebuilt as a decode builds them. The
-  copy equals a fresh decode and shares no space with the template. A spec root is a
+  copy equals a fresh decode and shares no space with the template. Constructor
+  lists and decision trees refer to symbols and templates by index. Copies share
+  both, with edits to constructors detaching that subtable's list on first write.
+  A spec root is a
   directory or a tree held in memory
   (`decompiler/crates/kuna-decomp/src/p1_partition/kuna_memoryspecs.rs
   (MemorySpecs)`): a table of `/`-separated relative paths and their contents.

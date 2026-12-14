@@ -1,0 +1,44 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    structmerge flow, members: a pointer member is typed with the record its
+    pointee merged into only after a whole-program callee-first batch.
+
+    The bytes are `owner_name` and `job_owner` of the structnest_x86_64
+    fixture. `owner_name` reads {0: char *, 0x10: int} of an owner, and
+    `job_owner` reads the int at 8 of a job and passes the job's member at 0x18
+    to `owner_name`.
+
+    The console decompiles one function at a time, so no batch runs and no
+    member is followed. Under `flow` `job_owner` prints exactly as under `off`
+    (the default): its member at 0x18 is a pointer to the record `owner_name`
+    measured, through the prototype, and no union is minted. The member typing
+    itself is exercised end to end by kuna-cli/tests/structmerge_flow.rs.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+488b070fbe000347104898c30f1f400090909090909090909090909090909090
+</bytechunk>
+<bytechunk space="ram" offset="0x100020" readonly="true">
+4889fa488b7f18e8d4ffffff4989c0486342084c01c0c3909090909090909090
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="owner_name"/>
+<symbol space="ram" offset="0x100020" name="job_owner"/>
+</binaryimage>
+<script>
+  <com>option structmerge off</com>
+  <com>lo fu owner_name</com>
+  <com>decompile</com>
+  <com>lo fu job_owner</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option structmerge flow</com>
+  <com>lo fu job_owner</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>print C types</com>
+  <com>quit</com>
+</script>
+<stringmatch name="STRUCTMERGE FLOW MEMBERS #1: job_owner keeps the record it measured under flow" min="2" max="2">job_owner\(struct_1 \*a0\)</stringmatch>
+<stringmatch name="STRUCTMERGE FLOW MEMBERS #2: the member is passed as owner_name's record, unchanged by flow" min="2" max="2">owner_name\(a0->field_0x18\)</stringmatch>
+<stringmatch name="STRUCTMERGE FLOW MEMBERS #3: flow mints no union from one function" min="0" max="0">struct_2</stringmatch>
+</decompilertest>

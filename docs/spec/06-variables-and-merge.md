@@ -180,6 +180,14 @@ an intervening write at the same address, and the dominance range
 `funcdata.rs (Funcdata::build_copy_pair_range)` used by the redundant-COPY test
 in the phalanx tail below.
 
+For repeated single-read tests in a block with at least 16 definitions,
+`merge.rs (DefinitionWindow)` records the greatest definition point in
+each prefix and the least in each suffix. A contiguous cover can skip
+prefixes ending before its start and suffixes beginning after its end.
+The remaining candidates keep their location order and the usual boundary
+checks. Wrapped covers use the full scan. Inserting a trim copy invalidates
+the bounds because operation order numbers can change.
+
 The reads a Cover walks are not only the Varnode's own: `cover.rs
 (Cover::rebuild)` follows every read whose output is *implied* and keeps walking
 that value's reads, transitively. An inlined expression is printed where its
@@ -503,6 +511,13 @@ slot's joins of about 187 inputs. A trim that renumbers a block's ops clears
 the cached tests, so a re-test pass could scan those instances again for every
 input; single joins took 3 to 30 s. None of this changes a test's answer.
 
+A merge takes ownership of the second high's instance list and cover after
+checking merge classes (`variable.rs (HighVariableBank::merge_internal)`).
+Reassigning members reads only their merge groups. Choosing the type
+representative reads the type, size and lock bits directly, without looking
+up the defining instruction time or address space. Location ties still
+favor the first list, and site locks still undergo the foreign-member check.
+
 **Copy and speculative merges.** After the forced merges and explicit/implied
 marking (below), three passes fuse variables to reduce clutter:
 
@@ -514,7 +529,9 @@ marking (below), three passes fuse variables to reduce clutter:
   `merge.rs (Merge::merge_adjacent)`: for every non-call op, the output merges
   *speculatively* with any same-size input whose *local* op type matches
   (adjacent rung); a speculative merge lands in its own merge class on the
-  HighVariable, keeping it separable from the forced core.
+  HighVariable, keeping it separable from the forced core. Check the current
+  membership of each input first. If it already belongs to the output high,
+  there is no merge to test and no new merge class to create.
 - `coreaction_cleanup.rs (ActionMergeType)` →
   `merge.rs (Merge::merge_by_datatype)` over the whole loc-ordered Varnode
   set: highs of the identical data-type are grouped and fed to
