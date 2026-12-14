@@ -2381,6 +2381,57 @@ move is checked on HighVariables:
 A latch that loads the next element (software pipelining: `if (!p) break; v =
 p->val;`) is refused by the load rule: the load may fault on the exit path.
 
+### volatileshape — device registers are memory to the shaping passes
+
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_volatileshape.rs`,
+`option volatileshape` (default on). Heritage rewrites every access to a
+volatile range (a Cortex-M firmware's peripheral and system regions, the DOS
+PC memory map, `--assert volatile`, `--svd`) as a `CALLOTHER` of the
+`read_volatile` / `write_volatile` built-ins. The printer shows them as the
+read of a global and an assignment to it, but a pass that classifies a block's
+ops by opcode saw a call, and a register write as a call with no result.
+`shape_code` gives such a pass the opcode it should read: `LOAD` for a volatile
+read, `STORE` for a volatile write; `is_call` is `PcodeOp::is_call` without
+them. The readers:
+
+- the `tailform` model's features (`kuna_tailform/features.rs`): a register
+  write is an assignment and can be the part's last statement; a register read
+  in a test is the global it prints as (a leaf of the condition, `truthy` when
+  tested alone);
+- `returndup auto`'s merged-value returns (`kuna_retshape.rs (arm_returns)`):
+  an arm that writes a register keeps the merge. An arm that writes an
+  ordinary global leaves a `MULTIEQUAL` of that global at the join, which
+  `value_tail` refuses; a volatile global is not heritaged and leaves none, so
+  `arm_writes_volatile` looks for the write in the blocks of one out-edge that
+  run into the join's in-edges, walking back to the nearest branch. The limit
+  test of `guardfold` reads a register like a global;
+- `errtail`'s test-only guard block and `exitjoin`'s guard path (`has_effect`):
+  a register read is no call, a register write is a store;
+- condition folding (`kuna_condfold.rs`, the shape score and the printed comma
+  chain) and upstream's `BlockBasic::isComplex` for the short-circuit rule
+  (`funcdata_block.rs (Funcdata::bb_is_complex)`): a register read is a
+  calculation, a register write a store, both printed as plain expressions;
+- tail duplication (`crossjumprevert`, `kuna_taildup.rs`): an access is
+  duplicated like the global read or assignment it prints as, counting neither
+  against the call budget nor as a store (each path still runs its own copy
+  once);
+- the unoptimized-function passes `kuna_o0select.rs (stores)` and
+  `kuna_o0returns.rs (statement_only)`.
+
+`iteregion` keeps refusing a register read as a `?:` arm: device-register
+selects are written as `if`/`else` in firmware sources.
+
+*Exactness.* Only which printed form a pass picks changes. None of these
+readers moves, drops, merges or re-evaluates an op: a fold into a condition
+keeps statement order, and a split return copies only the return. A
+duplicated tail is the one place an access is copied: the copies sit on
+disjoint paths, so every path still makes the access once. The passes that
+move or skip statements (`looptest`, `loopinit`, `testsink`, `latchjoin`,
+`tailmerge`, `storesink`, `truthselect`, the call-tail and error-tail node
+splits) and `guardfold`'s statement fold (`pure_lead`) keep testing the
+opcode, so a volatile access still stops them. A function without a volatile
+access prints the same.
+
 ### returndup — the whole-block duplicator (angr `ReturnDuplicatorHigh`)
 
 `decompiler/crates/kuna-decomp/src/p8_structure/kuna_returndup.rs

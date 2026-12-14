@@ -34,6 +34,14 @@ back edge runs the copy ahead of the test, becomes a do-while and prints as
 node, a loop whose header also exits, and an outer step that follows an inner
 loop's bottom test (an assembly function) keep their form under both values.
 
+`kuna-volatileshape.xml` checks option `volatileshape` (default `on`) on
+Thumb-2 code with its device registers declared volatile: a function whose
+arm writes a register keeps its one merged `return status;`, and a guard
+clause in front of register writes stays `if (!line) return;`. Under `option
+volatileshape off` the writes count as calls with no result, so the first
+function returns early and the second is wrapped. Every register write prints
+once, in binary order, under both values.
+
 `kuna-voidtailloop.xml` checks option `voidtailreturn` (default `break`) on gcc
 -O2 x86-64: a loop that leaves through its body for the end of a void function,
 in the middle of the body or at the top, prints that exit as `break;` where the

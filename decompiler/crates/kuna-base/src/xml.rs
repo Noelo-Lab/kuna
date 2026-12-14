@@ -2494,7 +2494,7 @@ mod tests {
         // and kuna-loadchain / a byte read from memory in a loop test keeps its zero comparison (truthycond loadchain)
         // and kuna-busywait / a do loop of one call read only by its test prints as a busy wait (option loopexitcond)
         // and kuna-libcslot / a libc record keeps a shared slot only where a call takes it by name
-        assert_eq!(count, 1125, "corpus file count drifted");
+        assert_eq!(count, 1126, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

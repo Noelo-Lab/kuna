@@ -57,4 +57,5 @@ pub mod kuna_taildup;
 pub mod kuna_tailmerge;
 pub mod kuna_testsink;
 pub mod kuna_truthselect;
+pub mod kuna_volatileshape;
 pub mod region_structurer;

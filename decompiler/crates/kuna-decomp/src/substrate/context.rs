@@ -1470,6 +1470,9 @@ pub struct ArchContext {
     pub latch_thread: bool,
     /// (kuna) run a loop latch's statements ahead of its exit test (`testsink`).
     pub test_sink: bool,
+    /// (kuna `volatileshape`) The shaping passes read a volatile read or write as a
+    /// load or store; see [`crate::p8_structure::kuna_volatileshape`].
+    pub volatile_shape: bool,
     /// (kuna) angr `ITERegionConverter`: rewrite a two-arm assignment *diamond*
     /// (`if (c) v = A; else v = B;`) to a `?:` ternary (`v = c ? A : B;`)
     /// (`iteregion`, opt-in default-off — a **runtime choice**: matches source only
@@ -2059,6 +2062,7 @@ impl ArchContext {
             latch_join: false,            // dedupitetail latch
             latch_thread: false,          // dedupitetail thread
             test_sink: false,             // testsink
+            volatile_shape: false,        // volatileshape
             iteregion: false,             // iteregion (opt-in default-off, runtime-choice)
             iteregion_record: false,      // iteregion auto
             null_else: false,             // nullelse
