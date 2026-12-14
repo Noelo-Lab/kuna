@@ -1,0 +1,78 @@
+<decompilertest>
+<!-- P8 option outline (default off), value report (issue #1972). gcc 11 -O2,
+     x86-64; decompiler/crates/kuna-analysis/tests/fixtures/outlinetwin.c:
+
+       static int clamp_mix(int v, int lo, int hi)
+       { int t = v * 7 + 3; if (t < lo) t = lo; if (t > hi) t = hi; return (t ^ (t >> 3)) - lo; }
+       int (*volatile mixer)(int, int, int) = clamp_mix;   (keeps an out-of-line copy)
+       site_a..site_d each inline clamp_mix once; ctl1..ctl4 are unrelated
+       bodies of about the same size, called from ctl_user and copied nowhere.
+
+     site_a's copy is contiguous. The scheduler interleaves a load into
+     site_b's copy, the pointer step into site_c's (a loop body) and a push, the
+     inlined ext() and a load into site_d's, whose copy also keeps its result in
+     another register and swaps the xor's operands. Under outline report each
+     site's header names the copy's range, the twin and the agreement, and
+     nothing else is reported: not clamp_mix itself, not the controls. Under the
+     default (off) the header carries no report and site_d's body is the same. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1060" readonly="true">f30f1efa5589fdbe030000004883ec3064488b042528000000488944242831c0893c2448b80300000004000000897c24104889e74889442418c74424040100000048c744240832000000c744241402000000e8d901000089efe872020000ba00000000488d7c24108d04ed0000000029e8b963000000be0400000083c0030f48c2ba0900000039d00f4fc289c2c1fa0331d031d2448d1c4044035c240ce8be010000ba03000000be0200000089ef4101c3e8ea0200004401d8488b54242864482b14252800000075064883c4305dc3e81cffffff662e0f1f8400000000006690f30f1efa31ed4989d15e4889e24883e4f050544531c031c9488d3d01ffffffff15732e0000f4662e0f1f840000000000488d3da12e0000488d059a2e00004839f87415488b05562e00004885c07409ffe00f1f8000000000c30f1f8000000000488d3d712e0000488d356a2e00004829fe4889f048c1ee3f48c1f8034801c648d1fe7414488b05252e00004885c07408ffe0660f1f440000c30f1f8000000000f30f1efa803d2d2e000000752b5548833d022e0000004889e5740c488b3d062e0000e839feffffe864ffffffc605052e0000015dc30f1f00c30f1f8000000000f30f1efae977ffffff0f1f8000000000f30f1efa8d04fd0000000029f883c00339f00f4cc639d00f4fc289c2c1fa0331d029f0c366662e0f1f84000000000090f30f1efa8d04fd0000000029f883c00339f00f4cc639d00f4fc289c2c1fa0331d029f08d0440c3660f1f840000000000f30f1efa8b178b4f048d04d50000000029d08b570883c00339c80f4cc139d00f4fc289c2c1fa0331d029c889470cc390f30f1efa4189d14189ca85f67e528d46ff4531c0488d4c87040f1f80000000008b178d04d50000000029d083c0034439c8410f4cc14439d0410f4fc24883c70489c2c1fa0331d04429c84101c04839f975ce4489c0c3662e0f1f8400000000004531c04489c0c3660f1f840000000000f30f1efa8d04f500000000558d6c3f0129f083c00339e80f4cc539f80f4fc789c7c1ff0331c7488b05b32c000029ef89fa89feffd089ea89ee89ef488b059e2c00005dffe066662e0f1f840000000000f30f1efa01f78d0cbf89c829d039d10f4fc88d04b50000000009c8c30f1f4000f30f1efac1ef0431fa40f6c6010f45fa8d04ff01f0c3662e0f1f840000000000f30f1efa39d70f4ed739f20f4fd683e70f0fafd289d029f8c30f1f8000000000f30f1efa29f789d029f829d70f48f8d1ff8d470bc366662e0f1f840000000000f30f1efa4189f84189f24189d1e86effffff4489c24489ce4489d789c1e87effffff4489d24489c64489cf01c1e88effffff4489d24489ce4489c701c1e89effffff01c8c366662e0f1f840000000000f30f1efa8d443f01c30f1f8000000000f30f1efa488b05a52b000089fa89feffe0</bytechunk>
+<bytechunk space="ram" offset="0x4000">000000000000000008400000000000003012000000000000</bytechunk>
+<symbol space="ram" offset="0x1230" name="clamp_mix"/>
+<symbol space="ram" offset="0x1380" name="ctl1"/>
+<symbol space="ram" offset="0x13a0" name="ctl2"/>
+<symbol space="ram" offset="0x13c0" name="ctl3"/>
+<symbol space="ram" offset="0x13e0" name="ctl4"/>
+<symbol space="ram" offset="0x1400" name="ctl_user"/>
+<symbol space="ram" offset="0x1450" name="ext"/>
+<symbol space="ram" offset="0x1060" name="main"/>
+<symbol space="ram" offset="0x1460" name="sink"/>
+<symbol space="ram" offset="0x1260" name="site_a"/>
+<symbol space="ram" offset="0x1290" name="site_b"/>
+<symbol space="ram" offset="0x12c0" name="site_c"/>
+<symbol space="ram" offset="0x1330" name="site_d"/>
+</binaryimage>
+<script>
+  <com>option warnstyle banner</com>
+  <com>lo fu site_d</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option outline report</com>
+  <com>lo fu site_a</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu site_b</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu site_c</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu site_d</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu clamp_mix</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu ctl1</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu ctl2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu ctl3</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu ctl4</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu ctl_user</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="outline report #1: site_a's contiguous copy" min="1" max="1">outline report: 0x1264-0x1283 repeats clamp_mix at 0x1230: 114 ops, 100\.0% agreement, 0 interleaved instructions, saves 113 ops</stringmatch>
+<stringmatch name="outline report #2: site_b's copy with one interleaved load" min="1" max="1">outline report: 0x1299-0x12bb repeats clamp_mix at 0x1230: 114 ops, 96\.8% agreement, 1 interleaved instruction, saves 113 ops</stringmatch>
+<stringmatch name="outline report #3: site_c's copy inside the loop" min="1" max="1">outline report: 0x12e2-0x130a repeats clamp_mix at 0x1230: 114 ops, 90\.6% agreement, 1 interleaved instruction, saves 113 ops</stringmatch>
+<stringmatch name="outline report #4: site_d's copy with three interleaved instructions" min="1" max="1">outline report: 0x1334-0x135f repeats clamp_mix at 0x1230: 114 ops, 95\.0% agreement, 3 interleaved instructions, saves 113 ops</stringmatch>
+<stringmatch name="outline report #5: only the four sites report, in neither pass the twin nor the controls" min="4" max="4">outline report:</stringmatch>
+</decompilertest>
