@@ -163,7 +163,14 @@ collapse. For one header, `kuna_regionid.rs
      the same graph (`KunaRegionIdentifier::back_edges`). No collapse happens
      between that walk and the attempts, so step 1 does not walk the graph
      again for its latching nodes.
-   - *Forward walk*. The slice's forward walk runs first, without building
+   - *Path to a latch*. A depth-first walk from the head stops each path
+     at its first latch and ignores edges back to the head. It tracks whether
+     the path has crossed another live header at a different address,
+     including the latch itself. Finding such a path proves that the slice
+     contains that header. Each block can be visited once with each answer.
+   - *Forward walk*. After 1,024 distinct states the probe switches to
+     the slice's reachability check, which can exclude long paths that
+     leave the loop. It tests for another live header without building
      the slice (`decompiler/crates/kuna-decomp/src/p7_regions/kuna_regiongraph.rs
      (kuna_slice_visits)`). It stops at the first other live header it visits.
      Pruning keeps every node that walk visits: each visited node is entered
