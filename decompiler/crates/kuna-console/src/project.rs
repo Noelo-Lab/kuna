@@ -930,6 +930,18 @@ pub fn decompile_pulled(
                     let outcome = prog.assertions()[slot].rejected(reason);
                     prog.set_assertion_outcome(slot, outcome);
                 }
+                let call_warnings: Vec<(usize, String)> = prog
+                    .prototype_checks
+                    .check_calls(prog.arch(), &fd)
+                    .into_iter()
+                    .filter_map(|(source, warning)| match source {
+                        crate::kuna_prototype_inputs::Source::Directive(slot) => Some((*slot, warning)),
+                        crate::kuna_prototype_inputs::Source::Command(_) => None,
+                    })
+                    .collect();
+                for (slot, warning) in call_warnings {
+                    prog.add_assertion_warning(slot, warning);
+                }
                 crate::assertions::record_unbound_call_prototypes(
                     prog,
                     &name,

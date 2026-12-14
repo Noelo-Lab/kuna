@@ -438,6 +438,10 @@ fn assertion_outcomes(
     let prototype_warning = out.lines().rev().find_map(|raw| {
         console_text(raw.trim()).strip_prefix("Prototype input warning for ")?.rsplit_once('\t')
     });
+    let call_warnings: Vec<(&str, &str)> = out
+        .lines()
+        .filter_map(|raw| console_text(raw.trim()).strip_prefix("Prototype call warning for ")?.rsplit_once('\t'))
+        .collect();
     let failures = command_failures(out);
     let refusals: String = out
         .lines()
@@ -477,6 +481,7 @@ fn assertion_outcomes(
                 status: if detail.is_none() { "applied" } else { "rejected" },
                 detail,
                 fatal,
+                warnings: Vec::new(),
             }
         })
         .collect();
@@ -487,6 +492,16 @@ fn assertion_outcomes(
         }) {
             outcomes[i].status = "rejected";
             outcomes[i].detail = Some(reason.to_owned());
+        }
+    }
+    for (line, warning) in call_warnings {
+        if let Some(i) = directives.iter().rposition(|d| {
+            matches!(d.body, kuna_console::assertions::Body::Prototype { .. })
+                && crate::assertdecl::console_form(d, selected).is_ok_and(|form| form.line == line)
+        }) {
+            if !outcomes[i].warnings.iter().any(|w| w == warning) {
+                outcomes[i].warnings.push(warning.to_owned());
+            }
         }
     }
     let applied: Vec<bool> = outcomes.iter().map(|o| o.status == "applied").collect();

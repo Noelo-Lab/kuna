@@ -156,6 +156,7 @@ pub fn assertions_json(outcomes: &[Outcome]) -> String {
             .str("status", o.status)
             .opt_str("detail", o.detail.as_deref())
             .bool("fatal", o.fatal)
+            .raw("warnings", &json_str_array(&o.warnings))
             .end()
     }))
 }

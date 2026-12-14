@@ -1103,6 +1103,8 @@ mod nullable_relocations;
 mod call_site_prototype;
 #[path = "homespill_assert.rs"]
 mod homespill_assert;
+#[path = "prototype_calls.rs"]
+mod prototype_calls;
 
 #[path = "xrefs_immutable_got.rs"]
 mod xrefs_immutable_got;
