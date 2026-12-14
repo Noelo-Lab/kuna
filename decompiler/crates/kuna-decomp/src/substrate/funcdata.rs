@@ -425,6 +425,8 @@ pub struct Funcdata {
     obank: PcodeOpBank,
     /// Unstructured basic blocks (C++ `bblocks`)
     bblocks: BlockGraph,
+    /// Reachability of stores in the current unstructured graph.
+    pub(crate) store_paths: std::cell::RefCell<crate::kuna_globalstorekeep::StorePaths>,
     /// Structured block hierarchy on top of basic blocks (C++ `sblocks`)
     sblocks: BlockGraph,
     /// The HighVariable / VariableGroup / VariablePiece arena (W7, STUB(W7)).
@@ -1043,6 +1045,7 @@ impl Funcdata {
             kuna_meaningful_storage_writes: Default::default(),
             obank: PcodeOpBank::new(),
             bblocks,
+            store_paths: Default::default(),
             sblocks,
             high_bank: crate::variable::HighVariableBank::new(),
             heritage: crate::heritage::Heritage::new(),
@@ -4482,6 +4485,7 @@ impl Funcdata {
     }
     /// Mutably borrow the basic blocks container.
     pub fn bblocks_mut(&mut self) -> &mut BlockGraph {
+        self.store_paths.get_mut().clear();
         self.affecting_ops_changed();
         &mut self.bblocks
     }
