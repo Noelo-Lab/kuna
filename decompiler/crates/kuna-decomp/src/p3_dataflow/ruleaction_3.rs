@@ -2039,6 +2039,12 @@ impl Rule for RulePropagateCopy {
                 if crate::p3_dataflow::kuna_tiedstorekeep::declines(data, op, vn, invn) {
                     continue;
                 }
+                // (kuna) In an unguarded frame, keep a frame store that a
+                // store-guard STORE before this marker may overwrite; see
+                // [`crate::p3_dataflow::kuna_stackstoreguard::keeps_unguarded_store`].
+                if crate::p3_dataflow::kuna_stackstoreguard::keeps_unguarded_store(data, op, vn, invn) {
+                    continue;
+                }
                 // (kuna) The loop-counter store brake refuses the same
                 // propagation for a self-updating address-tied phi, which is how
                 // a frame-slot loop counter's write-back is deleted.  See

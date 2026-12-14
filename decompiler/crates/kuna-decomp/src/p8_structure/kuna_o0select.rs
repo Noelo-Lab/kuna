@@ -31,6 +31,7 @@ use kuna_num::opcodes::OpCode;
 
 use crate::context::{BlockId, VarnodeId};
 use crate::funcdata::Funcdata;
+use crate::p8_structure::kuna_volatileshape as vs;
 
 /// The most ops an arm of a recorded branch holds.
 const MAX_ARM_OPS: usize = 64;
@@ -267,13 +268,13 @@ fn stores(fd: &Funcdata, x: BlockId) -> Option<bool> {
     let calls: Vec<u64> = ops
         .iter()
         .filter_map(|&o| fd.obank().get(o))
-        .filter(|op| op.is_call())
+        .filter(|op| vs::is_call(fd, op))
         .map(|op| op.get_addr().get_offset())
         .collect();
     let mut writes = false;
     for o in ops {
         let op = fd.obank().get(o)?;
-        writes |= match op.code() {
+        writes |= match vs::shape_code(fd, op) {
             OpCode::CPUI_STORE => !calls.contains(&op.get_addr().get_offset()),
             OpCode::CPUI_RETURN | OpCode::CPUI_BRANCHIND | OpCode::CPUI_CBRANCH => return None,
             OpCode::CPUI_CALL

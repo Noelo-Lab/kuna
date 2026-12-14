@@ -78,6 +78,10 @@ an address sum crosses 2^64.
   candidate on first discovery and stops once all are reached. This takes
   one walk per candidate instead of one per ordered pair. An unreachable
   candidate still signals inconsistent SCC membership.
+  The condensation uses dense indices in node order and keeps member lists
+  only for non-trivial SCCs. DFS sorts and deduplicates each successor list
+  locally. Distinct node keys make the initial edge-sum order irrelevant.
+  When keys tie, the first edge in sum order still breaks the tie.
   The pathological case has a **panic mode**: an SCC of more than 3000 nodes
   that is denser than 1.4 edges per node would converge one node at a time,
   so back edges are stripped (in edge-sum order) until density falls to 1.4 —

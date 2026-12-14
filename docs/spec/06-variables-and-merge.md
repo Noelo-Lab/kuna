@@ -125,6 +125,15 @@ the normal copy chain). A whole-cover test walks both block maps in order and
 reports the strongest per-block verdict (`cover.rs (Cover::intersect)`,
 `(Cover::intersect_list)` at level 2 for the candidate blocks).
 
+A HighVariable with fewer than eight members merges their covers directly.
+For larger groups the internal cover uses the scratch table when both the
+number of block visits and the table size they require fit within four
+times the number of runs. Otherwise it sweeps the runs in order of starting
+block. Only whole blocks can span several indices. At each block the last
+such member still covering it supersedes all earlier members. The sweep
+applies the remaining entries in member order, including empty entries,
+and emits the intervening whole blocks as runs.
+
 Cover points cache numeric operation positions. When inserting an operation
 exhausts an order gap and renumbers its block, the covers of that block's input
 and output Varnodes, and their owning HighVariables, must be marked dirty.
@@ -324,6 +333,16 @@ Passing the ladder still only earns the *attempt*: the actual merge
 (`merge.rs (Merge::merge)`) runs the cover-intersection test and refuses on
 collision.
 
+Adjacent merges and required joins within one storage range leave definitions
+and uses intact. Each loop remembers its last successful result. When it grows
+again and already has at least 16 members, only the incoming members need a
+check for stale live ranges. The bank still merges both covers. A dirty result,
+a stale incoming member or a variable piece takes the full refresh path
+(`merge.rs (Merge::merge_in_run)`). Adjacent merges also reuse the input
+check for that result. The merge preserves the order within each member
+list, so the first input of the result already passed the check on one
+side. Input flags stay fixed throughout this loop.
+
 **The intersection test** (`merge.rs (MergeIntersect::intersection)`). Results
 are cached per HighVariable pair (`variable.rs (HighIntersectTest)`, a
 symmetric map keyed on the id pair) because the phalanx asks the same question
@@ -358,16 +377,31 @@ secondary test:
   the set's blocks together but keeps the index of the block it just tested,
   so after every block the two share it skips the set's next block, and a
   call or STORE there is never tested. kuna keeps that walk and adds a second
-  one that reads each block's index and tests only
+  one that reads each block's index and tests
   the guarded STOREs (`cover.rs (Cover::walk_op_set)`): iproute2 `ip` -O2 builds two netlink
   requests on its frame, zeroing each with a `rep stos` loop before storing
   its fields, and once `stackstoreguard` guards the fields against the loop's
   STORE, the register holding one field's value was merged into the second
   request's variable across that request's zeroing loop, so the C printed the
-  field store before the loop that clears it. Calls keep upstream's walk:
-  testing every skipped call as well changes the variables of some forty more
-  functions in a 38-binary corpus, and one of them (openssh `sshd` -O0
-  `0xd1ee1`) then prints a loop whose increment writes another variable.
+  field store before the loop that clears it. The second walk tests every
+  store-guard STORE also when heritage left the frame unguarded or the drive
+  analyzed the function again without `stackstoreguard` (chapter 03): the
+  STORE writes the slot either way. Gated on the guard, an unguarded function
+  kept the skipping walk alone, so in the stckwzrd crackme (#2193) the
+  register holding `ptrace(...) != -1 ? 0x5a : 0` was merged into `v43[1]`
+  across the loop that writes all of `v43` through a moving pointer, the
+  `ptrace` call's block hiding the loop's STOREs, and the C printed
+  `v43[1] = 0x5a` above that loop instead of the byte store after it. In an
+  unguarded function the second walk tests every call as well
+  (`PcodeOpSetEntry::rewalk`): a register computed before a call that fills
+  the array and stored into an element after it was merged into the element
+  across that call, the C assigning the element above the call
+  (`tests/stages/gh2193-postloop-stackstore.xml`, `h`), and a frame store's
+  `COPY` that `RulePropagateCopy` keeps there (chapter 03) needs the same test. A guarded function
+  keeps upstream's walk for calls: testing every skipped call there changes
+  the variables of some forty more functions in a 38-binary corpus, and one of
+  them (openssh `sshd` -O0 `0xd1ee1`) then prints a loop whose increment writes
+  another variable.
 
 **Forced merges** (`coreaction_cleanup.rs (ActionMergeRequired)` — all files
 in this section under `decompiler/crates/kuna-decomp/src/p6_variables/` unless
@@ -517,6 +551,14 @@ Reassigning members reads only their merge groups. Choosing the type
 representative reads the type, size and lock bits directly, without looking
 up the defining instruction time or address space. Location ties still
 favor the first list, and site locks still undergo the foreign-member check.
+
+During adjacent merges the members keep their types and locks. Once a
+union reaches 32 members, `variable.rs (AdjacentMembers)` checks that all
+have the same unlocked type by identity and that the type needs no
+stripping. A later union can reuse that type and combine the two member
+flag words, preserving the high’s own mark. Mixed types, locks and pending
+member cover updates retain the full representative search. The pass
+drops this information on either success or error.
 
 **Copy and speculative merges.** After the forced merges and explicit/implied
 marking (below), three passes fuse variables to reduce clutter:
@@ -1021,10 +1063,13 @@ contain the other's definition point *strictly interior* (`cover.rs
 demonstrably live and unclobbered where the copy is made to read it. Two copies
 on exclusive branches fail the second test and are left alone, which is the
 common case — over an instrumented sweep of 40 binaries the Cover test accepted
-110 candidate pairs and declined 9,138. The Cover read is preceded by a
-`MergeContext::bank_update_cover` refresh because kuna's `vn_cover_ref` is a
-plain read where the C++ `Varnode::getCover` rebuilds a dirtied cover on the
-spot, and the previous iteration's `op_set_input` is exactly what dirties it.
+110 candidate pairs and declined 9,138. The first comparison refreshes the high and
+its members. A redirected COPY drops out of the candidate list. Its previous
+input was outside the high, so only its replacement gained a read there.
+At the next comparison, an ungrouped high with at least 16 members can keep
+its union when rebuilding that member reproduces every live-range endpoint
+(`funcdata.rs (Funcdata::unchanged_shadow_cover)`). The old source still
+receives its normal dirty notification. Other changes trigger a full refresh.
 Off, the action returns without walking anything, which is what the tree did
 while the body was a stub.
 
@@ -2006,6 +2051,11 @@ current Varnodes) and fills a `varmap.rs (MapState)` with typed hints — one
 - `varmap.rs (MapState::gather_symbols)` — a hint per already-mapped Symbol
   (locked ones carry the `TYPELOCK` flag).
 
+Fixed hints, record flow and symbol synchronization read the stack space's
+contiguous run in the location tree. The run matches the space index, covers
+both offset zero and the maximum offset, and preserves location order within
+each group of Varnodes at the same address and size.
+
 The parameter range from the prototype is subtracted from the analyzed range
 up front (`varmap.rs (MapState::new)`), so parameter recovery (chapter 04)
 owns that region. **Unused hidden-return slot** (always on, kuna): a
@@ -2793,7 +2843,14 @@ a copy, a zero extension, or a sign extension whose input's sign bit the
 remainder cannot reach, is also at most the divisor less one
 (`kuna_storereach.rs (index_bound)`), so `b[(i >> 4) % 12]` reaches 12 bytes;
 an index multiplied or shifted left by a constant is bounded by its operand's
-bound times that constant. With the option off, `pointer_pieces` bounds an
+bound times that constant. A right shift (an arithmetic one of an operand below
+its sign bit), a mask, a non-wrapping constant addition and a fitting low piece
+keep their operand's bound, and a counted
+loop's counter, counting up or down, is bounded by its loop's exit test
+(`kuna_counterbound.rs (counter_bound)`, chapter 03): `nx[i >> 3]` in `for (i = 0; i != 128; i++)`
+reaches 16 bytes, so the zeroed `nx` is one array the store indexes rather
+than the two 8-byte locals its SSE zero store suggests, and the guard stands
+(GH-2192). With the option off, `pointer_pieces` bounds an
 index by its known-bits mask alone, as `arrayextent` does on main.
 A `MULTIEQUAL` that chooses between different stack addresses (`p = (j &
 2) ? &u.b[0] : &u.b[4]; *p ^= 1;`) gives one such piece per address, and the

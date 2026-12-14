@@ -1617,8 +1617,14 @@ pub struct PrintC {
     /// switch a void function ends with, when that arm only returns.
     void_tail_default: Option<(BlockId, usize)>,
     /// (kuna `voidtailreturn break`) The leaves whose bare `return;` prints as
-    /// `break;` ([`crate::p9_emit::kuna_voidtailloop::break_leaves`]).
+    /// `break;`, and every bare `return;` leaf of a loop the function ends with
+    /// ([`crate::p9_emit::kuna_voidtailloop::void_exits`]).
     loop_breaks: Vec<BlockId>,
+    pub(crate) loop_exit_returns: std::collections::BTreeSet<BlockId>,
+    /// (kuna `loopexitcond`) The condition block being emitted prints negated:
+    /// each `&&` prints as `||` and each `||` as `&&` (its leaves print their
+    /// false edges).
+    pub(crate) negate_condition_ops: bool,
     /// (kuna `voidtailreturn break`) The leaf being emitted is in `loop_breaks`.
     return_as_break: bool,
     /// (kuna `gotonext`) The gotos left out or printed as `break;`, and the labels
@@ -1772,6 +1778,8 @@ impl PrintC {
             sink_value: None,
             void_tail_default: None,
             loop_breaks: Vec::new(),
+            loop_exit_returns: Default::default(),
+            negate_condition_ops: false,
             return_as_break: false,
             goto_rewrites: Default::default(),
             switch_plans: Default::default(),
@@ -4641,18 +4649,20 @@ impl PrintC {
         if let Some(&ret) = self.void_tail_return.and_then(|op| self.loop_tests.tail_returns.get(&op)) {
             self.void_tail_return = Some(ret);
         }
-        self.loop_breaks = if arch.voidtailbreak && self.out_lang == crate::kuna_lang::OutLang::C
-        {
-            crate::p9_emit::kuna_voidtailloop::break_leaves(fd, self.void_tail_return, &self.loop_tests.top)
+        let exits = if arch.voidtailbreak && self.out_lang == crate::kuna_lang::OutLang::C {
+            crate::p9_emit::kuna_voidtailloop::void_exits(fd, self.void_tail_return, &self.loop_tests.top)
         } else {
-            Vec::new()
+            Default::default()
         };
+        self.loop_breaks = exits.breaks;
+        self.loop_exit_returns = exits.exits;
         self.assign_label_names(fd, sroot);
         self.emit_block_graph(fd, arch, sroot);
         self.loop_tests = Default::default();
         self.void_tail_return = None;
         self.void_tail_default = None;
         self.loop_breaks = Vec::new();
+        self.loop_exit_returns = Default::default();
         self.goto_rewrites = Default::default();
         self.switch_plans = Default::default();
         self.label_names.clear();
@@ -4793,7 +4803,9 @@ impl PrintC {
                 return;
             }
 
-            let tok: &'static crate::printlanguage::OpToken = if opc == OpCode::CPUI_BOOL_AND {
+            // (kuna loopexitcond) A negated condition swaps the operator.
+            let and = (opc == OpCode::CPUI_BOOL_AND) != self.negate_condition_ops;
+            let tok: &'static crate::printlanguage::OpToken = if and {
                 &tokens::BOOLEAN_AND
             } else {
                 &tokens::BOOLEAN_OR
@@ -6681,6 +6693,13 @@ impl PrintC {
     }
 
     fn emit_block_inf_loop_c(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId) {
+        if let Some(fold) = (self.options.loop_exit_cond != crate::kuna_loopexitcond::LoopExitCond::Off)
+            .then(|| self.inf_exit_fold(fd, blk))
+            .flatten()
+        {
+            self.emit_exit_fold_loop(fd, arch, blk, fold); // (kuna loopexitcond)
+            return;
+        }
         self.context.push_mod();
         self.context.unset_mod(modifiers::NO_BRANCH | modifiers::ONLY_BRANCH);
         // Hoist the loop-head label above the loop header.

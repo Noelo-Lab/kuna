@@ -771,6 +771,27 @@ prints most of those without `x`; the fold covers the calls it keeps explicit,
 such as an ARM call whose argument arrives in the register its result
 leaves in.
 
+A `BlockInfLoop` folds the same way (`kuna_loopexitcond.rs
+(PrintC::inf_exit_fold)`, from `printc.rs (PrintC::emit_block_inf_loop_c)`)
+when its body opens with `if (t) break;`, or with `if (t) return;` whose arm
+is a leaf printing only a bare `return;` that leaves a loop the void function
+ends with (`kuna_loopexitcond.rs (PrintC::return_exit_test)`). Those leaves are
+`kuna_voidtailloop.rs (void_exits)`'s `exits`: under `voidtailreturn break`,
+every bare `return;` leaf whose innermost loop is followed by nothing that
+prints, before the loop-kind gates that pick the ones printed as `break`.
+When the test of a void function's last loop leads straight to the return,
+the structurer pulls the return block, which has no successor, into the loop
+as that arm, so the loop has no exit and prints `while( true ) { if ((!a) &&
+(!b)) break; ... }` for the source's `while (a || b) { ... }`. Leaving the
+loop is returning, so `while (!t) { rest }` does what the loop did; the arm
+prints nothing and its comments print above the loop. The test may be an
+`&&`/`||` of leaves that print only their tests (`kuna_loopexitcond.rs
+(PrintC::test_only)`) and prints negated by De Morgan: each leaf prints under
+`FALSEBRANCH`, and `PrintC.negate_condition_ops` makes `printc.rs
+(PrintC::emit_block_condition)` print `&&` as `||` and `||` as `&&`. A value
+return keeps its form: `while (!t) { ... } return v;` has the same flow graph
+as `while( true ) { if (t) return v; ... }`.
+
 `tail` also folds the exit tests that end a `do` loop's body, in a function
 the unoptimized-code verdict (`kuna_unoptimized.rs (is_unoptimized)`) calls
 unoptimized; `alltail` folds them in every function. gcc -O0 lays

@@ -3587,6 +3587,7 @@ impl CodeProvenance {
         variables: &mut [VarInfo],
     ) -> Vec<BTreeSet<u64>> {
         let storage = kuna_varrefs::StorageIndex::new(fd, variables);
+        let mut names = kuna_varrefs::NamedHighs::new(fd);
         let local_refs = crate::kuna_localrefs::LocalReferences::of(arch, fd);
         let mut declarations = None;
         variables
@@ -3597,7 +3598,7 @@ impl CodeProvenance {
                         .get_or_insert_with(|| crate::kuna_reglocals::DeclarationHighs::of(arch.print(), fd))
                         .varrefs(fd, &variable.name)
                 } else {
-                    self.variable_varrefs(fd, variable, &storage)
+                    self.variable_varrefs(fd, variable, &storage, &mut names)
                 };
                 let evidence = self.evidence_for_refs(&refs);
                 variable.line_numbers = evidence.line_numbers;
@@ -3633,13 +3634,17 @@ impl CodeProvenance {
     /// set the rendered markup actually used.
     fn variable_varrefs(
         &self, fd: &Funcdata, variable: &VarInfo, storage: &kuna_varrefs::StorageIndex,
+        names: &mut kuna_varrefs::NamedHighs<'_>,
     ) -> BTreeSet<u64> {
+        let has_lines = |refs: &BTreeSet<u64>| {
+            refs.iter().any(|id| self.variable_uses.get(id).is_some_and(|e| !e.line_numbers.is_empty()))
+        };
         let storage_refs = storage.varrefs(fd, variable);
-        if !self.evidence_for_refs(&storage_refs).line_numbers.is_empty() {
+        if has_lines(&storage_refs) {
             return storage_refs;
         }
-        let named_refs = named_high_varrefs(fd, variable);
-        if !self.evidence_for_refs(&named_refs).line_numbers.is_empty() {
+        let named_refs = names.varrefs(variable);
+        if has_lines(&named_refs) {
             return named_refs;
         }
         // (kuna `paramrefdecl`) An ADDRESS-TAKEN parameter has no Varnode at its
@@ -3835,29 +3840,6 @@ fn stack_storage_contains(
         return false;
     };
     piece_end <= aggregate_end
-}
-
-fn named_high_varrefs(fd: &Funcdata, variable: &VarInfo) -> BTreeSet<u64> {
-    let named: Vec<HighVariableId> = fd
-        .high_bank()
-        .iter()
-        .filter_map(|(high_id, high)| {
-            (high.kuna_name() == Some(variable.name.as_str())).then_some(high_id)
-        })
-        .collect();
-    let selected: Vec<HighVariableId> = if named.len() <= 1 {
-        named
-    } else {
-        named
-            .into_iter()
-            .filter(|high_id| high_matches_stack_variable(fd, *high_id, variable))
-            .collect()
-    };
-    let mut varrefs = BTreeSet::new();
-    for high_id in selected {
-        extend_high_varrefs(fd, high_id, &mut varrefs);
-    }
-    varrefs
 }
 
 fn resolve_markup_provenance(

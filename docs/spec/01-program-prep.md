@@ -2205,6 +2205,33 @@ their reads, a video-mode probe keeps its read of the EGA switches at 0x487,
 and the hard-disk parameter vectors at 0x104 and 0x118 are read where the code
 reads them.
 
+(kuna) **The device memory of a Cortex-M core is volatile** (always on;
+`decompiler/crates/kuna-analysis/src/loader/kuna_cortexmdevice.rs (paint_volatile)`).
+The ARMv6-M, ARMv7-M and ARMv8-M default memory map gives three regions Device
+or Strongly-ordered attributes: Peripheral (0x40000000-0x5FFFFFFF), External
+device (0xA0000000-0xDFFFFFFF) and System (0xE0000000-0xFFFFFFFF: SysTick, the
+NVIC, the SCB and the debug blocks, then vendor system space). A load or store
+there reaches a register that the hardware changes and that reacts to the
+access. Read as ordinary memory, ChibiOS `stm32_clock_init` lost most of its
+body: the store that enables a clock was forwarded into the poll of its ready
+flag, so a later poll folded to `while (true) {}` and every statement after it
+was dropped as unreachable; the first of two stores to one register was
+dropped as dead; and three read-modify-write sequences on one register were
+merged into one expression. The ELF bootstrap therefore paints the three
+regions `volatile` before any symbol is mapped, when discovery confirms the
+image's Cortex-M hardware vector table
+(`decompiler/crates/kuna-analysis/src/analyzers/entry/mod.rs (cortexm_firmware)`,
+the widened `cortexmvectors` signature), skipping a region the image loads
+bytes into. Accesses whose address the decompiler resolves into a region print
+as volatile reads and writes. Each register access in the binary is printed
+once and in order, and no poll is folded. Volatile memory is never simplified
+more than ordinary memory, so the paint cannot make the C compute something
+the binary does not. Another ARM ELF (an A-profile kernel or a Linux program,
+which has no such table), a `--raw-image` load and every other target are
+unchanged. With an SVD, `--svd` names the same registers. On the decbench
+corpus, 912 functions in the 93 Cortex-M firmware binaries change, and the
+x86 and A-profile binaries are byte-identical.
+
 The Motorola S-record reader
 (`decompiler/crates/kuna-analysis/src/loader/srecord.rs (read)`) validates
 lengths, checksums, the optional data-record count, and the terminator. It
@@ -7752,6 +7779,24 @@ every other binary's pass list is byte-identical to before the pass existed):
      before it never sees that write. MIPS is inert today in any case: a
      non-PIC `jal printf@plt` stub is not resolved to an import name, and PIC
      code calls through `$t9`, which leaves no Listing edge.
+
+     When the block takes the format register whole from another register `r`
+     (a `COPY`, or no write at all), the value of `r` there is looked up over the
+     caller's instructions (`kuna_fmtstatic.rs (via_register)`). gcc keeps a
+     loop's format pointer in a callee-saved register set before the loop, so
+     the call's block only copies it: `for (i = 0; v[i]; i++) fprintf(fp,
+     "%s\n", v[i]);`. The graph is built from the function entry over
+     fall-throughs and branches, through the targets the Listing found for a
+     computed jump; one without any, an undecoded instruction or a graph over
+     32,768 instructions declines, because a write in a block the graph misses
+     could reach the call. Going back from the copy, each write of `r` is a
+     reaching definition and is folded in its own block; a path that reaches
+     the function entry instead (the caller's own value) declines, and so does
+     a call on the way unless the prototype model has `r` unaffected by calls.
+     Every reaching write must give the same constant. Without it the call was
+     untyped, and because the printed value is also what the loop tests,
+     `onlyOpUse` refused it as an argument: the call printed
+     `fprintf(fp,"%s\n")` and the loop kept its rotation guard.
 
   The one call that does not clear everything is the `gettext` hop. GNU programs
   pass `_(...)`, i.e. `dcgettext(NULL, "…%s…", 5)`, not the literal — so a format

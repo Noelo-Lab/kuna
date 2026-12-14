@@ -13,12 +13,14 @@
 //! function and the re-flow built the call direct.
 //!
 //! The resolution now hands `deindirect` what `call [slot]` takes: the
-//! declared parameters, locked, with the result left to recovery, only where
-//! the slot is the import's own FunctionSymbol (a data declaration at the slot
-//! shadows it, as for the early query), and only when every declared stack
-//! parameter is a slot the caller wrote for this call. That walk reads raw
-//! p-code, so [`note_backing`] records its answer for every call through a
-//! register before heritage.
+//! declared parameters, locked, with the result left to recovery (the whole
+//! declaration at an ELF code import's GOT slot, as at its PLT stub), only
+//! where the slot is the import's own FunctionSymbol (a data declaration at
+//! the slot shadows it, as for the early query), and only when every declared
+//! stack parameter is a slot the caller wrote for this call. That walk reads
+//! raw p-code, so [`note_backing`] records its answer before heritage for
+//! every call through a register or through a word loaded at a register's
+//! address (i386 PIC code's `call *f@GOT(%ebx)`).
 //!
 //! The declared pop becomes the call's where the caller pushed the arguments,
 //! since the solver reads an unresolved call's pop off the push run and
@@ -74,10 +76,11 @@ pub(crate) fn seed(
 }
 
 /// Record, before heritage, which argument slots the caller wrote for call
-/// spec `i` when it calls through a register. The walk
-/// [`crate::p4_calls::kuna_slotargs::backed`] makes reads the raw p-code,
-/// which heritage has rewritten by the time `ActionDeindirect` resolves the
-/// register.
+/// spec `i` when it calls through a register, or through a word its own
+/// instruction loads at an address a register holds (i386 PIC code's `call
+/// *f@GOT(%ebx)`). The walk [`crate::p4_calls::kuna_slotargs::backed`] makes
+/// reads the raw p-code, which heritage has rewritten by the time
+/// `ActionDeindirect` resolves the register.
 pub fn note_backing(data: &mut Funcdata, i: int4) {
     let fc = data.get_call_specs(i);
     let arch = data.get_arch();
@@ -91,9 +94,123 @@ pub fn note_backing(data: &mut Funcdata, i: int4) {
     let op = fc.get_op();
     let through_register = crate::p4_calls::coreaction_protos::indirect_target_slot(data, op)
         .is_some_and(|(target, _, _)| target.get_space().is_some_and(|s| s.get_index() == registers));
-    if through_register {
+    if through_register || loads_through_pointer(data, op) {
         let backing = crate::p4_calls::kuna_slotargs::backing(data, op, fc.proto());
         data.get_call_specs_mut(i).set_register_call_backing(backing);
+    }
+}
+
+/// Is the target of the CALLIND `call_op` a word its own instruction loads
+/// through a pointer that is not a constant? Reads raw p-code, where the
+/// temporary the call reads may not yet be linked to the `LOAD` that fills it.
+fn loads_through_pointer(data: &Funcdata, call_op: crate::context::OpId) -> bool {
+    use kuna_num::opcodes::OpCode;
+    let loaded = |op: &crate::op::PcodeOp| {
+        op.code() == OpCode::CPUI_LOAD
+            && op.get_in(1).and_then(|p| data.vbank().get(p)).is_some_and(|p| !p.is_constant())
+    };
+    let Some(call) = data.obank().get(call_op) else { return false };
+    if call.code() != OpCode::CPUI_CALLIND {
+        return false;
+    }
+    let Some(target) = call.get_in(0).and_then(|v| data.vbank().get(v)) else { return false };
+    if let Some(def) = target.get_def() {
+        return data.obank().get(def).is_some_and(loaded);
+    }
+    if target.is_constant() || target.get_space().get_type() != kuna_base::space::spacetype::IPTR_INTERNAL {
+        return false;
+    }
+    let (mut addr, mut size, insn) = (target.get_addr().clone(), target.get_size(), call.get_addr().clone());
+    let mut cur = call_op;
+    loop {
+        if data.obank().get(cur).is_none_or(|o| o.is_instruction_start()) {
+            return false;
+        }
+        let Some(prev) = data.obank().dead_prev(cur).or_else(|| data.obank().op_before(cur)) else { return false };
+        cur = prev;
+        let Some(op) = data.obank().get(cur) else { return false };
+        if op.get_addr() != &insn {
+            return false;
+        }
+        if !op.get_out().and_then(|v| data.vbank().get(v)).is_some_and(|v| v.get_addr() == &addr && v.get_size() == size) {
+            continue;
+        }
+        // Through a chain of temporary copies, as `loaded_slot` follows one.
+        match op.get_in(0).and_then(|v| data.vbank().get(v)) {
+            Some(src)
+                if op.code() == OpCode::CPUI_COPY
+                    && src.get_space().get_type() == kuna_base::space::spacetype::IPTR_INTERNAL =>
+            {
+                (addr, size) = (src.get_addr().clone(), src.get_size());
+            }
+            _ => return loaded(op),
+        }
+    }
+}
+
+/// The ELF import (`Architecture::loader_call_imports`) the call `fc` goes
+/// to: a direct call's callee, or the code import whose GOT slot a call
+/// through a register loads its target from. AArch64 `-fno-plt` code loads
+/// the slot in instructions of its own (`adrp x4,:got:f; ldr x4,[x4,
+/// :got_lo12:f]; blr x4`), and the call's trials are scored before constant
+/// propagation folds that address and `ActionDeindirect` makes the call
+/// direct, so the address is read off the `LOAD` here: a constant, or sums
+/// and copies of constants.
+pub(crate) fn elf_import_callee(data: &Funcdata, fc: &crate::fspec::FuncCallSpecs) -> Option<Address> {
+    use kuna_num::opcodes::OpCode;
+    let imports = &data.get_arch().loader_call_imports;
+    let call = data.obank().get(fc.get_op())?;
+    let slot = match call.code() {
+        OpCode::CPUI_CALL => fc.get_entry_address().clone(),
+        OpCode::CPUI_CALLIND => {
+            let mut vn = call.get_in(0)?;
+            let mut slot = None;
+            for _ in 0..8 {
+                let v = data.vbank().get(vn)?;
+                let Some(def) = v.get_def() else {
+                    if v.is_persist() {
+                        slot = Some(v.get_addr().clone());
+                    }
+                    break;
+                };
+                let op = data.obank().get(def)?;
+                match op.code() {
+                    OpCode::CPUI_COPY => vn = op.get_in(0)?,
+                    OpCode::CPUI_LOAD => {
+                        let space_id = data.vbank().get(op.get_in(0)?)?;
+                        if !space_id.is_constant() {
+                            return None;
+                        }
+                        let space = Rc::clone(data.get_arch().manage().get_space(space_id.get_offset() as int4)?);
+                        let offset = space.wrap_offset(constant_value(data, op.get_in(1)?, 4)?);
+                        slot = Some(Address::new(space, offset));
+                        break;
+                    }
+                    _ => return None,
+                }
+            }
+            slot?
+        }
+        _ => return None,
+    };
+    (!slot.is_invalid() && imports.contains(&slot)).then_some(slot)
+}
+
+/// The value of `vn` when it is a constant, or copies and sums of constants
+/// within `depth` ops.
+fn constant_value(data: &Funcdata, vn: crate::context::VarnodeId, depth: u32) -> Option<u64> {
+    use kuna_num::opcodes::OpCode;
+    let v = data.vbank().get(vn)?;
+    if v.is_constant() {
+        return Some(v.get_offset());
+    }
+    let op = data.obank().get(v.get_def().filter(|_| depth > 0)?)?;
+    match op.code() {
+        OpCode::CPUI_COPY => constant_value(data, op.get_in(0)?, depth - 1),
+        OpCode::CPUI_INT_ADD => Some(
+            constant_value(data, op.get_in(0)?, depth - 1)?.wrapping_add(constant_value(data, op.get_in(1)?, depth - 1)?),
+        ),
+        _ => None,
     }
 }
 
@@ -171,7 +288,13 @@ pub fn declared(data: &Funcdata, i: int4, slot: &Address, name: &str) -> Option<
         return None;
     }
     let declared = arch.callee_proto_pieces(slot)?;
-    let pieces = crate::p4_calls::kuna_slotargs::input_only(declared.clone());
+    // An ELF code import's GOT slot takes the whole declaration, as a direct
+    // call to its PLT stub does.
+    let pieces = if arch.loader_call_imports.contains(slot) {
+        declared.clone()
+    } else {
+        crate::p4_calls::kuna_slotargs::input_only(declared.clone())
+    };
     let mut fp = seed(data, i, &pieces, arch.callee_proto_model(slot))?;
     let mut pushed = false;
     if let Some(stack) = arch.manage().get_stack_space() {

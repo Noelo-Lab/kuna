@@ -237,6 +237,12 @@ mod dos_fpuemu_cli;
 #[path = "dos_pcmemory_cli.rs"]
 mod dos_pcmemory_cli;
 
+#[path = "cortexm_device_cli.rs"]
+mod cortexm_device_cli;
+
+#[path = "volatileshape_cli.rs"]
+mod volatileshape_cli;
+
 #[path = "dos_mz_cli.rs"]
 mod dos_mz_cli;
 
@@ -382,6 +388,8 @@ mod guardfold_round_trip;
 mod errtail_round_trip;
 #[path = "voidtailloop_round_trip.rs"]
 mod voidtailloop_round_trip;
+#[path = "looplead_round_trip.rs"]
+mod looplead_round_trip;
 
 #[path = "armtail_round_trip.rs"]
 mod armtail_round_trip;
@@ -425,6 +433,8 @@ mod headsink_round_trip;
 mod stdiomacro_round_trip;
 #[path = "looptestsplit_round_trip.rs"]
 mod looptestsplit_round_trip;
+#[path = "looptestbody_round_trip.rs"]
+mod looptestbody_round_trip;
 #[path = "testjoin_round_trip.rs"]
 mod testjoin_round_trip;
 
@@ -1113,6 +1123,8 @@ mod nullable_relocations;
 mod call_site_prototype;
 #[path = "homespill_assert.rs"]
 mod homespill_assert;
+#[path = "prototype_calls.rs"]
+mod prototype_calls;
 
 #[path = "xrefs_immutable_got.rs"]
 mod xrefs_immutable_got;

@@ -4057,13 +4057,20 @@ and queries that span both ranges
 The first two reader ids fit inside the node. Additional reads spill into an
 ordered list, including repeated reads by the same operation. Together the
 smaller snapshot and reader list reduce a Varnode arena slot on x86-64
-from 232 to 184 bytes including its key.
+from 232 to 184 bytes including its key. A Varnode with a live range or a
+dynamic symbol owns a separate record for both. Removing the range preserves
+any symbol binding and releases the record if neither remains. Keeping that
+record out of the arena reduces each slot by another 24 bytes on x86-64
+(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (VariableMapping, Varnode::clear_cover)`).
 
 A PcodeOp stores the opcode id directly and shares the standard `TypeOp`
 for that opcode. Supplied descriptors with a different name or flags, and
 owned names, stay attached to the individual op. This leaves room for two
 nullable inputs in the record without increasing its size on x86-64.
-Further inputs occupy a vector in slot order. Shrinks and erases clear
+Further inputs, custom descriptors and the previous and next links of the
+opcode dispatch list share one optional allocation per op. The first extra
+input fits in that allocation. The block and insertion list links stay in
+the arena record. Shrinks and erases clear
 unused inline slots so out-of-range reads still return no value
 (`decompiler/crates/kuna-decomp/src/substrate/op.rs (PcodeOp, shared_opcode)`).
 A big function's banks hold millions of Varnodes and ops at once, retired ops included
@@ -4779,9 +4786,11 @@ there is no cache across IR edits. Parameter keys preserve exact address-space
 identity and byte width, and input varnodes take precedence at parameter storage.
 Stack keys preserve the existing address-space-index check and normalize offsets
 to the stack space's signed address width. Reused storage still requires a unique
-high variable or a unique matching name. The existing named-high and address-taken
-parameter fallbacks remain in their original order, so the index changes lookup
-cost rather than which rendered uses belong to a variable.
+high variable or a unique matching name. If storage supplies no rendered lines,
+the first name lookup scans the high variables. Further lookups share a name
+index for the render, retaining every match in bank order. Only shared names
+require a stack-range check. The address-taken parameter fallback remains last.
+The selected references supply line numbers and addresses in one collection pass.
 
 ### Raw p-code query
 

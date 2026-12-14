@@ -1838,7 +1838,7 @@ impl ObjectLoadImage {
 
     /// Each code import's `GLOB_DAT` GOT slot and import name
     /// ([`crate::loader::kuna_elfgotimports::function_slots`]).
-    pub(crate) fn got_function_slots(&self) -> &[(u64, Vec<u8>)] {
+    pub fn got_function_slots(&self) -> &[(u64, Vec<u8>)] {
         &self.got_function_slots
     }
 

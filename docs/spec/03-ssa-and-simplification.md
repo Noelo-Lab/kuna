@@ -1663,6 +1663,23 @@ address (`(&v1 | 4) + i`) and a pointer walk with a variable step. When no
 earlier pass guarded the frame, the guard is withdrawn for the whole function
 (`heritage.rs (store_frame_resolves)`), which then decompiles unguarded.
 
+An unguarded function has no `INDIRECT` for a frame slot at a STORE that may
+write it, so the slot's next marker (its `INDIRECT` at a later call) reads the
+value stored before a loop holding such a STORE as if the loop left it alone.
+`RulePropagateCopy` keeps that marker on the slot when the STORE of a
+still-valid store guard whose range covers the slot lies on a path from the
+store to the marker that passes neither of them again
+(`kuna_stackstoreguard.rs (keeps_unguarded_store)`, called from
+`ruleaction_3.rs (RulePropagateCopy)`): a STORE that reaches the marker only
+around a loop through the marker or the store does not count. Feeding the
+marker the stored register instead kills the store's `COPY`, and the merge
+(chapter 06) then prints the store where the register is computed or, when it
+keeps the register apart from the slot, at the marker: in
+`tests/stages/gh2193-postloop-stackstore.xml`, `g` stores `buf[1]` before a
+loop that may overwrite it, and the C printed that store after the loop. A
+store with no such STORE before its marker still gives the marker its
+register, so the store prints where it did.
+
 Right after the first heritage pass, which links the registers but not yet the
 stack, `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_repframecopy.rs
 (expand_all)` expands a `rep movs` that builds a by-value argument block
@@ -1893,7 +1910,35 @@ its initializer replace a later read. Within any of these windows, the STORE
 writes no byte outside its pointer's own bound (`kuna_storereach.rs (store_window)`, cached per pass): the stack
 base plus constants plus indices bounded by their known-bits masks, by the
 divisor of an unsigned remainder, and by any constant they are multiplied or
-shifted by (`b[(i >> 4) % 12]` with `int b[12]` writes 48 bytes). A STORE with
+shifted by (`b[(i >> 4) % 12]` with `int b[12]` writes 48 bytes). A right shift
+by a constant (an arithmetic one only while the index stays below its sign bit),
+a mask by a constant, the addition of a constant that cannot wrap, and the low
+piece of an index that fits it keep its bound, and a counted loop's counter is
+bounded by its loop's exit test (`kuna_counterbound.rs (counter_bound)`). A loop
+header `MULTIEQUAL` whose entry inputs are constants and whose every back edge
+adds one constant step, up or down, is a counter: at the header's m-th visit
+since the loop was entered it holds its entry constant plus m steps, modulo its
+size. A comparison of one of the header's counters, or of the stepped value its
+back edges carry, with a constant (`==`, `!=`, `<` or `<=`, unsigned or signed)
+by a branch that leaves the loop from a block that dominates every back edge
+ends the loop by the first visit at which it fails, counted with wrapping: `!=`
+fails where the counter meets the limit after a whole number of steps, `<` where
+a rising counter reaches the limit before it wraps or a falling one wraps past
+zero to a value at or above it, and a test that may never fail gives no bound.
+Every counter of the header that does not wrap by that visit is bounded by it, a
+rising one by its value there and a falling one by its entry constant. An access
+in a block that only the branch staying in the loop reaches (the branch's target
+has no other predecessor and dominates the access) is at an earlier visit, so
+`a[i + 4]` in the body of `for (i = 0; i <= 13; i++)` reaches `a[17]`, not the
+buffer after `a`. clang -O2 runs `for (i = 127; i >= 0; i--) b[i >> 3] |= ...`
+as two counters, `i` from 127 and `i - 1` from 126, stepping by -2 while the
+stepped second differs from -2: the test ends the loop at the 64th visit, so
+both indices stay at or below 15.
+Without that bound, `for (i = 0; i != 128; i++) nx[i >> 3] |= ...` into a
+zeroed `char nx[16]` (clang's 32-bit `i >> 3`, whose known bits reach
+`0x1fffffff`) had no reach, the layout split `nx` at the 8-byte halves of its
+SSE zero store, chapter 06 withdrew the guard as spoiled, and the copy of `nx`
+after the loop printed as two stores of 0 (GH-2192). A STORE with
 neither a locked window nor such a bound writes at most four elements of its
 width. This count matches the fallback extent used for open stack-array hints
 (upstream `MapState::gatherOpen` and `MapState::addGuard`), but the provisional
@@ -3481,6 +3526,13 @@ trace must fail the sub-byte input check. A constant, a byte-sized
 boolean result or an unrecognized edge ends the lookahead. Each worklist
 step permits at most 32 edges, bounding the extra work on cycles and
 traces that fail early. The cursor lives only for this trace.
+
+For a path longer than one step, both banks remember its starting value.
+A later walk reaching that value can stop if the banks still share the same
+proof. Changes to Varnode definitions, unrestricted mutable Varnode access,
+and edits of opcodes that can carry such a path invalidate it. Temporary
+trace marks and comparison flips leave the path intact. Failed searches,
+cycles and constants never establish a proof.
 
 **When it refuses** (`subflow.rs (SubvariableFlow::set_replacement)`), roughly
 in decision order (the constant-sext check actually sits in the constant arm
