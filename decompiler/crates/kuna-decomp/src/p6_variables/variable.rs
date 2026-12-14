@@ -869,14 +869,11 @@ impl HighVariable {
     /// `HighVariable::updateInternalCover`, `variable.cc:324-335`).
     pub fn update_internal_cover(&mut self, ctx: &dyn HighContext) {
         if (self.highflags & high_flags::coverdirty) != 0 {
-            self.internal_cover.clear();
-            if ctx.vn_has_cover(self.inst[0]) {
-                for &vn in &self.inst {
-                    if let Some(c) = ctx.vn_cover(vn) {
-                        self.internal_cover.merge(c);
-                    }
-                }
-            }
+            self.internal_cover = if ctx.vn_has_cover(self.inst[0]) {
+                Cover::from_members(self.inst.iter().map(|&vn| ctx.vn_cover(vn)))
+            } else {
+                Cover::new()
+            };
             self.highflags &= !high_flags::coverdirty;
         }
     }

@@ -125,6 +125,15 @@ the normal copy chain). A whole-cover test walks both block maps in order and
 reports the strongest per-block verdict (`cover.rs (Cover::intersect)`,
 `(Cover::intersect_list)` at level 2 for the candidate blocks).
 
+A HighVariable with fewer than eight members merges their covers directly.
+For larger groups the internal cover uses the scratch table when both the
+number of block visits and the table size they require fit within four
+times the number of runs. Otherwise it sweeps the runs in order of starting
+block. Only whole blocks can span several indices. At each block the last
+such member still covering it supersedes all earlier members. The sweep
+applies the remaining entries in member order, including empty entries,
+and emits the intervening whole blocks as runs.
+
 Cover points cache numeric operation positions. When inserting an operation
 exhausts an order gap and renumbers its block, the covers of that block's input
 and output Varnodes, and their owning HighVariables, must be marked dirty.
