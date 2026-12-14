@@ -902,6 +902,7 @@ impl<'a> RegionStructurer<'a> {
         }
 
         let mut rounds: i64 = 0;
+        let mut pending = Vec::<Edge>::new();
         while self.size() > 1 {
             if deadline.is_some_and(crate::decompile_drive::budget_spent) {
                 crate::decompile_drive::note_budget_site(|| "region structuring".to_string());
@@ -911,6 +912,10 @@ impl<'a> RegionStructurer<'a> {
             if rounds > cap {
                 // Hang-guard: report non-convergence so the caller falls back.
                 return Ok(false);
+            }
+            if let Some(edge) = pending.pop() {
+                self.graph.set_goto_branch(edge.src, edge.edge)?;
+                continue;
             }
             if self.has_stranded_component() || self.cannot_converge() {
                 if std::env::var_os("KUNA_RS_DEBUG").is_some() {
@@ -974,7 +979,7 @@ impl<'a> RegionStructurer<'a> {
             }
             // (c) last-resort edge virtualization (phoenix._last_resort_refinement
             //     + sailr._order_virtualizable_edges).  Always removes one edge.
-            if self.virtualize_one_edge()? {
+            if self.virtualize_one_edge(&mut pending)? {
                 continue;
             }
             // Nothing matched and >1 node remains and no edge to virtualize:
@@ -3101,7 +3106,7 @@ impl<'a> RegionStructurer<'a> {
     /// `sailr._order_virtualizable_edges` (H1 sibling-count, H3 return-edge), with
     /// the base `_chick_order_edges` tie-break.  Returns `false` only if no
     /// structured (non-goto, non-self) out-edge exists at all.
-    fn virtualize_one_edge(&mut self) -> KunaResult<bool> {
+    fn virtualize_one_edge(&mut self, pending: &mut Vec<Edge>) -> KunaResult<bool> {
         // SAILR P1: when a switch-bodied loop is mid-fold (its head still live and
         // `try_fold_switch_loop` owns it), protect every edge inside that loop body
         // from last-resort virtualization — otherwise the case/continue edges get
@@ -3169,6 +3174,29 @@ impl<'a> RegionStructurer<'a> {
             let best = self.order_virtualizable_edges(&candidates);
             (best.src, best.edge)
         };
+        // Marking the false edge of an ordinary branch cannot enable a
+        // sequence or conditional, and rule_block_goto only wraps its true
+        // edge. Without switches or loops no other schema can start. The
+        // flat keys and component order survive until a different mark.
+        if !self.edge_order
+            && candidates.len() >= 16
+            && best_edge == 0
+            && self.graph.block(best_src).size_out() == 2
+            && self.pending_inf_loops.is_empty()
+            && !self.any_live_switch()
+            && self.collect_loop_heads().is_empty()
+        {
+            candidates.sort_by_cached_key(|e| self.flat_edge_key(e));
+            let count = candidates.iter().take_while(|e| {
+                e.edge == 0 && self.graph.block(e.src).size_out() == 2
+            }).count();
+            candidates.truncate(count);
+            candidates.reverse();
+            let first = candidates.pop().unwrap();
+            debug_assert_eq!((first.src, first.edge), (best_src, best_edge));
+            *pending = candidates;
+        }
+
         // Mark the chosen out-edge as an unstructured goto (sets f_goto_edge +
         // f_interior_gotoout/in — exactly Ghidra's set_goto_branch).
         self.graph.set_goto_branch(best_src, best_edge)?;
@@ -3310,45 +3338,18 @@ impl<'a> RegionStructurer<'a> {
     /// is a simple `return` block.  Final tie-break: the base `_chick_order_edges`
     /// ordering by destination address then source address (deterministic).
     fn order_virtualizable_edges<'e>(&self, edges: &'e [Edge]) -> &'e Edge {
-        // H1: minimum sibling count.
-        let sibling_count = |e: &Edge| -> int4 { self.graph.block(e.dst).size_in() - 1 };
-        let min_siblings = edges.iter().map(sibling_count).min().unwrap_or(0);
-        let mut best: Vec<&Edge> =
-            edges.iter().filter(|e| sibling_count(e) == min_siblings).collect();
-        if best.len() == 1 {
-            return best[0];
-        }
+        // Both min_by_key and the queued stable sort retain the first tie.
+        edges.iter().min_by_key(|edge| self.flat_edge_key(edge)).unwrap()
+    }
 
-        // H3: prefer an edge to a simple return block.
-        let returns: Vec<&Edge> =
-            best.iter().copied().filter(|e| self.is_simple_return(e.dst)).collect();
-        if returns.len() == 1 {
-            return returns[0];
-        }
-        if !returns.is_empty() {
-            best = returns;
-        }
-
-        // Base ordering (_chick_order_edges): by (-node_seq[dst], in_degree(dst),
-        // out_degree(src), -src.addr, -dst.addr).  Without the region node_seq on
-        // the sblocks ids, we approximate the deterministic base by (dst in-degree,
-        // src out-degree, dst addr, src addr) — a stable, address-keyed order.
-        best.sort_by(|a, b| {
-            let ka = (
-                self.graph.block(a.dst).size_in(),
-                self.graph.block(a.src).size_out(),
-                self.block_addr(a.dst),
-                self.block_addr(a.src),
-            );
-            let kb = (
-                self.graph.block(b.dst).size_in(),
-                self.graph.block(b.src).size_out(),
-                self.block_addr(b.dst),
-                self.block_addr(b.src),
-            );
-            ka.cmp(&kb)
-        });
-        best[0]
+    fn flat_edge_key(&self, edge: &Edge) -> (int4, bool, int4, uintb, uintb) {
+        (
+            self.graph.block(edge.dst).size_in(),
+            !self.is_simple_return(edge.dst),
+            self.graph.block(edge.src).size_out(),
+            self.block_addr(edge.dst),
+            self.block_addr(edge.src),
+        )
     }
 
     /// The live top-level components as a [`CompGraph`] (the angr `full_graph`)
@@ -3423,6 +3424,54 @@ mod tests {
             g.add_edge(b[s], b[d]);
         }
         (g, root, b)
+    }
+
+    fn diamonds(n: usize) -> (BlockGraph, BlockId, Vec<BlockId>) {
+        let edges: Vec<_> = (0..n).flat_map(|i| {
+            let src = 2 * i;
+            [(src, src + 1), (src, src + 2), (src + 1, src + 2)]
+        }).collect();
+        graph(2 * n + 1, &edges)
+    }
+
+    #[test]
+    fn queued_false_edges_match_repeated_flat_selection() {
+        let (mut g, root, blocks) = diamonds(64);
+        let mut st = RegionStructurer::new(&mut g, root);
+        let mut pending = Vec::new();
+        assert!(st.virtualize_one_edge(&mut pending).unwrap());
+        assert_eq!(pending.len(), 63);
+        assert!(st.graph.block(blocks[0]).is_goto_out(0));
+        for i in 1..64 {
+            assert!(!st.match_acyclic_sequence().unwrap());
+            assert!(!st.match_acyclic_ite().unwrap());
+            assert!(!st.rule_block_goto().unwrap());
+            let next = pending.pop().unwrap();
+            assert_eq!((next.src, next.edge), (blocks[2 * i], 0));
+            assert!(st.virtualize_one_edge(&mut Vec::new()).unwrap());
+            assert!(st.graph.block(next.src).is_goto_out(next.edge));
+        }
+        assert!(pending.is_empty());
+        assert!(st.virtualize_one_edge(&mut pending).unwrap());
+        assert!(st.rule_block_goto().unwrap());
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn switch_and_loop_state_disable_flat_edge_reuse() {
+        for variant in 0..4 {
+            let (mut g, root, b) = diamonds(12);
+            let mut st = RegionStructurer::new(&mut g, root);
+            match variant {
+                0 => st.edge_order = true,
+                1 => st.graph.block_mut(b[2]).set_flag(crate::block::block_flags::f_switch_out),
+                2 => st.graph.set_out_edge_flag(b[2], 0, crate::block::edge_flags::f_back_edge),
+                _ => { st.pending_inf_loops.insert(1); }
+            }
+            let mut pending = Vec::new();
+            assert!(st.virtualize_one_edge(&mut pending).unwrap());
+            assert!(pending.is_empty());
+        }
     }
 
     fn switch_graph(n: usize, edges: &[(usize, usize)], back: &[usize]) -> (BlockGraph, BlockId, Vec<BlockId>) {
