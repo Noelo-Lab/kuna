@@ -449,7 +449,7 @@ pub struct PrintCOptions {
     /// `option truthycond`).  Float compares, enum-typed and equate-named
     /// zeros are excluded; value contexts (`v = (x != 0)`) never normalize.
     pub truthy_cond: bool,
-    /// (kuna `truthycond ptrchain|valuechain`) Under `truthy_cond`, which bare
+    /// (kuna `truthycond ptrchain|valuechain|loadchain`) Under `truthy_cond`, which bare
     /// variables that are operands of `&&`/`||` keep their comparison
     /// (`p != NULL`, `n != 0`); see `PrintC::chain_keeps_comparison`.
     pub truthy_chain: crate::kuna_truthycond::TruthyCond,
@@ -522,7 +522,7 @@ impl PrintCOptions {
             unplaced: false,
             array_notation: true, // (kuna) DIV-2 default-on (GH-558)
             truthy_cond: true, // (kuna) DIV-37; no upstream equivalent
-            truthy_chain: crate::kuna_truthycond::TruthyCond::ValueChain,
+            truthy_chain: crate::kuna_truthycond::TruthyCond::LoadChain,
             brace_elide: true, // (kuna) DIV-38; no upstream equivalent
             inf_loop_top: true,
             warn_inline: true, // (kuna) DIV-39; no upstream equivalent
@@ -11811,6 +11811,8 @@ impl PrintC {
             if let (Some(member), Some(value)) = (&ct, fd.vbank().get(vn).map(|v| v.get_type())) {
                 if super::kuna_piecesign::changes_sign(value, member) {
                     finalcast = Some(std::rc::Rc::clone(value));
+                } else {
+                    finalcast = super::kuna_piecesign::void_member_access(fd, &*arch.types(), member, vn, op, slot);
                 }
             }
         }
@@ -15054,7 +15056,13 @@ pub(crate) fn render_type_definitions(
             continue; // one forward declaration per tag name
         }
         let kw = if matches!(&ct.kind, DatatypeKind::Union { .. }) { "union" } else { "struct" };
-        out.push_str(&format!("typedef {kw} {name} {name};"));
+        if rt.spells_tag(ct) {
+            // (kuna `libctypes`) The tag alone: a typedef of a name a libc
+            // function also has would take the function's identifier.
+            out.push_str(&format!("{kw} {name};"));
+        } else {
+            out.push_str(&format!("typedef {kw} {name} {name};"));
+        }
         if name != raw {
             out.push_str(&format!(" /* renamed from \"{}\" */", comment_safe(raw)));
         }
@@ -15159,6 +15167,7 @@ impl RealTypeCtx {
             go_package: None,
             go_pair_types: (lang == crate::kuna_lang::OutLang::Go
                 && arch.analysis_godwarfsig).then(|| arch.types_rc()),
+            tag_spelled: arch.types().kuna_tag_spelled(),
             go_string_types: (lang == crate::kuna_lang::OutLang::Go).then(|| arch.types_rc()),
         }
     }

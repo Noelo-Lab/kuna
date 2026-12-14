@@ -1257,6 +1257,7 @@ fn pointee_refuses(data: &Funcdata, family: &[VarnodeId], ct: &Datatype, depth: 
             return true;
         }
         match member_at(&pointee, off, a.size) {
+            Member::Split if !a.store && crate::kuna_libcfit::tests_a_member(data, &pointee, off, a.size) => {}
             Member::Split => return true,
             Member::Gap => {}
             Member::Exact(t) if t.get_metatype() == type_metatype::TYPE_FLOAT => floats.push((a, t)),

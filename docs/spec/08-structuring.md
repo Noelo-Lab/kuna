@@ -2291,7 +2291,36 @@ the skip edge and over the exit edge at zero trips (`if (b < end) { n = 0; do
 on is checked when the skip edge reaches the exit block itself: a value the
 code after the loop reads on the skip path reaches it through a MULTIEQUAL
 there, since variable merging never lets `pre` overwrite a value that is live
-across it. The tree shapes, checked on the flattened lists around the guard
+across it.
+
+*Initial values* (`decompiler/crates/kuna-decomp/src/p8_structure/kuna_loopinit.rs`).
+gcc rotates `r = K; while (c) r = f(); return r;` into `if (!c) return K; do r
+= f(); while (c); return r;`: the skip path returns `K` where the exit path
+returns a value the body writes and nothing carries, so the zero-trip check
+above fails. The guard still drops when the skip side's value is printed as an
+initial assignment `r = K;` in its place (after the guard's condition
+statements, before `pre`), giving `r = K; while (c) r = f(); return r;`. A pair
+of operands that differ (the two returns' values, or a call argument or stored
+value of two skip and exit blocks that otherwise pair up) qualifies when the
+exit side reads `u`, a value the body writes as a statement of an unaliased
+local variable `r` (not a MULTIEQUAL, not memory), of the skip side's width,
+and the skip side reads a constant, a variable defined before the guard, or
+`r` itself; the skip block has one way in. At a join, a MULTIEQUAL whose skip
+input differs qualifies when both inputs and its output are one variable `r`,
+`u` is written in the body, and the skip input is either defined before the
+guard (it is what `r` already holds there: nothing is printed) or is the only
+use of a COPY in `S` from a constant or such a variable (that COPY is printed
+in the guard's place instead of in the dropped `S`). It is the same program
+when, on the path that skips the loop, nothing between the guard and the join
+writes `r` (`pre` and `E`, or the exit block, write no instance of `r`), so the
+join or return reads the initial value, which is what the skip path delivered
+(the value it reads is live at the guard, and reading it loads nothing); and
+when, on the path that enters the loop, the new write is dead: walking the
+basic blocks from the first block of `pre` (or the header), every path writes
+`r` before any op reads it (a MULTIEQUAL or INDIRECT of `r` counts as a read).
+The guard's skip path never ran the loop, and the entering path runs the body
+at least once, so `r`'s value after the loop on that path is the body's, as
+before. Inside a short-circuit guard (below) no initial value is printed. The tree shapes, checked on the flattened lists around the guard
 `if`: `if (G) { pre; do … while (f); E }` and `if (G) { pre; do … while (f);
 E } else { S }` (either arm) print the condition's statements and the loop's
 arm; `if (G) { pre; do … while (f); return K; } return K';` prints the

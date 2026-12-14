@@ -971,6 +971,20 @@ impl Datatype {
     /// byte-for-byte, with `uint8` (u64) wrapping arithmetic and the `nm[i]` byte
     /// taken as an unsigned `u8` (C++ `(uint8)nm[i]` on a `char`; the type names
     /// hashed here are ASCII so the sign of `char` is moot, but we mask to a byte).
+    /// (kuna `libctypes`) The id of [`TypeFactory::kuna_record_shell`]'s shell
+    /// for the record `name`: above the ids the name's own types take, so a
+    /// lookup by name never finds the shell, and apart for each name.
+    pub fn kuna_record_shell_id(name: &str) -> uint8 {
+        uint8::MAX - (Self::hash_name(name) & 0xffff_ffff)
+    }
+
+    /// Is this the fieldless shell [`TypeFactory::kuna_record_shell`] made?
+    pub fn kuna_is_record_shell(&self) -> bool {
+        self.get_metatype() == type_metatype::TYPE_STRUCT
+            && self.num_depend() == 0
+            && self.id == Self::kuna_record_shell_id(&self.name)
+    }
+
     pub fn hash_name(nm: &str) -> uint8 {
         let mut res: uint8 = 123;
         for b in nm.bytes() {
@@ -4359,6 +4373,31 @@ pub trait TypeFactory {
     fn kuna_lang_facet(&self, _name: &str) -> Option<crate::kuna_langfacet::LangFacet> {
         None
     }
+    /// (kuna `libctypes`) Record that the struct named `name` is spelled with its
+    /// `struct` keyword in C (`struct stat64 *`), never by the bare name a
+    /// `typedef` would give it: the name is also a libc function's (`stat64`),
+    /// and C keeps typedef names and functions in one namespace.
+    fn kuna_mark_tag_spelled(&self, _name: &str) {}
+    /// (kuna `libctypes`) The names [`TypeFactory::kuna_mark_tag_spelled`]
+    /// recorded, or `None` when there are none.
+    fn kuna_tag_spelled(&self) -> Option<Rc<BTreeSet<String>>> {
+        None
+    }
+    /// (kuna `libctypes`) Record that `libctypes glibc` gave the record named
+    /// `name` its members from its own table: no DWARF entry and no program
+    /// declaration defined it first.
+    fn kuna_mark_libc_layout(&self, _name: &str) {}
+    /// (kuna `libctypes`) Did [`TypeFactory::kuna_mark_libc_layout`] record `name`?
+    fn kuna_libc_layout(&self, _name: &str) -> bool {
+        false
+    }
+    /// (kuna `libctypes`) A fieldless shell of `record`'s name, width and
+    /// alignment, kept apart from `record`: what the tables declared under a
+    /// name before they laid it out, for a frame slot the record gives up
+    /// (`kuna_libcslot`). `None` when the factory makes none.
+    fn kuna_record_shell(&self, _record: &Datatype) -> Option<Rc<Datatype>> {
+        None
+    }
 
     /// (kuna `cfstrings`) Make the named pointer `ptr` the type every later
     /// pointer request of its size and word size returns for its pointee, so an
@@ -5181,6 +5220,10 @@ pub struct TypeFactoryImpl {
     /// NOT a safe basis for a per-site type lock. See
     /// [`TypeFactory::kuna_mark_ambiguous_go_type`].
     go_ambiguous_types: RefCell<BTreeSet<String>>,
+    /// (kuna `libctypes`) See [`TypeFactory::kuna_mark_tag_spelled`].
+    tag_spelled: RefCell<Rc<BTreeSet<String>>>,
+    /// (kuna `libctypes`) See [`TypeFactory::kuna_mark_libc_layout`].
+    libc_layouts: RefCell<BTreeSet<String>>,
     /// (kuna `structsynth`) See [`TypeFactory::kuna_struct_generation`].
     struct_generation: Cell<u64>,
     /// (kuna `structsynth`) See [`TypeFactory::kuna_ledger_index`].
@@ -5227,6 +5270,8 @@ impl TypeFactoryImpl {
             lang_facets: RefCell::new(BTreeMap::new()),
             named_pointers: RefCell::new(BTreeMap::new()),
             go_ambiguous_types: RefCell::new(BTreeSet::new()),
+            tag_spelled: RefCell::new(Rc::new(BTreeSet::new())),
+            libc_layouts: RefCell::new(BTreeSet::new()),
             struct_generation: Cell::new(0),
             ledger_index: RefCell::new(None),
         }
@@ -7843,6 +7888,38 @@ impl TypeFactory for TypeFactoryImpl {
     }
     fn kuna_is_ambiguous_go_type(&self, name: &str) -> bool {
         self.go_ambiguous_types.borrow().contains(name)
+    }
+    fn kuna_mark_tag_spelled(&self, name: &str) {
+        let mut names = self.tag_spelled.borrow_mut();
+        if !names.contains(name) {
+            Rc::make_mut(&mut names).insert(name.to_string());
+        }
+    }
+    fn kuna_tag_spelled(&self) -> Option<Rc<BTreeSet<String>>> {
+        let names = self.tag_spelled.borrow();
+        (!names.is_empty()).then(|| Rc::clone(&names))
+    }
+    fn kuna_mark_libc_layout(&self, name: &str) {
+        self.libc_layouts.borrow_mut().insert(name.to_string());
+    }
+    fn kuna_libc_layout(&self, name: &str) -> bool {
+        self.libc_layouts.borrow().contains(name)
+    }
+    fn kuna_record_shell(&self, record: &Datatype) -> Option<Rc<Datatype>> {
+        let name = record.get_name();
+        let id = Datatype::kuna_record_shell_id(name);
+        if let Some(held) = self.find_by_id_local(name, id) {
+            return Some(held);
+        }
+        let mut tmp = Datatype::new_with_align(0, -1, type_metatype::TYPE_STRUCT);
+        tmp.flags |= flags::type_incomplete;
+        tmp.kind = DatatypeKind::Struct { field: Vec::new(), bitfield: Vec::new() };
+        tmp.name = name.to_string();
+        tmp.display_name = record.get_display_name().to_string();
+        tmp.id = id;
+        let shell = self.find_add(tmp).ok()?;
+        let (size, align) = (record.get_size(), record.get_alignment());
+        self.set_fields_struct(&shell, Vec::new(), Vec::new(), size, align, flags::type_incomplete).ok()
     }
     fn kuna_lang_facet(&self, name: &str) -> Option<crate::kuna_langfacet::LangFacet> {
         self.lang_facets.borrow().get(name).cloned()

@@ -25,7 +25,7 @@
       {
         "path": "functions[*].codeC",
         "op": "contains",
-        "value": "typedef struct option option; /* opaque */"
+        "value": "struct option {\n    char *name;"
       }
     ]
   },

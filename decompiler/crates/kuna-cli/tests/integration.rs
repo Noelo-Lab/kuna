@@ -397,12 +397,16 @@ mod chainassoc_round_trip;
 mod loopcontinuehead_round_trip;
 #[path = "loopexitcond_round_trip.rs"]
 mod loopexitcond_round_trip;
+#[path = "busywait_round_trip.rs"]
+mod busywait_round_trip;
 #[path = "latchthread_round_trip.rs"]
 mod latchthread_round_trip;
 #[path = "looptestlocator_round_trip.rs"]
 mod looptestlocator_round_trip;
 #[path = "looptestcount_round_trip.rs"]
 mod looptestcount_round_trip;
+#[path = "loopinit_round_trip.rs"]
+mod loopinit_round_trip;
 #[path = "looptestwrap_round_trip.rs"]
 mod looptestwrap_round_trip;
 #[path = "loopexittail_round_trip.rs"]
