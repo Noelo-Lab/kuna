@@ -62,7 +62,7 @@ fn settable_count_is_274() {
 }
 
 #[test]
-fn tier_counts_are_55_core_152_transform_67_analysis() {
+fn tier_counts_are_55_core_153_transform_67_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_55_core_152_transform_67_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (55, 152, 67));
+    assert_eq!((core, transform, analysis), (55, 153, 67));
 }
 
 #[test]
@@ -964,7 +964,8 @@ fn option_values_live_value_present_for_78() {
     // +1 for `heaprodatastring` (live_field = heap_rodata_string).
     // +1 for `testsink` (live_field = test_sink).
     // +1 for `stdiomacro` (live_field = stdio_macro).
-    assert_eq!(with_live, 101);
+    // +1 for `testjoin` (live_field = test_join).
+    assert_eq!(with_live, 102);
 }
 
 #[test]

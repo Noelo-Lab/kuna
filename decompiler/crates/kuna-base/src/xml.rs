@@ -2494,6 +2494,8 @@ mod tests {
         // and kuna-loadchain / a byte read from memory in a loop test keeps its zero comparison (truthycond loadchain)
         // and kuna-busywait / a do loop of one call read only by its test prints as a busy wait (option loopexitcond)
         // and kuna-libcslot / a libc record keeps a shared slot only where a call takes it by name
+        // and kuna-testjoin / a test gcc copied in front of a loop joins its copy with option testjoin on and off
+        // and kuna-compactc / option compactc leaves out storage comments and structuring notes and shortens union puns
         assert_eq!(count, 1126, "corpus file count drifted");
     }
 
