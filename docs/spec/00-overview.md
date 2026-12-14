@@ -2523,7 +2523,17 @@ address. The CLI flag is `--define-function <start[-end][=name] | @file>`
 (`decompiler/crates/kuna-cli/src/funcdecl.rs`), repeatable, honored by
 `decompile`, `decompile-all`, `functions`, `decompile-project`, `decompile-graph`,
 `disassemble`, `read` and `raw-pcode`.
-`end` is exclusive. The script surface emits the console command AFTER `read
+`end` is exclusive. (kuna, issue #1971) `start+size` states the extent as a byte
+count, decimal unless it carries `0x` as in the `readonly` directive, and the empty
+range `start-start` is the one byte at `start`: the engine has no empty extent (a
+size of 0 is unbounded), so the empty range has no other reading, and a loader
+table's one-byte function needs a spelling. The grammar is one parser,
+`decompiler/crates/kuna-console/src/assertsyntax.rs (parse_function_flag)`, shared
+with the `function` directive and the browser. An `@file` is still all or nothing,
+so one bad line rejects it before the load, but the error names every bad line
+(the first ten) with its reason and then the spellings a line may take. Two hex
+words separated by a blank are the `start end` or `start size` columns a table
+exports, so that reason spells both forms. The script surface emits the console command AFTER `read
 symbols` and BEFORE the load, and the in-process surfaces apply the declarations
 after `commit_pending_analysis`
 (`decompiler/crates/kuna-cli/src/decompile_all.rs (load_program)`): in both, a
@@ -2552,7 +2562,18 @@ spellable. `@@` stands for a literal leading `@`, which a decorated MSVC name ne
 `@-` is standard input, read once per command line. `kuna decompile`'s single target
 is forwarded to the shared parser with its `@` doubled, so a name stays a name there.
 An empty list is an error rather than an empty selection, because an empty `--addr`
-selection means the whole binary. The selection resolves one entry at a time, which
+selection means the whole binary.
+(kuna, issue #1971) `--rva OFFSET|@FILE` selects at the image base plus each offset,
+for addresses read from headers as RVAs. The base is a PE's optional-header
+`ImageBase`, else the lowest address a segment of the file maps
+(`decompiler/crates/kuna-analysis/src/loadimage_object.rs (static_image_base)`), and
+`None` for a relocatable object. The parser adds it once the binary is known, in
+place, so a selection keeps its argv order and every later stage sees plain
+`--addr` addresses. `kuna decompile --rva` resolves the same base before it writes
+the console script. The loader keeps the same base on `ProgramImageMetadata`, and
+`ConsoleProgram::resolve_entry` uses it when a numeric selector is not mapped: if
+the base plus the selector is mapped, the `Unmapped` error names that address
+(`decompiler/crates/kuna-console/src/entry_selector.rs (EntryLookupError)`). The selection resolves one entry at a time, which
 is why an address lookup is a binary search of the cached, address-ordered inventory
 (`decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::find_entry_at)`)
 rather than a scan of a fresh copy of it. The copy cost every address the size of the
@@ -3860,7 +3881,7 @@ the CFG, and `sblocks`, the structuring tree — physically distinct, seeded as 
 (`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (seed_sblocks_copy)`).
 
 Basic-block operation orders remain strictly increasing along the intrusive
-operation list. Insertion uses `before + (after - before) / 2`, so odd endpoints
+operation list. Ordinary insertion uses `before + (after - before) / 2`, so odd endpoints
 cannot round the new order down onto the predecessor, including near the
 unsigned maximum. This preserves distinct positions for variable-cover and
 operation-order comparisons. When no integer lies between the neighbors, the
@@ -3880,6 +3901,15 @@ block's operation count. Blocks of up to 255 operations step exactly as
 before; a longer block's gap shrinks as it grows, a renumber then leaves room
 for about as many appends as the block already holds, and the renumbers of a
 block grow with the logarithm of its length.
+
+Heritage can place thousands of INDIRECT guards before one call. The first
+guard takes the midpoint, leaving room for ordinary inserts that skip back
+over the run. Each additional INDIRECT inserted after another guard before
+an existing op takes the next integer. This uses the available gap one slot
+at a time and avoids repeatedly renumbering the block as the run grows.
+An exhausted gap still triggers a full renumber and cover invalidation.
+Each guard's cover point remains the effect's order
+(`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (bb_insert_op, op_uindex_code)`).
 
 Deleting a varnode through `Funcdata::delete_varnode` first checks the bank's
 deletion precondition: the node must have neither a defining operation nor any

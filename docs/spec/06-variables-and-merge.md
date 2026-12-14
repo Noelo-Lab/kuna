@@ -4089,7 +4089,14 @@ native and emitted C agree for inputs with both zero and nonzero upper words.
 
 The fallback that ties a return register across its marker definitions requires
 one connected SSA value family, whether the return contract is declared or
-inferred.
+inferred. A non-marker write reading another version of the same storage
+already rules out the tie. Otherwise the cycle check follows output-to-reader
+edges once across the selected marker definitions, using an iterative
+strongly connected component walk. A selected marker must itself be on a
+cycle (including a self-read) to rule out the tie. A cycle merely reachable
+from it does not count.
+
+The separate family check in
 `decompiler/crates/kuna-decomp/src/p6_variables/kuna_registerepochs.rs`
 walks same-width COPY, CAST, MULTIEQUAL and non-creating INDIRECT edges in both
 directions, excluding constants and the INDIRECT operation annotation. Unrelated

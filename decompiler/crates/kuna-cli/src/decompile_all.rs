@@ -3131,6 +3131,9 @@ pub(crate) fn parse_args_with_filters(
     let mut json = false;
     let mut names: Option<Vec<String>> = None;
     let mut addrs: Vec<EntrySelector> = Vec::new();
+    // `--rva` offsets, as `(index in addrs, offset)`: the base is added once the
+    // binary is known, in place, so the selection keeps its argv order.
+    let mut rvas: Vec<(usize, u64)> = Vec::new();
     let mut entry_seeds: Vec<EntrySelector> = Vec::new();
     let mut lists = ListReader::default();
     let mut no_vars = false;
@@ -3214,6 +3217,16 @@ pub(crate) fn parse_args_with_filters(
                     entry_seeds.extend(selectors);
                 } else {
                     addrs.extend(selectors);
+                }
+            }
+            "--rva" if batch => {
+                let v = take(argv, &mut i, "--rva")?;
+                let offsets = lists.read("--rva", &v)?.parse_each("--rva", parse_hex, |entry| {
+                    parse_hex(entry).or_else(|e| crate::listfile::declared_start(entry).ok_or(e))
+                })?;
+                for offset in offsets {
+                    rvas.push((addrs.len(), offset));
+                    addrs.push(EntrySelector::Numeric(offset));
                 }
             }
             "--define-function" => {
@@ -3348,6 +3361,15 @@ pub(crate) fn parse_args_with_filters(
     }
 
     let binary = binary.ok_or_else(|| format!("{cmd} requires <binary>"))?;
+    if !rvas.is_empty() {
+        if raw_image {
+            return Err(RVA_RAW_IMAGE.into());
+        }
+        let base = rva_image_base(&binary, kuna_analysis::loader::macho_fat::slice_pref(slice.as_deref(), target.as_deref()))?;
+        for (at, offset) in rvas {
+            addrs[at] = EntrySelector::Numeric(rebase_rva(base, offset)?);
+        }
+    }
     let assertions = crate::assertdecl::with_imports(&types, types_cpp.as_deref(), svd.as_deref(), assertions)?;
     if filters.rust_signature_manifest.is_some() {
         if apply_rust_signatures.is_some() {
@@ -3585,6 +3607,32 @@ fn parse_count(v: &str, flag: &str) -> Result<u64, String> {
 }
 
 
+/// Why `--rva` does not combine with `--raw-image`.
+pub(crate) const RVA_RAW_IMAGE: &str =
+    "--rva adds the image base the file declares, and a raw image declares none; add --base to the offset and pass --addr";
+
+/// (kuna, issue #1971) The image base an `--rva` offset is added to
+/// ([`kuna_analysis::loadimage_object::static_image_base`]), read from the
+/// bytes the load maps.
+pub(crate) fn rva_image_base(binary: &str, pref: SlicePref) -> Result<u64, String> {
+    let bytes = kuna_analysis::loader::elf_shdr::read_image_sliced(binary, pref)
+        .map_err(|e| format!("--rva: cannot read {binary}: {e}"))?;
+    let file = kuna_analysis::loadimage_object::parse_object(&bytes)
+        .map_err(|e| format!("--rva: {binary} is not an object file kuna reads an image base from: {e}"))?;
+    kuna_analysis::loadimage_object::static_image_base(&file).ok_or_else(|| {
+        format!(
+            "--rva: {binary} has no image base (a relocatable object is laid out at synthetic \
+             addresses); select a definition with --addr .section+0xOFF"
+        )
+    })
+}
+
+/// The address `--rva offset` selects.
+pub(crate) fn rebase_rva(base: u64, offset: u64) -> Result<u64, String> {
+    base.checked_add(offset)
+        .ok_or_else(|| format!("--rva {offset:#x}: the image base {base:#x} plus it overflows"))
+}
+
 fn parse_hex(s: &str) -> Result<u64, String> {
     let t = s.trim();
     let body = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).unwrap_or(t);
@@ -3603,6 +3651,7 @@ fn parse_entry_selector(s: &str) -> Result<EntrySelector, String> {
 fn usage_decompile_all() {
     eprintln!(
         "usage: kuna decompile-all <binary> [--json] [--functions a,b,..|@FILE].. [--addr 0xVMA|@FILE].. \\\n\
+         \x20                   [--rva OFFSET|@FILE].. \\\n\
          \x20                   [--no-vars] [--omit aliases,ranges,line_mappings,variables,types] [--tokens] \\\n\
          \x20                   [--coverage] \\\n\
          \x20                   [--max-fn-seconds N] [--max-fn-memory MiB] \\\n\
@@ -3679,7 +3728,9 @@ fn usage_decompile_all() {
          --functions and --addr are repeatable and add up. @FILE reads the list\n\
          from a file, one entry per line with # comments (an --addr file may hold\n\
          --define-function lines and selects their starts); @- reads stdin, and\n\
-         @@NAME is the name @NAME.\n\
+         @@NAME is the name @NAME.  --rva OFFSET|@FILE selects like --addr at the\n\
+         image base plus each OFFSET (a PE's ImageBase, else the lowest address a\n\
+         segment of the file maps).\n\
          \n\
          Triage (narrows the run BEFORE decompiling, so it is also what makes it\n\
          cheap): --filter REGEX matches the name or any alias; --min-size/--max-size\n\
