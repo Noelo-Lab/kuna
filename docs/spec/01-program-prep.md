@@ -8423,7 +8423,9 @@ no incoming edge, while a genuine prefixed branch still does. Sources without an
 anchor in the same section are refused; a byte the decoder rejects (an instruction
 SLEIGH does not model, such as `serialize`) is stepped over one byte at a time, as a
 linear sweep does, so it does not hide the real branches after it. The pass costs
-one scan of executable bytes plus the target and source prefix decodes. It uses
+one scan of executable bytes plus the target and source prefix decodes. A
+full lift records branch targets and fall-through as each p-code operation
+arrives, so the scan keeps no intermediate operation list. It uses
 the engine `Translate`, so it runs as a
 deferred entry pass at the commit point, and its entries join the inventory *after*
 the `fdeinterior` filter (which would otherwise reject every one of them by
