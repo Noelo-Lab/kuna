@@ -29,6 +29,12 @@
 //!
 //! The test must be pure arithmetic on SSA values (no load, call or store), so
 //! evaluating it once more reads nothing and changes nothing.
+//!
+//! An inner loop that shares the outer loop's head (`while (n--) { while (p > low
+//! && isspace(*p)) p--; ... }`) has the same graph.  Under the default `thread`
+//! the copy is declined when the proof is the loop invariant, no path from the
+//! head to `B` leaves the loop ([`inner_cycle`]) and `B` does not repeat a run of
+//! `A`'s statements ([`repeats_step`]); `threadall` adds it there too.
 
 use std::collections::HashMap;
 
@@ -528,6 +534,9 @@ fn candidate(data: &Funcdata, h: BlockId, a: BlockId, b: BlockId) -> Result<Cand
     // Proof 2: the loop invariant.
     if !proven {
         proven = invariant(data, h, a, b, cond, &chain, &leaves, want)?;
+        if proven && !data.get_arch().latch_thread_inner && inner_cycle(data, h, b) && !repeats_step(data, a, b, &chain) {
+            return Err("B closes an inner loop");
+        }
     }
     if !proven {
         return Err("unproven");
@@ -546,6 +555,67 @@ fn candidate(data: &Funcdata, h: BlockId, a: BlockId, b: BlockId) -> Result<Cand
         exit_vals.push((op, to));
     }
     Ok(Cand { h, a, b, x, cbr, chain, sigma, exit_vals })
+}
+
+/// Whether the paths from `h` to the latch `b` form a loop of their own inside
+/// `h`'s loop: no edge leaves them for a block outside the loop.
+fn inner_cycle(data: &Funcdata, h: BlockId, b: BlockId) -> bool {
+    let g = data.bblocks_ref();
+    let back = |from: Vec<BlockId>| -> std::collections::BTreeSet<BlockId> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut work = from;
+        while let Some(x) = work.pop() {
+            if !seen.insert(x) || x == h {
+                continue;
+            }
+            let xb = g.block(x);
+            work.extend((0..xb.size_in()).map(|i| xb.get_in(i)));
+        }
+        seen
+    };
+    let hb = g.block(h);
+    let body = back((0..hb.size_in()).filter(|&j| hb.is_back_edge_in(j)).map(|j| hb.get_in(j)).collect());
+    let to_b = back(vec![b]);
+    to_b.iter().all(|&x| {
+        let xb = g.block(x);
+        (0..xb.size_out()).all(|i| body.contains(&xb.get_out(i)))
+    })
+}
+
+/// Whether the statements of `b` are a copy of a run of the ones `a` runs besides
+/// its test (`chain`): the compiler copied the loop's step into both latches, as in
+/// `while (m) { if (m & bit) { ...; m &= ~bit; } bit <<= 1; }`, rather than `b`
+/// stepping a loop of its own.  Ops are compared by opcode, output size and
+/// constant inputs.
+fn repeats_step(data: &Funcdata, a: BlockId, b: BlockId, chain: &[OpId]) -> bool {
+    let stmts = |bl: BlockId| -> Vec<OpId> {
+        data.bb_ops(bl)
+            .into_iter()
+            .filter(|&o| {
+                !chain.contains(&o)
+                    && !matches!(
+                        data.obank().get(o).unwrap().code(),
+                        OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT | OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH
+                    )
+            })
+            .collect()
+    };
+    let (sa, sb) = (stmts(a), stmts(b));
+    if sb.is_empty() || sb.len() > sa.len() {
+        return false;
+    }
+    let same = |x: OpId, y: OpId| -> bool {
+        let (px, py) = (data.obank().get(x).unwrap(), data.obank().get(y).unwrap());
+        let size = |p: &crate::op::PcodeOp| p.get_out().map(|v| data.vbank().get(v).unwrap().get_size());
+        px.code() == py.code()
+            && px.num_input() == py.num_input()
+            && size(px) == size(py)
+            && (0..px.num_input()).all(|i| {
+                let (vx, vy) = (data.vbank().get(px.get_in(i).unwrap()).unwrap(), data.vbank().get(py.get_in(i).unwrap()).unwrap());
+                vx.is_constant() == vy.is_constant() && (!vx.is_constant() || vx.get_offset() == vy.get_offset())
+            })
+    };
+    sa.windows(sb.len()).any(|w| w.iter().zip(&sb).all(|(&x, &y)| same(x, y)))
 }
 
 /// The expression of `vn` with chain ops expanded and every other input replaced

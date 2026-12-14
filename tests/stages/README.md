@@ -196,6 +196,15 @@ join, and each prints as one loop with an if/else (`skip_lines`) or an `if`
 (`count_amp`) inside. Under `option dedupitetail latch` each prints as a loop
 inside a loop.
 
+`kuna-latchthread-inner.xml` checks option `dedupitetail` (default `thread`) on
+a hand-assembled x86-64 `prev_word` whose blank-skipping inner loop shares the
+outer loop's head: the inner step and the outer latch both jump to the inner
+test. The step leaves the outer count alone, but no path to it leaves the outer
+loop and it repeats none of the outer latch's statements, so by default the test
+is not put back and the inner loop prints as a `while` loop inside the `do`
+loop. Under `option dedupitetail threadall` the step becomes the else arm of
+one loop.
+
 `kuna-guardauto.xml` checks option `guardarm` (default `auto`) on two x86-64
 functions. In a gcc -O0 `unget`, whose parameters live in frame slots, the
 default prints the source's flat guard `if (c == -1 || ...) return -1;`, and
