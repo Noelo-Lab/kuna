@@ -6198,11 +6198,28 @@ every other binary's pass list is byte-identical to before the pass existed):
   Itanium constructor recovery uses (`kuna_itaniumctors.rs (Walker)`). The
   second test separates a vftable from a C dispatch table stored into a
   struct: a table of functions of integers never dereferences its first
-  argument. Unoptimized code returns its `this` from a `void` initializer as
-  readily as a constructor returns it, so the store's function is not asked to
-  look like a constructor. A function that installs a table at offset 0 also
-  installs what it stores at a positive offset, the secondary vftables of a
-  class with several bases. Building an object on the stack, passing the
+  argument. No slot may treat that argument's first word as anything but a
+  vptr: a method loads it whole, and only a constructor or destructor stores
+  into it, and then a table's address, either a constant or one loaded from a
+  constant address (mingw code loads it from a `.refptr` slot), or two
+  adjacent vptrs at once with a vector store. A slot that reads part of that
+  word, moves it through a float register or stores a computed value there
+  takes some other object (a comparator of the data a sorter points at, a
+  handler of a context struct whose first field is an integer), and its table
+  is refused. A slot whose walk returns its first parameter or reaches its
+  second may store anything there: an Itanium method returning by value is
+  passed its result slot before `this` and builds the result in it (a stream
+  position of -1, an error code's integer); a string's result points that word
+  into itself, which any slot may store. A slot that adjusts `this` and jumps
+  (an adjustor or incremental-link thunk) is judged by the method it reaches.
+  A table one of whose slots stores the table itself at offset 0 (its class's
+  destructor) holds methods whatever the other slots do. Unoptimized code
+  returns its `this` from a `void` initializer as readily as a constructor
+  returns it, so the store's function is not asked to look like a constructor.
+  A function that installs a table at offset 0 also installs what it stores at
+  a positive offset, the secondary vftables of a class with several bases,
+  when that table passes the same test: a constructor also points members at
+  constant callback tables. Building an object on the stack, passing the
   table's address or loading through it is no evidence.
 
   Each kept table gets a `Data` symbol `vftable_<addr>`, each slot after the
@@ -6212,9 +6229,18 @@ every other binary's pass list is byte-identical to before the pass existed):
   Slot targets keep their names. Tables `/OPT:ICF` folded share one address and
   so one name. A table whose constructors were all inlined into their callers,
   with no out-of-line destructor storing it, has no installer and stays
-  unnamed, and a table followed by one no instruction materializes absorbs it.
+  unnamed, and a table followed by one no instruction materializes absorbs it
+  (and is refused when an absorbed slot fails the first-word test).
   Typing `this` through a recovered table, slot names at virtual call sites and
   constructor and destructor names for these nameless classes are not done.
+  A C ops struct stored in an object's first field, whose functions take that
+  object, is a vftable in all but name and is named like one; a constant
+  callback table stored there whose functions take some other object is
+  named too when none of them touches that object's first word, or when
+  they read it only whole and each one that stores there also reaches its
+  second parameter. The pass
+  reads the Listing, which `fast` mode (what `auto` picks at 2 MiB and up)
+  turns off: there it needs `--option listing on` or `--mode reliable`.
 
   Measured against ground truth with the Listing on, no kept table was false:
   clang-cl 21 `/GR-` builds at `/O2`, `/O1` and `/Od`, x64 and x86 (map files);

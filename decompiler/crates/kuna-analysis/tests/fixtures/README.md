@@ -3523,3 +3523,28 @@ lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /Brepro
 back to back at `0x1400020a0`, `0x1400020b8` and `0x1400020c0`, which its constructor
 (`0x1400011a0`) stores at `this+0`, `+0x10` and `+0x18`. `Circle`'s destructor (`0x1400010e0`) stores
 its table too. Used by `tests/stages/kuna-vftableshape.xml`.
+
+## vftableshape_lookalike_pe_x64.exe
+
+`vftableshape_lookalike_pe_x64.exe` (3584 bytes, PE32+/x86-64, SHA-256
+`a4da044a888e5e7c5d2f3d3f2072bdd05237b6576949488f4796519a37a742de`) is built from
+`vftableshape_lookalike_pe_x64.cpp` like `vftableshape_pe_x64.exe` above, at image base `0x150000000`
+so that no address collides with that fixture's in the shared stage test:
+
+```bash
+clang-cl --target=x86_64-pc-windows-msvc /GR- /GS- /O2 /EHs-c- /Zl /Brepro /c \
+  vftableshape_lookalike_pe_x64.cpp /Fovftableshape_lookalike_pe_x64.obj
+lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /Brepro /base:0x150000000 \
+  /out:vftableshape_lookalike_pe_x64.exe vftableshape_lookalike_pe_x64.obj
+```
+
+(clang 21.1.8.) `.rdata` holds four constant function-pointer tables that code stores into an object
+the way a vftable is stored, then the real vftables. `calc_ops` (`0x150002000`, functions of two ints)
+is stored at `this+8` by `Calc`'s constructor (`0x150001000`); `machine_steps` (`0x150002020`, handlers
+of a `Ctx` whose first field is an int) at `this+8` by `Machine`'s constructor (`0x150001070`);
+`engine_steps` (`0x150002040`) at `this+0` by the constructor of the non-polymorphic `Engine`
+(`0x1500010d0`); and `sorter_cmps` (`0x150002060`, comparators of the ints a sorter points at) through
+its first parameter by `sorter_init` (`0x150001100`). The vftables are `Calc`'s (`0x150002070`),
+`Machine`'s (`0x150002080`) and `AB`'s two, which its constructor (`0x1500012b0`) stores at `this+0`
+(`0x150002090`) and `this+8` (`0x1500020a0`, whose slots are adjustor thunks). Used by
+`tests/stages/kuna-vftableshape.xml`.

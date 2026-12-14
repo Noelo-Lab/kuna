@@ -24,6 +24,16 @@
     address, and leaves `driver_ops` raw: none of its functions reads through
     its first argument. The destructor inlines `Shape`'s, so it stores both
     tables.
+
+    Pass 3 (on) loads `vftableshape_lookalike_pe_x64.exe` (image base
+    0x150000000, recipe in the fixtures README): constant function-pointer
+    tables stored into an object as a vftable is. `Calc`'s constructor stores
+    its vftable and, at +8, a table of integer functions; `Machine`'s stores
+    its vftable and, at +8, a table of handlers of a context struct whose
+    first field is an int; `Engine` (no virtual function) stores a handler
+    table at +0; `sorter_init` stores a table of comparators at +0. Only the
+    vftables are named. `AB`'s secondary table at +8 holds adjustor thunks
+    only and is named through the methods they reach.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -58,6 +68,26 @@ c3
   <com>load addr 0x140001010</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/vftableshape_lookalike_pe_x64.exe</com>
+  <com>option listing on</com>
+  <com>option vftableshape on</com>
+  <com>read symbols</com>
+  <com>load addr 0x150001000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x150001070</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1500010d0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x150001100</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1500012b0</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>phase catalog vftableshape</com>
   <com>quit</com>
 </script>
@@ -69,5 +99,12 @@ c3
 <stringmatch name="KUNA-VFTABLESHAPE #6: on, the destructor's table is named" min="1" max="1">field_0x0 = vftable_140002040;</stringmatch>
 <stringmatch name="KUNA-VFTABLESHAPE #7: the C dispatch table stays raw in both passes" min="2" max="2">field_0x0 = 0x140002000;</stringmatch>
 <stringmatch name="KUNA-VFTABLESHAPE #8: no name is minted for the dispatch table" min="0" max="0">vftable_140002000</stringmatch>
+<stringmatch name="KUNA-VFTABLESHAPE #10: on, a constructor's own vftable is named next to a member table" min="1" max="1">field_0x0 = vftable_150002070;</stringmatch>
+<stringmatch name="KUNA-VFTABLESHAPE #11: on, a member table of integer functions at +8 stays raw" min="1" max="1">field_0x8 = 0x150002000;</stringmatch>
+<stringmatch name="KUNA-VFTABLESHAPE #12: on, a member table of context handlers at +8 stays raw" min="1" max="1">a0\[1\] = 0x150002020;</stringmatch>
+<stringmatch name="KUNA-VFTABLESHAPE #13: on, a handler table first in a struct with no vftable stays raw" min="1" max="1">field_0x0 = 0x150002040;</stringmatch>
+<stringmatch name="KUNA-VFTABLESHAPE #14: on, a comparator table stored through a pointer parameter stays raw" min="1" max="1">field_0x0 = 0x150002060;</stringmatch>
+<stringmatch name="KUNA-VFTABLESHAPE #15: on, a secondary table of adjustor thunks is named" min="1" max="1">field_0x8 = vftable_1500020a0;</stringmatch>
+<stringmatch name="KUNA-VFTABLESHAPE #16: on, no look-alike table is named" min="0" max="0">vftable_1500020[0246]0</stringmatch>
 <stringmatch name="KUNA-VFTABLESHAPE #9: the catalog documents it as a default-off P1 option" min="1" max="1">"option": "vftableshape", "values": \["on", "off"\], "default": "off", "destructive_as_default": false, "phase": "P1"</stringmatch>
 </decompilertest>

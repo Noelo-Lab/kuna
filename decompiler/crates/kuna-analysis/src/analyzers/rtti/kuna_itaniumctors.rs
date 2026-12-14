@@ -65,7 +65,7 @@
 //! function. Both halves run where the Listing is built ([`ItaniumCtorsPass`]);
 //! without it nothing is named.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use kuna_base::address::Address;
@@ -459,6 +459,33 @@ pub(super) struct Walk {
     pub(super) accesses: Vec<(i64, u32, bool)>,
     /// The constant size of each `operator delete(this, size)` call.
     pub(super) deletes: Vec<u64>,
+    /// Every load through `this`: offset, width, and whether the value moves
+    /// through a floating-point register.
+    pub(super) reads: Vec<(i64, u32, bool)>,
+    /// Every store through `this`: offset, width, whether the value moves
+    /// through a floating-point register, and what was stored.
+    pub(super) writes: Vec<(i64, u32, bool, Stored)>,
+    /// Whether the walk returned `this`, as a function returning by value
+    /// returns the result slot it was passed.
+    pub(super) returns_this: bool,
+    /// Whether the walk loaded or stored through the second parameter.
+    pub(super) via_second: bool,
+    /// Where the jump that ended the walk went, when `this` (plus any offset)
+    /// was still in its register: the method an adjustor or incremental-link
+    /// thunk forwards to.
+    pub(super) tail: Option<u64>,
+}
+
+/// What a store through `this` wrote, as far as the walk can tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stored {
+    /// A constant, or a value loaded from a constant address (a `.refptr`
+    /// slot holding a vftable's address) plus any constant: that address.
+    Addr(u64),
+    /// An address inside the object itself.
+    Inside,
+    /// Anything else.
+    Other,
 }
 
 /// One vptr constant stored at `this + off`.
@@ -617,6 +644,9 @@ impl<'a> Walker<'a> {
         }
         let mut walk = Walk::default();
         let (mut called, mut branched, mut built) = (false, false, false);
+        // Registers holding a value loaded from a constant address (plus a
+        // constant), by that address; only [`Walk::writes`] reads it.
+        let mut loaded: BTreeMap<Key, u64> = BTreeMap::new();
         let mut at = entry;
         for _ in 0..limit {
             let Some((ops, len)) = self.lift(at) else {
@@ -635,8 +665,10 @@ impl<'a> Walker<'a> {
                         walk.trap |= *opc == OpCode::CPUI_BRANCHIND
                             && raised.is_some()
                             && ins.first().and_then(key_of) == raised;
-                        walk.second |= *opc == OpCode::CPUI_RETURN
+                        let returns_this = *opc == OpCode::CPUI_RETURN
                             && self.ret_reg.and_then(|k| st.regs.get(&k)) == Some(&Val::This(0));
+                        walk.second |= returns_this;
+                        walk.returns_this |= returns_this;
                         if *opc == OpCode::CPUI_BRANCH && !conditional {
                             if let Some(n) = ins
                                 .first()
@@ -644,6 +676,9 @@ impl<'a> Walker<'a> {
                                 .and_then(|t| self.deleted_size(&st, t.offset))
                             {
                                 walk.deletes.push(n);
+                            }
+                            if matches!(self.this_reg.and_then(|k| st.regs.get(&k)), Some(Val::This(_))) {
+                                walk.tail = ins.first().filter(|t| !is_constant(t)).map(|t| t.offset);
                             }
                         }
                         leaves = !conditional;
@@ -658,6 +693,7 @@ impl<'a> Walker<'a> {
                         }
                         built |= self.passes_this(&st);
                         self.after_call(&mut st);
+                        loaded.clear();
                         called = true;
                     }
                     OpCode::CPUI_CALLIND => {
@@ -666,26 +702,44 @@ impl<'a> Walker<'a> {
                         }
                         built |= self.passes_this(&st);
                         self.after_call(&mut st);
+                        loaded.clear();
                         called = true;
                     }
                     OpCode::CPUI_STORE => {
-                        walk.second |= self.through_second(&st, ins);
+                        let second = self.through_second(&st, ins);
+                        walk.second |= second;
+                        walk.via_second |= second;
                         if let (Some(o), Some(v)) = (self.through_this(&st, ins), ins.get(2)) {
-                            walk.accesses.push((o, v.size, self.moves_float(&ops, i, v, false)));
+                            let float = self.moves_float(&ops, i, v, false);
+                            walk.accesses.push((o, v.size, float));
+                            let stored = match self.value(&st, v) {
+                                Some(Val::Const(c)) => Stored::Addr(c),
+                                Some(Val::This(_) | Val::Spilled(_)) => Stored::Inside,
+                                _ => key_of(v)
+                                    .and_then(|k| loaded.get(&k).copied())
+                                    .map_or(Stored::Other, Stored::Addr),
+                            };
+                            walk.writes.push((o, v.size, float, stored));
                         }
                         let order = (called, called || branched, built);
                         self.store(&mut st, ins, owner_of, &mut walk.stores, order)
                     }
                     _ => {
                         if *opc == OpCode::CPUI_LOAD {
-                            walk.second |= self.through_second(&st, ins);
+                            let second = self.through_second(&st, ins);
+                            walk.second |= second;
+                            walk.via_second |= second;
                             if let (Some(o), Some(v)) = (self.through_this(&st, ins), out.as_ref()) {
-                                walk.accesses.push((o, v.size, self.moves_float(&ops, i, v, true)));
+                                let float = self.moves_float(&ops, i, v, true);
+                                walk.accesses.push((o, v.size, float));
+                                walk.reads.push((o, v.size, float));
                             }
                         }
                         if *opc == OpCode::CPUI_CALLOTHER {
                             raised = out.as_ref().and_then(key_of);
+                            loaded.clear();
                         }
+                        self.track_loaded(&st, &mut loaded, *opc, out.as_ref(), ins, conditional);
                         self.step(&mut st, *opc, out.as_ref(), ins, conditional)
                     }
                 }
@@ -696,6 +750,52 @@ impl<'a> Walker<'a> {
             at += len;
         }
         walk
+    }
+
+    /// Keep [`Walker::walk`]'s map of registers loaded from a constant
+    /// address: a LOAD from one, or a COPY of a memory varnode (how SLEIGH
+    /// lifts a RIP-relative or absolute load), starts an entry, a COPY or the
+    /// addition of a constant carries it, and any other write to the register
+    /// ends it.
+    fn track_loaded(
+        &self,
+        st: &State,
+        loaded: &mut BTreeMap<Key, u64>,
+        opc: OpCode,
+        out: Option<&VarnodeData>,
+        ins: &[VarnodeData],
+        conditional: bool,
+    ) {
+        let Some(k) = out.and_then(key_of) else { return };
+        let ram = self.ctx.arch.manage().get_default_code_space().map(|s| s.get_index());
+        let carried = |v: Option<&VarnodeData>| {
+            let v = v?;
+            if ram.is_some() && v.space.as_ref().map(|s| s.get_index()) == ram {
+                return Some(v.offset);
+            }
+            key_of(v).and_then(|s| loaded.get(&s).copied())
+        };
+        let from = match opc {
+            OpCode::CPUI_LOAD => match ins.get(1).and_then(|a| self.value(st, a)) {
+                Some(Val::Const(a)) => Some(a),
+                _ => None,
+            },
+            OpCode::CPUI_COPY => carried(ins.first()),
+            OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB | OpCode::CPUI_PTRADD => {
+                match (ins.first(), ins.get(1)) {
+                    (a, Some(b)) if is_constant(b) => carried(a),
+                    (Some(a), b) if is_constant(a) && opc != OpCode::CPUI_INT_SUB => carried(b),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let (space, off, size) = k;
+        let hi = off.wrapping_add(u64::from(size));
+        loaded.retain(|&(s, o, sz), _| s != space || o.wrapping_add(u64::from(sz)) <= off || o >= hi);
+        if let Some(a) = from.filter(|_| !conditional) {
+            loaded.insert(k, a);
+        }
     }
 
     /// Does this LOAD or STORE go through the second parameter?

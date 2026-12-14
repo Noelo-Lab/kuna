@@ -17,11 +17,17 @@
 //! method convention, followed through copies and frame spills along the
 //! fall-through path; the walk of [`super::kuna_itaniumctors`]) and one of its
 //! slots reads or writes through its own first parameter, so the table holds
-//! methods rather than functions of integers. That function also installs what
-//! it stores at a positive offset (a secondary vftable of a class with several
-//! bases). A function that only builds an object on its stack, passes the
-//! address or loads through it is no evidence. A table the `rtti` pass names is
-//! left to it.
+//! methods rather than functions of integers, while none treats that
+//! parameter's first word as anything but a vptr (a comparator or a handler of
+//! a context struct reads or updates an integer there; an Itanium method
+//! returning by value may build its result there), or one of them stores the
+//! table itself at offset 0 (its class's destructor). A thunk that adjusts
+//! `this` and jumps is judged by the method it reaches. That function also
+//! installs what it stores at a positive offset (a secondary vftable of a
+//! class with several bases) when that table passes the same test, since a
+//! constructor also points members at constant callback tables. A function
+//! that only builds an object on its stack, passes the address or loads
+//! through it is no evidence. A table the `rtti` pass names is left to it.
 //!
 //! Each kept table is named `vftable_<addr>`, each slot after the first
 //! `vftable_<addr>_slot_0x<off>` (the first slot is the table's own address;
@@ -35,7 +41,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use object::read::{Object, ObjectSection};
 use object::{BinaryFormat, SectionFlags};
 
-use super::kuna_itaniumctors::{earliest_entry, hex_literals, Walker};
+use super::kuna_itaniumctors::{earliest_entry, hex_literals, Stored, Walker};
 use super::vftable::TextRanges;
 use crate::listing::Listing;
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase, SymFact, SymKind};
@@ -90,7 +96,14 @@ impl AnalysisPass for VftableShapePass {
             BTreeSet::new()
         };
         let tables = tables(&runs, &refs, &named, ptr);
-        let kept = installed(&walker, &refs, &tables);
+        let mapped: Vec<(u64, u64)> = ctx
+            .file
+            .sections()
+            .filter(|s| s.size() > 0)
+            .map(|s| (s.address(), s.address().saturating_add(s.size())))
+            .collect();
+        let is_mapped = |v: u64| mapped.iter().any(|&(lo, hi)| (lo..hi).contains(&v));
+        let kept = installed(&walker, &refs, &tables, ptr, &is_mapped);
         for table in &tables {
             if kept.contains(&table.base) && !named.contains(&table.base) {
                 emit(table, ptr, &mut out);
@@ -152,6 +165,10 @@ fn pointer_runs(file: &object::File, text: &TextRanges, ptr: u64) -> Vec<Run> {
 }
 
 fn scan_runs(base: u64, data: &[u8], ptr: u64, code: &dyn Fn(u64) -> bool, runs: &mut Vec<Run>) {
+    // A section that wraps past the top of the address space holds no table.
+    if base.checked_add(data.len() as u64).is_none() {
+        return;
+    }
     let skip = ((ptr - base % ptr) % ptr) as usize;
     let mut cur: Option<Run> = None;
     let mut flush = |cur: &mut Option<Run>| {
@@ -205,24 +222,123 @@ fn materialized(listing: &Listing, runs: &[Run], ptr: u64) -> BTreeMap<u64, BTre
     out
 }
 
+/// What a slot's code says about the table holding it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    /// It reads or writes through its first parameter.
+    Method,
+    /// It never touches its first parameter.
+    Silent,
+    /// It treats the first word of its first parameter as something other
+    /// than a vptr, so the table is not that object's vftable.
+    NotVptr,
+}
+
+/// Judge the function at `f` as a slot of a table installed at offset 0 of
+/// the object it is passed, and list the tables it stores at offset 0. A
+/// method of that object finds its vptr in the first pointer-width word: it
+/// loads it whole, and only a constructor or destructor stores into it, and
+/// then a table's address (a constant, or one loaded from a constant address,
+/// as mingw code loads it from a `.refptr` slot), or two adjacent vptrs at
+/// once with a vector store. A function that reads part of that word, moves
+/// it through a float register or stores a computed value there takes some
+/// other object (a comparator, a handler given a context struct). Under the
+/// Itanium ABI a method returning by value is passed its result slot first
+/// and `this` second, and builds the result in the slot's first word (a
+/// string points it at its own buffer), so a walk that returns its first
+/// parameter or reaches its second may store anything there. A thunk that
+/// adjusts `this` and jumps is judged by the method it reaches.
+fn slot(
+    walker: &Walker,
+    owner_of: &HashMap<u64, (usize, bool)>,
+    f: u64,
+    ptr: u64,
+    is_mapped: &dyn Fn(u64) -> bool,
+) -> (Slot, Vec<u64>) {
+    let mut w = walker.walk(f, owner_of, MAX_INSNS);
+    if w.accesses.is_empty() {
+        if let Some(t) = w.tail.filter(|&t| t != f) {
+            w = walker.walk(t, owner_of, MAX_INSNS);
+        }
+    }
+    let result_slot = w.returns_this || w.via_second;
+    let own: Vec<u64> = w.this_stores().filter(|s| s.1 == 0).map(|s| s.0).collect();
+    (verdict(&w.reads, &w.writes, result_slot, ptr, is_mapped), own)
+}
+
+/// [`slot`]'s judgement of a walk's loads through `this` (offset, width,
+/// through a float register) and stores through it (the same, and what was
+/// stored), when `result_slot` says `this` may be a by-value result.
+fn verdict(
+    reads: &[(i64, u32, bool)],
+    writes: &[(i64, u32, bool, Stored)],
+    result_slot: bool,
+    ptr: u64,
+    is_mapped: &dyn Fn(u64) -> bool,
+) -> Slot {
+    let width = ptr as i64;
+    let head = |o: i64, n: u32| o < width && o.saturating_add(i64::from(n)) > 0;
+    let word = |o: i64, n: u32, float: bool| o == 0 && i64::from(n) == width && !float;
+    let bad_read = reads.iter().any(|&(o, n, float)| head(o, n) && !word(o, n, float));
+    let vptr = |&(o, n, float, s): &(i64, u32, bool, Stored)| {
+        let address = match s {
+            Stored::Addr(a) => is_mapped(a),
+            Stored::Inside => true,
+            Stored::Other => false,
+        };
+        (word(o, n, float) && address) || (o == 0 && i64::from(n) >= 2 * width)
+    };
+    let bad_write = !result_slot && writes.iter().any(|w| head(w.0, w.1) && !vptr(w));
+    if bad_read || bad_write {
+        Slot::NotVptr
+    } else if reads.is_empty() && writes.is_empty() {
+        Slot::Silent
+    } else {
+        Slot::Method
+    }
+}
+
 /// The tables some function installs in the object it was called on.
 ///
 /// A function installs a table when it stores the table's address through its
-/// own `this` at offset 0 and the table holds methods: one of its slots reads
-/// or writes through its own first parameter. A table of functions taking
-/// integers is a dispatch table, whatever stores its address. A function that
-/// installs a table at offset 0 also installs what it stores at a positive
-/// offset (the secondary vftables of a class with several bases).
-fn installed(walker: &Walker, refs: &BTreeMap<u64, BTreeSet<u64>>, tables: &[Table]) -> BTreeSet<u64> {
+/// own `this` and the table holds methods: one of its slots reads or writes
+/// through its own first parameter and none treats that parameter's first
+/// word as anything but a vptr ([`slot`]), or one of its slots stores the
+/// table itself at offset 0 (its class's destructor). A table of functions taking
+/// integers is a dispatch table, whatever stores its address. The store is at
+/// offset 0, or at a positive offset in a function that also installs a
+/// table at offset 0 (the secondary vftables of a class with several bases);
+/// a positive-offset table must hold methods too, since a constructor also
+/// stores a member pointing at a constant table of callbacks.
+fn installed(
+    walker: &Walker,
+    refs: &BTreeMap<u64, BTreeSet<u64>>,
+    tables: &[Table],
+    ptr: u64,
+    is_mapped: &dyn Fn(u64) -> bool,
+) -> BTreeSet<u64> {
     // The walker's own map type; only looked up, never iterated.
     let owner_of: HashMap<u64, (usize, bool)> =
         refs.keys().enumerate().map(|(i, &a)| (a, (i, true))).collect();
     let by_base: BTreeMap<u64, &Table> = tables.iter().map(|t| (t.base, t)).collect();
-    let mut derefs: BTreeMap<u64, bool> = BTreeMap::new();
-    let mut method = |f: u64| {
-        *derefs
-            .entry(f)
-            .or_insert_with(|| !walker.walk(f, &owner_of, MAX_INSNS).accesses.is_empty())
+    let mut verdicts: BTreeMap<u64, (Slot, Vec<u64>)> = BTreeMap::new();
+    let mut methods = |table: u64| {
+        let Some(t) = by_base.get(&table) else { return false };
+        let (mut any, mut refuted) = (false, false);
+        for &g in &t.slots {
+            let (v, own) = verdicts
+                .entry(g)
+                .or_insert_with(|| slot(walker, &owner_of, g, ptr, is_mapped));
+            if own.contains(&table) {
+                return true;
+            }
+            match v {
+                Slot::NotVptr => refuted = true,
+                Slot::Method => any = true,
+                Slot::Silent => {}
+            }
+        }
+        any && !refuted
     };
     let funcs: BTreeSet<u64> = refs.values().flatten().copied().collect();
     let mut kept = BTreeSet::new();
@@ -230,15 +346,17 @@ fn installed(walker: &Walker, refs: &BTreeMap<u64, BTreeSet<u64>>, tables: &[Tab
         let stores: Vec<(u64, i64)> = walker.walk(f, &owner_of, MAX_INSNS).this_stores().collect();
         let mut installs = false;
         for &(table, _) in stores.iter().filter(|s| s.1 == 0) {
-            let Some(t) = by_base.get(&table) else { continue };
-            let methods = t.slots.iter().any(|&g| method(g));
-            if methods {
+            if methods(table) {
                 kept.insert(table);
                 installs = true;
             }
         }
         if installs {
-            kept.extend(stores.iter().filter(|s| s.1 > 0).map(|s| s.0));
+            for &(table, _) in stores.iter().filter(|s| s.1 > 0) {
+                if methods(table) {
+                    kept.insert(table);
+                }
+            }
         }
     }
     kept
@@ -338,6 +456,15 @@ mod tests {
     }
 
     #[test]
+    fn a_section_wrapping_the_address_space_has_no_runs() {
+        let top = u64::MAX - 0x17;
+        let code = |w: u64| w >= top || w < 0x100;
+        let mut runs = Vec::new();
+        scan_runs(top, &words(&[top, top, 0x10, 0x18]), 8, &code, &mut runs);
+        assert!(runs.is_empty());
+    }
+
+    #[test]
     fn back_to_back_tables_split_at_each_materialized_start() {
         let runs = vec![Run { start: 0x8000, slots: vec![1, 2, 3, 4, 5] }];
         let refs: BTreeMap<u64, BTreeSet<u64>> =
@@ -358,6 +485,40 @@ mod tests {
         let refs: BTreeMap<u64, BTreeSet<u64>> = [(0x8000, BTreeSet::new())].into_iter().collect();
         let got = tables(&runs, &refs, &named, 8);
         assert_eq!(got[0], Table { base: 0x8000, slots: vec![1, 2] });
+    }
+
+    #[test]
+    fn a_slot_must_leave_the_first_word_a_vptr() {
+        use Stored::{Addr, Inside, Other};
+        let mapped = |v: u64| (0x1000..0x9000).contains(&v);
+        let judge = |rd: &[(i64, u32, bool)], wr: &[(i64, u32, bool, Stored)]| verdict(rd, wr, false, 8, &mapped);
+        // A field past the vptr, and the vptr loaded whole for a virtual call.
+        assert_eq!(judge(&[(8, 4, false), (0, 8, false)], &[]), Slot::Method);
+        // A destructor storing a table's address (or the `.refptr` slot it
+        // loaded it from) over the vptr, or two vptrs with one vector store.
+        assert_eq!(judge(&[], &[(0, 8, false, Addr(0x2000))]), Slot::Method);
+        assert_eq!(judge(&[], &[(0, 16, true, Other)]), Slot::Method);
+        assert_eq!(judge(&[], &[(8, 4, false, Other)]), Slot::Method);
+        assert_eq!(judge(&[], &[]), Slot::Silent);
+        // A comparator reading an int at offset 0, and a handler updating a word.
+        assert_eq!(judge(&[(0, 4, false)], &[]), Slot::NotVptr);
+        assert_eq!(judge(&[(0, 8, false)], &[(0, 8, false, Other)]), Slot::NotVptr);
+        // A constant that is no address, an int, a float, a straddling field.
+        assert_eq!(judge(&[], &[(0, 8, false, Addr(5))]), Slot::NotVptr);
+        assert_eq!(judge(&[], &[(0, 4, false, Addr(0x2000))]), Slot::NotVptr);
+        assert_eq!(judge(&[(0, 8, true)], &[]), Slot::NotVptr);
+        assert_eq!(judge(&[(4, 8, false)], &[]), Slot::NotVptr);
+        // A negative offset (a vtordisp) is outside the object's first word.
+        assert_eq!(judge(&[(-4, 4, false)], &[]), Slot::Method);
+        // x86: the vptr is four bytes wide.
+        assert_eq!(verdict(&[(0, 4, false), (4, 4, false)], &[], false, 4, &mapped), Slot::Method);
+        // An Itanium by-value result built in the first word (a string's
+        // buffer pointer, a stream position of -1, an error code's int), but
+        // a read there still refutes.
+        assert_eq!(judge(&[], &[(0, 8, false, Inside)]), Slot::Method);
+        assert_eq!(verdict(&[], &[(0, 8, false, Addr(u64::MAX))], true, 8, &mapped), Slot::Method);
+        assert_eq!(verdict(&[], &[(0, 4, false, Other)], true, 8, &mapped), Slot::Method);
+        assert_eq!(verdict(&[(0, 4, false)], &[], true, 8, &mapped), Slot::NotVptr);
     }
 
     #[test]
