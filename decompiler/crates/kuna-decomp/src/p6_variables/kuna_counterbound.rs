@@ -1,13 +1,18 @@
 //! The largest value a counted loop's counter holds (kuna `stackstoreguard`).
 //!
 //! A loop-header `MULTIEQUAL` whose entry inputs are constants and whose every
-//! back-edge input adds the same positive constant to it counts up. When a
-//! comparison of that counter, or of the stepped value the back edges carry,
-//! against a constant leaves the loop from a block that dominates every back
-//! edge, the counter never passes the constant: `for (i = 0; i != 368; i++)
-//! b[i >> 3] = ...` indexes 46 bytes. A use that only the branch staying in
-//! the loop reaches sees the counter below its limit, so `b[i]` in the body of
-//! `for (i = 0; i <= 13; i++)` reads 14 bytes, not 15.
+//! back-edge input adds the same nonzero constant to it is a counter: at the
+//! header's m-th visit since the loop was entered it holds its entry constant
+//! plus m steps. A comparison of one of the header's counters, or of the
+//! stepped value its back edges carry, against a constant, by a branch that
+//! leaves the loop from a block that dominates every back edge, ends the loop
+//! by the first visit the comparison fails at. That visit bounds every counter
+//! of the header that does not wrap before it: `for (i = 0; i != 368; i++)
+//! b[i >> 3] = ...` indexes 46 bytes, and `for (i = 127; i >= 0; i--)`, which
+//! clang steps as two counters `i` and `i - 1` by -2 and tests on the second,
+//! holds at most 127 in both. A use that only the branch staying in the loop
+//! reaches is at a visit before the one the comparison fails at, so `b[i]` in
+//! the body of `for (i = 0; i <= 13; i++)` reads 14 bytes, not 15.
 //! `kuna_storereach.rs (index_bound)` reads this bound where the counter's
 //! known bits give none.
 
@@ -23,158 +28,218 @@ use crate::funcdata::Funcdata;
 /// Loop blocks walked before the bound gives up.
 const MAX_LOOP_BLOCKS: usize = 4096;
 
-/// How a comparison that leaves the loop orders the counter.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Header `MULTIEQUAL`s read as tested counters; later ones are skipped.
+const MAX_HEADER_PHIS: usize = 64;
+
+/// What a comparison that keeps the loop running asks of the tested value,
+/// read unsigned: a signed comparison's value and limit are first offset by
+/// the sign bit, which orders them as unsigned.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Test {
-    /// The loop runs while the value differs from the limit.
+    /// The value differs from the limit.
     NotEqual,
-    /// The loop runs while the value is below the limit, unsigned.
-    Less,
-    /// The loop runs while the value is below the limit, signed.
-    SignedLess,
+    /// The value is below the limit.
+    Below,
+    /// The value is at or above the limit.
+    AtLeast,
+}
+
+/// A loop-header counter: per header input its entry constant (`None` on a
+/// back edge), the constant every back edge adds, and the values they carry.
+struct Counter {
+    vn: VarnodeId,
+    full: uintb,
+    inits: Vec<Option<uintb>>,
+    step: uintb,
+    carried: Vec<VarnodeId>,
 }
 
 /// The largest value the loop counter `vn` takes, if `vn` is one, in block
 /// `at` when given.
 pub(crate) fn counter_bound(fd: &Funcdata, vn: VarnodeId, at: Option<BlockId>) -> Option<uintb> {
-    let value = fd.vbank().get(vn)?;
-    let full = calc_mask(value.get_size());
-    let op = fd.obank().get(value.get_def()?).filter(|o| o.code() == OpCode::CPUI_MULTIEQUAL)?;
-    let head = op.get_parent()?;
-    let graph = fd.bblocks_ref();
-    let hb = graph.block(head);
-    let n = op.num_input();
-    if n < 2 || hb.size_in() != n {
+    let head = fd
+        .obank()
+        .get(fd.vbank().get(vn)?.get_def()?)
+        .filter(|o| o.code() == OpCode::CPUI_MULTIEQUAL)?
+        .get_parent()?;
+    let mut counters = vec![counter(fd, vn, head)?];
+    if counters[0].inits.iter().all(Option::is_none) {
         return None;
     }
-    let mut inits: Vec<uintb> = Vec::new();
-    let mut step: Option<uintb> = None;
-    let mut carried: Vec<VarnodeId> = Vec::new();
-    let mut latches: Vec<BlockId> = Vec::new();
-    for i in 0..n {
-        let src = hb.get_in(i);
-        let input = strip(fd, op.get_in(i)?);
-        if graph.dominates(head, Some(src)) {
-            let k = stepped(fd, input, vn, full)?;
-            if step.is_some_and(|s| s != k) {
-                return None;
-            }
-            step = Some(k);
-            if !carried.contains(&input) {
-                carried.push(input);
-            }
-            latches.push(src);
-        } else {
-            inits.push(fd.vbank().get(input).filter(|v| v.is_constant())?.get_offset() & full);
-        }
-    }
-    let step = step?;
-    let high_init = *inits.iter().max()?;
+    let graph = fd.bblocks_ref();
+    let hb = graph.block(head);
+    let latches: Vec<BlockId> = (0..hb.size_in())
+        .map(|i| hb.get_in(i))
+        .filter(|&src| graph.dominates(head, Some(src)))
+        .collect();
     let body = natural_loop(fd, head, &latches)?;
-    let mut best: Option<uintb> = None;
-    let tested = std::iter::once((vn, false)).chain(carried.iter().map(|&c| (c, true)));
-    for (t, after_step) in tested {
-        let names = relabels(fd, t);
-        for &name in &names {
-            for cmp in fd.vbank().get(name)?.descend_iter() {
-                let Some((test, limit, exit_when)) = comparison(fd, cmp, &names, full) else {
-                    continue;
-                };
-                let Some(stay) = leaves_loop(fd, cmp, exit_when, &body, &latches) else {
-                    continue;
-                };
-                let mut bound = limit_bound(test, limit, after_step, step, &inits, high_init, full);
-                // Past the staying edge the tested counter is below the limit.
-                let passed = at.is_some_and(|u| graph.block(stay).size_in() == 1 && graph.dominates(stay, Some(u)));
-                if passed && !after_step {
-                    bound = bound.and_then(|_| match test {
-                        Test::NotEqual => limit.checked_sub(step),
-                        Test::Less | Test::SignedLess => Some(limit - 1),
-                    });
-                }
-                if let Some(b) = bound {
-                    best = Some(best.map_or(b, |prev| prev.min(b)));
+    counters.extend(header_phis(fd, head).into_iter().filter(|&p| p != vn).filter_map(|p| counter(fd, p, head)));
+    // Per entry input, the last header visit `at` may see.
+    let mut last: Vec<Option<uintb>> = vec![None; counters[0].inits.len()];
+    for tested in &counters {
+        let values = std::iter::once((tested.vn, false)).chain(tested.carried.iter().map(|&c| (c, true)));
+        for (t, after_step) in values {
+            let names = relabels(fd, t);
+            for &name in &names {
+                let Some(var) = fd.vbank().get(name) else { continue };
+                for cmp in var.descend_iter() {
+                    for exit_when in [false, true] {
+                        let Some((test, limit, signed)) = comparison(fd, cmp, &names, tested.full, exit_when) else {
+                            continue;
+                        };
+                        let Some(stay) = leaves_loop(fd, cmp, exit_when, &body, &latches) else {
+                            continue;
+                        };
+                        // Past the staying edge the comparison held at this visit.
+                        let passed =
+                            at.is_some_and(|u| graph.block(stay).size_in() == 1 && graph.dominates(stay, Some(u)));
+                        for (slot, init) in tested.inits.iter().enumerate() {
+                            let Some(init) = *init else { continue };
+                            let first = if after_step { init.wrapping_add(tested.step) & tested.full } else { init };
+                            let Some(fails) = first_fail(test, limit, signed, first, tested.step, tested.full) else {
+                                continue;
+                            };
+                            let reach = if passed { fails.saturating_sub(1) } else { fails };
+                            last[slot] = Some(last[slot].map_or(reach, |m| m.min(reach)));
+                        }
+                    }
                 }
             }
         }
     }
-    best
+    let target = &counters[0];
+    let mut best = 0;
+    for (slot, init) in target.inits.iter().enumerate() {
+        if let Some(init) = *init {
+            best = best.max(value_after(init, target.step, last[slot]?, target.full)?);
+        }
+    }
+    Some(best)
 }
 
-/// The largest counter value a comparison of `test` against `limit` allows,
-/// for a counter starting at one of `inits` and growing by `step`. The test
-/// reads the counter, or with `after_step` the counter plus `step`.
-fn limit_bound(
-    test: Test,
-    limit: uintb,
-    after_step: bool,
-    step: uintb,
-    inits: &[uintb],
-    high_init: uintb,
-    full: uintb,
-) -> Option<uintb> {
-    let signmax = full >> 1;
-    match test {
-        // The counter meets the limit exactly, without wrapping, so it
-        // stops there; the stepped value stops one step earlier.
+/// The largest value a counter starting at `init` and adding `step` holds over
+/// visits `0..=visits`, when it does not wrap.
+fn value_after(init: uintb, step: uintb, visits: uintb, full: uintb) -> Option<uintb> {
+    let (up, mag) = direction(step, full)?;
+    let moved = u128::from(visits) * u128::from(mag);
+    if up {
+        let top = u128::from(init) + moved;
+        (top <= u128::from(full)).then_some(top as uintb)
+    } else {
+        (moved <= u128::from(init)).then_some(init)
+    }
+}
+
+/// Whether `step` counts up, and by how much it moves the counter; `None` for
+/// no step or the sign bit, which moves both ways.
+fn direction(step: uintb, full: uintb) -> Option<(bool, uintb)> {
+    let half = full >> 1;
+    match step {
+        0 => None,
+        s if s <= half => Some((true, s)),
+        s if s == half + 1 || s > full => None,
+        s => Some((false, full - s + 1)),
+    }
+}
+
+/// The first visit at which `test` against `limit` fails for a value that
+/// holds `first` at visit 0 and adds `step` at each later one, modulo the
+/// value's size. `None` when it may never fail.
+fn first_fail(test: Test, limit: uintb, signed: bool, first: uintb, step: uintb, full: uintb) -> Option<uintb> {
+    let (up, mag) = direction(step, full)?;
+    let bias = if signed { (full >> 1) + 1 } else { 0 };
+    let (a, l, mag) = (u128::from(first ^ bias), u128::from(limit ^ bias), u128::from(mag));
+    let size = u128::from(full) + 1;
+    let visit = match test {
+        // The value meets the limit after a whole number of steps; no visit
+        // before that one reaches it.
         Test::NotEqual => {
-            let reaches = inits.iter().all(|&c| {
-                let room = if after_step { c < limit } else { c <= limit };
-                room && (limit - c).is_multiple_of(step)
-            });
-            reaches.then(|| if after_step { limit - step } else { limit })
-        }
-        Test::Less | Test::SignedLess => {
-            if limit == 0 {
+            let dist = if up { (l + size - a) % size } else { (a + size - l) % size };
+            if dist % mag != 0 {
                 return None;
             }
-            let top = if after_step { limit - 1 } else { (limit - 1).checked_add(step)? };
-            let bound = high_init.max(top);
-            if test == Test::SignedLess {
-                // Every value stays non-negative: no increment passes the
-                // sign bit, so the signed test orders it as unsigned.
-                let next = if after_step { bound.checked_add(step)? } else { bound };
-                if high_init > signmax || limit > signmax || next > signmax {
-                    return None;
-                }
-            } else if bound > full {
+            dist / mag
+        }
+        Test::Below if a >= l => 0,
+        // Rising, it reaches the limit before wrapping.
+        Test::Below if up => {
+            let m = (l - a).div_ceil(mag);
+            if a + m * mag > u128::from(full) {
                 return None;
             }
-            Some(bound)
+            m
         }
-    }
+        // Falling, it stays below the limit until it wraps past zero to the top.
+        Test::Below => {
+            let m = a / mag + 1;
+            if a + size - m * mag < l {
+                return None;
+            }
+            m
+        }
+        Test::AtLeast if a < l => 0,
+        // Falling, it drops below the limit before wrapping.
+        Test::AtLeast if !up => {
+            let m = (a - l) / mag + 1;
+            if m * mag > a {
+                return None;
+            }
+            m
+        }
+        // Rising, it stays at or above the limit until it wraps to the bottom.
+        Test::AtLeast => {
+            let m = (u128::from(full) - a) / mag + 1;
+            if a + m * mag - size >= l {
+                return None;
+            }
+            m
+        }
+    };
+    uintb::try_from(visit).ok()
 }
 
-/// A comparison of one of `names` against a constant: the test, its limit
-/// and the result that leaves the loop.
-fn comparison(fd: &Funcdata, cmp: OpId, names: &[VarnodeId], full: uintb) -> Option<(Test, uintb, bool)> {
+/// A comparison of one of `names` against a constant, as the test the loop
+/// runs while `cmp` is not `exit_when`: the test, its limit and whether it
+/// orders the value signed.
+fn comparison(fd: &Funcdata, cmp: OpId, names: &[VarnodeId], full: uintb, exit_when: bool) -> Option<(Test, uintb, bool)> {
     let o = fd.obank().get(cmp)?;
     if o.num_input() != 2 {
         return None;
     }
     let (a, b) = (o.get_in(0)?, o.get_in(1)?);
-    let konst = |v: VarnodeId| fd.vbank().get(v).filter(|v| v.is_constant()).map(|v| v.get_offset() & full);
     let left = names.contains(&a);
-    let right = names.contains(&b);
-    if left == right {
+    if left == names.contains(&b) {
         return None;
     }
-    let other = konst(if left { b } else { a })?;
-    // `t <= m` runs while `t < m + 1`.
-    let plus_one = |m: uintb| (m < full).then_some(m + 1);
-    match (o.code(), left) {
-        (OpCode::CPUI_INT_NOTEQUAL, _) => Some((Test::NotEqual, other, false)),
-        (OpCode::CPUI_INT_EQUAL, _) => Some((Test::NotEqual, other, true)),
-        (OpCode::CPUI_INT_LESS, true) => Some((Test::Less, other, false)),
-        (OpCode::CPUI_INT_LESS, false) => Some((Test::Less, plus_one(other)?, true)),
-        (OpCode::CPUI_INT_LESSEQUAL, true) => Some((Test::Less, plus_one(other)?, false)),
-        (OpCode::CPUI_INT_LESSEQUAL, false) => Some((Test::Less, other, true)),
-        (OpCode::CPUI_INT_SLESS, true) => Some((Test::SignedLess, other, false)),
-        (OpCode::CPUI_INT_SLESS, false) => Some((Test::SignedLess, plus_one(other)?, true)),
-        (OpCode::CPUI_INT_SLESSEQUAL, true) => Some((Test::SignedLess, plus_one(other)?, false)),
-        (OpCode::CPUI_INT_SLESSEQUAL, false) => Some((Test::SignedLess, other, true)),
-        _ => None,
-    }
+    let other = fd.vbank().get(if left { b } else { a }).filter(|v| v.is_constant())?.get_offset() & full;
+    run_while(o.code(), left, other, full, exit_when)
+}
+
+/// The test a loop runs while `code` comparing the value (on the left when
+/// `left`) with the constant `c` is not `exit_when`. A signed comparison's
+/// limit is returned as given; `first_fail` offsets it.
+fn run_while(code: OpCode, left: bool, c: uintb, full: uintb, exit_when: bool) -> Option<(Test, uintb, bool)> {
+    let signed = matches!(code, OpCode::CPUI_INT_SLESS | OpCode::CPUI_INT_SLESSEQUAL);
+    let bias = if signed { (full >> 1) + 1 } else { 0 };
+    // `c + 1` in the comparison's order, unless `c` is its largest value.
+    let next = || ((c ^ bias) < full).then(|| ((c ^ bias) + 1) ^ bias);
+    // The test that holds exactly when the comparison is true.
+    let holds = match (code, left) {
+        (OpCode::CPUI_INT_NOTEQUAL, _) => (Test::NotEqual, c),
+        (OpCode::CPUI_INT_EQUAL, _) => return exit_when.then_some((Test::NotEqual, c, false)),
+        (OpCode::CPUI_INT_LESS | OpCode::CPUI_INT_SLESS, true) => (Test::Below, c),
+        (OpCode::CPUI_INT_LESS | OpCode::CPUI_INT_SLESS, false) => (Test::AtLeast, next()?),
+        (OpCode::CPUI_INT_LESSEQUAL | OpCode::CPUI_INT_SLESSEQUAL, true) => (Test::Below, next()?),
+        (OpCode::CPUI_INT_LESSEQUAL | OpCode::CPUI_INT_SLESSEQUAL, false) => (Test::AtLeast, c),
+        _ => return None,
+    };
+    let test = match (holds.0, exit_when) {
+        (t, false) => t,
+        (Test::NotEqual, true) => return None,
+        (Test::Below, true) => Test::AtLeast,
+        (Test::AtLeast, true) => Test::Below,
+    };
+    Some((test, holds.1, signed))
 }
 
 /// The block a branch staying in the loop enters, when `cmp` feeds (through
@@ -223,8 +288,59 @@ fn leaves_loop(
     None
 }
 
+/// `vn` as a counter of the loop at `head`, when its back-edge inputs all add
+/// one constant step to it and its other inputs are constants.
+fn counter(fd: &Funcdata, vn: VarnodeId, head: BlockId) -> Option<Counter> {
+    let value = fd.vbank().get(vn)?;
+    let full = calc_mask(value.get_size());
+    let op = fd.obank().get(value.get_def()?).filter(|o| o.code() == OpCode::CPUI_MULTIEQUAL)?;
+    let graph = fd.bblocks_ref();
+    let hb = graph.block(head);
+    let n = op.num_input();
+    if n < 2 || hb.size_in() != n || op.get_parent() != Some(head) {
+        return None;
+    }
+    let mut inits = Vec::with_capacity(hb.size_in().max(0) as usize);
+    let mut step: Option<uintb> = None;
+    let mut carried: Vec<VarnodeId> = Vec::new();
+    for i in 0..n {
+        let input = strip(fd, op.get_in(i)?);
+        if graph.dominates(head, Some(hb.get_in(i))) {
+            let k = stepped(fd, input, vn, full)?;
+            if step.is_some_and(|s| s != k) {
+                return None;
+            }
+            step = Some(k);
+            if !carried.contains(&input) {
+                carried.push(input);
+            }
+            inits.push(None);
+        } else {
+            inits.push(Some(fd.vbank().get(input).filter(|v| v.is_constant())?.get_offset() & full));
+        }
+    }
+    Some(Counter { vn, full, inits, step: step?, carried })
+}
+
+/// The `MULTIEQUAL` outputs at the top of `head`.
+fn header_phis(fd: &Funcdata, head: BlockId) -> Vec<VarnodeId> {
+    let mut out = Vec::new();
+    let mut cur = fd.bb_op_head(head);
+    while let Some(id) = cur {
+        let Some(op) = fd.obank().get(id).filter(|o| o.code() == OpCode::CPUI_MULTIEQUAL) else {
+            break;
+        };
+        if out.len() >= MAX_HEADER_PHIS {
+            break;
+        }
+        out.extend(op.get_out());
+        cur = fd.bb_op_next(id);
+    }
+    out
+}
+
 /// The step `input` adds to the counter `vn`, as `vn + step`, when it is a
-/// positive constant.
+/// constant that moves it one way.
 fn stepped(fd: &Funcdata, input: VarnodeId, vn: VarnodeId, full: uintb) -> Option<uintb> {
     let o = fd.obank().get(fd.vbank().get(input)?.get_def()?)?;
     if o.code() != OpCode::CPUI_INT_ADD {
@@ -232,7 +348,7 @@ fn stepped(fd: &Funcdata, input: VarnodeId, vn: VarnodeId, full: uintb) -> Optio
     }
     let (a, b) = (o.get_in(0)?, o.get_in(1)?);
     let k = fd.vbank().get(b).filter(|c| c.is_constant())?.get_offset() & full;
-    (strip(fd, a) == vn && k != 0 && k <= full >> 1).then_some(k)
+    (strip(fd, a) == vn && direction(k, full).is_some()).then_some(k)
 }
 
 /// `vn` before any `COPY` or `CAST`.
@@ -297,37 +413,150 @@ fn natural_loop(fd: &Funcdata, head: BlockId, latches: &[BlockId]) -> Option<BTr
 mod tests {
     use super::*;
 
-    #[test]
-    fn not_equal_stops_at_the_limit() {
-        // for (i = 0; i != 368; i++): i is at most 367 once stepped, 368 at the head.
-        assert_eq!(limit_bound(Test::NotEqual, 368, true, 1, &[0], 0, 0xffff_ffff), Some(367));
-        assert_eq!(limit_bound(Test::NotEqual, 368, false, 1, &[0], 0, 0xffff_ffff), Some(368));
-        // for (i = 1; i != 0x2f; i += 2)
-        assert_eq!(limit_bound(Test::NotEqual, 0x2f, true, 2, &[1], 1, 0xff), Some(0x2d));
+    const FULL: uintb = 0x1f;
+
+    /// Does `test` hold for `x`, reading `x` and `limit` signed when asked?
+    fn holds(test: Test, limit: uintb, signed: bool, x: uintb) -> bool {
+        let bias = if signed { (FULL >> 1) + 1 } else { 0 };
+        let (x, l) = (x ^ bias, limit ^ bias);
+        match test {
+            Test::NotEqual => x != l,
+            Test::Below => x < l,
+            Test::AtLeast => x >= l,
+        }
+    }
+
+    /// The first visit `test` fails at, simulated, or `None` within two
+    /// periods of the five-bit value.
+    fn simulate(test: Test, limit: uintb, signed: bool, first: uintb, step: uintb) -> Option<uintb> {
+        (0..=2 * (FULL + 1)).find(|&m| !holds(test, limit, signed, first.wrapping_add(m * step) & FULL))
     }
 
     #[test]
-    fn not_equal_that_steps_over_the_limit_has_no_bound() {
-        assert_eq!(limit_bound(Test::NotEqual, 10, true, 3, &[0], 0, 0xff), None);
-        assert_eq!(limit_bound(Test::NotEqual, 10, true, 1, &[10], 10, 0xff), None);
-        assert_eq!(limit_bound(Test::NotEqual, 10, false, 1, &[11], 11, 0xff), None);
+    fn first_fail_is_the_first_failing_visit() {
+        let mut found = 0;
+        for test in [Test::NotEqual, Test::Below, Test::AtLeast] {
+            for signed in [false, true] {
+                for limit in 0..=FULL {
+                    for first in 0..=FULL {
+                        for step in 0..=FULL {
+                            let got = first_fail(test, limit, signed, first, step, FULL);
+                            if got.is_some() {
+                                found += 1;
+                                let want = simulate(test, limit, signed, first, step);
+                                assert_eq!(got, want, "{test:?} {limit} signed {signed} first {first} step {step}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found > 120_000, "{found}");
     }
 
     #[test]
-    fn less_keeps_the_first_value() {
-        assert_eq!(limit_bound(Test::Less, 16, true, 1, &[0], 0, 0xff), Some(15));
-        assert_eq!(limit_bound(Test::Less, 16, false, 4, &[0], 0, 0xff), Some(19));
-        // A do-while entered with a value past the limit runs once with it.
-        assert_eq!(limit_bound(Test::Less, 16, true, 1, &[40], 40, 0xff), Some(40));
-        assert_eq!(limit_bound(Test::Less, 0, true, 1, &[0], 0, 0xff), None);
+    fn first_fail_declines_what_wraps_past_the_limit() {
+        // for (u8 i = 0; i != 11; i += 2): steps over 11 forever.
+        assert_eq!(first_fail(Test::NotEqual, 11, false, 0, 2, 0xff), None);
+        // u8 i = 200; do { ... i += 3; } while (i != 11): reaches 11 only after wrapping.
+        assert_eq!(first_fail(Test::NotEqual, 11, false, 203, 3, 0xff), None);
+        // for (u8 i = 250; i != 4; i += 2) meets 4 after wrapping, past 255.
+        assert_eq!(first_fail(Test::NotEqual, 4, false, 250, 2, 0xff), Some(5));
+        assert_eq!(value_after(250, 2, 5, 0xff), None);
+        // for (u8 i = 0; i < 255; i += 2): steps from 254 over 255 to 0.
+        assert_eq!(first_fail(Test::Below, 255, false, 0, 2, 0xff), None);
+        assert_eq!(first_fail(Test::Below, 255, false, 1, 2, 0xff), Some(127));
+        // A signed count from -100 to 100 wraps through zero unsigned.
+        let first = 0xffff_ff9c;
+        assert_eq!(first_fail(Test::Below, 100, true, first, 1, 0xffff_ffff), Some(200));
+        assert_eq!(value_after(first, 1, 200, 0xffff_ffff), None);
     }
 
     #[test]
-    fn signed_less_needs_room_below_the_sign_bit() {
-        assert_eq!(limit_bound(Test::SignedLess, 100, true, 1, &[0], 0, 0xff), Some(99));
-        assert_eq!(limit_bound(Test::SignedLess, 0x7f, true, 1, &[0], 0, 0xff), Some(0x7e));
-        assert_eq!(limit_bound(Test::SignedLess, 0x80, true, 1, &[0], 0, 0xff), None);
-        assert_eq!(limit_bound(Test::SignedLess, 100, true, 1, &[0xff], 0xff, 0xff), None);
-        assert_eq!(limit_bound(Test::SignedLess, 0x7f, false, 1, &[0], 0, 0xff), Some(0x7f));
+    fn count_up_stops_at_the_limit() {
+        let full = 0xffff_ffff;
+        // for (i = 0; i != 368; i++), tested before and after the step.
+        assert_eq!(first_fail(Test::NotEqual, 368, false, 0, 1, full), Some(368));
+        assert_eq!(first_fail(Test::NotEqual, 368, false, 1, 1, full), Some(367));
+        assert_eq!(value_after(0, 1, 367, full), Some(367));
+        // for (i = 0; i <= 13; i++) in the body: visits 0..=13.
+        let (test, limit, signed) = run_while(OpCode::CPUI_INT_SLESS, true, 14, full, false).unwrap();
+        assert_eq!(first_fail(test, limit, signed, 0, 1, full), Some(14));
+    }
+
+    #[test]
+    fn count_down_stops_before_wrapping() {
+        let full = 0xffff_ffff_ffff_ffff;
+        let minus2 = full - 1;
+        // clang's `for (i = 127; i >= 0; i--)`: i and j = i - 1 step by -2,
+        // looping while the stepped j differs from -2.
+        let visits = first_fail(Test::NotEqual, minus2, false, 124, minus2, full).unwrap();
+        assert_eq!(visits, 63);
+        assert_eq!(value_after(126, minus2, visits, full), Some(126));
+        assert_eq!(value_after(127, minus2, visits, full), Some(127));
+        // One more visit would take j below zero.
+        assert_eq!(value_after(126, minus2, visits + 1, full), None);
+        // for (unsigned i = 15; i < 16; i--): the wrap past zero ends it.
+        let minus1 = full;
+        assert_eq!(first_fail(Test::Below, 16, false, 14, minus1, full), Some(15));
+        assert_eq!(value_after(15, minus1, 15, full), Some(15));
+        // for (u8 i = 7; i > 0; i -= 2): steps from 1 over 0 to 255.
+        let (test, limit, signed) = run_while(OpCode::CPUI_INT_LESS, false, 0, 0xff, false).unwrap();
+        assert_eq!(first_fail(test, limit, signed, 7, 0xfe, 0xff), None);
+    }
+
+    #[test]
+    fn run_while_matches_the_comparison() {
+        let codes = [
+            OpCode::CPUI_INT_EQUAL,
+            OpCode::CPUI_INT_NOTEQUAL,
+            OpCode::CPUI_INT_LESS,
+            OpCode::CPUI_INT_LESSEQUAL,
+            OpCode::CPUI_INT_SLESS,
+            OpCode::CPUI_INT_SLESSEQUAL,
+        ];
+        let signed_of = |x: uintb| if x > FULL >> 1 { x as i64 - (FULL as i64 + 1) } else { x as i64 };
+        for code in codes {
+            for left in [false, true] {
+                for c in 0..=FULL {
+                    for exit_when in [false, true] {
+                        let Some((test, limit, signed)) = run_while(code, left, c, FULL, exit_when) else {
+                            continue;
+                        };
+                        for t in 0..=FULL {
+                            let (x, y) = if left { (t, c) } else { (c, t) };
+                            let cmp = match code {
+                                OpCode::CPUI_INT_EQUAL => x == y,
+                                OpCode::CPUI_INT_NOTEQUAL => x != y,
+                                OpCode::CPUI_INT_LESS => x < y,
+                                OpCode::CPUI_INT_LESSEQUAL => x <= y,
+                                OpCode::CPUI_INT_SLESS => signed_of(x) < signed_of(y),
+                                _ => signed_of(x) <= signed_of(y),
+                            };
+                            assert_eq!(
+                                cmp != exit_when,
+                                holds(test, limit, signed, t),
+                                "{code:?} left {left} c {c} exit {exit_when} t {t}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn value_after_keeps_the_counter_from_wrapping() {
+        for init in 0..=FULL {
+            for step in 0..=FULL {
+                for visits in 0..=2 * FULL {
+                    let Some(bound) = value_after(init, step, visits, FULL) else { continue };
+                    for m in 0..=visits {
+                        let v = init.wrapping_add(m * step) & FULL;
+                        assert!(v <= bound, "init {init} step {step} visits {visits} m {m}");
+                    }
+                }
+            }
+        }
     }
 }

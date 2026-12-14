@@ -1480,7 +1480,11 @@ fn index_bound_at(fd: &Funcdata, vn: VarnodeId, at: Option<BlockId>, depth: u32)
                 return Some(scaled.filter(|&b| b <= full).map_or(mask, |b| b.min(mask)));
             }
             (
-                OpCode::CPUI_INT_RIGHT | OpCode::CPUI_INT_AND | OpCode::CPUI_INT_ADD | OpCode::CPUI_SUBPIECE,
+                OpCode::CPUI_INT_RIGHT
+                | OpCode::CPUI_INT_SRIGHT
+                | OpCode::CPUI_INT_AND
+                | OpCode::CPUI_INT_ADD
+                | OpCode::CPUI_SUBPIECE,
                 Some(input),
             ) if depth < 4 => {
                 let Some(b) = op_bound(fd, op, input, at, depth) else {
@@ -1501,8 +1505,9 @@ fn index_bound_at(fd: &Funcdata, vn: VarnodeId, at: Option<BlockId>, depth: u32)
 }
 
 /// The largest value `op` makes of `input`, which `index_bound` bounds: a
-/// logical right shift or a mask by a constant, the addition of a constant
-/// that cannot wrap, or the low piece of a value that fits the piece.
+/// right shift by a constant (an arithmetic one of a value below its sign
+/// bit), a mask by a constant, the addition of a constant that cannot wrap,
+/// or the low piece of a value that fits the piece.
 fn op_bound(
     fd: &Funcdata,
     op: &crate::op::PcodeOp,
@@ -1513,8 +1518,10 @@ fn op_bound(
     let out_full = calc_mask(fd.vbank().get(op.get_out()?)?.get_size());
     let c = fd.vbank().get(op.get_in(1)?).filter(|c| c.is_constant())?.get_offset();
     let b = index_bound_at(fd, input, at, depth + 1)?;
+    let shifted = || u32::try_from(c).ok().and_then(|s| b.checked_shr(s)).unwrap_or(0);
     match op.code() {
-        OpCode::CPUI_INT_RIGHT => Some(u32::try_from(c).ok().and_then(|s| b.checked_shr(s)).unwrap_or(0)),
+        OpCode::CPUI_INT_RIGHT => Some(shifted()),
+        OpCode::CPUI_INT_SRIGHT => (b <= out_full >> 1).then(shifted),
         OpCode::CPUI_INT_AND => Some(max_and(b, c)),
         OpCode::CPUI_INT_ADD => b.checked_add(c).filter(|&v| v <= out_full),
         OpCode::CPUI_SUBPIECE => (c == 0 && b <= out_full).then_some(b),
