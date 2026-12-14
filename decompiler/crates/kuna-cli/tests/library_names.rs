@@ -222,8 +222,8 @@ fn a_keyword_is_never_a_library_name() {
 }
 
 /// `localtime`'s result is `tp`, and a library name is never a type the code
-/// prints (`tm`): the printed `stamp`, compiled beside the source's own and a
-/// layout of `struct tm`, computes what the source does under gcc and clang.
+/// prints (`tm`): the printed `stamp`, compiled beside the source's own against
+/// `<time.h>`'s `struct tm`, computes what the source does under gcc and clang.
 #[test]
 fn a_library_name_never_shadows_a_type_and_the_printed_c_runs() {
     let text = decompile_in("libcnames_O0_x86_64", "stamp", &[], &[]);
@@ -233,9 +233,7 @@ fn a_library_name_never_shadows_a_type_and_the_printed_c_runs() {
         .filter(|cc| process::optional_output(Command::new(cc).arg("--version")).is_some())
         .collect();
     assert!(!compilers.is_empty(), "the round trip requires a C compiler");
-    const PRELUDE: &str = "struct tm { int field_0x0, field_0x4, field_0x8, field_0xc, field_0x10, field_0x14, \
-                           field_0x18, field_0x1c, field_0x20; long field_0x28; const char *field_0x30; };\n\
-                           typedef struct tm tm;\nstruct tm *localtime(const void *);\nint printf(const char *, ...);\n";
+    const PRELUDE: &str = "#include <stdio.h>\n#include <time.h>\ntypedef struct tm tm;\n";
     const MAIN: &str = "int s_stamp(long, long);\nint main(void) {\n  static const long t[] = {0, 100000, \
                         86400 * 400L, 1700000000L, 951782400L};\n  int bad = 0;\n  for (int i = 0; i < 5; i++)\n    \
                         for (int j = 0; j < 5; j++)\n      if (stamp(t[i], t[j]) != s_stamp(t[i], t[j])) {\n        \

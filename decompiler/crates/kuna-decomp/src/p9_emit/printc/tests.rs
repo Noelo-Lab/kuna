@@ -1446,9 +1446,9 @@ fn option_defaults_match_reset_defaults_printc() {
     // (kuna) DIV-37: boolean-context zero comparisons render in truthy form
     // (`option truthycond off` restores the explicit comparisons).
     assert!(o.truthy_cond);
-    // (kuna `truthycond valuechain`) pointer and non-flag integer operands of
-    // && / || keep their comparison.
-    assert_eq!(o.truthy_chain, crate::kuna_truthycond::TruthyCond::ValueChain);
+    // (kuna `truthycond loadchain`) pointer, non-flag integer and loop-tested
+    // byte read operands of && / || keep their comparison.
+    assert_eq!(o.truthy_chain, crate::kuna_truthycond::TruthyCond::LoadChain);
     // (kuna) DIV-38: single-statement if bodies drop their braces
     // (`option braceelide off` restores the braced form).
     assert!(o.brace_elide);

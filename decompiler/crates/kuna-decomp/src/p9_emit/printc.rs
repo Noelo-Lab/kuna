@@ -449,7 +449,7 @@ pub struct PrintCOptions {
     /// `option truthycond`).  Float compares, enum-typed and equate-named
     /// zeros are excluded; value contexts (`v = (x != 0)`) never normalize.
     pub truthy_cond: bool,
-    /// (kuna `truthycond ptrchain|valuechain`) Under `truthy_cond`, which bare
+    /// (kuna `truthycond ptrchain|valuechain|loadchain`) Under `truthy_cond`, which bare
     /// variables that are operands of `&&`/`||` keep their comparison
     /// (`p != NULL`, `n != 0`); see `PrintC::chain_keeps_comparison`.
     pub truthy_chain: crate::kuna_truthycond::TruthyCond,
@@ -522,7 +522,7 @@ impl PrintCOptions {
             unplaced: false,
             array_notation: true, // (kuna) DIV-2 default-on (GH-558)
             truthy_cond: true, // (kuna) DIV-37; no upstream equivalent
-            truthy_chain: crate::kuna_truthycond::TruthyCond::ValueChain,
+            truthy_chain: crate::kuna_truthycond::TruthyCond::LoadChain,
             brace_elide: true, // (kuna) DIV-38; no upstream equivalent
             inf_loop_top: true,
             warn_inline: true, // (kuna) DIV-39; no upstream equivalent
@@ -1611,6 +1611,11 @@ pub struct PrintC {
     /// (kuna `voidtailreturn`) The `default:` arm (switch, case index) of the
     /// switch a void function ends with, when that arm only returns.
     void_tail_default: Option<(BlockId, usize)>,
+    /// (kuna `voidtailreturn break`) The leaves whose bare `return;` prints as
+    /// `break;` ([`crate::p9_emit::kuna_voidtailloop::break_leaves`]).
+    loop_breaks: Vec<BlockId>,
+    /// (kuna `voidtailreturn break`) The leaf being emitted is in `loop_breaks`.
+    return_as_break: bool,
     /// (kuna `gotonext`) The gotos left out or printed as `break;`, and the labels
     /// only they reached.  Computed per function at the top of
     /// [`emit_function_body`](PrintC::emit_function_body).
@@ -1761,6 +1766,8 @@ impl PrintC {
             store_sinks: Vec::new(),
             sink_value: None,
             void_tail_default: None,
+            loop_breaks: Vec::new(),
+            return_as_break: false,
             goto_rewrites: Default::default(),
             switch_plans: Default::default(),
             loop_tests: Default::default(),
@@ -4624,11 +4631,18 @@ impl PrintC {
         if let Some(&ret) = self.void_tail_return.and_then(|op| self.loop_tests.tail_returns.get(&op)) {
             self.void_tail_return = Some(ret);
         }
+        self.loop_breaks = if arch.voidtailbreak && self.out_lang == crate::kuna_lang::OutLang::C
+        {
+            crate::p9_emit::kuna_voidtailloop::break_leaves(fd, self.void_tail_return, &self.loop_tests.top)
+        } else {
+            Vec::new()
+        };
         self.assign_label_names(fd, sroot);
         self.emit_block_graph(fd, arch, sroot);
         self.loop_tests = Default::default();
         self.void_tail_return = None;
         self.void_tail_default = None;
+        self.loop_breaks = Vec::new();
         self.goto_rewrites = Default::default();
         self.switch_plans = Default::default();
         self.label_names.clear();
@@ -4793,6 +4807,12 @@ impl PrintC {
         // through `emit_any_label_statement` skips the label when it was hoisted up
         // to an enclosing loop head (`isLabelBumpUp`).
         self.emit_any_label_statement(fd, blk);
+        let as_break = std::mem::replace(&mut self.return_as_break, self.loop_breaks.contains(&blk));
+        self.emit_block_copy_ops(fd, arch, blk);
+        self.return_as_break = as_break;
+    }
+
+    fn emit_block_copy_ops(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId) {
         if let Some(under) = fd.sblocks_ref().block(blk).get_copy() {
             // (kuna `boolbranch tree`) A return leaf that is an operand of a
             // folded return prints its value; it has no statement.
@@ -5058,7 +5078,9 @@ impl PrintC {
     /// structured tree, but handled for completeness): the node *is* a basic
     /// block in the sblocks arena.
     fn emit_block_basic(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId) {
+        let as_break = std::mem::replace(&mut self.return_as_break, self.loop_breaks.contains(&blk));
         self.emit_basic_block_ops(fd, arch, blk, false);
+        self.return_as_break = as_break;
     }
 
     /// C++ `PrintC::emitBlockLs` (printc.cc:2930): emit a list of blocks in
@@ -6921,6 +6943,14 @@ impl PrintC {
             {
                 return;
             }
+        }
+        if self.return_as_break && fd.obank().get(inst).is_some_and(|o| o.code() == OpCode::CPUI_RETURN) {
+            let markup = self.op_markup(fd, inst);
+            let id = self.emit.begin_statement(&markup);
+            self.emit.tag_op(self.lang().kw_break, SyntaxHighlight::KeywordColor, &markup);
+            self.emit.end_statement(id);
+            self.emit.print(self.lang().kw_semicolon, SyntaxHighlight::NoColor);
+            return;
         }
         if fd.obank().get(inst).is_some_and(|o| o.code() == OpCode::CPUI_RETURN) {
             if let Some((None, sel, two)) = self.select_site(fd, arch, inst) {
@@ -11777,6 +11807,8 @@ impl PrintC {
             if let (Some(member), Some(value)) = (&ct, fd.vbank().get(vn).map(|v| v.get_type())) {
                 if super::kuna_piecesign::changes_sign(value, member) {
                     finalcast = Some(std::rc::Rc::clone(value));
+                } else {
+                    finalcast = super::kuna_piecesign::void_member_access(fd, &*arch.types(), member, vn, op, slot);
                 }
             }
         }
@@ -15020,7 +15052,13 @@ pub(crate) fn render_type_definitions(
             continue; // one forward declaration per tag name
         }
         let kw = if matches!(&ct.kind, DatatypeKind::Union { .. }) { "union" } else { "struct" };
-        out.push_str(&format!("typedef {kw} {name} {name};"));
+        if rt.spells_tag(ct) {
+            // (kuna `libctypes`) The tag alone: a typedef of a name a libc
+            // function also has would take the function's identifier.
+            out.push_str(&format!("{kw} {name};"));
+        } else {
+            out.push_str(&format!("typedef {kw} {name} {name};"));
+        }
         if name != raw {
             out.push_str(&format!(" /* renamed from \"{}\" */", comment_safe(raw)));
         }
@@ -15125,6 +15163,7 @@ impl RealTypeCtx {
             go_package: None,
             go_pair_types: (lang == crate::kuna_lang::OutLang::Go
                 && arch.analysis_godwarfsig).then(|| arch.types_rc()),
+            tag_spelled: arch.types().kuna_tag_spelled(),
             go_string_types: (lang == crate::kuna_lang::OutLang::Go).then(|| arch.types_rc()),
         }
     }

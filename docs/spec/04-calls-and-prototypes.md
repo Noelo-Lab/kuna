@@ -3229,13 +3229,47 @@ classified:
   SysV, `x7` on AArch64, `r3` on ARM): a variadic register-save prologue reads
   every one through the last, and an LLVM `-Oz` prologue that reserves stack by
   pushing dead registers (`push {r2, r3, r4, lr}`) takes them downward from
-  the first saved register, so it reaches `r3` first. The caller set the call
+  the first saved register, so it reaches `r3` first. gcc's alignment pad
+  is no such read: it pushes `r3` alone beneath a higher register (`push
+  {r3, r4, r5, lr}`), which no save does (see the calling function's
+  entry below), and NuttX `unsetenv` printed `env_removevar(v1)` without
+  the index `env_removevar` reads in `r1` straight after that push
+  (`kuna_calleereadarg.rs (reads_last)`). An `-Oz` pad of two or more
+  dead registers stores `r2` beneath a higher register as well, and
+  still declines. This weighs only the entry walk's own reads: a list
+  `protoorder` states for a padded callee is the callee's own recovery,
+  which takes the pushed `r3` as a parameter (cleanflight's two-argument
+  `i2c_OLED_send_byte` recovers four), and a read only that list shows
+  still declines. Nor does the rule take a register `passthrough` forwards
+  to a padded callee (the caller's own value there, which the callee's
+  stated list takes), with that option on or off (with it off, ChibiOS
+  `chCondWaitTimeout` passes `chCondWaitTimeoutS` neither of its two
+  arguments, as without this rule, rather than only the first):
+  `passthrough` forwards the float registers beside
+  it as well, and cleanflight's `biquadFilterUpdate` printed three of the
+  five arguments it hands `biquadFilterInit`, two of them in `s0` and `s1`,
+  when this rule added the integer ones first. The pushed `r3` itself is no
+  argument where the callee's body reads it no other way and overwrites it
+  before every call it makes, so at a call this rule extends `passthrough`
+  does not forward the caller's own `r3` to it
+  (`kuna_calleereadarg.rs (pad)`): sqlite's `sqlite3KeyInfoAlloc(db, N, X)` sets `r3` for
+  `sqlite3DbMallocRawNN` yet recovers four parameters, and once this rule
+  passed `X`, `multiSelectOrderByKeyInfo` printed
+  `sqlite3KeyInfoAlloc(db,N,1,a3)` and took two parameters it does not have.
+  gcc pads with `r3` whether or not it is an argument, and a callee that
+  still holds it at a call may hand it on there: `fwd4(e, a, b, c)` calls
+  `inner4(e[0], a, b, c)` with `r3` untouched, so `cf4` keeps passing its
+  own `w`. The caller set the call
   up as variadic (SysV's `xor %eax,%eax`, recorded before heritage): gcc saves
   only the registers `va_arg` can reach when it can bound them, and gnulib
   `open_safer` reads `rdx` alone. The calling function is or may be variadic
   itself, which is a read of `al` before it is written in its entry block other
   than by a store (clang's alignment `push %rax` is a store, `test %al,%al` is
-  not), or its own entry reading its last argument register only to store
+  not) or by an op whose result does not depend on it (`xor %eax,%eax`,
+  and `pxor %xmm0,%xmm0`, with which iproute2's `print_fou_mapping` zeroes
+  a local and then printed `parse_rtattr(&v7,0xb,&a0[2].field_0x4)`
+  without the length its 56 other callers in the binary pass), or
+  its own entry reading its last argument register only to store
   it: an argument supplied there can be the `va_list`, and once the
   register-save area escapes through it the function's own recovery takes
   every saved register as a parameter (`cliPrintf(fmt, ...)` handing
@@ -7672,7 +7706,15 @@ is refused outright wherever the caller holds evidence the fold cannot weigh
   members or part of one, refuses it: a 4-byte load over four byte members
   printed as four piece assignments (`v6._0_1_ = a4[1].field_0x0; ...`), and an
   8-byte struct copy over an `int` and a `float` was split into two 4-byte
-  stores. An access landing on a float element or member is then held to the
+  stores. One read inside a member is allowed: the low bytes of an integer
+  member of a libc record `libctypes glibc` laid out
+  (`kuna_libcfit::tests_a_member`), a test of its flags that prints as the
+  member. `join`'s `get_line` inlines `ferror_unlocked`, one byte of `FILE`'s
+  `_flags`, and kept `unsigned char *` for its stream, which it then hands to
+  `readlinebuffer_delim`, declared with `FILE *` in the export. The vote now
+  holds, as the fieldless `FILE` of `opaque` let it hold before the layouts,
+  and the test prints `*(unsigned char *)&a0->_flags & 0x20`. An access
+  landing on a float element or member is then held to the
   float-vote rule one level down: the value stored there, or the value loaded
   from there, is refused if any integer op computes with it, if it is a NaN
   constant or a caller parameter in a register no float arrives in, if it is
@@ -8191,7 +8233,12 @@ at a direct, unlocked, non-variadic CALL is an argument when all of these hold:
   stores the register, directly or through the temporary an instruction copies
   it to, is no such read: clang's `push %rax` (`tmp = RAX; RSP -= 8; *RSP =
   tmp`) reserves an aligned stack slot, and counting it left every clang
-  function that opens with one, Rust `cons` among them, without its forwards;
+  function that opens with one, Rust `cons` among them, without its forwards.
+  A zeroing idiom (`xor %eax,%eax`) still counts here, unlike for the
+  callee-read rule: a wrapper that zeroes `eax` for its own variadic call
+  (gnulib `dup_safer`, `return fcntl(fd, F_DUPFD, 3)`) would otherwise state
+  its `fd` as a variadic tail, which the vararg-tail rule below reads every
+  argument of such a call as, and every caller would drop it;
 - the callee's read of `R` is for something other than a **variadic tail**
   (`kuna_varargtail.rs`). A stated parameter whose value, through
   value-preserving operations (copies, phis, width changes, a mask by a
@@ -10437,7 +10484,12 @@ A name with no layout behind it is not a commitment: the `FILE` shell
 `libctypes` interns says no more about the object than `void *` does, and the
 refusals below that read the pointee's members have nothing to read, so a
 `FILE *` is voted only where the shell carries its fields
-(`--option libctypes glibc`). Two types are the same when they are
+(`libctypes glibc`, the default on an x86-64 glibc ELF; never under `opaque`).
+That is how a callee comes to take the libc pointer every caller passes: over the
+decbench corpus the `glibc` layouts give 171 debug-info parameters their true
+libc pointer type this way and 22 a wrong one, the wrong ones where the caller's
+own variable is a slot it reuses for the libc record and for something else
+(coreutils `copy_attr`'s two path parameters become `stat *`). Two types are the same when they are
 one factory entry or have the same name and shape down the pointer chain; a
 layout comparison alone would equate two records that merely have the same size.
 Under `structheadless` a record the callee synthesized from reads past
@@ -10717,6 +10769,29 @@ tar, bash, openssh, dpkg, e2fsck, betaflight at the three levels) the batch
 without that step declined three functions `off` admits and admitted 29 it
 declines; with it, one and 45 (dpkg -O0's `0x23e57`, a statement of pointer
 votes alone in the third round, after the leftover went to earlier rounds).
+
+A statement whose new committed types are all pointers to libc records
+`libctypes glibc` laid out from its own table (`CallerTypes::libc_only`, set
+in `decide` from `kuna_libcfit::laid_out`) is charged to a fourth budget,
+`LIBC_VOTE_BUDGET_PCT` (2) percent, admitted after the other three queues and
+their leftover step; what it refuses then takes what the 5% has left, shortest
+first. Without the layouts such a record is a fieldless shell, no
+commitment, so those votes are new with the layouts; charged to the 5%, three
+of them (a `FILE *`, a `passwd *`, a `stat *`) left gpasswd stripped of debug
+info 6 lines for the 101 of `commonio_update`, whose callers pass `char **`,
+and the export declared it with `unsigned long` and no longer compiled. A
+record the image's DWARF defined is a commitment under any layout and stays in
+the 5% queue. A vote for such a record at a parameter the function's own
+recovery types as a struct of the program's is dropped when the body the run
+holds for one of its callers spells that struct (`keep_own_records`; the
+driver answers from the stored results with `names_any_type`). Such a caller
+printed its argument cast to the struct, and one the round does not decompile
+again kept the cast against the new prototype, which does not compile:
+sulogin's `main` hands `sushell` its `passwd` cast to the `struct_2` `sushell`
+reads past its start, and sftp-server's `process_fstat` hands `stat_to_attrib`
+its `stat` so. A caller decompiled before the callee had a type printed no cast
+and passes the record the vote states (dpkg's `secure_remove` and
+`secure_unlink_statted`).
 
 What it changes in a body is the parameter's spelling and what follows from it.
 An integer use of the value prints its cast (`p[1] = (unsigned long)a0;`,

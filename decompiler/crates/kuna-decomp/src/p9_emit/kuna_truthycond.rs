@@ -10,10 +10,12 @@
 //! `off` restores the upstream explicit form; `ptrchain` is `on` except that a
 //! bare pointer variable that is itself an operand of `&&`/`||` keeps its
 //! comparison (`p != NULL && n`, `p == NULL || n`), unless the chain is a loop's
-//! condition. `valuechain` (the default) also keeps it for a bare integer
-//! variable wider than a byte that is not a plain `int` (`n != 0 && p`), in a
-//! loop's condition too; a plain `int`, a `char` or a `bool` is the flag idiom
-//! and stays bare.
+//! condition. `valuechain` also keeps it for a bare integer variable wider
+//! than a byte that is not a plain `int` (`n != 0 && p`), in a loop's
+//! condition too; a plain `int`, a `char` or a `bool` is the flag idiom and
+//! stays bare. `loadchain` (the default) also keeps it for a one-byte variable
+//! in a loop's condition whose every definition reads memory: the temporary
+//! that holds the source's inline `*p` (`while (c != '\0' && c != '\n')`).
 //!
 //! The rendering itself lives in [`crate::printc`]: the
 //! [`crate::printlanguage::modifiers::CONDITION_CONTEXT`] mod bit marks
@@ -30,6 +32,7 @@
 
 use kuna_base::error::{KunaError, KunaResult};
 use kuna_base::marshal::ElementId;
+use kuna_num::opcodes::OpCode;
 
 use crate::block::BlockType;
 use crate::context::{BlockId, OpId, VarnodeId};
@@ -55,6 +58,9 @@ pub enum TruthyCond {
     /// `PtrChain`, and also a bare integer variable operand of `&&`/`||` wider
     /// than a byte that is not a plain `int`, in any chain.
     ValueChain,
+    /// `ValueChain`, and also a one-byte variable operand of a loop
+    /// condition's `&&`/`||` whose every definition is a memory read.
+    LoadChain,
 }
 
 /// The class of a bare variable operand.
@@ -65,7 +71,7 @@ pub(crate) enum BareKind {
     Integer { size: i32, int: bool },
 }
 
-/// (kuna) Truthy condition rendering: `truthycond on|off|ptrchain|valuechain` (DIV-36).
+/// (kuna) Truthy condition rendering: `truthycond on|off|ptrchain|valuechain|loadchain` (DIV-36).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OptionTruthyCond;
 
@@ -84,7 +90,15 @@ impl OptionTruthyCond {
                 TruthyCond::ValueChain,
                 "turned on, keeping pointer and non-flag integer tests in && / || chains",
             ),
-            _ => return Err(KunaError::parse(format!("Unknown truthycond value: {p1} (on|off|ptrchain|valuechain)"))),
+            "loadchain" => (
+                TruthyCond::LoadChain,
+                "turned on, keeping pointer, non-flag integer and loop-tested byte read tests in && / || chains",
+            ),
+            _ => {
+                return Err(KunaError::parse(format!(
+                    "Unknown truthycond value: {p1} (on|off|ptrchain|valuechain|loadchain)"
+                )))
+            }
         };
         Ok((mode, format!("Truthy condition rendering {msg}")))
     }
@@ -103,16 +117,23 @@ impl PrintC {
 
     /// Whether the zero comparison of `vn`, read by `op` as a direct operand
     /// of a printed `&&`/`||`, keeps its explicit form: a pointer outside a
-    /// loop's condition (`ptrchain`), and under `valuechain` an integer wider
-    /// than a byte that is not a plain `int`, also in a loop's condition.
+    /// loop's condition (`ptrchain`), under `valuechain` an integer wider than
+    /// a byte that is not a plain `int`, also in a loop's condition, and under
+    /// `loadchain` a byte read from memory in a loop's condition.
     pub(crate) fn chain_keeps_comparison(&self, fd: &Funcdata, vn: VarnodeId, op: OpId) -> bool {
         let mode = self.options.truthy_chain;
-        if !matches!(mode, TruthyCond::PtrChain | TruthyCond::ValueChain) {
+        if !matches!(mode, TruthyCond::PtrChain | TruthyCond::ValueChain | TruthyCond::LoadChain) {
             return false;
         }
+        let values = matches!(mode, TruthyCond::ValueChain | TruthyCond::LoadChain);
         match self.bare_variable_kind(fd, vn, op) {
             Some(BareKind::Pointer) => !self.context.is_set(modifiers::LOOP_CONDITION),
-            Some(BareKind::Integer { size, int }) => mode == TruthyCond::ValueChain && size > 1 && !int,
+            Some(BareKind::Integer { size: 1, .. }) => {
+                mode == TruthyCond::LoadChain
+                    && self.context.is_set(modifiers::LOOP_CONDITION)
+                    && reads_memory(fd, self.loop_tests.leaf(vn))
+            }
+            Some(BareKind::Integer { size, int }) => values && size > 1 && !int,
             None => false,
         }
     }
@@ -151,6 +172,44 @@ impl PrintC {
             false => BareKind::Integer { size: v.get_size(), int: ty.get_metatype() == TYPE_INT && v.get_size() == 4 },
         })
     }
+}
+
+/// Whether every definition of `vn`'s variable reads memory: a LOAD, or a
+/// COPY, extension, truncation or CAST of one; the phi nodes that merge them
+/// do not count, and an input (a parameter) never qualifies.
+pub(crate) fn reads_memory(fd: &Funcdata, vn: VarnodeId) -> bool {
+    let Some(high) = fd.vbank().get(vn).and_then(|v| v.get_high()).and_then(|h| fd.high_bank().get(h)) else {
+        return false;
+    };
+    let is_load = |v: Option<VarnodeId>| {
+        v.and_then(|v| fd.vbank().get(v)).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d))
+            .is_some_and(|d| d.code() == OpCode::CPUI_LOAD)
+    };
+    let mut loads = 0;
+    for i in 0..high.num_instances() {
+        let Some(v) = fd.vbank().get(high.get_instance(i)) else { return false };
+        let Some(def) = v.get_def().and_then(|d| fd.obank().get(d)) else {
+            if v.is_input() {
+                return false;
+            }
+            continue;
+        };
+        match def.code() {
+            OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT => {}
+            OpCode::CPUI_LOAD => loads += 1,
+            OpCode::CPUI_COPY
+            | OpCode::CPUI_INT_ZEXT
+            | OpCode::CPUI_INT_SEXT
+            | OpCode::CPUI_SUBPIECE
+            | OpCode::CPUI_CAST
+                if is_load(def.get_in(0)) =>
+            {
+                loads += 1
+            }
+            _ => return false,
+        }
+    }
+    loads > 0
 }
 
 #[cfg(test)]

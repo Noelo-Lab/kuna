@@ -604,6 +604,34 @@ impl CalleeEntryDead {
             && self.takes_none(idx, off, end)
     }
 
+    /// Does every path write `[addr, addr+size)` before it leaves for other
+    /// code (a call, a tail call, an indirect jump or a system call), so no
+    /// callee can be handed the caller's value in the register? A RETURN may
+    /// leave it unwritten. Read by [`crate::p4_calls::kuna_calleereadarg`].
+    pub fn writes_before_leaving(&self, addr: &Address, size: int4) -> bool {
+        let Some(sp) = addr.get_space() else { return false };
+        let (idx, off) = (self.reg_idx, addr.get_offset());
+        let end = off.wrapping_add(size.max(0) as u64);
+        size > 0
+            && end > off
+            && !self.cuts.is_empty()
+            && sp.get_index() == idx
+            && self.writes_before_cuts(idx, off, end)
+    }
+
+    /// [`Self::writes_before_leaving`] over register bytes `[off, end)`,
+    /// including the paths past a conditional return in [`Self::skipped`].
+    fn writes_before_cuts(&self, idx: int4, off: u64, end: u64) -> bool {
+        let written = |c: &ByteSet| (off..end).all(|b| c.contains(&(idx, b)));
+        self.complete
+            && !self.lost
+            && !(off..end).any(|b| self.cond_written.contains(&(idx, b)))
+            && self.opaque_cuts.iter().all(written)
+            && self.named_cuts.iter().all(|(_, c)| written(c))
+            && self.trap_cuts.iter().all(written)
+            && self.skipped.as_deref().map_or(true, |s| s.writes_before_cuts(idx, off, end))
+    }
+
     /// [`Self::never_takes`], except that a path may end at a direct call with
     /// a byte of `[addr, addr+size)` unwritten: the targets of those calls are
     /// returned, and the range is taken only where one of their bodies takes

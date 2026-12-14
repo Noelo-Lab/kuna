@@ -42,6 +42,12 @@ default; under `option headsink off` they print the binary's schedule. A loop
 whose first load sits in front of a store that may change the loaded element
 keeps its form under both values.
 
+`kuna-voidtailloop.xml` checks option `voidtailreturn` (default `break`) on gcc
+-O2 x86-64: a loop that leaves through its body for the end of a void function,
+in the middle of the body or at the top, prints that exit as `break;` where the
+source wrote it; under `option voidtailreturn on` both print `return;`. A loop
+followed by a store keeps its `return;` under both values.
+
 `kuna-typemerge.xml` checks option `typemerge` (default `evident`) on x86-64: a
 gcc -O2 function with two counting loops and a sum, all `int`, and a gcc -O0
 function that keeps two call results in one frame slot. Under
@@ -302,18 +308,24 @@ with its low byte cleared returns 0xffffff00 or 0, and the sum of two
 comparisons, which takes three values, keeps its arithmetic. Under `option
 selectarith keep` the first three print their arithmetic.
 
-`kuna-ptrchain.xml` checks option `truthycond` (default `valuechain`) on gcc
+`kuna-ptrchain.xml` checks option `truthycond` (default `loadchain`) on gcc
 -O0 x86-64: a pointer parameter tested as an operand of `&&` or `||` prints
 `p != NULL`, or `p == NULL` for `!p`, in an `if` and in a returned chain, while
 the `int`, the call and the field `s->next` beside it, a stand-alone
 `if (p)` and a chain that is a loop's condition stay truthy. Under `option
 truthycond on` every test is truthy.
 
-`kuna-valuechain.xml` checks option `truthycond` (default `valuechain`) on gcc
+`kuna-valuechain.xml` checks option `truthycond` (default `loadchain`) on gcc
 -O0 x86-64: an `unsigned long` tested as an operand of `&&` or `||` prints
 `n != 0`, or `n == 0` for `!n`, beside a pointer in an `if` and in a loop's
 condition, where the pointer stays truthy. The `int` flags and the `bool` stay
 truthy. Under `option truthycond ptrchain` the `unsigned long` is truthy too.
+
+`kuna-loadchain.xml` checks option `truthycond` (default `loadchain`) on gcc
+-O2 x86-64: `while (*s && *s != c)` keeps the byte it reads in a temporary that
+every definition loads, and the loop's condition prints it as `v != '\0'`. A
+`char` parameter decremented in an -O0 loop's condition stays truthy. Under
+`option truthycond valuechain` the loaded byte is truthy too.
 
 `kuna-ptrfromuse-faroffset.xml` checks option `ptrfromuse` on a parameter
 read only at field offsets of 0x1000 or more, in an x86-64 shared object, the
@@ -368,6 +380,13 @@ statements, and a test that compares the call's result with a variable, keep
 `while( true )` and their `if (...) break;` under both values, and a head kuna
 already prints as a comma condition keeps it. Under `option loopexitcond off`
 the first three print as structured.
+
+`kuna-busywait.xml` checks option `loopexitcond` (default `tail`) on gcc -O2
+x86-64. A `do` loop whose one statement calls `poll2` on a local whose address
+escaped, and whose test alone reads the result, prints as the busy wait
+`while (0 < (v1 = poll2(v2))) {}`. A loop whose test compares the result with
+a parameter, and one whose result is returned after it, keep their `do` under
+both values. Under `option loopexitcond off` the busy wait keeps its `do`.
 
 `kuna-loopexittail.xml` checks option `loopexitcond` (default `tail`) on gcc
 -O0 x86-64. The exit tests that end a `do` loop's body print in its condition:
@@ -756,6 +775,16 @@ path with the carried variables at their start values. Controls whose skip
 path returns `-1`, calls `report(head, 1)`, sets `-1`, or keeps a parameter the
 loop would overwrite keep their guards. `option looptest binary` restores every
 guard.
+
+`kuna-looptest-init.xml` checks the initial values of option `looptest` on gcc
+-O2 x86-64 loops whose guard's skip path delivers the value the loop
+overwrites. `eof = 1; while (!st[0]) eof = step(st);`, rotated into `if
+(st[0]) return 1; do ... while (!st[0]); return v1;`, prints `v1 = 1;` and
+`while (!*st)` without the guard, and a list walk whose skip path stores 0 and
+returns 0 where the exit path returns the last call's result prints `v1 = 0;`
+ahead of `while (p)`. A sum the loop carries is unchanged, and a loop whose
+body stores the variable before its first write keeps its guard. `option
+looptest binary` restores the guards.
 
 `kuna-looptest-entry.xml` checks the top tests of option `looptest` that need
 no guard drop, on gcc -O2 x86-64 (one function at -O0). A polling loop with an
@@ -1595,6 +1624,18 @@ a push of their own (a variadic register save) still loses it, as does one
 that pads with `push {r3, ..., lr}` and saves `r1`-`r3` with `stm` (clang
 -Oz).
 
+`kuna-calleereadarg-calleepad-thumb.xml` checks the pad in the callee's
+entry: NuttX `env_removevar` opens with `push {r3, r4, r5, lr}` and reads the
+index its caller tests (`subs r1, r0, #0; blt`), so the call passes it. A
+callee with the same pad that never reads `r1` gets one argument, and one that
+saves `r2` and `r3` with `push {r2, r3}` for `va_arg` still declines.
+
+`kuna-calleereadarg-zeroing.xml` checks that a zeroing idiom in a function's
+entry block (`xor %eax,%eax`, iproute2 `print_fou_mapping`'s `pxor
+%xmm0,%xmm0`) does not make the function variadic, so a call keeps the length
+its callee reads and the caller tests (`sub $0x14,%ecx; js`). A function with
+a SysV register save behind `test %al,%al` still declines.
+
 `kuna-retvalue.xml` checks that a function its callers read a result from
 returns it though it also stores or loads through it, and that zero stores into
 globals do not make a returned zero look like a `-fzero-call-used-regs`
@@ -1786,3 +1827,16 @@ glibc code. Inlined `putchar_unlocked`, `putc_unlocked`, `getchar_unlocked` and
 tested result. Under `off` each keeps its buffer-pointer diamond around
 `__overflow` or `__uflow`, and a loop-carried `getc_unlocked` keeps it under both
 values.
+
+`kuna-libcslot.xml` checks option `libctypes` (default `glibc`) on gcc -O2
+x86-64 code where `fstat` or `stat` fills a `struct stat` on one branch and
+another object takes the same frame slot on the other: words `memcpy`, `read`
+or a helper fill, pairs handed on through a join, a struct member or a variable
+element, a pair read at a variable element, and the `int[2]` a helper fills
+(gnulib's `make_dir_parents`). A third pass loads the clang -O2 build of the
+same source, and the loops `lo_fill`, `lo_read`, `lo_vol`, `lo_seq` and
+`lo_memset` (`fstat` on odd turns, a pair filled or written on even ones) and
+`s_before_vol` (a pair written before `fstat`) are decompiled from the build
+that shares their slot. None of them names a `stat` member and the slot
+prints at byte offsets, while a record `stat` takes by name keeps the members
+it hands `show_ts` and `utimensat`. Under `off` no record is laid out.
