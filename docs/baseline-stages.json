@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7218,
-    7218
+    7221,
+    7221
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -5328,6 +5328,9 @@
     "data:funcstart-symbolextent #2: no start inside buf_dup_char",
     "data:function pointer signature uses source aggregate",
     "data:genuine global and raw-identifier fallback stay bare",
+    "data:gh2193 #1: f keeps the flag in its own variable, set from the probe test",
+    "data:gh2193 #2: f stores the flag into buf[1] after the loops, not before them",
+    "data:gh2193 #3: no constant is stored into buf[1], as main printed",
     "data:global array anchoring is default off",
     "data:global root survives local shadow under minimal and all",
     "data:globalcallranges builds no quadratic guard cross product",
