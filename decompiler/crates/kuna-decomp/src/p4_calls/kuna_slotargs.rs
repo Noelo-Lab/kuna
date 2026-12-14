@@ -13,7 +13,8 @@
 //!   would leave the upper half of a returned `rax` an unwritten register. A
 //!   declared pointer result is still the type of a recovered result of its
 //!   width ([`declared_result_type`]), as a vote, so `LoadLibraryW(a0)` needs
-//!   no cast to the `void *` its uses give the handle.
+//!   no cast to the `void *` its uses give the handle. An ELF code import's
+//!   GOT slot takes the whole declaration, as a call to its PLT stub does.
 //! * Every declared stack parameter has to be a slot the caller wrote for this
 //!   call ([`backed`]). The walk runs back from the call over the raw p-code,
 //!   through blocks entered from one predecessor, tracking the stack pointer:

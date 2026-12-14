@@ -3449,6 +3449,25 @@ t.o -o libmprotos_a64.so` (6640 bytes,
 rebuilds give the same bytes. Used by `tests/stages/kuna-libmprotos.xml` and the `libcsigs` unit
 tests.
 
+### `gotimports_{x64,i386,a64}.so` — imports called through their GOT slots
+Three shared objects built from `gotimports.c` with `-fno-plt`, so each import is called through its
+GOT slot (`call *f@GOTPCREL(%rip)`, `call *f@GOT(%ecx)`, `adrp x4,:got:f; ldr x4,[x4,
+:got_lo12:f]; blr x4`) rather than a PLT stub. `later` loads `s[0]` and `r[0]`, compares them and
+passes them to the undeclared `elapsed`; `scaled_fmod` and `minutes` call the declared `fmod` and
+`difftime`; `twice` passes 64 twice to the undeclared `ext4`, which AArch64 GCC sets once in `x3` and
+copies into `x1`. The assembly is `gcc -O2 -fPIC -fno-plt -fno-builtin
+-fno-asynchronous-unwind-tables -S` (with `-fno-unwind-tables` for AArch64): GCC 11.4 for
+`gotimports_x64.s`, Debian GCC 12.2 for `gotimports_i386.s` and `aarch64-linux-gnu-gcc` 12.2 for
+`gotimports_a64.s`. Each is linked with no libraries, so the imports stay undefined:
+`as gotimports_x64.s -o t.o && ld -shared t.o -o gotimports_x64.so` (14000 bytes, SHA-256
+`1fc221889c2ce2e8ee727571526e14fb77cf13e73b8cc71e4c4754a4c5c59195`) with GNU binutils 2.38,
+`as --32 gotimports_i386.s -o t.o && ld -m elf_i386 -shared t.o -o gotimports_i386.so` (13508 bytes,
+`853c511ed5a1f532b0edc8befe8f2f8f3486222e89969d2ae1def224252828e9`) and
+`aarch64-linux-gnu-as gotimports_a64.s -o t.o && aarch64-linux-gnu-ld -shared -z max-page-size=4096
+t.o -o gotimports_a64.so` (5808 bytes,
+`2296a6c2739e5a4eb9b17a554c0163a15ffe628051bdcac140172afc0559824b`) with GNU binutils 2.40. Two
+rebuilds give the same bytes. Used by `tests/stages/kuna-gotimportcalls.xml`.
+
 ### `latereads_x64.so` — register arguments found after dead-code removal began
 One x86-64 shared object built from `latereads.c`. Each function calls the unknown `use2`
 with `xmm1` set and `xmm0` holding something other than what was last written to it.
