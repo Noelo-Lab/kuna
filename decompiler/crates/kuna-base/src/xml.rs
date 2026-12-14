@@ -2509,7 +2509,8 @@ mod tests {
         // and kuna-outline-report / each inlined copy of a helper names its out-of-line twin (outline report)
         // and kuna-forstep / a top-tested loop's step prints as the for update (option forstep)
         // and kuna-compactc / option compactc leaves out storage comments and structuring notes and shortens union puns
-        assert_eq!(count, 1141, "corpus file count drifted");
+        // and kuna-framelesshome / a frameless -O0 function homes its parameter (option framelesshome)
+        assert_eq!(count, 1142, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

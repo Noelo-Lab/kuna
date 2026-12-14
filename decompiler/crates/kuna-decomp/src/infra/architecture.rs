@@ -1437,6 +1437,10 @@ pub struct Architecture {
     /// (kuna `headsink`) Run the statement a loop latch and the loop entry both
     /// end with once at the loop top; see [`crate::p8_structure::kuna_headsink`].
     pub head_sink: bool,
+    /// (kuna `framelesshome`) Call a function with no frame pointer unoptimized
+    /// when it reloads a value its frame homes; see
+    /// [`crate::p3_dataflow::kuna_unoptimized`].
+    pub frameless_home: bool,
     /// (kuna `testjoin`) Join two copies of a conditional test the compiler
     /// duplicated; see [`crate::p8_structure::kuna_testjoin`].
     pub test_join: bool,
@@ -2932,6 +2936,7 @@ impl Architecture {
             test_sink: false, // (kuna) option testsink; reset_defaults sets the shipped default
             volatile_shape: false, // (kuna) option volatileshape; reset_defaults sets the shipped default
             head_sink: false, // (kuna) option headsink; reset_defaults sets the shipped default
+            frameless_home: false, // (kuna) option framelesshome; reset_defaults sets the shipped default
             test_join: false, // (kuna) option testjoin; reset_defaults sets the shipped default
             goto_next: false, // (kuna) option gotonext; reset_defaults sets the shipped default
             import_data: false,
@@ -3312,6 +3317,7 @@ impl Architecture {
         self.test_sink = true; // (kuna) option testsink default-on: a loop latch's statements run ahead of the exit test in front of them when that is exact
         self.volatile_shape = true; // (kuna) option volatileshape default-on: the shaping passes read a volatile read or write as a load or store, not a call
         self.head_sink = true; // (kuna) option headsink default-on: a loop latch statement the loop entry also ends with runs once at the loop top when that is exact
+        self.frameless_home = true; // (kuna) option framelesshome default-on: a value homed in the frame of a function with no frame pointer calls it unoptimized
         self.test_join = true; // (kuna) option testjoin default-on: two copies of a conditional test the compiler duplicated join into one block
         self.loop_test = crate::p8_structure::kuna_looptest::LoopTestMode::Proven; // (kuna) option looptest default `proven`; `option looptest binary` prints every loop where the binary tests it
         self.for_step = crate::p8_structure::kuna_forstep::ForStep::Mid; // (kuna) option forstep default `mid`: a top-tested loop's exact step scheduled ahead of the rest of the body prints as the `for` update; `option forstep off` prints `while`
@@ -4011,6 +4017,7 @@ impl Architecture {
         ctx.import_tested_arg =
             self.import_tested_arg && crate::p4_calls::kuna_importtestedarg::applies_to(&self.archid);
         ctx.frame_record_kept = self.archid.starts_with("AARCH64:");
+        ctx.frameless_home = self.frameless_home; // framelesshome
         // (kuna) carry the big-endian pair-order gate so `kuna_bejoin` reaches
         // `option bejoin` via `glb`.
         ctx.be_join = self.be_join;

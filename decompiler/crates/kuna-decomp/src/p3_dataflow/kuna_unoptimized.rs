@@ -23,6 +23,14 @@
 //! holds it. Optimized code reloads a slot only once a call has clobbered that
 //! register, or a store through a pointer may have changed the slot.
 //!
+//! Code built without optimization and with `-fomit-frame-pointer` (ARM
+//! firmware: `push {lr}; sub sp,#20; str r0,[sp,#4]; ...; ldr r0,[sp,#4]`)
+//! has no frame pointer, and reloads a parameter into the register it came
+//! from, which is no spill. With `option framelesshome` such a function is
+//! unoptimized when a value is homed in its frame; a store of a loaded value
+//! (the stack protector's canary) and a load nothing reads (the pop of an
+//! argument register pushed to keep the stack aligned) do not count.
+//!
 //! The verdict reads no symbol and no type; a function with no parameter
 //! evidence and no frame pointer is not called unoptimized.
 
@@ -67,6 +75,10 @@ pub struct Evidence {
     /// The target's optimized code sets up the same frame pointer (AArch64's
     /// frame record), so the setup alone is no evidence.
     pub record_kept: bool,
+    /// [`homed`] was counted for a function with no frame pointer (`option
+    /// framelesshome`): code built without optimization and with
+    /// `-fomit-frame-pointer`, as ARM firmware is.
+    pub frameless: bool,
 }
 
 impl Evidence {
@@ -77,7 +89,9 @@ impl Evidence {
     /// frame is unoptimized when it reuses no callee-saved register and sets
     /// up a frame pointer, or addresses its frame through one and stores no
     /// parameter it never loads back. Where optimized code keeps the frame
-    /// pointer too, either needs a value homed in the frame beside it.
+    /// pointer too, either needs a value homed in the frame beside it. With
+    /// `framelesshome`, a homed value alone decides a function with no frame
+    /// pointer.
     pub fn unoptimized(&self) -> bool {
         if self.live > 0 {
             return false;
@@ -86,6 +100,9 @@ impl Evidence {
             return self.callee_saved <= 1;
         }
         let framed = self.frame_setup || (self.stored == 0 && self.frame_pointer > 0);
+        if self.frameless && !framed {
+            return self.callee_saved == 0 && self.homed > 0;
+        }
         self.callee_saved == 0 && framed && (!self.record_kept || self.homed > 0)
     }
 }
@@ -574,6 +591,29 @@ fn saved_register(fd: &Funcdata, vn: VarnodeId) -> bool {
     false
 }
 
+/// Is `vn` the result of a load, through copies?
+fn loaded(fd: &Funcdata, vn: VarnodeId) -> bool {
+    let mut cur = vn;
+    for _ in 0..WALK_DEPTH {
+        let Some(def) = fd.vbank().get(cur).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d)) else {
+            return false;
+        };
+        if def.code() == OpCode::CPUI_LOAD {
+            return true;
+        }
+        match def.get_in(0).filter(|_| is_move(def.code())) {
+            Some(next) => cur = next,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// Does nothing but an INDIRECT read `vn`?
+fn unread(fd: &Funcdata, vn: VarnodeId) -> bool {
+    fd.vbank().get(vn).is_none_or(|v| v.descend_iter().all(|op| fd.obank().get(op).is_none_or(|o| o.code() == OpCode::CPUI_INDIRECT)))
+}
+
 /// What [`evidence`] notes of a frame access or call until it knows whether
 /// the verdict needs [`homed`]: offset, size and the value loaded or stored.
 enum Raw {
@@ -602,13 +642,15 @@ pub fn evidence(fd: &Funcdata) -> Option<Evidence> {
     let mut setups: Vec<(u64, i64)> = Vec::new();
     let mut calls: Vec<u64> = Vec::new();
     let record_kept = fd.get_arch().frame_record_kept;
+    let frameless_homed = fd.get_arch().frameless_home;
+    let collect = record_kept || frameless_homed;
     let mut raws: Vec<(BlockId, u32, Raw, u64)> = Vec::new();
     let ops: Vec<OpId> = fd.obank().iter_alive().collect();
     for op in ops {
         let Some(o) = fd.obank().get(op) else { continue };
         let at = o.get_addr().get_offset();
         let mut raw = |r: Raw| {
-            if let Some(b) = o.get_parent().filter(|_| record_kept) {
+            if let Some(b) = o.get_parent().filter(|_| collect) {
                 raws.push((b, o.get_seq_num().get_order(), r, at));
             }
         };
@@ -707,15 +749,23 @@ pub fn evidence(fd: &Funcdata) -> Option<Evidence> {
     ev.callee_saved = reused.len() as u32;
     ev.record_kept = record_kept;
     let framed = ev.frame_setup || (ev.stored == 0 && ev.frame_pointer > 0);
-    if record_kept && framed && ev.live == 0 && ev.spilled == 0 && ev.callee_saved == 0 {
+    ev.frameless = frameless_homed && !framed && ev.frame_pointer == 0;
+    if (record_kept && framed || ev.frameless) && ev.live == 0 && ev.spilled == 0 && ev.callee_saved == 0 {
         let events = raws
             .into_iter()
             .filter_map(|(b, order, r, at)| {
                 let e = match r {
                     Raw::Clobber => Event::Clobber,
                     Raw::Load(_, _, out) if calls.binary_search(&at).is_ok() || copied_on(fd, out) => return None,
+                    // An epilogue's pop of an argument register pushed only to keep
+                    // the stack aligned reloads a value nothing reads.
+                    Raw::Load(_, _, out) if ev.frameless && unread(fd, out) => return None,
                     Raw::Load(off, size, _) => Event::Load(off, size),
                     Raw::Store(off, size, value) if saved_register(fd, value) => Event::Kill(off, size),
+                    // Without a frame pointer, a value read from memory (the stack
+                    // protector's canary, a global) is stored and checked again by
+                    // optimized code too.
+                    Raw::Store(off, size, value) if ev.frameless && loaded(fd, value) => Event::Kill(off, size),
                     Raw::Store(off, size, _) => Event::Store(off, size),
                 };
                 Some((b, order, e))

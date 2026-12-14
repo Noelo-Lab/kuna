@@ -646,6 +646,9 @@ Three tiers:
 | while( true ) loop ending in if (...) break; v = *p; | [`headsink`](#headsink----off--on-default-on) |
 | next element loaded after the break | [`headsink`](#headsink----off--on-default-on) |
 | v = K; before a loop and v = table[i]; after its break | [`headsink`](#headsink----off--on-default-on) |
+| -O0 void function nests its body under a negated test where the source had if (c) return; | [`framelesshome`](#framelesshome----on--off-default-on) |
+| -O0 ARM firmware function prints like optimized code | [`framelesshome`](#framelesshome----on--off-default-on) |
+| a function built without a frame pointer keeps one merged return where the source returned early | [`framelesshome`](#framelesshome----on--off-default-on) |
 | if (c != ' ') goto label_X; in front of a do-while | [`testjoin`](#testjoin----off--on-default-on) |
 | loop entered past its first test through a goto | [`testjoin`](#testjoin----off--on-default-on) |
 | a while (a or b) loop printed as two nested do-whiles | [`testjoin`](#testjoin----off--on-default-on) |
@@ -2380,6 +2383,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Default on. Turn it off to print such loops as the binary schedules them: the first statement in front of the loop and again after the exit test.
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-headsink
 - **Example:** `option headsink off`
+
+### `framelesshome` -- on | off, default `on`
+
+- **Symptoms:** -O0 void function nests its body under a negated test where the source had if (c) return;; -O0 ARM firmware function prints like optimized code; a function built without a frame pointer keeps one merged return where the source returned early.
+- **What it does:** Let a value homed in the frame call a function with no frame pointer unoptimized. The per-function detector p3_dataflow/kuna_unoptimized.rs calls a function unoptimized when a parameter is spilled, or when it sets up or addresses its frame through a frame pointer. Code built without optimization and with `-fomit-frame-pointer`, as ARM firmware is (`push {lr}; sub sp,#20; str r0,[sp,#4]; ...; ldr r0,[sp,#4]`), shows neither when it reloads its parameter into the register it came from, and it printed as optimized code: `returndup auto` did not record its `return` statements and a void guard `if (c) return;` came out wrapped as `if (!c) { ... }`. When on, a function with no frame pointer, no live, spilled or reused callee-saved register and a value homed in its frame (a slot loaded back while the register it was stored from still holds it, the evidence AArch64 already needs) is unoptimized. Two stores are not homes here: a store of a value loaded from memory (the stack protector's canary, a global), which optimized code also checks again; and a load nothing reads, the epilogue's pop of an argument register an optimizing compiler pushed only to keep the stack aligned (`push {r3,lr}; ...; pop {r3,pc}`). An optimized function that reads back a `volatile` local is still called unoptimized.
+- **When to flip:** Default on. Turn it off to have a function without a frame pointer called unoptimized only by a spilled parameter, as before.
+- **Where / provenance:** P3/heritage-guard · kuna · structure-recovery · kuna-framelesshome
+- **Example:** `option framelesshome off`
 
 ### `testjoin` -- off | on, default `on`
 

@@ -6854,6 +6854,28 @@ live_true = "on"
 live_false = "off"
 
 [[settable]]
+option = "framelesshome"
+values = "on|off"
+default = "on"
+destructive = false
+phase = "P3"
+subphase = "heritage-guard"
+strength = "HARD"
+rewind = "P3"
+issue = "kuna-framelesshome"
+summary = "Let a value homed in the frame call a function with no frame pointer unoptimized. The per-function detector p3_dataflow/kuna_unoptimized.rs calls a function unoptimized when a parameter is spilled, or when it sets up or addresses its frame through a frame pointer. Code built without optimization and with `-fomit-frame-pointer`, as ARM firmware is (`push {lr}; sub sp,#20; str r0,[sp,#4]; ...; ldr r0,[sp,#4]`), shows neither when it reloads its parameter into the register it came from, and it printed as optimized code: `returndup auto` did not record its `return` statements and a void guard `if (c) return;` came out wrapped as `if (!c) { ... }`. When on, a function with no frame pointer, no live, spilled or reused callee-saved register and a value homed in its frame (a slot loaded back while the register it was stored from still holds it, the evidence AArch64 already needs) is unoptimized. Two stores are not homes here: a store of a value loaded from memory (the stack protector's canary, a global), which optimized code also checks again; and a load nothing reads, the epilogue's pop of an argument register an optimizing compiler pushed only to keep the stack aligned (`push {r3,lr}; ...; pop {r3,pc}`). An optimized function that reads back a `volatile` local is still called unoptimized."
+use_when = "Default on. Turn it off to have a function without a frame pointer called unoptimized only by a spilled parameter, as before."
+example = "option framelesshome off"
+source_decompiler = "kuna"
+inspiration = "decbench corpus: ARM Thumb firmware built at -O0 with -fomit-frame-pointer (nuttx uart_wakeup, crazyflie xTaskGetSchedulerState, mpu6500SelfTest) and x86-64 sysvinit at -O0 printed early returns as wrapped bodies"
+change_kind = "structure-recovery"
+tier = "transform"
+symptoms = "-O0 void function nests its body under a negated test where the source had if (c) return;|-O0 ARM firmware function prints like optimized code|a function built without a frame pointer keeps one merged return where the source returned early"
+live_field = "frameless_home"
+live_true = "on"
+live_false = "off"
+
+[[settable]]
 option = "testjoin"
 values = "off|on"
 default = "on"
