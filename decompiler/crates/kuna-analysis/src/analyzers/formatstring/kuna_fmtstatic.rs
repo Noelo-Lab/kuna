@@ -598,6 +598,18 @@ fn reaching_value(
     if at == graph.entry {
         return None;
     }
+    // A way in from code the graph does not hold (another function's tail merged into
+    // this one, or a function entry inside this body falling through) is a path the
+    // walk cannot follow.
+    let outside_in = |vma: u64| {
+        listing.refs_to(vma).iter().any(|r| r.kind == RefKind::Code && !graph.preds.contains_key(&r.from))
+            || listing
+                .instruction_entry_before(vma)
+                .is_some_and(|(p, i)| i.fall_through == Some(vma) && !graph.preds.contains_key(&p))
+    };
+    if outside_in(at) {
+        return None;
+    }
     let mut stack: Vec<u64> = graph.preds.get(&at)?.clone();
     let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
     let mut value = None;
@@ -615,11 +627,6 @@ fn reaching_value(
         if listing.instruction_at(vma)?.flow.is_call && !saved {
             return None;
         }
-        // A jump in from code the graph does not hold (another function's tail
-        // merged into this one) is a way in the walk cannot follow.
-        if listing.refs_to(vma).iter().any(|r| r.kind == RefKind::Code && !graph.preds.contains_key(&r.from)) {
-            return None;
-        }
         if writes(&l.ops, reg) {
             let mut chain = backward_block(listing, vma);
             chain.push(vma);
@@ -630,7 +637,7 @@ fn reaching_value(
             value = Some(v);
             continue;
         }
-        if vma == graph.entry {
+        if vma == graph.entry || outside_in(vma) {
             return None;
         }
         stack.extend(graph.preds.get(&vma)?.iter().copied());
