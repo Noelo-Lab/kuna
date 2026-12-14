@@ -1462,3 +1462,36 @@ fn collapse_filter_skips_only_impossible_schemas() {
         }
     }
 }
+
+#[test]
+fn collapse_filter_checks_where_each_arm_joins() {
+    for left in 0..=5 {
+        for right in 0..=5 {
+            for switches in 0..4 {
+                let (mut graph, root, blocks) = build_graph(5);
+                for (arm, exit) in [(1, left), (2, right)] {
+                    graph.add_edge(blocks[0], blocks[arm]);
+                    if exit < blocks.len() {
+                        graph.add_edge(blocks[arm], blocks[exit]);
+                    }
+                    if switches & (1 << (arm - 1)) != 0 {
+                        graph.block_mut(blocks[arm]).set_flag(crate::block::block_flags::f_switch_out);
+                    }
+                }
+                let mut c = CollapseStructure::new(&mut graph, root);
+                let (now, later) = c.collapse_candidates(blocks[0]);
+                if !now {
+                    assert!(!c.rule_block_proper_if(blocks[0]));
+                    assert!(!c.rule_block_if_else(blocks[0]));
+                    assert!(!c.rule_block_while_do(blocks[0]));
+                }
+                if !later {
+                    assert!(!c.ifnoexit_eligible(blocks[0]));
+                }
+                if switches == 0 && left == 3 && right == 4 {
+                    assert!(!now && !later);
+                }
+            }
+        }
+    }
+}
