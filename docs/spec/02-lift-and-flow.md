@@ -825,6 +825,13 @@ pointer moves while retaining its address and scratch allocations. The engine
 stores no instruction-result cache; ordinary translations
 resolve the bytes and painted context on every call.
 
+When computing an instruction mask, the decoder borrows each matched leaf
+and combines its fixed instruction bits at the constructor's byte offset
+before applying context changes. The mask belongs to that decode alone.
+Its final length is the decoded instruction length, and operand masks
+complement the combined bits inside each operand's span. Ordinary translation
+keeps no pattern or mask in the parser nodes.
+
 Assembly-only rendering borrows the engine's reusable mnemonic and operand
 buffers without keeping their `RefCell` borrow across translation or the emitter
 callback (`decompiler/crates/kuna-sleigh/src/sleigh.rs (Sleigh::print_assembly)`).
