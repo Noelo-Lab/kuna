@@ -215,6 +215,8 @@ pub struct Funcdata {
     /// (kuna `dedupitetail latch`) Loop latches joined so far, and whether this
     /// decompile runs without the join (`p8_structure/kuna_latchjoin.rs`).
     pub(crate) kuna_latch_joins: u32,
+    /// (kuna `testjoin`) How many of those joins were test joins.
+    pub(crate) kuna_test_joins: u32,
     pub(crate) kuna_latch_join_withdrawn: bool,
     /// (kuna `dedupitetail thread`) Latch tests put back so far, and whether this
     /// decompile runs without putting them back (`p8_structure/kuna_latchthread.rs`).
@@ -222,6 +224,8 @@ pub struct Funcdata {
     pub(crate) kuna_latch_thread_withdrawn: bool,
     /// The blocks the joined latches were placed in.
     pub(crate) kuna_latch_blocks: Vec<crate::context::BlockId>,
+    /// (kuna testjoin) The blocks `kuna_testjoin` joined two test copies into.
+    pub(crate) kuna_test_blocks: Vec<crate::context::BlockId>,
     /// (kuna) Whether the pass that decided `kuna_unoptimized` saw the
     /// function address its frame through a frame pointer.
     pub(crate) kuna_frame_pointer: bool,
@@ -978,10 +982,12 @@ impl Funcdata {
             kuna_flow_ranges: Vec::new(),
             kuna_unoptimized: None,
             kuna_latch_joins: 0,
+            kuna_test_joins: 0,
             kuna_latch_join_withdrawn: false,
             kuna_latch_threads: 0,
             kuna_latch_thread_withdrawn: false,
             kuna_latch_blocks: Vec::new(),
+            kuna_test_blocks: Vec::new(),
             kuna_frame_pointer: false,
             kuna_o0returns: None,
             kuna_o0select: None,
@@ -5192,7 +5198,9 @@ impl Funcdata {
         self.kuna_headless = None;
         self.kuna_latch_joins = 0;
         self.kuna_latch_threads = 0;
+        self.kuna_test_joins = 0;
         self.kuna_latch_blocks.clear();
+        self.kuna_test_blocks.clear();
         self.kuna_float_bits_return = false;
         self.kuna_callret_returned.clear();
         self.frame_slots.borrow_mut().clear();

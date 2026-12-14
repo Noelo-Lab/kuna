@@ -1532,6 +1532,52 @@ the same way, which is exact but prints one loop where the source has two.
 `option dedupitetail on` keeps only the if/else hoisting above and prints the
 copies as before; `off` turns both off.
 
+**Duplicated tests (`testjoin`, the default).** The compiler copies other
+small test blocks too: loop rotation puts a copy of a loop's first test in front
+of the loop, so a `while (*s == ' ' || *s == '\t') s++;` compiles to an entry
+test of `' '`, a body that steps and tests `' '` again (looping on itself), and
+one test of `'\t'` that both reach. The structurer sees the loop entered past its
+first test and prints `if (c != ' ') goto label; do { do ... while (c == ' ');
+label: ; } while (c == '\t');`.
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_testjoin.rs
+(ActionTestJoin)` runs right after `ActionLatchJoin` and joins any two blocks
+`A` and `B` that end in a conditional branch to the same two targets, with the
+latch matcher above (`kuna_latchjoin.rs (match_copies)`): the same identity
+rule, refusals and transform, without the header. A copy may branch to itself,
+as the body above does: after the join it falls into `J`, which branches back
+to it. Each block is paired only with the other predecessors of its target with
+fewer in-edges, and at most `kuna_testjoin.rs (MAX_JOINS)` = 16 joins run per
+pass.
+
+*Soundness:* after the join, a path that ran `A` runs `A`'s remaining
+statements, then `J`: the MULTIEQUALs that select the values `A` would have
+used, then `A`'s run, then the branch. `A`'s run read only values computed
+earlier in the run or values from before it, and each of those is now read
+through the new MULTIEQUAL on `A`'s edge, so `J` computes what `A`'s run
+computed and branches the same way; the same holds for `B` with `B`'s values.
+The run holds no call, store, user op or INDIRECT, so moving it into `J`
+reorders no side effect, and its outputs were read only inside the run or by
+the targets' MULTIEQUALs on the copy's own edge, which now read `J`'s outputs
+on `J`'s edge. A self-target is the same argument with `A` among the targets:
+`A`'s MULTIEQUAL input from `A` becomes its input from `J`, which carries the
+value `A`'s run computed.
+
+*Goto guard:* the guard above covers these joins with three changes. A joined
+test that ends up outside every printed loop is rechecked only when the basic
+block graph still loops through it (`kuna_latchjoin.rs (on_cycle)`: the join
+cost the structurer that loop); otherwise it is not looked at: rechecking those
+doubled their decompile cost and left the decbench corpus no closer overall. A function whose joins are all test joins is rechecked only up to
+`kuna_latchjoin.rs (MAX_TEST_RECHECK_OPS)` = 200 ops, or
+`kuna_latchjoin.rs (MAX_UNLOOPED_RECHECK_OPS)` = 400 when a joined test lost its
+loop. And a function with a
+test join keeps the joined result only when it prints strictly fewer gotos than
+the decompile without the joins.
+`skip_space` above prints `while ((c == ' ' || (c == '\t'))) { ... }`.
+Unoptimized functions are left alone, as are tests whose copies branch with
+opposite senses on a condition computed before the run (`count_blanks` in
+`tests/stages/kuna-testjoin.xml`). `option testjoin off` prints each copy where
+the binary has it.
+
 ### iteregion — `?:` recovery (angr `ITERegionConverter`)
 
 `decompiler/crates/kuna-decomp/src/p8_structure/kuna_iteregion.rs
