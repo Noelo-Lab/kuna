@@ -632,6 +632,10 @@ Three tiers:
 | loop variable incremented after the break | [`testsink`](#testsink----off--on-default-on) |
 | do-while loop printed as while( true ) with a break | [`testsink`](#testsink----off--on-default-on) |
 | i += 1 after if (n <= i + 1) break; | [`testsink`](#testsink----off--on-default-on) |
+| firmware function gets an early return once device registers are volatile | [`volatileshape`](#volatileshape----off--on-default-on) |
+| if (!x) return; guard turned into a wrapping if around register writes | [`volatileshape`](#volatileshape----off--on-default-on) |
+| merged return status; split into one return per arm | [`volatileshape`](#volatileshape----off--on-default-on) |
+| register read in a loop condition printed as a separate statement with break | [`volatileshape`](#volatileshape----off--on-default-on) |
 | same assignment printed before a loop and again at the end of its body | [`headsink`](#headsink----off--on-default-on) |
 | while( true ) loop ending in if (...) break; v = *p; | [`headsink`](#headsink----off--on-default-on) |
 | next element loaded after the break | [`headsink`](#headsink----off--on-default-on) |
@@ -2341,6 +2345,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Default on. Turn it off to print such loops as the binary schedules them: while( true ) with the exit test ahead of the latch statements.
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-testsink
 - **Example:** `option testsink off`
+
+### `volatileshape` -- off | on, default `on`
+
+- **Symptoms:** firmware function gets an early return once device registers are volatile; if (!x) return; guard turned into a wrapping if around register writes; merged return status; split into one return per arm; register read in a loop condition printed as a separate statement with break.
+- **What it does:** Let the structuring passes read an access to a volatile range (device registers: a Cortex-M firmware's peripheral regions, the DOS PC memory map, `--assert volatile`, `--svd`) as the read or assignment it prints as, not as a call. Heritage turns every such access into a `read_volatile` / `write_volatile` user-op call, so a pass that classifies a block's ops by opcode counted a register write as a call with no result: the tail-form model (`tailform`) lost the block's assignments and wrapped a guard clause, the optimized-function returns of `returndup auto` gave each arm of a merged `return v;` its own return when an arm wrote a register (a written ordinary global keeps the merge through its phi at the join), and condition folding (`condfold`, the short-circuit `||` rule) refused a register read the test printed inline. With the option on these cost and shape models see a volatile read as a load (or, in a test's expression, the global it prints as) and a volatile write as a store; tail duplication still never copies a store. Only the printed form a pass picks changes: every access still runs once, in binary order, on the path it ran on, and the passes that move, drop, merge or re-run statements keep refusing them. Functions without a volatile access print the same.
+- **When to flip:** Default on. Turn it off to see how the structuring passes shaped firmware code when every device-register access counted as a call.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-volatileshape
+- **Example:** `option volatileshape off`
 
 ### `headsink` -- off | on, default `on`
 
