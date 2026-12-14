@@ -7780,6 +7780,24 @@ every other binary's pass list is byte-identical to before the pass existed):
      non-PIC `jal printf@plt` stub is not resolved to an import name, and PIC
      code calls through `$t9`, which leaves no Listing edge.
 
+     When the block takes the format register whole from another register `r`
+     (a `COPY`, or no write at all), the value of `r` there is looked up over the
+     caller's instructions (`kuna_fmtstatic.rs (via_register)`). gcc keeps a
+     loop's format pointer in a callee-saved register set before the loop, so
+     the call's block only copies it: `for (i = 0; v[i]; i++) fprintf(fp,
+     "%s\n", v[i]);`. The graph is built from the function entry over
+     fall-throughs and branches, through the targets the Listing found for a
+     computed jump; one without any, an undecoded instruction or a graph over
+     32,768 instructions declines, because a write in a block the graph misses
+     could reach the call. Going back from the copy, each write of `r` is a
+     reaching definition and is folded in its own block; a path that reaches
+     the function entry instead (the caller's own value) declines, and so does
+     a call on the way unless the prototype model has `r` unaffected by calls.
+     Every reaching write must give the same constant. Without it the call was
+     untyped, and because the printed value is also what the loop tests,
+     `onlyOpUse` refused it as an argument: the call printed
+     `fprintf(fp,"%s\n")` and the loop kept its rotation guard.
+
   The one call that does not clear everything is the `gettext` hop. GNU programs
   pass `_(...)`, i.e. `dcgettext(NULL, "…%s…", 5)`, not the literal — so a format
   argument produced by a `gettext`/`dgettext`/`dcgettext` call is resolved through

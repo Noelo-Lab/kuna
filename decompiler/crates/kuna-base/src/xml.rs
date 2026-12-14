@@ -2501,7 +2501,8 @@ mod tests {
         // and kuna-looplead / the test opening a void function's last while( true ) prints as its condition (loopexitcond)
         // and kuna-gotimportcalls / a call through an import's GOT slot is a call to that import
         // and kuna-countedstoreguard / a counted loop's bit store into a zeroed stack array reaches the copy after it
-        assert_eq!(count, 1133, "corpus file count drifted");
+        // and kuna-formatstring-register / a format pointer copied from a callee-saved register is resolved at load
+        assert_eq!(count, 1134, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
