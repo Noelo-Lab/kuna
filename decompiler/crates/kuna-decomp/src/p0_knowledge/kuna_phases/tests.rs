@@ -642,6 +642,9 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `voidtailreturn` takes `on|off|break` over
                             // two flags; its live value is read console-side.
                             | "voidtailreturn"
+                            // (kuna) `testjoin` takes `off|on|entry` over two
+                            // flags; its live value is read console-side.
+                            | "testjoin"
                             // (kuna) `constselectjump` takes a MODE
                             // (`off|reentry|on`) over an enum field, for the
                             // same reason.  Its live value is
@@ -967,7 +970,8 @@ fn option_values_live_value_present_for_78() {
     // +1 for `testjoin` (live_field = test_join).
     // +1 for `headsink` (live_field = head_sink).
     // +1 for `volatileshape` (live_field = volatile_shape).
-    assert_eq!(with_live, 104);
+    // -1: `testjoin` became three-valued (off|on|entry) with no `live_field`.
+    assert_eq!(with_live, 103);
 }
 
 #[test]

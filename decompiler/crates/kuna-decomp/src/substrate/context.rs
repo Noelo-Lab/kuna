@@ -1477,6 +1477,8 @@ pub struct ArchContext {
     pub head_sink: bool,
     /// (kuna) join two copies of a conditional test (`testjoin`).
     pub test_join: bool,
+    /// (kuna) `testjoin entry`: join through same-register loads, drop emptied copies.
+    pub test_join_entry: bool,
     /// (kuna) angr `ITERegionConverter`: rewrite a two-arm assignment *diamond*
     /// (`if (c) v = A; else v = B;`) to a `?:` ternary (`v = c ? A : B;`)
     /// (`iteregion`, opt-in default-off — a **runtime choice**: matches source only
@@ -2069,6 +2071,7 @@ impl ArchContext {
             volatile_shape: false,        // volatileshape
             head_sink: false,             // headsink
             test_join: false,             // testjoin
+            test_join_entry: false,       // testjoin entry
             iteregion: false,             // iteregion (opt-in default-off, runtime-choice)
             iteregion_record: false,      // iteregion auto
             null_else: false,             // nullelse
