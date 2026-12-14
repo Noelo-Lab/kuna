@@ -137,10 +137,14 @@ pub struct OutlineRun {
 pub struct OutlineSpec {
     /// Every requested region, in the order written.
     pub runs: Vec<OutlineRun>,
+    /// `report[:<min_ops>[:<min_agreement>]]`: list each function's inlined
+    /// copies of another function's body ([`crate::p8_structure::kuna_outlinetwin`]).
+    pub report: Option<crate::p8_structure::kuna_outlinetwin::TwinParams>,
 }
 
 impl OutlineSpec {
-    /// Parse `off` or `<fn>:<head>-<exit>[;<fn>:<head>-<exit>...]`.
+    /// Parse `off`, `report[:<min_ops>[:<min_agreement>]]` or
+    /// `<fn>:<head>-<exit>[;<fn>:<head>-<exit>...]` (a report may join the runs).
     ///
     /// The function entry is part of the grammar because an option value is global
     /// to the run: it is applied once and every function is then decompiled under
@@ -157,8 +161,13 @@ impl OutlineSpec {
             ));
         }
         let mut runs = Vec::new();
+        let mut report = None;
         for part in t.split(';') {
             if part.is_empty() {
+                continue;
+            }
+            if part == "report" || part.starts_with("report:") {
+                report = Some(parse_report(part)?);
                 continue;
             }
             let (fnpart, region) = part.split_once(':').ok_or_else(|| {
@@ -173,21 +182,38 @@ impl OutlineSpec {
                 exit: parse_hex(exitpart)?,
             });
         }
-        if runs.is_empty() {
+        if runs.is_empty() && report.is_none() {
             return Err(KunaError::lowlevel("outline: no region in the value"));
         }
-        Ok(OutlineSpec { runs })
+        Ok(OutlineSpec { runs, report })
     }
 
-    /// True when no region was requested.
+    /// True when neither a region nor a report was requested.
     pub fn is_empty(&self) -> bool {
-        self.runs.is_empty()
+        self.runs.is_empty() && self.report.is_none()
     }
 
     /// The run that applies to the function entered at `entry`, if any.
     pub fn for_function(&self, entry: uintb) -> Option<&OutlineRun> {
         self.runs.iter().find(|r| r.fn_entry == entry)
     }
+}
+
+/// `report`, `report:<min_ops>` or `report:<min_ops>:<min_agreement>`.
+fn parse_report(part: &str) -> KunaResult<crate::p8_structure::kuna_outlinetwin::TwinParams> {
+    let mut params = crate::p8_structure::kuna_outlinetwin::TwinParams::default();
+    let mut fields = part.split(':').skip(1);
+    let bad = || KunaError::lowlevel("outline: expected report[:<min_ops>[:<min_agreement>]]");
+    if let Some(ops) = fields.next() {
+        params.min_ops = ops.parse::<usize>().map_err(|_| bad())?.max(1);
+    }
+    if let Some(pct) = fields.next() {
+        params.min_agreement = pct.parse::<u32>().ok().filter(|p| *p <= 100).ok_or_else(bad)?;
+    }
+    if fields.next().is_some() {
+        return Err(bad());
+    }
+    Ok(params)
 }
 
 fn parse_hex(s: &str) -> KunaResult<uintb> {
@@ -818,10 +844,15 @@ impl OptionOutline {
             return Ok((String::new(), "Region outlining turned off".to_string()));
         }
         let n = spec.runs.len();
-        Ok((
-            p1.trim().to_string(),
-            format!("Region outlining armed for {n} region(s)"),
-        ))
+        let msg = match (&spec.report, n) {
+            (Some(r), 0) => format!(
+                "Outline report armed (twins of at least {} ops, {}% agreement)",
+                r.min_ops, r.min_agreement
+            ),
+            (Some(_), _) => format!("Region outlining armed for {n} region(s), with the outline report"),
+            (None, _) => format!("Region outlining armed for {n} region(s)"),
+        };
+        Ok((p1.trim().to_string(), msg))
     }
 }
 
@@ -859,6 +890,22 @@ mod tests {
         // space would mean something different through the console than through
         // the in-process path. Reject it in one place instead.
         assert!(OutlineSpec::parse("0x1000:0x1008 - 0x1020").is_err());
+    }
+
+    #[test]
+    fn parse_report_values() {
+        use crate::p8_structure::kuna_outlinetwin::TwinParams;
+        let s = OutlineSpec::parse("report").unwrap();
+        assert_eq!(s.report, Some(TwinParams::default()));
+        assert!(s.runs.is_empty() && !s.is_empty());
+        let s = OutlineSpec::parse("report:24:90").unwrap();
+        assert_eq!(s.report, Some(TwinParams { min_ops: 24, min_agreement: 90 }));
+        let s = OutlineSpec::parse("report:30;0x1000:0x1008-0x1020").unwrap();
+        assert_eq!(s.report.unwrap().min_ops, 30);
+        assert_eq!(s.runs.len(), 1);
+        assert!(OutlineSpec::parse("report:x").is_err());
+        assert!(OutlineSpec::parse("report:10:101").is_err());
+        assert!(OutlineSpec::parse("report:10:90:1").is_err());
     }
 
     #[test]
