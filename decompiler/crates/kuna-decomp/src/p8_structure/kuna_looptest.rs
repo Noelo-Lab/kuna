@@ -45,6 +45,8 @@ pub use loopinit::Init;
 pub enum LoopTestMode {
     /// Print every loop where the binary tests it.
     Binary,
+    /// `Proven`, with every loop-variant leaf a carried value.
+    Carried,
     /// Move the test to the top when the entry test is proven.
     Proven,
     /// Also move it when every loop-variant leaf has an entry value.
@@ -56,21 +58,23 @@ impl LoopTestMode {
     pub fn as_str(self) -> &'static str {
         match self {
             LoopTestMode::Binary => "binary",
+            LoopTestMode::Carried => "carried",
             LoopTestMode::Proven => "proven",
             LoopTestMode::Assume => "assume",
         }
     }
 }
 
-/// Parse `binary|proven|assume`.
+/// Parse `binary|carried|proven|assume`.
 pub fn parse_loop_test(value: &str) -> KunaResult<(LoopTestMode, String)> {
     let mode = match value {
         "binary" => LoopTestMode::Binary,
+        "carried" => LoopTestMode::Carried,
         "proven" => LoopTestMode::Proven,
         "assume" => LoopTestMode::Assume,
         other => {
             return Err(KunaError::parse(format!(
-                "Unknown looptest value: {other} (expected binary|proven|assume)"
+                "Unknown looptest value: {other} (expected binary|carried|proven|assume)"
             )))
         }
     };
@@ -273,12 +277,16 @@ fn plan_tested(
     mode: LoopTestMode,
     decl: DeclType,
 ) -> Verdict {
-    let mut lp = Loop::find(fd, dw)?;
+    let mut lp = Loop::find(fd, dw, mode != LoopTestMode::Carried)?;
     let (subst, again) = lp.top_ok()?;
     for (vn, lv) in again {
         let (Some(&ev), Some(&out)) = (lp.latch_inputs.get(&lv), lp.carried.get(&lv)) else { return Err("recomputed") };
         lp.latch_inputs.insert(vn, ev);
         lp.carried.insert(vn, out);
+    }
+    if !lp.pending.borrow().is_empty() {
+        let g = lp.guard(fd).ok_or("condition reads a body value")?;
+        lp.resolve_pending(&g)?;
     }
     let cont = lp.entry_cond(&BTreeSet::new());
     if cont.as_ref().is_some_and(|c| c.lit == Lit::True && !c.neg) {
@@ -352,10 +360,14 @@ struct Loop<'a> {
     alias: BTreeMap<VarnodeId, VarnodeId>,
     /// The loop continues when the CBRANCH input xor this is true.
     cont_neg: bool,
+    /// Accept condition leaves computed in the body whose variable the guard tests.
+    bodyleaf: bool,
+    /// Such leaves met by [`Loop::printed_ok`], resolved against the guard later.
+    pending: std::cell::RefCell<Vec<VarnodeId>>,
 }
 
 impl<'a> Loop<'a> {
-    fn find(fd: &'a Funcdata, dw: BlockId) -> Result<Loop<'a>, &'static str> {
+    fn find(fd: &'a Funcdata, dw: BlockId, bodyleaf: bool) -> Result<Loop<'a>, &'static str> {
         let sb = fd.sblocks_ref();
         let bodyn = sb.block(dw).get_block(0);
         let mut latch_leaf = bodyn;
@@ -464,7 +476,8 @@ impl<'a> Loop<'a> {
                 c = src;
             }
         }
-        Ok(Loop { fd, dw, body, header, latch, cbranch, exit, entry, latch_inputs, carried, alias, cont_neg })
+        let pending = std::cell::RefCell::new(Vec::new());
+        Ok(Loop { fd, dw, body, header, latch, cbranch, exit, entry, latch_inputs, carried, alias, cont_neg, bodyleaf, pending })
     }
 
     fn cond_vn(&self) -> VarnodeId {
@@ -509,9 +522,16 @@ impl<'a> Loop<'a> {
             }
             let first = usize::from(op.code() == OpCode::CPUI_LOAD);
             let (u, a) = (used.len(), again.len());
-            let inputs = (first as i32..op.num_input())
+            let pend = self.pending.borrow().len();
+            let mut inputs = (first as i32..op.num_input())
                 .try_for_each(|i| self.printed_ok(op.get_in(i).ok_or("missing input")?, budget, used, again));
+            // A recomputed carried value prints without needing the guard.
+            if inputs.is_ok() && self.pending.borrow().len() > pend && self.recomputed(vn).is_some() {
+                self.pending.borrow_mut().truncate(pend);
+                inputs = Err("condition reads a body value");
+            }
             if let Err(why) = inputs {
+                self.pending.borrow_mut().truncate(pend);
                 used.truncate(u);
                 again.truncate(a);
                 let lv = self.recomputed(vn).ok_or(why)?;
@@ -537,7 +557,65 @@ impl<'a> Loop<'a> {
             }
             return Ok(());
         }
+        if self.bodyleaf && v.get_high().is_some() {
+            if !self.pending.borrow().contains(&vn) {
+                self.pending.borrow_mut().push(vn);
+            }
+            return Ok(());
+        }
         Err("condition reads a body value")
+    }
+
+    /// Resolve each pending body leaf against the guard: the guard's test reads a value
+    /// `w` of the leaf's own HighVariable from outside the loop, and no op between the
+    /// guard and the header writes that variable, so the top test reads `w` on entry.
+    fn resolve_pending(&mut self, g: &GuardSite) -> Result<(), &'static str> {
+        let fd = self.fd;
+        let pending = std::mem::take(&mut *self.pending.borrow_mut());
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let Some(gvn) = fd.obank().get(g.cbranch).and_then(|o| o.get_in(1)) else { return Err("no guard test") };
+        for vn in pending {
+            let h = fd.vbank().get(vn).and_then(|v| v.get_high()).ok_or("no high")?;
+            let mut found = None;
+            let mut stack = vec![gvn];
+            let mut budget = 128;
+            while let Some(x) = stack.pop() {
+                budget -= 1;
+                if budget < 0 {
+                    break;
+                }
+                let Some(xv) = fd.vbank().get(x) else { continue };
+                if xv.get_high() == Some(h) {
+                    let outside = xv
+                        .get_def()
+                        .and_then(|d| fd.obank().get(d))
+                        .and_then(|d| d.get_parent())
+                        .map_or(true, |p| !self.body.contains(&p));
+                    if outside {
+                        found = Some(x);
+                        break;
+                    }
+                }
+                if !xv.is_written() || !xv.is_implied() && x != gvn {
+                    continue;
+                }
+                let Some(op) = xv.get_def().and_then(|d| fd.obank().get(d)) else { continue };
+                stack.extend((0..op.num_input()).filter_map(|i| op.get_in(i)));
+            }
+            let w = found.ok_or("guard does not test the body value's variable")?;
+            let hv = fd.high_bank().get(h).ok_or("stale high")?;
+            for i in 0..hv.num_instances() {
+                let inst = fd.vbank().get(hv.get_instance(i)).ok_or("stale varnode")?;
+                let blk = inst.get_def().and_then(|d| fd.obank().get(d)).and_then(|d| d.get_parent());
+                if blk.is_some_and(|b| g.pre.contains(&b)) {
+                    return Err("body value's variable written before the loop");
+                }
+            }
+            self.latch_inputs.insert(vn, w);
+        }
+        Ok(())
     }
 
     /// The latch input of a carried variable (in its own HighVariable) that the implied
