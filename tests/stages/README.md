@@ -1839,9 +1839,11 @@ that shares their slot. None of them names a `stat` member and the slot
 prints at byte offsets, while a record `stat` takes by name keeps the members
 it hands `show_ts` and `utimensat`. Under `off` no record is laid out.
 
-`gh2193-postloop-stackstore.xml` checks gcc -O2 x86-64 code that stores a
-register into a frame array after a pointer loop that writes the whole array,
-in a function whose variable-step walk leaves the frame unguarded: the register
-keeps its own variable, set from the call's test, and its store into `buf[1]`
-prints after the loops. On main the register was merged into `buf[1]`, so the
-C printed `buf[1] = 0x5a` above the loop that overwrites it.
+`gh2193-postloop-stackstore.xml` checks three gcc -O2 x86-64 functions whose
+variable-step pointer walk leaves the frame unguarded, each storing a register
+into `buf[1]`: `f` after a loop that writes the whole array, `g` before a loop
+that may overwrite it, and `h` after a call that fills the array. Each store
+prints on the binary's side of that loop or call. Main merged the register
+into `buf[1]` in `f` and `h`, so the C assigned `buf[1]` above the loop or call
+that overwrites it; testing the merge's STOREs alone then printed `g`'s store
+after its loop.

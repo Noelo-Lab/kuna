@@ -1328,11 +1328,15 @@ impl MergeContext for Funcdata {
         use kuna_base::types::uintb;
 
         // CALL-arm: every call site (data.numCalls()/getCallSpecs(i)->getOp()).
+        // (kuna) A function heritage left unguarded gives the calls the
+        // unskipped walk too, so a register stored into a frame slot after a
+        // call that may fill the slot does not join the slot across that call.
+        let rewalk_calls = !self.stack_store_guard();
         for i in 0..self.num_calls() {
             let op = self.get_call_specs(i).get_op();
             let (block_index, point) = self.op_cover_point(op);
             let order = self.op_order(op);
-            op_set.add_op_entry(PcodeOpSetEntry { id: op, block_index, point, order, store: false });
+            op_set.add_op_entry(PcodeOpSetEntry { id: op, block_index, point, order, rewalk: rewalk_calls });
         }
 
         // store-guard arm: every store-guard whose op is still a live STORE
@@ -1356,7 +1360,7 @@ impl MergeContext for Funcdata {
             // Every store guard gets the unskipped walk, whether or not heritage
             // guarded the frame: a withdrawn `stackstoreguard` leaves the STORE
             // writing the slot all the same.
-            op_set.add_op_entry(PcodeOpSetEntry { id: op, block_index, point, order, store: true });
+            op_set.add_op_entry(PcodeOpSetEntry { id: op, block_index, point, order, rewalk: true });
             guard_ranges.push((
                 op,
                 Rc::clone(&guard.spc),
