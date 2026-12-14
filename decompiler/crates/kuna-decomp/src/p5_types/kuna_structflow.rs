@@ -870,7 +870,7 @@ impl Minter<'_> {
         &mut self,
         root: Node,
         class: &Class,
-        mut claims: BTreeMap<int4, (FieldKey, Rc<Datatype>)>,
+        claims: BTreeMap<int4, (FieldKey, Rc<Datatype>)>,
         mut selfs: BTreeSet<int4>,
         typed: &[(int4, bool)],
         renames: &BTreeMap<int4, FieldKey>,
@@ -901,7 +901,6 @@ impl Minter<'_> {
                 (Some(_), None) => true,
             };
             if !keeps {
-                claims = fewer;
                 selfs = fewer_selfs;
                 typed.retain(|&(_, held)| held);
                 planned = without;
