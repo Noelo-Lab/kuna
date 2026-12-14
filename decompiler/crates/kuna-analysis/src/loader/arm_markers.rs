@@ -165,7 +165,7 @@ fn rehomed_thumb_functions(file: &object::File, image: &ObjectLoadImage) -> Vec<
     if file.architecture() != object::Architecture::Arm || !matches!(file.format(), object::BinaryFormat::Elf) {
         return Vec::new();
     }
-    let thumb: std::collections::HashSet<u64> = file
+    let thumb: std::collections::BTreeSet<u64> = file
         .symbols()
         .chain(file.dynamic_symbols())
         .filter(|sym| sym.kind() == SymbolKind::Text && sym.address() & 1 != 0)
