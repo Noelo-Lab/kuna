@@ -3330,8 +3330,11 @@ decode mode is unrecoverable downstream. `decompiler/crates/kuna-analysis/src/lo
 `$t`/`$a` mapping symbols and the STT_FUNC odd-address convention become `TMode`
 paints, applied to the engine's `ContextDatabase` at commit, before any decode.
 Each odd function symbol is also installed at its even entry, where a call
-resolves, under the name the loader demangles function symbols to, so a call to
-the Thumb `_ZN5basic4tickEi` prints `basic::tick`.
+resolves, under the name the loader installs at the odd address: the reported
+name first, then its aliases, each with any `@VERSION` suffix stripped,
+demangled and sanitized as an A32 function's name is. A call to the Thumb
+`_ZN5basic4tickEi` prints `basic::tick`, and a call to the GNU ld `.symtab`
+name `_ZN3lib5shiftEii@V1` prints the name the A32 build prints.
 (kuna) Those are point paints: each fills up to the next address where the mode was
 set, and so does the `TMode=1` a `blx` commits for its target. In an image with
 function symbols but no mapping symbols nothing set the mode again at an A32

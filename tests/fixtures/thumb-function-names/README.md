@@ -13,3 +13,19 @@ set -eu
 clang --target=thumbv7m-none-eabi -mthumb -O1 -g -ffreestanding -fno-exceptions -fno-ident -c names.cpp -o names.o
 arm-none-eabi-ld -e start -o names-thumb names.o
 ```
+
+## Versioned names
+
+`libversioned-thumb.so` is a Thumb shared object whose `.symtab` keeps GNU ld
+symbol versions on its names: `lib::scale` is `_ZN3lib5scaleEii@@V2`, and
+`lib::scale_old` is both the local `_ZN3lib9scale_oldEii` and
+`_ZN3lib5shiftEii@V1`. `ver_entry` calls both.
+
+clang 21.1.8 (Ubuntu 21.1.8-6ubuntu1) and GNU ld 2.44 (Debian) built it.
+SHA-256: `f6206dacac1c398fcdfa95c56e6a46ce2809b47d5932e4855ccfe570be923082`.
+
+```sh
+set -eu
+clang --target=armv7a-linux-gnueabihf -mthumb -O1 -fPIC -ffreestanding -fno-exceptions -fno-rtti -fno-ident -c versioned.cpp -o versioned.o
+arm-linux-gnueabihf-ld -shared --version-script versioned.map -z max-page-size=4096 -z noseparate-code --hash-style=gnu -o libversioned-thumb.so versioned.o
+```
