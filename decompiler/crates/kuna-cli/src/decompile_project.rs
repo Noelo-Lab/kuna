@@ -193,11 +193,11 @@ impl CLayout {
 /// Each result's file under `funcs/`, in order. A second result at one address
 /// (two names selected for one entry) gets `_2`, and so on.
 pub(crate) fn function_paths(results: &[FuncResult]) -> Vec<String> {
-    let mut taken = std::collections::HashSet::new();
+    let mut taken = std::collections::BTreeSet::new();
     results.iter().map(|r| unique_function_path(r.address, &mut taken)).collect()
 }
 
-pub(crate) fn unique_function_path(address: u64, taken: &mut std::collections::HashSet<String>) -> String {
+pub(crate) fn unique_function_path(address: u64, taken: &mut std::collections::BTreeSet<String>) -> String {
     let path = function_file_path(address);
     if taken.insert(path.clone()) {
         return path;
@@ -228,7 +228,7 @@ pub(crate) fn clear_function_files(out_dir: &Path, file_name: &str) -> Result<()
 /// Writes per-function files, creating each 64 KiB window's folder once.
 #[derive(Default)]
 pub(crate) struct FunctionFiles {
-    dirs: std::collections::HashSet<PathBuf>,
+    dirs: std::collections::BTreeSet<PathBuf>,
     /// Files and bytes written.
     pub(crate) files: usize,
     pub(crate) bytes: u64,

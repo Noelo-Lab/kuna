@@ -33,7 +33,7 @@
 
 mod progress;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -629,7 +629,7 @@ struct ProjectWriter {
     c: Option<File>,
     files: Option<FunctionFiles>,
     /// The per-function paths already given out.
-    paths: HashSet<String>,
+    paths: BTreeSet<String>,
     index: File,
     c_bytes: u64,
     seq: usize,
@@ -679,7 +679,7 @@ impl ProjectWriter {
             prelude,
             c,
             files,
-            paths: HashSet::new(),
+            paths: BTreeSet::new(),
             index,
             c_bytes,
             seq: 0,
