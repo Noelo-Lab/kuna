@@ -476,6 +476,28 @@ kuna decompile ./state_machine.exe 0x14000c0b0 --addr \
 which functions would hit either budget before anything is decompiled; see `limits`
 below.
 
+**An offset from the image base selects with `--rva`.** An address the headers give
+relative to the image, such as a PE `.pdata` or export RVA, is not the VMA kuna
+lists functions at. `--rva OFFSET` takes the place of the function argument and
+selects the image base plus `OFFSET` (hexadecimal, with or without `0x`). The base
+is a PE's optional-header `ImageBase`, else the lowest address a segment of the
+file maps: an ELF's first `PT_LOAD`, a Mach-O's `__TEXT`. An address given without
+`--rva` that is not mapped, but is mapped once the base is added, is refused with
+the address it meant, here and by `decompile-all`, `decompile-project` and
+`decompile-graph`:
+
+```bash
+kuna decompile ./app.exe 0x1010
+#   error: address 0x1010 is not mapped in this input; as an offset from the
+#          image base 0x140000000 it is 0x140001010, which is mapped
+kuna decompile ./app.exe --rva 0x1010       # the same as 0x140001010
+```
+
+`decompile-all`, `decompile-project` and `decompile-graph` take `--rva OFFSET|@FILE`
+beside `--addr` (see *`--functions` / `--addr`* below). A relocatable object has no
+image base, so `--rva` refuses it. It refuses `--raw-image` too, whose base is the
+`--base` you gave.
+
 **An address inside another function is decompiled as asked, and said to be
 one.** `--addr` declares that a function starts where it points — that is how an
 entry discovery missed is reached at all — so it is never refused or moved. But
@@ -569,7 +591,12 @@ neighbours, and the extent reported by `kuna functions --json` is the declared o
 rather than the clip. `=name` is optional and names the entry (an entry the image
 already named keeps its name unless you supply one); `end` is optional too — a bare
 `--define-function 0x4014a0` asserts an entry and leaves the extent natural.
-Addresses are hexadecimal with or without `0x`.
+Addresses are hexadecimal with or without `0x`. `start+size` gives the extent as a
+byte count instead of an end: `0x4013c9+0x57` is `0x4013c9-0x401420`, and the size
+is decimal unless it carries `0x`, as in `--assert readonly`. An empty range,
+`start-start`, declares the one byte at `start`, the same as `start+1`. kuna has
+no empty extent, and a table exported from a loader may list a one-byte function
+that way.
 
 A name that one of kuna's built-in libc signature tables knows also carries that
 signature to the entry, so declaring the callee gives its call sites a prototype
@@ -618,8 +645,22 @@ section .NEOpack, which the image does not flag executable -- pass
 
 The `@file` form is the durable one: one declaration per line, `#` comments and
 blank lines skipped. kuna does not write boundaries back into the image, so the file
-is the artifact — generate it, diff it, and pass it to every invocation. The flag is
-accepted by `decompile`, `decompile-all`, `functions`, `decompile-project`,
+is the artifact — generate it, diff it, and pass it to every invocation. A file is
+applied whole or not at all. If any line does not parse, the command exits 2 before
+it loads anything, and the error names every such line (the first ten of them) and
+the spellings a line may take:
+
+```console
+$ kuna functions ./app.exe --define-function @bounds.txt
+error: --define-function @bounds.txt: 2 of 299257 declarations do not parse, so none was applied:
+  bounds.txt:2: "0x140001040 0x140001052": "0x140001040 0x140001052" is two words; write
+  0x140001040-0x140001052 if 0x140001052 is the exclusive end, or 0x140001040+0x140001052 if it is the size
+  bounds.txt:4: "0x140001060-0x140001050": end 0x140001050 is below start 0x140001060
+each line is START, START-END (END exclusive; START-START is the one byte at START) or
+START+SIZE (SIZE decimal, or hex with 0x), then optionally =NAME; addresses are hex with or without 0x
+```
+
+The flag is accepted by `decompile`, `decompile-all`, `functions`, `decompile-project`,
 `decompile-graph`, `disassemble`, `read` and `raw-pcode`; a declaration is applied
 after analysis has had its say, so it overrides discovery rather than competing with
 it. The console spelling, for a hand-driven `decomp_dbg` session, is
@@ -695,7 +736,7 @@ One directive per `--assert`, keyed by intent rather than by phase:
 | `jumptable <site> <target> [<target> ...]` | every taken destination of a computed branch, in hexadecimal code addresses |
 | `callee [<func>::]<callsite> <name\|address>` | the indirect call at this instruction goes to this function |
 | `callproto [<func>::]<callsite> <C declaration>` | the arguments and return of the one call made by the instruction at `<callsite>` |
-| `function <start>[-<end>][=<name>]` | the `--define-function` spelling, on this plane |
+| `function <start>[-<end>\|+<size>][=<name>]` | the `--define-function` spelling, on this plane |
 | `readonly <addr>+<size>` | the bytes in this range never change at run time |
 | `volatile <addr>+<size>` | device memory: every access is a real access |
 | `mmio-mask <addr> <bytes> <hex-mask> <name_Msk>` | name an exact mask of a volatile register read in C; the width is decimal (1, 2, 4, or 8 bytes) |
@@ -1929,6 +1970,16 @@ file is anything `--addr` takes, or a `--define-function` line
 
 ```bash
 kuna decompile-project ./packed.exe -o proj --define-function @bounds.txt --addr @bounds.txt
+```
+
+`--rva OFFSET` selects like `--addr` at the image base plus `OFFSET` (the base is
+described under `kuna decompile` above). It is repeatable, it reads `@FILE` the
+same way, and a `--define-function` line in its file selects the image base plus
+the line's start. The selection keeps the command-line order across `--addr` and
+`--rva`:
+
+```bash
+kuna decompile-project ./app.exe -o proj --rva @pdata_rvas.txt
 ```
 
 `@-` reads the list from standard input, once per command line. A second `@-` is

@@ -341,6 +341,54 @@ fn opcode_change_rezeros_rule_index() {
 }
 
 #[test]
+fn repeated_rule_breaks_resume_after_a_retired_op_and_refresh_successors() {
+    #[derive(Clone)]
+    struct Stop {
+        at: OpId,
+        visits: Rc<RefCell<Vec<OpId>>>,
+    }
+
+    impl Rule for Stop {
+        fn apply_op(&mut self, op: OpId, _: &mut Funcdata) -> int4 {
+            self.visits.borrow_mut().push(op);
+            int4::from(op == self.at)
+        }
+        fn get_op_list(&self) -> Vec<OpCode> {
+            vec![OpCode::CPUI_COPY]
+        }
+        fn clone_rule(&self, _: &ActionGroupList) -> Option<Box<dyn Rule>> {
+            Some(Box::new(self.clone()))
+        }
+    }
+
+    let mut fd = build_fd();
+    let before = make_op(&mut fd, 0x1000, OpCode::CPUI_COPY);
+    let retired = make_op(&mut fd, 0x1004, OpCode::CPUI_COPY);
+    fd.obank_mut().mark_dead(retired);
+    let at = make_op(&mut fd, 0x1008, OpCode::CPUI_COPY);
+    let after = make_op(&mut fd, 0x1010, OpCode::CPUI_COPY);
+    let mut pool = ActionPool::new(0, "pool");
+    let visits = Rc::new(RefCell::new(Vec::new()));
+    for name in ["first", "second"] {
+        pool.add_rule(
+            RuleState::new("analysis", 0, name),
+            Box::new(Stop { at, visits: Rc::clone(&visits) }),
+        );
+        assert!(pool.set_break_point(breakflags::tmpbreak_action, name));
+    }
+    let mut ctx = ActionContext::new();
+    assert_eq!(pool.perform(&mut fd, &mut ctx), -1);
+    assert_eq!(*visits.borrow(), [before, before, at]);
+    // A new op before the retired key is behind the cursor, even on resume.
+    make_op(&mut fd, 0x1002, OpCode::CPUI_COPY);
+    assert_eq!(pool.perform(&mut fd, &mut ctx), -1);
+    assert_eq!(*visits.borrow(), [before, before, at, at]);
+    let inserted = make_op(&mut fd, 0x100c, OpCode::CPUI_COPY);
+    assert_eq!(pool.perform(&mut fd, &mut ctx), 2);
+    assert_eq!(*visits.borrow(), [before, before, at, at, inserted, inserted, after, after]);
+}
+
+#[test]
 fn dead_op_is_skipped_and_destroyed() {
     // A pool over two ops where the first is already dead.  process_op must
     // skip the dead op, destroy it (opDeadAndGone), and dispatch only to the
