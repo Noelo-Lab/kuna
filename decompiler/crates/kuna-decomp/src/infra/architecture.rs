@@ -295,8 +295,10 @@ pub struct Architecture {
     pub loader_transfer_sites: Rc<std::collections::BTreeSet<Address>>,
     /// MIPS GOT import entries identified by the loader, never ordinary definitions.
     pub loader_mips_imports: Rc<std::collections::BTreeSet<Address>>,
-    /// The entries of an ELF image's imports: its PLT stubs, and an object's
-    /// undefined functions at their synthetic addresses.
+    /// The entries of an ELF image's imports: its PLT stubs, the GOT slots of
+    /// its code imports (a `-fno-plt` call through one resolves to the import's
+    /// FunctionSymbol at the slot), and an object's undefined functions at their
+    /// synthetic addresses.
     pub loader_call_imports: Rc<std::collections::BTreeSet<Address>>,
     /// The [`Self::loader_mips_imports`] whose symbol version binds them to glibc,
     /// with the versioned symbol's name.

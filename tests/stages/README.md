@@ -1832,3 +1832,12 @@ same source, and the loops `lo_fill`, `lo_read`, `lo_vol`, `lo_seq` and
 that shares their slot. None of them names a `stat` member and the slot
 prints at byte offsets, while a record `stat` takes by name keeps the members
 it hands `show_ts` and `utimensat`. Under `off` no record is laid out.
+
+`kuna-gotimportcalls.xml` checks calls that a `-fno-plt` build makes through an
+import's GOT slot on x86-64, i386 and AArch64, which behave as calls through
+the import's PLT stub do. On x86-64 `later` keeps the two values it tests and
+passes to the undeclared `elapsed` under `option importtestedarg on`, and
+`fmod` and `difftime` return their declared `double` with no cast. On i386
+`fmod` takes two doubles instead of four stacked words. On AArch64 `twice`
+passes the 64 that GCC sets once and copies into an earlier register
+(`copiedconst`), `ext4(a0,0x40,0,0x40)`.

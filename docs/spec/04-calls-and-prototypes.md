@@ -1642,7 +1642,9 @@ that machinery.
   to what the caller's code shows
   (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_slotargs.rs`). Only the
   parameters are locked: the pieces are seeded input-only, so the result stays
-  the one the caller's use recovers. A locked result made a function returning
+  the one the caller's use recovers, except at an ELF code import's GOT slot,
+  whose PLT stub's callers take the whole declaration, so a `-fno-plt` call
+  takes it too (`fmod(a0,a1)` returns its `double` with no cast). A locked result made a function returning
   `al` beside a pointer-returning import's value in the rest of `rax` return
   all of `rax` (`CONCAT71`), and a 4-byte one left the upper half of a
   returned `rax` an unwritten register. A declared pointer result still types
@@ -5027,13 +5029,23 @@ gives `call [slot]`
 (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_slotdeindirect.rs`): the
 declared parameters, locked, the result left to recovery, seeded as
 `ActionDefaultParams` seeds a declared callee (the two share
-`kuna_slotdeindirect::seed`). Every declared stack parameter must be a slot
+`kuna_slotdeindirect::seed`). (kuna) An ELF code import's GOT slot, which is
+in `Architecture::loader_call_imports`, takes the whole declaration instead,
+result included, as a direct call to the import's PLT stub does; so does the
+early slot query's `call [rip+f@GOTPCREL]`. Every declared stack parameter must be a slot
 the caller wrote for this call, the `backed` test of the early query; that
 walk reads raw p-code, which heritage has rewritten by now, so
 `ActionDefaultParams` records its answer for each call through a register
 (`kuna_slotargs::Backing`, kept on the call spec, with which of the slots were
 pushed) and a declaration with a stack slot outside it is not merged: a call
-that pushes two of `VirtualProtect`'s four arguments keeps its two.
+that pushes two of `VirtualProtect`'s four arguments keeps its two. (kuna) It
+also records it for a call through a word its own instruction loads at an
+address a register holds, as i386 PIC code calls an import through its GOT
+slot (`mov eax,[esp+0x1c]; call [eax-0xf8]`, `call *f@GOT(%ebx)` under gcc
+`-fno-plt`), following the instruction's temporary copies back to the `LOAD`
+(`kuna_slotdeindirect::loads_through_pointer`). Without it the resolved call
+had no backing to test its declared stack parameters against and kept none:
+`fmod(a0,a1,a2,a3)` for two doubles, `strlen()`, `memcpy(v1)`.
 
 The declared pop becomes the call's where the caller pushed the arguments,
 since the solver reads an unresolved call's pop off the push run in front of
@@ -9758,10 +9770,9 @@ withdraws a re-rolled switch when a call prints differently on the pass over
 the switch than on the pass that read the compare tree, so the verdict holds
 across those passes (chapter 03).
 
-So before `fillinMap` the pass activates one trial of a direct CALL whose
-callee is in `Architecture::loader_call_imports` (an ELF image's PLT stubs, and
-a relocatable object's undefined functions at their synthetic addresses) and
-whose input list is still being recovered (no declared prototype, or past the
+So before `fillinMap` the pass activates one trial of a call to an ELF import
+(`kuna_slotdeindirect::elf_import_callee`) whose input list is still being
+recovered (no declared prototype, or past the
 fixed parameters of a variadic one such as libc's `ioctl`), when:
 
 * the model's general register entries up to the last active one all hold a
@@ -9793,6 +9804,17 @@ fixed parameters of a variadic one such as libc's `ioctl`), when:
   of the candidate's register, or reads the candidate's register there once the
   rules have propagated such a copy.
 
+A call to an ELF import is a direct CALL whose callee is in
+`Architecture::loader_call_imports` (an ELF image's PLT stubs, the GOT slots of
+its code imports, and a relocatable object's undefined functions at their
+synthetic addresses), or a call through a register loaded from one of those
+GOT slots. AArch64 `-fno-plt` code makes that call with `adrp x4,:got:ext4;
+ldr x4,[x4,:got_lo12:ext4]; blr x4`, and its trials are scored before
+constant propagation folds the slot's address and `ActionDeindirect` makes the
+call direct, so the address is read off the `LOAD` as a constant or a sum of
+copied constants. Without it `twice` printed `ext4(a0,0x40,0)` through the GOT
+and `ext4(a0,0x40,0,0x40)` through the PLT.
+
 The value is read while the trials are scored (`kuna_copiedconst::note`, from
 `check_input_trial_use` when `ancestor_op_use` leaves the trial inactive), since
 by the time the input list is finalized the rules have folded the constant into
@@ -9803,8 +9825,8 @@ still active.
 Activating the trial after every trial is scored leaves the positional rules
 unchanged: the list grows by one slot after the run of entries those rules keep,
 and no inactive run is shortened. A loaded value, an address two instructions
-build, a value with another reader, an in-image callee, an indirect call, a
-callee whose declared prototype fixes every argument and a call with an entry
+build, a value with another reader, an in-image callee, an indirect call to
+anything but an import's GOT slot, a callee whose declared prototype fixes every argument and a call with an entry
 before the candidate the positional rules drop keep upstream's answer. With the
 option off, upstream's refusal applies.
 
@@ -9873,10 +9895,14 @@ never change.
 The rule serves x86-64 only (`kuna_importtestedarg.rs (applies_to)`, read when
 the architecture builds its context): on AArch64 and ARM compilers allocate a
 test-only value from `x0` and `r0` up, where it would invent more. A call
-through a `-fno-plt` GOT slot (`call *elapsed@GOTPCREL(%rip)`) is a `CALLIND`
-and is left alone, as is the caller's own incoming register forwarded untouched
-(`passthrough`'s), a value also stored, returned or passed elsewhere, and a
-register behind a gap. With the option off, upstream's refusal applies.
+through a `-fno-plt` GOT slot (`call *elapsed@GOTPCREL(%rip)`) is made direct
+by `ActionDeindirect` before its trials are scored, at the import's
+FunctionSymbol on the slot, and the slot is in `loader_call_imports` (the GOT
+slots of the image's code imports are, beside its PLT stubs), so it is treated
+as the call through the PLT is. The caller's own incoming register forwarded
+untouched (`passthrough`'s), a value also stored, returned or passed elsewhere,
+and a register behind a gap are left alone. With the option off, upstream's
+refusal applies.
 
 ### (kuna) `varargsave` — the System V and AAPCS64 variadic register-save prologues
 
