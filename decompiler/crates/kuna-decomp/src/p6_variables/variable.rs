@@ -153,11 +153,39 @@ pub struct VarnodeView {
     pub create_index: uint4,
 }
 
+/// Fields needed to rank a member's type without reading its defining op.
+pub struct VarnodeTypeView {
+    type_: Rc<Datatype>,
+    type_lock: bool,
+    site_locked: bool,
+    size: int4,
+}
+
+impl From<&crate::varnode::Varnode> for VarnodeTypeView {
+    fn from(vn: &crate::varnode::Varnode) -> Self {
+        Self {
+            type_: Rc::clone(vn.get_type()),
+            type_lock: vn.is_type_lock(),
+            site_locked: vn.is_site_locked(),
+            size: vn.get_size(),
+        }
+    }
+}
+
 /// Cross-arena access for [`HighVariable`] methods (the C++ reads these off the
 /// held `Varnode *`/`Symbol *`/`TypeFactory *`).  Implemented by `Funcdata`.
 pub trait HighContext {
     /// Read the [`VarnodeView`] of a member Varnode (`vn->get*`).
     fn vn_view(&self, vn: VarnodeId) -> VarnodeView;
+    /// Fields used in type representative selection.
+    fn vn_type_view(&self, vn: VarnodeId) -> VarnodeTypeView {
+        let VarnodeView { type_, type_lock, site_locked, size, .. } = self.vn_view(vn);
+        VarnodeTypeView { type_, type_lock, site_locked, size }
+    }
+    /// Read only the merge group of a moved instance.
+    fn vn_merge_group(&self, vn: VarnodeId) -> int2 {
+        self.vn_view(vn).merge_group
+    }
     /// (kuna `sitetypelock`) Does this HighVariable (members `insts`) hold a
     /// member FOREIGN to the per-call-site lock on `lock_vn` — a wider storage
     /// piece, or a value not reaching `lock_vn` through only same-value
@@ -795,6 +823,10 @@ impl HighVariable {
     /// Find the member Varnode with the most specialized data-type (C++
     /// `HighVariable::getTypeRepresentative`, `variable.cc:377-396`).
     pub fn get_type_representative(&self, ctx: &dyn HighContext) -> VarnodeId {
+        self.type_representative(ctx).0
+    }
+
+    fn type_representative(&self, ctx: &dyn HighContext) -> (VarnodeId, VarnodeTypeView) {
         // (kuna `sitetypelock`) A per-call-site lock is authoritative only when
         // every member of the high is the allocation result or a same-value
         // copy/phi of it; on a high that merges a foreign member it must NOT
@@ -802,16 +834,16 @@ impl HighVariable {
         // true only of one site's result. A mapped-symbol/DWARF lock (not
         // `site_locked`) is unconditionally authoritative, exactly as the C++
         // port has it.
-        let eff_lock = |view: &VarnodeView, vn: VarnodeId| -> bool {
+        let eff_lock = |view: &VarnodeTypeView, vn: VarnodeId| -> bool {
             view.type_lock
                 && !(view.site_locked
                     && ctx.high_has_foreign_member(&self.inst, vn, view.size))
         };
         let mut rep = self.inst[0];
-        let mut rep_view = ctx.vn_view(rep);
+        let mut rep_view = ctx.vn_type_view(rep);
         let mut rep_lock = eff_lock(&rep_view, rep);
         for &vn in self.inst.iter().skip(1) {
-            let vn_view = ctx.vn_view(vn);
+            let vn_view = ctx.vn_type_view(vn);
             let vn_lock = eff_lock(&vn_view, vn);
             if rep_lock != vn_lock {
                 if vn_lock {
@@ -825,7 +857,7 @@ impl HighVariable {
                 rep_lock = vn_lock;
             }
         }
-        rep
+        (rep, rep_view)
     }
 
     /// (Re)derive the data-type for \b this from the member Varnodes (C++
@@ -840,9 +872,8 @@ impl HighVariable {
         if (self.highflags & high_flags::type_finalized) != 0 {
             return; // Type has been finalized
         }
-        let vn = self.get_type_representative(ctx);
-        let vn_view = ctx.vn_view(vn);
-        self.type_ = Some(vn_view.type_.clone());
+        let (_, vn_view) = self.type_representative(ctx);
+        self.type_ = Some(vn_view.type_);
         self.strip_type(ctx, symbol_submeta);
         // Update lock flags
         self.flags &= !varnode_flags::typelock;
@@ -1936,49 +1967,31 @@ impl HighVariableBank {
         }
 
         let num1 = self.highs.get(&id1).unwrap().num_merge_classes;
-        let inst2: Vec<VarnodeId> = self.highs.get(&id2).unwrap().inst.clone();
+        let num2 = self.highs.get(&id2).unwrap().num_merge_classes;
+        if !isspeculative && (num1 != 1 || num2 != 1) {
+            return Err(kuna_base::error::KunaError::lowlevel(
+                "Making a non-speculative merge after speculative merges have occurred",
+            ));
+        }
+
+        // The merge cannot fail from here. Take ownership of the second
+        // high's members and cover instead of cloning them before removal.
+        let h2 = self.highs.remove(&id2).unwrap();
+        let h1 = self.highs.get_mut(&id1).unwrap();
+        let offset = if isspeculative { num1 as int2 } else { 0 };
+        for &vn in &h2.inst {
+            set_high(vn, id1, ctx.vn_merge_group(vn) + offset);
+        }
         if isspeculative {
-            for &vn in &inst2 {
-                let mg = ctx.vn_view(vn).merge_group;
-                set_high(vn, id1, mg + num1 as int2);
-            }
-            let num2 = self.highs.get(&id2).unwrap().num_merge_classes;
-            self.highs.get_mut(&id1).unwrap().num_merge_classes += num2;
-        } else {
-            let num2 = self.highs.get(&id2).unwrap().num_merge_classes;
-            if num1 != 1 || num2 != 1 {
-                return Err(kuna_base::error::KunaError::lowlevel(
-                    "Making a non-speculative merge after speculative merges have occurred",
-                ));
-            }
-            for &vn in &inst2 {
-                let mg = ctx.vn_view(vn).merge_group;
-                set_high(vn, id1, mg);
-            }
+            h1.num_merge_classes += num2;
         }
-
-        // std::merge(inst1, inst2) by compareJustLoc into the combined list.
-        let inst1 = std::mem::take(&mut self.highs.get_mut(&id1).unwrap().inst);
-        let merged = Self::merge_inst_lists(inst1, &inst2, ctx);
-        self.highs.get_mut(&id1).unwrap().inst = merged;
-        // internalCover merge (only if neither is cover-dirty), else mark dirty.
-        let (h1_cd, h2_cd) = {
-            let h1 = self.highs.get(&id1).unwrap();
-            let h2 = self.highs.get(&id2).unwrap();
-            (
-                (h1.highflags & high_flags::coverdirty) != 0,
-                (h2.highflags & high_flags::coverdirty) != 0,
-            )
-        };
-        if !h1_cd && !h2_cd {
-            let cover2 = self.highs.get(&id2).unwrap().internal_cover.clone();
-            self.highs.get_mut(&id1).unwrap().internal_cover.merge(&cover2);
+        let inst1 = std::mem::take(&mut h1.inst);
+        h1.inst = Self::merge_inst_lists(inst1, &h2.inst, ctx);
+        if (h1.highflags | h2.highflags) & high_flags::coverdirty == 0 {
+            h1.internal_cover.merge(&h2.internal_cover);
         } else {
-            self.highs.get_mut(&id1).unwrap().highflags |= high_flags::coverdirty;
+            h1.highflags |= high_flags::coverdirty;
         }
-
-        // delete tv2
-        self.highs.remove(&id2);
         Ok(())
     }
 
@@ -2547,6 +2560,40 @@ mod tests {
         assert_eq!(ty.get_metatype(), type_metatype::TYPE_INT);
         // typedirty cleared
         assert_eq!(h.highflags & high_flags::typedirty, 0);
+    }
+
+    #[test]
+    fn moving_members_preserves_order_merge_classes_and_type_lock() {
+        let mut bank = HighVariableBank::new();
+        let a = bank.new_high(vid(1));
+        let b = bank.new_high(vid(2));
+        let c = bank.new_high(vid(3));
+        let locked = dt(4, type_metatype::TYPE_UNKNOWN);
+        let mut views = BTreeMap::new();
+        for i in [1, 2] {
+            views.insert(MapCtx::key(vid(i)), view(0, dt(4, type_metatype::TYPE_INT), false));
+        }
+        views.insert(MapCtx::key(vid(3)), view(0, locked.clone(), true));
+        let mut ctx = MapCtx { views, covers: BTreeMap::new() };
+        bank.merge_internal(b, c, true, &ctx, &mut |v, h, group| {
+            assert_eq!((v, h, group), (vid(3), b, 1));
+        }).unwrap();
+        ctx.views.get_mut(&MapCtx::key(vid(3))).unwrap().merge_group = 1;
+
+        // A rejected forced merge must leave both instance lists available.
+        assert!(bank.merge_internal(a, b, false, &ctx, &mut |_, _, _| unreachable!()).is_err());
+        assert_eq!(bank.get(b).unwrap().inst, [vid(2), vid(3)]);
+        let mut moved = Vec::new();
+        bank.merge_internal(a, b, true, &ctx, &mut |v, h, group| {
+            moved.push((v, h, group));
+        }).unwrap();
+        assert_eq!(moved, [(vid(2), a, 1), (vid(3), a, 2)]);
+        assert!(bank.get(b).is_none());
+        let high = bank.get_mut(a).unwrap();
+        assert_eq!(high.inst, [vid(1), vid(2), vid(3)]);
+        assert_eq!(high.num_merge_classes, 3);
+        assert!(Rc::ptr_eq(&high.get_type(&ctx, None), &locked));
+        assert!(high.is_type_lock(&ctx, None));
     }
 
     #[test]

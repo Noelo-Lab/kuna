@@ -5346,7 +5346,7 @@ pub type DefOp = DefOpInfo;
 
 use crate::cover::{Cover, CoverContext, CoverPoint};
 use crate::dtype::Datatype;
-use crate::variable::{CompareNameView, HighContext, VarnodeView, VarnodeViewLoc};
+use crate::variable::{CompareNameView, HighContext, VarnodeTypeView, VarnodeView, VarnodeViewLoc};
 use kuna_num::opcodes::OpCode;
 use std::rc::Rc;
 
@@ -7148,6 +7148,12 @@ impl<'a> HighContext for HighReadView<'a> {
             space_internal,
             create_index: v.get_create_index(),
         }
+    }
+    fn vn_type_view(&self, vn: VarnodeId) -> VarnodeTypeView {
+        self.vbank.get(vn).expect("vn_type_view: stale vn").into()
+    }
+    fn vn_merge_group(&self, vn: VarnodeId) -> int2 {
+        self.vbank.get(vn).expect("vn_merge_group: stale vn").get_merge_group()
     }
     fn vn_flags(&self, vn: VarnodeId) -> uint4 {
         self.vbank.get(vn).expect("vn_flags: stale vn").get_flags()

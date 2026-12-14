@@ -503,6 +503,13 @@ slot's joins of about 187 inputs. A trim that renumbers a block's ops clears
 the cached tests, so a re-test pass could scan those instances again for every
 input; single joins took 3 to 30 s. None of this changes a test's answer.
 
+A merge takes ownership of the second high's instance list and cover after
+checking merge classes (`variable.rs (HighVariableBank::merge_internal)`).
+Reassigning members reads only their merge groups. Choosing the type
+representative reads the type, size and lock bits directly, without looking
+up the defining instruction time or address space. Location ties still
+favor the first list, and site locks still undergo the foreign-member check.
+
 **Copy and speculative merges.** After the forced merges and explicit/implied
 marking (below), three passes fuse variables to reduce clutter:
 
