@@ -347,6 +347,10 @@ pass with inference live.
    only if it is **strictly more specific** than the target's current temporary
    (`0 > type_order`), and each Varnode is expanded at most once per walk (a
    mark bit), so a single pass is linear-ish and cannot ping-pong.
+   Seeding, propagation and write-back use one location-ordered list of live
+   Varnodes per inference pass. Only types and marks change during the walk,
+   so a stack frame can read successive descendants by index, then visit the
+   definition, without copying the reader list.
    *(kuna perf)* The walk enters a reading op at one input and steps through
    every other slot of it. At a `MULTIEQUAL` or `INDIRECT`, whose transfer
    function refuses every input-to-input edge, the walk skips the remaining
