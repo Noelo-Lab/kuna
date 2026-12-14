@@ -1838,3 +1838,10 @@ same source, and the loops `lo_fill`, `lo_read`, `lo_vol`, `lo_seq` and
 that shares their slot. None of them names a `stat` member and the slot
 prints at byte offsets, while a record `stat` takes by name keeps the members
 it hands `show_ts` and `utimensat`. Under `off` no record is laid out.
+
+`gh2193-postloop-stackstore.xml` checks gcc -O2 x86-64 code that stores a
+register into a frame array after a pointer loop that writes the whole array,
+in a function whose variable-step walk leaves the frame unguarded: the register
+keeps its own variable, set from the call's test, and its store into `buf[1]`
+prints after the loops. On main the register was merged into `buf[1]`, so the
+C printed `buf[1] = 0x5a` above the loop that overwrites it.

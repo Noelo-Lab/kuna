@@ -356,7 +356,15 @@ secondary test:
   its fields, and once `stackstoreguard` guards the fields against the loop's
   STORE, the register holding one field's value was merged into the second
   request's variable across that request's zeroing loop, so the C printed the
-  field store before the loop that clears it. Calls keep upstream's walk:
+  field store before the loop that clears it. The second walk tests every
+  store-guard STORE also when heritage left the frame unguarded or the drive
+  analyzed the function again without `stackstoreguard` (chapter 03): the
+  STORE writes the slot either way. Gated on the guard, an unguarded function
+  kept the skipping walk alone, so in the stckwzrd crackme (#2193) the
+  register holding `ptrace(...) != -1 ? 0x5a : 0` was merged into `v43[1]`
+  across the loop that writes all of `v43` through a moving pointer, the
+  `ptrace` call's block hiding the loop's STOREs, and the C printed
+  `v43[1] = 0x5a` above that loop instead of the byte store after it. Calls keep upstream's walk:
   testing every skipped call as well changes the variables of some forty more
   functions in a 38-binary corpus, and one of them (openssh `sshd` -O0
   `0xd1ee1`) then prints a loop whose increment writes another variable.

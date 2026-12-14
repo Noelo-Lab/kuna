@@ -1040,8 +1040,8 @@ pub struct PcodeOpSetEntry {
     pub point: CoverPoint,
     /// `op->getSeqNum().getOrder()` — the `compareByBlock` within-block key.
     pub order: uintm,
-    /// (kuna) A guarded stack STORE the second walk of
-    /// [`Cover::intersect_op_set`] tests (under `stackstoreguard`).
+    /// (kuna) A store-guard STORE the second walk of
+    /// [`Cover::intersect_op_set`] tests.
     pub store: bool,
 }
 

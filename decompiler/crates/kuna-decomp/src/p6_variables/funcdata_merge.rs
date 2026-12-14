@@ -1353,7 +1353,10 @@ impl MergeContext for Funcdata {
             }
             let (block_index, point) = self.op_cover_point(op);
             let order = self.op_order(op);
-            op_set.add_op_entry(PcodeOpSetEntry { id: op, block_index, point, order, store: self.stack_store_guard() });
+            // Every store guard gets the unskipped walk, whether or not heritage
+            // guarded the frame: a withdrawn `stackstoreguard` leaves the STORE
+            // writing the slot all the same.
+            op_set.add_op_entry(PcodeOpSetEntry { id: op, block_index, point, order, store: true });
             guard_ranges.push((
                 op,
                 Rc::clone(&guard.spc),

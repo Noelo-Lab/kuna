@@ -1,0 +1,60 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    Kuna #2193: a register stored into a stack array after a loop that writes
+    the whole array must not be merged into the array element, or the C prints
+    the store before the loop and the loop appears to overwrite it.
+
+    x86-64 at its link address (ld -static -nostdlib -Ttext=0x401000), gcc 11
+    -O2 -fno-stack-protector -fcf-protection=none -fno-tree-vectorize:
+
+        extern const unsigned char enc[64];
+        long probe(void);
+        void use(unsigned char *, unsigned char *);
+        int f(int step) {
+          unsigned char buf[64], other[64];
+          unsigned char flag = (probe() != -1) ? 0x5a : 0;
+          unsigned char *p = buf;
+          const unsigned char *q = enc;
+          do { *p++ = *q++ ^ 0x3b; } while (q != enc + 64);
+          buf[1] = flag;
+          for (unsigned char *r = other; r < other + 64; r += step) *r = 1;
+          use(buf, other);
+          return 0;
+        }
+
+    The second loop walks with a variable step, so heritage leaves the frame
+    unguarded (chapter 03, stackstoreguard). The call-crossing merge test then
+    kept upstream's walk alone, which skips the set's block after every block
+    it shares with a live range: the probe call's block hid the first loop's
+    STORE, `flag` merged into buf[1], and main printed `v6[1] = 0x5a; if
+    (probe() == -1) v6[1] = 0;` above the loop.
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">
+5389fb4883c480e874000000bf5a0000004989e0488d0de50f00004883f8ffb8
+00000000488d7424400f44f84c89c0900fb6114883c0014883c10183f23b8850
+ff4839f075ea40887c24014863d34889f00f1f8000000000c60001488d9c2480
+0000004801d04839d872ed4c89c7e81d0000004883ec8031c05bc30f1f440000
+b803000000c3662e0f1f840000000000c3
+</bytechunk>
+<bytechunk space="ram" offset="0x402000" readonly="true">
+0102030000000000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000000000000
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="f"/>
+<symbol space="ram" offset="0x401080" name="probe"/>
+<symbol space="ram" offset="0x401090" name="use"/>
+</binaryimage>
+<script>
+  <com>lo fu f</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="gh2193 #1: f keeps the flag in its own variable, set from the probe test" min="1" max="1">^  v\d+ = 0x5a;$
+^  if \(probe\(\) == -1\)$
+^    v\d+ = 0;$</stringmatch>
+<stringmatch name="gh2193 #2: f stores the flag into buf[1] after the loops, not before them" min="1" max="1">^  \} while \(.*\);$
+^  v\d+\[1\] = v\d+;$</stringmatch>
+<stringmatch name="gh2193 #3: no constant is stored into buf[1], as main printed" min="0" max="0">\[1\] = (0x5a|0);$</stringmatch>
+</decompilertest>
