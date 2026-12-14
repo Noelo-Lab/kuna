@@ -697,6 +697,10 @@ impl HighVariable {
         for &vn in &self.inst {
             fl |= ctx.vn_flags(vn);
         }
+        self.set_member_flags(fl);
+    }
+
+    fn set_member_flags(&mut self, fl: uint4) {
         // Keep these flags
         self.flags &= varnode_flags::mark | varnode_flags::typelock;
         // Update all but these
@@ -1211,11 +1215,71 @@ pub struct HighIntersectTest {
     /// (kuna) While a run of tests that edits nothing is open, the instances
     /// of each large high whose Cover has each block.
     instance_blocks: Option<crate::kuna_fasthash::FxHashMap<HighVariableId, InstanceBlocks>>,
+    pub(crate) adjacent_members: Option<AdjacentMembers>,
 }
 
 /// The instances of one HighVariable whose Cover has each block, in instance
 /// order.
 pub type InstanceBlocks = crate::kuna_fasthash::FxHashMap<int4, Vec<VarnodeId>>;
+
+/// A large union of unlocked members with the same unstripped type.
+#[derive(Clone)]
+struct UniformMembers {
+    ty: Rc<Datatype>,
+    flags: uint4,
+}
+
+/// Only live for one mergeAdjacent pass. None records a failed check.
+#[derive(Default)]
+pub(crate) struct AdjacentMembers(crate::kuna_fasthash::FxHashMap<HighVariableId, Option<UniformMembers>>);
+
+impl AdjacentMembers {
+    fn uniform_members(
+        &mut self,
+        id: HighVariableId,
+        h: &HighVariable,
+        ctx: &dyn HighContext,
+    ) -> Option<UniformMembers> {
+        if let Some(saved) = self.0.remove(&id) {
+            return saved;
+        }
+        let (&first, rest) = h.inst.split_first()?;
+        let v = ctx.vn_type_view(first);
+        if v.type_lock || v.type_.has_stripped() {
+            return None;
+        }
+        let mut flags = ctx.vn_flags(first);
+        for &vn in rest {
+            let other = ctx.vn_type_view(vn);
+            if other.type_lock || !Rc::ptr_eq(&other.type_, &v.type_) {
+                return None;
+            }
+            flags |= ctx.vn_flags(vn);
+        }
+        // Refreshing a cover can clear this flag during the pass.
+        (flags & varnode_flags::coverdirty == 0).then_some(UniformMembers { ty: v.type_, flags })
+    }
+
+    fn joined(
+        &mut self,
+        bank: &HighVariableBank,
+        a: HighVariableId,
+        b: HighVariableId,
+        ctx: &dyn HighContext,
+    ) -> Option<UniformMembers> {
+        let (left, right) = (bank.get(a)?, bank.get(b)?);
+        if left.inst.len() + right.inst.len() < 32 {
+            return None;
+        }
+        let x = self.uniform_members(a, left, ctx);
+        let y = self.uniform_members(b, right, ctx);
+        let same = x.zip(y).and_then(|(x, y)| {
+            Rc::ptr_eq(&x.ty, &y.ty).then_some(UniformMembers { ty: x.ty, flags: x.flags | y.flags })
+        });
+        self.0.insert(a, same.clone());
+        same
+    }
+}
 
 impl HighIntersectTest {
     pub fn new(affecting_ops: PcodeOpSet) -> HighIntersectTest {
@@ -1224,6 +1288,7 @@ impl HighIntersectTest {
             affecting_ops,
             affecting_ops_revision: 0,
             instance_blocks: None,
+            adjacent_members: None,
         }
     }
 
@@ -2353,7 +2418,12 @@ impl HighVariableBank {
         }
         let p1 = self.highs.get(&id1).and_then(|h| h.piece);
         let p2 = self.highs.get(&id2).and_then(|h| h.piece);
-        match (p1, p2) {
+        let uniform = test_cache
+            .as_deref_mut()
+            .filter(|_| isspeculative)
+            .and_then(|cache| cache.adjacent_members.as_mut())
+            .and_then(|types| types.joined(self, id1, id2, ctx));
+        let result = match (p1, p2) {
             (None, None) => self.merge_internal(id1, id2, isspeculative, ctx, set_high),
             (Some(p1), None) => {
                 // Keep group that id1 is already in
@@ -2384,7 +2454,17 @@ impl HighVariableBank {
                 self.mark_intersection_dirty(p1);
                 Ok(())
             }
+        };
+        if let Some(members) = uniform.filter(|_| result.is_ok()) {
+            let h = self.highs.get_mut(&id1).unwrap();
+            h.set_member_flags(members.flags);
+            if h.highflags & high_flags::type_finalized == 0 {
+                h.type_ = Some(members.ty);
+                h.flags &= !varnode_flags::typelock;
+                h.highflags &= !high_flags::typedirty;
+            }
         }
+        result
     }
 }
 
@@ -2709,6 +2789,49 @@ mod tests {
         assert!(!h.internal_cover().get_cover_block(1).empty());
         // coverdirty cleared
         assert_eq!(h.highflags & high_flags::coverdirty, 0);
+    }
+
+    #[test]
+    fn only_uniform_unlocked_adjacent_merges_can_skip_type_selection() {
+        let mut bank = HighVariableBank::new();
+        let ty = dt(4, type_metatype::TYPE_INT);
+        let mut ctx = MapCtx { views: BTreeMap::new(), covers: BTreeMap::new() };
+        let opset = PcodeOpSet::new(Box::new(Vec::new), Box::new(|_, _| false));
+        let mut cache = HighIntersectTest::new(opset);
+        cache.adjacent_members = Some(Default::default());
+        let mut root = bank.new_high(vid(1));
+        ctx.views.insert(MapCtx::key(vid(1)), view(0, ty.clone(), false));
+        for i in 2..=40 {
+            let next = bank.new_high(vid(i));
+            let flags = match i {
+                5 => varnode_flags::mark | varnode_flags::directwrite,
+                10 => varnode_flags::persist,
+                34 => varnode_flags::addrtied,
+                _ => 0,
+            };
+            ctx.views.insert(MapCtx::key(vid(i)), view(flags, ty.clone(), i == 37));
+            bank.merge(next, root, true, &ctx, &mut |_, _, _| {}, Some(&mut cache),
+                &mut |_| {}, &mut |_| {}, &|_| false).unwrap();
+            root = next;
+            let h = bank.get_mut(root).unwrap();
+            let uniform = (32..37).contains(&i);
+            assert_eq!(h.highflags & high_flags::typedirty == 0, uniform);
+            assert_eq!(h.highflags & high_flags::flagsdirty == 0, uniform);
+            assert_eq!(h.is_persist(&ctx), i >= 10);
+            assert_eq!(h.is_addr_tied(&ctx), i >= 34);
+            assert_eq!(h.flags & (varnode_flags::mark | varnode_flags::directwrite), 0);
+            assert!(Rc::ptr_eq(&h.get_type(&ctx, None), &ty));
+            assert_eq!(h.is_type_lock(&ctx, None), i >= 37);
+        }
+        // A different Rc of the same metatype must still go through ranking.
+        let other = dt(4, type_metatype::TYPE_INT);
+        let mut types = AdjacentMembers::default();
+        ctx.views.get_mut(&MapCtx::key(vid(37))).unwrap().type_lock = false;
+        ctx.views.get_mut(&MapCtx::key(vid(1))).unwrap().flags = varnode_flags::coverdirty;
+        assert!(types.uniform_members(root, bank.get(root).unwrap(), &ctx).is_none());
+        ctx.views.get_mut(&MapCtx::key(vid(1))).unwrap().flags = 0;
+        ctx.views.get_mut(&MapCtx::key(vid(1))).unwrap().type_ = other;
+        assert!(types.uniform_members(root, bank.get(root).unwrap(), &ctx).is_none());
     }
 
     #[test]
