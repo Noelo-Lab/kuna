@@ -20,9 +20,9 @@
 //! ([`IntrusiveLinks`]) and managed by a small [`IntrusiveList`] helper that
 //! reproduces `std::list` `insert`/`erase`/`splice` order and the
 //! iterator-stability the cached-iterator code relies on.  `output` becomes
-//! `Option<VarnodeId>`, `inrefs` a `Vec<Option<VarnodeId>>` (slots can be
-//! `null`, exactly as the C++ `inrefs[slot] = (Varnode *)0`), and `opcode` an
-//! `Option<TypeOp>` (the W6 stub, [`crate::context::TypeOp`]).
+//! `Option<VarnodeId>`. The first two nullable inputs live inline and a
+//! vector holds any further slots. The opcode id selects a shared [`TypeOp`]
+//! unless the caller supplied a custom descriptor.
 //!
 //! ## ADR 0002 (ordered containers) realization
 //!
@@ -475,32 +475,33 @@ type OpArena = crate::kuna_checkedarena::Arena<OpId, PcodeOp>;
 // PcodeOp
 // ---------------------------------------------------------------------------
 
-/// \brief Lowest level operation of the \b p-code language
-///
-/// Port of the C++ `class PcodeOp` (`op.hh:63-260`).  See the module docs for
-/// the arena/intrusive-list realization of the pointer/iterator members.
+/// Common names and opcode flags come from the immutable instruction table.
+fn shared_opcode(code: OpCode) -> &'static TypeOp {
+    use std::sync::OnceLock;
+    const COUNT: usize = OpCode::CPUI_MAX as usize + 1;
+    static OPS: [OnceLock<TypeOp>; COUNT] = [const { OnceLock::new() }; COUNT];
+    OPS[code as usize].get_or_init(|| crate::typeop::seam_type_op_for(code))
+}
+
+/// Lowest level operation of the p-code language (`op.hh:63-260`).
+/// Group common rule inputs next to the live-id word following the record.
 #[derive(Debug, Clone)]
+#[repr(C)]
 pub struct PcodeOp {
-    /// Behavioral class of the operation (C++ `TypeOp *opcode`; `None` == null).
-    /// STUB(W6): [`TypeOp`] is the minimal W6 skeleton.
-    opcode: Option<TypeOp>,
-    /// Collection of boolean attributes (C++ `mutable uint4 flags`)
-    flags: uint4,
-    /// Additional boolean attributes (C++ `mutable uint4 addlflags`)
-    addlflags: uint4,
-    /// What instruction address this is attached to (C++ `SeqNum start`)
-    start: SeqNum,
-    /// Basic block in which this op is contained (C++ `BlockBasic *parent`).
-    /// STUB(W3-block): [`crate::context::BlockId`]; `None` == null.
-    parent: Option<crate::context::BlockId>,
-    /// The three intrusive-list memberships (C++ `basiciter`/`insertiter`/
-    /// `codeiter`)
+    /// Basic-block, insertion-order and opcode list memberships.
     links: IntrusiveLinks,
-    /// The one possible output Varnode of this op (C++ `Varnode *output`)
+    extra_inputs: Vec<Option<VarnodeId>>,
+    /// Preserve caller-supplied descriptor flags and display names.
+    custom_opcode: Option<Box<TypeOp>>,
+    start: SeqNum,
+    parent: Option<crate::context::BlockId>,
+    /// Absent slots stay null, including after shrinking or removing an input.
+    first_inputs: [Option<VarnodeId>; 2],
     output: Option<VarnodeId>,
-    /// The ordered list of input Varnodes (C++ `vector<Varnode *> inrefs`).
-    /// A slot can be `None` (the C++ `inrefs[slot] = (Varnode *)0`).
-    inrefs: Vec<Option<VarnodeId>>,
+    input_count: int4,
+    addlflags: uint4,
+    flags: uint4,
+    opcode: Option<OpCode>,
 }
 
 impl PcodeOp {
@@ -517,7 +518,10 @@ impl PcodeOp {
             parent: None,
             links: IntrusiveLinks::default(),
             output: None,
-            inrefs: vec![None; s.max(0) as usize],
+            input_count: s.max(0),
+            first_inputs: [None; 2],
+            extra_inputs: vec![None; (s.max(0) as usize).saturating_sub(2)],
+            custom_opcode: None,
         }
     }
 
@@ -543,7 +547,17 @@ impl PcodeOp {
             | pcodeop_flags::has_callspec
             | pcodeop_flags::return_copy);
         self.flags |= t_op.get_flags();
-        self.opcode = Some(t_op);
+        let code = t_op.get_opcode();
+        let shared = shared_opcode(code);
+        self.opcode = Some(code);
+        self.custom_opcode = if t_op.flags == shared.flags
+            && matches!((&t_op.name, &shared.name),
+                (std::borrow::Cow::Borrowed(a), std::borrow::Cow::Borrowed(b)) if a == b)
+        {
+            None
+        } else {
+            Some(Box::new(t_op))
+        };
     }
 
     /// Set the output Varnode (C++ `setOutput`).
@@ -552,11 +566,17 @@ impl PcodeOp {
     }
     /// Clear a specific input Varnode to \e null (C++ `clearInput`).
     pub fn clear_input(&mut self, slot: int4) {
-        self.inrefs[slot as usize] = None;
+        self.set_input(None, slot);
     }
     /// Set a specific input Varnode (C++ `setInput`).
     pub fn set_input(&mut self, vn: Option<VarnodeId>, slot: int4) {
-        self.inrefs[slot as usize] = vn;
+        let i = slot as usize;
+        if i < 2 {
+            assert!(slot < self.input_count);
+            self.first_inputs[i] = vn;
+        } else {
+            self.extra_inputs[i - 2] = vn;
+        }
     }
     /// Set specific boolean attribute(s) (C++ `setFlag`).
     pub fn set_flag(&mut self, fl: uint4) {
@@ -582,33 +602,51 @@ impl PcodeOp {
     /// Make sure this op has exactly \b num inputs, all set to \e null
     /// (C++ `PcodeOp::setNumInputs`, `op.cc:313`).
     pub fn set_num_inputs(&mut self, num: int4) {
-        self.inrefs.resize(num.max(0) as usize, None);
-        for slot in self.inrefs.iter_mut() {
-            *slot = None;
-        }
+        self.input_count = num.max(0);
+        self.first_inputs = [None; 2];
+        self.extra_inputs.clear();
+        self.extra_inputs.resize((self.input_count as usize).saturating_sub(2), None);
     }
 
-    /// Eliminate the input Varnode in `slot`; all later inputs renumber down
-    /// (C++ `PcodeOp::removeInput`, `op.cc:324`).
+    /// Eliminate an input and close the gap (C++ `removeInput`, `op.cc:324`).
     pub fn remove_input(&mut self, slot: int4) {
-        let slot = slot as usize;
-        for i in (slot + 1)..self.inrefs.len() {
-            self.inrefs[i - 1] = self.inrefs[i];
+        if self.input_count == 0 {
+            return;
         }
-        self.inrefs.pop();
+        // As with the old shift-and-pop loop, a slot past the end pops the last.
+        let i = (slot as usize).min(self.input_count as usize - 1);
+        if i < 2 {
+            if i == 0 {
+                self.first_inputs[0] = self.first_inputs[1];
+            }
+            self.first_inputs[1] = if self.extra_inputs.is_empty() {
+                None
+            } else {
+                self.extra_inputs.remove(0)
+            };
+        } else {
+            self.extra_inputs.remove(i - 2);
+        }
+        self.input_count -= 1;
     }
 
-    /// Insert space for a new \e null input before `slot`
-    /// (C++ `PcodeOp::insertInput`, `op.cc:334`).
+    /// Insert a null slot before `slot` (C++ `insertInput`, `op.cc:334`).
     pub fn insert_input(&mut self, slot: int4) {
-        let slot = slot as usize;
-        self.inrefs.push(None);
-        let mut i = self.inrefs.len() - 1;
-        while i > slot {
-            self.inrefs[i] = self.inrefs[i - 1];
-            i -= 1;
+        let i = slot as usize;
+        if i < 2 {
+            assert!(slot <= self.input_count);
+            if self.input_count >= 2 {
+                self.extra_inputs.insert(0, self.first_inputs[1]);
+            }
+            if i == 0 {
+                self.first_inputs[1] = self.first_inputs[0];
+            }
+            self.first_inputs[i] = None;
+        } else {
+            assert!(self.input_count >= 2);
+            self.extra_inputs.insert(i - 2, None);
         }
-        self.inrefs[slot] = None;
+        self.input_count += 1;
     }
 
     /// Order this op within the ops for a single instruction (C++ `setOrder`).
@@ -624,7 +662,7 @@ impl PcodeOp {
 
     /// Get the number of inputs to this op (C++ `numInput`).
     pub fn num_input(&self) -> int4 {
-        self.inrefs.len() as int4
+        self.input_count
     }
     /// Get the output Varnode of this op or `None` (C++ `getOut`).
     pub fn get_out(&self) -> Option<VarnodeId> {
@@ -635,7 +673,12 @@ impl PcodeOp {
     /// `Option` contract — callers that peek `getIn(1)` on an op before confirming
     /// it has two inputs, e.g. `RuleExpandLoad`, must not panic).
     pub fn get_in(&self, slot: int4) -> Option<VarnodeId> {
-        self.inrefs.get(slot as usize).copied().flatten()
+        let i = slot as usize;
+        if i < 2 {
+            self.first_inputs[i]
+        } else {
+            self.extra_inputs.get(i - 2).copied().flatten()
+        }
     }
     /// Get the parent basic block (C++ `getParent`).  STUB(W3-block).
     pub fn get_parent(&self) -> Option<crate::context::BlockId> {
@@ -667,15 +710,7 @@ impl PcodeOp {
     /// Returns the first slot equal to `vn`, or `numInput()` if absent (the C++
     /// returns the loop index `i==n` on no-match — note: *not* -1).
     pub fn get_slot(&self, vn: VarnodeId) -> int4 {
-        let n = self.inrefs.len();
-        let mut i = 0;
-        while i < n {
-            if self.inrefs[i] == Some(vn) {
-                break;
-            }
-            i += 1;
-        }
-        i as int4
+        (0..self.input_count).find(|&i| self.get_in(i) == Some(vn)).unwrap_or(self.input_count)
     }
 
     /// Get the evaluation type of this op (C++ `getEvalType`).
@@ -904,9 +939,9 @@ impl PcodeOp {
     }
 
     /// Get the behavioral class for this op, or `None` (C++ `getOpcode`).
-    /// STUB(W6): [`TypeOp`].
     pub fn get_opcode(&self) -> Option<&TypeOp> {
-        self.opcode.as_ref()
+        let code = self.opcode?;
+        Some(self.custom_opcode.as_deref().unwrap_or_else(|| shared_opcode(code)))
     }
 
     /// Get the op-code id (enum) for this op (C++ `code` = `opcode->getOpcode()`).
@@ -916,17 +951,13 @@ impl PcodeOp {
     /// called on ops that have been through `PcodeOpBank::change_opcode`.
     #[inline]
     pub fn code(&self) -> OpCode {
-        self.opcode
-            .as_ref()
-            .expect("PcodeOp::code() on op with no opcode set (C++ UB)")
-            .get_opcode()
+        self.opcode.expect("PcodeOp::code() on op with no opcode set (C++ UB)")
     }
 
     /// Return the display name of this op's op-code (C++ `getOpName` =
     /// `opcode->getName()`).  Panics if the opcode is unset (C++ UB).
     pub fn get_op_name(&self) -> &str {
-        self.opcode
-            .as_ref()
+        self.get_opcode()
             .expect("PcodeOp::getOpName() on op with no opcode set (C++ UB)")
             .get_name()
     }
@@ -990,8 +1021,8 @@ impl PcodeOp {
         }
         let mut recount = 1;
         let mut i = first_slot + 1;
-        while (i as usize) < self.inrefs.len() {
-            if self.inrefs[i as usize] == Some(vn) {
+        while (i as usize) < self.input_count as usize {
+            if self.get_in(i) == Some(vn) {
                 recount += 1;
                 if recount == count {
                     return i;
@@ -1034,10 +1065,10 @@ pub fn is_collapsible(op: &PcodeOp, vbank: &VarnodeBank) -> bool {
     if !op.is_assignment() {
         return false;
     }
-    if op.inrefs.is_empty() {
+    if op.num_input() == 0 {
         return false;
     }
-    for i in 0..op.inrefs.len() {
+    for i in 0..op.num_input() as usize {
         let vn = vbank
             .get(op.get_in(i as int4).expect("isCollapsible: null input (C++ UB)"))
             .expect("isCollapsible: stale input id");
@@ -1068,7 +1099,7 @@ pub fn get_cse_hash(op: &PcodeOp, vbank: &VarnodeBank) -> uintm {
         .get(op.output.expect("getCseHash: null output (C++ UB)"))
         .expect("getCseHash: stale output id");
     let mut hash: uintm = ((out.get_size() as uintm) << 8) | (op.code() as i32 as uintm);
-    for i in 0..op.inrefs.len() {
+    for i in 0..op.num_input() as usize {
         let vn = vbank
             .get(op.get_in(i as int4).expect("getCseHash: null input (C++ UB)"))
             .expect("getCseHash: stale input id");
@@ -1107,10 +1138,10 @@ pub fn is_cse_match(op: &PcodeOp, other: &PcodeOp, vbank: &VarnodeBank) -> bool 
     if op.code() == OpCode::CPUI_COPY {
         return false;
     }
-    if op.inrefs.len() != other.inrefs.len() {
+    if op.num_input() != other.num_input() {
         return false;
     }
-    for i in 0..op.inrefs.len() {
+    for i in 0..op.num_input() as usize {
         let id1 = op.get_in(i as int4);
         let id2 = other.get_in(i as int4);
         if id1 == id2 {
@@ -1353,19 +1384,19 @@ pub fn get_nz_mask_local(
             resmask
         }
         OpCode::CPUI_MULTIEQUAL => {
-            if op.inrefs.is_empty() {
+            if op.num_input() == 0 {
                 fullmask
             } else {
                 let mut resmask: uintb = 0;
                 if cliploop {
-                    for i in 0..op.inrefs.len() {
+                    for i in 0..op.num_input() as usize {
                         if is_loop_in(i as int4) {
                             continue;
                         }
                         resmask |= in_nz(i as int4);
                     }
                 } else {
-                    for i in 0..op.inrefs.len() {
+                    for i in 0..op.num_input() as usize {
                         resmask |= in_nz(i as int4);
                     }
                 }
@@ -2544,6 +2575,75 @@ mod tests {
     }
 
     // --- PcodeOp slot / input mutation -------------------------------------
+
+    #[test]
+    fn inputs_match_a_nullable_vector_across_inline_boundary() {
+        let m = build_manager();
+        let mut bank = VarnodeBank::new(&m, 0).unwrap();
+        let values = [0, 4, 8, 12].map(|i| bank.create(4, ram(&m, 0x40 + i), dt(4)));
+        let mut op = PcodeOp::new(0, SeqNum::new(ram(&m, 0x100), 0));
+        let mut expected = Vec::new();
+        let mut state = 17_u32;
+        for _ in 0..4096 {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            let n = expected.len();
+            let i = (state >> 8) as usize % n.max(1);
+            match state % 10 {
+                0 => {
+                    let count = (state >> 16) as usize % 12;
+                    expected = vec![None; count];
+                    op.set_num_inputs(count as int4);
+                }
+                1..=3 if n != 0 => {
+                    expected.remove(i);
+                    op.remove_input(i as int4);
+                }
+                4 if n != 0 => {
+                    expected[i] = None;
+                    op.clear_input(i as int4);
+                }
+                5..=7 if n != 0 => {
+                    let v = values[(state >> 24) as usize % values.len()];
+                    expected[i] = Some(v);
+                    op.set_input(Some(v), i as int4);
+                }
+                _ => {
+                    let at = (state >> 12) as usize % (n + 1);
+                    expected.insert(at, None);
+                    op.insert_input(at as int4);
+                }
+            }
+            assert_eq!(op.num_input() as usize, expected.len());
+            assert_eq!(op.get_in(-1), None);
+            for i in 0..expected.len() + 2 {
+                assert_eq!(op.get_in(i as int4), expected.get(i).copied().flatten());
+            }
+            for id in values {
+                let slot = expected.iter().position(|&v| v == Some(id)).unwrap_or(expected.len());
+                assert_eq!(op.get_slot(id), slot as int4);
+            }
+        }
+    }
+
+    #[test]
+    fn canonical_and_custom_descriptors_survive_opcode_changes() {
+        let mut op = PcodeOp::new(2, SeqNum::default());
+        assert!(op.get_opcode().is_none());
+        for &code in crate::typeop::REGISTERED_OPCODES {
+            let canonical = crate::typeop::type_op_for(code);
+            op.set_opcode(canonical.clone());
+            assert_eq!(op.code(), code);
+            assert_eq!(op.get_op_name(), canonical.get_name());
+            assert_eq!(op.get_opcode().unwrap().get_flags(), canonical.get_flags());
+            assert!(op.custom_opcode.is_none());
+            op.set_opcode(TypeOp::new(code, 0, format!("local {code:?}")));
+            let copy = op.clone();
+            assert_eq!(copy.get_op_name(), format!("local {code:?}"));
+            assert_eq!(copy.get_opcode().unwrap().get_flags(), 0);
+        }
+        op.set_opcode(TypeOp::new(OpCode::CPUI_MAX, 0, "sentinel"));
+        assert_eq!(op.get_op_name(), "sentinel");
+    }
 
     #[test]
     fn get_slot_and_input_mutation() {

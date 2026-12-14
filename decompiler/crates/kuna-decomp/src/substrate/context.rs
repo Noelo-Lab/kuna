@@ -47,8 +47,8 @@ pub struct TypeOp {
     /// Cached pcode-op properties for this op-code (C++ `TypeOp::opflags`,
     /// the `PcodeOp::*` flag bits `setOpcode` ORs in).
     pub flags: uint4,
-    /// Symbol denoting this operation (C++ `TypeOp::name`).  Every op holds its
-    /// own TypeOp, so the architecture's static names are borrowed, not copied.
+    /// Symbol denoting this operation (C++ `TypeOp::name`). Standard
+    /// descriptors borrow static names. Custom descriptors can own theirs.
     pub name: std::borrow::Cow<'static, str>,
 }
 
