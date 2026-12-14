@@ -1,0 +1,69 @@
+<decompilertest>
+<!-- P8 structuring, option volatileshape (default on). Thumb-2 (Cortex-M) code in
+     the layout gcc -O2 gives these functions; the device registers at 0x40013c00
+     and 0x40023c00 are declared volatile:
+
+       int flash_program(unsigned *addr, unsigned data)
+       { int status = flash_wait();
+         if (status == 9) { FCR &= ~0x300; FCR |= 0x200; *addr = data; status = flash_wait(); FCR &= ~1; }
+         return status; }
+       void exti_enable(int io, int enable)
+       { unsigned line = line_of(io); if (!line) return; if (enable) IMR |= line; else IMR &= ~line; }
+
+     Heritage turns every access of a volatile register into a read_volatile /
+     write_volatile CALLOTHER.  With volatileshape on the shaping passes read
+     them as the loads and stores they are: flash_program keeps its one merged
+     return (an arm that writes a register keeps the merge, as a written global
+     does), and exti_enable keeps its guard clause (the register writes are
+     assignments to the tail-form model).  Off, the writes count as calls with
+     no result: flash_program gets an early return and exti_enable is wrapped.
+     Every write still prints, once and in binary order, under both values.
+
+     The bytes are the first 0x70 bytes of .text of
+     decompiler/crates/kuna-analysis/tests/fixtures/volatileshape.s (clang
+     -target thumbv7m-none-eabi); flash_wait and line_of read RAM.
+-->
+<binaryimage arch="ARM:LE:32:Cortex">
+<bytechunk space="ram" offset="0x8000100" readonly="true">70b505460c4600f029f8092800d070bd084e336923f440733361336943f4007333612c6000f01af8336923f001033361ede70000003c024010b50c4600f012f820b1054b1a6814b11043186010bd22ea0000186010bd0000003c01404ff0005000687047014951f82000704704000020</bytechunk>
+<symbol space="ram" offset="0x8000100" name="flash_program"/>
+<symbol space="ram" offset="0x8000138" name="exti_enable"/>
+<symbol space="ram" offset="0x800015c" name="flash_wait"/>
+<symbol space="ram" offset="0x8000164" name="line_of"/>
+</binaryimage>
+<script>
+<com>set context TMode 1 [ram,0x8000100] [ram,0x8000170]</com>
+<com>option readonly on</com>
+<com>volatile [ram,0x40000000,536870912]</com>
+<com>parse line extern int flash_wait(void);</com>
+<com>parse line extern int flash_program(unsigned int *addr, unsigned int data);</com>
+<com>parse line extern void exti_enable(int io, int enable);</com>
+<com>parse line extern unsigned int line_of(int io);</com>
+<com>lo fu flash_program</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu exti_enable</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option volatileshape off</com>
+<com>lo fu flash_program</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu exti_enable</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="VOLATILESHAPE #1: by default an arm that writes a device register keeps flash_program's one merged return" min="1" max="1">^  if \(v1 == 9\) \{$</stringmatch>
+<stringmatch name="VOLATILESHAPE #2: off, the register writes count as calls and flash_program returns early" min="1" max="1">^  if \(v1 != 9\)
+    return v1;$</stringmatch>
+<stringmatch name="VOLATILESHAPE #3: by default exti_enable keeps its guard clause" min="1" max="1">^  if \(!v2\)
+    return;$</stringmatch>
+<stringmatch name="VOLATILESHAPE #4: off, the tail-form model wraps exti_enable's register writes" min="1" max="1">^  if \(v2\) \{$</stringmatch>
+<stringmatch name="VOLATILESHAPE #5: the first register write prints once per pass" min="2" max="2">^ +dat_40023c10 = dat_40023c10 &amp; 0xfffffcff;$</stringmatch>
+<stringmatch name="VOLATILESHAPE #6: the second register write prints once per pass, after the first" min="2" max="2">dat_40023c10 = dat_40023c10 &amp; 0xfffffcff;$
+^ +dat_40023c10 = dat_40023c10 \| 0x200;$
+^ +\*addr = data;$</stringmatch>
+<stringmatch name="VOLATILESHAPE #7: the write after the second wait prints once per pass" min="2" max="2">= flash_wait\(\);
+^ +dat_40023c10 = dat_40023c10 &amp; 0xfffffffe;$</stringmatch>
+<stringmatch name="VOLATILESHAPE #8: both exti_enable writes print in both passes" min="4" max="4">^ +dat_40013c00 = (v2 \| v1|v1 &amp; ~v2);$</stringmatch>
+</decompilertest>

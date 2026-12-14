@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_275() {
-    assert_eq!(kuna_num_settables(), 275);
-    assert_eq!(SETTABLE_TABLE.len(), 275);
+fn settable_count_is_276() {
+    assert_eq!(kuna_num_settables(), 276);
+    assert_eq!(SETTABLE_TABLE.len(), 276);
 }
 
 #[test]
-fn tier_counts_are_54_core_154_transform_67_analysis() {
+fn tier_counts_are_54_core_155_transform_67_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_54_core_154_transform_67_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (54, 154, 67));
+    assert_eq!((core, transform, analysis), (54, 155, 67));
 }
 
 #[test]
@@ -966,7 +966,8 @@ fn option_values_live_value_present_for_78() {
     // +1 for `stdiomacro` (live_field = stdio_macro).
     // +1 for `testjoin` (live_field = test_join).
     // +1 for `headsink` (live_field = head_sink).
-    assert_eq!(with_live, 103);
+    // +1 for `volatileshape` (live_field = volatile_shape).
+    assert_eq!(with_live, 104);
 }
 
 #[test]
@@ -1245,7 +1246,8 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `exitjoin`; its P8 row sits after `rettriangle`.
     // +1 for `errtail`; its P8 row sits after `guardfold`.
     // +1 for `headsink`; its P8 row sits after `testsink`.
-    assert_eq!(json.matches("},\n").count(), 274);
+    // +1 for `volatileshape`; its P8 row sits after `testsink`.
+    assert_eq!(json.matches("},\n").count(), 275);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }
