@@ -51,7 +51,10 @@
 //!   is crossed like one entered once when every one of them sits in a single
 //!   straight run that nothing else enters and that writes nothing the slice
 //!   still wants ([`one_run`]): MSVC's `if (a && b && c) { ...; continue; }`
-//!   above a switch sends each failed test to the dispatch. Every path into the
+//!   above a switch sends each failed test to the dispatch. The run may end in
+//!   a table jump with the head among its cases: a switch whose `default` body
+//!   is also the target of the table's unused values, entered by the range
+//!   check's `ja` and by the jump right below it. Every path into the
 //!   head then passes the run's first branch with the same values. The straight
 //!   code past the last decoded branch, which the walk may decode only later,
 //!   must not reach the head once it changes them.
@@ -149,8 +152,9 @@ const MAX_RUN_INSNS: usize = 32;
 /// run: from `first` to `last`, every instruction decoded and falling into the
 /// next, none but `first` entered by a branch, none after `first` writing a
 /// register in `need` (or calling where the calling convention does not
-/// preserve one), and `count` of them branching to `head`. Every path into
-/// `head` then leaves the run's first branch with what `need` holds there.
+/// preserve one), and `count` of them branching to `head`, the last perhaps
+/// through a table one of whose cases is `head`. Every path into `head` then
+/// leaves the run's first branch with what `need` holds there.
 /// The straight code the last branch falls into, which the breadth-first walk
 /// may not have decoded yet, must not branch or fall into `head` once it is
 /// entered or changes a register in `need`.
@@ -211,7 +215,9 @@ pub(super) fn one_run(
         if cur != first && changes(cur, ops) {
             return None;
         }
-        found += u32::from(to_head(ops));
+        // A table jump names no target; it can only be `last`, which the walk
+        // filed as entering `head` from the table it read.
+        found += u32::from(to_head(ops) || (cur == last && ops.iter().any(|op| op.opcode == OpCode::CPUI_BRANCHIND)));
         if cur == last {
             let kept = !falls_through(ops) || tail_keeps(cur.wrapping_add(u64::from(len)));
             return (found == count && kept).then_some(first);

@@ -72,6 +72,7 @@ use kuna_num::opcodes::OpCode;
 use crate::action::{Action, ActionBase, ActionContext, ActionGroupList, ApplyResult};
 use crate::block::{block_flags, BlockType};
 use crate::funcdata::Funcdata;
+use crate::p8_structure::kuna_volatileshape as vs;
 use crate::options::on_or_off;
 use crate::context::BlockId;
 
@@ -247,7 +248,9 @@ fn cross_jump_tail_chain(data: &Funcdata, bb0: BlockId) -> Option<(Vec<BlockId>,
                 continue;
             }
             total_ops += 1;
-            match opref.code() {
+            // (kuna `volatileshape`) a volatile access duplicates like the global
+            // read or assignment it prints as: no store, no call.
+            match if vs::is_access(data, opref) { OpCode::CPUI_COPY } else { opref.code() } {
                 // STORE is never duplicated (a duplicated write is unsafe).
                 OpCode::CPUI_STORE => return None,
                 // angr permits up to max_call_dup calls in the duplicated tail.

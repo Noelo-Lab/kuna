@@ -161,6 +161,25 @@ fn code_addr(sleigh: &Sleigh, off: u64) -> Address {
 }
 
 #[test]
+fn masks_are_instruction_local_across_nested_decodes_and_errors() {
+    let sleigh = build_x86_64(&[
+        0x48, 0x01, 0xfe,              // add rsi, rdi
+        0x48, 0x06,                    // invalid in 64-bit mode
+        0x05, 0x78, 0x56, 0x34, 0x12, // add eax, 0x12345678
+    ]);
+    let mask = |off| sleigh.instruction_mask(&code_addr(&sleigh, VMA + off));
+    for _ in 0..2 {
+        let rex = mask(0).unwrap();
+        assert_eq!(rex.fixed_mask.len(), 3);
+        assert_eq!(rex.fixed_mask[1], 0xff);
+        assert!(mask(3).is_err());
+        let add = mask(5).unwrap();
+        assert_eq!(add.fixed_mask, [0xff, 0, 0, 0, 0]);
+        assert!(add.operands.iter().any(|op| op.value_mask == [0, 0xff, 0xff, 0xff, 0xff]));
+    }
+}
+
+#[test]
 fn add_imm32_masks_operand_pins_opcode() {
     // add eax, 0x12345678 == 05 78 56 34 12
     let code = [0x05, 0x78, 0x56, 0x34, 0x12];

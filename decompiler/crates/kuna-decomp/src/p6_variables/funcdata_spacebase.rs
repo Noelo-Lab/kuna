@@ -937,17 +937,7 @@ impl Funcdata {
             None => return,
         };
         let types = types_rc.as_ref();
-        let vlist: Vec<VarnodeId> = self
-            .vbank()
-            .iter_loc()
-            .filter(|vn| {
-                self.vbank()
-                    .get(*vn)
-                    .and_then(|v| v.get_addr().get_space().map(|s| s.get_index()))
-                    == Some(space.get_index())
-            })
-            .collect();
-        for vn in vlist {
+        for vn in self.vbank().iter_loc_space(space) {
             let v = match self.vbank().get(vn) {
                 Some(v) => v,
                 None => continue,
@@ -1108,7 +1098,7 @@ impl Funcdata {
             .collect()
     }
 
-    /// (kuna `libctypes`) Every frame Varnode in `vlist` as a node: its offset,
+    /// (kuna `libctypes`) Every live frame Varnode as a node: its offset,
     /// size and how its value came to be (`kuna_libcslot::Def`), with node
     /// numbers for the frame Varnodes it came from; and the function's own
     /// reads of them, by the reading op. A marker, and a piece or truncation
@@ -1118,16 +1108,18 @@ impl Funcdata {
     fn libc_flow(
         &self,
         space: &Rc<kuna_base::space::AddrSpace>,
-        vlist: &[VarnodeId],
+        preds: &[Vec<u32>],
     ) -> (Vec<LibcNode>, Vec<(u32, (u32, u32))>, Vec<(u32, u32, u32)>) {
         use super::kuna_libcslot::Def;
-        let preds = self.libc_block_preds();
-        let back = super::kuna_libcslot::back_edges(&preds);
+        let back = super::kuna_libcslot::back_edges(preds);
         // (join, value, the join's block, whether it comes in over a back
         // edge) for each input.
         let mut edges: Vec<(u32, u32, u32, bool)> = Vec::new();
-        let live: Vec<VarnodeId> =
-            vlist.iter().copied().filter(|&vn| self.vbank().get(vn).is_some_and(|v| !v.is_free())).collect();
+        let live: Vec<VarnodeId> = self
+            .vbank()
+            .iter_loc_space(space)
+            .filter(|&vn| self.vbank().get(vn).is_some_and(|v| !v.is_free()))
+            .collect();
         let index: crate::kuna_fasthash::FxHashMap<VarnodeId, u32> =
             live.iter().enumerate().map(|(i, &vn)| (vn, i as u32)).collect();
         let node = |v: Option<VarnodeId>| v.and_then(|v| index.get(&v).copied());
@@ -1519,16 +1511,9 @@ impl Funcdata {
             state.add_range_pub(offset, ct, 0, crate::varmap::RangeType::Open, min_items);
         }
         if state.libc_records.is_some() && state.libc_wants_flow() {
-            state.set_libc_pred(self.libc_block_preds());
-            let vlist: Vec<VarnodeId> = self
-                .vbank()
-                .iter_loc()
-                .filter(|vn| {
-                    self.vbank().get(*vn).and_then(|v| v.get_addr().get_space().map(|s| s.get_index()))
-                        == Some(space.get_index())
-                })
-                .collect();
-            let (nodes, reads, carried) = self.libc_flow(space, &vlist);
+            let preds = self.libc_block_preds();
+            let (nodes, reads, carried) = self.libc_flow(space, &preds);
+            state.set_libc_pred(preds);
             state.set_libc_flow(nodes, reads, carried);
         }
         // The LoadGuard/StoreGuard hint loops (C++ varmap.cc:1241-1248): each
@@ -1536,14 +1521,12 @@ impl Funcdata {
         // A guard only carries a bound once the ValueSet refinement has run
         // (`addGuard` bails on `step == 0`).
         let follow = extent >= super::kuna_arrayextent::LEVEL_ON;
-        let load_guards: Vec<crate::heritage::LoadGuard> = self.get_load_guards().to_vec();
-        for guard in &load_guards {
+        for guard in self.get_load_guards() {
             if let Some(base) = self.add_guard(state, guard, OpCode::CPUI_LOAD) {
                 unbounded.extend(follow.then_some(base));
             }
         }
-        let store_guards: Vec<crate::heritage::LoadGuard> = self.get_store_guards().to_vec();
-        for guard in &store_guards {
+        for guard in self.get_store_guards() {
             if let Some(base) = self.add_guard(state, guard, OpCode::CPUI_STORE) {
                 unbounded.extend(follow.then_some(base));
             }
@@ -1648,16 +1631,7 @@ impl Funcdata {
 
         // Iterate the location set restricted to the stack space, grouped by
         // (size, addr) — each group is one syncVarnodesWithSymbol run.
-        let all: Vec<VarnodeId> = self
-            .vbank()
-            .iter_loc()
-            .filter(|vn| {
-                self.vbank()
-                    .get(*vn)
-                    .and_then(|v| v.get_addr().get_space().map(|s| s.get_index()))
-                    == Some(space.get_index())
-            })
-            .collect();
+        let all: Vec<_> = self.vbank().iter_loc_space(&space).collect();
 
         // Group consecutive (size, offset) exemplars.  beginLoc/endLoc in C++
         // walks one (size,addr) block per outer step; here we resolve the symbol
@@ -1673,8 +1647,8 @@ impl Funcdata {
                 }
             };
 
-            // Collect this (size, addr) group.
-            let mut group: Vec<VarnodeId> = Vec::new();
+            let start = i;
+            i += 1;
             while i < all.len() {
                 let vn = all[i];
                 let same = match self.vbank().get(vn) {
@@ -1687,7 +1661,6 @@ impl Funcdata {
                 if !same {
                     break;
                 }
-                group.push(vn);
                 i += 1;
             }
 
@@ -1757,7 +1730,7 @@ impl Funcdata {
             if crate::kuna_body::holds_escape(self, &ex_addr, ex_size) {
                 fl &= !varnode_flags::nolocalalias;
             }
-            if self.sync_varnodes_with_symbol(&group, fl, ct.as_ref(), entry_is_join_piece) {
+            if self.sync_varnodes_with_symbol(&all[start..i], fl, ct.as_ref(), entry_is_join_piece) {
                 update_occurred = true;
             }
         }

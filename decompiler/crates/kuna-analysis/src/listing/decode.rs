@@ -20,17 +20,29 @@ use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
 use kuna_sleigh::translate::{AssemblyEmit, PcodeEmit, Translate};
 
+use super::classify::{Classified, FlowCapture};
 use super::model::{Mnemonic, RawOp};
 
-/// A capturing [`PcodeEmit`] that records the emitted ops (opcode + first input)
-/// for one instruction. Only `in0` is kept — enough for the classifier and a
-/// future `skipNOPS` consumer (design §2.1).
+trait CaptureOps: Default {
+    fn push_op(&mut self, opcode: OpCode, input: Option<&VarnodeData>);
+}
+
+impl CaptureOps for Vec<RawOp> {
+    fn push_op(&mut self, opcode: OpCode, input: Option<&VarnodeData>) {
+        self.push(RawOp { opcode, in0: input.cloned() });
+    }
+}
+
+impl CaptureOps for FlowCapture {
+    fn push_op(&mut self, opcode: OpCode, input: Option<&VarnodeData>) {
+        self.record(opcode, input);
+    }
+}
+
+/// Public decodes collect raw ops. Listing walks record flow as ops arrive.
 #[derive(Default)]
-struct OpCapture {
-    ops: Vec<RawOp>,
-    /// Address-like constants written by a STORE's value input. On x86 this is
-    /// the p-code provenance of `PUSH imm`; a LOAD's space/address inputs and a
-    /// STORE's space/address inputs are deliberately not eligible.
+struct OpCapture<T> {
+    ops: T,
     stored_scalar_values: Vec<u64>,
     /// Within-instruction COPY/extension provenance. SLEIGH lowers x86
     /// `PUSH imm` through a unique temporary before STORE slot 2.
@@ -38,7 +50,7 @@ struct OpCapture {
     want_stored_scalars: bool,
 }
 
-impl OpCapture {
+impl<T> OpCapture<T> {
     fn scalar_origin(&self, vn: &VarnodeData) -> Option<u64> {
         let space = vn.space.as_ref()?;
         if space.get_type() == kuna_base::space::spacetype::IPTR_CONSTANT {
@@ -73,7 +85,7 @@ impl OpCapture {
     }
 }
 
-impl PcodeEmit for OpCapture {
+impl<T: CaptureOps> PcodeEmit for OpCapture<T> {
     fn dump(
         &mut self,
         _addr: &Address,
@@ -81,7 +93,7 @@ impl PcodeEmit for OpCapture {
         outvar: Option<&VarnodeData>,
         vars: &[VarnodeData],
     ) {
-        self.ops.push(RawOp { opcode: opc, in0: vars.first().cloned() });
+        self.ops.push_op(opc, vars.first());
         if !self.want_stored_scalars {
             return;
         }
@@ -140,15 +152,14 @@ pub struct Decoded {
 /// the assembly callback while retaining the operand body as owned text.
 pub(super) struct DecodedListing {
     pub(super) len: u32,
-    pub(super) ops: Vec<RawOp>,
     pub(super) mnemonic: Mnemonic,
     pub(super) operands: String,
     pub(super) stored_scalar_values: Vec<u64>,
 }
 
-struct CapturedInstruction {
+struct CapturedInstruction<T> {
     len: u32,
-    ops: Vec<RawOp>,
+    ops: T,
     stored_scalar_values: Vec<u64>,
 }
 
@@ -181,7 +192,7 @@ pub fn decode_one(
     want_stored_scalars: bool,
 ) -> KunaResult<Decoded> {
     let mut asm = AsmCapture::default();
-    let captured = capture_instruction(
+    let captured = capture_instruction::<Vec<RawOp>>(
         translate,
         vma,
         code_space,
@@ -212,9 +223,9 @@ pub(super) fn decode_one_listing(
     want_stored_scalars: bool,
     intern: &mut impl FnMut(&str) -> Mnemonic,
     key: Option<&mut Option<Vec<u32>>>,
-) -> KunaResult<DecodedListing> {
+) -> KunaResult<(DecodedListing, Classified)> {
     let mut asm = InterningAsmCapture::new(intern);
-    let captured = capture_instruction(
+    let captured = capture_instruction::<FlowCapture>(
         translate,
         vma,
         code_space,
@@ -223,16 +234,17 @@ pub(super) fn decode_one_listing(
         &mut asm,
         key,
     )?;
-    Ok(DecodedListing {
+    let flow = captured.ops.finish(vma, captured.len);
+    let decoded = DecodedListing {
         len: captured.len,
-        ops: captured.ops,
         mnemonic: asm.mnemonic,
         operands: asm.operands,
         stored_scalar_values: captured.stored_scalar_values,
-    })
+    };
+    Ok((decoded, flow))
 }
 
-fn capture_instruction(
+fn capture_instruction<T: CaptureOps>(
     translate: &dyn Translate,
     vma: u64,
     code_space: &Rc<AddrSpace>,
@@ -240,7 +252,7 @@ fn capture_instruction(
     want_stored_scalars: bool,
     asm: &mut dyn AssemblyEmit,
     key: Option<&mut Option<Vec<u32>>>,
-) -> KunaResult<CapturedInstruction> {
+) -> KunaResult<CapturedInstruction<T>> {
     let addr = Address::new(Rc::clone(code_space), vma);
 
     let mut cap = OpCapture { want_stored_scalars, ..OpCapture::default() };
@@ -497,14 +509,17 @@ mod tests {
         assert_eq!(decoded.stored_scalar_values, vec![0x2000]);
 
         let mut pool = super::super::model::MnemonicPool::default();
-        let listed = decode_one_listing(&sleigh, 0x1000, &ram, true, true, &mut |text| {
+        let (listed, flow) = decode_one_listing(&sleigh, 0x1000, &ram, true, true, &mut |text| {
             pool.intern(text)
         }, None)
         .unwrap();
         assert_eq!(listed.len, decoded.len);
         assert_eq!(listed.mnemonic.as_str(), decoded.mnemonic.as_str());
         assert_eq!(listed.operands, decoded.operands);
-        assert_eq!(listed.ops.len(), decoded.ops.len());
+        let expected = super::super::classify::classify(&decoded.ops, 0x1000, decoded.len);
+        assert_eq!(flow.flow, expected.flow);
+        assert_eq!(flow.flows, expected.flows);
+        assert_eq!(flow.fall_through, expected.fall_through);
         assert_eq!(listed.stored_scalar_values, decoded.stored_scalar_values);
     }
 

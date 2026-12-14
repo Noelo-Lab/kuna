@@ -23,8 +23,10 @@
 //!    (`assign_parameter_storage`), so the register is derived from the cspec
 //!    rather than hard-coded per architecture;
 //! 4. a bounded backward window of the call site's own basic block is re-lifted
-//!    to p-code and constant-folded forward (`fold`); a format argument that is
-//!    not a constant in that window is simply not resolved.
+//!    to p-code and constant-folded forward (`fold`); when the window copies the
+//!    format from another register, that register's value comes from the writes
+//!    of it that reach the call over the caller's instructions ([`via_register`]).
+//!    A format argument that is not a constant either way is not resolved.
 //!
 //! The resolved VMA is read as a NUL-terminated string, parsed by the shared
 //! [`super`] parser, and turned into the same [`PrototypePieces`] override the
@@ -35,8 +37,9 @@
 //! # What it declines
 //!
 //! Anything it cannot prove: no Listing, no edge into the callee, a format
-//! argument written outside the call's own block, a value that is not constant
-//! there, a call between the write and the use (which clobbers the register), an
+//! argument written outside the call's own block other than through a register
+//! copy, a register two reaching writes set differently or the caller's entry
+//! reaches, a value that is not constant there, a call between the write and the use (which clobbers the register), an
 //! address with no readable NUL-terminated string behind it, a string in a
 //! writable section (the program can rewrite it before the call), a format with
 //! no conversions, a format carrying `%Lf` outside x86-64 System V or on
@@ -141,6 +144,8 @@ impl AnalysisPass for FormatStringStaticPass {
         // One lift per instruction address, shared by every call site whose
         // window covers it.
         let mut lifts: LiftCache = HashMap::new();
+        // One instruction graph per caller, shared by its format call sites.
+        let mut bodies: BodyCache = HashMap::new();
 
         // The `gettext` hop table: callee VMA -> (msgid parameter storage,
         // return storage).
@@ -201,7 +206,7 @@ impl AnalysisPass for FormatStringStaticPass {
                 let Some(func) = listing.function_containing(edge.from) else { continue };
                 let entry = func.entry;
                 let Some(vma) =
-                    resolve_at(ctx, listing, edge.from, &store, &gettext, &mut lifts, dbg)
+                    resolve_at(ctx, listing, &model, edge.from, &store, &gettext, &mut lifts, &mut bodies, dbg)
                 else {
                     if dbg {
                         eprintln!("fmtstatic:   unresolved");
@@ -300,15 +305,19 @@ fn read_cstring(arch: &Architecture, vma: uintb) -> Option<String> {
     None
 }
 
-/// The constant in `store` at `call_site`, or `None` if it is not constant in
-/// the call's own basic block.
+/// The constant in `store` at `call_site`: folded in the call's own basic
+/// block, or copied there from a register every write reaching it sets to the
+/// same constant ([`via_register`]).
+#[allow(clippy::too_many_arguments)]
 fn resolve_at(
     ctx: &AnalysisCtx,
     listing: &Listing,
+    model: &ProtoModel,
     call_site: u64,
     store: &Key,
     gettext: &HashMap<u64, (Key, Key)>,
     lifts: &mut LiftCache,
+    bodies: &mut BodyCache,
     dbg: bool,
 ) -> Option<u64> {
     let chain = backward_block(listing, call_site);
@@ -318,7 +327,16 @@ fn resolve_at(
     if chain.is_empty() {
         return None;
     }
-    let value = fold(ctx, listing, &chain, store, gettext, lifts)?;
+    let value = match fold(ctx, listing, &chain, store, gettext, lifts, HashMap::new()) {
+        Some(v) => v,
+        None => {
+            let v = via_register(ctx, listing, model, call_site, &chain, store, gettext, lifts, bodies)?;
+            if dbg {
+                eprintln!("fmtstatic:   through a register set outside the block");
+            }
+            v
+        }
+    };
     if lift(ctx, call_site, lifts).is_none_or(|l| !l.ok || writes_before_transfer(&l.ops, store)) {
         return None;
     }
@@ -419,8 +437,8 @@ fn fold(
     store: &Key,
     gettext: &HashMap<u64, (Key, Key)>,
     lifts: &mut LiftCache,
+    mut known: HashMap<Key, u64>,
 ) -> Option<u64> {
-    let mut known: HashMap<Key, u64> = HashMap::new();
     for &vma in chain {
         let lifted = lift(ctx, vma, lifts)?;
         if !lifted.ok {
@@ -443,6 +461,188 @@ fn fold(
         apply_ops(&lifted.ops, &mut known, &|at, size| read_const(ctx, at, size));
     }
     known.get(store).copied()
+}
+
+/// How many instructions of one caller the reaching-write walk builds its graph
+/// over, and how many it may visit going back from one call site.
+const BODY_INSNS: usize = 1 << 15;
+const REACH_INSNS: usize = 4096;
+
+/// A caller's instructions reachable from its entry, by predecessor.
+struct Body {
+    entry: u64,
+    preds: HashMap<u64, Vec<u64>>,
+}
+
+/// One body per caller entry; `None` when it could not be built whole.
+type BodyCache = HashMap<u64, Option<Rc<Body>>>;
+
+/// The instruction graph of the function entered at `entry`: fall-throughs and
+/// branches, a computed jump through the targets the Listing found for it. A
+/// computed jump with none, an undecoded instruction or a graph past
+/// [`BODY_INSNS`] gives `None`: a write in a block the graph misses could reach
+/// the call. A branch to another function's entry is a tail call.
+fn body(listing: &Listing, entry: u64) -> Option<Body> {
+    let mut preds: HashMap<u64, Vec<u64>> = HashMap::new();
+    preds.insert(entry, Vec::new());
+    let mut stack = vec![entry];
+    while let Some(at) = stack.pop() {
+        if preds.len() > BODY_INSNS {
+            return None;
+        }
+        let insn = listing.instruction_at(at)?;
+        let mut succ: Vec<u64> = Vec::new();
+        if insn.flow.is_jump && insn.flow.is_computed {
+            succ.extend(listing.refs_from(at).iter().filter(|r| r.kind == RefKind::Code).map(|r| r.to));
+            if succ.is_empty() {
+                return None;
+            }
+        } else if insn.flow.is_jump {
+            succ.extend(insn.branches().iter().copied());
+        }
+        succ.extend(insn.fall_through);
+        for to in succ {
+            if to != entry && listing.function_at(to).is_some() {
+                continue;
+            }
+            let fresh = !preds.contains_key(&to);
+            preds.entry(to).or_default().push(at);
+            if fresh {
+                stack.push(to);
+            }
+        }
+    }
+    Some(Body { entry, preds })
+}
+
+/// Do two storage locations share a byte?
+fn overlaps(a: &Key, b: &Key) -> bool {
+    a.0 == b.0 && a.1 < b.1.wrapping_add(u64::from(b.2)) && b.1 < a.1.wrapping_add(u64::from(a.2))
+}
+
+/// Does any op of `ops` write storage overlapping `k`?
+fn writes(ops: &[(OpCode, Option<VarnodeData>, Vec<VarnodeData>)], k: &Key) -> bool {
+    ops.iter().filter_map(|(_, out, _)| out.as_ref().and_then(key_of)).any(|o| overlaps(&o, k))
+}
+
+/// `store` at the end of `chain` when the window takes it whole from a register
+/// `r` (a COPY, or no write at all, so `r` is `store`) that holds one constant
+/// at that point: every write of `r` reaching it, going back over the caller's
+/// instruction graph, folds in its own block to that constant. A path back to
+/// the entry gives `None` (the caller's own value), and so does a call on the
+/// way unless the prototype model has `r` unaffected by calls. gcc keeps a
+/// loop's format pointer in a callee-saved register set before the loop, so the
+/// call's block only copies it.
+#[allow(clippy::too_many_arguments)]
+fn via_register(
+    ctx: &AnalysisCtx,
+    listing: &Listing,
+    model: &ProtoModel,
+    call_site: u64,
+    chain: &[u64],
+    store: &Key,
+    gettext: &HashMap<u64, (Key, Key)>,
+    lifts: &mut LiftCache,
+    bodies: &mut BodyCache,
+) -> Option<u64> {
+    // The last instruction of the window that writes `store`, and what from.
+    let mut from = None;
+    for (i, &vma) in chain.iter().enumerate().rev() {
+        let l = lift(ctx, vma, lifts)?;
+        if !l.ok {
+            return None;
+        }
+        if writes(&l.ops, store) {
+            let (opc, out, ins) =
+                l.ops.iter().rev().find(|(_, out, _)| out.as_ref().and_then(key_of).is_some_and(|k| overlaps(&k, store)))?;
+            let src = ins.first().and_then(key_of)?;
+            if *opc != OpCode::CPUI_COPY || out.as_ref().and_then(key_of) != Some(*store) || src.2 != store.2 || src == *store {
+                return None;
+            }
+            from = Some((i, src));
+            break;
+        }
+    }
+    let (start, reg) = match from {
+        Some((i, src)) => (i, src),
+        None => (0, *store),
+    };
+    let space = ctx.arch.manage().get_space(reg.0 as i32)?;
+    if space.get_type() != kuna_base::space::spacetype::IPTR_PROCESSOR {
+        return None;
+    }
+    let saved = model.has_effect(&Address::new(Rc::clone(space), reg.1), reg.2 as int4)
+        == kuna_decomp::fspec::effect_type::UNAFFECTED;
+    let entry = listing.function_containing(call_site)?.entry;
+    let graph = bodies.entry(entry).or_insert_with(|| body(listing, entry).map(Rc::new)).clone()?;
+    let at = chain[start];
+    let value = reaching_value(ctx, listing, &graph, at, &reg, saved, gettext, lifts)?;
+    let mut seed = HashMap::new();
+    seed.insert(reg, value);
+    fold(ctx, listing, &chain[start..], store, gettext, lifts, seed)
+}
+
+/// The one constant every write of `reg` reaching `at` (from before it) leaves
+/// there, or `None`.
+#[allow(clippy::too_many_arguments)]
+fn reaching_value(
+    ctx: &AnalysisCtx,
+    listing: &Listing,
+    graph: &Body,
+    at: u64,
+    reg: &Key,
+    saved: bool,
+    gettext: &HashMap<u64, (Key, Key)>,
+    lifts: &mut LiftCache,
+) -> Option<u64> {
+    if at == graph.entry {
+        return None;
+    }
+    // A way in from code the graph does not hold (another function's tail merged into
+    // this one, or a function entry inside this body falling through) is a path the
+    // walk cannot follow.
+    let outside_in = |vma: u64| {
+        listing.refs_to(vma).iter().any(|r| r.kind == RefKind::Code && !graph.preds.contains_key(&r.from))
+            || listing
+                .instruction_entry_before(vma)
+                .is_some_and(|(p, i)| i.fall_through == Some(vma) && !graph.preds.contains_key(&p))
+    };
+    if outside_in(at) {
+        return None;
+    }
+    let mut stack: Vec<u64> = graph.preds.get(&at)?.clone();
+    let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    let mut value = None;
+    while let Some(vma) = stack.pop() {
+        if !seen.insert(vma) {
+            continue;
+        }
+        if seen.len() > REACH_INSNS {
+            return None;
+        }
+        let l = lift(ctx, vma, lifts)?;
+        if !l.ok {
+            return None;
+        }
+        if listing.instruction_at(vma)?.flow.is_call && !saved {
+            return None;
+        }
+        if writes(&l.ops, reg) {
+            let mut chain = backward_block(listing, vma);
+            chain.push(vma);
+            let v = fold(ctx, listing, &chain, reg, gettext, lifts, HashMap::new())?;
+            if value.is_some_and(|w| w != v) {
+                return None;
+            }
+            value = Some(v);
+            continue;
+        }
+        if vma == graph.entry || outside_in(vma) {
+            return None;
+        }
+        stack.extend(graph.preds.get(&vma)?.iter().copied());
+    }
+    value
 }
 
 /// The p-code of the instruction at `vma`, lifted once per binary: neighbouring

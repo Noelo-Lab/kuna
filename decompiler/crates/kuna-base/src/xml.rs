@@ -2496,8 +2496,14 @@ mod tests {
         // and kuna-libcslot / a libc record keeps a shared slot only where a call takes it by name
         // and kuna-testjoin / a test gcc copied in front of a loop joins its copy with option testjoin on and off
         // and kuna-looptest-count / a guard-pinned end prints as a scaled or recast count
+        // and structmerge-flow-members / a member is followed only after a whole-program batch
+        // and kuna-headsink / a loop's pipelined first load runs at the loop top (option headsink)
+        // and kuna-looplead / the test opening a void function's last while( true ) prints as its condition (loopexitcond)
+        // and kuna-gotimportcalls / a call through an import's GOT slot is a call to that import
+        // and kuna-countedstoreguard / a counted loop's bit store into a zeroed stack array reaches the copy after it
+        // and kuna-formatstring-register / a format pointer copied from a callee-saved register is resolved at load
         // and kuna-vftableshape / a /GR- PE names the vftables its constructors store (option vftableshape)
-        assert_eq!(count, 1128, "corpus file count drifted");
+        assert_eq!(count, 1135, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

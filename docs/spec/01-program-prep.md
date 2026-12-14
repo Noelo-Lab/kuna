@@ -2205,6 +2205,33 @@ their reads, a video-mode probe keeps its read of the EGA switches at 0x487,
 and the hard-disk parameter vectors at 0x104 and 0x118 are read where the code
 reads them.
 
+(kuna) **The device memory of a Cortex-M core is volatile** (always on;
+`decompiler/crates/kuna-analysis/src/loader/kuna_cortexmdevice.rs (paint_volatile)`).
+The ARMv6-M, ARMv7-M and ARMv8-M default memory map gives three regions Device
+or Strongly-ordered attributes: Peripheral (0x40000000-0x5FFFFFFF), External
+device (0xA0000000-0xDFFFFFFF) and System (0xE0000000-0xFFFFFFFF: SysTick, the
+NVIC, the SCB and the debug blocks, then vendor system space). A load or store
+there reaches a register that the hardware changes and that reacts to the
+access. Read as ordinary memory, ChibiOS `stm32_clock_init` lost most of its
+body: the store that enables a clock was forwarded into the poll of its ready
+flag, so a later poll folded to `while (true) {}` and every statement after it
+was dropped as unreachable; the first of two stores to one register was
+dropped as dead; and three read-modify-write sequences on one register were
+merged into one expression. The ELF bootstrap therefore paints the three
+regions `volatile` before any symbol is mapped, when discovery confirms the
+image's Cortex-M hardware vector table
+(`decompiler/crates/kuna-analysis/src/analyzers/entry/mod.rs (cortexm_firmware)`,
+the widened `cortexmvectors` signature), skipping a region the image loads
+bytes into. Accesses whose address the decompiler resolves into a region print
+as volatile reads and writes. Each register access in the binary is printed
+once and in order, and no poll is folded. Volatile memory is never simplified
+more than ordinary memory, so the paint cannot make the C compute something
+the binary does not. Another ARM ELF (an A-profile kernel or a Linux program,
+which has no such table), a `--raw-image` load and every other target are
+unchanged. With an SVD, `--svd` names the same registers. On the decbench
+corpus, 912 functions in the 93 Cortex-M firmware binaries change, and the
+x86 and A-profile binaries are byte-identical.
+
 The Motorola S-record reader
 (`decompiler/crates/kuna-analysis/src/loader/srecord.rs (read)`) validates
 lengths, checksums, the optional data-record count, and the terminator. It
@@ -7450,7 +7477,10 @@ every other binary's pass list is byte-identical to before the pass existed):
   whose own language the `--lang` label does not apply to is refused (a member of
   an archive is skipped, and an archive none of whose object members the label
   applies to is refused), since its hashes were computed with the object's
-  decoder and the label would send them to other images. **Status.** The pass
+  decoder and the label would send them to other images. Within one invocation,
+  the builder reuses the spec scan and decoded language tables across archive
+  members and individual objects. Each object has its own address spaces,
+  processor context and loader. **Status.** The pass
   reports what became of the database `kuna_fid_db` names on
   `AnalysisOutput::fid_databases` — `loaded`, `missing`, `unreadable`, `invalid`
   (the bytes do not parse) or `incompatible` — with the header's record count,
@@ -7822,6 +7852,24 @@ every other binary's pass list is byte-identical to before the pass existed):
      before it never sees that write. MIPS is inert today in any case: a
      non-PIC `jal printf@plt` stub is not resolved to an import name, and PIC
      code calls through `$t9`, which leaves no Listing edge.
+
+     When the block takes the format register whole from another register `r`
+     (a `COPY`, or no write at all), the value of `r` there is looked up over the
+     caller's instructions (`kuna_fmtstatic.rs (via_register)`). gcc keeps a
+     loop's format pointer in a callee-saved register set before the loop, so
+     the call's block only copies it: `for (i = 0; v[i]; i++) fprintf(fp,
+     "%s\n", v[i]);`. The graph is built from the function entry over
+     fall-throughs and branches, through the targets the Listing found for a
+     computed jump; one without any, an undecoded instruction or a graph over
+     32,768 instructions declines, because a write in a block the graph misses
+     could reach the call. Going back from the copy, each write of `r` is a
+     reaching definition and is folded in its own block; a path that reaches
+     the function entry instead (the caller's own value) declines, and so does
+     a call on the way unless the prototype model has `r` unaffected by calls.
+     Every reaching write must give the same constant. Without it the call was
+     untyped, and because the printed value is also what the loop tests,
+     `onlyOpUse` refused it as an argument: the call printed
+     `fprintf(fp,"%s\n")` and the loop kept its rotation guard.
 
   The one call that does not clear everything is the `gettext` hop. GNU programs
   pass `_(...)`, i.e. `dcgettext(NULL, "…%s…", 5)`, not the literal — so a format
@@ -9015,8 +9063,9 @@ ends the body there (§1.6).
 but mnemonic spellings repeat heavily across a Listing. The walker interns each
 captured mnemonic into an immutable `Mnemonic` handle backed by shared text,
 with one pool per serial walk or parallel decode lane. Records on a lane then
-share one mnemonic allocation per distinct spelling; empty text uses an
-allocation-free sentinel. Parallel lanes keep independent pools, so this does
+share one owned string per distinct spelling. Its length lives with the
+text, so each handle occupies one pointer, including the allocation-free
+empty sentinel. Parallel lanes keep independent pools, so this does
 not add a global lock, and identical spellings in different lanes may still
 have separate allocations. The public `decode_one` result remains `String`;
 `Insn` and `InsnLite` expose the string-like `Mnemonic` wrapper, so clients that
@@ -9583,6 +9632,13 @@ load-bearing gotchas are worth restating: a constant-space branch operand is
 p-code-relative (an intra-instruction branch), never a VMA; fall-through is decided
 by the *last* op only; and delay slots are already folded into the reported length.
 
+The Listing walk feeds each emitted opcode and its borrowed first input to
+the same flow classifier used for a stored operation list. It keeps absolute
+targets, conditional branch positions and the last operation’s fall-through
+decision. The translator reports the final length after delay slots, so only
+then can the classifier discard a predicated call’s conditional skips. The
+public raw decode still returns every operation.
+
 (kuna, GH-299) A predicated call — an A32 `blgt`, or a `bl` inside a Thumb `it`
 block — lifts to a `CBRANCH` to the next instruction (the skip when the condition
 fails) followed by the `CALL`. `classify` collects the target of every branch op,
@@ -9599,11 +9655,15 @@ predicated call and the rest mid-body entries that sat in the functions those
 entries had cut short, with no symbol-table start lost.
 
 The instruction model stores records in 1,024-row chunks. Its private address
-index groups sorted `(address, row number)` pairs into 4 KiB pages, with a B-tree
-of populated page keys for ordered lookup
+index groups sorted `(address, row number)` pairs into 2 KiB pages. A B-tree maps
+populated pages to stable bucket numbers for ordered lookup
 (`decompiler/crates/kuna-analysis/src/listing/kuna_insnstore.rs (InstructionStore)`).
-Exact lookups binary-search one page; range queries visit only intersecting pages
-and slice the boundary pages at their search positions. Growing the walk allocates
+The index remembers the last insertion's bucket and the open interval before
+its next neighbor, bounded by the end of that page. During a forward decode,
+the walker can reject an exact match in that interval and insert at the known
+position. Every insertion replaces the hint. Other lookups binary-search one
+page. Range queries visit only intersecting pages and slice the boundary pages
+at their search positions. Growing the walk allocates
 bounded chunks without copying a whole-image buffer. Every record retains its
 flow targets, assembly and lazy p-code fields. Exact, range and interior queries
 still borrow the original record in address order. The index key remains
@@ -12241,9 +12301,15 @@ one), and the run holds as many branches to the head as the walk filed. Every
 path into the head then leaves the run's first branch with the values the slice
 wants, so the slice goes on from it. That is MSVC's `if (a && b && c) { ...;
 continue; }` above a switch, each failed test a jump to the dispatch block and
-the guarded arm ending in `jmp`. Branches from two runs, a run another branch
-enters, or a run that loads another base between its branches stop the slice as
-before. The branches are the ones decoded when the walk reaches the jump, and
+the guarded arm ending in `jmp`. The last branch of the run may be a table
+jump that has the head among its cases. MSVC sends the in-range selector values
+that have no case of their own to the `default` body. The range check's `ja` and
+the table jump right below it then both enter that body, and an `&&` chain in it
+ahead of a second switch is crossed back through it to the base above the loop.
+A table jump does not fall through, so it can only end the run, and the walk
+filed it as entering the head when it read the table. Branches from two runs, a
+run another branch enters, a case body that jumps into the head, or a run that
+loads another base between its branches stop the slice as before. The branches are the ones decoded when the walk reaches the jump, and
 the breadth-first walk may not have decoded the end of the run yet, so the
 straight code the last decoded branch falls into is decoded here up to where it
 stops falling through: once it writes such a register, calls where the calling
@@ -13100,7 +13166,10 @@ the C++ inheritance chain modeled by composition:
   records, every space reference in the symbol table and the constructor
   templates moves to the space of the same index in it, and the register
   cross-reference and context variables are rebuilt as a decode builds them. The
-  copy equals a fresh decode and shares no space with the template. A spec root is a
+  copy equals a fresh decode and shares no space with the template. Constructor
+  lists and decision trees refer to symbols and templates by index. Copies share
+  both, with edits to constructors detaching that subtable's list on first write.
+  A spec root is a
   directory or a tree held in memory
   (`decompiler/crates/kuna-decomp/src/p1_partition/kuna_memoryspecs.rs
   (MemorySpecs)`): a table of `/`-separated relative paths and their contents.

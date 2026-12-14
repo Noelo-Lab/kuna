@@ -124,6 +124,9 @@ fn cmd_build(argv: &[String]) -> i32 {
     // The spec root the engine resolves the architecture against (the same
     // `SLEIGHHOME`/`specs/` mechanism `decomp_dbg` uses).
     let spec_roots = spec_roots();
+    // All inputs in this invocation use the same spec tree. Archive members
+    // still get independent architectures and decoder state.
+    kuna_console::engine::reuse_specs();
 
     let mut all: Vec<FidRecord> = Vec::new();
     for input in &args.inputs {

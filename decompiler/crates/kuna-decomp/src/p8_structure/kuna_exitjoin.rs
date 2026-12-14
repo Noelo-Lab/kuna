@@ -37,6 +37,7 @@ use kuna_num::opcodes::OpCode;
 use crate::action::{Action, ActionBase, ActionContext, ActionGroupList, ApplyResult};
 use crate::block::block_flags;
 use crate::context::{BlockId, OpId, VarnodeId};
+use crate::p8_structure::kuna_volatileshape as vs;
 use kuna_base::address::Address;
 use crate::funcdata::Funcdata;
 
@@ -215,7 +216,7 @@ impl Loops {
 fn has_effect(fd: &Funcdata, b: BlockId) -> bool {
     fd.bb_ops(b).iter().any(|&o| {
         fd.obank().get(o).is_some_and(|op| {
-            matches!(op.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_STORE)
+            matches!(vs::shape_code(fd, op), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_STORE)
         })
     })
 }

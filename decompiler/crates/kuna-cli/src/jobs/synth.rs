@@ -236,6 +236,10 @@ fn rename_result(
             if let Some(record) = &mut out.pointerargs {
                 record.renamed(code, &edits);
             }
+            // (`--tokens`) The token map follows the new names.
+            if let Some(detail) = &mut out.detail {
+                detail.follow_renames(code, &edits, &renamed, &text);
+            }
             Some(renamed)
         },
         None => None,

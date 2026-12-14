@@ -771,6 +771,27 @@ prints most of those without `x`; the fold covers the calls it keeps explicit,
 such as an ARM call whose argument arrives in the register its result
 leaves in.
 
+A `BlockInfLoop` folds the same way (`kuna_loopexitcond.rs
+(PrintC::inf_exit_fold)`, from `printc.rs (PrintC::emit_block_inf_loop_c)`)
+when its body opens with `if (t) break;`, or with `if (t) return;` whose arm
+is a leaf printing only a bare `return;` that leaves a loop the void function
+ends with (`kuna_loopexitcond.rs (PrintC::return_exit_test)`). Those leaves are
+`kuna_voidtailloop.rs (void_exits)`'s `exits`: under `voidtailreturn break`,
+every bare `return;` leaf whose innermost loop is followed by nothing that
+prints, before the loop-kind gates that pick the ones printed as `break`.
+When the test of a void function's last loop leads straight to the return,
+the structurer pulls the return block, which has no successor, into the loop
+as that arm, so the loop has no exit and prints `while( true ) { if ((!a) &&
+(!b)) break; ... }` for the source's `while (a || b) { ... }`. Leaving the
+loop is returning, so `while (!t) { rest }` does what the loop did; the arm
+prints nothing and its comments print above the loop. The test may be an
+`&&`/`||` of leaves that print only their tests (`kuna_loopexitcond.rs
+(PrintC::test_only)`) and prints negated by De Morgan: each leaf prints under
+`FALSEBRANCH`, and `PrintC.negate_condition_ops` makes `printc.rs
+(PrintC::emit_block_condition)` print `&&` as `||` and `||` as `&&`. A value
+return keeps its form: `while (!t) { ... } return v;` has the same flow graph
+as `while( true ) { if (t) return v; ... }`.
+
 `tail` also folds the exit tests that end a `do` loop's body, in a function
 the unoptimized-code verdict (`kuna_unoptimized.rs (is_unoptimized)`) calls
 unoptimized; `alltail` folds them in every function. gcc -O0 lays
@@ -1438,8 +1459,12 @@ pointer parameter. A byte local of another signedness also
 retains the existing spelling. No text search identifies a call: each recorded
 position must still contain its recorded expression before its cast is added. A
 position that does not (an emitter defect) leaves only that argument uncast.
-The inserted text contains no newlines. No buffered driver captures token maps;
-a result that did would have its map withdrawn rather than left misaligned.
+The inserted text contains no newlines. A result that carries a token map
+(`--tokens`) has the map follow each cast
+(`decompiler/crates/kuna-console/src/inspect.rs (FuncDetail::follow_casts)`):
+the cast becomes a `(`, type, `)` run, as the printer's own casts are, and the
+tokens behind it on its line move right; a map that then does not rebuild the
+text is withdrawn with the reason rather than left misaligned.
 Structure renaming first adjusts the recorded byte columns and renames the structures the recorded parameter and argument types spell. Streamed exports, non-C output and standalone `decompile` do not
 reconcile incomplete batches. The worker path still matches
 serial output with `--option protoorder off` on both.
@@ -2983,8 +3008,31 @@ in order and inside their lines, each slice of the code equals its text, and
 every code unit between them is a space — so joining a line's tokens with the
 gaps as spaces rebuilds that line exactly. A caller ships the tokens only when
 the check passes and otherwise reports an empty list with the reason, never a
-drifted map. The RPN stack carries each op and Varnode reference as the arena
-key's whole 64-bit form (`decompiler/crates/kuna-decomp/src/p9_emit/printlanguage.rs
+drifted map. A label is a label token carrying the address of the block it
+names, both on its own line and after `goto`, as upstream's `emitLabel` tags it
+(`printc.rs (PrintC::emit_label)`); a block with no entry address prints its
+`LAB_` name as syntax. The plain text is the same either way. The `--json`
+surfaces ship the map as a stream when asked (`--tokens`,
+`decompiler/crates/kuna-cli/src/decompile_all/tokens.rs`): the gaps between
+tokens become `whitespace` and `newline` tokens, so the texts concatenate to
+`code` byte for byte, and each mapped token takes one `kind` from its printer
+call and colour. A keyword-coloured op is a `keyword`, a constant-coloured
+`"..."` a `string`, a variable token that names global data a `global`, a
+call's `,` separator `punctuation`, and an uncoloured syntax run
+`punctuation` unless it is a run of operator characters (`++`), the part of a
+declarator after its name (`)(void *,int)`), which is `type`, or a variable
+piece (`_4_12_`), which is `field`. The stream is checked against `code` again
+as it is built, after the batch's pointer-argument casts, so a map that no
+longer matches is reported in `tokens_error` and never shipped. A `--jobs`
+worker sends each record's map to the parent in its result frame, and when the
+parent renames a worker's synthesized structures to the serial run's names the
+map follows each renamed name inside the token that holds it
+(`decompiler/crates/kuna-console/src/inspect.rs (FuncDetail::follow_renames)`).
+The printer tags most parameters, `NULL`, `true` and enum values as variables;
+the stream calls a variable token a `parameter` when it spells a name the
+prototype declares (or its `variables` row is a parameter), and a constant
+when it is `NULL` or constant-coloured. The RPN
+stack carries each op and Varnode reference as the arena key's whole 64-bit form (`decompiler/crates/kuna-decomp/src/p9_emit/printlanguage.rs
 (IrKey)`), and the comment sorter's op cursor likewise: on a 32-bit target — the
 browser build — a `usize` would drop the key's version half and every reference
 resolved from it would dangle.
@@ -5494,7 +5542,11 @@ records the actual emitted name only when a mapped data object is referenced,
 including field and array accesses. Storage base, extent, and whole symbol type
 must agree with the mapping; split or uncertain mappings are not guessed. The
 per-function collection resets at each print and excludes substituted literals,
-stack objects, and function symbols. Project extraction includes these facts even
+stack objects, and function symbols. A direct reference always takes its own
+data address. For a large merged variable the printer looks up its first
+data-space member once, remembering absence too. This lookup is valid only
+during the immutable function print. Each access still records its own name,
+type and read or write role. Project extraction includes these facts even
 when synthetic address naming is disabled. Whole symbol types describe the
 object declaration, rather than the scalar type of a partial access. A volatile
 read or write through an annotation also records the symbol at its storage
