@@ -2967,8 +2967,47 @@ a superseded record again. A function the sweep's line budget does not reach
 keeps its protoorder statements, so its callers keep the record it had
 (`decompiler/crates/kuna-cli/src/decompile_all/callee_first.rs`).
 
+**(kuna) The members of one record through a call (`structmerge flow`).** A
+pointer kept in a member is evidence of the same kind: every load of one member
+of one object yields the same pointee. The summary also records every pointer
+loaded from a member at a constant offset and passed on, stored or returned,
+every pointer stored to a member, and every member whose loaded pointer is
+indexed by a value that is not a constant (`kuna_structflow.rs (record)`). Each
+class keeps, per member offset, the values its members were seen to hold; the
+classes themselves are still the ones the calls built, so a member only adds
+pointer members to the unions the calls decided and never joins two classes.
+A member is typed (`kuna_structflow.rs (Minter)`, pointees first) when every
+pointee lies in one class a parameter belongs to and the record of any other
+pointee agrees with that class: it becomes a pointer to the record every
+parameter of that class takes, or to the one record of a class with one
+parameter record. The member is retyped only where the readers left it a
+pointer-width word typed no more strongly than an opaque pointer, left it
+unclaimed, or typed it as a pointer to a record of that same class the merge
+renamed; the readers that wrote the old name take the union as if they had
+written the new one, and `fits` reads a measured pointer to the union as the
+union's self pointer. A member whose pointees lie in two classes, or whose
+loaded pointer is indexed (an array base), is left alone. A member that points
+back into its own class is the union's self pointer, unless every claim of the
+class is such a link: that is the `{next, prev}` block an intrusive list embeds
+in a larger node, and a pointer to a record of the block's size would retype
+every node put on the list. A class no parameter belongs to gives no record,
+since a value's record is read off its variable, which may hold other values
+too. A member typed over bytes no reader claimed counts against the growth cap
+and is dropped where it would put the union out of a reader's reach. Over the
+24 builds, against `flow` without members, pointer-member F1 rises 6.0 -> 8.2
+at precision 69.1 -> 72.3; of the members newly typed, 60 point at the record
+DWARF names, 9 at a record the ledger shares by shape with the right one, 2 at
+a record where DWARF declares `void *`, and 1 cannot be checked.
+`tests/stages/structmerge-flow-members.xml` pins that a single-function
+decompile under `flow` is `off`'s, and `kuna-cli/tests/structmerge_flow.rs`
+decompiles `structnest_x86_64`, where a job's `own` member becomes a pointer to
+the owner's merged record and a node's `parent` member the node record's own
+pointer.
+
 Only a pointer passed unchanged joins: `&p->member` is a record inside a
-record, and a returned pointer is not followed. Only parameters are retyped.
+record, and a returned pointer is not followed. Over the 24 builds only 36 of
+the 63 member addresses passed to a parameter with a record pointed at the
+record DWARF declares there, too weak to follow. Only parameters are retyped.
 The sibling shape rule stays off under `flow`. Like the sweep, the merge needs
 one process that decompiles the whole program callee first: `kuna decompile`,
 `--jobs N`, `--stream` and `protoorder off|lock` behave as `off`.

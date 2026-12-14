@@ -3502,3 +3502,13 @@ and `kuna-cli/tests/prepared_return.rs`.
 (symbols kept, no DWARF). `job_run` hands one `struct job *` to `job_name`, which reads the name and
 the length, and to `job_due`, which reads the name and the deadline. Neither reader's fields contain
 the other's. Used by `kuna-cli/tests/structmerge_flow.rs`.
+
+## structnest_x86_64
+
+`structnest_x86_64` (16152 bytes, SHA-256
+`8797fcd64d01f79ae62a057e28c93b008cada136d8d62401edebad37017abb4a`) is built from `structnest_x86_64.c` with
+`gcc -O2 -fno-inline -fno-stack-protector -fcf-protection=none -o structnest_x86_64 structnest_x86_64.c`
+(symbols kept, no DWARF). `main` hands one owner to `owner_name` and `owner_uid`, one job to
+`job_owner` and `job_due`, and one node to `node_key` and `parent_key`. `job_owner` passes the job's
+`own` member to `owner_name`, and `parent_key` passes the node's `parent` member to `node_key`. Used by
+`kuna-cli/tests/structmerge_flow.rs`.
