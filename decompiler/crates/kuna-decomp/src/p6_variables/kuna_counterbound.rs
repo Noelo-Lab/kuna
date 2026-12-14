@@ -11,7 +11,7 @@
 //! `kuna_storereach.rs (index_bound)` reads this bound where the counter's
 //! known bits give none.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use kuna_base::address::calc_mask;
 use kuna_base::types::uintb;
@@ -120,7 +120,7 @@ fn limit_bound(
         Test::NotEqual => {
             let reaches = inits.iter().all(|&c| {
                 let room = if after_step { c < limit } else { c <= limit };
-                room && (limit - c) % step == 0
+                room && (limit - c).is_multiple_of(step)
             });
             reaches.then(|| if after_step { limit - step } else { limit })
         }
@@ -184,7 +184,7 @@ fn leaves_loop(
     fd: &Funcdata,
     cmp: OpId,
     exit_when: bool,
-    body: &HashSet<BlockId>,
+    body: &BTreeSet<BlockId>,
     latches: &[BlockId],
 ) -> Option<BlockId> {
     let graph = fd.bblocks_ref();
@@ -274,9 +274,9 @@ fn relabels(fd: &Funcdata, vn: VarnodeId) -> Vec<VarnodeId> {
 
 /// The blocks of the natural loop with header `head` and back-edge sources
 /// `latches`, or `None` past [`MAX_LOOP_BLOCKS`].
-fn natural_loop(fd: &Funcdata, head: BlockId, latches: &[BlockId]) -> Option<HashSet<BlockId>> {
+fn natural_loop(fd: &Funcdata, head: BlockId, latches: &[BlockId]) -> Option<BTreeSet<BlockId>> {
     let graph = fd.bblocks_ref();
-    let mut body = HashSet::from([head]);
+    let mut body = BTreeSet::from([head]);
     let mut work = latches.to_vec();
     while let Some(b) = work.pop() {
         if !body.insert(b) {
