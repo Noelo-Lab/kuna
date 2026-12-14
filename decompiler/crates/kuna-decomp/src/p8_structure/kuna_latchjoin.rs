@@ -48,6 +48,11 @@ const MAX_SKIPS: usize = 2;
 /// had under 500 ops.
 const MAX_RECHECK_OPS: usize = 1000;
 
+/// The [`MAX_RECHECK_OPS`] of a function whose joins are all test joins, and of
+/// one whose joined test lost its loop.
+const MAX_TEST_RECHECK_OPS: usize = 200;
+const MAX_UNLOOPED_RECHECK_OPS: usize = 400;
+
 /// An operation that reads and writes no memory and has no other effect, so it
 /// can run before operations it followed when it reads none of their outputs: it
 /// writes a register or a temporary and reads only values in SSA form.
@@ -153,18 +158,31 @@ impl Action for ActionLatchJoin {
 /// decompiles the function again without the join and keeps the result with
 /// fewer gotos.
 pub fn joined_gotos(fd: &Funcdata) -> Option<i32> {
-    if fd.kuna_latch_joins == 0 || fd.obank().iter_alive().count() > MAX_RECHECK_OPS || gotos_near_joins(fd) == 0 {
+    let ops = fd.obank().iter_alive().count();
+    if fd.kuna_latch_joins == 0 || ops > MAX_RECHECK_OPS {
         return None;
     }
-    Some(crate::p2_lift::kuna_loweredswitchkeep::printed_gotos(fd))
+    let (near, unlooped) = gotos_near_joins(fd);
+    let max = match (fd.kuna_test_joins == fd.kuna_latch_joins, unlooped) {
+        (false, _) => MAX_RECHECK_OPS,
+        (true, false) => MAX_TEST_RECHECK_OPS,
+        (true, true) => MAX_UNLOOPED_RECHECK_OPS,
+    };
+    if near == 0 || ops > max {
+        return None;
+    }
+    // A test join must print strictly fewer gotos than the plain decompile.
+    Some(crate::p2_lift::kuna_loweredswitchkeep::printed_gotos(fd) + i32::from(fd.kuna_test_joins > 0))
 }
 
 /// Gotos the finished structure prints from one place to another inside a loop
-/// that holds a joined latch; every printed goto when no such loop is found.
-fn gotos_near_joins(fd: &Funcdata) -> i32 {
+/// that holds a joined latch or test; every printed goto when no such loop holds
+/// a joined latch, or when a joined test is in no printed loop but on a cycle of
+/// the graph, which the second value reports.
+fn gotos_near_joins(fd: &Funcdata) -> (i32, bool) {
     use crate::block::{block_flags, BlockKind, BlockType};
     let g = fd.sblocks_ref();
-    let Some(root) = g.root else { return 0 };
+    let Some(root) = g.root else { return (0, false) };
     let mut nodes = vec![root];
     let mut i = 0;
     while i < nodes.len() {
@@ -172,9 +190,12 @@ fn gotos_near_joins(fd: &Funcdata) -> i32 {
         i += 1;
     }
     let mut inside: std::collections::BTreeSet<BlockId> = std::collections::BTreeSet::new();
+    let mut unlooped = false;
     for &n in &nodes {
         let b = g.block(n);
-        if b.get_type() != BlockType::Copy || !b.get_copy().is_some_and(|c| fd.kuna_latch_blocks.contains(&c)) {
+        if b.get_type() != BlockType::Copy
+            || !b.get_copy().is_some_and(|c| fd.kuna_latch_blocks.contains(&c) || fd.kuna_test_blocks.contains(&c))
+        {
             continue;
         }
         let mut up = b.get_parent();
@@ -190,9 +211,12 @@ fn gotos_near_joins(fd: &Funcdata) -> i32 {
             }
             up = g.block(p).get_parent();
         }
+        // A joined test outside every loop is rechecked only when the graph
+        // still loops through it: the join cost the structurer that loop.
+        unlooped |= up.is_none() && b.get_copy().is_some_and(|c| fd.kuna_test_blocks.contains(&c) && on_cycle(fd, c));
     }
-    if inside.is_empty() {
-        return crate::p2_lift::kuna_loweredswitchkeep::printed_gotos(fd);
+    if unlooped || inside.is_empty() && fd.kuna_latch_joins > fd.kuna_test_joins {
+        return (crate::p2_lift::kuna_loweredswitchkeep::printed_gotos(fd), unlooped);
     }
     let rw = crate::p8_structure::kuna_gotonext::goto_rewrites(
         g,
@@ -237,7 +261,23 @@ fn gotos_near_joins(fd: &Funcdata) -> i32 {
             }
         }
     }
-    count
+    (count, false)
+}
+
+/// Whether basic block `b` reaches itself.
+fn on_cycle(fd: &Funcdata, b: BlockId) -> bool {
+    let g = fd.bblocks_ref();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut work: Vec<BlockId> = (0..g.block(b).size_out()).map(|i| g.block(b).get_out(i)).collect();
+    while let Some(x) = work.pop() {
+        if x == b {
+            return true;
+        }
+        if seen.insert(x) {
+            work.extend((0..g.block(x).size_out()).map(|i| g.block(x).get_out(i)));
+        }
+    }
+    false
 }
 
 /// Whether a decompile without the join is structured and prints fewer gotos
@@ -310,7 +350,7 @@ fn find_plan(data: &Funcdata) -> Option<Plan> {
 }
 
 /// A join, or why the pair of latch copies is refused.
-type Verdict = Result<Plan, String>;
+pub(crate) type Verdict = Result<Plan, String>;
 
 fn same_storage(data: &Funcdata, x: VarnodeId, y: VarnodeId) -> bool {
     let a = data.vbank().get(x).unwrap();
@@ -409,6 +449,13 @@ fn shape(data: &Funcdata, oa: OpId, ob: OpId, negated: bool) -> Result<Vec<i32>,
 /// computes from the run differently from the other; outputs may be read only by
 /// the run and by the targets' MULTIEQUALs on the copy's own edge.
 fn match_latches(data: &Funcdata, h: BlockId, a: BlockId, b: BlockId) -> Verdict {
+    match_copies(data, Some(h), a, b)
+}
+
+/// The identical run of two copies `a` and `b` of a test, as [`match_latches`]
+/// pairs them.  With a header `h` both are its latches and must branch to it;
+/// without one ([`crate::p8_structure::kuna_testjoin`]) either may branch to itself.
+pub(crate) fn match_copies(data: &Funcdata, h: Option<BlockId>, a: BlockId, b: BlockId) -> Verdict {
     let g = data.bblocks_ref();
     let (ba, bb) = (g.block(a), g.block(b));
     if ba.size_out() != 2 || bb.size_out() != 2 {
@@ -422,7 +469,7 @@ fn match_latches(data: &Funcdata, h: BlockId, a: BlockId, b: BlockId) -> Verdict
     if !(tb.contains(&targets[0]) && tb.contains(&targets[1])) {
         return Err("targets differ".into());
     }
-    if targets.iter().any(|&t| t == a || t == b) || !targets.contains(&h) {
+    if h.is_some_and(|h| targets.iter().any(|&t| t == a || t == b) || !targets.contains(&h)) {
         return Err("self target".into());
     }
     let ops_a = bb_ops(data, a);
@@ -644,7 +691,7 @@ fn match_latches(data: &Funcdata, h: BlockId, a: BlockId, b: BlockId) -> Verdict
 /// Route `A` and `B` into a new block `J` holding `A`'s run behind a MULTIEQUAL
 /// for each value the copies differ in, delete `B`'s run, and give the targets'
 /// MULTIEQUALs one input from `J` in place of the two.
-fn execute(data: &mut Funcdata, plan: &Plan) {
+pub(crate) fn execute(data: &mut Funcdata, plan: &Plan) {
     let (a, b) = (plan.a, plan.b);
     let targets = [data.bblocks_ref().block(a).get_out(0), data.bblocks_ref().block(a).get_out(1)];
     let pos_a: HashMap<OpId, usize> = plan.ops_a.iter().enumerate().map(|(i, &o)| (o, i)).collect();
