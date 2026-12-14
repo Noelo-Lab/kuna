@@ -3991,7 +3991,11 @@ The equivalent-node lookup and insertion share one search, and the subsequent
 The first two reader ids fit inside the node. Additional reads spill into an
 ordered list, including repeated reads by the same operation. Together the
 smaller snapshot and reader list reduce a Varnode arena slot on x86-64
-from 232 to 184 bytes including its key.
+from 232 to 184 bytes including its key. A Varnode with a live range or a
+dynamic symbol owns a separate record for both. Removing the range preserves
+any symbol binding and releases the record if neither remains. Keeping that
+record out of the arena reduces each slot by another 24 bytes on x86-64
+(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (VariableMapping, Varnode::clear_cover)`).
 
 A PcodeOp stores the opcode id directly and shares the standard `TypeOp`
 for that opcode. Supplied descriptors with a different name or flags, and
