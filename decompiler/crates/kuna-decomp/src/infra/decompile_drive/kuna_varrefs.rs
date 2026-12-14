@@ -3,6 +3,8 @@
 use super::{parameter_storage, select_storage_varrefs, signed_space_offset, VarInfo};
 use crate::context::HighVariableId;
 use crate::funcdata::Funcdata;
+use crate::kuna_fasthash::FxHashMap;
+use smallvec::SmallVec;
 use kuna_base::address::Address;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -80,6 +82,53 @@ impl StorageIndex {
         let matches: Vec<_> = bucket.iter().filter(|entry| !inputs_only || entry.2)
             .map(|entry| (entry.0, entry.1)).collect();
         select_storage_varrefs(fd, &matches, &variable.name)
+    }
+}
+
+type Names<'a> = FxHashMap<&'a str, SmallVec<[HighVariableId; 1]>>;
+
+/// The name fallback runs only when storage had no rendered lines. A single
+/// query just scans the bank. Subsequent queries share an index for this render.
+pub(super) struct NamedHighs<'a> {
+    fd: &'a Funcdata,
+    scanned: bool,
+    by_name: Option<Names<'a>>,
+}
+
+impl<'a> NamedHighs<'a> {
+    pub(super) fn new(fd: &'a Funcdata) -> Self {
+        Self { fd, scanned: false, by_name: None }
+    }
+
+    pub(super) fn varrefs(&mut self, variable: &VarInfo) -> BTreeSet<u64> {
+        let fd = self.fd;
+        let name = variable.name.as_str();
+        let found: SmallVec<[HighVariableId; 1]>;
+        let named: &[HighVariableId] = if !self.scanned {
+            self.scanned = true;
+            found = fd.high_bank().iter().filter_map(|(id, high)| {
+                (high.kuna_name() == Some(name)).then_some(id)
+            }).collect();
+            &found
+        } else {
+            let index = self.by_name.get_or_insert_with(|| {
+                let mut index = Names::default();
+                for (id, high) in fd.high_bank().iter() {
+                    if let Some(key) = high.kuna_name() {
+                        index.entry(key).or_default().push(id);
+                    }
+                }
+                index
+            });
+            index.get(name).map_or(&[], |ids| ids.as_slice())
+        };
+        let mut refs = BTreeSet::new();
+        for &id in named {
+            if named.len() == 1 || super::high_matches_stack_variable(fd, id, variable) {
+                super::extend_high_varrefs(fd, id, &mut refs);
+            }
+        }
+        refs
     }
 }
 
@@ -164,6 +213,33 @@ mod tests {
         for var in [selected, ambiguous] {
             assert_eq!(index.varrefs(&fd, &var), super::super::variable_storage_varrefs(&fd, &var));
         }
+    }
+
+    #[test]
+    fn name_fallback_keeps_unique_names_and_filters_shared_ones_by_stack_range() {
+        let mut fd = fixture();
+        fd.set_high_level();
+        let space = Rc::clone(fd.get_scope_local().unwrap().get_space_id());
+        let mut ids = vec![];
+        for (offset, name) in [(0xffff_fffcu64, "local"), (4, "local"), (12, "unique")] {
+            let vn = fd.new_varnode(4, &Address::new(space.clone(), offset), None);
+            let v = fd.vbank().get(vn).unwrap();
+            ids.push(v.get_create_index() as u64);
+            let high = v.get_high().unwrap();
+            fd.high_bank_mut().get_mut(high).unwrap().set_kuna_name(name);
+        }
+        let mut names = NamedHighs::new(&fd);
+        assert_eq!(names.varrefs(&variable(-4, 4)), BTreeSet::from([ids[0]]));
+        assert!(names.by_name.is_none());
+        assert_eq!(names.varrefs(&variable(4, 4)), BTreeSet::from([ids[1]]));
+        assert!(names.by_name.is_some());
+        assert_eq!(names.varrefs(&variable(-4, 4)), BTreeSet::from([ids[0]]));
+        assert!(names.varrefs(&variable(20, 4)).is_empty());
+        let mut single = variable(20, 4);
+        single.name = "unique".into();
+        assert_eq!(names.varrefs(&single), BTreeSet::from([ids[2]]));
+        single.name = "absent".into();
+        assert!(names.varrefs(&single).is_empty());
     }
 
     #[test]

@@ -4713,9 +4713,11 @@ there is no cache across IR edits. Parameter keys preserve exact address-space
 identity and byte width, and input varnodes take precedence at parameter storage.
 Stack keys preserve the existing address-space-index check and normalize offsets
 to the stack space's signed address width. Reused storage still requires a unique
-high variable or a unique matching name. The existing named-high and address-taken
-parameter fallbacks remain in their original order, so the index changes lookup
-cost rather than which rendered uses belong to a variable.
+high variable or a unique matching name. If storage supplies no rendered lines,
+the first name lookup scans the high variables. Further lookups share a name
+index for the render, retaining every match in bank order. Only shared names
+require a stack-range check. The address-taken parameter fallback remains last.
+The selected references supply line numbers and addresses in one collection pass.
 
 ### Raw p-code query
 
