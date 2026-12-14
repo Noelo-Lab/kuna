@@ -950,7 +950,9 @@ then iterates until one component remains, each round trying in order:
    `try_fold_switch_loop` handles the `while (getopt(...)) switch (c) {…}`
    shape (case→head continues kept structural so the switch folds with the
    head as its exit), and `refine_loop_edges` handles everything else (see
-   below).
+   below). A switch case must flow directly to the head. An incoming switch
+   back-edge already puts its source in the natural body. An ordinary switch
+   predecessor still needs the full body check.
 6. `rule_block_goto` — wrap edges already marked unstructured, exactly as
    §8.1's rule 1.
 7. The switch schema once more, splitting: a switch held back only because a

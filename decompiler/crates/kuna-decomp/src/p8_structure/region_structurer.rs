@@ -1928,6 +1928,24 @@ impl<'a> RegionStructurer<'a> {
         (0..self.size()).any(|i| self.graph.block(self.component(i)).is_switch_out())
     }
 
+    /// A switch case must enter the head directly. A back-edge source
+    /// always belongs to the body. An ordinary predecessor may or may
+    /// not belong, so leave that case to the full natural-loop walk.
+    fn switch_predecessor(&self, head: BlockId) -> Option<bool> {
+        let b = self.graph.block(head);
+        let mut result = Some(false);
+        for i in 0..b.size_in() {
+            let pred = b.get_in(i);
+            if self.graph.block(pred).is_switch_out() {
+                if pred == head || b.is_back_edge_in(i) {
+                    return Some(true);
+                }
+                result = None;
+            }
+        }
+        result
+    }
+
     /// Is `head` the head of a *switch-bodied* natural loop — its structural body
     /// contains a `BlockSwitch`/switch-out component whose case edges loop back to
     /// `head`?  Such loops are driven by [`Self::try_fold_switch_loop`] (which keeps
@@ -1935,6 +1953,9 @@ impl<'a> RegionStructurer<'a> {
     /// `exitblock == head`); the generic [`Self::refine_loop_edges`] must not touch
     /// their latches.
     fn is_switch_bodied_loop_head(&self, head: BlockId) -> bool {
+        if let Some(result) = self.switch_predecessor(head) {
+            return result;
+        }
         let body = self.natural_loop_body(head);
         for &bl in body.iter() {
             let b = self.graph.block(bl);
@@ -2237,6 +2258,9 @@ impl<'a> RegionStructurer<'a> {
         // `main`), so its body is far too broad to tell the head's loop-exit edge
         // from the body.  The structural body is exactly `{head} ∪ {switch + cases
         // that loop back}` — the tight getopt loop.
+        if !dbg && self.switch_predecessor(head) == Some(false) {
+            return Ok(false);
+        }
         let head_addr = self.component_addr(head);
         let body_vec = self.natural_loop_body(head);
         let in_body: std::collections::BTreeSet<BlockId> = body_vec.iter().copied().collect();
@@ -3612,6 +3636,32 @@ mod tests {
         let sw = fold_switch(&mut g, root, &b).unwrap();
         assert_eq!((g.block(sw).size_out(), g.block(sw).get_out(0)), (1, b[3]));
         assert_eq!((g.block(b[1]).size_out(), g.side_entries), (2, 0));
+    }
+
+    #[test]
+    fn switch_predecessors_match_the_natural_body_scan() {
+        use crate::block::{block_flags, edge_flags};
+        for mask in 0..512 {
+            let edges: Vec<_> = (0..9).filter(|i| (mask >> i) & 1 != 0).map(|i| (i / 3, i % 3)).collect();
+            let (mut g, root, blocks) = graph(3, &edges);
+            for &from in &blocks {
+                for i in 0..g.block(from).size_out() {
+                    if (mask >> i) & 1 != 0 {
+                        g.set_out_edge_flag(from, i, edge_flags::f_back_edge);
+                    }
+                }
+            }
+            let st = RegionStructurer::new(&mut g, root);
+            for &sw in &blocks {
+                st.graph.block_mut(sw).set_flag(block_flags::f_switch_out);
+                for &head in &blocks {
+                    let expected = st.natural_loop_body(head).contains(&sw)
+                        && (0..st.graph.block(sw).size_out()).any(|i| st.graph.block(sw).get_out(i) == head);
+                    assert_eq!(st.is_switch_bodied_loop_head(head), expected);
+                }
+                st.graph.block_mut(sw).clear_flag(block_flags::f_switch_out);
+            }
+        }
     }
 
     #[test]
