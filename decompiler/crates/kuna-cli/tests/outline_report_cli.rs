@@ -1,11 +1,12 @@
 //! `--option outline report` lists each inlined copy of a helper with the
 //! out-of-line twin it repeats, and a `--jobs 4` run lists the same ones.
+//! Functions written alike that are not inline sites report nothing.
 use crate::common;
 
 use serde_json::Value;
 
-fn reports(jobs: &str) -> Vec<(String, String)> {
-    let path = common::fixture("outlinetwin_gcc_O2_x86_64");
+fn reports_in(fixture: &str, jobs: &str) -> Vec<(String, String)> {
+    let path = common::fixture(fixture);
     let (out, err, code) = common::run_kuna(&[
         "decompile-all", &path, "--json", "--no-vars", "--jobs", jobs,
         "--option", "protoorder", "off", "--option", "outline", "report",
@@ -24,6 +25,10 @@ fn reports(jobs: &str) -> Vec<(String, String)> {
     rows
 }
 
+fn reports(jobs: &str) -> Vec<(String, String)> {
+    reports_in("outlinetwin_gcc_O2_x86_64", jobs)
+}
+
 #[test]
 fn every_inline_site_is_reported_once_and_jobs_agree() {
     let serial = reports("1");
@@ -32,4 +37,17 @@ fn every_inline_site_is_reported_once_and_jobs_agree() {
     assert!(serial.iter().all(|r| r.1.contains("repeats clamp_mix at 0x1230: 114 ops")), "{serial:#?}");
     assert!(serial[3].1.contains("3 interleaved instructions"), "{serial:#?}");
     assert_eq!(reports("4"), serial);
+}
+
+#[test]
+fn functions_written_alike_are_not_reported() {
+    // get_hex/get_ip and int_user/ip_of share a lookup but tail-call different
+    // functions; flush_all is down_all with one flag changed; mix_reg pushes a
+    // register where mix_of pushes 0; fifo_close calls close_fd in the middle
+    // of fifo_of's body. Only ip_user and mix_user hold copies.
+    let rows = reports_in("outlinetwin_siblings_gcc_O2_x86_64", "1");
+    let names: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(names, ["ip_user", "mix_user"], "{rows:#?}");
+    assert!(rows[0].1.contains("repeats ip_of at 0x1300"), "{rows:#?}");
+    assert!(rows[1].1.contains("repeats mix_of at 0x13c0"), "{rows:#?}");
 }

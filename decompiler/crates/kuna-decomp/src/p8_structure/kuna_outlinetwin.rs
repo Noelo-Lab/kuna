@@ -13,18 +13,19 @@
 //! # The match
 //!
 //! Every function in the symbol table is walked once per image from its entry
-//! (direct branches and fall-through; calls, other entries and returns end a
-//! path) and each instruction is lifted with the raw SLEIGH translator. A
-//! function is a **twin** when the walk saw all of it (no indirect jump, no
-//! decode failure), it has exactly one returning instruction, and its body
-//! without that return and without stack-frame instructions (`push`, `pop`,
-//! `sub rsp`) is at least `min_ops` p-code ops long.
+//! (direct branches and fall-through past calls that return; other entries,
+//! returns and indirect jumps end a path) and each instruction is lifted with
+//! the raw SLEIGH translator. A function is a **twin** when the walk saw all of
+//! it (no indirect jump, no decode failure), it has exactly one returning
+//! instruction, and its body without that return and without stack-frame
+//! instructions (a register `push` or `pop`, `sub rsp`) is at least `min_ops`
+//! p-code ops long.
 //!
 //! A region of function A matches twin B when B's instructions appear in A, in
 //! order, each with the same op shape (opcodes, operand spaces and sizes),
-//! allowing at most [`MAX_GAP`] unrelated instructions between two of them:
-//! the scheduler interleaves the caller's own loads and moves with an inlined
-//! body. The operands then decide:
+//! allowing at most [`MAX_GAP`] unrelated instructions, none of them a call,
+//! between two of them: the scheduler interleaves the caller's own loads and
+//! moves with an inlined body. The operands then decide:
 //!
 //! * registers and temporaries are compared as **values**, not names. Each
 //!   write starts a new value, and a value of B must map to one value of A
@@ -33,9 +34,10 @@
 //! * the address of the next instruction (the return address a call pushes, a
 //!   `cmov` skip) is relative on both sides;
 //! * a stack displacement may differ, because an inlined copy addresses the
-//!   caller's frame; any other constant must be equal, and a direct call must
-//!   reach the same callee, or the region is other code whatever its agreement
-//!   (source-level copies differ in a field offset or a string);
+//!   caller's frame; any other constant must be equal, and a direct call or a
+//!   jump to another function (a tail call) must reach the same callee, or the
+//!   region is other code whatever its agreement (source-level copies differ
+//!   in a field offset, a string or a callee);
 //! * a branch must land on the instruction matching the one B branches to (or
 //!   leave the region where B leaves its body);
 //! * commutative operands may be swapped.
@@ -43,8 +45,9 @@
 //! Agreement is the share of agreeing operands, where every operand of an
 //! interleaved instruction counts as a disagreement (frame instructions
 //! excepted). A region below `min_agreement` percent is dropped, and so is a
-//! region that is all of A (a copy of B, not an inline site) or that shares an
-//! address with B. Overlapping regions keep the one with most ops.
+//! region that spans all of A's own instructions (a copy of B, not an inline
+//! site) or that shares an address with B. Overlapping regions keep the one
+//! with most ops.
 //!
 //! The index is built once per image and keyed by the set of function entries,
 //! so `decompile-all --jobs N` and a serial run report the same candidates.
@@ -110,6 +113,9 @@ impl Inst {
     }
     fn returns(&self) -> bool {
         self.ops.iter().any(|o| o.opc == OpCode::CPUI_RETURN)
+    }
+    fn calls(&self) -> bool {
+        self.ops.iter().any(|o| matches!(o.opc, OpCode::CPUI_CALL | OpCode::CPUI_CALLIND))
     }
     fn operands(&self) -> u64 {
         self.ops.iter().map(|o| o.ins.len() as u64 + u64::from(o.out.is_some())).sum()
@@ -191,19 +197,25 @@ impl Spaces {
 
     /// A stack-frame instruction: it moves the stack pointer by a constant and
     /// otherwise only pushes or pops registers (or sets flags from the stack
-    /// pointer, as `sub rsp,0x18` does).
+    /// pointer, as `sub rsp,0x18` does). A pushed constant is a call argument.
     fn is_frame(&self, inst: &Inst) -> bool {
         let mut moves_sp = false;
         let mut from_sp: Vec<(i32, u64)> = Vec::new();
         let mut loaded: Vec<(i32, u64)> = Vec::new();
         let mut tainted: Vec<(i32, u64)> = Vec::new();
+        let mut consts: Vec<(i32, u64)> = Vec::new();
         let sp_like = |v: &VarnodeData, from_sp: &[(i32, u64)]| {
             self.is_sp(v) || self.storage(v).is_some_and(|k| from_sp.contains(&k))
+        };
+        let constant = |v: &VarnodeData, consts: &[(i32, u64)]| {
+            self.class(v) == 0 || self.storage(v).is_some_and(|k| consts.contains(&k))
         };
         for op in &inst.ops {
             match op.opc {
                 OpCode::CPUI_STORE => {
-                    if !op.ins.get(1).is_some_and(|a| sp_like(a, &from_sp)) {
+                    if !op.ins.get(1).is_some_and(|a| sp_like(a, &from_sp))
+                        || op.ins.get(2).is_some_and(|v| constant(v, &consts))
+                    {
                         return false;
                     }
                     continue;
@@ -237,6 +249,8 @@ impl Spaces {
                     tainted.push(key);
                 } else if op.ins.iter().any(|v| sp_like(v, &from_sp)) {
                     from_sp.push(key);
+                } else if op.opc == OpCode::CPUI_COPY && op.ins.first().is_some_and(|v| constant(v, &consts)) {
+                    consts.push(key);
                 }
             } else if self.class(out) == 2 {
                 let pop = op.opc == OpCode::CPUI_COPY
@@ -639,6 +653,11 @@ fn align(sp: &Spaces, a: &[&Inst], i0: usize, b: &[&Inst]) -> Option<(Vec<usize>
         let mut best: Option<(usize, State, u64, u64)> = None;
         let last = (pos + 1 + MAX_GAP).min(a.len().saturating_sub(1));
         for x in pos + 1..=last {
+            // The scheduler moves the caller's loads and moves into an inlined
+            // body, not its calls.
+            if a[pos + 1..x].iter().any(|f| f.calls()) {
+                break;
+            }
             if a[x].shape != bj.shape {
                 continue;
             }
@@ -688,7 +707,8 @@ fn shapes_fit(a: &[&Inst], i0: usize, b: &[u64]) -> bool {
 fn candidates(arch: &Architecture, sp: &Spaces, index: &TwinIndex, entry: u64) -> Vec<Candidate> {
     let Some(body) = walk_body(arch, sp, entry, &index.entries) else { return Vec::new() };
     let a = body.seq();
-    let a_core = a.iter().filter(|i| !i.returns() && !sp.is_frame(i)).count();
+    // A's own instructions: neither a return nor a stack-frame instruction.
+    let a_core: Vec<bool> = a.iter().map(|i| !i.returns() && !sp.is_frame(i)).collect();
     let mut twin_bodies: HashMap<u64, Option<Body>> = HashMap::new();
     let mut found: Vec<Candidate> = Vec::new();
     for i0 in 0..a.len() {
@@ -707,8 +727,10 @@ fn candidates(arch: &Architecture, sp: &Spaces, index: &TwinIndex, entry: u64) -
                 continue;
             }
             let Some((at, state)) = align(sp, &a, i0, &b) else { continue };
-            // A region that is all of A is a copy of B, not an inline site.
-            if at.len() >= a_core {
+            // A region that spans all of A's own instructions is a copy of B
+            // (a sibling written alike), not an inline site.
+            let (lo, hi) = (at[0], *at.last().unwrap());
+            if !a_core[..lo].contains(&true) && !a_core[hi + 1..].contains(&true) {
                 continue;
             }
             let b_addrs: BTreeSet<u64> = tb.insts.iter().map(|i| i.addr).collect();
@@ -717,7 +739,14 @@ fn candidates(arch: &Architecture, sp: &Spaces, index: &TwinIndex, entry: u64) -
             }
             let (first, last) = (a[at[0]].addr, a[*at.last().unwrap()].addr);
             let mut agree = state.agree;
+            let mut other_tail = false;
             for &(bt, att) in &state.branches {
+                // A jump to another function is a tail call: like a call, it
+                // must reach the same callee.
+                if bt != twin.entry && index.entries.contains(&bt) {
+                    other_tail |= att != bt;
+                    continue;
+                }
                 let j = b.iter().position(|i| i.addr == bt);
                 let ok = match j {
                     Some(j) => {
@@ -730,7 +759,7 @@ fn candidates(arch: &Architecture, sp: &Spaces, index: &TwinIndex, entry: u64) -
                     agree = agree.saturating_sub(1);
                 }
             }
-            if state.total == 0 || agree * 100 < u64::from(index.params.min_agreement) * state.total {
+            if other_tail || state.total == 0 || agree * 100 < u64::from(index.params.min_agreement) * state.total {
                 continue;
             }
             let ops: usize = b.iter().map(|i| i.ops.len()).sum();
