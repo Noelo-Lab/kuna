@@ -106,7 +106,7 @@ impl Default for LoadOptions {
             kernelcache_boot: KernelcacheBoot::default(),
             goabi: true,
             symbolnamechars: NameChars::default(),
-            libctypes: LibcTypesLayout::Opaque,
+            libctypes: LibcTypesLayout::Glibc,
             calltargettype: true,
             macho_arm64e: true,
             sourcelang: None,
@@ -391,10 +391,10 @@ pub mod env {
         match std::env::var(crate::kuna_libctypes::LIBCTYPES_ENV) {
             Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
                 "off" | "0" | "false" => LibcTypesLayout::Off,
-                "glibc" => LibcTypesLayout::Glibc,
-                _ => LibcTypesLayout::Opaque,
+                "opaque" | "on" | "1" | "true" => LibcTypesLayout::Opaque,
+                _ => LibcTypesLayout::Glibc,
             },
-            Err(_) => LibcTypesLayout::Opaque,
+            Err(_) => LibcTypesLayout::Glibc,
         }
     }
 

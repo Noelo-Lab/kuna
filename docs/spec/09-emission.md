@@ -483,13 +483,23 @@ usually spells one. Under `ptrchain` that is a pointer: `p && n` prints as
 `(p != NULL) && (n)` and `!p || !n` as `(p == NULL) || (!n)`. Source code spells
 a pointer test that way inside an `if`, ternary or returned chain more often
 than not, while the chain that is a loop's condition keeps the bare
-`while (p && *p)`. `valuechain`, the default, also keeps the comparison of an
+`while (p && *p)`. `valuechain` also keeps the comparison of an
 integer wider than a byte that is not a plain `int`, in any chain including a
 loop's condition: a size, a count or a value read from memory (`n != 0 && p`,
 `while (len != 0 && *s == c)`). A plain 4-byte signed `int`, a `char`, a
 `bool` (C's flag idiom, `if (bflag || dflag)`), a stand-alone condition such as
-`if (p)` and every other operand keep the truthy form. Only the spelling
-changes, so the printed program computes the same value either way.
+`if (p)` and every other operand keep the truthy form. `loadchain`, the
+default, makes one exception for a one-byte integer tested in a loop's
+condition: when every definition of its variable reads memory (a `LOAD`, or a
+`COPY`, extension, truncation or `CAST` of one, with the phi nodes that merge
+them ignored and a parameter never qualifying), the variable is the temporary
+an optimizing compiler keeps for the source's inline `*p`, and source code
+tests that read as an expression, `while (*p && *p != '\n')`. kuna prints
+`while (c != '\0' && c != '\n')` rather than `while (c && c != '\n')`.
+`kuna_truthycond.rs (reads_memory)` decides the origin. A byte read tested in
+an `if`, and a pointer or wider integer read in a loop, keep their classes'
+rule. Only the spelling changes, so the printed program computes the same value
+either way.
 
 A second mod bit, `CHAIN_OPERAND`, marks the operand of the chain. It is set
 on each clause of a condition block (`printc.rs (PrintC::emit_block_condition)`,
@@ -509,7 +519,8 @@ constant, a partial or field access, an address-of form or a global. Its
 declared type must be a pointer or an integer, never a boolean, float or enum,
 and the printed and symbol types must agree on which. `option truthycond on`
 restores the truthy form everywhere. The values are exercised by
-`tests/stages/kuna-ptrchain.xml` and `tests/stages/kuna-valuechain.xml`.
+`tests/stages/kuna-ptrchain.xml`, `tests/stages/kuna-valuechain.xml` and
+`tests/stages/kuna-loadchain.xml`.
 
 **Range tests (P9/`condition-form`, `option rangetest`).** An optimizing
 compiler folds the two comparisons `A <= x && x <= C` into one unsigned
@@ -743,6 +754,22 @@ evaluates the whole condition, as it ran the head. `kuna_loopexitcond.rs
 (PrintC::do_while_exit_fold)` takes a `BlockDoWhile` whose body is exactly
 such an `if (t) break;` followed by the latch leaf, which prints only its
 test. A loop the `looptest` plan turns keeps that form.
+
+The same function takes a busy wait: a `BlockDoWhile` whose body is one
+leaf printing `x = call(...)` and the bottom test, with `x` read first by the
+test as above, and no `goto` targeting the leaf (`kuna_loopexitcond.rs
+(PrintC::busy_wait_fold)`). `do { x = call(); } while (x != k);` prints
+`while ((x = call()) != k) {}`. Both forms call, then test, on every
+iteration, the first one unconditionally, the test reads nothing before `x`
+but constants, and `x` keeps the last call's value after the loop, so the
+program is the same. A source `do { ret = f(); } while (ret == E);` lays out
+the same block, so the fold is a guess at the spelling; it takes only an `x`
+whose variable nothing but the test reads (`kuna_loopexitcond.rs
+(read_only_by_test)`), the shape of `while (f() != k);`; over the decbench
+corpus, folding a result read after the loop as well was a net loss. foldcallret already
+prints most of those without `x`; the fold covers the calls it keeps explicit,
+such as an ARM call whose argument arrives in the register its result
+leaves in.
 
 `tail` also folds the exit tests that end a `do` loop's body, in a function
 the unoptimized-code verdict (`kuna_unoptimized.rs (is_unoptimized)`) calls
@@ -2633,7 +2660,15 @@ When the walk ends on a member whose declared type is an integer of the same
 size and the other signedness than the Varnode read
 (`kuna_piecesign.rs (changes_sign)`), the read is cast to the Varnode's type,
 `(unsigned char)buf[5] >> 4`, through the same `finalcast` the truncating read
-of a member uses. A write is not cast: the assignment converts.
+of a member uses. A write is not cast: the assignment converts. A member
+declared `void *` (`msghdr::msg_control`) is cast through the same `finalcast`
+where the op dereferences it or steps through it
+(`kuna_piecesign.rs (void_member_access)`): as the address of a LOAD or STORE
+it is cast to a pointer to the value read or written, and as the base of a
+PTRADD or PTRSUB to the Varnode's own pointer type when that points at a sized
+type. `*message.msg_control = message.msg_controllen` is not C and prints
+`*(unsigned long *)message.msg_control = message.msg_controllen`; every other
+read keeps the bare member, which C converts from `void *` implicitly.
 
 **Partial accesses as C (kuna `partialaccess`, default `on`).** Everywhere
 else the walk ends on the artificial member, which is Ghidra's notation and not
@@ -4745,6 +4780,25 @@ suppressed prototype is one line, and it is still printed. The rule is the
 header's alone: the body still spells a call to such a function and a cast to
 such a type with the one name they share, so the exported `.c` keeps the clash
 the header sheds.
+
+(kuna `libctypes`) A record the libc tables name and whose name a libc function
+also has (`stat`, `stat64`, `statfs`, `statvfs`, `statvfs64`, `sigaction`) has
+no clash to resolve, because C does not need the typedef: the tables mark it on
+the type factory when they adopt or mint it
+(`kuna_libctypes.rs (named_aggregate)`,
+`dtype.rs (TypeFactory::kuna_mark_tag_spelled)`), and the C speller spells it
+with its keyword everywhere it prints: `struct stat64 *a1` in a prototype,
+`struct sigaction act;` in a body, `(struct statvfs *)` in a cast and in a
+member declaration (`kuna_langc.rs (CSpeller::type_name)`,
+`kuna_langc.rs (CSpeller::declarator)`, `SpellCtx::spells_tag`). The type
+block declares it `struct stat64;` instead of `typedef struct stat64 stat64;`
+(`printc.rs (render_type_definitions)`, `kuna_structdefs.rs
+(definition_text)`), so `typedef_names` does not see the name and the function
+keeps its prototype. A call `stat64(path,&buf)` and a local
+`struct stat64 buf;` then compile side by side, in the header and in the body.
+Only the names the tables resolved for the loaded image are marked: `libctypes
+off` and an image the tables refuse print exactly as before, and a DWARF
+`struct stat` the tables adopt prints with its keyword too.
 
 **(kuna) The header declares, on request, the helpers and user-defined
 operations the code calls.** The printer spells an op C has no

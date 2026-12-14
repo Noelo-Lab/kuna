@@ -4934,6 +4934,9 @@ impl RootPointer {
             return false;
         }
         let parent = ct.get_ptr_to().expect("pointer has ptrTo");
+        if crate::kuna_libcfit::incomplete(&parent) {
+            return false;
+        }
         let meta = parent.get_metatype();
         if meta != type_metatype::TYPE_STRUCT && meta != type_metatype::TYPE_ARRAY {
             let parent_is_implied = match implied_base {
@@ -4991,6 +4994,9 @@ impl RootPointer {
         let _ = (resolver, key);
         self.ptr_type = Some(Rc::clone(&ct));
         let ptr_to = ct.get_ptr_to().expect("pointer ptrTo");
+        if crate::kuna_libcfit::incomplete(&ptr_to) {
+            return Ok(false);
+        }
         if !Rc::ptr_eq(&ptr_to, &value_type) {
             if implied_base.is_some() {
                 return Ok(false);
@@ -7574,6 +7580,37 @@ mod tests {
                 assert!(fd.vbank().get(whole).unwrap().is_input());
             }
         }
+    }
+
+    /// A LOAD through `ptr` typed as a pointer to `record`, a 384-byte struct with
+    /// no fields, and whether a split finds a root pointer for it.
+    fn finds_a_root_through(name: &str) -> bool {
+        use crate::dtype::{flags, TypeFactoryImpl};
+        let factory = TypeFactoryImpl::new();
+        factory.set_default_alignment_map();
+        factory.set_max_basetype_size(8);
+        let shell = factory.get_type_struct(name).unwrap();
+        let record = factory
+            .set_fields_struct_raw(&shell, Vec::new(), Vec::new(), 384, 8, flags::type_incomplete)
+            .unwrap();
+        let ptr = factory.get_type_pointer(8, Rc::clone(&record), 1).unwrap();
+        let mut fd = build_fd();
+        let ptr_vn = mk_input(&mut fd, 0x40, 8);
+        fd.vbank_mut().get_mut(ptr_vn).unwrap().update_type(ptr);
+        let space = fd.new_constant(8, 0);
+        let load = mk_op(&mut fd, 0x100, 2, OpCode::CPUI_LOAD);
+        wire_in(&mut fd, load, space, 0);
+        wire_in(&mut fd, load, ptr_vn, 1);
+        let mut resolver = crate::unionresolve::ResolveCache::new();
+        RootPointer::default().find(&fd, &mut resolver, load, &record).unwrap()
+    }
+
+    #[test]
+    fn a_split_never_roots_at_a_libc_record_without_members() {
+        // rsyslog's wallmsg copies a `getutent` record in words; split through the
+        // `utmp *`, every piece was a hole and printed as `v10->field_0x2`.
+        assert!(!finds_a_root_through("utmp"));
+        assert!(finds_a_root_through("struct_3"), "a program's own structure still roots the split");
     }
 
     #[test]

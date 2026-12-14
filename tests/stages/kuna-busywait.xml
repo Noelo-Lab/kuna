@@ -1,0 +1,64 @@
+<decompilertest>
+<!-- P9 emission, option loopexitcond (default tail). gcc 11 -O2 -fno-inline
+     -fno-ipa-ra -fno-stack-protector, x86-64; functions of
+     decompiler/crates/kuna-analysis/tests/fixtures/busywait.c:
+
+       int drain(void)          { int fd; open2(&fd); while (poll2(fd) > 0) ; return norder; }
+       int drain_upto(int lim)  { int fd; open2(&fd); while (poll2(fd) != lim) ; return norder; }
+       int wait_value(int k)    { int v; while ((v = poll2(k)) < 0) ; return v; }
+
+     gcc lays each loop out as one block holding the call and the test, a
+     do-while. Only wait_value's prototype is declared. drain's call reads a local whose address escaped, so its
+     result stays a variable; nothing after the loop reads it, and by
+     default the loop prints as a busy wait with the assignment inside the
+     test. drain_upto's test compares the result with a variable and
+     wait_value returns the result after the loop: both keep their do-while
+     under both values. Under loopexitcond off drain keeps its do-while. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1230" readonly="true">f30f1efa4863051d2e000083f83f7f138d500189150f2e0000488d15102e0000893c82488b05f62d0000488d50048b00488915e92d0000c30f1f840000000000f30f1efa83c764e8b4ffffff85c00f9fc00fb6c0c366662e0f1f840000000000f30f1efa5389fb660f1f84000000000089dfe889ffffff83f80175f45bc36690f30f1efa8b059e2d000083c006890748893d7a2d0000c3660f1f840000000000f30f1efa4883ec10488d7c240ce8ceffffff660f1f4400008b7c240ce83fffffff85c07ff38b055d2d00004883c410c3f30f1efa5389fb4883ec10488d7c240ce89bffffff0f1f008b7c240ce80fffffff39d875f38b052d2d00004883c4105bc366662e0f1f8400000000000f1f4000f30f1efa5389fb660f1f84000000000089dfe8d9feffff85c078f55bc30f1f00f30f1efa5389fb660f1f84000000000089dfe8f9feffff85c074f55bc30f1f00f30f1efa41544189f45389fb0f1f400089dfe899feffff4439e075f44489e05b415cc366662e0f1f8400000000006690f30f1efa5389fb660f1f84000000000089df83057f2c000001e862feffff85c078ee5bc3</bytechunk>
+<bytechunk space="ram" offset="0x4040">000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
+<symbol space="ram" offset="0x1230" name="poll2"/>
+<symbol space="ram" offset="0x1270" name="flag"/>
+<symbol space="ram" offset="0x1290" name="wait_ready"/>
+<symbol space="ram" offset="0x12b0" name="open2"/>
+<symbol space="ram" offset="0x12d0" name="drain"/>
+<symbol space="ram" offset="0x1300" name="drain_upto"/>
+<symbol space="ram" offset="0x1340" name="wait_value"/>
+<symbol space="ram" offset="0x1360" name="wait_flag"/>
+<symbol space="ram" offset="0x1380" name="wait_upto"/>
+<symbol space="ram" offset="0x13b0" name="wait_count"/>
+<symbol space="ram" offset="0x4040" name="held"/>
+<symbol space="ram" offset="0x4048" name="seen"/>
+<symbol space="ram" offset="0x4050" name="seq"/>
+<symbol space="ram" offset="0x4058" name="norder"/>
+<symbol space="ram" offset="0x4060" name="order"/>
+</binaryimage>
+<script>
+<com>parse line extern int wait_value(int k);</com>
+<com>lo fu drain</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu drain_upto</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu wait_value</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option loopexitcond off</com>
+<com>lo fu drain</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu drain_upto</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu wait_value</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="BUSYWAIT #1: a do loop of one call read only by its test prints as a busy wait by default" min="1" max="1">^  while \(0 &lt; \(.* = poll2\(.*\)\)\) \{$</stringmatch>
+<stringmatch name="BUSYWAIT #2: off keeps drain's do-while" min="1" max="1">^  \} while \(0 &lt; .*\);$</stringmatch>
+<stringmatch name="BUSYWAIT #3: a test reading a variable beside the call keeps its do-while under both values" min="2" max="2">^  \} while \(.* != .*\);$</stringmatch>
+<stringmatch name="BUSYWAIT #4: a result read after the loop keeps its do-while under both values" min="2" max="2">^  \} while \(.* &lt; 0\);$</stringmatch>
+<stringmatch name="BUSYWAIT #5: do prints only where nothing folds by default, everywhere under off" min="5" max="5">^  do \{$</stringmatch>
+</decompilertest>
