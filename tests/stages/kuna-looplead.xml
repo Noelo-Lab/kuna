@@ -37,9 +37,14 @@
 <com>lo fu drain</com>
 <com>decompile</com>
 <com>print C</com>
+<!-- testjoin (default on) joins drain_count's two copies of the loop test and
+     pulls its store into the loop as if (...) { store; break; }; this pass pins
+     the shape the comparison is about -->
+<com>option testjoin off</com>
 <com>lo fu drain_count</com>
 <com>decompile</com>
 <com>print C</com>
+<com>option testjoin on</com>
 <com>option loopexitcond off</com>
 <com>lo fu drain</com>
 <com>decompile</com>
