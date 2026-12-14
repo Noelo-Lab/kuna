@@ -2582,6 +2582,16 @@ classified:
   higher level walks the same paths). Each path that step could walk is then
   one the first step walked, or the start of one, so the first step found no
   use on it and also set the same trial flags (`rem_formed`).
+  At the last level an unmarked MULTIEQUAL has no use above it. Its
+  first present input proves the level bound was reached, since each input
+  would stop before touching a mark or trial flag. A MULTIEQUAL with no
+  inputs leaves the answer unbounded. An existing mark still cuts the walk
+  before this check.
+  On revisiting a MULTIEQUAL with at least 32 inputs, the memo can
+  remember each input's slot for this offset and set of flags. A slot
+  identifies the current answer, so the walk checks the level and the
+  marked operations again on every visit. This index covers at most
+  65,536 input slots per trial. Further merges look up each key directly.
   A "yes" ends the call, so it is never stored. A step with no MULTIEQUAL above
   it is reached by one path only, so it skips the memo. The answers, and so the
   output, are the same as the walk over every path. On the CPython function,
