@@ -2859,10 +2859,18 @@ impl SleighSymbol {
         &self,
         walker: &(impl SymbolWalker + ?Sized),
     ) -> KunaResult<(Option<u32>, Option<DisjointPattern>)> {
+        let (ct, pat) = self.resolve_matched_ref(walker)?;
+        Ok((ct, pat.cloned()))
+    }
+
+    pub(crate) fn resolve_matched_ref(
+        &self,
+        walker: &(impl SymbolWalker + ?Sized),
+    ) -> KunaResult<(Option<u32>, Option<&DisjointPattern>)> {
         match &self.kind {
             SymbolKind::Subtable(v) => {
                 let (pat, ct) = v.resolve_matched(walker)?;
-                Ok((Some(*ct), Some(pat.clone())))
+                Ok((Some(*ct), Some(pat)))
             }
             _ => Ok((self.resolve(walker)?, None)),
         }
