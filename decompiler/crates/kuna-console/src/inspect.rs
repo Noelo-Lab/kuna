@@ -115,6 +115,79 @@ impl FuncDetail {
             *self = FuncDetail { tokens_error: Some(format!("after the pointer-argument casts: {error}")), ..FuncDetail::default() };
         }
     }
+
+    /// Follow the names a `--jobs` parent respelled in `before`, giving
+    /// `after`: `edits` are `(start, end, new name)` byte spans of `before`.
+    /// Each name changes inside the token that holds it and the tokens behind
+    /// it on its line move by the change in width; `respell` renames the
+    /// types the tokens and globals carry. A span no single token holds, a
+    /// type `respell` refuses, or a map that then fails to rebuild `after`
+    /// withdraws the map with the reason.
+    pub fn follow_renames(
+        &mut self,
+        before: &str,
+        edits: &[(usize, usize, String)],
+        after: &str,
+        respell: &dyn Fn(&str) -> Option<String>,
+    ) {
+        if self.tokens_error.is_some() {
+            return;
+        }
+        if let Err(error) = self.try_follow_renames(before, edits, after, respell) {
+            *self = FuncDetail { tokens_error: Some(format!("after the structure renaming: {error}")), ..FuncDetail::default() };
+        }
+    }
+
+    fn try_follow_renames(
+        &mut self,
+        before: &str,
+        edits: &[(usize, usize, String)],
+        after: &str,
+        respell: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<(), String> {
+        let mut edits: Vec<&(usize, usize, String)> = edits.iter().collect();
+        edits.sort_unstable_by_key(|(start, ..)| *start);
+        // Back to front, so an edit never moves the text in front of the next.
+        for &&(start, end, ref to) in edits.iter().rev() {
+            let old = before.get(start..end).ok_or_else(|| format!("rename span {start}..{end} is not in the code"))?;
+            let head = &before[..start];
+            let line = head.matches('\n').count() + 1;
+            let col = head[head.rfind('\n').map_or(0, |i| i + 1)..].encode_utf16().count();
+            let (old_width, new_width) = (old.encode_utf16().count(), to.encode_utf16().count());
+            let held = self
+                .tokens
+                .iter()
+                .position(|t| t.line == line && t.col <= col && col + old_width <= t.col + t.len)
+                .ok_or_else(|| format!("no token holds {old:?} at {line}:{col}"))?;
+            let t = &mut self.tokens[held];
+            let mut units = 0;
+            let at = t
+                .text
+                .char_indices()
+                .find(|&(_, c)| {
+                    let here = units;
+                    units += c.len_utf16();
+                    here == col - t.col
+                })
+                .map(|(i, _)| i)
+                .filter(|&i| t.text[i..].starts_with(old))
+                .ok_or_else(|| format!("token {:?} at {line}:{} does not hold {old:?}", t.text, t.col))?;
+            t.text.replace_range(at..at + old.len(), to);
+            t.len = t.text.encode_utf16().count();
+            for t in self.tokens[held + 1..].iter_mut().take_while(|t| t.line == line) {
+                t.col = (t.col + new_width).checked_sub(old_width).ok_or("a rename moved a token before its line")?;
+            }
+        }
+        for t in &mut self.tokens {
+            if let Some(type_text) = &mut t.type_text {
+                *type_text = respell(type_text).ok_or_else(|| format!("cannot rename the type {type_text:?}"))?;
+            }
+        }
+        for g in &mut self.globals {
+            g.type_name = respell(&g.type_name).ok_or_else(|| format!("cannot rename the type {:?}", g.type_name))?;
+        }
+        kuna_srcmap::verify(&self.tokens, after)
+    }
 }
 
 /// The global data symbol each variable token names: a name the function's own
