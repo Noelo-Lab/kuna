@@ -83,7 +83,10 @@
 //! class no parameter belongs to has no record to point at: a value's record is
 //! read off its variable, which may hold other values too. A member typed over
 //! bytes no reader claimed is one more claim against the cap, and it is dropped
-//! where it would put the union out of a reader's reach.
+//! where it would put the union out of a reader's reach. Such a member must lie
+//! within the largest record of its class: a pointer stored past every record
+//! may be a member of the next element of an array of them (`t[1].parent = t`),
+//! not one of this record.
 //!
 //! The convergence sweep then decompiles again every function naming a record
 //! that was merged away, callees first. A redone parameter whose own measured
@@ -757,6 +760,17 @@ impl Minter<'_> {
             if pointee == root && links_only {
                 if self.trace {
                     eprintln!("structflow-member: {:#x} {:?} +{off:#x}: links only", root.0 .1, root.1);
+                }
+                continue;
+            }
+            // Bytes past every record of the class may be a member of the next
+            // element of an array of it (`p[1].m`), not one of this record.
+            if !claims.contains_key(&off) && off.saturating_add(self.ptr_size) > class.size {
+                if self.trace {
+                    eprintln!(
+                        "structflow-member: {:#x} {:?} +{off:#x}: past the records ({:#x} bytes)",
+                        root.0 .1, root.1, class.size
+                    );
                 }
                 continue;
             }

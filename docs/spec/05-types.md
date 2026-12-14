@@ -2993,11 +2993,15 @@ in a larger node, and a pointer to a record of the block's size would retype
 every node put on the list. A class no parameter belongs to gives no record,
 since a value's record is read off its variable, which may hold other values
 too. A member typed over bytes no reader claimed counts against the growth cap
-and is dropped where it would put the union out of a reader's reach. Over the
-24 builds, against `flow` without members, pointer-member F1 rises 6.0 -> 8.2
-at precision 69.1 -> 72.3; of the members newly typed, 60 point at the record
-DWARF names, 9 at a record the ledger shares by shape with the right one, 2 at
-a record where DWARF declares `void *`, and 1 cannot be checked.
+and is dropped where it would put the union out of a reader's reach, and it must
+lie within the largest record of its class: a pointer stored past every record
+may be a member of the next element of an array of them (`t[1].parent = t` into
+a `calloc(3, sizeof *t)`), and typing it would give a 32-byte node self
+pointers at 0x20 and 0x40. Over the 24 builds, against `flow` without members,
+pointer-member F1 rises 6.0 -> 8.2 at precision 69.1 -> 72.6; of the members
+newly typed, 60 point at the record DWARF names, 9 at a record the ledger
+shares by shape with the right one, 1 at a record where DWARF declares
+`void *`, and 1 cannot be checked.
 `tests/stages/structmerge-flow-members.xml` pins that a single-function
 decompile under `flow` is `off`'s, and `kuna-cli/tests/structmerge_flow.rs`
 decompiles `structnest_x86_64`, where a job's `own` member becomes a pointer to

@@ -258,9 +258,11 @@ fn an_indexed_member_is_not_typed() {
 #[test]
 fn a_new_member_claim_is_dropped_where_it_would_cost_a_reader_the_union() {
     let f = core_factory();
-    // Four claims between them; a thin reader of two takes a union of at most eight.
+    // Eight claims between them, with a hole at 0x38; a thin reader of two
+    // takes a union of at most eight.
     let thin = record(&f, &[(0, Ty::CharPtr), (8, Ty::Long)]);
-    let spec: Vec<(int4, Ty)> = (0..8).map(|i| (i * 8, if i == 0 { Ty::CharPtr } else { Ty::Long })).collect();
+    let spec: Vec<(int4, Ty)> =
+        (0..9).filter(|&i| i != 7).map(|i| (i * 8, if i == 0 { Ty::CharPtr } else { Ty::Long })).collect();
     let wide = record(&f, &spec);
     let target = record(&f, &[(0, Ty::CharPtr), (8, Ty::Int), (0xc, Ty::Int)]);
     let mut classes = Classes::default();
@@ -269,10 +271,10 @@ fn a_new_member_claim_is_dropped_where_it_would_cost_a_reader_the_union() {
     let v = value(0x1000, 3);
     assert!(classes.add(v, None) && classes.add(node(0x3000, 0), Some(&target)));
     assert!(classes.union(v, node(0x3000, 0)));
-    // Member 0x40 lies past every claim: a ninth claim would put the union out of
+    // Member 0x38 lies in the hole: a ninth claim would put the union out of
     // the thin reader's reach, so it is not added.
-    classes.link(node(0x1000, 0), 0x40, v);
-    assert_eq!(member_record(&f, &mut classes, node(0x1000, 0), 0x40), None);
+    classes.link(node(0x1000, 0), 0x38, v);
+    assert_eq!(member_record(&f, &mut classes, node(0x1000, 0), 0x38), None);
     // Member 8 is claimed as a `long`: retyping it costs no reader anything.
     classes.link(node(0x2000, 0), 8, v);
     assert_eq!(member_record(&f, &mut classes, node(0x1000, 0), 8).as_deref(), Some(target.get_name()));
@@ -372,4 +374,33 @@ fn the_links_of_a_record_that_is_nothing_but_links_are_not_self_pointers() {
     classes.link(node(0x10820, 0), 8, prev);
     assert_eq!(member_record(&f, &mut classes, node(0x10820, 0), 0), None);
     assert_eq!(member_record(&f, &mut classes, node(0x10820, 0), 8), None);
+}
+
+/// `main` stores `t` in `t[1].parent` and `t[2].parent` of the array of nodes
+/// it hands to `tn_key`, which reads the key at 0x18 of a 32-byte node. Those
+/// stores land past every record of the class, in the next elements: they are
+/// not members of the node, while the node's own parent link at 0 is its self
+/// pointer.
+#[test]
+fn a_member_past_every_record_of_its_class_is_not_typed() {
+    let f = core_factory();
+    let key = record(&f, &[(0x18, Ty::Long)]);
+    let owner = record(&f, &[(0, Ty::CharPtr), (8, Ty::Long)]);
+    let mut classes = Classes::default();
+    assert!(classes.add(node(0x1000, 0), Some(&key)) && classes.add(node(0x2000, 0), Some(&owner)));
+    let (t, o) = (value(0x3000, 1), value(0x3000, 2));
+    assert!(classes.add(t, None) && classes.union(t, node(0x1000, 0)));
+    assert!(classes.add(o, None) && classes.union(o, node(0x2000, 0)));
+    classes.link(t, 0x20, t);
+    classes.link(t, 0x28, o);
+    classes.link(t, 0x40, t);
+    for off in [0x20, 0x28, 0x40] {
+        assert_eq!(member_record(&f, &mut classes, node(0x1000, 0), off), None, "member {off:#x}");
+    }
+    classes.link(t, 0, t);
+    let root = classes.find(node(0x1000, 0));
+    let u = minter(&f, &mut classes).resolve(root).unwrap();
+    assert_eq!(u.get_size(), 0x20, "the union stays one node");
+    let field = (0..u.num_depend()).filter_map(|i| u.get_field(i)).find(|fl| fl.offset == 0).unwrap();
+    assert_eq!(field.field_type.get_ptr_to().unwrap().get_name(), u.get_name());
 }
