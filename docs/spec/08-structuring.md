@@ -3767,11 +3767,34 @@ void site_b(int *a0) // warn: outline report: 0x1299-0x12bb repeats clamp_mix at
   Commutative operands may be swapped. Agreement is the share of agreeing
   operands, every operand of an interleaved instruction other than a frame
   instruction counting as a disagreement.
-* **The refusals.** A region below `min_agreement` percent, a region whose span
-  holds all of its function's non-frame instructions, interleaved ones included (a
-  sibling written like the twin, not an inline site), and a region that shares an
-  address with its twin are not listed. Of overlapping regions the one with most
-  ops is kept.
+* **The refusals.** A region below `min_agreement` percent is not listed. Nor is a
+  region where a matched instruction reads a value an interleaved instruction
+  wrote over the one the twin reads there (a register copy of that value
+  excepted): coreutils' -O0 `any_non_remote_file` is `any_remote_file` with an
+  `xorl $1, %eax` before the test. Writes before a jump or a return are not
+  followed past it, because the next address is reached from elsewhere, and
+  1-byte writes are not followed at all: SLEIGH re-reads a flag to keep it
+  through a shift by a constant, so the twin's `sar` would read a flag the
+  caller's interleaved `add` set (`site_c`). Nor is a
+  region where an interleaved instruction sets an argument of one of its matched
+  calls or tail jumps: it writes an argument register of the default prototype
+  model that reaches the call, along the region's control flow, before anything
+  writes it again, or it pushes a value (a push that is not a frame instruction).
+  A raw call lists no arguments, so the operand match cannot see that the twin's
+  call would get another value there: such a region is a function written like
+  the twin (`hdflush` and `hddown` in sysvinit differ in one `or $0x20,%esi` before
+  a call), not a copy. Nor is a region where an interleaved instruction is a
+  conditional branch to an address inside the region past its first instruction:
+  it adds a path the twin lacks (bash's `it_init_enabled` is `it_init_builtins`
+  with one more test in the loop). The caller's own work interleaved into a real
+  inline site (a counter bump, the return value's `xor`, a store placed between
+  the body's blocks or after the caller's `ret`) passes. Every argument register
+  counts as an argument of every call, so a caller value that gcc keeps in an
+  argument register across a call it knows leaves the register alone (`-fipa-ra`)
+  also refuses a real inline site. A region that matches every
+  instruction of its function (a duplicate of the twin) and a region that shares
+  an address with its twin are not listed either. Of overlapping regions the one
+  with most ops is kept.
 
 The value is `report[:<min_ops>[:<min_agreement>]]` (defaults 40 and 85) and may join
 excision runs separated by `;`. The fixture
@@ -3779,9 +3802,10 @@ excision runs separated by `;`. The fixture
 four sites, three of them with interleaved caller instructions, beside four unrelated
 bodies of the same size; `tests/stages/kuna-outline-report.xml` pins all four sites
 and no report for the controls. `outlinetwin_siblings.c` beside it holds one case per
-refusal (a tail call to another function, a sibling that is all of its body, a
-pushed register where the twin pushes a constant, a call inside the region) and two
-copies that still report; `decompiler/crates/kuna-cli/tests/outline_report_cli.rs`
+refusal (a tail call to another function, an argument register changed before a
+call, a pushed register where the twin pushes a constant, a call inside the region,
+one more test in the twin's loop, a tested value rewritten) and four copies that still report, two of them with the caller's own instructions
+inside the body or after its `ret`; `decompiler/crates/kuna-cli/tests/outline_report_cli.rs`
 checks them.
 
 A switch can itself be a loop header. In `RegionStructurer::try_switch_cases`, a

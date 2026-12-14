@@ -44,10 +44,15 @@ fn functions_written_alike_are_not_reported() {
     // get_hex/get_ip and int_user/ip_of share a lookup but tail-call different
     // functions; flush_all is down_all with one flag changed; mix_reg pushes a
     // register where mix_of pushes 0; fifo_close calls close_fd in the middle
-    // of fifo_of's body. Only ip_user and mix_user hold copies.
+    // of fifo_of's body; list_enabled tests one more flag in list_builtins'
+    // loop; any_closed negates the flag any_open tests. ip_user and mix_user
+    // hold copies, and so do user_call and w4, whose own instructions gcc
+    // places inside the inlined body.
     let rows = reports_in("outlinetwin_siblings_gcc_O2_x86_64", "1");
     let names: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    assert_eq!(names, ["ip_user", "mix_user"], "{rows:#?}");
-    assert!(rows[0].1.contains("repeats ip_of at 0x1300"), "{rows:#?}");
-    assert!(rows[1].1.contains("repeats mix_of at 0x13c0"), "{rows:#?}");
+    assert_eq!(names, ["ip_user", "mix_user", "user_call", "w4"], "{rows:#?}");
+    assert!(rows[0].1.contains("repeats ip_of at 0x1420"), "{rows:#?}");
+    assert!(rows[1].1.contains("repeats mix_of at 0x14e0"), "{rows:#?}");
+    assert!(rows[2].1.contains("repeats helper_call at 0x1b10"), "{rows:#?}");
+    assert!(rows[3].1.contains("repeats helper_loop at 0x1b80"), "{rows:#?}");
 }

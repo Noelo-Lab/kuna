@@ -1,9 +1,10 @@
 /* kuna `outline report` refusal fixture (issue #1972): functions written
-   alike that are not inlined copies of one another, beside two real copies.
+   alike that are not inlined copies of one another, beside four real copies.
    - get_ip and get_hex share a lookup loop and tail-call different functions
      (to_ip, to_int); each is all of its own body.
-   - down_all and flush_all differ in one flag and each is all of its own
-     body: siblings, not inline sites.
+   - down_all and flush_all differ in one flag: flush_all's `or $0x20,%esi`
+     changes the argument register of the calls in down_all's body, so it
+     does not repeat down_all.
    - ip_of, ip_user and int_user (assembly below, so the copies are exact):
      ip_user is a counter bump followed by a copy of ip_of, which tail-calls
      to_ip, and is reported.  int_user bumps the counter and runs the same
@@ -15,9 +16,18 @@
      a slot of a list and count it; fifo_close also calls close_fd in the
      middle, so it does not repeat fifo_of: the instructions a scheduler
      interleaves into a copy are loads and moves, not calls.
+   - list_enabled is list_builtins with one more test in its loop, a branch
+     into the copy, so it does not repeat list_builtins.
+   - any_open and any_closed (assembly, gcc -O0 style) scan a list for a
+     flag; any_closed negates the flag with an `xorl $1, %eax` that rewrites a
+     value any_open goes on to test, so it does not repeat any_open.
+   - user_call and w4 inline helper_call and helper_loop, which are also kept
+     out of line, and are reported.  gcc places user_call's own `addl` and
+     `xor` after the body and its ret before a block of helper_call, and w4's
+     store to hits between helper_loop's loop and its last shift.
    Built with Ubuntu 22.04's gcc 11.4:
      gcc -O2 -o outlinetwin_siblings_gcc_O2_x86_64 outlinetwin_siblings.c
-   SHA-256 67229505a0365c5d8d989c7086695b78e3aee23282ada42c0f757b8163ba8f02  */
+   SHA-256 f60f8d49ed8a25172ec0284413b9636ba5ca792a012ae8dba0828bf040e14bf0  */
 
 struct opt { unsigned char key; char *val; };
 
@@ -303,7 +313,166 @@ __asm__(
     "1: nop\n"
     "  leave\n"
     "  ret\n"
-    ".size fifo_close, .-fifo_close\n");
+    ".size fifo_close, .-fifo_close\n"
+    ".p2align 4\n"
+    ".globl any_open\n"
+    ".type any_open, @function\n"
+    "any_open:\n"
+    "  pushq %rbp\n"
+    "  movq %rsp, %rbp\n"
+    "  movq %rdi, -24(%rbp)\n"
+    "  movq %rsi, -32(%rbp)\n"
+    "  movq $0, -8(%rbp)\n"
+    "  jmp 2f\n"
+    "1:\n"
+    "  movq -8(%rbp), %rax\n"
+    "  salq $4, %rax\n"
+    "  movq %rax, %rdx\n"
+    "  movq -24(%rbp), %rax\n"
+    "  addq %rdx, %rax\n"
+    "  movl (%rax), %eax\n"
+    "  testl %eax, %eax\n"
+    "  js 3f\n"
+    "  movq -8(%rbp), %rax\n"
+    "  salq $4, %rax\n"
+    "  movq %rax, %rdx\n"
+    "  movq -24(%rbp), %rax\n"
+    "  addq %rdx, %rax\n"
+    "  movzbl 4(%rax), %eax\n"
+    "  testb %al, %al\n"
+    "  je 3f\n"
+    "  movl $1, %eax\n"
+    "  jmp 4f\n"
+    "3:\n"
+    "  addq $1, -8(%rbp)\n"
+    "2:\n"
+    "  movq -8(%rbp), %rax\n"
+    "  cmpq -32(%rbp), %rax\n"
+    "  jb 1b\n"
+    "  movl $0, %eax\n"
+    "4:\n"
+    "  popq %rbp\n"
+    "  ret\n"
+    ".size any_open, .-any_open\n"
+    ".p2align 4\n"
+    ".globl any_closed\n"
+    ".type any_closed, @function\n"
+    "any_closed:\n"
+    "  pushq %rbp\n"
+    "  movq %rsp, %rbp\n"
+    "  movq %rdi, -24(%rbp)\n"
+    "  movq %rsi, -32(%rbp)\n"
+    "  movq $0, -8(%rbp)\n"
+    "  jmp 2f\n"
+    "1:\n"
+    "  movq -8(%rbp), %rax\n"
+    "  salq $4, %rax\n"
+    "  movq %rax, %rdx\n"
+    "  movq -24(%rbp), %rax\n"
+    "  addq %rdx, %rax\n"
+    "  movl (%rax), %eax\n"
+    "  testl %eax, %eax\n"
+    "  js 3f\n"
+    "  movq -8(%rbp), %rax\n"
+    "  salq $4, %rax\n"
+    "  movq %rax, %rdx\n"
+    "  movq -24(%rbp), %rax\n"
+    "  addq %rdx, %rax\n"
+    "  movzbl 4(%rax), %eax\n"
+    "  xorl $1, %eax\n"
+    "  testb %al, %al\n"
+    "  je 3f\n"
+    "  movl $1, %eax\n"
+    "  jmp 4f\n"
+    "3:\n"
+    "  addq $1, -8(%rbp)\n"
+    "2:\n"
+    "  movq -8(%rbp), %rax\n"
+    "  cmpq -32(%rbp), %rax\n"
+    "  jb 1b\n"
+    "  movl $0, %eax\n"
+    "4:\n"
+    "  popq %rbp\n"
+    "  ret\n"
+    ".size any_closed, .-any_closed\n");
+
+struct builtin { const char *name; int (*function)(int); int flags; };
+struct strlist { char **list; int size; int count; };
+struct itemlist { int flags; struct strlist *slist; };
+struct builtin builtins_tab[6];
+int num_builtins;
+char *names_buf[8];
+struct strlist names_list;
+
+__attribute__((noinline)) struct strlist *strlist_make(int n)
+{
+    names_list.list = names_buf;
+    names_list.size = n;
+    names_list.count = 0;
+    return &names_list;
+}
+
+int list_builtins(struct itemlist *it)
+{
+    struct strlist *sl = strlist_make(num_builtins);
+    int i, n;
+    for (i = n = 0; i < num_builtins; i++)
+        if (builtins_tab[i].function)
+            sl->list[n++] = (char *)builtins_tab[i].name;
+    sl->list[sl->count = n] = 0;
+    it->slist = sl;
+    it->flags |= 0x20;
+    return 0;
+}
+
+int list_enabled(struct itemlist *it)
+{
+    struct strlist *sl = strlist_make(num_builtins);
+    int i, n;
+    for (i = n = 0; i < num_builtins; i++)
+        if (builtins_tab[i].function && (builtins_tab[i].flags & 1))
+            sl->list[n++] = (char *)builtins_tab[i].name;
+    sl->list[sl->count = n] = 0;
+    it->slist = sl;
+    it->flags |= 0x20;
+    return 0;
+}
+
+struct node { int key; int val; struct node *next; unsigned char tag[8]; };
+int total, hits;
+__attribute__((noinline)) int ext(int x) { return x * 7 + total; }
+
+int helper_call(struct node *n);
+__attribute__((always_inline)) inline int helper_call(struct node *n)
+{
+    int s = 0;
+    for (struct node *p = n; p; p = p->next) {
+        if (p->key > 10)
+            s += p->val * 3;
+        else
+            s ^= p->tag[p->key & 7];
+    }
+    int r = ext(s);
+    total += r;
+    return (r >> 3) + s * 5 + n->tag[2];
+}
+
+int helper_loop(struct node *n, int k);
+__attribute__((always_inline)) inline int helper_loop(struct node *n, int k)
+{
+    int s = k;
+    for (struct node *p = n; p; p = p->next) {
+        s = s * 31 + p->val;
+        if (p->tag[1] == k)
+            s ^= p->key << 2;
+        else
+            s -= p->tag[3];
+    }
+    return s ^ (s >> 7);
+}
+
+int user_call(struct node *n, int *cnt) { int r = helper_call(n); *cnt += 1; return r ^ 5; }
+int w4(struct node *n, int k, int *cnt) { int r = helper_loop(n, k); hits = 1; return r; }
 
 unsigned ip_of(unsigned char, struct opt *, unsigned char, unsigned);
 unsigned ip_user(unsigned char, struct opt *, unsigned char, unsigned, int *);
@@ -313,10 +482,15 @@ int mix_user(int, int, int);
 int mix_reg(int, int, int);
 void fifo_of(int);
 void fifo_close(int);
+int any_open(const int *, unsigned long);
+int any_closed(const int *, unsigned long);
 
 int main(int argc, char **argv)
 {
     struct opt o[4] = { { 1, argv[0] }, { 2, 0 }, { 3, argv[0] }, { 4, 0 } };
+    struct node nd = { argc, 2, 0, { 1, 2, 3, 4, 5, 6, 7, 8 } };
+    struct itemlist il = { 0, 0 };
+    num_builtins = argc;
     int uses = 0, fds[4] = { 1, 1, 1, 1 };
     fd_list = fds;
     fd_count = 4;
@@ -325,5 +499,7 @@ int main(int argc, char **argv)
     return (int)get_ip(4, o, argc, 1) + get_hex(4, o, argc, 2) + down_all(argc, 1)
          + flush_all(argc, 2) + (int)ip_of(4, o, argc, 3) + (int)ip_user(4, o, argc, 4, &uses)
          + int_user(4, o, argc, 5, &uses) + uses + mix_of(argc, 2, 3) + mix_user(argc, 4, 5)
-         + mix_reg(argc, 6, 7) + bumps + fd_count;
+         + mix_reg(argc, 6, 7) + bumps + fd_count + helper_call(&nd) + helper_loop(&nd, argc)
+         + user_call(&nd, &uses) + w4(&nd, argc, &uses) + list_builtins(&il) + list_enabled(&il)
+         + any_open(fds, 1) + any_closed(fds, 1);
 }

@@ -44,10 +44,13 @@
 //!
 //! Agreement is the share of agreeing operands, where every operand of an
 //! interleaved instruction counts as a disagreement (frame instructions
-//! excepted). A region below `min_agreement` percent is dropped, and so is a
-//! region that spans all of A's own instructions (a copy of B, not an inline
-//! site) or that shares an address with B. Overlapping regions keep the one
-//! with most ops.
+//! excepted). A region below `min_agreement` percent is dropped. So is a region
+//! where an interleaved instruction rewrites a value B goes on to read (a
+//! register copy excepted), sets an argument of a matched call (see
+//! [`sets_argument`]) or branches into the region ([`adds_branch`]): a function
+//! written like B that computes, passes or tests something else, not a copy. A region that matches all of A's own instructions (a duplicate of B)
+//! or that shares an address with B is dropped too. Overlapping regions keep
+//! the one with most ops.
 //!
 //! The index is built once per image and keyed by the set of function entries,
 //! so `decompile-all --jobs N` and a serial run report the same candidates.
@@ -63,6 +66,7 @@ use kuna_num::pcoderaw::VarnodeData;
 use kuna_sleigh::translate::{PcodeEmit, Translate};
 
 use crate::architecture::Architecture;
+use crate::fspec::ProtoModel;
 use crate::funcdata::Funcdata;
 
 /// Default floor on a twin's op count.
@@ -136,18 +140,66 @@ struct Spaces {
     code: Rc<AddrSpace>,
     reg: Option<i32>,
     sp: Option<(i32, u64)>,
+    /// The register space and the default prototype model, which say whether a
+    /// register can carry a call argument.
+    params: Option<(Rc<AddrSpace>, Rc<ProtoModel>)>,
 }
 
 impl Spaces {
     fn of(arch: &Architecture) -> Option<Spaces> {
         let manage = arch.manage();
         let code = manage.get_default_code_space()?.clone();
-        let reg = manage.get_space_by_name("register").map(|s| s.get_index());
+        let reg_space = manage.get_space_by_name("register").cloned();
+        let reg = reg_space.as_ref().map(|s| s.get_index());
         let sp = manage
             .get_stack_space()
             .and_then(|s| s.get_spacebase(0).ok())
             .and_then(|b| b.space.map(|s| (s.get_index(), b.offset)));
-        Some(Spaces { code, reg, sp })
+        let params = reg_space.zip(arch.default_fp().cloned());
+        Some(Spaces { code, reg, sp, params })
+    }
+
+    /// Can the register at `offset` carry an argument of a call?
+    fn is_param(&self, offset: u64, size: u32) -> bool {
+        self.params
+            .as_ref()
+            .is_some_and(|(s, m)| m.possible_input_param(&Address::new(s.clone(), offset), size as i32))
+    }
+
+    /// Does `inst` end its path (a jump or a return that never falls through)?
+    fn ends(&self, inst: &Inst) -> bool {
+        let skips =
+            inst.ops.iter().any(|o| o.opc == OpCode::CPUI_CBRANCH && o.ins.first().is_some_and(|v| self.class(v) == 0));
+        !skips
+            && inst.ops.last().is_some_and(|o| match o.opc {
+                OpCode::CPUI_BRANCH => o.ins.first().is_some_and(|v| self.class(v) != 0),
+                OpCode::CPUI_BRANCHIND | OpCode::CPUI_RETURN => true,
+                _ => false,
+            })
+    }
+
+    /// The addresses control reaches after `inst`: its direct branch targets,
+    /// and the next instruction unless it ends its path.
+    fn successors(&self, inst: &Inst) -> Vec<u64> {
+        let mut out: Vec<u64> = inst
+            .ops
+            .iter()
+            .filter(|o| matches!(o.opc, OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH))
+            .filter_map(|o| o.ins.first().filter(|v| self.is_code(v)).map(|v| v.offset))
+            .collect();
+        if !self.ends(inst) {
+            out.push(inst.next());
+        }
+        out
+    }
+
+    /// A push that is not a stack-frame instruction: a call argument.
+    fn is_push(&self, inst: &Inst) -> bool {
+        let lowers_sp = inst
+            .ops
+            .iter()
+            .any(|o| o.opc == OpCode::CPUI_INT_SUB && o.out.as_ref().is_some_and(|v| self.is_sp(v)));
+        lowers_sp && inst.ops.iter().any(|o| o.opc == OpCode::CPUI_STORE) && !self.is_frame(inst)
     }
 
     /// 0 constant, 1 temporary, 2 register, 3 other processor space, 4 other.
@@ -422,9 +474,14 @@ struct State {
     total: u64,
     /// Branch targets to check once the alignment is known: (B's, A's).
     branches: Vec<(u64, u64)>,
-    /// A call reached another callee, or a constant other than a stack
-    /// displacement differed: the region is other code, whatever its agreement.
+    /// A call reached another callee, a constant other than a stack
+    /// displacement differed, or an interleaved instruction changed a value B
+    /// still reads: the region is other code, whatever its agreement.
     fatal: bool,
+    /// Values wider than a byte that interleaved instructions of A wrote since
+    /// the last instruction that ends a path, with the value a register copy
+    /// repeats.
+    overwritten: HashMap<Value, Value>,
 }
 
 fn is_commutative(opc: OpCode) -> bool {
@@ -516,7 +573,16 @@ impl State {
                     (Some(kb), Some(ka)) => {
                         let (vb, va) = (self.read_b(kb), self.read_a(ka));
                         match self.binds(vb, va, &extra) {
-                            Some(ok) => ok,
+                            Some(ok) => {
+                                // B reads a value it shares with A, but A reads
+                                // one its own instruction wrote over it.
+                                fatal |= !ok
+                                    && matches!(
+                                        (self.overwritten.get(&va), self.fwd.get(&vb)),
+                                        (Some(src), Some(bound)) if src != bound
+                                    );
+                                ok
+                            }
                             None => {
                                 extra.push((vb, va));
                                 true
@@ -607,6 +673,9 @@ impl State {
                 }
             }
         }
+        if sp.ends(a) {
+            self.overwritten.clear();
+        }
     }
 
     /// Fold an instruction of A that matches nothing in B.
@@ -615,9 +684,21 @@ impl State {
             self.total += a.operands();
         }
         for op in &a.ops {
-            if let Some(k) = op.out.as_ref().and_then(|o| sp.storage(o)) {
-                self.write(false, k);
+            let Some(out) = op.out.as_ref() else { continue };
+            if let Some(k) = sp.storage(out) {
+                // A register copy repeats its source's value.
+                let src = op.ins.first().and_then(|v| sp.storage(v)).filter(|_| op.opc == OpCode::CPUI_COPY);
+                let src = src.map(|s| self.read_a(s)).map(|v| self.overwritten.get(&v).copied().unwrap_or(v));
+                let v = self.write(false, k);
+                // Not a 1-byte write: SLEIGH re-reads a flag to keep it through
+                // a shift by a constant, so a flag the caller set is read there.
+                if out.size > 1 {
+                    self.overwritten.insert(v, src.unwrap_or(v));
+                }
             }
+        }
+        if sp.ends(a) {
+            self.overwritten.clear();
         }
     }
 }
@@ -690,6 +771,69 @@ fn align(sp: &Spaces, a: &[&Inst], i0: usize, b: &[&Inst]) -> Option<(Vec<usize>
     Some((at, state))
 }
 
+/// Is an interleaved instruction a conditional branch into the region (past
+/// its first instruction)? That adds a path B lacks, such as an extra test in
+/// a loop B also has: other code, not a copy.
+fn adds_branch(sp: &Spaces, a: &[&Inst], at: &[usize]) -> bool {
+    let (first, last) = (a[at[0]].addr, a[*at.last().unwrap()].addr);
+    let matched: BTreeSet<usize> = at.iter().copied().collect();
+    (at[0]..=*at.last().unwrap()).filter(|x| !matched.contains(x)).any(|x| {
+        a[x].ops.iter().any(|o| {
+            o.opc == OpCode::CPUI_CBRANCH
+                && o.ins.first().is_some_and(|v| sp.is_code(v) && v.offset > first && v.offset <= last)
+        })
+    })
+}
+
+/// Does an interleaved instruction of the region set an argument of one of
+/// its matched calls (a call, or a jump to another entry)? A raw call lists no
+/// arguments, so the operand match cannot see this: the caller's instruction
+/// writes an argument register that reaches the call unchanged, or pushes a
+/// value. B's call would get another argument, so the region is a function
+/// written like B (a sibling), not a copy of it.
+fn sets_argument(sp: &Spaces, a: &[&Inst], at: &[usize], other_entry: &dyn Fn(u64) -> bool) -> bool {
+    let (lo, hi) = (at[0], *at.last().unwrap());
+    let index: HashMap<u64, usize> = (lo..=hi).map(|x| (a[x].addr, x)).collect();
+    let matched: BTreeSet<usize> = at.iter().copied().collect();
+    let is_call = |x: usize| {
+        matched.contains(&x)
+            && (a[x].calls()
+                || a[x].ops.iter().any(|o| {
+                    o.opc == OpCode::CPUI_BRANCH && o.ins.first().is_some_and(|v| sp.is_code(v) && other_entry(v.offset))
+                }))
+    };
+    let writes = |x: usize, off: u64| {
+        a[x].ops.iter().filter_map(|o| o.out.as_ref()).any(|o| sp.class(o) == 2 && o.offset == off)
+    };
+    // Follow control from `x` inside the region until `off` (if any) is
+    // written again; true when a matched call is reached first.
+    let reaches_call = |x: usize, off: Option<u64>| {
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        let mut todo: Vec<usize> = sp.successors(a[x]).iter().filter_map(|t| index.get(t).copied()).collect();
+        while let Some(y) = todo.pop() {
+            if !seen.insert(y) {
+                continue;
+            }
+            if is_call(y) {
+                return true;
+            }
+            if a[y].returns() || off.is_some_and(|r| writes(y, r)) {
+                continue;
+            }
+            todo.extend(sp.successors(a[y]).iter().filter_map(|t| index.get(t).copied()));
+        }
+        false
+    };
+    (lo..=hi).filter(|x| !matched.contains(x)).any(|x| {
+        let mut regs = a[x]
+            .ops
+            .iter()
+            .filter_map(|o| o.out.as_ref())
+            .filter(|o| sp.class(o) == 2 && sp.is_param(o.offset, o.size));
+        (sp.is_push(a[x]) && reaches_call(x, None)) || regs.any(|o| reaches_call(x, Some(o.offset)))
+    })
+}
+
 /// Do B's shapes occur in order in A from `i0`, within the gap limit?
 fn shapes_fit(a: &[&Inst], i0: usize, b: &[u64]) -> bool {
     let mut pos = i0;
@@ -708,7 +852,7 @@ fn candidates(arch: &Architecture, sp: &Spaces, index: &TwinIndex, entry: u64) -
     let Some(body) = walk_body(arch, sp, entry, &index.entries) else { return Vec::new() };
     let a = body.seq();
     // A's own instructions: neither a return nor a stack-frame instruction.
-    let a_core: Vec<bool> = a.iter().map(|i| !i.returns() && !sp.is_frame(i)).collect();
+    let a_core = a.iter().filter(|i| !i.returns() && !sp.is_frame(i)).count();
     let mut twin_bodies: HashMap<u64, Option<Body>> = HashMap::new();
     let mut found: Vec<Candidate> = Vec::new();
     for i0 in 0..a.len() {
@@ -727,10 +871,8 @@ fn candidates(arch: &Architecture, sp: &Spaces, index: &TwinIndex, entry: u64) -
                 continue;
             }
             let Some((at, state)) = align(sp, &a, i0, &b) else { continue };
-            // A region that spans all of A's own instructions is a copy of B
-            // (a sibling written alike), not an inline site.
-            let (lo, hi) = (at[0], *at.last().unwrap());
-            if !a_core[..lo].contains(&true) && !a_core[hi + 1..].contains(&true) {
+            // A copy of all of A is a duplicate of B, not an inline site.
+            if at.len() >= a_core {
                 continue;
             }
             let b_addrs: BTreeSet<u64> = tb.insts.iter().map(|i| i.addr).collect();
@@ -760,6 +902,9 @@ fn candidates(arch: &Architecture, sp: &Spaces, index: &TwinIndex, entry: u64) -
                 }
             }
             if other_tail || state.total == 0 || agree * 100 < u64::from(index.params.min_agreement) * state.total {
+                continue;
+            }
+            if adds_branch(sp, &a, &at) || sets_argument(sp, &a, &at, &|t| t != twin.entry && index.entries.contains(&t)) {
                 continue;
             }
             let ops: usize = b.iter().map(|i| i.ops.len()).sum();
