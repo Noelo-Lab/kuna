@@ -8293,7 +8293,12 @@ non-handler words and ignoring the start-of-code stop.
 faithful `FunctionStartAnalyzer` port over the vendored per-arch pattern XML
 (x86/x86-64, AArch64, ARM, RISC-V, MIPS, PPC): a candidate is a start iff a
 postpattern (the prologue shape) matches at it *and* a prepattern (RET/JMP/NOP
-context) matches immediately before it, at instruction alignment. The
+context) matches immediately before it, at instruction alignment. The compiler chooses a
+byte within the alignment unit where the masks admit the fewest combinations
+of patterns and byte values. It indexes postpatterns and bare patterns by that
+byte relative to the candidate address (the `*` mark for a bare pattern).
+Shorter patterns appear under every value. The scan visits aligned addresses
+and checks the full masked bytes and preceding context of each candidate. The
 `after="defined"`/`validcode` post-rules need a pseudo-disassembler and are a
 documented loss. It is the one **deferred** entry pass (§1.1): the sweep is far too
 expensive to run at load and discard, so it runs at the commit point once its gate
