@@ -383,6 +383,9 @@ Three tiers:
 | if (a) { if (b) { ... } free(p); return 0; } free(p); return 0; where the source has one guard per check | [`errtail`](#errtail----on--off-default-on) |
 | guard clauses that clean up and return the same constant print as nested ifs | [`errtail`](#errtail----on--off-default-on) |
 | the same cleanup call and return printed after each closing brace of a staircase of ifs | [`errtail`](#errtail----on--off-default-on) |
+| if/else-if chain assigning one variable then a single return where the source returns in each branch | [`retarms`](#retarms----on--off-default-on) |
+| merged return kept because the last arm computes the or of two tests | [`retarms`](#retarms----on--off-default-on) |
+| early returns missing before a return of two tests joined by or | [`retarms`](#retarms----on--off-default-on) |
 | if (ok) return v; fatal(); where the source has if (!ok) fatal(); return v; | [`tailform`](#tailform----off--on--wrap--guard--model-----default-model) |
 | if (!c) return; f(); where the source has if (c) f(); | [`tailform`](#tailform----off--on--wrap--guard--model-----default-model) |
 | if (!c) return 0; f(); g(); return 0; where the source has if (c) { f(); g(); } return 0; | [`tailform`](#tailform----off--on--wrap--guard--model-----default-model) |
@@ -1874,6 +1877,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** On by default. Turn it off when an optimized function's source jumps to one cleanup label from several checks (`goto fail;`) and the nested `if`s with one shared `free(p); return -1;` read closer to it than a guard per check.
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-errtail
 - **Example:** `option errtail off`
+
+### `retarms` -- on | off, default `on`
+
+- **Symptoms:** if/else-if chain assigning one variable then a single return where the source returns in each branch; merged return kept because the last arm computes the or of two tests; early returns missing before a return of two tests joined by or.
+- **What it does:** In an optimized function, give each arm of a merged value return its own `return` when one one-block `if` among its in-edges keeps the merge. `returndup auto` (p8_structure/kuna_retshape.rs) already splits a shared return of a value the arms compute -- `if (c) v = f(); else v = g(); return v;` prints as a return in each arm -- but only when every in-edge ends an arm entered from one place; one in-edge from a two-way block, the `v = p; if (!v) v = q;` that `return p || q;` compiles to, kept the whole return merged, so a function with two early returns before that printed `if (a) v = x; else if (b) v = y; else { v = p; if (!v) v = q; } return v;`. With this option the arms split and the one-block `if` (the two-way block and the block it branches to, both running into the return) stays on the shared return: `if (a) return x; if (b) return y; v = p; if (!v) v = q; return v;` (`kuna_retshape::partial_keep`). The split is the same `node_split` of a value-only return block, so every path returns the value it did. Any other in-edge that does not end an arm, or a second two-way block, keeps the merge. Inert with `returndup record` or `on` and in functions `kuna_unoptimized` calls unoptimized. Measured on the decbench corpus against `retarms off` in the same build (`off` prints every function byte for byte as before): 1,222 functions change, 19 gain a structurally exact match and none lose one, 126 move closer and 48 further, and summed GED falls by 697; the losses are sources that return one result variable after a `goto out`. Instructions grow by at most 0.03% on ls, sshd and bash.
+- **When to flip:** On by default. Turn it off when an optimized function's source assigns a result variable in each branch and returns it once (`if (a) r = x; else if (b) r = y; else r = p || q; return r;`) and you want that single return back.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-retarms
+- **Example:** `option retarms off`
 
 ### `tailform` -- off | on | wrap | guard | model | <n> | <void>,<value>, default `model`
 

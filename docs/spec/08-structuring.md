@@ -3443,6 +3443,30 @@ arm rule is a one-block `if` (`fresh_triangle`): `v = a; if (c) v = b; return
 v;` splits when `b` does not read `a` (through copies), which is the source's
 `if (!c) return a; return b;`, while the update keeps its merge.
 
+**Arms beside a one-block `if`.** With `option retarms on` (the default),
+a merged return whose in-edges all end such arms but for the two of one
+one-block `if` splits too (`kuna_retshape.rs (partial_keep)`): exactly one
+in-edge comes from a two-way block (not a switch), and one more from the block
+that two-way block branches to, which has no other entry and runs only into the
+return. Those two edges stay on the original return block
+(`Funcdata::returndup_apply` keeps them like `exitjoin`'s kept edges) and every
+other in-edge gets its own copy. `return p || q;` compiles to exactly that pair
+(`v = p; if (!v) v = q;`), so a function with early returns ahead of it prints
+`if (a) return x; if (b) return y; v = p; if (!v) v = q; return v;` instead of
+an else-if chain assigning `v` and one return. It is the same `node_split` of a
+value-only block, so every path returns the value it did. Any second two-way
+in-edge, or an arm entered from several places outside the rules above, keeps
+the whole merge. A constant return keeps `returndup`'s split of every in-edge:
+the kept pair applies only to a block the constant gate did not take (without
+that, `return a || b;` lost its 0/1 split in a first measurement). Measured on
+the decbench corpus against `retarms off` in the same build (`off` prints every
+function byte for byte as before): 1,222 functions change, 19 gain a
+structurally exact match and none lose one, 126 move closer and 48 further,
+summed GED -697. The functions that move further are sources that return one
+result variable after a `goto out` (openssh `sshkey_fingerprint_raw`, whose
+invalid-argument path now returns its constant itself). Instructions grow by at
+most 0.03% on ls, sshd and bash.
+
 Measured on the decbench corpus against `record` in the same build (main
 fb88f5865, where `record` prints every function byte for byte as before),
 `auto` makes 305 more O2-noinline functions structurally exact and 23 fewer

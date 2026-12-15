@@ -2515,7 +2515,8 @@ mod tests {
         // and kuna-threadguard / a loop guard's skip edge threaded past the post-loop test goes back through it
         // and kuna-repframe / a rep fill or copy into the function's own frame is a builtin (repstring frame)
         // and kuna-condstmts-nest / a call ahead of a later && test starts a nested if (condstmts nest)
-        assert_eq!(count, 1147, "corpus file count drifted");
+        // and kuna-retarms / a merged return splits per arm beside a one-block if (option retarms)
+        assert_eq!(count, 1148, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
