@@ -4074,6 +4074,10 @@ A big function's banks hold millions of Varnodes and ops at once, retired ops in
 put 10.8 million Varnodes and 4.3 million ops in the arenas in one pass), so these
 changes save space per Varnode and an input allocation on unary and binary ops.
 
+The workspace enables the `union` feature of `smallvec`. A small vector uses
+its capacity to distinguish inline and allocated storage, saving one word
+per vector without changing the inline limit or iteration order.
+
 A Varnode created without a data-type has the unnamed unknown base of its size
 (`Datatype::is_unknown_placeholder`), and it allocates that 168-byte skeleton the
 first time its type is read, not when it is created
