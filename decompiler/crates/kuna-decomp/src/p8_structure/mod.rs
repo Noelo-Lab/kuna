@@ -60,6 +60,7 @@ pub mod kuna_storesink;
 pub mod kuna_switchreturn;
 pub mod kuna_retshape;
 pub mod kuna_tailform;
+pub mod kuna_tailjoin;
 pub mod kuna_tailform_weights;
 pub mod kuna_taildup;
 pub mod kuna_tailmerge;

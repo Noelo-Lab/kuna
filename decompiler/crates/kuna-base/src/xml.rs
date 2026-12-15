@@ -2523,7 +2523,8 @@ mod tests {
         // and kuna-tailelse / a function-tail if/else whose arms gcc gave their own returns (option tailelse)
         // and kuna-loopcalltail / an optimized do loop's exit test right after a call prints in its condition (option loopexitcond calltail)
         // and kuna-nestedexit / a nested loop leaves through its other exit when its first is the enclosing loop's head
-        assert_eq!(count, 1155, "corpus file count drifted");
+        // and kuna-tailjoin / a function tail gcc copied into a returning if arm prints once (option tailjoin)
+        assert_eq!(count, 1156, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

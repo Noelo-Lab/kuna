@@ -444,6 +444,8 @@ Three tiers:
 | the declared signedness contradicts the casts in the body | [`signedness`](#signedness----upstream--auto--prefer-signed--prefer-unsigned-default-auto) |
 | want C-conventional signed declarations for values no operation settles | [`signedness`](#signedness----upstream--auto--prefer-signed--prefer-unsigned-default-auto) |
 | want the declaration type inference produced, without any rounding | [`signedness`](#signedness----upstream--auto--prefer-signed--prefer-unsigned-default-auto) |
+| the last statements of a function are printed twice, once inside an if arm before a return and again after the if | [`tailjoin`](#tailjoin----on--off-default-on) |
+| if (c) { f(); x = 0; return; } x = 0; where the source sets x once after the if | [`tailjoin`](#tailjoin----on--off-default-on) |
 | an if/else at the end of a function is printed as an if whose arm returns, followed by the else arm's statements and a second identical return | [`tailelse`](#tailelse----on--off-default-on) |
 | the same return statement is printed at the end of an if arm and right after it | [`tailelse`](#tailelse----on--off-default-on) |
 | a stack local is declared unsigned long and every comparison on it is written (long)v | [`castsign`](#castsign----on--off-default-on) |
@@ -2027,6 +2029,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Nothing to set for the common case: the default `auto` already declares an -O2 loop counter `int`/`long` when every comparison on it is signed, instead of declaring it `unsigned int`/`unsigned long` and then writing `(int)v`/`(long)v` at each comparison. Set `prefer-signed` when you want the C convention for values no operation settles either -- the most DWARF-faithful arm, and the one to reach for when reading -O2 code -- and `prefer-unsigned` for the opposite tie-break (its own measurement says it is worse than doing nothing; it exists as that control). Set `upstream` to get the declaration type inference produced, byte-identical to not having the option, which is what to do when diffing against Ghidra or against kuna before this option existed. This is a readability/fidelity option: the decbench type_match metric normalizes signedness away, so it scores exactly zero either way.
 - **Where / provenance:** P9/naming-policy · kuna · presentation-default · kuna-signedness
 - **Example:** `option signedness prefer-signed`
+
+### `tailjoin` -- on | off, default `on`
+
+- **Symptoms:** the last statements of a function are printed twice, once inside an if arm before a return and again after the if; if (c) { f(); x = 0; return; } x = 0; where the source sets x once after the if.
+- **What it does:** The statements that end a function, copied by the compiler into an `if` arm that returns, print once after the `if`: `if (c) { A; S; return; } S;` prints `if (c) { A; } S;`. An optimizing compiler gives the path through `if (c) A;` its own copy of the function's last statements and epilogue (gcc shrink-wraps `if (p) dispose(p); p = 0;` into a call path with its own store and `ret`). Applies to an `if` without `else` that is the function body's second-to-last statement, whose arm is straight-line code ending in the same statements and return as the body's last statement. The two copies must print the same C: the same operations and callees, equal constants, the same variables and globals. The arm's copy and its `return` are not printed, so the arm falls into the one remaining copy, which then reads exactly what the skipped copy read. An arm with its own nested control flow is left alone, because sources write a copy for each early-exit path.
+- **When to flip:** `on` is the default. Turn it OFF to see each copy of the tail the binary has, as the compiler laid it out.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · tailjoin
+- **Example:** `option tailjoin off`
 
 ### `tailelse` -- on | off, default `on`
 
