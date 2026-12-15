@@ -1333,6 +1333,11 @@ Runtime handle resolution borrows operand expressions and result templates from
 its immutable SLEIGH tables. It writes computed handles to the parser context;
 if evaluation fails, earlier handle updates remain in place.
 
+The SLEIGH builder appends resolved Varnodes directly to the p-code pool.
+The first dynamic input reserves space for any remaining inputs before
+emitting its load. The instruction still reads one contiguous slice, with
+each load writing to its input slot and each store reading the result.
+
 Operand-value evaluation borrows explicit defining expressions and owns the
 expressions returned by defining symbols. Its synthetic walker stores only an
 instruction offset: the referenced operand's offset when its constructor is
