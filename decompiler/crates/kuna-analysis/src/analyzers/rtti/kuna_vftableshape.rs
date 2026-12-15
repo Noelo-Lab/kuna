@@ -44,7 +44,7 @@ use object::{BinaryFormat, SectionFlags};
 
 use super::kuna_itaniumctors::{earliest_entry, hex_literals, Stored, Walker};
 use super::vftable::TextRanges;
-use crate::sourcelang::{detect_compiler_pe, Compiler};
+use crate::sourcelang::{detect_compiler_pe, has_rich_header, Compiler};
 use crate::listing::Listing;
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase, SymFact, SymKind};
 
@@ -152,21 +152,44 @@ fn read_only_data(flags: SectionFlags) -> bool {
 }
 
 /// Does the image follow the Itanium C++ ABI (MinGW g++, or clang targeting
-/// MinGW), which passes a by-value result slot before `this`? The evidence is
-/// the MinGW `GCC:` toolchain record ([`detect_compiler_pe`]), an Itanium
-/// vtable, typeinfo or personality symbol, or an import of libstdc++, libc++
-/// or a `__gxx_personality` routine. An image with none of them is taken for
-/// MSVC-ABI (cl or clang-cl), the stricter rule: on an Itanium image that
-/// leaves no trace it can only leave a table unnamed.
+/// MinGW), which passes a by-value result slot before `this`? Evidence of the
+/// MSVC ABI settles it first, since one MinGW-built C object linked into an
+/// MSVC program leaves its toolchain record there: a Rich header, or an import
+/// [`msvc_import`] recognizes. The Itanium evidence is the MinGW `GCC:`
+/// toolchain record ([`detect_compiler_pe`]), an Itanium vtable, typeinfo or
+/// personality symbol, or an import [`itanium_import`] recognizes. An image
+/// with neither is taken for MSVC-ABI (cl or clang-cl), the stricter rule: on
+/// an Itanium image that leaves no trace it can only leave a table unnamed.
 fn itanium_abi(file: &object::File, bytes: &[u8]) -> bool {
     use object::read::ObjectSymbol;
+    let imports = file.imports().unwrap_or_default();
+    if has_rich_header(bytes) || imports.iter().any(|i| msvc_import(i.library(), i.name())) {
+        return false;
+    }
     detect_compiler_pe(file, bytes) == Compiler::Gcc
         || file.symbols().any(|s| s.name().is_ok_and(itanium_symbol))
-        || file.imports().is_ok_and(|imports| {
-            imports.iter().any(|i| {
-                itanium_library(i.library()) || std::str::from_utf8(i.name()).is_ok_and(itanium_symbol)
-            })
-        })
+        || imports.iter().any(|i| itanium_import(i.library(), i.name()))
+}
+
+/// Does an import show the MSVC ABI: one of a versioned Visual C++ runtime
+/// (`VCRUNTIME140.dll`, `MSVCP140.dll`, `MSVCR100.dll`; the system's
+/// `msvcrt.dll` is MinGW's C runtime too), or an MSVC-mangled name?
+fn msvc_import(library: &[u8], name: &[u8]) -> bool {
+    let lib = library.to_ascii_lowercase();
+    name.starts_with(b"?")
+        || lib.starts_with(b"vcruntime")
+        || lib.starts_with(b"msvcp")
+        || lib.strip_prefix(b"msvcr").is_some_and(|v| v.first().is_some_and(u8::is_ascii_digit))
+}
+
+/// Does an import show the Itanium ABI: one of `libstdc++-6.dll`, an
+/// [`itanium_symbol`], or an Itanium-mangled name of `libc++.dll` (which an
+/// MSVC-ABI build of libc++ is called too)?
+fn itanium_import(library: &[u8], name: &[u8]) -> bool {
+    let lib = library.to_ascii_lowercase();
+    lib.starts_with(b"libstdc++")
+        || lib.starts_with(b"libc++") && name.starts_with(b"_Z")
+        || std::str::from_utf8(name).is_ok_and(itanium_symbol)
 }
 
 /// An Itanium vtable (`_ZTV`), VTT (`_ZTT`) or typeinfo (`_ZTI`) symbol, or
@@ -174,13 +197,6 @@ fn itanium_abi(file: &object::File, bytes: &[u8]) -> bool {
 fn itanium_symbol(name: &str) -> bool {
     let n = name.strip_prefix('_').filter(|n| n.starts_with("_Z")).unwrap_or(name);
     ["_ZTV", "_ZTT", "_ZTI"].iter().any(|p| n.starts_with(p)) || n.trim_start_matches('_').starts_with("gxx_personality")
-}
-
-/// A C++ runtime DLL of the Itanium-ABI toolchains (`libstdc++-6.dll`,
-/// `libc++.dll`).
-fn itanium_library(name: &[u8]) -> bool {
-    let n = name.to_ascii_lowercase();
-    n.starts_with(b"libstdc++") || n.starts_with(b"libc++")
 }
 
 /// Every run of at least [`MIN_RUN`] aligned pointer-width words in read-only
@@ -591,13 +607,52 @@ mod tests {
         assert!(itanium_symbol("_ZTVSt9exception") && itanium_symbol("__ZTV3Foo"));
         assert!(itanium_symbol("__gxx_personality_seh0") && itanium_symbol("___gxx_personality_v0"));
         assert!(!itanium_symbol("??_7Foo@@6B@") && !itanium_symbol("_Zfoo"));
-        assert!(itanium_library(b"libstdc++-6.dll") && itanium_library(b"LIBC++.DLL"));
-        assert!(!itanium_library(b"MSVCP140.dll"));
         // The verdict on `b->cur = b->data` follows.
         let rodata = |v: u64| (0x1000..0x9000).contains(&v);
         let store = [(0, 8, false, Stored::Inside)];
         assert_eq!(verdict(&[], &store, false, true, 8, &rodata), Slot::Method);
         assert_eq!(verdict(&[], &store, false, false, 8, &rodata), Slot::NotVptr);
+    }
+
+    #[test]
+    fn msvc_evidence_outranks_itanium_evidence() {
+        let abi = |b: &[u8]| itanium_abi(&object::File::parse(b).unwrap(), b);
+        let path = format!("{}/tests/fixtures/pe_imports.exe", env!("CARGO_MANIFEST_DIR"));
+        // It carries `GCC:` records and imports msvcrt.dll.
+        let mingw = std::fs::read(&path).unwrap();
+        let with = |at: usize, new: &[u8]| {
+            let mut b = mingw.clone();
+            b[at..at + new.len()].copy_from_slice(new);
+            assert_eq!(detect_compiler_pe(&object::File::parse(&*b).unwrap(), &b), Compiler::Gcc);
+            b
+        };
+        assert!(abi(&mingw));
+        // The same image importing a Visual C++ runtime, or with a Rich header
+        // ("DanS", three pads and one id and count, under a zero key) in its
+        // DOS stub.
+        let kernel32 = mingw.windows(12).position(|w| w == b"KERNEL32.dll").unwrap();
+        assert!(abi(&with(kernel32, b"kernel32.DLL")));
+        assert!(!abi(&with(kernel32, b"MSVCP140.dll")));
+        let rich = b"DanS\0\0\0\0\0\0\0\0\0\0\0\0\x34\x12\xff\0\x01\0\0\0Rich\0\0\0\0";
+        assert!(!abi(&with(0x40, rich)));
+    }
+
+    #[test]
+    fn an_import_shows_its_abi() {
+        for lib in ["VCRUNTIME140.dll", "vcruntime140_1.dll", "MSVCP140.dll", "msvcp60.dll", "MSVCR100.dll", "msvcr90d.dll"] {
+            assert!(msvc_import(lib.as_bytes(), b"memcpy"), "{lib}");
+        }
+        for lib in ["msvcrt.dll", "MSVCRT.DLL", "msvcrtd.dll", "ucrtbase.dll", "KERNEL32.dll", "libstdc++-6.dll"] {
+            assert!(!msvc_import(lib.as_bytes(), b"memcpy"), "{lib}");
+        }
+        let abort = b"?__libcpp_verbose_abort@__1@std@@YAXPEBDZZ";
+        assert!(msvc_import(b"libc++.dll", abort) && !itanium_import(b"libc++.dll", abort));
+        // libc++.dll shows the Itanium ABI only with an Itanium name.
+        assert!(!itanium_import(b"libc++.dll", b"free"));
+        assert!(itanium_import(b"LIBC++.DLL", b"_ZNSt3__16localeD1Ev"));
+        assert!(itanium_import(b"libc++.dll", b"__gxx_personality_seh0"));
+        assert!(itanium_import(b"libstdc++-6.dll", b"free"));
+        assert!(itanium_import(b"plugin.dll", b"_ZTV6Plugin") && !itanium_import(b"plugin.dll", b"_Z3foov"));
     }
 
     #[test]

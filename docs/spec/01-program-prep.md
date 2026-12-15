@@ -6240,26 +6240,35 @@ every other binary's pass list is byte-identical to before the pass existed):
   before `this` and builds the result in it (a stream position of -1, an error
   code's integer); a string's result points that word into itself, and its walk
   may end at a jump before the return without reading `this`, so on an
-  Itanium-ABI image any slot may store a pointer into the object there. The
-  image is Itanium-ABI when it carries MinGW's `GCC:` toolchain record (the
-  compiler detection of `sourcelang`), an Itanium vtable, VTT, typeinfo or
-  `__gxx_personality` symbol, or an import of libstdc++, libc++ or a personality
-  routine. An MSVC-ABI method is passed its result slot second and never stores
-  such a pointer in its own first word, so on any other image, an image with no
-  evidence either way included, only a slot that also reads its second parameter
-  may, and a callback of one parameter that points a buffer's cursor into the
-  buffer refuses its table. Defaulting to the stricter rule costs at most an
-  unnamed table on an Itanium image that leaves no trace, never a false one. A
-  slot that adjusts `this` and jumps (an adjustor or incremental-link thunk) is
-  judged by the method it reaches. A table one of whose slots stores the table
-  itself at offset 0 (its class's destructor) holds methods whatever the other
-  slots do. Unoptimized code returns its `this` from a `void` initializer as
-  readily as a constructor returns it, so the store's function is not asked to
-  look like a constructor. A function that installs a table at offset 0 also
-  installs what it stores at a positive offset, the secondary vftables of a
-  class with several bases, when that table passes the same test: a constructor
-  also points members at constant callback tables. Building an object on the
-  stack, passing the table's address or loading through it is no evidence.
+  Itanium-ABI image any slot may store a pointer into the object there. Evidence
+  of the MSVC ABI outranks every sign of the Itanium one: a Rich header, an
+  import from a versioned Visual C++ runtime (`VCRUNTIME*`, `MSVCP*`, `MSVCR`
+  and a digit; not `msvcrt.dll`, which MinGW uses too), or an import whose name
+  is MSVC-mangled (`?...`). Without it, the image is Itanium-ABI when it carries
+  MinGW's `GCC:` toolchain record (the compiler detection of `sourcelang`), an
+  Itanium vtable, VTT, typeinfo or `__gxx_personality` symbol, an import of one
+  or of anything from libstdc++, or an import of a `_Z...` name from
+  `libc++.dll` (an MSVC-ABI build of libc++ has that name too). An MSVC-ABI
+  method is passed its result slot second and never stores such a pointer in its
+  own first word, so on any other image, an image with no evidence either way
+  included, only a slot that also reads its second parameter may, and a callback
+  of one parameter that points a buffer's cursor into the buffer refuses its
+  table. Defaulting to the stricter rule costs at most an unnamed table on an
+  Itanium image that leaves no trace, never a false one. The looser rule can be
+  wrong: an MSVC-ABI image with a sign of MinGW and no evidence of its own ABI
+  (a `clang-cl` program linked by `lld-link`, which writes no Rich header, with
+  one MinGW-built C object in it and no Visual C++ runtime import) gets it, and
+  the table of such a callback can still be named there. A slot that adjusts
+  `this` and jumps (an adjustor or incremental-link thunk) is judged by the
+  method it reaches. A table one of whose slots stores the table itself at
+  offset 0 (its class's destructor) holds methods whatever the other slots do.
+  Unoptimized code returns its `this` from a `void` initializer as readily as a
+  constructor returns it, so the store's function is not asked to look like a
+  constructor. A function that installs a table at offset 0 also installs what
+  it stores at a positive offset, the secondary vftables of a class with several
+  bases, when that table passes the same test: a constructor also points members
+  at constant callback tables. Building an object on the stack, passing the
+  table's address or loading through it is no evidence.
 
   Each kept table gets a `Data` symbol `vftable_<addr>`, each slot after the
   first `vftable_<addr>_slot_0x<off>` (the first slot is the table's own
@@ -6277,10 +6286,10 @@ every other binary's pass list is byte-identical to before the pass existed):
   stored there whose functions take some other object is named too when none of
   them touches that object's first word, or when they read it only whole as an
   integer and store there only a read-only address or a pointer into the object
-  (on an Itanium-ABI image, or from a function that also reads a second
-  parameter). The pass reads the Listing, which `fast` mode (what `auto` picks
-  at 2 MiB and up) turns off: there it needs `--option listing on` or `--mode
-  reliable`.
+  (on an image taken for Itanium-ABI, or from a function that also reads a
+  second parameter). The pass reads the Listing, which `fast` mode (what `auto`
+  picks at 2 MiB and up) turns off: there it needs `--option listing on` or
+  `--mode reliable`.
 
   Measured against ground truth with the Listing on, no kept table was false:
   clang-cl 21 `/GR-` builds at `/O2`, `/O1` and `/Od`, x64 and x86 (map files),
