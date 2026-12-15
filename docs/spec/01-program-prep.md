@@ -10037,6 +10037,13 @@ still evaluates operands, applies context changes and generates p-code normally;
 this is not a cache of lifted instructions. Pattern-mask capture bypasses the
 cache, and changing the processor spec invalidates it.
 
+The decoder keeps each active constructor on a bounded stack. For p-code it
+records scalar operands and constructor results as they finish. After the
+instruction length fixes `inst_next`, it resolves these handles in recorded
+order, so a result can read handles from its children. Each step keeps the
+depth for operand expressions and the distance from the root, which survives
+growth of the parser arena. Disassembly alone needs no handle steps.
+
 (kuna, GH-299) That gap walk slides its cursor **one byte at a time**, because the
 undefined partition is byte-granular by construction, so every byte of every hole is
 a candidate function start and both acceptance tests are applied to addresses that
