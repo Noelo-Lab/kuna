@@ -773,6 +773,10 @@ fn option_values_live_value_present_for_78() {
                             // two fields; its live value is read from
                             // `Architecture::pass_through` and `pass_through_imports`.
                             | "passthrough"
+                            // (kuna) `testsink` takes `off|on|step` over two
+                            // fields; its live value is read from
+                            // `Architecture::test_sink` and `test_step`.
+                            | "testsink"
                     ) || PASS_GATES.contains(&st.option),
                     "unexpected option with no live reader: {}",
                     st.option
@@ -975,7 +979,8 @@ fn option_values_live_value_present_for_78() {
     // +1 for `headsink` (live_field = head_sink).
     // +1 for `volatileshape` (live_field = volatile_shape).
     // +1 for `framelesshome` (live_field = frameless_home).
-    assert_eq!(with_live, 105);
+    // -1: `testsink` takes `off|on|step` and no longer declares a live_field.
+    assert_eq!(with_live, 104);
 }
 
 #[test]
