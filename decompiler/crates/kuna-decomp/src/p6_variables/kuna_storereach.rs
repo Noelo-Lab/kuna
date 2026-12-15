@@ -140,7 +140,7 @@ pub(crate) fn prepare_hints(
     if !byte_store && fd.indexed_guard_stores().is_empty() {
         return checks;
     }
-    let effects = guard_effects(fd, space, &BTreeSet::new());
+    let effects = guard_effects(fd, space);
     checks.reaches = wide_reaches(fd, space, sb, &effects);
     if !byte_store {
         checks.reaches.sort_unstable();
@@ -166,16 +166,6 @@ pub(crate) fn prepare_hints(
     }
     if frame_unresolved(fd, space, &guarded) {
         if !fd.is_jumptable_recovery_on() {
-            if narrow_retry_pending(fd) {
-                // The four-element window guards the stores its INDIRECTs name.
-                let narrow = guard_effects(fd, space, &fd.wide_only_guard_indirects());
-                let mut stores = narrow.stores;
-                stores.extend(locked.keys().copied());
-                let stores: Vec<OpId> = stores.into_iter().collect();
-                if !stores.is_empty() && frame_unresolved(fd, space, &stores) {
-                    fd.note_stack_store_guard_narrow_futile();
-                }
-            }
             fd.spoil_stack_store_guard();
             return checks;
         }
@@ -641,12 +631,6 @@ fn through_walk_step(fd: &Funcdata, vn: VarnodeId, depth: u32, walk: &Walk<bool>
     }
 }
 
-/// Will the drive analyze this function again with the four-element window
-/// if the layout spoils the guard (`decompile_drive.rs`)?
-fn narrow_retry_pending(fd: &Funcdata) -> bool {
-    fd.stack_store_guard_widened() && !fd.stack_store_guard_narrow() && !fd.stack_store_guard_narrow_futile()
-}
-
 /// If the final layout spoils what the guard needs, mark the function to be
 /// analyzed again from scratch without the guard. The guard stands
 /// only when every stack access in the frame resolved, every slot a guard
@@ -668,7 +652,7 @@ pub(crate) fn withdraw_spoiled_guard(fd: &Funcdata) -> bool {
     };
     let space = Rc::clone(sl.get_space_id());
     let checks = fd.store_reach_checks();
-    let effects = guard_effects(fd, &space, &BTreeSet::new());
+    let effects = guard_effects(fd, &space);
     let indexed = fd.indexed_guard_stores();
     if checks.floats.is_empty() && checks.reaches.is_empty() && effects.read.is_empty() && indexed.is_empty() {
         return false;
@@ -715,22 +699,6 @@ pub(crate) fn withdraw_spoiled_guard(fd: &Funcdata) -> bool {
                 || guard_shortens(fd, &space, sb, &symbols, &fd.note_guard_only(guard_only_ranges(fd, &space)))
         });
     if spoiled {
-        if narrow_retry_pending(fd) {
-            // A read slot split between locals, or an indexed store whose
-            // array cannot hold what it writes, among the INDIRECTs the
-            // four-element window places too, spoils that window's layout.
-            let narrow = guard_effects(fd, &space, &fd.wide_only_guard_indirects());
-            let kept = |store: &OpId| fd.narrow_guarded_store(*store);
-            let futile = narrow.read.iter().any(|&(lo, hi)| locals(lo, hi).len() > 1)
-                || fd.find_spacebase_input(&space).is_some_and(|sb| {
-                    indexed.iter().filter(|s| kept(s)).any(|&store| {
-                        !indexes_own_array(fd, store, sb, &space, &symbols, narrow.wide.get(&store))
-                    })
-                });
-            if futile {
-                fd.note_stack_store_guard_narrow_futile();
-            }
-        }
         fd.spoil_stack_store_guard();
     }
     spoiled
@@ -1178,8 +1146,8 @@ struct GuardEffects {
 
 /// The guard INDIRECTs on `space` whose effect is a byte STORE or a wider
 /// STORE heritage guarded a written stack range against
-/// (`Funcdata::indexed_guard_stores`), other than those in `skip`.
-fn guard_effects(fd: &Funcdata, space: &Rc<AddrSpace>, skip: &BTreeSet<OpId>) -> GuardEffects {
+/// (`Funcdata::indexed_guard_stores`).
+fn guard_effects(fd: &Funcdata, space: &Rc<AddrSpace>) -> GuardEffects {
     let bits = space.get_addr_size() as int4 * 8 - 1;
     let mut effects = GuardEffects::default();
     let indexed = fd.indexed_guard_stores();
@@ -1220,9 +1188,6 @@ fn guard_effects(fd: &Funcdata, space: &Rc<AddrSpace>, skip: &BTreeSet<OpId>) ->
             continue;
         };
         if width != 1 && !indexed.contains(&store) {
-            continue;
-        }
-        if skip.contains(&id) {
             continue;
         }
         let lo = sign_extend(out.get_addr().get_offset() as intb, bits);

@@ -2794,9 +2794,8 @@ fn decompile_func_full_with_objects_inner(
                 let latch_thread = latch_join && threaded.is_none() && !thread_judged;
                 // (kuna `stackstoreguard`) A function whose final layout spoiled what the
                 // guard needs is analyzed again from scratch with an unbounded store's
-                // window cut to four elements, when the whole window reached past them
-                // and the spoiling slots are not ones that window keeps too, and
-                // otherwise (or when that spoils too) without the guard. (kuna
+                // window cut to four elements, when the whole window reached past them,
+                // and otherwise (or when that spoils too) without the guard. (kuna
                 // `stackalloc`) So is one whose allocation recovery changed the analysis
                 // but declined, keeping only the reason. (kuna `condstmts`) A function
                 // whose final structure folded a block over the cap is analyzed again
@@ -2817,7 +2816,7 @@ fn decompile_func_full_with_objects_inner(
                     let next_seed = || crate::p8_structure::kuna_condstmts::next_seed(fd);
                     let replace_on_error =
                         if reattempts == 0 && !unguarded && fd.stack_store_guard_spoiled() {
-                            if !narrow && fd.stack_store_guard_widened() && !fd.stack_store_guard_narrow_futile() {
+                            if !narrow && fd.stack_store_guard_widened() {
                                 narrow = true;
                             } else {
                                 unguarded = true;

@@ -3410,11 +3410,10 @@ impl Heritage {
         if stores.is_empty() || !self.store_frame_resolves(fd, addr) {
             return;
         }
-        for (store, wide_only) in stores {
+        for store in stores {
             let indop = super::kuna_renamereads::new_indirect(
                 fd, store, addr, size, pcodeop_flags::indirect_store, &mut self.rename_reads, &mut self.guard_iops,
             );
-            fd.mark_wide_only_guard_indirect(indop, store, wide_only);
             let Some(outvn) = fd.obank().get(indop).and_then(|o| o.get_out()) else {
                 continue;
             };

@@ -226,9 +226,8 @@ pub(super) fn window_overlaps(
     (lo as u128) <= last && first < lo as u128 + size.max(1) as u128
 }
 
-/// [`window_overlaps`] under this function's window: `Some(true)` for a slot
-/// only the whole window reaches (noted on the function), `Some(false)` for one
-/// the four-element window reaches too.
+/// [`window_overlaps`] under this function's window, noting on the function a
+/// slot only the whole window reaches.
 fn overlaps(
     fd: &crate::funcdata::Funcdata,
     guard: &super::heritage::LoadGuard,
@@ -236,23 +235,21 @@ fn overlaps(
     reach: &StoreReach,
     lo: u64,
     size: int4,
-) -> Option<bool> {
+) -> bool {
     let (bound, slots) = (reach.bound, reach.slots.as_slice());
     let narrow = fd.stack_store_guard_narrow();
     if !window_overlaps(guard, store_size, bound, lo, size, narrow, slots) {
-        return None;
+        return false;
     }
-    let wide_only = !narrow && !window_overlaps(guard, store_size, bound, lo, size, true, slots);
-    if wide_only {
+    if !narrow && !window_overlaps(guard, store_size, bound, lo, size, true, slots) {
         fd.note_stack_store_guard_widened();
     }
-    Some(wide_only)
+    true
 }
 
 /// The live indexed stack STOREs into `spc` (any width) that may write
 /// `[addr, addr + size)`, other than those in `skip` and those through
-/// dynamically allocated stack, each with whether only its whole window
-/// reaches the range.
+/// dynamically allocated stack.
 pub(super) fn indexed_stores(
     fd: &crate::funcdata::Funcdata,
     store_guard: &[super::heritage::LoadGuard],
@@ -260,7 +257,7 @@ pub(super) fn indexed_stores(
     addr: &Address,
     size: int4,
     skip: &[crate::context::OpId],
-) -> Vec<(crate::context::OpId, bool)> {
+) -> Vec<crate::context::OpId> {
     use kuna_num::opcodes::OpCode;
     let Some(spc) = addr.get_space() else {
         return Vec::new();
@@ -281,8 +278,8 @@ pub(super) fn indexed_stores(
             continue;
         };
         let reach = store_bound(fd, guard, bounds);
-        if let Some(wide_only) = overlaps(fd, guard, store_size, reach, addr.get_offset(), size) {
-            out.push((guard.op, wide_only));
+        if overlaps(fd, guard, store_size, reach, addr.get_offset(), size) {
+            out.push(guard.op);
         }
     }
     out
@@ -325,8 +322,7 @@ pub(super) fn prune_indexed(
             continue;
         };
         let reach = store_bound(fd, guard, bounds);
-        if let Some(wide_only) = overlaps(fd, guard, store_size, reach, lo, size) {
-            fd.mark_wide_only_guard_indirect(indirect, store, wide_only);
+        if overlaps(fd, guard, store_size, reach, lo, size) {
             continue;
         }
         fd.total_replace(output, input).expect("remove indexed store guard");

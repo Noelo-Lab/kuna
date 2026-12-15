@@ -378,14 +378,6 @@ pub struct Funcdata {
     /// (kuna `stackstoreguard`) Set when an unbounded indexed STORE's whole
     /// window guarded a slot the four-element window would not.
     stack_store_guard_widened: std::cell::Cell<bool>,
-    /// (kuna `stackstoreguard`) The guard INDIRECTs only an unbounded STORE's
-    /// whole window placed, the four-element one not.
-    wide_only_guard_indirects: std::cell::RefCell<std::collections::BTreeSet<OpId>>,
-    /// (kuna `stackstoreguard`) The STOREs the four-element window guards too.
-    narrow_guarded_stores: std::cell::RefCell<std::collections::BTreeSet<OpId>>,
-    /// (kuna `stackstoreguard`) Set when the layout spoiled the guard for a
-    /// reason the four-element window keeps, so the drive skips that try.
-    stack_store_guard_narrow_futile: std::cell::Cell<bool>,
     stack_byte_copy_ops: std::collections::BTreeSet<OpId>,
     /// (kuna `condstmts`) Block start addresses structured as complex from the
     /// first structuring on; set by the drive and kept across `clear()`.
@@ -1047,9 +1039,6 @@ impl Funcdata {
             stack_store_guard_spoiled: std::cell::Cell::new(false),
             stack_store_guard_narrow: std::cell::Cell::new(false),
             stack_store_guard_widened: std::cell::Cell::new(false),
-            wide_only_guard_indirects: std::cell::RefCell::new(Default::default()),
-            narrow_guarded_stores: std::cell::RefCell::new(Default::default()),
-            stack_store_guard_narrow_futile: std::cell::Cell::new(false),
             stack_byte_copy_ops: Default::default(),
             kuna_condstmts_seed: std::collections::BTreeSet::new(),
             kuna_condstmts_hits: std::collections::BTreeSet::new(),
@@ -3406,39 +3395,6 @@ impl Funcdata {
         self.stack_store_guard_widened.get()
     }
 
-    /// (kuna `stackstoreguard`) Record whether only the whole window places
-    /// (or, once analyzed, keeps) a guard INDIRECT.
-    pub(crate) fn mark_wide_only_guard_indirect(&self, indirect: OpId, store: OpId, wide_only: bool) {
-        if wide_only {
-            self.wide_only_guard_indirects.borrow_mut().insert(indirect);
-        } else {
-            self.wide_only_guard_indirects.borrow_mut().remove(&indirect);
-            self.narrow_guarded_stores.borrow_mut().insert(store);
-        }
-    }
-
-    /// (kuna `stackstoreguard`) Does the four-element window guard `store` too?
-    pub(crate) fn narrow_guarded_store(&self, store: OpId) -> bool {
-        self.narrow_guarded_stores.borrow().contains(&store)
-    }
-
-    /// (kuna `stackstoreguard`) The guard INDIRECTs only the whole window placed.
-    pub(crate) fn wide_only_guard_indirects(&self) -> std::collections::BTreeSet<OpId> {
-        self.wide_only_guard_indirects.borrow().clone()
-    }
-
-    /// (kuna `stackstoreguard`) Record that the four-element window would
-    /// spoil the layout too.
-    pub(crate) fn note_stack_store_guard_narrow_futile(&self) {
-        self.stack_store_guard_narrow_futile.set(true);
-    }
-
-    /// (kuna `stackstoreguard`) Would the four-element window spoil the layout
-    /// too?
-    pub fn stack_store_guard_narrow_futile(&self) -> bool {
-        self.stack_store_guard_narrow_futile.get()
-    }
-
     /// (kuna `stackalloc`) Is runtime stack allocation recovery on for this
     /// function? Off once the drive withdrew it after a decline.
     pub fn stack_alloc_on(&self) -> bool {
@@ -5390,8 +5346,6 @@ impl Funcdata {
         self.indexed_guard_stores.borrow_mut().clear();
         self.stack_byte_copy_ops.clear();
         self.indexed_guard_indirects.borrow_mut().clear();
-        self.wide_only_guard_indirects.borrow_mut().clear();
-        self.narrow_guarded_stores.borrow_mut().clear();
         self.guard_only_seen.borrow_mut().clear();
         self.kuna_forced_return_planted.clear();
         self.kuna_float_pair_halves.clear();

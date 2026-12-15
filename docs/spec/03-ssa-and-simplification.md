@@ -1988,14 +1988,9 @@ window reaches (`Funcdata::note_stack_store_guard_widened`) and the layout of
 chapter 06 then spoils the guard, the drive analyzes the function a second time
 with the fallback cut back to those four elements
 (`Funcdata::narrow_stack_store_guard`) before it falls back to no guard, so a
-function the four-element window guarded keeps that guard. Heritage records
-the INDIRECTs only the whole window placed
-(`Funcdata::mark_wide_only_guard_indirect`), and the layout check skips that
-second analysis when the spoil persists without them
-(`kuna_storereach.rs (narrow_retry_pending)`): a byte store whose address does
-not resolve, a read slot split between locals, or an indexed store whose local
-cannot hold its slots, among the INDIRECTs the four-element window places too,
-spoils that analysis as well. For a wider STORE
+function the four-element window guarded keeps that guard: the second
+analysis is the one the four-element window alone gives, so it spoils exactly
+when that window's analysis does. For a wider STORE
 whose guard keeps a slot past four elements, the layout makes the array as long as
 the bound (chapter 06, `kuna_storereach.rs (widen_open_hints)`). A STORE whose pointer
 comes from the stack pointer after the function moved it by a non-constant
