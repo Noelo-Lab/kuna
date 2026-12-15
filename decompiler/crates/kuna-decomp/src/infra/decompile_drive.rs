@@ -4220,6 +4220,7 @@ pub(crate) fn uncharge(arch: &mut Architecture, spent: std::time::Duration) {
 /// [`PROBE_STRIDE`]th call reads it, and once one has seen the budget spent
 /// every call answers `true` at once until the drive ends. It names no site;
 /// the loop that drives the walk does.
+#[inline(always)]
 pub(crate) fn budget_probe() -> bool {
     if FN_SPENT.with(std::cell::Cell::get) {
         return true;
@@ -4229,7 +4230,12 @@ pub(crate) fn budget_probe() -> bool {
         c.set(n);
         n
     });
-    if n % PROBE_STRIDE != 0 || !deadline_passed() {
+    n % PROBE_STRIDE == 0 && check_probe_budget()
+}
+
+#[cold]
+fn check_probe_budget() -> bool {
+    if !deadline_passed() {
         return false;
     }
     FN_SPENT.with(|s| s.set(true));
