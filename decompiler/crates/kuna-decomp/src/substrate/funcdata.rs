@@ -4975,19 +4975,19 @@ impl Funcdata {
             let span = if before.is_none() { uintm::MAX / 2 } else { uintm::MAX };
             self.bb_set_order_within(bl, span);
         } else {
-            // Heritage inserts one INDIRECT per guarded location before the
-            // same effect. Keep the midpoint for the first guard, then spend
-            // one order per guard. Ordinary inserts skip the whole run.
-            let indirect = |id| {
-                self.obank.get(id).and_then(|o| o.get_opcode())
-                    .is_some_and(|t| t.get_opcode() == OpCode::CPUI_INDIRECT)
+            // Heritage prepends MULTIEQUALs and places INDIRECTs before the
+            // same effect. After the first midpoint, use one slot per marker.
+            let opcode = |id| {
+                self.obank.get(id).and_then(|o| o.get_opcode()).map(|t| t.get_opcode())
             };
-            let step = if before.is_some() && indirect(op) && prev.is_some_and(indirect) {
-                1
-            } else {
-                ordafter.wsub(ordbefore) / 2
+            let order = match (prev, before) {
+                (None, Some(next)) if opcode(op) == Some(OpCode::CPUI_MULTIEQUAL)
+                    && opcode(next) == Some(OpCode::CPUI_MULTIEQUAL) => ordafter.wsub(1),
+                (Some(last), Some(_)) if opcode(op) == Some(OpCode::CPUI_INDIRECT)
+                    && opcode(last) == Some(OpCode::CPUI_INDIRECT) => ordbefore.wadd(1),
+                _ => ordbefore.wadd(ordafter.wsub(ordbefore) / 2),
             };
-            self.obank.get_mut(op).expect("bb_insert_op").set_order(ordbefore.wadd(step));
+            self.obank.get_mut(op).expect("bb_insert_op").set_order(order);
         }
 
         if self.obank.get(op).expect("bb_insert_op").is_branch()
@@ -7573,6 +7573,41 @@ mod tests {
         assert_strict_block_order(&fd, block);
         let renumbers = fd.affecting_ops_revision() - start;
         assert!(renumbers <= 16, "{renumbers} renumbers");
+    }
+
+    #[test]
+    fn bb_leading_phis_share_the_gap_before_the_first_op() {
+        let mut fd = build_fd();
+        let (block, ops) = make_block_with_ops(&mut fd, 2);
+        let start = fd.affecting_ops_revision();
+        let mut expected = Vec::new();
+        for _ in 0..4096 {
+            let phi = fd.new_op(2, Address::new(ram_space(&fd), 0x1000));
+            fd.op_set_opcode_code(phi, OpCode::CPUI_MULTIEQUAL);
+            fd.op_insert_begin(phi, block);
+            expected.push(phi);
+        }
+        expected.reverse();
+        for &phi in &expected {
+            assert_eq!(fd.op_cover_point_pub(phi).get_uindex(), 0);
+        }
+        let copy = fd.new_op(1, Address::new(ram_space(&fd), 0x1000));
+        fd.op_set_opcode_code(copy, OpCode::CPUI_COPY);
+        fd.op_insert_begin(copy, block);
+        expected.push(copy);
+        expected.extend(ops);
+        assert_eq!(fd.bb_ops(block), expected);
+        assert_strict_block_order(&fd, block);
+        assert_eq!(fd.affecting_ops_revision(), start);
+
+        // Inserting between two adjacent markers still needs a full renumber.
+        let middle = fd.new_op(2, Address::new(ram_space(&fd), 0x1000));
+        fd.op_set_opcode_code(middle, OpCode::CPUI_MULTIEQUAL);
+        fd.bb_insert_op(middle, block, Some(expected[1]));
+        expected.insert(1, middle);
+        assert_eq!(fd.bb_ops(block), expected);
+        assert_strict_block_order(&fd, block);
+        assert_eq!(fd.affecting_ops_revision(), start + 1);
     }
 
     #[test]
