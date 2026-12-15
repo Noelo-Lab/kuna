@@ -2955,6 +2955,28 @@ impl Funcdata {
         self.node_split_cloning(b, inedge, false).map(|_| ())
     }
 
+    /// (kuna `retbranch`) Give out edge `slot` of `a` its own copy of the exit
+    /// block it reaches, which must have no out edges and hold no call,
+    /// INDIRECT or free input (checked by the caller). Unlike [`Self::node_split`]
+    /// the exit block may have a redundant in edge: this is how one of the two
+    /// edges of a branch to the same exit is separated from the other.
+    pub fn node_split_out_edge(&mut self, a: BlockId, slot: int4) -> KunaResult<BlockId> {
+        let b = self.bblocks_ref().block(a).get_out(slot);
+        if self.bblocks_ref().block(b).size_out() != 0 {
+            return Err(KunaError::lowlevel("Cannot split an exit with out flow"));
+        }
+        let inedge = self.bblocks_ref().block(a).get_out_rev_index(slot);
+        let graph = self.bblocks_root_pub();
+        let bprime = self.bblocks_mut().new_block_basic(graph);
+        self.bblocks_mut().block_mut(bprime).set_flag(block_flags::f_duplicate_block);
+        self.copy_basic_range(b, bprime);
+        self.bblocks_mut().switch_out_edge(a, slot, bprime);
+        let mut cloner = CloneBlockOps::new();
+        cloner.clone_block(self, b, bprime, inedge)?;
+        self.structure_reset();
+        Ok(bprime)
+    }
+
     /// (kuna `returndup calls`) [`Self::node_split`] for a block holding calls:
     /// each cloned call gets its own call spec.  Returns the new block.
     pub fn node_split_calls(&mut self, b: BlockId, inedge: int4) -> KunaResult<BlockId> {

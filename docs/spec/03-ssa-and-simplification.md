@@ -1924,13 +1924,20 @@ from `heritage.rs (Heritage::guard_indexed_stores)`). Whether it may is read
 from the STORE's guard window (`kuna_stackstoreguard.rs (window_overlaps)`):
 an unanalyzed STORE may write anywhere, one whose value-set range is locked
 writes its window plus the store's width. Without a locked window or an
-independent pointer bound, the fallback covers four elements from the greater
-of the pointer's base and the provisional minimum, clipped to the provisional
+independent pointer bound, the fallback covers the provisional window from the
+greater of the pointer's base and the provisional minimum to the provisional
 maximum plus the store width. If that entire byte range precedes the base,
 the fallback retains its inferred minimum so it remains nonempty. A signed
 index can put that window's minimum far below the base; using that minimum as
-the start of the four-element fallback would exclude the array itself and let
-its initializer replace a later read. Within any of these windows, the STORE
+the start of the fallback would exclude the array itself and let its
+initializer replace a later read. The fallback ends below the first stack slot
+above its start that the store's pointer is computed from
+(`kuna_stackstoreguard.rs (index_slots)`, through copies, integer arithmetic,
+extensions, pieces, pointer arithmetic, `MULTIEQUAL`s and LOADs from a constant
+frame address): an unoptimized loop counter `i` of `a[i]` is not an element of
+the array it indexes. The cut never ends the window before four elements from
+its start, since an index read from an element (`a[a[2]]`) does not bound the
+array. Within any of these windows, the STORE
 writes no byte outside its pointer's own bound (`kuna_storereach.rs (store_window)`, cached per pass): the stack
 base plus constants plus indices bounded by their known-bits masks, by the
 divisor of an unsigned remainder, and by any constant they are multiplied or
@@ -1968,11 +1975,31 @@ destination enters as the stack pointer plus a constant `d` writes exactly
 `[d, d + n * w)` (`kuna_repstring.rs (rep_store_window)`, the fallback of
 `kuna_stackstoreguard.rs (store_bound)` when the pointer has no bound of its
 own; §3.5 `repstring`). A STORE with
-neither a locked window nor such a bound writes at most four elements of its
-width. This count matches the fallback extent used for open stack-array hints
-(upstream `MapState::gatherOpen` and `MapState::addGuard`), but the provisional
-guard and the layout hint need not share a starting address. For a wider STORE
-whose guard keeps a slot past those four, the layout makes the array as long as
+neither a locked window nor such a bound may write any slot of that fallback
+up to sixteen elements of the store's width from its start
+(`kuna_stackstoreguard.rs (WIDE_ELEMENTS)`): an index with no bound may reach
+any element of the array, and the array may be longer than anything heritage
+can see. The provisional window of such an index runs 0x1000 bytes from the
+base, so without the cap it reached locals far past any array (bash's `yyparse`
+reads slots some 400 elements above its parser stack's index base), and the
+guard on them spoiled the layout of most functions that had one and cost each
+a second analysis. The fallback used to stop at four
+elements of the store's width, the extent of an open stack-array hint (upstream
+`MapState::gatherOpen` and `MapState::addGuard`), so a slot past them read after
+the store was linked to the value stored before it: gcc's `a[7] = x + 1;
+a[k] = 7; return a[7];` printed `return a0 + 1;`, as did the slot 6 read after
+`for (i = 0; i < n; i++) a[i] = i;` at -O0 and -O2
+(`tests/stages/kuna-guardwin.xml`). When a guard keeps a slot only the whole
+window reaches (`Funcdata::note_stack_store_guard_widened`) and the layout of
+chapter 06 then spoils the guard, the drive analyzes the function a second time
+with the fallback cut back to those four elements
+(`Funcdata::narrow_stack_store_guard`) before it falls back to no guard, so a
+function the four-element window guarded keeps that guard: the second
+analysis is the one the four-element window alone gives, so it spoils exactly
+when that window's analysis does. Once the whole window spoiled, the drive's
+later analyses of the same function (its latch, chain-fold and `main`
+declaration retries) start from the four-element window. For a wider STORE
+whose guard keeps a slot past four elements, the layout makes the array as long as
 the bound (chapter 06, `kuna_storereach.rs (widen_open_hints)`). A STORE whose pointer
 comes from the stack pointer after the function moved it by a non-constant
 amount (`LoadGuard::dynamic_stack`, an `alloca`) writes dynamically allocated
@@ -1987,12 +2014,11 @@ Without it, the value written to a slot before an indexed store was forwarded
 to a read after it: `b[0] = i; b[(i >> 4) % 12] = j; if (b[0]) ...` printed
 `if ((char)a0)`, which tests `i` where the binary re-reads `b[0]` and sees `j`
 when the index is 0. The same held for `int`, `long`, `short` and struct
-arrays. A slot past the first four elements of a store whose window is not
-locked and whose index has no bound heritage can read (`b[4]` after
+arrays, and for a slot past the first four elements of a store whose window is
+not locked and whose index has no bound heritage can read (`b[4]` after
 `b[i % 6] = 3` with `long b[6]` from gcc -O2, whose remainder is still a
-multiply and shift when the frame is guarded) is still not guarded;
-`indexaliasguard full` lays that slot out as a separate local, so it is not
-printed right there either.
+multiply and shift when the frame is guarded), until the fallback covered the
+whole provisional window.
 
 This bounded policy prevents an initializer from flowing unchanged across a
 byte-fill loop into a later direct byte or word read. Otherwise constant
@@ -4667,7 +4693,8 @@ the slots hold, so the rewrite settles three things:
 
 Heritage's half is unconditional: the indexed-store guard of the stack
 (`kuna_stackstoreguard.rs (store_bound)`) bounds a store it cannot bound from
-its pointer to a provisional window of four elements, so a `rep stos` of eight
+its pointer to a provisional window of four elements (before the fallback
+covered the whole provisional window, above), so a `rep stos` of eight
 words left the slots past the fourth unguarded and a read of one after the loop
 was linked to the value stored before it (gcc's `a[5] = x + 1; rep stosq;
 return a[5]` printed `return a0 + 1`). When the store is the element store of a
@@ -5269,6 +5296,48 @@ branch, severing the dead edge
 constant-propagation result (P5 facts) edits the P2 control-flow artifact
 without any restart (§0.7): the next mainloop iteration simply re-heritages
 the smaller graph.
+
+(kuna) **Unoptimized branches to one exit** (`option retbranch`, default on;
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_retbranch.rs (split)`).
+At `-O0` gcc emits a branch for every source `if`. When both arms of
+`if (c) return K; return K;` only load K, the arm blocks empty out and the
+branch's two edges reach one exit block, which `ActionRedundBranch` removes,
+leaving `return K;` (with any call in `c` as a statement). In a function the
+unoptimized detector accepts (`p3_dataflow/kuna_unoptimized.rs`), the action
+first asks `split`, which gives the branch's second edge its own copy of the
+exit block (`decompiler/crates/kuna-decomp/src/substrate/funcdata_block.rs
+(Funcdata::node_split_out_edge)`, the out-edge form of `node_split`); the
+structurer then prints `if (c) return K; return K;`. It requires:
+
+1. the exit block only returns a value (`copyable`): it has no out edges and
+   at most 8 ops, each a COPY, a MULTIEQUAL or the final RETURN, reading no
+   free varnode, so the cloner copies every op. An exit that computes is left
+   alone: there the arms emptied because a rule merged the work they did into
+   one computation at the join (`RuleConditionalMove`, §3.4, folding a 0/1
+   select into `return x > 0;` under `boolbranch fold`; the two halves of an
+   unsigned 64-bit integer to float conversion), and copying the exit would
+   undo the merge;
+2. each MULTIEQUAL in it takes the same varnode, or equal constants, along
+   both edges: the branch has no effect on any value;
+3. the CBRANCH is a machine branch. A conditionally executed instruction (an
+   ARM IT block, an x86 `cmov`) lifts to a CBRANCH whose target is the next
+   instruction; `record` lists those from the flow's instruction sizes right
+   after the flow, and they are left to `ActionRedundBranch`;
+4. the condition reads only constants, call results and inputs that are
+   possible parameters (`source_condition`), so the `test al,al` that guards a
+   variadic prologue's register save does not become an `if`; and no truth
+   value in it is read outside the condition (a folded select that reuses the
+   condition's own varnode).
+
+Soundness: control reaches the exit from the branch either way; each copy of
+the exit block holds the same ops, and by (2) each MULTIEQUAL of the original
+gives the same value on both edges, so the copy computes and returns what the
+original did on every path. The condition's ops are not copied: they run once,
+before the branch, exactly as before, so a call in the condition prints once,
+in the `if`. Functions the detector calls optimized are untouched, and
+`retbranch off` restores upstream's removal. Stage test
+`tests/stages/kuna-retbranch.xml`; round trip
+`decompiler/crates/kuna-cli/tests/retbranch_round_trip.rs`.
 
 
 The bounded local policy (`kuna_localstackviews.rs`) adds only positively proved local byte ranges to

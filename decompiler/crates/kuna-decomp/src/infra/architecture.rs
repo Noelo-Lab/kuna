@@ -1436,6 +1436,9 @@ pub struct Architecture {
     /// one op across several leaves, and suppressing by identity would delete
     /// genuine mid-body early returns).
     pub voidtailreturn: bool,
+    /// (kuna `retbranch`) In an unoptimized function, a branch whose two edges
+    /// reach one exit block keeps its `if` ([`crate::p3_dataflow::kuna_retbranch`]).
+    pub ret_branch: bool,
     /// (kuna `tailelse`) A function-tail `if` whose arm returns the value the
     /// function ends with takes the statements before that return as its
     /// `else`; see [`crate::p8_structure::kuna_tailform`].
@@ -2978,6 +2981,7 @@ impl Architecture {
             ctypes: false, // (kuna) option ctypes; reset_defaults sets the shipped default
             voidtailreturn: false, // (kuna) option voidtailreturn; reset_defaults sets the shipped default
             tail_else: false, // (kuna) option tailelse; reset_defaults sets the shipped default
+            ret_branch: false, // (kuna) option retbranch; reset_defaults sets the shipped default
             voidtailbreak: false, // (kuna) option voidtailreturn break; reset_defaults sets the shipped default
             switchmerge: false, // (kuna) option switchmerge; reset_defaults sets the shipped default
             loop_test: crate::p8_structure::kuna_looptest::LoopTestMode::Binary, // (kuna) option looptest; reset_defaults sets the shipped default
@@ -3373,6 +3377,7 @@ impl Architecture {
         self.goto_next = true; // (kuna) option gotonext default-on: upstream BlockGoto::gotoPrints; only the spelling of a jump changes; 0/675 datatests
         self.voidtailreturn = true; // (kuna) option voidtailreturn default-on (DIV-98); `option voidtailreturn off` restores the trailing `return;`
         self.tail_else = true; // (kuna) option tailelse default `on`
+        self.ret_branch = true; // (kuna) option retbranch default on: only unoptimized functions take it
         self.voidtailbreak = true; // (kuna) option voidtailreturn default `break`: a bare `return;` inside the loop a void function ends with prints as `break;`; `option voidtailreturn on` keeps the `return;`
         self.switchmerge = true; // (kuna) option switchmerge default-on; `option switchmerge off` prints every jump-table arm of every nested switch
         self.test_sink = true; // (kuna) option testsink default-on: a loop latch's statements run ahead of the exit test in front of them when that is exact
@@ -4133,6 +4138,7 @@ impl Architecture {
         ctx.opaque_predicate = self.opaque_predicate;
         ctx.byte_store_width = self.byte_store_width;
         ctx.bool_branch_keep = self.bool_branch_keep;
+        ctx.ret_branch = self.ret_branch; // (kuna) retbranch
         ctx.bool_ret = self.bool_ret && self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) boolbranch return
         ctx.flag_hoist = self.flag_hoist; // (kuna) flaghoist
         ctx.bool_ret_tree = self.bool_ret_tree && ctx.bool_ret; // (kuna) boolbranch tree

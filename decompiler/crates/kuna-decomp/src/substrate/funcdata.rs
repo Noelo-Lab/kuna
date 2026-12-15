@@ -211,6 +211,9 @@ pub struct Funcdata {
     /// (kuna `coverage`) The bytes of every instruction the flow decoded
     /// ([`crate::flow::decoded_ranges`]).
     pub(crate) kuna_flow_ranges: Vec<(u64, u64)>,
+    /// (kuna `retbranch`) Addresses of the CBRANCHes whose target is the next
+    /// instruction, recorded after the flow (`p3_dataflow/kuna_retbranch.rs`).
+    pub(crate) kuna_skip_branches: std::collections::BTreeSet<u64>,
     /// (kuna) Whether the function's code is unoptimized, decided once after
     /// the first heritage pass, or kept before it from the pass a re-rolled
     /// switch rewrote (`p3_dataflow/kuna_unoptimized.rs`).
@@ -372,6 +375,12 @@ pub struct Funcdata {
     /// (kuna `stackstoreguard`) Set when the final layout spoiled what the
     /// guard needs; the drive then analyzes the function again without it.
     stack_store_guard_spoiled: std::cell::Cell<bool>,
+    /// (kuna `stackstoreguard`) Set when an unbounded indexed STORE guards only
+    /// four elements from its base (the drive's second try). Survives `clear()`.
+    stack_store_guard_narrow: std::cell::Cell<bool>,
+    /// (kuna `stackstoreguard`) Set when an unbounded indexed STORE's whole
+    /// window guarded a slot the four-element window would not.
+    stack_store_guard_widened: std::cell::Cell<bool>,
     stack_byte_copy_ops: std::collections::BTreeSet<OpId>,
     /// (kuna `condstmts`) Block start addresses structured as complex from the
     /// first structuring on; set by the drive and kept across `clear()`.
@@ -986,6 +995,7 @@ impl Funcdata {
             kuna_call_entered: std::cell::Cell::new(None),
             kuna_frame_inherited: false,
             kuna_flow_ranges: Vec::new(),
+            kuna_skip_branches: std::collections::BTreeSet::new(),
             kuna_unoptimized: None,
             kuna_latch_joins: 0,
             kuna_test_joins: 0,
@@ -1031,6 +1041,8 @@ impl Funcdata {
             guard_only_seen: std::cell::RefCell::new(Vec::new()),
             stack_store_guard_withdrawn: std::cell::Cell::new(false),
             stack_store_guard_spoiled: std::cell::Cell::new(false),
+            stack_store_guard_narrow: std::cell::Cell::new(false),
+            stack_store_guard_widened: std::cell::Cell::new(false),
             stack_byte_copy_ops: Default::default(),
             kuna_condstmts_seed: std::collections::BTreeSet::new(),
             kuna_condstmts_hits: std::collections::BTreeSet::new(),
@@ -3363,6 +3375,30 @@ impl Funcdata {
         self.stack_store_guard_spoiled.get()
     }
 
+    /// (kuna `stackstoreguard`) Guard only four elements from an unbounded
+    /// indexed STORE's base for the rest of this function's analysis.
+    pub fn narrow_stack_store_guard(&self) {
+        self.stack_store_guard_narrow.set(true);
+    }
+
+    /// (kuna `stackstoreguard`) Does an unbounded indexed STORE guard only
+    /// four elements from its base?
+    pub fn stack_store_guard_narrow(&self) -> bool {
+        self.stack_store_guard_narrow.get()
+    }
+
+    /// (kuna `stackstoreguard`) Record that an unbounded window guarded a slot
+    /// past four elements.
+    pub fn note_stack_store_guard_widened(&self) {
+        self.stack_store_guard_widened.set(true);
+    }
+
+    /// (kuna `stackstoreguard`) Did an unbounded window guard a slot past four
+    /// elements? Only then can the narrow window spoil less.
+    pub fn stack_store_guard_widened(&self) -> bool {
+        self.stack_store_guard_widened.get()
+    }
+
     /// (kuna `stackalloc`) Is runtime stack allocation recovery on for this
     /// function? Off once the drive withdrew it after a decline.
     pub fn stack_alloc_on(&self) -> bool {
@@ -5192,6 +5228,7 @@ impl Funcdata {
         self.kuna_frame_bases_subtracted = false;
         self.kuna_frame_inherited = false;
         self.kuna_flow_ranges.clear();
+        self.kuna_skip_branches.clear();
         self.kuna_unoptimized = None;
         self.kuna_frame_pointer = false;
         self.kuna_o0returns = None;

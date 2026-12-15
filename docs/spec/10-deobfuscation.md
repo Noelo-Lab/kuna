@@ -1205,8 +1205,8 @@ and stores through the result, so in the emitted body a store into the
 program's array goes through a frame address reloaded from a slot. On the
 stack's first heritage pass the indexed-pointer discovery follows such reloads
 only for LOADs, the frame's addresses do not resolve to the stack base plus
-constants and indices, and the windowed policy guards an unbounded index for
-only four elements. Without the guard, the SSA ties a later read of a slot to
+constants and indices, and the windowed policy then guarded an unbounded index
+for only four elements. Without the guard, the SSA ties a later read of a slot to
 the value from before the store, the earlier store loses its reader, and the
 C reads values the program has overwritten. With the guard, 519 more of the 999
 Tigress samples print C that computes what the source does. `tg_istore` in the
