@@ -199,6 +199,42 @@ blocks `ActionReturnSplit` and `returndup` copy, so a function can still end
 with one more `goto` than upstream, which on the decbench corpus happens to a
 few dozen functions against a few hundred that lose one.
 
+**`nestedexit` — a nested loop's exit is not its enclosing loop's head.** An
+optimizing compiler threads a test that follows an inner loop into the inner
+loop's exits where the outcome is already known. In
+
+```c
+while ((len = getline(&line, &n, fp)) != -1) {
+  start = line;
+  while (*start && isspace(*start)) start++;
+  if (!*start) continue;
+  …
+}
+```
+
+the `*start == 0` exit of the inner loop jumps straight to the outer loop's
+head, and only the `!isspace` exit reaches the rest of the body. Nested in an
+enclosing loop, `LoopBody::findExit` takes the first exit edge that stays in
+the enclosing loop, tails first, and here that is the edge to the enclosing
+loop's head. The inner loop then ends the outer body, and the rest of the
+body is reached only by `goto`s and prints after both loops.
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_nestedexit.rs (other_exit)`
+names the inner loop's next exit candidate in the enclosing loop other than
+that head (`blockaction.rs (choose_exit)` with the head to avoid). When some
+nested loop of a `CollapseStructure` run has one, the run reports it, and
+`ActionBlockStructure` structures the graph once more, giving every such loop
+its other exit, and keeps that structuring only when it prints fewer `goto`s
+(`kuna_loopcond.rs (printed_gotos)`); otherwise the first is put back as for
+`loopcondhoist`. The second run keeps the loop conditions the first one kept.
+Both are structurings of the same blocks: an exit that is not a loop's own
+prints as a `break`, a `continue` or a `goto` to the block it reaches, so no
+path changes; only which edges print as jumps does. The region structurer's
+result is not retried. `tests/stages/kuna-nestedexit.xml` pins the shape
+above from `decompiler/crates/kuna-analysis/tests/fixtures/nestedexit.c`
+(option on and off), and `kuna-cli/tests/nestedexit_round_trip.rs` compiles
+the printed C of both under gcc and clang at -O0 and -O2 and runs it beside
+the source.
+
 The option takes `off` (the structurers' own choices, as upstream), `auto` (the
 condition in unoptimized functions only) and `on`, the default (unoptimized
 functions as under `auto`, optimized ones by the latch-then-head rule). On the

@@ -282,6 +282,9 @@ Three tiers:
 | a loop's early-exit return is the loop's first statement instead of its condition | [`loopcondhoist`](#loopcondhoist----off--auto--on-default-on) |
 | code written before a loop's break is printed after the loop | [`loopcondhoist`](#loopcondhoist----off--auto--on-default-on) |
 | a do-while's bottom test is printed as an if-return inside while(true) | [`loopcondhoist`](#loopcondhoist----off--auto--on-default-on) |
+| an inner loop is the last statement of an outer loop and jumps by goto to code printed after both loops | [`nestedexit`](#nestedexit----on--off-default-on) |
+| the rest of a loop body is printed after the loop behind gotos | [`nestedexit`](#nestedexit----on--off-default-on) |
+| a nested loop's exit is the enclosing loop's continue | [`nestedexit`](#nestedexit----on--off-default-on) |
 | one source loop emitted as multiple nested infinite loops | [`loopcontinue`](#loopcontinue----on--off--auto--autolatch-default-auto) |
 | early continues emitted as retry loops | [`loopcontinue`](#loopcontinue----on--off--auto--autolatch-default-auto) |
 | accept and fork retries obscure a server's main loop | [`loopcontinue`](#loopcontinue----on--off--auto--autolatch-default-auto) |
@@ -1704,6 +1707,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** `on` is the default. Turn it OFF when a loop's real condition comes out as an inner `if`/`break` and some other test became the `while` header, or to compare against upstream's exit choice; `auto` keeps the structurers' choice in optimized functions and applies the layout rule only to unoptimized ones. Witnesses (gcc -O0): coreutils od read_char becomes `while (in_stream) { *c = fgetc(); if (*c != -1) break; ... } return ok;`, crazyflie logGetGroupAndName `for (...; i < logsLen; ...) { ... if (i == varid) { *group = ...; *name = ...; break; } }`, openssh addr_is_all0s `for (i = 0; i <= 3; ...) if (a[i]) return -1; return 0;`; (gcc -O2) openssh ssh-add lookup_env_in_list `while (n != i) { ... if (match) return ...; }`. MEASURED on decbench against main a3351f838: `on` O0 +140 (142 gained / 2 lost; FIT +77, CHECK +63), O2-noinline +63 (64/1; FIT +39, CHECK +24); `auto` leaves O2-noinline unchanged. Losses read: a source with `continue`s that the old form happened to match, a returndup copy of an inner `return 0`, and an equivalent guard nesting; no wrong output. The old `on` (skip every loop head in the scan) measured O0 +71 and O2 -162.
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · decbench-ifnoexit-loopcondhoist
 - **Example:** `option loopcondhoist auto`
+
+### `nestedexit` -- on | off, default `on`
+
+- **Symptoms:** an inner loop is the last statement of an outer loop and jumps by goto to code printed after both loops; the rest of a loop body is printed after the loop behind gotos; a nested loop's exit is the enclosing loop's continue.
+- **What it does:** A nested loop whose chosen exit is its enclosing loop's head leaves through its other exit when that prints fewer gotos. An optimizing compiler threads a test that follows an inner loop into the loop's exits: in `while (getline(...) != -1) { start = line; while (*start && isspace(*start)) start++; if (!*start) continue; ... }` the `*start == 0` exit jumps straight to the outer loop's head. LoopBody::findExit takes the first tail exit that stays inside the enclosing loop, here that head, so the inner loop ends the outer body and the rest of the body prints after the loops behind gotos. With this on, ActionBlockStructure structures the function a second time, giving every such nested loop its other exit inside the enclosing loop, and keeps that structuring only when it prints fewer gotos. Both are structurings of the same block graph; only which edges print as break, continue or goto changes.
+- **When to flip:** `on` is the default. Turn it OFF to see a nested loop end its enclosing loop's body as the structurer first chose, with the rest of the body after the loops behind gotos. The tell for the default's case is an inner `while` that is the last statement of an outer loop and `goto`s from inside it to code printed after both loops.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · nestedexit
+- **Example:** `option nestedexit off`
 
 ### `loopcontinue` -- on | off | auto | autolatch, default `auto`
 

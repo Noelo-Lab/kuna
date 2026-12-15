@@ -561,6 +561,10 @@ kuna_options! { self, p1;
         self.loop_continue_heads = heads;
         Ok(msg)
     },
+    "nestedexit" => on_off!(
+        nested_exit,
+        "Nested loop exit away from the enclosing loop head"
+    ),
     "postinc" => on_off!(post_increment, "Pointer steps folded into *p++"),
     "regionlooprefine" => on_off!(
         region_loop_refine,

@@ -30,6 +30,7 @@ pub mod kuna_latchthread;
 pub mod kuna_loopbreak_recovery;
 pub mod kuna_loopcontinue;
 pub mod kuna_loopcond;
+pub mod kuna_nestedexit;
 mod kuna_loopmasks;
 pub mod kuna_looptest;
 pub mod kuna_forstep;

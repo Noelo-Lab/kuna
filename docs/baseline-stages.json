@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7393,
-    7393
+    7398,
+    7398
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -6065,6 +6065,11 @@
     "data:nested PA-RISC operand: forward call target",
     "data:nested PPC operand: full rotation and mask",
     "data:nested namespace address",
+    "data:nestedexit #1: by default the outer loop ends with the strcmp test",
+    "data:nestedexit #2: by default the inner loop's other exit continues the outer loop by one goto",
+    "data:nestedexit #3: off, the rest of the outer body is entered by a goto after the loop",
+    "data:nestedexit #4: off, the outer loop is continued by a goto after the strcmp test",
+    "data:nestedexit #5: gotos in both passes (2 by default, 3 off)",
     "data:no 64-bit form appears",
     "data:no 64-bit register appears",
     "data:no VEX.W1 extract or insert is bad instruction data",
