@@ -199,6 +199,42 @@ blocks `ActionReturnSplit` and `returndup` copy, so a function can still end
 with one more `goto` than upstream, which on the decbench corpus happens to a
 few dozen functions against a few hundred that lose one.
 
+**`nestedexit` — a nested loop's exit is not its enclosing loop's head.** An
+optimizing compiler threads a test that follows an inner loop into the inner
+loop's exits where the outcome is already known. In
+
+```c
+while ((len = getline(&line, &n, fp)) != -1) {
+  start = line;
+  while (*start && isspace(*start)) start++;
+  if (!*start) continue;
+  …
+}
+```
+
+the `*start == 0` exit of the inner loop jumps straight to the outer loop's
+head, and only the `!isspace` exit reaches the rest of the body. Nested in an
+enclosing loop, `LoopBody::findExit` takes the first exit edge that stays in
+the enclosing loop, tails first, and here that is the edge to the enclosing
+loop's head. The inner loop then ends the outer body, and the rest of the
+body is reached only by `goto`s and prints after both loops.
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_nestedexit.rs (other_exit)`
+names the inner loop's next exit candidate in the enclosing loop other than
+that head (`blockaction.rs (choose_exit)` with the head to avoid). When some
+nested loop of a `CollapseStructure` run has one, the run reports it, and
+`ActionBlockStructure` structures the graph once more, giving every such loop
+its other exit, and keeps that structuring only when it prints fewer `goto`s
+(`kuna_loopcond.rs (printed_gotos)`); otherwise the first is put back as for
+`loopcondhoist`. The second run keeps the loop conditions the first one kept.
+Both are structurings of the same blocks: an exit that is not a loop's own
+prints as a `break`, a `continue` or a `goto` to the block it reaches, so no
+path changes; only which edges print as jumps does. The region structurer's
+result is not retried. `tests/stages/kuna-nestedexit.xml` pins the shape
+above from `decompiler/crates/kuna-analysis/tests/fixtures/nestedexit.c`
+(option on and off), and `kuna-cli/tests/nestedexit_round_trip.rs` compiles
+the printed C of both under gcc and clang at -O0 and -O2 and runs it beside
+the source.
+
 The option takes `off` (the structurers' own choices, as upstream), `auto` (the
 condition in unoptimized functions only) and `on`, the default (unoptimized
 functions as under `auto`, optimized ones by the latch-then-head rule). On the
@@ -4205,6 +4241,49 @@ pins the shapes, and `kuna-cli/tests/boolrettree_round_trip.rs` compiles the
 functions printed from a gcc -O2 fixture under `return` and `tree` beside their
 source with gcc and clang at -O0 and -O2 and checks that each returns what the
 source returns and calls its helpers as often.
+
+### flaghoist — one assignment of a flag a chain of failed tests sets
+
+`done = 0; if (a && b) { S; done = 1; }` compiles to a test of `a`, a test of
+`b` and a join where `done` merges a `0` from each failed test with the `1`
+after `S`. When the compiler gives each failed test its own copy of the `0`,
+structuring recovers one arm per test:
+`if (!a) done = 0; else if (!b) done = 0; else { S; done = 1; }`.
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_flaghoist.rs (ActionFlagHoist)`
+runs after `armtail` and before `boolbranch`, which then sees the edited tree
+(`option flaghoist`, default on). It looks, at any
+depth, for an `if`/`else` whose then-arm, and the then-arm of each `else if`
+after it (two or more), is one leaf printing only `v = K` for the same variable
+and the same constant (`kuna_flaghoist.rs (const_arm)`), where the last `else`
+prints another statement and ends by assigning `v`
+(`kuna_flaghoist.rs (ends_assigning)`). The first arm's
+leaf moves in front of the chain, the other arms leave the tree, and the
+chain becomes one `if` of the negated tests joined by `&&` whose body is the
+last `else`: `done = 0; if (a && b) { S; done = 1; }`
+(`kuna_flaghoist.rs (rewrite)`).
+
+Sound when nothing between the hoisted assignment and the last `else`'s
+assignment of `v` can see `v`: no instance of `v` is read or written by the
+blocks of the tests, nor read by the last `else`; the last `else` has no
+goto, break or continue, each of which would leave it carrying the value `v`
+had before the chain past the hoisted `v = K` (gcc -O1's
+`if (t()) goto out;` inside it reached `out:` with `v` unassigned); `v` is not address-tied or
+persistent, so no call or memory access observes it early; every test after
+the first prints only its test (a statement before the first test prints
+before the `if` as it did). Then each path assigns `v` the value it did (`K`
+on each path that failed a test, the last `else`'s value after `S`), runs the
+same statements in the same order, and `&&` evaluates the tests in the
+chain's order and stops at the one the chain took. No op is cloned, moved or
+removed. A single constant arm (`if (!a) v = 0; else { S; v = 1; }`) is left
+alone: sources write that shape both ways. So is a last `else` that only
+assigns `v`: the chain is then a choice between constants
+(`v = a || b || c;`), which the corpus scores worse as one `if`.
+
+On the decbench corpus, `flaghoist` on against off makes 18 more functions
+structurally exact and none fewer (35 closer, 6 further). All of them are in
+the betaflight and cleanflight ARM firmware, including six barometer `Detect`
+drivers at each optimization level. Without the rule that the last `else` print
+another statement, 51 functions scored further.
 
 ## 8.4 The quality signal
 

@@ -926,6 +926,8 @@ pub struct ArchContext {
     pub bool_branch_keep: bool,
     /// (kuna `boolbranch return`) Mirror of `Architecture::bool_ret`, in C output only.
     pub bool_ret: bool,
+    /// (kuna `flaghoist`) Mirror of `Architecture::flag_hoist`.
+    pub flag_hoist: bool,
     /// (kuna `boolbranch tree`) Mirror of `Architecture::bool_ret_tree`, in C output only.
     pub bool_ret_tree: bool,
     /// (kuna) refuse to split a shared RETURN block that stores to GLOBALS
@@ -1485,6 +1487,8 @@ pub struct ArchContext {
     pub test_sink: bool,
     /// (kuna) `threadguard` -- see `Architecture::thread_guard`.
     pub thread_guard: bool,
+    /// (kuna) `nestedexit` -- see `Architecture::nested_exit`.
+    pub nested_exit: bool,
     /// (kuna `volatileshape`) The shaping passes read a volatile read or write as a
     /// load or store; see [`crate::p8_structure::kuna_volatileshape`].
     pub volatile_shape: bool,
@@ -1937,6 +1941,7 @@ impl ArchContext {
             byte_store_width: false,
             bool_branch_keep: false,
             bool_ret: false,
+            flag_hoist: false,
             bool_ret_tree: false,
             ret_split_global: false,     // retsplitglobal (the ArchSeam carries the real default)
             ret_split_limit: None,       // retsplitlimit (the ArchSeam carries the real default)
@@ -2093,6 +2098,7 @@ impl ArchContext {
             latch_thread_inner: false,    // dedupitetail threadall
             test_sink: false,             // testsink
             thread_guard: false,          // threadguard
+            nested_exit: false,           // nestedexit
             volatile_shape: false,        // volatileshape
             head_sink: false,             // headsink
             test_join: false,             // testjoin

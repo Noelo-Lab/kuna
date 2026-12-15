@@ -2521,8 +2521,11 @@ mod tests {
         // and kuna-latchthread-inner / an inner loop sharing its outer loop's head stays an inner loop
         // and kuna-exitthread / a loop exit sent past the code after the loop goes back through it
         // and kuna-tailelse / a function-tail if/else whose arms gcc gave their own returns (option tailelse)
+        // and kuna-loopcalltail / an optimized do loop's exit test right after a call prints in its condition (option loopexitcond calltail)
+        // and kuna-nestedexit / a nested loop leaves through its other exit when its first is the enclosing loop's head
+        // and kuna-flaghoist / a flag cleared on each failed test prints one clear before one && test (option flaghoist)
         // and kuna-deadtail / a return tail copied to its gotos is not printed again after a return
-        assert_eq!(count, 1154, "corpus file count drifted");
+        assert_eq!(count, 1157, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

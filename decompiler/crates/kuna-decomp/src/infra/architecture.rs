@@ -1102,6 +1102,10 @@ pub struct Architecture {
     /// (kuna) Which exit of a loop the structurers keep as the loop's own
     /// (option `loopcondhoist`); see [`crate::p8_structure::kuna_loopcond`].
     pub loop_cond_hoist: crate::p8_structure::kuna_loopcond::LoopCondHoist,
+    /// (kuna) A nested loop whose chosen exit is the enclosing loop's head takes
+    /// its other exit when that prints fewer gotos (option `nestedexit`); see
+    /// [`crate::p8_structure::kuna_nestedexit`].
+    pub nested_exit: bool,
     /// Preserve secondary natural-loop latches as continues (`loopcontinue`).
     pub loop_continue: bool,
     /// (kuna) `loopcontinue auto`: in a function `kuna_unoptimized` flags, the
@@ -1550,6 +1554,10 @@ pub struct Architecture {
     /// short-circuit condition returning 1 or 0 prints one `return` of the
     /// condition ([`crate::p8_structure::kuna_boolret`]).
     pub bool_ret: bool,
+    /// (kuna `flaghoist`) An else-if chain whose arms set one variable to the
+    /// same constant prints the assignment once before one `&&` test
+    /// ([`crate::p8_structure::kuna_flaghoist`]).
+    pub flag_hoist: bool,
     /// (kuna `boolbranch tree`) Also fold the statement tails of optimized
     /// functions that only test and return 0/1 ([`crate::p8_structure::kuna_boolret`]).
     pub bool_ret_tree: bool,
@@ -2913,6 +2921,7 @@ impl Architecture {
             region_structure: true,
             guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode::Off, // (kuna) option guardarm; reset_defaults sets the shipped default
             loop_continue: true,
+            nested_exit: false, // (kuna) option nestedexit; reset_defaults sets the shipped default
             loop_continue_record: false, // (kuna) option loopcontinue auto; reset_defaults sets the shipped default
             loop_continue_heads: false, // (kuna) option loopcontinue auto
             post_increment: true,
@@ -2994,6 +3003,7 @@ impl Architecture {
             byte_store_width: false, // (kuna) option bytestorewidth; reset_defaults sets the shipped default
             bool_branch_keep: false, // (kuna) option boolbranch; reset_defaults sets the shipped default
             bool_ret: false, // (kuna) option boolbranch return; reset_defaults sets the shipped default
+            flag_hoist: false, // (kuna) option flaghoist; reset_defaults sets the shipped default
             bool_ret_tree: false, // (kuna) option boolbranch tree; reset_defaults sets the shipped default
             select_arith: crate::p9_emit::kuna_selectarith::SelectArith::Keep, // (kuna) option selectarith; reset_defaults sets the shipped default
             acle_intrinsics: false, // (kuna) option acleintrinsics; reset_defaults sets the shipped default
@@ -3304,6 +3314,7 @@ impl Architecture {
         self.array_size = crate::p6_variables::kuna_arraysize::LEVEL_ON; // (kuna) option arraysize default-on: an escaped stack buffer ends at the byte count a library call states for it when that count lies within the alignment padding below the gap (0/675 datatest)
         self.region_structure = true; // (kuna) DIV-12 default-on (region-based Phoenix/SAILR structurer; primary structuring path, falls back to CollapseStructure on irreducible code)
         self.loop_continue = true;
+        self.nested_exit = true; // (kuna) option nestedexit default `on`
         self.loop_continue_record = true; // (kuna) `loopcontinue auto` default: in unoptimized functions the recorded jump statements keep their tests apart
         self.loop_continue_heads = true; // (kuna) `loopcontinue auto` default: tests into a loop head too
         self.post_increment = true;
@@ -3387,6 +3398,7 @@ impl Architecture {
         self.byte_store_width = true; // (kuna) option bytestorewidth: default on
         self.bool_branch_keep = true; // (kuna) option boolbranch default tree (as return): a 0/1 select under a branch instruction keeps its if; conditional execution still folds
         self.bool_ret = true; // (kuna) option boolbranch default tree: a whole-body short-circuit guard returning 1/0 prints one return of the condition
+        self.flag_hoist = true; // (kuna) option flaghoist default on
         self.bool_ret_tree = true; // (kuna) option boolbranch default tree: the 0/1 return tails of optimized functions too
         self.type_merge = crate::kuna_typemerge::TypeMerge::Evident; // (kuna) option typemerge default evident: same-typed values join only in one -O0 frame slot or one reloaded address
         self.select_arith = crate::p9_emit::kuna_selectarith::SelectArith::Auto; // (kuna) option selectarith default auto: arithmetic over one comparison prints as the select it computes in optimized functions
@@ -4117,6 +4129,7 @@ impl Architecture {
         ctx.byte_store_width = self.byte_store_width;
         ctx.bool_branch_keep = self.bool_branch_keep;
         ctx.bool_ret = self.bool_ret && self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) boolbranch return
+        ctx.flag_hoist = self.flag_hoist; // (kuna) flaghoist
         ctx.bool_ret_tree = self.bool_ret_tree && ctx.bool_ret; // (kuna) boolbranch tree
         ctx.ret_split_global = self.ret_split_global; // retsplitglobal
         ctx.ret_split_limit = self.ret_split_limit; // retsplitlimit
@@ -4304,6 +4317,7 @@ impl Architecture {
         ctx.latch_thread_inner = self.latch_thread_inner; // dedupitetail threadall
         ctx.test_sink = self.test_sink; // testsink
         ctx.thread_guard = self.thread_guard; // threadguard
+        ctx.nested_exit = self.nested_exit; // nestedexit
         ctx.volatile_shape = self.volatile_shape; // volatileshape
         ctx.head_sink = self.head_sink; // headsink
         ctx.test_join = self.test_join; // testjoin
