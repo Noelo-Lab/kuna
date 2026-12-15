@@ -2526,7 +2526,8 @@ mod tests {
         // and kuna-flaghoist / a flag cleared on each failed test prints one clear before one && test (option flaghoist)
         // and kuna-deadtail / a return tail copied to its gotos is not printed again after a return
         // and kuna-tailjoin / a function tail gcc copied into a returning if arm prints once (option tailjoin)
-        assert_eq!(count, 1158, "corpus file count drifted");
+        // and kuna-statedwrite / a slot inside the bytes a call states it writes past the gap is the buffer's
+        assert_eq!(count, 1159, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

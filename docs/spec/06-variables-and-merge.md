@@ -2754,6 +2754,24 @@ the result was capped by a comparison (`if (n >= sizeof buf) return -1; buf[n]
 memset(a, 0, 34)` keeps its gap, but a fill length into a buffer the range
 types as `char` is taken as is (`long a[6]; read(fd, a, 44)` is `char[44]`).
 `off` keeps upstream's gap.
+
+A count may also say the buffer reaches past its gap, and then a slot there
+is the buffer's whatever the option says: `int a[8]; a[5] = x + 1; memset(a,
+0, 32); return a[5];` laid out `a` to the gap below `a[5]` and printed `a[5]`
+as a local of its own, so the read after the call took `x + 1`, which the
+binary's call cleared. `gather` records, for every count of a call that may
+write the buffer (any but a read-only length), the frame ranges inside the
+count past the start whose value one of the call's guard INDIRECTs carries to
+a later read, directly or through other INDIRECTs and MULTIEQUALs
+(`kuna_arraysize.rs (read_through)`). `ScopeLocal::restructure` lets an open
+range at that start absorb the hints below the end of the last such range
+(`kuna_arraysize.rs (stated_end)`), so the slot is an element and the read
+goes through the buffer (`return *(unsigned int *)&v1[0x14];`); hints of
+another width make the array one of bytes. A slot no read after the call
+takes keeps its own local (`memset(&req, 0, sizeof req); req.n = 6;` still
+prints `v6 = 6`), as does one past the count (`memset(a, 0, 16)` leaves
+`a[5]`) (`tests/stages/kuna-statedwrite.xml`). A call that states no count
+(`memset(a, 0, n)`, `strcpy` without `_FORTIFY_SOURCE`) extends nothing.
 **A pointer walk's buffer and its end bound (kuna `endptrbound`, default on).**
 A loop that walks a stack buffer with a pointer stops on the address one past
 the buffer's last element, and nothing in the hint sources above says that

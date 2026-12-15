@@ -11,7 +11,8 @@
      clang -O0 at 0x601000 (.rodata 0x602000), clang -O2 at 0x701000 (.rodata 0x702000).
      header_* passes &h to fetch(&h,8) and setup(&h), then tests the u32 magic, the
      u16 version and the two byte fields. Off: the fields print as Ghidra's
-     `v1._4_2_`, which is not C, or (clang -O0) as unrelated scalars. partialaccess
+     `v1._4_2_`, which is not C; clang -O0's record is one byte array, since the
+     memset states its 0x18 bytes and the fields are read after it. partialaccess
      alone prints the typed pointer access; with stackstruct the record is one
      struct_N whose definition structdefs prints. gcc -O2 and clang -O2 join the
      16-byte vector zero store's two lanes; clang -O0 takes memset's 0x18; gcc -O0
@@ -136,9 +137,10 @@
   <com>phase catalog stackstruct</com>
   <com>quit</com>
 </script>
-<stringmatch name="stackstruct #1: off, the short field of the header is a partial member of one scalar" min="3" max="3">if \(v[0-9]+\._4_2_ [!=]= 3\)</stringmatch>
+<stringmatch name="stackstruct #1: off, the short field of the header is a partial member of one scalar or byte array" min="4" max="4">if \(v[0-9]+\._4_2_ [!=]= 3\)</stringmatch>
 <stringmatch name="stackstruct #2: off, the two byte fields are partial members too" min="2" max="2">report_[a-z0-9_]+\(\(uint1\)v[0-9]+\._6_1_,\(uint1\)v[0-9]+\._7_1_,</stringmatch>
-<stringmatch name="stackstruct #3: off, clang -O0 splits the memset record into unrelated scalars" min="1" max="1">int2 v4; // ax \| stack - 0x24</stringmatch>
+<stringmatch name="stackstruct #3: off, clang -O0's memset record is one byte array, the bytes fetch writes after the memset" min="1" max="1">^  memset\(v1,0,0x18\);
+^  fetch_clang_o0\(v1,8\);$</stringmatch>
 <stringmatch name="stackstruct #4: partialaccess prints the short field as a typed pointer access" min="1" max="1">if \(\(\(int2 \*\)&amp;v1\)\[2\] != 3\)</stringmatch>
 <stringmatch name="stackstruct #5: partialaccess prints the byte fields as byte accesses" min="1" max="1">report_gcc_o0\(\(uint1\)\(\(char \*\)&amp;v1\)\[6\],\(uint1\)\(\(char \*\)&amp;v1\)\[7\],v5\);</stringmatch>
 <stringmatch name="stackstruct #6: bytes out of a byte array take its byte subscript, and the unknown of their width" min="1" max="1">if \(\*\(unsigned short \*\)&amp;v5\[4\] [!=]= 3\)</stringmatch>

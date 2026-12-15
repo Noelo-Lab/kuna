@@ -36,7 +36,7 @@ fn with(start: intb, ev: Evidence, unproven: Vec<intb>, reaches: Vec<Reach>) -> 
     let mut st = MapState::new(Rc::clone(&space), &rn, &RangeList::new(), base(1, type_metatype::TYPE_UNKNOWN));
     let mut sizes = BTreeMap::new();
     sizes.insert(start, ev);
-    st.set_stated_sizes(sizes, unproven, reaches);
+    st.set_stated_sizes(sizes, unproven, reaches, true);
     st
 }
 

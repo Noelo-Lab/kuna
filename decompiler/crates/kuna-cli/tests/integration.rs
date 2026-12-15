@@ -1183,3 +1183,5 @@ mod tokens_cli;
 
 #[path = "deadtail_round_trip.rs"]
 mod deadtail_round_trip;
+#[path = "memstated_round_trip.rs"]
+mod memstated_round_trip;

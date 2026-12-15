@@ -46,7 +46,7 @@ use kuna_base::space::AddrSpace;
 use kuna_base::types::{int4, intb, uintb};
 use kuna_num::opcodes::OpCode;
 
-use crate::context::VarnodeId;
+use crate::context::{OpId, VarnodeId};
 use crate::funcdata::Funcdata;
 use crate::varmap::{MapState, RangeHint};
 
@@ -209,6 +209,10 @@ pub(crate) struct Evidence {
     /// The byte counts calls state for the start, what each says, and whether
     /// it already includes a terminator byte at the call's result.
     counts: Vec<(intb, Says, bool)>,
+    /// The frame ranges past the start a counted call's guard INDIRECT
+    /// carries a value a later op reads from, within the count: the call
+    /// writes them, so they belong to the buffer.
+    read_through: Vec<(intb, intb)>,
 }
 
 /// Where the accesses through one escaped address land, as signed frame
@@ -510,9 +514,6 @@ fn trace(fd: &Funcdata, base: VarnodeId, offset: intb, stored: &StoredResults) -
 /// buf[n] = 0;`), is one byte more.
 pub(super) fn gather(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>) {
     let level = fd.get_arch().array_size;
-    if level == LEVEL_OFF {
-        return;
-    }
     let bits = space.get_addr_size() as int4 * 8 - 1;
     let (bases, indexed): (BTreeMap<VarnodeId, intb>, Vec<(intb, VarnodeId, VarnodeId)>) = {
         let checker = state.checker_mut();
@@ -528,7 +529,7 @@ pub(super) fn gather(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>)
     }
     let mut sizes: BTreeMap<intb, Evidence> = BTreeMap::new();
     let mut stored: StoredResults = Vec::new();
-    let mut counted: Vec<(intb, intb, Says, Option<VarnodeId>)> = Vec::new();
+    let mut counted: Vec<(intb, intb, Says, Option<VarnodeId>, Option<OpId>)> = Vec::new();
     for i in 0..fd.num_calls() {
         let fc = fd.get_call_specs(i);
         let Some(o) = fd.obank().get(fc.get_op()) else { continue };
@@ -558,7 +559,7 @@ pub(super) fn gather(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>)
             if let Some(r) = result {
                 stored.push((start, r, bytes));
             }
-            counted.push((start, bytes, *says, result));
+            counted.push((start, bytes, *says, result, (*says != Says::Reads).then(|| fc.get_op())));
         }
         if known || level < LEVEL_CALLS {
             continue;
@@ -571,7 +572,7 @@ pub(super) fn gather(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>)
                     continue;
                 }
                 if let Some(bytes) = constant(fd, o.get_in(s)) {
-                    counted.push((start, bytes, Says::Constant, None));
+                    counted.push((start, bytes, Says::Constant, None, None));
                 }
             }
         }
@@ -586,19 +587,26 @@ pub(super) fn gather(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>)
         }
     }
     unproven.sort_unstable();
-    for (start, bytes, says, result) in counted {
+    for (start, bytes, says, result, call) in counted {
         let terminated = result.is_some_and(|r| {
             indexed.iter().any(|&(off, sum, i)| off == start && carries(fd, i, r) && byte_access_only(fd, sum))
         });
-        sizes.entry(start).or_default().counts.push((bytes + terminated as intb, says, terminated));
+        let ev = sizes.entry(start).or_default();
+        ev.counts.push((bytes + terminated as intb, says, terminated));
+        if let Some(call) = call {
+            ev.read_through.extend(read_through(fd, call, space, start, start.saturating_add(bytes)));
+        }
     }
     let reaches = bases.iter().map(|(&base, &offset)| trace(fd, base, offset, &stored)).collect();
-    state.set_stated_sizes(sizes, unproven, reaches);
+    state.set_stated_sizes(sizes, unproven, reaches, level != LEVEL_OFF);
 }
 
 /// The byte size the open range `cur`, whose absorbed hints end at `cur_end`,
 /// takes instead of the `gap` to the next hint; `None` keeps the gap.
 pub fn fit(cur: &RangeHint, cur_end: intb, gap: intb, state: &MapState) -> Option<int4> {
+    if !state.array_size_on() {
+        return None;
+    }
     let ev = state.stated_sizes(cur.sstart)?;
     let start = cur.sstart;
     if state.unproven_index_in(start - INDEX_BELOW, start + gap) {
@@ -634,6 +642,65 @@ pub fn fit(cur: &RangeHint, cur_end: intb, gap: intb, state: &MapState) -> Optio
         }
     }
     int4::try_from(bytes).ok()
+}
+
+/// Where the bytes a call states for the buffer at the open range `cur` end,
+/// when a count reaches past `cur_end`: the callee writes or reads that many
+/// bytes there, so whatever the frame holds below that end is part of the
+/// buffer. Every library count is a lower bound on the buffer's size; a
+/// constant beside the address in another call (`calls`) is not.
+pub fn stated_end(cur: &RangeHint, cur_end: intb, state: &MapState) -> Option<intb> {
+    let ev = state.stated_sizes(cur.sstart)?;
+    let end = ev.read_through.iter().map(|&(_, hi)| hi).max()?;
+    (end > cur_end).then_some(end)
+}
+
+/// The frame ranges in `[lo, hi)` whose value the guard INDIRECTs of `call`
+/// pass on to a read: an op other than an INDIRECT or MULTIEQUAL takes it,
+/// directly or through those.
+fn read_through(fd: &Funcdata, call: OpId, space: &Rc<AddrSpace>, lo: intb, hi: intb) -> Vec<(intb, intb)> {
+    let bits = space.get_addr_size() as int4 * 8 - 1;
+    let Some(bl) = fd.obank().get(call).and_then(|o| o.get_parent()) else {
+        return Vec::new();
+    };
+    let read = |out: VarnodeId| {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut work = vec![out];
+        while let Some(vn) = work.pop() {
+            if !seen.insert(vn) || seen.len() > 256 {
+                continue;
+            }
+            let Some(v) = fd.vbank().get(vn) else { continue };
+            for u in v.descend_iter() {
+                let Some(op) = fd.obank().get(u).filter(|o| !o.is_dead()) else { continue };
+                match op.code() {
+                    OpCode::CPUI_MULTIEQUAL => work.extend(op.get_out()),
+                    OpCode::CPUI_INDIRECT if op.get_in(0) == Some(vn) => work.extend(op.get_out()),
+                    OpCode::CPUI_INDIRECT => {}
+                    _ => return true,
+                }
+            }
+        }
+        false
+    };
+    fd.bb_ops(bl)
+        .into_iter()
+        .filter_map(|id| {
+            let ind = fd.obank().get(id).filter(|o| !o.is_dead() && o.code() == OpCode::CPUI_INDIRECT)?;
+            let iop = fd
+                .vbank()
+                .get(ind.get_in(1)?)
+                .filter(|v| v.get_space().get_type() == kuna_base::space::spacetype::IPTR_IOP)?;
+            if crate::funcdata_varnode::op_iop_decode(iop.get_addr().get_offset()) != call {
+                return None;
+            }
+            let out_id = ind.get_out()?;
+            let out = fd.vbank().get(out_id).filter(|o| o.get_space().get_index() == space.get_index())?;
+            let start = sign_extend(out.get_addr().get_offset() as intb, bits);
+            let end = start + out.get_size() as intb;
+            (lo < start && end <= hi && read(out_id)).then_some((start, end))
+        })
+        .collect()
 }
 
 #[cfg(test)]
