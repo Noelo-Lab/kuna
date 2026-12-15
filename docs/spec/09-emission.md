@@ -771,6 +771,20 @@ prints most of those without `x`; the fold covers the calls it keeps explicit,
 such as an ARM call whose argument arrives in the register its result
 leaves in.
 
+`kuna_loopexitcond.rs (PrintC::nested_retry_fold)` takes a retry: a
+`BlockDoWhile` whose body is only an inner `BlockDoWhile` of one leaf printing
+`x = call(...)` and its test `a`, followed by a leaf printing only the outer
+test `b`, both tests reading `x` first. It prints
+`do { x = call(...); } while (a || b);`. Both back edges go to the call's
+block, and `b`'s block is entered only from `a`'s, so `b` runs exactly when
+`a` fails and the call reruns exactly when either holds. A source
+`do { do { x = f(); } while (a); } while (b);`, or a `continue` in the outer
+body, lays out the same blocks; the fold takes only the case where both tests
+compare the one call's result with constants, the shape of
+`do x = f(); while (x == E1 || x == E2);`. A test that is a `while` loop's top
+test, an inner body of more than that statement, and a block a `goto`
+targets keep the nested loops.
+
 `tail` also folds the exit tests that end a `do` loop's body, in a function
 the unoptimized-code verdict (`kuna_unoptimized.rs (is_unoptimized)`) calls
 unoptimized; `alltail` folds them in every function. gcc -O0 lays

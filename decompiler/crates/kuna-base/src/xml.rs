@@ -2493,7 +2493,8 @@ mod tests {
         // and kuna-looptest-init / a rotated loop's skip-path value prints as an initial assignment
         // and kuna-loadchain / a byte read from memory in a loop test keeps its zero comparison (truthycond loadchain)
         // and kuna-busywait / a do loop of one call read only by its test prints as a busy wait (option loopexitcond)
-        assert_eq!(count, 1124, "corpus file count drifted");
+        // and kuna-nesteddo / a retry of one call in two nested do loops prints as one do-while joined by || (option loopexitcond)
+        assert_eq!(count, 1125, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

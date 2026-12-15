@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7151,
-    7151
+    7156,
+    7156
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2711,6 +2711,11 @@
     "data:NESTAND #7: outer_else keeps its else",
     "data:NESTAND #8: inner_else keeps its inner if and else",
     "data:NESTAND #9: second keeps the statement after its inner if at -O2 and -O0",
+    "data:NESTEDDO #1: a retry of one call prints as one do-while joined by || by default",
+    "data:NESTEDDO #2: off and the two shapes that do not fold keep the inner loop",
+    "data:NESTEDDO #3: a second test comparing the result with a parameter keeps its own loop under both values",
+    "data:NESTEDDO #4: an inner body of two statements keeps its own loop under both values",
+    "data:NESTEDDO #5: the outer test stays its own loop wherever nothing folds",
     "data:NORMALIZEBRANCHES #1: the constant moves to the right of the bound",
     "data:NORMALIZEBRANCHES #2: the canonical predicate is true on the dispatch edge",
     "data:NORMALIZEBRANCHES #3: the switch recovers the original selector",

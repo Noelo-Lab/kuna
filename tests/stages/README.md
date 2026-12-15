@@ -380,6 +380,14 @@ escaped, and whose test alone reads the result, prints as the busy wait
 a parameter, and one whose result is returned after it, keep their `do` under
 both values. Under `option loopexitcond off` the busy wait keeps its `do`.
 
+`kuna-nesteddo.xml` checks option `loopexitcond` (default `tail`) on gcc -O2
+x86-64. A retry `do r = poll2(k); while (r == -11 || r == -4);`, which gcc
+lays out as an inner `do` loop of the call and the first test inside an outer
+`do` loop of the second, prints as one `do { v1 = poll2(a0); } while (v1 ==
+-0xb || v1 == -4);`. A second test comparing the result with a parameter, and
+an inner body of two statements, keep both loops under both values. Under
+`option loopexitcond off` the retry keeps both loops too.
+
 `kuna-loopexittail.xml` checks option `loopexitcond` (default `tail`) on gcc
 -O0 x86-64. The exit tests that end a `do` loop's body print in its condition:
 `do { c = next(k); } while (c != 10 && c != -1);`, a decrement before

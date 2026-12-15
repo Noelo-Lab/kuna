@@ -39,6 +39,10 @@
 //!   the first one unconditionally. The same block is a source
 //!   `do { x = f(); } while (x != k);` too, so only an `x` nothing but the test
 //!   reads folds, the shape of `while (f() != k);`.
+//! * A retry, a `do` loop whose body is only an inner `do { x = call(...); }
+//!   while (a);` and the outer bottom test `b`, both reading `x` first, prints
+//!   `do { x = call(...); } while (a || b);`: both loops go back to the call,
+//!   and `b` runs exactly when `a` fails, as its only entry is from `a`.
 //!
 //! `tail` (the default) also folds the exit tests that END a `do` loop's body
 //! in a function compiled without optimization.  An unoptimizing compiler
@@ -146,6 +150,8 @@ pub(crate) struct TailFold {
     /// The condition's tests, as in [`Fold`]: the folded exit tests, negated,
     /// and the bottom test.
     pub tests: Vec<(BlockId, bool)>,
+    /// The tests are joined by `||` (each one continues the loop) rather than `&&`.
+    pub or: bool,
 }
 
 impl PrintC {
@@ -214,6 +220,44 @@ impl PrintC {
         }
         let x = self.embedded_variable(fd, stmt, branch)?;
         read_only_by_test(fd, x, branch).then(|| Fold { embed: Some((stmt, x)), tests: vec![(body, false)], rest: Vec::new() })
+    }
+
+    /// The fold of `BlockDoWhile` `dw` whose body is only an inner `do` loop
+    /// of one statement `x = call(...)` and the outer bottom test, both tests
+    /// reading `x` first: `do { x = call(...); } while (x == a || x == b);`.
+    pub(crate) fn nested_retry_fold(&self, fd: &Funcdata, dw: BlockId) -> Option<TailFold> {
+        let sb = fd.sblocks_ref();
+        let body = sb.block(dw).get_block(0);
+        if sb.block(body).get_type() != BlockType::Ls {
+            return None;
+        }
+        let [inner, outer] = *sb.block(body).get_list() else {
+            return None;
+        };
+        if sb.block(inner).get_type() != BlockType::DoWhile || self.loop_tests.top.contains(&inner) {
+            return None;
+        }
+        let leaf = sb.block(inner).get_block(0);
+        let [stmt, branch] = self.leaf_printed_ops(fd, leaf)?[..] else {
+            return None;
+        };
+        let x = self.embedded_variable(fd, stmt, branch)?;
+        let [outer_branch] = self.leaf_printed_ops(fd, outer)?[..] else {
+            return None;
+        };
+        if sb.block(leaf).is_unstructured_target()
+            || sb.block(outer).is_unstructured_target()
+            || !reads_first(fd, outer_branch, x)
+        {
+            return None;
+        }
+        // The outer test is reached only from the inner one.
+        let (prev, next) = (sb.block(leaf).get_copy()?, sb.block(outer).get_copy()?);
+        let bb = fd.bblocks_ref().block(next);
+        if bb.size_in() != 1 || bb.get_in(0) != prev {
+            return None;
+        }
+        Some(TailFold { body: Vec::new(), head: Some(leaf), tests: vec![(leaf, false), (outer, false)], or: true })
     }
 
     /// The fold of `BlockDoWhile` `dw` whose body ends in one or more
@@ -285,7 +329,7 @@ impl PrintC {
                 return None;
             }
         }
-        Some(TailFold { body: seq, head, tests })
+        Some(TailFold { body: seq, head, tests, or: false })
     }
 
     /// The test block of `if (t) break;` node `blk`: a one-arm `if` whose arm is
@@ -331,7 +375,7 @@ impl PrintC {
         self.emit.tag_op(self.lang().kw_while, SyntaxHighlight::KeywordColor, &MarkupRef::none());
         self.emit.spaces(1, 0);
         let id1 = self.emit.open_paren(crate::printlanguage::OPEN_PAREN, 0);
-        self.emit_exit_tests(fd, arch, &fold);
+        self.emit_exit_tests(fd, arch, &fold, &tokens::BOOLEAN_AND);
         self.emit.close_paren(crate::printlanguage::CLOSE_PAREN, id1);
         let indent = self.emit.open_brace_indent(self.lang().kw_open_curly, self.output_brace(self.options.brace_loop));
         self.flush_eol_warnings();
@@ -348,7 +392,7 @@ impl PrintC {
     /// `do { body } while (tests);` for the `BlockDoWhile` `blk`, or
     /// `while (tests) {}` when the body is only its tests.
     pub(crate) fn emit_tail_fold_loop(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId, fold: TailFold) {
-        if fold.body.is_empty() && fold.head.is_none() {
+        if fold.body.is_empty() && fold.head.is_none() && !fold.or {
             self.emit_exit_fold_loop(fd, arch, blk, Fold { embed: None, tests: fold.tests, rest: Vec::new() });
             return;
         }
@@ -380,15 +424,16 @@ impl PrintC {
         self.emit.spaces(1, 0);
         let paren = self.emit.open_paren(crate::printlanguage::OPEN_PAREN, 0);
         self.context.set_mod(modifiers::ONLY_BRANCH);
-        self.emit_exit_tests(fd, arch, &Fold { embed: None, tests: fold.tests, rest: Vec::new() });
+        let tok = if fold.or { &tokens::BOOLEAN_OR } else { &tokens::BOOLEAN_AND };
+        self.emit_exit_tests(fd, arch, &Fold { embed: None, tests: fold.tests, rest: Vec::new() }, tok);
         self.emit.close_paren(crate::printlanguage::CLOSE_PAREN, paren);
         self.emit.print(self.lang().kw_semicolon, SyntaxHighlight::NoColor);
         self.flush_eol_warnings();
         self.context.pop_mod();
     }
 
-    /// The tests of `fold` joined by `&&`, each grouped as a chain clause.
-    fn emit_exit_tests(&mut self, fd: &Funcdata, arch: &Architecture, fold: &Fold) {
+    /// The tests of `fold` joined by `tok` (`&&` or `||`), each grouped as a chain clause.
+    fn emit_exit_tests(&mut self, fd: &Funcdata, arch: &Architecture, fold: &Fold, tok: &'static crate::printlanguage::OpToken) {
         let chain = fold.tests.len() > 1;
         for (i, &(t, negate)) in fold.tests.iter().enumerate() {
             self.context.push_mod();
@@ -404,7 +449,7 @@ impl PrintC {
                 self.context.unset_mod(modifiers::CHAIN_OPERAND);
             }
             if i > 0 {
-                let pol = ReversePolish { tok: &tokens::BOOLEAN_AND, visited: 1, paren: false, op: None, id: 0, id2: 0 };
+                let pol = ReversePolish { tok, visited: 1, paren: false, op: None, id: 0, id2: 0 };
                 self.emit_op(&pol);
             }
             let id = (i > 0).then(|| self.emit.open_group());
@@ -412,7 +457,7 @@ impl PrintC {
                 self.exit_embed = fold.embed;
             }
             self.chain_clause =
-                chain.then_some(crate::kuna_chainassoc::ChainSlot { tok: &tokens::BOOLEAN_AND, clause: false });
+                chain.then_some(crate::kuna_chainassoc::ChainSlot { tok, clause: false });
             self.emit_block(fd, arch, t);
             self.chain_clause = None;
             debug_assert!(self.exit_embed.is_none(), "loopexitcond: head assignment not printed");
@@ -459,46 +504,58 @@ impl PrintC {
             return None;
         }
         let x = s.get_out()?;
-        let b = fd.obank().get(branch)?;
-        if b.code() != OpCode::CPUI_CBRANCH {
-            return None;
-        }
-        let constant = |vn: VarnodeId| fd.vbank().get(vn).is_some_and(|v| v.is_constant());
-        let mut vn = b.get_in(1)?;
-        for _ in 0..32 {
-            if vn == x {
-                return Some(x);
-            }
-            let v = fd.vbank().get(vn)?;
-            if !v.is_implied() {
-                return None;
-            }
-            let d = fd.obank().get(v.get_def()?)?;
-            vn = match d.code() {
-                OpCode::CPUI_BOOL_NEGATE
-                | OpCode::CPUI_INT_ZEXT
-                | OpCode::CPUI_INT_SEXT
-                | OpCode::CPUI_CAST
-                | OpCode::CPUI_BOOL_AND
-                | OpCode::CPUI_BOOL_OR => d.get_in(0)?,
-                OpCode::CPUI_INT_EQUAL
-                | OpCode::CPUI_INT_NOTEQUAL
-                | OpCode::CPUI_INT_LESS
-                | OpCode::CPUI_INT_LESSEQUAL
-                | OpCode::CPUI_INT_SLESS
-                | OpCode::CPUI_INT_SLESSEQUAL => {
-                    let (a, c) = (d.get_in(0)?, d.get_in(1)?);
-                    match (constant(a), constant(c)) {
-                        (false, true) => a,
-                        (true, false) => c,
-                        _ => return None,
-                    }
-                }
-                _ => return None,
-            };
-        }
-        None
+        reads_first(fd, branch, x).then_some(x)
     }
+}
+
+/// Whether the test of `branch` reads `x` before anything else it reads:
+/// the path from the test's root to that read passes only through `!`, casts
+/// and extensions, the left operand of `&&`/`||`, and comparisons whose other
+/// operand is a constant.
+fn reads_first(fd: &Funcdata, branch: OpId, x: VarnodeId) -> bool {
+    let Some(b) = fd.obank().get(branch).filter(|b| b.code() == OpCode::CPUI_CBRANCH) else {
+        return false;
+    };
+    let constant = |vn: VarnodeId| fd.vbank().get(vn).is_some_and(|v| v.is_constant());
+    let Some(mut vn) = b.get_in(1) else {
+        return false;
+    };
+    for _ in 0..32 {
+        if vn == x {
+            return true;
+        }
+        let Some(d) = fd.vbank().get(vn).filter(|v| v.is_implied()).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d))
+        else {
+            return false;
+        };
+        let next = match d.code() {
+            OpCode::CPUI_BOOL_NEGATE
+            | OpCode::CPUI_INT_ZEXT
+            | OpCode::CPUI_INT_SEXT
+            | OpCode::CPUI_CAST
+            | OpCode::CPUI_BOOL_AND
+            | OpCode::CPUI_BOOL_OR => d.get_in(0),
+            OpCode::CPUI_INT_EQUAL
+            | OpCode::CPUI_INT_NOTEQUAL
+            | OpCode::CPUI_INT_LESS
+            | OpCode::CPUI_INT_LESSEQUAL
+            | OpCode::CPUI_INT_SLESS
+            | OpCode::CPUI_INT_SLESSEQUAL => match (d.get_in(0), d.get_in(1)) {
+                (Some(a), Some(c)) => match (constant(a), constant(c)) {
+                    (false, true) => Some(a),
+                    (true, false) => Some(c),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(next) = next else {
+            return false;
+        };
+        vn = next;
+    }
+    false
 }
 
 /// Whether the only variable `x` belongs to is read nowhere but in the test
