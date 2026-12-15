@@ -2514,7 +2514,8 @@ mod tests {
         // and kuna-nesteddo / a retry of one call in two nested do loops prints as one do-while joined by || (option loopexitcond)
         // and kuna-threadguard / a loop guard's skip edge threaded past the post-loop test goes back through it
         // and kuna-repframe / a rep fill or copy into the function's own frame is a builtin (repstring frame)
-        assert_eq!(count, 1146, "corpus file count drifted");
+        // and kuna-nestedexit / a nested loop leaves through its other exit when its first is the enclosing loop's head
+        assert_eq!(count, 1147, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

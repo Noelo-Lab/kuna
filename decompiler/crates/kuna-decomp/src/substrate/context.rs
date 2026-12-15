@@ -1481,6 +1481,8 @@ pub struct ArchContext {
     pub test_sink: bool,
     /// (kuna) `threadguard` -- see `Architecture::thread_guard`.
     pub thread_guard: bool,
+    /// (kuna) `nestedexit` -- see `Architecture::nested_exit`.
+    pub nested_exit: bool,
     /// (kuna `volatileshape`) The shaping passes read a volatile read or write as a
     /// load or store; see [`crate::p8_structure::kuna_volatileshape`].
     pub volatile_shape: bool,
@@ -2083,6 +2085,7 @@ impl ArchContext {
             latch_thread: false,          // dedupitetail thread
             test_sink: false,             // testsink
             thread_guard: false,          // threadguard
+            nested_exit: false,           // nestedexit
             volatile_shape: false,        // volatileshape
             head_sink: false,             // headsink
             test_join: false,             // testjoin

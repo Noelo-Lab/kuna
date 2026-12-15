@@ -1102,6 +1102,10 @@ pub struct Architecture {
     /// (kuna) Which exit of a loop the structurers keep as the loop's own
     /// (option `loopcondhoist`); see [`crate::p8_structure::kuna_loopcond`].
     pub loop_cond_hoist: crate::p8_structure::kuna_loopcond::LoopCondHoist,
+    /// (kuna) A nested loop whose chosen exit is the enclosing loop's head takes
+    /// its other exit when that prints fewer gotos (option `nestedexit`); see
+    /// [`crate::p8_structure::kuna_nestedexit`].
+    pub nested_exit: bool,
     /// Preserve secondary natural-loop latches as continues (`loopcontinue`).
     pub loop_continue: bool,
     /// (kuna) `loopcontinue auto`: in a function `kuna_unoptimized` flags, the
@@ -2891,6 +2895,7 @@ impl Architecture {
             region_structure: true,
             guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode::Off, // (kuna) option guardarm; reset_defaults sets the shipped default
             loop_continue: true,
+            nested_exit: false, // (kuna) option nestedexit; reset_defaults sets the shipped default
             loop_continue_record: false, // (kuna) option loopcontinue auto; reset_defaults sets the shipped default
             loop_continue_heads: false, // (kuna) option loopcontinue auto
             post_increment: true,
@@ -3276,6 +3281,7 @@ impl Architecture {
         self.array_size = crate::p6_variables::kuna_arraysize::LEVEL_ON; // (kuna) option arraysize default-on: an escaped stack buffer ends at the byte count a library call states for it when that count lies within the alignment padding below the gap (0/675 datatest)
         self.region_structure = true; // (kuna) DIV-12 default-on (region-based Phoenix/SAILR structurer; primary structuring path, falls back to CollapseStructure on irreducible code)
         self.loop_continue = true;
+        self.nested_exit = true; // (kuna) option nestedexit default `on`
         self.loop_continue_record = true; // (kuna) `loopcontinue auto` default: in unoptimized functions the recorded jump statements keep their tests apart
         self.loop_continue_heads = true; // (kuna) `loopcontinue auto` default: tests into a loop head too
         self.post_increment = true;
@@ -4267,6 +4273,7 @@ impl Architecture {
         ctx.latch_thread = self.latch_thread; // dedupitetail thread
         ctx.test_sink = self.test_sink; // testsink
         ctx.thread_guard = self.thread_guard; // threadguard
+        ctx.nested_exit = self.nested_exit; // nestedexit
         ctx.volatile_shape = self.volatile_shape; // volatileshape
         ctx.head_sink = self.head_sink; // headsink
         ctx.test_join = self.test_join; // testjoin

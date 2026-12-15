@@ -430,6 +430,8 @@ mod loopinit_round_trip;
 mod looptestwrap_round_trip;
 #[path = "loopexittail_round_trip.rs"]
 mod loopexittail_round_trip;
+#[path = "nestedexit_round_trip.rs"]
+mod nestedexit_round_trip;
 #[path = "testsink_round_trip.rs"]
 mod testsink_round_trip;
 #[path = "threadguard_round_trip.rs"]
