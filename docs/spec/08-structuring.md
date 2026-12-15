@@ -3246,6 +3246,86 @@ whose guard shares its return block can print as `if (p) { ... }` around the
 loop instead. Three phi joins print a redundant `glob = v` after the loop,
 storing the value the global already holds.
 
+### exitthread — a loop exit sent past the code after the loop
+
+When the state on one exit of a loop already decides the test that follows
+the loop, gcc's jump threading sends that exit straight to where the test
+would go: past it (gzip's `fill_inbuf`, `do { ... if (len == 0) break; ... }
+while (insize < N); if (insize == 0) { ... }`, whose `insize < N` exit cannot
+see `insize == 0`), or into a copy of the code after the loop that it gives
+that exit alone (cronie's `cron_pclose`, whose `pid == -1` exit runs its own
+`sigprocmask(..); pids[fd] = 0; return -1;`). The loop then has two exits,
+and one prints as an `if (c) { ...; return v; }` or a `goto` inside it, the
+code after the loop twice.
+
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_exitthread.rs` (option
+`exitthread`, default `on`) runs once per function in the `returnsplit` group,
+right after `exitjoin`. It takes the loops as `exitjoin` does (strongly
+connected components, `Loops::new`), and tries each of a loop's exit targets
+`H` in turn, skipping one whose path ends within four blocks at a call that
+does not return. Every other exit `X -> T` of the loop, except such a
+no-return one, must be provably the same program when moved to `X -> H`, or
+none moves for that `H`; then the loop leaves on one block and prints its tests
+as its condition or `break`s with the code after it once. At most eight edges
+move in a function, one at a time, each planned on the graph the last left.
+
+The proof walks `H` from `X` (`plan`):
+
+- each MULTIEQUAL of `H` takes the value its storage holds at the end of `X`
+  (its input of `T`'s MULTIEQUAL over that storage, else the last write on `X`'s
+  dominator chain; a write of part of the storage gives none);
+- a two-way branch on the walk must be decided by the facts on `X -> T` -- the
+  conditions of the edges on `X`'s dominator chain and of `X`'s own branch, with
+  equal values substituted (`latchthread`'s `implied`) or by the ranges their
+  comparisons against constants put on a value -- and the walk must decide at
+  least one;
+- the walk ends at `T` itself having met no effect, each MULTIEQUAL of `T`
+  getting the value `X` gave it; or `T` heads a copy (`T` and the blocks only
+  it enters, up to a return or a join `J`): the copy is walked from `X` first,
+  recording each call, store, load and write of memory with its input values,
+  and the walk from `H` must meet the same ones in the same order (same
+  callee or space, equal inputs; an output or an INDIRECT on the same storage
+  from the same value stands for the copy's), then reach `J` with every
+  MULTIEQUAL of `J` getting equal values from both, or return the same values.
+
+Moving the edge cannot strand a read (`validate`). The dominator tree of the
+rerouted graph is computed (Cooper, Harvey and Kennedy), and every read in a
+block `H` reaches must have its definition dominate it, and a value in memory
+(a global or an address-tied local, whose versions cannot overlap) defined
+above `H` must be the version `X` leaves. A read `H` dominates may instead take
+a new MULTIEQUAL in `H` joining the value with the one its storage holds at the
+end of `X` (`fill_inbuf`'s `insize`, which the latch rewrote). A MULTIEQUAL's
+read on an in-edge from a block `H` does not reach is on no new path.
+
+The rerouted path runs `H`'s ops instead of `T`'s: they are pure but for
+effects equal one for one to the copy's, in the same order and on the same
+values, and their result reaches `T`, `J` or a return with the state `X`
+handed `T`. Functions `kuna_unoptimized` calls unoptimized or that keep a frame
+pointer are left alone (no compiler threads their exits).
+
+A compiler that simplified the code after the loop with what its remaining
+exits know (a strcmp-like `if ((*l == 0 || *l == u) && ...)` loses its first
+conjunct) leaves a test the moved exit does not decide, and that exit stays.
+
+`tests/stages/kuna-exitthread.xml` pins gcc -O2 x86-64 `fill` (the latch exit
+moves to the test after the loop, with a new MULTIEQUAL for the global it
+reads) and `reap` (the `pid == -1` exit's copy of the code after the loop is
+matched call for call and store for store) under the default and `off`,
+with clang -O2 `recv_pkt`, whose failure exit is decided by a call's result
+left in the return register and whose return block's MULTIEQUAL takes a new
+value on the input after the moved one.
+`kuna-cli/tests/exitthread_round_trip.rs` compiles the printed C of four
+functions (`readahead`, `pump`, `reap`, `fill`) under each value with gcc and
+clang at -O0 and -O2 and checks the return value, the calls, the globals and
+the no-return exit they take against the source. On the decbench corpus,
+against `exitthread off` in the same build, no function gains or loses a
+structurally exact match; 20 functions move closer and 12 further, a summed
+GED change of -28. The further ones keep their exit inside the loop in the
+source as well (`if (c) break;` ahead of the latch test, now printed with the
+code after the loop once, where the reference spells the code differently),
+or are functions whose early returns now share one return block with the
+loop's exit and print nested in an `if`.
+
 ### threadguard — a loop guard's skip edge back through the post-loop test
 
 gcc rotates `for (; p; p = p->next) s += p->v; if (s == 0) fail();` into

@@ -377,6 +377,10 @@ Three tiers:
 | if (!n) return; in front of a while( true ) loop that returns on the same test | [`exitjoin`](#exitjoin----off--keep--on-default-on) |
 | a loop's break printed as return when the code after the loop is only the return | [`exitjoin`](#exitjoin----off--keep--on-default-on) |
 | // return-dupe on a function whose loop prints as while( true ) | [`exitjoin`](#exitjoin----off--keep--on-default-on) |
+| a loop exit inside the body runs a copy of the code after the loop | [`exitthread`](#exitthread----off--on-default-on) |
+| if (c) { ...; return v; } inside a loop whose code after it ends with the same return | [`exitthread`](#exitthread----off--on-default-on) |
+| a do-while whose break skips the test after the loop that its condition exit runs | [`exitthread`](#exitthread----off--on-default-on) |
+| the code after a loop printed twice, once inside the loop | [`exitthread`](#exitthread----off--on-default-on) |
 | if (a) return K; v = x->n + b; if (32 < v) return K; where the source tests both limits in one guard | [`guardfold`](#guardfold----on--off-default-on) |
 | two guards with the same return separated by a load and an add | [`guardfold`](#guardfold----on--off-default-on) |
 | a limit check split from the guard before it by the statements computing its operand | [`guardfold`](#guardfold----on--off-default-on) |
@@ -1865,6 +1869,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** On by default. Turn it off when a loop's `return` statements are the source's own and the joined form prints a `break` or a loop condition the source did not write; `keep` stops the return duplicators from splitting a loop's exits apart but joins nothing gcc emitted twice.
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-exitjoin
 - **Example:** `option exitjoin keep`
+
+### `exitthread` -- off | on, default `on`
+
+- **Symptoms:** a loop exit inside the body runs a copy of the code after the loop; if (c) { ...; return v; } inside a loop whose code after it ends with the same return; a do-while whose break skips the test after the loop that its condition exit runs; the code after a loop printed twice, once inside the loop.
+- **What it does:** Send a loop exit that the compiler jump-threaded past the code after the loop, or gave its own copy of that code, back through that code, so the loop leaves on one block and prints its tests as its condition or `break`s with the code after it once. gcc's jump threading moves an exit whose state already decides the test after the loop to where that test goes: gzip's `fill_inbuf` leaves `do { ... if (len == 0) break; ... } while (insize < N);` on `insize >= N` straight past `if (insize == 0)`, and cronie's `cron_pclose` gives its `pid == -1` exit a copy `sigprocmask(..); pids[fd] = 0; return -1;` of the code after `while ((pid = wait(&s)) != pids[fd] && pid != -1);`. The loop then prints that exit inside its body as an `if` with the code after the loop twice. Once per function, after `exitjoin` (p8_structure/kuna_exitthread.rs), an exit `X -> T` moves to another exit target `H` of the same loop when every other exit that does not end at a call that never returns can move too, and walking `H` from `X` proves the move changes nothing: `H`'s MULTIEQUALs take the values their storage holds at `X`; every branch on the walk is decided by the conditions on `X`'s dominator chain and `X`'s own branch (or the ranges their constant comparisons give), at least one; and the walk reaches `T` with no effect on the way and `T`'s MULTIEQUALs getting what `X` gave them, or it makes the calls, stores, loads and memory writes of `T`'s own copy one for one, in order, on equal values, and reaches the copy's join with equal values or returns what the copy returns. Every read the moved edge reaches is checked on the rerouted graph's dominator tree; a global or address-taken local the loop rewrote reads a new MULTIEQUAL in `H`. Functions `kuna_unoptimized` calls unoptimized, or with a frame pointer, are left alone. A post-loop test that the compiler simplified with what the other exits know (strcmp-like `if ((*l == 0 || *l == u) && ...)` losing its first conjunct) is not decided on the moved exit, which stays. Measured on the decbench corpus (770 binaries at O0, O2 and O2-noinline) against `exitthread off` in the same build: no function gained or lost a structurally exact match; 20 functions move closer and 12 further, a summed GED change of -28.
+- **When to flip:** On by default. Turn it off when a loop's exit that returns from inside the loop is the source's own `return` and the rerouted form prints a `break` with an `if` after the loop that the source did not write.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-exitthread
+- **Example:** `option exitthread off`
 
 ### `guardfold` -- on | off, default `on`
 

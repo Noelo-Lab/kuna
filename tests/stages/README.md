@@ -145,6 +145,18 @@ gcc made of the epilogue; joined, the loop is a `for` over the count. Under
 `option exitjoin keep` only `emit` changes, and under `off` the guards return
 and the loops print as `while( true )` and `do`.
 
+`kuna-exitthread.xml` checks option `exitthread` (default `on`) on gcc -O2
+x86-64. `fill`'s `len == 0` exit runs `if (insize == 0)` after its loop, but
+gcc sends the `insize < 16` exit past that test. That exit decides the test,
+so it moves to it; the `len == 0` exit then prints as a `break` and
+`if (insize)` follows the loop once. `reap`'s
+`pid == -1` exit runs a copy gcc made of `mask(2); *slot = 0; return -1;`;
+moved to the shared code, the loop leaves on its two tests and `mask(2)` prints
+once. `recv_pkt` (clang -O2) returns 0 from inside its loop when a call
+fails; that exit moves to the test after the loop, which the call's zero
+result decides, and prints as a `break`. Under `off` the loops keep the code
+after them inside.
+
 `kuna-gotoreduce-auto.xml` checks option `gotoreduce` (default `auto`) on gcc
 -O0 x86-64: a `goto out;` from inside a loop that skips `r = 0;` stays a goto
 into its `out:` label, a `break` out of a `for (;;)` whose last statement is
