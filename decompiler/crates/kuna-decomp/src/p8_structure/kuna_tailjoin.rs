@@ -226,9 +226,9 @@ fn same_vn(data: &Funcdata, a: Option<VarnodeId>, b: Option<VarnodeId>, depth: u
     if x.get_high().is_some() && x.get_high() == y.get_high() {
         return true;
     }
-    (x.is_persist() || x.is_addr_tied())
-        && (y.is_persist() || y.is_addr_tied())
-        && x.get_addr() == y.get_addr()
+    // A global prints as its symbol; two locals at one stack address in
+    // different high variables print as two names.
+    x.is_persist() && y.is_persist() && x.get_addr() == y.get_addr()
 }
 
 /// [`same_op`] for the defining op of an inline expression (its output prints
