@@ -469,6 +469,13 @@ and replaced with a single COPY hoisted to the common dominator block
 (`funcdata_merge.rs (MergeContext::build_dominant_copy)`) — one assignment
 instead of one per predecessor.
 
+For the interference test, Kuna rebuilds each member's live range on
+the current graph, skipping copies of the common source and its shadows.
+`cover.rs (Cover::from_rebuilt)` merges these ranges in batches of at
+most 256 members, starting a new batch once the inputs reach 16,384
+runs. Each partial union comes first in the next batch to preserve
+the original merge order at every block.
+
 *(kuna perf)* A merge pass edits ops but never blocks, so while one runs
 every Cover walk shares a single block-index table built on first use
 (`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (Funcdata::cover_blocks)`,

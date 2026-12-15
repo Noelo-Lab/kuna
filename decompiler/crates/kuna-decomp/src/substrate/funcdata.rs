@@ -6309,32 +6309,21 @@ impl Funcdata {
 
         // bCover: cover formed by removing all COPYs from rootVn (skip COPY
         // instances whose in0 copyShadows rootVn).
-        let mut b_cover = Cover::new();
-        {
-            let n = self.high_bank.get(high).map(|h| h.num_instances()).unwrap_or(0);
-            for i in 0..n {
-                let vn = self.high_bank.get(high).expect("build_dominant_copy: stale high").get_instance(i);
-                let mut skip = false;
-                if self.vbank.get(vn).map(|v| v.is_written()).unwrap_or(false) {
-                    if let Some(op) = self.vbank.get(vn).and_then(|v| v.get_def()) {
-                        if self.obank.get(op).map(|o| o.code()) == Some(OpCode::CPUI_COPY) {
-                            let in0 = self.obank.get(op).and_then(|o| o.get_in(0));
-                            if let Some(in0) = in0 {
-                                if self.varnode_copy_shadow(in0, root_vn) {
-                                    skip = true;
-                                }
-                            }
-                        }
-                    }
-                }
-                if skip {
-                    continue;
-                }
-                // The rebuilt member cover.
-                let vc = self.full_varnode_cover(vn);
-                b_cover.merge(&vc);
+        let n = self.high_bank.get(high).map(|h| h.num_instances()).unwrap_or(0);
+        let members = (0..n).filter_map(|i| {
+            let vn = self.high_bank.get(high).expect("build_dominant_copy: stale high").get_instance(i);
+            let source = self.vbank.get(vn)
+                .filter(|v| v.is_written())
+                .and_then(|v| v.get_def())
+                .and_then(|op| self.obank.get(op))
+                .filter(|op| op.code() == OpCode::CPUI_COPY)
+                .and_then(|op| op.get_in(0));
+            if source.is_some_and(|input| self.varnode_copy_shadow(input, root_vn)) {
+                return None;
             }
-        }
+            Some(self.full_varnode_cover(vn))
+        });
+        let b_cover = Cover::from_rebuilt(members);
 
         // For each non-dominant COPY, build the hypothetical aCover (def at domVn,
         // refs at outVn's reads); if it intersects bCover by >1 the redirect would
