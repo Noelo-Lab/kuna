@@ -1476,7 +1476,12 @@ ends the input (no valid packed byte is zero), and reading past the pad is still
 integer lying wholly inside the current chunk is read from that chunk's slice in
 one step, while a read that reaches the chunk's end stays on the byte cursor,
 which is where end-of-stream is detected (`marshal.rs
-(PackedDecode::read_integer)`).
+(PackedDecode::read_integer)`). Owned and borrowed streams use the same byte
+scan for the first NUL. Each saved cursor holds a chunk index and an offset.
+The decoder reads the chunk length from the input. When skipping a scalar
+attribute it steps over the payload in one move if the next byte remains in
+this chunk. Strings and chunk boundaries take the full cursor path, including
+end-of-stream checks.
 
 (kuna) **The option-name contract.** Every `kuna` surface that takes
 `--option NAME VALUE` checks the NAME in its own parser, before a binary is
