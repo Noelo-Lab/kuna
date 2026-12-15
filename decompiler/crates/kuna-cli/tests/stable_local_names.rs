@@ -353,9 +353,11 @@ fn a_structure_pointer_retype_keeps_its_name() {
     for (function, directive, decl) in
         [("walk", "type v2 S *v2", "  S *v2;"), ("walk", "type v2 S *", "  S *v2;"), ("squeeze", "type v2 S *v2", "  S *v2;")]
     {
-        let code = decompile_in(fixture, function, &[], &[typedef, directive]);
+        // forstep mid: wide folds walk's pointer copy into a for update when untyped, dropping v2
+        let mid = ["--option", "forstep", "mid"];
+        let code = decompile_in(fixture, function, &mid, &[typedef, directive]);
         assert!(code.contains(decl), "{function} {directive}:\n{code}");
-        assert_eq!(declared(&code), declared(&decompile_in(fixture, function, &[], &[])), "{code}");
+        assert_eq!(declared(&code), declared(&decompile_in(fixture, function, &mid, &[])), "{code}");
     }
 }
 
