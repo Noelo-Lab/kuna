@@ -14,7 +14,7 @@ publish = false
 [workspace.dependencies]
 thiserror = "2.0"
 flate2 = "1.1"
-smallvec = "1.15"
+smallvec = { version = "1.15", features = ["union"] }
 slotmap = "1.0"
 object = { version = "0.39", default-features = false, features = ["read_core", "elf", "pe", "macho", "coff", "std"] }
 regex = "1"

@@ -280,6 +280,7 @@ use kuna_num::opcodes::OpCode;
 
 use crate::context::{BlockId, OpId};
 use crate::funcdata::Funcdata;
+use crate::p8_structure::kuna_volatileshape as vs;
 
 /// Marshaling element `<condfold>` (kuna).  ElementIds live in the 4000+ range
 /// (4100 gotoreduce, 4101 tailcalljump, 4102 regionstructure, 4103 noreturn_extern,
@@ -476,7 +477,7 @@ pub(crate) fn printed_shape(data: &Funcdata, ops: &[OpId]) -> Option<PrintedShap
                 continue;
             }
         }
-        if o.is_call() {
+        if vs::is_call(data, o) {
             out.root_calls += 1;
         }
         charge!(o);
@@ -611,13 +612,15 @@ fn shape_score(data: &Funcdata, bb: BlockId, max_stmts: int4) -> Option<ShapeVer
         if instobj.is_flow_break() {
             decline!("interior flow-break op (RETURN / second branch)");
         }
-        // Userop rendering can be multi-line / special-cased; never absorb one.
+        // Userop rendering can be multi-line / special-cased; never absorb one
+        // (a volatile read or write prints as the global it accesses).
+        let code = vs::shape_code(data, instobj);
         if code == OpCode::CPUI_CALLOTHER {
             decline!("CALLOTHER (userop rendering is not expression-safe)");
         }
         // A call that does not return terminates the block; it can never be a
         // sub-expression of a condition.
-        if instobj.is_call() {
+        if vs::is_call(data, instobj) {
             if (instobj.get_flags() & crate::op::pcodeop_flags::noreturn) != 0 {
                 decline!("no-return call");
             }
@@ -631,7 +634,7 @@ fn shape_score(data: &Funcdata, bb: BlockId, max_stmts: int4) -> Option<ShapeVer
                 // Allowlist for void statements: a call or a STORE.  Anything else
                 // without an output is not something we can vouch for inside an
                 // expression.
-                if !instobj.is_call() && code != OpCode::CPUI_STORE {
+                if !vs::is_call(data, instobj) && code != OpCode::CPUI_STORE {
                     decline!("void op that is neither a call nor a STORE");
                 }
                 statements += 1;

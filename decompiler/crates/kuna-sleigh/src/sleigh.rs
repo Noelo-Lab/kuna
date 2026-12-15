@@ -82,9 +82,6 @@ struct ConstructState {
     length: i32,
     /// Absolute offset from start of instruction (C++ `offset`).
     offset: u32,
-    /// Matched decode leaf used by [`Sleigh::instruction_mask`]. Capture it
-    /// before later context changes can select a different constructor.
-    matched_pattern: Option<DisjointPattern>,
 }
 
 impl ConstructState {
@@ -97,7 +94,6 @@ impl ConstructState {
             parent: None,
             length: 0,
             offset: 0,
-            matched_pattern: None,
         }
     }
 
@@ -108,7 +104,6 @@ impl ConstructState {
         self.parent = None;
         self.length = 0;
         self.offset = 0;
-        self.matched_pattern = None;
     }
 }
 
@@ -749,12 +744,6 @@ impl<'a> ParserWalkerChange<'a> {
         self.ctx.state[p].ct = Some(c);
     }
 
-    /// Retain the decode-time leaf for [`Sleigh::instruction_mask`].
-    fn set_matched_pattern(&mut self, pat: DisjointPattern) {
-        let p = self.point();
-        self.ctx.state[p].matched_pattern = Some(pat);
-    }
-
     /// C++ `ParserWalkerChange::setCurrentLength`.
     fn set_current_length(&mut self, len: i32) {
         let p = self.point();
@@ -1119,23 +1108,16 @@ impl<'a> SleighBuilder<'a> {
     }
 
     /// C++ `SleighBuilder::generateLocation`.
-    fn generate_location(&self, vntpl: &VarnodeTpl, vn: &mut VarnodeData) -> KunaResult<()> {
-        let walker = self.walker();
-        let space = vntpl
-            .get_space()
-            .fix_space(&walker)?
-            .ok_or_else(|| KunaError::sleigh("generateLocation: null space"))?;
-        vn.size = vntpl.get_size().fix(&walker)? as u32; // C++ uintb -> uint4
-        if Rc::ptr_eq(&space, &self.const_space) {
-            vn.offset = vntpl.get_offset().fix(&walker)? & calc_mask(vn.size as i32);
+    fn generate_location(&self, vntpl: &VarnodeTpl) -> KunaResult<(VarnodeData, bool)> {
+        let (dynamic, space, size, raw) = crate::kuna_handleview::location(vntpl, &self.walker())?;
+        let offset = if Rc::ptr_eq(&space, &self.const_space) {
+            raw & calc_mask(size as i32)
         } else if Rc::ptr_eq(&space, &self.uniq_space) {
-            vn.offset = vntpl.get_offset().fix(&walker)?;
-            vn.offset |= self.uniqueoffset;
+            raw | self.uniqueoffset
         } else {
-            vn.offset = space.wrap_offset(vntpl.get_offset().fix(&walker)?);
-        }
-        vn.space = Some(space);
-        Ok(())
+            space.wrap_offset(raw)
+        };
+        Ok((VarnodeData { space: Some(space), size, offset }, dynamic))
     }
 
     /// C++ `SleighBuilder::generatePointer`.
@@ -1271,9 +1253,7 @@ impl PcodeBuilder for SleighBuilder<'_> {
         let invars = self.cache.allocate_varnodes(isize as u32);
         for i in 0..isize {
             let vn = op.get_in(i);
-            let dynamic = vn.is_dynamic(&self.walker())?;
-            let mut tmp = VarnodeData::default();
-            self.generate_location(vn, &mut tmp)?;
+            let (tmp, dynamic) = self.generate_location(vn)?;
             self.cache.pool[invars + i as usize] = tmp;
             if dynamic {
                 let load_op = self.cache.allocate_instruction();
@@ -1304,11 +1284,9 @@ impl PcodeBuilder for SleighBuilder<'_> {
         self.cache.issued[thisop].invar = if isize > 0 { Some(invars) } else { None };
         self.cache.issued[thisop].isize = isize;
         if let Some(outvn) = op.get_out() {
-            let dynamic = outvn.is_dynamic(&self.walker())?;
+            let (tmp, dynamic) = self.generate_location(outvn)?;
             if dynamic {
                 let storevars = self.cache.allocate_varnodes(3);
-                let mut tmp = VarnodeData::default();
-                self.generate_location(outvn, &mut tmp)?;
                 self.cache.pool[storevars + 2] = tmp;
                 self.cache.issued[thisop].outvar = Some(storevars + 2);
                 let store_op = self.cache.allocate_instruction();
@@ -1326,8 +1304,6 @@ impl PcodeBuilder for SleighBuilder<'_> {
                 }
             } else {
                 let out = self.cache.allocate_varnodes(1);
-                let mut tmp = VarnodeData::default();
-                self.generate_location(outvn, &mut tmp)?;
                 self.cache.pool[out] = tmp;
                 self.cache.issued[thisop].outvar = Some(out);
             }
@@ -1527,9 +1503,6 @@ pub struct Sleigh {
     /// Reusable p-code arena, moved out during decoding so nested calls can
     /// use a separate arena.
     pcode_cacher: RefCell<PcodeCacher>,
-    /// Enabled by [`Sleigh::instruction_mask`] while resolving constructors.
-    /// Ordinary decoding avoids copying the matched patterns.
-    capture_patterns: std::cell::Cell<bool>,
     /// Reusable storage for the main instruction and its delay-slot contexts.
     ctx_vec: RefCell<Vec<ResolvedCtx>>,
     assembly_buffers: RefCell<(String, String)>,
@@ -1606,8 +1579,8 @@ pub struct InsnMask {
 /// One operand of a decoded instruction, as seen by the mask accessor.
 #[derive(Debug, Clone)]
 pub struct OperandView {
-    /// Per-byte operand mask at the containing constructor's visit. Inside the
-    /// operand span it complements the fixed bits known then; elsewhere it is zero.
+    /// Complement of the instruction's fixed bits inside the operand span.
+    /// Bytes outside the span are zero.
     pub value_mask: Vec<u8>,
     /// The classified objects the operand resolves to (a register, a scalar
     /// immediate, or a code/data address).
@@ -1637,7 +1610,6 @@ impl Sleigh {
             cache: RefCell::new(ContextCache::new()),
             parser_contexts: Rc::new(RefCell::new(Vec::new())),
             pcode_cacher: RefCell::new(PcodeCacher::new()),
-            capture_patterns: std::cell::Cell::new(false),
             ctx_vec: RefCell::new(Vec::new()),
             assembly_buffers: RefCell::new((String::new(), String::new())),
             constructor_matches: RefCell::new(Vec::new()),
@@ -1871,7 +1843,12 @@ impl Sleigh {
     }
 
     /// C++ `Sleigh::resolve`: build the constructor tree (disassembly state).
-    fn resolve(&self, pos: &mut ParserContext, reuse_matches: bool) -> KunaResult<()> {
+    fn resolve(
+        &self,
+        pos: &mut ParserContext,
+        reuse_matches: bool,
+        mut fixed: Option<&mut [u8]>,
+    ) -> KunaResult<()> {
         self.load_fill_context(pos)?;
         // loadContext: pull context words for the current address.
         {
@@ -1893,12 +1870,12 @@ impl Sleigh {
         walker.set_offset(0);
         // Capture the matched leaf under the context that selected it.
         let subtable = subtable_ref(table, root)?;
-        let capture = self.capture_patterns.get();
+        let capture = fixed.is_some();
         let (root_ct_id, root_pat) = {
             let reader = walker.as_reader();
             if capture {
                 let (pat, ct) = subtable.resolve_matched(&reader)?;
-                (*ct, Some(pat.clone()))
+                (*ct, Some(pat))
             } else if reuse_matches {
                 (self.resolve_cached(subtable, root, &reader)?, None)
             } else {
@@ -1907,8 +1884,8 @@ impl Sleigh {
         };
         let root_ref = ConstructorRef { table_id: root, ct_id: root_ct_id };
         walker.set_constructor(root_ref);
-        if let Some(pat) = root_pat {
-            walker.set_matched_pattern(pat);
+        if let (Some(mask), Some(pat)) = (fixed.as_deref_mut(), root_pat) {
+            capture_fixed_bits(mask, 0, pat);
         }
         apply_context(table, root_ref, &mut walker)?;
 
@@ -1933,11 +1910,6 @@ impl Sleigh {
                 let triple = op.get_defining_symbol();
                 let mut descended = false;
                 if let Some(tsym) = triple {
-                    // `resolve_triple_matched` is the `resolve_triple` walk plus
-                    // the matched DisjointPattern leaf (None for non-subtable
-                    // triples).  Captured here under the correct per-node
-                    // context; stashed on the child node we just allocated, for
-                    // the FID instruction-mask accessor.  Same constructor.
                     let (subct, subpat) = {
                         let reader = walker.as_reader();
                         if capture {
@@ -1949,8 +1921,8 @@ impl Sleigh {
                     if let Some(subct_id) = subct {
                         let subct_ref = ConstructorRef { table_id: tsym, ct_id: subct_id };
                         walker.set_constructor(subct_ref);
-                        if let Some(pat) = subpat {
-                            walker.set_matched_pattern(pat);
+                        if let (Some(mask), Some(pat)) = (fixed.as_deref_mut(), subpat) {
+                            capture_fixed_bits(mask, off as usize, pat);
                         }
                         apply_context(table, subct_ref, &mut walker)?;
                         descended = true;
@@ -2066,7 +2038,7 @@ impl Sleigh {
         addr: &Address,
         state: ParseState,
     ) -> KunaResult<ParserContextGuard> {
-        self.obtain_context_with_match_cache(addr, state, false)
+        self.obtain_context_with_match_cache(addr, state, false, None)
     }
 
     fn obtain_context_with_match_cache(
@@ -2074,10 +2046,11 @@ impl Sleigh {
         addr: &Address,
         state: ParseState,
         reuse_matches: bool,
+        fixed: Option<&mut [u8]>,
     ) -> KunaResult<ParserContextGuard> {
         self.context_queries.set(self.context_queries.get().wrapping_add(1));
         let mut pos = self.checkout_context(addr);
-        self.resolve(&mut pos, reuse_matches)?;
+        self.resolve(&mut pos, reuse_matches, fixed)?;
         if state == ParseState::Disassembly {
             return Ok(pos);
         }
@@ -2293,25 +2266,35 @@ fn subtable_ref(table: &SymbolTable, id: u32) -> KunaResult<&crate::slghsymbol::
     }
 }
 
+/// Fold the selected instruction bits into the mask before context changes.
+/// Constructor offsets are final here. The decoded length clips the result.
+fn capture_fixed_bits(fixed: &mut [u8], offset: usize, pat: &DisjointPattern) {
+    let Some(bytes) = fixed.get_mut(offset..) else { return };
+    let len = pat.get_length(false).max(0) as usize;
+    for (i, dst) in bytes.iter_mut().take(len).enumerate() {
+        *dst |= pat.get_mask((i * 8) as i32, 8, false) as u8;
+    }
+}
+
 /// C++ `TripleSymbol::resolve`, plus (kuna-only) the matched `DisjointPattern`
 /// leaf alongside the constructor id: `(Some(ct_id), Some(pattern))` for a
 /// subtable triple, `(None, None)` for the table-driven validators / base
 /// no-ops.  Identical decision walk to upstream `TripleSymbol::resolve`; the
 /// pattern is captured for the FID instruction-mask accessor and changes no
 /// decode behavior.
-fn resolve_triple_matched(
-    table: &SymbolTable,
+fn resolve_triple_matched<'a>(
+    table: &'a SymbolTable,
     id: u32,
     walker: &ParserWalker<'_>,
-) -> KunaResult<(Option<u32>, Option<DisjointPattern>)> {
+) -> KunaResult<(Option<u32>, Option<&'a DisjointPattern>)> {
     let sym = table
         .find_symbol_by_id(id)
         .ok_or_else(|| KunaError::sleigh("triple symbol undefined"))?;
-    sym.resolve_matched(walker)
+    sym.resolve_matched_ref(walker)
 }
 
 /// [`resolve_triple_matched`] without the pattern capture — the same decision
-/// walk and the same constructor, minus the deep clone of the matched leaf.
+/// walk and the same constructor.
 fn resolve_triple(
     table: &SymbolTable,
     id: u32,
@@ -2451,17 +2434,16 @@ impl Sleigh {
     }
 
     /// Decode an instruction's fixed bits and classify its operand handles.
-    /// Matched patterns are captured before later context changes can affect
-    /// constructor selection; context-only bits do not enter the byte mask.
-    ///
-    /// Each [`OperandView`] snapshots the fixed bits available when its containing
-    /// constructor is visited, before traversal of that constructor's children.
+    /// Instruction bits from matching leaves are combined at decode time
+    /// before subsequent context changes can affect constructor selection.
     pub fn instruction_mask(&self, baseaddr: &Address) -> KunaResult<InsnMask> {
-        // Operand classification requires resolved handles.
-        self.capture_patterns.set(true);
-        let pos = self.obtain_context(baseaddr, ParseState::Pcode);
-        self.capture_patterns.set(false);
-        let pos = pos?;
+        let mut bits = [0; MAX_INSTRUCTION_LEN as usize];
+        let pos = self.obtain_context_with_match_cache(
+            baseaddr,
+            ParseState::Pcode,
+            false,
+            Some(&mut bits),
+        )?;
         let len = pos.get_length();
         if len <= 0 || len > MAX_INSTRUCTION_LEN {
             return Err(KunaError::bad_data(format!(
@@ -2472,34 +2454,7 @@ impl Sleigh {
         let bytes: Vec<u8> = pos.buf[..ulen].to_vec();
 
         let table = &self.base.symtab;
-        let mut fixed = vec![0u8; ulen];
-
-        let mut stack = vec![pos.base_state];
-        while let Some(node_idx) = stack.pop() {
-            let node = &pos.state[node_idx];
-            let Some(_ctref) = node.ct else { continue };
-            let node_off = node.offset as usize;
-
-            let dp = node.matched_pattern.as_ref().ok_or_else(|| {
-                KunaError::sleigh("instruction_mask: node has no captured pattern")
-            })?;
-            // Pattern offsets are relative to this node.
-            let patlen = dp.get_length(false); // false == instruction stream only
-            let mut b = 0i32;
-            while b < patlen {
-                let abs = node_off + b as usize;
-                if abs >= ulen {
-                    break; // never write past the decoded instruction
-                }
-                let m = dp.get_mask(b * 8, 8, false) as u8;
-                fixed[abs] |= m;
-                b += 1;
-            }
-
-            for child in &node.resolve {
-                stack.push(*child);
-            }
-        }
+        let fixed = bits[..ulen].to_vec();
 
         // Operands are the ROOT constructor's, in PRINT ORDER — Ghidra's
         // `opresolve = ct.getOpsPrintOrder()` — because `getOperandValueMask(i)`
@@ -2725,7 +2680,12 @@ impl Sleigh {
             Self::check_mapped_instruction(image, baseaddr, 1)?;
         }
         self.last_commits.borrow_mut().clear();
-        let mut pos = self.obtain_context_with_match_cache(baseaddr, ParseState::Pcode, assembly.is_some())?;
+        let mut pos = self.obtain_context_with_match_cache(
+            baseaddr,
+            ParseState::Pcode,
+            assembly.is_some(),
+            None,
+        )?;
         if let Some(image) = image {
             Self::check_mapped_instruction(image, baseaddr, pos.get_length())?;
             if pos.get_delay_slot() > 0 {

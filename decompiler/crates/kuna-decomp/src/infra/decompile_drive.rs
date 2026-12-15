@@ -1705,6 +1705,7 @@ fn drain_pipeline_comments(arch: &mut Architecture, fd: &mut Funcdata) {
         return;
     }
     let func_addr = fd.get_address().clone();
+    crate::p8_structure::kuna_outlinetwin::report(arch, fd);
     crate::kuna_gottailcall::note_unproven(arch, fd);
     // (kuna `tailmerge`) A merged tail call's other sites no longer hold a call.
     if !fd.kuna_tailmerge_dropped.is_empty() {
@@ -3263,6 +3264,8 @@ pub fn print_c_prototype(arch: &mut Architecture, fd: &Funcdata) -> String {
 /// `KUNA_ANY_ARGS` is the parameter list of a helper the header declares
 /// ([`crate::kuna_unitcalls`]): `...` where `()` means no parameters (C23,
 /// and the c2x modes of gcc 13 and clang 16 on), and empty before.
+/// Under `compactc on` it also defines `KUNA_BITCAST`, which the bodies print
+/// for a bit reinterpretation ([`crate::kuna_compactc`]).
 pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     use crate::dtype::type_metatype::*;
     let mut out = String::new();
@@ -3270,6 +3273,9 @@ pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     out.push_str("#include <stdbool.h>\n");
     out.push_str("#ifndef NULL\n#define NULL ((void *)0)\n#endif\n");
     out.push_str("#if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L && (__STDC_VERSION__ >= 202311L || (defined(__clang__) && __clang_major__ >= 16) || (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 13))\n#define KUNA_ANY_ARGS ...\n#else\n#define KUNA_ANY_ARGS\n#endif\n");
+    if arch.print().options.compact_c.bitcast_macro() {
+        out.push_str(crate::kuna_compactc::BITCAST_DEFINE);
+    }
     // A recovered aggregate can hold target pointers, and a host that compiles
     // this header for a different data model sizes them differently and moves
     // every field after such a member -- which also moves what `p[1]` means in
@@ -3582,6 +3588,7 @@ impl CodeProvenance {
         variables: &mut [VarInfo],
     ) -> Vec<BTreeSet<u64>> {
         let storage = kuna_varrefs::StorageIndex::new(fd, variables);
+        let mut names = kuna_varrefs::NamedHighs::new(fd);
         let local_refs = crate::kuna_localrefs::LocalReferences::of(arch, fd);
         let mut declarations = None;
         variables
@@ -3592,7 +3599,7 @@ impl CodeProvenance {
                         .get_or_insert_with(|| crate::kuna_reglocals::DeclarationHighs::of(arch.print(), fd))
                         .varrefs(fd, &variable.name)
                 } else {
-                    self.variable_varrefs(fd, variable, &storage)
+                    self.variable_varrefs(fd, variable, &storage, &mut names)
                 };
                 let evidence = self.evidence_for_refs(&refs);
                 variable.line_numbers = evidence.line_numbers;
@@ -3628,13 +3635,17 @@ impl CodeProvenance {
     /// set the rendered markup actually used.
     fn variable_varrefs(
         &self, fd: &Funcdata, variable: &VarInfo, storage: &kuna_varrefs::StorageIndex,
+        names: &mut kuna_varrefs::NamedHighs<'_>,
     ) -> BTreeSet<u64> {
+        let has_lines = |refs: &BTreeSet<u64>| {
+            refs.iter().any(|id| self.variable_uses.get(id).is_some_and(|e| !e.line_numbers.is_empty()))
+        };
         let storage_refs = storage.varrefs(fd, variable);
-        if !self.evidence_for_refs(&storage_refs).line_numbers.is_empty() {
+        if has_lines(&storage_refs) {
             return storage_refs;
         }
-        let named_refs = named_high_varrefs(fd, variable);
-        if !self.evidence_for_refs(&named_refs).line_numbers.is_empty() {
+        let named_refs = names.varrefs(variable);
+        if has_lines(&named_refs) {
             return named_refs;
         }
         // (kuna `paramrefdecl`) An ADDRESS-TAKEN parameter has no Varnode at its
@@ -3830,29 +3841,6 @@ fn stack_storage_contains(
         return false;
     };
     piece_end <= aggregate_end
-}
-
-fn named_high_varrefs(fd: &Funcdata, variable: &VarInfo) -> BTreeSet<u64> {
-    let named: Vec<HighVariableId> = fd
-        .high_bank()
-        .iter()
-        .filter_map(|(high_id, high)| {
-            (high.kuna_name() == Some(variable.name.as_str())).then_some(high_id)
-        })
-        .collect();
-    let selected: Vec<HighVariableId> = if named.len() <= 1 {
-        named
-    } else {
-        named
-            .into_iter()
-            .filter(|high_id| high_matches_stack_variable(fd, *high_id, variable))
-            .collect()
-    };
-    let mut varrefs = BTreeSet::new();
-    for high_id in selected {
-        extend_high_varrefs(fd, high_id, &mut varrefs);
-    }
-    varrefs
 }
 
 fn resolve_markup_provenance(

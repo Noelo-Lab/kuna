@@ -182,6 +182,11 @@ pub struct Outcome {
     /// bound: the C that came back describes a program the directive was never
     /// applied to, and nothing in it says so.
     pub fatal: bool,
+    /// Evidence the program gives against an applied directive that did not
+    /// stop it applying: a caller filling the argument registers of a call to
+    /// an asserted function otherwise than its prototype says
+    /// ([`crate::kuna_prototype_inputs`]). Reported, never fatal.
+    pub warnings: Vec<String>,
 }
 
 impl Body {
@@ -280,6 +285,7 @@ impl Directive {
             status: "applied",
             detail: None,
             fatal: false,
+            warnings: Vec::new(),
         }
     }
 
@@ -293,6 +299,7 @@ impl Directive {
             status: "rejected",
             detail: Some(detail.into()),
             fatal: false,
+            warnings: Vec::new(),
         }
     }
 
@@ -829,6 +836,7 @@ fn apply_prototype(prog: &mut ConsoleProgram, func: &str, decl: &str, slot: usiz
     crate::kuna_callwide::target_declaration(prog, &target, &pieces, model,
         kuna_decomp::kuna_callwide::DeclarationSource::Assertion);
     prog.prototype_checks.bind(&target, crate::kuna_prototype_inputs::Source::Directive(slot));
+    prog.arch_mut().kuna_locked_call_audit = true;
     prog.remember_prototype(&target, pieces);
     Ok(())
 }

@@ -19,18 +19,7 @@ pub(super) fn discard_bodies(
     }
     partition.retain(|(at, _)| !removed.contains(at));
     spans.retain(|at, _| !removed.contains(at));
-    state.decoded.retain(|at| !removed.contains(at));
-    state.refs.retain(|r| !removed.contains(&r.from));
-    state.indirect_call_sites.retain(|at| !removed.contains(at));
-    state.carry.discard(&removed);
-    state.skips.retain(|(from, _, _, _)| !removed.contains(from));
-    state
-        .switches
-        .retain(|table| !removed.contains(&table.dispatch));
-    if let Some(flow) = &mut state.flow {
-        flow.insns.retain(|(at, _, _)| !removed.contains(at));
-        flow.jumps.retain(|(at, _)| !removed.contains(at));
-    }
+    state.withdraw(&removed);
 }
 
 #[cfg(test)]

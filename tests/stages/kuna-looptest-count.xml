@@ -1,0 +1,66 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    looptest, guard-pinned count: gcc -O2 ends a rotated counted walk over
+    232-byte records at &s[(ulong)(n - 1) * 58 + 58] behind if (n > 0), and
+    a walk with an unsigned count read as a signed n at
+    &a[(ulong)(n - 1) + 1] behind if (n != 0).
+
+    Issue: kuna-looptest-count (decbench O2 corpus: session_by_x11_channel,
+    tilde_expand_paths, process_add).  Stage P8 (goto-quality), P0 assertion
+    option looptest binary|proven|assume.
+
+    Under the guard the zero extension (ulong)(n - 1) is (long)n - 1 exactly
+    (n - 1 does not wrap when n > 0, and is the unsigned value of n less one
+    when n != 0), so the bound is 58 * (long)n or (ulong)(uint)n, and the
+    entry test built from it is the guard.  The bound then prints as
+    (int8)n * 0x3a, signed as the extension is, which cannot wrap for a
+    32-bit n, and as (uint4)n where n's own type would sign extend it;
+    with the guard dropped a count that fails it fails the top test at once.
+
+    gcc 11 -O2 -fno-inline -fno-tree-vectorize:
+      release  an opaque callee
+      tally    for (int i = 0; i < n; i++) if (s[i].used) release(&s[i]);
+               (s is struct { int used; int id; int chan[56]; } *, end in a variable)
+      wipe     for (unsigned i = 0; i < n; i++) { release(a[i]); a[i] = 0; }
+               (n declared int4 here, as type recovery often reads it)
+
+    Pass 1 (default proven): both loops print while (p < end) without their
+    guards, with the scaled and recast counts.  Pass 2 (option looptest
+    binary): the guards and the != tests print as the binary has them.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+f30f1efa486305a930000083f83f7f148d500189159b300000488d15a030000048893cc2c366662e0f1f840000000000f30f1efa8b156630000085d27e3b83ea01488b05603000004869d2e8000000488d9410e8000000660f1f8400000000008b084989c085c97405397804740e4805e80000004839d075e74531c04c89c0c3f30f1efa85f67e508d46ff554869c0e8000000534889fb4883ec08488dac07e8000000eb0f0f1f004881c3e80000004839eb741a8b0385c074ee4889df4881c3e8000000e837ffffff4839eb75e64883c4085b5dc30f1f00c30f1f8000000000f30f1efa85f67e328d46ff8b15bf2f0000488d0440488d744706660f1f4400000fbf070fbf4f044883c70601c801c24839fe75ec8915962f0000c30f1f440000f30f1efa85f67438558d46ff53488d6cc7084889fb4883ec080f1f8000000000488b3b4883c308e8b4feffff48c743f8000000004839eb75e74883c4085b5dc3c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="release"/>
+<symbol space="ram" offset="0x100080" name="tally"/>
+<symbol space="ram" offset="0x100120" name="wipe"/>
+</binaryimage>
+<script>
+  <!-- kuna: forstep default wide; this test pins the loop as the binary steps it -->
+  <com>option forstep mid</com>
+  <com>parse line extern void release(int4 *p);</com>
+  <com>parse line extern void tally(int4 *s,int4 n);</com>
+  <com>parse line extern void wipe(int8 **a,int4 n);</com>
+  <com>lo fu tally</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wipe</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option looptest binary</com>
+  <com>lo fu tally</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu wipe</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LOOPTEST-COUNT #1: tally ends at the scaled count" min="1" max="1">^  v1 = &amp;s\[\(int8\)n \* 0x3a\];$</stringmatch>
+<stringmatch name="LOOPTEST-COUNT #2: tally tests at the top" min="1" max="1">^  while \(s &lt; v1\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-COUNT #3: wipe ends at the recast count" min="1" max="1">^  while \(v1 &lt;\s&amp;a\[\(uint4\)n\]\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-COUNT #4: under binary, the guards print" min="2" max="2">^  if \((1 &lt;= n|n)\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-COUNT #5: under binary, tally keeps its scaled wrapped end" min="1" max="1">^    v1 = &amp;s\[\(uint4\)\(n - 1\) \* 0x3aUL \+ 0x3a\];$</stringmatch>
+<stringmatch name="LOOPTEST-COUNT #6: under binary, wipe keeps its != test" min="1" max="1">^    \} while \(v2 != &amp;a\[\(uint4\)\(n - 1\) \+ 1UL\]\);$</stringmatch>
+</decompilertest>

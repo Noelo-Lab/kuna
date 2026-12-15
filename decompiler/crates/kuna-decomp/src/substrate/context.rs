@@ -47,8 +47,8 @@ pub struct TypeOp {
     /// Cached pcode-op properties for this op-code (C++ `TypeOp::opflags`,
     /// the `PcodeOp::*` flag bits `setOpcode` ORs in).
     pub flags: uint4,
-    /// Symbol denoting this operation (C++ `TypeOp::name`).  Every op holds its
-    /// own TypeOp, so the architecture's static names are borrowed, not copied.
+    /// Symbol denoting this operation (C++ `TypeOp::name`). Standard
+    /// descriptors borrow static names. Custom descriptors can own theirs.
     pub name: std::borrow::Cow<'static, str>,
 }
 
@@ -827,6 +827,10 @@ pub struct ArchContext {
     /// (kuna) Optimized code on this target keeps a frame record (AArch64); see
     /// [`crate::p3_dataflow::kuna_unoptimized`].
     pub frame_record_kept: bool,
+    /// (kuna) `option framelesshome`: a value homed in the frame of a function
+    /// with no frame pointer calls it unoptimized; see
+    /// [`crate::p3_dataflow::kuna_unoptimized`].
+    pub frameless_home: bool,
     /// (kuna) `option bejoin`: when may a two-register value join with its
     /// high word in the first register where the ABI puts it?  Read by
     /// [`crate::p4_calls::kuna_bejoin::mode`].
@@ -1353,6 +1357,9 @@ pub struct ArchContext {
     /// (kuna) The language is x86-64 under a Windows compiler spec, whose
     /// argument registers have home slots (`p4_calls/kuna_homespill.rs`).
     pub win64_home_slots: bool,
+    /// (kuna) Record how callers fill the argument registers of locked calls
+    /// (`p4_calls/kuna_lockedcallargs.rs`); set while a prototype is asserted.
+    pub kuna_locked_call_audit: bool,
     /// (kuna) `option linuxsyscall`: rewrite a 32-bit Linux `int 0x80` from an
     /// indirect call through the `swi` userop into a named call on the syscall
     /// the number in `EAX` selects.  Read by
@@ -1472,6 +1479,15 @@ pub struct ArchContext {
     pub test_sink: bool,
     /// (kuna) `threadguard` -- see `Architecture::thread_guard`.
     pub thread_guard: bool,
+    /// (kuna `volatileshape`) The shaping passes read a volatile read or write as a
+    /// load or store; see [`crate::p8_structure::kuna_volatileshape`].
+    pub volatile_shape: bool,
+    /// (kuna) run a latch statement the loop entry shares at the loop top (`headsink`).
+    pub head_sink: bool,
+    /// (kuna) join two copies of a conditional test (`testjoin`).
+    pub test_join: bool,
+    /// (kuna) test a counter's stepped value where the latch tests it before the step (`testsink step`).
+    pub test_step: bool,
     /// (kuna) angr `ITERegionConverter`: rewrite a two-arm assignment *diamond*
     /// (`if (c) v = A; else v = B;`) to a `?:` ternary (`v = c ? A : B;`)
     /// (`iteregion`, opt-in default-off — a **runtime choice**: matches source only
@@ -1858,6 +1874,7 @@ impl ArchContext {
             copied_const: true,
             import_tested_arg: false,
             frame_record_kept: false,
+            frameless_home: false, // framelesshome
             // (kuna) `option bejoin`; the real value is copied from the engine
             // Architecture in `build_arch_handle`.
             be_join: crate::kuna_bejoin::BeJoinMode::Off,
@@ -2031,6 +2048,7 @@ impl ArchContext {
             vararg_save_aapcs64: false, // set from the language in `build_arch_handle`
             kuna_stdarg_clash: None,
             win64_home_slots: false,
+            kuna_locked_call_audit: false,
             linux_syscall: false,        // linuxsyscall (the mode resolves against the Linux-ELF fact in build_arch_handle)
             msvc_str_append: false,      // msvcstrappend (opt-in default-off)
             x64_syscall: crate::p2_lift::kuna_x64syscall::X64SyscallMode::Off, // x64syscall (Architecture::reset_defaults sets the shipped default: on)
@@ -2062,6 +2080,10 @@ impl ArchContext {
             latch_thread: false,          // dedupitetail thread
             test_sink: false,             // testsink
             thread_guard: false,          // threadguard
+            volatile_shape: false,        // volatileshape
+            head_sink: false,             // headsink
+            test_join: false,             // testjoin
+            test_step: false,             // testsink step
             iteregion: false,             // iteregion (opt-in default-off, runtime-choice)
             iteregion_record: false,      // iteregion auto
             null_else: false,             // nullelse

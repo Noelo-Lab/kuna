@@ -27,15 +27,26 @@ use crate::dtype::type_metatype;
 use crate::funcdata::Funcdata;
 use kuna_num::opcodes::OpCode;
 
-/// The structured leaves whose bare `return;` prints as `break;`.
+/// The bare `return;` leaves of the loops a void function ends with.
+#[derive(Default)]
+pub(crate) struct VoidExits {
+    /// The leaves whose `return;` prints as `break;`.
+    pub breaks: Vec<BlockId>,
+    /// Every such leaf of every loop that ends the function: leaving that loop
+    /// is returning (`loopexitcond` folds one that opens a `while( true )`).
+    pub exits: BTreeSet<BlockId>,
+}
+
+/// The exits of the loops that end void function `fd`.
 /// `tail_return` is the function's trailing `return;` the printer elides.
-pub(crate) fn break_leaves(fd: &Funcdata, tail_return: Option<OpId>, top: &BTreeSet<BlockId>) -> Vec<BlockId> {
-    let Some(out) = fd.get_func_proto().get_output_type() else { return Vec::new() };
+pub(crate) fn void_exits(fd: &Funcdata, tail_return: Option<OpId>, top: &BTreeSet<BlockId>) -> VoidExits {
+    let mut found = VoidExits::default();
+    let Some(out) = fd.get_func_proto().get_output_type() else { return found };
     if out.get_metatype() != type_metatype::TYPE_VOID {
-        return Vec::new();
+        return found;
     }
     let graph = fd.sblocks_ref();
-    let Some(root) = graph.root else { return Vec::new() };
+    let Some(root) = graph.root else { return found };
     let mut exits: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
     let mut stack = vec![root];
     while let Some(b) = stack.pop() {
@@ -51,16 +62,19 @@ pub(crate) fn break_leaves(fd: &Funcdata, tail_return: Option<OpId>, top: &BTree
             _ => stack.extend(blk.get_list().iter().copied()),
         }
     }
-    let mut found = Vec::new();
     for (lp, leaves) in exits {
+        if !ends_function(fd, lp, root, tail_return) {
+            continue;
+        }
         let keep = match graph.block(lp).get_type() {
             BlockType::WhileDo => true,
             BlockType::DoWhile => top.contains(&lp),
             _ => leaves.len() == 1,
         };
-        if keep && ends_function(fd, lp, root, tail_return) {
-            found.extend(leaves);
+        if keep {
+            found.breaks.extend(leaves.iter().copied());
         }
+        found.exits.extend(leaves);
     }
     found
 }

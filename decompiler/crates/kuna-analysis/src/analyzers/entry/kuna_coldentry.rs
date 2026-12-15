@@ -59,8 +59,7 @@ use kuna_base::space::AddrSpace;
 use kuna_sleigh::translate::Translate;
 use object::read::Object;
 
-use crate::listing::classify::classify;
-use crate::listing::decode::decode_one;
+use crate::listing::decode::decode_flow;
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase};
 
 use super::kuna_fdeinterior::{eligible_fde_bodies, scan_fde_bodies};
@@ -258,12 +257,12 @@ fn after_terminator(
     let mut out = BTreeSet::new();
     let mut pc = start;
     while pc < last {
-        let Ok(d) = decode_one(translate, pc, code_space, false, false) else { break };
-        if d.len == 0 {
+        let Ok((len, c)) = decode_flow(translate, pc, code_space) else { break };
+        if len == 0 {
             break;
         }
-        let next = pc + d.len as u64;
-        if !classify(&d.ops, pc, d.len).flow.has_fallthrough {
+        let next = pc + len as u64;
+        if !c.flow.has_fallthrough {
             out.insert(next);
         }
         pc = next;
@@ -273,8 +272,7 @@ fn after_terminator(
 
 /// Does the instruction at `src` decode as a branch whose target is `target`?
 fn branches_to(translate: &dyn Translate, code_space: &Rc<AddrSpace>, src: u64, target: u64) -> bool {
-    let Ok(d) = decode_one(translate, src, code_space, false, false) else { return false };
-    let c = classify(&d.ops, src, d.len);
+    let Ok((_, c)) = decode_flow(translate, src, code_space) else { return false };
     c.flow.is_jump && !c.flow.is_call && c.flows.contains(&target)
 }
 

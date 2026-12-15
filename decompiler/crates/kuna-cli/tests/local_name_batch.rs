@@ -24,7 +24,10 @@ fn decompile_fixture(
     directives: &[&str],
 ) -> (String, Vec<String>) {
     let binary = common::fixture(fixture);
-    let mut args = vec!["decompile", &binary, function, "--mode", "reliable", "--option", "returndup", "on"];
+    // forstep mid keeps the loops' calls reading the locals by name, as the expected lines spell them
+    let mut args = vec![
+        "decompile", &binary, function, "--mode", "reliable", "--option", "returndup", "on", "--option", "forstep", "mid",
+    ];
     for directive in directives {
         args.extend(["--assert", directive]);
     }

@@ -243,7 +243,10 @@ per-address `VariableStack`, writes push, and the walk pops on exit. The stacks
 are only ever looked up by address, never visited in order, so they live in a
 hash map rather than upstream's ordered map. The walk
 keeps an explicit stack of open blocks instead of recursing, since the dominator
-tree of a large function can be tens of thousands of blocks deep. A read
+tree of a large function can be tens of thousands of blocks deep. Each frame
+indexes its child list and the start of its writes in a shared vector. On
+exit it pops just those writes, preserving the definitions of its ancestors.
+Reads and load guards get both the top and its depth from one lookup. A read
 whose stack is *empty* has no reaching definition — it is materialized as a
 formal **input varnode** of the function; this is how registers read before
 being written become parameters-in-waiting for phase 04. One carve-out: an
@@ -252,9 +255,9 @@ read would resolve to its *own* INDIRECT output takes the next value down the
 stack (or a fresh input) instead (`heritage.rs (op_from_const)`). After a block's
 own ops are renamed the walk fills the in-edge slots of each successor's leading
 MULTIEQUALs; it reads only that leading run (phi ops are always at the head of a
-block and the walk stops at the first op that is not one), so it collects the run
-off the block's intrusive op list rather than materializing every op of every
-successor once per CFG edge per pass.
+block and the walk stops at the first op that is not one). Both walks follow
+the block's intrusive list directly. Entry assembly inserts before ordinary
+reads, and the guard COPYs are placed before loads already reached.
 
 **Heritage's own reads.** Upstream gives each input slot of a new MULTIEQUAL,
 the input of each call or store guard INDIRECT, and the input of each persist
@@ -1660,6 +1663,23 @@ address (`(&v1 | 4) + i`) and a pointer walk with a variable step. When no
 earlier pass guarded the frame, the guard is withdrawn for the whole function
 (`heritage.rs (store_frame_resolves)`), which then decompiles unguarded.
 
+An unguarded function has no `INDIRECT` for a frame slot at a STORE that may
+write it, so the slot's next marker (its `INDIRECT` at a later call) reads the
+value stored before a loop holding such a STORE as if the loop left it alone.
+`RulePropagateCopy` keeps that marker on the slot when the STORE of a
+still-valid store guard whose range covers the slot lies on a path from the
+store to the marker that passes neither of them again
+(`kuna_stackstoreguard.rs (keeps_unguarded_store)`, called from
+`ruleaction_3.rs (RulePropagateCopy)`): a STORE that reaches the marker only
+around a loop through the marker or the store does not count. Feeding the
+marker the stored register instead kills the store's `COPY`, and the merge
+(chapter 06) then prints the store where the register is computed or, when it
+keeps the register apart from the slot, at the marker: in
+`tests/stages/gh2193-postloop-stackstore.xml`, `g` stores `buf[1]` before a
+loop that may overwrite it, and the C printed that store after the loop. A
+store with no such STORE before its marker still gives the marker its
+register, so the store prints where it did.
+
 Right after the first heritage pass, which links the registers but not yet the
 stack, `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_repframecopy.rs
 (expand_all)` expands a `rep movs` that builds a by-value argument block
@@ -1856,6 +1876,30 @@ and frame pointer setup) and 24 of 27,627 O2 functions, the same 24 as
 before; it calls none of the optimized ARM firmware functions unoptimized
 that it did not before.
 
+Code built without optimization and with `-fomit-frame-pointer`, as ARM
+firmware is, has no frame pointer to count, and gcc reloads a parameter into
+the register it arrived in (`push {lr}; sub sp,#20; str r0,[sp,#4]; ...;
+ldr r0,[sp,#4]; bl probe`), which is a store, not a spill. Such a function
+printed as optimized code: `returndup auto` recorded none of its `return`
+statements, so `if (probe(dev, n) != 0) return;` came out as
+`if (!probe(dev, n)) { ... }`. With `option framelesshome` (default on) a
+function that neither sets up nor addresses its frame through a frame pointer,
+keeps no parameter live, spills none and reuses no callee-saved register is
+unoptimized when a value is homed in its frame, by the same analysis the
+AArch64 frame record needs (`kuna_unoptimized.rs (homed)`). Two frame accesses
+an optimizing compiler also makes are left out of it there. A store of a
+value loaded from memory is only a kill: the stack protector's canary is
+stored and loaded back for the check on a path that made no call. A load
+whose value nothing reads is no reload: the epilogue `pop {r3,pc}` of an
+argument register pushed only to keep the stack 8-byte aligned
+(`push {r3,lr}`), on an early exit before any call. An optimized function
+that reads back a `volatile` local (CMSIS `SystemInit`'s `__IO` counters) is
+still called unoptimized, as on AArch64. Measured on the decbench corpus,
+125 functions print differently: 117 -O0 functions (crazyflie, sysvinit,
+nuttx, cleanflight, betaflight) and 8 optimized ones, the volatile-local
+functions above; 35 more match their source's control flow and 1 fewer,
+67 move closer and 12 further (`tests/stages/kuna-framelesshome.xml`).
+
 A pass over a switch that `loweredswitch` re-rolled from the compiler's
 compare tree (chapter 02) does not decide again. The record of the switch
 keeps the verdict of the pass that read the tree, and the install hands it on
@@ -1890,7 +1934,35 @@ its initializer replace a later read. Within any of these windows, the STORE
 writes no byte outside its pointer's own bound (`kuna_storereach.rs (store_window)`, cached per pass): the stack
 base plus constants plus indices bounded by their known-bits masks, by the
 divisor of an unsigned remainder, and by any constant they are multiplied or
-shifted by (`b[(i >> 4) % 12]` with `int b[12]` writes 48 bytes). A STORE with
+shifted by (`b[(i >> 4) % 12]` with `int b[12]` writes 48 bytes). A right shift
+by a constant (an arithmetic one only while the index stays below its sign bit),
+a mask by a constant, the addition of a constant that cannot wrap, and the low
+piece of an index that fits it keep its bound, and a counted loop's counter is
+bounded by its loop's exit test (`kuna_counterbound.rs (counter_bound)`). A loop
+header `MULTIEQUAL` whose entry inputs are constants and whose every back edge
+adds one constant step, up or down, is a counter: at the header's m-th visit
+since the loop was entered it holds its entry constant plus m steps, modulo its
+size. A comparison of one of the header's counters, or of the stepped value its
+back edges carry, with a constant (`==`, `!=`, `<` or `<=`, unsigned or signed)
+by a branch that leaves the loop from a block that dominates every back edge
+ends the loop by the first visit at which it fails, counted with wrapping: `!=`
+fails where the counter meets the limit after a whole number of steps, `<` where
+a rising counter reaches the limit before it wraps or a falling one wraps past
+zero to a value at or above it, and a test that may never fail gives no bound.
+Every counter of the header that does not wrap by that visit is bounded by it, a
+rising one by its value there and a falling one by its entry constant. An access
+in a block that only the branch staying in the loop reaches (the branch's target
+has no other predecessor and dominates the access) is at an earlier visit, so
+`a[i + 4]` in the body of `for (i = 0; i <= 13; i++)` reaches `a[17]`, not the
+buffer after `a`. clang -O2 runs `for (i = 127; i >= 0; i--) b[i >> 3] |= ...`
+as two counters, `i` from 127 and `i - 1` from 126, stepping by -2 while the
+stepped second differs from -2: the test ends the loop at the 64th visit, so
+both indices stay at or below 15.
+Without that bound, `for (i = 0; i != 128; i++) nx[i >> 3] |= ...` into a
+zeroed `char nx[16]` (clang's 32-bit `i >> 3`, whose known bits reach
+`0x1fffffff`) had no reach, the layout split `nx` at the 8-byte halves of its
+SSE zero store, chapter 06 withdrew the guard as spoiled, and the copy of `nx`
+after the loop printed as two stores of 0 (GH-2192). A STORE with
 neither a locked window nor such a bound writes at most four elements of its
 width. This count matches the fallback extent used for open stack-array hints
 (upstream `MapState::gatherOpen` and `MapState::addGuard`), but the provisional
@@ -1955,6 +2027,14 @@ The retained guards keep later reads
 linked to the write through its conversion to a located COPY; they do not
 change the general indexed-store policy. Like the other pointer guards, this
 repair is disabled by `indexaliasguard off`.
+
+**Seeding dead-code elimination.** `ActionDeadCode` records whether any
+value stays automatically live after applying stack holds and clearing
+unenforced addresses. If none do, ordinary assignments cannot seed the
+worklist. Calls, branches, returns and other operations with side effects
+still seed it as usual. This step walks the live operation list in place
+and in order. It only changes flags and consumption masks. The later sweep
+can unlink operations.
 
 **The dead-code delay machinery and the dead-definition gate.** Dead-code
 removal is only *allowed* in a space once heritage there is past the space's
@@ -2536,7 +2616,9 @@ branch it stopped at
 (`decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_3.rs
 (RuleMultiCollapse::fails_again)`). The next application derives the defining
 branch as the walk would (the first input no `MULTIEQUAL` writes, else the first
-unmarked input) and replays the witness. When every link is still an input the
+unmarked input) and replays the witness. One scan remembers that fallback,
+excluding the output itself and already marked branches, while looking for a
+non-phi input. The full walk uses the same defining branch. When every link is still an input the
 walk would expand (unmarked, not the op's own output, not the defining branch,
 not functionally equal to it, and written by the `MULTIEQUAL` the next link
 names) and the last slot still holds a branch that matches nothing, the walk
@@ -3069,6 +3151,11 @@ since a later propagation folds the copy into it. A walk past 256 copies or
 65,536 blocks and operations answers yes.
 Placing the copy of the earlier value at the binary's own load, which would let
 the store stay, is not done.
+The store check remembers up to eight completed walks of at least 128
+blocks, keyed by the store block and the earlier definition that stops
+the walk. A reused walk counts the same blocks against the budget. The
+check still examines current readers and operation order. Mutable access
+to the block graph discards every remembered walk.
 
 A load is any other reader of the store's `COPY`: an operation that writes
 something other than the global itself (a `PIECE` that joins the stored part
@@ -3465,6 +3552,21 @@ the 64-bit mask precision stops the trace without changing the IR. Trigger
 rules enforce the same limits. Valid shifts through bit 63 and byte seven
 remain eligible; an oversized amount never wraps into a smaller shift in a
 release build.
+
+For a low-bit flag (mask 1) outside sign-extension mode,
+`kuna_lowbit.rs (requires_input)` looks ahead on one mandatory backward
+path as the ordinary trace runs. Reaching a function input proves the
+trace must fail the sub-byte input check. A constant, a byte-sized
+boolean result or an unrecognized edge ends the lookahead. Each worklist
+step permits at most 32 edges, bounding the extra work on cycles and
+traces that fail early. The cursor lives only for this trace.
+
+For a path longer than one step, both banks remember its starting value.
+A later walk reaching that value can stop if the banks still share the same
+proof. Changes to Varnode definitions, unrestricted mutable Varnode access,
+and edits of opcodes that can carry such a path invalidate it. Temporary
+trace marks and comparison flips leave the path intact. Failed searches,
+cycles and constants never establish a proof.
 
 **When it refuses** (`subflow.rs (SubvariableFlow::set_replacement)`), roughly
 in decision order (the constant-sext check actually sits in the constant arm

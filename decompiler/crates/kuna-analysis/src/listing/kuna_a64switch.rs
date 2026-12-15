@@ -121,6 +121,7 @@ impl<'a> A64Tables<'a> {
             next_table: self.extent.then_some(&next_table),
             entered: None,
             drained: false,
+            revalue: false,
             within: None,
         };
         let read = register_targets(

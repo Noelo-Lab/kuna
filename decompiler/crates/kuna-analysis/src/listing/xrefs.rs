@@ -172,6 +172,9 @@ pub struct XrefIndex {
     funcs: BTreeSet<u64>,
     /// Reachable instruction owners when ARM frame recovery adds gap entries.
     body_owners: Option<BTreeMap<u64, u64>>,
+    /// Without `body_owners`, the owner of each instruction an interior walk
+    /// decoded ([`Interior`]), ahead of the nearest entry below it.
+    interior: HashMap<u64, u64>,
     /// Function entries whose decoded body contains a `CALLIND`
     /// ([`XrefIndex::has_indirect_calls`]).
     indirect_callers: BTreeSet<u64>,
@@ -526,7 +529,7 @@ impl XrefIndex {
             return None;
         }
         self.body_owners.as_ref().map_or_else(
-            || self.funcs.range(..=vma).next_back().copied(),
+            || self.interior.get(&vma).copied().or_else(|| self.funcs.range(..=vma).next_back().copied()),
             |owners| owners.get(&vma).copied(),
         )
     }
@@ -835,7 +838,7 @@ pub fn build_in(
     translate: &dyn Translate,
     seeds: &[u64],
 ) -> XrefIndex {
-    descend(view, arch, translate, seeds, &[], (&[], &[]), false)
+    descend(view, arch, translate, seeds, &[], (&[], &[]), false, true)
 }
 
 /// [`build`], also keeping the successor graph
@@ -858,7 +861,21 @@ pub fn build_measured_in(
     translate: &dyn Translate,
     seeds: &[u64],
 ) -> XrefIndex {
-    descend(view, arch, translate, seeds, &[], (&[], &[]), true)
+    descend(view, arch, translate, seeds, &[], (&[], &[]), true, true)
+}
+
+/// [`build_in`] (with `measured`, [`build_measured_in`]) for a whole-program
+/// driver's call graph, which orders its decompilation: a gap-walk start inside a
+/// sized function symbol is dropped, as over the Listing, instead of walked as
+/// that symbol's own code ([`Interior`]), so the order is the Listing's.
+pub fn build_call_order_in(
+    view: &dyn ImageView,
+    arch: &Architecture,
+    translate: &dyn Translate,
+    seeds: &[u64],
+    measured: bool,
+) -> XrefIndex {
+    descend(view, arch, translate, seeds, &[], (&[], &[]), measured, false)
 }
 
 /// [`build`], plus the addresses the CALLER named.
@@ -891,7 +908,7 @@ pub fn build_with_focus_in(
     seeds: &[u64],
     focus: &[u64],
 ) -> XrefIndex {
-    descend(view, arch, translate, seeds, focus, (&[], &[]), false)
+    descend(view, arch, translate, seeds, focus, (&[], &[]), false, true)
 }
 
 /// [`build_with_focus`], where a focus address may also lie in one of
@@ -911,7 +928,7 @@ pub fn build_with_unflagged_focus(
     unflagged: &[(u64, u64)],
     declared: &[u64],
 ) -> XrefIndex {
-    descend(&ObjectView::new(file), arch, translate, seeds, focus, (unflagged, declared), false)
+    descend(&ObjectView::new(file), arch, translate, seeds, focus, (unflagged, declared), false, true)
 }
 
 /// The walk behind every `build*`.
@@ -947,6 +964,10 @@ pub fn build_with_unflagged_focus(
 /// callee below its caller does not turn the rest of the caller or higher seeds
 /// into Thumb, and stops fall-through at unconditional calls to no-return
 /// functions.
+///
+/// A gap-walk start strictly inside a sized function symbol is walked as that
+/// symbol's code ([`Interior`]) with `interior_walks`, and dropped without.
+#[allow(clippy::too_many_arguments)]
 fn descend(
     view: &dyn ImageView,
     arch: &Architecture,
@@ -955,6 +976,7 @@ fn descend(
     focus: &[u64],
     (unflagged, declared): (&[(u64, u64)], &[u64]),
     measure: bool,
+    interior_walks: bool,
 ) -> XrefIndex {
     let Some(code_space) = arch.manage().get_default_code_space().map(Rc::clone) else {
         return empty();
@@ -1070,6 +1092,7 @@ fn descend(
         next_table: arch.switch_extent.then_some(&next_table),
         entered: None,
         drained: false,
+        revalue: false,
         within: Some(&within),
     };
     let arm = view.architecture() == object::Architecture::Arm;
@@ -1229,8 +1252,15 @@ fn descend(
     let mut admitted: HashSet<u64> = HashSet::new();
     let mut stopped: BTreeSet<u64> = BTreeSet::new();
     let mut stopped_direct_calls = BTreeMap::<u64, u64>::new();
+    // Gap-walk starts strictly inside a sized function symbol, walked as that
+    // symbol's own code ([`Interior`]).
+    let mut interior_roots: HashMap<u64, Interior> = HashMap::new();
+    // The image's ARM and AArch64 mapping symbols, which alone say where an
+    // interior walk may decode ([`code_markers`]), read once.
+    let mut markers: Option<Vec<(u64, u8)>> = None;
 
     loop {
+        let mut interior: Option<Interior> = None;
         // Drain known entries first, then merge recovered roots and focus addresses
         // in address order. Earlier entries claim their full instruction spans
         // before an interior candidate can become a boundary.
@@ -1294,8 +1324,13 @@ fn descend(
                         walked.remove(&f);
                         admitted.insert(f);
                     }
-                    st.funcs.insert(f);
-                    focused.push(f);
+                    match interior_roots.get(&f) {
+                        Some(&root) => interior = Some(root),
+                        None => {
+                            st.funcs.insert(f);
+                            focused.push(f);
+                        }
+                    }
                     f
                 }
                 // (kuna, `aif`) Nothing reachable is left: run the speculative
@@ -1400,6 +1435,7 @@ fn descend(
                         fingerprint_contexts = gapwalk.then(Default::default);
                         recovered_spans.clear();
                         pc_thunks.clear();
+                        interior_roots.clear();
                     } else {
                         frame_reconciled = true;
                     }
@@ -1452,8 +1488,39 @@ fn descend(
                         frame_partition.as_ref(),
                         Some(&crate::aif::kuna_aifbracket::BracketEvidence::from_view(view, exec, ptr_width)),
                     );
-                    if let Some(file) = view.object() {
+                    if let Some(file) = view.object().filter(|_| !interior_walks) {
                         crate::entry::drop_inside_sized_bodies(file, &mut found);
+                    } else if let Some(file) = view.object() {
+                        let owners = crate::entry::sized_owners(file, &found);
+                        let marks: &[(u64, u8)] = if owners.is_empty() { &[] } else { markers.get_or_insert_with(|| code_markers(file)) };
+                        if marks.is_empty() {
+                            // No mapping symbol says which bytes are code: keep the drop.
+                            found.retain(|start| !owners.contains_key(start));
+                        } else {
+                            let sections: Vec<(u64, u64)> =
+                                file.sections().map(|s| (s.address(), s.address().saturating_add(s.size()))).collect();
+                            found.retain(|&start| {
+                                let Some(&(owner, end)) = owners.get(&start) else { return true };
+                                if !st.funcs.contains(&owner) {
+                                    return false;
+                                }
+                                // Only the mapping symbol that covers the start (the
+                                // last at or below it in its section) says its bytes
+                                // are code, and how they decode.
+                                let Some(&(section, _)) = sections.iter().find(|&&(lo, hi)| lo <= start && start < hi) else {
+                                    return false;
+                                };
+                                let below = marks.partition_point(|&(at, _)| at <= start);
+                                let mode = match below.checked_sub(1).map(|i| marks[i]).filter(|&(at, _)| at >= section) {
+                                    Some((_, b'a')) => Some(0),
+                                    Some((_, b't')) => Some(1),
+                                    Some((_, b'x')) => None,
+                                    _ => return false,
+                                };
+                                interior_roots.insert(start, Interior { owner, end, mode });
+                                true
+                            });
+                        }
                     }
                     pending_focus.extend(found.into_iter().rev());
                     continue;
@@ -1520,11 +1587,25 @@ fn descend(
             continue;
         }
         let resumed_mode = resumed.take();
-        let entry_mode = walk_context.as_ref().and_then(|context| match resumed_mode {
-            Some(mode) => context.carried(entry, mode),
-            None if prologues => context.entry(entry),
-            None => Some(context.start(arch, &code_space, entry)),
-        });
+        // An interior walk decodes in the mode its covering mapping symbol states.
+        let entry_mode = match interior {
+            Some(root) => root.mode,
+            None => walk_context.as_ref().and_then(|context| match resumed_mode {
+                Some(mode) => context.carried(entry, mode),
+                None if prologues => context.entry(entry),
+                None => Some(context.start(arch, &code_space, entry)),
+            }),
+        };
+        // The function this walk's code belongs to: the containing symbol's for an
+        // interior start, which a switch the walk did not read enters.
+        let function = interior.map_or(entry, |root| root.owner);
+        if interior.is_some() {
+            st.carry.enter(entry);
+        }
+        // An interior walk's fall-throughs past a call, and the callees it waits
+        // to walk until it is known not to have decoded data.
+        let mut after_call: HashSet<u64> = HashSet::new();
+        let mut callees: Vec<u64> = Vec::new();
         let mut insn_queue = VecDeque::from([(entry, entry_mode)]);
         let body_range = admitted.contains(&entry)
             .then(|| unflagged[unflagged.partition_point(|&(lo, _)| lo <= entry) - 1]);
@@ -1532,9 +1613,12 @@ fn descend(
         // above, to read again once it drains.
         let mut woken: Vec<(u64, _, VarnodeData)> = Vec::new();
         // (kuna `switchflow`) The dispatches whose range check compares against
-        // a register, read one at a time once nothing else is left to decode.
-        let mut deferred: VecDeque<(u64, _, VarnodeData)> = VecDeque::new();
+        // a register, read one at a time once nothing else is left to decode;
+        // (kuna `guardvalue`) and those whose index's checks up the run are
+        // read then, tagged.
+        let mut deferred: VecDeque<(u64, _, VarnodeData, bool)> = VecDeque::new();
         let drained = kuna_switchtable::Reach { drained: true, ..reach };
+        let revalued = kuna_switchtable::Reach { revalue: true, ..reach };
         // Only collected when a base exists: the admission rule needs the whole
         // body before any of it can be attributed (`kuna_picbase::scope`), and
         // buffering it costs nothing on the overwhelmingly common `None` path.
@@ -1559,8 +1643,8 @@ fn descend(
             loop {
                 let (batch, reach) = if !woken.is_empty() {
                     (std::mem::take(&mut woken), &reach)
-                } else if let Some(site) = deferred.pop_front() {
-                    (vec![site], &drained)
+                } else if let Some((vma, mode, branch, revalue)) = deferred.pop_front() {
+                    (vec![(vma, mode, branch)], if revalue { &revalued } else { &drained })
                 } else {
                     break;
                 };
@@ -1585,8 +1669,8 @@ fn descend(
                             thumb_tables.as_ref(),
                         );
                     }
-                    if read.deferred {
-                        deferred.push_back((vma, mode, branch));
+                    if read.deferred || read.revalue {
+                        deferred.push_back((vma, mode, branch, read.revalue));
                         continue;
                     }
                     if read.unbounded || (read.cases.is_empty() && read.stated.is_none()) {
@@ -1596,7 +1680,7 @@ fn descend(
                         continue;
                     }
                     let text = if read.cases.is_empty() { String::new() } else { assembly(translate, vma, &code_space) };
-                    st.take_switch(vma, entry, &read.cases, read.stated, max_entries, &text);
+                    st.take_switch(vma, function, &read.cases, read.stated, max_entries, &text);
                     picpool.cases(vma, &read.cases);
                     if got_machine.is_some() {
                         gotbase.cases(vma, &read.cases);
@@ -1639,6 +1723,9 @@ fn descend(
             {
                 continue; // out of bounds (the `flow.rs` gate)
             }
+            if interior.is_some_and(|root| vma < root.owner || vma >= root.end) {
+                continue; // an interior walk stays in its symbol
+            }
             let selection = walk_context.as_ref()
                 .and_then(|context| context.select(arch, &code_space, vma, mode));
             if let Some(contexts) = &mut fingerprint_contexts {
@@ -1648,6 +1735,14 @@ fn descend(
             let Some(len) = cached.or_else(|| decode(translate, vma, &code_space, &mut cap)) else {
                 continue; // undecodable (or zero-length): stop this path
             };
+            // Bytes under `$d` are data. An interior walk stops there; reaching
+            // them other than past a call, it was decoding data.
+            if interior.is_some() && under_data(markers.as_deref().unwrap_or_default(), vma, u64::from(len)) {
+                if !after_call.contains(&vma) {
+                    st.bad_roots.insert(entry);
+                }
+                continue;
+            }
             let commits = if walk_context.is_some() && cached.is_none() {
                 translate.last_context_commits()
             } else { Vec::new() };
@@ -1661,6 +1756,9 @@ fn descend(
                 modes.record(entry, vma, len, mode);
             }
             st.decoded.insert(vma);
+            if interior.is_some() {
+                st.interior.insert(vma, InteriorInsn { owner: function, root: entry });
+            }
             if gapwalk || prologues {
                 partition.push((vma, len));
             }
@@ -1783,7 +1881,7 @@ fn descend(
                 if !is_call && condition == Some(target) {
                     condition = None;
                     if c.fall_through.is_none() {
-                        st.skips.push((vma, target, entry, mode));
+                        st.skips.push((vma, target, function, mode));
                     }
                 } else if is_call || condskip || Some(target) != skip {
                     st.file(vma, target, kind, &text);
@@ -1808,8 +1906,12 @@ fn descend(
                         context.wrote(target, target_mode, &commits);
                     }
                     if let Some(modes) = &mut frame_modes { modes.called(target, target_mode); }
-                    st.funcs.insert(target);
-                    func_queue.push_back(target);
+                    if interior.is_some() {
+                        callees.push(target);
+                    } else {
+                        st.funcs.insert(target);
+                        func_queue.push_back(target);
+                    }
                 } else {
                     let target_mode = walk_context.as_ref()
                         .and_then(|context| context.successor(target, context.carried(target, mode), &commits));
@@ -1819,7 +1921,10 @@ fn descend(
                     insn_queue.push_back((target, target_mode));
                 }
             }
-            let halts = c.flow.is_call
+            // An interior walk keeps a no-return call's fall-through: `$d` stops
+            // it at a pool and it stays in its symbol, which a resumed root would not.
+            let halts = interior.is_none()
+                && c.flow.is_call
                 && !c.flow.is_conditional
                 && walk_context.as_ref().is_some_and(|context| {
                     context.halts(arch, &code_space, &c.flows, c.call_count)
@@ -1832,6 +1937,9 @@ fn descend(
                 // Fall-through is not a reference; it is only a walk successor.
                 let fall_mode = walk_context.as_ref()
                     .and_then(|context| context.successor(fall, context.carried(fall, mode), &commits));
+                if interior.is_some() && c.flow.is_call {
+                    after_call.insert(fall);
+                }
                 insn_queue.push_back((fall, fall_mode));
             }
 
@@ -1917,8 +2025,8 @@ fn descend(
                                 waiting.entry(gap).or_default().push((vma, mode, branch.clone()));
                             }
                         }
-                        if let Some(branch) = branch.filter(|_| read.deferred) {
-                            deferred.push_back((vma, mode, branch.clone()));
+                        if let Some(branch) = branch.filter(|_| read.deferred || read.revalue) {
+                            deferred.push_back((vma, mode, branch.clone(), read.revalue));
                         }
                         (cases, stated) = (read.cases, read.stated);
                         unbounded = read.unbounded;
@@ -1939,16 +2047,18 @@ fn descend(
                         });
                     }
                     let call_table = arch.analysis_calltable
-                        && kuna_calltable::is_call_table(&cases, stated.is_none(), |t| st.funcs.contains(&t) && t != entry);
+                        && kuna_calltable::is_call_table(&cases, stated.is_none(), |t| st.funcs.contains(&t) && t != function);
                     if call_table {
                         for t in cases.iter().copied().collect::<BTreeSet<u64>>() {
                             st.file(vma, t, XrefKind::Call, &text);
-                            if st.funcs.insert(t) {
+                            if interior.is_some() {
+                                callees.push(t);
+                            } else if st.funcs.insert(t) {
                                 func_queue.push_back(t);
                             }
                         }
                     } else if !unbounded {
-                        st.take_switch(vma, entry, &cases, stated, max_entries, &text);
+                        st.take_switch(vma, function, &cases, stated, max_entries, &text);
                         picpool.cases(vma, &cases);
                         if got_machine.is_some() {
                             gotbase.cases(vma, &cases);
@@ -1984,7 +2094,9 @@ fn descend(
                     }
                     for t in read.cases.into_iter().collect::<BTreeSet<u64>>() {
                         st.file(vma, t, XrefKind::Call, &text);
-                        if st.funcs.insert(t) {
+                        if interior.is_some() {
+                            callees.push(t);
+                        } else if st.funcs.insert(t) {
                             func_queue.push_back(t);
                         }
                     }
@@ -2013,6 +2125,12 @@ fn descend(
             }
         }
 
+        if !st.bad_roots.contains(&entry) {
+            for target in callees {
+                st.funcs.insert(target);
+                func_queue.push_back(target);
+            }
+        }
         for (from, to, text) in plt_stubs.iter_mut().flat_map(PltStubs::drain) {
             st.file(from, to, XrefKind::Data, &text);
         }
@@ -2361,6 +2479,47 @@ fn veneer_at(
     None
 }
 
+/// A gap-walk start strictly inside a sized function symbol, walked as that
+/// symbol's own code: its instructions belong to `owner`, the walk decodes none
+/// at or past `end`, and it decodes in `mode` (the mapping symbol's at or below
+/// it inside the symbol, else the symbol's own).
+#[derive(Clone, Copy)]
+struct Interior {
+    owner: u64,
+    end: u64,
+    mode: Option<u32>,
+}
+
+/// An instruction an [`Interior`] walk from `root` decoded.
+#[derive(Clone, Copy)]
+struct InteriorInsn {
+    owner: u64,
+    root: u64,
+}
+
+/// The ARM (`$a`, `$t`, `$d`) and AArch64 (`$x`, `$d`) mapping symbols, sorted.
+fn code_markers(file: &object::File) -> Vec<(u64, u8)> {
+    let mut out: Vec<(u64, u8)> = file
+        .symbols()
+        .filter_map(|sym| {
+            let kind = match sym.name_bytes().ok()? {
+                [b'$', kind @ (b'a' | b't' | b'd' | b'x')] | [b'$', kind @ (b'a' | b't' | b'd' | b'x'), b'.', ..] => *kind,
+                _ => return None,
+            };
+            Some((sym.address(), kind))
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// Does `[vma, vma + len)` reach bytes a `$d` mapping symbol in `markers` marks?
+fn under_data(markers: &[(u64, u8)], vma: u64, len: u64) -> bool {
+    let below = markers.partition_point(|&(at, _)| at <= vma);
+    below.checked_sub(1).is_some_and(|i| markers[i].1 == b'd')
+        || markers[below..].iter().take_while(|&&(at, _)| at < vma.saturating_add(len)).any(|&(_, kind)| kind == b'd')
+}
+
 /// The accumulating state of [`build`].
 struct State {
     /// Every row filed, in filing order; sorted and deduplicated once, in
@@ -2394,6 +2553,10 @@ struct State {
     /// (kuna `unreadtable`) The computed jumps no read resolved when decoded;
     /// [`State::finish`] keeps the ones no later read did.
     unread: Vec<Unread>,
+    /// Each instruction an [`Interior`] walk decoded.
+    interior: HashMap<u64, InteriorInsn>,
+    /// The interior walks that reached bytes under `$d` other than past a call.
+    bad_roots: HashSet<u64>,
     /// The addresses `Read` rows load from, kept only for a carrying ARM walk:
     /// the pool words it steps over after a call that never returns.
     reads: Option<HashSet<u64>>,
@@ -2451,6 +2614,8 @@ impl State {
             skips: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
+            interior: HashMap::new(),
+            bad_roots: HashSet::new(),
             reads: None,
         }
     }
@@ -2511,18 +2676,59 @@ impl State {
         }
     }
 
+    /// Forget the instructions in `removed`: what they decoded, the rows they
+    /// filed and what the walk keeps about them.
+    pub(super) fn withdraw(&mut self, removed: &HashSet<u64>) {
+        self.decoded.retain(|at| !removed.contains(at));
+        self.refs.retain(|r| !removed.contains(&r.from));
+        self.indirect_call_sites.retain(|at| !removed.contains(at));
+        self.carry.discard(removed);
+        self.skips.retain(|(from, _, _, _)| !removed.contains(from));
+        self.switches.retain(|table| !removed.contains(&table.dispatch));
+        self.interior.retain(|at, _| !removed.contains(at));
+        if let Some(flow) = &mut self.flow {
+            flow.insns.retain(|(at, _, _)| !removed.contains(at));
+            flow.jumps.retain(|(at, _)| !removed.contains(at));
+        }
+    }
+
+    /// Withdraw everything an interior walk that reached bytes under `$d` other
+    /// than past a call decoded: that walk was decoding data.
+    fn withdraw_interior_data(&mut self) {
+        let bad = std::mem::take(&mut self.bad_roots);
+        let removed: HashSet<u64> = self.interior.iter()
+            .filter(|&(_, insn)| bad.contains(&insn.root))
+            .map(|(&at, _)| at)
+            .collect();
+        if !removed.is_empty() {
+            self.withdraw(&removed);
+        }
+    }
+
     /// Use the same owners for incoming rows, outgoing buckets and computed calls.
     fn finish(mut self, veneers: BTreeMap<u64, Veneer>, preserve_bodies: bool) -> XrefIndex {
+        self.withdraw_interior_data();
         if let Some(flow) = self.flow.as_mut() {
             flow.seeds.sort_unstable();
             flow.seeds.dedup();
             flow.insns.sort_unstable_by_key(|&(vma, _, _)| vma);
             flow.jumps.sort_unstable();
         }
-        let body_owners = self.flow.as_ref().filter(|_| preserve_bodies)
+        let mut body_owners = self.flow.as_ref().filter(|_| preserve_bodies)
             .map(|flow| flow.body_owners(&self.funcs));
+        // An interior instruction no entry reaches is its symbol's.
+        let interior = std::mem::take(&mut self.interior);
+        let interior = match body_owners.as_mut() {
+            Some(owners) => {
+                for (vma, insn) in interior {
+                    owners.entry(vma).or_insert(insn.owner);
+                }
+                HashMap::new()
+            }
+            None => interior.into_iter().map(|(vma, insn)| (vma, insn.owner)).collect(),
+        };
         let owner = |vma| body_owners.as_ref().map_or_else(
-            || self.funcs.range(..=vma).next_back().copied(),
+            || interior.get(&vma).copied().or_else(|| self.funcs.range(..=vma).next_back().copied()),
             |owners| owners.get(&vma).copied(),
         );
         let mut refs = std::mem::take(&mut self.refs);
@@ -2566,6 +2772,7 @@ impl State {
             decoded: self.decoded,
             funcs: self.funcs,
             body_owners,
+            interior,
             indirect_callers,
             veneers,
             export_plt: BTreeMap::new(),
@@ -2629,6 +2836,7 @@ fn empty() -> XrefIndex {
         decoded: HashSet::new(),
         funcs: BTreeSet::new(),
         body_owners: None,
+        interior: HashMap::new(),
         indirect_callers: BTreeSet::new(),
         veneers: BTreeMap::new(),
         export_plt: BTreeMap::new(),
@@ -3564,6 +3772,8 @@ mod tests {
             skips: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
+            interior: HashMap::new(),
+            bad_roots: HashSet::new(),
             reads: None,
         };
         for e in edges {
@@ -3627,6 +3837,8 @@ mod tests {
             skips: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
+            interior: HashMap::new(),
+            bad_roots: HashSet::new(),
             reads: None,
         };
         st.file(0x1188, 0x4008, XrefKind::Read, "");
@@ -3668,6 +3880,8 @@ mod tests {
             skips: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
+            interior: HashMap::new(),
+            bad_roots: HashSet::new(),
             reads: None,
         };
         let index = st.finish(BTreeMap::new(), true);
@@ -3770,5 +3984,31 @@ mod tests {
         assert_eq!((rows[1].from, &*rows[1].instruction), (0x1102, "first"));
         assert_eq!(index.refs_from_instruction(0x1102).len(), 1);
         assert_eq!(index.refs_from_function(0x1000).len(), 2);
+    }
+
+    /// The interior walk from 0x1108 reached bytes under `$d` other than past a
+    /// call, so all it decoded is withdrawn; the walk from 0x1100 is kept.
+    #[test]
+    fn an_interior_walk_into_data_is_withdrawn() {
+        let mut st = State::new(&BTreeSet::from([0x1000]), false);
+        for (at, root) in [(0x1100, 0x1100), (0x1104, 0x1100), (0x1108, 0x1108), (0x110c, 0x1108)] {
+            st.decoded.insert(at);
+            st.interior.insert(at, InteriorInsn { owner: 0x1000, root });
+            st.file(at, 0x2000 + at, XrefKind::Data, "");
+        }
+        st.bad_roots.insert(0x1108);
+        let index = st.finish(BTreeMap::new(), false);
+        let from: Vec<u64> = index.refs_from_function(0x1000).iter().map(|r| r.from).collect();
+        assert_eq!(from, [0x1100, 0x1104]);
+        assert!(!index.decoded.contains(&0x110c) && index.decoded.contains(&0x1104));
+    }
+
+    /// `$d` covers `[0x1008, 0x1010)`: an instruction at or into it reaches data.
+    #[test]
+    fn data_is_what_a_d_mapping_symbol_covers() {
+        let markers = [(0x1000, b'a'), (0x1008, b'd'), (0x1010, b't')];
+        assert!(!under_data(&markers, 0x1000, 4) && !under_data(&markers, 0x1010, 2));
+        assert!(under_data(&markers, 0x1006, 4) && under_data(&markers, 0x100c, 2));
+        assert!(!under_data(&markers, 0xff0, 4), "below every marker");
     }
 }

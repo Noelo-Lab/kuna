@@ -34,7 +34,7 @@ use kuna_base::types::{int4, uintb};
 use kuna_num::opcodes::OpCode;
 
 use crate::context::VarnodeId;
-use crate::dtype::{type_metatype, Datatype};
+use crate::dtype::{type_metatype, Datatype, TypeFactory};
 use crate::funcdata::Funcdata;
 use crate::infra::architecture::Architecture;
 
@@ -141,6 +141,11 @@ pub struct CallerTypes {
     /// (`structheadless`) Every committed type in the statement that is new is
     /// such a record: `structheadless off` would state nothing new.
     pub headless_only: bool,
+    /// (`libctypes`) Every committed type in the statement that is new is a
+    /// pointer to a record `libctypes glibc` laid out from its own table:
+    /// without the layouts that record is a fieldless shell, no commitment, and
+    /// nothing new would be stated ([`decide`]).
+    pub libc_only: bool,
 }
 
 impl CallerTypes {
@@ -260,6 +265,12 @@ impl Ledger {
         self.stated.get(&key).is_some_and(|s| s.headless_only)
     }
 
+    /// (`libctypes`) Is the statement about the function at `key` new in
+    /// pointers to libc records the table laid out and in nothing else?
+    pub fn libc_only(&self, key: (int4, uintb)) -> bool {
+        self.stated.get(&key).is_some_and(|s| s.libc_only)
+    }
+
     /// [`forget_statements_naming`] over the ledger.
     pub fn forget_naming(&mut self, names: &[String]) {
         if names.is_empty() {
@@ -273,7 +284,8 @@ impl Ledger {
                 let new_headless = stated.new_headless
                     && inputs.iter().any(|t| crate::kuna_structsynth::points_at_headless_record(&t.ct));
                 let headless_only = stated.headless_only && new_headless;
-                *stated = Rc::new(CallerTypes { inputs, pointers_only, new_headless, headless_only });
+                let libc_only = stated.libc_only;
+                *stated = Rc::new(CallerTypes { inputs, pointers_only, new_headless, headless_only, libc_only });
             }
         }
         self.stated.retain(|_, stated| !stated.inputs.is_empty());
@@ -505,21 +517,101 @@ fn own_params(arch: &Architecture, entry: &Address, fd: &Funcdata) -> Option<Vec
 /// neither does a parameter some caller passes anything but the one committed
 /// pointer the others pass. A first statement that only repeats the types the
 /// function already has (a one-field record its callers pass back to it) is
-/// not made, since decompiling it again would change nothing. Returns the
+/// not made, since decompiling it again would change nothing. `printed_by`
+/// answers whether the body of any of the functions at the given addresses, as
+/// the run holds it now, spells a type name ([`keep_own_records`]). Returns the
 /// functions whose statement is new or changed.
 pub fn decide(
     arch: &mut Architecture,
     expected: &dyn Fn((int4, uintb)) -> Option<Vec<uintb>>,
+    printed_by: &mut dyn FnMut(&[uintb], &str) -> bool,
 ) -> Vec<(int4, uintb)> {
     let ptr_size = arch.types().get_size_of_pointer();
     let headless = arch.struct_headless.fires();
     let pointers = crate::kuna_callerptr::void_pointer(arch);
     let decided = decide_ledger_with(&arch.kuna_calleevote, ptr_size, headless, pointers.as_ref(), expected);
-    let changed = decided.iter().map(|(k, _)| *k).collect();
-    for (key, stated) in decided {
+    let mut changed = Vec::new();
+    for (key, mut stated) in decided {
+        if keep_own_records(&arch.kuna_calleevote, key, &mut stated, arch.types(), printed_by) {
+            let old = arch.kuna_calleevote.stated.get(&key);
+            let own = arch.kuna_calleevote.own.get(&key);
+            let repeats = |t: &Typed| {
+                own.is_some_and(|own| own.iter().any(|p| p.addr == t.addr && p.size == t.size && same_type(&p.ct, &t.ct)))
+            };
+            if stated.inputs.is_empty()
+                || (old.is_none() && stated.inputs.iter().all(repeats))
+                || old.is_some_and(|old| same_inputs(old, &stated))
+            {
+                continue;
+            }
+        }
+        stated.libc_only = new_only_in_libc_layouts(&arch.kuna_calleevote, key, &stated, arch.types());
         arch.kuna_calleevote.stated.insert(key, Rc::new(stated));
+        changed.push(key);
     }
     changed
+}
+
+/// (`libctypes`) Drop a vote for a pointer to a record the table laid out at a
+/// parameter the function's own recovery types as a struct of the program's
+/// when a caller's body spells that struct, and say whether one was dropped.
+/// Such a caller printed its argument cast to the struct, and if the round does
+/// not decompile it again the cast stays against the new prototype, which does
+/// not compile: sulogin's `main` hands `sushell` its `passwd` as the `struct_2`
+/// `sushell` reads past its start. A caller that printed no cast (dpkg's
+/// `secure_remove`, decompiled before `secure_unlink_statted` had a type)
+/// passes the record the vote states.
+fn keep_own_records(
+    ledger: &Ledger,
+    key: (int4, uintb),
+    stated: &mut CallerTypes,
+    types: &dyn TypeFactory,
+    printed_by: &mut dyn FnMut(&[uintb], &str) -> bool,
+) -> bool {
+    let Some(own) = ledger.own.get(&key) else { return false };
+    let callers: Vec<uintb> =
+        ledger.sites.get(&key).map(|s| s.iter().map(|c| c.caller).filter(|&c| c != key.1).collect()).unwrap_or_default();
+    let before = stated.inputs.len();
+    stated.inputs.retain(|t| {
+        if t.by_class || !t.ct.get_ptr_to().is_some_and(|r| crate::kuna_libcfit::laid_out(&r, types)) {
+            return true;
+        }
+        let mine = own.iter().find_map(|p| {
+            (p.addr == t.addr && p.size == t.size)
+                .then(|| p.ct.get_ptr_to())
+                .flatten()
+                .filter(|r| r.get_metatype() == type_metatype::TYPE_STRUCT)
+        });
+        mine.is_none_or(|r| !printed_by(&callers, r.get_name()))
+    });
+    stated.inputs.len() != before
+}
+
+/// Do two statements state the same types at the same places?
+fn same_inputs(a: &CallerTypes, b: &CallerTypes) -> bool {
+    a.inputs.len() == b.inputs.len()
+        && a.inputs.iter().zip(&b.inputs).all(|(x, y)| x.addr == y.addr && x.frame == y.frame && same_type(&x.ct, &y.ct))
+}
+
+/// (`libctypes`) Is every committed type `stated` holds that the function's
+/// own recovery and its previous statement lack a pointer to a record the
+/// table laid out? Those votes exist only because `libctypes glibc` made the
+/// record a commitment, so the driver charges their redos to a budget of their
+/// own and they never take one from a statement the binary would get without
+/// the layouts (gpasswd's `commonio_update`, whose callers pass `char **`).
+fn new_only_in_libc_layouts(ledger: &Ledger, key: (int4, uintb), stated: &CallerTypes, types: &dyn TypeFactory) -> bool {
+    if stated.pointers_only || stated.headless_only {
+        return false;
+    }
+    let own = ledger.own.get(&key);
+    let old = ledger.stated.get(&key);
+    let repeats = |t: &Typed| {
+        own.is_some_and(|own| own.iter().any(|p| p.addr == t.addr && p.size == t.size && same_type(&p.ct, &t.ct)))
+            || old.is_some_and(|old| old.inputs.iter().any(|o| o.addr == t.addr && o.frame == t.frame && same_type(&o.ct, &t.ct)))
+    };
+    let mut new = stated.inputs.iter().filter(|t| !t.by_class && !repeats(t)).peekable();
+    new.peek().is_some()
+        && new.all(|t| t.ct.get_ptr_to().is_some_and(|r| crate::kuna_libcfit::laid_out(&r, types)))
 }
 
 /// [`decide`] over a ledger: the statements that are new or changed.
@@ -665,7 +757,7 @@ pub fn decide_ledger_with(
             let headless = |t: &Typed| !t.by_class && crate::kuna_structsynth::points_at_headless_record(&t.ct);
             let new_headless = !pointers_only && inputs.iter().any(|t| headless(t) && !repeats(t));
             let headless_only = new_headless && inputs.iter().filter(|t| !t.by_class && !repeats(t)).all(headless);
-            decided.push((*key, CallerTypes { inputs, pointers_only, new_headless, headless_only }));
+            decided.push((*key, CallerTypes { inputs, pointers_only, new_headless, headless_only, libc_only: false }));
         }
     }
     decided

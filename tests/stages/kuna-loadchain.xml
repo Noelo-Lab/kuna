@@ -1,0 +1,40 @@
+<decompilertest>
+<!-- P9 emission, option truthycond (default loadchain). gcc 11 -O2 -fno-pic
+     -fno-stack-protector -fcf-protection=none -nostdlib -Wl,-Ttext=0x100000,
+     x86-64, walk_k built at -O0 through the optimize attribute:
+
+       const char *walk_k(const char *s, char k) { while (k && *s != 113) { s++; k -= 1; } return s; }
+       int count_upto(const char *s, char c) { int n = 0; while (*s && *s != c) { s++; n++; } return n; }
+
+     count_upto keeps the byte it reads from *s in a temporary that every
+     definition loads, so by default its loop test keeps the comparison with
+     zero, like the source's *s. walk_k's k is a parameter decremented in the
+     loop and stays bare. Under truthycond valuechain the loaded byte prints
+     bare too. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x100000" readonly="true">554889e548897df889f08845f4eb0f488345f8010fb645f483e8018845f4807df400740b488b45f80fb6003c7175e0488b45f85dc366662e0f1f8400000000000fb60789f24531c04038f07513eb15900fb647014883c7014183c00138d0740484c075ec4489c0c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="walk_k"/>
+<symbol space="ram" offset="0x100040" name="count_upto"/>
+</binaryimage>
+<script>
+<com>parse line extern char *walk_k(char *s, char k);</com>
+<com>parse line extern int count_upto(char *s, char c);</com>
+<com>lo fu count_upto</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu walk_k</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option truthycond valuechain</com>
+<com>lo fu count_upto</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu walk_k</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="LOADCHAIN #1: a loaded byte in a loop test keeps its comparison" min="1" max="1">while \(\(v\d+ != c &amp;&amp; \(v\d+ != '\\0'\)\)\)</stringmatch>
+<stringmatch name="LOADCHAIN #2: valuechain prints the loaded byte bare" min="1" max="1">while \(\(v\d+ != c &amp;&amp; \(v\d+\)\)\)</stringmatch>
+<stringmatch name="LOADCHAIN #3: a decremented byte parameter stays bare under both values" min="2" max="2">; \(\w+ &amp;&amp; \(\*\w+ != 'q'\)\);</stringmatch>
+</decompilertest>

@@ -65,6 +65,7 @@ mod kuna_regcarry;
 mod kuna_ppclocalentry;
 mod kuna_pltstub;
 mod kuna_a64switch;
+mod kuna_guardvalue;
 mod kuna_switchchain;
 mod kuna_switchextent;
 mod kuna_switchflow;

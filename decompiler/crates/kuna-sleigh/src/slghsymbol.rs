@@ -21,6 +21,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use kuna_base::address::Address;
 use kuna_base::error::{KunaError, KunaResult};
@@ -802,10 +803,12 @@ pub struct FlowRefSymbol {
 /// those build fields at their defaults.
 #[derive(Debug, Clone, Default)]
 pub struct SubtableSymbol {
-    construct: Vec<Constructor>,
-    decisiontree: Option<DecisionNode>,
-    /// (kuna build side) C++ `TokenPattern *pattern`.
-    pattern: Option<TokenPattern>,
+    // Constructors contain ids and template handles, so copies of the same
+    // decoded language can share these tables across distinct address spaces.
+    construct: Arc<Vec<Constructor>>,
+    decisiontree: Option<Arc<DecisionNode>>,
+    /// C++ `TokenPattern *pattern`. Only the compiler needs this storage.
+    pattern: Option<Box<TokenPattern>>,
     /// (kuna build side) C++ `bool beingbuilt` (recursion guard).
     beingbuilt: bool,
     /// (kuna build side) C++ `bool errors`.
@@ -817,7 +820,7 @@ impl SubtableSymbol {
     pub fn add_constructor(&mut self, mut ct: Constructor) {
         // size_t -> uintm id assignment as in C++ `ct->setId(construct.size())`
         ct.set_id(self.construct.len() as u32);
-        self.construct.push(ct);
+        Arc::make_mut(&mut self.construct).push(ct);
     }
 
     /// C++ `SubtableSymbol::isBeingBuilt`.
@@ -832,13 +835,13 @@ impl SubtableSymbol {
 
     /// C++ `SubtableSymbol::getPattern` (the built [`TokenPattern`]).
     pub fn get_pattern(&self) -> Option<&TokenPattern> {
-        self.pattern.as_ref()
+        self.pattern.as_deref()
     }
 
     /// Inject the subtable's built [`TokenPattern`] (golden tests / out-of-band
     /// build) so `build_decision_tree` sees a "fully formed" table.
     pub fn set_built_pattern_for_test(&mut self, tp: TokenPattern) {
-        self.pattern = Some(tp);
+        self.pattern = Some(Box::new(tp));
     }
 
     /// C++ `SubtableSymbol::getNumConstructors` (`size_t` returned as
@@ -858,19 +861,18 @@ impl SubtableSymbol {
 
     /// Mutable `getConstructor` (build side).
     fn construct_mut(&mut self, id: u32) -> KunaResult<&mut Constructor> {
-        self.construct
-            .get_mut(id as usize)
+        self.get_constructor_mut(id)
             .ok_or_else(|| KunaError::sleigh("constructor id out of range (C++ indexes unchecked)"))
     }
 
     /// Mutable access to a constructor by its index in this subtable.
     pub fn get_constructor_mut(&mut self, id: u32) -> Option<&mut Constructor> {
-        self.construct.get_mut(id as usize)
+        Arc::make_mut(&mut self.construct).get_mut(id as usize)
     }
 
     /// The decoded decision tree (None for an undecoded shell).
     pub fn get_decision_tree(&self) -> Option<&DecisionNode> {
-        self.decisiontree.as_ref()
+        self.decisiontree.as_deref()
     }
 
     /// C++ `SubtableSymbol::resolve`: `decisiontree->resolve(walker)`
@@ -1163,8 +1165,8 @@ pub struct Constructor {
     /// Pattern equation id in the compiler's [`EquationArena`].
     /// Absent in decoded constructors.
     pateq: Option<EqId>,
-    /// Pattern produced during compilation; absent in decoded constructors.
-    pattern: Option<TokenPattern>,
+    /// Keep the compiler's pattern out of decoded constructor records.
+    pattern: Option<Box<TokenPattern>>,
     /// Whether compilation reported an error for this constructor.
     inerror: bool,
     /// Operand reordering map: `handmap[original_index] = new_index`. The
@@ -1203,12 +1205,12 @@ impl Constructor {
 
     /// C++ `Constructor::getPattern` (the built [`TokenPattern`]).
     pub fn get_pattern(&self) -> Option<&TokenPattern> {
-        self.pattern.as_ref()
+        self.pattern.as_deref()
     }
 
     /// Set a prebuilt [`TokenPattern`].
     pub fn set_built_pattern_for_test(&mut self, tp: TokenPattern) {
-        self.pattern = Some(tp);
+        self.pattern = Some(Box::new(tp));
     }
 
     /// C++ `Constructor::setError`.
@@ -2661,7 +2663,7 @@ impl SleighSymbol {
             SymbolKind::ValueMap(v) => remap_patval_table(v.value.patval.as_mut(), &map),
             SymbolKind::Name(v) => remap_patval_table(v.value.patval.as_mut(), &map),
             SymbolKind::Subtable(st) => {
-                for ct in st.construct.iter_mut() {
+                for ct in Arc::make_mut(&mut st.construct) {
                     if let Some(p) = ct.parent {
                         ct.parent = Some(map(p));
                     }
@@ -2859,10 +2861,18 @@ impl SleighSymbol {
         &self,
         walker: &(impl SymbolWalker + ?Sized),
     ) -> KunaResult<(Option<u32>, Option<DisjointPattern>)> {
+        let (ct, pat) = self.resolve_matched_ref(walker)?;
+        Ok((ct, pat.cloned()))
+    }
+
+    pub(crate) fn resolve_matched_ref(
+        &self,
+        walker: &(impl SymbolWalker + ?Sized),
+    ) -> KunaResult<(Option<u32>, Option<&DisjointPattern>)> {
         match &self.kind {
             SymbolKind::Subtable(v) => {
                 let (pat, ct) = v.resolve_matched(walker)?;
-                Ok((Some(*ct), Some(pat.clone())))
+                Ok((Some(*ct), Some(pat)))
             }
             _ => Ok((self.resolve(walker)?, None)),
         }
@@ -3306,7 +3316,7 @@ impl SleighSymbol {
                 // C++ writeSignedInteger(ATTRIB_NUMCT, construct.size()):
                 // size_t -> intb
                 encoder.write_signed_integer(&sla::ATTRIB_NUMCT, v.construct.len() as i64);
-                for ct in &v.construct {
+                for ct in v.construct.iter() {
                     ct.encode(encoder, templates)?;
                 }
                 v.decisiontree
@@ -3875,7 +3885,7 @@ impl SymbolTable {
             sub.errors = false;
             sub.beingbuilt = true;
             // C++ sets `pattern = new TokenPattern()` then overwrites it.
-            sub.pattern = Some(TokenPattern::new_true());
+            sub.pattern = Some(Box::new(TokenPattern::new_true()));
         }
         let numct = self.subtable_symbol(table_id)?.construct.len();
         if numct == 0 {
@@ -3898,8 +3908,8 @@ impl SymbolTable {
         let mut acc = self
             .subtable_symbol(table_id)?
             .construct[0]
-            .pattern
-            .clone()
+            .get_pattern()
+            .cloned()
             .unwrap_or_else(TokenPattern::new_true);
         for i in 1..numct {
             match self.build_constructor_pattern(table_id, i as u32, arena, errs) {
@@ -3913,13 +3923,12 @@ impl SymbolTable {
             acc = self
                 .subtable_symbol(table_id)?
                 .construct[i]
-                .pattern
-                .as_ref()
+                .get_pattern()
                 .unwrap_or(&TokenPattern::new_true())
                 .common_sub_pattern(&acc)?;
         }
         let sub = self.subtable_symbol_mut(table_id)?;
-        sub.pattern = Some(acc);
+        sub.pattern = Some(Box::new(acc));
         sub.beingbuilt = false;
         Ok(())
     }
@@ -4042,7 +4051,7 @@ impl SymbolTable {
         let minimumlength = pattern.get_minimum_length();
         {
             let ct = self.subtable_symbol_mut(table_id)?.construct_mut(ct_id)?;
-            ct.pattern = Some(pattern);
+            ct.pattern = Some(Box::new(pattern));
             ct.minimumlength = minimumlength;
         }
 
@@ -4269,7 +4278,7 @@ impl SymbolTable {
             }
         }
         tree.split(props);
-        self.subtable_symbol_mut(table_id)?.decisiontree = Some(tree);
+        self.subtable_symbol_mut(table_id)?.decisiontree = Some(Arc::new(tree));
         Ok(())
     }
 
@@ -4326,7 +4335,7 @@ impl SymbolTable {
                         }
                     }
                     SymbolKind::Subtable(table) => {
-                        for constructor in &table.construct {
+                        for constructor in table.construct.iter() {
                             for &id in constructor.get_operands() {
                                 let _ = self.remove_symbol(id);
                             }
@@ -4915,8 +4924,8 @@ impl SymbolTable {
                 // C++ SubtableSymbol::decode
                 let (construct, decisiontree) = decode_subtable_content(decoder, self, trans, id)?;
                 if let SymbolKind::Subtable(v) = &mut self.kind_of_mut(id) {
-                    v.construct = construct;
-                    v.decisiontree = decisiontree;
+                    v.construct = Arc::new(construct);
+                    v.decisiontree = decisiontree.map(Arc::new);
                 }
             }
             // C++ SleighSymbol::decode base: no content decode for this kind
@@ -5028,6 +5037,51 @@ mod tests {
     use crate::slghpattern::{InstructionPattern, PatternBlock};
 
     use super::*;
+
+    #[test]
+    fn compiled_patterns_belong_to_their_subtable_and_constructor() {
+        let mut table = SubtableSymbol::default();
+        table.add_constructor(Constructor::new());
+        assert!(table.get_pattern().is_none());
+        assert!(table.get_constructor(0).unwrap().get_pattern().is_none());
+
+        table.set_built_pattern_for_test(TokenPattern::new_true());
+        let ct = table.get_constructor_mut(0).unwrap();
+        ct.set_built_pattern_for_test(TokenPattern::new_bool(false));
+        let mut copy = table.clone();
+        copy.set_built_pattern_for_test(TokenPattern::new_bool(false));
+        let ct = copy.get_constructor_mut(0).unwrap();
+        ct.set_built_pattern_for_test(TokenPattern::new_true());
+
+        assert!(table.get_pattern().unwrap().always_true());
+        assert!(table.get_constructor(0).unwrap().get_pattern().unwrap().always_false());
+        assert!(copy.get_pattern().unwrap().always_false());
+        assert!(copy.get_constructor(0).unwrap().get_pattern().unwrap().always_true());
+    }
+
+    #[test]
+    fn cloned_subtables_share_decoding_and_isolate_constructor_edits() {
+        let mut table = SubtableSymbol::default();
+        table.add_constructor(Constructor::new());
+        table.decisiontree = Some(Arc::new(DecisionNode::default()));
+        let mut copy = table.clone();
+        assert!(std::ptr::eq(
+            table.get_constructor(0).unwrap(),
+            copy.get_constructor(0).unwrap()
+        ));
+        assert!(std::ptr::eq(
+            table.get_decision_tree().unwrap(),
+            copy.get_decision_tree().unwrap()
+        ));
+
+        copy.get_constructor_mut(0).unwrap().set_id(5);
+        assert_eq!(table.get_constructor(0).unwrap().get_id(), 0);
+        assert_eq!(copy.get_constructor(0).unwrap().get_id(), 5);
+        let mut extended = table.clone();
+        extended.add_constructor(Constructor::new());
+        assert_eq!(extended.get_num_constructors(), 2);
+        assert_eq!(table.get_num_constructors(), 1);
+    }
 
     // -- fixtures --------------------------------------------------------------
 

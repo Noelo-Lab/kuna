@@ -1525,140 +1525,82 @@ impl Action for ActionDirectWrite {
 /// flows directwrite onto it; without this seed/taint the COPY's `addrforce` is
 /// cleared and the global store is dead-code-eliminated.
 fn directwrite_apply(data: &mut Funcdata, propagate_indirect: bool) -> ApplyResult {
-    let mut worklist: Vec<VarnodeId> = Vec::new();
-
-    // Collect legal inputs and other auto direct writes.
-    let all_locs: Vec<VarnodeId> = data.vbank().iter_loc().collect();
-    for vn in all_locs {
-        data.vbank_mut().get_mut(vn).expect("directwrite: stale vn").clear_direct_write();
-        let (is_input, is_persist, is_spacebase, is_written, is_constant, is_indirect_zero, addr, sz) = {
-            let v = data.vbank().get(vn).expect("directwrite: stale vn");
-            (
-                v.is_input(),
-                v.is_persist(),
-                v.is_spacebase(),
-                v.is_written(),
-                v.is_constant(),
-                v.is_indirect_zero(),
-                v.get_addr().clone(),
-                v.get_size(),
-            )
+    let mut readers = Vec::new();
+    let mut changes = Vec::new();
+    // Seeds depend only on storage and definitions. Compute them in arena
+    // order and finish resetting flags before following any reader.
+    for (id, vn) in data.vbank().iter_unordered() {
+        let mut propagate = true;
+        let direct = if vn.is_input() {
+            vn.is_persist() || vn.is_spacebase()
+                || data.get_func_proto().possible_input_param(vn.get_addr(), vn.get_size())
+        } else if vn.is_written() {
+            let op = data.obank().get(vn.get_def().expect("written vn has def")).expect("dw: stale def");
+            if op.is_marker() {
+                if !propagate_indirect && op.code() == OpCode::CPUI_INDIRECT {
+                    // An active COPY or global at a call is marked locally.
+                    let src = data.vbank().get(op.get_in(0).expect("INDIRECT in0")).expect("dw");
+                    let out = data.vbank().get(op.get_out().expect("INDIRECT out")).expect("dw");
+                    propagate = false;
+                    src.get_addr() != out.get_addr() || out.is_persist()
+                } else {
+                    false
+                }
+            } else if vn.is_persist() {
+                true
+            } else if op.code() == OpCode::CPUI_COPY {
+                vn.is_stack_store() && stack_copy_from_marker(data, op.get_in(0).expect("COPY in0"))
+            } else {
+                !matches!(op.code(), OpCode::CPUI_PIECE | OpCode::CPUI_SUBPIECE)
+            }
+        } else {
+            vn.is_constant() && !vn.is_indirect_zero()
         };
-        if is_input {
-            if is_persist || is_spacebase {
-                data.vbank_mut().get_mut(vn).expect("dw").set_direct_write();
-                worklist.push(vn);
-            } else if data.get_func_proto().possible_input_param(&addr, sz) {
-                // C++ `getFuncProto().possibleInputParam(...)`, called
-                // unconditionally. The kuna `has_store() &&` pre-guard was
-                // dropped (L1): `possible_input_param` is now no-store/no-model
-                // robust, so a recovered register input (e.g. ESI) whose
-                // `ProtoStoreInternal` is not yet attached at main-loop time is
-                // still legalized via the model -- otherwise it stayed
-                // `isIllegalInput` and `Merge::mergeTestAdjacent` refused the tie.
-                data.vbank_mut().get_mut(vn).expect("dw").set_direct_write();
-                worklist.push(vn);
-            }
-        } else if is_written {
-            let opid = data.vbank().get(vn).expect("dw").get_def().expect("written vn has def");
-            let (is_marker, opc) = {
-                let o = data.obank().get(opid).expect("dw: stale def");
-                (o.is_marker(), o.code())
-            };
-            if !is_marker {
-                if is_persist {
-                    // Anything that writes to a global (in a real way) is a direct write.
-                    data.vbank_mut().get_mut(vn).expect("dw").set_direct_write();
-                    worklist.push(vn);
-                } else if opc == OpCode::CPUI_COPY {
-                    // Most COPYs are not direct writes; a stack-store COPY whose
-                    // source traces (through COPYs) to a marker (INDIRECT) is.
-                    let is_stack_store = data.vbank().get(vn).expect("dw").is_stack_store();
-                    if is_stack_store {
-                        let mut invn = data
-                            .obank()
-                            .get(opid)
-                            .expect("dw")
-                            .get_in(0)
-                            .expect("COPY in0");
-                        // Through possible multiple COPYs.
-                        if data.vbank().get(invn).expect("dw").is_written() {
-                            let curop =
-                                data.vbank().get(invn).expect("dw").get_def().expect("def");
-                            if data.obank().get(curop).expect("dw").code() == OpCode::CPUI_COPY {
-                                invn = data
-                                    .obank()
-                                    .get(curop)
-                                    .expect("dw")
-                                    .get_in(0)
-                                    .expect("COPY in0");
-                            }
-                        }
-                        let src_from_marker = {
-                            let iv = data.vbank().get(invn).expect("dw");
-                            iv.is_written()
-                                && iv.get_def().map(|d| {
-                                    data.obank().get(d).expect("dw").is_marker()
-                                }).unwrap_or(false)
-                        };
-                        if src_from_marker {
-                            data.vbank_mut().get_mut(vn).expect("dw").set_direct_write();
-                            worklist.push(vn);
-                        }
-                    }
-                } else if opc != OpCode::CPUI_PIECE && opc != OpCode::CPUI_SUBPIECE {
-                    // Any non-COPY-form write is a direct write.
-                    data.vbank_mut().get_mut(vn).expect("dw").set_direct_write();
-                    worklist.push(vn);
-                }
-            } else if !propagate_indirect && opc == OpCode::CPUI_INDIRECT {
-                // Active COPY (storage changes) or global value at a call.
-                let (in0_addr, out_addr, out_persist) = {
-                    let o = data.obank().get(opid).expect("dw");
-                    let i0 = o.get_in(0).expect("INDIRECT in0");
-                    let ov = o.get_out().expect("INDIRECT out");
-                    (
-                        data.vbank().get(i0).expect("dw").get_addr().clone(),
-                        data.vbank().get(ov).expect("dw").get_addr().clone(),
-                        data.vbank().get(ov).expect("dw").is_persist(),
-                    )
-                };
-                if in0_addr != out_addr || out_persist {
-                    data.vbank_mut().get_mut(vn).expect("dw").set_direct_write();
-                }
-                // Not added to worklist (INDIRECT does not propagate here).
-            }
-        } else if is_constant && !is_indirect_zero {
-            data.vbank_mut().get_mut(vn).expect("dw").set_direct_write();
-            worklist.push(vn);
+        if direct != vn.is_direct_write() {
+            changes.push((id, direct));
+        }
+        if direct && propagate {
+            readers.extend(vn.descend_iter());
+        }
+    }
+    for (id, direct) in changes {
+        let vn = data.vbank_mut().get_mut(id).expect("dw: stale vn");
+        if direct {
+            vn.set_direct_write();
+        } else {
+            vn.clear_direct_write();
         }
     }
 
-    // Let legalness taint forward through assignment ops.
-    while let Some(vn) = worklist.pop() {
-        let descend: Vec<OpId> = data.vbank().get(vn).expect("dw").descend_iter().collect();
-        for op in descend {
-            let (is_assignment, dvn, opc, is_indirect_store) = {
-                let o = data.obank().get(op).expect("dw: stale descend op");
-                (o.is_assignment(), o.get_out(), o.code(), o.is_indirect_store())
-            };
-            if !is_assignment {
-                continue;
-            }
-            let dvn = match dvn {
-                Some(d) => d,
-                None => continue,
-            };
-            let already = data.vbank().get(dvn).expect("dw").is_direct_write();
-            if !already {
-                data.vbank_mut().get_mut(dvn).expect("dw").set_direct_write();
-                if propagate_indirect || opc != OpCode::CPUI_INDIRECT || is_indirect_store {
-                    worklist.push(dvn);
-                }
+    // Each newly marked output adds its readers at most once. Keeping the
+    // readers on one stack avoids allocating a list for every visited value.
+    while let Some(id) = readers.pop() {
+        let op = data.obank().get(id).expect("dw: stale descend op");
+        let Some(out) = op.get_out() else { continue };
+        let propagate = propagate_indirect || op.code() != OpCode::CPUI_INDIRECT || op.is_indirect_store();
+        let vn = data.vbank_mut().get_mut(out).expect("dw: stale out");
+        if !vn.is_direct_write() {
+            vn.set_direct_write();
+            if propagate {
+                readers.extend(vn.descend_iter());
             }
         }
     }
     0
+}
+
+/// A stack-store COPY may read a marker directly or through one more COPY.
+fn stack_copy_from_marker(data: &Funcdata, input: VarnodeId) -> bool {
+    let definition = |vn| {
+        let value = data.vbank().get(vn).expect("dw: stale input");
+        value.get_def().filter(|_| value.is_written()).and_then(|id| data.obank().get(id))
+    };
+    let Some(op) = definition(input) else { return false };
+    if op.code() == OpCode::CPUI_COPY {
+        definition(op.get_in(0).expect("COPY in0")).is_some_and(|def| def.is_marker())
+    } else {
+        op.is_marker()
+    }
 }
 
 // =============================================================================
@@ -2546,6 +2488,7 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
 
     // 1. Clear consume flags on every Varnode; drop addrforce on non-directwrite.
     let all_locs: Vec<VarnodeId> = data.vbank().iter_loc().collect();
+    let mut any_auto_live = false;
     for vn in all_locs {
         let hold_store = crate::kuna_stackalias::holds_store(data, vn);
         // One arena lookup, not three: none of the clears touch `addrforce` or
@@ -2561,6 +2504,7 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
         if vm.is_addr_force() && !vm.is_direct_write() {
             vm.clear_addr_force();
         }
+        any_auto_live |= vm.is_auto_live();
     }
 
     // 2. Set pre-live registers (spaces that do deadcode but are NOT heritaged
@@ -2590,8 +2534,10 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
 
     // 3. Seed from each alive op.
     let return_consume = dc_gather_consumed_return(data);
-    let alive: Vec<OpId> = data.obank().iter_alive().collect();
-    for op in alive {
+    // Seeding changes flags and consume masks but never links or unlinks an op.
+    let mut next = data.obank().iter_alive().next();
+    while let Some(op) = next {
+        next = data.obank().alive_next(op);
         data.obank_mut().get_mut(op).expect("deadcode: stale op").clear_indirect_source();
         let (is_call, is_assignment, opc, n) = {
             let o = data.obank().get(op).expect("deadcode: stale op");
@@ -2640,6 +2586,9 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
             }
             // Postpone setting consumption on RETURN input (the output handling
             // below is skipped for non-assignment ops).
+            continue;
+        } else if !any_auto_live {
+            // Assignment operands can only seed consumption via an auto-live flag.
             continue;
         } else {
             for i in 0..n {

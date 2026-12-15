@@ -1,0 +1,112 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    Kuna #2193: in a function whose frame heritage leaves unguarded, a register
+    stored into a stack array element must print where the binary stores it,
+    on the right side of every loop or call that may write the element.
+
+    x86-64 at its link address (ld -static -nostdlib -Ttext=0x401000), gcc 11
+    -O2 -fno-stack-protector -fcf-protection=none -fno-tree-vectorize
+    -fno-asynchronous-unwind-tables:
+
+        extern const unsigned char enc[64];
+        long probe(void);
+        void use(unsigned char *, unsigned char *);
+        void fill(unsigned char *, int);
+        int f(int step) {
+          unsigned char buf[64], other[64];
+          unsigned char flag = (probe() != -1) ? 0x5a : 0;
+          unsigned char *p = buf;
+          const unsigned char *q = enc;
+          do { *p++ = *q++ ^ 0x3b; } while (q != enc + 64);
+          buf[1] = flag;
+          for (unsigned char *r = other; r < other + 64; r += step) *r = 1;
+          use(buf, other);
+          return 0;
+        }
+        int g(int step, int n) {
+          unsigned char buf[64];
+          unsigned char flag = (probe() != -1) ? 0x5a : 0;
+          buf[1] = flag;
+          for (unsigned char *r = buf; r < buf + 64; r += step) *r = 1;
+          use(buf, 0);
+          return buf[n & 63];
+        }
+        int h(int step) {
+          unsigned char buf[64], other[64];
+          unsigned char flag = (probe() != -1) ? 0x5a : 0;
+          if (step > 3) step = 3;
+          fill(buf, 64);
+          buf[1] = flag;
+          for (unsigned char *r = other; r < other + 64; r += step) *r = 1;
+          use(buf, other);
+          return 0;
+        }
+
+    Each function walks a pointer with a variable step, so heritage leaves the
+    frame unguarded (chapter 03, stackstoreguard) and puts no INDIRECT for
+    buf[1] at that loop's STORE. In f the merge's call-crossing test skipped
+    the first loop's STORE, `flag` merged into buf[1], and main printed
+    `v6[1] = 0x5a; if (probe() == -1) v6[1] = 0;` above the loop. In h it
+    skipped the fill call the same way. Testing the STOREs alone made g print
+    its store after the loop: RulePropagateCopy had fed `flag` to the
+    INDIRECT at use(), killing the store's COPY, and the merge then rebuilt the
+    store at that call.
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">
+5389fb4883c480e854010000bf5a0000004989e0488d0de50f00004883f8ffb8
+00000000488d7424400f44f84c89c0900fb6114883c0014883c10183f23b8850
+ff4839f075ea40887c24014863d34889f00f1f8000000000c60001488d9c2480
+0000004801d04839d872ed4c89c7e8fd0000004883ec8031c05bc30f1f440000
+5589f55389fb4883ec48e8d1000000ba000000004889e74883f8ffb85a000000
+0f44c24863d3884424014889f80f1f00c60001488d4c24404801d04839c872f0
+83e53f31f6e8a60000000fb6042c4883c4485b5dc366662e0f1f840000000000
+415455bd5a0000005389fb4883c480e86c0000004989e4be400000004883f8ff
+4c89e7b8000000000f44e8e870000000b803000000488d74244039c340886c24
+010f4ec34863d04889f0660f1f440000c60001488d8c24800000004801d04839
+c872ed4c89e7e8250000004883ec8031c05b5d415cc3662e0f1f840000000000
+31c0c366662e0f1f8400000000006690c366662e0f1f8400000000000f1f4000
+c3
+</bytechunk>
+<bytechunk space="ram" offset="0x402000" readonly="true">
+0102030000000000000000000000000000000000000000000000000000000000
+0000000000000000000000000000000000000000000000000000000000000000
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="f"/>
+<symbol space="ram" offset="0x401080" name="g"/>
+<symbol space="ram" offset="0x4010e0" name="h"/>
+<symbol space="ram" offset="0x401160" name="probe"/>
+<symbol space="ram" offset="0x401170" name="use"/>
+<symbol space="ram" offset="0x401180" name="fill"/>
+</binaryimage>
+<script>
+  <!-- kuna: forstep default wide; this test pins the loop as the binary steps it -->
+  <com>option forstep mid</com>
+  <com>lo fu f</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu g</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu h</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="gh2193 #1: f keeps the flag in its own variable, set from the probe test" min="1" max="1">^  v\d+ = 0x5a;$
+^  if \(probe\(\) == -1\)$
+^    v\d+ = 0;$
+^  v\d+ = v\d+;$
+^  while \(v\d+ != &amp;v\d+\[0x40\]\) \{$</stringmatch>
+<stringmatch name="gh2193 #2: f stores the flag into buf[1] after the loops, not before them" min="1" max="1">^  \} while \(.*Stack.*\);$
+^  v\d+\[1\] = v\d+;$</stringmatch>
+<stringmatch name="gh2193 #3: g stores the flag into buf[1] before the loop that may overwrite it" min="1" max="1">^  v\d+\[1\] = 0x5a;$
+^  if \(probe\(\) == -1\)$
+^    v\d+\[1\] = 0;$
+^  do \{$</stringmatch>
+<stringmatch name="gh2193 #4: g stores nothing into buf[1] after that loop" min="0" max="0">^  \} while \(v\d+ &lt; v\d+\);$
+^  v\d+\[1\] = v\d+;$</stringmatch>
+<stringmatch name="gh2193 #5: h stores the flag into buf[1] after the fill call and the loop, not before the call" min="1" max="1">^  \} while \(v\d+ &lt; .*\);$
+^  v\d+ = v\d+;$
+^  use\(&amp;v\d+.*\);$</stringmatch>
+</decompilertest>

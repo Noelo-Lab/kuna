@@ -1,0 +1,2 @@
+V1 { global: _ZN3lib5shiftEii; local: *; };
+V2 { global: _ZN3lib5scaleEii; ver_entry; } V1;
