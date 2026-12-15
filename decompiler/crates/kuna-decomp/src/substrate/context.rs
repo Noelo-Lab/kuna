@@ -1490,6 +1490,8 @@ pub struct ArchContext {
     pub head_sink: bool,
     /// (kuna) join two copies of a conditional test (`testjoin`).
     pub test_join: bool,
+    /// (kuna) `testjoin entry`: join through same-register loads, drop emptied copies.
+    pub test_join_entry: bool,
     /// (kuna) test a counter's stepped value where the latch tests it before the step (`testsink step`).
     pub test_step: bool,
     /// (kuna) angr `ITERegionConverter`: rewrite a two-arm assignment *diamond*
@@ -2089,6 +2091,7 @@ impl ArchContext {
             volatile_shape: false,        // volatileshape
             head_sink: false,             // headsink
             test_join: false,             // testjoin
+            test_join_entry: false,       // testjoin entry
             test_step: false,             // testsink step
             iteregion: false,             // iteregion (opt-in default-off, runtime-choice)
             iteregion_record: false,      // iteregion auto
