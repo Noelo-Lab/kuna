@@ -259,6 +259,91 @@ fn unlinked_children_remain_errors_after_reset() {
     assert!(walker.borrow_fixed_handle(0).unwrap_err().to_string().contains("not resolved"));
 }
 
+fn resolved(ctx: ParserContext) -> ResolvedCtx {
+    ResolvedCtx {
+        addr: ctx.addr.clone(),
+        ctx: ParserContextGuard {
+            context: Some(Box::new(ctx)),
+            pool: Rc::new(RefCell::new(Vec::new())),
+        },
+    }
+}
+
+fn build_at_root<'a>(
+    contexts: &'a [ResolvedCtx],
+    table: &'a SymbolTable,
+    engine: &'a Sleigh,
+    space: Rc<AddrSpace>,
+    cache: &'a mut PcodeCacher,
+) -> SleighBuilder<'a> {
+    let mut builder = SleighBuilder {
+        labelbase: 0,
+        labelcount: 0,
+        cur: WalkCursor::new(),
+        cur_ctx: 0,
+        cross_ctx: None,
+        contexts,
+        table,
+        templates: &[],
+        engine,
+        const_space: Rc::clone(&space),
+        uniq_space: space,
+        uniquemask: 0,
+        uniqueoffset: 0,
+        cache,
+    };
+    builder.cur.point = Some(0);
+    builder
+}
+
+#[test]
+fn dynamic_loads_keep_their_slots_between_other_inputs() {
+    let (table, mut ctx, engine) = setup(true);
+    let space = Rc::new(AddrSpace::new(
+        spacetype::IPTR_PROCESSOR, "ram", false, 8, 1, 1, 0, 1, 1,
+    ));
+    ctx.state[2].hand = FixedHandle {
+        space: Some(Rc::clone(&space)),
+        size: 4,
+        offset_offset: 0x10,
+        ..Default::default()
+    };
+    ctx.state[1].hand = FixedHandle {
+        space: Some(Rc::clone(&space)),
+        size: 4,
+        offset_space: Some(Rc::clone(&space)),
+        offset_offset: 0x20,
+        offset_size: 8,
+        temp_space: Some(Rc::clone(&space)),
+        temp_offset: 0x30,
+        ..Default::default()
+    };
+    let contexts = [resolved(ctx)];
+    let mut cache = PcodeCacher::new();
+    let mut builder = build_at_root(&contexts, &table, &engine, space, &mut cache);
+    let mut op = OpTpl::new(OpCode::CPUI_CALLOTHER);
+    for index in [0, 1, 0, 1, 0] {
+        op.add_input(VarnodeTpl::new_from_handle(index, false));
+    }
+    op.set_output(VarnodeTpl::new_from_handle(1, false));
+    builder.dump(&op).unwrap();
+    let [a, b, main, store] = &cache.issued[..] else { panic!("expected four ops") };
+    assert_eq!((a.opc, b.opc), (OpCode::CPUI_LOAD, OpCode::CPUI_LOAD));
+    assert_eq!((main.opc, store.opc), (OpCode::CPUI_CALLOTHER, OpCode::CPUI_STORE));
+    let start = main.invar.unwrap();
+    assert_eq!(main.isize, 5);
+    assert_eq!(a.outvar, Some(start + 1));
+    assert_eq!(b.outvar, Some(start + 3));
+    assert_eq!(main.outvar, Some(store.invar.unwrap() + 2));
+    let actual: Vec<_> = cache.pool[start..start + 5].iter().map(|v| v.offset).collect();
+    assert_eq!(actual, [0x10, 0x30, 0x10, 0x30, 0x10]);
+    for extra in [a, b, store] {
+        let args = extra.invar.unwrap();
+        assert!(args >= start + 5);
+        assert_eq!(cache.pool[args + 1].offset, 0x20);
+    }
+}
+
 #[test]
 fn borrowed_builder_cursor_uses_target_tree_and_cross_addresses() {
     let (table, mut target, engine) = setup(true);
@@ -281,34 +366,10 @@ fn borrowed_builder_cursor_uses_target_tree_and_cross_addresses() {
     caller.naddr = Address::new(Rc::clone(&space), 0x908);
     caller.calladdr = Address::new(Rc::clone(&space), 0xabc);
     caller.context[0] = u32::MAX;
-    let contexts: Vec<_> = [target, caller]
-        .into_iter()
-        .map(|ctx| ResolvedCtx {
-            addr: ctx.addr.clone(),
-            ctx: ParserContextGuard {
-                context: Some(Box::new(ctx)),
-                pool: Rc::new(RefCell::new(Vec::new())),
-            },
-        })
-        .collect();
+    let contexts = [resolved(target), resolved(caller)];
     let mut cache = PcodeCacher::new();
-    let mut builder = SleighBuilder {
-        labelbase: 0,
-        labelcount: 0,
-        cur: WalkCursor::new(),
-        cur_ctx: 0,
-        cross_ctx: Some(1),
-        contexts: &contexts,
-        table: &table,
-        templates: &[],
-        engine: &engine,
-        const_space: Rc::clone(&space),
-        uniq_space: space,
-        uniquemask: 0,
-        uniqueoffset: 0,
-        cache: &mut cache,
-    };
-    builder.cur.point = Some(0);
+    let mut builder = build_at_root(&contexts, &table, &engine, space, &mut cache);
+    builder.cross_ctx = Some(1);
     let mut walker = builder.walker();
     assert!(matches!(walker.cur, Cow::Borrowed(_)));
     assert_eq!(walker.get_addr().get_offset(), 0x900);
