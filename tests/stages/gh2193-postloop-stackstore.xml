@@ -80,6 +80,8 @@ c3
 <symbol space="ram" offset="0x401180" name="fill"/>
 </binaryimage>
 <script>
+  <!-- kuna: forstep default wide; this test pins the loop as the binary steps it -->
+  <com>option forstep mid</com>
   <com>lo fu f</com>
   <com>decompile</com>
   <com>print C</com>
@@ -94,7 +96,8 @@ c3
 <stringmatch name="gh2193 #1: f keeps the flag in its own variable, set from the probe test" min="1" max="1">^  v\d+ = 0x5a;$
 ^  if \(probe\(\) == -1\)$
 ^    v\d+ = 0;$
-^  for \(v\d+ = v\d+; v\d+ != &amp;v\d+\[0x40\]; v\d+ = &amp;v\d+\[1\]\) \{$</stringmatch>
+^  v\d+ = v\d+;$
+^  while \(v\d+ != &amp;v\d+\[0x40\]\) \{$</stringmatch>
 <stringmatch name="gh2193 #2: f stores the flag into buf[1] after the loops, not before them" min="1" max="1">^  \} while \(.*Stack.*\);$
 ^  v\d+\[1\] = v\d+;$</stringmatch>
 <stringmatch name="gh2193 #3: g stores the flag into buf[1] before the loop that may overwrite it" min="1" max="1">^  v\d+\[1\] = 0x5a;$

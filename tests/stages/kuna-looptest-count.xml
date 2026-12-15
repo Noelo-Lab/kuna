@@ -37,6 +37,8 @@ f30f1efa486305a930000083f83f7f148d500189159b300000488d15a030000048893cc2c366662e
 <symbol space="ram" offset="0x100120" name="wipe"/>
 </binaryimage>
 <script>
+  <!-- kuna: forstep default wide; this test pins the loop as the binary steps it -->
+  <com>option forstep mid</com>
   <com>parse line extern void release(int4 *p);</com>
   <com>parse line extern void tally(int4 *s,int4 n);</com>
   <com>parse line extern void wipe(int8 **a,int4 n);</com>
@@ -57,7 +59,7 @@ f30f1efa486305a930000083f83f7f148d500189159b300000488d15a030000048893cc2c366662e
 </script>
 <stringmatch name="LOOPTEST-COUNT #1: tally ends at the scaled count" min="1" max="1">^  v1 = &amp;s\[\(int8\)n \* 0x3a\];$</stringmatch>
 <stringmatch name="LOOPTEST-COUNT #2: tally tests at the top" min="1" max="1">^  while \(s &lt; v1\) \{$</stringmatch>
-<stringmatch name="LOOPTEST-COUNT #3: wipe ends at the recast count" min="1" max="1">^  for \(v1 = a; v1 &lt;\s&amp;a\[\(uint4\)n\]; v1 = &amp;v1\[1\]\) \{$</stringmatch>
+<stringmatch name="LOOPTEST-COUNT #3: wipe ends at the recast count" min="1" max="1">^  while \(v1 &lt;\s&amp;a\[\(uint4\)n\]\) \{$</stringmatch>
 <stringmatch name="LOOPTEST-COUNT #4: under binary, the guards print" min="2" max="2">^  if \((1 &lt;= n|n)\) \{$</stringmatch>
 <stringmatch name="LOOPTEST-COUNT #5: under binary, tally keeps its scaled wrapped end" min="1" max="1">^    v1 = &amp;s\[\(uint4\)\(n - 1\) \* 0x3aUL \+ 0x3a\];$</stringmatch>
 <stringmatch name="LOOPTEST-COUNT #6: under binary, wipe keeps its != test" min="1" max="1">^    \} while \(v2 != &amp;a\[\(uint4\)\(n - 1\) \+ 1UL\]\);$</stringmatch>
