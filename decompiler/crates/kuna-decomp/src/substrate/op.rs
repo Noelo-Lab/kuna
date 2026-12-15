@@ -2096,6 +2096,13 @@ impl PcodeOpBank {
         self.alivelist.iter(&self.arena, ListKind::Insert)
     }
 
+    /// Successor of a live op during a pass that leaves list membership intact.
+    pub(crate) fn alive_next(&self, op: OpId) -> Option<OpId> {
+        let o = &self.arena[op];
+        debug_assert!(!o.is_dead());
+        o.neighbours(ListKind::Insert).1
+    }
+
     /// Iterate the dead list in order (C++ `beginDead`..`endDead`).
     pub fn iter_dead(&self) -> impl Iterator<Item = OpId> + '_ {
         self.deadlist.iter(&self.arena, ListKind::Insert)

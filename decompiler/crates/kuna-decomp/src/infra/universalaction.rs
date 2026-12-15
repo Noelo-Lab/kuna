@@ -839,6 +839,9 @@ pub fn universal_sched(
             act!(ActionNormalizeBranches::boxed("normalizebranches")),
             act!(crate::kuna_armfloatargs::ActionArmFloatArgs::boxed("merge")),
             act!(crate::p9_emit::kuna_returnselector::ActionReturnSelector::boxed("merge")),
+            // (kuna) testsink step: a latch test of a carried value tests its
+            // stepped value instead, before merging decides the test's flag.
+            act!(crate::p8_structure::kuna_teststep::ActionTestStep::boxed("blockrecovery")),
             act!(ActionAssignHigh::boxed("merge")),
             act!(ActionMergeRequired::boxed("merge")),
             act!(ActionMarkExplicit::boxed("merge")),

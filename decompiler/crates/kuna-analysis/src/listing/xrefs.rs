@@ -1092,6 +1092,7 @@ fn descend(
         next_table: arch.switch_extent.then_some(&next_table),
         entered: None,
         drained: false,
+        revalue: false,
         within: Some(&within),
     };
     let arm = view.architecture() == object::Architecture::Arm;
@@ -1612,9 +1613,12 @@ fn descend(
         // above, to read again once it drains.
         let mut woken: Vec<(u64, _, VarnodeData)> = Vec::new();
         // (kuna `switchflow`) The dispatches whose range check compares against
-        // a register, read one at a time once nothing else is left to decode.
-        let mut deferred: VecDeque<(u64, _, VarnodeData)> = VecDeque::new();
+        // a register, read one at a time once nothing else is left to decode;
+        // (kuna `guardvalue`) and those whose index's checks up the run are
+        // read then, tagged.
+        let mut deferred: VecDeque<(u64, _, VarnodeData, bool)> = VecDeque::new();
         let drained = kuna_switchtable::Reach { drained: true, ..reach };
+        let revalued = kuna_switchtable::Reach { revalue: true, ..reach };
         // Only collected when a base exists: the admission rule needs the whole
         // body before any of it can be attributed (`kuna_picbase::scope`), and
         // buffering it costs nothing on the overwhelmingly common `None` path.
@@ -1639,8 +1643,8 @@ fn descend(
             loop {
                 let (batch, reach) = if !woken.is_empty() {
                     (std::mem::take(&mut woken), &reach)
-                } else if let Some(site) = deferred.pop_front() {
-                    (vec![site], &drained)
+                } else if let Some((vma, mode, branch, revalue)) = deferred.pop_front() {
+                    (vec![(vma, mode, branch)], if revalue { &revalued } else { &drained })
                 } else {
                     break;
                 };
@@ -1665,8 +1669,8 @@ fn descend(
                             thumb_tables.as_ref(),
                         );
                     }
-                    if read.deferred {
-                        deferred.push_back((vma, mode, branch));
+                    if read.deferred || read.revalue {
+                        deferred.push_back((vma, mode, branch, read.revalue));
                         continue;
                     }
                     if read.unbounded || (read.cases.is_empty() && read.stated.is_none()) {
@@ -2021,8 +2025,8 @@ fn descend(
                                 waiting.entry(gap).or_default().push((vma, mode, branch.clone()));
                             }
                         }
-                        if let Some(branch) = branch.filter(|_| read.deferred) {
-                            deferred.push_back((vma, mode, branch.clone()));
+                        if let Some(branch) = branch.filter(|_| read.deferred || read.revalue) {
+                            deferred.push_back((vma, mode, branch.clone(), read.revalue));
                         }
                         (cases, stated) = (read.cases, read.stated);
                         unbounded = read.unbounded;

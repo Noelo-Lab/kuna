@@ -27,6 +27,8 @@ code inside other functions, and a routine behind a descriptor symbol that state
 descriptor's size beside a `.name` symbol.
 
 `kuna-forstep.xml` checks option `forstep` (default `wide`) on gcc -O2 x86-64:
+`kuna-testsink.xml` checks option `testsink` (default `step`, which includes `on`) on gcc -O2
+`kuna-forstep.xml` checks option `forstep` (default `mid`) on gcc -O2 x86-64:
 a counted loop whose step gcc schedules ahead of a call, and a pointer loop
 whose step runs ahead of a test and a call, print as `for` with the step as
 the update under every value but `off`, and as `while` with the step where the
@@ -79,6 +81,13 @@ two `while (*s == ' ' || *s == '\t')` loops whose `' '` test gcc copied in front
 of the loop join the copies and print as one `while` with an `||` condition;
 under `option testjoin off` each is entered past its first test with a goto. A
 range test whose copies branch with opposite senses stays apart under both values.
+
+`kuna-teststep.xml` checks option `testsink` value `step` (the default) on gcc
+-O2 x86-64: three loops whose latch tests the count before its step (the borrow
+of `sub $1`, a pointer compared before `lea -1`) test the stepped value, so two
+of them print top-tested and the third keeps its guard; a wait that also
+returns from inside the loop keeps its flag, and `option testsink on` keeps
+every flag.
 
 `kuna-voidtailloop.xml` checks option `voidtailreturn` (default `break`) on gcc
 -O2 x86-64: a loop that leaves through its body for the end of a void function,
