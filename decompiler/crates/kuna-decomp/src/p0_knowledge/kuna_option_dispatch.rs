@@ -766,6 +766,7 @@ kuna_options! { self, p1;
     },
     "tailjoin" => on_off!(tail_join, "Function tail copied into a returning if arm prints once after the if"),
     "tailelse" => on_off!(tail_else, "Function-tail if with a returning arm takes the statements before the final return as its else"),
+    "flaghoist" => on_off!(flag_hoist, "Else-if chain setting one variable to one constant prints the assignment once"),
     "voidtailreturn" => {
         let (tail, brk, word) = match p1 {
             "off" => (false, false, "off"),

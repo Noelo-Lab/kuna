@@ -4099,6 +4099,28 @@ tier = "transform"
 symptoms = "an if/else at the end of a function is printed as an if whose arm returns, followed by the else arm's statements and a second identical return|the same return statement is printed at the end of an if arm and right after it"
 
 [[settable]]
+option = "flaghoist"
+values = "on|off"
+default = "on"
+live_field = "flag_hoist"
+live_true = "on"
+live_false = "off"
+destructive = false
+phase = "P8"
+subphase = "goto-quality"
+strength = "HARD"
+rewind = "P8"
+issue = "flaghoist"
+summary = "An else-if chain whose then-arms (two or more) each only set one variable to the same constant, and whose last else prints another statement and ends by assigning that variable, prints the constant assignment once before one if of the negated conditions joined by &&: `if (!a) v = 0; else if (!b) v = 0; else { S; v = 1; }` prints `v = 0; if (a && b) { S; v = 1; }`. A compiler splits `v = 0; if (a && b) { S; v = 1; }` into one test per operand, each failed test merging its own 0 into v. Applies only when the tests read and write no instance of v, every test after the first prints only its test, the last else reads no instance of v and has no goto, break or continue, and v is not address-tied or persistent, so every path assigns v the same value and runs the same statements in the same order."
+use_when = "`on` is the default. Turn it OFF to see one arm per test, as the branches are laid out in the binary."
+example = "option flaghoist off"
+source_decompiler = "kuna"
+inspiration = "decbench corpus: betaflight baro drivers printed `if (bus->type != I2C) v = 0; else if (addr) v = 0; else { addr = 0x76; v = 1; }` for `applied = false; if (bus->type == I2C && addr == 0) { addr = 0x76; applied = true; }`"
+change_kind = "structure-recovery"
+tier = "transform"
+symptoms = "an else-if chain whose arms all assign the same constant to one variable|a flag set to the same value in several branches before the branch that does the work"
+
+[[settable]]
 option = "voidtailreturn"
 values = "on|off|break"
 default = "break"

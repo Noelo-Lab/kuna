@@ -438,6 +438,8 @@ mod nestedexit_round_trip;
 mod tailelse_round_trip;
 #[path = "tailjoin_round_trip.rs"]
 mod tailjoin_round_trip;
+#[path = "flaghoist_round_trip.rs"]
+mod flaghoist_round_trip;
 #[path = "testsink_round_trip.rs"]
 mod testsink_round_trip;
 #[path = "threadguard_round_trip.rs"]
