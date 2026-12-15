@@ -2067,7 +2067,10 @@ current Varnodes) and fills a `varmap.rs (MapState)` with typed hints — one
 Fixed hints, record flow and symbol synchronization read the stack space's
 contiguous run in the location tree. The run matches the space index, covers
 both offset zero and the maximum offset, and preserves location order within
-each group of Varnodes at the same address and size.
+each group of Varnodes at the same address and size. Fixed hints compare
+marker inputs at their borrowed addresses. The active-read test walks
+the Varnode's readers directly and stops at the first active use, skipping
+same-storage markers, same-storage PIECE inputs and SUBPIECE operations.
 
 The parameter range from the prototype is subtracted from the analyzed range
 up front (`varmap.rs (MapState::new)`), so parameter recovery (chapter 04)

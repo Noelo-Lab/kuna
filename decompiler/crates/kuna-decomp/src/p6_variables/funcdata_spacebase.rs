@@ -957,38 +957,26 @@ impl Funcdata {
                 Some(o) => o,
                 None => continue,
             };
-            let opc = self.obank().get(op).map(|o| o.code());
+            let Some(def) = self.obank().get(op) else {
+                state.add_fixed_type_pub(offset, vtype, 0, types);
+                continue;
+            };
             if state.libc_records.is_some() && self.writes_the_frame(op, space) {
                 state.add_libc_write(offset, v.get_size(), self.libc_op_at(op));
             }
-            match opc {
-                Some(OpCode::CPUI_INDIRECT) => {
-                    let invn = self.obank().get(op).and_then(|o| o.get_in(0));
-                    let vn_addr = v.get_addr().clone();
-                    let invn_addr = invn.and_then(|iv| self.vbank().get(iv).map(|x| x.get_addr().clone()));
-                    let diff = invn_addr.map(|a| !addr_eq(&vn_addr, &a)).unwrap_or(true);
-                    if diff || self.is_read_active(vn) {
+            match def.code() {
+                OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL => {
+                    let n = if def.code() == OpCode::CPUI_INDIRECT { 1 } else { def.num_input() };
+                    let same = (0..n).all(|slot| {
+                        def.get_in(slot).and_then(|i| self.vbank().get(i))
+                            .is_some_and(|iv| addr_eq(v.get_addr(), iv.get_addr()))
+                    });
+                    if !same || self.is_read_active(vn) {
                         state.add_fixed_type_pub(offset, vtype, 0, types);
                     }
                 }
-                Some(OpCode::CPUI_MULTIEQUAL) => {
-                    let n = self.obank().get(op).map(|o| o.num_input()).unwrap_or(0);
-                    let vn_addr = v.get_addr().clone();
-                    let mut all_same = true;
-                    for k in 0..n {
-                        let invn = self.obank().get(op).and_then(|o| o.get_in(k));
-                        let ia = invn.and_then(|iv| self.vbank().get(iv).map(|x| x.get_addr().clone()));
-                        if ia.map(|a| !addr_eq(&vn_addr, &a)).unwrap_or(true) {
-                            all_same = false;
-                            break;
-                        }
-                    }
-                    if !all_same || self.is_read_active(vn) {
-                        state.add_fixed_type_pub(offset, vtype, 0, types);
-                    }
-                }
-                Some(OpCode::CPUI_COPY) => {
-                    let in0 = self.obank().get(op).and_then(|o| o.get_in(0));
+                OpCode::CPUI_COPY => {
+                    let in0 = def.get_in(0);
                     let is_const = in0
                         .and_then(|iv| self.vbank().get(iv).map(|x| x.is_constant()))
                         .unwrap_or(false);
@@ -1002,19 +990,19 @@ impl Funcdata {
                     }
                     state.add_fixed_type_pub(offset, vtype, fl, types);
                 }
-                Some(OpCode::CPUI_PIECE) => {
+                OpCode::CPUI_PIECE => {
                     // C++ varmap.cc:1165 — treat PIECE as two COPYs.  Each
                     // constituent input contributes a fixed-type hint at its own
                     // sub-address, unless the input simply copies to the same
                     // storage.  Then, if `vn` itself is read-actively, add the
                     // whole-output hint too.
-                    let vn_addr = v.get_addr().clone();
+                    let vn_addr = v.get_addr();
                     let slot: int4 = if vn_addr.is_big_endian() { 0 } else { 1 };
-                    let in_first = self.obank().get(op).and_then(|o| o.get_in(slot));
+                    let in_first = def.get_in(slot);
                     let (first_addr, first_sz, first_ty) = match in_first
                         .and_then(|iv| self.vbank().get(iv))
                     {
-                        Some(fv) => (fv.get_addr().clone(), fv.get_size(), Rc::clone(fv.get_type())),
+                        Some(fv) => (fv.get_addr(), fv.get_size(), Rc::clone(fv.get_type())),
                         None => {
                             // Degenerate: fall back to the output hint (C++ would
                             // dereference a null here; the IR never produces it).
@@ -1022,15 +1010,15 @@ impl Funcdata {
                             continue;
                         }
                     };
-                    if !addr_eq(&first_addr, &vn_addr) {
+                    if !addr_eq(first_addr, vn_addr) {
                         state.add_fixed_type_pub(vn_addr.get_offset(), first_ty, 0, types);
                     }
-                    let second_addr = &vn_addr + first_sz as i64;
-                    let in_second = self.obank().get(op).and_then(|o| o.get_in(1 - slot));
+                    let second_addr = vn_addr + first_sz as i64;
+                    let in_second = def.get_in(1 - slot);
                     if let Some(sv) = in_second.and_then(|iv| self.vbank().get(iv)) {
-                        let sv_addr = sv.get_addr().clone();
+                        let sv_addr = sv.get_addr();
                         let sv_ty = Rc::clone(sv.get_type());
-                        if !addr_eq(&sv_addr, &second_addr) {
+                        if !addr_eq(sv_addr, &second_addr) {
                             state.add_fixed_type_pub(second_addr.get_offset(), sv_ty, 0, types);
                         }
                     }
@@ -1038,29 +1026,23 @@ impl Funcdata {
                         state.add_fixed_type_pub(offset, vtype, 0, types);
                     }
                 }
-                Some(OpCode::CPUI_SUBPIECE) => {
+                OpCode::CPUI_SUBPIECE => {
                     // C++ varmap.cc:1188 — a SUBPIECE that just truncates into the
                     // same storage is not an active write.  Compute the truncated
                     // input address: addr = in0.getAddr() + trunc, where trunc is
                     // computed big/little-endian from the input/output sizes and the
                     // truncation amount in[1].
-                    let (in0_addr, in0_sz) = match self
-                        .obank()
-                        .get(op)
-                        .and_then(|o| o.get_in(0))
+                    let (in0_addr, in0_sz) = match def.get_in(0)
                         .and_then(|iv| self.vbank().get(iv))
                     {
-                        Some(iv) => (iv.get_addr().clone(), iv.get_size()),
+                        Some(iv) => (iv.get_addr(), iv.get_size()),
                         None => {
                             state.add_fixed_type_pub(offset, vtype, 0, types);
                             continue;
                         }
                     };
                     let vn_sz = v.get_size();
-                    let trunc_off = self
-                        .obank()
-                        .get(op)
-                        .and_then(|o| o.get_in(1))
+                    let trunc_off = def.get_in(1)
                         .and_then(|iv| self.vbank().get(iv).map(|x| x.get_offset()))
                         .unwrap_or(0);
                     let trunc: int4 = if in0_addr.is_big_endian() {
@@ -1068,8 +1050,8 @@ impl Funcdata {
                     } else {
                         trunc_off as int4
                     };
-                    let trunc_addr = &in0_addr + trunc as i64;
-                    if !addr_eq(&trunc_addr, &v.get_addr().clone()) || self.is_read_active(vn) {
+                    let trunc_addr = in0_addr + trunc as i64;
+                    if !addr_eq(&trunc_addr, v.get_addr()) || self.is_read_active(vn) {
                         state.add_fixed_type_pub(offset, vtype, 0, types);
                     }
                 }
@@ -1342,17 +1324,17 @@ impl Funcdata {
             o.get_in(slot).and_then(|iv| self.vbank().get(iv)).and_then(|x| x.get_addr().get_space().map(|s| s.get_index()))
                 != Some(space.get_index())
         };
-        let addr = |v: Option<VarnodeId>| v.and_then(|x| self.vbank().get(x)).map(|x| x.get_addr().clone());
+        let addr = |v: Option<VarnodeId>| v.and_then(|x| self.vbank().get(x)).map(|x| x.get_addr());
         let Some(out) = addr(o.get_out()) else { return false };
         let reads_out = |op: &crate::op::PcodeOp| {
-            (0..op.num_input()).any(|i| addr(op.get_in(i)).is_some_and(|a| addr_eq(&a, &out)))
+            (0..op.num_input()).any(|i| addr(op.get_in(i)).is_some_and(|a| addr_eq(a, out)))
         };
         match o.code() {
             OpCode::CPUI_INDIRECT => {
                 let stored = o.get_in(0).and_then(|v| self.vbank().get(v));
                 !o.is_indirect_creation()
                     && stored.is_some_and(|v| {
-                        !addr_eq(v.get_addr(), &out)
+                        !addr_eq(v.get_addr(), out)
                             && !v.get_def().and_then(|d| self.obank().get(d)).is_some_and(&reads_out)
                     })
             }
@@ -1366,22 +1348,16 @@ impl Funcdata {
     /// C++ `MapState::isReadActive` (`varmap.cc:1088`): does this Varnode have a
     /// descendant that reads it as an active (non-marker, non-same-storage) use?
     fn is_read_active(&self, vn: VarnodeId) -> bool {
-        let vn_addr = match self.vbank().get(vn) {
-            Some(v) => v.get_addr().clone(),
-            None => return false,
-        };
-        let descend: Vec<OpId> = match self.vbank().get(vn) {
-            Some(v) => v.descend_iter().collect(),
-            None => return false,
-        };
-        for op in descend {
+        let Some(value) = self.vbank().get(vn) else { return false };
+        let vn_addr = value.get_addr();
+        for op in value.descend_iter() {
             let o = match self.obank().get(op) {
                 Some(o) => o,
                 None => continue,
             };
             if o.is_marker() {
-                let out_addr = o.get_out().and_then(|ov| self.vbank().get(ov).map(|x| x.get_addr().clone()));
-                if out_addr.map(|a| !addr_eq(&vn_addr, &a)).unwrap_or(true) {
+                let out_addr = o.get_out().and_then(|ov| self.vbank().get(ov).map(|x| x.get_addr()));
+                if out_addr.is_none_or(|a| !addr_eq(vn_addr, a)) {
                     return true;
                 }
             } else {
@@ -1393,23 +1369,22 @@ impl Funcdata {
                         // address differs from the computed slot address below.
                         let out_addr = match o
                             .get_out()
-                            .and_then(|ov| self.vbank().get(ov).map(|x| x.get_addr().clone()))
+                            .and_then(|ov| self.vbank().get(ov).map(|x| x.get_addr()))
                         {
                             Some(a) => a,
                             None => return true,
                         };
                         let slot: int4 = if out_addr.is_big_endian() { 0 } else { 1 };
                         let slot_vn = o.get_in(slot);
-                        let addr = if slot_vn != Some(vn) {
-                            let in_sz = slot_vn
-                                .and_then(|iv| self.vbank().get(iv).map(|x| x.get_size()))
-                                .unwrap_or(0);
-                            &out_addr + in_sz as i64
+                        if slot_vn == Some(vn) {
+                            if !addr_eq(vn_addr, out_addr) {
+                                return true;
+                            }
                         } else {
-                            out_addr
-                        };
-                        if !addr_eq(&vn_addr, &addr) {
-                            return true;
+                            let size = slot_vn.and_then(|iv| self.vbank().get(iv)).map_or(0, |v| v.get_size());
+                            if !addr_eq(vn_addr, &(out_addr + size as i64)) {
+                                return true;
+                            }
                         }
                     }
                     OpCode::CPUI_SUBPIECE => {} // type info comes from output; ignore
