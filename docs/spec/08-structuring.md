@@ -725,6 +725,16 @@ enormously for output quality, and the machinery is layered:
   counts traces at each branch and finds nearest neighbors in two passes.
   The upward pass records the two closest directions at each parent so the
   downward pass can exclude the path through the child being updated.
+  The tracer reuses score storage for a single walk. With eight or more
+  candidates it keeps the best trace per destination in a heap. Equal scores
+  prefer the earlier sorted position.
+  Removing a trace can renumber siblings but preserves their order. If
+  equal block indices could interleave branches or exits the tracer falls
+  back to a fresh sort. Only the affected exit needs new distances and
+  sibling counts. Only siblings can newly retire and only traces to that
+  exit can newly advance. Opening a dead end there removes another
+  candidate from the same group. Retiring a branch or adding any new
+  traces discards the heap. After any progress the ordinary scan resumes.
   After the trace, the loop's own exit edges are
   appended (`blockaction.rs (LoopBody::emit_likely_edges)`).
 - *Consumption.* Each `select_goto` call takes the next still-live likely
@@ -1122,6 +1132,12 @@ merge the natural-loop walk mistook for a head — is bailed on
 (`LoopRefineOutcome::Irreducible`) and left to the acyclic schemas. Because
 refinement only touches loops the base schemas already declined, reducible
 code is byte-identical with the flag off or on.
+
+For each live entry at the head or in the middle, the incoming edge's
+reverse index names the exact outgoing edge to mark. This avoids scanning
+all the cases of an incoming switch once per destination. Each parallel
+edge has its own index. All edges from the retained preheader stay structural,
+and the debug trace keeps its original count of pairwise matches.
 
 **Invariant.** The region structurer is byte-identical to `CollapseStructure`
 across the full datatest corpus (DIV-12's verification) and structurally

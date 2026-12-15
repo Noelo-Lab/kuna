@@ -9597,15 +9597,19 @@ predicated call and the rest mid-body entries that sat in the functions those
 entries had cut short, with no symbol-table start lost.
 
 The instruction model stores records in 1,024-row chunks. Its private address
-index groups sorted `(address, row number)` pairs into 2 KiB pages. A B-tree maps
-populated pages to stable bucket numbers for ordered lookup
+index groups keys into 2 KiB pages. A B-tree maps populated pages to stable
+bucket numbers for ordered lookup
 (`decompiler/crates/kuna-analysis/src/listing/kuna_insnstore.rs (InstructionStore)`).
-The index remembers the last insertion's bucket and the open interval before
-its next neighbor, bounded by the end of that page. During a forward decode,
-the walker can reject an exact match in that interval and insert at the known
-position. Every insertion replaces the hint. Other lookups binary-search one
-page. Range queries visit only intersecting pages and slice the boundary pages
-at their search positions. Growing the walk allocates
+Each page appends keys in decode order. A sorted run maps a slice of ascending
+keys to consecutive row numbers, so a forward walk can extend a run without
+shifting later keys. An insertion inside a run splits it. A page with at least
+64 runs switches to sorted key-row pairs if more than half its keys start runs.
+The last insertion records the open interval before the next key, bounded by
+the page end. The walker can reject an exact match in that interval and insert
+at the known position. Every insertion replaces the hint. Other lookups search
+the run endpoints and then one slice, or binary-search the sorted pairs.
+Range queries visit only intersecting pages and trim the boundary slices.
+Growing the walk allocates
 bounded chunks without copying a whole-image buffer. Every record retains its
 flow targets, assembly and lazy p-code fields. Exact, range and interior queries
 still borrow the original record in address order. The index key remains
@@ -10032,6 +10036,13 @@ full instruction buffer, context words, table and operand offset. Each address
 still evaluates operands, applies context changes and generates p-code normally;
 this is not a cache of lifted instructions. Pattern-mask capture bypasses the
 cache, and changing the processor spec invalidates it.
+
+The decoder keeps each active constructor on a bounded stack. For p-code it
+records scalar operands and constructor results as they finish. After the
+instruction length fixes `inst_next`, it resolves these handles in recorded
+order, so a result can read handles from its children. Each step keeps the
+depth for operand expressions and the distance from the root, which survives
+growth of the parser arena. Disassembly alone needs no handle steps.
 
 (kuna, GH-299) That gap walk slides its cursor **one byte at a time**, because the
 undefined partition is byte-granular by construction, so every byte of every hole is

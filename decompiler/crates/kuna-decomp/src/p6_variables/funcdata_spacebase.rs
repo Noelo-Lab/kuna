@@ -1503,6 +1503,19 @@ impl Funcdata {
                 unbounded.extend(follow.then_some(base));
             }
         }
+        // (kuna `repstring frame`) A frame copy or fill builtin stands for the
+        // store loop it replaced, whose guard made its range one array.
+        if self.get_arch().manage().get_stack_space().is_some_and(|s| s.get_index() == space.get_index()) {
+            for op in crate::kuna_repstring::frame_builtins(self) {
+                let Some((frame, width)) = crate::kuna_repstring::frame_of(self, op) else { continue };
+                let items = frame.bytes / width as u64;
+                let Some(ct) = self.get_arch().types().and_then(|t| t.get_base(width, crate::dtype::type_metatype::TYPE_UNKNOWN).ok()) else { continue };
+                if items == 0 || items > int4::MAX as u64 {
+                    continue;
+                }
+                state.add_range_pub(frame.lo, Some(ct), 0, crate::varmap::RangeType::Open, items as int4 - 1);
+            }
+        }
         unbounded
     }
 

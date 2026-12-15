@@ -570,6 +570,33 @@ impl Cover {
         iter.intersect(iter2)
     }
 
+    /// Combine freshly rebuilt ranges in order without retaining them all.
+    /// A partial result is the first member of the next batch. Grouping
+    /// later members separately could change a wrapped interval.
+    pub(crate) fn from_rebuilt(members: impl Iterator<Item = Cover>) -> Self {
+        if matches!(members.size_hint().1, Some(0..=7)) {
+            let mut result = Self::new();
+            for cover in members {
+                result.merge(&cover);
+            }
+            return result;
+        }
+
+        let mut batch = Vec::new();
+        let mut runs = 0;
+        for cover in members {
+            if batch.len() >= 256 || runs >= 16_384 {
+                let so_far = Self::from_members(batch.iter().map(Some));
+                batch.clear();
+                batch.push(so_far);
+                runs = 0;
+            }
+            runs += cover.runs.len();
+            batch.push(cover);
+        }
+        Self::from_members(batch.iter().map(Some))
+    }
+
     /// Aggregate in member order at each run start. A full-block span
     /// overrides all earlier members, so only the last such span still
     /// active at this block is needed. Gaps remain compressed.
@@ -1751,6 +1778,28 @@ mod tests {
             push_block(&mut c.runs, k, v);
         }
         (c, model)
+    }
+
+    #[test]
+    fn rebuilt_ranges_keep_the_merge_order_across_batches() {
+        let mut r = Rng(0xb14d_78f9_b769_0282);
+        for n in [0, 1, 7, 8, 255, 256, 257, 769] {
+            let mut expected = Cover::new();
+            let members: Vec<_> = (0..n)
+                .map(|i| {
+                    let mut cover = random_cover(&mut r).0;
+                    if n == 257 && i == 253 {
+                        for bl in 0..16_384 {
+                            push_block(&mut cover.runs, 200 + 2 * bl, CoverBlock::default());
+                        }
+                    }
+                    expected.merge(&cover);
+                    cover
+                })
+                .collect();
+            let result = Cover::from_rebuilt(members.into_iter());
+            assert!(result.iter().eq(expected.iter()), "{n} members");
+        }
     }
 
     #[test]
