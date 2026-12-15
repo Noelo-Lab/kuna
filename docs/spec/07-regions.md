@@ -69,7 +69,7 @@ an address sum crosses 2^64.
   (`kuna_regiongraph.rs (kuna_dfs_postorder_deterministic)`).
 - *Quasi-topological sort* (`kuna_regiongraph.rs (kuna_quasi_topo_sort)`) —
   Tarjan SCC condensation, topological order over the condensation, then each
-  non-trivial SCC is expanded recursively after picking its loop head
+  non-trivial SCC is expanded after picking its loop head
   (`kuna_regiongraph.rs (kuna_append_scc)`): the head is the unique in-SCC
   successor of the latest already-ordered node, or on a multi-way entry the
   candidate with the smallest total pairwise shortest-path distance (ties
@@ -82,10 +82,20 @@ an address sum crosses 2^64.
   only for non-trivial SCCs. DFS sorts and deduplicates each successor list
   locally. Distinct node keys make the initial edge-sum order irrelevant.
   When keys tie, the first edge in sum order still breaks the tie.
+  If no edge points to an earlier node, all components are singletons
+  and the SCC search can be skipped. Self-edges never exclude a head.
+  After the last non-trivial component at each level, the sort defers
+  any trailing single nodes and descends iteratively. It releases the
+  parent's tables before the next level. If an owned subgraph has one
+  non-trivial component containing most of the nodes, removing the other
+  nodes preserves successor and predecessor order while reusing storage.
+  Sibling components still see their original parent when choosing a head.
   The pathological case has a **panic mode**: an SCC of more than 3000 nodes
   that is denser than 1.4 edges per node would converge one node at a time,
   so back edges are stripped (in edge-sum order) until density falls to 1.4 —
   the order gets coarser but stays valid, and the sort terminates.
+  DFS visits each source once and successors are unique. Each removed
+  back edge reduces the count by one, so no recount is needed.
 - *Slicing* — `kuna_regiongraph.rs (kuna_subgraph_between_nodes)` copies the
   graph, cuts edges into the source, keeps only paths that can still reach the
   frontier (one reverse BFS replaces angr's per-successor `has_path` probes —
