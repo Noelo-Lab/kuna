@@ -410,3 +410,39 @@ fn adv_l5_alias_overlap_size_minus_one_is_inclusive() {
         "alias == off+1 is past a 1-byte slot"
     );
 }
+
+#[test]
+fn active_reads_stop_at_the_first_use_outside_the_same_storage() {
+    use kuna_num::opcodes::OpCode;
+
+    let mut fd = build_fd();
+    let low = fd.new_varnode(4, &reg_addr(&fd, 0x100), None);
+    let high = fd.new_varnode(4, &reg_addr(&fd, 0x104), None);
+    let low = fd.set_input_varnode(low).unwrap();
+    let high = fd.set_input_varnode(high).unwrap();
+    let active = |fd: &Funcdata| (fd.is_read_active(low), fd.is_read_active(high));
+    assert_eq!(active(&fd), (false, false));
+    for i in 0..64 {
+        let read = fd.new_op(2, reg_addr(&fd, 0x1000 + i));
+        fd.op_set_opcode_code(read, OpCode::CPUI_PIECE);
+        let out = fd.new_varnode(8, &reg_addr(&fd, 0x100), None);
+        fd.op_set_output(read, out).unwrap();
+        fd.op_set_input(read, high, 0).unwrap();
+        fd.op_set_input(read, low, 1).unwrap();
+    }
+    assert_eq!(active(&fd), (false, false));
+
+    for (slot, expected) in [(0x100, false), (0x180, true)] {
+        let phi = fd.new_op(2, reg_addr(&fd, 0x1100 + slot));
+        fd.op_set_opcode_code(phi, OpCode::CPUI_MULTIEQUAL);
+        let out = fd.new_varnode(4, &reg_addr(&fd, slot), None);
+        fd.op_set_output(phi, out).unwrap();
+        fd.op_set_input(phi, low, 0).unwrap();
+        fd.op_set_input(phi, low, 1).unwrap();
+        assert_eq!(active(&fd), (expected, false));
+    }
+    let read = fd.new_op(1, reg_addr(&fd, 0x2000));
+    fd.op_set_opcode_code(read, OpCode::CPUI_INT_NEGATE);
+    fd.op_set_input(read, high, 0).unwrap();
+    assert_eq!(active(&fd), (true, true));
+}
