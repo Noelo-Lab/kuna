@@ -3965,6 +3965,12 @@ before; a longer block's gap shrinks as it grows, a renumber then leaves room
 for about as many appends as the block already holds, and the renumbers of a
 block grow with the logarithm of its length.
 
+Heritage prepends MULTIEQUALs to the block. The first takes the midpoint
+before the first regular operation. Each new MULTIEQUAL prepended to the
+run takes the integer just before the previous head. These operations all
+have cover point zero. An ordinary insertion at the beginning still goes
+after the run, with the other half of the gap available.
+
 Heritage can place thousands of INDIRECT guards before one call. The first
 guard takes the midpoint, leaving room for ordinary inserts that skip back
 over the run. Each additional INDIRECT inserted after another guard before
