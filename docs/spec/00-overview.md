@@ -3938,6 +3938,13 @@ the CFG, and `sblocks`, the structuring tree — physically distinct, seeded as 
 `BlockCopy` mirror of the CFG when structuring begins
 (`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (seed_sblocks_copy)`).
 
+The op bank keeps consecutive sequence numbers in sorted pages, splitting
+a page at 128 entries. The tree stores an inclusive upper bound for each page
+(`substrate/kuna_opindex.rs`). The key uses address order and unique time.
+Inserting a duplicate replaces its op id and preserves the stored sequence
+number, including its original order field. A range scan locates the first
+page once, then reads consecutive entries across page boundaries.
+
 Basic-block operation orders remain strictly increasing along the intrusive
 operation list. Ordinary insertion uses `before + (after - before) / 2`, so odd endpoints
 cannot round the new order down onto the predecessor, including near the
