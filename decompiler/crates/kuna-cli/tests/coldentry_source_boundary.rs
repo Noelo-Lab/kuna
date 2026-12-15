@@ -115,3 +115,33 @@ fn real_rel32_branches_still_discover_cold_entries_with_or_without_source_fdes()
         }
     }
 }
+
+#[test]
+fn workers_replay_real_and_empty_cold_entry_sets() {
+    for real in [true, false] {
+        let source = if real {
+            "test %edi,%edi\n.byte 0xe9\n.long .Lsecond - (. + 4)\nret"
+        } else {
+            ".byte 0x48,0xb8,0xe9\n.long .Lsecond - (. + 4)\n.byte 0,0,0\nret"
+        };
+        let Some(fixture) = fixture(source, true) else { return };
+        let run = |jobs: &str, full: bool| {
+            let mut args = vec![
+                "decompile-all", fixture.binary.to_str().unwrap(), "--json",
+                "--option", "protoorder", "off", "--jobs", jobs,
+            ];
+            if full {
+                args.push("--jobs-full-load");
+            }
+            let (stdout, stderr, rc) = common::run_kuna(&args);
+            assert_eq!(rc, 0, "{stderr}");
+            stdout
+        };
+        let serial = run("1", false);
+        let json: serde_json::Value = serde_json::from_str(&serial).unwrap();
+        let functions = json["functions"].as_array().unwrap();
+        assert_eq!(functions.iter().any(|f| f["address"].as_u64() == Some(0x401005)), real);
+        assert_eq!(run("2", false), serial);
+        assert_eq!(run("2", true), serial);
+    }
+}

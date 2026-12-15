@@ -827,6 +827,10 @@ pub struct ArchContext {
     /// (kuna) Optimized code on this target keeps a frame record (AArch64); see
     /// [`crate::p3_dataflow::kuna_unoptimized`].
     pub frame_record_kept: bool,
+    /// (kuna) `option framelesshome`: a value homed in the frame of a function
+    /// with no frame pointer calls it unoptimized; see
+    /// [`crate::p3_dataflow::kuna_unoptimized`].
+    pub frameless_home: bool,
     /// (kuna) `option bejoin`: when may a two-register value join with its
     /// high word in the first register where the ABI puts it?  Read by
     /// [`crate::p4_calls::kuna_bejoin::mode`].
@@ -1866,6 +1870,7 @@ impl ArchContext {
             copied_const: true,
             import_tested_arg: false,
             frame_record_kept: false,
+            frameless_home: false, // framelesshome
             // (kuna) `option bejoin`; the real value is copied from the engine
             // Architecture in `build_arch_handle`.
             be_join: crate::kuna_bejoin::BeJoinMode::Off,

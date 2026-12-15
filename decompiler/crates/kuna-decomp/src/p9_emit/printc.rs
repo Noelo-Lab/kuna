@@ -461,6 +461,10 @@ pub struct PrintCOptions {
     /// statement they describe instead of full `/* WARNING: ... */` banner
     /// lines (DIV-39, `option warnstyle inline|banner`).
     pub warn_inline: bool,
+    /// (kuna `compactc`) Leave out storage comments and structuring notes, and
+    /// under `on` print a bit reinterpretation as `KUNA_BITCAST`. See
+    /// [`crate::kuna_compactc`].
+    pub compact_c: crate::kuna_compactc::CompactC,
     /// Render unconditional C loops with the condition at the top.
     pub inf_loop_top: bool,
     /// Render supported mapped byte-array transfers with standard C helpers.
@@ -526,6 +530,7 @@ impl PrintCOptions {
             brace_elide: true, // (kuna) DIV-38; no upstream equivalent
             inf_loop_top: true,
             warn_inline: true, // (kuna) DIV-39; no upstream equivalent
+            compact_c: crate::kuna_compactc::CompactC::Off, // (kuna) option compactc
             bytearray_c: false,
             partial_access: true, // (kuna) `option partialaccess off` restores `name._<off>_<size>_`
             header_carries_types: false,
@@ -3507,6 +3512,10 @@ impl PrintC {
             .map(|c| c.text.clone())
             .collect();
         for text in headers {
+            // (kuna compactc) A structuring note is left out in either style.
+            if self.options.compact_c.drops_notes() && crate::kuna_compactc::is_restructure_note(&text) {
+                continue;
+            }
             // (kuna warnstyle, DIV-39) Inline mode: header warnings collect as
             // slugs and flush at the end of the prototype line.
             let warning = crate::kuna_functionwarnings::Warning::new(Some(off), &text);
@@ -4201,7 +4210,7 @@ impl PrintC {
             }
             self.emit.end_var_decl(id);
             self.emit.print(self.lang().kw_semicolon, SyntaxHighlight::NoColor);
-            if arch.name_style_angr {
+            if arch.name_style_angr && !self.options.compact_c.drops_notes() {
                 if let Some((ctext, spc, off)) = comment {
                     self.emit.spaces(1, 0);
                     self.emit.tag_comment(&format!("// {ctext}"), SyntaxHighlight::CommentColor, &spc, off);
@@ -5020,6 +5029,14 @@ impl PrintC {
             if (instr_comment_type & tp) == 0 {
                 continue;
             }
+            // (kuna compactc) A structuring note is left out in either style.
+            if self.options.compact_c.drops_notes()
+                && (tp & ct::WARNING) != 0
+                && crate::kuna_compactc::is_restructure_note(&String::from_utf8_lossy(&text))
+            {
+                self.commsorter.mark_last_emitted();
+                continue;
+            }
             let warning = (tp == ct::WARNING && addr.get_space().is_some()).then(|| {
                 crate::kuna_functionwarnings::Warning::new(Some(addr.get_offset()), &String::from_utf8_lossy(&text))
             });
@@ -5529,12 +5546,18 @@ impl PrintC {
         // (opstop); setup_op_list(None) widens it to the whole block window,
         // exactly as the real statement walk does before its has_next loop.
         self.commsorter.setup_op_list(None);
+        let compact = self.options.compact_c.drops_notes();
         while self.commsorter.has_next() {
-            let (emitted, tp) = {
+            let (emitted, tp, dropped) = {
                 let c = self.commsorter.get_next();
-                (c.is_emitted(), c.get_type())
+                let warning = (c.get_type() & crate::comment::comment_type::WARNING) != 0;
+                // (kuna compactc) A structuring note left out prints nothing either.
+                let dropped = compact
+                    && warning
+                    && crate::kuna_compactc::is_restructure_note(&String::from_utf8_lossy(c.get_text()));
+                (c.is_emitted(), c.get_type(), dropped)
             };
-            if emitted {
+            if emitted || dropped {
                 continue;
             }
             let inline_ok =
@@ -8538,14 +8561,31 @@ impl PrintC {
         &mut self, fd: &Funcdata, arch: &Architecture, op: OpId,
         transfer: crate::kuna_aggregatecast::Transfer,
     ) {
-        use crate::printlanguage::SyntaxHighlight;
-        static BITS: OpToken = op_token("", " }).to", 2, 66, false, TokenType::Postsurround, 0, 0);
         let from = type_name_for_decl(&transfer.source, self.rt_ctx.clone()).0;
         let to = type_name_for_decl(&transfer.target, self.rt_ctx.clone()).0;
-        self.push_op(&BITS, Some(op_key(op)));
-        self.push_atom(&Atom::syntax(format!("((union {{ {from} from; {to} to; }}){{ .from = "),
-            TagType::TypeToken, SyntaxHighlight::type_color));
+        self.push_bitcast_open(op, &from, &to);
         self.push_vn_ir_body(fd, arch, transfer.input, op);
+    }
+
+    /// Opens the reinterpretation of the operand pushed next as a `from` read
+    /// back as a `to`: the union compound literal
+    /// `((union { from from; to to; }){ .from = x }).to`, or under `compactc on`
+    /// the `KUNA_BITCAST(from, to, x)` a project header defines as it.
+    fn push_bitcast_open(&mut self, op: OpId, from: &str, to: &str) {
+        use crate::printlanguage::SyntaxHighlight;
+        static UNION: OpToken = op_token("", " }).to", 2, 66, false, TokenType::Postsurround, 0, 0);
+        static MACRO: OpToken = op_token("", ")", 2, 66, false, TokenType::Postsurround, 0, 0);
+        let text = if self.options.compact_c.bitcast_macro()
+            && crate::kuna_compactc::macro_argument(from)
+            && crate::kuna_compactc::macro_argument(to)
+        {
+            self.push_op(&MACRO, Some(op_key(op)));
+            format!("{}({from}, {to}, ", crate::kuna_compactc::BITCAST)
+        } else {
+            self.push_op(&UNION, Some(op_key(op)));
+            format!("((union {{ {from} from; {to} to; }}){{ .from = ")
+        };
+        self.push_atom(&Atom::syntax(text, TagType::TypeToken, SyntaxHighlight::type_color));
     }
 
     /// Opens the union that stores a float result's bits in the explicit word variable
@@ -8555,12 +8595,9 @@ impl PrintC {
             return;
         }
         let Some(ty) = crate::kuna_bitcast::word_result(fd, op) else { return };
-        static WORD_BITS: OpToken = op_token("", " }).to", 2, 66, false, TokenType::Postsurround, 0, 0);
         let float = if ty.get_size() == 4 { "float" } else { "double" };
         let word = type_name_for_decl(&ty, self.rt_ctx.clone()).0;
-        self.push_op(&WORD_BITS, Some(op_key(op)));
-        self.push_atom(&Atom::syntax(format!("((union {{ {float} from; {word} to; }}){{ .from = "),
-            TagType::TypeToken, crate::printlanguage::SyntaxHighlight::type_color));
+        self.push_bitcast_open(op, float, &word);
     }
 
     fn op_bit_transfer_ir(
@@ -8569,7 +8606,6 @@ impl PrintC {
     ) {
         use crate::dtype::type_metatype;
         use crate::printlanguage::SyntaxHighlight;
-        static C_BITS: OpToken = op_token("", " }).to", 2, 66, false, TokenType::Postsurround, 0, 0);
         static RUST_BITS: OpToken = op_token("(", ").to_bits()", 2, 66, false, TokenType::Postsurround, 0, 0);
         if self.out_lang == crate::kuna_lang::OutLang::Go {
             self.op_go_bit_transfer(fd, arch, op, transfer);
@@ -8621,9 +8657,7 @@ impl PrintC {
             };
             let float = if transfer.size == 4 { "float" } else { "double" };
             let (from, to) = if transfer.to_float { (word, float) } else { (float, word) };
-            self.push_op(&C_BITS, Some(op_key(op)));
-            self.push_atom(&Atom::syntax(format!("((union {{ {from} from; {to} to; }}){{ .from = "),
-                TagType::TypeToken, SyntaxHighlight::type_color));
+            self.push_bitcast_open(op, from, to);
             let source_word = transfer.source_pointer.then(|| {
                 arch.types().get_base(transfer.size, type_metatype::TYPE_UINT).unwrap()
             });
@@ -9418,8 +9452,6 @@ impl PrintC {
         slice: crate::p9_emit::kuna_floatslice::Slice,
     ) {
         use crate::printlanguage::SyntaxHighlight;
-        static C_BITS: OpToken =
-            op_token("", " }).to", 2, 66, false, TokenType::Postsurround, 0, 0);
         let rust = self.out_lang == crate::kuna_lang::OutLang::Rust;
         if rust {
             self.push_op(&tokens::FUNCTION_CALL, Some(op_key(op)));
@@ -9429,12 +9461,7 @@ impl PrintC {
                 SyntaxHighlight::funcname_color,
             ));
         } else {
-            self.push_op(&C_BITS, Some(op_key(op)));
-            self.push_atom(&Atom::syntax(
-                "((union { unsigned int from; float to; }){ .from = ",
-                TagType::TypeToken,
-                SyntaxHighlight::type_color,
-            ));
+            self.push_bitcast_open(op, "unsigned int", "float");
         }
         self.push_word_slice_ir(fd, arch, op, slice, true);
     }
@@ -10845,7 +10872,6 @@ impl PrintC {
         mods: uint4,
         read_op: Option<OpId>,
     ) {
-        use crate::printlanguage::SyntaxHighlight;
         if let Some(load) = crate::kuna_stackbytes::safe_load_op(fd, source, op) {
             // Address-tied LOAD outputs can share the destination stackview
             // HighVariable. Expand the proved-safe read itself, bypassing that
@@ -10857,14 +10883,10 @@ impl PrintC {
                     && fd.vbank().get(source).is_some_and(|value| value.get_size() == ty.get_size()));
             if let Some(float) = float {
                 // Byte projections consume the representation of the replayed LOAD.
-                static BITS: OpToken = op_token("", " }).to", 2, 66, false, TokenType::Postsurround, 0, 0);
                 let (front, back) = declarator_parts(&float, self.rt_ctx.clone());
                 let word = arch.types().get_base(float.get_size(), crate::dtype::type_metatype::TYPE_UINT).unwrap();
                 let (word_front, word_back) = declarator_parts(&word, self.rt_ctx.clone());
-                self.push_op(&BITS, Some(op_key(op)));
-                self.push_atom(&Atom::syntax(
-                    format!("((union {{ {front}{back} from; {word_front}{word_back} to; }}){{ .from = "),
-                    TagType::TypeToken, SyntaxHighlight::type_color));
+                self.push_bitcast_open(op, &format!("{front}{back}"), &format!("{word_front}{word_back}"));
             }
             let saved_mods = self.context.mods();
             self.context.set_mods(mods);

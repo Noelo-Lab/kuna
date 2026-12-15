@@ -46,6 +46,9 @@ mod aif_lea_padding;
 #[path = "switchextent_cli.rs"]
 mod switchextent_cli;
 
+#[path = "outline_report_cli.rs"]
+mod outline_report_cli;
+
 #[path = "ambiguous_selector_cli.rs"]
 mod ambiguous_selector_cli;
 
@@ -1153,6 +1156,9 @@ mod calleereadarg_forwarded;
 
 #[path = "varargsave_stdarg.rs"]
 mod varargsave_stdarg;
+
+#[path = "compactc_cli.rs"]
+mod compactc_cli;
 
 #[path = "tokens_cli.rs"]
 mod tokens_cli;

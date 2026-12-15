@@ -1241,19 +1241,29 @@ fn watchdog_stops_heritage_guard_placement() {
     assert!(elapsed < Duration::from_secs(10), "the 1 s watchdog took {elapsed:?} to stop big");
 }
 
-/// A chain of conditional updates spends its budget inside the region structurer.
+/// `stress` nests 300 loops, each leaving at its head on a test of `edi` and
+/// repeating at its latch on a test of `esi`. The structurer revisits every live
+/// loop's body each round and the nested bodies sum to quadratic size, so
+/// structuring takes ~20 s in a release build; the passes before it take <0.1 s.
 #[test]
 fn watchdog_stops_region_structuring_and_the_batch_continues() {
+    const LEVELS: i32 = 300;
+    let head = |i: i32| 2 + 12 * i;
+    let exit = |i: i32| 2 + 12 * LEVELS + 12 * (LEVELS - i);
     let mut bytes = vec![0x89, 0xf8];
-    for i in 0..1000u32 {
-        bytes.push(0xa9);
-        bytes.extend_from_slice(&(1u32 << (i % 16)).to_le_bytes());
-        bytes.extend_from_slice(&[0x74, 0x0b, 0x69, 0xc0]);
-        bytes.extend_from_slice(&(3 + 2 * (i % 61)).to_le_bytes());
-        bytes.push(0x05);
+    for i in 0..LEVELS {
+        // test edi, i + 1; je exit(i)
+        bytes.extend_from_slice(&[0xf7, 0xc7]);
         bytes.extend_from_slice(&(i + 1).to_le_bytes());
-        bytes.push(0x35);
+        bytes.extend_from_slice(&[0x0f, 0x84]);
+        bytes.extend_from_slice(&(exit(i) - head(i) - 12).to_le_bytes());
+    }
+    for i in (0..LEVELS).rev() {
+        // test esi, i + 1; jne head(i)
+        bytes.extend_from_slice(&[0xf7, 0xc6]);
         bytes.extend_from_slice(&(i + 1).to_le_bytes());
+        bytes.extend_from_slice(&[0x0f, 0x85]);
+        bytes.extend_from_slice(&(head(i) - exit(i)).to_le_bytes());
     }
     bytes.push(0xc3);
     let after = format!("0x{:x}", 0x1000 + bytes.len());
@@ -1281,7 +1291,7 @@ fn watchdog_stops_region_structuring_and_the_batch_continues() {
     let functions = doc["functions"].as_array().unwrap();
     let stress = functions.iter().find(|f| f["name"] == "stress").unwrap();
     let error = stress["error"].as_str().unwrap_or_default();
-    assert!(error.starts_with("per-function decompile budget exceeded (1 s) in "), "{stdout}");
+    assert_eq!(error, "per-function decompile budget exceeded (1 s) in region structuring", "{stdout}");
     assert!(stress["code"].is_null(), "{stdout}");
     let after = functions.iter().find(|f| f["name"] == "after").unwrap();
     assert!(after["error"].is_null(), "{stdout}");

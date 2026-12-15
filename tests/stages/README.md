@@ -52,6 +52,20 @@ volatileshape off` the writes count as calls with no result, so the first
 function returns early and the second is wrapped. Every register write prints
 once, in binary order, under both values.
 
+`kuna-framelesshome.xml` checks option `framelesshome` (default `on`) on a
+hand-written Thumb-2 copy of gcc -O0 -fomit-frame-pointer code: a void function
+with no frame pointer that reloads its parameter from the frame is unoptimized
+and keeps its source's early `return;`; under `option framelesshome off` it is
+called optimized and its body nests under the negated test.
+
+`kuna-outline-report.xml` checks option `outline` (default `off`) with the
+value `report` on gcc -O2 x86-64: a static helper inlined at four sites, one
+copy contiguous and three with caller instructions interleaved by the
+scheduler, is named in each site's header as the twin the region repeats, with
+the region's range, op count and agreement. The helper itself and four
+unrelated functions of the same size report nothing, and under `off` no
+header carries a report.
+
 `kuna-headsink.xml` checks option `headsink` (default `on`) on gcc -O2 x86-64:
 a loop whose first load gcc folded to a constant in front of the loop, and two
 assembly loops that load their first element in front of the loop and again
@@ -1883,3 +1897,12 @@ passes to the undeclared `elapsed` under `option importtestedarg on`, and
 `fmod` takes two doubles instead of four stacked words. On AArch64 `twice`
 passes the 64 that GCC sets once and copies into an earlier register
 (`copiedconst`), `ext4(a0,0x40,0,0x40)`.
+
+`gh2193-postloop-stackstore.xml` checks three gcc -O2 x86-64 functions whose
+variable-step pointer walk leaves the frame unguarded, each storing a register
+into `buf[1]`: `f` after a loop that writes the whole array, `g` before a loop
+that may overwrite it, and `h` after a call that fills the array. Each store
+prints on the binary's side of that loop or call. Main merged the register
+into `buf[1]` in `f` and `h`, so the C assigned `buf[1]` above the loop or call
+that overwrites it; testing the merge's STOREs alone then printed `g`'s store
+after its loop.

@@ -377,16 +377,31 @@ secondary test:
   the set's blocks together but keeps the index of the block it just tested,
   so after every block the two share it skips the set's next block, and a
   call or STORE there is never tested. kuna keeps that walk and adds a second
-  one that reads each block's index and tests only
+  one that reads each block's index and tests
   the guarded STOREs (`cover.rs (Cover::walk_op_set)`): iproute2 `ip` -O2 builds two netlink
   requests on its frame, zeroing each with a `rep stos` loop before storing
   its fields, and once `stackstoreguard` guards the fields against the loop's
   STORE, the register holding one field's value was merged into the second
   request's variable across that request's zeroing loop, so the C printed the
-  field store before the loop that clears it. Calls keep upstream's walk:
-  testing every skipped call as well changes the variables of some forty more
-  functions in a 38-binary corpus, and one of them (openssh `sshd` -O0
-  `0xd1ee1`) then prints a loop whose increment writes another variable.
+  field store before the loop that clears it. The second walk tests every
+  store-guard STORE also when heritage left the frame unguarded or the drive
+  analyzed the function again without `stackstoreguard` (chapter 03): the
+  STORE writes the slot either way. Gated on the guard, an unguarded function
+  kept the skipping walk alone, so in the stckwzrd crackme (#2193) the
+  register holding `ptrace(...) != -1 ? 0x5a : 0` was merged into `v43[1]`
+  across the loop that writes all of `v43` through a moving pointer, the
+  `ptrace` call's block hiding the loop's STOREs, and the C printed
+  `v43[1] = 0x5a` above that loop instead of the byte store after it. In an
+  unguarded function the second walk tests every call as well
+  (`PcodeOpSetEntry::rewalk`): a register computed before a call that fills
+  the array and stored into an element after it was merged into the element
+  across that call, the C assigning the element above the call
+  (`tests/stages/gh2193-postloop-stackstore.xml`, `h`), and a frame store's
+  `COPY` that `RulePropagateCopy` keeps there (chapter 03) needs the same test. A guarded function
+  keeps upstream's walk for calls: testing every skipped call there changes
+  the variables of some forty more functions in a 38-binary corpus, and one of
+  them (openssh `sshd` -O0 `0xd1ee1`) then prints a loop whose increment writes
+  another variable.
 
 **Forced merges** (`coreaction_cleanup.rs (ActionMergeRequired)` — all files
 in this section under `decompiler/crates/kuna-decomp/src/p6_variables/` unless
@@ -532,7 +547,10 @@ input; single joins took 3 to 30 s. None of this changes a test's answer.
 
 A merge takes ownership of the second high's instance list and cover after
 checking merge classes (`variable.rs (HighVariableBank::merge_internal)`).
-Reassigning members reads only their merge groups. Choosing the type
+Funcdata holds the consumed list until the read view closes. It then applies
+the new high and merge-class offset in one visit per moved Varnode. Grouped
+merges retain one list per completed pair, in order, even when a later pair
+fails. Such moves have a zero offset. Choosing the type
 representative reads the type, size and lock bits directly, without looking
 up the defining instruction time or address space. Location ties still
 favor the first list, and site locks still undergo the foreign-member check.

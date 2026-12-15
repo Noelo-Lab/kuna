@@ -575,12 +575,17 @@ pub struct Varnode {
     lociter: Option<IndexedDef>,
     /// Every op reading this varnode as input (C++ `list<PcodeOp *> descend`)
     descend: DescendVec,
-    /// Addresses covered by def->use of this Varnode (STUB(W7))
-    cover: Option<Cover>,
+    mapping: Option<Box<VariableMapping>>,
     /// What parts of this varnode are used (C++ `uintb consumed`)
     consumed: uintb,
     /// Which bits are known to be zero (C++ `uintb nzm`)
     nzm: uintb,
+}
+
+/// Only Varnodes that acquire a live range or a dynamic symbol need this record.
+#[derive(Debug, Clone, Default)]
+struct VariableMapping {
+    cover: Option<Cover>,
     /// The dynamic SymbolEntry bound to this Varnode (C++ `Varnode::mapentry`,
     /// set by `setSymbolEntry`).  kuna stores the owning Symbol's id (the
     /// SymbolEntry is reachable from it); read by `getSymbolEntry`-style
@@ -627,10 +632,9 @@ impl Varnode {
             temp_type: None,
             lociter: None,
             descend: SmallVec::new(),
-            cover: None,
+            mapping: None,
             consumed: u64::MAX, // ~((uintb)0)
             nzm: 0,
-            kuna_symbol_entry: None,
         };
         let space = match vn.loc.get_space() {
             Some(spc) => Rc::clone(spc),
@@ -770,12 +774,17 @@ impl Varnode {
     /// rebuild is driven separately by [`Funcdata`] (it needs the op/block graph
     /// — see [`Varnode::cover_rebuild`]).
     pub fn cover(&self) -> Option<&Cover> {
-        self.cover.as_ref()
+        self.mapping.as_ref()?.cover.as_ref()
     }
     /// Delete the Cover object (C++ `Varnode::clearCover`, `varnode.cc:244-251`).
     /// Used for dead Varnodes before full deletion.
     pub fn clear_cover(&mut self) {
-        self.cover = None;
+        if let Some(mapping) = &mut self.mapping {
+            mapping.cover = None;
+            if mapping.kuna_symbol_entry.is_none() {
+                self.mapping = None;
+            }
+        }
     }
     /// Is the cover-dirty flag set (C++ `(flags & Varnode::coverdirty) != 0`)?
     /// Distinct from the HighVariable `isCoverDirty`; this is the Varnode bit.
@@ -819,13 +828,13 @@ impl Varnode {
     /// Install a freshly-rebuilt Cover (the `cover->rebuild(this)` write-back of
     /// the cross-arena [`Funcdata`]-driven `updateCover`).
     pub fn set_cover(&mut self, c: Cover) {
-        self.cover = Some(c);
+        self.mapping.get_or_insert_with(Default::default).cover = Some(c);
     }
     /// Initialize a new Cover and set the dirty bit so `updateCover` rebuilds it
     /// (C++ `Varnode::calcCover`, `varnode.cc:254-263`).
     pub fn calc_cover(&mut self) {
         if self.has_cover() {
-            self.cover = Some(Cover::new());
+            self.set_cover(Cover::new());
             self.set_flags(varnode_flags::coverdirty);
         }
     }
@@ -840,7 +849,7 @@ impl Varnode {
     pub fn update_cover(&mut self, ctx: &dyn CoverContext, self_id: VarnodeId) {
         if (self.flags & varnode_flags::coverdirty) != 0 {
             if self.has_cover() {
-                if let Some(cover) = self.cover.as_mut() {
+                if let Some(cover) = self.mapping.as_mut().and_then(|m| m.cover.as_mut()) {
                     cover.rebuild(ctx, self_id);
                 }
             }
@@ -984,13 +993,13 @@ impl Varnode {
     /// The owning Symbol of the bound dynamic SymbolEntry (C++ `getSymbolEntry()`
     /// presence test), or `None` if unbound.
     pub fn kuna_symbol_entry(&self) -> Option<crate::database::SymbolId> {
-        self.kuna_symbol_entry
+        self.mapping.as_ref()?.kuna_symbol_entry
     }
     /// Bind a dynamic SymbolEntry's owning Symbol to this Varnode (C++
     /// `setSymbolEntry`); also marks it `Varnode::mapped` exactly as the C++ does
     /// (`varnode.cc:448`).
     pub fn set_kuna_symbol_entry(&mut self, sym: crate::database::SymbolId) {
-        self.kuna_symbol_entry = Some(sym);
+        self.mapping.get_or_insert_with(Default::default).kuna_symbol_entry = Some(sym);
         self.flags |= varnode_flags::mapped;
     }
     /// C++ `isUnaffected`.
@@ -2648,6 +2657,31 @@ mod tests {
         let id = sm.insert(());
         *id_counter += 1;
         DefOpInfo { id, seqnum: SeqNum::new(pc, uniq) }
+    }
+
+    #[test]
+    fn clearing_a_cover_preserves_dynamic_symbol_bindings() {
+        let manager = build_manager();
+        let addr = Address::new(Rc::clone(manager.get_space(2).unwrap()), 0x20);
+        let mut vn = Varnode::new(4, addr, dt(4));
+        assert!(vn.mapping.is_none());
+        vn.set_flags_pub(varnode_flags::insert);
+        vn.calc_cover();
+        assert!(vn.cover().is_some());
+        vn.clear_cover();
+        assert!(vn.mapping.is_none());
+
+        let sym = crate::database::SymbolId::default();
+        vn.set_kuna_symbol_entry(sym);
+        let mut cover = Cover::new();
+        cover.add_def_point(None, true);
+        vn.set_cover(cover);
+        let copy = vn.clone();
+        vn.clear_cover();
+        assert!(vn.cover().is_none());
+        assert_eq!(vn.kuna_symbol_entry(), Some(sym));
+        assert!(copy.cover().unwrap().any_block(|_, _| true));
+        assert_eq!(copy.kuna_symbol_entry(), Some(sym));
     }
 
     /// A no-op `replace_reads` callback (no equivalent varnode is expected).
