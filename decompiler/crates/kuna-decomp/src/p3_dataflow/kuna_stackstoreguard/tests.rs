@@ -30,30 +30,66 @@ fn partial_signed_range_guards_the_array_base() {
             4,
             None,
             guard.pointer_base + offset,
-            4
+            4,
+            true,
+            &[]
         ));
     }
-    assert!(window_overlaps(&guard, 4, None, guard.pointer_base - 4, 8));
-    assert!(!window_overlaps(&guard, 4, None, guard.minimum_offset, 4));
+    assert!(window_overlaps(
+        &guard,
+        4,
+        None,
+        guard.pointer_base - 4,
+        8,
+        true,
+        &[]
+    ));
+    assert!(!window_overlaps(
+        &guard,
+        4,
+        None,
+        guard.minimum_offset,
+        4,
+        true,
+        &[]
+    ));
     assert!(!window_overlaps(
         &guard,
         4,
         None,
         guard.pointer_base + 16,
-        4
+        4,
+        true,
+        &[]
     ));
 }
 
 #[test]
-fn provisional_minimum_above_the_base_keeps_four_elements() {
+fn narrow_window_keeps_four_elements_above_the_minimum() {
     let mut guard = partial_guard();
     for minimum in [guard.pointer_base + 4, guard.pointer_base + 16] {
         guard.minimum_offset = minimum;
         for offset in [0, 4, 8, 12] {
-            assert!(window_overlaps(&guard, 4, None, minimum + offset, 4));
+            assert!(window_overlaps(
+                &guard,
+                4,
+                None,
+                minimum + offset,
+                4,
+                true,
+                &[]
+            ));
         }
-        assert!(!window_overlaps(&guard, 4, None, minimum - 4, 4));
-        assert!(!window_overlaps(&guard, 4, None, minimum + 16, 4));
+        assert!(!window_overlaps(&guard, 4, None, minimum - 4, 4, true, &[]));
+        assert!(!window_overlaps(
+            &guard,
+            4,
+            None,
+            minimum + 16,
+            4,
+            true,
+            &[]
+        ));
     }
     guard.maximum_offset = guard.minimum_offset + 3;
     assert!(window_overlaps(
@@ -61,14 +97,18 @@ fn provisional_minimum_above_the_base_keeps_four_elements() {
         4,
         None,
         guard.minimum_offset + 4,
-        3
+        3,
+        true,
+        &[]
     ));
     assert!(!window_overlaps(
         &guard,
         4,
         None,
         guard.minimum_offset + 7,
-        1
+        1,
+        true,
+        &[]
     ));
 }
 
@@ -84,7 +124,9 @@ fn provisional_range_before_the_base_keeps_a_nonempty_window() {
                 width,
                 None,
                 guard.minimum_offset + element * width as u64,
-                width
+                width,
+                true,
+                &[]
             ));
         }
         assert!(!window_overlaps(
@@ -92,14 +134,18 @@ fn provisional_range_before_the_base_keeps_a_nonempty_window() {
             width,
             None,
             guard.minimum_offset + 4 * width as u64,
-            width
+            width,
+            true,
+            &[]
         ));
         assert!(!window_overlaps(
             &guard,
             width,
             None,
             guard.pointer_base,
-            width
+            width,
+            true,
+            &[]
         ));
     }
 }
@@ -110,22 +156,119 @@ fn locked_or_bounded_ranges_retain_negative_indices() {
     guard.minimum_offset = guard.pointer_base - 8;
     guard.maximum_offset = guard.pointer_base + 7;
     guard.analysis_state = 2;
-    assert!(window_overlaps(&guard, 4, None, guard.pointer_base - 8, 4));
+    assert!(window_overlaps(
+        &guard,
+        4,
+        None,
+        guard.pointer_base - 8,
+        4,
+        true,
+        &[]
+    ));
     assert!(!window_overlaps(
         &guard,
         4,
         None,
         guard.pointer_base - 12,
-        4
+        4,
+        true,
+        &[]
     ));
     guard.analysis_state = 1;
     let bound = Some((guard.pointer_base - 8, guard.pointer_base + 7));
-    assert!(window_overlaps(&guard, 4, bound, guard.pointer_base - 8, 4));
+    assert!(window_overlaps(
+        &guard,
+        4,
+        bound,
+        guard.pointer_base - 8,
+        4,
+        true,
+        &[]
+    ));
     assert!(!window_overlaps(
         &guard,
         4,
         bound,
         guard.pointer_base + 8,
-        4
+        4,
+        true,
+        &[]
+    ));
+}
+
+#[test]
+fn unbounded_window_reaches_past_four_elements() {
+    let guard = partial_guard();
+    for offset in [0, 16, 20, 0x40, 0xffc] {
+        assert!(window_overlaps(
+            &guard,
+            4,
+            None,
+            guard.pointer_base + offset,
+            4,
+            false,
+            &[]
+        ));
+    }
+    assert!(!window_overlaps(
+        &guard,
+        4,
+        None,
+        guard.pointer_base + 16,
+        4,
+        true,
+        &[]
+    ));
+    assert!(!window_overlaps(
+        &guard,
+        4,
+        None,
+        guard.minimum_offset,
+        4,
+        false,
+        &[]
+    ));
+    let bound = Some((guard.pointer_base, guard.pointer_base + 15));
+    assert!(!window_overlaps(
+        &guard,
+        4,
+        bound,
+        guard.pointer_base + 16,
+        4,
+        false,
+        &[]
+    ));
+}
+
+#[test]
+fn unbounded_window_ends_below_the_index_slot() {
+    let guard = partial_guard();
+    let slots = [guard.pointer_base + 0x20, guard.pointer_base - 8];
+    assert!(window_overlaps(
+        &guard,
+        4,
+        None,
+        guard.pointer_base + 0x1c,
+        4,
+        false,
+        &slots
+    ));
+    assert!(!window_overlaps(
+        &guard,
+        4,
+        None,
+        guard.pointer_base + 0x20,
+        4,
+        false,
+        &slots
+    ));
+    assert!(!window_overlaps(
+        &guard,
+        4,
+        None,
+        guard.pointer_base + 0x40,
+        4,
+        false,
+        &slots
     ));
 }

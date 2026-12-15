@@ -67,35 +67,126 @@ pub(super) fn indexed_enabled(
         })
 }
 
-/// The fallback element count for an unbounded provisional STORE window.
-const UNLOCKED_ELEMENTS: u128 = 4;
+/// The element count an unbounded STORE window keeps when the whole window
+/// spoiled the final layout (the drive's second try).
+const NARROW_ELEMENTS: u128 = 4;
 
-/// The bytes `[lo, last]` each indexed STORE may write by its pointer's own
-/// bound (`kuna_storereach.rs (store_window)`), computed once per heritage pass.
-pub(super) type StoreBounds = std::collections::HashMap<crate::context::OpId, Option<(u64, u64)>>;
+/// Per indexed STORE, computed once per heritage pass: the bytes `[lo, last]`
+/// it may write by its pointer's own bound (`kuna_storereach.rs
+/// (store_window)`), and the stack slots its pointer reads (`index_slots`).
+pub(super) type StoreBounds = std::collections::HashMap<crate::context::OpId, StoreReach>;
 
-fn store_bound(
+#[derive(Clone, Debug, Default)]
+pub(super) struct StoreReach {
+    bound: Option<(u64, u64)>,
+    slots: Vec<u64>,
+}
+
+fn store_bound<'a>(
     fd: &crate::funcdata::Funcdata,
     guard: &super::heritage::LoadGuard,
-    bounds: &mut StoreBounds,
-) -> Option<(u64, u64)> {
-    *bounds.entry(guard.op).or_insert_with(|| {
-        crate::p6_variables::kuna_storereach::store_window(fd, guard.op, &guard.spc)
-            .or_else(|| crate::kuna_repstring::rep_store_window(fd, guard.op))
+    bounds: &'a mut StoreBounds,
+) -> &'a StoreReach {
+    bounds.entry(guard.op).or_insert_with(|| StoreReach {
+        bound: crate::p6_variables::kuna_storereach::store_window(fd, guard.op, &guard.spc)
+            .or_else(|| crate::kuna_repstring::rep_store_window(fd, guard.op)),
+        slots: index_slots(fd, guard.op, &guard.spc),
     })
+}
+
+/// The offsets of the `spc` slots whose values the STORE's pointer is computed
+/// from (an unoptimized loop counter `a[i]`). The array the pointer indexes
+/// does not hold them, so an unbounded window ends below the first one above
+/// its start.
+fn index_slots(
+    fd: &crate::funcdata::Funcdata,
+    store: crate::context::OpId,
+    spc: &Rc<kuna_base::space::AddrSpace>,
+) -> Vec<u64> {
+    use kuna_num::opcodes::OpCode;
+    let Some(ptr) = fd.obank().get(store).and_then(|op| op.get_in(1)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut work = vec![(ptr, 0u32)];
+    while let Some((vn, depth)) = work.pop() {
+        if depth > 8 || !seen.insert(vn) {
+            continue;
+        }
+        let Some(v) = fd.vbank().get(vn) else { continue };
+        if Rc::ptr_eq(v.get_space(), spc) {
+            out.push(v.get_offset());
+            continue;
+        }
+        let Some(def) = v.get_def().and_then(|d| fd.obank().get(d)) else { continue };
+        if !matches!(
+            def.code(),
+            OpCode::CPUI_COPY
+                | OpCode::CPUI_INT_ADD
+                | OpCode::CPUI_INT_SUB
+                | OpCode::CPUI_INT_MULT
+                | OpCode::CPUI_INT_LEFT
+                | OpCode::CPUI_INT_ZEXT
+                | OpCode::CPUI_INT_SEXT
+                | OpCode::CPUI_SUBPIECE
+                | OpCode::CPUI_PTRADD
+                | OpCode::CPUI_PTRSUB
+                | OpCode::CPUI_MULTIEQUAL
+                | OpCode::CPUI_LOAD
+        ) {
+            continue;
+        }
+        if def.code() == OpCode::CPUI_LOAD {
+            // A load through a stack pointer reads the slot it resolves to.
+            if let Some(slot) = def.get_in(1).and_then(|p| stack_constant(fd, p, spc)) {
+                out.push(slot);
+            }
+            continue;
+        }
+        for i in 0..def.num_input() {
+            if let Some(input) = def.get_in(i) {
+                work.push((input, depth + 1));
+            }
+        }
+    }
+    out
+}
+
+/// A pointer that is one constant stack address (`PTRSUB(sp, c)` or `sp + c`
+/// on the stack base), as a `spc` offset.
+fn stack_constant(
+    fd: &crate::funcdata::Funcdata,
+    ptr: crate::context::VarnodeId,
+    spc: &Rc<kuna_base::space::AddrSpace>,
+) -> Option<u64> {
+    use kuna_num::opcodes::OpCode;
+    let def = fd.vbank().get(ptr)?.get_def().and_then(|d| fd.obank().get(d))?;
+    if !matches!(def.code(), OpCode::CPUI_PTRSUB | OpCode::CPUI_INT_ADD) {
+        return None;
+    }
+    let off = fd.vbank().get(def.get_in(1)?)?;
+    (off.is_constant() && fd.find_spacebase_input(spc) == def.get_in(0)).then(|| off.get_offset())
 }
 
 /// Can this STORE overlap `[lo, lo + size)`? Unanalyzed guards may write
 /// anywhere; locked ranges and independently bounded pointers retain their
-/// inferred window. Otherwise, cover four elements from the greater of the
-/// pointer base and inferred minimum, clipped to the inferred maximum. A range
-/// entirely before the base retains its original start.
+/// inferred window. Otherwise the index is unbounded: cover the inferred window
+/// from the greater of the pointer base and inferred minimum (a range entirely
+/// before the base keeps its own start). A slot past any fixed element count
+/// may be the same array's element, so cutting the window short would let a
+/// later read see the value stored before the indexed store. `narrow` keeps
+/// four elements of it, for a function whose layout the whole window spoiled.
+/// The whole window ends below the first of `slots`, the stack slots the
+/// pointer's index is read from, above its start.
 pub(super) fn window_overlaps(
     guard: &super::heritage::LoadGuard,
     store_size: int4,
     bound: Option<(u64, u64)>,
     lo: u64,
     size: int4,
+    narrow: bool,
+    slots: &[u64],
 ) -> bool {
     let width = store_size.max(1) as u128;
     let min = guard.minimum_offset as u128;
@@ -110,10 +201,17 @@ pub(super) fn window_overlaps(
             } else {
                 min
             };
-            (
-                start,
-                window_last.min(start + UNLOCKED_ELEMENTS * width - 1),
-            )
+            if narrow {
+                (start, window_last.min(start + NARROW_ELEMENTS * width - 1))
+            } else {
+                let last = slots
+                    .iter()
+                    .map(|&s| s as u128)
+                    .filter(|&s| s > start)
+                    .min()
+                    .map_or(window_last, |s| window_last.min(s - 1));
+                (start, last)
+            }
         }
     };
     let (first, last) = match bound {
@@ -123,9 +221,33 @@ pub(super) fn window_overlaps(
     (lo as u128) <= last && first < lo as u128 + size.max(1) as u128
 }
 
+/// [`window_overlaps`] under this function's window: `Some(true)` for a slot
+/// only the whole window reaches (noted on the function), `Some(false)` for one
+/// the four-element window reaches too.
+fn overlaps(
+    fd: &crate::funcdata::Funcdata,
+    guard: &super::heritage::LoadGuard,
+    store_size: int4,
+    reach: &StoreReach,
+    lo: u64,
+    size: int4,
+) -> Option<bool> {
+    let (bound, slots) = (reach.bound, reach.slots.as_slice());
+    let narrow = fd.stack_store_guard_narrow();
+    if !window_overlaps(guard, store_size, bound, lo, size, narrow, slots) {
+        return None;
+    }
+    let wide_only = !narrow && !window_overlaps(guard, store_size, bound, lo, size, true, slots);
+    if wide_only {
+        fd.note_stack_store_guard_widened();
+    }
+    Some(wide_only)
+}
+
 /// The live indexed stack STOREs into `spc` (any width) that may write
 /// `[addr, addr + size)`, other than those in `skip` and those through
-/// dynamically allocated stack.
+/// dynamically allocated stack, each with whether only its whole window
+/// reaches the range.
 pub(super) fn indexed_stores(
     fd: &crate::funcdata::Funcdata,
     store_guard: &[super::heritage::LoadGuard],
@@ -133,7 +255,7 @@ pub(super) fn indexed_stores(
     addr: &Address,
     size: int4,
     skip: &[crate::context::OpId],
-) -> Vec<crate::context::OpId> {
+) -> Vec<(crate::context::OpId, bool)> {
     use kuna_num::opcodes::OpCode;
     let Some(spc) = addr.get_space() else {
         return Vec::new();
@@ -153,9 +275,9 @@ pub(super) fn indexed_stores(
         else {
             continue;
         };
-        let bound = store_bound(fd, guard, bounds);
-        if window_overlaps(guard, store_size, bound, addr.get_offset(), size) {
-            out.push(guard.op);
+        let reach = store_bound(fd, guard, bounds);
+        if let Some(wide_only) = overlaps(fd, guard, store_size, reach, addr.get_offset(), size) {
+            out.push((guard.op, wide_only));
         }
     }
     out
@@ -197,8 +319,9 @@ pub(super) fn prune_indexed(
         let Some((lo, size)) = fd.vbank().get(output).map(|v| (v.get_offset(), v.get_size())) else {
             continue;
         };
-        let bound = store_bound(fd, guard, bounds);
-        if window_overlaps(guard, store_size, bound, lo, size) {
+        let reach = store_bound(fd, guard, bounds);
+        if let Some(wide_only) = overlaps(fd, guard, store_size, reach, lo, size) {
+            fd.mark_wide_only_guard_indirect(indirect, store, wide_only);
             continue;
         }
         fd.total_replace(output, input).expect("remove indexed store guard");
