@@ -1,0 +1,49 @@
+<decompilertest>
+<!-- P8 structuring, option testjoin (default entry). gcc 11 -O2 -fno-inline
+     -fno-ipa-ra, x86-64; functions of
+     decompiler/crates/kuna-analysis/tests/fixtures/loopentry.c:
+
+       void attach(char *dest, const char *dirname, const char *name)
+       { if (...) { ... } while (*name) *dest++ = *name++; *dest = 0; }
+       void free_lists(struct lists *l)
+       { while (l->a) { struct node *t = l->a; l->a = t->next; free(t); }  ... l->b ... l->c ... }
+
+     gcc rotates each loop: a copy of its test runs in front of it and the test
+     proper sits at the bottom of the body. A path that skips earlier work jumps
+     straight to the bottom test (attach's skipped dirname copy; in free_lists
+     the guard of each list jumps to the next list's bottom test), a second entry
+     into the loop. By default the copies join through their loads and the loop
+     has one entry: free_lists prints three whiles and attach's loop tests *name.
+     Under testjoin on the loads stay in their copies; free_lists enters its
+     second loop with a goto and attach's loop tests a copy of *name. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1280" readonly="true">f30f1efa0fb6063c2e745d84c0744b4889f1660f1f4400004989f84883c1014883c7018847ff0fb60184c075eb4839ce73288079ff2f7422c6072f0fb602498d780284c0741b662e0f1f84000000000088074883c7014883c2010fb60284c075efc60700c30f1f00807e010075a1ebeaf30f1efa534889fb488bbf001000004885ff743b0f1f4000488b0748898300100000e869fdffff488bbb001000004885ff75e5488bbb081000004885ff744090488b0748898308100000e841fdffff488bbb081000004885ff75e5488bbb101000004885ff7424660f1f840000000000488b0748898310100000e811fdffff488bbb101000004885ff75e55bc3</bytechunk>
+<symbol space="ram" offset="0x1280" name="attach"/>
+<symbol space="ram" offset="0x12f0" name="free_lists"/>
+<symbol space="ram" offset="0x1080" name="free"/>
+</binaryimage>
+<script>
+<com>parse line extern void free(void *p);</com>
+<com>parse line extern void attach(char *dest, char *dirname, char *name);</com>
+<com>parse line extern void free_lists(void *l);</com>
+<com>lo fu attach</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu free_lists</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option testjoin on</com>
+<com>lo fu attach</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu free_lists</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="TESTJOIN ENTRY #1: free_lists prints three whiles by default, one under on" min="4" max="4">^  while \(p(_0[01])? = \(\(unsigned long \*\*\)l\)\[0x20[012]\], p(_0[01])?\) \{$</stringmatch>
+<stringmatch name="TESTJOIN ENTRY #2: on enters free_lists's second loop through a goto" min="1" max="1">^  if \(!p_00\) goto label_133f;$</stringmatch>
+<stringmatch name="TESTJOIN ENTRY #3: attach's loop tests *name by default" min="1" max="1">^  for \(; \*name; name = &amp;name\[1\]\) \{$</stringmatch>
+<stringmatch name="TESTJOIN ENTRY #4: attach's loop tests a copy of *name under on" min="1" max="1">^  for \(; v1 = \*name, v1; name = &amp;name\[1\]\) \{$</stringmatch>
+<stringmatch name="TESTJOIN ENTRY #5: the one goto is free_lists's under on" min="1" max="1">goto label_</stringmatch>
+</decompilertest>
