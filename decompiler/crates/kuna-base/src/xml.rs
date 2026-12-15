@@ -2519,7 +2519,8 @@ mod tests {
         // and kuna-testjoin-entry / a loop entered at its bottom test gets one entry (testjoin entry)
         // and kuna-retarms / a merged return splits per arm beside a one-block if (option retarms)
         // and kuna-latchthread-inner / an inner loop sharing its outer loop's head stays an inner loop
-        assert_eq!(count, 1151, "corpus file count drifted");
+        // and kuna-exitthread / a loop exit sent past the code after the loop goes back through it
+        assert_eq!(count, 1152, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
