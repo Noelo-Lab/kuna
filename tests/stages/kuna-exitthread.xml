@@ -84,6 +84,8 @@
     decides. The return block's MULTIEQUAL loses the moved edge's input and
     takes the new MULTIEQUAL's value on the input after it.
     Pass 1 is the default, pass 2 `option exitthread off`.
+    `option loopexitcond tail` keeps reap's loop exit tests as
+    structured, so the assertions read exitthread's change alone.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 5531c089fd53bb100000004883ec08c705ff0f000000000000eb1b0f1f44000083f8ff74620305ed0f00008905e70f000083f80f773289de488db80010100029c6e85a01000085c075d68b05c80f0000
@@ -109,6 +111,7 @@ bf020000008944240ce8e2000000c703000000008b44240cebdb660f1f4400005541574156415541
 <symbol space="ram" offset="0x10101c" name="seq"/>
 </binaryimage>
 <script>
+  <com>option loopexitcond tail</com>
   <com>parse line extern int read_some(uint1 *buf, uint4 n);</com>
   <com>parse line extern void read_error(void);</com>
   <com>parse line extern int4 fill(int4 eof_ok);</com>

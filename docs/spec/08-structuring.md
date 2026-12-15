@@ -3862,6 +3862,29 @@ same rewrites, shown here with the size rule:
   `return;` or of an `if` that is the function's last statement:
   `if (p) { ...; return; }` prints `if (p) { ... }` (O0 +17, 17 gained and none
   lost; O2 unchanged). An arm that is nothing but the return keeps it.
+- **else** (`option tailelse`, default on). In a valued function, the last
+  top-level one-arm `if (c) { A }` whose arm is straight-line code (leaves
+  only, no label) ending in the `return K;` the function ends with, followed
+  only by plain statements `B` (leaves: no `if`, loop, label, other return or
+  truncated flow), becomes
+  `if (c) { A } else { B } return K;`
+  (`kuna_tailform.rs (else_site, else_arm)`). An optimizing compiler gives
+  each arm of an if/else that ends a function its own copy of the epilogue,
+  and structuring then prints the else arm after the `if`:
+  `if (check && wrap) { wrap |= 4; return r; } wrap &= ~4; return r;`
+  prints `if (check && wrap) wrap |= 4; else { wrap &= ~4; } return r;`.
+  Sound: when `c` holds, `A` runs and its last statement was `return K`,
+  which is now the shared final `return K` (the same constant or the same SSA
+  varnode); when it fails, `B` runs and reaches the same return as before.
+  Each path runs the same statements in the same order and returns the same
+  value; only the nesting changes, and no op is cloned or moved. An arm with
+  its own branches is left alone: an error path that cleans up after a nested
+  test is written with the early return. A function whose returns
+  `returndup auto` placed is left alone. decbench corpus, off vs on: 143
+  functions gained and 11 lost, 207 improved and 62 worse, GED sum -764
+  (O0 -160, O2 -206, O2-noinline -398). The losses are sources that write
+  the early return themselves (`if (!help) { puts(...); return 1; }`);
+  `option tailelse off` restores that form.
 - **no-return.** When the function's top-level statements end in a call that
   does not return, the last one-armed `if (c) { X }` before it whose arm
   leaves — `return E` with any `E`, statements and a return, or a jump —
