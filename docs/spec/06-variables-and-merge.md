@@ -174,6 +174,12 @@ blocks are the ones a map with one entry per block would hold, including the
 empty block a merge creates for a block only the other Cover has; that
 function's peak memory goes from 2.7 GB to 1.4 GB with identical output.
 
+A MULTIEQUAL read contributes one predecessor for each matching input slot,
+including repeated inputs, in slot order. `substrate/op.rs
+(PcodeOp::visit_input_slots)` checks the two inline inputs and walks the
+remaining slice once. `PcodeOp::get_slot` uses the same layout and stops at
+the first match, returning the input count on a miss.
+
 A Cover is built from *two* kinds of point and is only correct when both are
 supplied. `cover.rs (Cover::add_def_point)` resets it to the single point where
 the Varnode is written; `cover.rs (Cover::add_ref_point_for)` then extends it
