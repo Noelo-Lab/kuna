@@ -199,19 +199,47 @@ pub struct RangeMap<R: RangeRecord> {
 /// other records.  Sub-ranges are sorted in linear order (by ending
 /// boundary), then by subsort (C++ `PartIterator`).
 pub struct SubRangeIter<'a, R: RangeRecord> {
-    inner: Option<TreeRangeOf<'a, R>>,
+    inner: Matches<'a, R>,
+}
+
+// Up to four record handles fit alongside the tree iterator's variant
+// without a separate allocation.
+const SHORT_RANGE: usize = 4;
+
+enum Matches<'a, R: RangeRecord> {
+    Empty,
+    Short(std::iter::Take<std::array::IntoIter<RecordIdx, SHORT_RANGE>>),
+    Range(TreeRangeOf<'a, R>),
+}
+
+impl<'a, R: RangeRecord> SubRangeIter<'a, R> {
+    fn empty() -> Self {
+        Self { inner: Matches::Empty }
+    }
+
+    fn range(iter: TreeRangeOf<'a, R>) -> Self {
+        Self { inner: Matches::Range(iter) }
+    }
 }
 
 impl<R: RangeRecord> Iterator for SubRangeIter<'_, R> {
     type Item = RecordIdx;
     fn next(&mut self) -> Option<RecordIdx> {
-        self.inner.as_mut()?.next().map(|(_, d)| d.value)
+        match &mut self.inner {
+            Matches::Empty => None,
+            Matches::Short(ids) => ids.next(),
+            Matches::Range(iter) => iter.next().map(|(_, d)| d.value),
+        }
     }
 }
 
 impl<R: RangeRecord> DoubleEndedIterator for SubRangeIter<'_, R> {
     fn next_back(&mut self) -> Option<RecordIdx> {
-        self.inner.as_mut()?.next_back().map(|(_, d)| d.value)
+        match &mut self.inner {
+            Matches::Empty => None,
+            Matches::Short(ids) => ids.next_back(),
+            Matches::Range(iter) => iter.next_back().map(|(_, d)| d.value),
+        }
     }
 }
 
@@ -308,7 +336,7 @@ impl<R: RangeRecord> RangeMap<R> {
 
     /// Iterate over all sub-ranges (C++ `begin()`/`end()`).
     pub fn iter(&self) -> SubRangeIter<'_, R> {
-        SubRangeIter { inner: Some(self.tree.range(..)) }
+        SubRangeIter::range(self.tree.range(..))
     }
 
     // ---- internal helpers -------------------------------------------------
@@ -915,20 +943,7 @@ impl<R: RangeRecord> RangeMap<R> {
     /// `find(linetype)`), i.e. every duplicate of the refinement cell
     /// containing `point`, in subsort order.
     pub fn find(&self, point: LineOf<R>) -> SubRangeIter<'_, R> {
-        let first = self
-            .tree
-            .range((Included(Self::min_key(point)), Unbounded))
-            .next();
-        match first {
-            // Check for no intersection
-            None => SubRangeIter { inner: None },
-            Some((_, d)) if point < d.first => SubRangeIter { inner: None },
-            Some((k, _)) => {
-                let lo = Included(k.clone());
-                let hi = Included(Self::max_key(k.last, SubsortOf::<R>::maximal()));
-                SubRangeIter { inner: Some(self.tree.range((lo, hi))) }
-            }
-        }
+        self.find_subsorts(point, SubsortOf::<R>::minimal(), SubsortOf::<R>::maximal())
     }
 
     /// Find sub-ranges intersecting the given boundary point, bounded
@@ -939,25 +954,28 @@ impl<R: RangeRecord> RangeMap<R> {
         sub1: SubsortOf<R>,
         sub2: SubsortOf<R>,
     ) -> SubRangeIter<'_, R> {
-        let first = self
-            .tree
-            .range((
-                Included(SubRangeKey { last: point, subsort: sub1, seq: 0 }),
-                Unbounded,
-            ))
-            .next();
-        match first {
-            None => SubRangeIter { inner: None },
-            Some((_, d)) if point < d.first => SubRangeIter { inner: None },
-            Some((k, _)) => {
-                let lo = Included(k.clone());
-                let hi = Included(Self::max_key(k.last, sub2));
-                if Self::bound_inverted(&lo, &hi) {
-                    return SubRangeIter { inner: None };
-                }
-                SubRangeIter { inner: Some(self.tree.range((lo, hi))) }
-            }
+        let start = SubRangeKey { last: point, subsort: sub1, seq: 0 };
+        let mut lower = self.tree.range((Included(start), Unbounded));
+        let Some((key, data)) = lower.next() else { return SubRangeIter::empty() };
+        if point < data.first || key.subsort > sub2 {
+            return SubRangeIter::empty();
         }
+        let end = Self::max_key(key.last, sub2);
+        // Keep short ranges in the iterator so a reverse lookup can
+        // start at the last match without a second descent of the tree.
+        let mut ids = [data.value; SHORT_RANGE];
+        let mut len = 1;
+        for (next, d) in lower {
+            if *next > end {
+                break;
+            }
+            if len == ids.len() {
+                return SubRangeIter::range(self.tree.range((Included(key.clone()), Included(end))));
+            }
+            ids[len] = d.value;
+            len += 1;
+        }
+        SubRangeIter { inner: Matches::Short(ids.into_iter().take(len)) }
     }
 
     /// Find the beginning of sub-ranges that contain the given boundary point
@@ -1018,16 +1036,16 @@ impl<R: RangeRecord> RangeMap<R> {
     ) -> SubRangeIter<'_, R> {
         let lo = match begin {
             Some(k) => Included(k.clone()),
-            None => return SubRangeIter { inner: None },
+            None => return SubRangeIter::empty(),
         };
         let hi = match end {
             Some(k) => Excluded(k.clone()),
             None => Unbounded,
         };
         if Self::bound_inverted(&lo, &hi) {
-            return SubRangeIter { inner: None };
+            return SubRangeIter::empty();
         }
-        SubRangeIter { inner: Some(self.tree.range((lo, hi))) }
+        SubRangeIter::range(self.tree.range((lo, hi)))
     }
 
     /// `true` when a (lo, hi) bound pair would panic `BTreeMap::range`
@@ -1225,6 +1243,45 @@ mod tests {
         assert_eq!(tags(&rm, rm.find_subsorts(10, 0, 20)), vec![3, 3, 1, 2, 2]);
         assert_eq!(tags(&rm, rm.find_subsorts(10, 6, 15)), vec![1]);
         assert!(rm.find_subsorts(11, 0, u64::MAX).next().is_none());
+    }
+
+    #[test]
+    fn point_queries_match_bounded_ranges_from_either_end() {
+        let mut map = RM::new();
+        for i in 0..48 {
+            let a = i * 9;
+            map.insert((i as u32, (i * 3) % 7), a, a + 6);
+            if i % 3 == 0 {
+                map.insert((90, 2), a + 4, a + 11);
+                map.insert((91, 2), a + 4, a + 11);
+            }
+        }
+        for i in 0..32 {
+            map.insert((100 + i, u64::from(i / 4)), 44, 52);
+        }
+        for point in 0..440 {
+            for start in [0, 2, 4, 8] {
+                for end in [0, 1, 2, 5, u64::MAX] {
+                    let lo = SubRangeKey { last: point, subsort: start, seq: 0 };
+                    let mut records = map.tree.range(lo..);
+                    let mut expected = std::collections::VecDeque::new();
+                    if let Some((key, data)) = records.next() {
+                        if data.first <= point && key.subsort <= end {
+                            let hi = RM::max_key(key.last, end);
+                            expected.extend(map.tree.range(key.clone()..=hi).map(|(_, d)| d.value));
+                        }
+                    }
+                    assert!(map.find_subsorts(point, start, end).eq(expected.iter().copied()));
+                    let mut result = map.find_subsorts(point, start, end);
+                    while !expected.is_empty() {
+                        assert_eq!(result.next_back(), expected.pop_back());
+                        assert_eq!(result.next(), expected.pop_front());
+                    }
+                    assert_eq!(result.next(), None);
+                    assert_eq!(result.next_back(), None);
+                }
+            }
+        }
     }
 
     #[test]

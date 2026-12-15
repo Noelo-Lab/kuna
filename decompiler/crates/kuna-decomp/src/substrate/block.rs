@@ -1904,27 +1904,31 @@ impl BlockGraph {
         self.dedup(graph_id);
     }
 
+    fn attach_component(&mut self, ident: BlockId, n: BlockId) {
+        self.add_block(ident, n);
+        let inherit = self.arena[n].flags
+            & (block_flags::f_interior_gotoout | block_flags::f_interior_gotoin);
+        self.arena[ident].flags |= inherit;
+    }
+
     /// Move component nodes from `graph_id` into a new BlockGraph node `ident`
     /// (C++ `BlockGraph::identifyInternal`, `block.cc:940`).
     fn identify_internal(&mut self, graph_id: BlockId, ident: BlockId, nodes: &[BlockId]) {
         for &n in nodes {
             self.arena[n].set_mark();
-            self.add_block(ident, n); // Maintain order of blocks
-            let inherit = self.arena[n].flags
-                & (block_flags::f_interior_gotoout | block_flags::f_interior_gotoin);
-            self.arena[ident].flags |= inherit;
+            self.attach_component(ident, n);
         }
-        // Remove -nodes- from graph's list
-        let oldlist: Vec<BlockId> = self.arena[graph_id].list.clone();
-        let mut newlist: Vec<BlockId> = Vec::new();
-        for it in oldlist {
-            if !self.arena[it].is_mark() {
-                newlist.push(it);
-            } else {
-                self.arena[it].clear_mark();
+        // Keep the remaining components in their original order.
+        let mut list = std::mem::take(&mut self.arena[graph_id].list);
+        list.retain(|&id| {
+            let block = &mut self.arena[id];
+            if !block.is_mark() {
+                return true;
             }
-        }
-        self.arena[graph_id].list = newlist;
+            block.clear_mark();
+            false
+        });
+        self.arena[graph_id].list = list;
         self.self_identify(ident);
     }
 
@@ -2793,6 +2797,53 @@ impl BlockGraph {
         cond
     }
 
+    /// (kuna `condstmts nest`) `if (t1 && .. && tn) S` -> `if (t1 && .. &&
+    /// t(k-1)) { if (tk && .. && tn) S }`: the `if` `outer`, whose condition is
+    /// the `&&` chain `chain` over `terms` (its node `ands`), keeps the first
+    /// `split` terms as its condition and takes a new `if` over the rest and its
+    /// body.  `chain` sits in `outer` or, when the condition is a list, as the
+    /// last member of `holder`.  `ands` are freed.  A print-tree edit only:
+    /// edges and p-code are untouched.  Returns the new inner `if`.
+    pub fn kuna_split_nested_if(
+        &mut self,
+        outer: BlockId,
+        holder: BlockId,
+        terms: &[BlockId],
+        ands: &[BlockId],
+        split: usize,
+    ) -> BlockId {
+        let body = self.arena[outer].list[1];
+        let chain = |this: &mut Self, ts: &[BlockId]| {
+            let mut acc = ts[0];
+            for &t in &ts[1..] {
+                let c = this.arena.insert(FlowBlock::new_kind(BlockKind::Condition { opc: OpCode::CPUI_BOOL_AND }));
+                this.kuna_set_components(c, vec![acc, t]);
+                acc = c;
+            }
+            acc
+        };
+        let left = chain(self, &terms[..split]);
+        let right = chain(self, &terms[split..]);
+        let inner = self.arena.insert(FlowBlock::new_kind(BlockKind::If {
+            gototype: block_flags::f_goto_goto,
+            gototarget: None,
+        }));
+        self.kuna_set_components(inner, vec![right, body]);
+        if holder == outer {
+            self.kuna_set_components(outer, vec![left, inner]);
+        } else {
+            let mut list = self.arena[holder].list.clone();
+            *list.last_mut().expect("kuna_split_nested_if: empty holder") = left;
+            self.kuna_set_components(holder, list);
+            let cond = self.arena[outer].list[0];
+            self.kuna_set_components(outer, vec![cond, inner]);
+        }
+        for &a in ands {
+            self.arena.remove(a);
+        }
+        inner
+    }
+
     /// Build a new BlockList collapsing the given components
     /// (C++ `BlockGraph::newBlockList`, `block.cc:1761`).
     pub fn new_block_list(&mut self, graph_id: BlockId, nodes: &[BlockId]) -> KunaResult<BlockId> {
@@ -2860,14 +2911,50 @@ impl BlockGraph {
     /// Build a new BlockIf collapsing the condition and body
     /// (C++ `BlockGraph::newBlockIf`, `block.cc:1825`).
     pub fn new_block_if(&mut self, graph_id: BlockId, cond: BlockId, tc: BlockId) -> BlockId {
+        self.new_block_if_in_pass(graph_id, cond, tc, false)
+    }
+
+    /// A previous fold in this pass has already cleared the component
+    /// marks. Find the two ids in the flat list without visiting the arena.
+    pub(crate) fn new_block_if_in_pass(
+        &mut self,
+        graph_id: BlockId,
+        cond: BlockId,
+        tc: BlockId,
+        marks_clear: bool,
+    ) -> BlockId {
+        debug_assert!(!marks_clear || self.arena[graph_id].list.iter().all(|&id| !self.arena[id].is_mark()));
         let ret = self.arena.insert(FlowBlock::new_kind(BlockKind::If {
             gototype: block_flags::f_goto_goto,
             gototarget: None,
         }));
-        self.identify_internal(graph_id, ret, &[cond, tc]);
+        if marks_clear && Self::remove_pair(&mut self.arena[graph_id].list, cond, tc) {
+            self.attach_component(ret, cond);
+            self.attach_component(ret, tc);
+            self.self_identify(ret);
+        } else {
+            self.identify_internal(graph_id, ret, &[cond, tc]);
+        }
         self.add_block(graph_id, ret);
         self.force_output_num(ret, 1);
         ret
+    }
+
+    /// Close both gaps in list order, even when the clause precedes
+    /// the condition. Leave the list alone unless both ids are present.
+    fn remove_pair(list: &mut Vec<BlockId>, a: BlockId, b: BlockId) -> bool {
+        let Some(i) = list.iter().position(|&id| id == a || id == b) else {
+            return false;
+        };
+        let other = if list[i] == a { b } else { a };
+        let Some(delta) = list[i + 1..].iter().position(|&id| id == other) else {
+            return false;
+        };
+        let j = i + 1 + delta;
+        list.copy_within(i + 1..j, i);
+        list.copy_within(j + 1.., j - 1);
+        list.truncate(list.len() - 2);
+        true
     }
 
     /// Build a new BlockIfElse collapsing the condition, true and false clauses

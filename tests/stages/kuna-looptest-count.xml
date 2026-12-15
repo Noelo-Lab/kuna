@@ -37,6 +37,8 @@ f30f1efa486305a930000083f83f7f148d500189159b300000488d15a030000048893cc2c366662e
 <symbol space="ram" offset="0x100120" name="wipe"/>
 </binaryimage>
 <script>
+  <!-- kuna: forstep default wide; this test pins the loop as the binary steps it -->
+  <com>option forstep mid</com>
   <com>parse line extern void release(int4 *p);</com>
   <com>parse line extern void tally(int4 *s,int4 n);</com>
   <com>parse line extern void wipe(int8 **a,int4 n);</com>

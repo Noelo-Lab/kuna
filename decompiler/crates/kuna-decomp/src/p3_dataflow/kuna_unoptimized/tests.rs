@@ -68,6 +68,19 @@ fn a_kept_frame_record_needs_a_homed_value() {
     assert!(Evidence { record_kept: true, ..setup(2, 0, 0, 0, 1) }.unoptimized());
 }
 
+#[test]
+fn a_frameless_function_needs_a_homed_value() {
+    let frameless = |stored: u32, homed: u32| Evidence { homed, frameless: true, ..ev(0, stored, 0, 0, 0) };
+    assert!(!frameless(0, 0).unoptimized());
+    assert!(!frameless(1, 0).unoptimized());
+    assert!(frameless(1, 1).unoptimized());
+    assert!(frameless(0, 2).unoptimized());
+    assert!(!Evidence { callee_saved: 1, ..frameless(1, 1) }.unoptimized());
+    assert!(!Evidence { live: 1, ..frameless(1, 1) }.unoptimized());
+    // Without `framelesshome` the home is not read.
+    assert!(!Evidence { homed: 1, ..ev(0, 1, 0, 0, 0) }.unoptimized());
+}
+
 /// [`homed`] over blocks numbered from 0, with `edges` as (from, to).
 fn homed_in(events: &[(usize, Event)], edges: &[(usize, usize)]) -> u32 {
     use crate::context::BlockId;

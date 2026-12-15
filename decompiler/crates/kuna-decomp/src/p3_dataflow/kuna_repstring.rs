@@ -85,6 +85,7 @@
 use kuna_base::error::{KunaError, KunaResult};
 use std::rc::Rc;
 
+use kuna_base::address::calc_mask;
 use kuna_base::types::{int4, uintb};
 use kuna_num::opcodes::OpCode::*;
 
@@ -92,6 +93,7 @@ use crate::action::{Action, ActionBase, ActionContext, ActionGroupList, ApplyRes
 use crate::context::{BlockId, OpId, VarnodeId};
 use crate::dtype::{type_metatype, Datatype};
 use crate::funcdata::Funcdata;
+use crate::kuna_fasthash::{FxHashMap, FxHashSet};
 use crate::kuna_strlenscan::{eval, PURE};
 use crate::op::PcodeOp;
 use crate::userop::{
@@ -169,6 +171,18 @@ struct Rep {
     /// The head phis of the frame locations the element store may write, which
     /// heritage carries through the body with an INDIRECT on the store.
     memory: Vec<VarnodeId>,
+    /// For a destination in the function's own frame, the bytes written.
+    frame: Option<Frame>,
+    /// The frame values read after the loop that heritage carried past it.
+    through: Vec<Through>,
+}
+
+/// The constant range of the function's own frame a builtin writes: the stack
+/// offset of its first byte and the number of bytes.
+#[derive(Clone, Copy)]
+pub(crate) struct Frame {
+    pub(crate) lo: u64,
+    pub(crate) bytes: u64,
 }
 
 fn op(data: &Funcdata, id: OpId) -> Option<&PcodeOp> {
@@ -355,7 +369,8 @@ fn match_rep(data: &Funcdata, head: BlockId) -> Option<Rep> {
     let stored = st.get_in(2)?;
     let width = size(data, stored)?;
     let dst = ptrs.iter().find(|(out, _, _)| *out == st_ptr)?;
-    if in_frame(data, dst.1) || !full_width(data, dst.0) {
+    let own_frame = in_frame(data, dst.1);
+    if (own_frame && !data.get_arch().rep_string_frame) || !full_width(data, dst.0) {
         return None;
     }
     if dst.2 != width as u64 {
@@ -395,7 +410,169 @@ fn match_rep(data: &Funcdata, head: BlockId) -> Option<Rep> {
             }
         }
     }
-    Some(Rep { head, body, to_body, width, count_out, count_in, dst_out: dst.0, dst_in: dst.1, element, memory })
+    let (frame, through) = if own_frame {
+        let lo = frame_offset(data, dst.1)?;
+        let bytes = copied_constant(data, count_in)?.checked_mul(width as u64)?;
+        let frame = Frame { lo, bytes };
+        if body_reads_frame(data, &body_ops, &indirects) {
+            return None;
+        }
+        (Some(frame), live_through(data, [head, body], exit, frame, &memory)?)
+    } else {
+        (None, Vec::new())
+    };
+    Some(Rep {
+        head,
+        body,
+        to_body,
+        width,
+        count_out,
+        count_in,
+        dst_out: dst.0,
+        dst_in: dst.1,
+        element,
+        memory,
+        frame,
+        through,
+    })
+}
+
+/// The stack offset of `v`, an address in the function's own frame: the
+/// incoming stack pointer plus constants, through copies.
+fn frame_offset(data: &Funcdata, mut v: VarnodeId) -> Option<u64> {
+    let stack = data.get_arch().manage().get_stack_space()?;
+    let mut off = 0u64;
+    for _ in 0..8 {
+        let n = data.vbank().get(v)?;
+        if n.is_spacebase() && n.is_input() {
+            return Some(off & calc_mask(stack.get_addr_size() as i32));
+        }
+        let d = op(data, n.get_def()?)?;
+        match d.code() {
+            CPUI_COPY | CPUI_CAST => {}
+            CPUI_INT_ADD | CPUI_PTRSUB => off = off.wrapping_add(constant(data, d.get_in(1)?)?),
+            CPUI_INT_SUB => off = off.wrapping_sub(constant(data, d.get_in(1)?)?),
+            CPUI_PTRADD => off = off.wrapping_add(constant(data, d.get_in(1)?)?.wrapping_mul(constant(data, d.get_in(2)?)?)),
+            _ => return None,
+        }
+        v = d.get_in(0)?;
+    }
+    None
+}
+
+/// Do the `size` bytes at stack offset `at` overlap `frame`?
+fn overlaps(at: u64, size: u64, frame: Frame, mask: u64) -> bool {
+    (at.wrapping_sub(frame.lo) & mask) < frame.bytes || (frame.lo.wrapping_sub(at) & mask) < size
+}
+
+/// Does the body read the stack other than through the INDIRECTs heritage put
+/// on its store? A read there (a guard of the element load) would go with the
+/// body.
+fn body_reads_frame(data: &Funcdata, body_ops: &[OpId], indirects: &[OpId]) -> bool {
+    let Some(stack) = data.get_arch().manage().get_stack_space() else { return true };
+    body_ops.iter().filter(|o| !indirects.contains(o)).any(|&o| {
+        op(data, o).is_none_or(|p| {
+            (0..p.num_input()).any(|i| {
+                p.get_in(i)
+                    .and_then(|v| data.vbank().get(v))
+                    .is_some_and(|v| v.get_space().get_index() == stack.get_index())
+            })
+        })
+    })
+}
+
+/// A value of a frame location the copy writes that is read after the loop
+/// as the value it held before the loop, and those reads (op and slot).
+/// Heritage gives such a location no phi in the head when no INDIRECT guards
+/// the element store with it, so the builtin gets one of its own.
+struct Through {
+    value: VarnodeId,
+    reads: Vec<(OpId, i32)>,
+}
+
+/// The values of frame locations in `frame` read after the loop as they were
+/// before it: a read reached from the loop's exit along a path that does not
+/// pass the value's own definition. `None` when such a read is not dominated
+/// by the head, where one INDIRECT on the builtin would not reach it alone, or
+/// when a location in the range has not been heritaged.
+fn live_through(
+    data: &Funcdata,
+    inside: [BlockId; 2],
+    exit: BlockId,
+    frame: Frame,
+    memory: &[VarnodeId],
+) -> Option<Vec<Through>> {
+    let stack = data.get_arch().manage().get_stack_space()?.clone();
+    let mask = calc_mask(stack.get_addr_size() as i32);
+    let graph = data.bblocks_ref();
+    let walk = |from: BlockId, stop: Option<BlockId>| {
+        let mut seen: FxHashSet<BlockId> = FxHashSet::default();
+        let mut work = vec![from];
+        seen.insert(from);
+        while let Some(b) = work.pop() {
+            if Some(b) == stop {
+                continue;
+            }
+            let fb = graph.block(b);
+            for i in 0..fb.size_out() {
+                let next = fb.get_out(i);
+                if seen.insert(next) {
+                    work.push(next);
+                }
+            }
+        }
+        seen
+    };
+    // The blocks the entry reaches without passing the head: not dominated by it.
+    let mut around = None;
+    let mut reached: FxHashMap<Option<BlockId>, FxHashSet<BlockId>> = FxHashMap::default();
+    let mut through = Vec::new();
+    for v in data.vbank().loc_space_ids(&stack) {
+        let n = data.vbank().get(v)?;
+        if n.num_descend() == 0 || memory.contains(&v) {
+            continue;
+        }
+        if !overlaps(n.get_offset(), n.get_size() as u64, frame, mask) {
+            continue;
+        }
+        let def = match n.get_def() {
+            Some(d) => Some(op(data, d)?.get_parent()?),
+            None if n.is_input() => None,
+            None => return None,
+        };
+        if def.is_some_and(|b| inside.contains(&b)) {
+            continue;
+        }
+        let mut reads = Vec::new();
+        for r in n.descend_iter() {
+            let p = op(data, r)?;
+            let b = p.get_parent()?;
+            if inside.contains(&b) {
+                continue;
+            }
+            let seen = reached.entry(def).or_insert_with(|| walk(exit, def));
+            let live = |pred: BlockId| seen.contains(&pred) && Some(pred) != def;
+            let slots: Vec<(i32, BlockId)> = (0..p.num_input())
+                .filter(|&i| p.get_in(i) == Some(v))
+                .map(|i| (i, if p.code() == CPUI_MULTIEQUAL { graph.block(b).get_in(i) } else { b }))
+                .filter(|&(_, at)| live(at))
+                .collect();
+            for (slot, at) in slots {
+                let around = around.get_or_insert_with(|| {
+                    let entry = graph.get_start_block(data.bblocks_root_pub()).ok();
+                    entry.map(|e| walk(e, Some(inside[0])))
+                });
+                if around.as_ref().is_none_or(|a| a.contains(&at) && at != inside[0]) {
+                    return None;
+                }
+                reads.push((r, slot));
+            }
+        }
+        if !reads.is_empty() {
+            through.push(Through { value: v, reads });
+        }
+    }
+    Some(through)
 }
 
 /// Is `v` an address in the function's own frame: the stack pointer plus a
@@ -466,7 +643,9 @@ fn rewrite(data: &mut Funcdata, rep: &Rep) -> KunaResult<()> {
     let tail = data.bb_op_tail(rep.head).ok_or_else(|| KunaError::lowlevel("repstring: empty head"))?;
     let ptr_size = size(data, rep.dst_out).unwrap_or(8);
     let count_size = size(data, rep.count_in).unwrap_or(ptr_size);
-    let bytes = if rep.width == 1 {
+    let bytes = if let Some(frame) = rep.frame {
+        data.new_constant(count_size, frame.bytes as uintb)
+    } else if rep.width == 1 {
         rep.count_in
     } else {
         let w = data.new_constant(count_size, rep.width as uintb);
@@ -493,6 +672,11 @@ fn rewrite(data: &mut Funcdata, rep: &Rep) -> KunaResult<()> {
     };
     let id = data.new_constant(4, id as uintb);
     let (call, _) = insert(data, CPUI_CALLOTHER, &[id, rep.dst_in, second, length], 0, tail)?;
+    if rep.frame.is_some() {
+        if let Some(p) = data.obank_mut().get_mut(call) {
+            p.set_additional_flag(crate::op::pcodeop_addlflags::kuna_framebuiltin);
+        }
+    }
     for &location in &rep.memory {
         let (addr, width) = match data.vbank().get(location) {
             Some(v) => (v.get_addr().clone(), v.get_size()),
@@ -507,6 +691,23 @@ fn rewrite(data: &mut Funcdata, rep: &Rep) -> KunaResult<()> {
         let after = data.new_varnode_out(width, &addr, ind)?;
         data.op_insert_before(ind, call);
         redirect(data, location, Some(after), [rep.head, rep.body])?;
+    }
+    for through in &rep.through {
+        let (addr, width) = match data.vbank().get(through.value) {
+            Some(v) => (v.get_addr().clone(), v.get_size()),
+            None => continue,
+        };
+        let at = op(data, call).map(|p| p.get_addr().clone()).ok_or_else(|| KunaError::lowlevel("repstring: stale call"))?;
+        let ind = data.new_op(2, at);
+        data.op_set_opcode_code(ind, CPUI_INDIRECT);
+        data.op_set_input(ind, through.value, 0)?;
+        let iop = data.new_varnode_iop(call);
+        data.op_set_input(ind, iop, 1)?;
+        let after = data.new_varnode_out(width, &addr, ind)?;
+        data.op_insert_before(ind, call);
+        for &(reader, slot) in &through.reads {
+            data.op_set_input(reader, after, slot)?;
+        }
     }
     let (_, dst_end) = insert(data, CPUI_INT_ADD, &[rep.dst_out, bytes], ptr_size, tail)?;
     redirect(data, rep.dst_out, dst_end, [rep.head, rep.body])?;
@@ -859,6 +1060,102 @@ fn rewrite_compare(data: &mut Funcdata, c: &Compare) -> KunaResult<()> {
     let (_, same) = insert(data, code, &[result, zero], 1, tail)?;
     data.op_set_input(tail, same.ok_or_else(|| KunaError::lowlevel("repstring: no test"))?, 1)?;
     data.remove_branch(c.body, c.to_head)
+}
+
+/// The stack bytes `[lo, last]` a `rep movs`/`rep stos` element store writes
+/// in all, as heritage sees the loop the instruction lifts to: the store sits
+/// in a body that only returns to a head at the same instruction address, the
+/// head leaves when a count it steps down by one from a constant `n` is zero,
+/// and the store's pointer steps up by its own width `w` from an address in
+/// the function's own frame. That is `n * w` bytes from the first address,
+/// where a window inferred from the pointer alone stops after a few elements.
+pub(crate) fn rep_store_window(data: &Funcdata, store: OpId) -> Option<(u64, u64)> {
+    let st = op(data, store)?;
+    let body = st.get_parent()?;
+    let bb = data.bblocks_ref().block(body);
+    if bb.size_in() != 1 || bb.size_out() != 1 {
+        return None;
+    }
+    let head = bb.get_out(0);
+    let hb = data.bblocks_ref().block(head);
+    if head == body || hb.size_in() != 2 || hb.size_out() != 2 || hb.get_out_index(body) < 0 {
+        return None;
+    }
+    let back = hb.get_in_index(body);
+    if back < 0 {
+        return None;
+    }
+    let at = st.get_addr().clone();
+    let (head_ops, body_ops) = (data.bb_ops(head), data.bb_ops(body));
+    if !head_ops.iter().chain(body_ops.iter()).all(|&o| op(data, o).is_some_and(|p| *p.get_addr() == at)) {
+        return None;
+    }
+    let cond = op(data, data.bb_op_tail(head)?)?.get_in(1)?;
+    let (counter, when_zero) = zero_test(data, cond)?;
+    let (on_true, on_false) = taken(data, head)?;
+    if (if when_zero { on_false } else { on_true }) != body {
+        return None;
+    }
+    // The phi `v` of the head: its entering value, when the body steps it by `k`.
+    let phi = |v: VarnodeId, k: u64| {
+        let p = op(data, data.vbank().get(v)?.get_def()?)?;
+        if p.code() != CPUI_MULTIEQUAL || p.get_parent() != Some(head) {
+            return None;
+        }
+        let next = op(data, data.vbank().get(copied(data, p.get_in(back)?))?.get_def()?)?;
+        (step(data, next, v)? == k).then(|| p.get_in(1 - back))?
+    };
+    let n = copied_constant(data, phi(counter, mask(size(data, counter)?))?)?;
+    let width = size(data, st.get_in(2)?)?;
+    let lo = frame_offset(data, phi(copied(data, st.get_in(1)?), width as u64)?)?;
+    let bytes = n.checked_mul(width as u64).filter(|&b| b > 0)?;
+    let stack = data.get_arch().manage().get_stack_space()?;
+    Some((lo, lo.wrapping_add(bytes - 1) & calc_mask(stack.get_addr_size() as i32)))
+}
+
+/// The live copy and fill builtins this pass placed over a frame destination.
+pub(crate) fn frame_builtins(data: &Funcdata) -> Vec<OpId> {
+    if !data.get_arch().rep_string_frame {
+        return Vec::new();
+    }
+    data.obank()
+        .iter_code(CPUI_CALLOTHER)
+        .filter(|&o| {
+            op(data, o).is_some_and(|p| {
+                !p.is_dead() && p.get_addlflags() & crate::op::pcodeop_addlflags::kuna_framebuiltin != 0
+            })
+        })
+        .collect()
+}
+
+/// The frame bytes a builtin of [`frame_builtins`] writes, and the element
+/// width: the fill's own for `builtin_memset16`/`32`/`64`, else the widest of
+/// 8, 4, 2 and 1, no wider than a stack address, that divides both the offset
+/// and the length.
+pub(crate) fn frame_of(data: &Funcdata, op_id: OpId) -> Option<(Frame, i32)> {
+    let word = data.get_arch().manage().get_stack_space()?.get_addr_size() as u64;
+    let p = op(data, op_id)?;
+    let lo = frame_offset(data, p.get_in(1)?)?;
+    let length = copied_constant(data, p.get_in(3)?)?;
+    let (bytes, width) = match builtin(data, op_id)? {
+        BUILTIN_MEMSET16 => (length.checked_mul(2)?, 2),
+        BUILTIN_MEMSET32 => (length.checked_mul(4)?, 4),
+        BUILTIN_MEMSET64 => (length.checked_mul(8)?, 8),
+        BUILTIN_MEMCPY | BUILTIN_MEMSET => {
+            let fits = |w: u64| w <= word && (lo | length) % w == 0;
+            (length, [8, 4, 2, 1].into_iter().find(|&w| fits(w)).unwrap_or(1) as i32)
+        }
+        _ => return None,
+    };
+    Some((Frame { lo, bytes }, width))
+}
+
+/// May the builtin `op_id` of [`frame_builtins`] write any of the `size` stack
+/// bytes at `at`? Yes when its range no longer resolves.
+pub(crate) fn writes_frame(data: &Funcdata, op_id: OpId, at: u64, size: i32) -> bool {
+    let Some(stack) = data.get_arch().manage().get_stack_space() else { return true };
+    let mask = calc_mask(stack.get_addr_size() as i32);
+    frame_of(data, op_id).is_none_or(|(frame, _)| overlaps(at, size as u64, frame, mask))
 }
 
 /// The builtin a CALLOTHER names, when it is one this pass places.

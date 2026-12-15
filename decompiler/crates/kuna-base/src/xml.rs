@@ -2503,8 +2503,20 @@ mod tests {
         // and kuna-countedstoreguard / a counted loop's bit store into a zeroed stack array reaches the copy after it
         // and kuna-formatstring-register / a format pointer copied from a callee-saved register is resolved at load
         // and kuna-looptest-bodyvar / a bound the body reloads, tested by the guard by name, prints at the top
+        // and kuna-prototype-calls-win64 / a declared Windows x64 callee governs its calls; a forwarder takes what it hands on
+        // and gh2193-postloop-stackstore / a register stored into an array stays on the binary's side of a loop or call that may write it
+        // and kuna-thumb-versioned-names / a re-homed Thumb function keeps the loader's version-stripped name
+        // and kuna-outline-report / each inlined copy of a helper names its out-of-line twin (outline report)
+        // and kuna-forstep / a top-tested loop's step prints as the for update (option forstep)
+        // and kuna-compactc / option compactc leaves out storage comments and structuring notes and shortens union puns
+        // and kuna-framelesshome / a frameless -O0 function homes its parameter (option framelesshome)
+        // and kuna-teststep / a latch test of a count before its step tests the stepped value (testsink step)
+        // and kuna-nesteddo / a retry of one call in two nested do loops prints as one do-while joined by || (option loopexitcond)
+        // and kuna-threadguard / a loop guard's skip edge threaded past the post-loop test goes back through it
+        // and kuna-repframe / a rep fill or copy into the function's own frame is a builtin (repstring frame)
+        // and kuna-condstmts-nest / a call ahead of a later && test starts a nested if (condstmts nest)
         // and kuna-testjoin-entry / a loop entered at its bottom test gets one entry (testjoin entry)
-        assert_eq!(count, 1136, "corpus file count drifted");
+        assert_eq!(count, 1148, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

@@ -93,8 +93,95 @@ fn exit_conflicts_match_all_pairs_on_branch_trees() {
         }
         if shape == 0 {
             // The deepest unique branch wins the remaining distance tie.
-            assert_eq!(dag.select_bad_edge(&graph), 63);
+            assert_eq!(dag.select_bad_edge(&graph, &mut ExitScores::default()), 63);
         }
+    }
+}
+
+#[test]
+fn consecutive_cuts_match_a_fresh_sort_after_every_removal() {
+    for alias in 0..3 {
+        let (mut graph, _, blocks) = build_graph(24);
+        for (i, &b) in blocks.iter().enumerate() {
+            graph.block_mut(b).set_index(i as int4);
+        }
+        if alias == 1 {
+            graph.block_mut(blocks[1]).set_index(0);
+        } else if alias == 2 {
+            graph.block_mut(blocks[10]).set_index(9);
+        }
+        let mut edges = Vec::new();
+        let mut dag = TraceDAG::new(&mut edges);
+        dag.initialize();
+        for (i, &head) in blocks[..9].iter().enumerate() {
+            let top = dag.branchlist.len();
+            let mut paths = Vec::new();
+            for pathout in 0..17 {
+                let id = dag.tracelist.len();
+                let dest = blocks[9 + (pathout + i) % 13];
+                let bottom = if (i + pathout) % 7 == 0 { blocks[23] } else { head };
+                graph.add_edge(bottom, dest);
+                dag.tracelist.push(BlockTrace {
+                    flags: 0, top, pathout: pathout as int4, bottom: Some(bottom),
+                    destnode: Some(dest), edgelump: 1, derivedbp: None,
+                });
+                paths.push(id);
+                dag.insert_active(id);
+            }
+            dag.branchlist.push(BranchPoint {
+                parent: Some(0), depth: 1, top: Some(head), paths, pathout: i as int4,
+            });
+        }
+        let mut prior = ExitScores::default();
+        // Keep forcing cuts to test the ranking, even once the real walk
+        // would advance. Only use the shortcut after a full stall.
+        let mut stalled = true;
+        for i in 0..153 {
+            let expected = dag.select_bad_edge(&graph, &mut ExitScores::default());
+            let chosen = dag.select_bad_edge(&graph, &mut prior);
+            assert_eq!(chosen, expected);
+            if i == 0 {
+                assert_eq!(prior.last.is_some(), alias == 0);
+            }
+            dag.remove_trace(chosen, &mut graph);
+            if stalled {
+                stalled = dag.activetrace.iter().all(|&t| {
+                    !dag.check_retirement(t).0 && !dag.check_open(t, &graph)
+                });
+                if prior.last.is_some() {
+                    assert_eq!(dag.stalled_after_cut(&prior, &graph), stalled);
+                }
+            }
+        }
+        if alias == 0 {
+            assert!(!stalled);
+        }
+    }
+}
+
+#[test]
+fn trace_restarts_after_a_series_of_cuts() {
+    let (mut graph, _, b) = build_graph(23);
+    for (i, &block) in b.iter().enumerate() {
+        graph.block_mut(block).set_index(i as int4);
+    }
+    // Nine branches all reach the same thirteen exits.
+    for &branch in &b[1..10] {
+        graph.add_edge(b[0], branch);
+        for &exit in &b[10..] {
+            graph.add_edge(branch, exit);
+        }
+    }
+    let mut gotos = Vec::new();
+    let mut dag = TraceDAG::new(&mut gotos);
+    dag.add_root(b[0]);
+    dag.initialize();
+    dag.push_branches(&mut graph);
+    assert_eq!(dag.activecount, 0);
+    assert_eq!(gotos.len(), 8 * 12);
+    for (i, edge) in gotos.iter().enumerate() {
+        assert_eq!(edge.get_top(), b[1 + i % 8]);
+        assert_eq!(edge.get_bottom(), b[10 + i / 8]);
     }
 }
 
@@ -302,6 +389,26 @@ fn infinite_self_loop_collapses() {
 // ---------------------------------------------------------------------------
 // Nested loops
 // ---------------------------------------------------------------------------
+
+#[test]
+fn nested_exit_search_keeps_the_container_and_clears_temporary_marks() {
+    let (mut g, root, b) = build_graph(7);
+    g.set_start_block(root, b[0]);
+    for (src, dst) in [(0, 1), (1, 2), (2, 3), (3, 2), (3, 6), (2, 4), (4, 5), (5, 1), (1, 6)] {
+        g.add_edge(b[src], b[dst]);
+    }
+    label_loops_and_doms(&mut g, root);
+    let mut collapse = CollapseStructure::new(&mut g, root);
+    collapse.order_loop_bodies();
+    let loops = &collapse.loopbody;
+    assert_eq!(loops.len(), 2);
+    assert_eq!(loops[0].get_head(), Some(b[2]));
+    assert_eq!(loops[0].immed_container, Some(1));
+    // The tail can jump out of both loops. Prefer the exit into the outer body.
+    assert_eq!(loops[0].get_exit_block(), Some(b[4]));
+    assert_eq!(loops[1].get_exit_block(), Some(b[6]));
+    assert!(b.iter().all(|&bl| !collapse.graph.block(bl).is_mark()));
+}
 
 #[test]
 fn nested_loops_collapse() {
@@ -1555,6 +1662,39 @@ fn collapse_filter_skips_only_impossible_schemas() {
             c.graph.block_mut(bl).set_flag(block_flags::f_switch_out);
             assert_eq!(c.collapse_candidates(bl), (true, true));
             c.graph.block_mut(bl).clear_flag(block_flags::f_switch_out);
+        }
+    }
+}
+
+#[test]
+fn collapse_filter_checks_where_each_arm_joins() {
+    for left in 0..=5 {
+        for right in 0..=5 {
+            for switches in 0..4 {
+                let (mut graph, root, blocks) = build_graph(5);
+                for (arm, exit) in [(1, left), (2, right)] {
+                    graph.add_edge(blocks[0], blocks[arm]);
+                    if exit < blocks.len() {
+                        graph.add_edge(blocks[arm], blocks[exit]);
+                    }
+                    if switches & (1 << (arm - 1)) != 0 {
+                        graph.block_mut(blocks[arm]).set_flag(crate::block::block_flags::f_switch_out);
+                    }
+                }
+                let mut c = CollapseStructure::new(&mut graph, root);
+                let (now, later) = c.collapse_candidates(blocks[0]);
+                if !now {
+                    assert!(!c.rule_block_proper_if(blocks[0]));
+                    assert!(!c.rule_block_if_else(blocks[0]));
+                    assert!(!c.rule_block_while_do(blocks[0]));
+                }
+                if !later {
+                    assert!(!c.ifnoexit_eligible(blocks[0]));
+                }
+                if switches == 0 && left == 3 && right == 4 {
+                    assert!(!now && !later);
+                }
+            }
         }
     }
 }

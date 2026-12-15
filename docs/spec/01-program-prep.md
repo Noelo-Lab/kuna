@@ -3357,8 +3357,11 @@ decode mode is unrecoverable downstream. `decompiler/crates/kuna-analysis/src/lo
 `$t`/`$a` mapping symbols and the STT_FUNC odd-address convention become `TMode`
 paints, applied to the engine's `ContextDatabase` at commit, before any decode.
 Each odd function symbol is also installed at its even entry, where a call
-resolves, under the name the loader demangles function symbols to, so a call to
-the Thumb `_ZN5basic4tickEi` prints `basic::tick`.
+resolves, under the name the loader installs at the odd address: the reported
+name first, then its aliases, each with any `@VERSION` suffix stripped,
+demangled and sanitized as an A32 function's name is. A call to the Thumb
+`_ZN5basic4tickEi` prints `basic::tick`, and a call to the GNU ld `.symtab`
+name `_ZN3lib5shiftEii@V1` prints the name the A32 build prints.
 (kuna) Those are point paints: each fills up to the next address where the mode was
 set, and so does the `TMode=1` a `blx` commits for its target. In an image with
 function symbols but no mapping symbols nothing set the mode again at an A32
@@ -8290,7 +8293,12 @@ non-handler words and ignoring the start-of-code stop.
 faithful `FunctionStartAnalyzer` port over the vendored per-arch pattern XML
 (x86/x86-64, AArch64, ARM, RISC-V, MIPS, PPC): a candidate is a start iff a
 postpattern (the prologue shape) matches at it *and* a prepattern (RET/JMP/NOP
-context) matches immediately before it, at instruction alignment. The
+context) matches immediately before it, at instruction alignment. The compiler chooses a
+byte within the alignment unit where the masks admit the fewest combinations
+of patterns and byte values. It indexes postpatterns and bare patterns by that
+byte relative to the candidate address (the `*` mark for a bare pattern).
+Shorter patterns appear under every value. The scan visits aligned addresses
+and checks the full masked bytes and preceding context of each candidate. The
 `after="defined"`/`validcode` post-rules need a pseudo-disassembler and are a
 documented loss. It is the one **deferred** entry pass (§1.1): the sweep is far too
 expensive to run at load and discard, so it runs at the commit point once its gate
@@ -8415,11 +8423,18 @@ no incoming edge, while a genuine prefixed branch still does. Sources without an
 anchor in the same section are refused; a byte the decoder rejects (an instruction
 SLEIGH does not model, such as `serialize`) is stepped over one byte at a time, as a
 linear sweep does, so it does not hide the real branches after it. The pass costs
-one scan of executable bytes plus the target and source prefix decodes. It uses
+one scan of executable bytes plus the target and source prefix decodes. A
+full lift records branch targets and fall-through as each p-code operation
+arrives, so the scan keeps no intermediate operation list. It uses
 the engine `Translate`, so it runs as a
 deferred entry pass at the commit point, and its entries join the inventory *after*
 the `fdeinterior` filter (which would otherwise reject every one of them by
 construction). x86/x86-64 ELF only; inert without `.eh_frame`.
+
+A reduced-load `--jobs` worker uses the parent's confirmed cold entries,
+including an empty list. The worker installs them before building its Listing
+and applies the same FDE filter to the rest of the inventory. A missing
+record or `--jobs-full-load` keeps the local scan.
 
 **(kuna) `.pdata` interiors are not function starts either** (`pdatainterior`,
 always on, DIV-155;
@@ -9582,15 +9597,19 @@ predicated call and the rest mid-body entries that sat in the functions those
 entries had cut short, with no symbol-table start lost.
 
 The instruction model stores records in 1,024-row chunks. Its private address
-index groups sorted `(address, row number)` pairs into 2 KiB pages. A B-tree maps
-populated pages to stable bucket numbers for ordered lookup
+index groups keys into 2 KiB pages. A B-tree maps populated pages to stable
+bucket numbers for ordered lookup
 (`decompiler/crates/kuna-analysis/src/listing/kuna_insnstore.rs (InstructionStore)`).
-The index remembers the last insertion's bucket and the open interval before
-its next neighbor, bounded by the end of that page. During a forward decode,
-the walker can reject an exact match in that interval and insert at the known
-position. Every insertion replaces the hint. Other lookups binary-search one
-page. Range queries visit only intersecting pages and slice the boundary pages
-at their search positions. Growing the walk allocates
+Each page appends keys in decode order. A sorted run maps a slice of ascending
+keys to consecutive row numbers, so a forward walk can extend a run without
+shifting later keys. An insertion inside a run splits it. A page with at least
+64 runs switches to sorted key-row pairs if more than half its keys start runs.
+The last insertion records the open interval before the next key, bounded by
+the page end. The walker can reject an exact match in that interval and insert
+at the known position. Every insertion replaces the hint. Other lookups search
+the run endpoints and then one slice, or binary-search the sorted pairs.
+Range queries visit only intersecting pages and trim the boundary slices.
+Growing the walk allocates
 bounded chunks without copying a whole-image buffer. Every record retains its
 flow targets, assembly and lazy p-code fields. Exact, range and interior queries
 still borrow the original record in address order. The index key remains
@@ -10017,6 +10036,13 @@ full instruction buffer, context words, table and operand offset. Each address
 still evaluates operands, applies context changes and generates p-code normally;
 this is not a cache of lifted instructions. Pattern-mask capture bypasses the
 cache, and changing the processor spec invalidates it.
+
+The decoder keeps each active constructor on a bounded stack. For p-code it
+records scalar operands and constructor results as they finish. After the
+instruction length fixes `inst_next`, it resolves these handles in recorded
+order, so a result can read handles from its children. Each step keeps the
+depth for operand expressions and the distance from the root, which survives
+growth of the parser arena. Disassembly alone needs no handle steps.
 
 (kuna, GH-299) That gap walk slides its cursor **one byte at a time**, because the
 undefined partition is byte-granular by construction, so every byte of every hole is
@@ -12160,7 +12186,8 @@ by proves no count, and moving it by one would only move a guess. The
 comparison may have its constant on either side and in a temporary of the same
 instruction, which is how AArch64 SLEIGH spells `cmp x8, #6` (`tmp = 6; tmpCY =
 tmp <= x8`). Nothing checks that the comparison is on the selector: the nearest
-one may test another value entirely. An index masked by `and $m`, followed back
+one may test another value entirely (see `guardvalue` below for a check further
+up that compares the index's value). An index masked by `and $m`, followed back
 over the code that falls into the dispatch through scaling, copies and zero
 extensions, states at most `m + 1` cases whatever the range check says — clang
 guards `switch (x & 3)` under `if (y <= 200) *p = y;` with the `cmp $0xc8`, which
@@ -12321,6 +12348,63 @@ function's first entry as a fifth. gcc 11's `loop_ifelse_switch` keeps its base 
 across calls whose bodies `-fipa-ra` has seen, which the calling-convention
 model does not admit, so it stays unread; `kuna decompile` does not read it
 either.
+
+A range check may compare the index's value in another register than the one
+the table is indexed by (`decompiler/crates/kuna-analysis/src/listing/kuna_guardvalue.rs`,
+always on in the reference walk). clang builds libLLVM's
+`PPCTargetLowering::LowerAsmOperandForConstraint` as `movzbl (%rcx),%r9d; lea
+-0x49(%r9),%eax; cmp $7,%al; ja default`, reuses eax, tests other values
+(`cmp $0x40,%r11; ja`), and recomputes the index with `add $-0x49,%r9d` ahead
+of `movslq (%rcx,%r9,4),%r9`. With the `cmp $0x40` within sixteen instructions
+of the jump the near rule read 65 entries, which ran through the next tables to
+case addresses inside instructions (issue #2226); with it further up no check
+was read and the switch lost its cases. Where the nearest check compares no
+register the index is followed to, or none is read, a jump the walk reads with
+the branches it has filed numbers the values of the straight run above it, as
+far as the far window reaches: each is a root (a load, an operation the
+numbering does not model, or a register as the run or an address another
+branch enters finds it) plus a constant, cut to a width. Copies, extensions,
+truncation, the constant multiple that scales the index, and a second load of
+one address with no store or call between keep the value, and a branch from
+inside the run into it carries its values along. Up the run from the jump,
+every conditional branch that leaves the run is paired with its comparison as
+the near rule pairs it, and the comparisons whose selector has the index's root
+narrow, nearest first, the index values that reach the jump until they are a
+run of values, and the table has an entry up to the run's last (Wine's
+scrrun checks `lea -2(%rcx),%eax; cmp $6,%ax` above `movzwl %cx,%eax`, so the
+index is 2 to 8 and the table has nine entries, the first two unused; such a
+run that starts above zero is a count only up to the table cap). With a byte or halfword root every root
+value is tried; otherwise the selector must be at least as wide as the index, and each
+check admits an arc of the index's range. `cmp $7,%al` on the `movzbl` less
+0x49 lets 0x49 to 0x50 through, so the index is 0 to 7 and the table has eight
+entries; `cmp $0x49,%al; jb` above `cmp $0x50,%al; ja` does the same from both
+sides. A 32- or 64-bit index in the top half of its range would read before
+the table or gigabytes past it, so those values are no entries: `cmp $0xff,%esi;
+ja` above `lea -1(%rsi),%eax` states 255. `lea 5(%r9)` wraps the byte, so 251
+to 255 pass as well, and such a check leaves no count at all rather than the
+nearer check's, unless that count is past the table cap and so no bound either:
+then the table is read as far as its entries are code, as before (clang 21's
+libclang-cpp checks `lea -0x3f(%rcx),%edx; cmp $0xfffffffb,%edx; jae` above a
+26-entry table indexed by ecx less 0x2b). A check that compares fewer bytes than the index has of a value
+the run does not know to be narrow is passed over, and the nearest check's
+count stands where no other check decides, or where none bounds the index from
+above and the width it is computed from leaves more values than a table holds
+(a `jb` past `cmp $0x5f,%eax` alone). The checks of other values on the
+way are passed over too, since the paths they send away do not reach the jump,
+and so is a check that a branch from above it into the run below it bypasses;
+a range check above a check of memory, which `chain_limit` refuses, is read
+this way.
+An answer that differs from the nearest check's waits for the dispatching
+body's walk to drain, since a branch the walk has yet to decode may enter the
+run below a check (lld 21 enters `movzbl %al,%eax` below `lea -5(%rax),%ecx;
+cmp $2,%ecx; jae` from a `jne` the walk decodes later), and the read then goes
+as it would have before; a count that differs stands only for a table whose
+entries are all code of the dispatching function and inside which nothing else
+starts, as for a check found on the way into a loop: an outer check admits more
+values than a switch inside it whose `default` the compiler knows is
+unreachable has entries (libLLVM 14's AMDGPU operand predicates check `add
+$0xf3,%dl; cmp $0x20,%dl` for a 31-entry table). Otherwise the nearest
+check's count stands.
 
 An index built from comparisons bounds no table. MSVC `/O2` and clang 21 emit
 no range check for a 3x3 region code, `((x >= lo) + (x > hi)) * 3 + (y >= lo) +
@@ -13084,7 +13168,11 @@ the C++ inheritance chain modeled by composition:
   upstream translator-reuse cache, which hands a later architecture the same
   `Sleigh` object, is not ported: each architecture owns its translator and its
   address spaces, which the `.ldefs` truncations and the `.cspec` then modify.
-  (kuna) Instead, in a process that turns reuse on (below), a thread keeps the
+  The SLEIGH compiler allocates a token pattern for each subtable and
+  constructor that needs one. A decoded language uses the compiled decision
+  trees and leaves these pattern slots empty
+  (`decompiler/crates/kuna-sleigh/src/slghsymbol.rs (Constructor)`).
+  In a process that turns reuse on (below), a thread keeps the
   decoded form of each `.sla` it has decoded twice
   (`decompiler/crates/kuna-sleigh/src/kuna_slacache.rs`), keyed by the file's
   full contents. A later translator from the same bytes is a copy of that
@@ -13096,6 +13184,11 @@ the C++ inheritance chain modeled by composition:
   copy equals a fresh decode and shares no space with the template. Constructor
   lists and decision trees refer to symbols and templates by index. Copies share
   both, with edits to constructors detaching that subtable's list on first write.
+  Each instruction or context pattern keeps the mask and value of a word
+  together. A single pair fits inside the pattern block. Longer patterns use
+  the same ordered pairs across word boundaries, including when aligning the
+  mask to its first nonzero byte during decode
+  (`decompiler/crates/kuna-sleigh/src/slghpattern.rs (PatternBlock)`).
   A spec root is a
   directory or a tree held in memory
   (`decompiler/crates/kuna-decomp/src/p1_partition/kuna_memoryspecs.rs

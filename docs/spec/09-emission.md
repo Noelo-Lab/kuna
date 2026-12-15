@@ -771,6 +771,20 @@ prints most of those without `x`; the fold covers the calls it keeps explicit,
 such as an ARM call whose argument arrives in the register its result
 leaves in.
 
+`kuna_loopexitcond.rs (PrintC::nested_retry_fold)` takes a retry: a
+`BlockDoWhile` whose body is only an inner `BlockDoWhile` of one leaf printing
+`x = call(...)` and its test `a`, followed by a leaf printing only the outer
+test `b`, both tests reading `x` first. It prints
+`do { x = call(...); } while (a || b);`. Both back edges go to the call's
+block, and `b`'s block is entered only from `a`'s, so `b` runs exactly when
+`a` fails and the call reruns exactly when either holds. A source
+`do { do { x = f(); } while (a); } while (b);`, or a `continue` in the outer
+body, lays out the same blocks; the fold takes only the case where both tests
+compare the one call's result with constants, the shape of
+`do x = f(); while (x == E1 || x == E2);`. A test that is a `while` loop's top
+test, an inner body of more than that statement, and a block a `goto`
+targets keep the nested loops.
+
 A `BlockInfLoop` folds the same way (`kuna_loopexitcond.rs
 (PrintC::inf_exit_fold)`, from `printc.rs (PrintC::emit_block_inf_loop_c)`)
 when its body opens with `if (t) break;`, or with `if (t) return;` whose arm
@@ -997,6 +1011,32 @@ inline-rendered warnings still qualifies for `braceelide`. `option
 warnstyle banner` restores upstream Ghidra's full
 `/* WARNING: ... */` lines, exercised by
 `tests/stages/kuna-cnorm-warnstyle.xml`.
+
+**Compact C (P9/`compact-c`, `option compactc off|comments|on`).** For a
+consumer that pays per token, `comments` leaves out the text that says how
+the code was printed rather than what it does
+(`kuna_compactc.rs`). `printc.rs (PrintC::emit_local_var_decls)` prints no
+storage comment after a declaration (`// eax | r12d`, `// tmp`); the
+declarations themselves, and the `dedupvardecls` collapse that compares
+those comments, are unchanged. `printc.rs (PrintC::emit_comment_func_header)`
+and `printc.rs (PrintC::emit_comment_group)` skip a warning whose slug names
+a P8 structuring rewrite (`kuna_compactc.rs (RESTRUCTURE_SLUGS)`:
+`branch-flip`, `return-dupe`, `crossjump-dupe`, `exit-joined`,
+`early-return`, `switch-return`, `ite-dedupe`, `ternary`, `else-flattened`)
+under either `warnstyle`, marking it emitted, and the brace-elision probe
+does not count it. Engine warnings (`no-return`, `jump-as-call`,
+`tail-call`, `int3-pad`, `outlined`, `warn:` texts) still print. A skipped
+note is not recorded, so a record's `warnings` still lists exactly the
+warnings its code carries. `on` adds one spelling: every C bit
+reinterpretation goes through `printc.rs (PrintC::push_bitcast_open)`, which
+prints `KUNA_BITCAST(F, T, x)` in place of
+`((union { F from; T to; }){ .from = x }).to` unless a type spelling holds a
+comma. The macro means exactly the literal:
+`decompile_drive.rs (print_c_recompile_prelude)` defines it as that literal
+when the architecture's printer has `compactc on`, so a `decompile-project`
+export compiles as it did under `off`. A single-function render has no
+prelude and prints the name undefined. `off` is the default and prints
+byte-identical text. `tests/stages/kuna-compactc.xml` covers all three values.
 
 The indirect-jump fallback warning belongs to the call operation that
 replaced the jump. `decompile_drive.rs (drain_pipeline_comments)` publishes
@@ -3331,7 +3371,11 @@ readers forward the value to outgoing arguments. A reload from an existing
 stack local can also be transport; the stack remains its source. A register
 that first receives a load, arithmetic result, or call result remains a source
 even if the value is later passed to a call. Copies also read by local
-computation or a store remain homes. Parameters have no separate source comments.
+computation or a store remain homes. The local-use check skips MULTIEQUAL and
+INDIRECT before visiting their inputs. For CALL and CALLIND it tests only
+the target, even when the same value fills many argument slots. The separate
+transport check still verifies each argument against its ABI storage.
+Parameters have no separate source comments.
 `option namestyle ghidra` emits no storage comments or storage-tracking work.
 DIV-5 re-pinned 185 of the 675 upstream datatest assertions
 to the angr names; `option namestyle ghidra` reproduces the pre-DIV-5 bytes.

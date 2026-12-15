@@ -198,3 +198,27 @@ fn a_rule_keeping_witnesses_answers_as_a_fresh_rule_does() {
     assert!(collapses > 100, "only {collapses} collapses: the webs are too hard");
     assert!(fast_fails > 1000, "only {fast_fails} answers came from a witness");
 }
+
+#[test]
+fn all_phi_inputs_skip_self_and_marked_outputs_when_choosing_the_definition() {
+    let mut web = build_web(2, 3, 1);
+    let [op, other, source] = [web.phis[0], web.phis[1], web.phis[2]];
+    let n = web.fd.obank().get(op).unwrap().num_input();
+    assert!(n >= 3);
+    let marked = web.out(other);
+    let def = web.out(source);
+    for i in 0..n {
+        let input = match i {
+            0 => web.out(op),
+            1 => marked,
+            _ => def,
+        };
+        web.fd.op_set_input(op, input, i).unwrap();
+    }
+    web.fd.vbank_mut().get_mut(marked).unwrap().set_mark();
+    let mut rule = RuleMultiCollapse::default();
+    assert_eq!(rule.apply_op(op, &mut web.fd), 1);
+    assert!(!web.alive(op));
+    assert!(web.fd.vbank().get(marked).unwrap().is_mark());
+    assert!(!web.fd.vbank().get(def).unwrap().is_mark());
+}

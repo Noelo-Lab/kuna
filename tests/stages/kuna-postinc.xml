@@ -38,6 +38,8 @@ f30f1efa85f6742789f0488d0c07b800000000669066662e0f1f8400000000000fb61701d04883c7
 <symbol space="ram" offset="0x402000" name="fill"/>
 </binaryimage>
 <script>
+  <!-- kuna: forstep default wide; this test pins the loop as the binary steps it -->
+  <com>option forstep mid</com>
   <com>lo fu sumb</com>
   <com>decompile</com>
   <com>print C</com>
