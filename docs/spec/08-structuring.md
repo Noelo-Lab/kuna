@@ -1650,11 +1650,25 @@ the goto check above); the threaded result is kept only when it prints fewer
 loops and no more gotos (`kuna_latchthread.rs (keep_threaded)`). On the decbench
 corpus (770 binaries) `thread` over `latch` makes one more function structurally
 exact and none fewer, and moves 54 functions closer to the source and 44 further
-(summed GED -62). The graph cannot tell a threaded test from an inner loop that
-shares its outer loop's head and leaves the outer test's inputs alone
-(`while (n--) { while (p > low && isspace(*p)) p--; ... }`); that loop is folded
-the same way, which is exact but prints one loop where the source has two.
-`option dedupitetail latch` keeps the join without putting tests back.
+(summed GED -62).
+
+*Inner loops.* An inner loop that shares its outer loop's head and leaves the
+outer test's inputs alone (`while (n--) { while (p > low && isspace(*p)) p--;
+... }`, where the outer latch and the inner step both jump to the inner test)
+has the same graph as a threaded test, and putting the test back folds it into
+an if/else of one loop. `thread` declines the copy
+(`kuna_latchthread.rs (inner_cycle)`, `kuna_latchthread.rs (repeats_step)`)
+when all three hold: the test is proven only by the loop invariant (2); no
+edge leaves the blocks on paths from the header to `B` for a block outside the
+loop, so the `B` back edge closes a loop of its own whose exits all continue
+the outer body; and `B`'s statements (no markers or branches) are not a
+contiguous copy of `A`'s statements outside its test, compared by opcode,
+output size and constant inputs. The last condition keeps the threaded latch of
+`while (m) { if (m & bit) { ...; m &= ~bit; } bit <<= 1; }`, whose skipping
+path repeats the step `A` also runs. Declining only leaves the graph as it was,
+so the inner loop prints as the structurer finds it. `option dedupitetail
+threadall` puts the test back in that case too, and `option dedupitetail latch`
+keeps the join without putting tests back.
 
 `option dedupitetail on` keeps only the if/else hoisting above and prints the
 copies as before; `off` turns both off.

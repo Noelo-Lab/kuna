@@ -2518,7 +2518,8 @@ mod tests {
         // and kuna-vftableshape / a /GR- PE names the vftables its constructors store (option vftableshape)
         // and kuna-testjoin-entry / a loop entered at its bottom test gets one entry (testjoin entry)
         // and kuna-retarms / a merged return splits per arm beside a one-block if (option retarms)
-        assert_eq!(count, 1150, "corpus file count drifted");
+        // and kuna-latchthread-inner / an inner loop sharing its outer loop's head stays an inner loop
+        assert_eq!(count, 1151, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
