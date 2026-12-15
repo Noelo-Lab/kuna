@@ -2776,6 +2776,9 @@ fn decompile_func_full_with_objects_inner(
     // with fewer gotos wins, the second on a tie.
     let mut chain_any = true;
     let mut relaxed: Option<(KunaResult<Funcdata>, int4)> = None;
+    // (kuna `stackstoreguard`) Once the whole-window analysis spoiled, the
+    // function's later reanalyses start from the four-element one.
+    let mut wide_spoiled = false;
     let result = loop {
         // (kuna `elfmain`) A `main` whose finished declaration is not exactly what the
         // runtime seed typed and named is decompiled again without the seed.
@@ -2803,11 +2806,11 @@ fn decompile_func_full_with_objects_inner(
                 // a reattempt yields is checked again for all three.
                 let mut seed = std::collections::BTreeSet::new();
                 let mut unguarded = false;
-                let mut narrow = false;
+                let mut narrow = wide_spoiled;
                 let mut withdrawn: Option<Option<String>> = None;
                 let mut reattempts = 0;
                 let mut result =
-                    attempt(prefollowed.take(), false, false, None, &seed, elfmain, latch_join, latch_thread, chain_any);
+                    attempt(prefollowed.take(), false, narrow, None, &seed, elfmain, latch_join, latch_thread, chain_any);
                 loop {
                     let Ok(fd) = &result else { break };
                     // A failed guard or withdrawal reattempt replaces the analysis (a
@@ -2818,6 +2821,7 @@ fn decompile_func_full_with_objects_inner(
                         if reattempts == 0 && !unguarded && fd.stack_store_guard_spoiled() {
                             if !narrow && fd.stack_store_guard_widened() {
                                 narrow = true;
+                                wide_spoiled = true;
                             } else {
                                 unguarded = true;
                             }

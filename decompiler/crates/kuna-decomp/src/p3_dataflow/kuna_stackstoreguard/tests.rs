@@ -197,9 +197,9 @@ fn locked_or_bounded_ranges_retain_negative_indices() {
 }
 
 #[test]
-fn unbounded_window_reaches_past_four_elements() {
+fn unbounded_window_reaches_sixteen_elements() {
     let guard = partial_guard();
-    for offset in [0, 16, 20, 0x40, 0xffc] {
+    for offset in [0, 16, 20, 0x3c] {
         assert!(window_overlaps(
             &guard,
             4,
@@ -219,6 +219,17 @@ fn unbounded_window_reaches_past_four_elements() {
         true,
         &[]
     ));
+    for offset in [0x40, 0xffc] {
+        assert!(!window_overlaps(
+            &guard,
+            4,
+            None,
+            guard.pointer_base + offset,
+            4,
+            false,
+            &[]
+        ));
+    }
     assert!(!window_overlaps(
         &guard,
         4,

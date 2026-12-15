@@ -71,6 +71,10 @@ pub(super) fn indexed_enabled(
 /// spoiled the final layout (the drive's second try).
 const NARROW_ELEMENTS: u128 = 4;
 
+/// The element count an unbounded STORE window keeps at most: a slot further
+/// from the index's base is left as the four-element window leaves it.
+const WIDE_ELEMENTS: u128 = 16;
+
 /// Per indexed STORE, computed once per heritage pass: the bytes `[lo, last]`
 /// it may write by its pointer's own bound (`kuna_storereach.rs
 /// (store_window)`), and the stack slots its pointer reads (`index_slots`).
@@ -173,13 +177,13 @@ fn stack_constant(
 /// anywhere; locked ranges and independently bounded pointers retain their
 /// inferred window. Otherwise the index is unbounded: cover the inferred window
 /// from the greater of the pointer base and inferred minimum (a range entirely
-/// before the base keeps its own start). A slot past any fixed element count
-/// may be the same array's element, so cutting the window short would let a
-/// later read see the value stored before the indexed store. `narrow` keeps
-/// four elements of it, for a function whose layout the whole window spoiled.
-/// The whole window ends below the first of `slots`, the stack slots the
-/// pointer's index is read from, above its start, but keeps at least the four
-/// elements.
+/// before the base keeps its own start), up to sixteen elements: a slot past
+/// four elements may be the same array's element, so cutting the window there
+/// would let a later read see the value stored before the indexed store.
+/// `narrow` keeps four elements of it, for a function whose layout the whole
+/// window spoiled. The whole window ends below the first of `slots`, the stack
+/// slots the pointer's index is read from, above its start, but keeps at least
+/// the four elements.
 pub(super) fn window_overlaps(
     guard: &super::heritage::LoadGuard,
     store_size: int4,
@@ -208,12 +212,13 @@ pub(super) fn window_overlaps(
             } else {
                 // An index read from an element (`a[a[2]]`) is no bound, so
                 // the cut never keeps less than the four-element window.
+                let wide_last = window_last.min(start + WIDE_ELEMENTS * width - 1);
                 let last = slots
                     .iter()
                     .map(|&s| s as u128)
                     .filter(|&s| s > start)
                     .min()
-                    .map_or(window_last, |s| window_last.min(s - 1))
+                    .map_or(wide_last, |s| wide_last.min(s - 1))
                     .max(narrow_last);
                 (start, last)
             }

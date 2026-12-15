@@ -1975,9 +1975,15 @@ destination enters as the stack pointer plus a constant `d` writes exactly
 `[d, d + n * w)` (`kuna_repstring.rs (rep_store_window)`, the fallback of
 `kuna_stackstoreguard.rs (store_bound)` when the pointer has no bound of its
 own; §3.5 `repstring`). A STORE with
-neither a locked window nor such a bound may write any slot of that fallback:
-an index with no bound may reach any element of the array, and the array may
-be longer than anything heritage can see. The fallback used to stop at four
+neither a locked window nor such a bound may write any slot of that fallback
+up to sixteen elements of the store's width from its start
+(`kuna_stackstoreguard.rs (WIDE_ELEMENTS)`): an index with no bound may reach
+any element of the array, and the array may be longer than anything heritage
+can see. The provisional window of such an index runs 0x1000 bytes from the
+base, so without the cap it reached locals far past any array (bash's `yyparse`
+reads slots some 400 elements above its parser stack's index base), and the
+guard on them spoiled the layout of most functions that had one and cost each
+a second analysis. The fallback used to stop at four
 elements of the store's width, the extent of an open stack-array hint (upstream
 `MapState::gatherOpen` and `MapState::addGuard`), so a slot past them read after
 the store was linked to the value stored before it: gcc's `a[7] = x + 1;
@@ -1990,7 +1996,9 @@ with the fallback cut back to those four elements
 (`Funcdata::narrow_stack_store_guard`) before it falls back to no guard, so a
 function the four-element window guarded keeps that guard: the second
 analysis is the one the four-element window alone gives, so it spoils exactly
-when that window's analysis does. For a wider STORE
+when that window's analysis does. Once the whole window spoiled, the drive's
+later analyses of the same function (its latch, chain-fold and `main`
+declaration retries) start from the four-element window. For a wider STORE
 whose guard keeps a slot past four elements, the layout makes the array as long as
 the bound (chapter 06, `kuna_storereach.rs (widen_open_hints)`). A STORE whose pointer
 comes from the stack pointer after the function moved it by a non-constant
