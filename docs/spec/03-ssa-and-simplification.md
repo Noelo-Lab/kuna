@@ -3550,6 +3550,37 @@ are unchanged). On the flattened VM interpreter the unmodified base exceeds the
 default 120 s per-function budget in `oppool1`, while this memo finishes the
 same function in about 84 s.
 
+A second, generic form of the same dependency-memory idea is the `rulecache`
+option (`decompiler/crates/kuna-decomp/src/infra/action.rs`, default `far`). The pool is pull-based: every pass
+re-offers an op to each rule that lists its opcode, and a rule that declines
+runs its full test every time even when the web it walked has not moved. On a
+flattened dispatch VM the far-walking `subvar_*` rules are offered to every
+extension op on every one of hundreds of sweeps; a pathological 59k-instruction
+stripped AArch64 flattened-DM function made about 14.3M
+`RuleSubvarSext::apply_op` calls for four applications. `rulecache` keeps, per
+`(rule index, op)`, the set of dependencies read by the rule's last
+zero-result evaluation: the `VarnodeId`s touched through
+`VarnodeBank::get/get_mut` with their monotonic `dirty_gen` (advanced by
+descend moves and by real `nzm`/`consume` mask rewrites), the `OpId`s touched
+through `PcodeOpBank::get/get_mut` with a `struct_gen` bumped inside the
+opcode/input/output setters, and the heritage pass epoch. While a rule runs the
+read set is collected on a thread-local collector guarded by an RAII handle that
+deactivates it even if the rule panics. A later offer replays the decline
+(counted as a test but not as an apply) only when every recorded version and
+the epoch match. Only `r == 0` evaluations are stored, so a rewrite and any
+side effect always execute, and the offer/order schedule is untouched --
+deferring or reordering offers was measured to break order-sensitive
+width/type decisions and is not done. The `far` scope admits only
+`walks_far` rules: those carry the expensive far-web traces and occupy few
+`(rule, op)` keys (about +60 MB peak RSS on the sample), whereas `all` also
+caches the many cheap local rules and can add roughly 1 GB from millions of
+entries. `off` restores the exact re-evaluation schedule. The table has a high
+entry cap (`RULECACHE_MAX_ENTRIES`) as a memory safety valve and is cleared on
+`ActionPool::reset`; it is bypassed under breakpoints. With the default `far`
+the sample function finishes inside the default 120 s per-function budget at
+byte-identical output (the 675/675 datatest and 7331/7331 stage assertions
+do not move).
+
 `decompiler/crates/kuna-decomp/src/p3_dataflow/subflow.rs (SubvariableFlow)`
 shrinks a logical value out of a larger container: given a *root* varnode and a
 bit-mask identifying where the small value lives, it traces the value's flow
