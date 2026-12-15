@@ -4228,6 +4228,49 @@ functions printed from a gcc -O2 fixture under `return` and `tree` beside their
 source with gcc and clang at -O0 and -O2 and checks that each returns what the
 source returns and calls its helpers as often.
 
+### flaghoist — one assignment of a flag a chain of failed tests sets
+
+`done = 0; if (a && b) { S; done = 1; }` compiles to a test of `a`, a test of
+`b` and a join where `done` merges a `0` from each failed test with the `1`
+after `S`. When the compiler gives each failed test its own copy of the `0`,
+structuring recovers one arm per test:
+`if (!a) done = 0; else if (!b) done = 0; else { S; done = 1; }`.
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_flaghoist.rs (ActionFlagHoist)`
+runs after `armtail` and before `boolbranch`, which then sees the edited tree
+(`option flaghoist`, default on). It looks, at any
+depth, for an `if`/`else` whose then-arm, and the then-arm of each `else if`
+after it (two or more), is one leaf printing only `v = K` for the same variable
+and the same constant (`kuna_flaghoist.rs (const_arm)`), where the last `else`
+prints another statement and ends by assigning `v`
+(`kuna_flaghoist.rs (ends_assigning)`). The first arm's
+leaf moves in front of the chain, the other arms leave the tree, and the
+chain becomes one `if` of the negated tests joined by `&&` whose body is the
+last `else`: `done = 0; if (a && b) { S; done = 1; }`
+(`kuna_flaghoist.rs (rewrite)`).
+
+Sound when nothing between the hoisted assignment and the last `else`'s
+assignment of `v` can see `v`: no instance of `v` is read or written by the
+blocks of the tests, nor read by the last `else`; the last `else` has no
+goto, break or continue, each of which would leave it carrying the value `v`
+had before the chain past the hoisted `v = K` (gcc -O1's
+`if (t()) goto out;` inside it reached `out:` with `v` unassigned); `v` is not address-tied or
+persistent, so no call or memory access observes it early; every test after
+the first prints only its test (a statement before the first test prints
+before the `if` as it did). Then each path assigns `v` the value it did (`K`
+on each path that failed a test, the last `else`'s value after `S`), runs the
+same statements in the same order, and `&&` evaluates the tests in the
+chain's order and stops at the one the chain took. No op is cloned, moved or
+removed. A single constant arm (`if (!a) v = 0; else { S; v = 1; }`) is left
+alone: sources write that shape both ways. So is a last `else` that only
+assigns `v`: the chain is then a choice between constants
+(`v = a || b || c;`), which the corpus scores worse as one `if`.
+
+On the decbench corpus, `flaghoist` on against off makes 18 more functions
+structurally exact and none fewer (35 closer, 6 further). All of them are in
+the betaflight and cleanflight ARM firmware, including six barometer `Detect`
+drivers at each optimization level. Without the rule that the last `else` print
+another statement, 51 functions scored further.
+
 ## 8.4 The quality signal
 
 What kuna can *measure* about a structuring today is the goto census. The
