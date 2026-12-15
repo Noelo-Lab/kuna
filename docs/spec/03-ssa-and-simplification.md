@@ -1935,7 +1935,9 @@ above its start that the store's pointer is computed from
 (`kuna_stackstoreguard.rs (index_slots)`, through copies, integer arithmetic,
 extensions, pieces, pointer arithmetic, `MULTIEQUAL`s and LOADs from a constant
 frame address): an unoptimized loop counter `i` of `a[i]` is not an element of
-the array it indexes. Within any of these windows, the STORE
+the array it indexes. The cut never ends the window before four elements from
+its start, since an index read from an element (`a[a[2]]`) does not bound the
+array. Within any of these windows, the STORE
 writes no byte outside its pointer's own bound (`kuna_storereach.rs (store_window)`, cached per pass): the stack
 base plus constants plus indices bounded by their known-bits masks, by the
 divisor of an unsigned remainder, and by any constant they are multiplied or

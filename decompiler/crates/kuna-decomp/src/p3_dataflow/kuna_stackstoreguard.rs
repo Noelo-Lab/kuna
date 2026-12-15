@@ -178,7 +178,8 @@ fn stack_constant(
 /// later read see the value stored before the indexed store. `narrow` keeps
 /// four elements of it, for a function whose layout the whole window spoiled.
 /// The whole window ends below the first of `slots`, the stack slots the
-/// pointer's index is read from, above its start.
+/// pointer's index is read from, above its start, but keeps at least the four
+/// elements.
 pub(super) fn window_overlaps(
     guard: &super::heritage::LoadGuard,
     store_size: int4,
@@ -201,15 +202,19 @@ pub(super) fn window_overlaps(
             } else {
                 min
             };
+            let narrow_last = window_last.min(start + NARROW_ELEMENTS * width - 1);
             if narrow {
-                (start, window_last.min(start + NARROW_ELEMENTS * width - 1))
+                (start, narrow_last)
             } else {
+                // An index read from an element (`a[a[2]]`) is no bound, so
+                // the cut never keeps less than the four-element window.
                 let last = slots
                     .iter()
                     .map(|&s| s as u128)
                     .filter(|&s| s > start)
                     .min()
-                    .map_or(window_last, |s| window_last.min(s - 1));
+                    .map_or(window_last, |s| window_last.min(s - 1))
+                    .max(narrow_last);
                 (start, last)
             }
         }

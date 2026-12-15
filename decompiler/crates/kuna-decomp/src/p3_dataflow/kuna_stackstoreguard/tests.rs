@@ -272,3 +272,12 @@ fn unbounded_window_ends_below_the_index_slot() {
         &slots
     ));
 }
+
+#[test]
+fn an_index_slot_inside_four_elements_keeps_the_four() {
+    // gcc -O0 `a[2] = k & 7; a[3] = x; a[a[2]] = 7; return a[3];`
+    let guard = partial_guard();
+    let slots = [guard.pointer_base + 8];
+    assert!(window_overlaps(&guard, 4, None, guard.pointer_base + 12, 4, false, &slots));
+    assert!(!window_overlaps(&guard, 4, None, guard.pointer_base + 16, 4, false, &slots));
+}
