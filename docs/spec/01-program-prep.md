@@ -4342,7 +4342,11 @@ moves.
   `build_ty`. Extending the tier is pure data plus a witness test per
   `(arch, family)` record; scaling the full table per architecture still needs a
   measured width for every row on every ABI.
-  `tests/stages/kuna-libctypes.xml` pass 14 is the i386 witness.
+  `tests/stages/kuna-libctypes.xml` pass 14 is the i386 witness;
+  `tests/stages/kuna-libctypes-aarch64.xml` is the two-pass AArch64 bionic
+  witness (addrinfo overlay plus portable msghdr), and the cross-architecture
+  before/after and NDK provenance are in
+  `docs/features/libctypes/abi-profiles.md`.
 
   Growth is also why a named vote is held to what the caller does with the
   pointer. A libc aggregate is often the first member of a larger object, whose

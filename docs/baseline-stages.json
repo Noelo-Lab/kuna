@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7345,
-    7345
+    7356,
+    7356
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2361,6 +2361,17 @@
     "data:LIBCTYPES #86: glibc, next_day's tm, which mktime takes before zone_of, keeps its members",
     "data:LIBCTYPES #8: including the parameter the whole option exists for",
     "data:LIBCTYPES #9: with its real field layout, not a shell",
+    "data:LIBCTYPES-A64 #10: default, the msg_flags test is a named member",
+    "data:LIBCTYPES-A64 #11: default, msg_iov is a named member cast to the portable iovec",
+    "data:LIBCTYPES-A64 #1: off, the getaddrinfo result is a void pointer and ai_addr is read at bionic offset 0x20 (word index 4)",
+    "data:LIBCTYPES-A64 #2: off, ai_canonname is read at bionic offset 0x18 (word index 3), opposite the glibc order",
+    "data:LIBCTYPES-A64 #3: off, ai_next is read at offset 0x28 (word index 5)",
+    "data:LIBCTYPES-A64 #4: off, recvmsg's msghdr is an unsigned long word, not a record",
+    "data:LIBCTYPES-A64 #5: default bionic, the getaddrinfo result is the named addrinfo record",
+    "data:LIBCTYPES-A64 #6: default bionic, ai_addr is a named member",
+    "data:LIBCTYPES-A64 #7: default bionic, ai_canonname is a named member",
+    "data:LIBCTYPES-A64 #8: default bionic, the ai_next self-pointer is a named member",
+    "data:LIBCTYPES-A64 #9: default, recvmsg's buffer is the portable msghdr record",
     "data:LINUXSYSCALL #1: both int 0x80 sites render as an indirect call through swi() only in the linuxsyscall-off pass",
     "data:LINUXSYSCALL #2: with the option on, the number in EAX names the call and the ABI registers become its arguments",
     "data:LINUXSYSCALL #3: the second site resolves independently of the first (EAX reloaded between them)",
