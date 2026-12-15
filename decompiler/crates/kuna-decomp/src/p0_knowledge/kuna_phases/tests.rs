@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_281() {
-    assert_eq!(kuna_num_settables(), 281);
-    assert_eq!(SETTABLE_TABLE.len(), 281);
+fn settable_count_is_282() {
+    assert_eq!(kuna_num_settables(), 282);
+    assert_eq!(SETTABLE_TABLE.len(), 282);
 }
 
 #[test]
-fn tier_counts_are_55_core_158_transform_68_analysis() {
+fn tier_counts_are_55_core_159_transform_68_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_55_core_158_transform_68_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (55, 158, 68));
+    assert_eq!((core, transform, analysis), (55, 159, 68));
 }
 
 #[test]
@@ -552,6 +552,9 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `errtail` refines `returndup auto`; its
                             // live value is `Architecture::ret_shape.err_tail`.
                             | "errtail"
+                            // (kuna) `retarms` refines `returndup auto`; its
+                            // live value is `Architecture::ret_shape.arms_partial`.
+                            | "retarms"
                             | "earlyreturn"
                             | "switchreturn"
                             | "loopbreak_recovery"
@@ -1274,7 +1277,8 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `volatileshape`; its P8 row sits after `testsink`.
     // +1 for `forstep`; its P8 row sits before `testsink`.
     // +1 for `framelesshome`; its P3 row sits after `headsink`.
-    assert_eq!(json.matches("},\n").count(), 280);
+    // +1 for `retarms`; its P8 row sits after `errtail`.
+    assert_eq!(json.matches("},\n").count(), 281);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

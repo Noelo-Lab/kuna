@@ -3444,9 +3444,14 @@ impl Funcdata {
         }
 
         // (kuna `retshape`) a shared return of a value the arms merge.
-        for b in crate::p8_structure::kuna_retshape::arm_returns(self, max_inedges) {
+        let mut partial: Vec<(BlockId, Vec<BlockId>)> = Vec::new();
+        for (b, keep) in crate::p8_structure::kuna_retshape::arm_returns(self, max_inedges) {
+            // A constant return already splits on every in-edge.
             if !parents.contains(&b) {
                 parents.push(b);
+                if !keep.is_empty() {
+                    partial.push((b, keep));
+                }
             }
         }
 
@@ -3463,8 +3468,14 @@ impl Funcdata {
             return 0;
         }
 
-        // (kuna `exitjoin`) the edges a loop's exits share stay on the original.
-        let kept = self.exitjoin_kept(&parents);
+        // (kuna `exitjoin`) the edges a loop's exits share stay on the original,
+        // and (`retarms`) the one-block `if` a partial arm split keeps.
+        let mut kept = self.exitjoin_kept(&parents);
+        for (p, k) in parents.iter().zip(kept.iter_mut()) {
+            if let Some((_, keep)) = partial.iter().find(|(b, _)| b == p) {
+                k.extend(keep.iter().copied());
+            }
+        }
         // For each candidate, split every in-edge but the first (leave edge 0 on the
         // original block — never split ALL edges).  Split the highest index each pass
         // so removing an edge does not shift the lower indices.

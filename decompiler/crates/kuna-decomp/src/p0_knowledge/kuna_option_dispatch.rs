@@ -654,6 +654,11 @@ kuna_options! { self, p1;
         self.ret_shape.guard_fold = val;
         Ok(msg)
     },
+    "retarms" => {
+        let (val, msg) = crate::p8_structure::kuna_retshape::OptionRetArms.apply(p1)?;
+        self.ret_shape.arms_partial = val;
+        Ok(msg)
+    },
     "armtail" => {
         let (val, msg) = crate::p8_structure::kuna_armtail::OptionArmTail.apply(p1)?;
         self.ret_shape.arm_tail = val;
