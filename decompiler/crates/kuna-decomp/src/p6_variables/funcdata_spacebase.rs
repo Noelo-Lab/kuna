@@ -1094,9 +1094,8 @@ impl Funcdata {
     ) -> (Vec<LibcNode>, Vec<(u32, (u32, u32))>, Vec<(u32, u32, u32)>) {
         use super::kuna_libcslot::Def;
         let back = super::kuna_libcslot::back_edges(preds);
-        // (join, value, the join's block, whether it comes in over a back
-        // edge) for each input.
-        let mut edges: Vec<(u32, u32, u32, bool)> = Vec::new();
+        let mut arrivals = smallvec::SmallVec::new();
+        let mut carried = Vec::new();
         let live: Vec<VarnodeId> = self
             .vbank()
             .iter_loc_space(space)
@@ -1111,7 +1110,9 @@ impl Funcdata {
         let mut nodes = Vec::with_capacity(live.len());
         let mut extra = Vec::new();
         let mut reads = Vec::new();
-        for &vn in &live {
+        // Join numbers increase in this order, as required by the carried lookup.
+        for (me, &vn) in live.iter().enumerate() {
+            let me = me as u32;
             let Some(v) = self.vbank().get(vn) else { continue };
             let def = match v.get_def().and_then(|d| self.obank().get(d).map(|o| (d, o))) {
                 None => Def::Open,
@@ -1160,7 +1161,6 @@ impl Funcdata {
                         }
                     }
                     OpCode::CPUI_MULTIEQUAL => {
-                        let me = index[&vn];
                         let block = self.libc_op_at(d).0;
                         let mut values = Vec::new();
                         for (i, x) in (0..o.num_input()).filter_map(|i| o.get_in(i).map(|x| (i, x))) {
@@ -1168,8 +1168,9 @@ impl Funcdata {
                             let looped = from.is_some_and(|p| back.contains(&(p, block)));
                             let had = values.len();
                             self.libc_join_input(x, v, space, &node, &in_frame, &mut values, &mut extra, live.len(), d);
-                            edges.extend(values[had..].iter().map(|&n| (me, n, block, looped)));
+                            arrivals.extend(values[had..].iter().map(|&n| (n, looped)));
                         }
+                        super::kuna_libcslot::record_carried(me, block, &mut arrivals, &mut carried);
                         Def::Join(values)
                     }
                     OpCode::CPUI_PIECE | OpCode::CPUI_SUBPIECE if !self.writes_the_frame(d, space) => {
@@ -1186,7 +1187,6 @@ impl Funcdata {
                 },
             };
             nodes.push((v.get_offset(), v.get_size(), def));
-            let me = index[&vn];
             for r in v.descend_iter() {
                 let Some(o) = self.obank().get(r) else { continue };
                 let structural = matches!(o.code(), OpCode::CPUI_PIECE | OpCode::CPUI_SUBPIECE)
@@ -1197,12 +1197,6 @@ impl Funcdata {
             }
         }
         nodes.extend(extra);
-        let forward: crate::kuna_fasthash::FxHashSet<(u32, u32)> =
-            edges.iter().filter(|e| !e.3).map(|e| (e.0, e.1)).collect();
-        let mut carried: Vec<(u32, u32, u32)> =
-            edges.iter().filter(|e| e.3 && !forward.contains(&(e.0, e.1))).map(|e| (e.0, e.1, e.2)).collect();
-        carried.sort_unstable();
-        carried.dedup_by_key(|e| (e.0, e.1));
         (nodes, reads, carried)
     }
 
