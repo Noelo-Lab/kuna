@@ -788,6 +788,11 @@ pub struct AnalysisOutput {
     /// sized fieldless shells only. Reconstructs
     /// [`crate::analyzers::protos::LibcNaming::Lp64Opaque`].
     pub libctypes_lp64_opaque: bool,
+    /// (kuna `libctypes`) The pass resolved an AArch64 Android/bionic image
+    /// and installed the measured bionic overlay rows on top of the portable
+    /// set. Reconstructs
+    /// [`crate::analyzers::protos::LibcNaming::BionicAArch64`].
+    pub libctypes_bionic_aarch64: bool,
     /// (kuna `armframes`) What whole-image frame recovery decided, for a
     /// `--jobs` worker to replay.
     pub arm_frames: Option<crate::aif::kuna_framereplay::ArmFrameReplay>,
@@ -1056,6 +1061,7 @@ impl AnalysisOutput {
         self.libctypes_refused |= other.libctypes_refused;
         self.libctypes_lp64_portable |= other.libctypes_lp64_portable;
         self.libctypes_lp64_opaque |= other.libctypes_lp64_opaque;
+        self.libctypes_bionic_aarch64 |= other.libctypes_bionic_aarch64;
         if other.arm_frames.is_some() {
             self.arm_frames = other.arm_frames;
         }

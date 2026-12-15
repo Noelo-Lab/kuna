@@ -128,6 +128,7 @@ use super::{
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase};
 
 pub(crate) mod glibc;
+pub(crate) mod bionic_arm64;
 mod streams;
 
 /// How much of an aggregate this table says — the `libctypes` value, as the
@@ -273,11 +274,6 @@ fn resolve_named_aggregate(
     word_size: uint4,
     naming: super::LibcNaming,
 ) -> KunaResult<Rc<Datatype>> {
-    let Some(agg) = NAMED_AGGREGATES.iter().find(|a| a.name == name) else {
-        return Err(KunaError::lowlevel(format!(
-            "libctypes: no width is known for `{name}`"
-        )));
-    };
     // Central ABI gate: on an LP64 target only the UAPI-fixed subset may be
     // named. This is the single choke point, so every caller (signature
     // building, stream slots, field recursion, the object-gone declare path)
@@ -288,6 +284,25 @@ fn resolve_named_aggregate(
             "libctypes: `{name}` is not a valid named aggregate under this ABI policy ({naming:?})"
         )));
     }
+    // A measured per-(arch,libc) overlay (bionic AArch64, …) wins for BOTH
+    // width and rows; otherwise the global glibc-x86-64 width table is the
+    // authority. The overlay is the only source allowed to override a width.
+    let overlay = match naming {
+        super::LibcNaming::BionicAArch64 => bionic_arm64::layout(name),
+        _ => None,
+    };
+    let global = NAMED_AGGREGATES.iter().find(|a| a.name == name);
+    let (size, align, dwarf_alias) = match overlay {
+        Some(ov) => (ov.size, ov.align, None),
+        None => {
+            let Some(agg) = global else {
+                return Err(KunaError::lowlevel(format!(
+                    "libctypes: no width is known for `{name}`"
+                )));
+            };
+            (agg.size, agg.align, agg.dwarf_alias)
+        }
+    };
     // The declared width is the identity test. A struct of that width under that
     // name is either the platform's own definition (complete, with its fields) or
     // the shell an earlier slot of this same table minted — adopt either. Anything
@@ -295,7 +310,7 @@ fn resolve_named_aggregate(
     // non-struct, or a zero-width forward declaration whose pointee would survive
     // `RulePtrsubUndo` as a functional `PTRSUB`.
     let usable = |held: &Rc<Datatype>| {
-        held.get_metatype() == type_metatype::TYPE_STRUCT && held.get_size() == agg.size
+        held.get_metatype() == type_metatype::TYPE_STRUCT && held.get_size() == size
     };
     if let Some(held) = types.find_by_name(name)? {
         if !usable(&held) {
@@ -305,7 +320,7 @@ fn resolve_named_aggregate(
         }
         return Ok(held);
     };
-    if let Some(alias) = agg.dwarf_alias {
+    if let Some(alias) = dwarf_alias {
         if let Some(held) = types.find_by_name(alias)? {
             if usable(&held) {
                 return Ok(held);
@@ -319,7 +334,10 @@ fn resolve_named_aggregate(
     // `type_incomplete`: it has its members, and the `.h` emitter should print
     // them.
     if naming.installs_fields() {
-        if let Some(rows) = glibc::layout_for(name) {
+        let rows = overlay
+            .map(|ov| ov.fields)
+            .or_else(|| glibc::layout_for(name));
+        if let Some(rows) = rows {
             // A layout that points at itself (`addrinfo::ai_next`) needs the
             // shell first. A DECLARED record carries a completion link, so the
             // pointer built to it reads the completed layout once it is set.
@@ -332,12 +350,11 @@ fn resolve_named_aggregate(
                 let shell = types.kuna_declare_record(name, false)?;
                 let fields = glibc::build_fields(rows, types, word_size, Some(&shell), naming)?;
                 return types
-                    .set_fields_struct_raw(&shell, fields, Vec::new(), agg.size, agg.align, 0);
+                    .set_fields_struct_raw(&shell, fields, Vec::new(), size, align, 0);
             }
             let fields = glibc::build_fields(rows, types, word_size, None, naming)?;
             let shell = types.get_type_struct(name)?;
-            return types
-                .set_fields_struct_raw(&shell, fields, Vec::new(), agg.size, agg.align, 0);
+            return types.set_fields_struct_raw(&shell, fields, Vec::new(), size, align, 0);
         }
     }
     let shell = types.get_type_struct(name)?;
@@ -348,8 +365,8 @@ fn resolve_named_aggregate(
         &shell,
         Vec::new(),
         Vec::new(),
-        agg.size,
-        agg.align,
+        size,
+        align,
         flags::type_incomplete,
     )
 }
@@ -748,6 +765,7 @@ impl AnalysisPass for LibcTypesPass {
         out.libctypes_refused = naming == super::LibcNaming::Off;
         out.libctypes_lp64_portable = naming == super::LibcNaming::Lp64Portable;
         out.libctypes_lp64_opaque = naming == super::LibcNaming::Lp64Opaque;
+        out.libctypes_bionic_aarch64 = naming == super::LibcNaming::BionicAArch64;
         // IMPORTED names only, for the two name tables — where `LibProtoPass`
         // also matches a name the image DEFINES. A defined `fopen` is this
         // image's own function, and on a `-g` image it has a DWARF prototype

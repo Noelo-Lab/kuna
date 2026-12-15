@@ -22,6 +22,20 @@
 
 use kuna_decomp::kuna_libctypes::LibcTypesLayout;
 
+/// The C library an image targets, detected from structural ELF evidence.
+///
+/// Layouts are keyed by `(architecture, family)`: the same AArch64 record can
+/// differ between glibc and bionic. Detection is conservative — anything
+/// unrecognised is [`Self::Unknown`] and stays on the portable set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LibcFamily {
+    #[default]
+    Unknown,
+    Glibc,
+    Bionic,
+    Musl,
+}
+
 /// The resolved naming policy for one image.
 ///
 /// This is carried to the one consumer that runs after the object file is out
@@ -42,6 +56,9 @@ pub enum LibcNaming {
     /// non-x86-64 image's answer to an explicit `libctypes=opaque`: the safe
     /// subset and width are still enforced, but no field names are installed.
     Lp64Opaque,
+    /// AArch64 Android/bionic: the portable set plus the measured bionic
+    /// overlay rows for `(arch, libc)`-specific records (`addrinfo`, …).
+    BionicAArch64,
 }
 
 impl LibcNaming {
@@ -91,6 +108,17 @@ impl LibcNaming {
             && long_bytes >= 8
             && !super::kuna_libctypes::glibc::is_x86_64(file)
         {
+            // A measured per-(arch,libc) overlay beats the global portable set
+            // only when BOTH the architecture and family are positively known.
+            // An unrecognised family stays on the safe portable set.
+            if super::kuna_libctypes::glibc::is_aarch64(file)
+                && super::kuna_libctypes::glibc::libc_family(file) == LibcFamily::Bionic
+            {
+                return match option {
+                    LibcTypesLayout::Opaque => Self::Lp64Opaque,
+                    LibcTypesLayout::Glibc | LibcTypesLayout::Off => Self::BionicAArch64,
+                };
+            }
             return match option {
                 LibcTypesLayout::Opaque => Self::Lp64Opaque,
                 LibcTypesLayout::Glibc | LibcTypesLayout::Off => Self::Lp64Portable,
@@ -107,12 +135,17 @@ impl LibcNaming {
             Self::Lp64Portable | Self::Lp64Opaque => {
                 LP64_UAPI_AGGREGATES.contains(&name) || LP64_POSIX_AGGREGATES.contains(&name)
             }
+            Self::BionicAArch64 => {
+                LP64_UAPI_AGGREGATES.contains(&name)
+                    || LP64_POSIX_AGGREGATES.contains(&name)
+                    || super::kuna_libctypes::bionic_arm64::admits(name)
+            }
         }
     }
 
     /// Whether published field rows should be installed for an admitted name.
     pub fn installs_fields(self) -> bool {
-        matches!(self, Self::Glibc | Self::Lp64Portable)
+        matches!(self, Self::Glibc | Self::Lp64Portable | Self::BionicAArch64)
     }
 }
 

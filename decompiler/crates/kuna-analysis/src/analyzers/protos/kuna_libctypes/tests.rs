@@ -1045,6 +1045,72 @@ fn lp64_opaque_keeps_names_and_widths_but_drops_fields() {
     assert!(named_aggregate("addrinfo", &types, 8, LibcNaming::Lp64Opaque).is_err());
 }
 
+/// The minimal NDK-built AArch64 Android shared object carries both bionic
+/// markers (`.note.android.ident` and `NEEDED libc.so`), so the family
+/// detector names Bionic and the default policy resolves to the bionic overlay
+/// rather than the generic portable set. Explicit `opaque` stays fieldless.
+#[test]
+fn bionic_aarch64_family_and_resolution() {
+    use super::super::LibcFamily;
+    use super::super::LibcNaming;
+    use kuna_decomp::kuna_libctypes::LibcTypesLayout;
+    let bytes = fixture_bytes("libctypes_bionic_arm64.so");
+    let file = object::File::parse(bytes.as_slice()).expect("parse the bionic fixture");
+    assert!(glibc::is_aarch64(&file));
+    assert_eq!(glibc::libc_family(&file), LibcFamily::Bionic);
+    assert_eq!(
+        LibcNaming::resolve(LibcTypesLayout::Glibc, &file, 8, 8),
+        LibcNaming::BionicAArch64
+    );
+    assert_eq!(
+        LibcNaming::resolve(LibcTypesLayout::Opaque, &file, 8, 8),
+        LibcNaming::Lp64Opaque
+    );
+    // A relocatable AArch64 object with no bionic marker is Unknown and keeps
+    // the portable tier — the detector must not infer bionic from the arch.
+    let rel = fixture_bytes("et_rel_status_aarch64.o");
+    let rel = object::File::parse(rel.as_slice()).expect("parse the relocatable witness");
+    assert_eq!(glibc::libc_family(&rel), LibcFamily::Unknown);
+}
+
+/// The bionic `addrinfo` overlay keeps the 48-byte width but installs the
+/// bionic pointer order: `ai_canonname` at 0x18 and `ai_addr` at 0x20, the
+/// reverse of the glibc x86-64 rows. This is the CI lock for the NDK
+/// `-fdump-record-layouts` measurement.
+#[test]
+fn bionic_aarch64_addrinfo_uses_bionic_pointer_order() {
+    use super::super::LibcNaming;
+    let types = factory();
+    let ai = named_aggregate("addrinfo", &types, 8, LibcNaming::BionicAArch64)
+        .expect("mint bionic addrinfo");
+    assert_eq!(ai.get_size(), 48);
+    assert!(!ai.is_incomplete());
+    for (off, want) in [
+        (0x00, "ai_flags"),
+        (0x10, "ai_addrlen"),
+        (0x18, "ai_canonname"),
+        (0x20, "ai_addr"),
+        (0x28, "ai_next"),
+    ] {
+        let field = (0..ai.num_depend())
+            .filter_map(|i| ai.get_field(i))
+            .find(|f| f.offset == off)
+            .unwrap_or_else(|| panic!("bionic addrinfo: no field at {off:#x}"));
+        assert_eq!(field.name, want, "bionic addrinfo@{off:#x}");
+    }
+    // The glibc ordering is the mirror image and must NOT be installed here.
+    let canon = (0..ai.num_depend())
+        .filter_map(|i| ai.get_field(i))
+        .find(|f| f.name == "ai_canonname")
+        .expect("ai_canonname");
+    assert_eq!(canon.offset, 0x18, "bionic ai_canonname is at 0x18");
+    // Records without a measured bionic overlay stay refused rather than being
+    // silently minted with the wrong glibc x86-64 width.
+    assert!(named_aggregate("stat", &types, 8, LibcNaming::BionicAArch64).is_err());
+    // The portable base still reaches the overlay policy.
+    assert!(named_aggregate("msghdr", &types, 8, LibcNaming::BionicAArch64).is_ok());
+}
+
 /// The portable tier is the Linux/Android ELF contract only. A PE or Mach-O
 /// image stays `Off` even when handed LP64 widths: Windows is LLP64 (`long`
 /// 4) and Darwin's UAPI-shaped records (`dirent`/`utsname`/`msghdr`) differ.

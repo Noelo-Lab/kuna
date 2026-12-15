@@ -4306,20 +4306,42 @@ moves.
   which links bionic, not glibc). `lp64_uapi_mints_verified_layouts` re-asserts
   the widths and witness offsets in the workspace suite. The bionic check earns
   its keep: `addrinfo` has a portable width (48) but bionic orders the two
-  trailing pointers `ai_canonname` then `ai_addr`, opposite to glibc/musl
-  (`ai_addr` then `ai_canonname`), so the glibc rows would label the wrong
-  offsets on Android; it stays refused until a per-libc layout exists. Other
-  records stay out for the same reason — `FILE` (version-dependent internals),
-  `stat`/`stat64` (x86-64 144 vs AArch64 128), `statfs`/`statvfs`,
-  `sigaction`, `pthread_mutex_t` (40 vs 48), `dirent` in its ILP32 form, and the
-  glibc-specific `obstack`/`utmpx`/`spwd` — even where an LP64 coincidence
+  trailing pointers `ai_canonname` (0x18) then `ai_addr` (0x20), opposite to
+  glibc/musl (`ai_addr` 0x18 then `ai_canonname` 0x20), so the glibc rows would
+  label the wrong offsets on Android.
+
+  The next tier — a `(architecture, libc family)` keyed overlay — now exists for
+  exactly these records. `glibc::libc_family` detects `glibc` (`libc.so.6` /
+  `GLIBC_`), `bionic` (the `.note.android.ident` section, or a `.dynstr` naming
+  `libc.so`/`libdl.so`/`liblog.so`/`libandroid.so`, never `libc.so.6`) and
+  `musl` (`libc.musl-*`); an unrecognised family is `Unknown` and stays on the
+  portable set rather than guessing. On a positively identified AArch64 bionic
+  LP64 image the policy is `BionicAArch64`, and the choke point resolves a name
+  through a fallback chain: the measured overlay table
+  (`kuna_libctypes::bionic_arm64`, widths AND rows) first, then the portable
+  set, then refusal. Overlay width overrides the global x86-64 width table, so a
+  future `stat` (bionic 128 vs glibc 144) cannot be minted at the wrong size;
+  the overlay adds only diverging names, so portable records are not duplicated.
+  The first overlay row is `addrinfo`, measured from the NDK 28 bionic headers
+  with `aarch64-linux-android24-clang -Xclang -fdump-record-layouts` and locked
+  by `bionic_aarch64_addrinfo_uses_bionic_pointer_order`; the family/resolve
+  path is locked by `bionic_aarch64_family_and_resolution` against a committed
+  NDK-built fixture `decompiler/crates/kuna-analysis/tests/fixtures/libctypes_bionic_arm64.so`. Explicit `opaque` still resolves
+  to `lp64-opaque` (portable names, no rows); the overlay is carried across the
+  object-gone `--define-function` path by `AnalysisOutput::libctypes_bionic_aarch64`
+  and the console's matching flag. Other records stay out of the overlay until
+  individually re-measured — `FILE` (version-dependent internals),
+  `stat`/`stat64` (x86-64 144 vs AArch64 bionic 128), `statfs`/`statvfs`,
+  `sigaction`/`sigset_t` (bionic 32/8 vs glibc 152/128), `pthread_mutex_t`
+  (bionic 40 vs glibc-arm64 48), `termios` (36 vs 60), the ILP32 `dirent`, and
+  the glibc-specific `obstack`/`utmpx`/`spwd` — even where an LP64 coincidence
   makes the width match. The gate is enforced inside
   `named_aggregate`/`resolve_named_aggregate`, so the signature seeding, the
   stream-symbol pass, recursive field minting and a later `--define-function`
   declaration all pass through it; a refused `NamedPtr` degrades to `void *` at
-  `build_ty`. The next tier is a `(arch, libc)` keyed table for the records
-  that genuinely diverge; scaling the full table per architecture would need a
-  measured width for every row on every ABI, and is not attempted.
+  `build_ty`. Extending the tier is pure data plus a witness test per
+  `(arch, family)` record; scaling the full table per architecture still needs a
+  measured width for every row on every ABI.
   `tests/stages/kuna-libctypes.xml` pass 14 is the i386 witness.
 
   Growth is also why a named vote is held to what the caller does with the

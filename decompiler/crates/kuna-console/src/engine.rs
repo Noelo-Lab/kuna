@@ -674,6 +674,10 @@ pub struct ConsoleProgram {
     /// under explicit `opaque` (`AnalysisOutput::libctypes_lp64_opaque`):
     /// restricted portable names as fieldless shells.
     libctypes_lp64_opaque: bool,
+    /// (kuna `libctypes`) The load-time pass resolved an AArch64 bionic image
+    /// (`AnalysisOutput::libctypes_bionic_aarch64`): the portable set plus the
+    /// measured bionic overlay rows.
+    libctypes_bionic_aarch64: bool,
     mips_library_vetoes: BTreeSet<u64>,
     /// (kuna) What became of each configured `.fid` database at the last
     /// analysis commit (`AnalysisOutput::fid_databases`). Empty when the FID
@@ -3190,6 +3194,8 @@ impl ConsoleProgram {
         // (`Self::libctypes_lp64_portable` / `_lp64_opaque`).
         let naming = if self.libctypes_refused {
             kuna_analysis::protos::LibcNaming::Off
+        } else if self.libctypes_bionic_aarch64 {
+            kuna_analysis::protos::LibcNaming::BionicAArch64
         } else if self.libctypes_lp64_opaque {
             kuna_analysis::protos::LibcNaming::Lp64Opaque
         } else if self.libctypes_lp64_portable {
@@ -5000,6 +5006,7 @@ fn empty_program(
         libctypes_refused: false,
         libctypes_lp64_portable: false,
         libctypes_lp64_opaque: false,
+        libctypes_bionic_aarch64: false,
         mips_library_vetoes: BTreeSet::new(),
         fid_databases: Vec::new(),
         rust_profile_request: None,
@@ -6607,6 +6614,7 @@ fn commit_analysis_output(
     prog.libctypes_refused = out.libctypes_refused;
     prog.libctypes_lp64_portable = out.libctypes_lp64_portable;
     prog.libctypes_lp64_opaque = out.libctypes_lp64_opaque;
+    prog.libctypes_bionic_aarch64 = out.libctypes_bionic_aarch64;
 
     // 0c. (kuna `objc`) The Objective-C reference slots the `objc` pass
     //     reported constant: painted `Varnode::readonly` like 1b below AND added to
