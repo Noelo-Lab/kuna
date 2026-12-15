@@ -2488,6 +2488,7 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
 
     // 1. Clear consume flags on every Varnode; drop addrforce on non-directwrite.
     let all_locs: Vec<VarnodeId> = data.vbank().iter_loc().collect();
+    let mut any_auto_live = false;
     for vn in all_locs {
         let hold_store = crate::kuna_stackalias::holds_store(data, vn);
         // One arena lookup, not three: none of the clears touch `addrforce` or
@@ -2503,6 +2504,7 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
         if vm.is_addr_force() && !vm.is_direct_write() {
             vm.clear_addr_force();
         }
+        any_auto_live |= vm.is_auto_live();
     }
 
     // 2. Set pre-live registers (spaces that do deadcode but are NOT heritaged
@@ -2532,8 +2534,10 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
 
     // 3. Seed from each alive op.
     let return_consume = dc_gather_consumed_return(data);
-    let alive: Vec<OpId> = data.obank().iter_alive().collect();
-    for op in alive {
+    // Seeding changes flags and consume masks but never links or unlinks an op.
+    let mut next = data.obank().iter_alive().next();
+    while let Some(op) = next {
+        next = data.obank().alive_next(op);
         data.obank_mut().get_mut(op).expect("deadcode: stale op").clear_indirect_source();
         let (is_call, is_assignment, opc, n) = {
             let o = data.obank().get(op).expect("deadcode: stale op");
@@ -2582,6 +2586,9 @@ fn deadcode_apply(data: &mut Funcdata) -> ApplyResult {
             }
             // Postpone setting consumption on RETURN input (the output handling
             // below is skipped for non-assignment ops).
+            continue;
+        } else if !any_auto_live {
+            // Assignment operands can only seed consumption via an auto-live flag.
             continue;
         } else {
             for i in 0..n {
