@@ -1069,3 +1069,20 @@ fn back_edges_and_loops_of_the_control_flow() {
     assert_ne!(c[0], c[1]);
     assert_ne!(c[3], c[1]);
 }
+
+#[test]
+fn only_inputs_exclusive_to_back_edges_are_carried() {
+    let mut arrivals = smallvec::SmallVec::new();
+    let mut carried = Vec::new();
+    for (join, values) in [
+        (1, &[(8, true), (0, true), (3, false), (8, false), (7, true), (7, true)][..]),
+        (2, &[(0, false)][..]),
+        (3, &[(u32::MAX, true), (0, true), (0, false)][..]),
+        (4, &[(8, true), (7, false), (7, true), (3, true)][..]),
+    ] {
+        arrivals.extend_from_slice(values);
+        record_carried(join, 10 + join, &mut arrivals, &mut carried);
+        assert!(arrivals.is_empty());
+    }
+    assert_eq!(carried, [(1, 0, 11), (1, 7, 11), (3, u32::MAX, 13), (4, 3, 14), (4, 8, 14)]);
+}

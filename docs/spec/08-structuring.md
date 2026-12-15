@@ -850,6 +850,13 @@ emit the entry as unreachable dead code. Ties are broken stably, so the
 several RETURN-terminated components the ordering rule treats as equal keep the
 relative order the collapse produced instead of an arbitrary one.
 
+Each collapse preserves the relative order of the surviving components in
+the parent's list. `block.rs (BlockGraph::identify_internal)` removes marked
+components in place and clears their marks during that scan. After the first
+`if` fold in a collapse pass, the marks are clear. Further two-component
+`if` folds can then close both gaps directly in list order. The new composite
+keeps the order supplied by its schema and joins the end of the parent list.
+
 **(angr) `ActionBranchFlip`** also lives here (`blockaction.rs
 (ActionBranchFlip)`), scheduled on the *final* structured tree right after
 the second `ActionPreferComplement` pass
@@ -934,8 +941,10 @@ bodies together. One bit per loop tracks membership at each address.
 Each round projects those bits onto the current components and counts
 crossing edges. A loop with a unique head, no middle entries, and at
 most one preheader, live latch and exit needs no edge edits. All other
-heads retain their original refinement order. Debug traces still visit
-each head individually.
+heads retain their original refinement order. Refinement can reuse the
+current membership bits for a large body, retaining every component
+with a matching address. Members still sort by block id before the exit
+choice. Debug traces still visit each head individually.
 
 **The schema loop.** `region_structurer.rs (RegionStructurer::structure)`
 first folds short-circuit conditions to a fixpoint
@@ -2525,11 +2534,46 @@ in front of the loop, and the statement is either the last one `E` prints or a
 op of `E` reads (through `v`'s HighVariable) or overwrites (its own or an
 operand's). The statements after it print first, then the `for`.
 
-`option forstep mid` (the default) prints `for` only when `B` prints a
-statement (the step was scheduled ahead of the rest of the body); `on` also
-when `s` is already the last statement, which scores the same on the decbench
-corpus and also rewrites source `while` loops whose step comes last; `off` prints every such loop `while (c)`. The
-plan applies to the C do-while form only.
+*Wide shapes* (`option forstep wide`, the default, and `on`). Three shapes the
+rules above refuse are exact too:
+- *`B` reads `s`'s output.* ARM's pre-indexed load (`ldrb r3, [r2, #1]!`)
+  makes the source's `for (; p != e; p++) if (p[1]) ...` come out as `while (p
+  != e) { p = &p[1]; if (*p) ...; }`. Every op of `B` that reads `s`'s output
+  `t` prints `s`'s expression instead of the variable (`*p` prints `p[1]`): in
+  the `for` form the variable still holds `s`'s input there, `s`'s other
+  operands are unchanged (no op of `B` writes them), and `s` cannot fault, so
+  the expression has `t`'s value. A MULTIEQUAL or INDIRECT reader refuses (it
+  has no expression to print). Reads in the loop test print the variable, which
+  holds `t` once the update has run.
+- *The step goes through a temporary.* gcc on x86-64 often computes the next
+  value into another register and copies it back at the latch, `t = i + 1;
+  sink(i); i = t;`, because the body still reads the old value after the step.
+  When the latch input is `COPY(t)`, `t` is an explicit register value whose
+  only readers are the `COPY` and the loop test (which `looptest` prints as the
+  variable), and `t`'s defining op is a step as above, the plan prints `i =
+  <step expression>` as the update and leaves out both statements. The rules
+  for `B` start after the `COPY`; between the step and the `COPY` (the ops after
+  the step in its block, the blocks it reaches without passing the `COPY`'s
+  block or `H`, and the `COPY`'s block up to the `COPY`) no op writes the
+  variable or an operand of the step, so the update at the end computes `t`'s
+  value. The step dominates the `COPY` and the `COPY` dominates `L`, so every
+  path that reaches `L` runs both; a path that leaves the loop in between
+  leaves with the variable unchanged in both forms.
+- *An exit follows the step.* An edge from `B` out of the loop, or a block of
+  `B` that ends the function, is allowed when nothing reachable from the edge's
+  target reads `v`'s HighVariable (a block ending the function inside the loop
+  is checked by the rules for `B`, its reads of `t` printing `s`'s expression).
+  The exit then runs with the variable unstepped in the `for` form and stepped
+  in the binary, which nothing after it can tell apart: `while (i < n) { i++;
+  if (pick(n)) return i; sink(); }` prints `for (; i < n; i = i + 1) { if
+  (pick(n)) return i + 1; sink(); }`.
+
+`option forstep mid` prints `for` only when `B` prints a statement (the step
+was scheduled ahead of the rest of the body) and none of the wide shapes is
+needed; `wide` (the default) adds them; `on` also prints `for` when `s` is
+already the last statement, which scores the same on the decbench corpus and
+also rewrites source `while` loops whose step comes last; `off` prints every
+such loop `while (c)`. The plan applies to the C do-while form only.
 
 ### testsink — a latch the exit test was scheduled in front of
 

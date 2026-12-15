@@ -3943,6 +3943,13 @@ the CFG, and `sblocks`, the structuring tree — physically distinct, seeded as 
 `BlockCopy` mirror of the CFG when structuring begins
 (`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (seed_sblocks_copy)`).
 
+The op bank keeps consecutive sequence numbers in sorted pages, splitting
+a page at 128 entries. The tree stores an inclusive upper bound for each page
+(`substrate/kuna_opindex.rs`). The key uses address order and unique time.
+Inserting a duplicate replaces its op id and preserves the stored sequence
+number, including its original order field. A range scan locates the first
+page once, then reads consecutive entries across page boundaries.
+
 Basic-block operation orders remain strictly increasing along the intrusive
 operation list. Ordinary insertion uses `before + (after - before) / 2`, so odd endpoints
 cannot round the new order down onto the predecessor, including near the
@@ -4005,6 +4012,13 @@ Registering an input varnode also applies the prototype's saved-register and
 return-address effects. This is unconditional registration behavior, not a
 separate feature gate; `funcdata_varnode.rs (apply_input_effect_marking)` uses
 the canonical `fspec.rs (effect_type)` values rather than maintaining copies.
+
+Symbol lookups in the interval map
+(`decompiler/crates/kuna-base/src/rangemap.rs (RangeMap::find_subsorts)`)
+start at the first matching key. Up to four matches stay in the iterator
+in tree order, so a lookup from either end needs one tree search. With
+more matches, a bounded tree iterator covers the entire result including
+the first four. Both paths preserve duplicate records and subsort limits.
 
 The varnode bank maintains a location tree for all Varnodes and a definition
 tree for inputs and written Varnodes. Free Varnodes have identical relative

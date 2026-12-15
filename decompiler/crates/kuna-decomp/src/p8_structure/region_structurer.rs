@@ -1930,11 +1930,14 @@ impl<'a> RegionStructurer<'a> {
             let index = (ordered.len() > 1).then_some(&live);
             let mut members = LoopMembers::default();
             let batch = !dbg && ordered.len() >= 8 && self.cyclic_loops.len() >= 8;
-            if batch {
+            let table = if batch {
                 let table = masks.get_or_insert_with(|| super::kuna_loopmasks::LoopMasks::new(&self.cyclic_loops));
                 let components = (0..self.size()).map(|i| self.component(i)).map(|b| (b, self.component_addr(b)));
                 table.refresh(self.graph, components);
-            }
+                Some(&*table)
+            } else {
+                None
+            };
             for &head in ordered.iter() {
                 // A switch-bodied loop is owned by `try_fold_switch_loop` (above):
                 // its case→head **continue** back-edges must stay structural so the
@@ -1942,13 +1945,13 @@ impl<'a> RegionStructurer<'a> {
                 // would virtualize all-but-one of those latches to gotos, destroying
                 // the `is_continue_case` shape and shattering the switch — so we skip
                 // such heads here and let the switch-loop path drive them.
-                if batch && masks.as_ref().is_some_and(|table| table.settled(head)) {
+                if table.is_some_and(|table| table.settled(head)) {
                     continue;
                 }
                 if switches && self.is_switch_bodied_loop_head(head) {
                     continue;
                 }
-                match self.refine_loop_edges(head, index, &mut members)? {
+                match self.refine_loop_edges(head, index, table, &mut members)? {
                     LoopRefineOutcome::Progressed => {
                         if dbg {
                             eprintln!("[rs]   refined loop head#{}", self.graph.block(head).get_index());
@@ -2728,6 +2731,7 @@ impl<'a> RegionStructurer<'a> {
         &mut self,
         head: BlockId,
         index: Option<&std::cell::OnceCell<LiveByAddress>>,
+        table: Option<&super::kuna_loopmasks::LoopMasks>,
         members: &mut LoopMembers,
     ) -> KunaResult<LoopRefineOutcome> {
         // Resolve the loop using the region identifier's projection if we have it
@@ -2747,7 +2751,13 @@ impl<'a> RegionStructurer<'a> {
         // in the RI body set.
         let dbg = std::env::var_os("KUNA_RS_DEBUG").is_some();
         match ri_loop {
-            Some(l) => self.project_loop_body(head, &l.body, index, members),
+            Some(l) => {
+                if let Some(live) = table.and_then(|t| t.body(head, l.body.len())) {
+                    members.fill(head, live);
+                } else {
+                    self.project_loop_body(head, &l.body, index, members);
+                }
+            }
             None => members.fill(head, self.natural_loop_body(head).into_iter()),
         }
         let in_body = |id| members.contains(id);

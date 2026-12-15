@@ -1739,6 +1739,12 @@ pub struct PrintC {
     /// (kuna `loopexitcond`) The head statement printing as an assignment in
     /// place of the next read of its variable, and that variable.
     pub(crate) exit_embed: Option<(OpId, VarnodeId)>,
+    /// (kuna forstep) The stepped value a `for` body reads, printed as the step's expression.
+    pub(crate) for_inline: Vec<(VarnodeId, OpId)>,
+    /// (kuna forstep) The loop print plans computed ahead of the declarations, for the body.
+    pub(crate) pending_loop_plans: Option<(crate::p8_structure::kuna_looptest::LoopTests, std::collections::BTreeMap<BlockId, crate::p8_structure::kuna_forstep::Step>)>,
+    /// (kuna forstep) Temporaries whose only statements the `for` headers absorb.
+    pub(crate) for_dead_temps: Vec<crate::context::HighVariableId>,
 }
 
 impl Default for PrintC {
@@ -1822,6 +1828,9 @@ impl PrintC {
             chain_slot: None,
             chain_clause: None,
             exit_embed: None,
+            for_inline: Vec::new(),
+            pending_loop_plans: None,
+            for_dead_temps: Vec::new(),
         }
     }
 
@@ -3048,7 +3057,16 @@ impl PrintC {
             self.emit_comment_group(fd, None);
         } else {
             self.store_sinks = self.plan_store_sinks(fd, arch);
+            // (kuna forstep) plan the loops first: a temporary the `for` update absorbs
+            // is no longer declared.
+            let plans = fd.sblocks_ref().root.map(|root| self.loop_plans(fd, arch, root));
+            self.for_dead_temps = plans
+                .as_ref()
+                .map(|(_, steps)| crate::p8_structure::kuna_forstep::dead_temps(fd, steps.values()))
+                .unwrap_or_default();
+            self.pending_loop_plans = plans;
             let _emitted_decls = self.emit_local_var_decls(fd, arch);
+            self.for_dead_temps.clear();
             self.emit_indirect_input_aliases(fd);
             for (name, value) in &mmio_definitions {
                 self.emit.tag_line();
@@ -3058,6 +3076,7 @@ impl PrintC {
             if fd.sblocks_get_size() != 0 {
                 self.emit_function_body(fd, arch);
             } else {
+                self.pending_loop_plans = None;
                 // No structured tree: keep the brace-matched shell and name the real
                 // cause.  A caught pipeline abort discards the analyzed Funcdata, so
                 // what is being rendered is the previous, un-decompiled one — that is
@@ -3688,7 +3707,7 @@ impl PrintC {
             };
             seen.insert(high);
             // (kuna storesink) A select printed as stores in its arms is no longer read.
-            if self.store_sinks.iter().any(|sink| sink.high == high) {
+            if self.store_sinks.iter().any(|sink| sink.high == high) || self.for_dead_temps.contains(&high) {
                 continue;
             }
             // A `&symbol` reference's offset is a CONSTANT operand of the PTRSUB
@@ -4641,23 +4660,12 @@ impl PrintC {
         } else {
             Default::default()
         };
-        let loop_tests = if matches!(self.lang().forms.do_while, crate::kuna_lang::DoWhileForm::CDoWhile) {
-            crate::p8_structure::kuna_looptest::loop_tests(fd, sroot, arch.loop_test, &|high| {
-                self.sign_plan.decl_type(high).cloned()
-            })
-        } else {
-            Default::default()
+        let (loop_tests, for_steps) = match self.pending_loop_plans.take() {
+            Some(plans) => plans,
+            None => self.loop_plans(fd, arch, sroot),
         };
         self.loop_tests = loop_tests;
-        // (kuna forstep) a top-tested loop's step as the `for` update; its
-        // initializer prints in the header instead of in front of the loop.
-        let for_step = arch.for_step;
-        self.for_steps = self
-            .loop_tests
-            .top
-            .iter()
-            .filter_map(|&dw| crate::p8_structure::kuna_forstep::plan(fd, dw, for_step).map(|st| (dw, st)))
-            .collect();
+        self.for_steps = for_steps;
         let skip_base = self.select_skip.len();
         self.select_skip.extend(self.for_steps.values().filter_map(|st| st.init));
         if let Some(&ret) = self.void_tail_return.and_then(|op| self.loop_tests.tail_returns.get(&op)) {
@@ -6662,6 +6670,13 @@ impl PrintC {
         }
         if let Some(fold) = self.options.loop_exit_cond.folds_tail(fd).then(|| self.do_while_tail_fold(fd, blk)).flatten() {
             self.emit_tail_fold_loop(fd, arch, blk, fold); // (kuna loopexitcond tail)
+            return;
+        }
+        if let Some(fold) = (self.options.loop_exit_cond != crate::kuna_loopexitcond::LoopExitCond::Off)
+            .then(|| self.nested_retry_fold(fd, blk))
+            .flatten()
+        {
+            self.emit_tail_fold_loop(fd, arch, blk, fold); // (kuna loopexitcond)
             return;
         }
         if let Some(fold) = (self.options.loop_exit_cond != crate::kuna_loopexitcond::LoopExitCond::Off)
@@ -10423,6 +10438,10 @@ impl PrintC {
                 return;
             }
         }
+        if let Some(step) = self.for_inline_step(vn) {
+            self.op_push_ir(fd, arch, step, Some(op)); // (kuna forstep)
+            return;
+        }
         if let Some((stmt, x)) = self.exit_embed {
             if x == vn {
                 self.exit_embed = None;
@@ -10524,6 +10543,34 @@ impl PrintC {
         self.context.set_mods(save);
     }
 
+    /// The `looptest` plan and (kuna forstep) the `for` headers of its top-tested loops,
+    /// whose initializers print in the header instead of in front of the loop.
+    fn loop_plans(
+        &self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        sroot: BlockId,
+    ) -> (crate::p8_structure::kuna_looptest::LoopTests, std::collections::BTreeMap<BlockId, crate::p8_structure::kuna_forstep::Step>) {
+        let loop_tests = if matches!(self.lang().forms.do_while, crate::kuna_lang::DoWhileForm::CDoWhile) {
+            crate::p8_structure::kuna_looptest::loop_tests(fd, sroot, arch.loop_test, &|high| {
+                self.sign_plan.decl_type(high).cloned()
+            })
+        } else {
+            Default::default()
+        };
+        let for_steps = loop_tests
+            .top
+            .iter()
+            .filter_map(|&dw| crate::p8_structure::kuna_forstep::plan(fd, dw, arch.for_step).map(|st| (dw, st)))
+            .collect();
+        (loop_tests, for_steps)
+    }
+
+    /// (kuna forstep) The step whose expression a read of `vn` prints inside a `for` body.
+    pub(crate) fn for_inline_step(&self, vn: VarnodeId) -> Option<OpId> {
+        self.for_inline.iter().rev().find(|&&(v, _)| v == vn).map(|&(_, op)| op)
+    }
+
     /// C++ `PrintC::checkArrayDeref(vn)` (printc.cc:354): is `vn` an implied value
     /// produced by a PTRSUB/PTRADD (optionally through a SEGMENTOP)?  Such a value
     /// renders with array/member notation rather than an explicit `*` dereference.
@@ -10532,10 +10579,12 @@ impl PrintC {
             Some(v) => v,
             None => return false,
         };
-        if !v.is_implied() || !v.is_written() {
+        // (kuna forstep) a `for` body's read of the stepped value prints the step
+        let step = self.for_inline_step(vn);
+        if (!v.is_implied() && step.is_none()) || !v.is_written() {
             return false;
         }
-        let mut op = match v.get_def() {
+        let mut op = match step.or(v.get_def()) {
             Some(o) => o,
             None => return false,
         };

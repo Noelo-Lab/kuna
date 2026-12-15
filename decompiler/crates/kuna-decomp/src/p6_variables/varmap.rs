@@ -3402,12 +3402,12 @@ impl MapState {
         let mut users: Vec<Vec<u32>> = vec![Vec::new(); nodes.len()];
         let mut out = Vec::with_capacity(nodes.len());
         for (i, (st, size, def)) in nodes.into_iter().enumerate() {
-            let from: Vec<u32> = match &def {
-                Def::Call(_, Some(b)) | Def::Store(Some(b)) => vec![*b],
-                Def::Join(values) | Def::Write(_, _, values) => values.clone(),
-                _ => Vec::new(),
+            let from: &[u32] = match &def {
+                Def::Call(_, Some(b)) | Def::Store(Some(b)) => std::slice::from_ref(b),
+                Def::Join(values) | Def::Write(_, _, values) => values,
+                _ => &[],
             };
-            for f in from {
+            for &f in from {
                 if let Some(u) = users.get_mut(f as usize) {
                     u.push(i as u32);
                 }

@@ -20,7 +20,14 @@
 //! to the latch) comes after `s` on every path, so it runs the update exactly once.  The
 //! statement assigning the entry value prints as the initializer when it is the last
 //! statement in front of the loop, or a register assignment the rest of its block neither
-//! reads nor changes.  The plan is print-only (spec chapter 08, `forstep`).
+//! reads nor changes.
+//!
+//! `wide` also takes three shapes: the rest of the body reads the stepped value (those
+//! reads print the step's expression, which has that value while the variable still holds
+//! the old one); the step computes the next value into a temporary that only a later copy
+//! and the loop test read (`t = v + 1; ...; v = t;`); and an exit after the step that
+//! nothing reachable from it can tell from an unstepped one.  The plan is print-only
+//! (spec chapter 08, `forstep`).
 
 use std::collections::BTreeSet;
 
@@ -32,7 +39,7 @@ use crate::block::BlockType;
 use crate::context::{BlockId, OpId, VarnodeId};
 use crate::funcdata::Funcdata;
 use crate::prettyprint::{Emit, MarkupRef, SyntaxHighlight};
-use crate::printc::PrintC;
+use crate::printc::{op_key, tokens, PrintC};
 use crate::printlanguage::modifiers;
 
 /// The `forstep` option value.
@@ -42,7 +49,11 @@ pub enum ForStep {
     Off,
     /// Print `for` when the step has statements after it.
     Mid,
-    /// Also print `for` when the step is already the body's last statement.
+    /// `Mid`, and also when the rest of the body reads the stepped value, the step
+    /// computes it into a temporary first, or an exit that never reads the variable
+    /// follows the step.
+    Wide,
+    /// `Wide`, and also when the step is already the body's last statement.
     On,
 }
 
@@ -52,18 +63,20 @@ impl ForStep {
         match self {
             ForStep::Off => "off",
             ForStep::Mid => "mid",
+            ForStep::Wide => "wide",
             ForStep::On => "on",
         }
     }
 }
 
-/// Parse `off|mid|on`.
+/// Parse `off|mid|wide|on`.
 pub fn parse_for_step(value: &str) -> KunaResult<(ForStep, String)> {
     let mode = match value {
         "off" => ForStep::Off,
         "mid" => ForStep::Mid,
+        "wide" => ForStep::Wide,
         "on" => ForStep::On,
-        other => return Err(KunaError::parse(format!("Unknown forstep value: {other} (expected off|mid|on)"))),
+        other => return Err(KunaError::parse(format!("Unknown forstep value: {other} (expected off|mid|wide|on)"))),
     };
     Ok((mode, format!("For-loop step printing set to {value}")))
 }
@@ -75,6 +88,12 @@ pub struct Step {
     pub step: OpId,
     /// The initializer statement, when it prints right in front of the loop.
     pub init: Option<OpId>,
+    /// The stepped value and the step, when the rest of the body reads that value:
+    /// those reads print the step's expression over the variable before the step.
+    pub inline: Option<(VarnodeId, OpId)>,
+    /// The copy `v = t` that carries the step's value `t` into the variable, when the
+    /// step computes the next value into a temporary first.
+    pub copy: Option<OpId>,
 }
 
 /// The loop's `for` header parts, for a `BlockDoWhile` `dw` printed top-tested.
@@ -97,11 +116,22 @@ pub fn plan(fd: &Funcdata, dw: BlockId, mode: ForStep) -> Option<Step> {
             continue;
         };
         // The refusal reason is for a reader of the code; the loop simply prints `while`.
-        if let Ok(step) = f.step(o, lv, out, mode) {
-            return Some(Step { step, init: f.init(ev, out) });
+        if let Ok((step, copy, reads)) = f.step(o, lv, out, mode) {
+            return Some(Step { step, init: f.init(ev, out), inline: reads.then_some((lv, step)), copy });
         }
     }
     None
+}
+
+/// The temporaries of `steps` whose only varnode is the one the step defines: with the
+/// step and its copy printed in the `for` header, nothing reads or writes them.
+pub fn dead_temps<'a>(fd: &Funcdata, steps: impl Iterator<Item = &'a Step>) -> Vec<crate::context::HighVariableId> {
+    steps
+        .filter(|st| st.copy.is_some())
+        .filter_map(|st| fd.obank().get(st.step)?.get_out())
+        .filter_map(|t| fd.vbank().get(t)?.get_high())
+        .filter(|&h| fd.high_bank().get(h).is_some_and(|hv| hv.num_instances() == 1))
+        .collect()
 }
 
 /// A `BlockDoWhile` read back to its basic blocks.
@@ -163,28 +193,50 @@ impl<'a> Frame<'a> {
 
     /// The op defining `lv`, the value MULTIEQUAL `phi` (output `out`) carries in from the
     /// latch, when it prints as the loop's update.
-    fn step(&self, phi: OpId, lv: VarnodeId, out: VarnodeId, mode: ForStep) -> Result<OpId, &'static str> {
+    fn step(&self, phi: OpId, lv: VarnodeId, out: VarnodeId, mode: ForStep) -> Result<(OpId, Option<OpId>, bool), &'static str> {
+        let wide = matches!(mode, ForStep::Wide | ForStep::On);
+        let mut reads_new = false;
         let fd = self.fd;
         let high = fd.vbank().get(out).and_then(|v| v.get_high()).ok_or("no high")?;
-        // The loop test reads the stepped variable.
+        let lvv = fd.vbank().get(lv).ok_or("stale")?;
+        let at = lvv.get_def().ok_or("stale")?;
+        let temp = if wide { self.temp_step(at, high) } else { None };
+        let temp_high = temp
+            .and_then(|_| fd.obank().get(at))
+            .and_then(|p| p.get_in(0))
+            .and_then(|t| fd.vbank().get(t))
+            .and_then(|t| t.get_high());
+        // The loop test reads the stepped variable (or the temporary carrying its next value).
         let cond = &self.cond;
         let tested = cond.iter().filter_map(|&o| fd.obank().get(o)).any(|p| {
-            (0..p.num_input()).any(|i| p.get_in(i).and_then(|x| fd.vbank().get(x)).is_some_and(|x| x.get_high() == Some(high)))
+            (0..p.num_input()).any(|i| {
+                p.get_in(i)
+                    .and_then(|x| fd.vbank().get(x))
+                    .is_some_and(|x| x.get_high() == Some(high) || (temp_high.is_some() && x.get_high() == temp_high))
+            })
         });
         if !tested {
             return Err("untested");
         }
-        let lvv = fd.vbank().get(lv).ok_or("stale")?;
         if lvv.get_high() != Some(high) || !lvv.is_written() {
             return Err("latch other high");
         }
         if !lvv.is_explicit() || memory(fd, lv) || memory(fd, out) {
             return Err("latch value");
         }
-        let s = lvv.get_def().ok_or("stale")?;
+        // The op that changes the variable: the step itself, or the copy of a
+        // temporary the step computed earlier (`t = v + 1; ...; v = t;`).
+        let (s, copy) = match temp {
+            Some(st) => (st, Some(at)),
+            None => (at, None),
+        };
         let sp = fd.obank().get(s).ok_or("stale")?;
         let sblk = sp.get_parent().ok_or("stale")?;
         if !self.body.contains(&sblk) || !step_code(sp.code()) || !printed(fd, s) {
+            return Err("step op");
+        }
+        let ablk = fd.obank().get(at).and_then(|p| p.get_parent()).ok_or("stale")?;
+        if !self.body.contains(&ablk) || !printed(fd, at) {
             return Err("step op");
         }
         // The step reads the carried variable itself; every other operand is a constant
@@ -209,8 +261,24 @@ impl<'a> Frame<'a> {
         if !reads_out || operand_highs.contains(&high) {
             return Err("not a step");
         }
-        if !self.once_per_iteration(sblk) {
+        if !self.once_per_iteration(sblk) || !self.once_per_iteration(ablk) {
             return Err("inner loop");
+        }
+        // Between a temporary step and its copy nothing changes the variable or an
+        // operand, so the update at the end of the iteration computes the same value.
+        let mut follows = false;
+        if copy.is_some() {
+            for o in self.between(s, at) {
+                let p = fd.obank().get(o).ok_or("stale")?;
+                if p.get_out().and_then(|v| fd.vbank().get(v)).and_then(|v| v.get_high()).is_some_and(|h| {
+                    h == high || operand_highs.contains(&h)
+                }) {
+                    return Err("written between");
+                }
+                if printed(fd, o) && fd.obank().get(o).is_some_and(|p| p.code() != OpCode::CPUI_CBRANCH) {
+                    follows = true;
+                }
+            }
         }
         // Every reader of the step's value: the header MULTIEQUAL, the loop test, or code
         // after the loop (reached through the latch's exit, where the update has run).
@@ -218,19 +286,21 @@ impl<'a> Frame<'a> {
             let dp = fd.obank().get(d).ok_or("stale")?;
             let in_body = dp.get_parent().is_some_and(|b| self.body.contains(&b));
             if d != phi && in_body && !cond.contains(&d) {
-                return Err("value read");
+                if !wide || matches!(dp.code(), OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT) {
+                    return Err("value read");
+                }
+                reads_new = true;
             }
         }
         // The rest of the iteration after the step.
-        let region = self.region(sblk).ok_or("exit after")?;
-        let mut follows = false;
+        let region = self.region(ablk, wide.then_some(high)).ok_or("exit after")?;
         let mut after = false;
         for &b in &region {
             let mut op = fd.bb_op_head(b);
             while let Some(o) = op {
                 op = fd.bb_op_next(o);
-                if b == sblk && !after {
-                    after = o == s;
+                if b == ablk && !after {
+                    after = o == at;
                     continue;
                 }
                 let p = fd.obank().get(o).ok_or("stale")?;
@@ -241,7 +311,7 @@ impl<'a> Frame<'a> {
                 }
                 for i in 0..p.num_input() {
                     let x = p.get_in(i).ok_or("stale")?;
-                    if fd.vbank().get(x).ok_or("stale")?.get_high() == Some(high) && !(x == lv && cond.contains(&o)) {
+                    if fd.vbank().get(x).ok_or("stale")?.get_high() == Some(high) && !(x == lv && (cond.contains(&o) || wide)) {
                         return Err("read after");
                     }
                 }
@@ -250,7 +320,74 @@ impl<'a> Frame<'a> {
                 }
             }
         }
-        if follows || mode == ForStep::On { Ok(s) } else { Err("last") }
+        if follows || mode == ForStep::On { Ok((s, copy, reads_new)) } else { Err("last") }
+    }
+
+    /// The step computing the temporary `t` that COPY `at` moves into the variable
+    /// `high`, when `t` is a register value nothing else reads.
+    fn temp_step(&self, at: OpId, high: crate::context::HighVariableId) -> Option<OpId> {
+        let fd = self.fd;
+        let ap = fd.obank().get(at)?;
+        if ap.code() != OpCode::CPUI_COPY {
+            return None;
+        }
+        let t = ap.get_in(0)?;
+        let tv = fd.vbank().get(t)?;
+        if !tv.is_written() || !tv.is_explicit() || memory(fd, t) || tv.get_high()? == high {
+            return None;
+        }
+        // The loop test may read the temporary: looptest prints it as the variable,
+        // which holds the stepped value wherever the test runs.
+        if tv.descend_iter().any(|d| d != at && !self.cond.contains(&d)) {
+            return None;
+        }
+        tv.get_def()
+    }
+
+    /// The ops that may run after `s` and before `at` in one iteration, where `s`
+    /// dominates `at`: the rest of `s`'s block, the blocks reached from it without
+    /// passing `at`'s block or the header, and `at`'s block up to `at`.
+    fn between(&self, s: OpId, at: OpId) -> Vec<OpId> {
+        let fd = self.fd;
+        let bb = fd.bblocks_ref();
+        let (Some(sb), Some(ab)) = (fd.obank().get(s).and_then(|p| p.get_parent()), fd.obank().get(at).and_then(|p| p.get_parent())) else {
+            return Vec::new();
+        };
+        let mut ops = Vec::new();
+        let take = |b: BlockId, from: Option<OpId>, to: Option<OpId>, ops: &mut Vec<OpId>| {
+            let mut on = from.is_none();
+            let mut op = fd.bb_op_head(b);
+            while let Some(o) = op {
+                op = fd.bb_op_next(o);
+                if Some(o) == to {
+                    break;
+                }
+                if on {
+                    ops.push(o);
+                }
+                if Some(o) == from {
+                    on = true;
+                }
+            }
+        };
+        if sb == ab {
+            take(sb, Some(s), Some(at), &mut ops);
+            return ops;
+        }
+        take(sb, Some(s), None, &mut ops);
+        take(ab, None, Some(at), &mut ops);
+        let mut seen = BTreeSet::from([sb, ab, self.header]);
+        let blk = bb.block(sb);
+        let mut stack: Vec<BlockId> = (0..blk.size_out()).map(|i| blk.get_out(i)).collect();
+        while let Some(b) = stack.pop() {
+            if !self.body.contains(&b) || !seen.insert(b) {
+                continue;
+            }
+            take(b, None, None, &mut ops);
+            let blk = bb.block(b);
+            stack.extend((0..blk.size_out()).map(|i| blk.get_out(i)));
+        }
+        ops
     }
 
     /// Does basic block `bb` sit in no loop nested inside this one?
@@ -304,7 +441,7 @@ impl<'a> Frame<'a> {
 
     /// The blocks from `start` to the latch, when every edge out of them stays in the
     /// loop except the latch's exit and nothing outside the loop jumps into them.
-    fn region(&self, start: BlockId) -> Option<Vec<BlockId>> {
+    fn region(&self, start: BlockId, blind: Option<crate::context::HighVariableId>) -> Option<Vec<BlockId>> {
         let bb = self.fd.bblocks_ref();
         let mut seen = BTreeSet::new();
         let mut order = Vec::new();
@@ -315,7 +452,7 @@ impl<'a> Frame<'a> {
             }
             order.push(b);
             let blk = bb.block(b);
-            if blk.size_out() == 0 {
+            if blk.size_out() == 0 && blind.is_none() {
                 return None;
             }
             if b != self.header && (0..blk.size_in()).any(|i| !self.body.contains(&blk.get_in(i))) {
@@ -328,7 +465,7 @@ impl<'a> Frame<'a> {
                         return None;
                     }
                 } else if !self.body.contains(&t) {
-                    if b != self.latch || t != self.exit {
+                    if (b != self.latch || t != self.exit) && !blind.is_some_and(|h| self.blind_from(t, h)) {
                         return None;
                     }
                 } else {
@@ -337,6 +474,30 @@ impl<'a> Frame<'a> {
             }
         }
         seen.contains(&self.latch).then_some(order)
+    }
+
+    /// Does nothing reachable from block `start` read the variable `high`?
+    fn blind_from(&self, start: BlockId, high: crate::context::HighVariableId) -> bool {
+        let fd = self.fd;
+        let bb = fd.bblocks_ref();
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![start];
+        while let Some(b) = stack.pop() {
+            if !seen.insert(b) {
+                continue;
+            }
+            let mut op = fd.bb_op_head(b);
+            while let Some(o) = op {
+                op = fd.bb_op_next(o);
+                let Some(p) = fd.obank().get(o) else { return false };
+                if (0..p.num_input()).any(|i| p.get_in(i).and_then(|x| fd.vbank().get(x)).is_some_and(|x| x.get_high() == Some(high))) {
+                    return false;
+                }
+            }
+            let blk = bb.block(b);
+            stack.extend((0..blk.size_out()).map(|i| blk.get_out(i)));
+        }
+        true
     }
 
     /// The statement assigning the carried variable's entry value `ev`, when it is the
@@ -350,6 +511,12 @@ impl<'a> Frame<'a> {
         let i = v.get_def()?;
         let ip = fd.obank().get(i)?;
         if ip.get_parent() != Some(self.entry) || fd.bblocks_ref().block(self.entry).size_out() != 1 {
+            return None;
+        }
+        // A copy within the variable (`v = v`, the printer leaves it out) is no initializer.
+        let self_copy = ip.code() == OpCode::CPUI_COPY
+            && ip.get_in(0).and_then(|x| fd.vbank().get(x)).and_then(|x| x.get_high()) == v.get_high();
+        if self_copy || !printed(fd, i) {
             return None;
         }
         // A pure register assignment may move past the entry block's later statements
@@ -468,7 +635,15 @@ impl PrintC {
         self.context.push_mod();
         self.context.set_mod(modifiers::COMMA_SEPARATE);
         let id = self.emit.begin_statement(&MarkupRef::none());
-        self.emit_expression_ir(fd, arch, st.step);
+        match st.copy.and_then(|c| fd.obank().get(c).and_then(|p| p.get_out()).map(|v| (c, v))) {
+            // `v = <step expression>`: the copy's variable assigned the temporary's value.
+            Some((c, v)) => {
+                self.push_op(&tokens::ASSIGNMENT, Some(op_key(c)));
+                self.push_vn_explicit_ir(fd, arch, v, c);
+                self.op_push_ir(fd, arch, st.step, None);
+            }
+            None => self.emit_expression_ir(fd, arch, st.step),
+        }
         self.emit.end_statement(id);
         self.context.pop_mod();
         self.emit.close_paren(crate::printlanguage::CLOSE_PAREN, id1);
@@ -477,8 +652,12 @@ impl PrintC {
         self.context.set_mod(modifiers::NO_BRANCH);
         let id2 = self.emit.begin_block(0);
         self.select_skip.push(st.step);
+        self.select_skip.extend(st.copy);
+        let base = self.for_inline.len();
+        self.for_inline.extend(st.inline);
         self.emit_block(fd, arch, body);
-        self.select_skip.pop();
+        self.for_inline.truncate(base);
+        self.select_skip.truncate(self.select_skip.len() - 1 - usize::from(st.copy.is_some()));
         self.emit.end_block(id2);
         self.emit.close_brace_indent(self.lang().kw_close_curly, id);
         self.flush_eol_warnings();

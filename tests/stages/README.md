@@ -26,15 +26,17 @@ orders. It keeps a routine with no symbol, a symbol, a call target and a descrip
 code inside other functions, and a routine behind a descriptor symbol that states the
 descriptor's size beside a `.name` symbol.
 
+`kuna-forstep.xml` checks option `forstep` (default `wide`) on gcc -O2 x86-64:
 `kuna-testsink.xml` checks option `testsink` (default `step`, which includes `on`) on gcc -O2
 `kuna-forstep.xml` checks option `forstep` (default `mid`) on gcc -O2 x86-64:
 a counted loop whose step gcc schedules ahead of a call, and a pointer loop
 whose step runs ahead of a test and a call, print as `for` with the step as
-the update by default and under `on`, and as `while` with the step where the
+the update under every value but `off`, and as `while` with the step where the
 binary computes it under `off`. A step that is already the body's last
 statement prints as the update only under `on`. A step followed by a return of
-the stepped value, and an inner loop's step through a copy, stay `while` under
-every value.
+the stepped value (which then prints the step's expression), and an inner
+loop's step through a temporary copied back at the latch, print as `for` by
+default and under `on` and stay `while` under `mid` and `off`.
 
 `kuna-testsink.xml` checks option `testsink` (default `on`) on gcc -O2
 x86-64: a list reversal whose latch holds only the copy the merge put on its
@@ -440,6 +442,14 @@ escaped, and whose test alone reads the result, prints as the busy wait
 `while (0 < (v1 = poll2(v2))) {}`. A loop whose test compares the result with
 a parameter, and one whose result is returned after it, keep their `do` under
 both values. Under `option loopexitcond off` the busy wait keeps its `do`.
+
+`kuna-nesteddo.xml` checks option `loopexitcond` (default `tail`) on gcc -O2
+x86-64. A retry `do r = poll2(k); while (r == -11 || r == -4);`, which gcc
+lays out as an inner `do` loop of the call and the first test inside an outer
+`do` loop of the second, prints as one `do { v1 = poll2(a0); } while (v1 ==
+-0xb || v1 == -4);`. A second test comparing the result with a parameter, and
+an inner body of two statements, keep both loops under both values. Under
+`option loopexitcond off` the retry keeps both loops too.
 
 `kuna-loopexittail.xml` checks option `loopexitcond` (default `tail`) on gcc
 -O0 x86-64. The exit tests that end a `do` loop's body print in its condition:
@@ -1373,7 +1383,7 @@ writeup, not here.
 | `kuna-tailform-model.xml` | the C runtime's `__do_global_dtors_aux` (`if (completed) return; ...`) printed as the guard clause by the default `model`, which still wraps a one-call tail; `option tailform on` keeps the four-line tail wrapped by the size threshold (authored C, gcc -O2, the fixture loaded whole) | P8 goto-quality, print-tree edit after final structuring | `option tailform model\|on` |
 | `kuna-tailform-voidreturn.xml` | a void function's last statement `if (!completed) { ...; completed = 1; return; }` printed with the arm's redundant `return;` (the C runtime's `__do_global_dtors_aux`, gcc -O0 fixture loaded whole) | P8 goto-quality, print-tree edit after final structuring | `option tailform off\|on` |
 | `kuna-armtail.xml` | an optimized function printed its source's nested `if (m != 3) { note(..); work(m); } return -1;` as the guard `if (a1 == 3) return -1;` and a second `return -1` (authored C, gcc -O2, the fixture loaded whole); the function's top-level guards stay `tailform`'s | P8 goto-quality, print-tree edit after final structuring | `option armtail on\|off` |
-| `kuna-forstep.xml` | an optimized function printed its source's `for (i = 0; i < n; i++) sink(8, 0);` as `while (n > i) { i += 1; sink(8,0); }` because gcc scheduled the step ahead of the call (authored C, gcc -O2, the fixture's code loaded as bytes); a step followed by a return of the stepped value stays in the body | P8 goto-quality, print plan beside looptest | `option forstep off\|mid\|on` |
+| `kuna-forstep.xml` | an optimized function printed its source's `for (i = 0; i < n; i++) sink(8, 0);` as `while (n > i) { i += 1; sink(8,0); }` because gcc scheduled the step ahead of the call (authored C, gcc -O2, the fixture's code loaded as bytes); a step followed by a return of the stepped value prints the step's expression in that return, and a step through a temporary prints as the update | P8 goto-quality, print plan beside looptest | `option forstep off\|mid\|wide\|on` |
 | `kuna-countedstoreguard.xml` | kuna [#2192](https://github.com/Noelo-Lab/kuna/issues/2192) (clang -O2 sets bits through `nx[i >> 3]` in a counted loop over a zeroed stack array, then copies it out with 16-byte moves; the copy printed as stores of 0: `*(unsigned long *)out = 0;`, and a round loop reset its state to 0; the same for a loop counting down) | P3 stack STORE guard and P6 store reach (a counted loop's counter is bounded by its exit test, `kuna_counterbound.rs`, through `kuna_storereach.rs (index_bound)`, so the array is one local and the guard is not withdrawn; a clang -O0 loop body sees the counter below its limit, so `key[i]` does not reach the spilled argument after `key`; clang -O2's count-down `for (i = 127; i >= 0; i--)`, two counters stepping by -2 and one tested, bounds both) | default correctness fix (no option), single pass |
 
 `kuna-minss-nan.xml` pins an authored scalar MINSS and ratio/clamp probe.

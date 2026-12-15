@@ -562,7 +562,7 @@ pub struct Varnode {
     // Heritage fields
     /// The defining operation (C++ `PcodeOp *def`; `None` == null)
     def: Option<OpId>,
-    /// High-level variable of which this is an instantiation (STUB(W7))
+    /// Direct high, absent if unassigned or using a shared high in `mapping`.
     high: Option<HighVariableId>,
     /// Datatype associated with this varnode (STUB(W6): minimal skeleton);
     /// empty until first read when created as [`unknown_skeleton`].
@@ -582,9 +582,41 @@ pub struct Varnode {
     nzm: uintb,
 }
 
-/// Only Varnodes that acquire a live range or a dynamic symbol need this record.
+/// Members moving together in successive adjacent merges share the new
+/// high and a common shift of their merge classes.
+#[derive(Debug)]
+pub(crate) struct SharedHigh(Rc<std::cell::Cell<(HighVariableId, int2)>>);
+
+impl Clone for SharedHigh {
+    // Cloning a Varnode takes a snapshot, independent of later merges.
+    fn clone(&self) -> Self {
+        Self(Rc::new(std::cell::Cell::new(self.0.get())))
+    }
+}
+
+impl SharedHigh {
+    pub(crate) fn new(high: HighVariableId) -> Self {
+        Self(Rc::new(std::cell::Cell::new((high, 0))))
+    }
+
+    fn high(&self) -> HighVariableId {
+        self.0.get().0
+    }
+
+    /// Each member and the adjacent pass hold one reference apiece.
+    pub(crate) fn covers(&self, high: HighVariableId, members: usize) -> bool {
+        self.high() == high && Rc::strong_count(&self.0) == members + 1
+    }
+
+    pub(crate) fn advance(&self, high: HighVariableId, offset: int2) {
+        self.0.set((high, self.0.get().1 + offset));
+    }
+}
+
+/// Only Varnodes that acquire a shared high, a live range or a dynamic symbol need this record.
 #[derive(Debug, Clone, Default)]
 struct VariableMapping {
+    shared: Option<SharedHigh>,
     cover: Option<Cover>,
     /// The dynamic SymbolEntry bound to this Varnode (C++ `Varnode::mapentry`,
     /// set by `setSymbolEntry`).  kuna stores the owning Symbol's id (the
@@ -678,6 +710,11 @@ impl Varnode {
     }
     /// Get the \e forced \e merge group (C++ `getMergeGroup`).
     pub fn get_merge_group(&self) -> int2 {
+        if self.high.is_none() {
+            if let Some(owner) = self.mapping.as_ref().and_then(|m| m.shared.as_ref()) {
+                return self.mergegroup + owner.0.get().1;
+            }
+        }
         self.mergegroup
     }
     /// Get the defining op id, or `None` (C++ `getDef`).
@@ -767,7 +804,7 @@ impl Varnode {
     }
     /// The high-level variable id, if any (C++ `getHigh`, sans the throw).
     pub fn get_high(&self) -> Option<HighVariableId> {
-        self.high
+        self.high.or_else(|| self.mapping.as_ref()?.shared.as_ref().map(SharedHigh::high))
     }
     /// Borrow the Cover object, if one has been built (C++ `getCover`).  The
     /// C++ `getCover` returns the raw `cover` pointer; the lazy `updateCover`
@@ -781,7 +818,7 @@ impl Varnode {
     pub fn clear_cover(&mut self) {
         if let Some(mapping) = &mut self.mapping {
             mapping.cover = None;
-            if mapping.kuna_symbol_entry.is_none() {
+            if mapping.kuna_symbol_entry.is_none() && mapping.shared.is_none() {
                 self.mapping = None;
             }
         }
@@ -858,8 +895,24 @@ impl Varnode {
     }
     /// Set the HighVariable owning this Varnode (C++ `setHigh`).
     pub fn set_high(&mut self, tv: HighVariableId, mg: int2) {
+        if self.high.is_none() {
+            if let Some(m) = &mut self.mapping {
+                m.shared = None;
+                if m.cover.is_none() && m.kuna_symbol_entry.is_none() {
+                    self.mapping = None;
+                }
+            }
+        }
         self.high = Some(tv);
         self.mergegroup = mg;
+    }
+
+    /// The stored class is relative to the shift when this member joins.
+    pub(crate) fn share_high(&mut self, owner: &SharedHigh, offset: int2) {
+        self.mergegroup = self.get_merge_group() + offset - owner.0.get().1;
+        self.high = None;
+        let mapping = self.mapping.get_or_insert_with(Default::default);
+        mapping.shared = Some(SharedHigh(Rc::clone(&owner.0)));
     }
 
     // --- Consume-list markers (dead-code algorithm) -----------------------
@@ -1726,7 +1779,7 @@ impl VarnodeBank {
 
     /// Record that `vn`'s Cover went stale, for its HighVariable if it has one.
     fn note_cover_dirty(&mut self, vn: VarnodeId) {
-        if let Some(h) = self.arena[vn].high {
+        if let Some(h) = self.arena[vn].get_high() {
             self.cover_dirty_highs.push(h);
         }
     }
@@ -2657,6 +2710,38 @@ mod tests {
         let id = sm.insert(());
         *id_counter += 1;
         DefOpInfo { id, seqnum: SeqNum::new(pc, uniq) }
+    }
+
+    #[test]
+    fn shared_high_tracks_dirty_covers_and_detaches_on_assignment() {
+        let m = build_manager();
+        let mut bank = VarnodeBank::new(&m, 0).unwrap();
+        let id = bank.create(4, Address::new(space(&m, 2), 0x20), dt(4));
+        let sym = crate::database::SymbolId::default();
+        let owner = SharedHigh::new(HighVariableId(1));
+        owner.advance(HighVariableId(2), 32_760);
+        let vn = bank.get_mut(id).unwrap();
+        vn.set_high(HighVariableId(2), 3);
+        vn.share_high(&owner, 0);
+        vn.set_kuna_symbol_entry(sym);
+        vn.set_cover(Cover::new());
+        vn.clear_cover();
+        let snapshot = vn.clone();
+        assert!(owner.covers(HighVariableId(2), 1));
+        owner.advance(HighVariableId(3), 7);
+        bank.note_cover_dirty(id);
+        assert_eq!(bank.take_cover_dirty_highs(), [HighVariableId(3)]);
+        let vn = bank.get_mut(id).unwrap();
+        assert_eq!(vn.get_merge_group(), 10);
+        vn.set_high(HighVariableId(4), 12);
+        assert!(!owner.covers(HighVariableId(3), 1));
+        owner.advance(HighVariableId(5), 0);
+        assert_eq!(vn.get_high(), Some(HighVariableId(4)));
+        assert_eq!(vn.get_merge_group(), 12);
+        assert_eq!(vn.kuna_symbol_entry(), Some(sym));
+        assert!(vn.cover().is_none());
+        assert_eq!(snapshot.get_high(), Some(HighVariableId(2)));
+        assert_eq!(snapshot.get_merge_group(), 3);
     }
 
     #[test]

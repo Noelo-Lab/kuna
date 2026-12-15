@@ -344,9 +344,12 @@ list, so the first input of the result already passed the check on one
 side. Input flags stay fixed throughout this loop.
 
 **The intersection test** (`merge.rs (MergeIntersect::intersection)`). Results
-are cached per HighVariable pair (`variable.rs (HighIntersectTest)`, a
-symmetric map keyed on the id pair) because the phalanx asks the same question
-many times; a cover-dirty high purges its cached edges first
+are cached per HighVariable pair (`variable.rs (HighIntersectTest)`). The
+cache indexes each row directly by the first id and keeps the second ids
+in sorted order. `kuna_intersectionrow.rs` stores the first two neighbors
+inline and switches long rows to an ordered tree. Mark callbacks still visit
+neighbors in id order. Both directions hold the same verdict. A cover-dirty high
+purges its cached edges first
 (`variable.rs (HighIntersectTest::purge_high)`), and a successful merge
 *translates* the loser's cached tests onto the winner instead of discarding
 them (`variable.rs (HighIntersectTest::move_intersect_tests)` — only
@@ -562,6 +565,13 @@ stripping. A later union can reuse that type and combine the two member
 flag words, preserving the high’s own mark. Mixed types, locks and pending
 member cover updates retain the full representative search. The pass
 drops this information on either success or error.
+
+When a high of up to eight members absorbs at least 64 during this pass,
+the members can share their high id and a common merge-class shift
+(`varnode.rs (SharedHigh)`). Each stores its own class relative to the shift
+when it joined. If the next merge moves this whole set, one update advances
+all its back-pointers. Sharing excludes pieces and class counts above 32,767.
+A direct assignment detaches a member, and cloning a Varnode takes a snapshot.
 
 **Copy and speculative merges.** After the forced merges and explicit/implied
 marking (below), three passes fuse variables to reduce clutter:
@@ -2057,7 +2067,10 @@ current Varnodes) and fills a `varmap.rs (MapState)` with typed hints — one
 Fixed hints, record flow and symbol synchronization read the stack space's
 contiguous run in the location tree. The run matches the space index, covers
 both offset zero and the maximum offset, and preserves location order within
-each group of Varnodes at the same address and size.
+each group of Varnodes at the same address and size. Fixed hints compare
+marker inputs at their borrowed addresses. The active-read test walks
+the Varnode's readers directly and stops at the first active use, skipping
+same-storage markers, same-storage PIECE inputs and SUBPIECE operations.
 
 The parameter range from the prototype is subtracted from the analyzed range
 up front (`varmap.rs (MapState::new)`), so parameter recovery (chapter 04)
@@ -2202,8 +2215,10 @@ a loop's back edge (`back_edges`, a depth-first walk from the entry block,
 recorded per join as `Evidence::carried`) counts only for a read outside that
 loop (`components`, the blocks' strongly connected components, so a loop
 nested in another counts as the outer one), and a value read reaches no call
-in a loop whose back edge it took. A write is tied when it updates a tied
-value (`st.st_mode &= 0777`, a store folded into a call's effect, `s0x58 =
+in a loop whose back edge it took. `record_carried` checks one join at
+a time. Any forward arrival excludes that value from the carried list.
+The join retains all inputs in predecessor order for the flow walks.
+A write is tied when it updates a tied value (`st.st_mode &= 0777`, a store folded into a call's effect, `s0x58 =
 u0x1000005b [] call`, included), when the effect of a call that reads the
 record takes it in, or when its value reaches such a call before any other
 call that takes an address of those bytes (`sigaction` takes the record a
