@@ -450,6 +450,8 @@ mod looptestsplit_round_trip;
 mod looptestbody_round_trip;
 #[path = "testjoin_round_trip.rs"]
 mod testjoin_round_trip;
+#[path = "testjoin_entry_round_trip.rs"]
+mod testjoin_entry_round_trip;
 
 #[path = "dropjump_round_trip.rs"]
 mod dropjump_round_trip;

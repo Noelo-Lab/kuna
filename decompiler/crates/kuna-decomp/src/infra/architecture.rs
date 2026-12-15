@@ -1458,6 +1458,9 @@ pub struct Architecture {
     /// (kuna `testjoin`) Join two copies of a conditional test the compiler
     /// duplicated; see [`crate::p8_structure::kuna_testjoin`].
     pub test_join: bool,
+    /// (kuna `testjoin entry`) Also join copies that load through the same register
+    /// and drop a copy the join emptied; see [`crate::p8_structure::kuna_testjoin`].
+    pub test_join_entry: bool,
     /// (kuna `testsink step`) Test a loop counter's stepped value where the latch
     /// tests it before the step; see [`crate::p8_structure::kuna_teststep`].
     pub test_step: bool,
@@ -2136,6 +2139,11 @@ pub struct Architecture {
     /// parity gate is byte-identical. Default-off (output-changing: it adds named
     /// data symbols); `--option rtti on` enables it.
     pub analysis_rtti: bool,
+    /// (kuna `vftableshape`) MSVC vftables recovered by shape on a PE built
+    /// without RTTI: a run of code pointers in read-only data whose address a
+    /// function stores through its `this`. A PE-only Listing consumer.
+    /// Default-off.
+    pub analysis_vftableshape: bool,
     /// (kuna, NOVEL) Gate the Itanium (GCC/Clang) RTTI + vtable recovery pass
     /// (`itaniumrtti`); default **off**. Ghidra has no Itanium RTTI analyzer at all
     /// — its `RttiAnalyzer` is Microsoft-only and its GCC class recovery is
@@ -2959,6 +2967,7 @@ impl Architecture {
             head_sink: false, // (kuna) option headsink; reset_defaults sets the shipped default
             frameless_home: false, // (kuna) option framelesshome; reset_defaults sets the shipped default
             test_join: false, // (kuna) option testjoin; reset_defaults sets the shipped default
+            test_join_entry: false, // (kuna) option testjoin entry; reset_defaults sets the shipped default
             test_step: false, // (kuna) option testsink step; reset_defaults sets the shipped default
             goto_next: false, // (kuna) option gotonext; reset_defaults sets the shipped default
             import_data: false,
@@ -3089,6 +3098,7 @@ impl Architecture {
             analysis_fid_strict: false,
             analysis_flirt: false,
             analysis_rtti: false,
+            analysis_vftableshape: false,
             analysis_itaniumrtti: false,
             itaniumrtti_types: false,
             analysis_jniregister: true,
@@ -3318,6 +3328,7 @@ impl Architecture {
         self.returndup_record = true; // (kuna) `returndup auto` default: in unoptimized functions the recorded return statements decide the splits
         self.ret_shape.on = true; // (kuna) `returndup auto` default: in optimized functions adjacent guards fold and merged returns split per arm
         self.ret_shape.guard_fold = true; // (kuna) option guardfold default-on: a guard whose limit test first computes its operand joins the identical-return guard before it
+        self.ret_shape.arms_partial = true; // (kuna) option retarms default-on: a merged return splits per arm beside one one-block if that keeps it
         self.ret_shape.err_tail = true; // (kuna) option errtail default-on: a cross-jumped `free(p); return 0;` tail splits back into one per guard in optimized functions
         self.ret_shape.arm_tail = true; // (kuna) option armtail default-on: in optimized functions a nested block's last constant guard wraps the statements after it
         self.early_return = true; // (kuna) DIV-23 default-on (angr SAILR ReturnDuplicatorHigh PER-EDGE const-guard early-return hoisting: peel only the CONSTANT arm of a mixed return phi). The const-only narrowing of returndup that returndup's whole-block gate cannot reach; unlike broad returndup (DIV-18, -976 regression), the decbench ablation measured this NET-POSITIVE (+47 perfect matches, -576 summed GED, 158:54 improved:regressed across 508 sailr binaries) because it only recovers genuine source early-return guards. Per-test opt-out (`option earlyreturn off`) on the datatests it changes keeps the corpus byte-identical.
@@ -3344,6 +3355,7 @@ impl Architecture {
         self.head_sink = true; // (kuna) option headsink default-on: a loop latch statement the loop entry also ends with runs once at the loop top when that is exact
         self.frameless_home = true; // (kuna) option framelesshome default-on: a value homed in the frame of a function with no frame pointer calls it unoptimized
         self.test_join = true; // (kuna) option testjoin default-on: two copies of a conditional test the compiler duplicated join into one block
+        self.test_join_entry = true; // (kuna) option testjoin default `entry`: a loop entered at its test through a jump has one entry
         self.test_step = true; // (kuna) option testsink default `step`: a single-exit loop's latch test of a counter before its step tests the stepped value
         self.loop_test = crate::p8_structure::kuna_looptest::LoopTestMode::Proven; // (kuna) option looptest default `proven`; `option looptest binary` prints every loop where the binary tests it
         self.for_step = crate::p8_structure::kuna_forstep::ForStep::Wide; // (kuna) option forstep default `wide`: a top-tested loop's exact step scheduled ahead of the rest of the body prints as the `for` update, also when the body reads the stepped value, the step goes through a temporary, or an exit that never reads the variable follows it; `option forstep mid` keeps the narrower rule, `off` prints `while`
@@ -3516,6 +3528,7 @@ impl Architecture {
         self.analysis_jnicalls = false;
         self.analysis_ndkbinder = true;
         self.analysis_rtti = true; // MSVC RTTI / vftable recovery (PE-only pass)
+        self.analysis_vftableshape = false; // (kuna) MSVC vftables by shape, no RTTI (PE-only Listing consumer)
         self.analysis_panicloc = true; // (kuna) default-on, Rust images only: the pass is registered for a rustc-detected image and the XML datatest path never runs an analysis pass (0/675)
         self.analysis_itaniumrtti = true; // (kuna, NOVEL) Itanium RTTI / vtable recovery (ELF-only pass)
         self.itaniumrtti_types = true;
@@ -4282,6 +4295,7 @@ impl Architecture {
         ctx.volatile_shape = self.volatile_shape; // volatileshape
         ctx.head_sink = self.head_sink; // headsink
         ctx.test_join = self.test_join; // testjoin
+        ctx.test_join_entry = self.test_join_entry; // testjoin entry
         ctx.test_step = self.test_step; // testsink step
         ctx.iteregion = self.iteregion; // iteregion (diamond -> ?: ternary, runtime-choice)
         ctx.iteregion_record = self.iteregion_record; // iteregion auto

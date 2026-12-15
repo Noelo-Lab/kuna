@@ -83,11 +83,19 @@ default; under `option headsink off` they print the binary's schedule. A loop
 whose first load sits in front of a store that may change the loaded element
 keeps its form under both values.
 
-`kuna-testjoin.xml` checks option `testjoin` (default `on`) on gcc -O2 x86-64:
+`kuna-testjoin.xml` checks option `testjoin` (default `entry`) on gcc -O2 x86-64:
 two `while (*s == ' ' || *s == '\t')` loops whose `' '` test gcc copied in front
 of the loop join the copies and print as one `while` with an `||` condition;
 under `option testjoin off` each is entered past its first test with a goto. A
 range test whose copies branch with opposite senses stays apart under both values.
+
+`kuna-testjoin-entry.xml` checks option `testjoin` (default `entry`) on gcc
+-O2 x86-64: loops gcc enters at their bottom test from a path that skips
+earlier work get one entry. `free_lists` frees three lists in turn and each
+guard jumps to the next list's bottom test; by default it prints three
+`while (p = l[..], p)` loops, and under `option testjoin on` its second loop is
+entered through a goto. `attach`'s last loop tests `*name` by default and a
+copy of it under `on`.
 
 `kuna-teststep.xml` checks option `testsink` value `step` (the default) on gcc
 -O2 x86-64: three loops whose latch tests the count before its step (the borrow

@@ -1659,7 +1659,7 @@ the same way, which is exact but prints one loop where the source has two.
 `option dedupitetail on` keeps only the if/else hoisting above and prints the
 copies as before; `off` turns both off.
 
-**Duplicated tests (`testjoin`, the default).** The compiler copies other
+**Duplicated tests (`testjoin on`).** The compiler copies other
 small test blocks too: loop rotation puts a copy of a loop's first test in front
 of the loop, so a `while (*s == ' ' || *s == '\t') s++;` compiles to an entry
 test of `' '`, a body that steps and tests `' '` again (looping on itself), and
@@ -1704,6 +1704,48 @@ Unoptimized functions are left alone, as are tests whose copies branch with
 opposite senses on a condition computed before the run (`count_blanks` in
 `tests/stages/kuna-testjoin.xml`). `option testjoin off` prints each copy where
 the binary has it.
+
+**Loops entered at their test (`testjoin entry`, the default).** gcc lays out a
+rotated loop with its test `L` at the bottom of the body and a copy `G` in front
+of the loop. A path that skips earlier work (an `if` around the code before the
+loop, or the previous loop's guard when several loops run in turn) jumps
+straight to `L`, so the loop has two entries and the structurer prints
+`goto label;` into the last statement of its body. `G` and `L` end in a
+conditional branch to the same two targets, but `testjoin on` cannot join them
+when each loads the value it tests through a different SSA value of one
+register (`*name` from the two values of `name`), and the joined `L` would stay
+behind as an empty block the skip path still enters. Under `entry`,
+`kuna_testjoin.rs (entry_copy)` picks a pair where every op of `L` but its
+MULTIEQUALs is in its run, `L` has two or more predecessors and lies on a
+cycle, `G` is not reachable from `L`,
+and the function reaches `L` without passing either branch target
+(`kuna_testjoin.rs (entered_outside)`): `L` really is a second way into the
+loop. For that pair two loads join when their addresses are values of the same
+register (`kuna_latchjoin.rs (same_register)`; not a constant, not storage whose
+address matters), and after the join each copy left with only MULTIEQUALs and a
+branch to `J` (`kuna_testjoin.rs (emptied)`) is removed, so every entry reaches
+`J`.
+
+The upstream node join, which runs first, often takes only the compare and the
+branch of `G` and `L` into a block `J` of its own and leaves each load in its
+copy, which now falls into `J`. `kuna_testjoin.rs (find_sink)` handles that
+shape when no pair joins: `J` has two predecessors that fall into it, `L` (two
+or more predecessors) on a cycle and entered from outside as above, `G` not reachable from `L`, and no
+predecessor of `L` already branches to `J`. `kuna_testjoin.rs (match_tails)`
+pairs every op of `L` with one of the last ops of `G` (stepping over up to
+`kuna_testjoin.rs (MAX_SINK_SKIPS)` = 2 side-effect-free ops of `G`) under the
+identity rule above, with equal constants matching. `kuna_testjoin.rs
+(execute_sink)` moves `G`'s matched ops to the top of `J`, reads each input the
+copies differ in through a MULTIEQUAL of `J` (an existing one that already
+selects the two values, or a new one), points `J`'s MULTIEQUALs of the two
+copies' outputs at the moved ops, and deletes `L`'s matched ops; `L` is then
+empty and removed. *Soundness:* as for the join: the moved ops hold no call,
+store or user op, a stepped-over op of `G` reads none of them, and their outputs
+were read only by each other and by `J`'s MULTIEQUALs pairing them, so each path
+into `J` computes what its own copy computed. The kmod `cfg_free` loops (four
+lists freed in turn, each guard jumping to the next loop's bottom test) print as
+four `while` loops without a goto. `option testjoin on` keeps the earlier joins
+only (`tests/stages/kuna-testjoin-entry.xml`).
 
 ### iteregion — `?:` recovery (angr `ITERegionConverter`)
 
@@ -3522,6 +3564,30 @@ on its own, and the structurer needs a `goto` for it. The one exception to the
 arm rule is a one-block `if` (`fresh_triangle`): `v = a; if (c) v = b; return
 v;` splits when `b` does not read `a` (through copies), which is the source's
 `if (!c) return a; return b;`, while the update keeps its merge.
+
+**Arms beside a one-block `if`.** With `option retarms on` (the default),
+a merged return whose in-edges all end such arms but for the two of one
+one-block `if` splits too (`kuna_retshape.rs (partial_keep)`): exactly one
+in-edge comes from a two-way block (not a switch), and one more from the block
+that two-way block branches to, which has no other entry and runs only into the
+return. Those two edges stay on the original return block
+(`Funcdata::returndup_apply` keeps them like `exitjoin`'s kept edges) and every
+other in-edge gets its own copy. `return p || q;` compiles to exactly that pair
+(`v = p; if (!v) v = q;`), so a function with early returns ahead of it prints
+`if (a) return x; if (b) return y; v = p; if (!v) v = q; return v;` instead of
+an else-if chain assigning `v` and one return. It is the same `node_split` of a
+value-only block, so every path returns the value it did. Any second two-way
+in-edge, or an arm entered from several places outside the rules above, keeps
+the whole merge. A constant return keeps `returndup`'s split of every in-edge:
+the kept pair applies only to a block the constant gate did not take (without
+that, `return a || b;` lost its 0/1 split in a first measurement). Measured on
+the decbench corpus against `retarms off` in the same build (`off` prints every
+function byte for byte as before): 1,222 functions change, 19 gain a
+structurally exact match and none lose one, 126 move closer and 48 further,
+summed GED -697. The functions that move further are sources that return one
+result variable after a `goto out` (openssh `sshkey_fingerprint_raw`, whose
+invalid-argument path now returns its constant itself). Instructions grow by at
+most 0.03% on ls, sshd and bash.
 
 Measured on the decbench corpus against `record` in the same build (main
 fb88f5865, where `record` prints every function byte for byte as before),

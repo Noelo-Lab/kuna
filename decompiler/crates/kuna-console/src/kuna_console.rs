@@ -288,6 +288,12 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         "switchmodbound" => on_off(conf.switch_modulo_bound),
         "constselectjump" => conf.const_select_jump.as_str(),
         "looptest" => conf.loop_test.as_str(),
+        // (kuna `testjoin`) Valued `off|on|entry` over two flags.
+        "testjoin" => match (conf.test_join, conf.test_join_entry) {
+            (false, _) => "off",
+            (true, false) => "on",
+            (true, true) => "entry",
+        },
         "forstep" => conf.for_step.as_str(),
         "switchsharedcase" => on_off(conf.switch_shared_case),
         "realtypes" => on_off(conf.realtypes),
