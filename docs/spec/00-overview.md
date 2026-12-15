@@ -1797,9 +1797,10 @@ region structuring, `action activeparam`'s trial scoring, a
 store-reachability walk or a jump-table step (`jump-table value walk` for
 the loop over a table's values). A walk that recurses too often
 to read the clock at each step probes through
-`decompile_drive.rs (budget_probe)`, which reads it every 256th call and,
-once it has seen the budget spent, answers at once for the rest of the drive;
-it names no site, so the loop driving the walk names it. While a flow-time table is being recovered
+`decompile_drive.rs (budget_probe)`. The inline counter calls the clock and
+memory check every 256th probe. Once it sees the budget spent, each probe
+answers at once for the rest of the drive. The loop driving the walk names
+the site. While a flow-time table is being recovered
 (`decompile_drive.rs (JumpTableScope)`) a site from inside that recovery — an
 action of the reduced `jumptable` pipeline, say — is suffixed with the indirect
 jump's address. Each drive starts with no site and restores the enclosing

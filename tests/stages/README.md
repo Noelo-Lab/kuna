@@ -46,6 +46,13 @@ back edge runs the copy ahead of the test, becomes a do-while and prints as
 node, a loop whose header also exits, and an outer step that follows an inner
 loop's bottom test (an assembly function) keep their form under both values.
 
+`kuna-threadguard.xml` checks option `threadguard` (default `on`) on gcc -O2
+x86-64: three list walks whose `p != NULL` guard's skip edge gcc threaded past
+the test after the loop (a sum before `s == 0`, a length before `n > 10`, a
+search index before `i > 3`) print as `while` or `for` loops with no guard,
+and the sum and the return share one variable. Under `option threadguard off`
+each keeps its guard.
+
 `kuna-volatileshape.xml` checks option `volatileshape` (default `on`) on
 Thumb-2 code with its device registers declared volatile: a function whose
 arm writes a register keeps its one merged `return status;`, and a guard

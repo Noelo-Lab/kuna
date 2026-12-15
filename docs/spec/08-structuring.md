@@ -764,6 +764,16 @@ enormously for output quality, and the machinery is layered:
   counts traces at each branch and finds nearest neighbors in two passes.
   The upward pass records the two closest directions at each parent so the
   downward pass can exclude the path through the child being updated.
+  The tracer reuses score storage for a single walk. With eight or more
+  candidates it keeps the best trace per destination in a heap. Equal scores
+  prefer the earlier sorted position.
+  Removing a trace can renumber siblings but preserves their order. If
+  equal block indices could interleave branches or exits the tracer falls
+  back to a fresh sort. Only the affected exit needs new distances and
+  sibling counts. Only siblings can newly retire and only traces to that
+  exit can newly advance. Opening a dead end there removes another
+  candidate from the same group. Retiring a branch or adding any new
+  traces discards the heap. After any progress the ordinary scan resumes.
   After the trace, the loop's own exit edges are
   appended (`blockaction.rs (LoopBody::emit_likely_edges)`).
 - *Consumption.* Each `select_goto` call takes the next still-live likely
@@ -3173,6 +3183,85 @@ The losses are early returns: a source `if (!p) return 0;` in front of a loop
 whose guard shares its return block can print as `if (p) { ... }` around the
 loop instead. Three phi joins print a redundant `glob = v` after the loop,
 storing the value the global already holds.
+
+### threadguard — a loop guard's skip edge back through the post-loop test
+
+gcc rotates `for (; p; p = p->next) s += p->v; if (s == 0) fail();` into
+`if (p) { s = 0; do s += p->v; while ((p = p->next)); if (s == 0) fail(); }`
+and, when the guard's failure already decides the test after the loop, jumps
+the skip edge straight to the block that test would reach: a sum, count or
+index the loop leaves at its start value decides `s == 0`, `n > 10` or
+`i > 3`. The skip path and the loop's exit then no longer meet, so `looptest`
+keeps the guard ("skip path does not meet the exit") and the post-loop test
+prints inside it.
+
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_threadguard.rs` (option
+`threadguard`, default `on`) runs once per optimized function in the
+`returnsplit` group, before `ActionExitJoin`. For each loop (a strongly
+connected component of `Loops::new`) entered at one head from one outside
+block, it walks up at most four blocks of one entry and one exit to the
+two-way guard `G`; `G`'s other edge `G -> T` is the skip edge. For each block
+`H` the loop's head or latch exits to, `plan` moves `G -> T` to `G -> H` when
+evaluating `H` on the skip edge provably reaches `T` with the same state, and
+`G` is the loop's own guard:
+
+- `is_guard` takes the test of each latch that exits to `H`, puts the head
+  MULTIEQUALs' entry values in place of the loop values it reads (through the
+  loop's pure ops), and requires the facts on `G -> T` to decide that the test
+  leaves for `H`. A test above the loop that the loop does not repeat (an early
+  `return 0` before a fixed-count scan) keeps its place. So does the guard of
+  a counted loop whose latch gcc rewrote from `i < n` to `i != n` once the
+  guard holds: `0 != n` is not decided by `n <= 0`;
+- each MULTIEQUAL of `H` takes from `G` the zero-trip value of its latch input
+  (the input from the guarded arm of the head MULTIEQUAL that value, or a COPY
+  of it, belongs to), else what `T` got from `G`, else the value its storage
+  holds at the end of `G`;
+- every value defined in a block that dominates `H` but not `G` (the loop and
+  the arm in front of it) and read where `H` dominates gets a new MULTIEQUAL in
+  `H`, taking the value's zero-trip value or its storage's value at the end of
+  `G` from the new edge; a value with neither stops the move. A COPY of such
+  a value (the return register's copy of a sum) that takes the same value from
+  the new edge reads that value's MULTIEQUAL instead of a second one, so the
+  two stay one variable;
+- a zero-trip value that is a constant COPY in the arm (the compiler sank
+  `s = 0` below the guard) moves up into `G` ahead of its branch, when it writes
+  a register or temporary: every read of it lies below the arm, so the move
+  changes no value;
+- the walk from `H` follows each two-way branch the facts on `G -> T` decide
+  (the conditional edges on `G`'s dominator chain and `G`'s own branch, with
+  the walk's values substituted; equalities, complements and ranges against
+  constants), must decide at least one, holds only pure arithmetic (no load,
+  store, call or division), reads only values available at the end of `G` or
+  computed on the walk, stays outside the loop, and ends at `T` with every
+  MULTIEQUAL of `T` getting the value `G` gave it, or at a return that returns
+  and copies what `T` does.
+
+The moved edge runs the walk, which has no effect and reads no memory, and
+reaches `T` (or an equal return) with the state the skip edge handed it. A
+value the new MULTIEQUALs carry that the walk does not read is read only on
+paths the skip edge does not take before it enters `H` again. `T`'s slot for
+`G` is removed, and reads of a value that stops dominating its uses are moved
+to the new MULTIEQUAL on the graph as it was before the move. `looptest` then
+sees a guard whose skip path is the loop's exit and drops it when the loop's
+entry test is the guard; the start value prints before the loop:
+`s = 0; while (p) { s += p->v; p = p->next; } if (s) return s; fail(); return 0;`.
+
+Over the decbench corpus (O0, O2 and O2 without inlining) the default
+makes 3 more functions match their source CFG and none fewer; 49
+functions move closer and 55 further (38 and 29 by source function), with the
+GED sum 7 lower. 24 of the further ones are copies of one OpenSSH function
+that now prints its source's `while (*string)` loop and `if (!missingvar &&
+...)` test, two GED nodes from where the guarded form scored.
+Instruction counts change by at most 0.1%.
+
+`tests/stages/kuna-threadguard.xml` pins gcc -O2 x86-64 `list_sum` (a sum
+before `s == 0`, whose copy for the return shares the sum's join), `list_len`
+(a length before `n > 10`) and `list_find` (a search index before `i > 3`),
+each guarded by `p != NULL`, under the default and `off`.
+`kuna-cli/tests/threadguard_round_trip.rs` compiles the printed C of the
+fixture's five list walks under each value with gcc and clang at -O0 and -O2
+and checks results and the `fail` calls against the source on lists of every
+length from 0 to 12.
 
 ### returndup auto — the returns an unoptimized function was written with
 

@@ -659,6 +659,10 @@ Three tiers:
 | loop entered past its first test through a goto | [`testjoin`](#testjoin----off--on-default-on) |
 | a while (a or b) loop printed as two nested do-whiles | [`testjoin`](#testjoin----off--on-default-on) |
 | the same test printed twice, once before the loop and once at its bottom | [`testjoin`](#testjoin----off--on-default-on) |
+| if (p) { do ... while (p); if (x) ... } guard around a loop and the test after it | [`threadguard`](#threadguard----off--on-default-on) |
+| post-loop test printed inside the loop's guard | [`threadguard`](#threadguard----off--on-default-on) |
+| accumulator initialized inside the guard before a do-while | [`threadguard`](#threadguard----off--on-default-on) |
+| for loop printed as if + do-while with the following if nested inside | [`threadguard`](#threadguard----off--on-default-on) |
 | a DOS program's globals print as *(short *)0x308e near-pointer dereferences instead of named globals | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | every function of an MS-DOS executable declares an unsigned short local commented // ds | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | the same DOS global gets no shared name across functions | [`mzdgroup`](#mzdgroup----on--off-default-on) |
@@ -2405,6 +2409,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Default on. Turn it off to print each copy of a duplicated test where the binary has it, for example a rotated loop entered through a goto past its first test.
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-testjoin
 - **Example:** `option testjoin off`
+
+### `threadguard` -- off | on, default `on`
+
+- **Symptoms:** if (p) { do ... while (p); if (x) ... } guard around a loop and the test after it; post-loop test printed inside the loop's guard; accumulator initialized inside the guard before a do-while; for loop printed as if + do-while with the following if nested inside.
+- **What it does:** Send the skip edge of a rotated loop's guard back through the test that follows the loop when the compiler jump-threaded it past that test, so the guard and the loop's exit meet and `looptest` can print `while (c) { B }` with no guard. gcc turns `for (; p; p = p->next) s += p->v; if (s == 0) fail();` into `if (p) { s = 0; do ... while (p); if (s == 0) fail(); }` and, because a sum, count or index the loop leaves at its start value already decides the test after the loop, jumps the skip edge straight to the block that test would reach. `kuna_threadguard` runs before structuring and moves the skip edge to the post-loop test when the guard is the loop's own (its failure makes the loop's test fail on the start values) and evaluating that code on the skip edge provably reaches the same block with the same values: the walk holds only pure arithmetic (no load, store, call or division), each branch on it is decided by the conditions on the skip edge, and every value the join or the return reads is the one the skip edge handed it. A loop value the post-loop code reads takes, on the new edge, its value after zero trips (its start value); a start constant the compiler sank below the guard moves up into the guard block. Counted loops whose latch the compiler rewrote to `i != n` keep their guard. Unoptimized functions are left alone.
+- **When to flip:** Default on. Turn it off to keep the compiler's threaded skip edge: the post-loop test prints inside the guard and the guard stays.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · kuna-threadguard
+- **Example:** `option threadguard off`
 
 ## Analysis & loader passes
 

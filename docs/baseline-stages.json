@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7329,
-    7329
+    7335,
+    7335
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -4148,6 +4148,12 @@
     "data:TESTSTEP #5: on keeps the flag of the borrow",
     "data:TESTSTEP #6: on keeps the flag of the pointer compares",
     "data:TESTSTEP #7: do-while prints in drain and spin by default, in all four under on",
+    "data:THREADGUARD #1: list_sum's loop has no guard and returns its sum, with no copy (pass 1)",
+    "data:THREADGUARD #2: list_len counts in a for loop with no guard (pass 1)",
+    "data:THREADGUARD #3: list_find's loop has no guard (pass 1)",
+    "data:THREADGUARD #4: list_sum keeps its guard under off (pass 2)",
+    "data:THREADGUARD #5: list_len returns from its guard under off (pass 2)",
+    "data:THREADGUARD #6: list_find returns from its guard under off (pass 2)",
     "data:THUNKNAMES #1: off, the call through the thunk is anonymous",
     "data:THUNKNAMES #2: off, the call through the thunk chain is anonymous",
     "data:THUNKNAMES #3: off, the callers' argument is untyped",

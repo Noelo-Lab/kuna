@@ -39,7 +39,7 @@ use crate::funcdata::Funcdata;
 use crate::p8_structure::kuna_latchjoin::{true_target, Plan};
 
 /// Operations the copied test may hold: value arithmetic with no side effect.
-fn pure_code(code: OpCode) -> bool {
+pub(crate) fn pure_code(code: OpCode) -> bool {
     use OpCode::*;
     matches!(
         code,
@@ -79,7 +79,7 @@ fn pure_code(code: OpCode) -> bool {
 
 /// A pure expression over SSA values, for comparing and folding tests.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Ex {
+pub(crate) enum Ex {
     Leaf(VarnodeId),
     /// A value outside SSA form: it may change between two reads, so it equals
     /// nothing, not even itself.
@@ -88,9 +88,9 @@ enum Ex {
     Op(OpCode, i32, Vec<Ex>),
 }
 
-const EX_DEPTH: u32 = 6;
+pub(crate) const EX_DEPTH: u32 = 6;
 
-fn mask(size: i32) -> u64 {
+pub(crate) fn mask(size: i32) -> u64 {
     if size >= 8 {
         u64::MAX
     } else {
@@ -99,7 +99,7 @@ fn mask(size: i32) -> u64 {
 }
 
 /// The expression `vn` computes, expanded through pure ops up to [`EX_DEPTH`].
-fn ex_of(data: &Funcdata, vn: VarnodeId, depth: u32) -> Ex {
+pub(crate) fn ex_of(data: &Funcdata, vn: VarnodeId, depth: u32) -> Ex {
     let v = data.vbank().get(vn).unwrap();
     if v.is_constant() {
         return Ex::Const(v.get_size(), v.get_offset() & mask(v.get_size()));
@@ -136,7 +136,7 @@ fn commutative(code: OpCode) -> bool {
     )
 }
 
-fn same(a: &Ex, b: &Ex) -> bool {
+pub(crate) fn same(a: &Ex, b: &Ex) -> bool {
     match (a, b) {
         (Ex::Op(ca, sa, xa), Ex::Op(cb, sb, xb)) => {
             if ca != cb || sa != sb || xa.len() != xb.len() {
@@ -153,7 +153,7 @@ fn same(a: &Ex, b: &Ex) -> bool {
 }
 
 /// `e` with its `BOOL_NEGATE`s stripped, and whether an odd number were.
-fn strip(e: &Ex) -> (&Ex, bool) {
+pub(crate) fn strip(e: &Ex) -> (&Ex, bool) {
     let mut e = e;
     let mut neg = false;
     while let Ex::Op(OpCode::CPUI_BOOL_NEGATE, _, x) = e {
@@ -164,7 +164,7 @@ fn strip(e: &Ex) -> (&Ex, bool) {
 }
 
 /// Whether `a` is true exactly when `b` is false.
-fn complements(a: &Ex, b: &Ex) -> bool {
+pub(crate) fn complements(a: &Ex, b: &Ex) -> bool {
     let (Ex::Op(ca, _, xa), Ex::Op(cb, _, xb)) = (a, b) else { return false };
     if xa.len() != 2 || xb.len() != 2 {
         return false;
@@ -264,7 +264,7 @@ fn eval(e: &Ex, binds: &[(Ex, u64)]) -> Option<u64> {
 }
 
 /// Whether the facts `(condition, holds)` imply that `goal` evaluates to `want`.
-fn implied(facts: &[(Ex, bool)], goal: &Ex, want: bool) -> bool {
+pub(crate) fn implied(facts: &[(Ex, bool)], goal: &Ex, want: bool) -> bool {
     let (g, gneg) = strip(goal);
     let want = want != gneg;
     if eval(g, &[]) == Some(want as u64) {
@@ -296,7 +296,7 @@ const MAX_WALK: usize = 64;
 
 /// The CBRANCH ending `bl` and the block it reaches when its condition is true,
 /// when `bl` branches two ways.
-fn branch_of(data: &Funcdata, bl: BlockId) -> Option<(OpId, BlockId)> {
+pub(crate) fn branch_of(data: &Funcdata, bl: BlockId) -> Option<(OpId, BlockId)> {
     let b = data.bblocks_ref().block(bl);
     if b.size_out() != 2 || b.get_out(0) == b.get_out(1) {
         return None;
@@ -310,7 +310,7 @@ fn branch_of(data: &Funcdata, bl: BlockId) -> Option<(OpId, BlockId)> {
 
 /// The fact the edge `from -> to` adds: `from`'s branch condition and whether it
 /// holds on that edge.
-fn edge_fact(data: &Funcdata, from: BlockId, to: BlockId) -> Option<(Ex, bool)> {
+pub(crate) fn edge_fact(data: &Funcdata, from: BlockId, to: BlockId) -> Option<(Ex, bool)> {
     let (op, tt) = branch_of(data, from)?;
     let cond = data.obank().get(op).unwrap().get_in(1)?;
     Some((ex_of(data, cond, EX_DEPTH), tt == to))
@@ -319,7 +319,7 @@ fn edge_fact(data: &Funcdata, from: BlockId, to: BlockId) -> Option<(Ex, bool)> 
 /// Facts that hold on entry to `bl`: each block on its dominator chain (up to and
 /// not past `stop`) that is entered by one edge from a two-way branch adds that
 /// edge's condition.
-fn chain_facts(data: &Funcdata, bl: BlockId, stop: Option<BlockId>, out: &mut Vec<(Ex, bool)>) {
+pub(crate) fn chain_facts(data: &Funcdata, bl: BlockId, stop: Option<BlockId>, out: &mut Vec<(Ex, bool)>) {
     let g = data.bblocks_ref();
     let mut cur = bl;
     for _ in 0..MAX_WALK {
@@ -568,7 +568,7 @@ fn ex_sub(data: &Funcdata, vn: VarnodeId, chain: &[OpId], leaf: &dyn Fn(VarnodeI
 /// `v` with the INDIRECTs of calls that leave its storage unaffected (a register
 /// the callee saves, by the calling convention) looked through: the value the
 /// call passed through unchanged.
-fn through_calls(data: &Funcdata, mut v: VarnodeId) -> VarnodeId {
+pub(crate) fn through_calls(data: &Funcdata, mut v: VarnodeId) -> VarnodeId {
     use slotmap::KeyData;
     for _ in 0..16 {
         let Some(d) = data.vbank().get(v).unwrap().get_def() else { break };
