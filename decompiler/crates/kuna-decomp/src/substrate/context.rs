@@ -1479,6 +1479,8 @@ pub struct ArchContext {
     pub latch_join: bool,
     /// (kuna) put back a threaded latch test first (`dedupitetail thread`).
     pub latch_thread: bool,
+    /// (kuna) also put back a test whose skipping latch closes an inner loop (`dedupitetail threadall`).
+    pub latch_thread_inner: bool,
     /// (kuna) run a loop latch's statements ahead of its exit test (`testsink`).
     pub test_sink: bool,
     /// (kuna) `threadguard` -- see `Architecture::thread_guard`.
@@ -2086,6 +2088,7 @@ impl ArchContext {
             dedup_ite_tail: false,        // dedupitetail (opt-in default-off)
             latch_join: false,            // dedupitetail latch
             latch_thread: false,          // dedupitetail thread
+            latch_thread_inner: false,    // dedupitetail threadall
             test_sink: false,             // testsink
             thread_guard: false,          // threadguard
             volatile_shape: false,        // volatileshape
