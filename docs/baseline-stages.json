@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7345,
-    7345
+    7349,
+    7349
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -5114,6 +5114,10 @@
     "data:condstmts #1: the default declines the fold, so the outer test is the two plain comparisons (pass 1 only)",
     "data:condstmts #2: the default prints the loads as statements of their own (pass 1 only)",
     "data:condstmts #3: off, the loads fold into a comma chain inside the condition (pass 2 only)",
+    "data:condstmts nest #1: the call prints as a statement of the outer if (pass 1 only)",
+    "data:condstmts nest #2: the outer if tests only the first term (pass 1 only)",
+    "data:condstmts nest #3: a single call whose result is the test stays in the condition (pass 2)",
+    "data:condstmts nest #4: at the cap alone the call folds into the condition (pass 3 only)",
     "data:constructed reloads and omitted mapped callers retain their returns",
     "data:constructor output provenance is retained for every explicit constructor case",
     "data:constructor recovery preserves one producer invocation in every case",

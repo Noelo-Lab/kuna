@@ -1455,6 +1455,8 @@ pub struct ArchContext {
     /// (kuna) `condstmts`: most statements a folded condition operand may print
     /// before its test; negative = off.  See [`crate::p8_structure::kuna_condstmts`].
     pub cond_stmts: int4,
+    /// (kuna `condstmts nest`) See [`crate::p8_structure::kuna_condstmts`].
+    pub cond_stmts_nest: bool,
     /// (kuna `gotoreduce`) Which small return tails are duplicated into a `goto`
     /// source.  See [`crate::p8_structure::kuna_gotoreduce`].
     pub goto_reduce: crate::p8_structure::kuna_gotoreduce::GotoReduceMode,
@@ -2075,6 +2077,7 @@ impl ArchContext {
             cond_fold: 0,                // condfold (opt-in default-off; 0 = off)
             cond_fold_chain: crate::p8_structure::kuna_fatalchain::ChainFold::Off, // condfold noreturn|auto
             cond_stmts: -1,              // condstmts (-1 = off)
+            cond_stmts_nest: false,      // condstmts nest
             goto_reduce: crate::p8_structure::kuna_gotoreduce::GotoReduceMode::Off, // gotoreduce
             flatten_ifelse: false,  // ifelseflatten (opt-in default-off)
             revert_cross_jumps: false,   // crossjumprevert (opt-in default-off)
