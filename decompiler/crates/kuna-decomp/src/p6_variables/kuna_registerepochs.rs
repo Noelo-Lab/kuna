@@ -1,11 +1,71 @@
 //! Independent SSA value families do not become one local by reusing a register.
 
-use crate::context::VarnodeId;
+use crate::context::{OpId, VarnodeId};
 use crate::funcdata::Funcdata;
 use kuna_num::opcodes::OpCode;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_WORK: usize = 8192;
+
+/// Does any selected marker reach itself through output-to-reader edges?
+/// Iterative Tarjan walk, sharing work across markers with common descendants.
+/// A cycle downstream of a marker only matters if it contains a selected marker.
+pub(crate) fn loop_carried_marker(fd: &Funcdata, markers: &[OpId]) -> bool {
+    let readers = |op| {
+        fd.obank()
+            .get(op)
+            .and_then(|op| op.get_out())
+            .and_then(|id| fd.vbank().get(id))
+            .into_iter()
+            .flat_map(|v| v.descend_iter())
+    };
+
+    let selected: BTreeSet<_> = markers.iter().copied().collect();
+    // Active indices are stack positions. Completed components cannot reach
+    // any later root, so their indices no longer lower a reader's low-link.
+    let mut index = BTreeMap::new();
+    let mut active = Vec::new();
+    let mut walk = Vec::new();
+    for &root in markers {
+        if index.contains_key(&root) {
+            continue;
+        }
+        index.insert(root, 0);
+        active.push(root);
+        walk.push((root, 0, readers(root)));
+        while let Some((op, low, edges)) = walk.last_mut() {
+            if let Some(next) = edges.next() {
+                if next == *op && selected.contains(op) {
+                    return true;
+                }
+                if let Some(&pos) = index.get(&next) {
+                    *low = (*low).min(pos);
+                } else {
+                    let pos = active.len();
+                    index.insert(next, pos);
+                    active.push(next);
+                    walk.push((next, pos, readers(next)));
+                }
+                continue;
+            }
+
+            let (op, low, _) = walk.pop().unwrap();
+            if index[&op] == low {
+                let cyclic = active.len() > low + 1;
+                for member in active.drain(low..) {
+                    if cyclic && selected.contains(&member) {
+                        return true;
+                    }
+                    index.insert(member, usize::MAX);
+                }
+            }
+            if let Some((_, parent_low, _)) = walk.last_mut() {
+                *parent_low = (*parent_low).min(low);
+            }
+        }
+    }
+    false
+}
 
 pub(crate) fn single_family(fd: &Funcdata, values: &[VarnodeId]) -> bool {
     if values.len() < 2 {

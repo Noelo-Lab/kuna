@@ -48,7 +48,9 @@ output-affecting way is keyed on that order; membership-only sets are keyed on
 the raw arena id and never drive iteration; per-node predecessor/successor
 lists keep edge insertion order (the networkx adjacency analog), with a sorted
 accessor (`kuna_regiongraph.rs (KunaRegionGraph::get_sorted_succs)`) where the
-algorithm needs the canonical order. The consequence is documented rather than
+algorithm needs the canonical order. A lookup by arena id goes directly to
+the adjacency record, which holds up to two neighbors in each direction
+inline. Whole-graph walks use the separate ordered node set. The consequence is documented rather than
 hidden: on equal-address ties the tree can differ from angr's dict-order tree
 while remaining a valid region tree. One arithmetic wrinkle is preserved
 exactly: angr sorts edges by the arbitrary-precision sum of endpoint
@@ -72,6 +74,14 @@ an address sum crosses 2^64.
   successor of the latest already-ordered node, or on a multi-way entry the
   candidate with the smallest total pairwise shortest-path distance (ties
   resolved last-in-address-order, matching angr's dict-inversion semantics).
+  A breadth-first walk from each candidate adds the distance to each other
+  candidate on first discovery and stops once all are reached. This takes
+  one walk per candidate instead of one per ordered pair. An unreachable
+  candidate still signals inconsistent SCC membership.
+  The condensation uses dense indices in node order and keeps member lists
+  only for non-trivial SCCs. DFS sorts and deduplicates each successor list
+  locally. Distinct node keys make the initial edge-sum order irrelevant.
+  When keys tie, the first edge in sum order still breaks the tie.
   The pathological case has a **panic mode**: an SCC of more than 3000 nodes
   that is denser than 1.4 edges per node would converge one node at a time,
   so back edges are stripped (in edge-sum order) until density falls to 1.4 —
@@ -157,7 +167,14 @@ collapse. For one header, `kuna_regionid.rs
      the same graph (`KunaRegionIdentifier::back_edges`). No collapse happens
      between that walk and the attempts, so step 1 does not walk the graph
      again for its latching nodes.
-   - *Forward walk*. The slice's forward walk runs first, without building
+   - *Path to a latch*. A depth-first walk from the head stops each path
+     at its first latch and ignores edges back to the head. It tracks whether
+     the path has crossed another live header at a different address,
+     including the latch itself. Finding such a path proves that the slice
+     contains that header. Each block can be visited once with each answer.
+   - *Forward walk*. After 1,024 distinct states the probe switches to
+     the slice's reachability check, which can exclude long paths that
+     leave the loop. It tests for another live header without building
      the slice (`decompiler/crates/kuna-decomp/src/p7_regions/kuna_regiongraph.rs
      (kuna_slice_visits)`). It stops at the first other live header it visits.
      Pruning keeps every node that walk visits: each visited node is entered

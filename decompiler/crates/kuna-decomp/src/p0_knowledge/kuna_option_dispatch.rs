@@ -94,6 +94,11 @@ kuna_options! { self, p1;
         self.print_mut().options.set_warn_inline(val);
         Ok(msg)
     },
+    "compactc" => {
+        let (mode, msg) = crate::kuna_compactc::OptionCompactC.apply(p1)?;
+        self.print_mut().options.compact_c = mode;
+        Ok(msg)
+    },
     "partialaccess" => {
         let value = on_or_off(p1)?;
         self.print_mut().options.partial_access = value;
@@ -751,8 +756,27 @@ kuna_options! { self, p1;
         self.loop_test = mode;
         Ok(msg)
     },
+    "forstep" => {
+        let (mode, msg) = crate::p8_structure::kuna_forstep::parse_for_step(p1)?;
+        self.for_step = mode;
+        Ok(msg)
+    },
     "gotonext" => on_off!(goto_next, "goto-to-next suppression"),
-    "testsink" => on_off!(test_sink, "loop latch statements ahead of the exit test"),
+    "volatileshape" => on_off!(volatile_shape, "volatile accesses read as loads and stores by the shaping passes"),
+    "headsink" => on_off!(head_sink, "a loop latch statement shared with the loop entry at the loop top"),
+    "framelesshome" => on_off!(frameless_home, "a value homed in a frameless function's frame as unoptimized evidence"),
+    "testjoin" => on_off!(test_join, "duplicated conditional test join"),
+    "testsink" => {
+        let (sink, step, word) = match p1 {
+            "off" => (false, false, "off"),
+            "on" => (true, false, "on"),
+            "step" | "" => (true, true, "step"),
+            _ => return Err(KunaError::parse("testsink takes off, on or step")),
+        };
+        self.test_sink = sink;
+        self.test_step = step;
+        Ok(format!("loop latch statements ahead of the exit test turned {word}"))
+    },
     "importdata" => on_off!(import_data, "import-slot data-read rendering"),
     "castimplied" => on_off!(cast_implied, "C-implied cast elision"),
     "castsign" => on_off!(cast_sign, "signed declarations for signed-only locals"),

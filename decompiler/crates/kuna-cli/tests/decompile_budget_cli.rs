@@ -101,8 +101,11 @@ fn decompile_stops_at_its_budget_and_names_the_pass() {
 
 /// `big` in `jtglobals_x86_64` recovers its jump table after 400 calls that
 /// each guard 400 globals, while `load function` is still following flow: the
-/// memory limit covers that follow too, so the run fails `big` at it instead
-/// of growing until the drive starts.
+/// memory limit covers that follow too, so the run fails `big` at it, with no
+/// C printed, instead of growing until the drive starts. The follow takes the
+/// process from about 80 MiB to about 200 MiB, past 128 MiB and past the
+/// 64 MiB a function must add before a limit stops it; the drive adds only
+/// about 12 MiB, so without the follow's limit nothing stops `big`.
 #[test]
 fn decompile_stops_flow_following_at_its_memory_limit() {
     let out = common::process::output_with_timeout(
@@ -111,7 +114,7 @@ fn decompile_stops_flow_following_at_its_memory_limit() {
             &common::fixture("jtglobals_x86_64"),
             "big",
             "--max-fn-memory",
-            "200",
+            "128",
             "--max-fn-seconds",
             "0",
             "--sleighpath",
@@ -124,5 +127,7 @@ fn decompile_stops_flow_following_at_its_memory_limit() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("decompilation failed for big in "), "{stderr}");
-    assert!(stderr.contains("per-function memory limit exceeded (200 MiB)"), "{stderr}");
+    assert!(stderr.contains("per-function memory limit exceeded (128 MiB)"), "{stderr}");
+    // A stop in the drive would print the function's shell.
+    assert!(out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
 }

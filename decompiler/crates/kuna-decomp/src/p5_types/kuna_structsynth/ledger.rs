@@ -378,6 +378,25 @@ fn key_of(f: &TypeField) -> Option<FieldKey> {
     })
 }
 
+/// The key a member of type `ct` at `offset` is claimed under, or `None` for
+/// filler.
+pub(crate) fn claim_key(offset: int4, ct: &Rc<Datatype>) -> Option<FieldKey> {
+    key_of(&TypeField::new(0, offset, format!("{FIELD_PREFIX}{offset:x}"), Rc::clone(ct)))
+}
+
+/// `l` with every claim that points at `owner` spelled as a self pointer, the
+/// way [`layout_of`] spells such a field of `owner` itself.
+pub(crate) fn spelled_as_self(l: &Layout, owner: &Datatype) -> Layout {
+    let tail = format!(">{:?}:{}:{}", owner.get_metatype(), owner.get_size(), owner.get_name());
+    let mut out = l.clone();
+    for k in out.fields.iter_mut() {
+        if k.pointer && k.ty.matches('>').count() == 1 && k.ty.ends_with(&tail) {
+            *k = self_key(k.offset, k.width);
+        }
+    }
+    out
+}
+
 /// Read a completed structure's layout, or `None` when it is not one this pass
 /// could have minted.
 ///

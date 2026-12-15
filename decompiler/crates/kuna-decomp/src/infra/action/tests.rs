@@ -341,6 +341,54 @@ fn opcode_change_rezeros_rule_index() {
 }
 
 #[test]
+fn repeated_rule_breaks_resume_after_a_retired_op_and_refresh_successors() {
+    #[derive(Clone)]
+    struct Stop {
+        at: OpId,
+        visits: Rc<RefCell<Vec<OpId>>>,
+    }
+
+    impl Rule for Stop {
+        fn apply_op(&mut self, op: OpId, _: &mut Funcdata) -> int4 {
+            self.visits.borrow_mut().push(op);
+            int4::from(op == self.at)
+        }
+        fn get_op_list(&self) -> Vec<OpCode> {
+            vec![OpCode::CPUI_COPY]
+        }
+        fn clone_rule(&self, _: &ActionGroupList) -> Option<Box<dyn Rule>> {
+            Some(Box::new(self.clone()))
+        }
+    }
+
+    let mut fd = build_fd();
+    let before = make_op(&mut fd, 0x1000, OpCode::CPUI_COPY);
+    let retired = make_op(&mut fd, 0x1004, OpCode::CPUI_COPY);
+    fd.obank_mut().mark_dead(retired);
+    let at = make_op(&mut fd, 0x1008, OpCode::CPUI_COPY);
+    let after = make_op(&mut fd, 0x1010, OpCode::CPUI_COPY);
+    let mut pool = ActionPool::new(0, "pool");
+    let visits = Rc::new(RefCell::new(Vec::new()));
+    for name in ["first", "second"] {
+        pool.add_rule(
+            RuleState::new("analysis", 0, name),
+            Box::new(Stop { at, visits: Rc::clone(&visits) }),
+        );
+        assert!(pool.set_break_point(breakflags::tmpbreak_action, name));
+    }
+    let mut ctx = ActionContext::new();
+    assert_eq!(pool.perform(&mut fd, &mut ctx), -1);
+    assert_eq!(*visits.borrow(), [before, before, at]);
+    // A new op before the retired key is behind the cursor, even on resume.
+    make_op(&mut fd, 0x1002, OpCode::CPUI_COPY);
+    assert_eq!(pool.perform(&mut fd, &mut ctx), -1);
+    assert_eq!(*visits.borrow(), [before, before, at, at]);
+    let inserted = make_op(&mut fd, 0x100c, OpCode::CPUI_COPY);
+    assert_eq!(pool.perform(&mut fd, &mut ctx), 2);
+    assert_eq!(*visits.borrow(), [before, before, at, at, inserted, inserted, after, after]);
+}
+
+#[test]
 fn dead_op_is_skipped_and_destroyed() {
     // A pool over two ops where the first is already dead.  process_op must
     // skip the dead op, destroy it (opDeadAndGone), and dispatch only to the
@@ -1016,6 +1064,38 @@ fn run_copy_chain(n: u64) -> (Vec<crate::context::VarnodeId>, Vec<u64>, std::col
     }
     let far_offered = far.borrow().len();
     (inputs, alive, offers, far_offered)
+}
+
+#[test]
+fn a_wave_includes_new_readers_after_expanding_a_shared_input() {
+    let mut fd = build_fd();
+    let def = make_op(&mut fd, 0x1000, OpCode::CPUI_INT_ADD);
+    let addr = ram_addr(&fd, 0x80);
+    let base = fd.new_varnode_out(4, &addr, def).unwrap();
+    let mut readers = Vec::new();
+    for i in 0..128 {
+        let op = make_op(&mut fd, 0x1010 + i * 4, OpCode::CPUI_COPY);
+        fd.op_set_all_input(op, &[base]).unwrap();
+        readers.push(op);
+    }
+
+    let mut wave = RuleWave::default();
+    add_wave_ops(&fd, &mut wave, &[], &[base; 128]);
+    assert_eq!(wave.expanded.len(), 1);
+    assert!(wave.contains(&def));
+    assert!(readers.iter().all(|op| wave.contains(op)));
+
+    let later = make_op(&mut fd, 0x2000, OpCode::CPUI_COPY);
+    let old = fd.new_constant(4, 0);
+    fd.op_set_all_input(later, &[old]).unwrap();
+    fd.start_dead_wave_log();
+    fd.note_wave_input_change(later, old, base);
+    fd.op_set_input(later, base, 0).unwrap();
+    let (ops, vns) = fd.take_dead_wave_log();
+    add_wave_ops(&fd, &mut wave, &ops, &vns);
+    assert!(wave.contains(&later));
+    assert_eq!(wave.ops.len(), readers.len() + 2);
+    assert_eq!(wave.expanded.len(), 1);
 }
 
 /// (kuna `copywaves`) A join whose inputs are copies takes one copy

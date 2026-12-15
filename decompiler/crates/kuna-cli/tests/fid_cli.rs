@@ -31,6 +31,7 @@ fn archive_members_keep_the_vendored_database_and_leave_no_staging_files() {
     let mut archive = b"!<arch>\n".to_vec();
     archive_member(&mut archive, "first.o/", &object);
     archive_member(&mut archive, "second.o/", &object);
+    archive_member(&mut archive, "third.o/", &object);
     archive_member(&mut archive, "readme/", b"not an object");
     let input = scratch.path().join("library.a");
     let output = scratch.path().join("library.fid");
@@ -54,7 +55,7 @@ fn archive_members_keep_the_vendored_database_and_leave_no_staging_files() {
         String::from_utf8_lossy(&result.stderr)
     );
     assert!(result.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("6 record(s)"));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("9 record(s)"));
     assert_eq!(std::fs::read(&output).unwrap(), expected);
     let query = Command::new(env!("CARGO_BIN_EXE_kuna"))
         .args(["fid", "query"]).arg(common::repo_root().join("tests/fixtures/fid/prog"))

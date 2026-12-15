@@ -57,6 +57,7 @@ c3
 <symbol space="ram" offset="0x1400010b0" name="ovl_same"/>
 </binaryimage>
 <script>
+  <com>option testjoin off</com>
   <com>lo fu ovl_same</com>
   <com>decompile</com>
   <com>print C</com>

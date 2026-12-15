@@ -461,6 +461,10 @@ pub struct PrintCOptions {
     /// statement they describe instead of full `/* WARNING: ... */` banner
     /// lines (DIV-39, `option warnstyle inline|banner`).
     pub warn_inline: bool,
+    /// (kuna `compactc`) Leave out storage comments and structuring notes, and
+    /// under `on` print a bit reinterpretation as `KUNA_BITCAST`. See
+    /// [`crate::kuna_compactc`].
+    pub compact_c: crate::kuna_compactc::CompactC,
     /// Render unconditional C loops with the condition at the top.
     pub inf_loop_top: bool,
     /// Render supported mapped byte-array transfers with standard C helpers.
@@ -526,6 +530,7 @@ impl PrintCOptions {
             brace_elide: true, // (kuna) DIV-38; no upstream equivalent
             inf_loop_top: true,
             warn_inline: true, // (kuna) DIV-39; no upstream equivalent
+            compact_c: crate::kuna_compactc::CompactC::Off, // (kuna) option compactc
             bytearray_c: false,
             partial_access: true, // (kuna) `option partialaccess off` restores `name._<off>_<size>_`
             header_carries_types: false,
@@ -1601,7 +1606,7 @@ pub struct PrintC {
     tailform_skip: Option<OpId>,
     /// (kuna `iteregion auto`) The condition leaves' assignments the selects
     /// being emitted print as their `:` values.
-    select_skip: Vec<OpId>,
+    pub(crate) select_skip: Vec<OpId>,
     /// (kuna `storesink`) The stores printed in both arms of the select they
     /// follow, planned per function before its declarations.
     store_sinks: Vec<crate::p8_structure::kuna_storesink::StoreSink>,
@@ -1612,8 +1617,14 @@ pub struct PrintC {
     /// switch a void function ends with, when that arm only returns.
     void_tail_default: Option<(BlockId, usize)>,
     /// (kuna `voidtailreturn break`) The leaves whose bare `return;` prints as
-    /// `break;` ([`crate::p9_emit::kuna_voidtailloop::break_leaves`]).
+    /// `break;`, and every bare `return;` leaf of a loop the function ends with
+    /// ([`crate::p9_emit::kuna_voidtailloop::void_exits`]).
     loop_breaks: Vec<BlockId>,
+    pub(crate) loop_exit_returns: std::collections::BTreeSet<BlockId>,
+    /// (kuna `loopexitcond`) The condition block being emitted prints negated:
+    /// each `&&` prints as `||` and each `||` as `&&` (its leaves print their
+    /// false edges).
+    pub(crate) negate_condition_ops: bool,
     /// (kuna `voidtailreturn break`) The leaf being emitted is in `loop_breaks`.
     return_as_break: bool,
     /// (kuna `gotonext`) The gotos left out or printed as `break;`, and the labels
@@ -1625,6 +1636,8 @@ pub struct PrintC {
     pub(crate) switch_plans: crate::p8_structure::kuna_switchmerge::SwitchPlans,
     /// (kuna `looptest`) The loops printed top-tested and the guards dropped.
     pub(crate) loop_tests: crate::p8_structure::kuna_looptest::LoopTests,
+    /// (kuna `forstep`) The top-tested loops printed as `for`, with their headers.
+    pub(crate) for_steps: std::collections::BTreeMap<BlockId, crate::p8_structure::kuna_forstep::Step>,
     /// (kuna) Resolved `realtypes` rendering context for the function currently
     /// being printed — the `Architecture::realtypes` gate plus the data-model fact
     /// (`long` is 8 bytes) needed to relabel residual `TYPE_UNKNOWN` (`xunknownN`)
@@ -1767,10 +1780,13 @@ impl PrintC {
             sink_value: None,
             void_tail_default: None,
             loop_breaks: Vec::new(),
+            loop_exit_returns: Default::default(),
+            negate_condition_ops: false,
             return_as_break: false,
             goto_rewrites: Default::default(),
             switch_plans: Default::default(),
             loop_tests: Default::default(),
+            for_steps: Default::default(),
             rt_ctx: RealTypeCtx::OFF,
             out_lang: crate::kuna_lang::OutLang::C,
             binder_notes: Default::default(),
@@ -2963,7 +2979,7 @@ impl PrintC {
         // the live architecture (the gate + the `long`-is-8 data-model fact); every
         // type-name chokepoint below reads `self.rt_ctx`.
         self.rt_ctx = RealTypeCtx::for_function(fd, arch, self.out_lang);
-        self.named_globals = crate::kuna_namedglobals::References::default();
+        self.named_globals = crate::kuna_namedglobals::References::for_function();
         self.unit_calls = crate::kuna_unitcalls::Calls::default();
         self.import_data_names.clear();
         self.unit_registers = crate::kuna_unitregisters::Registers::default();
@@ -3071,6 +3087,7 @@ impl PrintC {
         self.emit.tag_line();
         self.emit.end_function(id1);
         self.emit.flush().expect("PrintC::docFunction: emit flush");
+        self.named_globals.finish_function();
         // (kuna) Retire the scoped fd pointer (see the field doc): it is valid
         // only for this call's dynamic extent.
         self.emit_fd = None;
@@ -3476,6 +3493,10 @@ impl PrintC {
             .map(|c| c.text.clone())
             .collect();
         for text in headers {
+            // (kuna compactc) A structuring note is left out in either style.
+            if self.options.compact_c.drops_notes() && crate::kuna_compactc::is_restructure_note(&text) {
+                continue;
+            }
             // (kuna warnstyle, DIV-39) Inline mode: header warnings collect as
             // slugs and flush at the end of the prototype line.
             let warning = crate::kuna_functionwarnings::Warning::new(Some(off), &text);
@@ -4170,7 +4191,7 @@ impl PrintC {
             }
             self.emit.end_var_decl(id);
             self.emit.print(self.lang().kw_semicolon, SyntaxHighlight::NoColor);
-            if arch.name_style_angr {
+            if arch.name_style_angr && !self.options.compact_c.drops_notes() {
                 if let Some((ctext, spc, off)) = comment {
                     self.emit.spaces(1, 0);
                     self.emit.tag_comment(&format!("// {ctext}"), SyntaxHighlight::CommentColor, &spc, off);
@@ -4628,21 +4649,36 @@ impl PrintC {
             Default::default()
         };
         self.loop_tests = loop_tests;
+        // (kuna forstep) a top-tested loop's step as the `for` update; its
+        // initializer prints in the header instead of in front of the loop.
+        let for_step = arch.for_step;
+        self.for_steps = self
+            .loop_tests
+            .top
+            .iter()
+            .filter_map(|&dw| crate::p8_structure::kuna_forstep::plan(fd, dw, for_step).map(|st| (dw, st)))
+            .collect();
+        let skip_base = self.select_skip.len();
+        self.select_skip.extend(self.for_steps.values().filter_map(|st| st.init));
         if let Some(&ret) = self.void_tail_return.and_then(|op| self.loop_tests.tail_returns.get(&op)) {
             self.void_tail_return = Some(ret);
         }
-        self.loop_breaks = if arch.voidtailbreak && self.out_lang == crate::kuna_lang::OutLang::C
-        {
-            crate::p9_emit::kuna_voidtailloop::break_leaves(fd, self.void_tail_return, &self.loop_tests.top)
+        let exits = if arch.voidtailbreak && self.out_lang == crate::kuna_lang::OutLang::C {
+            crate::p9_emit::kuna_voidtailloop::void_exits(fd, self.void_tail_return, &self.loop_tests.top)
         } else {
-            Vec::new()
+            Default::default()
         };
+        self.loop_breaks = exits.breaks;
+        self.loop_exit_returns = exits.exits;
         self.assign_label_names(fd, sroot);
         self.emit_block_graph(fd, arch, sroot);
+        self.select_skip.truncate(skip_base);
+        self.for_steps = Default::default();
         self.loop_tests = Default::default();
         self.void_tail_return = None;
         self.void_tail_default = None;
         self.loop_breaks = Vec::new();
+        self.loop_exit_returns = Default::default();
         self.goto_rewrites = Default::default();
         self.switch_plans = Default::default();
         self.label_names.clear();
@@ -4783,7 +4819,9 @@ impl PrintC {
                 return;
             }
 
-            let tok: &'static crate::printlanguage::OpToken = if opc == OpCode::CPUI_BOOL_AND {
+            // (kuna loopexitcond) A negated condition swaps the operator.
+            let and = (opc == OpCode::CPUI_BOOL_AND) != self.negate_condition_ops;
+            let tok: &'static crate::printlanguage::OpToken = if and {
                 &tokens::BOOLEAN_AND
             } else {
                 &tokens::BOOLEAN_OR
@@ -4893,9 +4931,22 @@ impl PrintC {
             return;
         }
         self.emit.tag_line_indent(0);
-        self.emit.print(&self.block_label_name(fd, bl), SyntaxHighlight::NoColor);
+        self.emit_label(fd, bl);
         self.emit.print(self.lang().kw_colon, SyntaxHighlight::NoColor);
         self.emit.note_label();
+    }
+
+    /// C++ `PrintC::emitLabel` (printc.cc:3328): the label name as a label
+    /// token carrying the block's entry address, so a markup consumer can tell
+    /// it from syntax and follow it. A block with no entry address prints the
+    /// name alone.
+    fn emit_label(&mut self, fd: &Funcdata, bl: BlockId) {
+        let name = self.block_label_name(fd, bl);
+        let addr = fd.sblock_entry_addr(bl);
+        match addr.get_space().filter(|_| !addr.is_invalid()) {
+            Some(spc) => self.emit.tag_label(&name, SyntaxHighlight::NoColor, spc, addr.get_offset()),
+            None => self.emit.print(&name, SyntaxHighlight::NoColor),
+        }
     }
 
     /// C++ `PrintC::emitAnyLabelStatement` (printc.cc:3354): find the entry basic
@@ -4968,6 +5019,14 @@ impl PrintC {
                 continue;
             }
             if (instr_comment_type & tp) == 0 {
+                continue;
+            }
+            // (kuna compactc) A structuring note is left out in either style.
+            if self.options.compact_c.drops_notes()
+                && (tp & ct::WARNING) != 0
+                && crate::kuna_compactc::is_restructure_note(&String::from_utf8_lossy(&text))
+            {
+                self.commsorter.mark_last_emitted();
                 continue;
             }
             let warning = (tp == ct::WARNING && addr.get_space().is_some()).then(|| {
@@ -5479,12 +5538,18 @@ impl PrintC {
         // (opstop); setup_op_list(None) widens it to the whole block window,
         // exactly as the real statement walk does before its has_next loop.
         self.commsorter.setup_op_list(None);
+        let compact = self.options.compact_c.drops_notes();
         while self.commsorter.has_next() {
-            let (emitted, tp) = {
+            let (emitted, tp, dropped) = {
                 let c = self.commsorter.get_next();
-                (c.is_emitted(), c.get_type())
+                let warning = (c.get_type() & crate::comment::comment_type::WARNING) != 0;
+                // (kuna compactc) A structuring note left out prints nothing either.
+                let dropped = compact
+                    && warning
+                    && crate::kuna_compactc::is_restructure_note(&String::from_utf8_lossy(c.get_text()));
+                (c.is_emitted(), c.get_type(), dropped)
             };
-            if emitted {
+            if emitted || dropped {
                 continue;
             }
             let inline_ok =
@@ -6587,6 +6652,10 @@ impl PrintC {
     }
 
     fn emit_block_do_while_c(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId) {
+        if let Some(&st) = self.for_steps.get(&blk) {
+            self.emit_block_do_while_for(fd, arch, blk, st); // (kuna forstep)
+            return;
+        }
         if self.loop_tests.top.contains(&blk) {
             self.emit_block_do_while_top(fd, arch, blk); // (kuna looptest)
             return;
@@ -6651,6 +6720,13 @@ impl PrintC {
     }
 
     fn emit_block_inf_loop_c(&mut self, fd: &Funcdata, arch: &Architecture, blk: BlockId) {
+        if let Some(fold) = (self.options.loop_exit_cond != crate::kuna_loopexitcond::LoopExitCond::Off)
+            .then(|| self.inf_exit_fold(fd, blk))
+            .flatten()
+        {
+            self.emit_exit_fold_loop(fd, arch, blk, fold); // (kuna loopexitcond)
+            return;
+        }
         self.context.push_mod();
         self.context.unset_mod(modifiers::NO_BRANCH | modifiers::ONLY_BRANCH);
         // Hoist the loop-head label above the loop header.
@@ -6709,7 +6785,7 @@ impl PrintC {
                 crate::kuna_lang::GotoForm::CGoto => {
                     self.emit.print(self.lang().kw_goto, SyntaxHighlight::KeywordColor);
                     self.emit.spaces(1, 0);
-                    self.emit.print(&self.block_label_name(fd, target), SyntaxHighlight::NoColor);
+                    self.emit_label(fd, target);
                 }
                 crate::kuna_lang::GotoForm::Unrepresentable => {
                     self.emit_unrepresentable_goto(fd, target);
@@ -8484,14 +8560,31 @@ impl PrintC {
         &mut self, fd: &Funcdata, arch: &Architecture, op: OpId,
         transfer: crate::kuna_aggregatecast::Transfer,
     ) {
-        use crate::printlanguage::SyntaxHighlight;
-        static BITS: OpToken = op_token("", " }).to", 2, 66, false, TokenType::Postsurround, 0, 0);
         let from = type_name_for_decl(&transfer.source, self.rt_ctx.clone()).0;
         let to = type_name_for_decl(&transfer.target, self.rt_ctx.clone()).0;
-        self.push_op(&BITS, Some(op_key(op)));
-        self.push_atom(&Atom::syntax(format!("((union {{ {from} from; {to} to; }}){{ .from = "),
-            TagType::TypeToken, SyntaxHighlight::type_color));
+        self.push_bitcast_open(op, &from, &to);
         self.push_vn_ir_body(fd, arch, transfer.input, op);
+    }
+
+    /// Opens the reinterpretation of the operand pushed next as a `from` read
+    /// back as a `to`: the union compound literal
+    /// `((union { from from; to to; }){ .from = x }).to`, or under `compactc on`
+    /// the `KUNA_BITCAST(from, to, x)` a project header defines as it.
+    fn push_bitcast_open(&mut self, op: OpId, from: &str, to: &str) {
+        use crate::printlanguage::SyntaxHighlight;
+        static UNION: OpToken = op_token("", " }).to", 2, 66, false, TokenType::Postsurround, 0, 0);
+        static MACRO: OpToken = op_token("", ")", 2, 66, false, TokenType::Postsurround, 0, 0);
+        let text = if self.options.compact_c.bitcast_macro()
+            && crate::kuna_compactc::macro_argument(from)
+            && crate::kuna_compactc::macro_argument(to)
+        {
+            self.push_op(&MACRO, Some(op_key(op)));
+            format!("{}({from}, {to}, ", crate::kuna_compactc::BITCAST)
+        } else {
+            self.push_op(&UNION, Some(op_key(op)));
+            format!("((union {{ {from} from; {to} to; }}){{ .from = ")
+        };
+        self.push_atom(&Atom::syntax(text, TagType::TypeToken, SyntaxHighlight::type_color));
     }
 
     /// Opens the union that stores a float result's bits in the explicit word variable
@@ -8501,12 +8594,9 @@ impl PrintC {
             return;
         }
         let Some(ty) = crate::kuna_bitcast::word_result(fd, op) else { return };
-        static WORD_BITS: OpToken = op_token("", " }).to", 2, 66, false, TokenType::Postsurround, 0, 0);
         let float = if ty.get_size() == 4 { "float" } else { "double" };
         let word = type_name_for_decl(&ty, self.rt_ctx.clone()).0;
-        self.push_op(&WORD_BITS, Some(op_key(op)));
-        self.push_atom(&Atom::syntax(format!("((union {{ {float} from; {word} to; }}){{ .from = "),
-            TagType::TypeToken, crate::printlanguage::SyntaxHighlight::type_color));
+        self.push_bitcast_open(op, float, &word);
     }
 
     fn op_bit_transfer_ir(
@@ -8515,7 +8605,6 @@ impl PrintC {
     ) {
         use crate::dtype::type_metatype;
         use crate::printlanguage::SyntaxHighlight;
-        static C_BITS: OpToken = op_token("", " }).to", 2, 66, false, TokenType::Postsurround, 0, 0);
         static RUST_BITS: OpToken = op_token("(", ").to_bits()", 2, 66, false, TokenType::Postsurround, 0, 0);
         if self.out_lang == crate::kuna_lang::OutLang::Go {
             self.op_go_bit_transfer(fd, arch, op, transfer);
@@ -8567,9 +8656,7 @@ impl PrintC {
             };
             let float = if transfer.size == 4 { "float" } else { "double" };
             let (from, to) = if transfer.to_float { (word, float) } else { (float, word) };
-            self.push_op(&C_BITS, Some(op_key(op)));
-            self.push_atom(&Atom::syntax(format!("((union {{ {from} from; {to} to; }}){{ .from = "),
-                TagType::TypeToken, SyntaxHighlight::type_color));
+            self.push_bitcast_open(op, from, to);
             let source_word = transfer.source_pointer.then(|| {
                 arch.types().get_base(transfer.size, type_metatype::TYPE_UINT).unwrap()
             });
@@ -9364,8 +9451,6 @@ impl PrintC {
         slice: crate::p9_emit::kuna_floatslice::Slice,
     ) {
         use crate::printlanguage::SyntaxHighlight;
-        static C_BITS: OpToken =
-            op_token("", " }).to", 2, 66, false, TokenType::Postsurround, 0, 0);
         let rust = self.out_lang == crate::kuna_lang::OutLang::Rust;
         if rust {
             self.push_op(&tokens::FUNCTION_CALL, Some(op_key(op)));
@@ -9375,12 +9460,7 @@ impl PrintC {
                 SyntaxHighlight::funcname_color,
             ));
         } else {
-            self.push_op(&C_BITS, Some(op_key(op)));
-            self.push_atom(&Atom::syntax(
-                "((union { unsigned int from; float to; }){ .from = ",
-                TagType::TypeToken,
-                SyntaxHighlight::type_color,
-            ));
+            self.push_bitcast_open(op, "unsigned int", "float");
         }
         self.push_word_slice_ir(fd, arch, op, slice, true);
     }
@@ -10306,6 +10386,10 @@ impl PrintC {
             (v.is_implied(), v.has_implied_field(), v.get_def())
         };
         if implied {
+            if let Some(c) = self.loop_tests.count(vn).cloned() {
+                self.emit_loop_count(fd, arch, vn, &c, op); // (kuna looptest)
+                return;
+            }
             if let Some(to) = self.loop_tests.printed_as(vn) {
                 if fd.vbank().get(to).is_some_and(|t| t.is_implied()) {
                     self.push_vn_ir_body(fd, arch, to, op); // (kuna looptest)
@@ -10753,7 +10837,6 @@ impl PrintC {
         mods: uint4,
         read_op: Option<OpId>,
     ) {
-        use crate::printlanguage::SyntaxHighlight;
         if let Some(load) = crate::kuna_stackbytes::safe_load_op(fd, source, op) {
             // Address-tied LOAD outputs can share the destination stackview
             // HighVariable. Expand the proved-safe read itself, bypassing that
@@ -10765,14 +10848,10 @@ impl PrintC {
                     && fd.vbank().get(source).is_some_and(|value| value.get_size() == ty.get_size()));
             if let Some(float) = float {
                 // Byte projections consume the representation of the replayed LOAD.
-                static BITS: OpToken = op_token("", " }).to", 2, 66, false, TokenType::Postsurround, 0, 0);
                 let (front, back) = declarator_parts(&float, self.rt_ctx.clone());
                 let word = arch.types().get_base(float.get_size(), crate::dtype::type_metatype::TYPE_UINT).unwrap();
                 let (word_front, word_back) = declarator_parts(&word, self.rt_ctx.clone());
-                self.push_op(&BITS, Some(op_key(op)));
-                self.push_atom(&Atom::syntax(
-                    format!("((union {{ {front}{back} from; {word_front}{word_back} to; }}){{ .from = "),
-                    TagType::TypeToken, SyntaxHighlight::type_color));
+                self.push_bitcast_open(op, &format!("{front}{back}"), &format!("{word_front}{word_back}"));
             }
             let saved_mods = self.context.mods();
             self.context.set_mods(mods);
@@ -11814,6 +11893,8 @@ impl PrintC {
             if let (Some(member), Some(value)) = (&ct, fd.vbank().get(vn).map(|v| v.get_type())) {
                 if super::kuna_piecesign::changes_sign(value, member) {
                     finalcast = Some(std::rc::Rc::clone(value));
+                } else {
+                    finalcast = super::kuna_piecesign::void_member_access(fd, &*arch.types(), member, vn, op, slot);
                 }
             }
         }
@@ -15057,7 +15138,13 @@ pub(crate) fn render_type_definitions(
             continue; // one forward declaration per tag name
         }
         let kw = if matches!(&ct.kind, DatatypeKind::Union { .. }) { "union" } else { "struct" };
-        out.push_str(&format!("typedef {kw} {name} {name};"));
+        if rt.spells_tag(ct) {
+            // (kuna `libctypes`) The tag alone: a typedef of a name a libc
+            // function also has would take the function's identifier.
+            out.push_str(&format!("{kw} {name};"));
+        } else {
+            out.push_str(&format!("typedef {kw} {name} {name};"));
+        }
         if name != raw {
             out.push_str(&format!(" /* renamed from \"{}\" */", comment_safe(raw)));
         }
@@ -15162,6 +15249,7 @@ impl RealTypeCtx {
             go_package: None,
             go_pair_types: (lang == crate::kuna_lang::OutLang::Go
                 && arch.analysis_godwarfsig).then(|| arch.types_rc()),
+            tag_spelled: arch.types().kuna_tag_spelled(),
             go_string_types: (lang == crate::kuna_lang::OutLang::Go).then(|| arch.types_rc()),
         }
     }

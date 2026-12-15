@@ -125,6 +125,15 @@ the normal copy chain). A whole-cover test walks both block maps in order and
 reports the strongest per-block verdict (`cover.rs (Cover::intersect)`,
 `(Cover::intersect_list)` at level 2 for the candidate blocks).
 
+A HighVariable with fewer than eight members merges their covers directly.
+For larger groups the internal cover uses the scratch table when both the
+number of block visits and the table size they require fit within four
+times the number of runs. Otherwise it sweeps the runs in order of starting
+block. Only whole blocks can span several indices. At each block the last
+such member still covering it supersedes all earlier members. The sweep
+applies the remaining entries in member order, including empty entries,
+and emits the intervening whole blocks as runs.
+
 Cover points cache numeric operation positions. When inserting an operation
 exhausts an order gap and renumbers its block, the covers of that block's input
 and output Varnodes, and their owning HighVariables, must be marked dirty.
@@ -179,6 +188,14 @@ from a Varnode's own reads: the single-read cover
 an intervening write at the same address, and the dominance range
 `funcdata.rs (Funcdata::build_copy_pair_range)` used by the redundant-COPY test
 in the phalanx tail below.
+
+For repeated single-read tests in a block with at least 16 definitions,
+`merge.rs (DefinitionWindow)` records the greatest definition point in
+each prefix and the least in each suffix. A contiguous cover can skip
+prefixes ending before its start and suffixes beginning after its end.
+The remaining candidates keep their location order and the usual boundary
+checks. Wrapped covers use the full scan. Inserting a trim copy invalidates
+the bounds because operation order numbers can change.
 
 The reads a Cover walks are not only the Varnode's own: `cover.rs
 (Cover::rebuild)` follows every read whose output is *implied* and keeps walking
@@ -316,6 +333,16 @@ Passing the ladder still only earns the *attempt*: the actual merge
 (`merge.rs (Merge::merge)`) runs the cover-intersection test and refuses on
 collision.
 
+Adjacent merges and required joins within one storage range leave definitions
+and uses intact. Each loop remembers its last successful result. When it grows
+again and already has at least 16 members, only the incoming members need a
+check for stale live ranges. The bank still merges both covers. A dirty result,
+a stale incoming member or a variable piece takes the full refresh path
+(`merge.rs (Merge::merge_in_run)`). Adjacent merges also reuse the input
+check for that result. The merge preserves the order within each member
+list, so the first input of the result already passed the check on one
+side. Input flags stay fixed throughout this loop.
+
 **The intersection test** (`merge.rs (MergeIntersect::intersection)`). Results
 are cached per HighVariable pair (`variable.rs (HighIntersectTest)`, a
 symmetric map keyed on the id pair) because the phalanx asks the same question
@@ -350,16 +377,31 @@ secondary test:
   the set's blocks together but keeps the index of the block it just tested,
   so after every block the two share it skips the set's next block, and a
   call or STORE there is never tested. kuna keeps that walk and adds a second
-  one that reads each block's index and tests only
+  one that reads each block's index and tests
   the guarded STOREs (`cover.rs (Cover::walk_op_set)`): iproute2 `ip` -O2 builds two netlink
   requests on its frame, zeroing each with a `rep stos` loop before storing
   its fields, and once `stackstoreguard` guards the fields against the loop's
   STORE, the register holding one field's value was merged into the second
   request's variable across that request's zeroing loop, so the C printed the
-  field store before the loop that clears it. Calls keep upstream's walk:
-  testing every skipped call as well changes the variables of some forty more
-  functions in a 38-binary corpus, and one of them (openssh `sshd` -O0
-  `0xd1ee1`) then prints a loop whose increment writes another variable.
+  field store before the loop that clears it. The second walk tests every
+  store-guard STORE also when heritage left the frame unguarded or the drive
+  analyzed the function again without `stackstoreguard` (chapter 03): the
+  STORE writes the slot either way. Gated on the guard, an unguarded function
+  kept the skipping walk alone, so in the stckwzrd crackme (#2193) the
+  register holding `ptrace(...) != -1 ? 0x5a : 0` was merged into `v43[1]`
+  across the loop that writes all of `v43` through a moving pointer, the
+  `ptrace` call's block hiding the loop's STOREs, and the C printed
+  `v43[1] = 0x5a` above that loop instead of the byte store after it. In an
+  unguarded function the second walk tests every call as well
+  (`PcodeOpSetEntry::rewalk`): a register computed before a call that fills
+  the array and stored into an element after it was merged into the element
+  across that call, the C assigning the element above the call
+  (`tests/stages/gh2193-postloop-stackstore.xml`, `h`), and a frame store's
+  `COPY` that `RulePropagateCopy` keeps there (chapter 03) needs the same test. A guarded function
+  keeps upstream's walk for calls: testing every skipped call there changes
+  the variables of some forty more functions in a 38-binary corpus, and one of
+  them (openssh `sshd` -O0 `0xd1ee1`) then prints a loop whose increment writes
+  another variable.
 
 **Forced merges** (`coreaction_cleanup.rs (ActionMergeRequired)` — all files
 in this section under `decompiler/crates/kuna-decomp/src/p6_variables/` unless
@@ -503,6 +545,24 @@ slot's joins of about 187 inputs. A trim that renumbers a block's ops clears
 the cached tests, so a re-test pass could scan those instances again for every
 input; single joins took 3 to 30 s. None of this changes a test's answer.
 
+A merge takes ownership of the second high's instance list and cover after
+checking merge classes (`variable.rs (HighVariableBank::merge_internal)`).
+Funcdata holds the consumed list until the read view closes. It then applies
+the new high and merge-class offset in one visit per moved Varnode. Grouped
+merges retain one list per completed pair, in order, even when a later pair
+fails. Such moves have a zero offset. Choosing the type
+representative reads the type, size and lock bits directly, without looking
+up the defining instruction time or address space. Location ties still
+favor the first list, and site locks still undergo the foreign-member check.
+
+During adjacent merges the members keep their types and locks. Once a
+union reaches 32 members, `variable.rs (AdjacentMembers)` checks that all
+have the same unlocked type by identity and that the type needs no
+stripping. A later union can reuse that type and combine the two member
+flag words, preserving the high’s own mark. Mixed types, locks and pending
+member cover updates retain the full representative search. The pass
+drops this information on either success or error.
+
 **Copy and speculative merges.** After the forced merges and explicit/implied
 marking (below), three passes fuse variables to reduce clutter:
 
@@ -514,7 +574,9 @@ marking (below), three passes fuse variables to reduce clutter:
   `merge.rs (Merge::merge_adjacent)`: for every non-call op, the output merges
   *speculatively* with any same-size input whose *local* op type matches
   (adjacent rung); a speculative merge lands in its own merge class on the
-  HighVariable, keeping it separable from the forced core.
+  HighVariable, keeping it separable from the forced core. Check the current
+  membership of each input first. If it already belongs to the output high,
+  there is no merge to test and no new merge class to create.
 - `coreaction_cleanup.rs (ActionMergeType)` →
   `merge.rs (Merge::merge_by_datatype)` over the whole loc-ordered Varnode
   set: highs of the identical data-type are grouped and fed to
@@ -807,7 +869,10 @@ finds, on some path forward from a write of the value, a guarded LOAD whose
 range holds one of the slot's bytes before any write of the slot. A write is a
 live operation, not a marker, whose output is an instance; a COPY of the slot
 into the value writes what the slot already holds and is not one. A guard on
-dynamically allocated stack does not count. The walk enters a block once and
+dynamically allocated stack does not count. Each check groups the guarded
+loads and slot writes by block in basic-block order. It starts strictly after
+each value definition and considers all events on re-entry, including a load
+at the head of a loop. The walk enters a block once and
 keeps the two apart when it has entered 1024; a function with no LOAD guard is
 not walked. For `st[3] = st[0] & st[1]; x = *(long *)((char *)&st[0] + i * 8);`
 in a devirtualized function, joined, the C printed `v2[1] &= v2[0];
@@ -1001,10 +1066,13 @@ contain the other's definition point *strictly interior* (`cover.rs
 demonstrably live and unclobbered where the copy is made to read it. Two copies
 on exclusive branches fail the second test and are left alone, which is the
 common case — over an instrumented sweep of 40 binaries the Cover test accepted
-110 candidate pairs and declined 9,138. The Cover read is preceded by a
-`MergeContext::bank_update_cover` refresh because kuna's `vn_cover_ref` is a
-plain read where the C++ `Varnode::getCover` rebuilds a dirtied cover on the
-spot, and the previous iteration's `op_set_input` is exactly what dirties it.
+110 candidate pairs and declined 9,138. The first comparison refreshes the high and
+its members. A redirected COPY drops out of the candidate list. Its previous
+input was outside the high, so only its replacement gained a read there.
+At the next comparison, an ungrouped high with at least 16 members can keep
+its union when rebuilding that member reproduces every live-range endpoint
+(`funcdata.rs (Funcdata::unchanged_shadow_cover)`). The old source still
+receives its normal dirty notification. Other changes trigger a full refresh.
 Off, the action returns without walking anything, which is what the tree did
 while the body was a stub.
 
@@ -1986,6 +2054,11 @@ current Varnodes) and fills a `varmap.rs (MapState)` with typed hints — one
 - `varmap.rs (MapState::gather_symbols)` — a hint per already-mapped Symbol
   (locked ones carry the `TYPELOCK` flag).
 
+Fixed hints, record flow and symbol synchronization read the stack space's
+contiguous run in the location tree. The run matches the space index, covers
+both offset zero and the maximum offset, and preserves location order within
+each group of Varnodes at the same address and size.
+
 The parameter range from the prototype is subtracted from the analyzed range
 up front (`varmap.rs (MapState::new)`), so parameter recovery (chapter 04)
 owns that region. **Unused hidden-return slot** (always on, kuna): a
@@ -2039,6 +2112,205 @@ later passes and the final sync enable it. After `fullloop` exits,
 failure mode is tolerance, not an abort — the layout keeps the conceded
 unknowns (upstream additionally emits a "Could not reconcile some variable
 overlaps" warning header; kuna stubs that diagnostic).
+
+**A libc record gives up a slot it shares (`libctypes`).** The line-up test
+asks about width and alignment, never kind, and lets a struct take any integer
+inside it as a partial view. A fieldless shell has no components, so before
+`libctypes glibc` laid records out a shell took nothing that did not line up. A
+record the table lays out has a component at almost every word, so a compiler
+that reuses one frame slot for two objects of disjoint lifetimes hands the
+slot to the record. man2html `scan_request` stored an array of `char *` as
+`buf[0].st_ino = ...`, coreutils `dd` read the `struct stat` that `ifstat`
+fills as `v103.sa_mask.__val[2]`, and the new prototype slots did the same to
+records the image's DWARF defined: kmod `do_modinfo` and e2fsck
+`ext2fs_get_device_size2` hand one buffer to `uname` and to `stat` or
+`ext2fs_fstat`, and it was declared `utsname`. With `libctypes` on
+(`MapState::libc_records`, set from `ArchContext::libctypes` in
+`funcdata_spacebase.rs`), `MapState::initialize` calls
+`decompiler/crates/kuna-decomp/src/p6_variables/kuna_libcslot.rs
+(release_shared)` once, after the sort and before `reconcileDatatypes` settles
+the hints at one offset on one type, and never picks between two readings.
+
+A hint of a record the table laid out (the record or an array of it,
+`TypeFactory::kuna_libc_layout`), or of any libc record under a name the tables
+gained with their layouts (not in `NAMED_BEFORE_LAYOUTS`, whoever defined it),
+is released when a hint overlapping it does not sit on its members (`fits_by`), or
+when a call takes an address inside it as a struct that is not one of its
+members (`claims`, gathered per alias base in `gather_open`: the declared
+parameter's pointee, the pointee the callee's own decompile states through
+`protoorder`, or the record a parameter that stays `void *` takes as a pair,
+`RECORD_PAIR_PARAMS`: `utimensat`'s and `futimens`'s `timespec[2]`, `utimes`'s
+`timeval[2]`, so coreutils `install`'s `install_file_in_file` does not store
+the times it hands `utimensat` into `buf.st_dev`; when no type of the image has
+that record's name, no record laid out there holds one as a member, and the
+pair claims the slot all the same, `Claim::Pair`: nothing else in dpkg names
+`timeval`, and `tarobject` stored the pair it hands `utimes` and `lutimes`
+into `buf_3.st_dev`), or a parameter takes it as a scalar wider than a byte
+where no member of that kind and width starts (`takes`), whether declared or
+stated by the callee's own decompile: dash's `redirect` hands the `stat64`
+buffer to `pipe`, whose `int *` is two descriptors, not `st_dev`, and
+gnulib's `make_dir_parents` in coreutils `mkdir` and `install` hands the slot
+`stat` fills to `savewd_chdir`, whose decompile states its `int
+open_result[2]` as `int *`, and passed the descriptor it filled as
+`(unsigned int)buf.st_dev`.
+
+Otherwise the record keeps the slot only on evidence that ties it to a call
+that takes it by name (`untied`), and gives it back on anything less. Such a
+call claims the record inside the slot, or claims a record that holds it as
+the member where the slot starts (`by_name`: `stat` takes the `struct stat`
+whose `st_mtim` the function hands a helper). With no such call the slot is
+given back. Every other call that takes an address inside the slot must lie
+on a path through such a call, before or after it (`path`, searched over the
+basic blocks by block index and op order): a hand-off, which is a parameter
+nothing types (`Claim::Untyped`: not declared, and the callee's own decompile
+states no pointer to a struct there), a declared `void *` or byte pointer
+(`Claim::Bytes`: `read`, `memcpy`'s destination), one the callee only reads
+(`Claim::Reads`: `write`, `memcpy`'s source, `kuna_arraysize::only_reads`), a
+struct of the program's that the callee states, or any claim that overlaps
+the slot. A byte pointer where a string or struct member of the record
+starts, or inside a string, copies that member and is no hand-off
+(`opens_a_member`: `strncpy(ut.ut_line, ...)`, `memcpy(&act.sa_mask, ...)`).
+Every escape of an address inside the slot other than as a call's argument
+must lie on such a path too: `claims` follows copies, casts and joins of the address
+outside memory, and a copy into memory, a store of the address itself, a
+return or any op but a load, a store through it, a comparison or an offset
+escapes it; an address at a variable index escapes whatever takes it.
+
+A call that takes the record by name either reads it or only fills it. It
+reads it where the callee takes the record as input or in and out
+(`READS_THE_RECORD`: `mktime`, `sigaction`'s `act`, `setrlimit`, `select`'s
+sets, `nanosleep`'s request, `poll`, `strftime`'s `tm`, ...), for a record
+every call reads (`READ_BY_EVERY_CALL`: `FILE`, `DIR`, `mbstate_t`, ...), and
+for a pair of `RECORD_PAIR_PARAMS` (`Evidence::reads_record`). Any other call
+only fills it (the `stat` family, `getrlimit`, `gettimeofday`, `getrusage`,
+`uname`, `localtime_r`'s result, `sigaction`'s `oact`): it overwrites what the
+slot held, so it ties nothing that reaches it. Then each of the function's own
+reads and writes of a frame value that overlaps the slot must be tied to such
+a call through the frame's values (`MapState::libc_seen`, built in
+`gather_varnodes` by `libc_flow`: each frame Varnode is a call's or a store's
+indirect effect on what the slot held before, a join, a write with the values
+it updates, or an input; a value of the function's own that copy propagation
+moved into a join is a write on that edge, `libc_join_input`). A read is tied
+when the value read came from such a call's effect, filling or reading, past
+only calls that take no address of those bytes, or from a tied write; when it
+goes on to a call that reads the record (`sscanf` fills members of a `tm` the
+function reads and `mktime` takes); or when nothing in the function wrote or
+filled it and it is read before a call that reads the record and not in a
+loop with it (sysvinit's `parsetm` copies the whole `tm` before `mktime`). A
+read is never tied around a loop it is in: a join's value that comes in over
+a loop's back edge (`back_edges`, a depth-first walk from the entry block,
+recorded per join as `Evidence::carried`) counts only for a read outside that
+loop (`components`, the blocks' strongly connected components, so a loop
+nested in another counts as the outer one), and a value read reaches no call
+in a loop whose back edge it took. A write is tied when it updates a tied
+value (`st.st_mode &= 0777`, a store folded into a call's effect, `s0x58 =
+u0x1000005b [] call`, included), when the effect of a call that reads the
+record takes it in, or when its value reaches such a call before any other
+call that takes an address of those bytes (`sigaction` takes the record a
+`memset` cleared before the writes), around a loop included (openssh's
+`bandwidth_limit` copies `rm` into `ts` before `nanosleep (&ts, &rm)` runs
+again). A load or store through an address inside the slot, which no frame
+Varnode shows (`Evidence::through`, from `claims`), is tied the same way: a
+load when a call that takes the record reaches it around no loop the load is
+in, with no other call taking those bytes between, and a load or store when
+it reaches a call that reads the record past no call that fills those bytes
+other than as the record's own member (an inlined `memset` before
+`sigemptyset (&act.sa_mask)` and `sigaction`, openssh's `ssh_signal`); a load
+does not reach the call around a loop the call is in. When an address inside
+the slot escapes, any call or store may write it, and no value passes one. A
+record a call fills and the function reads, updates or builds for a call that
+reads it keeps its members: dpkg's `tarobject` reads the `stat` that `lstat`
+fills, and dash's `init` compares the `st_dev` and `st_ino` of two `stat64`
+records. Anything else prints at byte offsets as before the layouts: words
+that `memcpy`, `read` or a function of the program fill in the slot and the
+function then reads, a pair built in it and handed on through a pointer a
+branch picks, a struct member or a variable element, a pair read back at a
+variable element, a pair written or filled on the turns of a loop that
+`fstat` does not take, and a pair written before `fstat` (fixtures
+`libctypes_shared_x86_64` and its clang build, where clang printed
+`buf.st_dev = v4;` for the loop counter it stored in the pair). Stripped of
+debug info, tar's `set_stat` builds the `timespec` pair for gnulib's
+`fdutimensat` in the slot `fstat` fills, which printed as `buf.st_dev = ...;
+buf.st_ino = ...`, and `dump_file0` builds the key it hands `hash_lookup`
+there. The rule costs members where the evidence does not reach: a slot that
+holds both the record and another object is given back whole
+(`make_dir_parents` reads the `st_mode` that `stat` filled at its offset),
+gnulib's `mktime_z` reads members of its `tm` back after handing it to
+`save_abbr`, bash's `ulimit_builtin` hands the words of its `rlimit` slot to
+its own `get_limit` on paths no `getrlimit` or `setrlimit` is on, and its
+`time_command` zeroes the `rusage` and `timeval` that `getrusage` and
+`gettimeofday` filled, on its POSIX path, before handing them to
+`difftimeval`. A write into a member that no call reading the record takes
+cannot be told from another object's: readline's `rl_set_signals` and
+`rl_clear_signals` clear the `sa_mask` and `sa_flags` of the record
+`sigaction` then fills as `oact`, df's `filter_mount_list` stores
+`me_dev` into `buf.st_dev` where it calls no `stat`, setfacl's `restore`
+stores the owner it will set into `st_uid` and `st_gid`, and an inlined
+`memset` or copy of a whole `struct stat` before `lstat` or `stat` fills it
+leaves the record at offsets. A struct of the program's that a callee
+states is the record seen through the callee when each of its members sits
+on the record's (`lays_on`: gnulib's `mktime_z` hands its `tm` to
+`save_abbr`, which the callee's decompile types as a struct of its own), and
+claims nothing, though it is a hand-off for the rule above.
+
+A hint sits on the members when it starts where a member starts: a pointer on a pointer member of its own width, a float on a float, a
+struct on a struct member of its width whatever the two spellings
+(`act.sa_mask`, the table's `sigset_t`, is DWARF's `__sigset_t`). An integer
+may start on any member but a pointer, because a copy or a zeroing store
+spans several, and on a later element of an array only within that element.
+Inside a scalar member only a byte test fits, typed or not (`testb $0x8,
+st_mode+1`). Four bytes read at `sysname[0x18]` are no part of the string,
+the high half of `st_ino` is no part of a `stat` (e2fsck's
+`ext2fs_add_journal_inode3` writes an inode into its `stat`'s slot), and an
+`int` read where `gr_name` is is no `char *` (rsyslog's `nvlstGetParams`). A record of an older
+name handed to the slot only through a parameter the tables gained with their
+layouts (`OLDER_RECORDS_GAINED_WITH_LAYOUTS`: `select`'s `timeval *`,
+`pselect`'s and `ppoll`'s `timespec *`, `strptime`'s `tm *`, all `void *`
+before) is asked about in the same way, since no slot held it there before:
+sysvinit's `segv_handler` hands one frame word pair to `setrlimit` and to
+`select`, and keeps the two `unsigned long` words it had. Any other record of
+an older name that the image's DWARF or the program defined held its slots
+before the layouts and keeps them, and what shares one with it is left to the
+upstream merge as before: cp's DWARF `struct stat` keeps `copy_internal`'s
+slot, tail's keeps the buffer that `poll` also takes, bash's `timeval` keeps
+the one `getrusage` fills, and shadow's `newusers` keeps the `spwd` it shared
+with `passwd`.
+
+A released hint, and every such hint overlapping it, takes what its slot had
+before the layouts (`release`). A name the tables carried, handed over where
+they declared it then, was a fieldless shell, and the hint takes such a shell again
+(`TypeFactory::kuna_record_shell`: the record's name, width and alignment, no
+members, an id above the ids the name's own types take so a lookup by name
+still finds the record). It merges as the shell did, the frame words inside a
+symbol of it are typed as partial pieces as before, and it prints under the
+record's name: gzip's `treat_file` keeps `sigset_t v51` for the buffer that
+`sigprocmask` and `fdutimens` share, where an array of unknown bytes had read
+a neighbour's `v50[len_3 - 1]` as `v51[len_3 + 0x7f]`, and coreutils
+`pathchk` keeps `stat buf` beside the `mbstate_t` that `mbrlen` takes at its
+address. `ActionSetCasts` passes the shell's address uncast where the record's
+pointer is asked for (`passes_as_its_record`), since C spells both
+`struct stat *`, so the export reads `lstat(arg,&buf)` as before. A slot one
+`restructure_varnode` pass gave back stays given back in the passes after it
+(`Funcdata::libc_released`, keyed by offset and record name): once the slot
+is the shell, the other object's words are mapped as its pieces and no longer
+show as hints, and the next pass would lay the record out again (e2fsck's
+`ext2fs_add_journal_inode3` wrote its inode into the halves of `st_dev` and
+`st_ino`). Any other
+was `void *` in the prototype, so an open hint becomes the
+unknown byte an untyped address leaves (e2fsck's buffer is the `char name[24]`
+and the separate `st_mode` and `st_size` locals it was), and a fixed hint
+keeps its width as unknown bytes. A type-locked hint is never touched. With
+the option off, or in a slot holding no libc record, nothing changes.
+
+The slot's address keeps the type one call gave it, and the other call reads
+it without a cast when its parameter is not locked. Where the callee's own
+decompile states a pointer to a record the tables named only once they had
+layouts (`stat64`, `utsname`, ...), the callee declared `void *` there before,
+which any object pointer converts to; a pointer to another type does not
+convert to the record's in C. `ActionSetCasts` asks
+`kuna_libcslot::stated_record_cast` for such an argument and casts it to the
+stated pointer, so e2fsck prints `ext2fs_fstat(fd,(struct stat64 *)(utsname
+*)name)` and the export compiles where it did before.
 
 **Mixed-width indexed integer storage.** A fixed integer read can name only
 part of an indexed element: a loop may write six eight-byte cells and then
@@ -2574,7 +2846,14 @@ a copy, a zero extension, or a sign extension whose input's sign bit the
 remainder cannot reach, is also at most the divisor less one
 (`kuna_storereach.rs (index_bound)`), so `b[(i >> 4) % 12]` reaches 12 bytes;
 an index multiplied or shifted left by a constant is bounded by its operand's
-bound times that constant. With the option off, `pointer_pieces` bounds an
+bound times that constant. A right shift (an arithmetic one of an operand below
+its sign bit), a mask, a non-wrapping constant addition and a fitting low piece
+keep their operand's bound, and a counted
+loop's counter, counting up or down, is bounded by its loop's exit test
+(`kuna_counterbound.rs (counter_bound)`, chapter 03): `nx[i >> 3]` in `for (i = 0; i != 128; i++)`
+reaches 16 bytes, so the zeroed `nx` is one array the store indexes rather
+than the two 8-byte locals its SSE zero store suggests, and the guard stands
+(GH-2192). With the option off, `pointer_pieces` bounds an
 index by its known-bits mask alone, as `arrayextent` does on main.
 A `MULTIEQUAL` that chooses between different stack addresses (`p = (j &
 2) ? &u.b[0] : &u.b[4]; *p ^= 1;`) gives one such piece per address, and the
@@ -3890,7 +4169,14 @@ native and emitted C agree for inputs with both zero and nonzero upper words.
 
 The fallback that ties a return register across its marker definitions requires
 one connected SSA value family, whether the return contract is declared or
-inferred.
+inferred. A non-marker write reading another version of the same storage
+already rules out the tie. Otherwise the cycle check follows output-to-reader
+edges once across the selected marker definitions, using an iterative
+strongly connected component walk. A selected marker must itself be on a
+cycle (including a self-read) to rule out the tie. A cycle merely reachable
+from it does not count.
+
+The separate family check in
 `decompiler/crates/kuna-decomp/src/p6_variables/kuna_registerepochs.rs`
 walks same-width COPY, CAST, MULTIEQUAL and non-creating INDIRECT edges in both
 directions, excluding constants and the INDIRECT operation annotation. Unrelated

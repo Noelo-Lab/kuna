@@ -1004,7 +1004,8 @@ impl Funcdata {
                 continue;
             }
             let vn = instobj.get_out();
-            if instobj.is_call() {
+            // (kuna `volatileshape`) a volatile read is a calculation, not a call.
+            if crate::p8_structure::kuna_volatileshape::is_call(self, instobj) {
                 statement += 1;
             } else if vn.is_none() {
                 if instobj.is_flow_break() {

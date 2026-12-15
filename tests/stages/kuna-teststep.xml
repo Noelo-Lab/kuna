@@ -1,0 +1,72 @@
+<decompilertest>
+<!-- P8 structuring, option testsink (default step). gcc 11 -O2 -fno-inline,
+     x86-64; functions of decompiler/crates/kuna-analysis/tests/fixtures/teststep.c:
+
+       void bits(unsigned int c)           { for (i = 31; i >= 0; i -= 1) emit((c >> i) & 1); }
+       unsigned int qrm10(unsigned char *b) { for (i = 7; i >= 0; i -= 1) { ... b[i] ... } }
+       long drain(long *a, unsigned int n)  { while (n != 0) { n -= 1; s = s * 3 + a[n]; } ... }
+       int spin(int timeout)                { while (!ready()) { if (timeout == 0) return -1; timeout -= 1; } ... }
+
+     bits' latch branches on the borrow of `sub $1`, and qrm10's and drain's
+     compare the pointer before `lea -1`: each tests the count before its step,
+     which prints as a flag (`v2 = v1 != 0; v1 -= 1; } while (v2);`). By default
+     the test reads the stepped value: bits and qrm10 then print top-tested
+     (their entry tests fold to true), drain keeps its guard and its do-while.
+     spin also returns from inside the loop and keeps its flag under both
+     values; option testsink on keeps every flag. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1250" readonly="true">f30f1efa486305e52d000083f83f7f148d50018915d72d0000488d15f02d000048893cc2c366662e0f1f840000000000f30f1efa8b05862d00003905b02d00000f94c00fb6c0c3660f1f840000000000f30f1efa5589fd53bb1f0000004883ec080f1f800000000089d989efd3ef83e701e88affffff83eb0173ed4883c4085b5dc366662e0f1f8400000000000f1f00f30f1efa488d4f0731c041b8cdcccccc0fb611c1e0084889ce4883e90101c24889d0490fafd048c1ea238851018d149201d229d04839f775d7c3660f1f440000f30f1efa8d46ff85f67425488d14c731c00f1f80000000004889d1488d04404883ea08480342084839f975ecc30f1f0031c0c366662e0f1f8400000000006690f30f1efa4154534863df4989dc4883ec08eb130f1f4400004183ec014883eb014183fcff74114889dfe8c2feffffe8edfeffff85c074e14883c4084489e05b415cc366662e0f1f8400000000000f1f00f30f1efa41544189fceb0b0f1f4400004183ec017209e8b5feffff85c074f14489e0415cc3</bytechunk>
+<bytechunk space="ram" offset="0x4000">00000000000000000000000000000000ffffffff000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
+<symbol space="ram" offset="0x12a0" name="bits"/>
+<symbol space="ram" offset="0x1320" name="drain"/>
+<symbol space="ram" offset="0x1250" name="emit"/>
+<symbol space="ram" offset="0x4040" name="norder"/>
+<symbol space="ram" offset="0x4060" name="order"/>
+<symbol space="ram" offset="0x1360" name="poll"/>
+<symbol space="ram" offset="0x12e0" name="qrm10"/>
+<symbol space="ram" offset="0x1280" name="ready"/>
+<symbol space="ram" offset="0x4010" name="ready_at"/>
+<symbol space="ram" offset="0x13b0" name="spin"/>
+</binaryimage>
+<script>
+<com>parse line extern void emit(long v);</com>
+<com>parse line extern int ready(void);</com>
+<com>parse line extern void bits(unsigned int c);</com>
+<com>parse line extern unsigned int qrm10(unsigned char *b);</com>
+<com>parse line extern long drain(long *a, unsigned int n);</com>
+<com>parse line extern int spin(int timeout);</com>
+<com>lo fu bits</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu qrm10</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu drain</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu spin</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option testsink on</com>
+<com>lo fu bits</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu qrm10</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu drain</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu spin</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="TESTSTEP #1: a count tested on the borrow of its decrement tests the stepped value and prints top-tested by default" min="1" max="1">^  while \(v1 != -1\) \{$</stringmatch>
+<stringmatch name="TESTSTEP #2: a pointer compared before its step prints top-tested by default" min="1" max="1">^  while \(&amp;b\[-1\] != v1\) \{$</stringmatch>
+<stringmatch name="TESTSTEP #3: a guarded countdown tests the stepped pointer and keeps its guard by default" min="1" max="1">^    \} while \(v3 != &amp;a\[-1\]\);$</stringmatch>
+<stringmatch name="TESTSTEP #4: a wait that also returns from the loop keeps its flag under both values" min="2" max="2">^    v1 = timeout != 0;$</stringmatch>
+<stringmatch name="TESTSTEP #5: on keeps the flag of the borrow" min="1" max="1">^    v2 = v1 != 0;$</stringmatch>
+<stringmatch name="TESTSTEP #6: on keeps the flag of the pointer compares" min="2" max="2">^ *v3 = (b != v1|v2 != a);$</stringmatch>
+<stringmatch name="TESTSTEP #7: do-while prints in drain and spin by default, in all four under on" min="6" max="6">^ *do \{$</stringmatch>
+</decompilertest>

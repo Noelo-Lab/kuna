@@ -42,6 +42,7 @@ use crate::context::{BlockId, HighVariableId, OpId, VarnodeId};
 use crate::funcdata::Funcdata;
 use crate::p8_structure::kuna_looptest::LoopTestMode;
 use crate::p8_structure::kuna_tailform::{self as tf, RetKey};
+use crate::p8_structure::kuna_volatileshape as vs;
 
 /// Bound on the guards folded in one function.
 const MAX_EDITS: usize = 64;
@@ -322,7 +323,7 @@ fn limit_test(data: &Funcdata, v: Option<VarnodeId>) -> bool {
                 return (0..2).any(|i| def.get_in(i).and_then(|x| data.vbank().get(x)).is_some_and(|x| x.is_constant()))
             }
             OpCode::CPUI_BOOL_AND | OpCode::CPUI_BOOL_OR | OpCode::CPUI_BOOL_XOR => return false,
-            _ => return !def.is_call(),
+            _ => return !vs::is_call(data, def),
         }
     }
     false
@@ -455,6 +456,9 @@ pub(crate) fn arm_returns(fd: &mut Funcdata, max_inedges: int4) -> Vec<BlockId> 
                 continue;
             }
         }
+        if arm_writes_volatile(fd, &preds) {
+            continue;
+        }
         if join != b && fd.splice_block_basic(join).is_err() {
             continue;
         }
@@ -464,6 +468,33 @@ pub(crate) fn arm_returns(fd: &mut Funcdata, max_inedges: int4) -> Vec<BlockId> 
         out.push(join);
     }
     out
+}
+
+/// (kuna `volatileshape`) An arm into the return writes volatile memory: a
+/// block that runs only into `preds` (blocks of one out-edge, walking back to
+/// the nearest branch) holds a volatile write.  The arms then leave that memory
+/// different, which a written global shows as a merge at the join that keeps
+/// [`value_tail`] from splitting it; a volatile global has no such merge.
+fn arm_writes_volatile(fd: &Funcdata, preds: &[BlockId]) -> bool {
+    if !fd.get_arch().volatile_shape {
+        return false;
+    }
+    let g = fd.bblocks_ref();
+    let mut seen: Vec<BlockId> = Vec::new();
+    let mut work: Vec<BlockId> = preds.iter().copied().filter(|&p| g.block(p).size_out() == 1).collect();
+    while let Some(b) = work.pop() {
+        if seen.contains(&b) || seen.len() >= 64 {
+            continue;
+        }
+        seen.push(b);
+        for i in 0..g.block(b).size_in() {
+            let q = g.block(b).get_in(i);
+            if g.block(q).size_out() == 1 {
+                work.push(q);
+            }
+        }
+    }
+    vs::any_write(fd, &seen)
 }
 
 /// The two in-edges of `join` are a one-block `if` (a two-way block and the
