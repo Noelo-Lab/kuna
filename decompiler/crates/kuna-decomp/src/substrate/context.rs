@@ -1265,6 +1265,8 @@ pub struct ArchContext {
     /// (kuna) `repstring` — collapse an x86 `rep movs`/`rep stos`/`repz cmpsb` loop
     /// into a copy, fill or compare builtin.
     pub rep_string: bool,
+    /// (kuna) `repstring frame` — also one into the function's own frame.
+    pub rep_string_frame: bool,
     /// (kuna) region-based (Phoenix/SAILR) structurer: structure the CFG by
     /// walking the [`KunaRegionIdentifier`](crate::p7_regions::kuna_regionid)
     /// region tree and matching Phoenix acyclic schemas instead of running
@@ -1453,6 +1455,8 @@ pub struct ArchContext {
     /// (kuna) `condstmts`: most statements a folded condition operand may print
     /// before its test; negative = off.  See [`crate::p8_structure::kuna_condstmts`].
     pub cond_stmts: int4,
+    /// (kuna `condstmts nest`) See [`crate::p8_structure::kuna_condstmts`].
+    pub cond_stmts_nest: bool,
     /// (kuna `gotoreduce`) Which small return tails are duplicated into a `goto`
     /// source.  See [`crate::p8_structure::kuna_gotoreduce`].
     pub goto_reduce: crate::p8_structure::kuna_gotoreduce::GotoReduceMode,
@@ -1477,6 +1481,8 @@ pub struct ArchContext {
     pub latch_thread: bool,
     /// (kuna) run a loop latch's statements ahead of its exit test (`testsink`).
     pub test_sink: bool,
+    /// (kuna) `threadguard` -- see `Architecture::thread_guard`.
+    pub thread_guard: bool,
     /// (kuna `volatileshape`) The shaping passes read a volatile read or write as a
     /// load or store; see [`crate::p8_structure::kuna_volatileshape`].
     pub volatile_shape: bool,
@@ -2030,6 +2036,7 @@ impl ArchContext {
             strlen_scan: false, // strlenscan (live value copied from the Architecture)
             stdio_macro: false, // stdiomacro (live value copied from the Architecture)
             rep_string: false, // repstring (live value copied from the Architecture)
+            rep_string_frame: false, // repstring frame (live value copied from the Architecture)
             region_structure: false,     // regionstructure (opt-in default-off)
             guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode::Off, // guardarm
             loop_continue: true,
@@ -2072,6 +2079,7 @@ impl ArchContext {
             cond_fold: 0,                // condfold (opt-in default-off; 0 = off)
             cond_fold_chain: crate::p8_structure::kuna_fatalchain::ChainFold::Off, // condfold noreturn|auto
             cond_stmts: -1,              // condstmts (-1 = off)
+            cond_stmts_nest: false,      // condstmts nest
             goto_reduce: crate::p8_structure::kuna_gotoreduce::GotoReduceMode::Off, // gotoreduce
             flatten_ifelse: false,  // ifelseflatten (opt-in default-off)
             revert_cross_jumps: false,   // crossjumprevert (opt-in default-off)
@@ -2079,6 +2087,7 @@ impl ArchContext {
             latch_join: false,            // dedupitetail latch
             latch_thread: false,          // dedupitetail thread
             test_sink: false,             // testsink
+            thread_guard: false,          // threadguard
             volatile_shape: false,        // volatileshape
             head_sink: false,             // headsink
             test_join: false,             // testjoin

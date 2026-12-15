@@ -418,6 +418,8 @@ mod loopcontinuehead_round_trip;
 mod loopexitcond_round_trip;
 #[path = "busywait_round_trip.rs"]
 mod busywait_round_trip;
+#[path = "nesteddo_round_trip.rs"]
+mod nesteddo_round_trip;
 #[path = "latchthread_round_trip.rs"]
 mod latchthread_round_trip;
 #[path = "looptestlocator_round_trip.rs"]
@@ -432,6 +434,8 @@ mod looptestwrap_round_trip;
 mod loopexittail_round_trip;
 #[path = "testsink_round_trip.rs"]
 mod testsink_round_trip;
+#[path = "threadguard_round_trip.rs"]
+mod threadguard_round_trip;
 #[path = "teststep_round_trip.rs"]
 mod teststep_round_trip;
 #[path = "forstep_round_trip.rs"]
