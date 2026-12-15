@@ -49,8 +49,8 @@
 //!   is returning.  A test that is an `&&`/`||` of leaves prints negated by
 //!   De Morgan (`PrintC::negate_condition_ops`).
 //!
-//! `tail` (the default) also folds the exit tests that END a `do` loop's body
-//! in a function compiled without optimization.  An unoptimizing compiler
+//! `tail` also folds the exit tests that END a `do` loop's body in a function
+//! compiled without optimization.  An unoptimizing compiler
 //! lays `do { c = f(); } while (c != '\n' && c != -1);` out as the body, a test
 //! that leaves the loop and the bottom test, which kuna structured as
 //! `do { c = f(); if (c == 10) break; } while (c != -1);`.  `tail` prints the
@@ -67,7 +67,11 @@
 //!
 //! An optimizing compiler leaves the same shape from a rotated `while` loop
 //! whose body ends in `if (t) break;`, so `tail` leaves optimized code as
-//! structured; `alltail` folds there too.
+//! structured; `alltail` folds there too.  `calltail` (the default) is `tail`,
+//! and in optimized code folds the loops whose last statement before the
+//! first folded test is a call, `x = f(...);` or `f(...);`: a polled call
+//! whose result the loop tests on its way out, as in `do { r = waitpid(...);
+//! } while (r == -1 && errno == EINTR);`.  The fold itself is the same.
 //!
 //! Every test keeps its own expression; only the `!` of a negated test is
 //! added, absorbed into a comparison where the printer can.  C output only.
@@ -92,8 +96,11 @@ pub enum LoopExitCond {
     On,
     /// `On`, and fold the exit tests that end a `do` loop's body into its
     /// condition in a function compiled without optimization.
-    #[default]
     Tail,
+    /// `Tail`, and in an optimized function the tail folds whose statement
+    /// just before the first folded test is a call.
+    #[default]
+    CallTail,
     /// `Tail` in every function.
     AllTail,
 }
@@ -104,8 +111,13 @@ impl LoopExitCond {
         match self {
             LoopExitCond::Off | LoopExitCond::On => false,
             LoopExitCond::Tail => crate::p3_dataflow::kuna_unoptimized::is_unoptimized(fd),
-            LoopExitCond::AllTail => true,
+            LoopExitCond::CallTail | LoopExitCond::AllTail => true,
         }
+    }
+
+    /// Whether a tail fold in `fd` needs a call just before its first test.
+    pub(crate) fn tail_after_call_only(self, fd: &Funcdata) -> bool {
+        self == LoopExitCond::CallTail && !crate::p3_dataflow::kuna_unoptimized::is_unoptimized(fd)
     }
 }
 
@@ -117,7 +129,12 @@ impl OptionLoopExitCond {
 
     pub fn apply(&self, p1: &str) -> KunaResult<(LoopExitCond, String)> {
         match p1 {
-            "tail" | "" => Ok((
+            "calltail" | "" => Ok((
+                LoopExitCond::CallTail,
+                "Loop exit tests print as the loop condition, also at the end of an unoptimized do loop or after a call"
+                    .to_string(),
+            )),
+            "tail" => Ok((
                 LoopExitCond::Tail,
                 "Loop exit tests print as the loop condition, also at the end of an unoptimized do loop".to_string(),
             )),
@@ -128,7 +145,7 @@ impl OptionLoopExitCond {
             )),
             "off" => Ok((LoopExitCond::Off, "Loop exit tests print where they are structured".to_string())),
             other => Err(KunaError::parse(format!(
-                "Unknown loopexitcond value: {other} (expected off|on|tail|alltail)"
+                "Unknown loopexitcond value: {other} (expected off|on|tail|calltail|alltail)"
             ))),
         }
     }
@@ -337,6 +354,43 @@ impl PrintC {
             }
         }
         Some(TailFold { body: seq, head, tests, or: false })
+    }
+
+    /// (`calltail`) Whether the last statement `fold` leaves before its first
+    /// test is a call: `x = f(...);`, `f(...);`, or a cast of the call.
+    pub(crate) fn tail_follows_call(&self, fd: &Funcdata, fold: &TailFold) -> bool {
+        let Some(leaf) = fold.head.or_else(|| fold.body.last().copied()) else {
+            return false;
+        };
+        let Some(mut ops) = self.leaf_ops(fd, leaf) else {
+            return false;
+        };
+        if ops.last().and_then(|&l| fd.obank().get(l)).is_some_and(|o| o.code() == OpCode::CPUI_CBRANCH) {
+            ops.pop();
+        }
+        let is_call = |op: OpId| {
+            fd.obank().get(op).is_some_and(|o| matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND))
+        };
+        let Some(&last) = ops.last() else {
+            return false;
+        };
+        if is_call(last) {
+            return true;
+        }
+        let Some(o) = fd.obank().get(last) else {
+            return false;
+        };
+        if !matches!(
+            o.code(),
+            OpCode::CPUI_COPY | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT | OpCode::CPUI_SUBPIECE | OpCode::CPUI_CAST
+        ) {
+            return false;
+        }
+        o.get_in(0)
+            .and_then(|vn| fd.vbank().get(vn))
+            .filter(|v| v.is_implied())
+            .and_then(|v| v.get_def())
+            .is_some_and(is_call)
     }
 
     /// The fold of `BlockInfLoop` `inf`, if it has one: the body opens with

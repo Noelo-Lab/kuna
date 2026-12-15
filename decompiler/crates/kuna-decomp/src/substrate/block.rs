@@ -2216,6 +2216,15 @@ impl BlockGraph {
         self.replace_in_edge(outbl, i, blnew);
     }
 
+    /// (kuna) Take `dead` out of `graph_id`'s component list, leaving the
+    /// blocks in the arena: print-tree surgery for components no path reaches.
+    pub fn kuna_detach_components(&mut self, graph_id: BlockId, dead: &[BlockId]) {
+        self.arena[graph_id].list.retain(|c| !dead.contains(c));
+        for &bl in dead {
+            self.arena[bl].parent = None;
+        }
+    }
+
     /// Remove a FlowBlock from \b this BlockGraph and delete it
     /// (C++ `BlockGraph::removeBlock`, `block.cc:1520`).
     pub fn remove_block(&mut self, graph_id: BlockId, bl: BlockId) {

@@ -537,7 +537,7 @@ impl PrintCOptions {
             struct_defs: false,      // (kuna) no upstream equivalent; opt-in
             global_ref: crate::kuna_globalref::GlobalRefMode::Views, // (kuna) no upstream equivalent
             chain_assoc: crate::kuna_chainassoc::ChainAssoc::Flat, // (kuna) option chainassoc
-            loop_exit_cond: crate::kuna_loopexitcond::LoopExitCond::Tail, // (kuna) option loopexitcond
+            loop_exit_cond: crate::kuna_loopexitcond::LoopExitCond::CallTail, // (kuna) option loopexitcond
             brace_func: BraceStyle::NextLine,   // (kuna) DIV-34; upstream Emit::skip_line
             brace_ifelse: BraceStyle::SameLine, // Emit::same_line
             brace_loop: BraceStyle::SameLine,   // Emit::same_line
@@ -4877,8 +4877,13 @@ impl PrintC {
             }
             let skip = crate::p8_structure::kuna_tailform::skipped_return(fd, blk);
             let saved = std::mem::replace(&mut self.tailform_skip, skip);
+            // (kuna tailjoin) The arm's copy of the function tail is not printed.
+            let joined = crate::p8_structure::kuna_tailjoin::skipped(fd, blk).unwrap_or_default();
+            let skip_base = self.select_skip.len();
+            self.select_skip.extend(joined);
             // The copy's `copy` field is a *bblocks* BlockId.
             self.emit_basic_block_ops(fd, arch, under, true);
+            self.select_skip.truncate(skip_base);
             self.tailform_skip = saved;
         }
     }
@@ -5498,6 +5503,7 @@ impl PrintC {
             return false;
         };
         let tailform_skip = crate::p8_structure::kuna_tailform::skipped_return(fd, body);
+        let joined = crate::p8_structure::kuna_tailjoin::skipped(fd, body).unwrap_or_default();
         let mut printed = 0;
         let mut cur = fd.bb_op_head(under);
         while let Some(inst) = cur {
@@ -5506,7 +5512,7 @@ impl PrintC {
                 Some(o) => o,
                 None => continue,
             };
-            if self.is_suppressed_statement(fd, inst) || Some(inst) == tailform_skip {
+            if self.is_suppressed_statement(fd, inst) || Some(inst) == tailform_skip || joined.contains(&inst) {
                 continue;
             }
             // The body always prints under NO_BRANCH: every branch op is skipped.
@@ -6668,7 +6674,13 @@ impl PrintC {
             self.emit_block_do_while_top(fd, arch, blk); // (kuna looptest)
             return;
         }
-        if let Some(fold) = self.options.loop_exit_cond.folds_tail(fd).then(|| self.do_while_tail_fold(fd, blk)).flatten() {
+        let lec = self.options.loop_exit_cond;
+        if let Some(fold) = lec
+            .folds_tail(fd)
+            .then(|| self.do_while_tail_fold(fd, blk))
+            .flatten()
+            .filter(|fold| !lec.tail_after_call_only(fd) || self.tail_follows_call(fd, fold))
+        {
             self.emit_tail_fold_loop(fd, arch, blk, fold); // (kuna loopexitcond tail)
             return;
         }
@@ -6846,6 +6858,14 @@ impl PrintC {
     /// (kuna `loopexitcond`) The ops leaf `blk` prints, in order, when the last
     /// is its CBRANCH: the walk of [`chain_leaf_branch`](Self::chain_leaf_branch).
     pub(crate) fn leaf_printed_ops(&self, fd: &Funcdata, blk: BlockId) -> Option<Vec<OpId>> {
+        let ops = self.leaf_ops(fd, blk)?;
+        ops.last().and_then(|&l| fd.obank().get(l)).filter(|o| o.code() == OpCode::CPUI_CBRANCH)?;
+        Some(ops)
+    }
+
+    /// (kuna `loopexitcond`) The ops leaf `blk` prints, in order; a CBRANCH
+    /// can only be the last.
+    pub(crate) fn leaf_ops(&self, fd: &Funcdata, blk: BlockId) -> Option<Vec<OpId>> {
         let node = fd.sblocks_ref().block(blk);
         if node.get_type() != crate::block::BlockType::Copy || self.loop_tests.hidden.contains(&blk) {
             return None;
@@ -6875,7 +6895,6 @@ impl PrintC {
             }
             ops.push(inst);
         }
-        ops.last().and_then(|&l| fd.obank().get(l)).filter(|o| o.code() == OpCode::CPUI_CBRANCH)?;
         Some(ops)
     }
 

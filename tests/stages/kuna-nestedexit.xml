@@ -1,0 +1,52 @@
+<decompilertest>
+<!-- P8 structuring, option nestedexit (default on). gcc 11 -O0 -fno-inline,
+     x86-64, firstword built with optimize("O2"); the functions of
+     decompiler/crates/kuna-analysis/tests/fixtures/nestedexit.c:
+
+       while ((len = getl()) != -1) {
+         ...
+         start = line;
+         while (*start &amp;&amp; is_space(*start)) start++;
+         if (!*start) continue;
+         ... the first word of the line ...
+         if (!strcmp(key, start)) { found = n; break; }
+       }
+
+     gcc threads the `*start == 0` exit of the inner loop straight to the
+     outer loop's head. By default the inner loop leaves through its other
+     exit, so the rest of the outer body prints inside the outer loop, which
+     ends `while (strcmp(a0,s2))`. Under nestedexit off the inner loop's exit
+     is the outer loop's head: the inner loop ends the outer body, and the
+     rest of it prints after the loop behind gotos. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1170" readonly="true">f30f1efa554889e5c745fc00000000488b05ba2e00000fb60084c07535b8ffffffffe980000000488b05a22e0000488d5001488915972e00008b55fc8d4a01894dfc0fb6084863c2488d15a12e0000880c10488b05772e00000fb60084c07414488b05692e00000fb6003c0a7406837dfc3e7eb3488b05552e00000fb6003c0a7512488b05472e00004883c0014889053c2e00008b45fc4898488d15502e0000c60410008b45fc5dc30f1f8000000000f30f1efa554889e5897dfc837dfc207406837dfc097507b801000000eb05b8000000005dc366662e0f1f840000000000f30f1efa4157415641554989fd41544531e453488d1df62d0000660f1f440000e8fbfeffff83f8ff0f849500000083e8014183c4014898803c032e7504c60403000fbe3b4c8d35c52d00004084ff7516ebce660f1f440000410fbe7e014983c6014084ff74bae865ffffff85c075e9410fbe3e4084ff74a84d89f7eb110f1f00410fbe7f014983c7014084ff7442e83dffffff85c074e94c89f84c29f041803f008905512d0000740441c607004c89f64c89efe868fdffff85c00f8560ffffff4489e05b415c415d415e415fc30f1f004d29f744893d1e2d0000ebd10f1f4000</bytechunk>
+<bytechunk space="ram" offset="0x4040">000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
+<symbol space="ram" offset="0x1070" name="strcmp"/>
+<symbol space="ram" offset="0x1170" name="getl"/>
+<symbol space="ram" offset="0x1220" name="is_space"/>
+<symbol space="ram" offset="0x1250" name="firstword"/>
+<symbol space="ram" offset="0x4040" name="feed"/>
+<symbol space="ram" offset="0x4048" name="seen"/>
+<symbol space="ram" offset="0x4060" name="line"/>
+</binaryimage>
+<script>
+<com>parse line extern int strcmp(char *a,char *b);</com>
+<com>parse line extern int getl(void);</com>
+<com>parse line extern int is_space(int c);</com>
+<com>parse line extern int firstword(char *key);</com>
+<com>lo fu firstword</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option nestedexit off</com>
+<com>lo fu firstword</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="nestedexit #1: by default the outer loop ends with the strcmp test" min="1" max="1">\} while \(strcmp\(key,\(char \*\)b\)\);</stringmatch>
+<stringmatch name="nestedexit #2: by default the inner loop's other exit continues the outer loop by one goto" min="1" max="1">if \(!v1\) goto label_1270;</stringmatch>
+<stringmatch name="nestedexit #3: off, the rest of the outer body is entered by a goto after the loop" min="1" max="1">goto label_12de;</stringmatch>
+<stringmatch name="nestedexit #4: off, the outer loop is continued by a goto after the strcmp test" min="1" max="1">return v6;
+  goto label_1270;</stringmatch>
+<stringmatch name="nestedexit #5: gotos in both passes (2 by default, 3 off)" min="5" max="5">goto label_</stringmatch>
+</decompilertest>

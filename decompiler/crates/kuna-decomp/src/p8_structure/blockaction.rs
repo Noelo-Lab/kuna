@@ -307,16 +307,24 @@ impl LoopBody {
         looporder: &[LoopBody],
         cond: Option<BlockId>,
     ) {
-        self.exitblock = self.choose_exit(body, graph, looporder, cond);
+        self.exitblock = self.choose_exit(body, graph, looporder, cond, None);
+    }
+
+    /// (kuna `nestedexit`) The head of the loop immediately containing this one.
+    pub(crate) fn container_head(&self, looporder: &[LoopBody]) -> Option<BlockId> {
+        looporder[self.immed_container?].head
     }
 
     /// Read the enclosing loop in place. Commit the exit after the borrow ends.
-    fn choose_exit(
+    /// (kuna `nestedexit`) An exit to `avoid` is taken only when the enclosing
+    /// loop offers no other.
+    pub(crate) fn choose_exit(
         &self,
         body: &[BlockId],
         graph: &mut BlockGraph,
         looporder: &[LoopBody],
         cond: Option<BlockId>,
+        avoid: Option<BlockId>,
     ) -> Option<BlockId> {
         let mut trialexit: Vec<BlockId> = Vec::new();
 
@@ -378,7 +386,11 @@ impl LoopBody {
         }
         let mut extension = Vec::new();
         self.extend_to_container(&looporder[container_idx], &mut extension, graph);
-        let exit = trialexit.into_iter().find(|&bl| graph.block(bl).is_mark());
+        let exit = trialexit
+            .iter()
+            .copied()
+            .find(|&bl| graph.block(bl).is_mark() && Some(bl) != avoid)
+            .or_else(|| trialexit.iter().copied().find(|&bl| graph.block(bl).is_mark()));
         LoopBody::clear_marks(&extension, graph);
         exit
     }
@@ -1589,6 +1601,11 @@ pub struct CollapseStructure<'a> {
     loop_conds: Vec<(usize, BlockId)>,
     /// (kuna, `option loopcondhoist`) the rule made a choice upstream would not.
     rule_changed: bool,
+    /// (kuna `nestedexit`) take a nested loop's other exit over its enclosing
+    /// loop's head.
+    nested_exit: bool,
+    /// (kuna `nestedexit`) some nested loop had that choice.
+    nested_exit_seen: bool,
 }
 
 impl<'a> CollapseStructure<'a> {
@@ -1619,6 +1636,8 @@ impl<'a> CollapseStructure<'a> {
             loop_cond: None,
             loop_conds: Vec::new(),
             rule_changed: false,
+            nested_exit: false,
+            nested_exit_seen: false,
         }
     }
 
@@ -1710,6 +1729,13 @@ impl<'a> CollapseStructure<'a> {
             }
         }
         out
+    }
+
+    /// (kuna `nestedexit`) Take a nested loop's other exit over its enclosing
+    /// loop's head.  Builder method.
+    pub fn with_nested_exit(mut self, nested_exit: bool) -> Self {
+        self.nested_exit = nested_exit;
+        self
     }
 
     /// (kuna) Install the `guardarm` verdict.  Builder method; hand-built
@@ -2018,12 +2044,21 @@ impl<'a> CollapseStructure<'a> {
                 self.loopbody[idx].find_base(&mut body, self.graph);
                 let cond = self.loop_condition(idx);
                 let current = &self.loopbody[idx];
-                let mut exit = current.choose_exit(&body, self.graph, &self.loopbody, None);
+                let mut exit = current.choose_exit(&body, self.graph, &self.loopbody, None, None);
                 if let Some(c) = cond {
                     self.loop_conds.push((idx, c));
-                    let preferred = current.choose_exit(&body, self.graph, &self.loopbody, cond);
+                    let preferred = current.choose_exit(&body, self.graph, &self.loopbody, cond, None);
                     self.rule_changed |= exit != preferred;
                     exit = preferred;
+                }
+                // (kuna `nestedexit`)
+                if let Some(other) =
+                    crate::p8_structure::kuna_nestedexit::other_exit(current, &body, self.graph, &self.loopbody, cond, exit)
+                {
+                    self.nested_exit_seen = true;
+                    if self.nested_exit {
+                        exit = Some(other);
+                    }
                 }
                 let current = &mut self.loopbody[idx];
                 current.exitblock = exit;
@@ -4072,17 +4107,20 @@ fn copy_maps(data: &Funcdata) -> Vec<Option<BlockId>> {
 }
 
 /// Run `CollapseStructure` once over the seeded `sblocks`, returning its result,
-/// change count, the deferred condition flips and whether the loop-condition
-/// rule changed a choice.  (kuna `stackalloc`) Each proved native stack
-/// lifetime is pinned as its own region and structured first; failing to do
-/// so is the outer error, which fails the function.
+/// change count, the deferred condition flips, whether the loop-condition
+/// rule changed a choice and whether a nested loop could leave other than
+/// through its enclosing loop's head (`nestedexit`, taken when
+/// `nested_exit`).  (kuna `stackalloc`) Each proved native stack lifetime is
+/// pinned as its own region and structured first; failing to do so is the
+/// outer error, which fails the function.
 fn collapse_once(
     data: &mut Funcdata,
     loop_cond: Option<crate::p8_structure::kuna_loopcond::Rule>,
     inputs: CollapseInputs,
     guard_arm: bool,
     apply_index: u32,
-) -> KunaResult<(KunaResult<()>, int4, Vec<BlockId>, bool)> {
+    nested_exit: bool,
+) -> KunaResult<(KunaResult<()>, int4, Vec<BlockId>, bool, bool)> {
     let (exitleaf_facts, complex_blocks, condfold_sets, switch_blocks, switch_case_edges) = inputs;
     let sroot = data.sblocks_root();
     if data.get_arch().loop_continue {
@@ -4091,6 +4129,7 @@ fn collapse_once(
     let mut cc = 0;
     let mut flips = Vec::new();
     let mut rule_changed = false;
+    let mut nested_seen = false;
     for region in seed_stack_scope_regions(data)? {
         let inner_complex = region.complex_blocks(&complex_blocks);
         let inner_condfold = region.condition_sets(&condfold_sets);
@@ -4103,18 +4142,21 @@ fn collapse_once(
             .with_exitleaf_facts(inner_facts, apply_index)
             .with_guard_arm(guard_arm)
             .with_loop_cond(loop_cond)
+            .with_nested_exit(nested_exit)
             .with_complex_blocks(inner_complex)
             .with_condfold_sets(inner_condfold);
         let result = inner.collapse_all();
         cc += inner.get_change_count() + 1;
         flips.extend(inner.take_pending_flips());
         rule_changed |= inner.rule_changed;
+        nested_seen |= inner.nested_exit_seen;
         result?;
     }
     let mut collapse = CollapseStructure::new(data.sblocks_mut(), sroot)
         .with_exitleaf_facts(exitleaf_facts, apply_index)
         .with_guard_arm(guard_arm)
         .with_loop_cond(loop_cond)
+        .with_nested_exit(nested_exit)
         .with_complex_blocks(complex_blocks)
         .with_condfold_sets(condfold_sets)
         .with_switch_blocks(switch_blocks)
@@ -4126,7 +4168,7 @@ fn collapse_once(
     } else {
         flips.extend(collapse.take_pending_flips());
     }
-    Ok((res, cc, flips, rule_changed || collapse.rule_changed))
+    Ok((res, cc, flips, rule_changed || collapse.rule_changed, nested_seen || collapse.nested_exit_seen))
 }
 
 impl Action for ActionBlockStructure {
@@ -4419,7 +4461,8 @@ impl ActionBlockStructure {
         }
         // (kuna, `option loopcondhoist`) A structuring by the loop conditions that
         // prints more gotos than the upstream exit choice is not kept.
-        let retry = loop_cond.map(|_| {
+        let nested = data.get_arch().nested_exit;
+        let retry = (loop_cond.is_some() || nested).then(|| {
             (exitleaf_facts.clone(), complex_blocks.clone(), condfold_sets.clone(), switch_blocks.clone(), switch_case_edges.clone())
         });
         let once = collapse_once(
@@ -4428,22 +4471,24 @@ impl ActionBlockStructure {
             (exitleaf_facts, complex_blocks, condfold_sets, switch_blocks, switch_case_edges),
             guard_arm,
             apply_index,
+            false,
         );
-        let (mut collapse_res, mut cc, mut flips, changed) = match once {
+        let (mut collapse_res, mut cc, mut flips, changed, mut nested_seen) = match once {
             Ok(once) => once,
             Err(error) => {
                 ctx.error = Some(error);
                 return -1;
             }
         };
-        if let Some(inputs) = retry {
+        let mut kept_cond = loop_cond;
+        if let (Some(_), Some(inputs)) = (loop_cond, retry.clone()) {
             let with = crate::p8_structure::kuna_loopcond::printed_gotos(data.sblocks_ref(), data.sblocks_root());
             if collapse_res.is_ok() && with > 0 && changed {
                 let first = std::mem::take(data.sblocks_mut());
                 let seeded = copy_maps(data);
                 data.reseed_sblocks_copy();
                 let same_seed = first.root == data.sblocks_ref().root && seeded == copy_maps(data);
-                let plain = match collapse_once(data, None, inputs.clone(), guard_arm, apply_index) {
+                let plain = match collapse_once(data, None, inputs.clone(), guard_arm, apply_index, false) {
                     Ok(plain) => plain,
                     Err(error) => {
                         ctx.error = Some(error);
@@ -4452,13 +4497,47 @@ impl ActionBlockStructure {
                 };
                 let without = crate::p8_structure::kuna_loopcond::printed_gotos(data.sblocks_ref(), data.sblocks_root());
                 if plain.0.is_ok() && without < with {
-                    (collapse_res, cc, flips, _) = plain;
+                    (collapse_res, cc, flips, _, nested_seen) = plain;
+                    kept_cond = None;
                 } else if same_seed {
                     *data.sblocks_mut() = first;
                 } else {
                     data.reseed_sblocks_copy();
-                    match collapse_once(data, loop_cond, inputs, guard_arm, apply_index) {
-                        Ok(again) => (collapse_res, cc, flips, _) = again,
+                    match collapse_once(data, loop_cond, inputs, guard_arm, apply_index, false) {
+                        Ok(again) => (collapse_res, cc, flips, _, nested_seen) = again,
+                        Err(error) => {
+                            ctx.error = Some(error);
+                            return -1;
+                        }
+                    }
+                }
+            }
+        }
+        // (kuna `nestedexit`) A nested loop that left through its enclosing
+        // loop's head leaves through its other exit when that prints fewer gotos.
+        if let (true, true, true, Some(inputs)) = (nested, nested_seen, collapse_res.is_ok(), retry) {
+            let with = crate::p8_structure::kuna_loopcond::printed_gotos(data.sblocks_ref(), data.sblocks_root());
+            if with > 0 {
+                let first = std::mem::take(data.sblocks_mut());
+                let seeded = copy_maps(data);
+                data.reseed_sblocks_copy();
+                let same_seed = first.root == data.sblocks_ref().root && seeded == copy_maps(data);
+                let trial = match collapse_once(data, kept_cond, inputs.clone(), guard_arm, apply_index, true) {
+                    Ok(trial) => trial,
+                    Err(error) => {
+                        ctx.error = Some(error);
+                        return -1;
+                    }
+                };
+                let without = crate::p8_structure::kuna_loopcond::printed_gotos(data.sblocks_ref(), data.sblocks_root());
+                if trial.0.is_ok() && without < with {
+                    (collapse_res, cc, flips, _, _) = trial;
+                } else if same_seed {
+                    *data.sblocks_mut() = first;
+                } else {
+                    data.reseed_sblocks_copy();
+                    match collapse_once(data, kept_cond, inputs, guard_arm, apply_index, false) {
+                        Ok(again) => (collapse_res, cc, flips, _, _) = again,
                         Err(error) => {
                             ctx.error = Some(error);
                             return -1;
@@ -4475,8 +4554,8 @@ impl ActionBlockStructure {
             crate::p8_structure::kuna_foldentry::mark_every_jump(data.sblocks_mut(), sroot);
             let (switch_blocks, switch_case_edges) = crate::p8_structure::region_structurer::compute_switch_maps(data);
             let inputs = (Default::default(), Default::default(), Default::default(), switch_blocks, switch_case_edges);
-            match collapse_once(data, None, inputs, false, apply_index) {
-                Ok(again) => (collapse_res, cc, flips, _) = again,
+            match collapse_once(data, None, inputs, false, apply_index, false) {
+                Ok(again) => (collapse_res, cc, flips, _, _) = again,
                 Err(error) => {
                     ctx.error = Some(error);
                     return -1;

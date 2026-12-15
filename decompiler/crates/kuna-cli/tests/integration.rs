@@ -432,8 +432,14 @@ mod loopinit_round_trip;
 mod looptestwrap_round_trip;
 #[path = "loopexittail_round_trip.rs"]
 mod loopexittail_round_trip;
+#[path = "nestedexit_round_trip.rs"]
+mod nestedexit_round_trip;
 #[path = "tailelse_round_trip.rs"]
 mod tailelse_round_trip;
+#[path = "tailjoin_round_trip.rs"]
+mod tailjoin_round_trip;
+#[path = "flaghoist_round_trip.rs"]
+mod flaghoist_round_trip;
 #[path = "testsink_round_trip.rs"]
 mod testsink_round_trip;
 #[path = "threadguard_round_trip.rs"]
@@ -1175,5 +1181,7 @@ mod compactc_cli;
 #[path = "tokens_cli.rs"]
 mod tokens_cli;
 
+#[path = "deadtail_round_trip.rs"]
+mod deadtail_round_trip;
 #[path = "guardwin_round_trip.rs"]
 mod guardwin_round_trip;
