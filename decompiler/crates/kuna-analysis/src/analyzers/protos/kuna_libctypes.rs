@@ -246,13 +246,14 @@ pub(super) const NAMED_AGGREGATES: &[NamedAggregate] = &[
 /// `sigaction`, ...) is marked to print as `struct stat64`: C keeps a typedef
 /// name and a function in one namespace, so the bare `stat64` the type would
 /// otherwise print as cannot sit beside a call to `stat64(...)`.
-pub(super) fn named_aggregate(
+pub(super) fn named_aggregate<N: Into<super::LibcNaming>>(
     name: &str,
     types: &dyn TypeFactory,
     word_size: uint4,
-    layout: Layout,
+    naming: N,
 ) -> KunaResult<Rc<Datatype>> {
-    let held = resolve_named_aggregate(name, types, word_size, layout)?;
+    let naming = naming.into();
+    let held = resolve_named_aggregate(name, types, word_size, naming)?;
     if held.get_metatype() == type_metatype::TYPE_STRUCT && names_a_libc_function(held.get_name()) {
         types.kuna_mark_tag_spelled(held.get_name());
     }
@@ -270,13 +271,23 @@ fn resolve_named_aggregate(
     name: &str,
     types: &dyn TypeFactory,
     word_size: uint4,
-    layout: Layout,
+    naming: super::LibcNaming,
 ) -> KunaResult<Rc<Datatype>> {
     let Some(agg) = NAMED_AGGREGATES.iter().find(|a| a.name == name) else {
         return Err(KunaError::lowlevel(format!(
             "libctypes: no width is known for `{name}`"
         )));
     };
+    // Central ABI gate: on an LP64 target only the UAPI-fixed subset may be
+    // named. This is the single choke point, so every caller (signature
+    // building, stream slots, field recursion, the object-gone declare path)
+    // is held to the same invariant; a denied name is refused rather than
+    // minted with an x86-64 width.
+    if !naming.admits(name) {
+        return Err(KunaError::lowlevel(format!(
+            "libctypes: `{name}` is not a valid named aggregate under this ABI policy ({naming:?})"
+        )));
+    }
     // The declared width is the identity test. A struct of that width under that
     // name is either the platform's own definition (complete, with its fields) or
     // the shell an earlier slot of this same table minted — adopt either. Anything
@@ -307,7 +318,7 @@ fn resolve_named_aggregate(
     // order possible — see `glibc`'s module header). The completed struct drops
     // `type_incomplete`: it has its members, and the `.h` emitter should print
     // them.
-    if layout == Layout::Glibc {
+    if naming.installs_fields() {
         if let Some(rows) = glibc::layout_for(name) {
             // A layout that points at itself (`addrinfo::ai_next`) needs the
             // shell first. A DECLARED record carries a completion link, so the
@@ -319,11 +330,11 @@ fn resolve_named_aggregate(
             types.kuna_mark_libc_layout(name);
             if glibc::refers_to_itself(rows) {
                 let shell = types.kuna_declare_record(name, false)?;
-                let fields = glibc::build_fields(rows, types, word_size, Some(&shell))?;
+                let fields = glibc::build_fields(rows, types, word_size, Some(&shell), naming)?;
                 return types
                     .set_fields_struct_raw(&shell, fields, Vec::new(), agg.size, agg.align, 0);
             }
-            let fields = glibc::build_fields(rows, types, word_size, None)?;
+            let fields = glibc::build_fields(rows, types, word_size, None, naming)?;
             let shell = types.get_type_struct(name)?;
             return types
                 .set_fields_struct_raw(&shell, fields, Vec::new(), agg.size, agg.align, 0);
@@ -717,20 +728,26 @@ impl AnalysisPass for LibcTypesPass {
         if kuna_decomp::kuna_libctypes::libctypes_layout() == Layout::Off {
             return out;
         }
-        // Two questions about THIS image, each able to make a declaration wrong.
-        // The widths are glibc x86-64's, and a width larger than the real one
-        // folds a caller's neighbouring locals into the struct it hands over, so
-        // on any other ABI no slot is named at all (`Off`). `glibc` then asks for
-        // the published field layouts, which need the same image to name glibc
-        // (refused => the `opaque` shells). See `super::effective_libctypes_layout`.
-        let layout = super::effective_libctypes_layout(ctx.file);
-        // Both decisions are FACTS about this image, and the only consumer that
-        // cannot re-derive them is the one that runs after the object file is
-        // gone: a `--define-function 0x..=fopen` directive. Carry them.
-        out.libctypes_glibc = layout == Layout::Glibc;
-        out.libctypes_refused = layout == Layout::Off;
         let types = ctx.arch.types();
         let (_addr_size, word_size) = ctx.arch.data_org();
+        // Resolve the ONE ABI policy for this image: the user `libctypes`
+        // option layered over the target's pointer width / architecture /
+        // libc. This is the single decision the choke point enforces; the
+        // x86-64 table stays exact there and every other LP64 ABI gets only
+        // the UAPI-fixed subset.
+        let option = kuna_decomp::kuna_libctypes::libctypes_layout();
+        let naming = super::LibcNaming::resolve(
+            option,
+            ctx.file,
+            types.get_size_of_pointer() as u32,
+            types.get_size_of_long() as u32,
+        );
+        // Carry the resolved policy's facts for the object-gone consumer
+        // (`--define-function`), which reconstructs the same `LibcNaming`.
+        out.libctypes_glibc = naming == super::LibcNaming::Glibc;
+        out.libctypes_refused = naming == super::LibcNaming::Off;
+        out.libctypes_lp64_portable = naming == super::LibcNaming::Lp64Portable;
+        out.libctypes_lp64_opaque = naming == super::LibcNaming::Lp64Opaque;
         // IMPORTED names only, for the two name tables — where `LibProtoPass`
         // also matches a name the image DEFINES. A defined `fopen` is this
         // image's own function, and on a `-g` image it has a DWARF prototype
@@ -743,29 +760,30 @@ impl AnalysisPass for LibcTypesPass {
             ctx.image.expect("load-time analysis image"),
         );
         let imported = super::loaded_function_names(ctx.file, ctx.bytes, &reloc_imports, true);
-        // The stream slots mint the same `FILE` at the same width, so they are
-        // refused with the rest: the shell's size is a claim too (`structdefs`
-        // reports it).
-        if layout == Layout::Off {
+        // With nothing nameable the shipped tables are untouched (no shell may
+        // be interned that the DWARF importer could meet).
+        if naming == super::LibcNaming::Off {
             return out;
         }
-        seed_named_prototypes(&mut out, &imported, LIBC_SCALAR_NAMED, types, word_size, layout);
-        seed_resolved_prototypes(&mut out, &resolved, LIBC_SCALAR_NAMED, types, word_size, layout);
+        seed_named_prototypes(&mut out, &imported, LIBC_SCALAR_NAMED, types, word_size, naming);
+        seed_resolved_prototypes(&mut out, &resolved, LIBC_SCALAR_NAMED, types, word_size, naming);
         // The obstack exception and its two channels (see `LIBC_DEFINED_NAMED`).
         // The defined channel takes the DEFINED names, not the union: an
         // ordinary import is in the union, and the two channels disagree about
         // the size slots.
         let defined = unambiguous_defined_function_names(ctx.file, ctx.bytes, &reloc_imports);
-        seed_named_prototypes(&mut out, &defined, LIBC_DEFINED_NAMED, types, word_size, layout);
-        seed_named_prototypes(&mut out, &imported, LIBC_IMPORTED_OBSTACK, types, word_size, layout);
-        seed_resolved_prototypes(&mut out, &resolved, LIBC_IMPORTED_OBSTACK, types, word_size, layout);
-        seed_named_prototypes(&mut out, &imported, LIBC_NAMED, types, word_size, layout);
-        seed_resolved_prototypes(&mut out, &resolved, LIBC_NAMED, types, word_size, layout);
-        seed_named_prototypes(&mut out, &imported, LIBC_EXT_NAMED, types, word_size, layout);
-        seed_resolved_prototypes(&mut out, &resolved, LIBC_EXT_NAMED, types, word_size, layout);
+        seed_named_prototypes(&mut out, &defined, LIBC_DEFINED_NAMED, types, word_size, naming);
+        seed_named_prototypes(&mut out, &imported, LIBC_IMPORTED_OBSTACK, types, word_size, naming);
+        seed_resolved_prototypes(&mut out, &resolved, LIBC_IMPORTED_OBSTACK, types, word_size, naming);
+        seed_named_prototypes(&mut out, &imported, LIBC_NAMED, types, word_size, naming);
+        seed_resolved_prototypes(&mut out, &resolved, LIBC_NAMED, types, word_size, naming);
+        seed_named_prototypes(&mut out, &imported, LIBC_EXT_NAMED, types, word_size, naming);
+        seed_resolved_prototypes(&mut out, &resolved, LIBC_EXT_NAMED, types, word_size, naming);
         // The stream slots themselves. Not a prototype: a data symbol whose type
-        // the dynamic relocation states outright (see `streams`).
-        out.typed_data = streams::stream_data_symbols(ctx.file, types, word_size, layout);
+        // the dynamic relocation states outright (see `streams`). On an LP64
+        // subset target `FILE` is not admissible, so `named_aggregate` refuses
+        // it and `stream_data_symbols` returns empty — no special case here.
+        out.typed_data = streams::stream_data_symbols(ctx.file, types, word_size, naming);
         out
     }
 }

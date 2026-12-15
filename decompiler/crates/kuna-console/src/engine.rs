@@ -665,6 +665,15 @@ pub struct ConsoleProgram {
     /// width-stable `void *` signature, exactly as an imported one did. `false`
     /// on every path with no analysis tier.
     libctypes_refused: bool,
+    /// (kuna `libctypes`) The load-time pass admitted the LP64-portable set on
+    /// a non-x86-64 image (`AnalysisOutput::libctypes_lp64_portable`). A
+    /// declared name then resolves under [`LibcNaming::Lp64Portable`], not the
+    /// x86 table.
+    libctypes_lp64_portable: bool,
+    /// (kuna `libctypes`) The load-time pass resolved a non-x86-64 LP64 image
+    /// under explicit `opaque` (`AnalysisOutput::libctypes_lp64_opaque`):
+    /// restricted portable names as fieldless shells.
+    libctypes_lp64_opaque: bool,
     mips_library_vetoes: BTreeSet<u64>,
     /// (kuna) What became of each configured `.fid` database at the last
     /// analysis commit (`AnalysisOutput::fid_databases`). Empty when the FID
@@ -3174,19 +3183,25 @@ impl ConsoleProgram {
     fn seed_declared_libc_prototype(&mut self, name: &str, addr: &Address) {
         if self.mips_library_vetoes.contains(&addr.get_offset()) { return; }
         let (_addr_size, word_size) = self.arch().data_org();
-        // The layout is the load-time pass's decision, not a fresh one: only an
-        // image whose own target gate passed may be handed the glibc field
-        // layouts (see `Self::libctypes_glibc`).
-        let layout = if self.libctypes_refused {
-            kuna_decomp::kuna_libctypes::LibcTypesLayout::Off
+        // The ABI policy is the load-time pass's decision, not a fresh one:
+        // only an image the target gate accepted may be handed the glibc field
+        // layouts (see `Self::libctypes_glibc`), and a non-x86-64 LP64 image gets
+        // the LP64-portable set, fielded unless the run asked for `opaque`
+        // (`Self::libctypes_lp64_portable` / `_lp64_opaque`).
+        let naming = if self.libctypes_refused {
+            kuna_analysis::protos::LibcNaming::Off
+        } else if self.libctypes_lp64_opaque {
+            kuna_analysis::protos::LibcNaming::Lp64Opaque
+        } else if self.libctypes_lp64_portable {
+            kuna_analysis::protos::LibcNaming::Lp64Portable
         } else if self.libctypes_glibc {
-            kuna_decomp::kuna_libctypes::LibcTypesLayout::Glibc
+            kuna_analysis::protos::LibcNaming::Glibc
         } else {
-            kuna_decomp::kuna_libctypes::LibcTypesLayout::Opaque
+            kuna_analysis::protos::LibcNaming::Opaque
         };
         let pieces = {
             let types = self.arch().types();
-            kuna_analysis::protos::declared_libc_prototype(name, types, word_size, layout)
+            kuna_analysis::protos::declared_libc_prototype(name, types, word_size, naming)
         };
         let whole = kuna_decomp::kuna_typedcallabi::returns_doubles_whole(self.arch());
         let pieces = pieces.filter(|p| whole || !kuna_decomp::kuna_typedcallabi::declares_a_float(p));
@@ -4983,6 +4998,8 @@ fn empty_program(
         dwarf_locals: Vec::new(),
         libctypes_glibc: false,
         libctypes_refused: false,
+        libctypes_lp64_portable: false,
+        libctypes_lp64_opaque: false,
         mips_library_vetoes: BTreeSet::new(),
         fid_databases: Vec::new(),
         rust_profile_request: None,
@@ -6588,6 +6605,8 @@ fn commit_analysis_output(
     //     `load file` of a foreign-arch image clears what the first established.
     prog.libctypes_glibc = out.libctypes_glibc;
     prog.libctypes_refused = out.libctypes_refused;
+    prog.libctypes_lp64_portable = out.libctypes_lp64_portable;
+    prog.libctypes_lp64_opaque = out.libctypes_lp64_opaque;
 
     // 0c. (kuna `objc`) The Objective-C reference slots the `objc` pass
     //     reported constant: painted `Varnode::readonly` like 1b below AND added to

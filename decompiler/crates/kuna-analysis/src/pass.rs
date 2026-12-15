@@ -777,6 +777,17 @@ pub struct AnalysisOutput {
     /// Carried for the same late consumer as [`Self::libctypes_glibc`], which
     /// must then answer from the width-stable `void *` tables too.
     pub libctypes_refused: bool,
+    /// (kuna `libctypes`) The pass resolved a non-x86-64 LP64 image and
+    /// admitted only the LP64-portable set (kernel UAPI plus verified POSIX
+    /// records). Carried for the same object-gone late consumer as the two
+    /// flags above, which reconstructs the
+    /// [`crate::analyzers::protos::LibcNaming::Lp64Portable`] policy.
+    pub libctypes_lp64_portable: bool,
+    /// (kuna `libctypes`) The pass resolved a non-x86-64 LP64 image under an
+    /// explicit `opaque` option: the same restricted portable name set, but
+    /// sized fieldless shells only. Reconstructs
+    /// [`crate::analyzers::protos::LibcNaming::Lp64Opaque`].
+    pub libctypes_lp64_opaque: bool,
     /// (kuna `armframes`) What whole-image frame recovery decided, for a
     /// `--jobs` worker to replay.
     pub arm_frames: Option<crate::aif::kuna_framereplay::ArmFrameReplay>,
@@ -1043,6 +1054,8 @@ impl AnalysisOutput {
         self.format_sites.extend(other.format_sites);
         self.libctypes_glibc |= other.libctypes_glibc;
         self.libctypes_refused |= other.libctypes_refused;
+        self.libctypes_lp64_portable |= other.libctypes_lp64_portable;
+        self.libctypes_lp64_opaque |= other.libctypes_lp64_opaque;
         if other.arm_frames.is_some() {
             self.arm_frames = other.arm_frames;
         }
