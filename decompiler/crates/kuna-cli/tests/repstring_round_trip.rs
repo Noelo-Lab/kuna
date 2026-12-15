@@ -3,6 +3,8 @@
 //! off and on; the x86-64 one is compiled under gcc and clang at -O0 and -O2
 //! beside a `main` that states what each function computes, so the printed
 //! builtins must write the same bytes and return the same values as the loops.
+//! A second image fills and copies into each function's own frame
+//! (`repstring frame`, the default).
 use crate::common;
 use common::process;
 use std::process::Command;
@@ -122,6 +124,113 @@ fn repeated_string_instructions_round_trip_through_the_printed_builtins() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// The functions of `repframe_x86_64` (`repframe.c`), each filling or copying
+/// into its own frame; `in_loop`'s count sits in a register a call may change,
+/// so it keeps its loop.
+const FRAME_FUNCS: &[&str] = &["zero_set", "refill", "before", "half", "copy_read", "local_copy", "in_loop", "bytes"];
+const FRAME_LOOP: &str = "in_loop";
+
+const FRAME_PRELUDE: &str = r#"
+#include <stdio.h>
+#include <string.h>
+#define builtin_memcpy memcpy
+#define builtin_memset memset
+long sum8();
+static void builtin_memset64(unsigned long *d, unsigned long v, unsigned long n) { while (n--) *d++ = v; }
+"#;
+
+const FRAME_MAIN: &str = r#"
+long sum8(a) const long *a; { long r = 0; for (int i = 0; i < 8; i++) r = r * 31 + a[i]; return r; }
+#define F(ret, f) ((ret (*)())(void (*)())f)
+#define CHECK(got, want) do { long g_ = (long)(got), w_ = (long)(want); if (g_ != w_) { \
+    printf("%s [%ld]: %lx, want %lx\n", #got, x, g_, w_); bad++; } } while (0)
+static long r_sum8(const long *a) { long r = 0; for (int i = 0; i < 8; i++) r = r * 31 + a[i]; return r; }
+int main(void) {
+  int bad = 0;
+  long src[8];
+  for (int i = 0; i < 8; i++) src[i] = i * 1000003L + 11;
+  for (long x = -3; x < 40; x += 7) {
+    long a[8], b[8];
+    for (int i = 0; i < 8; i++) a[i] = 0;
+    a[3] = x;
+    CHECK(F(long, zero_set)(x), r_sum8(a) ^ x);
+    CHECK(F(long, refill)(x), 7 * 3 + 7 + 8);
+    for (int i = 0; i < 8; i++) a[i] = 0;
+    CHECK(F(long, before)(x), 5 * x + r_sum8(a));
+    for (int i = 0; i < 8; i++) a[i] = i < 4 ? 0 : x;
+    CHECK(F(long, half)(x), 3 * x + r_sum8(a));
+    for (int i = 0; i < 8; i++) a[i] = src[i];
+    a[2] += x;
+    CHECK(F(long, copy_read)(src, x), r_sum8(a) + a[1]);
+    for (int i = 0; i < 8; i++) b[i] = x + i;
+    CHECK(F(long, local_copy)(x), r_sum8(b) + b[3]);
+    long r = 0;
+    for (int i = 0; i < (int)(x & 15); i++) {
+      for (int j = 0; j < 8; j++) a[j] = i;
+      a[i & 7] += 1;
+      r += r_sum8(a) + a[0];
+    }
+    CHECK(F(long, in_loop)((int)(x & 15)), r);
+    char c[32];
+    for (int i = 0; i < 32; i++) c[i] = (char)(x + i);
+    for (int i = 5; i < 24; i++) c[i] = 0x41;
+    r = 0;
+    for (int i = 0; i < 32; i++) r = r * 7 + c[i];
+    CHECK(F(long, bytes)(x), r);
+  }
+  return bad != 0;
+}
+"#;
+
+/// (`repstring frame`) A fill or copy of a constant count into the function's
+/// own frame prints as a builtin by default, and the printed functions, built
+/// beside a `main` that states what each computes, return the same values:
+/// slots written before a fill and read after it read the fill, a slot set
+/// after it is an element of the same array, and a fill of half an array
+/// leaves the other half.
+#[test]
+fn frame_copies_and_fills_round_trip_through_the_printed_builtins() {
+    let compilers: Vec<_> = ["gcc", "clang"]
+        .into_iter()
+        .filter(|cc| process::optional_output(Command::new(cc).arg("--version")).is_some())
+        .collect();
+    assert!(!compilers.is_empty(), "the round trip requires a C compiler");
+    let path = common::fixture("repframe_x86_64");
+    let funcs = FRAME_FUNCS.join(",");
+    let args = ["decompile-all", path.as_str(), "--functions", funcs.as_str()];
+    let (text, err, rc) = common::run_kuna(&args);
+    assert_eq!(rc, 0, "repframe_x86_64: {err}");
+    for name in FRAME_FUNCS {
+        let body = function(&text, name);
+        let want = *name != FRAME_LOOP;
+        assert!(body.contains("builtin_mem") == want && body.contains(" -= 1;") != want, "{name}:\n{body}");
+    }
+    let program = format!("{FRAME_PRELUDE}\n{text}\n{FRAME_MAIN}");
+    for cc in &compilers {
+        for level in ["-O0", "-O2"] {
+            let src = common::scratch_file(&format!("repframe-{cc}{level}"), "c");
+            let exe = src.with_extension("exe");
+            std::fs::write(&src, &program).unwrap();
+            let out = Command::new(cc)
+                .args(["-std=gnu11", "-w", "-fwrapv", level, "-o", exe.to_str().unwrap(), src.to_str().unwrap()])
+                .args(common::CC_GCC15_DEMOTE)
+                .capped_output()
+                .expect("spawn the C compiler");
+            assert!(
+                out.status.success(),
+                "{cc} {level} rejected the printed C (repframe):\n{}\n{text}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let run = Command::new(&exe).capped_output().expect("run the round trip");
+            assert!(
+                run.status.success(),
+                "repframe printed by default and built by {cc} {level} computes a different value:\n{}\n{text}",
+                String::from_utf8_lossy(&run.stdout)
+            );
         }
     }
 }

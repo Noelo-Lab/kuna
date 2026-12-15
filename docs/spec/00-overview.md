@@ -1797,9 +1797,10 @@ region structuring, `action activeparam`'s trial scoring, a
 store-reachability walk or a jump-table step (`jump-table value walk` for
 the loop over a table's values). A walk that recurses too often
 to read the clock at each step probes through
-`decompile_drive.rs (budget_probe)`, which reads it every 256th call and,
-once it has seen the budget spent, answers at once for the rest of the drive;
-it names no site, so the loop driving the walk names it. While a flow-time table is being recovered
+`decompile_drive.rs (budget_probe)`. The inline counter calls the clock and
+memory check every 256th probe. Once it sees the budget spent, each probe
+answers at once for the rest of the drive. The loop driving the walk names
+the site. While a flow-time table is being recovered
 (`decompile_drive.rs (JumpTableScope)`) a site from inside that recovery — an
 action of the reduced `jumptable` pipeline, say — is suffixed with the indirect
 jump's address. Each drive starts with no site and restores the enclosing
@@ -3976,6 +3977,12 @@ block's operation count. Blocks of up to 255 operations step exactly as
 before; a longer block's gap shrinks as it grows, a renumber then leaves room
 for about as many appends as the block already holds, and the renumbers of a
 block grow with the logarithm of its length.
+
+Heritage prepends MULTIEQUALs to the block. The first takes the midpoint
+before the first regular operation. Each new MULTIEQUAL prepended to the
+run takes the integer just before the previous head. These operations all
+have cover point zero. An ordinary insertion at the beginning still goes
+after the run, with the other half of the gap available.
 
 Heritage can place thousands of INDIRECT guards before one call. The first
 guard takes the midpoint, leaving room for ordinary inserts that skip back

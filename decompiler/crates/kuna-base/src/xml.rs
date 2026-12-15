@@ -2513,8 +2513,16 @@ mod tests {
         // and kuna-teststep / a latch test of a count before its step tests the stepped value (testsink step)
         // and kuna-nesteddo / a retry of one call in two nested do loops prints as one do-while joined by || (option loopexitcond)
         // and kuna-threadguard / a loop guard's skip edge threaded past the post-loop test goes back through it
+        // and kuna-repframe / a rep fill or copy into the function's own frame is a builtin (repstring frame)
+        // and kuna-condstmts-nest / a call ahead of a later && test starts a nested if (condstmts nest)
+        // and kuna-vftableshape / a /GR- PE names the vftables its constructors store (option vftableshape)
+        // and kuna-testjoin-entry / a loop entered at its bottom test gets one entry (testjoin entry)
+        // and kuna-retarms / a merged return splits per arm beside a one-block if (option retarms)
+        // and kuna-latchthread-inner / an inner loop sharing its outer loop's head stays an inner loop
+        // and kuna-exitthread / a loop exit sent past the code after the loop goes back through it
+        // and kuna-tailelse / a function-tail if/else whose arms gcc gave their own returns (option tailelse)
         // and kuna-loopcalltail / an optimized do loop's exit test right after a call prints in its condition (option loopexitcond calltail)
-        assert_eq!(count, 1146, "corpus file count drifted");
+        assert_eq!(count, 1154, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

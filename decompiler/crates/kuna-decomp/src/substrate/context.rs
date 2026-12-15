@@ -1265,6 +1265,8 @@ pub struct ArchContext {
     /// (kuna) `repstring` — collapse an x86 `rep movs`/`rep stos`/`repz cmpsb` loop
     /// into a copy, fill or compare builtin.
     pub rep_string: bool,
+    /// (kuna) `repstring frame` — also one into the function's own frame.
+    pub rep_string_frame: bool,
     /// (kuna) region-based (Phoenix/SAILR) structurer: structure the CFG by
     /// walking the [`KunaRegionIdentifier`](crate::p7_regions::kuna_regionid)
     /// region tree and matching Phoenix acyclic schemas instead of running
@@ -1453,6 +1455,8 @@ pub struct ArchContext {
     /// (kuna) `condstmts`: most statements a folded condition operand may print
     /// before its test; negative = off.  See [`crate::p8_structure::kuna_condstmts`].
     pub cond_stmts: int4,
+    /// (kuna `condstmts nest`) See [`crate::p8_structure::kuna_condstmts`].
+    pub cond_stmts_nest: bool,
     /// (kuna `gotoreduce`) Which small return tails are duplicated into a `goto`
     /// source.  See [`crate::p8_structure::kuna_gotoreduce`].
     pub goto_reduce: crate::p8_structure::kuna_gotoreduce::GotoReduceMode,
@@ -1475,6 +1479,8 @@ pub struct ArchContext {
     pub latch_join: bool,
     /// (kuna) put back a threaded latch test first (`dedupitetail thread`).
     pub latch_thread: bool,
+    /// (kuna) also put back a test whose skipping latch closes an inner loop (`dedupitetail threadall`).
+    pub latch_thread_inner: bool,
     /// (kuna) run a loop latch's statements ahead of its exit test (`testsink`).
     pub test_sink: bool,
     /// (kuna) `threadguard` -- see `Architecture::thread_guard`.
@@ -1486,6 +1492,8 @@ pub struct ArchContext {
     pub head_sink: bool,
     /// (kuna) join two copies of a conditional test (`testjoin`).
     pub test_join: bool,
+    /// (kuna) `testjoin entry`: join through same-register loads, drop emptied copies.
+    pub test_join_entry: bool,
     /// (kuna) test a counter's stepped value where the latch tests it before the step (`testsink step`).
     pub test_step: bool,
     /// (kuna) angr `ITERegionConverter`: rewrite a two-arm assignment *diamond*
@@ -1517,6 +1525,8 @@ pub struct ArchContext {
     pub returndup_triangle: bool,
     /// (kuna) `exitjoin` -- see `Architecture::exit_join`.
     pub exit_join: crate::p8_structure::kuna_exitjoin::ExitJoin,
+    /// (kuna) `exitthread` -- see `Architecture::exit_thread`.
+    pub exit_thread: bool,
     /// (kuna) `tailform`: the function-tail form policy, `None` when off -- see
     /// `Architecture::tail_form`.
     pub tail_form: Option<crate::p8_structure::kuna_tailform::TailFormPolicy>,
@@ -2030,6 +2040,7 @@ impl ArchContext {
             strlen_scan: false, // strlenscan (live value copied from the Architecture)
             stdio_macro: false, // stdiomacro (live value copied from the Architecture)
             rep_string: false, // repstring (live value copied from the Architecture)
+            rep_string_frame: false, // repstring frame (live value copied from the Architecture)
             region_structure: false,     // regionstructure (opt-in default-off)
             guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode::Off, // guardarm
             loop_continue: true,
@@ -2072,17 +2083,20 @@ impl ArchContext {
             cond_fold: 0,                // condfold (opt-in default-off; 0 = off)
             cond_fold_chain: crate::p8_structure::kuna_fatalchain::ChainFold::Off, // condfold noreturn|auto
             cond_stmts: -1,              // condstmts (-1 = off)
+            cond_stmts_nest: false,      // condstmts nest
             goto_reduce: crate::p8_structure::kuna_gotoreduce::GotoReduceMode::Off, // gotoreduce
             flatten_ifelse: false,  // ifelseflatten (opt-in default-off)
             revert_cross_jumps: false,   // crossjumprevert (opt-in default-off)
             dedup_ite_tail: false,        // dedupitetail (opt-in default-off)
             latch_join: false,            // dedupitetail latch
             latch_thread: false,          // dedupitetail thread
+            latch_thread_inner: false,    // dedupitetail threadall
             test_sink: false,             // testsink
             thread_guard: false,          // threadguard
             volatile_shape: false,        // volatileshape
             head_sink: false,             // headsink
             test_join: false,             // testjoin
+            test_join_entry: false,       // testjoin entry
             test_step: false,             // testsink step
             iteregion: false,             // iteregion (opt-in default-off, runtime-choice)
             iteregion_record: false,      // iteregion auto
@@ -2093,6 +2107,7 @@ impl ArchContext {
             param_copy_hoist: false,      // paramcopyhoist (parameter copy-shadow -> entry block)
             returndup_triangle: false,    // rettriangle (one-block-if join, copied from the Architecture)
             exit_join: crate::p8_structure::kuna_exitjoin::ExitJoin::Off, // exitjoin (copied from the Architecture)
+            exit_thread: false, // exitthread (copied from the Architecture)
             tail_form: None,              // tailform (copied from the Architecture)
             ret_shape: crate::p8_structure::kuna_retshape::RetShapePolicy::off(), // returndup auto (copied from the Architecture)
             duplicate_shared_returns: false, // returndup (opt-in default-off)

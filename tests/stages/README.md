@@ -83,11 +83,19 @@ default; under `option headsink off` they print the binary's schedule. A loop
 whose first load sits in front of a store that may change the loaded element
 keeps its form under both values.
 
-`kuna-testjoin.xml` checks option `testjoin` (default `on`) on gcc -O2 x86-64:
+`kuna-testjoin.xml` checks option `testjoin` (default `entry`) on gcc -O2 x86-64:
 two `while (*s == ' ' || *s == '\t')` loops whose `' '` test gcc copied in front
 of the loop join the copies and print as one `while` with an `||` condition;
 under `option testjoin off` each is entered past its first test with a goto. A
 range test whose copies branch with opposite senses stays apart under both values.
+
+`kuna-testjoin-entry.xml` checks option `testjoin` (default `entry`) on gcc
+-O2 x86-64: loops gcc enters at their bottom test from a path that skips
+earlier work get one entry. `free_lists` frees three lists in turn and each
+guard jumps to the next list's bottom test; by default it prints three
+`while (p = l[..], p)` loops, and under `option testjoin on` its second loop is
+entered through a goto. `attach`'s last loop tests `*name` by default and a
+copy of it under `on`.
 
 `kuna-teststep.xml` checks option `testsink` value `step` (the default) on gcc
 -O2 x86-64: three loops whose latch tests the count before its step (the borrow
@@ -136,6 +144,18 @@ the loop prints as `while (a0)`. `drain`'s retry exit returns through a copy
 gcc made of the epilogue; joined, the loop is a `for` over the count. Under
 `option exitjoin keep` only `emit` changes, and under `off` the guards return
 and the loops print as `while( true )` and `do`.
+
+`kuna-exitthread.xml` checks option `exitthread` (default `on`) on gcc -O2
+x86-64. `fill`'s `len == 0` exit runs `if (insize == 0)` after its loop, but
+gcc sends the `insize < 16` exit past that test. That exit decides the test,
+so it moves to it; the `len == 0` exit then prints as a `break` and
+`if (insize)` follows the loop once. `reap`'s
+`pid == -1` exit runs a copy gcc made of `mask(2); *slot = 0; return -1;`;
+moved to the shared code, the loop leaves on its two tests and `mask(2)` prints
+once. `recv_pkt` (clang -O2) returns 0 from inside its loop when a call
+fails; that exit moves to the test after the loop, which the call's zero
+result decides, and prints as a `break`. Under `off` the loops keep the code
+after them inside.
 
 `kuna-gotoreduce-auto.xml` checks option `gotoreduce` (default `auto`) on gcc
 -O0 x86-64: a `goto out;` from inside a loop that skips `r = 0;` stays a goto
@@ -259,6 +279,15 @@ By default the test is put back on the path that skipped it, the two latches
 join, and each prints as one loop with an if/else (`skip_lines`) or an `if`
 (`count_amp`) inside. Under `option dedupitetail latch` each prints as a loop
 inside a loop.
+
+`kuna-latchthread-inner.xml` checks option `dedupitetail` (default `thread`) on
+a hand-assembled x86-64 `prev_word` whose blank-skipping inner loop shares the
+outer loop's head: the inner step and the outer latch both jump to the inner
+test. The step leaves the outer count alone, but no path to it leaves the outer
+loop and it repeats none of the outer latch's statements, so by default the test
+is not put back and the inner loop prints as a `while` loop inside the `do`
+loop. Under `option dedupitetail threadall` the step becomes the else arm of
+one loop.
 
 `kuna-guardauto.xml` checks option `guardarm` (default `auto`) on two x86-64
 functions. In a gcc -O0 `unget`, whose parameters live in frame slots, the

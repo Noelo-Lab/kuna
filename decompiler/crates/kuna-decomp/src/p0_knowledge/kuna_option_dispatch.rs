@@ -522,7 +522,20 @@ kuna_options! { self, p1;
     "devectorize" => on_off!(devectorize_reduction, "Vectorized reduction re-roll"),
     "strlenscan" => on_off!(strlen_scan, "inline repnz scasb string length as strlen"),
     "stdiomacro" => on_off!(stdio_macro, "glibc inline putc_unlocked/getc_unlocked fast paths as the call"),
-    "repstring" => on_off!(rep_string, "rep movs/stos/cmps loops as copy, fill and compare builtins"),
+    "repstring" => {
+        let (on, frame) = match p1.trim().to_ascii_lowercase().as_str() {
+            "frame" => (true, true),
+            "" | "on" => (true, false),
+            "off" => (false, false),
+            _ => return Err(KunaError::parse("Must specify off, on or frame")),
+        };
+        self.rep_string = on;
+        self.rep_string_frame = frame;
+        Ok(format!(
+            "rep movs/stos/cmps loops as copy, fill and compare builtins set to {}",
+            if frame { "frame" } else if on { "on" } else { "off" }
+        ))
+    },
     "regionstructure" => {
         let (val, msg) =
             crate::p8_structure::region_structurer::OptionRegionStructure.apply(p1)?;
@@ -575,9 +588,10 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "condstmts" => {
-        let (val, msg) =
+        let ((val, nest), msg) =
             crate::p8_structure::kuna_condstmts::OptionCondStmts.apply(p1)?;
         self.cond_stmts = val;
+        self.cond_stmts_nest = nest;
         Ok(msg)
     },
     "gotoreduce" => {
@@ -599,11 +613,12 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "dedupitetail" => {
-        let (val, latch, thread, msg) =
+        let (val, latch, thread, inner, msg) =
             crate::p8_structure::kuna_dedupitetail::OptionDedupIteTail.apply(p1)?;
         self.dedup_ite_tail = val;
         self.latch_join = latch;
         self.latch_thread = thread;
+        self.latch_thread_inner = inner;
         Ok(msg)
     },
     "iteregion" => {
@@ -640,6 +655,11 @@ kuna_options! { self, p1;
         self.ret_shape.guard_fold = val;
         Ok(msg)
     },
+    "retarms" => {
+        let (val, msg) = crate::p8_structure::kuna_retshape::OptionRetArms.apply(p1)?;
+        self.ret_shape.arms_partial = val;
+        Ok(msg)
+    },
     "armtail" => {
         let (val, msg) = crate::p8_structure::kuna_armtail::OptionArmTail.apply(p1)?;
         self.ret_shape.arm_tail = val;
@@ -655,6 +675,7 @@ kuna_options! { self, p1;
         self.exit_join = val;
         Ok(msg)
     },
+    "exitthread" => on_off!(exit_thread, "Threaded loop exit rerouting"),
     "rettriangle" => {
         let (val, msg) = crate::p8_structure::kuna_rettriangle::OptionRetTriangle.apply(p1)?;
         self.returndup_triangle = val;
@@ -739,6 +760,7 @@ kuna_options! { self, p1;
         self.call_mechanism_mode = mode;
         Ok(msg)
     },
+    "tailelse" => on_off!(tail_else, "Function-tail if with a returning arm takes the statements before the final return as its else"),
     "voidtailreturn" => {
         let (tail, brk, word) = match p1 {
             "off" => (false, false, "off"),
@@ -766,7 +788,12 @@ kuna_options! { self, p1;
     "volatileshape" => on_off!(volatile_shape, "volatile accesses read as loads and stores by the shaping passes"),
     "headsink" => on_off!(head_sink, "a loop latch statement shared with the loop entry at the loop top"),
     "framelesshome" => on_off!(frameless_home, "a value homed in a frameless function's frame as unoptimized evidence"),
-    "testjoin" => on_off!(test_join, "duplicated conditional test join"),
+    "testjoin" => {
+        let (join, entry, msg) = crate::p8_structure::kuna_testjoin::parse_test_join(p1)?;
+        self.test_join = join;
+        self.test_join_entry = entry;
+        Ok(msg)
+    },
     "testsink" => {
         let (sink, step, word) = match p1 {
             "off" => (false, false, "off"),
@@ -1105,6 +1132,7 @@ kuna_options! { self, p1;
     },
     "flirt" => on_off!(analysis_flirt, "FLIRT signature matcher Listing consumer"),
     "rtti" => on_off!(analysis_rtti, "MSVC RTTI / vftable class-name recovery pass"),
+    "vftableshape" => on_off!(analysis_vftableshape, "MSVC vftable recovery by shape (no RTTI)"),
     "jnicalls" => on_off!(analysis_jnicalls, "Android native-to-Java call recovery"),
     "ndkbinder" => on_off!(analysis_ndkbinder, "Android NDK Binder service recovery"),
     "jniregister" => on_off!(analysis_jniregister, "Android JNI native registration recovery"),

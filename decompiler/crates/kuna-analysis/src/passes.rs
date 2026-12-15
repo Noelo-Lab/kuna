@@ -722,6 +722,12 @@ fn listing_consumer_passes(arch: &Architecture) -> Vec<(bool, Box<dyn AnalysisPa
             Box::new(crate::rtti::kuna_itaniumctors::ItaniumCtorsPass),
         ),
         (arch.analysis_flirt, Box::new(crate::flirt::FlirtPass)),
+        // (kuna `vftableshape`) MSVC vftables without RTTI: the candidates are
+        // the tables code materializes, so it reads the Listing. PE only.
+        (
+            arch.analysis_vftableshape,
+            Box::new(crate::rtti::kuna_vftableshape::VftableShapePass),
+        ),
         // (kuna `formatstring static`) The load-time format-string resolver: a
         // Listing consumer like the rest, because the call edges are what it
         // walks. `full` runs it too — the decompile-time loop then covers only
@@ -1866,6 +1872,7 @@ mod tests {
                 ("fid", false),
                 ("itaniumrtti", true),
                 ("flirt", false),
+                ("vftableshape", false),
                 ("formatstring", false)
             ]
         );

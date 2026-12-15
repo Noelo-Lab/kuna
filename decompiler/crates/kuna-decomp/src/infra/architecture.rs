@@ -1085,6 +1085,9 @@ pub struct Architecture {
     /// copy, fill or compare builtin (option `repstring`).  See
     /// [`crate::p3_dataflow::kuna_repstring`].
     pub rep_string: bool,
+    /// (kuna) `repstring frame`: also collapse a copy or fill of a constant
+    /// count into the function's own frame.
+    pub rep_string_frame: bool,
     /// (kuna) Region-based (Phoenix/SAILR) structurer: structure the CFG by
     /// walking the [`KunaRegionIdentifier`](crate::p7_regions::kuna_regionid)
     /// region tree and matching Phoenix acyclic schemas instead of running
@@ -1221,6 +1224,9 @@ pub struct Architecture {
     /// (kuna) `condstmts` statement cap for folded condition operands; negative =
     /// off.  See [`crate::p8_structure::kuna_condstmts`].
     pub cond_stmts: int4,
+    /// (kuna `condstmts nest`) A call statement ahead of a nesting `&&`
+    /// operand's test also declines the fold.
+    pub cond_stmts_nest: bool,
     /// (kuna `gotoreduce`) angr SAILR goto-reduction: which small return tails are
     /// duplicated into a `goto` source so the cross-edge becomes a structured early
     /// return (call-free tails at `return`, also tails with a call at `on`).
@@ -1246,6 +1252,9 @@ pub struct Architecture {
     /// (kuna) put back a latch test the compiler threaded past before joining
     /// latches (`dedupitetail thread`); see [`crate::p8_structure::kuna_latchthread`].
     pub latch_thread: bool,
+    /// (kuna) also put back a test whose skipping latch closes an inner loop
+    /// (`dedupitetail threadall`); see [`crate::p8_structure::kuna_latchthread`].
+    pub latch_thread_inner: bool,
     /// (kuna) angr `ITERegionConverter`: rewrite a two-arm assignment *diamond*
     /// (`if (c) v = A; else v = B;`, both arms a single COPY to the same
     /// variable, converging on one tail) to a `?:` ternary (`v = c ? A : B;`).
@@ -1310,6 +1319,10 @@ pub struct Architecture {
     /// join the identical return blocks they reach.  Read by
     /// [`crate::p8_structure::kuna_exitjoin`].
     pub exit_join: crate::p8_structure::kuna_exitjoin::ExitJoin,
+    /// (kuna) `exitthread`: send a loop exit the compiler jump-threaded past
+    /// the post-loop test back through that test.  Read by
+    /// [`crate::p8_structure::kuna_exitthread`].
+    pub exit_thread: bool,
     /// (kuna) `tailform`: wrap or guard each function-tail `if` by the printed
     /// size of its conditional tail; `None` when off.  Read by
     /// [`crate::p8_structure::kuna_tailform`].
@@ -1419,6 +1432,10 @@ pub struct Architecture {
     /// one op across several leaves, and suppressing by identity would delete
     /// genuine mid-body early returns).
     pub voidtailreturn: bool,
+    /// (kuna `tailelse`) A function-tail `if` whose arm returns the value the
+    /// function ends with takes the statements before that return as its
+    /// `else`; see [`crate::p8_structure::kuna_tailform`].
+    pub tail_else: bool,
     /// (kuna `voidtailreturn break`) A bare `return;` inside the loop a void
     /// function ends with prints as `break;`
     /// ([`crate::p9_emit::kuna_voidtailloop`]).
@@ -1448,6 +1465,9 @@ pub struct Architecture {
     /// (kuna `testjoin`) Join two copies of a conditional test the compiler
     /// duplicated; see [`crate::p8_structure::kuna_testjoin`].
     pub test_join: bool,
+    /// (kuna `testjoin entry`) Also join copies that load through the same register
+    /// and drop a copy the join emptied; see [`crate::p8_structure::kuna_testjoin`].
+    pub test_join_entry: bool,
     /// (kuna `testsink step`) Test a loop counter's stepped value where the latch
     /// tests it before the step; see [`crate::p8_structure::kuna_teststep`].
     pub test_step: bool,
@@ -2126,6 +2146,11 @@ pub struct Architecture {
     /// parity gate is byte-identical. Default-off (output-changing: it adds named
     /// data symbols); `--option rtti on` enables it.
     pub analysis_rtti: bool,
+    /// (kuna `vftableshape`) MSVC vftables recovered by shape on a PE built
+    /// without RTTI: a run of code pointers in read-only data whose address a
+    /// function stores through its `this`. A PE-only Listing consumer.
+    /// Default-off.
+    pub analysis_vftableshape: bool,
     /// (kuna, NOVEL) Gate the Itanium (GCC/Clang) RTTI + vtable recovery pass
     /// (`itaniumrtti`); default **off**. Ghidra has no Itanium RTTI analyzer at all
     /// — its `RttiAnalyzer` is Microsoft-only and its GCC class recovery is
@@ -2884,6 +2909,7 @@ impl Architecture {
             strlen_scan: false, // (kuna) option strlenscan; reset_defaults sets the shipped default
             stdio_macro: false, // (kuna) option stdiomacro; reset_defaults sets the shipped default
             rep_string: false, // (kuna) option repstring; reset_defaults sets the shipped default
+            rep_string_frame: false, // (kuna) option repstring frame; reset_defaults sets the shipped default
             region_structure: true,
             guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode::Off, // (kuna) option guardarm; reset_defaults sets the shipped default
             loop_continue: true,
@@ -2898,12 +2924,14 @@ impl Architecture {
             cond_fold: 0,
             cond_fold_chain: crate::p8_structure::kuna_fatalchain::ChainFold::Off,
             cond_stmts: -1,
+            cond_stmts_nest: false,
             goto_reduce: crate::p8_structure::kuna_gotoreduce::GotoReduceMode::Off,
             flatten_ifelse: false,
             revert_cross_jumps: false,
             dedup_ite_tail: false,
             latch_join: false, // (kuna) option dedupitetail latch; reset_defaults sets the shipped default
             latch_thread: false, // (kuna) option dedupitetail thread
+            latch_thread_inner: false, // (kuna) option dedupitetail threadall
             iteregion: false,
             iteregion_record: false,
             iteexpr: false, // (kuna) option iteexpr; reset_defaults sets the shipped default
@@ -2915,6 +2943,7 @@ impl Architecture {
             returndup_record: false, // (kuna) option returndup auto; reset_defaults sets the shipped default
             returndup_triangle: false, // (kuna) option rettriangle; reset_defaults sets the shipped default
             exit_join: crate::p8_structure::kuna_exitjoin::ExitJoin::Off, // (kuna) option exitjoin; reset_defaults sets the shipped default
+            exit_thread: false, // (kuna) option exitthread; reset_defaults sets the shipped default
             tail_form: None, // (kuna) option tailform; reset_defaults sets the shipped default
             ret_shape: crate::p8_structure::kuna_retshape::RetShapePolicy::off(), // (kuna) option returndup auto; reset_defaults sets the shipped default
             early_return: false,
@@ -2936,6 +2965,7 @@ impl Architecture {
             realtypes: false,
             ctypes: false, // (kuna) option ctypes; reset_defaults sets the shipped default
             voidtailreturn: false, // (kuna) option voidtailreturn; reset_defaults sets the shipped default
+            tail_else: false, // (kuna) option tailelse; reset_defaults sets the shipped default
             voidtailbreak: false, // (kuna) option voidtailreturn break; reset_defaults sets the shipped default
             switchmerge: false, // (kuna) option switchmerge; reset_defaults sets the shipped default
             loop_test: crate::p8_structure::kuna_looptest::LoopTestMode::Binary, // (kuna) option looptest; reset_defaults sets the shipped default
@@ -2946,6 +2976,7 @@ impl Architecture {
             head_sink: false, // (kuna) option headsink; reset_defaults sets the shipped default
             frameless_home: false, // (kuna) option framelesshome; reset_defaults sets the shipped default
             test_join: false, // (kuna) option testjoin; reset_defaults sets the shipped default
+            test_join_entry: false, // (kuna) option testjoin entry; reset_defaults sets the shipped default
             test_step: false, // (kuna) option testsink step; reset_defaults sets the shipped default
             goto_next: false, // (kuna) option gotonext; reset_defaults sets the shipped default
             import_data: false,
@@ -3076,6 +3107,7 @@ impl Architecture {
             analysis_fid_strict: false,
             analysis_flirt: false,
             analysis_rtti: false,
+            analysis_vftableshape: false,
             analysis_itaniumrtti: false,
             itaniumrtti_types: false,
             analysis_jniregister: true,
@@ -3280,6 +3312,7 @@ impl Architecture {
         self.region_false_clause = false; // (kuna) regionfalseclause default-OFF opt-in (Ghidra ruleBlockIf i==0 false-clause fold; moves nested chain/loop pinning when on)
         self.outline_spec = String::new(); // (kuna) default-OFF opt-in (excise a supplied single-entry region into a synthesized pseudofunction call; destructive, and inert with no region supplied)
         self.cond_stmts = crate::p8_structure::kuna_condstmts::DEFAULT_CAP; // (kuna) condstmts default-on: a folded condition operand prints at most 3 statements before its test (0/675 ablation)
+        self.cond_stmts_nest = true; // (kuna) condstmts default `nest`: a call statement ahead of a nesting && operand's test declines the fold
         self.cond_fold_chain = crate::p8_structure::kuna_fatalchain::ChainFold::Auto; // (kuna) condfold default `auto`: a chain of tests into one no-return call folds into one condition, and in an optimized function a chain into any block it alone enters
         self.cond_fold = 0; // (kuna) default-OFF opt-in (angr Phoenix MultiStatementExpression short-circuit relaxation: fold `A || B` across a sibling carrying a bounded prefix, rendered as a comma expression; OFF is byte-identical)
         self.goto_reduce = crate::p8_structure::kuna_gotoreduce::GotoReduceMode::Auto; // (kuna) gotoreduce default `auto`: `on` (call-free return tails and return tails with a call), except an unoptimized function keeps the gotos to its labels
@@ -3288,6 +3321,7 @@ impl Architecture {
         self.dedup_ite_tail = true; // (kuna) DIV-13 default-on (angr structurer ITE region-dedup — merge duplicated if/else tails; 0/675 ablation)
         self.latch_join = true; // (kuna) option dedupitetail default `latch`: join loop latches the compiler copied into each path (kuna_latchjoin)
         self.latch_thread = true; // (kuna) option dedupitetail default `thread`: put back a latch test the compiler threaded past (kuna_latchthread)
+        self.latch_thread_inner = false; // (kuna) `thread` leaves a skipping latch that closes an inner loop alone (`threadall` threads it too)
         self.iteregion_record = true; // (kuna) `iteregion auto` default: the recorded conditional values decide unoptimized functions
         self.iteregion = true; // (kuna) DIV-17 default-on (angr ITERegionConverter: assignment-diamond -> `?:` ternary, decbench F5). Per-test opt-out (`option iteregion off`) on the datatests it changes keeps the corpus byte-identical.
         self.iteexpr = true; // (kuna) computed-arm ?: extension: runtime choice, default-on (decbench corpus net-positive).
@@ -3297,12 +3331,14 @@ impl Architecture {
         self.loop_cond_hoist = crate::p8_structure::kuna_loopcond::LoopCondHoist::On; // (kuna) option loopcondhoist default `on`: the loop's condition is its exit, read from the layout in functions `kuna_unoptimized` calls unoptimized; `auto` keeps the structurer's choice in optimized ones
         self.guard_arm = crate::p8_structure::kuna_ifnoexit::GuardArmMode::Auto; // (kuna) option guardarm default `auto`: the layout tie-break only in functions `kuna_unoptimized` calls unoptimized; `option guardarm off` restores out-index order everywhere
         self.exit_join = crate::p8_structure::kuna_exitjoin::ExitJoin::On; // (kuna) option exitjoin default `on`: a loop whose exits all end the function keeps one return block for them
+        self.exit_thread = true; // (kuna) option exitthread default-on: a loop exit the compiler sent past the code after the loop, or into its own copy of it, goes back through that code
         self.returndup_triangle = false; // (kuna) option rettriangle default-off: decbench sample O0 -163 GED / +56 perfect, O2 +60 GED / +1 perfect; on in the aggressive preset
         self.duplicate_shared_returns = true; // (kuna) DIV-54 default-on, superseding the DIV-18 revert (angr SAILR gotoless ReturnDuplicatorHigh). The -976 GED-perfect regression that reverted it was measured before #137 added the const-return gate (`returndup_is_const_ret`); re-ablated on 52,862 decbench functions the selective pass is +417 GED-perfect / -7,756 aggregate GED, net-positive in every one of nine tested partitions. Per-test opt-out (`option returndup off`) on the datatests it changes keeps the corpus byte-identical.
         self.duplicate_call_returns = false; // (kuna) `returndup calls` is opt-in: the merged call is often the source's own ternary argument
         self.returndup_record = true; // (kuna) `returndup auto` default: in unoptimized functions the recorded return statements decide the splits
         self.ret_shape.on = true; // (kuna) `returndup auto` default: in optimized functions adjacent guards fold and merged returns split per arm
         self.ret_shape.guard_fold = true; // (kuna) option guardfold default-on: a guard whose limit test first computes its operand joins the identical-return guard before it
+        self.ret_shape.arms_partial = true; // (kuna) option retarms default-on: a merged return splits per arm beside one one-block if that keeps it
         self.ret_shape.err_tail = true; // (kuna) option errtail default-on: a cross-jumped `free(p); return 0;` tail splits back into one per guard in optimized functions
         self.ret_shape.arm_tail = true; // (kuna) option armtail default-on: in optimized functions a nested block's last constant guard wraps the statements after it
         self.early_return = true; // (kuna) DIV-23 default-on (angr SAILR ReturnDuplicatorHigh PER-EDGE const-guard early-return hoisting: peel only the CONSTANT arm of a mixed return phi). The const-only narrowing of returndup that returndup's whole-block gate cannot reach; unlike broad returndup (DIV-18, -976 regression), the decbench ablation measured this NET-POSITIVE (+47 perfect matches, -576 summed GED, 158:54 improved:regressed across 508 sailr binaries) because it only recovers genuine source early-return guards. Per-test opt-out (`option earlyreturn off`) on the datatests it changes keeps the corpus byte-identical.
@@ -3321,6 +3357,7 @@ impl Architecture {
         self.ctypes = false; // (kuna) DIV-75: default-OFF in the catalog because the datatest corpus pins `int4`/`float8` spellings in 42 assertions; ON in the `aggressive` and `fast` presets and at every `auto` size, so valid C is the default RENDERING everywhere a real binary is decompiled
         self.goto_next = true; // (kuna) option gotonext default-on: upstream BlockGoto::gotoPrints; only the spelling of a jump changes; 0/675 datatests
         self.voidtailreturn = true; // (kuna) option voidtailreturn default-on (DIV-98); `option voidtailreturn off` restores the trailing `return;`
+        self.tail_else = true; // (kuna) option tailelse default `on`
         self.voidtailbreak = true; // (kuna) option voidtailreturn default `break`: a bare `return;` inside the loop a void function ends with prints as `break;`; `option voidtailreturn on` keeps the `return;`
         self.switchmerge = true; // (kuna) option switchmerge default-on; `option switchmerge off` prints every jump-table arm of every nested switch
         self.test_sink = true; // (kuna) option testsink default-on: a loop latch's statements run ahead of the exit test in front of them when that is exact
@@ -3329,6 +3366,7 @@ impl Architecture {
         self.head_sink = true; // (kuna) option headsink default-on: a loop latch statement the loop entry also ends with runs once at the loop top when that is exact
         self.frameless_home = true; // (kuna) option framelesshome default-on: a value homed in the frame of a function with no frame pointer calls it unoptimized
         self.test_join = true; // (kuna) option testjoin default-on: two copies of a conditional test the compiler duplicated join into one block
+        self.test_join_entry = true; // (kuna) option testjoin default `entry`: a loop entered at its test through a jump has one entry
         self.test_step = true; // (kuna) option testsink default `step`: a single-exit loop's latch test of a counter before its step tests the stepped value
         self.loop_test = crate::p8_structure::kuna_looptest::LoopTestMode::Proven; // (kuna) option looptest default `proven`; `option looptest binary` prints every loop where the binary tests it
         self.for_step = crate::p8_structure::kuna_forstep::ForStep::Wide; // (kuna) option forstep default `wide`: a top-tested loop's exact step scheduled ahead of the rest of the body prints as the `for` update, also when the body reads the stepped value, the step goes through a temporary, or an exit that never reads the variable follows it; `option forstep mid` keeps the narrower rule, `off` prints `while`
@@ -3344,6 +3382,7 @@ impl Architecture {
         self.stdio_macro = true; // (kuna) option stdiomacro default-on: glibc's inlined putc_unlocked/getc_unlocked fast paths print as the call
         self.strlen_scan = true; // (kuna) option strlenscan default-on: an inline repnz scasb length prints as strlen; byte-identical on gcc 11 decbench output, 0/675 datatest assertions
         self.rep_string = true; // (kuna) option repstring default-on: an x86 rep movs/stos/cmpsb loop prints as a copy, fill or compare builtin; inert off x86, 0/675 datatest assertions
+        self.rep_string_frame = true; // (kuna) option repstring default `frame`: a constant-count copy or fill into the function's own frame is a builtin too
         self.cortexmpriv = true; // (kuna) DIV-99: default-ON; the fixup is registered only on a language that declares the user-op (ARM), so inert elsewhere; "the core is privileged" is a modelling judgement, so `off` audits unprivileged Thread-mode code
         self.byte_store_width = true; // (kuna) option bytestorewidth: default on
         self.bool_branch_keep = true; // (kuna) option boolbranch default tree (as return): a 0/1 select under a branch instruction keeps its if; conditional execution still folds
@@ -3500,6 +3539,7 @@ impl Architecture {
         self.analysis_jnicalls = false;
         self.analysis_ndkbinder = true;
         self.analysis_rtti = true; // MSVC RTTI / vftable recovery (PE-only pass)
+        self.analysis_vftableshape = false; // (kuna) MSVC vftables by shape, no RTTI (PE-only Listing consumer)
         self.analysis_panicloc = true; // (kuna) default-on, Rust images only: the pass is registered for a rustc-detected image and the XML datatest path never runs an analysis pass (0/675)
         self.analysis_itaniumrtti = true; // (kuna, NOVEL) Itanium RTTI / vtable recovery (ELF-only pass)
         self.itaniumrtti_types = true;
@@ -4189,6 +4229,7 @@ impl Architecture {
         ctx.strlen_scan = self.strlen_scan; // strlenscan
         ctx.stdio_macro = self.stdio_macro; // stdiomacro
         ctx.rep_string = self.rep_string; // repstring
+        ctx.rep_string_frame = self.rep_string_frame; // repstring frame
         ctx.region_structure = self.region_structure; // regionstructure
         ctx.guard_arm = self.guard_arm; // guardarm
         ctx.loop_continue = self.loop_continue;
@@ -4253,17 +4294,20 @@ impl Architecture {
         ctx.cond_fold = self.cond_fold; // condfold
         ctx.cond_fold_chain = self.cond_fold_chain; // condfold noreturn|auto
         ctx.cond_stmts = self.cond_stmts; // condstmts
+        ctx.cond_stmts_nest = self.cond_stmts_nest; // condstmts nest
         ctx.goto_reduce = self.goto_reduce; // gotoreduce
         ctx.flatten_ifelse = self.flatten_ifelse; // ifelseflatten
         ctx.revert_cross_jumps = self.revert_cross_jumps; // crossjumprevert
         ctx.dedup_ite_tail = self.dedup_ite_tail; // dedupitetail
         ctx.latch_join = self.latch_join; // dedupitetail latch
         ctx.latch_thread = self.latch_thread; // dedupitetail thread
+        ctx.latch_thread_inner = self.latch_thread_inner; // dedupitetail threadall
         ctx.test_sink = self.test_sink; // testsink
         ctx.thread_guard = self.thread_guard; // threadguard
         ctx.volatile_shape = self.volatile_shape; // volatileshape
         ctx.head_sink = self.head_sink; // headsink
         ctx.test_join = self.test_join; // testjoin
+        ctx.test_join_entry = self.test_join_entry; // testjoin entry
         ctx.test_step = self.test_step; // testsink step
         ctx.iteregion = self.iteregion; // iteregion (diamond -> ?: ternary, runtime-choice)
         ctx.iteregion_record = self.iteregion_record; // iteregion auto
@@ -4277,7 +4321,8 @@ impl Architecture {
         ctx.returndup_record = self.returndup_record; // returndup auto
         ctx.returndup_triangle = self.returndup_triangle; // rettriangle (one-block-if join)
         ctx.exit_join = self.exit_join; // exitjoin
-        ctx.tail_form = self.tail_form.map(|p| crate::p8_structure::kuna_tailform::TailFormPolicy { elide_void: self.voidtailreturn, loop_test: self.loop_test, ..p }); // tailform
+        ctx.exit_thread = self.exit_thread; // exitthread
+        ctx.tail_form = self.tail_form.map(|p| crate::p8_structure::kuna_tailform::TailFormPolicy { elide_void: self.voidtailreturn, tail_else: self.tail_else, loop_test: self.loop_test, ..p }); // tailform
         ctx.ret_shape = crate::p8_structure::kuna_retshape::RetShapePolicy { loop_test: self.loop_test, guard_fold: self.ret_shape.guard_fold && self.print.out_lang().profile().caps.comma_expression, ..self.ret_shape }; // returndup auto; guardfold prints a comma operand, which only C has
         ctx.early_return = self.early_return; // earlyreturn
         ctx.switch_return = self.switch_return; // switchreturn

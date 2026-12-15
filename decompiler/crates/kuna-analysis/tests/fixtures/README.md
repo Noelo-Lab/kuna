@@ -3525,6 +3525,56 @@ and `kuna-cli/tests/prepared_return.rs`.
 the length, and to `job_due`, which reads the name and the deadline. Neither reader's fields contain
 the other's. Used by `kuna-cli/tests/structmerge_flow.rs`.
 
+## vftableshape_pe_x64.exe
+
+`vftableshape_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`7f85d4ccf33b45eb323e793f02ec1f22660fe460cff8c4a1b6bb711381f79237`) is built from
+`vftableshape_pe_x64.cpp` as C++ without RTTI (`/GR-`), freestanding, with no symbols:
+
+```bash
+clang-cl --target=x86_64-pc-windows-msvc /GR- /GS- /O2 /EHs-c- /Zl /Brepro /c \
+  vftableshape_pe_x64.cpp /Fovftableshape_pe_x64.obj
+lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /Brepro \
+  /out:vftableshape_pe_x64.exe vftableshape_pe_x64.obj
+```
+
+(clang 21.1.8.) `.rdata` holds the C dispatch table `driver_ops` at `0x140002000`, whose address
+`driver_init` (`0x140001010`) stores through its pointer parameter, then the vftables of `Shape`
+(`0x140002020`), `Circle` (`0x140002040`), `Square` (`0x140002060`), `Red` and `Blue` (one table at
+`0x140002080`: `/OPT:ICF` folded their methods and then their tables) and `Widget`'s three tables
+back to back at `0x1400020a0`, `0x1400020b8` and `0x1400020c0`, which its constructor
+(`0x1400011a0`) stores at `this+0`, `+0x10` and `+0x18`. `Circle`'s destructor (`0x1400010e0`) stores
+its table too. Used by `tests/stages/kuna-vftableshape.xml`.
+
+## vftableshape_lookalike_pe_x64.exe
+
+`vftableshape_lookalike_pe_x64.exe` (4096 bytes, PE32+/x86-64, SHA-256
+`e565e98df3e264182048f638ec506c34a100321aac20381f23c3a30850cfe0cb`) is built from
+`vftableshape_lookalike_pe_x64.cpp` like `vftableshape_pe_x64.exe` above, at image base `0x150000000`
+so that no address collides with that fixture's in the shared stage test:
+
+```bash
+clang-cl --target=x86_64-pc-windows-msvc /GR- /GS- /O2 /EHs-c- /Zl /Brepro /c \
+  vftableshape_lookalike_pe_x64.cpp /Fovftableshape_lookalike_pe_x64.obj
+lld-link /entry:start /subsystem:console /nodefaultlib /opt:icf /opt:ref /Brepro /base:0x150000000 \
+  /out:vftableshape_lookalike_pe_x64.exe vftableshape_lookalike_pe_x64.obj
+```
+
+(clang 21.1.8.) `.rdata` holds seven constant function-pointer tables that code stores into an object
+the way a vftable is stored, then the real vftables. `calc_ops` (`0x150002000`, functions of two ints)
+is stored at `this+8` by `Calc`'s constructor (`0x150001000`); `machine_steps` (`0x150002020`, handlers
+of a `Ctx` whose first field is an int) at `this+8` by `Machine`'s constructor (`0x150001070`);
+`engine_steps` (`0x150002040`) at `this+0` by the constructor of the non-polymorphic `Engine`
+(`0x1500010d0`); `sorter_cmps` (`0x150002060`, comparators of the ints a sorter points at) through
+its first parameter by `sorter_init` (`0x150001100`). The C tables `buf_ops` (`0x150002070`, whose
+`b_reset` stores a pointer into its `Buf` argument at that argument's offset 0), `cur_ops`
+(`0x150002080`, whose `c_rewind` stores the address of the global `g_area` there) and `rec_cmps`
+(`0x150002090`, comparators whose `r_w` compares the double at offset 0 with `ucomisd`) are stored at
+offset 0 by `bufmgr_init` (`0x150001140`), `curmgr_init` (`0x150001150`) and `recsort_init`
+(`0x150001170`). The vftables are `Calc`'s (`0x1500020c0`), `Machine`'s (`0x1500020d0`) and `AB`'s two,
+which its constructor (`0x1500013a0`) stores at `this+0` (`0x1500020e0`) and `this+8` (`0x1500020f0`,
+whose slots are adjustor thunks). Used by `tests/stages/kuna-vftableshape.xml`.
+
 ## structnest_x86_64
 
 `structnest_x86_64` (16152 bytes, SHA-256

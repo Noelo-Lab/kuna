@@ -6207,6 +6207,110 @@ every other binary's pass list is byte-identical to before the pass existed):
   exactly what a search per class would. A search per class is
   `O(classes × image)`: `torch_cpu.dll` (31,623 type descriptors in 309 MB) did
   not finish loading in 30 minutes that way.
+- **(kuna) MSVC vftables by shape** (`vftableshape`, PE-only Listing consumer,
+  off by default;
+  `decompiler/crates/kuna-analysis/src/analyzers/rtti/kuna_vftableshape.rs`): an
+  image built `/GR-` emits no CompleteObjectLocator, so the pass above names
+  nothing there and every constructor stores a raw `.rdata` address. This pass
+  starts from the table instead. A candidate is a run of at least two
+  pointer-width words in a read-only, non-executable section, each an address
+  inside an executable section. Every address inside a run that an instruction
+  operand of the Listing materializes starts a table, and the table ends at the
+  next such address or at the end of the run: MSVC lays `/GR-` tables out back
+  to back, so the starts are the only boundaries. A vftable the `rtti` pass
+  names is also a boundary, and keeps its name.
+
+  A table is kept when a function stores its address through its own `this` at
+  offset 0, and one of the table's slots reads or writes through its own first
+  parameter. `this` is the first parameter of the method convention (`RCX` on
+  x64, `ECX` under `__thiscall` on x86), followed through register copies and
+  frame spills along the fall-through path from the entry, with the walk the
+  Itanium constructor recovery uses (`kuna_itaniumctors.rs (Walker)`). The
+  second test separates a vftable from a C dispatch table stored into a struct:
+  a table of functions of integers never dereferences its first argument. No
+  slot may treat that argument's first word as anything but a vptr: a method
+  loads it whole, and only a constructor or destructor stores into it, and then
+  a table's address in read-only data, either a constant or one loaded from a
+  constant read-only address (mingw code loads it from a `.refptr` slot), or two
+  adjacent vptrs at once with a vector store. A slot that reads part of that
+  word, uses it as a float (moves it through a float register, or compares it as
+  `ucomisd` does), or stores there a computed value or an address outside
+  read-only data (a global's) takes some other object (a comparator of the data
+  a sorter points at or of records whose first field is a double, a handler of a
+  context struct whose first field is an integer), and its table is refused. A
+  slot whose walk returns its first parameter or reaches its second may store
+  anything there: an Itanium method returning by value is passed its result slot
+  before `this` and builds the result in it (a stream position of -1, an error
+  code's integer); a string's result points that word into itself, and its walk
+  may end at a jump before the return without reading `this`, so on an
+  Itanium-ABI image any slot may store a pointer into the object there. Evidence
+  of the MSVC ABI outranks every sign of the Itanium one: a Rich header, an
+  import from a versioned Visual C++ runtime (`VCRUNTIME*`, `MSVCP*`, `MSVCR`
+  and a digit; not `msvcrt.dll`, which MinGW uses too), or an import whose name
+  is MSVC-mangled (`?...`). Without it, the image is Itanium-ABI when it carries
+  MinGW's `GCC:` toolchain record (the compiler detection of `sourcelang`), an
+  Itanium vtable, VTT, typeinfo or `__gxx_personality` symbol, an import of one
+  or of anything from libstdc++, or an import of a `_Z...` name from
+  `libc++.dll` (an MSVC-ABI build of libc++ has that name too). An MSVC-ABI
+  method is passed its result slot second and never stores such a pointer in its
+  own first word, so on any other image, an image with no evidence either way
+  included, only a slot that also reads its second parameter may, and a callback
+  of one parameter that points a buffer's cursor into the buffer refuses its
+  table. Defaulting to the stricter rule costs at most an unnamed table on an
+  Itanium image that leaves no trace, never a false one. The looser rule can be
+  wrong: an MSVC-ABI image with a sign of MinGW and no evidence of its own ABI
+  (a `clang-cl` program linked by `lld-link`, which writes no Rich header, with
+  one MinGW-built C object in it and no Visual C++ runtime import) gets it, and
+  the table of such a callback can still be named there. A slot that adjusts
+  `this` and jumps (an adjustor or incremental-link thunk) is judged by the
+  method it reaches. A table one of whose slots stores the table itself at
+  offset 0 (its class's destructor) holds methods whatever the other slots do.
+  Unoptimized code returns its `this` from a `void` initializer as readily as a
+  constructor returns it, so the store's function is not asked to look like a
+  constructor. A function that installs a table at offset 0 also installs what
+  it stores at a positive offset, the secondary vftables of a class with several
+  bases, when that table passes the same test: a constructor also points members
+  at constant callback tables. Building an object on the stack, passing the
+  table's address or loading through it is no evidence.
+
+  Each kept table gets a `Data` symbol `vftable_<addr>`, each slot after the
+  first `vftable_<addr>_slot_0x<off>` (the first slot is the table's own
+  address), the slot array is marked read-only, and each slot target becomes a
+  function entry, so a virtual method only its table reaches is decompiled. Slot
+  targets keep their names. Tables `/OPT:ICF` folded share one address and so
+  one name. A table whose constructors were all inlined into their callers, with
+  no out-of-line destructor storing it, has no installer and stays unnamed, and
+  a table followed by one no instruction materializes absorbs it (and is refused
+  when an absorbed slot fails the first-word test). Typing `this` through a
+  recovered table, slot names at virtual call sites and constructor and
+  destructor names for these nameless classes are not done. A C ops struct
+  stored in an object's first field, whose functions take that object, is a
+  vftable in all but name and is named like one; a constant callback table
+  stored there whose functions take some other object is named too when none of
+  them touches that object's first word, or when they read it only whole as an
+  integer and store there only a read-only address or a pointer into the object
+  (on an image taken for Itanium-ABI, or from a function that also reads a
+  second parameter). The pass reads the Listing, which `fast` mode (what `auto`
+  picks at 2 MiB and up) turns off: there it needs `--option listing on` or
+  `--mode reliable`.
+
+  Measured against ground truth with the Listing on, no kept table was false:
+  clang-cl 21 `/GR-` builds at `/O2`, `/O1` and `/Od`, x64 and x86 (map files),
+  including builds that store comparator, handler and member callback tables
+  into objects; two mingw-w64 C++ images, a static libstdc++ program and a 7-Zip
+  DLL (the `_ZTV`/`_ZTC` symbols); and MSVC-built images, Ghidra's
+  `decompile.exe`, `sleigh.exe` and `pdb.exe` among them, with the `rtti` pass
+  off (their vftables). Recall follows how much construction the compiler
+  inlined: 7 of 7 tables on the fixture, 14 of 18 on a `/Od` build and 5 of 12
+  at `/O2`, 171 of 232 and 266 of 402 on the mingw images, and 75 of 118 and 379
+  of 629 on `sleigh.exe` and `decompile.exe`. The first-word test trades recall
+  for precision: without it the pass finds 174 of 232 and 272 of 402 on the
+  mingw images (by-value methods whose result slot the walk does not recognize
+  refute their tables) and one more table of 11 in `ucrtbase.dll` (whose run
+  absorbs `_setjmp`), and it refuses an x64 class whose method compares the
+  object bytewise, `memcmp(this, ...)` read as one 16-byte vector. Judging an
+  incremental-link thunk by its target gains three tables on each of two
+  incrementally linked MSVC debug builds.
 - **(kuna) Itanium RTTI** (`itaniumrtti`, ELF and Mach-O, on by default and inert elsewhere;
   `decompiler/crates/kuna-analysis/src/analyzers/rtti/kuna_itaniumrtti.rs`): the
   GCC/Clang counterpart of the pass above, and a capability with **no Ghidra
@@ -9597,15 +9701,19 @@ predicated call and the rest mid-body entries that sat in the functions those
 entries had cut short, with no symbol-table start lost.
 
 The instruction model stores records in 1,024-row chunks. Its private address
-index groups sorted `(address, row number)` pairs into 2 KiB pages. A B-tree maps
-populated pages to stable bucket numbers for ordered lookup
+index groups keys into 2 KiB pages. A B-tree maps populated pages to stable
+bucket numbers for ordered lookup
 (`decompiler/crates/kuna-analysis/src/listing/kuna_insnstore.rs (InstructionStore)`).
-The index remembers the last insertion's bucket and the open interval before
-its next neighbor, bounded by the end of that page. During a forward decode,
-the walker can reject an exact match in that interval and insert at the known
-position. Every insertion replaces the hint. Other lookups binary-search one
-page. Range queries visit only intersecting pages and slice the boundary pages
-at their search positions. Growing the walk allocates
+Each page appends keys in decode order. A sorted run maps a slice of ascending
+keys to consecutive row numbers, so a forward walk can extend a run without
+shifting later keys. An insertion inside a run splits it. A page with at least
+64 runs switches to sorted key-row pairs if more than half its keys start runs.
+The last insertion records the open interval before the next key, bounded by
+the page end. The walker can reject an exact match in that interval and insert
+at the known position. Every insertion replaces the hint. Other lookups search
+the run endpoints and then one slice, or binary-search the sorted pairs.
+Range queries visit only intersecting pages and trim the boundary slices.
+Growing the walk allocates
 bounded chunks without copying a whole-image buffer. Every record retains its
 flow targets, assembly and lazy p-code fields. Exact, range and interior queries
 still borrow the original record in address order. The index key remains
@@ -10032,6 +10140,13 @@ full instruction buffer, context words, table and operand offset. Each address
 still evaluates operands, applies context changes and generates p-code normally;
 this is not a cache of lifted instructions. Pattern-mask capture bypasses the
 cache, and changing the processor spec invalidates it.
+
+The decoder keeps each active constructor on a bounded stack. For p-code it
+records scalar operands and constructor results as they finish. After the
+instruction length fixes `inst_next`, it resolves these handles in recorded
+order, so a result can read handles from its children. Each step keeps the
+depth for operand expressions and the distance from the root, which survives
+growth of the parser arena. Disassembly alone needs no handle steps.
 
 (kuna, GH-299) That gap walk slides its cursor **one byte at a time**, because the
 undefined partition is byte-granular by construction, so every byte of every hole is

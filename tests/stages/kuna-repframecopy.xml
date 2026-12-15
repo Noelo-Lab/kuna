@@ -66,6 +66,11 @@
     copy would vanish: declared `void forward(void)`, the entry's copy for it
     stays a loop (#8), the call takes nothing (#23) and neither does the call
     after it (#24).
+    The passes above pin `repstring on`, which keeps a copy into the function's
+    own frame as its loop, so the moves this pass leaves alone are counted as
+    loops (#8). Under the default `frame` they print as builtins: local's copy
+    is a memcpy into a four-word local whose second word the return reads
+    (#25).
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -76,12 +81,14 @@ c3
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/byval_pe_i386.exe</com>
   <com>read symbols</com>
+  <com>option repstring on</com>
   <com>load addr 0x401000</com>
   <com>decompile</com>
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/repframecopy_pe_i386.exe</com>
   <com>read symbols</com>
+  <com>option repstring on</com>
   <com>load addr 0x401070</com>
   <com>decompile</com>
   <com>print C</com>
@@ -118,6 +125,7 @@ c3
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/byvalreuse_pe_i386.exe</com>
   <com>read symbols</com>
+  <com>option repstring on</com>
   <com>load addr 0x401000</com>
   <com>decompile</com>
   <com>print C</com>
@@ -154,9 +162,17 @@ c3
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/repframecopy_pe_i386.exe</com>
   <com>read symbols</com>
+  <com>option repstring on</com>
   <com>map function r0x401130 forward</com>
   <com>parse line extern void forward(void);</com>
   <com>load addr 0x401180</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/byvalreuse_pe_i386.exe</com>
+  <com>read symbols</com>
+  <com>option repstring frame</com>
+  <com>load addr 0x401100</com>
   <com>decompile</com>
   <com>print C</com>
   <com>quit</com>
@@ -178,7 +194,7 @@ return sub_401000\(v1,v2,v3,v4,v5,v6,v7,v8,a1\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #13: the register-argument call takes no stack argument after either local" min="2" max="2">sub_4012e0\(\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #14: a block reusing an earlier call's pushes reaches a method whose pop the walk cannot settle" min="1" max="1">sub_401040\(v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #15: a caller's cleanup is not a __cdecl callee's pop, so the caller still reads its own parameter" min="1" max="1">sub_401170\([^)]*\) \+ a1;</stringmatch>
-<stringmatch name="REPFRAMECOPY #16: a local copied before an unrelated call is read back as the local" min="1" max="1">sub_401190\(1\) \+ v[0-9]+\[1\];</stringmatch>
+<stringmatch name="REPFRAMECOPY #16: a local copied before an unrelated call is read back as the local, as a loop and as a memcpy (#25)" min="2" max="2">sub_401190\(1\) \+ v[0-9]+\[1\];</stringmatch>
 <stringmatch name="REPFRAMECOPY #17: the call between a block's copy and its call takes only its own push" min="1" max="1">v1 = sub_401190\(0\);
 return sub_4011b0\(v1\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #18: a ret the walk reaches past a call that does not return is not the callee's pop" min="1" max="1">sub_401200\([^)]*\) \+ a1;</stringmatch>
@@ -189,4 +205,6 @@ return sub_401260\(v1,v2,v3,v4,v5,v6,v7,v8\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #22: with retpop on, an earlier call whose ret 4 states its pop leaves the block where the copy put it, and the caller adds its own k" min="1" max="1">^  return sub_401040\(v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+,v[0-9]+\) \+ a1;</stringmatch>
 <stringmatch name="REPFRAMECOPY #23: a callee locked as taking nothing is called with nothing" min="1" max="1">^  forward\(\);</stringmatch>
 <stringmatch name="REPFRAMECOPY #24: the call after it is not handed the block" min="2" max="2">^  sub_401150\(\);</stringmatch>
+<stringmatch name="REPFRAMECOPY #25: under the default repstring frame, local's copy is a memcpy and the return reads the local's second word" min="1" max="1">^  builtin_memcpy\(v[0-9]+,a0,0x20\);
+  return sub_401190\(1\) \+ v[0-9]+\[1\];</stringmatch>
 </decompilertest>

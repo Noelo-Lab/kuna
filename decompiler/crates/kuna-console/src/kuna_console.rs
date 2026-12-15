@@ -212,6 +212,8 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         "boolbranch" => if conf.bool_ret_tree { "tree" } else if conf.bool_ret { "return" } else if conf.bool_branch_keep { "keep" } else { "fold" },
         "passthrough" => if !conf.pass_through { "off" } else if conf.pass_through_imports { "on" } else { "bodies" },
         "memsetrecover" => on_off(conf.memset_recover),
+        // (kuna `repstring`) Three-valued (off|on|frame), so it reports its own token.
+        "repstring" => if conf.rep_string_frame { "frame" } else { on_off(conf.rep_string) },
         "rodatastring" => on_off(conf.rodata_string),
         "returnpair" => {
             if conf.return_single {
@@ -286,6 +288,12 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         "switchmodbound" => on_off(conf.switch_modulo_bound),
         "constselectjump" => conf.const_select_jump.as_str(),
         "looptest" => conf.loop_test.as_str(),
+        // (kuna `testjoin`) Valued `off|on|entry` over two flags.
+        "testjoin" => match (conf.test_join, conf.test_join_entry) {
+            (false, _) => "off",
+            (true, false) => "on",
+            (true, true) => "entry",
+        },
         "forstep" => conf.for_step.as_str(),
         "switchsharedcase" => on_off(conf.switch_shared_case),
         "realtypes" => on_off(conf.realtypes),

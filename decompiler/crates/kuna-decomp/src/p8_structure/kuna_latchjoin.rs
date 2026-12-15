@@ -56,7 +56,7 @@ const MAX_UNLOOPED_RECHECK_OPS: usize = 400;
 /// An operation that reads and writes no memory and has no other effect, so it
 /// can run before operations it followed when it reads none of their outputs: it
 /// writes a register or a temporary and reads only values in SSA form.
-fn pure(data: &Funcdata, op: OpId) -> bool {
+pub(crate) fn pure(data: &Funcdata, op: OpId) -> bool {
     let p = data.obank().get(op).unwrap();
     let reg_or_temp = |v: VarnodeId| {
         let vn = data.vbank().get(v).unwrap();
@@ -298,7 +298,7 @@ pub(crate) struct Plan {
     pub(crate) thread: Option<(BlockId, BlockId)>,
 }
 
-fn bb_ops(data: &Funcdata, bl: BlockId) -> Vec<OpId> {
+pub(crate) fn bb_ops(data: &Funcdata, bl: BlockId) -> Vec<OpId> {
     let mut out = Vec::new();
     let mut op = data.bb_op_head(bl);
     while let Some(o) = op {
@@ -352,14 +352,26 @@ fn find_plan(data: &Funcdata) -> Option<Plan> {
 /// A join, or why the pair of latch copies is refused.
 pub(crate) type Verdict = Result<Plan, String>;
 
-fn same_storage(data: &Funcdata, x: VarnodeId, y: VarnodeId) -> bool {
+/// Two register values of the same register: a merge of them is that register's value.
+pub(crate) fn same_register(data: &Funcdata, x: VarnodeId, y: VarnodeId) -> bool {
+    let (a, b) = (data.vbank().get(x).unwrap(), data.vbank().get(y).unwrap());
+    same_storage(data, x, y)
+        && !a.is_constant()
+        && !storage_matters(data, x)
+        && !storage_matters(data, y)
+        && a.get_space().get_type() == spacetype::IPTR_PROCESSOR
+        && a.get_space().get_name() == "register"
+        && b.get_space().get_name() == "register"
+}
+
+pub(crate) fn same_storage(data: &Funcdata, x: VarnodeId, y: VarnodeId) -> bool {
     let a = data.vbank().get(x).unwrap();
     let b = data.vbank().get(y).unwrap();
     a.get_size() == b.get_size() && a.get_addr() == b.get_addr()
 }
 
 /// Storage whose identity matters: anything but a temporary or a register value.
-fn storage_matters(data: &Funcdata, v: VarnodeId) -> bool {
+pub(crate) fn storage_matters(data: &Funcdata, v: VarnodeId) -> bool {
     let vn = data.vbank().get(v).unwrap();
     vn.is_addr_tied() || vn.is_persist() || (vn.is_free() && !vn.is_constant())
 }
@@ -380,7 +392,7 @@ fn complement(code: OpCode) -> Option<(OpCode, bool)> {
 
 /// Shape check of one op pair: opcode (or its complement when `negated`), arity,
 /// constants, output size and storage.  Returns the input slot mapping.
-fn shape(data: &Funcdata, oa: OpId, ob: OpId, negated: bool) -> Result<Vec<i32>, String> {
+pub(crate) fn shape(data: &Funcdata, oa: OpId, ob: OpId, negated: bool) -> Result<Vec<i32>, String> {
     let pa = data.obank().get(oa).unwrap();
     let pb = data.obank().get(ob).unwrap();
     let (ca, cb) = (pa.code(), pb.code());
@@ -456,6 +468,12 @@ fn match_latches(data: &Funcdata, h: BlockId, a: BlockId, b: BlockId) -> Verdict
 /// pairs them.  With a header `h` both are its latches and must branch to it;
 /// without one ([`crate::p8_structure::kuna_testjoin`]) either may branch to itself.
 pub(crate) fn match_copies(data: &Funcdata, h: Option<BlockId>, a: BlockId, b: BlockId) -> Verdict {
+    match_copies_with(data, h, a, b, false)
+}
+
+/// [`match_copies`]; with `merge_loads`, two loads whose addresses are values of
+/// the same register join too (`testjoin entry`).
+pub(crate) fn match_copies_with(data: &Funcdata, h: Option<BlockId>, a: BlockId, b: BlockId, merge_loads: bool) -> Verdict {
     let g = data.bblocks_ref();
     let (ba, bb) = (g.block(a), g.block(b));
     if ba.size_out() != 2 || bb.size_out() != 2 {
@@ -590,6 +608,7 @@ pub(crate) fn match_copies(data: &Funcdata, h: Option<BlockId>, a: BlockId, b: B
                     && va != vb
                     && def_pos(va, &pos_a).is_none()
                     && def_pos(vb, &pos_b).is_none()
+                    && !(merge_loads && same_register(data, va, vb))
                 {
                     start += k + 1;
                     continue 'outer;

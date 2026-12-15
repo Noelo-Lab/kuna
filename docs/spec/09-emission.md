@@ -3384,7 +3384,11 @@ readers forward the value to outgoing arguments. A reload from an existing
 stack local can also be transport; the stack remains its source. A register
 that first receives a load, arithmetic result, or call result remains a source
 even if the value is later passed to a call. Copies also read by local
-computation or a store remain homes. Parameters have no separate source comments.
+computation or a store remain homes. The local-use check skips MULTIEQUAL and
+INDIRECT before visiting their inputs. For CALL and CALLIND it tests only
+the target, even when the same value fills many argument slots. The separate
+transport check still verifies each argument against its ABI storage.
+Parameters have no separate source comments.
 `option namestyle ghidra` emits no storage comments or storage-tracking work.
 DIV-5 re-pinned 185 of the 675 upstream datatest assertions
 to the angr names; `option namestyle ghidra` reproduces the pre-DIV-5 bytes.

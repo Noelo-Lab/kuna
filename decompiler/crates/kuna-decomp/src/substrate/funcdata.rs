@@ -4975,19 +4975,19 @@ impl Funcdata {
             let span = if before.is_none() { uintm::MAX / 2 } else { uintm::MAX };
             self.bb_set_order_within(bl, span);
         } else {
-            // Heritage inserts one INDIRECT per guarded location before the
-            // same effect. Keep the midpoint for the first guard, then spend
-            // one order per guard. Ordinary inserts skip the whole run.
-            let indirect = |id| {
-                self.obank.get(id).and_then(|o| o.get_opcode())
-                    .is_some_and(|t| t.get_opcode() == OpCode::CPUI_INDIRECT)
+            // Heritage prepends MULTIEQUALs and places INDIRECTs before the
+            // same effect. After the first midpoint, use one slot per marker.
+            let opcode = |id| {
+                self.obank.get(id).and_then(|o| o.get_opcode()).map(|t| t.get_opcode())
             };
-            let step = if before.is_some() && indirect(op) && prev.is_some_and(indirect) {
-                1
-            } else {
-                ordafter.wsub(ordbefore) / 2
+            let order = match (prev, before) {
+                (None, Some(next)) if opcode(op) == Some(OpCode::CPUI_MULTIEQUAL)
+                    && opcode(next) == Some(OpCode::CPUI_MULTIEQUAL) => ordafter.wsub(1),
+                (Some(last), Some(_)) if opcode(op) == Some(OpCode::CPUI_INDIRECT)
+                    && opcode(last) == Some(OpCode::CPUI_INDIRECT) => ordbefore.wadd(1),
+                _ => ordbefore.wadd(ordafter.wsub(ordbefore) / 2),
             };
-            self.obank.get_mut(op).expect("bb_insert_op").set_order(ordbefore.wadd(step));
+            self.obank.get_mut(op).expect("bb_insert_op").set_order(order);
         }
 
         if self.obank.get(op).expect("bb_insert_op").is_branch()
@@ -6348,32 +6348,21 @@ impl Funcdata {
 
         // bCover: cover formed by removing all COPYs from rootVn (skip COPY
         // instances whose in0 copyShadows rootVn).
-        let mut b_cover = Cover::new();
-        {
-            let n = self.high_bank.get(high).map(|h| h.num_instances()).unwrap_or(0);
-            for i in 0..n {
-                let vn = self.high_bank.get(high).expect("build_dominant_copy: stale high").get_instance(i);
-                let mut skip = false;
-                if self.vbank.get(vn).map(|v| v.is_written()).unwrap_or(false) {
-                    if let Some(op) = self.vbank.get(vn).and_then(|v| v.get_def()) {
-                        if self.obank.get(op).map(|o| o.code()) == Some(OpCode::CPUI_COPY) {
-                            let in0 = self.obank.get(op).and_then(|o| o.get_in(0));
-                            if let Some(in0) = in0 {
-                                if self.varnode_copy_shadow(in0, root_vn) {
-                                    skip = true;
-                                }
-                            }
-                        }
-                    }
-                }
-                if skip {
-                    continue;
-                }
-                // The rebuilt member cover.
-                let vc = self.full_varnode_cover(vn);
-                b_cover.merge(&vc);
+        let n = self.high_bank.get(high).map(|h| h.num_instances()).unwrap_or(0);
+        let members = (0..n).filter_map(|i| {
+            let vn = self.high_bank.get(high).expect("build_dominant_copy: stale high").get_instance(i);
+            let source = self.vbank.get(vn)
+                .filter(|v| v.is_written())
+                .and_then(|v| v.get_def())
+                .and_then(|op| self.obank.get(op))
+                .filter(|op| op.code() == OpCode::CPUI_COPY)
+                .and_then(|op| op.get_in(0));
+            if source.is_some_and(|input| self.varnode_copy_shadow(input, root_vn)) {
+                return None;
             }
-        }
+            Some(self.full_varnode_cover(vn))
+        });
+        let b_cover = Cover::from_rebuilt(members);
 
         // For each non-dominant COPY, build the hypothetical aCover (def at domVn,
         // refs at outVn's reads); if it intersects bCover by >1 the redirect would
@@ -7584,6 +7573,41 @@ mod tests {
         assert_strict_block_order(&fd, block);
         let renumbers = fd.affecting_ops_revision() - start;
         assert!(renumbers <= 16, "{renumbers} renumbers");
+    }
+
+    #[test]
+    fn bb_leading_phis_share_the_gap_before_the_first_op() {
+        let mut fd = build_fd();
+        let (block, ops) = make_block_with_ops(&mut fd, 2);
+        let start = fd.affecting_ops_revision();
+        let mut expected = Vec::new();
+        for _ in 0..4096 {
+            let phi = fd.new_op(2, Address::new(ram_space(&fd), 0x1000));
+            fd.op_set_opcode_code(phi, OpCode::CPUI_MULTIEQUAL);
+            fd.op_insert_begin(phi, block);
+            expected.push(phi);
+        }
+        expected.reverse();
+        for &phi in &expected {
+            assert_eq!(fd.op_cover_point_pub(phi).get_uindex(), 0);
+        }
+        let copy = fd.new_op(1, Address::new(ram_space(&fd), 0x1000));
+        fd.op_set_opcode_code(copy, OpCode::CPUI_COPY);
+        fd.op_insert_begin(copy, block);
+        expected.push(copy);
+        expected.extend(ops);
+        assert_eq!(fd.bb_ops(block), expected);
+        assert_strict_block_order(&fd, block);
+        assert_eq!(fd.affecting_ops_revision(), start);
+
+        // Inserting between two adjacent markers still needs a full renumber.
+        let middle = fd.new_op(2, Address::new(ram_space(&fd), 0x1000));
+        fd.op_set_opcode_code(middle, OpCode::CPUI_MULTIEQUAL);
+        fd.bb_insert_op(middle, block, Some(expected[1]));
+        expected.insert(1, middle);
+        assert_eq!(fd.bb_ops(block), expected);
+        assert_strict_block_order(&fd, block);
+        assert_eq!(fd.affecting_ops_revision(), start + 1);
     }
 
     #[test]

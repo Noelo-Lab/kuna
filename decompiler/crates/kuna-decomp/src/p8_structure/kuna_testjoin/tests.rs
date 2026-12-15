@@ -111,7 +111,7 @@ fn skip_loop(other: bool) -> Skip {
 #[test]
 fn an_entry_copy_and_a_self_looping_copy_join() {
     let mut s = skip_loop(false);
-    let plan = find_plan(&s.fd).expect("the entry test and the body's test are copies");
+    let (plan, _) = find_plan(&s.fd, false).expect("the entry test and the body's test are copies");
     assert_eq!(plan.ops_a.len(), 3, "the mask, the comparison and the branch");
     let n = s.fd.bblocks_get_size();
     execute(&mut s.fd, &plan);
@@ -128,5 +128,5 @@ fn an_entry_copy_and_a_self_looping_copy_join() {
 #[test]
 fn copies_with_different_targets_are_not_joined() {
     let s = skip_loop(true);
-    assert!(find_plan(&s.fd).is_none());
+    assert!(find_plan(&s.fd, false).is_none() && find_plan(&s.fd, true).is_none());
 }
