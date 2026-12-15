@@ -848,6 +848,13 @@ emit the entry as unreachable dead code. Ties are broken stably, so the
 several RETURN-terminated components the ordering rule treats as equal keep the
 relative order the collapse produced instead of an arbitrary one.
 
+Each collapse preserves the relative order of the surviving components in
+the parent's list. `block.rs (BlockGraph::identify_internal)` removes marked
+components in place and clears their marks during that scan. After the first
+`if` fold in a collapse pass, the marks are clear. Further two-component
+`if` folds can then close both gaps directly in list order. The new composite
+keeps the order supplied by its schema and joins the end of the parent list.
+
 **(angr) `ActionBranchFlip`** also lives here (`blockaction.rs
 (ActionBranchFlip)`), scheduled on the *final* structured tree right after
 the second `ActionPreferComplement` pass

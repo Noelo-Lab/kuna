@@ -1420,6 +1420,8 @@ pub struct CollapseStructure<'a> {
     graph_id: BlockId,
     /// Number of data-flow changes made during structuring (C++ `dataflow_changecount`)
     dataflow_changecount: int4,
+    /// After the first if fold, no schema in this pass leaves scratch marks.
+    component_marks_clear: bool,
     /// bblocks `BlockBasic` ids whose underlying CBRANCH op needs its
     /// `boolean_flip`/`fallthru_true` flipped (the data-flow half of
     /// `BlockBasic::negateCondition`).  In C++ this flip happens in-place on the
@@ -1502,6 +1504,7 @@ impl<'a> CollapseStructure<'a> {
             graph,
             graph_id,
             dataflow_changecount: 0,
+            component_marks_clear: false,
             pending_flips: Vec::new(),
             complex_blocks: std::collections::BTreeSet::new(),
             switch_blocks: std::collections::BTreeMap::new(),
@@ -2480,7 +2483,8 @@ impl<'a> CollapseStructure<'a> {
             }
 
             let graph_id = self.graph_id;
-            self.graph.new_block_if(graph_id, bl, clauseblock);
+            self.graph.new_block_if_in_pass(graph_id, bl, clauseblock, self.component_marks_clear);
+            self.component_marks_clear = true;
             return true;
         }
         false
@@ -2744,7 +2748,8 @@ impl<'a> CollapseStructure<'a> {
                 }
             }
             let graph_id = self.graph_id;
-            self.graph.new_block_if(graph_id, bl, clauseblock);
+            self.graph.new_block_if_in_pass(graph_id, bl, clauseblock, self.component_marks_clear);
+            self.component_marks_clear = true;
             return true;
         }
         false
@@ -3121,6 +3126,7 @@ impl<'a> CollapseStructure<'a> {
     /// apply; if handed a particular `targetbl`, try simplifying from it first.
     /// Returns the count of \e isolated FlowBlocks.
     fn collapse_internal(&mut self, mut targetbl: Option<BlockId>) -> KunaResult<int4> {
+        self.component_marks_clear = false;
         let mut isolated_count;
         let mut deferred = smallvec::SmallVec::<[BlockId; 8]>::new();
 
