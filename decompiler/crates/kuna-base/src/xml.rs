@@ -2522,7 +2522,8 @@ mod tests {
         // and kuna-exitthread / a loop exit sent past the code after the loop goes back through it
         // and kuna-tailelse / a function-tail if/else whose arms gcc gave their own returns (option tailelse)
         // and kuna-loopcalltail / an optimized do loop's exit test right after a call prints in its condition (option loopexitcond calltail)
-        assert_eq!(count, 1154, "corpus file count drifted");
+        // and kuna-flaghoist / a flag cleared on each failed test prints one clear before one && test (option flaghoist)
+        assert_eq!(count, 1155, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

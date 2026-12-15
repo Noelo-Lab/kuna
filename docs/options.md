@@ -443,6 +443,8 @@ Three tiers:
 | want the declaration type inference produced, without any rounding | [`signedness`](#signedness----upstream--auto--prefer-signed--prefer-unsigned-default-auto) |
 | an if/else at the end of a function is printed as an if whose arm returns, followed by the else arm's statements and a second identical return | [`tailelse`](#tailelse----on--off-default-on) |
 | the same return statement is printed at the end of an if arm and right after it | [`tailelse`](#tailelse----on--off-default-on) |
+| an else-if chain whose arms all assign the same constant to one variable | [`flaghoist`](#flaghoist----on--off-default-on) |
+| a flag set to the same value in several branches before the branch that does the work | [`flaghoist`](#flaghoist----on--off-default-on) |
 | a stack local is declared unsigned long and every comparison on it is written (long)v | [`castsign`](#castsign----on--off-default-on) |
 | if (0 <= (long)v15) with unsigned long v15; // stack - 0x60 | [`castsign`](#castsign----on--off-default-on) |
 | the declared signedness of a frame local contradicts the casts in the body | [`castsign`](#castsign----on--off-default-on) |
@@ -2024,6 +2026,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** `on` is the default. Turn it OFF when the source writes the early return (`if (c) { A; return K; } B; return K;`), as error paths that clean up and return often are.
 - **Where / provenance:** P8/goto-quality · kuna · structure-recovery · tailelse
 - **Example:** `option tailelse off`
+
+### `flaghoist` -- on | off, default `on`
+
+- **Symptoms:** an else-if chain whose arms all assign the same constant to one variable; a flag set to the same value in several branches before the branch that does the work.
+- **What it does:** An else-if chain whose then-arms (two or more) each only set one variable to the same constant, and whose last else prints another statement and ends by assigning that variable, prints the constant assignment once before one if of the negated conditions joined by &&: `if (!a) v = 0; else if (!b) v = 0; else { S; v = 1; }` prints `v = 0; if (a && b) { S; v = 1; }`. A compiler splits `v = 0; if (a && b) { S; v = 1; }` into one test per operand, each failed test merging its own 0 into v. Applies only when the tests read and write no instance of v, every test after the first prints only its test, the last else reads no instance of v, and v is not address-tied or persistent, so every path assigns v the same value and runs the same statements in the same order.
+- **When to flip:** `on` is the default. Turn it OFF to see one arm per test, as the branches are laid out in the binary.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · flaghoist
+- **Example:** `option flaghoist off`
 
 ### `castsign` -- on | off, default `on`
 

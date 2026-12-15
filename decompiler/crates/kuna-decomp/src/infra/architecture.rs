@@ -1550,6 +1550,10 @@ pub struct Architecture {
     /// short-circuit condition returning 1 or 0 prints one `return` of the
     /// condition ([`crate::p8_structure::kuna_boolret`]).
     pub bool_ret: bool,
+    /// (kuna `flaghoist`) An else-if chain whose arms set one variable to the
+    /// same constant prints the assignment once before one `&&` test
+    /// ([`crate::p8_structure::kuna_flaghoist`]).
+    pub flag_hoist: bool,
     /// (kuna `boolbranch tree`) Also fold the statement tails of optimized
     /// functions that only test and return 0/1 ([`crate::p8_structure::kuna_boolret`]).
     pub bool_ret_tree: bool,
@@ -2994,6 +2998,7 @@ impl Architecture {
             byte_store_width: false, // (kuna) option bytestorewidth; reset_defaults sets the shipped default
             bool_branch_keep: false, // (kuna) option boolbranch; reset_defaults sets the shipped default
             bool_ret: false, // (kuna) option boolbranch return; reset_defaults sets the shipped default
+            flag_hoist: false, // (kuna) option flaghoist; reset_defaults sets the shipped default
             bool_ret_tree: false, // (kuna) option boolbranch tree; reset_defaults sets the shipped default
             select_arith: crate::p9_emit::kuna_selectarith::SelectArith::Keep, // (kuna) option selectarith; reset_defaults sets the shipped default
             acle_intrinsics: false, // (kuna) option acleintrinsics; reset_defaults sets the shipped default
@@ -3387,6 +3392,7 @@ impl Architecture {
         self.byte_store_width = true; // (kuna) option bytestorewidth: default on
         self.bool_branch_keep = true; // (kuna) option boolbranch default tree (as return): a 0/1 select under a branch instruction keeps its if; conditional execution still folds
         self.bool_ret = true; // (kuna) option boolbranch default tree: a whole-body short-circuit guard returning 1/0 prints one return of the condition
+        self.flag_hoist = true; // (kuna) option flaghoist default on
         self.bool_ret_tree = true; // (kuna) option boolbranch default tree: the 0/1 return tails of optimized functions too
         self.type_merge = crate::kuna_typemerge::TypeMerge::Evident; // (kuna) option typemerge default evident: same-typed values join only in one -O0 frame slot or one reloaded address
         self.select_arith = crate::p9_emit::kuna_selectarith::SelectArith::Auto; // (kuna) option selectarith default auto: arithmetic over one comparison prints as the select it computes in optimized functions
@@ -4117,6 +4123,7 @@ impl Architecture {
         ctx.byte_store_width = self.byte_store_width;
         ctx.bool_branch_keep = self.bool_branch_keep;
         ctx.bool_ret = self.bool_ret && self.print.out_lang() == crate::kuna_lang::OutLang::C; // (kuna) boolbranch return
+        ctx.flag_hoist = self.flag_hoist; // (kuna) flaghoist
         ctx.bool_ret_tree = self.bool_ret_tree && ctx.bool_ret; // (kuna) boolbranch tree
         ctx.ret_split_global = self.ret_split_global; // retsplitglobal
         ctx.ret_split_limit = self.ret_split_limit; // retsplitlimit

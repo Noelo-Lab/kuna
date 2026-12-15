@@ -434,6 +434,8 @@ mod looptestwrap_round_trip;
 mod loopexittail_round_trip;
 #[path = "tailelse_round_trip.rs"]
 mod tailelse_round_trip;
+#[path = "flaghoist_round_trip.rs"]
+mod flaghoist_round_trip;
 #[path = "testsink_round_trip.rs"]
 mod testsink_round_trip;
 #[path = "threadguard_round_trip.rs"]

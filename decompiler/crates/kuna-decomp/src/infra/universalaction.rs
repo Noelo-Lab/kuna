@@ -926,6 +926,9 @@ pub fn universal_sched(
             // (kuna `armtail`) a nested block's last constant guard
             // `if (c) return K; S; return K;` prints `if (!c) { S } return K;`.
             act!(crate::p8_structure::kuna_armtail::ActionArmTail::boxed("blockrecovery")),
+            // (kuna `flaghoist`) `if (a) v = K; else if (b) v = K; else { S; v = K2; }`
+            // prints `v = K; if (!a && !b) { S; v = K2; }` (print-tree edit only).
+            act!(crate::p8_structure::kuna_flaghoist::ActionFlagHoist::boxed("blockrecovery")),
             act!(crate::p8_structure::kuna_boolret::ActionBoolRet::boxed("blockrecovery")),
             // (kuna) angr ITERegionConverter (option `iteregion`, default-OFF — a
             // runtime choice).  After the tree is final + goto targets labelled,

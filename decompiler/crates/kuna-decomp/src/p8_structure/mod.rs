@@ -23,6 +23,7 @@ pub mod kuna_ifelseflatten;
 pub mod kuna_ifnoexit;
 pub mod kuna_iteboolean;
 pub mod kuna_boolret;
+pub mod kuna_flaghoist;
 pub mod kuna_itecondlist;
 pub mod kuna_iteregion;
 pub mod kuna_latchjoin;
