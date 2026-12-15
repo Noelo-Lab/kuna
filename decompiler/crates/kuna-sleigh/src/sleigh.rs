@@ -952,18 +952,6 @@ impl PcodeCacher {
         start
     }
 
-    /// C++ `allocateInstruction`: append a new (cleared) PcodeData; returns its
-    /// index in `issued`.
-    fn allocate_instruction(&mut self) -> usize {
-        self.issued.push(PcodeData {
-            outvar: None,
-            invar: None,
-            opc: OpCode::CPUI_COPY,
-            isize: 0,
-        });
-        self.issued.len() - 1
-    }
-
     /// C++ `addLabelRef`.
     fn add_label_ref(&mut self, ptr: usize) {
         self.label_refs.push(RelativeRecord { dataptr: ptr, calling_index: self.issued.len() });
@@ -1151,8 +1139,8 @@ impl<'a> SleighBuilder<'a> {
         if offset_plus == 0 {
             return Ok(());
         }
-        let nextop_idx = self.cache.allocate_instruction();
-        self.cache.issued[nextop_idx] = self.cache.issued[op_idx].clone();
+        let nextop_idx = self.cache.issued.len();
+        self.cache.issued.push(self.cache.issued[op_idx].clone());
         self.cache.issued[op_idx].isize = 2;
         self.cache.issued[op_idx].opc = OpCode::CPUI_INT_ADD;
         let newparams = self.cache.allocate_varnodes(2);
@@ -1249,19 +1237,30 @@ impl PcodeBuilder for SleighBuilder<'_> {
     /// C++ `SleighBuilder::dump(OpTpl *op)`.
     fn dump(&mut self, op: &OpTpl) -> KunaResult<()> {
         let isize = op.num_input();
-        // invars = allocateVarnodes(isize)
-        let invars = self.cache.allocate_varnodes(isize as u32);
+        let invars = self.cache.pool.len();
         for i in 0..isize {
             let vn = op.get_in(i);
             let (tmp, dynamic) = self.generate_location(vn)?;
-            self.cache.pool[invars + i as usize] = tmp;
+            let slot = invars + i as usize;
+            if slot == self.cache.pool.len() {
+                self.cache.pool.push(tmp);
+                if dynamic {
+                    // The load needs its own operands. Leave the remaining
+                    // inputs together before appending the load's operands.
+                    self.cache.allocate_varnodes((isize - i - 1) as u32);
+                }
+            } else {
+                self.cache.pool[slot] = tmp;
+            }
             if dynamic {
-                let load_op = self.cache.allocate_instruction();
-                self.cache.issued[load_op].opc = OpCode::CPUI_LOAD;
-                self.cache.issued[load_op].outvar = Some(invars + i as usize);
-                self.cache.issued[load_op].isize = 2;
                 let loadvars = self.cache.allocate_varnodes(2);
-                self.cache.issued[load_op].invar = Some(loadvars);
+                let load_op = self.cache.issued.len();
+                self.cache.issued.push(PcodeData {
+                    opc: OpCode::CPUI_LOAD,
+                    outvar: Some(slot),
+                    invar: Some(loadvars),
+                    isize: 2,
+                });
                 let mut ptrvn = VarnodeData::default();
                 let spc = self.generate_pointer(vn, &mut ptrvn)?;
                 self.cache.pool[loadvars + 1] = ptrvn;
@@ -1279,20 +1278,26 @@ impl PcodeBuilder for SleighBuilder<'_> {
                 self.cache.pool[invars].offset.wrapping_add(u64::from(self.get_label_base()));
             self.cache.add_label_ref(invars);
         }
-        let thisop = self.cache.allocate_instruction();
-        self.cache.issued[thisop].opc = op.get_opcode();
-        self.cache.issued[thisop].invar = if isize > 0 { Some(invars) } else { None };
-        self.cache.issued[thisop].isize = isize;
+        let thisop = self.cache.issued.len();
+        self.cache.issued.push(PcodeData {
+            opc: op.get_opcode(),
+            outvar: None,
+            invar: (isize > 0).then_some(invars),
+            isize,
+        });
         if let Some(outvn) = op.get_out() {
             let (tmp, dynamic) = self.generate_location(outvn)?;
             if dynamic {
                 let storevars = self.cache.allocate_varnodes(3);
                 self.cache.pool[storevars + 2] = tmp;
                 self.cache.issued[thisop].outvar = Some(storevars + 2);
-                let store_op = self.cache.allocate_instruction();
-                self.cache.issued[store_op].opc = OpCode::CPUI_STORE;
-                self.cache.issued[store_op].isize = 3;
-                self.cache.issued[store_op].invar = Some(storevars);
+                let store_op = self.cache.issued.len();
+                self.cache.issued.push(PcodeData {
+                    opc: OpCode::CPUI_STORE,
+                    outvar: None,
+                    invar: Some(storevars),
+                    isize: 3,
+                });
                 let mut ptrvn = VarnodeData::default();
                 let spc = self.generate_pointer(outvn, &mut ptrvn)?;
                 self.cache.pool[storevars + 1] = ptrvn;
@@ -1303,8 +1308,8 @@ impl PcodeBuilder for SleighBuilder<'_> {
                     self.generate_pointer_add(store_op, outvn)?;
                 }
             } else {
-                let out = self.cache.allocate_varnodes(1);
-                self.cache.pool[out] = tmp;
+                let out = self.cache.pool.len();
+                self.cache.pool.push(tmp);
                 self.cache.issued[thisop].outvar = Some(out);
             }
         }

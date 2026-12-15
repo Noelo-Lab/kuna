@@ -1479,6 +1479,8 @@ pub struct ArchContext {
     pub latch_thread: bool,
     /// (kuna) run a loop latch's statements ahead of its exit test (`testsink`).
     pub test_sink: bool,
+    /// (kuna) `threadguard` -- see `Architecture::thread_guard`.
+    pub thread_guard: bool,
     /// (kuna `volatileshape`) The shaping passes read a volatile read or write as a
     /// load or store; see [`crate::p8_structure::kuna_volatileshape`].
     pub volatile_shape: bool,
@@ -2080,6 +2082,7 @@ impl ArchContext {
             latch_join: false,            // dedupitetail latch
             latch_thread: false,          // dedupitetail thread
             test_sink: false,             // testsink
+            thread_guard: false,          // threadguard
             volatile_shape: false,        // volatileshape
             head_sink: false,             // headsink
             test_join: false,             // testjoin

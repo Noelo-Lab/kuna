@@ -775,6 +775,7 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "gotonext" => on_off!(goto_next, "goto-to-next suppression"),
+    "threadguard" => on_off!(thread_guard, "rotated loop guard skip edge through the post-loop test"),
     "volatileshape" => on_off!(volatile_shape, "volatile accesses read as loads and stores by the shaping passes"),
     "headsink" => on_off!(head_sink, "a loop latch statement shared with the loop entry at the loop top"),
     "framelesshome" => on_off!(frameless_home, "a value homed in a frameless function's frame as unoptimized evidence"),

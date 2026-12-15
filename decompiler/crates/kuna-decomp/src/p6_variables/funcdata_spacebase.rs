@@ -688,6 +688,15 @@ impl Funcdata {
 
         super::kuna_stackstruct::coalesce(self, &mut state, &space);
 
+        // Include symbol and array hints before deciding whether release_shared
+        // can use the graph. Only an endpoint is added by initialize.
+        if state.libc_records.is_some() && state.libc_wants_flow() {
+            let preds = self.libc_block_preds();
+            let (nodes, reads, carried) = self.libc_flow(&space, &preds);
+            state.set_libc_pred(preds);
+            state.set_libc_flow(nodes, reads, carried);
+        }
+
         // overlapProblems = restructure(state).  Clone the type factory `Rc` out
         // first so the &mut ScopeLocal borrow does not alias the &self arch read.
         let types_rc = self.get_arch().types_rc();
@@ -1478,12 +1487,6 @@ impl Funcdata {
                 }
             }
             state.add_range_pub(offset, ct, 0, crate::varmap::RangeType::Open, min_items);
-        }
-        if state.libc_records.is_some() && state.libc_wants_flow() {
-            let preds = self.libc_block_preds();
-            let (nodes, reads, carried) = self.libc_flow(space, &preds);
-            state.set_libc_pred(preds);
-            state.set_libc_flow(nodes, reads, carried);
         }
         // The LoadGuard/StoreGuard hint loops (C++ varmap.cc:1241-1248): each
         // heritage-recorded indexed LOAD/STORE guard contributes an open hint.

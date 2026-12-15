@@ -307,6 +307,17 @@ impl LoopBody {
         looporder: &[LoopBody],
         cond: Option<BlockId>,
     ) {
+        self.exitblock = self.choose_exit(body, graph, looporder, cond);
+    }
+
+    /// Read the enclosing loop in place. Commit the exit after the borrow ends.
+    fn choose_exit(
+        &self,
+        body: &[BlockId],
+        graph: &mut BlockGraph,
+        looporder: &[LoopBody],
+        cond: Option<BlockId>,
+    ) -> Option<BlockId> {
         let mut trialexit: Vec<BlockId> = Vec::new();
 
         if let Some(c) = cond {
@@ -317,8 +328,7 @@ impl LoopBody {
                 let curbl = graph.block(c).get_out(i);
                 if !graph.block(curbl).is_mark() {
                     if self.immed_container.is_none() {
-                        self.exitblock = Some(curbl);
-                        return;
+                        return Some(curbl);
                     }
                     trialexit.push(curbl);
                 }
@@ -335,8 +345,7 @@ impl LoopBody {
                 let curbl = graph.block(tail).get_out(i);
                 if !graph.block(curbl).is_mark() {
                     if self.immed_container.is_none() {
-                        self.exitblock = Some(curbl);
-                        return;
+                        return Some(curbl);
                     }
                     trialexit.push(curbl);
                 }
@@ -356,33 +365,22 @@ impl LoopBody {
                 let curbl = graph.block(bl).get_out(j);
                 if !graph.block(curbl).is_mark() {
                     if self.immed_container.is_none() {
-                        self.exitblock = Some(curbl);
-                        return;
+                        return Some(curbl);
                     }
                     trialexit.push(curbl);
                 }
             }
         }
 
-        self.exitblock = None; // Default exit is null, if no block meeting condition can be found
+        let container_idx = self.immed_container?;
         if trialexit.is_empty() {
-            return;
+            return None;
         }
-
-        // If there is a containing loop, force exitblock to be in the containing loop
-        if let Some(container_idx) = self.immed_container {
-            let mut extension: Vec<BlockId> = Vec::new();
-            // C++ aliases *immed_container; here it is a record in looporder.
-            self.extend_to_container(&looporder[container_idx], &mut extension, graph);
-            for i in 0..trialexit.len() {
-                let bl = trialexit[i];
-                if graph.block(bl).is_mark() {
-                    self.exitblock = Some(bl);
-                    break;
-                }
-            }
-            LoopBody::clear_marks(&extension, graph);
-        }
+        let mut extension = Vec::new();
+        self.extend_to_container(&looporder[container_idx], &mut extension, graph);
+        let exit = trialexit.into_iter().find(|&bl| graph.block(bl).is_mark());
+        LoopBody::clear_marks(&extension, graph);
+        exit
     }
 
     /// Find preferred \b tail (C++ `LoopBody::orderTails`, `blockaction.cc:245`).
@@ -1900,17 +1898,14 @@ impl<'a> CollapseStructure<'a> {
             for idx in 0..self.loopbody.len() {
                 let mut body: Vec<BlockId> = Vec::new();
                 self.loopbody[idx].find_base(&mut body, self.graph);
-                {
-                    let looporder_indices = looporder.clone();
-                    LoopBody::label_containments(
-                        &body,
-                        &looporder_indices,
-                        &mut self.loopbody,
-                        idx,
-                        self.graph,
-                        &lookup,
-                    );
-                }
+                LoopBody::label_containments(
+                    &body,
+                    &looporder,
+                    &mut self.loopbody,
+                    idx,
+                    self.graph,
+                    &lookup,
+                );
                 LoopBody::clear_marks(&body, self.graph);
             }
             // loopbody.sort(): by depth (deepest first), stable.
@@ -1918,22 +1913,20 @@ impl<'a> CollapseStructure<'a> {
             for idx in 0..self.loopbody.len() {
                 let mut body: Vec<BlockId> = Vec::new();
                 self.loopbody[idx].find_base(&mut body, self.graph);
-                // findExit needs immed_container resolved against the full loopbody.
-                let looporder_snapshot = self.loopbody.clone();
                 let cond = self.loop_condition(idx);
+                let current = &self.loopbody[idx];
+                let mut exit = current.choose_exit(&body, self.graph, &self.loopbody, None);
                 if let Some(c) = cond {
                     self.loop_conds.push((idx, c));
-                    let mut upstream = self.loopbody[idx].clone();
-                    upstream.find_exit(&body, self.graph, &looporder_snapshot, None);
-                    self.loopbody[idx].find_exit(&body, self.graph, &looporder_snapshot, cond);
-                    self.rule_changed |= upstream.exitblock != self.loopbody[idx].exitblock;
-                } else {
-                    self.loopbody[idx].find_exit(&body, self.graph, &looporder_snapshot, None);
+                    let preferred = current.choose_exit(&body, self.graph, &self.loopbody, cond);
+                    self.rule_changed |= exit != preferred;
+                    exit = preferred;
                 }
-                self.loopbody[idx].order_tails(self.graph);
-                let lb = self.loopbody[idx].clone();
-                lb.extend(&mut body, self.graph);
-                self.loopbody[idx].label_exit_edges(&body, self.graph);
+                let current = &mut self.loopbody[idx];
+                current.exitblock = exit;
+                current.order_tails(self.graph);
+                current.extend(&mut body, self.graph);
+                current.label_exit_edges(&body, self.graph);
                 LoopBody::clear_marks(&body, self.graph);
             }
         }

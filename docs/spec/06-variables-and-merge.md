@@ -174,6 +174,12 @@ blocks are the ones a map with one entry per block would hold, including the
 empty block a merge creates for a block only the other Cover has; that
 function's peak memory goes from 2.7 GB to 1.4 GB with identical output.
 
+A MULTIEQUAL read contributes one predecessor for each matching input slot,
+including repeated inputs, in slot order. `substrate/op.rs
+(PcodeOp::visit_input_slots)` checks the two inline inputs and walks the
+remaining slice once. `PcodeOp::get_slot` uses the same layout and stops at
+the first match, returning the input count on a miss.
+
 A Cover is built from *two* kinds of point and is only correct when both are
 supplied. `cover.rs (Cover::add_def_point)` resets it to the single point where
 the Varnode is written; `cover.rs (Cover::add_ref_point_for)` then extends it
@@ -2199,11 +2205,15 @@ only fills it (the `stat` family, `getrlimit`, `gettimeofday`, `getrusage`,
 `uname`, `localtime_r`'s result, `sigaction`'s `oact`): it overwrites what the
 slot held, so it ties nothing that reaches it. Then each of the function's own
 reads and writes of a frame value that overlaps the slot must be tied to such
-a call through the frame's values (`MapState::libc_seen`, built in
-`gather_varnodes` by `libc_flow`: each frame Varnode is a call's or a store's
-indirect effect on what the slot held before, a join, a write with the values
-it updates, or an input; a value of the function's own that copy propagation
-moved into a join is a write on that edge, `libc_join_input`). A read is tied
+a call through the frame's values. Once all frame hints have been gathered,
+`MapState::libc_wants_flow` requires both a typed claim and an unlocked
+hint for a libc record with members or an array of such records. The check
+excludes records that a previous pass released at the same offset, just
+as `release_shared` does. Only then does `libc_flow` build the value graph
+in `MapState::libc_seen`. Each frame Varnode is a
+call's or a store's indirect effect on what the slot held before, a join, a
+write with the values it updates, or an input. A value of the function's own that copy propagation
+moved into a join is a write on that edge (`libc_join_input`). A read is tied
 when the value read came from such a call's effect, filling or reading, past
 only calls that take no address of those bytes, or from a tied write; when it
 goes on to a call that reads the record (`sscanf` fills members of a `tm` the

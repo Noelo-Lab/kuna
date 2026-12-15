@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_279() {
-    assert_eq!(kuna_num_settables(), 279);
-    assert_eq!(SETTABLE_TABLE.len(), 279);
+fn settable_count_is_280() {
+    assert_eq!(kuna_num_settables(), 280);
+    assert_eq!(SETTABLE_TABLE.len(), 280);
 }
 
 #[test]
-fn tier_counts_are_55_core_157_transform_67_analysis() {
+fn tier_counts_are_55_core_158_transform_67_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_55_core_157_transform_67_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (55, 157, 67));
+    assert_eq!((core, transform, analysis), (55, 158, 67));
 }
 
 #[test]
@@ -983,8 +983,9 @@ fn option_values_live_value_present_for_78() {
     // +1 for `volatileshape` (live_field = volatile_shape).
     // +1 for `framelesshome` (live_field = frameless_home).
     // -1: `testsink` takes `off|on|step` and no longer declares a live_field.
+    // +1 for `threadguard` (live_field = thread_guard).
     // -1: `repstring` became three-valued (off|on|frame), read console-side.
-    assert_eq!(with_live, 103);
+    assert_eq!(with_live, 104);
 }
 
 #[test]
@@ -1266,7 +1267,7 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `volatileshape`; its P8 row sits after `testsink`.
     // +1 for `forstep`; its P8 row sits before `testsink`.
     // +1 for `framelesshome`; its P3 row sits after `headsink`.
-    assert_eq!(json.matches("},\n").count(), 278);
+    assert_eq!(json.matches("},\n").count(), 279);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }
