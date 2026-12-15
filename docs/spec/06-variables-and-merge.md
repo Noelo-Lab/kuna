@@ -2184,8 +2184,10 @@ a loop's back edge (`back_edges`, a depth-first walk from the entry block,
 recorded per join as `Evidence::carried`) counts only for a read outside that
 loop (`components`, the blocks' strongly connected components, so a loop
 nested in another counts as the outer one), and a value read reaches no call
-in a loop whose back edge it took. A write is tied when it updates a tied
-value (`st.st_mode &= 0777`, a store folded into a call's effect, `s0x58 =
+in a loop whose back edge it took. `record_carried` checks one join at
+a time. Any forward arrival excludes that value from the carried list.
+The join retains all inputs in predecessor order for the flow walks.
+A write is tied when it updates a tied value (`st.st_mode &= 0777`, a store folded into a call's effect, `s0x58 =
 u0x1000005b [] call`, included), when the effect of a call that reads the
 record takes it in, or when its value reaches such a call before any other
 call that takes an address of those bytes (`sigaction` takes the record a

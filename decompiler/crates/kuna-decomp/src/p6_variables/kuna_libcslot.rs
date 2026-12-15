@@ -1020,6 +1020,22 @@ fn reached(pred: &[Vec<u32>], to: At, writes: &[At], stops: &[At]) -> bool {
     false
 }
 
+/// Record only the values that reach this join exclusively over back edges.
+/// Sorting puts a forward arrival first when the same value takes both paths.
+pub(super) fn record_carried(
+    join: u32,
+    block: u32,
+    arrivals: &mut smallvec::SmallVec<[(u32, bool); 4]>,
+    carried: &mut Vec<(u32, u32, u32)>,
+) {
+    if arrivals.iter().any(|&(_, back)| back) {
+        arrivals.sort_unstable_by_key(|&(v, back)| (u64::from(v) << 1) | u64::from(back));
+        arrivals.dedup_by_key(|e| e.0);
+        carried.extend(arrivals.iter().filter_map(|&(v, back)| back.then_some((join, v, block))));
+    }
+    arrivals.clear();
+}
+
 /// The edges (from, to) of the control flow `pred` describes, by block, that
 /// a depth-first walk from block 0 takes back to a block on its own path: the
 /// back edges of the loops.
