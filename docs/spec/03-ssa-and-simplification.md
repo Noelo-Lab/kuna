@@ -3581,6 +3581,62 @@ the sample function finishes inside the default 120 s per-function budget at
 byte-identical output (the 675/675 datatest and 7331/7331 stage assertions
 do not move).
 
+Both memos above are one dependence-version argument applied at two scopes. A
+rule is a deterministic function of the p-code state it reads: for a fixed op
+and graph, its decision is determined by the cells its body accesses. Give
+every mutable cell a monotonic version -- a varnode's `dirty_gen`, an op's
+`struct_gen`, and the heritage-pass epoch for the read-only location map. If a
+later offer of the same `(rule, op)` sees the same version for every cell in
+the first evaluation's read set and the same epoch, every input the decision
+can observe is unchanged, so the rule returns the same result and a cached
+zero result may be replayed without running the body. By the rule contract a
+zero result is a pure decline with no graph mutation, which is why only `r == 0`
+evaluations are stored; a nonzero result is a rewrite and always runs. The
+argument is sufficient rather than heuristic. Its one premise is version
+completeness: every write that can change a decision must increment a version
+the read set records.
+
+PR2 discharges that premise by hand for one derived quantity. The
+`(in0, opcode)` sibling group is the reader set of the root varnode, and
+`dirty_gen` advances on exactly the link and op-field changes that alter that
+set or its CSE hash
+(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (Varnode::dirty_gen)`),
+through the `Funcdata::bump_cse_root` chokepoints
+(`decompiler/crates/kuna-decomp/src/substrate/funcdata_op.rs`), so the
+generation is a version of the whole group; `heritage_pass(addr)` is a pure
+query of the location map, which is fixed within one heritage epoch, so it is
+memoized per address and cleared when the epoch moves. PR3 discharges the same
+premise generically: it records the read set at runtime through the bank
+accessors (`decompiler/crates/kuna-decomp/src/infra/action.rs` is where the
+tuple is compared; `decompiler/crates/kuna-decomp/src/substrate/op.rs` defines
+`struct_gen`), stores each read id with the version held after the evaluation,
+and compares the full `(epoch, varnode versions, op versions)` tuple on replay.
+The mask gates a generic cache can reach obey the same contract:
+`set_nz_mask`/`set_consume` bump `dirty_gen` only when the value really
+changes, and a narrowing/change test pins that behavior. The missing bump is a
+real stale hit in isolation (the rule body runs once where two evaluations are
+required); the per-pass heritage epoch hides it in the live schedule, so the
+bump turns an implicit scheduling guarantee into an explicit key. Writes that
+bypass the setters were audited and cannot invalidate a stored entry:
+constructor initialization happens before publication, `SubvariableFlow`'s
+`ReplaceOp` list is a private shadow rather than a bank op, and transform-built
+ops are not yet in the bank. Panic-safe collection and the epoch backstop
+bound the residual risk; version completeness over every rule is not
+machine-proved, and is checked empirically by the byte-identical 675/675
+datatest and 7331/7331 stage corpora and the byte-for-byte target comparison
+noted above.
+
+The scope choice follows from the same accounting. Let `C_test` be the cost of
+one rule test, `C_cache` the lookup/insert cost, and `h` the fraction of
+re-offers whose read set is unchanged; caching pays when `h * C_test` exceeds
+`C_cache` plus the memory of the `(rule, op)` keys. Far-walking rules have a
+large `C_test` (a far-web trace and, for CSE, an `O(|S| log |S|)` group sort
+over thousands of siblings) and a small key population, so the default `far`
+keeps the sample to about +60 MB; cheap local rules have a small `C_test` and
+millions of keys, so `all` spends more on hashing and roughly 1 GB of resident
+memory and measured slower. `off` removes the memo and restores the exact
+re-evaluation schedule for diagnosis.
+
 `decompiler/crates/kuna-decomp/src/p3_dataflow/subflow.rs (SubvariableFlow)`
 shrinks a logical value out of a larger container: given a *root* varnode and a
 bit-mask identifying where the small value lives, it traces the value's flow
