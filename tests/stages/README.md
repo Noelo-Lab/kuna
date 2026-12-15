@@ -487,7 +487,7 @@ lays out as an inner `do` loop of the call and the first test inside an outer
 an inner body of two statements, keep both loops under both values. Under
 `option loopexitcond off` the retry keeps both loops too.
 
-`kuna-loopexittail.xml` checks option `loopexitcond` (default `tail`) on gcc
+`kuna-loopexittail.xml` checks option `loopexitcond` (default `calltail`) on gcc
 -O0 x86-64. The exit tests that end a `do` loop's body print in its condition:
 `do { c = next(k); } while (c != 10 && c != -1);`, a decrement before
 `while (x >= s && *x == ' ')`, a counter's break before a bottom test that
@@ -496,6 +496,14 @@ earlier stays in the body. A test of two conditions joined by `||` and the exit
 test before a bottom test that a `continue` reaches stay in the body. A
 function built with `optimize("O2")` keeps its break under `tail` and folds it
 under `alltail`; under `on` the four folded tests print as structured.
+
+`kuna-loopcalltail.xml` checks option `loopexitcond` (default `calltail`) on
+two functions of the same image built with `optimize("O2")`. drained's loop,
+`do { n++; c = next(k); if (c == k + 'a') break; } while (c > 0);`, which gcc
+rotates so `c > 0` ends the body, prints `} while (v1 > 0 && v1 != k + 0x61);`
+by default because its exit test directly follows the call; polled's exit
+test follows an addition and keeps its break. Under `tail` drained keeps its
+break too.
 
 `kuna-nestand.xml` checks option `condfold` (default `auto`) on gcc -O2 and
 -O0 x86-64: `if (a) { if (b) S }`, neither `if` with an `else` and nothing

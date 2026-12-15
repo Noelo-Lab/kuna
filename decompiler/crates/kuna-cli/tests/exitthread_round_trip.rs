@@ -5,6 +5,8 @@
 //! `s_<name>`) under gcc and clang at -O0 and -O2: on every input each printed
 //! function must return what the source returns, make the same calls in the
 //! same order and leave the same globals, or fail the same way.
+//! `loopexitcond tail` keeps `reap`'s loop exit tests as structured, so the
+//! lines read exitthread's change alone.
 use crate::common;
 use common::process;
 use std::process::Command;
@@ -104,7 +106,10 @@ fn threaded_loop_exits_round_trip_through_the_printed_c() {
     let funcs = FUNCS.join(",");
     let path = common::fixture("exitthread_gcc_O2_x86_64");
     for value in ["off", "on"] {
-        let args = ["decompile-all", path.as_str(), "--functions", funcs.as_str(), "--option", "exitthread", value];
+        let args = [
+            "decompile-all", path.as_str(), "--functions", funcs.as_str(), "--option", "exitthread", value,
+            "--option", "loopexitcond", "tail",
+        ];
         let (text, err, rc) = common::run_kuna(&args);
         assert_eq!(rc, 0, "exitthread {value}: {err}");
         for &(values, name, line) in SPELLED {
