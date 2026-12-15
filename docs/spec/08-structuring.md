@@ -908,6 +908,12 @@ precomputed switch maps and complexity set `ActionBlockStructure` builds for
 `CollapseStructure`, so the switch-finalization and rendering paths
 downstream are unchanged.
 
+After three lookups per mapped basic block on average, the structurer
+remembers each component's front-leaf address, including an absent address,
+while it uses one basic block address map. A fold creates
+a new parent and leaves the children's first leaves unchanged. Each parent
+gets its own entry in `region_structurer.rs (RegionStructurer::component_addr)`.
+
 When several loop heads need refinement, the structurer can look up live
 components by front-leaf address (`region_structurer.rs
 (RegionStructurer::project_loop_body)`). Every component at a matching

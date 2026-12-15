@@ -6673,6 +6673,13 @@ impl PrintC {
             return;
         }
         if let Some(fold) = (self.options.loop_exit_cond != crate::kuna_loopexitcond::LoopExitCond::Off)
+            .then(|| self.nested_retry_fold(fd, blk))
+            .flatten()
+        {
+            self.emit_tail_fold_loop(fd, arch, blk, fold); // (kuna loopexitcond)
+            return;
+        }
+        if let Some(fold) = (self.options.loop_exit_cond != crate::kuna_loopexitcond::LoopExitCond::Off)
             .then(|| self.do_while_exit_fold(fd, blk))
             .flatten()
         {

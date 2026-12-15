@@ -13,6 +13,7 @@
 use kuna_base::error::KunaResult;
 use kuna_base::marshal::{Decoder, Encoder};
 use kuna_base::types::Wrap;
+use smallvec::{smallvec, SmallVec};
 
 use crate::slghpatexpress::PatternExpressionContext;
 
@@ -23,6 +24,12 @@ pub use crate::slaformat::ids as sla;
 // PatternBlock
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct MaskWord {
+    mask: u32,
+    value: u32,
+}
+
 /// C++ `PatternBlock`: a mask/value pair viewed as two bitstreams.
 #[derive(Debug, Clone)]
 pub struct PatternBlock {
@@ -30,10 +37,7 @@ pub struct PatternBlock {
     offset: i32,
     /// Last byte(+1) containing nonzero mask
     nonzerosize: i32,
-    /// Mask
-    maskvec: Vec<u32>,
-    /// Value
-    valvec: Vec<u32>,
+    words: SmallVec<[MaskWord; 1]>,
 }
 
 impl PatternBlock {
@@ -44,8 +48,10 @@ impl PatternBlock {
             offset: off,
             // Assume all non-zero bytes before normalization (sizeof(uintm))
             nonzerosize: 4,
-            maskvec: vec![msk],
-            valvec: vec![val],
+            words: smallvec![MaskWord {
+                mask: msk,
+                value: val
+            }],
         };
         res.normalize();
         res
@@ -56,8 +62,7 @@ impl PatternBlock {
         PatternBlock {
             offset: 0,
             nonzerosize: if tf { 0 } else { -1 },
-            maskvec: Vec::new(),
-            valvec: Vec::new(),
+            words: SmallVec::new(),
         }
     }
 
@@ -88,55 +93,50 @@ impl PatternBlock {
             // Check if alwaystrue or alwaysfalse, in which case we don't
             // need mask and value
             self.offset = 0;
-            self.maskvec.clear();
-            self.valvec.clear();
+            self.words.clear();
             return;
         }
 
         // Cut zeros from beginning of mask
         let mut lead = 0usize;
-        while lead < self.maskvec.len() && self.maskvec[lead] == 0 {
+        while lead < self.words.len() && self.words[lead].mask == 0 {
             lead += 1;
             self.offset += 4; // sizeof(uintm)
         }
-        self.maskvec.drain(..lead);
-        self.valvec.drain(..lead);
-
-        if !self.maskvec.is_empty() {
-            // Cut off unaligned zeros from beginning of mask
-            let suboff = (self.maskvec[0].leading_zeros() / 8) as i32;
-            if suboff != 0 {
-                self.offset += suboff; // Slide up maskvec by suboff bytes
-                let n = self.maskvec.len();
-                for i in 0..n - 1 {
-                    // suboff in [1,3] here (maskvec[0] != 0): shifts in [8,24]
-                    let mut t = self.maskvec[i].wshl((suboff * 8) as u32);
-                    t |= self.maskvec[i + 1].wshr(((4 - suboff) * 8) as u32);
-                    self.maskvec[i] = t;
-                }
-                self.maskvec[n - 1] = self.maskvec[n - 1].wshl((suboff * 8) as u32);
-                for i in 0..n - 1 {
-                    // Slide up valvec by suboff bytes
-                    let mut t = self.valvec[i].wshl((suboff * 8) as u32);
-                    t |= self.valvec[i + 1].wshr(((4 - suboff) * 8) as u32);
-                    self.valvec[i] = t;
-                }
-                self.valvec[n - 1] = self.valvec[n - 1].wshl((suboff * 8) as u32);
-            }
-
-            let end = self.maskvec.iter().rposition(|&word| word != 0).map_or(0, |i| i + 1);
-            self.maskvec.truncate(end);
-            self.valvec.truncate(end);
+        if lead > 0 {
+            self.words.drain(..lead);
         }
 
-        if self.maskvec.is_empty() {
+        if !self.words.is_empty() {
+            // Cut off unaligned zeros from beginning of mask
+            let suboff = (self.words[0].mask.leading_zeros() / 8) as i32;
+            if suboff != 0 {
+                self.offset += suboff;
+                let shift = (suboff * 8) as u32;
+                for i in 0..self.words.len() {
+                    let next = self.words.get(i + 1).copied().unwrap_or_default();
+                    let word = &mut self.words[i];
+                    word.mask = word.mask.wshl(shift) | next.mask.wshr(32 - shift);
+                    word.value = word.value.wshl(shift) | next.value.wshr(32 - shift);
+                }
+            }
+
+            let end = self
+                .words
+                .iter()
+                .rposition(|word| word.mask != 0)
+                .map_or(0, |i| i + 1);
+            self.words.truncate(end);
+        }
+
+        if self.words.is_empty() {
             self.offset = 0;
             self.nonzerosize = 0; // Always true
             return;
         }
         // size_t -> int4: pattern masks are a handful of words
-        self.nonzerosize = (self.maskvec.len() as i32) * 4;
-        self.nonzerosize -= (self.maskvec.last().unwrap().trailing_zeros() / 8) as i32;
+        self.nonzerosize = (self.words.len() as i32) * 4;
+        self.nonzerosize -= (self.words.last().unwrap().mask.trailing_zeros() / 8) as i32;
     }
 
     /// C++ `PatternBlock::commonSubPattern`: the resulting pattern has a
@@ -155,8 +155,10 @@ impl PatternBlock {
             let val2 = b.get_value(offset * 8, 32);
             let resmask = mask1 & mask2 & !(val1 ^ val2);
             let resval = val1 & val2 & resmask;
-            res.maskvec.push(resmask);
-            res.valvec.push(resval);
+            res.words.push(MaskWord {
+                mask: resmask,
+                value: resval,
+            });
             offset += 4;
         }
         res.nonzerosize = maxlength;
@@ -187,8 +189,10 @@ impl PatternBlock {
             }
             let resmask = mask1 | mask2;
             let resval = (mask1 & val1) | (mask2 & val2);
-            res.maskvec.push(resmask);
-            res.valvec.push(resval);
+            res.words.push(MaskWord {
+                mask: resmask,
+                value: resval,
+            });
             offset += 4;
         }
         res.nonzerosize = maxlength;
@@ -252,25 +256,30 @@ impl PatternBlock {
 
     /// C++ `PatternBlock::getMask`.
     pub fn get_mask(&self, startbit: i32, size: i32) -> u32 {
-        self.get_bits(&self.maskvec, startbit, size)
+        self.get_bits(|word| word.mask, startbit, size)
     }
 
     /// C++ `PatternBlock::getValue`.
     pub fn get_value(&self, startbit: i32, size: i32) -> u32 {
-        self.get_bits(&self.valvec, startbit, size)
+        self.get_bits(|word| word.value, startbit, size)
     }
 
     /// Extract a field with the C++ unsigned word indexing and masked shifts.
-    fn get_bits(&self, words: &[u32], startbit: i32, size: i32) -> u32 {
+    fn get_bits(&self, field: impl Fn(&MaskWord) -> u32, startbit: i32, size: i32) -> u32 {
         let startbit = startbit - 8 * self.offset;
         let ustart = startbit as i64 as u64;
         let wordnum1 = (ustart / 32) as i32;
         let shift = (ustart % 32) as i32;
         let wordnum2 = ((startbit + size - 1) as i64 as u64 / 32) as i32;
 
-        let mut res = words.get(wordnum1 as usize).copied().unwrap_or(0).wshl(shift as u32);
+        let mut res = self
+            .words
+            .get(wordnum1 as usize)
+            .map(&field)
+            .unwrap_or(0)
+            .wshl(shift as u32);
         if wordnum1 != wordnum2 {
-            let next = words.get(wordnum2 as usize).copied().unwrap_or(0);
+            let next = self.words.get(wordnum2 as usize).map(field).unwrap_or(0);
             res |= next.wshr((32 - shift) as u32);
         }
         res.wshr((32 - size) as u32)
@@ -295,9 +304,9 @@ impl PatternBlock {
             return Ok(self.nonzerosize == 0);
         }
         let mut off = self.offset;
-        for i in 0..self.maskvec.len() {
+        for word in &self.words {
             let data = walker.get_instruction_bytes(off, 4)?;
-            if (self.maskvec[i] & data) != self.valvec[i] {
+            if (word.mask & data) != word.value {
                 return Ok(false);
             }
             off += 4;
@@ -306,14 +315,17 @@ impl PatternBlock {
     }
 
     /// C++ `PatternBlock::isContextMatch`.
-    pub fn is_context_match(&self, walker: &(impl PatternExpressionContext + ?Sized)) -> KunaResult<bool> {
+    pub fn is_context_match(
+        &self,
+        walker: &(impl PatternExpressionContext + ?Sized),
+    ) -> KunaResult<bool> {
         if self.nonzerosize <= 0 {
             return Ok(self.nonzerosize == 0);
         }
         let mut off = self.offset;
-        for i in 0..self.maskvec.len() {
+        for word in &self.words {
             let data = walker.get_context_bytes(off, 4)?;
-            if (self.maskvec[i] & data) != self.valvec[i] {
+            if (word.mask & data) != word.value {
                 return Ok(false);
             }
             off += 4;
@@ -326,10 +338,10 @@ impl PatternBlock {
         encoder.open_element(&sla::ELEM_PAT_BLOCK);
         encoder.write_signed_integer(&sla::ATTRIB_OFF, i64::from(self.offset));
         encoder.write_signed_integer(&sla::ATTRIB_NONZERO, i64::from(self.nonzerosize));
-        for i in 0..self.maskvec.len() {
+        for word in &self.words {
             encoder.open_element(&sla::ELEM_MASK_WORD);
-            encoder.write_unsigned_integer(&sla::ATTRIB_MASK, u64::from(self.maskvec[i]));
-            encoder.write_unsigned_integer(&sla::ATTRIB_VAL, u64::from(self.valvec[i]));
+            encoder.write_unsigned_integer(&sla::ATTRIB_MASK, u64::from(word.mask));
+            encoder.write_unsigned_integer(&sla::ATTRIB_VAL, u64::from(word.value));
             encoder.close_element(&sla::ELEM_MASK_WORD);
         }
         encoder.close_element(&sla::ELEM_PAT_BLOCK);
@@ -341,21 +353,18 @@ impl PatternBlock {
         let el = decoder.open_element_id(&sla::ELEM_PAT_BLOCK)?;
         let offset = decoder.read_signed_integer_id(&sla::ATTRIB_OFF)? as i32; // C++ implicit intb -> int4
         let nonzerosize = decoder.read_signed_integer_id(&sla::ATTRIB_NONZERO)? as i32; // C++ implicit intb -> int4
-        let mut maskvec = Vec::new();
-        let mut valvec = Vec::new();
+        let mut words = SmallVec::new();
         while decoder.peek_element()? != 0 {
             let subel = decoder.open_element_id(&sla::ELEM_MASK_WORD)?;
             let mask = decoder.read_unsigned_integer_id(&sla::ATTRIB_MASK)? as u32; // C++ implicit uintb -> uintm
             let val = decoder.read_unsigned_integer_id(&sla::ATTRIB_VAL)? as u32; // C++ implicit uintb -> uintm
-            maskvec.push(mask);
-            valvec.push(val);
+            words.push(MaskWord { mask, value: val });
             decoder.close_element(subel)?;
         }
         let mut res = PatternBlock {
             offset,
             nonzerosize,
-            maskvec,
-            valvec,
+            words,
         };
         res.normalize();
         decoder.close_element(el)?;
@@ -1499,7 +1508,17 @@ mod tests {
                 mask[4 + last / 8] |= 0x80 >> (last % 8);
                 let values: Vec<u8> = (0..16).map(|i| i * 13 + 7).collect();
                 let words = |bytes: &[u8]| {
-                    bytes.chunks_exact(4).map(|b| u32::from_be_bytes(b.try_into().unwrap())).collect::<Vec<_>>()
+                    bytes
+                        .chunks_exact(4)
+                        .map(|b| u32::from_be_bytes(b.try_into().unwrap()))
+                        .collect::<Vec<_>>()
+                };
+                let pairs = |m: &[u8], v: &[u8]| {
+                    words(m)
+                        .into_iter()
+                        .zip(words(v))
+                        .map(|(mask, value)| MaskWord { mask, value })
+                        .collect::<SmallVec<[_; 1]>>()
                 };
                 let start = 4 + first / 8;
                 let span = last / 8 - first / 8 + 1;
@@ -1509,19 +1528,41 @@ mod tests {
                 let mut block = PatternBlock {
                     offset: 7,
                     nonzerosize: 16,
-                    maskvec: words(&mask),
-                    valvec: words(&values),
+                    words: pairs(&mask, &values),
                 };
                 block.normalize();
                 assert_eq!(block.offset, 7 + start as i32, "{first}/{last}");
                 assert_eq!(block.nonzerosize, span as i32, "{first}/{last}");
-                assert_eq!(block.maskvec, words(&expected_mask), "{first}/{last}");
-                assert_eq!(block.valvec, words(&values[start..start + count]), "{first}/{last}");
+                assert_eq!(
+                    block.words,
+                    pairs(&expected_mask, &values[start..start + count]),
+                    "{first}/{last}"
+                );
                 let normalized = block.clone();
                 block.normalize();
                 assert_eq!(format!("{block:?}"), format!("{normalized:?}"));
             }
         }
+    }
+
+    #[test]
+    fn two_word_pattern_compares_both_instruction_and_context() {
+        let first = PatternBlock::new(0, u32::MAX, 0x0102_0304);
+        let last = PatternBlock::new(4, 0xff00_0000, 0x0500_0000);
+        assert!(!first.words.spilled());
+        let both = first.intersect(&last);
+        assert_eq!(both.get_value(8, 32), 0x0203_0405);
+        assert_eq!(both.get_mask(16, 32), 0xffff_ff00);
+        let mut walker = ByteWalker {
+            instr: vec![1, 2, 3, 4, 5, 6, 7, 8],
+            ctx: vec![0x0102_0304, 0x05ff_ffff],
+        };
+        assert!(both.is_instruction_match(&walker).unwrap());
+        assert!(both.is_context_match(&walker).unwrap());
+        walker.instr[4] ^= 1;
+        walker.ctx[1] ^= 1 << 24;
+        assert!(!both.is_instruction_match(&walker).unwrap());
+        assert!(!both.is_context_match(&walker).unwrap());
     }
 
     #[test]

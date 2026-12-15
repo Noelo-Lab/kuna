@@ -1,0 +1,54 @@
+<decompilertest>
+<!-- P9 emission, option loopexitcond (default tail). gcc 11 -O2 -fno-inline
+     -fno-ipa-ra -fno-stack-protector, x86-64; functions of
+     decompiler/crates/kuna-analysis/tests/fixtures/nesteddo.c:
+       int retry(int k)              { int r; do r = poll2(k); while (r == -11 || r == -4); return r; }
+       int retry_upto(int k, int e)  { int r; do r = poll2(k); while (r == -11 || r == e); return r; }
+       int retry_count(int k)        { int r; do { seen++; r = poll2(k); } while (r == -11 || r == -4); return r; }
+     gcc lays each loop out as an inner do loop of the call and the first
+     test, inside an outer do loop whose only other block is the second test.
+     By default retry, whose body is the one call and whose tests both compare
+     the result with constants, prints as one do-while joined by ||.
+     retry_upto's second test compares the result with a parameter and
+     retry_count's body has a second statement: both keep the nested loops
+     under both values. Under loopexitcond off retry keeps them too. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x11f0" readonly="true">f30f1efa486305552e000083f83f7f138d50018915472e0000488d15502e0000893c82488b052e2e0000488d50048b00488915212e0000c30f1f840000000000f30f1efa5389fb660f1f84000000000089dfe8a9ffffff83f8f574f483f8fc74ef5bc366662e0f1f8400000000006690f30f1efa5589f55389fb660f1f44000089dfe879ffffff83f8f574f439e874f05b5dc366662e0f1f8400000000006690f30f1efa5389fb660f1f84000000000089df8305972d000001e842ffffff83f8f574ed83f8fc74e85bc30000</bytechunk>
+<bytechunk space="ram" offset="0x4040">000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000</bytechunk>
+<symbol space="ram" offset="0x11f0" name="poll2"/>
+<symbol space="ram" offset="0x1230" name="retry"/>
+<symbol space="ram" offset="0x1260" name="retry_upto"/>
+<symbol space="ram" offset="0x1290" name="retry_count"/>
+<symbol space="ram" offset="0x4040" name="seen"/>
+<symbol space="ram" offset="0x4048" name="seq"/>
+<symbol space="ram" offset="0x4050" name="norder"/>
+<symbol space="ram" offset="0x4060" name="order"/>
+</binaryimage>
+<script>
+<com>lo fu retry</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu retry_upto</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu retry_count</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option loopexitcond off</com>
+<com>lo fu retry</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu retry_upto</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu retry_count</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="NESTEDDO #1: a retry of one call prints as one do-while joined by || by default" min="1" max="1">^  \} while \(.* == -0xb \|\| .* == -4\);$</stringmatch>
+<stringmatch name="NESTEDDO #2: off and the two shapes that do not fold keep the inner loop" min="5" max="5">^    \} while \(.* == -0xb\);$</stringmatch>
+<stringmatch name="NESTEDDO #3: a second test comparing the result with a parameter keeps its own loop under both values" min="2" max="2">^  \} while \(.* == .*a1\);$</stringmatch>
+<stringmatch name="NESTEDDO #4: an inner body of two statements keeps its own loop under both values" min="2" max="2">^      .* \+= 1;$</stringmatch>
+<stringmatch name="NESTEDDO #5: the outer test stays its own loop wherever nothing folds" min="3" max="3">^  \} while \([^|]* == -4\);$</stringmatch>
+</decompilertest>
