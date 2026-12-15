@@ -695,12 +695,12 @@ costs +8% (grep) and +26% (libselinux) of whole-binary time. `off` makes
 `record_hits`, the seed and the budget clamp inert, so the output is
 byte-identical to the uncapped form. Witness: `tests/stages/kuna-condstmts.xml`.
 
-**`condstmts nest` — a call ahead of a nested test.** The default value
-`nest` is the cap `3` plus one print-tree pass. `bb_is_complex` counts a call
-and the branch as two statements, which it allows, so a test block holding one
-call and its compare folds into an `&&` operand; once variables are merged the
-call's result is explicit (it is read twice, or after the `if`) and prints as a
-comma statement in the condition:
+**`condstmts nest` — a call ahead of a nested test.** The default value `nest`
+is the cap `3` plus one print-tree pass. `bb_is_complex` counts a call and the
+branch as two statements, which it allows, so a test block holding one call and
+its compare folds into an `&&` operand; once variables are merged the call's
+result is explicit (it is read twice, or after the `if`) and prints as a comma
+statement in the condition:
 `if (a[i] == 3 && (r = pick(a + i), r == 1 || r == 0)) return r;`. Sources write
 that shape as a nested `if` with the call as a statement of the outer body.
 After the tree is final, `p8_structure/kuna_condnest.rs (ActionCondNest)` runs
@@ -710,25 +710,29 @@ member) is an `&&` chain `t1 && .. && tn`, it takes the first term `tk` (k > 1)
 whose first leaf prints a call as a statement before its test — a term that is
 an `||` counts by its first operand, whose statements run before the `||` — and
 re-spells the `if` as `if (t1 && .. && t(k-1)) { if (tk && .. && tn) S }`
-(`block.rs (BlockGraph::kuna_split_nested_if)`), outer splits first. It moves
-no p-code: `tk..tn` are evaluated exactly when `t1..t(k-1)` all hold, `S` runs
+(`block.rs (BlockGraph::kuna_split_nested_if)`), outer splits first. It moves no
+p-code: `tk..tn` are evaluated exactly when `t1..t(k-1)` all hold, `S` runs
 exactly when all hold, and the statements of `tk`'s first leaf still run right
 before its test. `nestand` joins only tests that print nothing before their
 comparison, so it never undoes a split. Two shapes stay folded because sources
 keep them inside the condition: a call that writes the variable the previous
 test read (the error chain `r == 0 && (r = f()) == 0`, matched by the high
 variable of the call's output against those the predecessor block's `CBRANCH`
-reads through its implied expression), and one call whose result the test
-reads (`(v = f()) != 0`, other statements beside it allowed), unless the leaf
-is the first operand of an `||` whose later operands read the same variable
-again (`r == 1 || r == 0` in the example). A chain node carrying a label or goto
-target is left alone, and the pass does nothing under `condfold on|wide`, which
-asks for these folds. Folds in other positions — an `if` with `else`, an `||` operand
-after the first, a loop condition — are kept: splitting them needs a goto or a
-copied arm, and measured as a loss (declining every call-carrying fold: 292
-gained, 583 lost on decbench). Measured on decbench against `condstmts 3` in
-the same build: XX. Witness: `tests/stages/kuna-condstmts-nest.xml` (gcc -O0
-and -O2).
+reads through its implied expression), and one call whose result the test reads
+(`(v = f()) != 0`, other statements beside it allowed), unless the leaf is the
+first operand of an `||` whose later operands or body read the same variable
+again (`r == 1 || r == 0` and `return r` in the example). A chain node carrying
+a label or goto target is left alone, and the pass does nothing under
+`condfold on|wide`, which asks for these folds. Folds in other positions — an
+`if` with `else`, an `||` operand after the first, a loop condition — are kept:
+splitting them needs a goto or a copied arm, and measured as a loss (declining
+every call-carrying fold: 292 gained, 583 lost on decbench). Measured on
+decbench against `condstmts 3` in the same build: 397 functions change, 43 gain
+an exact control-flow match and 3 lose one (two
+`(p != NULL) && (v = f(p), free(p), v)` in bash and a
+`(Debug) && (dbgprintf(..), Debug)` in rsyslog), 173 improve and 160 worsen,
+summed graph edit distance -298; at most +0.02% instructions. Witness:
+`tests/stages/kuna-condstmts-nest.xml` (gcc -O0 and -O2).
 
 **Goto selection (the pathological case).** When the cascade stalls with more
 than one component live, `blockaction.rs (CollapseStructure::select_goto)`

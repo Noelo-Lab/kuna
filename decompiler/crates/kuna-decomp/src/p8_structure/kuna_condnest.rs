@@ -28,8 +28,8 @@
 //! Kept folded: a call writing the variable the previous test read (the error
 //! chain `r == 0 && (r = f()) == 0`), and a single call whose result the test
 //! reads (`(v = f()) != 0`), unless it is the first operand of an `||` whose
-//! later operands test the same variable (`v == 1 || v == 0`, the example
-//! above): sources keep the others inside the condition.  Left alone like
+//! later operands or body read the same variable (`v == 1 || v == 0`, the
+//! example above): sources keep the others inside the condition.  Left alone like
 //! `nestand` leaves them: an `if` with `else`, an `if` that jumps, one in a
 //! `switch` arm or printed as a return, and a chain carrying a label or goto
 //! target.  The pass is off under `condfold on|wide`, which asks for the fold.
@@ -130,7 +130,8 @@ fn plan(data: &Funcdata, outer: BlockId, refs: &mut Option<Vec<BlockId>>) -> Opt
     if terms.len() < 2 {
         return None;
     }
-    let at = (1..terms.len()).find(|&k| calls_first(data, terms[k]))?;
+    let body = g.block(outer).get_block(1);
+    let at = (1..terms.len()).find(|&k| calls_first(data, terms[k], body))?;
     let held = |n: &BlockId| g.block(*n).get_flags() & HELD != 0;
     if held(&outer) || ands.iter().any(held) {
         return None;
@@ -156,7 +157,7 @@ fn flatten(data: &Funcdata, b: BlockId, terms: &mut Vec<BlockId>, ands: &mut Vec
 
 /// Whether the first leaf of `term` prints a call as a statement before its
 /// test, outside the two shapes kept folded.
-fn calls_first(data: &Funcdata, term: BlockId) -> bool {
+fn calls_first(data: &Funcdata, term: BlockId, body: BlockId) -> bool {
     let g = data.sblocks_ref();
     let mut leaf = term;
     while g.block(leaf).get_type() == BlockType::Condition {
@@ -174,8 +175,34 @@ fn calls_first(data: &Funcdata, term: BlockId) -> bool {
     if reassigns_tested(data, bb, &ops) {
         return false;
     }
-    // `(v = f()) == k` stays, unless a later operand of the `||` tests `v` again.
-    !(shape.root_calls == 1 && tests_call_result(data, &ops) && (leaf == term || !retested(data, term, leaf, &ops)))
+    // `(v = f()) == k` stays, unless it leads an `||` whose later operands or
+    // body read `v` again.
+    !(shape.root_calls == 1
+        && tests_call_result(data, &ops)
+        && (leaf == term || !(retested(data, term, leaf, &ops) || body_reads(data, body, &ops))))
+}
+
+/// Whether an op under `body` reads the variable a call statement of `ops` writes.
+fn body_reads(data: &Funcdata, body: BlockId, ops: &[OpId]) -> bool {
+    let g = data.sblocks_ref();
+    let high = |v: VarnodeId| data.vbank().get(v).and_then(|x| x.get_high());
+    let written: Vec<_> = call_stmts(data, ops).into_iter().filter_map(high).collect();
+    let mut stack = vec![body];
+    while let Some(b) = stack.pop() {
+        let blk = g.block(b);
+        if blk.get_type() == BlockType::Copy {
+            let Some(bb) = blk.get_copy() else { continue };
+            for o in data.bb_ops(bb) {
+                let Some(op) = data.obank().get(o) else { continue };
+                if (0..op.num_input()).filter_map(|i| op.get_in(i)).filter_map(high).any(|h| written.contains(&h)) {
+                    return true;
+                }
+            }
+        } else {
+            stack.extend(blk.get_list().iter().copied());
+        }
+    }
+    false
 }
 
 /// Whether a leaf of the `||` term other than `first` tests the variable
