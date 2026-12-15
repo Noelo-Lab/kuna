@@ -13099,7 +13099,11 @@ the C++ inheritance chain modeled by composition:
   upstream translator-reuse cache, which hands a later architecture the same
   `Sleigh` object, is not ported: each architecture owns its translator and its
   address spaces, which the `.ldefs` truncations and the `.cspec` then modify.
-  (kuna) Instead, in a process that turns reuse on (below), a thread keeps the
+  The SLEIGH compiler allocates a token pattern for each subtable and
+  constructor that needs one. A decoded language uses the compiled decision
+  trees and leaves these pattern slots empty
+  (`decompiler/crates/kuna-sleigh/src/slghsymbol.rs (Constructor)`).
+  In a process that turns reuse on (below), a thread keeps the
   decoded form of each `.sla` it has decoded twice
   (`decompiler/crates/kuna-sleigh/src/kuna_slacache.rs`), keyed by the file's
   full contents. A later translator from the same bytes is a copy of that
