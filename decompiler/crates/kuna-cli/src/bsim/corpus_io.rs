@@ -379,10 +379,16 @@ fn write_corpus(out: &Path, corpus: &BsimCorpus) -> Result<(), String> {
     pending.map_err(|e| format!("replace {}: {e}", out.display()))
 }
 
-/// Query a local signature corpus.
+/// Query a local corpus, PostgreSQL BSim, or a native Kuna BSim server.
 pub(super) fn cmd_query(argv: &[String]) -> i32 {
     let mut binary: Option<String> = None;
     let mut corpus_path: Option<String> = None;
+    #[cfg(feature = "bsim-network")]
+    let mut postgres = false;
+    #[cfg(feature = "bsim-network")]
+    let mut server = None;
+    #[cfg(feature = "bsim-network")]
+    let mut server_profile = None;
     let mut address: Option<String> = None;
     let mut name: Option<String> = None;
     let mut weights_dir: Option<String> = None;
@@ -397,6 +403,29 @@ pub(super) fn cmd_query(argv: &[String]) -> i32 {
                 Ok(v) => corpus_path = Some(v),
                 Err(e) => {
                     eprintln!("kuna bsim query: {e}");
+                    return 2;
+                }
+            },
+            #[cfg(not(feature = "bsim-network"))]
+            "--postgres" | "--server" | "--profile" => {
+                eprintln!("kuna bsim query: {}", super::NETWORK_UNAVAILABLE);
+                return 2;
+            }
+            #[cfg(feature = "bsim-network")]
+            "--postgres" => postgres = true,
+            #[cfg(feature = "bsim-network")]
+            "--server" => match take_value(argv, &mut i, flag) {
+                Ok(v) => server = Some(v),
+                Err(e) => {
+                    eprintln!("kuna bsim query: {e}");
+                    return 2;
+                }
+            },
+            #[cfg(feature = "bsim-network")]
+            "--profile" => match take_value(argv, &mut i, flag).ok().and_then(|v| LshProfile::from_name(&v)) {
+                Some(profile) => server_profile = Some(profile),
+                None => {
+                    eprintln!("kuna bsim query: --profile requires a recognized BSim profile");
                     return 2;
                 }
             },
@@ -458,6 +487,17 @@ pub(super) fn cmd_query(argv: &[String]) -> i32 {
         eprintln!("kuna bsim query: a <binary> is required");
         return 2;
     };
+    #[cfg(feature = "bsim-network")]
+    {
+        if usize::from(postgres) + usize::from(corpus_path.is_some()) + usize::from(server.is_some()) != 1
+            || (corpus_path.is_none() && weights_dir.is_some())
+            || (server.is_none() && server_profile.is_some())
+        {
+            eprintln!("kuna bsim query: choose --corpus <file> [--weights <dir>], --postgres, or --server <url> [--profile PROFILE]");
+            return 2;
+        }
+    }
+    #[cfg(not(feature = "bsim-network"))]
     let Some(corpus_path) = corpus_path else {
         eprintln!("kuna bsim query: --corpus <file> is required");
         return 2;
@@ -474,7 +514,28 @@ pub(super) fn cmd_query(argv: &[String]) -> i32 {
             .unwrap_or(kuna_analysis::analyzers::bsim::query::DEFAULT_MAX_MATCHES),
         filters: MatchFilters::default(),
     };
-    let result = run_query_cli(&binary, &corpus_path, address.as_deref(), name.as_deref(), weights_dir.as_deref(), &options);
+    let selected = (address.as_deref(), name.as_deref());
+    #[cfg(not(feature = "bsim-network"))]
+    let result = run_query_cli(
+        &binary, &corpus_path, selected.0, selected.1, weights_dir.as_deref(), &options,
+    );
+    #[cfg(feature = "bsim-network")]
+    let result = if let Some(path) = corpus_path {
+        run_query_cli(&binary, &path, selected.0, selected.1, weights_dir.as_deref(), &options)
+    } else if let Some(server) = server {
+        let max = kuna_bsim_server::MAX_MATCHES;
+        if !(0.0..=1.0).contains(&options.min_similarity) || !(1..=max).contains(&options.max_matches) {
+            eprintln!("kuna bsim query: Kuna server requires similarity 0..=1 and max matches 1..={max}");
+            return 2;
+        }
+        run_server_query(&binary, &server, selected, server_profile, &options)
+    } else {
+        if !(0.0..=1.0).contains(&options.min_similarity) || !(1..=10_000).contains(&options.max_matches) {
+            eprintln!("kuna bsim query: PostgreSQL requires similarity 0..=1 and max matches 1..=10000");
+            return 2;
+        }
+        run_postgres_query(&binary, selected.0, selected.1, &options)
+    };
     match result {
         Ok(value) => {
             if json_out {
@@ -512,11 +573,8 @@ fn run_query_cli(
     let weights = load_weights(weights_dir, Path::new(corpus_path), profile)?;
     corpus.check_weights(&weights).map_err(|e| e.explain().to_string())?;
 
-    let entry = prog.resolve_body_entry(&entry_selector(address, name)?).map_err(|e| e.to_string())?;
+    let entry = select_body_entry(&prog, address, name)?;
     let byte_address = entry.addr.get_offset();
-    if !prog.entry_bytes_mapped(&entry.addr) {
-        return Err("selected entry does not have a local function body".into());
-    }
     let sig = sign_one(&mut prog, &entry, corpus.settings()).map_err(|e| e.describe())?;
     let result = run_query(&corpus, &weights, &sig, options).map_err(|e| e.explain().to_string())?;
     Ok(json!({
@@ -540,12 +598,141 @@ fn run_query_cli(
     }))
 }
 
+#[cfg(feature = "bsim-network")]
+fn run_server_query(
+    binary: &str,
+    server: &str,
+    selected: (Option<&str>, Option<&str>),
+    requested: Option<LshProfile>,
+    options: &QueryOptions,
+) -> Result<serde_json::Value, String> {
+    use super::server_client::{Client, MatchId};
+    use kuna_bsim_server::{QueryFilters, QueryRequest};
+
+    let mut prog = load_corpus_program(binary)?;
+    let entry = select_body_entry(&prog, selected.0, selected.1)?;
+    let offset = entry.addr.get_offset();
+    let language = kuna_decomp::kuna_langfamily::language_id(&prog.arch().archid);
+    let client = Client::new(server)?;
+    let profiles = client.profiles()?;
+    let profile = requested.or_else(|| LshProfile::for_language(language).filter(|default| {
+        profiles.profiles.iter().any(|info| info.executables != 0 && info.profile == default.name())
+    })).or_else(|| {
+        profiles.profiles.iter().filter(|info| info.executables != 0).find_map(|info| {
+            LshProfile::from_name(&info.profile).filter(|p| p.admits(language))
+        })
+    }).or_else(|| LshProfile::for_language(language))
+        .ok_or_else(|| format!("Kuna BSim server has no profile for {language}"))?;
+    check_language(profile, language)?;
+    let info = profiles.profiles.iter().find(|info| info.profile == profile.name())
+        .ok_or_else(|| format!("Kuna BSim server does not provide profile {}", profile.name()))?;
+    if !profile.admits_settings(info.settings) {
+        return Err("Kuna BSim server returned unsupported signature settings".into());
+    }
+    let sig = sign_one(&mut prog, &entry, info.settings).map_err(|e| e.describe())?;
+    let feature_count = sig.features.len();
+    let query = QueryRequest {
+        profile: info.profile.clone(),
+        settings: info.settings,
+        features: sig.features,
+        min_similarity: options.min_similarity,
+        max_matches: options.max_matches,
+        filters: QueryFilters::default(),
+    };
+    let response = client.query(&query)?;
+    let matches = response.matches.iter().map(|hit| {
+        let hit_function = &hit.function;
+        let match_id = MatchId { profile, sha256: &hit_function.sha256, address: hit_function.address };
+        let mut value = json!({
+            "match_id": match_id.to_string(),
+            "name": hit_function.name,
+            "address": format!("{:#x}", hit_function.address),
+            "executable": hit_function.executable,
+            "architecture": hit_function.architecture,
+            "compiler": hit_function.compiler,
+            "executable_md5": hit_function.md5,
+            "sha256": hit_function.sha256,
+            "complete": hit_function.complete,
+            "similarity": hit.similarity,
+            "significance": hit.significance,
+        });
+        if let Some(slice) = hit_function.macho_slice.as_ref() {
+            value["macho_slice"] = json!(slice);
+        }
+        value
+    }).collect::<Vec<_>>();
+    Ok(json!({
+        "binary": binary,
+        "backend": "kuna-bsim-server",
+        "function": { "name": sig.name, "address": format!("{:#x}", prog.output_code_offset(offset)) },
+        "features": feature_count,
+        "min_similarity": response.min_similarity,
+        "profile": info.profile,
+        "settings": format!("{:#x}", info.settings),
+        "considered": response.considered,
+        "incomplete_executables": response.incomplete_executables,
+        "truncated": response.truncated,
+        "reason": matches.is_empty().then_some("no indexed Kuna BSim match exceeded the thresholds"),
+        "matches": matches,
+    }))
+}
+
+#[cfg(feature = "bsim-network")]
+fn run_postgres_query(
+    binary: &str,
+    address: Option<&str>,
+    name: Option<&str>,
+    options: &QueryOptions,
+) -> Result<serde_json::Value, String> {
+    use super::postgres;
+    let mut prog = load_corpus_program(binary)?;
+    let entry = select_body_entry(&prog, address, name)?;
+    let offset = entry.addr.get_offset();
+    let display_address = prog.output_code_offset(offset);
+    let mut client = postgres::connect()?;
+    let mut tx = postgres::read_only(&mut client)?;
+    let settings = postgres::settings(&mut tx)?;
+    let declared = prog.declared_extent(offset);
+    let fd = kuna_decomp::decompile_drive::normalize_function(
+        prog.arch_mut(), &entry.name, entry.addr, declared,
+    ).map_err(|e| e.explain().to_string())?;
+    let sig = kuna_analysis::analyzers::bsim::signature::sign_function_with_settings(
+        &fd, &entry.name, offset, settings,
+    ).map_err(|e| e.describe())?;
+    let (matches, truncated) = postgres::search(
+        &mut tx, &sig.features, options.min_similarity, options.max_matches,
+    )?;
+    let reason = matches.is_empty().then_some("no indexed BSim match exceeded the thresholds");
+    Ok(json!({
+        "binary": binary,
+        "backend": "postgres",
+        "function": { "name": sig.name, "address": format!("0x{display_address:x}") },
+        "features": sig.features.len(),
+        "min_similarity": options.min_similarity,
+        "truncated": truncated,
+        "matches": matches,
+        "reason": reason,
+    }))
+}
+
 pub(super) fn select_entry(
     prog: &kuna_console::engine::ConsoleProgram,
     address: Option<&str>,
     name: Option<&str>,
 ) -> Result<kuna_console::engine::FunctionEntry, String> {
     prog.resolve_entry(&entry_selector(address, name)?).map_err(|e| e.to_string())
+}
+
+fn select_body_entry(
+    prog: &kuna_console::engine::ConsoleProgram,
+    address: Option<&str>,
+    name: Option<&str>,
+) -> Result<kuna_console::engine::FunctionEntry, String> {
+    let entry = prog.resolve_body_entry(&entry_selector(address, name)?).map_err(|e| e.to_string())?;
+    if !prog.entry_bytes_mapped(&entry.addr) {
+        return Err("selected entry does not have a local function body".into());
+    }
+    Ok(entry)
 }
 
 fn entry_selector(
@@ -568,7 +755,8 @@ fn print_text(value: &serde_json::Value) {
         func["address"].as_str().unwrap_or("?"),
         value["features"].as_u64().unwrap_or(0)
     );
-    println!("  threshold: similarity >= {:.2}", value["min_similarity"].as_f64().unwrap_or(0.0));
+    let comparison = if value["backend"] == "postgres" { ">" } else { ">=" };
+    println!("  threshold: similarity {comparison} {:.2}", value["min_similarity"].as_f64().unwrap_or(0.0));
     let matches = value["matches"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     if matches.is_empty() {
         if let Some(reason) = value["reason"].as_str() {
@@ -576,8 +764,11 @@ fn print_text(value: &serde_json::Value) {
         }
         return;
     }
-    let considered = value["considered"].as_u64().unwrap_or(0);
-    println!("  matches: {} (of {considered} considered)", matches.len());
+    if let Some(considered) = value["considered"].as_u64() {
+        println!("  matches: {} (of {considered} considered)", matches.len());
+    } else {
+        println!("  matches: {}", matches.len());
+    }
     for (idx, m) in matches.iter().enumerate() {
         println!(
             "  {}. {:.3} similarity, significance {:.3}: {} @ {} in {}",
@@ -588,6 +779,9 @@ fn print_text(value: &serde_json::Value) {
             super::TerminalText(m["address"].as_str().unwrap_or("?")),
             super::TerminalText(m["executable"].as_str().unwrap_or("?")),
         );
+        if let Some(id) = m["match_id"].as_str() {
+            println!("     match ID: {}", super::TerminalText(id));
+        }
     }
     if value["truncated"].as_bool() == Some(true) {
         println!("  (more matches qualified than returned)");

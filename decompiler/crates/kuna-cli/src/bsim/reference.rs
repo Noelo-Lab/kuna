@@ -1,4 +1,4 @@
-//! Compare Kuna-decompiled C from local executables.
+//! Compare Kuna-decompiled C from local or verified remote executables.
 
 use kuna_console::engine::{ConsoleProgram, EntryProvenance, EntrySelector, FunctionEntry};
 use kuna_console::project::{decompile_targets_with, DecompileOptions};
@@ -6,6 +6,8 @@ use serde::Serialize;
 use similar::TextDiff;
 
 use super::{corpus_io, parse_address};
+#[cfg(feature = "bsim-network")]
+use super::{postgres, server_client};
 
 const MAX_CODE_LINES: usize = 1000;
 
@@ -13,9 +15,16 @@ struct Args<'a> {
     binary: &'a str,
     address: Option<&'a str>,
     name: Option<&'a str>,
-    reference: &'a str,
-    reference_address: u64,
+    selector: ReferenceSelector<'a>,
     json: bool,
+}
+
+enum ReferenceSelector<'a> {
+    Address { path: &'a str, entry: u64 },
+    #[cfg(feature = "bsim-network")]
+    MatchId { path: &'a str, id: i64 },
+    #[cfg(feature = "bsim-network")]
+    Server { url: &'a str, id: server_client::MatchId<'a> },
 }
 
 pub(super) fn cmd_compare(argv: &[String]) -> i32 {
@@ -38,6 +47,8 @@ pub(super) fn cmd_compare(argv: &[String]) -> i32 {
 fn parse(argv: &[String]) -> Result<Args<'_>, String> {
     let (mut binary, mut address, mut name, mut reference, mut entry) =
         (None, None, None, None, None);
+    #[cfg(feature = "bsim-network")]
+    let (mut match_id, mut server) = (None, None);
     let mut json = false;
     let mut iter = argv.iter().map(String::as_str);
     while let Some(flag) = iter.next() {
@@ -46,9 +57,13 @@ fn parse(argv: &[String]) -> Result<Args<'_>, String> {
             "--address" => address = Some(value()?),
             "--name" => name = Some(value()?),
             "--reference" if reference.is_none() => reference = Some(value()?),
-            "--reference-address" if entry.is_none() => {
-                entry = Some(parse_address(value()?)?);
-            }
+            "--reference-address" if entry.is_none() => entry = Some(parse_address(value()?)?),
+            #[cfg(feature = "bsim-network")]
+            "--match-id" if match_id.is_none() => match_id = Some(value()?),
+            #[cfg(feature = "bsim-network")]
+            "--server" if server.is_none() => server = Some(value()?),
+            #[cfg(not(feature = "bsim-network"))]
+            "--match-id" | "--server" => return Err(super::NETWORK_UNAVAILABLE.into()),
             "--json" => json = true,
             s if !s.starts_with('-') && binary.is_none() => binary = Some(s),
             _ => return Err(format!("unexpected argument {flag:?}")),
@@ -57,18 +72,36 @@ fn parse(argv: &[String]) -> Result<Args<'_>, String> {
     if address.is_some() == name.is_some() {
         return Err("choose one source function with --address or --name".into());
     }
-    let (Some(reference), Some(reference_address)) = (reference, entry) else {
-        return Err("provide --reference and --reference-address to select the reference entry".into());
+    #[cfg(feature = "bsim-network")]
+    let selector = match (entry, match_id, server, reference) {
+        (Some(_), Some(_), _, _) => return Err("choose exactly one of --reference-address or --match-id".into()),
+        (Some(entry), None, None, Some(path)) => ReferenceSelector::Address { path, entry },
+        (None, Some(id), None, Some(path)) => {
+            let id = id.parse::<i64>().ok().filter(|&id| id > 0)
+                .ok_or("--match-id requires a positive PostgreSQL match ID when --server is absent")?;
+            ReferenceSelector::MatchId { path, id }
+        }
+        (None, Some(id), Some(url), None) => {
+            ReferenceSelector::Server { url, id: server_client::MatchId::parse(id)? }
+        }
+        (None, Some(_), None, None) => return Err("a PostgreSQL match ID requires --reference".into()),
+        (_, _, Some(_), _) => return Err("--server requires --match-id and forbids --reference".into()),
+        _ => return Err("choose --reference-address or --match-id; local references also require --reference".into()),
+    };
+    #[cfg(not(feature = "bsim-network"))]
+    let selector = match (reference, entry) {
+        (Some(path), Some(entry)) => ReferenceSelector::Address { path, entry },
+        _ => return Err("--reference and --reference-address are required".into()),
     };
     Ok(Args {
         binary: binary.ok_or_else(|| "a source binary is required".to_owned())?,
         address,
         name,
-        reference,
-        reference_address,
+        selector,
         json,
     })
 }
+
 
 #[derive(Serialize)]
 struct Code {
@@ -121,12 +154,14 @@ struct Reference {
     binary: String,
     executable_md5: Option<String>,
     identity_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
     #[serde(flatten)]
     function: Function,
 }
 
 fn compare(args: &Args<'_>) -> Result<String, String> {
-    let reference = resolve_reference(args)?;
+    let (reference, matched) = resolve_reference(args)?;
     let source = {
         let mut prog = corpus_io::load_corpus_program(args.binary)?;
         let entry = corpus_io::select_entry(&prog, args.address, args.name)?;
@@ -145,7 +180,7 @@ fn compare(args: &Args<'_>) -> Result<String, String> {
             diff: Option<String>,
         }
         let mut out = serde_json::to_string_pretty(&Comparison {
-            binary: args.binary, source, matched: None, reference, diff,
+            binary: args.binary, source, matched, reference, diff,
         }).map_err(|err| err.to_string())?;
         out.push('\n');
         return Ok(out);
@@ -160,22 +195,99 @@ fn compare(args: &Args<'_>) -> Result<String, String> {
             reference_code.text.as_deref().unwrap_or("(no code returned)"),
         ),
     };
-    Ok(format!("{} @ {} vs {} @ {} [{}]\n{evidence}",
+    let verified = if reference.sha256.is_some() {
+        "; SHA-256 verified"
+    } else if reference.identity_verified {
+        "; MD5 verified"
+    } else {
+        ""
+    };
+    Ok(format!("{} @ {} vs {} @ {} [{}{verified}]\n{evidence}",
         super::TerminalText(&source.name), source.address,
         super::TerminalText(&reference.function.name), reference.function.address,
         super::TerminalText(&reference.binary)))
 }
 
-fn resolve_reference(args: &Args<'_>) -> Result<Reference, String> {
-    let mut prog = corpus_io::load_corpus_program(args.reference)?;
-    let entry = prog.resolve_entry(&EntrySelector::Numeric(args.reference_address))
+fn resolve_reference(args: &Args<'_>) -> Result<(Reference, Option<serde_json::Value>), String> {
+    match &args.selector {
+        ReferenceSelector::Address { path, entry } => {
+            let mut prog = corpus_io::load_corpus_program(path)?;
+            let entry = resolve_entry(&prog, *entry, false)?;
+            Ok((Reference {
+                binary: (*path).into(),
+                executable_md5: None,
+                identity_verified: false,
+                sha256: None,
+                function: decompile_entry(&mut prog, entry),
+            }, None))
+        }
+        #[cfg(feature = "bsim-network")]
+        ReferenceSelector::MatchId { path, id } => {
+            let matched = {
+                let mut client = postgres::connect()?;
+                let mut tx = postgres::read_only(&mut client)?;
+                postgres::matched_function(&mut tx, *id)?
+            };
+            let address = parse_address(&matched.address)?;
+            let (mut prog, md5) = corpus_io::load_corpus_program_with_md5(path)?;
+            if !md5.eq_ignore_ascii_case(&matched.executable_md5) {
+                return Err(format!(
+                    "reference executable MD5 mismatch for BSim match {}: expected {}, got {md5}",
+                    matched.match_id, matched.executable_md5,
+                ));
+            }
+            let entry = resolve_entry(&prog, address, true)?;
+            let reference = Reference {
+                binary: (*path).into(),
+                executable_md5: Some(md5),
+                identity_verified: true,
+                sha256: None,
+                function: decompile_entry(&mut prog, entry),
+            };
+            Ok((reference, Some(to_json(matched)?)))
+        }
+        #[cfg(feature = "bsim-network")]
+        ReferenceSelector::Server { url, id } => {
+            let client = server_client::Client::new(url)?;
+            let matched = client.function(id)?;
+            use md5::{Digest, Md5};
+            let bytes = client.download(id)?;
+            let md5 = kuna_base::hex_lower(&Md5::digest(&bytes));
+            if !md5.eq_ignore_ascii_case(&matched.md5) {
+                return Err("Kuna BSim reference metadata MD5 does not match the downloaded binary".into());
+            }
+            let mut prog = crate::decompile_all::load_bsim_reference(bytes, &matched)?;
+            let entry = resolve_entry(&prog, id.address, true)?;
+            if !prog.any_executable_entry(std::slice::from_ref(&entry)) {
+                return Err(format!("indexed entry {:#x} is not executable in the downloaded binary", id.address));
+            }
+            let reference = Reference {
+                binary: matched.executable.clone(),
+                executable_md5: Some(md5),
+                identity_verified: true,
+                sha256: Some(matched.sha256.clone()),
+                function: decompile_entry(&mut prog, entry),
+            };
+            let mut matched = to_json(matched)?;
+            matched["match_id"] = id.to_string().into();
+            matched["address"] = format!("{:#x}", id.address).into();
+            Ok((reference, Some(matched)))
+        }
+    }
+}
+
+fn resolve_entry(prog: &ConsoleProgram, address: u64, exact: bool) -> Result<FunctionEntry, String> {
+    let entry = prog.resolve_entry(&EntrySelector::Numeric(address))
         .map_err(|err| format!("reference: {err}"))?;
-    Ok(Reference {
-        binary: args.reference.into(),
-        executable_md5: None,
-        identity_verified: false,
-        function: decompile_entry(&mut prog, entry),
-    })
+    if exact && prog.output_code_offset(entry.addr.get_offset()) != address {
+        return Err(format!("reference does not resolve to indexed entry {address:#x}"));
+    }
+    Ok(entry)
+}
+
+#[cfg(feature = "bsim-network")]
+fn to_json(value: impl Serialize) -> Result<serde_json::Value, String> {
+    serde_json::to_value(value).map_err(|err| err.to_string())
 }
 
 fn decompile_entry(prog: &mut ConsoleProgram, entry: FunctionEntry) -> Function {
@@ -214,12 +326,23 @@ mod tests {
 
         let argv = args(&["--reference", "ref", "--reference-address", "0x16"]);
         let offline = parse(&argv).unwrap();
-        assert_eq!(offline.reference, "ref");
-        assert_eq!(offline.reference_address, 0x16);
+        assert!(matches!(offline.selector, ReferenceSelector::Address { path: "ref", entry: 0x16 }));
+        #[cfg(feature = "bsim-network")]
+        {
+            let argv = args(&["--reference", "ref", "--match-id", "42"]);
+            assert!(matches!(parse(&argv).unwrap().selector, ReferenceSelector::MatchId { id: 42, .. }));
+            let conflicting = args(&["--server", "http://127.0.0.1:1", "--match-id", "42", "--reference-address", "16"]);
+            assert_eq!(
+                parse(&conflicting).err().as_deref(),
+                Some("choose exactly one of --reference-address or --match-id"),
+            );
+        }
         for bad in [
             &["--reference", "ref"][..],
             &["--reference-address", "16"],
-            &["--reference", "ref", "--reference-address", "16", "--reference-address", "17"],
+            &["--reference", "ref", "--reference-address", "16", "--match-id", "42"],
+            &["--reference", "ref", "--match-id", "42", "--match-id", "43"],
+            &["--reference", "ref", "--match-id", "0"],
             &["--reference", "ref", "--reference-address", "badhex"],
         ] {
             assert!(parse(&args(bad)).is_err(), "accepted {bad:?}");

@@ -45,6 +45,21 @@ impl FieldType {
         }
     }
 
+    /// The `Field` type code this maps to.
+    pub fn code(self) -> u8 {
+        match self {
+            FieldType::Byte => 0,
+            FieldType::Short => 1,
+            FieldType::Int => 2,
+            FieldType::Long => 3,
+            FieldType::Str => 4,
+            FieldType::Binary => 5,
+            FieldType::Bool => 6,
+            FieldType::Fixed10 => 7,
+            FieldType::LegacyIndexLong => 8,
+        }
+    }
+
     fn from_code(code: u8) -> KunaResult<Self> {
         Ok(match code {
             0 => FieldType::Byte,

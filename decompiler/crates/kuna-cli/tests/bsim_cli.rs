@@ -9,6 +9,21 @@ use serde_json::Value;
 
 use crate::common;
 
+#[cfg(not(feature = "bsim-network"))]
+#[test]
+fn default_cli_rejects_network_bsim_modes() {
+    for args in [
+        &["bsim", "query", "not-a-file", "--server", "http://127.0.0.1:1"][..],
+        &["bsim", "query", "not-a-file", "--postgres"],
+        &["bsim", "compare", "not-a-file", "--match-id", "42"],
+        &["bsim", "push"],
+    ] {
+        let (_, stderr, status) = common::run_kuna(args);
+        assert_eq!(status, 2, "{args:?}: {stderr}");
+        assert!(stderr.contains("requires a build with --features bsim-network"), "{stderr}");
+    }
+}
+
 /// A small stripped x86-64 ELF; the fixture README pins its function addresses.
 fn binary() -> String {
     common::repo_root()

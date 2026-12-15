@@ -196,6 +196,13 @@ impl FieldValue {
             _ => None,
         }
     }
+
+    pub fn as_binary(&self) -> Option<&[u8]> {
+        match self {
+            FieldValue::Binary(Some(b)) => Some(b.as_slice()),
+            _ => None,
+        }
+    }
 }
 
 /// A table located through the master table: its name, schema version, schema
@@ -220,9 +227,31 @@ struct TableDescriptor {
     record_count: i32,
 }
 
+pub(crate) const PROGRAM_SYMBOLS_VERSION: i32 = 4;
+
 impl TableDescriptor {
-    fn decode(self) -> KunaResult<TableRef> {
-        let schema = Schema::decode(self.version, self.key_type, &self.field_types, &self.field_names)?;
+    fn decode(self, program: bool) -> KunaResult<TableRef> {
+        let unsupported = |reason: &str| KunaError::bad_data(format!(
+            "ghidra db: unsupported {} schema (v{}): {reason}", self.name, self.version
+        ));
+        let mut field_types = self.field_types.as_slice();
+        if program && self.name == "Symbols" {
+            if self.version != PROGRAM_SYMBOLS_VERSION {
+                return Err(unsupported("expected the Ghidra 12.1.2 Symbols schema (v4)"));
+            }
+            // Schema encodes the sparse column indices from a HashSet.
+            let (columns, extension) = field_types.split_at_checked(13)
+                .ok_or_else(|| unsupported("short field-type list"))?;
+            let valid = extension.strip_prefix(&[0xff, 1]).is_some_and(|indices| {
+                indices.len() == 8 && (5..=12).all(|i| indices.contains(&i))
+            });
+            if !valid {
+                return Err(unsupported("invalid sparse column list"));
+            }
+            field_types = columns;
+        }
+        let schema = Schema::decode(self.version, self.key_type, field_types, &self.field_names)
+            .map_err(|error| if program { unsupported(error.explain()) } else { error })?;
         Ok(TableRef {
             name: self.name,
             version: self.version,
@@ -249,6 +278,37 @@ impl<'a> Database<'a> {
     /// Parse a raw buffer file (`LocalBufferFile`). `Err` for a file that is not
     /// a Ghidra database, is truncated, or whose master table cannot be read.
     pub fn parse(data: &'a [u8]) -> KunaResult<Self> {
+        let (mut db, tables) = Self::parse_tables(data, None, |table| table.decode(false))?;
+        db.tables = tables;
+        Ok(db)
+    }
+
+    /// Check the saved Program metadata before interpreting version-dependent
+    /// schemas. All declared roots are still checked, including skipped tables.
+    #[cfg(feature = "ghidra-program")]
+    pub(crate) fn parse_program<T>(
+        data: &'a [u8],
+        tables: &[&str],
+        read_program: impl FnOnce(&Self, &mut HashSet<i32>) -> KunaResult<T>,
+    ) -> KunaResult<(Self, HashSet<i32>, T)> {
+        let (mut db, mut tables) = Self::parse_tables(data, Some(tables), Ok)?;
+        db.tables.reserve_exact(tables.len());
+        if let Some(index) = tables.iter().position(|table| table.name == "Program") {
+            db.tables.push(tables.swap_remove(index).decode(true)?);
+        }
+        let mut used = db.occupied_buffers();
+        let program = read_program(&db, &mut used)?;
+        for table in tables {
+            db.tables.push(table.decode(true)?);
+        }
+        Ok((db, used, program))
+    }
+
+    fn parse_tables<T>(
+        data: &'a [u8],
+        program_tables: Option<&[&str]>,
+        decode: impl FnMut(TableDescriptor) -> KunaResult<T>,
+    ) -> KunaResult<(Self, Vec<T>)> {
         if data.len() < 32 {
             return Err(KunaError::bad_data("ghidra db: file shorter than its header"));
         }
@@ -305,11 +365,10 @@ impl<'a> Database<'a> {
         };
         db.parms = db.read_db_parms()?;
         let mut used = HashSet::from([0]); // DBParms is already owned.
-        let (tables, roots) = db.read_master_table(&mut used)?;
+        let (tables, roots) = db.read_master_table(&mut used, program_tables, decode)?;
         db.table_roots = roots;
         db.master_buffers = used;
-        db.tables = tables;
-        Ok(db)
+        Ok((db, tables))
     }
 
     /// The payload of user buffer `id` (block `id + 1`, prefix stripped).
@@ -367,7 +426,7 @@ impl<'a> Database<'a> {
         }
 
         scratch.clear();
-        self.indexed_chain(first, len, used, scratch)?;
+        self.indexed_chain(first, len, used, scratch, &[])?;
         Ok(scratch)
     }
 
@@ -377,6 +436,28 @@ impl<'a> Database<'a> {
         len: usize,
         used: &mut HashSet<i32>,
         output: &mut Vec<u8>,
+        xor: &[u8],
+    ) -> KunaResult<()> {
+        let prepare = |out: &mut Vec<u8>| {
+            out.try_reserve_exact(len)
+                .map_err(|_| KunaError::bad_data("ghidra db: cannot allocate chained data"))
+        };
+        self.walk_indexed_chain(first, len, used, false, output, prepare, |out, _, bytes| {
+            append_chain_block(out, bytes, xor);
+            Ok(())
+        })
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "share chain traversal without copying data buffers")]
+    fn walk_indexed_chain<T>(
+        &self,
+        first: Buf<'a>,
+        len: usize,
+        used: &mut HashSet<i32>,
+        sparse: bool,
+        context: &mut T,
+        prepare: impl FnOnce(&mut T) -> KunaResult<()>,
+        mut visit: impl FnMut(&mut T, usize, &[u8]) -> KunaResult<()>,
     ) -> KunaResult<()> {
         let data_space = first.data.len() - 1;
         let indexes_per_buffer = (first.data.len() - 9) / 4;
@@ -384,12 +465,11 @@ impl<'a> Database<'a> {
         let index_count = data_count.div_ceil(indexes_per_buffer);
         // Every output byte must come from a distinct physical buffer claimed
         // by this record. Bound the allocation by the file before trusting len.
-        let required_buffers = index_count - 1 + data_count;
+        let required_buffers = index_count - 1 + if sparse { 0 } else { data_count };
         if required_buffers > self.buffer_count - used.len() {
             return Err(KunaError::bad_data("ghidra db: chained record exceeds remaining file buffers"));
         }
-        output.try_reserve_exact(len)
-            .map_err(|_| KunaError::bad_data("ghidra db: cannot allocate chained data"))?;
+        prepare(context)?;
         let mut index = first;
         let mut remaining = data_count;
         let mut bytes_left = len;
@@ -398,11 +478,13 @@ impl<'a> Database<'a> {
             for slot in 0..entries {
                 let id = index.i32(9 + slot * 4)?;
                 let count = bytes_left.min(data_space);
-                let data = self.claim_buffer(id, used, false)?;
-                if NodeType::from_byte(data.u8(0)?)? != NodeType::ChainedBufferData {
-                    return Err(KunaError::bad_data("ghidra db: invalid chained record data node"));
+                if !sparse || id != -1 {
+                    let data = self.claim_buffer(id, used, false)?;
+                    if NodeType::from_byte(data.u8(0)?)? != NodeType::ChainedBufferData {
+                        return Err(KunaError::bad_data("ghidra db: invalid chained record data node"));
+                    }
+                    visit(context, len - bytes_left, data.bytes(1, count)?)?;
                 }
-                output.extend_from_slice(data.bytes(1, count)?);
                 bytes_left -= count;
             }
             remaining -= entries;
@@ -415,6 +497,64 @@ impl<'a> Database<'a> {
             if NodeType::from_byte(index.u8(0)?)? != NodeType::ChainedBufferIndex {
                 return Err(KunaError::bad_data("ghidra db: invalid chained record index node"));
             }
+        }
+    }
+
+    /// Append one fully initialized File Bytes original chain. The XOR
+    /// pattern restarts at the beginning of each physical data payload.
+    #[cfg(feature = "ghidra-program")]
+    pub(crate) fn append_file_chain(
+        &self,
+        id: i32,
+        remaining: usize,
+        used: &mut HashSet<i32>,
+        output: &mut Vec<u8>,
+        xor: &[u8],
+    ) -> KunaResult<usize> {
+        let first = self.claim_buffer(id, used, false)?;
+        let encoded_len = first.i32(1)?;
+        let len = (encoded_len & i32::MAX) as usize;
+        if len == 0 || len > remaining {
+            return Err(KunaError::bad_data("ghidra db: invalid File Bytes chain length"));
+        }
+        let xor = if encoded_len < 0 { xor } else { &[] };
+        match NodeType::from_byte(first.u8(0)?)? {
+            NodeType::ChainedBufferData => {
+                let bytes = first.bytes(5, len)?;
+                output.try_reserve(len)
+                    .map_err(|_| KunaError::bad_data("ghidra db: cannot allocate File Bytes"))?;
+                append_chain_block(output, bytes, xor);
+            }
+            NodeType::ChainedBufferIndex => self.indexed_chain(first, len, used, output, xor)?,
+            _ => return Err(KunaError::bad_data("ghidra db: invalid File Bytes chain root")),
+        }
+        Ok(len)
+    }
+
+    /// Visit the stored blocks of a File Bytes overlay. Omitted blocks
+    /// inherit the original, and the caller decides which bytes to verify.
+    #[cfg(feature = "ghidra-program")]
+    pub(crate) fn visit_file_layer(
+        &self,
+        id: i32,
+        len: usize,
+        used: &mut HashSet<i32>,
+        xor: &[u8],
+        mut visit: impl FnMut(usize, &[u8], &[u8]) -> KunaResult<()>,
+    ) -> KunaResult<()> {
+        let first = self.claim_buffer(id, used, false)?;
+        let encoded_len = first.i32(1)?;
+        if len == 0 || (encoded_len & i32::MAX) as usize != len {
+            return Err(KunaError::bad_data("ghidra db: invalid layered File Bytes length"));
+        }
+        let xor = if encoded_len < 0 { xor } else { &[] };
+        match NodeType::from_byte(first.u8(0)?)? {
+            NodeType::ChainedBufferData => visit(0, first.bytes(5, len)?, xor),
+            NodeType::ChainedBufferIndex => self.walk_indexed_chain(
+                first, len, used, true, &mut (), |_| Ok(()),
+                |(), offset, bytes| visit(offset, bytes, xor),
+            ),
+            _ => Err(KunaError::bad_data("ghidra db: invalid layered File Bytes root")),
         }
     }
 
@@ -472,7 +612,12 @@ impl<'a> Database<'a> {
         }
     }
 
-    fn read_master_table(&self, used: &mut HashSet<i32>) -> KunaResult<(Vec<TableRef>, HashSet<i32>)> {
+    fn read_master_table<T>(
+        &self,
+        used: &mut HashSet<i32>,
+        program_tables: Option<&[&str]>,
+        mut decode: impl FnMut(TableDescriptor) -> KunaResult<T>,
+    ) -> KunaResult<(Vec<T>, HashSet<i32>)> {
         let root = self.parm(PARM_MASTER_TABLE_ROOT)?;
         if root < 0 {
             return Err(KunaError::bad_data("ghidra db: no master table root"));
@@ -481,7 +626,7 @@ impl<'a> Database<'a> {
         let mut tables = Vec::new();
         let mut roots = HashSet::new();
         let mut names = HashSet::new();
-        self.visit_tree(root, &schema, None, used, |rec| {
+        self.visit_tree(root, &schema, None, None, used, |rec| {
             let Ok([FieldValue::Str(Some(name)), FieldValue::Int(version),
                 FieldValue::Int(root_buffer_id), FieldValue::Byte(key_type),
                 FieldValue::Binary(Some(field_types)), FieldValue::Str(Some(field_names)),
@@ -510,7 +655,10 @@ impl<'a> Database<'a> {
                     "ghidra db: invalid primary table metadata for {name:?}"
                 )));
             }
-            tables.push(TableDescriptor {
+            if program_tables.is_some_and(|tables| !tables.contains(&name.as_str())) {
+                return Ok(());
+            }
+            tables.push(decode(TableDescriptor {
                 name,
                 version,
                 root_buffer_id,
@@ -518,7 +666,7 @@ impl<'a> Database<'a> {
                 field_types,
                 field_names,
                 record_count,
-            }.decode()?);
+            })?);
             Ok(())
         })?;
         if !roots.is_disjoint(used) {
@@ -558,12 +706,32 @@ impl<'a> Database<'a> {
         used: &mut HashSet<i32>,
         visit: impl FnMut(Record) -> KunaResult<()>,
     ) -> KunaResult<()> {
+        self.visit_long_records(table, None, used, visit)
+    }
+
+    #[cfg(feature = "ghidra-program")]
+    pub(crate) fn visit_program_symbols(
+        &self,
+        table: &TableRef,
+        used: &mut HashSet<i32>,
+        visit: impl FnMut(Record) -> KunaResult<()>,
+    ) -> KunaResult<()> {
+        self.visit_long_records(table, Some(5), used, visit)
+    }
+
+    fn visit_long_records(
+        &self,
+        table: &TableRef,
+        sparse_from: Option<usize>,
+        used: &mut HashSet<i32>,
+        visit: impl FnMut(Record) -> KunaResult<()>,
+    ) -> KunaResult<()> {
         let expected = usize::try_from(table.record_count)
             .map_err(|_| KunaError::bad_data("ghidra db: negative table record count"))?;
         if table.root_buffer_id == -1 && expected == 0 {
             return Ok(());
         }
-        self.visit_tree(table.root_buffer_id, &table.schema, Some(expected), used, visit)
+        self.visit_tree(table.root_buffer_id, &table.schema, Some(expected), sparse_from, used, visit)
     }
 
     fn visit_tree(
@@ -571,17 +739,18 @@ impl<'a> Database<'a> {
         root: i32,
         schema: &Schema,
         expected: Option<usize>,
+        sparse_from: Option<usize>,
         used: &mut HashSet<i32>,
         mut visit: impl FnMut(Record) -> KunaResult<()>,
     ) -> KunaResult<()> {
         if schema.key_field != FieldType::Long {
             return Err(KunaError::bad_data("ghidra db: only long primary keys are supported"));
         }
-        let fixed_len = schema.fixed_record_len();
+        let fixed_len = if sparse_from.is_some() { None } else { schema.fixed_record_len() };
         let mut last_key = None;
         let mut count = 0;
         let mut scratch = Vec::new();
-        self.walk_leaves(root, 0, used, &mut |_, buf, node, key_count, used| {
+        self.walk_leaves(root, FieldType::Long, 0, used, &mut |_, buf, node, key_count, used| {
             let (entry_size, variable) = match (node, fixed_len) {
                 (NodeType::LongKeyFixedRec, Some(len)) => (8 + len, false),
                 (NodeType::LongKeyVarRec, None) => (13, true),
@@ -621,7 +790,7 @@ impl<'a> Database<'a> {
                 } else {
                     buf.bytes(base + 8, entry_size - 8)?
                 };
-                let columns = read_record(schema, &Buf::new(data))?;
+                let columns = read_record(schema, &Buf::new(data), sparse_from)?;
                 visit(Record { key, columns })?;
             }
             Ok(())
@@ -632,10 +801,75 @@ impl<'a> Database<'a> {
         Ok(())
     }
 
+    /// Scan the String-keyed Program and Property Table metadata.
+    #[cfg(feature = "ghidra-program")]
+    pub(crate) fn visit_program_strings(
+        &self,
+        table: &TableRef,
+        used: &mut HashSet<i32>,
+        mut visit: impl FnMut(&str, Vec<FieldValue>) -> KunaResult<()>,
+    ) -> KunaResult<()> {
+        if table.schema.key_field != FieldType::Str {
+            return Err(KunaError::bad_data("ghidra db: expected string primary keys"));
+        }
+        let expected = usize::try_from(table.record_count)
+            .map_err(|_| KunaError::bad_data("ghidra db: negative table record count"))?;
+        if table.root_buffer_id == -1 && expected == 0 {
+            return Ok(());
+        }
+        let mut count = 0;
+        let mut last_key: Option<String> = None;
+        let mut scratch = Vec::new();
+        self.walk_leaves(table.root_buffer_id, FieldType::Str, 0, used,
+            &mut |_, buf, _, key_count, used| {
+                const HEADER: usize = 14;
+                const ENTRY: usize = 5;
+                let metadata_end = HEADER + key_count * ENTRY;
+                let mut data_end = buf.data.len();
+                count += key_count;
+                if count > expected {
+                    return Err(KunaError::bad_data("ghidra db: more records than the table declares"));
+                }
+                for i in 0..key_count {
+                    let base = HEADER + i * ENTRY;
+                    let offset = buf.i32(base)? as usize;
+                    if offset < metadata_end || offset >= data_end {
+                        return Err(KunaError::bad_data("ghidra db: invalid string record offset"));
+                    }
+                    let span = Buf::new(&buf.data[offset..data_end]);
+                    data_end = offset;
+                    let (key, start) = span.string(0)?;
+                    let key = key.ok_or_else(|| KunaError::bad_data("ghidra db: null string key"))?;
+                    if last_key.as_ref().is_some_and(|prev| prev.encode_utf16().ge(key.encode_utf16())) {
+                        return Err(KunaError::bad_data("ghidra db: out-of-order or duplicate string key"));
+                    }
+                    let data = &span.data[start..];
+                    let data = match buf.u8(base + 4)? {
+                        0 => data,
+                        1 => {
+                            let id = data.try_into().map(i32::from_be_bytes).map_err(|_| {
+                                KunaError::bad_data("ghidra db: invalid chained string record reference")
+                            })?;
+                            self.chained_record(id, used, &mut scratch)?
+                        }
+                        _ => return Err(KunaError::bad_data("ghidra db: invalid string-record flag")),
+                    };
+                    visit(&key, read_record(&table.schema, &Buf::new(data), None)?)?;
+                    last_key = Some(key);
+                }
+                Ok(())
+            },
+        )?;
+        if count != expected {
+            return Err(KunaError::bad_data("ghidra db: fewer records than the table declares"));
+        }
+        Ok(())
+    }
+
     /// Every buffer id reachable from `root` that is a leaf.
     pub fn leaf_buffers(&self, root: i32) -> KunaResult<Vec<i32>> {
         let mut leaves = Vec::new();
-        self.walk_leaves(root, 0, &mut HashSet::new(), &mut |id, _, _, _, _| {
+        self.walk_leaves(root, FieldType::Long, 0, &mut HashSet::new(), &mut |id, _, _, _, _| {
             leaves.push(id);
             Ok(())
         })?;
@@ -645,6 +879,7 @@ impl<'a> Database<'a> {
     fn walk_leaves(
         &self,
         id: i32,
+        key_field: FieldType,
         depth: u32,
         visited: &mut HashSet<i32>,
         visit: &mut impl FnMut(i32, Buf<'a>, NodeType, usize, &mut HashSet<i32>) -> KunaResult<()>,
@@ -654,23 +889,63 @@ impl<'a> Database<'a> {
         }
         let buf = self.claim_buffer(id, visited, depth == 0)?;
         let node = NodeType::from_byte(buf.u8(0)?)?;
-        let key_count = usize::try_from(buf.i32(1)?)
+        let count_offset = if cfg!(feature = "ghidra-program") && key_field == FieldType::Str {
+            if buf.u8(1)? != key_field.code() {
+                return Err(KunaError::bad_data("ghidra db: invalid string node key type"));
+            }
+            2
+        } else {
+            1
+        };
+        let key_count = usize::try_from(buf.i32(count_offset)?)
             .map_err(|_| KunaError::bad_data("ghidra db: negative key count"))?;
-        match node {
-            NodeType::LongKeyInterior => {
+        match (key_field, node) {
+            (FieldType::Long, NodeType::LongKeyInterior) => {
                 validate_entries(&buf, 5, 12, key_count)?;
                 for i in 0..key_count {
-                    self.walk_leaves(buf.i32(5 + i * 12 + 8)?, depth + 1, visited, visit)?;
+                    self.walk_leaves(buf.i32(5 + i * 12 + 8)?, key_field, depth + 1, visited, visit)?;
                 }
                 Ok(())
             }
-            NodeType::LongKeyVarRec | NodeType::LongKeyFixedRec => {
+            (FieldType::Long, NodeType::LongKeyVarRec | NodeType::LongKeyFixedRec) => {
                 let min_entry = if node == NodeType::LongKeyVarRec { 13 } else { 8 };
                 validate_entries(&buf, 13, min_entry, key_count)?;
                 visit(id, buf, node, key_count, visited)
             }
-            other => Err(KunaError::bad_data(format!(
-                "ghidra db: unsupported long-key B-tree node {other:?}"
+            #[cfg(feature = "ghidra-program")]
+            (FieldType::Str, NodeType::VarKeyInterior) => {
+                const HEADER: usize = 6;
+                const ENTRY: usize = 8;
+                validate_entries(&buf, HEADER, ENTRY, key_count)?;
+                let mut end = buf.data.len();
+                let mut previous: Option<String> = None;
+                for i in 0..key_count {
+                    let base = HEADER + i * ENTRY;
+                    let offset = buf.i32(base)? as usize;
+                    if offset < HEADER + key_count * ENTRY || offset >= end {
+                        return Err(KunaError::bad_data("ghidra db: invalid string separator offset"));
+                    }
+                    let span = Buf::new(&buf.data[offset..end]);
+                    let (key, next) = span.string(0)?;
+                    let key = key.ok_or_else(|| KunaError::bad_data("ghidra db: null string separator"))?;
+                    if next != span.data.len()
+                        || previous.as_ref().is_some_and(|prev| prev.encode_utf16().ge(key.encode_utf16()))
+                    {
+                        return Err(KunaError::bad_data("ghidra db: invalid string separator"));
+                    }
+                    previous = Some(key);
+                    end = offset;
+                    self.walk_leaves(buf.i32(base + 4)?, key_field, depth + 1, visited, visit)?;
+                }
+                Ok(())
+            }
+            #[cfg(feature = "ghidra-program")]
+            (FieldType::Str, NodeType::VarKeyRecord) => {
+                validate_entries(&buf, 14, 5, key_count)?;
+                visit(id, buf, node, key_count, visited)
+            }
+            (_, other) => Err(KunaError::bad_data(format!(
+                "ghidra db: unsupported B-tree node {other:?} for {key_field:?} keys"
             ))),
         }
     }
@@ -683,14 +958,52 @@ fn validate_entries(buf: &Buf<'_>, start: usize, len: usize, count: usize) -> Ku
     Ok(())
 }
 
-fn read_record(schema: &Schema, buf: &Buf<'_>) -> KunaResult<Vec<FieldValue>> {
-    if schema.fields.len() > buf.data.len() {
+fn append_chain_block(output: &mut Vec<u8>, bytes: &[u8], xor: &[u8]) {
+    if !cfg!(feature = "ghidra-program") || xor.is_empty() {
+        output.extend_from_slice(bytes);
+    } else {
+        output.extend(bytes.iter().zip(xor.iter().cycle()).map(|(b, x)| b ^ x));
+    }
+}
+
+/// Decode dense columns, and validate but do not retain the Symbols v4 sparse tail.
+fn read_record(
+    schema: &Schema,
+    buf: &Buf<'_>,
+    sparse_from: Option<usize>,
+) -> KunaResult<Vec<FieldValue>> {
+    let dense = sparse_from.unwrap_or(schema.fields.len());
+    if dense > schema.fields.len() || dense > buf.data.len() {
         return Err(KunaError::bad_data("ghidra db: record shorter than the table schema"));
     }
     let mut off = 0;
-    let mut out = Vec::with_capacity(schema.fields.len());
-    for &field in &schema.fields {
+    let mut out = Vec::with_capacity(dense);
+    for &field in &schema.fields[..dense] {
         out.push(read_field(buf, &mut off, field)?);
+    }
+    #[cfg(feature = "ghidra-program")]
+    if sparse_from.is_some() {
+        let count = usize::from(buf.u8(off)?);
+        off += 1;
+        let mut next_column = dense;
+        for _ in 0..count {
+            let column = usize::from(buf.u8(off)?);
+            off += 1;
+            if column < next_column || column >= schema.fields.len() {
+                return Err(KunaError::bad_data("ghidra db: invalid sparse record column"));
+            }
+            next_column = column + 1;
+            let field = schema.fields[column];
+            if let Some(len) = field.fixed_size() {
+                buf.bytes(off, len)?;
+                off += len;
+            } else if field == FieldType::Str {
+                let (_, next) = buf.string_ref(off)?;
+                off = next;
+            } else {
+                return Err(KunaError::bad_data("ghidra db: unsupported sparse Symbols field type"));
+            }
+        }
     }
     if off != buf.data.len() {
         return Err(KunaError::bad_data("ghidra db: record length does not match the table schema"));
