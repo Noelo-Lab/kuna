@@ -500,6 +500,10 @@ struct RegionStructurer<'a> {
     /// address — the key the `cyclic_loops` body/exit sets use.  Populated only
     /// when `loop_refine` is on.
     bb_addr: FxHashMap<BlockId, uintb>,
+    /// Skip the table for the first few scans of the initial graph.
+    uncached: std::cell::Cell<usize>,
+    /// Folds create fresh parents and leave each existing component's front leaf in place.
+    front_addresses: std::cell::RefCell<slotmap::SecondaryMap<BlockId, Option<uintb>>>,
     /// (kuna SAILR P2) Last-resort edge-virtualization ORDERING gate
     /// (`Architecture::region_edge_order`, option `regionedgeorder`, default-OFF).
     /// When set, [`virtualize_one_edge`](Self::virtualize_one_edge) orders the edges
@@ -553,6 +557,8 @@ impl<'a> RegionStructurer<'a> {
             cyclic_loops: std::collections::BTreeMap::new(),
             region_id: None,
             bb_addr: FxHashMap::default(),
+            uncached: Default::default(),
+            front_addresses: Default::default(),
             edge_order: false,
             false_clause: false,
             pending_inf_loops: std::collections::BTreeSet::new(),
@@ -593,6 +599,8 @@ impl<'a> RegionStructurer<'a> {
     ) -> Self {
         self.loop_refine = loop_refine;
         self.region_id = region_id;
+        self.uncached.set(bb_addr.len().saturating_mul(3));
+        self.front_addresses.get_mut().clear();
         self.bb_addr = bb_addr;
         self
     }
@@ -608,6 +616,8 @@ impl<'a> RegionStructurer<'a> {
         self.loop_refine = loop_refine;
         self.cyclic_loops = cyclic_loops.into_iter().map(|l| (l.head_addr, l)).collect();
         self.region_id = None;
+        self.uncached.set(bb_addr.len().saturating_mul(3));
+        self.front_addresses.get_mut().clear();
         self.bb_addr = bb_addr;
         self
     }
@@ -632,6 +642,23 @@ impl<'a> RegionStructurer<'a> {
     /// (e.g. a `BlockList`) resolves through its front leaf; a leaf with no
     /// resolvable `copy` (or an unmapped id) yields `None`.
     fn component_addr(&self, bl: BlockId) -> Option<uintb> {
+        if self.bb_addr.is_empty() {
+            return None;
+        }
+        if self.uncached.get() != 0 {
+            self.uncached.set(self.uncached.get() - 1);
+            return self.resolve_address(bl);
+        }
+        let mut addresses = self.front_addresses.borrow_mut();
+        if let Some(&addr) = addresses.get(bl) {
+            return addr;
+        }
+        let addr = self.resolve_address(bl);
+        addresses.insert(bl, addr);
+        addr
+    }
+
+    fn resolve_address(&self, bl: BlockId) -> Option<uintb> {
         let leaf = self.graph.get_front_leaf(bl)?;
         let bb = self.graph.block(leaf).get_copy()?;
         self.bb_addr.get(&bb).copied()
@@ -3670,6 +3697,36 @@ mod tests {
         let (mut g, root, b) = switch_graph(6, &edges, &[3]);
         assert!(fold_switch(&mut g, root, &b).is_none());
         assert_eq!(g.block(b[3]).get_out(0), b[3]);
+    }
+
+    #[test]
+    fn component_addresses_follow_new_parents_and_replaced_maps() {
+        let (mut g, root, b) = graph(4, &[(0, 1), (1, 2)]);
+        let mut addresses = FxHashMap::default();
+        for (&bl, addr) in b.iter().zip([0, 10, 10]) {
+            let bb = g.arena.insert(FlowBlock::new_kind(BlockKind::Graph));
+            *g.block_mut(bl).kind_mut() = BlockKind::Copy { copy: Some(bb) };
+            addresses.insert(bb, addr);
+        }
+        let first = g.block(b[0]).get_copy().unwrap();
+        let st = RegionStructurer::new(&mut g, root).with_loop_refine(true, None, addresses);
+        for _ in 0..5 {
+            assert_eq!(st.component_addr(b[0]), Some(0));
+            assert_eq!(st.component_addr(b[1]), Some(10));
+            assert_eq!(st.component_addr(b[2]), Some(10));
+            assert_eq!(st.component_addr(b[3]), None);
+        }
+        assert_eq!(st.front_addresses.borrow().len(), 4);
+        let pair = st.graph.new_block_list(root, &b[..2]).unwrap();
+        assert_eq!(st.component_addr(pair), Some(0));
+        let outer = st.graph.new_block_list(root, &[pair, b[2]]).unwrap();
+        assert_eq!(st.component_addr(outer), Some(0));
+        let mut replacement = FxHashMap::default();
+        replacement.insert(first, 30);
+        let st = st.with_loop_refine(true, None, replacement);
+        assert!(st.front_addresses.borrow().is_empty());
+        assert_eq!(st.component_addr(outer), Some(30));
+        assert_eq!(st.component_addr(b[1]), None);
     }
 
     #[test]
