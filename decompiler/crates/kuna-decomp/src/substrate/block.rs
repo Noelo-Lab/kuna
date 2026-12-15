@@ -2797,6 +2797,53 @@ impl BlockGraph {
         cond
     }
 
+    /// (kuna `condstmts nest`) `if (t1 && .. && tn) S` -> `if (t1 && .. &&
+    /// t(k-1)) { if (tk && .. && tn) S }`: the `if` `outer`, whose condition is
+    /// the `&&` chain `chain` over `terms` (its node `ands`), keeps the first
+    /// `split` terms as its condition and takes a new `if` over the rest and its
+    /// body.  `chain` sits in `outer` or, when the condition is a list, as the
+    /// last member of `holder`.  `ands` are freed.  A print-tree edit only:
+    /// edges and p-code are untouched.  Returns the new inner `if`.
+    pub fn kuna_split_nested_if(
+        &mut self,
+        outer: BlockId,
+        holder: BlockId,
+        terms: &[BlockId],
+        ands: &[BlockId],
+        split: usize,
+    ) -> BlockId {
+        let body = self.arena[outer].list[1];
+        let chain = |this: &mut Self, ts: &[BlockId]| {
+            let mut acc = ts[0];
+            for &t in &ts[1..] {
+                let c = this.arena.insert(FlowBlock::new_kind(BlockKind::Condition { opc: OpCode::CPUI_BOOL_AND }));
+                this.kuna_set_components(c, vec![acc, t]);
+                acc = c;
+            }
+            acc
+        };
+        let left = chain(self, &terms[..split]);
+        let right = chain(self, &terms[split..]);
+        let inner = self.arena.insert(FlowBlock::new_kind(BlockKind::If {
+            gototype: block_flags::f_goto_goto,
+            gototarget: None,
+        }));
+        self.kuna_set_components(inner, vec![right, body]);
+        if holder == outer {
+            self.kuna_set_components(outer, vec![left, inner]);
+        } else {
+            let mut list = self.arena[holder].list.clone();
+            *list.last_mut().expect("kuna_split_nested_if: empty holder") = left;
+            self.kuna_set_components(holder, list);
+            let cond = self.arena[outer].list[0];
+            self.kuna_set_components(outer, vec![cond, inner]);
+        }
+        for &a in ands {
+            self.arena.remove(a);
+        }
+        inner
+    }
+
     /// Build a new BlockList collapsing the given components
     /// (C++ `BlockGraph::newBlockList`, `block.cc:1761`).
     pub fn new_block_list(&mut self, graph_id: BlockId, nodes: &[BlockId]) -> KunaResult<BlockId> {

@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_281() {
-    assert_eq!(kuna_num_settables(), 281);
-    assert_eq!(SETTABLE_TABLE.len(), 281);
+fn settable_count_is_284() {
+    assert_eq!(kuna_num_settables(), 284);
+    assert_eq!(SETTABLE_TABLE.len(), 284);
 }
 
 #[test]
-fn tier_counts_are_55_core_159_transform_67_analysis() {
+fn tier_counts_are_55_core_161_transform_68_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_55_core_159_transform_67_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (55, 159, 67));
+    assert_eq!((core, transform, analysis), (55, 161, 68));
 }
 
 #[test]
@@ -381,6 +381,9 @@ fn option_values_live_value_present_for_78() {
         // gate (no `live_field`); its live state is read console-side via
         // kuna_live_value, like the analysis-pass gates around it. Default-off.
         "rtti",
+        // (kuna) MSVC vftables by shape: a PE-only Listing-consumer gate read
+        // console-side like `rtti`. Default-off.
+        "vftableshape",
         // (kuna) ELF libc-start `main` naming + prototype -- the ELF counterpart of
         // `machomain` above and the same seam: an analysis-tier gate with no
         // codegen live reader, read console-side via kuna_live_value. Default-ON.
@@ -549,6 +552,9 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `errtail` refines `returndup auto`; its
                             // live value is `Architecture::ret_shape.err_tail`.
                             | "errtail"
+                            // (kuna) `retarms` refines `returndup auto`; its
+                            // live value is `Architecture::ret_shape.arms_partial`.
+                            | "retarms"
                             | "earlyreturn"
                             | "switchreturn"
                             | "loopbreak_recovery"
@@ -645,6 +651,9 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `voidtailreturn` takes `on|off|break` over
                             // two flags; its live value is read console-side.
                             | "voidtailreturn"
+                            // (kuna) `testjoin` takes `off|on|entry` over two
+                            // flags; its live value is read console-side.
+                            | "testjoin"
                             // (kuna) `constselectjump` takes a MODE
                             // (`off|reentry|on`) over an enum field, for the
                             // same reason.  Its live value is
@@ -985,6 +994,8 @@ fn option_values_live_value_present_for_78() {
     // -1: `testsink` takes `off|on|step` and no longer declares a live_field.
     // +1 for `threadguard` (live_field = thread_guard).
     // -1: `repstring` became three-valued (off|on|frame), read console-side.
+    // -1: `testjoin` became three-valued (off|on|entry) with no `live_field`.
+    // +1 for `exitthread` (live_field = exit_thread).
     // +1 for `nestedexit` (live_field = nested_exit).
     assert_eq!(with_live, 105);
 }
@@ -1268,7 +1279,9 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `volatileshape`; its P8 row sits after `testsink`.
     // +1 for `forstep`; its P8 row sits before `testsink`.
     // +1 for `framelesshome`; its P3 row sits after `headsink`.
-    assert_eq!(json.matches("},\n").count(), 280);
+    // +1 for `retarms`; its P8 row sits after `errtail`.
+    // +1 for `exitthread`; its P8 row sits after `exitjoin`.
+    assert_eq!(json.matches("},\n").count(), 283);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

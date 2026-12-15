@@ -197,6 +197,8 @@ mod strlenscan_round_trip;
 mod repstring_round_trip;
 #[path = "exitjoin_round_trip.rs"]
 mod exitjoin_round_trip;
+#[path = "exitthread_round_trip.rs"]
+mod exitthread_round_trip;
 
 #[path = "coff_strings.rs"]
 mod coff_strings;
@@ -450,6 +452,8 @@ mod looptestsplit_round_trip;
 mod looptestbody_round_trip;
 #[path = "testjoin_round_trip.rs"]
 mod testjoin_round_trip;
+#[path = "testjoin_entry_round_trip.rs"]
+mod testjoin_entry_round_trip;
 
 #[path = "dropjump_round_trip.rs"]
 mod dropjump_round_trip;
