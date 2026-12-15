@@ -1231,7 +1231,10 @@ struct UniformMembers {
 
 /// Only live for one mergeAdjacent pass. None records a failed check.
 #[derive(Default)]
-pub(crate) struct AdjacentMembers(crate::kuna_fasthash::FxHashMap<HighVariableId, Option<UniformMembers>>);
+pub(crate) struct AdjacentMembers {
+    types: crate::kuna_fasthash::FxHashMap<HighVariableId, Option<UniformMembers>>,
+    pub(crate) owner: Option<crate::varnode::SharedHigh>,
+}
 
 impl AdjacentMembers {
     fn uniform_members(
@@ -1240,7 +1243,7 @@ impl AdjacentMembers {
         h: &HighVariable,
         ctx: &dyn HighContext,
     ) -> Option<UniformMembers> {
-        if let Some(saved) = self.0.remove(&id) {
+        if let Some(saved) = self.types.remove(&id) {
             return saved;
         }
         let (&first, rest) = h.inst.split_first()?;
@@ -1276,7 +1279,7 @@ impl AdjacentMembers {
         let same = x.zip(y).and_then(|(x, y)| {
             Rc::ptr_eq(&x.ty, &y.ty).then_some(UniformMembers { ty: x.ty, flags: x.flags | y.flags })
         });
-        self.0.insert(a, same.clone());
+        self.types.insert(a, same.clone());
         same
     }
 }
@@ -1511,6 +1514,22 @@ pub struct HighVariableBank {
 }
 
 impl HighVariableBank {
+    /// Save a small destination before it absorbs a much larger high.
+    /// Sharing is limited to plain pairs with representable class offsets.
+    pub(crate) fn adjacent_prefix(&self, a: HighVariableId, b: HighVariableId) -> &[VarnodeId] {
+        let Some(right) = self.highs.get(&b) else { return &[] };
+        if right.inst.len() < 64 || right.piece.is_some() {
+            return &[];
+        }
+        let Some(left) = self.highs.get(&a) else { return &[] };
+        if left.inst.len() > 8 || left.piece.is_some()
+            || left.num_merge_classes + right.num_merge_classes > i32::from(i16::MAX)
+        {
+            return &[];
+        }
+        &left.inst
+    }
+
     /// Construct an empty bank.
     pub fn new() -> HighVariableBank {
         HighVariableBank::default()

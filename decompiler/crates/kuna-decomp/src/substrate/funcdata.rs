@@ -6212,6 +6212,12 @@ impl Funcdata {
         cache: &mut crate::variable::HighIntersectTest,
     ) -> KunaResult<()> {
         let Funcdata { high_bank, vbank, obank, .. } = self;
+        // Only the immediately preceding join can supply a shared owner.
+        let previous = cache.adjacent_members.as_mut().and_then(|a| a.owner.take());
+        let mut retained = smallvec::SmallVec::<[VarnodeId; 8]>::new();
+        if isspeculative && high1 != high2 && cache.adjacent_members.is_some() {
+            retained.extend_from_slice(high_bank.adjacent_prefix(high1, high2));
+        }
         let ctx = HighReadView::new(vbank, obank);
         let mut batches = smallvec::SmallVec::new();
         let mark_set = std::cell::RefCell::new(std::collections::BTreeSet::new());
@@ -6233,6 +6239,23 @@ impl Funcdata {
             &mut clear_mark,
             &is_mark,
         );
+        if result.is_ok() && batches.len() == 1 && !retained.is_empty() {
+            let (members, high, offset) = batches.pop().unwrap();
+            let owner = if let Some(owner) = previous.filter(|p| p.covers(high2, members.len())) {
+                owner.advance(high, offset);
+                owner
+            } else {
+                let owner = crate::varnode::SharedHigh::new(high);
+                for vn in members {
+                    vbank.get_mut(vn).expect("merge: stale member").share_high(&owner, offset);
+                }
+                owner
+            };
+            for vn in retained {
+                vbank.get_mut(vn).expect("merge: stale member").share_high(&owner, 0);
+            }
+            cache.adjacent_members.as_mut().unwrap().owner = Some(owner);
+        }
         // A grouped merge can commit several pairs before an error. They
         // are non-speculative, so repeated moves never add a class offset.
         for (members, high, offset) in batches {
@@ -7285,6 +7308,64 @@ mod tests {
 
     fn unk_type() -> Rc<Datatype> {
         Rc::new(Datatype::new(4, type_metatype::TYPE_UNKNOWN))
+    }
+
+    #[test]
+    fn adjacent_members_follow_their_high_and_keep_their_class_order() {
+        use crate::cover::{Cover, PcodeOpSet};
+        use crate::variable::HighIntersectTest;
+
+        let mut fd = build_fd();
+        let mut cache = HighIntersectTest::new(PcodeOpSet::new(Box::new(Vec::new), Box::new(|_, _| true)));
+        cache.adjacent_members = Some(Default::default());
+        let ram = ram_space(&fd);
+        let mut order = Vec::new();
+        let mut root = None;
+        let mut snapshot = None;
+        for i in 0..203 {
+            let vn = fd.new_varnode(4, &Address::new(Rc::clone(&ram), 0x100 + 4 * i), Some(unk_type()));
+            let next = fd.high_bank_mut().new_high(vn);
+            fd.vbank_mut().get_mut(vn).unwrap().set_high(next, 0);
+            let keep_root = matches!(i, 95 | 153);
+            let high = match root {
+                None => next,
+                Some(prev) if keep_root => {
+                    fd.bank_merge_members(prev, next, true, &mut cache).unwrap();
+                    prev
+                }
+                Some(prev) => {
+                    fd.bank_merge_members(next, prev, true, &mut cache).unwrap();
+                    next
+                }
+            };
+            if keep_root {
+                order.push(vn);
+            } else {
+                order.insert(0, vn);
+            }
+            root = Some(high);
+            if i == 70 {
+                let v = fd.vbank_mut().get_mut(vn).unwrap();
+                v.set_cover(Cover::new());
+                snapshot = Some((v.clone(), high));
+                v.clear_cover();
+            }
+            if i == 180 {
+                cache.adjacent_members = None;
+            }
+            if let Some(state) = &cache.adjacent_members {
+                assert_eq!(state.owner.is_some(), i >= 64 && !keep_root);
+            }
+            for (group, &v) in order.iter().enumerate() {
+                let value = fd.vbank().get(v).unwrap();
+                assert_eq!(value.get_high(), Some(high));
+                assert_eq!(value.get_merge_group(), group as i16);
+            }
+        }
+        let (snapshot, original) = snapshot.unwrap();
+        assert_eq!(snapshot.get_high(), Some(original));
+        assert_eq!(snapshot.get_merge_group(), 0);
+        assert!(snapshot.cover().is_some());
     }
 
     #[test]

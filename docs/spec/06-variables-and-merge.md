@@ -566,6 +566,13 @@ flag words, preserving the high’s own mark. Mixed types, locks and pending
 member cover updates retain the full representative search. The pass
 drops this information on either success or error.
 
+When a high of up to eight members absorbs at least 64 during this pass,
+the members can share their high id and a common merge-class shift
+(`varnode.rs (SharedHigh)`). Each stores its own class relative to the shift
+when it joined. If the next merge moves this whole set, one update advances
+all its back-pointers. Sharing excludes pieces and class counts above 32,767.
+A direct assignment detaches a member, and cloning a Varnode takes a snapshot.
+
 **Copy and speculative merges.** After the forced merges and explicit/implied
 marking (below), three passes fuse variables to reduce clutter:
 
