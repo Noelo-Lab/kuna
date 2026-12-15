@@ -1835,10 +1835,16 @@ impl ScopeLocal {
         crate::p6_variables::kuna_arrayextent::settle(state, &self.space, types);
         let mut cur: RangeHint = state.next().clone();
         let mut cur_end = cur.sstart.wrapping_add(cur.size as int8);
+        let mut stated = Self::stated_end(&cur, cur_end, state);
+        let mut stated_joined = false;
+        let mut stated_mixed = false;
         while state.get_next() {
             let next: RangeHint = state.next().clone();
             let next_end = next.sstart.wrapping_add(next.size as int8);
             let absorbing = state.absorbing_bases.binary_search(&cur.sstart).is_ok();
+            // (kuna) A call states more bytes at an open range than the gap
+            // to the next hint: the hints below that end are the buffer's.
+            let stated_reach = stated.is_some_and(|end| next.sstart < end);
             if next.sstart < cur.sstart.wrapping_add(cur.size as int8) {
                 // Do the ranges intersect — union them.
                 let was_open = cur.range_type == RangeType::Open;
@@ -1854,11 +1860,14 @@ impl ScopeLocal {
                     cur.range_type = RangeType::Open;
                 }
             } else if cur.range_type == RangeType::Open
-                && absorbing
+                && ((absorbing && next.sstart < cur_end) || stated_reach)
                 && next.range_type != RangeType::Endpoint
                 && !next.is_type_lock()
-                && next.sstart < cur_end
             {
+                if stated_reach && next.sstart >= cur_end {
+                    stated_joined = true;
+                    stated_mixed |= next.type_.get_align_size() != cur.type_.get_align_size();
+                }
                 cur.absorb(&next);
                 cur_end = cur_end.max(next_end);
             } else if cur.attempt_join(&next) {
@@ -1883,6 +1892,14 @@ impl ScopeLocal {
                     // truncated to int4); the gap is small and positive here.
                     cur.size = next.sstart.wrapping_sub(cur.sstart) as int4;
                 }
+                if stated_joined && (stated_mixed || !matches!(cur.type_.get_size(), 1 | 2 | 4 | 8)) {
+                    // A buffer the stated count joined across stores of other
+                    // widths (a 16-byte clear and a word after it) holds bytes.
+                    if let Ok(byte) = types.get_base(1, type_metatype::TYPE_UNKNOWN) {
+                        cur.type_ = byte;
+                        cur.highind = -1;
+                    }
+                }
                 if self.adjust_fit(&mut cur) {
                     if open {
                         if let Some(size) =
@@ -1895,11 +1912,23 @@ impl ScopeLocal {
                 }
                 cur = next;
                 cur_end = next_end;
+                stated = Self::stated_end(&cur, cur_end, state);
+                stated_joined = false;
+                stated_mixed = false;
             }
         }
         // The last range is artificial so we don't build an entry for it.
         self.overlap_problems = overlap_problems;
         Ok(overlap_problems)
+    }
+
+    /// (kuna) The end of the bytes a call states for the open range `cur`
+    /// past its absorbed hints (`kuna_arraysize::stated_end`).
+    fn stated_end(cur: &RangeHint, cur_end: intb, state: &MapState) -> Option<intb> {
+        if cur.range_type != RangeType::Open || cur.is_type_lock() {
+            return None;
+        }
+        crate::p6_variables::kuna_arraysize::stated_end(cur, cur_end, state)
     }
 
     /// C++ `Scope::inScope(addr,size,usepoint)` reached via `lm->inScope(...)`:
@@ -2986,6 +3015,8 @@ pub struct MapState {
     /// (kuna `arraysize`) Per signed offset an escaped address starts at, what
     /// the calls receiving it and the accesses through it say about its size.
     stated_sizes: std::collections::BTreeMap<intb, crate::p6_variables::kuna_arraysize::Evidence>,
+    /// (kuna `arraysize`) Whether a stated count may also shorten an open range.
+    array_size_on: bool,
     /// (kuna `arraysize`) The sorted signed offsets of index bases whose reach is
     /// not proven.
     unproven_indexes: Vec<intb>,
@@ -3028,6 +3059,7 @@ impl MapState {
             absorbing_bases: Vec::new(),
             extended: Vec::new(),
             stated_sizes: std::collections::BTreeMap::new(),
+            array_size_on: false,
             unproven_indexes: Vec::new(),
             reaches: Vec::new(),
             libc_records: None,
@@ -3326,7 +3358,9 @@ impl MapState {
         sizes: std::collections::BTreeMap<intb, crate::p6_variables::kuna_arraysize::Evidence>,
         unproven_indexes: Vec<intb>,
         reaches: Vec<crate::p6_variables::kuna_arraysize::Reach>,
+        shortens: bool,
     ) {
+        self.array_size_on = shortens;
         self.stated_sizes = sizes;
         self.unproven_indexes = unproven_indexes;
         self.reaches = reaches;
@@ -3431,6 +3465,11 @@ impl MapState {
     /// (kuna `arraysize`) Where the accesses through each escaped address land.
     pub(crate) fn reaches(&self) -> &[crate::p6_variables::kuna_arraysize::Reach] {
         &self.reaches
+    }
+
+    /// (kuna `arraysize`) May a stated count shorten an open range (`fit`)?
+    pub(crate) fn array_size_on(&self) -> bool {
+        self.array_size_on
     }
 
     /// (kuna `arraysize`) What calls and accesses say about the address at `sstart`.
