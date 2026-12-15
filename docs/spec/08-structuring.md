@@ -934,8 +934,10 @@ bodies together. One bit per loop tracks membership at each address.
 Each round projects those bits onto the current components and counts
 crossing edges. A loop with a unique head, no middle entries, and at
 most one preheader, live latch and exit needs no edge edits. All other
-heads retain their original refinement order. Debug traces still visit
-each head individually.
+heads retain their original refinement order. Refinement can reuse the
+current membership bits for a large body, retaining every component
+with a matching address. Members still sort by block id before the exit
+choice. Debug traces still visit each head individually.
 
 **The schema loop.** `region_structurer.rs (RegionStructurer::structure)`
 first folds short-circuit conditions to a fixpoint
