@@ -2640,9 +2640,9 @@ impl Rule for RuleAndDistribute {
         data.op_set_input(andop2, other_vn, 1).expect("RuleAndDistribute: andop2 in1");
         data.op_insert_before(andop2, op);
 
-        set_opcode_typed(data, op, OpCode::CPUI_INT_OR);
         data.op_set_input(op, out1, 0).expect("RuleAndDistribute: op in0");
         data.op_set_input(op, out2, 1).expect("RuleAndDistribute: op in1");
+        set_opcode_typed(data, op, OpCode::CPUI_INT_OR);
         1
     }
 }
