@@ -4214,7 +4214,10 @@ last `else`: `done = 0; if (a && b) { S; done = 1; }`
 
 Sound when nothing between the hoisted assignment and the last `else`'s
 assignment of `v` can see `v`: no instance of `v` is read or written by the
-blocks of the tests, nor read by the last `else`; `v` is not address-tied or
+blocks of the tests, nor read by the last `else`; the last `else` has no
+goto, break or continue, each of which would leave it carrying the value `v`
+had before the chain past the hoisted `v = K` (gcc -O1's
+`if (t()) goto out;` inside it reached `out:` with `v` unassigned); `v` is not address-tied or
 persistent, so no call or memory access observes it early; every test after
 the first prints only its test (a statement before the first test prints
 before the `if` as it did). Then each path assigns `v` the value it did (`K`

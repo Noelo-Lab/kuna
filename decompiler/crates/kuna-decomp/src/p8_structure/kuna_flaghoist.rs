@@ -15,8 +15,9 @@
 //! Sound when nothing between the hoisted assignment and the last `else`'s
 //! assignment of `v` can see `v`: the tests read and write no instance of
 //! `v`, every test after the first prints only its test, the last `else`
-//! reads none, and `v` is not address-tied or persistent (a call cannot
-//! observe it).
+//! reads none and has no goto, break or continue (each would leave it with
+//! the value `v` had before the chain), and `v` is not address-tied or
+//! persistent (a call cannot observe it).
 //! Then every path assigns `v` the value it did (`K` on each path that
 //! failed a test, `K2` after `S`) and runs the same statements in the same
 //! order; `&&` evaluates the conditions in the chain's order and stops at the
@@ -123,7 +124,9 @@ fn printing_ops(data: &Funcdata, leaf: BlockId) -> Vec<OpId> {
 /// `(high, size, value)` when the leaf `b` prints only `v = K` into a variable
 /// no call can observe.
 fn const_arm(data: &Funcdata, b: BlockId, refs: &[BlockId]) -> Option<(HighVariableId, i32, u64)> {
-    if !tf::is_leaf(data, b) || tf::labelled(data, b) || refs.contains(&b) {
+    // A leaf has no goto, break or continue of its own; one that ends in a
+    // return or a no-return call would lose it with the arm.
+    if !tf::is_leaf(data, b) || tf::labelled(data, b) || refs.contains(&b) || !tf::falls_through(data, b) {
         return None;
     }
     let [o] = printing_ops(data, b)[..] else { return None };
@@ -270,6 +273,9 @@ fn matches(data: &Funcdata, x: BlockId, refs: &[BlockId]) -> Option<Site> {
         || writes(data, &cbbs, first.0)
         || !ends_assigning(data, site.last, first.0)
         || refs.contains(&site.last)
+        // A goto, break or continue out of the last `else` would carry the
+        // value `v` had before the chain past the hoisted `v = K`.
+        || !crate::p8_structure::kuna_gotolabel::referenced_goto_targets(data.sblocks_ref(), site.last).is_empty()
     {
         return None;
     }
