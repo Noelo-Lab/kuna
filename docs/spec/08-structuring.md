@@ -908,6 +908,12 @@ precomputed switch maps and complexity set `ActionBlockStructure` builds for
 `CollapseStructure`, so the switch-finalization and rendering paths
 downstream are unchanged.
 
+After three lookups per mapped basic block on average, the structurer
+remembers each component's front-leaf address, including an absent address,
+while it uses one basic block address map. A fold creates
+a new parent and leaves the children's first leaves unchanged. Each parent
+gets its own entry in `region_structurer.rs (RegionStructurer::component_addr)`.
+
 When several loop heads need refinement, the structurer can look up live
 components by front-leaf address (`region_structurer.rs
 (RegionStructurer::project_loop_body)`). Every component at a matching
@@ -2589,6 +2595,52 @@ move is checked on HighVariables:
 
 A latch that loads the next element (software pipelining: `if (!p) break; v =
 p->val;`) is refused by the load rule: the load may fault on the exit path.
+
+### testsink step — a latch that tests the counter before its step
+
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_teststep.rs
+(ActionTestStep)`, `option testsink step` (the default). A compiler often tests
+a loop counter against its bound before the latch steps it: x86 `sub $1, %ebx;
+jae` branches on the borrow of the decrement, which reads the count before the
+step, and `cmp %rdi, %rcx; lea -1(%rcx), %rcx; jne` compares before the address
+arithmetic. The latch then holds `f = x != b; x' = x + k; if (f) goto H`, where
+`x` is what the header MULTIEQUAL carries and `x'` what it carries into the next
+iteration. Once merging puts `x` and `x'` in one variable, the test reads that
+variable before its step, so it prints as a flag
+(`v2 = v1 != 0; v1 -= 1; } while (v2);`) and `looptest` declines the loop
+("condition reads a body value").
+
+The action runs right before `ActionAssignHigh`, on SSA form, and rewrites the
+test to read the stepped value: `x != b` becomes `x' != b + k`, placed just
+ahead of the `CBRANCH`. Merging then finds the test reads the variable after its
+step and marks it implied, the loop prints `v1 -= 1; } while (v1 != -1);`, and
+`looptest` may print it top-tested (`v1 = 0x1f; while (v1 != -1) { ... }` for
+`for (i = 31; i >= 0; i--)`).
+
+*Pattern:* the `CBRANCH` ends a block `L` that is a predecessor of a block `H`;
+its condition is an `INT_EQUAL` or `INT_NOTEQUAL` in `L`, read only by the
+branch, of a value `x` and a bound `b`. `x` is the output of a MULTIEQUAL of `H`,
+directly or through `COPY`, `INDIRECT` or its low `SUBPIECE`; that MULTIEQUAL
+reads, on the edge from `L`, the value `x' = x + k` (`INT_ADD`/`INT_SUB` of a
+constant, or `PTRADD` with constant index and element size, defined in `L` with
+`x` itself as its first input), directly or through `COPY`/`INT_ZEXT`/`INT_SEXT`.
+`b` is a constant or a value defined outside the natural loop of the back edge
+`L -> H` (a function input that is not in memory, or an op in a block outside the
+loop); neither `x` nor `x'` is in memory. Only a loop whose sole exit is the
+test in `L` is rewritten: a count tested before its step in a loop that also
+breaks or returns is mostly the source's own `t-- == 0` timeout
+(`while (!ready()) if (t-- == 0) return -1;`), which the flag spells as written.
+Unoptimized functions are left alone.
+
+*Exactness.* `x'` is `x + k` in the varnode's width, and adding `k` modulo 2^w is
+a bijection, so `x == b` holds exactly when `x + k == b + k`. The new bound is
+`b + k` folded when `b` is a constant, else a new `INT_ADD` (or `PTRADD` with the
+step's own index and size) of `b` ahead of the test. The test op moves within
+`L` to just before the branch: it was the branch's only reader, and both of its
+new inputs are defined earlier in `L` or outside the loop, so every path
+computes the same branch condition from the same values. Nothing but the
+condition changes: no op is added to a path that did not run it before except
+the pure, non-faulting `INT_ADD`/`PTRADD` of the bound.
 
 ### volatileshape — device registers are memory to the shaping passes
 

@@ -1476,7 +1476,12 @@ ends the input (no valid packed byte is zero), and reading past the pad is still
 integer lying wholly inside the current chunk is read from that chunk's slice in
 one step, while a read that reaches the chunk's end stays on the byte cursor,
 which is where end-of-stream is detected (`marshal.rs
-(PackedDecode::read_integer)`).
+(PackedDecode::read_integer)`). Owned and borrowed streams use the same byte
+scan for the first NUL. Each saved cursor holds a chunk index and an offset.
+The decoder reads the chunk length from the input. When skipping a scalar
+attribute it steps over the payload in one move if the next byte remains in
+this chunk. Strings and chunk boundaries take the full cursor path, including
+end-of-stream checks.
 
 (kuna) **The option-name contract.** Every `kuna` surface that takes
 `--option NAME VALUE` checks the NAME in its own parser, before a binary is
@@ -4077,6 +4082,10 @@ A big function's banks hold millions of Varnodes and ops at once, retired ops in
 (heritage's placeholders and guards in serde-hkx 0.7.3's `hkxc.exe`, `0x1406198f0`,
 put 10.8 million Varnodes and 4.3 million ops in the arenas in one pass), so these
 changes save space per Varnode and an input allocation on unary and binary ops.
+
+The workspace enables the `union` feature of `smallvec`. A small vector uses
+its capacity to distinguish inline and allocated storage, saving one word
+per vector without changing the inline limit or iteration order.
 
 A Varnode created without a data-type has the unnamed unknown base of its size
 (`Datatype::is_unknown_placeholder`), and it allocates that 168-byte skeleton the
