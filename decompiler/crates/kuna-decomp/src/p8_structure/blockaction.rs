@@ -803,6 +803,24 @@ struct BadEdgeScore {
     siblingedge: int4,
 }
 
+/// Best trace left in one group of equal destinations. Prefer the first
+/// trace in the sorted list when two traces compare equal.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct RankedExit {
+    rank: (std::cmp::Reverse<int4>, int4, int4, int4),
+    chosen: std::cmp::Reverse<usize>,
+    start: usize,
+    end: usize,
+}
+
+/// After a stall, each heap entry owns a disjoint range of scores.
+#[derive(Default)]
+struct ExitScores {
+    scores: Vec<BadEdgeScore>,
+    other: std::collections::BinaryHeap<RankedExit>,
+    last: Option<RankedExit>,
+}
+
 /// Two closest traces arriving at a branch point from different directions.
 /// Keeping the runner-up lets a child exclude its own subtree.
 #[derive(Clone, Copy)]
@@ -959,23 +977,25 @@ impl<'a> TraceDAG<'a> {
 
     // --- BadEdgeScore comparators (C++ BadEdgeScore) -----------------------
 
-    /// Compare BadEdgeScore for unstructured suitability (C++
-    /// `BadEdgeScore::compareFinal`, `blockaction.cc:617`).  Returns `true` if
-    /// \b this is LESS likely to be the bad edge than `op2`.
-    fn compare_final(&self, this: &BadEdgeScore, op2: &BadEdgeScore) -> bool {
-        if this.siblingedge != op2.siblingedge {
-            return op2.siblingedge < this.siblingedge; // bigger sibling edge -> less likely
+    /// C++ `BadEdgeScore::compareFinal`, `blockaction.cc:617`. A smaller
+    /// sibling count wins, then terminal, distance and branch depth.
+    fn rank_exit(&self, scores: &[BadEdgeScore], start: usize, end: usize) -> RankedExit {
+        use std::cmp::Reverse;
+        let rank = |i: usize| {
+            let s = &scores[i];
+            let depth = self.branchlist[self.tracelist[s.trace].top].depth;
+            (Reverse(s.siblingedge), s.terminal, s.distance, depth)
+        };
+        let mut chosen = start;
+        let mut best = rank(start);
+        for i in start + 1..end {
+            let next = rank(i);
+            if next > best {
+                chosen = i;
+                best = next;
+            }
         }
-        if this.terminal != op2.terminal {
-            return this.terminal < op2.terminal;
-        }
-        if this.distance != op2.distance {
-            return this.distance < op2.distance; // Less distance -> less likely
-        }
-        // Less depth means less likely to be bad
-        let this_depth = self.branchlist[self.tracelist[this.trace].top].depth;
-        let op2_depth = self.branchlist[self.tracelist[op2.trace].top].depth;
-        this_depth < op2_depth
+        RankedExit { rank: best, chosen: Reverse(chosen), start, end }
     }
 
     // --- TraceDAG members --------------------------------------------------
@@ -1074,11 +1094,9 @@ impl<'a> TraceDAG<'a> {
         }
     }
 
-    /// Select the most likely unstructured edge from active BlockTraces (C++
-    /// `TraceDAG::selectBadEdge`, `blockaction.cc:730`).  Returns the tracelist
-    /// index of the chosen BlockTrace.
-    fn select_bad_edge(&mut self, graph: &BlockGraph) -> usize {
-        let mut badedgelist = Vec::with_capacity(self.activetrace.len());
+    fn score_exits(&self, graph: &BlockGraph, scores: &mut Vec<BadEdgeScore>) {
+        scores.clear();
+        scores.reserve(self.activetrace.len());
         for &aiter in &self.activetrace {
             if self.tracelist[aiter].is_terminal() {
                 continue;
@@ -1089,7 +1107,7 @@ impl<'a> TraceDAG<'a> {
             }
             let destnode = self.tracelist[aiter].destnode.expect("selectBadEdge: destnode");
             let terminal = if graph.block(destnode).size_out() == 0 { 1 } else { 0 };
-            badedgelist.push(BadEdgeScore {
+            scores.push(BadEdgeScore {
                 trace: aiter,
                 exitproto: destnode,
                 sort_key: (
@@ -1102,24 +1120,76 @@ impl<'a> TraceDAG<'a> {
                 terminal,
             });
         }
-        badedgelist.sort_by_key(|score| score.sort_key);
+        scores.sort_by_key(|score| score.sort_key);
 
         // Equal block indices can belong to distinct exit blocks.
-        for group in badedgelist.chunk_by_mut(|a, b| a.exitproto == b.exitproto) {
+        for group in scores.chunk_by_mut(|a, b| a.exitproto == b.exitproto) {
             if group.len() > 1 {
                 self.process_exit_conflict(group);
             }
         }
+    }
 
-        let mut maxidx = 0usize;
-        let mut iter = 1usize;
-        while iter != badedgelist.len() {
-            if self.compare_final(&badedgelist[maxidx], &badedgelist[iter]) {
-                maxidx = iter;
+    // A cut can renumber paths of one branch. Relative order is preserved
+    // among siblings, but equal block indices could interleave two branches
+    // or split the traces for one destination into several groups.
+    fn stable_after_cut(&self, scores: &[BadEdgeScore]) -> bool {
+        scores.windows(2).all(|pair| {
+            let (a, b) = (&pair[0], &pair[1]);
+            a.sort_key.0 != b.sort_key.0
+                || (a.exitproto == b.exitproto
+                    && (a.sort_key.1 != b.sort_key.1 || self.tracelist[a.trace].top == self.tracelist[b.trace].top))
+        })
+    }
+
+    // A cut leaves the branch tree intact. Filter the affected group
+    // in place, preserving relative order within it and the positions
+    // of every other group. Only this exit needs new distances.
+    fn rescore_exit(&self, cut: &mut ExitScores, last: RankedExit) {
+        let mut end = last.start;
+        for i in last.start..last.end {
+            if i != last.chosen.0 && !self.tracelist[cut.scores[i].trace].is_terminal() {
+                cut.scores.swap(i, end);
+                end += 1;
             }
-            iter += 1;
         }
-        badedgelist[maxidx].trace
+        if end == last.start {
+            return;
+        }
+        let group = &mut cut.scores[last.start..end];
+        for score in group.iter_mut() {
+            score.siblingedge = 0;
+            score.distance = -1;
+        }
+        if group.len() > 1 {
+            self.process_exit_conflict(group);
+        }
+        cut.other.push(self.rank_exit(&cut.scores, last.start, end));
+    }
+
+    /// Select the most likely unstructured edge (C++ `TraceDAG::selectBadEdge`,
+    /// `blockaction.cc:730`). Keep one candidate per exit across consecutive cuts.
+    fn select_bad_edge(&self, graph: &BlockGraph, prior: &mut ExitScores) -> usize {
+        if let Some(last) = prior.last.take() {
+            self.rescore_exit(prior, last);
+        } else {
+            let scores = &mut prior.scores;
+            self.score_exits(graph, scores);
+            if scores.len() < 8 || !self.stable_after_cut(scores) {
+                return scores[self.rank_exit(scores, 0, scores.len()).chosen.0].trace;
+            }
+            prior.other.clear();
+            let mut start = 0;
+            for group in scores.chunk_by(|a, b| a.exitproto == b.exitproto) {
+                let end = start + group.len();
+                prior.other.push(self.rank_exit(scores, start, end));
+                start = end;
+            }
+        }
+        let last = prior.other.pop().expect("remaining exit");
+        let trace = prior.scores[last.chosen.0].trace;
+        prior.last = Some(last);
+        trace
     }
 
     /// Move a BlockTrace into the \e active category (C++ `TraceDAG::insertActive`,
@@ -1325,11 +1395,31 @@ impl<'a> TraceDAG<'a> {
         }
     }
 
+    // All traces stalled. A cut changes retirement for its siblings
+    // and the visit count for its destination. If either can now make
+    // progress, the ordinary scan chooses which goes first.
+    fn stalled_after_cut(&self, cut: &ExitScores, graph: &BlockGraph) -> bool {
+        let Some(last) = cut.last.as_ref() else { return false };
+        let chosen = last.chosen.0;
+        let removed = &cut.scores[chosen];
+        let branch = &self.branchlist[self.tracelist[removed.trace].top];
+        if let Some(&first) = branch.paths.first() {
+            if self.tracelist[first].is_active() && self.check_retirement(first).0 {
+                return false;
+            }
+        }
+        let before = &cut.scores[last.start..chosen];
+        let after = &cut.scores[chosen + 1..last.end];
+        !before.iter().chain(after).any(|s| self.check_open(s.trace, graph))
+    }
+
     /// Push the trace through, removing edges as necessary (C++
     /// `TraceDAG::pushBranches`, `blockaction.cc:983`).
     fn push_branches(&mut self, graph: &mut BlockGraph) {
         self.current_activeiter = 0; // activetrace.begin()
         self.missedactivecount = 0;
+        // Keep the ranking only while a single group of exits changes.
+        let mut prior = ExitScores::default();
         while self.activecount > 0 {
             if self.current_activeiter >= self.activetrace.len() {
                 self.current_activeiter = 0; // activetrace.begin()
@@ -1337,18 +1427,31 @@ impl<'a> TraceDAG<'a> {
             let curtrace = self.activetrace[self.current_activeiter];
             if self.missedactivecount >= self.activecount {
                 // Could not push any trace further
-                let badtrace = self.select_bad_edge(graph);
+                let badtrace = self.select_bad_edge(graph, &mut prior);
                 self.remove_trace(badtrace, graph);
                 self.current_activeiter = 0;
-                self.missedactivecount = 0;
+                self.missedactivecount = if self.stalled_after_cut(&prior, graph) {
+                    self.activecount
+                } else {
+                    0
+                };
             } else {
                 let (can_retire, exitblock) = self.check_retirement(curtrace);
                 if can_retire {
+                    prior.last = None;
                     let bp = self.tracelist[curtrace].top;
                     self.current_activeiter = self.retire_branch(bp, exitblock);
                     self.missedactivecount = 0;
                 } else if self.check_open(curtrace, graph) {
+                    // Opening a dead end at the cut destination takes
+                    // one more candidate out of the same group.
+                    let exit = self.tracelist[curtrace].destnode;
                     self.current_activeiter = self.open_branch(curtrace, graph);
+                    if !self.tracelist[curtrace].is_terminal()
+                        || prior.last.as_ref().is_some_and(|last| exit != Some(prior.scores[last.chosen.0].exitproto))
+                    {
+                        prior.last = None;
+                    }
                     self.missedactivecount = 0;
                 } else {
                     self.missedactivecount += 1;
