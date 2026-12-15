@@ -4704,6 +4704,13 @@ impl Funcdata {
                 bank.add_descend(newvn, op)?;
                 if let Some(o) = obank.get_mut(op) {
                     o.set_input(Some(newvn), i);
+                    // Slot 0 is the new CSE root already bumped by add_descend;
+                    // a non-root slot change alters the hash but not membership.
+                    if i != 0 {
+                        if let Some(vn0) = o.get_in(0) {
+                            bank.bump_dirty_gen(vn0);
+                        }
+                    }
                 }
             }
             Ok(())
