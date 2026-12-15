@@ -1092,6 +1092,12 @@ merge the natural-loop walk mistook for a head — is bailed on
 refinement only touches loops the base schemas already declined, reducible
 code is byte-identical with the flag off or on.
 
+For each live entry at the head or in the middle, the incoming edge's
+reverse index names the exact outgoing edge to mark. This avoids scanning
+all the cases of an incoming switch once per destination. Each parallel
+edge has its own index. All edges from the retained preheader stay structural,
+and the debug trace keeps its original count of pairwise matches.
+
 **Invariant.** The region structurer is byte-identical to `CollapseStructure`
 across the full datatest corpus (DIV-12's verification) and structurally
 cannot do worse: any function it cannot finish is re-structured by the

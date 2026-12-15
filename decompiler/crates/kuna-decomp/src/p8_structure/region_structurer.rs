@@ -2760,13 +2760,19 @@ impl<'a> RegionStructurer<'a> {
                 let sin = b.size_in();
                 for j in 0..sin {
                     let p = b.get_in(j);
-                    if !in_body(p) {
+                    if in_body(p) {
+                        continue;
+                    }
+                    if dbg {
+                        // Keep counting every match for parallel edges in the trace.
                         let pb = self.graph.block(p);
                         for e in 0..pb.size_out() {
                             if pb.get_out(e) == bl && !pb.is_goto_out(e) && !pb.is_back_edge_out(e) {
                                 mid_entry_edges.push((p, e));
                             }
                         }
+                    } else if !b.is_goto_in(j) && !b.is_back_edge_in(j) {
+                        mid_entry_edges.push((p, b.get_in_rev_index(j)));
                     }
                 }
             }
@@ -3047,40 +3053,22 @@ impl<'a> RegionStructurer<'a> {
         in_body: impl Fn(BlockId) -> bool,
     ) -> Vec<(BlockId, int4)> {
         // Collect every non-back-edge, non-goto predecessor from outside the body.
-        let mut preds: Vec<BlockId> = Vec::new();
-        {
-            let hb = self.graph.block(head);
-            for j in 0..hb.size_in() {
-                if hb.is_back_edge_in(j) || hb.is_goto_in(j) {
-                    continue;
-                }
-                let p = hb.get_in(j);
-                if !in_body(p) {
-                    preds.push(p);
-                }
-            }
-        }
-        if preds.len() <= 1 {
-            return Vec::new();
-        }
-        // Keep the lowest-index predecessor as the structural preheader.
-        let keep = preds
-            .iter()
-            .copied()
-            .min_by_key(|&p| self.graph.block(p).get_index());
-        let mut res: Vec<(BlockId, int4)> = Vec::new();
-        for &p in preds.iter() {
-            if Some(p) == keep {
+        let hb = self.graph.block(head);
+        let mut extra = Vec::new();
+        for j in 0..hb.size_in() {
+            if hb.is_back_edge_in(j) || hb.is_goto_in(j) {
                 continue;
             }
-            let pb = self.graph.block(p);
-            for e in 0..pb.size_out() {
-                if pb.get_out(e) == head && !pb.is_goto_out(e) && !pb.is_back_edge_out(e) {
-                    res.push((p, e));
-                }
+            let p = hb.get_in(j);
+            if !in_body(p) {
+                extra.push((p, hb.get_in_rev_index(j)));
             }
         }
-        res
+        // Keep every parallel edge from the chosen structural preheader.
+        if let Some(&(keep, _)) = extra.iter().min_by_key(|&&(p, _)| self.graph.block(p).get_index()) {
+            extra.retain(|&(p, _)| p != keep);
+        }
+        extra
     }
 
     // Note on break/continue: angr's structurer emits `BreakNode`/`ContinueNode`
@@ -3830,6 +3818,42 @@ mod tests {
         assert!(members.contains(b[3]));
         assert!(members.contains(merged));
         assert!(!members.contains(b[0]));
+    }
+
+    #[test]
+    fn loop_entries_mark_only_the_live_reverse_edges() {
+        let (mut g, root, b) = graph(6, &[
+            (0, 2), (0, 2), (1, 5), (1, 2), (1, 3), (1, 2), (1, 3),
+            (1, 3), (1, 3), (1, 3), (2, 3), (3, 4), (4, 2),
+        ]);
+        g.set_back_edge(b[4], 0);
+        g.set_back_edge(b[1], 6);
+        g.set_goto_branch(b[1], 7).unwrap();
+        let mut addresses = FxHashMap::default();
+        for (i, &bl) in b.iter().enumerate() {
+            let bb = g.arena.insert(FlowBlock::new_kind(BlockKind::Graph));
+            *g.block_mut(bl).kind_mut() = BlockKind::Copy { copy: Some(bb) };
+            addresses.insert(bb, i as uintb);
+        }
+        let mut st = RegionStructurer::new(&mut g, root).with_loop_refine(true, None, addresses);
+        st.cyclic_loops.insert(2, crate::p7_regions::kuna_regionid::KunaCyclicLoop {
+            head_addr: 2,
+            body: [2, 3, 4].into_iter().collect(),
+            exits: std::collections::BTreeSet::new(),
+        });
+        let mut members = LoopMembers::default();
+        let step = st.refine_loop_edges(b[2], None, &mut members).unwrap();
+        assert_eq!(step, LoopRefineOutcome::Progressed);
+        let marked = |g: &BlockGraph| (0..8).filter(|&i| g.block(b[1]).is_goto_out(i)).collect::<Vec<_>>();
+        assert_eq!(marked(st.graph), [1, 3, 7]);
+        assert!(!st.graph.block(b[0]).is_goto_out(0));
+        assert!(!st.graph.block(b[0]).is_goto_out(1));
+
+        // Remove one preheader edge so the next round reaches the middle entries.
+        st.graph.remove_edge(b[0], b[2]);
+        let step = st.refine_loop_edges(b[2], None, &mut members).unwrap();
+        assert_eq!(step, LoopRefineOutcome::Progressed);
+        assert_eq!(marked(st.graph), [1, 2, 3, 4, 5, 7]);
     }
 
     #[test]
