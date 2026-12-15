@@ -606,6 +606,21 @@ pub struct ActionContext {
 /// loop only pays an `Instant::now()` every this-many ops).
 const POOL_DEADLINE_STRIDE: u32 = 1024;
 
+/// Safety valve on the number of `(rule, op)` entries in a pool's rule cache.
+/// The default `far` scope is far below this on real functions; reaching it
+/// means an unusually large candidate set, so the table is dropped and rebuilt
+/// rather than growing without bound across parallel decompile jobs.
+const RULECACHE_MAX_ENTRIES: usize = 200_000;
+
+/// A cached no-change rule evaluation: the dirty generation of every varnode
+/// the rule read during its trace, plus the heritage pass.  It is reused only
+/// when every recorded dependency is unchanged.
+struct RuleCacheEntry {
+    deps: Vec<(crate::context::VarnodeId, u64)>,
+    op_deps: Vec<(OpId, u64)>,
+    heritage: int4,
+}
+
 /// (kuna perf) How many optree successors [`ActionPool::advance_op_state`] reads
 /// per tree descent.  Long enough that a pass over a large function pays a
 /// handful of descents per hundred ops instead of one each; short enough that a
@@ -1205,6 +1220,8 @@ pub struct ActionPool {
     far: Vec<bool>,
     /// (kuna `deadcascade`) Passes made in the current run of the pool.
     run_passes: u32,
+    /// (kuna rulecache) Generic `(rule, op) -> cached no-change dependencies`.
+    rc_entries: crate::kuna_fasthash::FxHashMap<(usize, OpId), RuleCacheEntry>,
 }
 
 impl ActionPool {
@@ -1229,6 +1246,7 @@ impl ActionPool {
             wave: None,
             far: vec![false; OpCode::CPUI_MAX as usize],
             run_passes: 0,
+            rc_entries: crate::kuna_fasthash::FxHashMap::default(),
         }
     }
 
@@ -1289,12 +1307,73 @@ impl ActionPool {
         let mut rules = rules_for(opc);
         while let Some(&rl_idx) = rules.get(index) {
             index += 1;
-            let entry = &mut self.allrules[rl_idx];
-            if entry.state.is_disabled() || (far_only && !entry.rule.walks_far()) {
+            // Immutable eligibility peek (ends before any mutable borrow).
+            let (disabled, is_far, rule_bp) = {
+                let e = &self.allrules[rl_idx];
+                (e.state.is_disabled(), e.rule.walks_far(), e.state.breakpoint != 0)
+            };
+            if disabled || (far_only && !is_far) {
                 continue;
             }
+
+            // rulecache: 0 off, 1 walks_far only (default), 2 all rules.
+            let rc_mode = data.get_arch().rulecache;
+            let cache_key = (rl_idx, op);
+            let cache_eligible = rc_mode != 0
+                && self.base.breakpoint == 0
+                && !rule_bp
+                && (rc_mode == 2 || is_far);
+            let mut cached_hit = false;
+            if cache_eligible {
+                if let Some(c) = self.rc_entries.get(&cache_key) {
+                    let vn_ok = c.deps.iter().all(|(id, gen)| {
+                        data.vbank().get(*id).is_some_and(|v| v.dirty_gen() == *gen)
+                    });
+                    let op_ok = c.op_deps.iter().all(|(id, gen)| {
+                        data.obank().get(*id).is_some_and(|o| o.struct_gen() == *gen)
+                    });
+                    if vn_ok && op_ok && c.heritage == data.get_heritage_pass() {
+                        cached_hit = true;
+                    }
+                }
+            }
+
+            let entry = &mut self.allrules[rl_idx];
             entry.state.count_tests += 1;
-            let res = entry.rule.apply_op(op, data);
+            let res = if cached_hit {
+                0
+            } else {
+                // The guard deactivates collection if `apply_op` panics.
+                let _rc_guard: Option<crate::substrate::varnode::RcReadGuard> = if cache_eligible {
+                    Some(crate::substrate::varnode::rc_read_begin())
+                } else {
+                    None
+                };
+                let r = entry.rule.apply_op(op, data);
+                let (reads, op_reads) = if cache_eligible {
+                    crate::substrate::varnode::rc_read_end()
+                } else {
+                    (crate::kuna_fasthash::FxHashSet::default(), crate::kuna_fasthash::FxHashSet::default())
+                };
+                // Only pure no-change declines are replayable; a nonzero result
+                // mutated the graph and may carry side effects (notes/warnings).
+                if cache_eligible && r == 0 {
+                    let heritage = data.get_heritage_pass();
+                    let deps = reads
+                        .into_iter()
+                        .map(|id| (id, data.vbank().get(id).map(|v| v.dirty_gen()).unwrap_or(0)))
+                        .collect();
+                    let op_deps = op_reads
+                        .into_iter()
+                        .map(|id| (id, data.obank().get(id).map(|o| o.struct_gen()).unwrap_or(0)))
+                        .collect();
+                    if self.rc_entries.len() >= RULECACHE_MAX_ENTRIES {
+                        self.rc_entries.clear();
+                    }
+                    self.rc_entries.insert(cache_key, RuleCacheEntry { deps, op_deps, heritage });
+                }
+                r
+            };
             if res > 0 {
                 far_only = false;
                 if entry.rule.removes_dead_ops()
@@ -1463,6 +1542,7 @@ impl Action for ActionPool {
         self.base.reset_base();
         self.wave_seed = None;
         self.wave = None;
+        self.rc_entries.clear();
         self.pass_removals = 0;
         self.pass_others = 0;
         self.pass_inputs = 0;

@@ -3524,6 +3524,171 @@ its top byte took over a twin read in full, and was replaced by zero). The
 survivor's mask becomes the union of the two
 (`funcdata_op.rs (Funcdata::cse_join_consume)`).
 
+`RuleSelectCse` builds the same `(in0 varnode, opcode)` sibling list for every
+member offer: the first offer already collects, sorts and eliminates the whole
+group, while each of the other siblings repeats the identical descend scan. On
+a flattened dispatcher where thousands of `SUBPIECE`/`INT_SRIGHT` ops read one
+shared varnode this is quadratic in the group size and dominated the dataflow
+pool (a 59k-instruction VM interpreter spent over 100 s in the rule). The rule
+therefore memoizes a completed group keyed by `(in0, opcode)` together with the
+root varnode's structural dirty generation
+(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (Varnode::dirty_gen)`).
+The generation advances on every descend-link add/erase/clear (membership moves,
+which already covers an in0 edge being added or removed) and, through one
+`Funcdata::bump_cse_root` helper at each mutation chokepoint, whenever a reader
+op's opcode, any non-root input, or its output is rewritten
+(`decompiler/crates/kuna-decomp/src/substrate/funcdata_op.rs`): the CSE hash
+reads the opcode, every input identity/constant and the output size, and the
+heritaged predicate reads the output address, so attaching or replacing an
+output must invalidate the group too. Slot insertion/removal that renumbers a
+later input into in0 bumps both the displaced and the new root. The cached
+generation is the value the root holds *after* the group's own eliminations
+settle, so sibling offers at the same generation skip the scan, while any real
+change moves the generation and forces a rescan. The memo is cleared on
+`Rule::reset` and when the heritage pass epoch changes. A full
+`cseEliminateList` scan already visits every adjacent equal-hash pair and
+destroys its duplicates, so an unchanged group has nothing left to eliminate;
+the cache omits only provably redundant work and emitted C is byte-identical
+(the 675/675 datatest and 7331/7331 stage assertions on the rebased tree, plus
+a byte-for-byte comparison of the target function against the unmodified base,
+are unchanged). On the flattened VM interpreter the unmodified base exceeds the
+default 120 s per-function budget in `oppool1`, while this memo finishes the
+same function in about 84 s.
+
+A second, generic form of the same dependency-memory idea is the `rulecache`
+option (`decompiler/crates/kuna-decomp/src/infra/action.rs`, default `far`). The pool is pull-based: every pass
+re-offers an op to each rule that lists its opcode, and a rule that declines
+runs its full test every time even when the web it walked has not moved. On a
+flattened dispatch VM the far-walking `subvar_*` rules are offered to every
+extension op on every one of hundreds of sweeps; a pathological 59k-instruction
+stripped AArch64 flattened-DM function made about 14.3M
+`RuleSubvarSext::apply_op` calls for four applications. `rulecache` keeps, per
+`(rule index, op)`, the set of dependencies read by the rule's last
+zero-result evaluation: the `VarnodeId`s touched through
+`VarnodeBank::get/get_mut` with their monotonic `dirty_gen` (advanced by
+descend moves and by real `nzm`/`consume` mask rewrites), the `OpId`s touched
+through `PcodeOpBank::get/get_mut` with a `struct_gen` bumped inside the
+opcode/input/output setters, and the heritage pass epoch. While a rule runs the
+read set is collected on a thread-local collector guarded by an RAII handle that
+deactivates it even if the rule panics. A later offer replays the decline
+(counted as a test but not as an apply) only when every recorded version and
+the epoch match. Only `r == 0` evaluations are stored, so a rewrite and any
+side effect always execute, and the offer/order schedule is untouched --
+deferring or reordering offers was measured to break order-sensitive
+width/type decisions and is not done. The `far` scope admits only
+`walks_far` rules: those carry the expensive far-web traces and occupy few
+`(rule, op)` keys (about +60 MB peak RSS on the sample), whereas `all` also
+caches the many cheap local rules and can add roughly 1 GB from millions of
+entries. `off` restores the exact re-evaluation schedule. The table has a high
+entry cap (`RULECACHE_MAX_ENTRIES`) as a memory safety valve and is cleared on
+`ActionPool::reset`; it is bypassed under breakpoints. With the default `far`
+the sample function finishes inside the default 120 s per-function budget at
+byte-identical output (the 675/675 datatest and 7331/7331 stage assertions
+do not move).
+
+Both memos above are one dependence-version argument applied at two scopes. A
+rule is a deterministic function of the p-code state it reads: for a fixed op
+and graph, its decision is determined by the cells its body accesses. Give
+every mutable cell a monotonic version -- a varnode's `dirty_gen`, an op's
+`struct_gen`, and the heritage-pass epoch for the read-only location map. If a
+later offer of the same `(rule, op)` sees the same version for every cell in
+the first evaluation's read set and the same epoch, every input the decision
+can observe is unchanged, so the rule returns the same result and a cached
+zero result may be replayed without running the body:
+
+$$v'(c)=v(c)\ \ \forall c\in\mathcal R_{r,o},\quad E'=E\ \Longrightarrow\ \mathrm{eval}_{r}(o;G')=\mathrm{eval}_{r}(o;G).$$
+
+By the rule contract a
+zero result is a pure decline with no graph mutation, which is why only `r == 0`
+evaluations are stored; a nonzero result is a rewrite and always runs. The
+argument is sufficient rather than heuristic. Its one premise is version
+completeness: every write that can change a decision must increment a version
+the read set records.
+
+PR2 discharges that premise by hand for one derived quantity. The
+`(in0, opcode)` sibling group is the reader set of the root varnode, and
+`dirty_gen` advances on exactly the link and op-field changes that alter that
+set or its CSE hash
+(`decompiler/crates/kuna-decomp/src/substrate/varnode.rs (Varnode::dirty_gen)`),
+through the `Funcdata::bump_cse_root` chokepoints
+(`decompiler/crates/kuna-decomp/src/substrate/funcdata_op.rs`), so the
+generation is a version of the whole group; `heritage_pass(addr)` is a pure
+query of the location map, which is fixed within one heritage epoch, so it is
+memoized per address and cleared when the epoch moves. PR3 discharges the same
+premise generically: it records the read set at runtime through the bank
+accessors (`decompiler/crates/kuna-decomp/src/infra/action.rs` is where the
+tuple is compared; `decompiler/crates/kuna-decomp/src/substrate/op.rs` defines
+`struct_gen`), stores each read id with the version held after the evaluation,
+and compares the full `(epoch, varnode versions, op versions)` tuple on replay.
+The mask gates a generic cache can reach obey the same contract:
+`set_nz_mask`/`set_consume` bump `dirty_gen` only when the value really
+changes, and a narrowing/change test pins that behavior. The missing bump is a
+real stale hit in isolation (the rule body runs once where two evaluations are
+required); the per-pass heritage epoch hides it in the live schedule, so the
+bump turns an implicit scheduling guarantee into an explicit key. Writes that
+bypass the setters were audited and cannot invalidate a stored entry:
+constructor initialization happens before publication, `SubvariableFlow`'s
+`ReplaceOp` list is a private shadow rather than a bank op, and transform-built
+ops are not yet in the bank. Panic-safe collection and the epoch backstop
+bound the residual risk; version completeness over every rule is not
+machine-proved, and is checked empirically by the byte-identical 675/675
+datatest and 7331/7331 stage corpora and the byte-for-byte target comparison
+noted above.
+
+The scope choice follows from the same accounting. Let `C_test` be the cost of
+one rule test, `C_cache` the lookup/insert cost, and `h` the fraction of
+re-offers whose read set is unchanged; caching pays when
+$h\,C_{\mathrm{test}} > C_{\mathrm{cache}} + M_{\mathrm{keys}}$, where
+$M_{\mathrm{keys}}$ is the memory of the `(rule, op)` keys. Far-walking rules have a
+large `C_test` (a far-web trace and, for CSE, an `O(|S| log |S|)` group sort
+over thousands of siblings) and a small key population, so the default `far`
+keeps the sample to about +60 MB; cheap local rules have a small `C_test` and
+millions of keys, so `all` spends more on hashing and roughly 1 GB of resident
+memory and measured slower. `off` removes the memo and restores the exact
+re-evaluation schedule for diagnosis.
+
+The necessity of removing a factor rather than tuning a constant follows from
+the multiplicative structure of the pull-based pool. For each pass the
+scheduler walks every op and offers it to every rule registered for its
+opcode, so the work is
+
+$$T=\sum_{w=1}^{W}\sum_{o\in O}\sum_{r\in R(o)} C(r,o),$$
+
+a product of independent multipliers: the fixed-point sweep count `W` (about
+1,136 `oppool1` passes on the measured VM function), the op population, the
+per-opcode rule fan-out `|R(o)|`, and the per-test cost `C(r,o)`, which for a
+far rule is itself the size `k` of the web it walks. These factors multiply,
+so shrinking one constant does not change the scaling in the others. The
+sharp case is `RuleSelectCse` on a root with `k` readers: each of the `k`
+sibling offers repeats the same scan and stable sort of the group at
+`O(k log k)`, giving `O(k^2 log k)` per sweep for that root and
+`O(W k^2 log k)` across sweeps; the measured ~14.3M `RuleSubvarSext` entries
+are the same innermost multiplier for the generic far rules. The function
+missed the 120 s budget because both `W` and `k` are large in a flattened
+dispatcher -- hundreds of convergence sweeps over thousands of shared readers
+-- so micro-optimizing `C` alone leaves the `W * k^2` product intact.
+
+A versioned memo deletes a redundant factor from that product instead of
+reducing a constant. A cached offer pays only the version comparison over its
+recorded read set, `C_cache`, proportional to the small number of dependencies
+rather than to `k`; the full `C(r,o)` is paid on the first evaluation and on
+`I` real invalidations. The bound becomes
+
+$$T'=O(W\,N\,R\,C_{\mathrm{elig}})+\sum_{(r,o)}(1+I_{r,o})\,C(r,o)+H\,C_{\mathrm{cache}},$$
+
+where `H` is the count of unchanged re-offers and the first term is the cheap
+eligibility scan that still visits every offer. In the convergence sweeps of a
+flattened VM the webs are stable, so `I` is small and `H` dominates; for the
+CSE root the per-sweep `O(k^2 log k)` collapses to one `O(k log k)` scan plus
+`k` `O(1)` checks, and while the generation stays fixed across sweeps the
+heavy scan is paid only once. The irreducible floor is the first evaluation of
+each distinct `(rule, op)` and the graph construction behind it: the residual
+profile after PR2 was dominated by `SubvariableFlow` shadow-graph construction
+rather than by repeated re-tests. That same floor explains why `all` does not
+pay: for cheap local rules `C(r,o)` is already comparable to `C_cache` while
+the key population is millions, so the extra factor is hashing and resident
+memory rather than saved walks.
+
 `decompiler/crates/kuna-decomp/src/p3_dataflow/subflow.rs (SubvariableFlow)`
 shrinks a logical value out of a larger container: given a *root* varnode and a
 bit-mask identifying where the small value lives, it traces the value's flow

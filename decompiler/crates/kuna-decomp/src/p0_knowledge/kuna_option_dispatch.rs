@@ -388,6 +388,23 @@ kuna_options! { self, p1;
         self.dead_cascade = val;
         Ok(msg)
     },
+    "rulecache" => {
+        let mode = match p1.trim() {
+            "off" | "0" => 0u8,
+            "far" | "1" => 1,
+            "all" | "2" => 2,
+            other => return Err(KunaError::parse(
+                format!("rulecache must be off, far or all (got {other:?})"),
+            )),
+        };
+        self.rulecache = mode;
+        let msg = match mode {
+            0 => "Rule-decline cache disabled; every rule test runs as upstream".to_string(),
+            1 => "Rule-decline cache replays no-change far-walking rules when their read dependencies are unchanged".to_string(),
+            _ => "Rule-decline cache applies to every rule".to_string(),
+        };
+        Ok(msg)
+    },
     "deobfuscate" => {
         self.deobfuscate = crate::kuna_deobf::Selection::parse(p1)?;
         self.deobf_bodies.clear();

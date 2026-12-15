@@ -2416,6 +2416,25 @@ tier = "transform"
 symptoms = "a huge function spends most of its time in oppool1|rule pool sweep count in the thousands for one function|each pool sweep removes only a handful of dead INDIRECT or MULTIEQUAL ops"
 
 [[settable]]
+option = "rulecache"
+values = "off|far|all"
+default = "far"
+destructive = false
+phase = "P3"
+subphase = "rule-quiescence"
+strength = "NONE"
+rewind = "P3"
+issue = "kuna-rulecache"
+summary = "Memoize a rule's no-change result per (rule, op) inside an ActionPool and replay it only when the state the rule actually read is unchanged. While a rule runs, the pool records every VarnodeId read through VarnodeBank::get/get_mut (with its monotonic dirty generation, advanced by descend moves and by semantic mask rewrites such as nzm/consume) and every OpId read through PcodeOpBank::get/get_mut (with a structural generation bumped on opcode/input/output mutation), plus the heritage pass. On a later offer of the same op the cached decline is reused if all those versions and the heritage epoch match; otherwise the rule runs again. This removes the dominant cost on flattened dispatch VMs: far-walking rules such as subvar_sext are re-offered to every op of their opcode on every one of hundreds of sweeps even when their flow web never changed (a pathological 59k-instruction flattened-DM function made ~14.3M subvar_sext calls for 4 applications). Only zero-result evaluations are cached, so a rewrite and its side effects always run; the sweep order and offer sequence are untouched, which keeps the order-sensitive type/width decisions identical. `far` (default) admits only walks_far rules, whose tests are the expensive far-web traces and whose (rule, op) count is small, keeping the extra resident memory near +60MB on the pathological function; `all` also caches cheap local rules but can add ~1GB from millions of per-rule entries; `off` restores every rule test every sweep."
+use_when = "Leave at the default `far`. Set `off` to reproduce the exact re-evaluation schedule for diagnosis, or `all` when profiling shows local-rule re-tests dominate and memory is ample. The cache is a pure scheduling-speed layer and does not change emitted C: 0/675 datatest and 0/7331 stage assertions move with it on the measured corpus."
+example = "option rulecache off"
+source_decompiler = "kuna"
+inspiration = "A 59k-instruction stripped AArch64 flattened custom-bytecode VM interpreter: ~1136 oppool1 passes and 14.3M RuleSubvarSext apply_op calls (4 applications); the far-only dependency cache brings the function inside the default 120s budget at a small RSS overhead with byte-identical output"
+change_kind = "speed"
+tier = "core"
+symptoms = "one flattened/dispatch function takes over a minute in P3|profile shows subvar_sext or another walks_far rule with millions of calls and only a handful of applies|oppool1 runs hundreds of sweeps re-testing the same extensions|per-function latency scales with sweep count times opcode population"
+
+[[settable]]
 option = "octeoneffects"
 values = "off|atomic|ordered"
 default = "atomic"
