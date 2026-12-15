@@ -251,6 +251,11 @@ pub mod pcodeop_addlflags {
     /// of it, as it would for those STOREs. Set by `HeapSequence::transform_rodata`
     /// for [`crate::p5_types::kuna_heaprodatastring`].
     pub const kuna_storecopy: uint4 = 0x40000000;
+    /// (kuna `repstring frame`) This copy or fill builtin writes a constant
+    /// range of the function's own frame, so heritage guards that range across
+    /// it and the frame layout keeps the range one array. Set by
+    /// [`crate::p3_dataflow::kuna_repstring`].
+    pub const kuna_framebuiltin: uint4 = 0x80000000;
 }
 
 // ---------------------------------------------------------------------------
