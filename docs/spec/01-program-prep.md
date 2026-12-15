@@ -13078,6 +13078,11 @@ the C++ inheritance chain modeled by composition:
   copy equals a fresh decode and shares no space with the template. Constructor
   lists and decision trees refer to symbols and templates by index. Copies share
   both, with edits to constructors detaching that subtable's list on first write.
+  Each instruction or context pattern keeps the mask and value of a word
+  together. A single pair fits inside the pattern block. Longer patterns use
+  the same ordered pairs across word boundaries, including when aligning the
+  mask to its first nonzero byte during decode
+  (`decompiler/crates/kuna-sleigh/src/slghpattern.rs (PatternBlock)`).
   A spec root is a
   directory or a tree held in memory
   (`decompiler/crates/kuna-decomp/src/p1_partition/kuna_memoryspecs.rs
