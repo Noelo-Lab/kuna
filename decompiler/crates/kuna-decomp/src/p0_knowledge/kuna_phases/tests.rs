@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_280() {
-    assert_eq!(kuna_num_settables(), 280);
-    assert_eq!(SETTABLE_TABLE.len(), 280);
+fn settable_count_is_281() {
+    assert_eq!(kuna_num_settables(), 281);
+    assert_eq!(SETTABLE_TABLE.len(), 281);
 }
 
 #[test]
-fn tier_counts_are_55_core_158_transform_67_analysis() {
+fn tier_counts_are_55_core_158_transform_68_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_55_core_158_transform_67_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (55, 158, 67));
+    assert_eq!((core, transform, analysis), (55, 158, 68));
 }
 
 #[test]
@@ -381,6 +381,9 @@ fn option_values_live_value_present_for_78() {
         // gate (no `live_field`); its live state is read console-side via
         // kuna_live_value, like the analysis-pass gates around it. Default-off.
         "rtti",
+        // (kuna) MSVC vftables by shape: a PE-only Listing-consumer gate read
+        // console-side like `rtti`. Default-off.
+        "vftableshape",
         // (kuna) ELF libc-start `main` naming + prototype -- the ELF counterpart of
         // `machomain` above and the same seam: an analysis-tier gate with no
         // codegen live reader, read console-side via kuna_live_value. Default-ON.
@@ -1267,7 +1270,7 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `volatileshape`; its P8 row sits after `testsink`.
     // +1 for `forstep`; its P8 row sits before `testsink`.
     // +1 for `framelesshome`; its P3 row sits after `headsink`.
-    assert_eq!(json.matches("},\n").count(), 279);
+    assert_eq!(json.matches("},\n").count(), 280);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }
