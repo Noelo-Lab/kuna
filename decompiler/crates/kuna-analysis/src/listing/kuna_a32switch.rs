@@ -113,6 +113,7 @@ impl<'a> A32Tables<'a> {
             next_table: None,
             entered: None,
             drained: false,
+            revalue: false,
             within: None,
         };
         match register_targets(translate, code_space, self.data_space.as_ref(), decoded, from, &branch, self.pool, exec, &reach) {

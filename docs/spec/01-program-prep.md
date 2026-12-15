@@ -12175,7 +12175,8 @@ by proves no count, and moving it by one would only move a guess. The
 comparison may have its constant on either side and in a temporary of the same
 instruction, which is how AArch64 SLEIGH spells `cmp x8, #6` (`tmp = 6; tmpCY =
 tmp <= x8`). Nothing checks that the comparison is on the selector: the nearest
-one may test another value entirely. An index masked by `and $m`, followed back
+one may test another value entirely (see `guardvalue` below for a check further
+up that compares the index's value). An index masked by `and $m`, followed back
 over the code that falls into the dispatch through scaling, copies and zero
 extensions, states at most `m + 1` cases whatever the range check says — clang
 guards `switch (x & 3)` under `if (y <= 200) *p = y;` with the `cmp $0xc8`, which
@@ -12336,6 +12337,63 @@ function's first entry as a fifth. gcc 11's `loop_ifelse_switch` keeps its base 
 across calls whose bodies `-fipa-ra` has seen, which the calling-convention
 model does not admit, so it stays unread; `kuna decompile` does not read it
 either.
+
+A range check may compare the index's value in another register than the one
+the table is indexed by (`decompiler/crates/kuna-analysis/src/listing/kuna_guardvalue.rs`,
+always on in the reference walk). clang builds libLLVM's
+`PPCTargetLowering::LowerAsmOperandForConstraint` as `movzbl (%rcx),%r9d; lea
+-0x49(%r9),%eax; cmp $7,%al; ja default`, reuses eax, tests other values
+(`cmp $0x40,%r11; ja`), and recomputes the index with `add $-0x49,%r9d` ahead
+of `movslq (%rcx,%r9,4),%r9`. With the `cmp $0x40` within sixteen instructions
+of the jump the near rule read 65 entries, which ran through the next tables to
+case addresses inside instructions (issue #2226); with it further up no check
+was read and the switch lost its cases. Where the nearest check compares no
+register the index is followed to, or none is read, a jump the walk reads with
+the branches it has filed numbers the values of the straight run above it, as
+far as the far window reaches: each is a root (a load, an operation the
+numbering does not model, or a register as the run or an address another
+branch enters finds it) plus a constant, cut to a width. Copies, extensions,
+truncation, the constant multiple that scales the index, and a second load of
+one address with no store or call between keep the value, and a branch from
+inside the run into it carries its values along. Up the run from the jump,
+every conditional branch that leaves the run is paired with its comparison as
+the near rule pairs it, and the comparisons whose selector has the index's root
+narrow, nearest first, the index values that reach the jump until they are a
+run of values, and the table has an entry up to the run's last (Wine's
+scrrun checks `lea -2(%rcx),%eax; cmp $6,%ax` above `movzwl %cx,%eax`, so the
+index is 2 to 8 and the table has nine entries, the first two unused; such a
+run that starts above zero is a count only up to the table cap). With a byte or halfword root every root
+value is tried; otherwise the selector must be at least as wide as the index, and each
+check admits an arc of the index's range. `cmp $7,%al` on the `movzbl` less
+0x49 lets 0x49 to 0x50 through, so the index is 0 to 7 and the table has eight
+entries; `cmp $0x49,%al; jb` above `cmp $0x50,%al; ja` does the same from both
+sides. A 32- or 64-bit index in the top half of its range would read before
+the table or gigabytes past it, so those values are no entries: `cmp $0xff,%esi;
+ja` above `lea -1(%rsi),%eax` states 255. `lea 5(%r9)` wraps the byte, so 251
+to 255 pass as well, and such a check leaves no count at all rather than the
+nearer check's, unless that count is past the table cap and so no bound either:
+then the table is read as far as its entries are code, as before (clang 21's
+libclang-cpp checks `lea -0x3f(%rcx),%edx; cmp $0xfffffffb,%edx; jae` above a
+26-entry table indexed by ecx less 0x2b). A check that compares fewer bytes than the index has of a value
+the run does not know to be narrow is passed over, and the nearest check's
+count stands where no other check decides, or where none bounds the index from
+above and the width it is computed from leaves more values than a table holds
+(a `jb` past `cmp $0x5f,%eax` alone). The checks of other values on the
+way are passed over too, since the paths they send away do not reach the jump,
+and so is a check that a branch from above it into the run below it bypasses;
+a range check above a check of memory, which `chain_limit` refuses, is read
+this way.
+An answer that differs from the nearest check's waits for the dispatching
+body's walk to drain, since a branch the walk has yet to decode may enter the
+run below a check (lld 21 enters `movzbl %al,%eax` below `lea -5(%rax),%ecx;
+cmp $2,%ecx; jae` from a `jne` the walk decodes later), and the read then goes
+as it would have before; a count that differs stands only for a table whose
+entries are all code of the dispatching function and inside which nothing else
+starts, as for a check found on the way into a loop: an outer check admits more
+values than a switch inside it whose `default` the compiler knows is
+unreachable has entries (libLLVM 14's AMDGPU operand predicates check `add
+$0xf3,%dl; cmp $0x20,%dl` for a 31-entry table). Otherwise the nearest
+check's count stands.
 
 An index built from comparisons bounds no table. MSVC `/O2` and clang 21 emit
 no range check for a 3x3 region code, `((x >= lo) + (x > hi)) * 3 + (y >= lo) +
