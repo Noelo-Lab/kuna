@@ -1959,6 +1959,14 @@ linked to the write through its conversion to a located COPY; they do not
 change the general indexed-store policy. Like the other pointer guards, this
 repair is disabled by `indexaliasguard off`.
 
+**Seeding dead-code elimination.** `ActionDeadCode` records whether any
+value stays automatically live after applying stack holds and clearing
+unenforced addresses. If none do, ordinary assignments cannot seed the
+worklist. Calls, branches, returns and other operations with side effects
+still seed it as usual. This step walks the live operation list in place
+and in order. It only changes flags and consumption masks. The later sweep
+can unlink operations.
+
 **The dead-code delay machinery and the dead-definition gate.** Dead-code
 removal is only *allowed* in a space once heritage there is past the space's
 dead-code delay: `heritage.rs (Heritage::dead_removal_allowed)` is the gate
