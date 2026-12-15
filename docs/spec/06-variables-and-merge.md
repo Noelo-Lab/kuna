@@ -344,9 +344,12 @@ list, so the first input of the result already passed the check on one
 side. Input flags stay fixed throughout this loop.
 
 **The intersection test** (`merge.rs (MergeIntersect::intersection)`). Results
-are cached per HighVariable pair (`variable.rs (HighIntersectTest)`, a
-symmetric map keyed on the id pair) because the phalanx asks the same question
-many times; a cover-dirty high purges its cached edges first
+are cached per HighVariable pair (`variable.rs (HighIntersectTest)`). The
+cache indexes each row directly by the first id and keeps the second ids
+in sorted order. `kuna_intersectionrow.rs` stores the first two neighbors
+inline and switches long rows to an ordered tree. Mark callbacks still visit
+neighbors in id order. Both directions hold the same verdict. A cover-dirty high
+purges its cached edges first
 (`variable.rs (HighIntersectTest::purge_high)`), and a successful merge
 *translates* the loser's cached tests onto the winner instead of discarding
 them (`variable.rs (HighIntersectTest::move_intersect_tests)` — only
