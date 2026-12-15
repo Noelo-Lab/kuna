@@ -3589,7 +3589,11 @@ every mutable cell a monotonic version -- a varnode's `dirty_gen`, an op's
 later offer of the same `(rule, op)` sees the same version for every cell in
 the first evaluation's read set and the same epoch, every input the decision
 can observe is unchanged, so the rule returns the same result and a cached
-zero result may be replayed without running the body. By the rule contract a
+zero result may be replayed without running the body:
+
+$$v'(c)=v(c)\ \ \forall c\in\mathcal R_{r,o},\quad E'=E\ \Longrightarrow\ \mathrm{eval}_{r}(o;G')=\mathrm{eval}_{r}(o;G).$$
+
+By the rule contract a
 zero result is a pure decline with no graph mutation, which is why only `r == 0`
 evaluations are stored; a nonzero result is a rewrite and always runs. The
 argument is sufficient rather than heuristic. Its one premise is version
@@ -3628,8 +3632,9 @@ noted above.
 
 The scope choice follows from the same accounting. Let `C_test` be the cost of
 one rule test, `C_cache` the lookup/insert cost, and `h` the fraction of
-re-offers whose read set is unchanged; caching pays when `h * C_test` exceeds
-`C_cache` plus the memory of the `(rule, op)` keys. Far-walking rules have a
+re-offers whose read set is unchanged; caching pays when
+$h\,C_{\mathrm{test}} > C_{\mathrm{cache}} + M_{\mathrm{keys}}$, where
+$M_{\mathrm{keys}}$ is the memory of the `(rule, op)` keys. Far-walking rules have a
 large `C_test` (a far-web trace and, for CSE, an `O(|S| log |S|)` group sort
 over thousands of siblings) and a small key population, so the default `far`
 keeps the sample to about +60 MB; cheap local rules have a small `C_test` and
@@ -3642,7 +3647,7 @@ the multiplicative structure of the pull-based pool. For each pass the
 scheduler walks every op and offers it to every rule registered for its
 opcode, so the work is
 
-`T = sum over sweeps w=1..W, ops o, and rules r in R(o) of C(r,o)`,
+$$T=\sum_{w=1}^{W}\sum_{o\in O}\sum_{r\in R(o)} C(r,o),$$
 
 a product of independent multipliers: the fixed-point sweep count `W` (about
 1,136 `oppool1` passes on the measured VM function), the op population, the
@@ -3664,7 +3669,7 @@ recorded read set, `C_cache`, proportional to the small number of dependencies
 rather than to `k`; the full `C(r,o)` is paid on the first evaluation and on
 `I` real invalidations. The bound becomes
 
-`T' = O(W * N * R * C_eligibility) + sum_{(r,o)} (1 + I_{r,o}) C(r,o) + H C_cache`,
+$$T'=O(W\,N\,R\,C_{\mathrm{elig}})+\sum_{(r,o)}(1+I_{r,o})\,C(r,o)+H\,C_{\mathrm{cache}},$$
 
 where `H` is the count of unchanged re-offers and the first term is the cheap
 eligibility scan that still visits every offer. In the convergence sweeps of a
