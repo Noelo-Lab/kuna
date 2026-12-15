@@ -1174,3 +1174,6 @@ mod compactc_cli;
 
 #[path = "tokens_cli.rs"]
 mod tokens_cli;
+
+#[path = "deadtail_round_trip.rs"]
+mod deadtail_round_trip;

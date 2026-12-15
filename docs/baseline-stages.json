@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7390,
-    7390
+    7393,
+    7393
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -5208,6 +5208,9 @@
     "data:deadcascade #2: every pass keeps churn's 256 calls",
     "data:deadcascade #3: every pass leaves the same live IR",
     "data:deadcascade #4: every pass creates the same ops",
+    "data:deadtail #1: the free-and-return tail is copied to the gotos and the paths that fall into it",
+    "data:deadtail #2: nothing is printed after the function's last return",
+    "data:deadtail #3: no statement follows a return at the function level",
     "data:deadwaves #1: churn prints",
     "data:deadwaves #2: churn keeps its 256 calls",
     "data:deadwaves #3: the live IR is the sweep's",

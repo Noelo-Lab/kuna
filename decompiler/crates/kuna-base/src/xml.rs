@@ -2521,7 +2521,8 @@ mod tests {
         // and kuna-latchthread-inner / an inner loop sharing its outer loop's head stays an inner loop
         // and kuna-exitthread / a loop exit sent past the code after the loop goes back through it
         // and kuna-tailelse / a function-tail if/else whose arms gcc gave their own returns (option tailelse)
-        assert_eq!(count, 1153, "corpus file count drifted");
+        // and kuna-deadtail / a return tail copied to its gotos is not printed again after a return
+        assert_eq!(count, 1154, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

@@ -1387,6 +1387,20 @@ different enclosing nodes — a `BlockList` and the `BlockCopy` it opens with.
 The census is only ever read to *decline* a release, so it can keep a label
 the printer would otherwise drop but can never remove one.
 
+A released target can still sit in the tree where nothing reaches it. Each
+goto now carries its own copy of the tail, and the original stays where
+structuring placed it. If that place is a `BlockList`, or the root graph of a
+function structuring left partly unstructured, and the component before it
+cannot fall through (it ends in a `return`, a no-return call or a goto), the
+tail printed as dead statements after a `return`. gcc -O2 e2fsck
+`e2fsck_readahead` ended `ext2fs_free_block_bitmap(v24); return v34;` and then
+printed `v34 = v19; ext2fs_free_block_bitmap(v24); return v34;` again. After
+the release, `kuna_gotolabel.rs (drop_unreached_targets)` climbs from each
+released target to the outermost component it starts. When that component
+follows one that cannot fall through, it and the components after it are
+detached from the tree up to the first one a label still enters. All three
+passes call it (`tests/stages/kuna-deadtail.xml`).
+
 ### retsplitglobal — a bound on cloning a global-writing epilogue
 
 `decompiler/crates/kuna-decomp/src/p8_structure/kuna_retsplitglobal.rs`, read by
