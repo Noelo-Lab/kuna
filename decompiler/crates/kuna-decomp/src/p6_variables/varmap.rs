@@ -3376,11 +3376,10 @@ impl MapState {
         self.libc_seen.through.push((sst, sst.saturating_add(size.max(1) as intb), at, store));
     }
 
-    /// (kuna `libctypes`) Whether a call takes a frame address, so the basic
-    /// blocks' predecessors and the frame's values are wanted
-    /// ([`Self::set_libc_pred`], [`Self::set_libc_flow`]).
+    /// A typed claim needs flow evidence only for a record that could lose its slot.
     pub(crate) fn libc_wants_flow(&self) -> bool {
         !self.libc_seen.claims.is_empty()
+            && crate::p6_variables::kuna_libcslot::needs_flow(&self.maplist, &self.libc_released)
     }
 
     /// (kuna `libctypes`) Each basic block's predecessors, by index.

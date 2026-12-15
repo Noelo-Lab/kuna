@@ -654,6 +654,30 @@ fn a_fixed_or_locked_record_hint_is_released_to_its_width_or_kept() {
 }
 
 #[test]
+fn only_unlocked_libc_records_and_arrays_can_need_frame_values() {
+    let f = factory();
+    let st = stat(&f);
+    let pair = f.get_type_array(2, Rc::clone(&st)).unwrap();
+    let shell = f.kuna_record_shell(&st).unwrap();
+    let mut locked = hint(0, &st, RangeType::Fixed);
+    locked.flags = crate::varmap::TYPELOCK;
+    for h in [
+        locked,
+        hint(0, &shell, RangeType::Fixed),
+        hint(0, &st, RangeType::Endpoint),
+        hint(0, &charptr(&f), RangeType::Open),
+    ] {
+        assert!(!needs_flow(&[h], &[]));
+    }
+    for h in [hint(0, &st, RangeType::Fixed), hint(0, &pair, RangeType::Open)] {
+        let hints = &[h];
+        assert!(needs_flow(hints, &[]));
+        assert!(needs_flow(hints, &[(1, "stat".into()), (0, "pollfd".into())]));
+        assert!(!needs_flow(hints, &[(0, "stat".into())]));
+    }
+}
+
+#[test]
 fn the_shell_passes_where_its_record_is_asked_for() {
     let f = factory();
     let st = stat(&f);
