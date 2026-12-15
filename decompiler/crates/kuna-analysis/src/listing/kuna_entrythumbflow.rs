@@ -26,19 +26,16 @@
 //! callee the enabled load-time facts know never returns has no fall-through;
 //! an IT guard still leaves the condition-false path reachable.
 //!
-//! Decoding needs the context set before the bytes are read, so the walk seeds
-//! `TMode=1` over every executable range as one region write per range, decodes,
-//! and then restores every run of values it found there. That keeps the context
-//! partition at a handful of split points instead of two per visited
-//! instruction, and restores exactly what was recorded, so arming the pass over
-//! a range another producer has already painted does not flatten it. The
-//! restore runs on every path out of the walk, including the one the
-//! instruction budget cuts short, because a range left seeded would decode as
-//! Thumb for the rest of the session. What the
-//! seed cannot undo is the "definitively set" mark `set_variable_region` leaves
-//! on the words it touches; the database exposes no way to clear it, so a later
-//! point-form `set_variable` over the same range stops at the seed's split
-//! points rather than the next real change point.
+//! Decoding needs the context set before the bytes are read, so the walk runs
+//! inside a private [`kuna_sleigh::kuna_contextscope::ContextScope`] when the
+//! translator provides one (protecting `TMode` while rolling back all context
+//! changes and split points on drop). For translators without a context scope,
+//! it falls back to seeding `TMode` over every executable range, decoding with
+//! `TMode` writes masked, and restoring every saved run on exit (where
+//! `set_variable_region` leaves its "definitively set" mark on touched words).
+//!
+//! [`entry_mode_flow`] runs the same walk in either mode, for a function entry a
+//! caller declares with its mode (`ConsoleProgram::seed_function`).
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -49,7 +46,7 @@ use kuna_base::space::AddrSpace;
 use kuna_decomp::architecture::Architecture;
 
 use crate::listing::classify::classify;
-use crate::listing::decode::{decode_one, mnemonic_at};
+use crate::listing::decode::decode_one;
 use crate::pass::ContextPaint;
 
 /// The instruction budget of one walk.
@@ -60,8 +57,18 @@ const TMODE: &[u8] = b"TMode";
 /// What the walk found.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct EntryThumbFlow {
-    /// The merged, bounded `TMode=1` ranges the walk decoded.
+    /// The merged, bounded `TMode` ranges the walk decoded.
     pub paints: Vec<ContextPaint>,
+    /// The walk stopped at [`MAX_INSTRUCTIONS`] with work remaining.
+    pub truncated: bool,
+}
+
+/// What [`entry_context_flow`] found.
+#[non_exhaustive]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct EntryContextFlow {
+    /// The merged, bounded `(start, end)` instruction spans the walk decoded.
+    pub spans: Vec<(u64, u64)>,
     /// The walk stopped at [`MAX_INSTRUCTIONS`] with work remaining.
     pub truncated: bool,
 }
@@ -77,6 +84,51 @@ pub fn entry_thumb_flow(
     entry: u64,
     noreturn: &[u64],
 ) -> KunaResult<EntryThumbFlow> {
+    entry_mode_flow(arch, code_space, ranges, entry, true, noreturn)
+}
+
+/// [`entry_thumb_flow`] in either mode inside the executable `ranges`
+/// (`(start, size)`): the walk decodes as Thumb when `thumb` holds and as A32
+/// otherwise, and reports `TMode` paints of that value.
+pub fn entry_mode_flow(
+    arch: &Architecture,
+    code_space: &Rc<AddrSpace>,
+    ranges: &[(u64, u64)],
+    entry: u64,
+    thumb: bool,
+    noreturn: &[u64],
+) -> KunaResult<EntryThumbFlow> {
+    let mode = u32::from(thumb);
+    let flow = entry_context_flow(arch, code_space, ranges, entry, &[("TMode", mode)], noreturn)?;
+    Ok(EntryThumbFlow {
+        paints: flow
+            .spans
+            .into_iter()
+            .map(|(addr, end)| ContextPaint { addr, end: Some(end), var: "TMode", value: mode })
+            .collect(),
+        truncated: flow.truncated,
+    })
+}
+
+/// Walk the flow reachable from `entry` inside executable `ranges`
+/// (`(start, size)`) with the SLEIGH processor-context overrides in `context`
+/// applied and protected against decode-time writes, and report the merged
+/// instruction spans decoded.
+///
+/// If any variable in `context` is not registered by the active language, this
+/// returns an empty result without modifying the context database. If the same
+/// variable appears more than once in `context`, the last value wins.
+pub fn entry_context_flow(
+    arch: &Architecture,
+    code_space: &Rc<AddrSpace>,
+    ranges: &[(u64, u64)],
+    entry: u64,
+    context: &[(&str, u32)],
+    noreturn: &[u64],
+) -> KunaResult<EntryContextFlow> {
+    if context.is_empty() {
+        return Ok(EntryContextFlow::default());
+    }
     let mut ranges: Vec<(u64, u64)> = ranges
         .iter()
         .filter_map(|&(start, size)| {
@@ -86,65 +138,157 @@ pub fn entry_thumb_flow(
         .collect();
     merge_ranges(&mut ranges);
     if range_holding(&ranges, entry).is_none() {
-        return Ok(EntryThumbFlow::default());
+        return Ok(EntryContextFlow::default());
     }
     let addr_at = |offset: u64| Address::new(Rc::clone(code_space), offset);
-    let Ok(tmode) = arch.with_context_db_mut(|db| db.get_variable(TMODE)) else {
-        return Ok(EntryThumbFlow::default());
+    // Deduplicate with last-wins so `expected` matches the final painted value
+    // even when a direct caller passes duplicate variable names.
+    let mut effective: Vec<(&str, kuna_sleigh::globalcontext::ContextBitRange, u32)> =
+        Vec::with_capacity(context.len());
+    for &(var, value) in context {
+        let Ok(bits) = arch.with_context_db_mut(|db| db.get_variable(var.as_bytes())) else {
+            return Ok(EntryContextFlow::default());
+        };
+        if let Some(existing) = effective.iter_mut().find(|(name, _, _)| *name == var) {
+            existing.2 = value;
+        } else {
+            effective.push((var, bits, value));
+        }
+    }
+    let bit_expected: Vec<(kuna_sleigh::globalcontext::ContextBitRange, u32)> =
+        effective.iter().map(|&(_, bits, value)| (bits, value)).collect();
+
+    let alignment = walk_alignment(arch, code_space, entry, context);
+    let translate = arch.translate();
+    let (mut painted, truncated) = if let Some(scope) = translate.context_scope() {
+        for &(start, end) in &ranges {
+            for &(var, _, value) in &effective {
+                arch.with_context_db_mut(|db| {
+                    db.set_variable_region(var.as_bytes(), &addr_at(start), &addr_at(end), value)
+                })?;
+            }
+        }
+        for &(var, _, _) in &effective {
+            scope.protect_variable(var.as_bytes())?;
+        }
+        walk_from_entry(arch, code_space, &ranges, entry, alignment, &bit_expected, noreturn)
+    } else {
+        // Every fallible READ happens before the first write, so a language that
+        // lacks any requested context variable leaves the database untouched.
+        let mut saved: Vec<(&str, Vec<(u64, u64, u32)>)> = Vec::with_capacity(effective.len());
+        for &(var, _, _) in &effective {
+            let mut var_saved = Vec::new();
+            for &(start, end) in &ranges {
+                let Some(runs) = context_runs(arch, code_space, var.as_bytes(), start, end) else {
+                    return Ok(EntryContextFlow::default());
+                };
+                var_saved.extend(runs);
+            }
+            saved.push((var, var_saved));
+        }
+        let walked = ranges
+            .iter()
+            .try_for_each(|&(start, end)| {
+                for &(var, _, value) in &effective {
+                    arch.with_context_db_mut(|db| {
+                        db.set_variable_region(
+                            var.as_bytes(),
+                            &addr_at(start),
+                            &addr_at(end),
+                            value,
+                        )
+                    })?;
+                }
+                Ok::<(), kuna_base::error::KunaError>(())
+            })
+            .map(|()| {
+                let mut saved_masks: Vec<(usize, u32)> = Vec::new();
+                for &(_, bits, _) in &effective {
+                    let word = bits.get_word() as usize;
+                    let current = translate.set_context_write_mask(word, u32::MAX);
+                    if !saved_masks.iter().any(|&(w, _)| w == word) {
+                        saved_masks.push((word, current));
+                    }
+                    translate.set_context_write_mask(
+                        word,
+                        current & !(bits.get_mask() << bits.get_shift()),
+                    );
+                }
+                let walked = walk_from_entry(
+                    arch,
+                    code_space,
+                    &ranges,
+                    entry,
+                    alignment,
+                    &bit_expected,
+                    noreturn,
+                );
+                for (word, mask) in saved_masks {
+                    translate.set_context_write_mask(word, mask);
+                }
+                walked
+            });
+        for (var, runs) in &saved {
+            for &(start, end, value) in runs {
+                arch.with_context_db_mut(|db| {
+                    db.set_variable_region(var.as_bytes(), &addr_at(start), &addr_at(end), value)
+                })?;
+            }
+        }
+        walked?
     };
 
-    // Every fallible READ happens before the first write, so a language that
-    // registers no `TMode` leaves the database exactly as it found it.
-    let mut saved: Vec<(u64, u64, u32)> = Vec::new();
-    for &(start, end) in &ranges {
-        let Some(runs) = context_runs(arch, code_space, start, end) else {
-            return Ok(EntryThumbFlow::default());
-        };
-        saved.extend(runs);
-    }
-
-    // From the first seed onward every exit path restores: a walk abandoned
-    // partway must not leave a range decoding as Thumb for the rest of the
-    // session, and it must not report success while it does. Decoding is also
-    // kept from writing TMode: a Thumb `blx` runs the language's
-    // `globalset(TMode=0)` at its target, which would flatten every Thumb
-    // address above that target for the rest of the walk. The seed already
-    // answers the mode question for the whole range. Other context commits,
-    // including IT conditions, must still reach the next instruction.
-    let translate = arch.translate();
-    let walked = ranges
-        .iter()
-        .try_for_each(|&(start, end)| {
-            arch.with_context_db_mut(|db| {
-                db.set_variable_region(TMODE, &addr_at(start), &addr_at(end), 1)
-            })
-        })
-        .map(|()| {
-            let word = tmode.get_word() as usize;
-            let saved_mask = translate.set_context_write_mask(word, u32::MAX);
-            translate.set_context_write_mask(
-                word,
-                saved_mask & !(tmode.get_mask() << tmode.get_shift()),
-            );
-            let walked = walk_from_entry(arch, code_space, &ranges, entry, noreturn);
-            translate.set_context_write_mask(word, saved_mask);
-            walked
-        });
-    for &(start, end, value) in &saved {
-        arch.with_context_db_mut(|db| {
-            db.set_variable_region(TMODE, &addr_at(start), &addr_at(end), value)
-        })?;
-    }
-    let (mut painted, truncated) = walked?;
-
     merge_ranges(&mut painted);
-    Ok(EntryThumbFlow {
-        paints: painted
-            .into_iter()
-            .map(|(addr, end)| ContextPaint { addr, end: Some(end), var: "TMode", value: 1 })
-            .collect(),
-        truncated,
-    })
+    Ok(EntryContextFlow { spans: painted, truncated })
+}
+
+/// Instruction alignment for `entry` under `context`. Languages with a
+/// compressed-mode context register (`TMode` on ARM32, `ISA_MODE` on MIPS,
+/// `vle` on PowerPC) report the compressed alignment from the translator and
+/// require 4-byte alignment in their standard (`0`) mode.
+fn walk_alignment(
+    arch: &Architecture,
+    code_space: &Rc<AddrSpace>,
+    entry: u64,
+    context: &[(&str, u32)],
+) -> u64 {
+    let base = arch.translate().get_alignment().max(1) as u64;
+    let compressed_var = if crate::loadimage_object::is_arm32_language(&arch.archid) {
+        Some("TMode")
+    } else if arch.archid.starts_with("MIPS:") {
+        Some("ISA_MODE")
+    } else if arch.archid.starts_with("PowerPC:") {
+        Some("vle")
+    } else {
+        None
+    };
+    let Some(var) = compressed_var else {
+        return base;
+    };
+    let value = context
+        .iter()
+        .rev()
+        .find_map(|&(name, val)| (name == var).then_some(val))
+        .or_else(|| {
+            let probe = Address::new(Rc::clone(code_space), entry);
+            arch.with_context_db(|db| db.get_variable_value(var.as_bytes(), &probe).ok())
+        });
+    match value {
+        Some(0) => base.max(4),
+        Some(_) => base.max(2),
+        None => base,
+    }
+}
+
+/// Mask clearing a branch/call target's ISA mode bit on architectures that
+/// encode mode in bit 0 (ARM32 Thumb, MIPS16/microMIPS). Byte-aligned ISAs
+/// such as x86 keep bit 0 intact.
+fn target_isa_mask(arch: &Architecture) -> u64 {
+    if crate::loadimage_object::is_arm32_language(&arch.archid) || arch.archid.starts_with("MIPS:") {
+        !1
+    } else {
+        !0
+    }
 }
 
 /// Merge overlapping and adjacent half-open ranges, preserving every gap.
@@ -171,7 +315,8 @@ fn range_holding(ranges: &[(u64, u64)], addr: u64) -> Option<u64> {
 }
 
 /// Decode from `entry` with the seed in place, following fall-through, direct
-/// branches, and direct mode-preserving calls, and report the instruction
+/// branches, and direct calls whose SLEIGH `globalset` commits do not switch
+/// any overridden context variable at the target, and report the instruction
 /// ranges decoded plus whether the budget stopped the walk.
 ///
 /// Infallible by construction: an address that will not decode, or whose
@@ -182,14 +327,17 @@ fn walk_from_entry(
     code_space: &Rc<AddrSpace>,
     ranges: &[(u64, u64)],
     entry: u64,
+    alignment: u64,
+    context_bits: &[(kuna_sleigh::globalcontext::ContextBitRange, u32)],
     noreturn: &[u64],
 ) -> (Vec<(u64, u64)>, bool) {
     let translate = arch.translate();
+    let isa_mask = target_isa_mask(arch);
     let mut pending = vec![entry];
     let mut visited = BTreeSet::new();
     let mut painted: Vec<(u64, u64)> = Vec::new();
     while let Some(addr) = pending.pop() {
-        if visited.contains(&addr) {
+        if !addr.is_multiple_of(alignment) || visited.contains(&addr) {
             continue;
         }
         let Some(end) = range_holding(ranges, addr) else {
@@ -209,15 +357,35 @@ fn walk_from_entry(
             continue;
         }
         painted.push((addr, instruction_end));
+        let commits = translate.last_context_commits();
+        let preserves_context = |target: u64| {
+            let masked = target & isa_mask;
+            !commits.iter().any(|commit| {
+                commit.addr.get_space().is_some_and(|sp| Rc::ptr_eq(sp, code_space))
+                    && (commit.addr.get_offset() & isa_mask) == masked
+                    && context_bits.iter().any(|&(bits, expected)| {
+                        let field_mask = bits.get_mask() << bits.get_shift();
+                        commit.word == bits.get_word()
+                            && (commit.mask & field_mask) == field_mask
+                            && ((commit.value >> bits.get_shift()) & bits.get_mask()) != expected
+                    })
+            })
+        };
         let classified = classify(&decoded.ops, addr, decoded.len);
-        if !classified.calls().is_empty() && is_mode_preserving_call(translate, addr, code_space) {
-            pending.extend(classified.calls().iter().map(|&target| target & !1));
+        for &target in classified.calls() {
+            if preserves_context(target) {
+                pending.push(target & isa_mask);
+            }
         }
-        pending.extend(classified.branches().iter().map(|&target| target & !1));
-        // Only an unconditional no-return call removes fall-through. An IT
-        // guard can skip the call, leaving its successor reachable.
+        for &target in classified.branches() {
+            if preserves_context(target) {
+                pending.push(target & isa_mask);
+            }
+        }
+        // Only an unconditional no-return call removes fall-through. A
+        // predicated call (such as an ARM IT guard) leaves fall-through live.
         let returns = classified.flow.is_conditional
-            || !matches!(classified.calls(), [target] if noreturn.contains(&(target & !1)));
+            || !matches!(classified.calls(), [target] if noreturn.contains(&(target & isa_mask)));
         if let Some(fall_through) = classified.fall_through.filter(|_| returns) {
             pending.push(fall_through);
         }
@@ -229,9 +397,22 @@ fn walk_from_entry(
 /// `(start, end, value)` runs, so the seed can be undone exactly rather than
 /// flattened to whatever held at the range start. `None` when the active
 /// language registers no `TMode` at all.
-fn context_runs(
+pub fn tmode_runs(
     arch: &Architecture,
     code_space: &Rc<AddrSpace>,
+    start: u64,
+    end: u64,
+) -> Option<Vec<(u64, u64, u32)>> {
+    context_runs(arch, code_space, TMODE, start, end)
+}
+
+/// The values of SLEIGH context variable `var` already recorded across
+/// `[start, end)`, as `(start, end, value)` runs. `None` when the active
+/// language does not register `var`.
+pub fn context_runs(
+    arch: &Architecture,
+    code_space: &Rc<AddrSpace>,
+    var: &[u8],
     start: u64,
     end: u64,
 ) -> Option<Vec<(u64, u64, u32)>> {
@@ -240,7 +421,7 @@ fn context_runs(
     while addr < end {
         let probe = Address::new(Rc::clone(code_space), addr);
         let (value, bound) = arch.with_context_db_mut(|db| {
-            let value = db.get_variable_value(TMODE, &probe).ok()?;
+            let value = db.get_variable_value(var, &probe).ok()?;
             let (_, _, last) = db.get_context_bounds(&probe);
             Some((value, last))
         })?;
@@ -252,16 +433,4 @@ fn context_runs(
         addr = run_end;
     }
     Some(runs)
-}
-
-/// A direct Thumb `BL` keeps the callee in Thumb state; `BLX` interworks to
-/// A32. The shipped ARM language spells both as their own mnemonics, so the
-/// mnemonic is the encoding's own statement of which one it is.
-fn is_mode_preserving_call(
-    translate: &dyn kuna_sleigh::translate::Translate,
-    addr: u64,
-    code_space: &Rc<AddrSpace>,
-) -> bool {
-    let mnemonic = mnemonic_at(translate, addr, code_space).to_ascii_lowercase();
-    mnemonic.starts_with("bl") && !mnemonic.starts_with("blx")
 }

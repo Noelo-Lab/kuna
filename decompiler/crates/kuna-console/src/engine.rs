@@ -35,6 +35,7 @@ mod kuna_thunknames;
 mod kuna_signature_names;
 mod kuna_interiorflow;
 mod kuna_boundaries;
+mod kuna_seededentry;
 
 pub use kuna_boundaries::BoundaryReport;
 
@@ -77,6 +78,7 @@ use kuna_sleigh::translate::register_translate_ids;
 use crate::entry_selector::ObjectSectionLocation;
 pub use crate::kuna_bootstrap::{Bootstrap, LanguageSource};
 pub use crate::kuna_loadmap::{LoadEntry, LoadMap, LoadRegion, RegionBytes, VectorTable};
+pub use self::kuna_seededentry::EntrySeed;
 pub use crate::entry_selector::{
     DataName, EntryLookupError, EntryProvenance, EntrySelector, FunctionEntry, NameSuggestion,
     ObjectLocation,
@@ -770,6 +772,17 @@ pub struct ConsoleProgram {
     /// map when it was made, keyed by the same normalized VMA as
     /// [`Self::declared_entries`] -- what [`Self::declaration_notes`] warns of.
     declared_bytes: BTreeMap<u64, crate::kuna_declaredbytes::Declaration>,
+    /// (kuna `seededentry`) The entries [`Self::seed_function`] seeded, in the
+    /// order they were seeded.
+    seeded_functions: Vec<kuna_seededentry::SeededFunction>,
+    /// (kuna `seededentry`) Shared pre-seed processor-context runs under active
+    /// seeds so overlapping seeds removed in any order restore the pre-seed
+    /// context.
+    seeded_base_context: kuna_seededentry::SeededBaseContext,
+    /// Whole-image ARM32 `TMode` (`0` for A32, `1` for Thumb) installed at load
+    /// for raw or memory-map inputs, so raw ARM32 discovery knows the image's
+    /// input mode even when caller seeds painted over the first seed address.
+    input_arm_isa: Option<u32>,
     /// Changes whenever `declared_names` (it orders canonical entry names) or
     /// `declared_extents` (it sizes them) does.
     declared_revision: u64,
@@ -3309,45 +3322,57 @@ impl ConsoleProgram {
                 .collect(),
             &self.raw_excluded_spans,
         );
-        let seeds: Vec<u64> =
+        let mut seeds: Vec<u64> =
             self.pending_synthetic_entries.iter().map(|addr| addr.get_offset()).collect();
+        for vma in self.seeded_vmas() {
+            if !seeds.contains(&vma) {
+                seeds.push(vma);
+            }
+        }
         assertion_roots.retain(|&vma| exec.iter().any(|&(lo, hi)| (lo..hi).contains(&vma)));
         let declared: Vec<u64> = declared.iter().copied()
             .filter(|&vma| exec.iter().any(|&(lo, hi)| (lo..hi).contains(&vma)))
             .collect();
         let arch = self.arch();
         let translate = arch.translate();
+        let seed_contexts = self.seeded_contexts();
+        let mut seeded = kuna_analysis::listing::kuna_rawdiscover::RawSeedContext::new()
+            .seed_contexts(&seed_contexts)
+            .context_paints(&arch.kuna_seeded_paints);
+        if let Some(hint) = self.input_arm_isa {
+            seeded = seeded.input_context("TMode", hint);
+        }
         // Keep speculative discovery from changing the context used to hash an
         // entry. An explicit ARM ISA selects the raw ARM32 path, which decodes
         // in discarded scopes and returns its modes as paints, so TMode stays
         // writable for its candidate walk.
         let _scope = if for_fid { translate.decode_context_scope() } else { None };
-        kuna_analysis::listing::kuna_rawdiscover::discover(
+        kuna_analysis::listing::kuna_rawdiscover::discover_with_context(
             arch, translate, code_space, &exec, &seeds, assertion_roots, &declared,
-            self.mz_evidence.as_ref(),
+            self.mz_evidence.as_ref(), &seeded,
         )
     }
 
-    /// Apply raw ARM32 discovery's mode paints in a context scope that drops
-    /// them again, so a read such as FID decodes as the decompiler will.
+    /// Apply raw ARM32 discovery's mode paints (and any active seeded context
+    /// paints) in a context scope that drops them again, so a read such as FID
+    /// decodes as the decompiler will.
     pub fn raw_mode_scope(
         &self,
         mode_paints: &[kuna_analysis::pass::ContextPaint],
     ) -> Option<kuna_sleigh::kuna_contextscope::ContextScope<'_>> {
-        if mode_paints.is_empty() {
+        let seeded_paints = self.seeded_paints();
+        if mode_paints.is_empty() && seeded_paints.is_empty() {
             return None;
         }
         let code_space = self.analysis_code_space.as_ref()?;
         let arch = self.arch();
         let scope = arch.translate().context_scope()?;
-        for paint in mode_paints {
+        apply_context_paints(arch, code_space, mode_paints);
+        for paint in &seeded_paints {
             let begin = Address::new(Rc::clone(code_space), paint.addr);
-            let _ = arch.with_context_db_mut(|db| match paint.end {
-                Some(end) => {
-                    let end = Address::new(Rc::clone(code_space), end);
-                    db.set_variable_region(paint.var.as_bytes(), &begin, &end, paint.value)
-                }
-                None => db.set_variable(paint.var.as_bytes(), &begin, paint.value),
+            let end = Address::new(Rc::clone(code_space), paint.end);
+            let _ = arch.with_context_db_mut(|db| {
+                db.set_variable_region(paint.var.as_bytes(), &begin, &end, paint.value)
             });
         }
         Some(scope)
@@ -3424,11 +3449,15 @@ impl ConsoleProgram {
         }
         let known: BTreeSet<u64> = self.pending_synthetic_entries.iter()
             .map(|addr| addr.get_offset())
+            .chain(self.seeded_vmas())
             .collect();
-        for &vma in &found.entries {
-            if known.contains(&vma) {
-                continue;
-            }
+        let mut discovered: Vec<u64> = found
+            .entries
+            .into_iter()
+            .filter(|vma| !known.contains(vma))
+            .collect();
+        self.drop_discovered_by_boundaries(&mut discovered);
+        for vma in discovered {
             self.pending_synthetic_entries.push(Address::new(Rc::clone(&code_space), vma));
         }
         self.flow_ends = found.flow_ends;
@@ -3481,7 +3510,11 @@ impl ConsoleProgram {
             return Err(KunaError::lowlevel("Rust signature application requires an unmodified object image before its analysis commit"));
         }
         let mut raw_mode_paints = Vec::new();
-        if !self.pending_synthetic_entries.is_empty() {
+        if !self.pending_synthetic_entries.is_empty()
+            || (self.container == ProgramContainer::Raw
+                && self.analysis_code_space.is_some()
+                && !self.seeded_functions.is_empty())
+        {
             // (kuna `rawdiscover`) A headerless image reaches this point holding
             // only the `--entry` addresses the caller typed, because the
             // object-file discovery tier below declines without an
@@ -3525,11 +3558,29 @@ impl ConsoleProgram {
                 }
             }
             let mut symbols = Vec::with_capacity(entries.len());
-            for addr in entries {
+            for mut addr in entries {
                 let offset = addr.get_offset();
+                let norm = self.isa_bit_cleared(offset);
                 let name = match names.remove(&offset) {
-                    Some(explicit) => explicit,
+                    Some(explicit) => {
+                        if self.is_unnamed_seeded(offset) {
+                            self.replace_seeded_placeholder(&addr, &explicit)?;
+                            if offset != norm {
+                                if let Some(space) = addr.get_space().cloned() {
+                                    addr = Address::new(space, norm);
+                                }
+                            }
+                        }
+                        explicit
+                    }
                     None => {
+                        if self.symbols.iter().any(|s| {
+                            s.addr.get_space().is_some_and(|sp| {
+                                addr.get_space().is_some_and(|aspace| Rc::ptr_eq(sp, aspace))
+                            }) && self.isa_bit_cleared(s.addr.get_offset()) == norm
+                        }) {
+                            continue;
+                        }
                         let base = self.arch().name_function(&addr);
                         let mut candidate = base.clone();
                         let mut suffix = 2u32;
@@ -3625,12 +3676,16 @@ impl ConsoleProgram {
                 ),
             );
         }
-        if self.pending_analysis.is_empty() && self.loader_data_objects.is_empty()
+        if self.pending_analysis.is_empty()
+            && self.loader_data_objects.is_empty()
             && rust_profile_request.is_none()
+            && raw_mode_paints.is_empty()
+            && !self.has_seeded_paints()
         {
             // Drop the deferred-Listing stash too: nothing to commit against, and
             // a session with no analysis tier (XML path) must not build a Listing.
             self.analysis_image = None;
+            self.analysis_code_space = None;
             return Ok(());
         }
         let pending = std::mem::take(&mut self.pending_analysis);
@@ -3679,6 +3734,7 @@ impl ConsoleProgram {
         // Real-object path only (the XML path stashes no image). The stash is consumed
         // once and shared by both deferred passes.
         let mut android_calls = None;
+        let mut seeded_base_snapshotted = false;
         let want_listing = self.arch().analysis_listing;
         let want_fast_funcdisc = self.arch().analysis_fast_funcdisc;
         let want_operand_refs = self.arch().analysis_operand_refs;
@@ -3740,6 +3796,18 @@ impl ConsoleProgram {
                     // the load-time pass flagged resolved to addresses via the
                     // (already installed) symbol table.
                     if want_listing || want_fast_funcdisc || profile_request.is_some() {
+                        if self.has_seeded_paints() {
+                            // Apply load-time and input-ISA paints onto the clean
+                            // database before the walk paints seeded ranges, so
+                            // point paints (e.g. ELF `$t`) extend across the full
+                            // region and the pre-seed base is snapshotted cleanly
+                            // while the walk's own `blx`/`armwalkmode`/`armframes`
+                            // context updates persist.
+                            apply_context_paints(self.arch(), &code_space, &merged.context_paints);
+                            apply_context_paints(self.arch(), &code_space, &input_context_paints);
+                            self.snapshot_seeded_base(&code_space);
+                            seeded_base_snapshotted = true;
+                        }
                         let mut committed_entry_seeds = merged.entries.clone();
                         committed_entry_seeds.sort_unstable();
                         committed_entry_seeds.dedup();
@@ -3768,18 +3836,19 @@ impl ConsoleProgram {
                         let observer = profile_request.map(|_| {
                             &mut observe_rust as &mut dyn FnMut(&object::File<'_>, &kuna_analysis::listing::Listing)
                         });
-                        let consumer_out = kuna_analysis::passes::run_listing_consumers_replaying_observed(
-                            &bytes,
-                            arch,
-                            arch.translate(),
-                            &noreturn_seed_addrs,
-                            &[],
-                            &committed_entry_seeds,
-                            &merged.fde_interior_entries,
-                            &plan,
-                            self.arm_frames.as_ref(),
-                            observer,
-                        );
+                        let consumer_out =
+                            kuna_analysis::passes::run_listing_consumers_replaying_observed(
+                                &bytes,
+                                arch,
+                                arch.translate(),
+                                &noreturn_seed_addrs,
+                                &[],
+                                &committed_entry_seeds,
+                                &merged.fde_interior_entries,
+                                &plan,
+                                self.arm_frames.as_ref(),
+                                observer,
+                            );
                         if profile_request.is_some() {
                             let report = rust_report.unwrap_or_else(|| RustProfileReport::unavailable_for(&bytes));
                             if apply_rust_names {
@@ -3858,6 +3927,12 @@ impl ConsoleProgram {
         merged.context_paints.extend(raw_mode_paints);
         self.fid_databases = std::mem::take(&mut merged.fid_databases);
         let committed = commit_analysis_output(self, &code_space, merged, zero_size_data_names);
+        if committed.is_ok() && !self.seeded_functions.is_empty() {
+            if !seeded_base_snapshotted {
+                self.snapshot_seeded_base(&code_space);
+            }
+            self.replay_seeded_paints()?;
+        }
         self.stash_float_scan();
         if let Some(pending) = android_calls {
             if committed.is_ok() {
@@ -5006,6 +5081,9 @@ fn empty_program(
         loader_max_size: 0,
         declared_names: BTreeMap::new(),
         declared_bytes: BTreeMap::new(),
+        seeded_functions: Vec::new(),
+        seeded_base_context: Default::default(),
+        input_arm_isa: None,
         declared_revision: 0,
         anonymous_entries: Vec::new(),
         anonymous_symbols: std::cell::OnceCell::new(),
@@ -5185,6 +5263,7 @@ pub(crate) fn bootstrap_raw_image(
     let mut prog = empty_program(raw.into_sleigh(), registry, ProgramContainer::Raw, description);
     prog.pending_synthetic_entries = pending_synthetic_entries;
     prog.pending_analysis = input_isa_stash(input_context_paints);
+    prog.input_arm_isa = arm32.then_some(isa).flatten().map(|i| u32::from(i == ArmIsa::Thumb));
     prog.analysis_code_space = Some(code_space);
     prog.raw_address_units = Some((word_size, arm32));
     Ok(prog)
@@ -5327,6 +5406,7 @@ pub(crate) fn bootstrap_memory_map(
     prog.pending_table_names = plan.table_names;
     prog.raw_excluded_spans = plan.vector_table_spans;
     prog.pending_analysis = input_isa_stash(input_context_paints);
+    prog.input_arm_isa = arm32.then_some(effective_isa).flatten().map(|i| u32::from(i == ArmIsa::Thumb));
     prog.analysis_code_space = Some(code_space);
     prog.raw_address_units = Some((word_size, arm32));
     prog.memory_map = Some(mapped);
@@ -6413,6 +6493,27 @@ fn commit_input_hints(
     }
 }
 
+/// Paint `ContextPaint` facts onto `arch`'s `ContextDatabase`, swallowing
+/// unregistered-variable errors for languages that do not define the variable.
+fn apply_context_paints(
+    arch: &Architecture,
+    code_space: &Rc<AddrSpace>,
+    paints: &[kuna_analysis::pass::ContextPaint],
+) {
+    for paint in paints {
+        let begin = Address::new(Rc::clone(code_space), paint.addr);
+        // Drop the Result: an unregistered context variable (non-ARM language) is
+        // a faithful no-op, mirroring ArmSymbolAnalyzer.canAnalyze == false.
+        let _ = arch.with_context_db_mut(|db| match paint.end {
+            Some(end) => {
+                let endad = Address::new(Rc::clone(code_space), end);
+                db.set_variable_region(paint.var.as_bytes(), &begin, &endad, paint.value)
+            }
+            None => db.set_variable(paint.var.as_bytes(), &begin, paint.value),
+        });
+    }
+}
+
 fn commit_analysis_output(
     prog: &mut ConsoleProgram,
     code_space: &Rc<AddrSpace>,
@@ -6626,6 +6727,9 @@ fn commit_analysis_output(
         let addr = Address::new(Rc::clone(code_space), s.addr);
         match s.kind {
             SymKind::Function => {
+                if !is_generic_placeholder_name(&s.name) {
+                    prog.replace_seeded_placeholder(&addr, &s.name)?;
+                }
                 let type_code = prog.arch().types().get_type_code()?;
                 let min_size = prog.arch().min_funcsymbol_size;
                 {
@@ -6828,12 +6932,15 @@ fn commit_analysis_output(
             continue;
         }
         let addr = Address::new(Rc::clone(code_space), vma);
-        let name = out
-            .entry_names
-            .iter()
-            .find(|(a, _)| *a == vma)
-            .map(|(_, n)| n.clone())
-            .unwrap_or_else(|| prog.arch().name_function(&addr));
+        let name = match out.entry_names.iter().find(|(a, _)| *a == vma) {
+            Some((_, entry_name)) => {
+                if !is_generic_placeholder_name(entry_name) {
+                    prog.replace_seeded_placeholder(&addr, entry_name)?;
+                }
+                entry_name.clone()
+            }
+            None => prog.arch().name_function(&addr),
+        };
         let type_code = prog.arch().types().get_type_code()?;
         let min_size = prog.arch().min_funcsymbol_size;
         if !lazy_funcs || eager.contains(&vma) {
@@ -7589,18 +7696,7 @@ fn commit_analysis_output(
     //    and this swallow is the belt-and-suspenders second guard.
     prog.arch_mut().arm_inventory_modes = out.inventory_context_paints.iter()
         .filter_map(|paint| Some((paint.addr, paint.end?, paint.value))).collect();
-    for paint in &out.context_paints {
-        let begin = Address::new(Rc::clone(code_space), paint.addr);
-        // Drop the Result: an unregistered context variable (non-ARM language) is
-        // a faithful no-op, mirroring ArmSymbolAnalyzer.canAnalyze == false.
-        let _ = prog.arch().with_context_db_mut(|db| match paint.end {
-            Some(end) => {
-                let endad = Address::new(Rc::clone(code_space), end);
-                db.set_variable_region(paint.var.as_bytes(), &begin, &endad, paint.value)
-            }
-            None => db.set_variable(paint.var.as_bytes(), &begin, paint.value),
-        });
-    }
+    apply_context_paints(prog.arch(), code_space, &out.context_paints);
 
     // 7. Tracked register VALUES (the kuna analog of MipsAddressAnalyzer's
     //    per-function register-value seeding / the console `set track <reg> <val>

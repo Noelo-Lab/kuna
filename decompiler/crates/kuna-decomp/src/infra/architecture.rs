@@ -474,6 +474,13 @@ pub struct Architecture {
     /// Single-function bodies (FDEs, or Go `pclntab` extents) whose interiors the
     /// loader suppressed as separate entries.
     pub kuna_function_bodies: Vec<(u64, u64)>,
+    /// Function entries a caller seeded before the analysis commit, which the
+    /// commit's discovery walk starts from beside its own roots.
+    pub kuna_seeded_entries: Vec<u64>,
+    /// Bounded `(var, start, end, value)` processor-context paints from active
+    /// caller seeds, applied to discovery before commit without truncating
+    /// load-time point paints.
+    pub kuna_seeded_paints: Vec<(String, u64, u64, u32)>,
     /// (kuna `floatglobals`) The scan's answer, once a function asked for it.
     pub kuna_float_globals: Option<Rc<crate::kuna_floatglobals::FloatGlobals>>,
     /// (kuna `floatglobals`) A multi-function run scans images of any size.
@@ -2721,6 +2728,8 @@ impl Architecture {
             float_globals: true, // (kuna) option floatglobals; reset_defaults sets the shipped default
             kuna_float_scan: None,
             kuna_function_bodies: Vec::new(),
+            kuna_seeded_entries: Vec::new(),
+            kuna_seeded_paints: Vec::new(),
             kuna_float_globals: None,
             kuna_float_scan_batch: false,
             kuna_settle_caller_reads: false,
@@ -3578,6 +3587,15 @@ impl Architecture {
         starts.sort_unstable();
         starts.dedup();
         self.lazy_entry_starts = Rc::new(starts);
+    }
+
+    /// (kuna `lazyfuncs`) Remove `vma` from the lazy entry table if present.
+    pub fn remove_lazy_entry_start(&mut self, vma: u64) -> bool {
+        let Ok(index) = self.lazy_entry_starts.binary_search(&vma) else {
+            return false;
+        };
+        Rc::make_mut(&mut self.lazy_entry_starts).remove(index);
+        true
     }
 
     pub fn reset_defaults(&mut self) {

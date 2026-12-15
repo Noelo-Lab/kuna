@@ -482,6 +482,15 @@ pub(super) fn walk(
     if !painter.is_empty() {
         painter.paint_all(arch, code_space);
     }
+    if !arch.kuna_seeded_paints.is_empty() {
+        for (var, addr, end, value) in &arch.kuna_seeded_paints {
+            let begin = kuna_base::address::Address::new(Rc::clone(code_space), *addr);
+            let end_addr = kuna_base::address::Address::new(Rc::clone(code_space), *end);
+            let _ = arch.with_context_db_mut(|db| {
+                db.set_variable_region(var.as_bytes(), &begin, &end_addr, *value)
+            });
+        }
+    }
 
     let policy = WalkPolicy::from_arch(arch, want_stack_callbacks);
     let ctx = StepCtx {
@@ -553,7 +562,12 @@ fn walk_plain(
     resumed: Option<WalkState>,
 ) -> WalkState {
     let StepCtx { translate, code_space, exec_ranges, local_entries, tail_transfers, policy, detail, .. } = *ctx;
-    if plan.lanes() > 1 && frames.is_none() && arm_walk.is_none() && resumed.is_none() {
+    if plan.lanes() > 1
+        && frames.is_none()
+        && arm_walk.is_none()
+        && resumed.is_none()
+        && arch.kuna_seeded_paints.is_empty()
+    {
         let inputs = super::kuna_pdecode::ParallelInputs {
             arch,
             translate,

@@ -9870,6 +9870,56 @@ reaches and no seed names stays undiscovered, and `--define-function` remains
 the way to assert it. Raw-container only, so every object-format result is
 byte-identical.
 
+(kuna) **A library caller can seed discovery with function entries of its own,
+and remove a function from the inventory**
+(`seededentry`, API only;
+`decompiler/crates/kuna-console/src/engine/kuna_seededentry.rs (EntrySeed)`,
+`decompiler/crates/kuna-console/src/engine/kuna_seededentry.rs (ConsoleProgram::seed_function)`,
+`decompiler/crates/kuna-console/src/engine/kuna_seededentry.rs (ConsoleProgram::remove_function)`).
+A declaration (`declare_function`, `--define-function`) lists a function but
+starts no discovery: the object walk's roots are the load-time oracles, and the
+raw sweep seeds only from `--entry` or the load map's entries. An entry seeded
+before the analysis commit is declared (preserving any existing declared name or
+extent), joins the object walk's roots, and joins the raw sweep's seeds
+(starting raw discovery even when a load map has no remaining entries of its
+own), so the functions it calls are found. Under exact boundaries
+(`ConsoleProgram::set_exact_boundaries`), a seed outside the ranges stays a
+declared entry while discovered callees (on both object and raw images) and any
+entry strictly inside a boundary range obey the same interior and strict-mode
+filters as any other inventory entry. Callers pass an `Address` directly when
+the image's existing decode context applies, or an `EntrySeed` with
+SLEIGH processor-context overrides (`EntrySeed::context`, for example `"TMode"`
+on 32-bit ARM, `"ISA_MODE"` on MIPS16e/microMIPS, or `"vle"` on PowerPC VLE).
+Every requested context variable and value is validated against the active
+language's `ContextDatabase` before any state changes. The entry-reachable walk
+(`decompiler/crates/kuna-analysis/src/listing/kuna_entrythumbflow.rs (entry_context_flow)`)
+runs over executable sections (or executable segments on sectionless images)
+and paints exactly the instructions it reaches through fall-through, direct
+branches and direct calls whose SLEIGH `globalset` commits do not switch any
+overridden context variable at the target (such as ARM `blx`, MIPS `jalx`, or
+x86-16 far calls/jumps), since the decompiler reads processor context per
+address and no flow carries it. Before the commit those paints stay
+staged so point paints such as ELF `$t` mapping symbols apply without
+truncation (when the deferred Listing walk runs with active seeded paints,
+load-time and `input_isa` paints are applied and snapshotted onto the context
+database first so the walk's own `blx`, `armwalkmode` and `armframes` updates
+persist), are handed to raw discovery (`RawSeedContext`) so raw sweeps, ARM32
+proof walks, entry stops and extent measurements decode seeded code in its
+asserted context, and are replayed onto the persistent context database after
+the commit's analysis-pass and `input_isa` paints. An explicit `LoadEntry`,
+debug-info (`SymKind::Function`) or `entry_names` name arriving at commit
+replaces an unnamed pre-commit seed's placeholder symbol without disturbing an
+explicitly declared or loader name. `remove_function` is the inverse: it
+removes the function's symbol (including odd loader symbols on architectures
+that encode mode in bit 0, such as ARM Thumb and MIPS16/microMIPS), every
+inventory name, lazy entry (`lazy_entry_starts`), pending synthetic or
+pre-commit analysis entry at its engine VMA, its measured raw flow end, call
+entry cache, and loader size/body records, the declaration's extent, name and
+byte records, and a seed with its context paints, restoring the committed
+pre-seed context per variable over bytes no other active seed covers (when
+called before commit, discovery from other roots may still rediscover a called
+target). Without exact boundaries and with nothing seeded, no result changes.
+
 (kuna) **On an MS-DOS executable the sweep keeps only the calls a DOS program
 can make** (`mzsweep`, always on;
 `decompiler/crates/kuna-analysis/src/listing/kuna_mzsweep.rs (MzEvidence)`). An
