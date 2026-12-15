@@ -92,8 +92,10 @@
     indexed arrays stay two arrays, in every pass.  #11 to #13 are negative
     cases for the constant flag the array takes at -O0: its constant store
     must not let the array grow over the loop counters, the sum or the read
-    unsigned that follow it.  #14 is the other side: when upstream's constant
-    absorption already reaches past the slots taken (a[3] and a[4] hold
+    unsigned that follow it.  The unbounded loop store may write the flag, so
+    its read after the loop goes through the array (gcc in every pass).  #14
+    is the other side: when upstream's constant absorption already reaches
+    past the slots taken (a[3] and a[4] hold
     constants), the array keeps the element it reaches (a[5], read on its own).
     #15 is the same with clang -O1 merging the first constants into one wider
     store (an 8-byte store over a[0..3] of ws, a 4-byte one over h3's).
@@ -294,7 +296,7 @@ unsigned int v7; // r9d \| stack - 0x4</stringmatch>
 <stringmatch name="ARRAYEXTENT #9: two adjacent indexed arrays stay two arrays in every pass" min="3" max="3">uint4 v3 \[4\]; // ebx \| 
 int4 v4 \[4\]; // ecx \| edi \| edx \| esi \| stack - 0x10 \| stack - 0x14 \| stack - 0x18 \| stack - 0xc</stringmatch>
 <stringmatch name="ARRAYEXTENT #10: the clang -O1 loop reads through the array in every pass" min="3" max="3">v1 = &amp;v5\[v4\];</stringmatch>
-<stringmatch name="ARRAYEXTENT #11: by default the -O0 arrays take the write-only flag and nothing after it, both compilers" min="2" max="2">int4 v1 \[5\]; // stack - 0x18 \| stack - 0x28$</stringmatch>
+<stringmatch name="ARRAYEXTENT #11: the -O0 arrays take the flag their loop may overwrite and nothing after it (by default both compilers, gcc in every pass)" min="4" max="4">int4 v1 \[5\]; // (eax \| )?stack - 0x18 \| stack - 0x28$</stringmatch>
 <stringmatch name="ARRAYEXTENT #12: the -O0 loop counters stay scalars in every pass, both compilers" min="15" max="15">for \(v\d = 0; v\d &lt; a0; v\d = v\d \+ 1\) \{</stringmatch>
 <stringmatch name="ARRAYEXTENT #13: the clang -O0 unsigned read on its own stays a scalar in every pass" min="3" max="3">\}
   v\d = a1;
