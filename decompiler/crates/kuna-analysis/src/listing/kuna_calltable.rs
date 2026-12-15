@@ -98,6 +98,7 @@ pub fn scan(file: &object::File, listing: &Listing, arch: &Architecture, transla
         next_table: arch.switch_extent.then_some(&next_table),
         entered: None,
         drained: false,
+        revalue: false,
         within: None,
     };
     let arm = object::Object::architecture(file) == object::Architecture::Arm;

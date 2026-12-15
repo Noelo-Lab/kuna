@@ -174,6 +174,12 @@ blocks are the ones a map with one entry per block would hold, including the
 empty block a merge creates for a block only the other Cover has; that
 function's peak memory goes from 2.7 GB to 1.4 GB with identical output.
 
+A MULTIEQUAL read contributes one predecessor for each matching input slot,
+including repeated inputs, in slot order. `substrate/op.rs
+(PcodeOp::visit_input_slots)` checks the two inline inputs and walks the
+remaining slice once. `PcodeOp::get_slot` uses the same layout and stops at
+the first match, returning the input count on a miss.
+
 A Cover is built from *two* kinds of point and is only correct when both are
 supplied. `cover.rs (Cover::add_def_point)` resets it to the single point where
 the Varnode is written; `cover.rs (Cover::add_ref_point_for)` then extends it
@@ -333,10 +339,23 @@ Passing the ladder still only earns the *attempt*: the actual merge
 (`merge.rs (Merge::merge)`) runs the cover-intersection test and refuses on
 collision.
 
+Adjacent merges and required joins within one storage range leave definitions
+and uses intact. Each loop remembers its last successful result. When it grows
+again and already has at least 16 members, only the incoming members need a
+check for stale live ranges. The bank still merges both covers. A dirty result,
+a stale incoming member or a variable piece takes the full refresh path
+(`merge.rs (Merge::merge_in_run)`). Adjacent merges also reuse the input
+check for that result. The merge preserves the order within each member
+list, so the first input of the result already passed the check on one
+side. Input flags stay fixed throughout this loop.
+
 **The intersection test** (`merge.rs (MergeIntersect::intersection)`). Results
-are cached per HighVariable pair (`variable.rs (HighIntersectTest)`, a
-symmetric map keyed on the id pair) because the phalanx asks the same question
-many times; a cover-dirty high purges its cached edges first
+are cached per HighVariable pair (`variable.rs (HighIntersectTest)`). The
+cache indexes each row directly by the first id and keeps the second ids
+in sorted order. `kuna_intersectionrow.rs` stores the first two neighbors
+inline and switches long rows to an ordered tree. Mark callbacks still visit
+neighbors in id order. Both directions hold the same verdict. A cover-dirty high
+purges its cached edges first
 (`variable.rs (HighIntersectTest::purge_high)`), and a successful merge
 *translates* the loser's cached tests onto the winner instead of discarding
 them (`variable.rs (HighIntersectTest::move_intersect_tests)` — only
@@ -367,16 +386,31 @@ secondary test:
   the set's blocks together but keeps the index of the block it just tested,
   so after every block the two share it skips the set's next block, and a
   call or STORE there is never tested. kuna keeps that walk and adds a second
-  one that reads each block's index and tests only
+  one that reads each block's index and tests
   the guarded STOREs (`cover.rs (Cover::walk_op_set)`): iproute2 `ip` -O2 builds two netlink
   requests on its frame, zeroing each with a `rep stos` loop before storing
   its fields, and once `stackstoreguard` guards the fields against the loop's
   STORE, the register holding one field's value was merged into the second
   request's variable across that request's zeroing loop, so the C printed the
-  field store before the loop that clears it. Calls keep upstream's walk:
-  testing every skipped call as well changes the variables of some forty more
-  functions in a 38-binary corpus, and one of them (openssh `sshd` -O0
-  `0xd1ee1`) then prints a loop whose increment writes another variable.
+  field store before the loop that clears it. The second walk tests every
+  store-guard STORE also when heritage left the frame unguarded or the drive
+  analyzed the function again without `stackstoreguard` (chapter 03): the
+  STORE writes the slot either way. Gated on the guard, an unguarded function
+  kept the skipping walk alone, so in the stckwzrd crackme (#2193) the
+  register holding `ptrace(...) != -1 ? 0x5a : 0` was merged into `v43[1]`
+  across the loop that writes all of `v43` through a moving pointer, the
+  `ptrace` call's block hiding the loop's STOREs, and the C printed
+  `v43[1] = 0x5a` above that loop instead of the byte store after it. In an
+  unguarded function the second walk tests every call as well
+  (`PcodeOpSetEntry::rewalk`): a register computed before a call that fills
+  the array and stored into an element after it was merged into the element
+  across that call, the C assigning the element above the call
+  (`tests/stages/gh2193-postloop-stackstore.xml`, `h`), and a frame store's
+  `COPY` that `RulePropagateCopy` keeps there (chapter 03) needs the same test. A guarded function
+  keeps upstream's walk for calls: testing every skipped call there changes
+  the variables of some forty more functions in a 38-binary corpus, and one of
+  them (openssh `sshd` -O0 `0xd1ee1`) then prints a loop whose increment writes
+  another variable.
 
 **Forced merges** (`coreaction_cleanup.rs (ActionMergeRequired)` — all files
 in this section under `decompiler/crates/kuna-decomp/src/p6_variables/` unless
@@ -469,6 +503,13 @@ and replaced with a single COPY hoisted to the common dominator block
 (`funcdata_merge.rs (MergeContext::build_dominant_copy)`) — one assignment
 instead of one per predecessor.
 
+For the interference test, Kuna rebuilds each member's live range on
+the current graph, skipping copies of the common source and its shadows.
+`cover.rs (Cover::from_rebuilt)` merges these ranges in batches of at
+most 256 members, starting a new batch once the inputs reach 16,384
+runs. Each partial union comes first in the next batch to preserve
+the original merge order at every block.
+
 *(kuna perf)* A merge pass edits ops but never blocks, so while one runs
 every Cover walk shares a single block-index table built on first use
 (`decompiler/crates/kuna-decomp/src/substrate/funcdata.rs (Funcdata::cover_blocks)`,
@@ -522,7 +563,10 @@ input; single joins took 3 to 30 s. None of this changes a test's answer.
 
 A merge takes ownership of the second high's instance list and cover after
 checking merge classes (`variable.rs (HighVariableBank::merge_internal)`).
-Reassigning members reads only their merge groups. Choosing the type
+Funcdata holds the consumed list until the read view closes. It then applies
+the new high and merge-class offset in one visit per moved Varnode. Grouped
+merges retain one list per completed pair, in order, even when a later pair
+fails. Such moves have a zero offset. Choosing the type
 representative reads the type, size and lock bits directly, without looking
 up the defining instruction time or address space. Location ties still
 favor the first list, and site locks still undergo the foreign-member check.
@@ -534,6 +578,13 @@ stripping. A later union can reuse that type and combine the two member
 flag words, preserving the high’s own mark. Mixed types, locks and pending
 member cover updates retain the full representative search. The pass
 drops this information on either success or error.
+
+When a high of up to eight members absorbs at least 64 during this pass,
+the members can share their high id and a common merge-class shift
+(`varnode.rs (SharedHigh)`). Each stores its own class relative to the shift
+when it joined. If the next merge moves this whole set, one update advances
+all its back-pointers. Sharing excludes pieces and class counts above 32,767.
+A direct assignment detaches a member, and cloning a Varnode takes a snapshot.
 
 **Copy and speculative merges.** After the forced merges and explicit/implied
 marking (below), three passes fuse variables to reduce clutter:
@@ -1038,10 +1089,13 @@ contain the other's definition point *strictly interior* (`cover.rs
 demonstrably live and unclobbered where the copy is made to read it. Two copies
 on exclusive branches fail the second test and are left alone, which is the
 common case — over an instrumented sweep of 40 binaries the Cover test accepted
-110 candidate pairs and declined 9,138. The Cover read is preceded by a
-`MergeContext::bank_update_cover` refresh because kuna's `vn_cover_ref` is a
-plain read where the C++ `Varnode::getCover` rebuilds a dirtied cover on the
-spot, and the previous iteration's `op_set_input` is exactly what dirties it.
+110 candidate pairs and declined 9,138. The first comparison refreshes the high and
+its members. A redirected COPY drops out of the candidate list. Its previous
+input was outside the high, so only its replacement gained a read there.
+At the next comparison, an ungrouped high with at least 16 members can keep
+its union when rebuilding that member reproduces every live-range endpoint
+(`funcdata.rs (Funcdata::unchanged_shadow_cover)`). The old source still
+receives its normal dirty notification. Other changes trigger a full refresh.
 Off, the action returns without walking anything, which is what the tree did
 while the body was a stub.
 
@@ -2026,7 +2080,10 @@ current Varnodes) and fills a `varmap.rs (MapState)` with typed hints — one
 Fixed hints, record flow and symbol synchronization read the stack space's
 contiguous run in the location tree. The run matches the space index, covers
 both offset zero and the maximum offset, and preserves location order within
-each group of Varnodes at the same address and size.
+each group of Varnodes at the same address and size. Fixed hints compare
+marker inputs at their borrowed addresses. The active-read test walks
+the Varnode's readers directly and stops at the first active use, skipping
+same-storage markers, same-storage PIECE inputs and SUBPIECE operations.
 
 The parameter range from the prototype is subtracted from the analyzed range
 up front (`varmap.rs (MapState::new)`), so parameter recovery (chapter 04)
@@ -2155,11 +2212,15 @@ only fills it (the `stat` family, `getrlimit`, `gettimeofday`, `getrusage`,
 `uname`, `localtime_r`'s result, `sigaction`'s `oact`): it overwrites what the
 slot held, so it ties nothing that reaches it. Then each of the function's own
 reads and writes of a frame value that overlaps the slot must be tied to such
-a call through the frame's values (`MapState::libc_seen`, built in
-`gather_varnodes` by `libc_flow`: each frame Varnode is a call's or a store's
-indirect effect on what the slot held before, a join, a write with the values
-it updates, or an input; a value of the function's own that copy propagation
-moved into a join is a write on that edge, `libc_join_input`). A read is tied
+a call through the frame's values. Once all frame hints have been gathered,
+`MapState::libc_wants_flow` requires both a typed claim and an unlocked
+hint for a libc record with members or an array of such records. The check
+excludes records that a previous pass released at the same offset, just
+as `release_shared` does. Only then does `libc_flow` build the value graph
+in `MapState::libc_seen`. Each frame Varnode is a
+call's or a store's indirect effect on what the slot held before, a join, a
+write with the values it updates, or an input. A value of the function's own that copy propagation
+moved into a join is a write on that edge (`libc_join_input`). A read is tied
 when the value read came from such a call's effect, filling or reading, past
 only calls that take no address of those bytes, or from a tied write; when it
 goes on to a call that reads the record (`sscanf` fills members of a `tm` the
@@ -2171,8 +2232,10 @@ a loop's back edge (`back_edges`, a depth-first walk from the entry block,
 recorded per join as `Evidence::carried`) counts only for a read outside that
 loop (`components`, the blocks' strongly connected components, so a loop
 nested in another counts as the outer one), and a value read reaches no call
-in a loop whose back edge it took. A write is tied when it updates a tied
-value (`st.st_mode &= 0777`, a store folded into a call's effect, `s0x58 =
+in a loop whose back edge it took. `record_carried` checks one join at
+a time. Any forward arrival excludes that value from the carried list.
+The join retains all inputs in predecessor order for the flow walks.
+A write is tied when it updates a tied value (`st.st_mode &= 0777`, a store folded into a call's effect, `s0x58 =
 u0x1000005b [] call`, included), when the effect of a call that reads the
 record takes it in, or when its value reaches such a call before any other
 call that takes an address of those bytes (`sigaction` takes the record a

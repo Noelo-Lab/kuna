@@ -139,6 +139,22 @@ pub enum ParseState {
     Pcode = 2,
 }
 
+/// A scalar operand or a constructor result, in the order each finishes.
+/// Arena growth moves the root and all existing nodes by the same amount.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HandleStep {
+    from_root: usize,
+    depth: i32,
+    source: HandleSource,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HandleSource {
+    Symbol(u32),
+    Expression(u32),
+    Result(usize),
+}
+
 /// C++ `ParserContext`: context maintained while parsing a single instruction.
 pub struct ParserContext {
     /// Overall state of the parse (C++ `parsestate`).
@@ -162,6 +178,8 @@ pub struct ParserContext {
     calladdr: Address,
     /// Available nodes for the constructor tree (C++ `state`).
     state: Vec<ConstructState>,
+    /// Work to resolve after the end of the instruction is known.
+    handle_steps: Vec<HandleStep>,
     /// Root node index of the constructor tree (C++ `base_state`).
     base_state: usize,
     /// Number of unallocated `ConstructState` nodes remaining (C++ `alloc`).
@@ -186,6 +204,7 @@ impl ParserContext {
             n2addr: Address::new_invalid(),
             calladdr: Address::new_invalid(),
             state: Vec::new(),
+            handle_steps: Vec::new(),
             base_state: 0,
             alloc: 0,
             delayslot: 0,
@@ -810,6 +829,14 @@ impl<'a> ParserWalkerChange<'a> {
         Ok(())
     }
 
+    fn defer_handle(&mut self, source: HandleSource) {
+        self.ctx.handle_steps.push(HandleStep {
+            from_root: self.ctx.base_state - self.point(),
+            depth: self.cur.depth,
+            source,
+        });
+    }
+
     /// C++ `ParserWalkerChange::calcCurrentLength`.
     fn calc_current_length(&mut self, length: i32, numopers: i32) {
         let p = self.point();
@@ -950,18 +977,6 @@ impl PcodeCacher {
         let start = self.pool.len();
         self.pool.extend(std::iter::repeat_with(VarnodeData::default).take(size as usize));
         start
-    }
-
-    /// C++ `allocateInstruction`: append a new (cleared) PcodeData; returns its
-    /// index in `issued`.
-    fn allocate_instruction(&mut self) -> usize {
-        self.issued.push(PcodeData {
-            outvar: None,
-            invar: None,
-            opc: OpCode::CPUI_COPY,
-            isize: 0,
-        });
-        self.issued.len() - 1
     }
 
     /// C++ `addLabelRef`.
@@ -1151,8 +1166,8 @@ impl<'a> SleighBuilder<'a> {
         if offset_plus == 0 {
             return Ok(());
         }
-        let nextop_idx = self.cache.allocate_instruction();
-        self.cache.issued[nextop_idx] = self.cache.issued[op_idx].clone();
+        let nextop_idx = self.cache.issued.len();
+        self.cache.issued.push(self.cache.issued[op_idx].clone());
         self.cache.issued[op_idx].isize = 2;
         self.cache.issued[op_idx].opc = OpCode::CPUI_INT_ADD;
         let newparams = self.cache.allocate_varnodes(2);
@@ -1249,19 +1264,30 @@ impl PcodeBuilder for SleighBuilder<'_> {
     /// C++ `SleighBuilder::dump(OpTpl *op)`.
     fn dump(&mut self, op: &OpTpl) -> KunaResult<()> {
         let isize = op.num_input();
-        // invars = allocateVarnodes(isize)
-        let invars = self.cache.allocate_varnodes(isize as u32);
+        let invars = self.cache.pool.len();
         for i in 0..isize {
             let vn = op.get_in(i);
             let (tmp, dynamic) = self.generate_location(vn)?;
-            self.cache.pool[invars + i as usize] = tmp;
+            let slot = invars + i as usize;
+            if slot == self.cache.pool.len() {
+                self.cache.pool.push(tmp);
+                if dynamic {
+                    // The load needs its own operands. Leave the remaining
+                    // inputs together before appending the load's operands.
+                    self.cache.allocate_varnodes((isize - i - 1) as u32);
+                }
+            } else {
+                self.cache.pool[slot] = tmp;
+            }
             if dynamic {
-                let load_op = self.cache.allocate_instruction();
-                self.cache.issued[load_op].opc = OpCode::CPUI_LOAD;
-                self.cache.issued[load_op].outvar = Some(invars + i as usize);
-                self.cache.issued[load_op].isize = 2;
                 let loadvars = self.cache.allocate_varnodes(2);
-                self.cache.issued[load_op].invar = Some(loadvars);
+                let load_op = self.cache.issued.len();
+                self.cache.issued.push(PcodeData {
+                    opc: OpCode::CPUI_LOAD,
+                    outvar: Some(slot),
+                    invar: Some(loadvars),
+                    isize: 2,
+                });
                 let mut ptrvn = VarnodeData::default();
                 let spc = self.generate_pointer(vn, &mut ptrvn)?;
                 self.cache.pool[loadvars + 1] = ptrvn;
@@ -1279,20 +1305,26 @@ impl PcodeBuilder for SleighBuilder<'_> {
                 self.cache.pool[invars].offset.wrapping_add(u64::from(self.get_label_base()));
             self.cache.add_label_ref(invars);
         }
-        let thisop = self.cache.allocate_instruction();
-        self.cache.issued[thisop].opc = op.get_opcode();
-        self.cache.issued[thisop].invar = if isize > 0 { Some(invars) } else { None };
-        self.cache.issued[thisop].isize = isize;
+        let thisop = self.cache.issued.len();
+        self.cache.issued.push(PcodeData {
+            opc: op.get_opcode(),
+            outvar: None,
+            invar: (isize > 0).then_some(invars),
+            isize,
+        });
         if let Some(outvn) = op.get_out() {
             let (tmp, dynamic) = self.generate_location(outvn)?;
             if dynamic {
                 let storevars = self.cache.allocate_varnodes(3);
                 self.cache.pool[storevars + 2] = tmp;
                 self.cache.issued[thisop].outvar = Some(storevars + 2);
-                let store_op = self.cache.allocate_instruction();
-                self.cache.issued[store_op].opc = OpCode::CPUI_STORE;
-                self.cache.issued[store_op].isize = 3;
-                self.cache.issued[store_op].invar = Some(storevars);
+                let store_op = self.cache.issued.len();
+                self.cache.issued.push(PcodeData {
+                    opc: OpCode::CPUI_STORE,
+                    outvar: None,
+                    invar: Some(storevars),
+                    isize: 3,
+                });
                 let mut ptrvn = VarnodeData::default();
                 let spc = self.generate_pointer(outvn, &mut ptrvn)?;
                 self.cache.pool[storevars + 1] = ptrvn;
@@ -1303,8 +1335,8 @@ impl PcodeBuilder for SleighBuilder<'_> {
                     self.generate_pointer_add(store_op, outvn)?;
                 }
             } else {
-                let out = self.cache.allocate_varnodes(1);
-                self.cache.pool[out] = tmp;
+                let out = self.cache.pool.len();
+                self.cache.pool.push(tmp);
                 self.cache.issued[thisop].outvar = Some(out);
             }
         }
@@ -1848,6 +1880,7 @@ impl Sleigh {
         pos: &mut ParserContext,
         reuse_matches: bool,
         mut fixed: Option<&mut [u8]>,
+        need_handles: bool,
     ) -> KunaResult<()> {
         self.load_fill_context(pos)?;
         // loadContext: pull context words for the current address.
@@ -1859,6 +1892,7 @@ impl Sleigh {
         }
         pos.set_delay_slot(0);
         pos.clear_commits();
+        pos.handle_steps.clear();
 
         let table = &self.base.symtab;
         let root = self
@@ -1887,12 +1921,13 @@ impl Sleigh {
         if let (Some(mask), Some(pat)) = (fixed.as_deref_mut(), root_pat) {
             capture_fixed_bits(mask, 0, pat);
         }
-        apply_context(table, root_ref, &mut walker)?;
+        // Allocation bounds the walk depth. Popping restores the parent constructor.
+        let first = apply_context(table, root_ref, &mut walker)?;
+        let mut path = [first; MAX_DEPTH as usize];
 
         while walker.is_state() {
-            let ct = walker.get_constructor()?;
+            let constructor = path[walker.cur.depth as usize];
             let mut oper = walker.get_operand();
-            let constructor = table.get_constructor(ct)?;
             let numoper = constructor.get_num_operands();
             while oper < numoper {
                 let opid = constructor.get_operand(oper)?;
@@ -1924,12 +1959,19 @@ impl Sleigh {
                         if let (Some(mask), Some(pat)) = (fixed.as_deref_mut(), subpat) {
                             capture_fixed_bits(mask, off as usize, pat);
                         }
-                        apply_context(table, subct_ref, &mut walker)?;
+                        let child = apply_context(table, subct_ref, &mut walker)?;
+                        path[walker.cur.depth as usize] = child;
                         descended = true;
                     }
                 }
                 if descended {
                     break;
+                }
+                if need_handles {
+                    walker.defer_handle(match triple {
+                        Some(id) => HandleSource::Symbol(id),
+                        None => HandleSource::Expression(opid),
+                    });
                 }
                 let minlen = op.get_minimum_length();
                 walker.set_current_length(minlen);
@@ -1939,15 +1981,17 @@ impl Sleigh {
             if oper >= numoper {
                 let ct_minlen = constructor.get_minimum_length();
                 walker.calc_current_length(ct_minlen, numoper);
-                walker.pop_operand();
-                // delay slot
-                let handle = constructor.get_templ();
-                if let Some(h) = handle {
-                    let ds = self.base.templates[h].delay_slot();
+                if let Some(h) = constructor.get_templ() {
+                    let template = &self.base.templates[h];
+                    if need_handles && template.get_result().is_some() {
+                        walker.defer_handle(HandleSource::Result(h));
+                    }
+                    let ds = template.delay_slot();
                     if ds > 0 {
                         walker.ctx.set_delay_slot(ds as i32); // C++ uint4 -> int4
                     }
                 }
+                walker.pop_operand();
             }
         }
         // naddr = addr + length
@@ -1961,72 +2005,42 @@ impl Sleigh {
     fn resolve_handles(&self, pos: &mut ParserContext) -> KunaResult<()> {
         let table = &self.base.symtab;
         let mut walker = ParserWalkerChange::new(pos, table, self);
-        walker.base_state();
-        while walker.is_state() {
-            let ct = walker.get_constructor()?;
-            let mut oper = walker.get_operand();
-            let constructor = table.get_constructor(ct)?;
-            let numoper = constructor.get_num_operands();
-            while oper < numoper {
-                let opid = constructor.get_operand(oper)?;
-                let opsym = table
-                    .find_symbol_by_id(opid)
-                    .ok_or_else(|| KunaError::sleigh("resolveHandles: operand undefined"))?;
-                let SymbolKind::Operand(op) = opsym.kind() else {
-                    return Err(KunaError::sleigh("resolveHandles: not an operand"));
-                };
-                walker.push_operand(oper)?;
-                let triple = op.get_defining_symbol();
-                if let Some(tid) = triple {
-                    let tsym = table
-                        .find_symbol_by_id(tid)
+        // Handle expressions may read inst_next or an earlier operand. Run
+        // after computing naddr and in the same postorder as the parse.
+        for i in 0..walker.ctx.handle_steps.len() {
+            let step = walker.ctx.handle_steps[i];
+            let point = walker.ctx.base_state - step.from_root;
+            walker.cur.point = Some(point);
+            walker.cur.depth = step.depth;
+            let reader = walker.as_reader();
+            let mut hand = FixedHandle::default();
+            match step.source {
+                HandleSource::Symbol(id) => {
+                    let sym = table
+                        .find_symbol_by_id(id)
                         .ok_or_else(|| KunaError::sleigh("resolveHandles: triple undefined"))?;
-                    if tsym.get_type() == SymbolType::Subtable {
-                        break;
-                    } else {
-                        let mut hand = FixedHandle::default();
-                        {
-                            let reader = walker.as_reader();
-                            tsym.get_fixed_handle(&mut hand, &reader, table)?;
-                        }
-                        let parent = walker.point();
-                        walker.ctx.state[parent].hand = hand;
-                    }
-                } else {
-                    // expression operand: result is a constant
-                    let patexp = op
+                    sym.get_fixed_handle(&mut hand, &reader, table)?;
+                }
+                HandleSource::Expression(id) => {
+                    let sym = table
+                        .find_symbol_by_id(id)
+                        .ok_or_else(|| KunaError::sleigh("resolveHandles: operand undefined"))?;
+                    let SymbolKind::Operand(op) = sym.kind() else {
+                        return Err(KunaError::sleigh("resolveHandles: not an operand"));
+                    };
+                    let exp = op
                         .get_defining_expression()
                         .ok_or_else(|| KunaError::sleigh("resolveHandles: no defining expr"))?;
-                    let res = {
-                        let reader = walker.as_reader();
-                        patexp.get_value(&reader)?
-                    };
-                    let const_space = pos_const_space(walker.ctx);
-                    let parent = walker.point();
-                    let h = &mut walker.ctx.state[parent].hand;
-                    h.space = Some(const_space);
-                    h.offset_space = None;
-                    h.offset_offset = res as u64; // C++ (uintb)res
-                    h.size = 0;
+                    let value = exp.get_value(&reader)?;
+                    hand.space = Some(pos_const_space(walker.ctx));
+                    hand.offset_offset = value as u64;
                 }
-                walker.pop_operand();
-                oper += 1;
-            }
-            if oper >= numoper {
-                let handle = constructor.get_templ();
-                if let Some(h) = handle {
-                    if let Some(res) = self.base.templates[h].get_result() {
-                        let mut hand = FixedHandle::default();
-                        {
-                            let reader = walker.as_reader();
-                            res.fix(&mut hand, &reader)?;
-                        }
-                        let parent = walker.point();
-                        walker.ctx.state[parent].hand = hand;
-                    }
+                HandleSource::Result(h) => {
+                    let res = self.base.templates[h].get_result().expect("recorded template result");
+                    res.fix(&mut hand, &reader)?;
                 }
-                walker.pop_operand();
             }
+            walker.ctx.state[point].hand = hand;
         }
         pos.set_parser_state(ParseState::Pcode);
         Ok(())
@@ -2050,8 +2064,9 @@ impl Sleigh {
     ) -> KunaResult<ParserContextGuard> {
         self.context_queries.set(self.context_queries.get().wrapping_add(1));
         let mut pos = self.checkout_context(addr);
-        self.resolve(&mut pos, reuse_matches, fixed)?;
-        if state == ParseState::Disassembly {
+        let need_handles = state != ParseState::Disassembly;
+        self.resolve(&mut pos, reuse_matches, fixed, need_handles)?;
+        if !need_handles {
             return Ok(pos);
         }
         self.resolve_handles(&mut pos)?;
@@ -2315,15 +2330,16 @@ fn resolve_triple(
 }
 
 /// C++ `Constructor::applyContext` via the symbol table + mutating walker.
-fn apply_context(
-    table: &SymbolTable,
+fn apply_context<'t>(
+    table: &'t SymbolTable,
     ct: ConstructorRef,
     walker: &mut ParserWalkerChange<'_>,
-) -> KunaResult<()> {
-    for change in table.get_constructor(ct)?.get_context_changes() {
+) -> KunaResult<&'t crate::slghsymbol::Constructor> {
+    let constructor = table.get_constructor(ct)?;
+    for change in constructor.get_context_changes() {
         change.apply(walker)?;
     }
-    Ok(())
+    Ok(constructor)
 }
 
 /// The constant space of a parser context.

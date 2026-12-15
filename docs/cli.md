@@ -1108,14 +1108,36 @@ extern <decl>` binds by the declared name and can only confirm a signature for
 a function that is already called that.
 
 When decompiling the body of a function with an explicit fixed-arity x86-64
-System V prototype, Kuna checks whether the body uses an incoming integer
-argument register outside the declared storage. The assertion report names the
+System V or Windows x64 prototype, Kuna checks whether the body uses an incoming
+integer argument register outside the declared storage. The assertion report names the
 function and register, and its JSON row is `rejected` although the C is still
 rendered under the asserted prototype. Normal mode emits the C with a
 diagnostic. With `--assert-strict` the same contradiction gives exit status 1.
 A register is not reported when its entry value reaches a use only where
 control flow merges it with a value the body computed, or when the body only
 passes it to a callee with no declared prototype.
+
+Each decompiled call to such a function is checked too. A caller that sets an
+argument register the prototype leaves out, or whose value for a declared
+register argument was left there by an earlier call, is named in a warning:
+
+```console
+$ kuna decompile-all homespill_pe_x86_64.exe \
+    --assert 'prototype sub_140001200 long long f(long long *a,long long *b)'
+warning: --assert "prototype sub_140001200 ...": sub_140001100 sets R8, R9 for its call at 0x140001171, outside the asserted parameter storage
+warning: --assert "prototype sub_140001200 ..." rejected: sub_140001200 uses incoming R8, R9 outside the asserted parameter storage
+```
+
+A value left by an earlier call is a hint rather than proof: gcc can keep an
+argument in a register across a call to a local function it knows leaves that
+register alone. The call still takes the declared arguments. These warnings go
+in the row's `warnings` list and leave its status `applied`, so
+`--assert-strict` does not fail on them. A caller that hands its own incoming
+registers on to the declared function, as a tail call does, takes them as
+parameters once the prototype says the callee reads them; that is not reported.
+Neither is a register the caller still reads after the call, such as an
+argument gcc set for a later call and kept across a local callee it knows
+leaves that register alone.
 
 **`<func>` may be an entry address instead of a name**, in `prototype` and in a
 `param`/`return` qualifier alike. A name is tried first, so nothing changes for
@@ -1396,8 +1418,12 @@ phase and sub-phase, `applied` or `rejected`, and a reason:
 ```json
 {"directive": "name v9 credbuf", "kind": "name", "phase": "P9",
  "subphase": "naming-policy", "status": "rejected",
- "detail": "No symbol named: v9", "fatal": false}
+ "detail": "No symbol named: v9", "fatal": false, "warnings": []}
 ```
+
+`warnings` lists evidence against a directive that did not stop it applying,
+such as a caller that fills a declared function's argument registers otherwise
+than its `prototype` says.
 
 A rejection is also printed on stderr, on both surfaces. It is **not** fatal by
 default — a batch of forty renames against a re-decompiled binary must not lose the
@@ -2744,6 +2770,15 @@ default size, and a whole-binary run of `cmp` or `ln` takes 3-6% less time. For 
 two-instruction function exported under 600 names of 177 bytes each, those three
 leave 114,080 bytes, and adding `aliases` takes it to 836 (its C is 217).
 
+`--omit` trims the document around `code`; `--option compactc comments` trims
+`code` itself for a reader that pays per token. It leaves out each local's
+storage comment (`int v2; // eax | r12d`) and the notes structuring leaves
+(`// branch-flip`, `// early-return x2`), keeping the engine's warnings
+(`// no-return`, `// jump-as-call`); `compactc on` also prints a float's bits as
+`KUNA_BITCAST(float, unsigned int, x)`, which a `decompile-project` header
+defines. Over 7,495 decbench O2 functions the C shrinks by 9.7% (`comments`)
+and 10.0% (`on`) in cl100k tokens (`kuna catalog --option compactc`).
+
 **`--tokens`** (`decompile-all --json` and `decompile --json`, native engine)
 adds two keys to every record, for a front-end that highlights, links or edits
 the C without parsing it. `tokens` is the record's `code` as a list of
@@ -3733,6 +3768,22 @@ function's code names, such as another table's address, lies inside them. The
 same holds for any check such a dispatch finds once the function's walk is done,
 and a `jb` into the dispatch after `cmp $c` then admits `c` cases. With no check
 at all, nothing is read.
+A check may also compare the index's value in another register: clang checks
+`lea -0x49(%r9),%eax` with `cmp $7,%al`, reuses eax, tests other values, and
+recomputes the index with `add $-0x49,%r9d`. Where the check nearest the jump
+compares another value, or none is read, the walk follows the values of the
+straight run above the jump through copies, extensions and constants added, and
+the checks up that run of the same value, together, bound the table: a byte
+check only when the index came from a byte or halfword it provably keeps in
+range (`cmp $7,%al` on a `movzbl` less 0x49 is eight cases, and so is `cmp
+$0x49,%al; jb` above `cmp $0x50,%al; ja`). Where the checks leave the index 2
+to 8, the table has nine entries, the first two unused. The walk reads such a
+count once the function's walk is done, so that a branch into the run below a
+check is known. The count stands only for a table of code in the dispatching
+function with nothing else inside it. Checks of that value that provably do not
+bound the index read no table, rather than one as long as the nearer check of
+another value admits; where that check admits more than a table holds, the
+table is read as far as its entries are code, as before.
 An index built from comparisons, such as the region code MSVC and clang build
 from float compares out of `setae`, `cmov` and `sbb`, takes known values, but a
 `default` the compiler knows is unreachable makes the table only as long as the

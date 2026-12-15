@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_277() {
-    assert_eq!(kuna_num_settables(), 277);
-    assert_eq!(SETTABLE_TABLE.len(), 277);
+fn settable_count_is_281() {
+    assert_eq!(kuna_num_settables(), 281);
+    assert_eq!(SETTABLE_TABLE.len(), 281);
 }
 
 #[test]
-fn tier_counts_are_54_core_155_transform_68_analysis() {
+fn tier_counts_are_55_core_158_transform_68_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_54_core_155_transform_68_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (54, 155, 68));
+    assert_eq!((core, transform, analysis), (55, 158, 68));
 }
 
 #[test]
@@ -540,6 +540,9 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `exitjoin` takes `off|keep|on`; its live
                             // value is `Architecture::exit_join`.
                             | "exitjoin"
+                            // (kuna) `repstring` takes `off|on|frame`; its live
+                            // value is read console-side via `kuna_live_value`.
+                            | "repstring"
                             // (kuna) `guardfold` refines `returndup auto`; its
                             // live value is `Architecture::ret_shape.guard_fold`.
                             | "guardfold"
@@ -651,9 +654,13 @@ fn option_values_live_value_present_for_78() {
                             // `Architecture::const_select_jump`.
                             | "constselectjump"
                             // (kuna) `looptest` takes a MODE
-                            // (`binary|proven|assume`) over an enum field; its
+                            // (`binary|carried|proven|assume`) over an enum field; its
                             // live value is `Architecture::loop_test`.
                             | "looptest"
+                            // (kuna) `forstep` takes a MODE (`off|mid|on`)
+                            // over an enum field; its live value is
+                            // `Architecture::for_step`.
+                            | "forstep"
                             // (kuna) `declorder` takes a MODE (`natural|name`)
                             // over an enum field, for the same reason.  Its live
                             // value is `Architecture::decl_order`.
@@ -697,6 +704,9 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `globalref` is a PrintC option too:
                             // `PrintC::options.global_ref`.
                             | "globalref"
+                            // (kuna) `compactc` is a PrintC option too:
+                            // `PrintC::options.compact_c`.
+                            | "compactc"
                             | "mixedtailret"
                             | "calloverlap"
                             | "indexaliasguard"
@@ -769,6 +779,10 @@ fn option_values_live_value_present_for_78() {
                             // two fields; its live value is read from
                             // `Architecture::pass_through` and `pass_through_imports`.
                             | "passthrough"
+                            // (kuna) `testsink` takes `off|on|step` over two
+                            // fields; its live value is read from
+                            // `Architecture::test_sink` and `test_step`.
+                            | "testsink"
                     ) || PASS_GATES.contains(&st.option),
                     "unexpected option with no live reader: {}",
                     st.option
@@ -970,6 +984,10 @@ fn option_values_live_value_present_for_78() {
     // +1 for `testjoin` (live_field = test_join).
     // +1 for `headsink` (live_field = head_sink).
     // +1 for `volatileshape` (live_field = volatile_shape).
+    // +1 for `framelesshome` (live_field = frameless_home).
+    // -1: `testsink` takes `off|on|step` and no longer declares a live_field.
+    // +1 for `threadguard` (live_field = thread_guard).
+    // -1: `repstring` became three-valued (off|on|frame), read console-side.
     assert_eq!(with_live, 104);
 }
 
@@ -1250,7 +1268,9 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `errtail`; its P8 row sits after `guardfold`.
     // +1 for `headsink`; its P8 row sits after `testsink`.
     // +1 for `volatileshape`; its P8 row sits after `testsink`.
-    assert_eq!(json.matches("},\n").count(), 276);
+    // +1 for `forstep`; its P8 row sits before `testsink`.
+    // +1 for `framelesshome`; its P3 row sits after `headsink`.
+    assert_eq!(json.matches("},\n").count(), 280);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

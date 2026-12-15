@@ -981,7 +981,7 @@ pub(crate) fn decompile_targets_pooled(
     load_seconds: f64,
     synth_base: Option<shard::Replay>,
     serial_callee_first: bool,
-    arm_frames: Option<String>,
+    discovery: jobs::WorkerDiscovery,
     watch: Option<&dyn jobs::PoolWatch>,
 ) -> Result<jobs::PoolOutput, String> {
     let specs = flatten_targets(targets);
@@ -996,7 +996,7 @@ pub(crate) fn decompile_targets_pooled(
     );
     cfg.synth_base = synth_base;
     cfg.serial_callee_first = serial_callee_first;
-    cfg.arm_frames = arm_frames;
+    cfg.discovery = discovery;
     cfg.watch = watch;
     cfg.elem_objects = targets.len() <= 1;
     cfg.want_pointer_arguments = true;
@@ -1010,17 +1010,25 @@ pub(crate) fn decompile_targets_pooled(
     Ok(pooled)
 }
 
-/// (kuna `armframes`) The parent's frame-recovery record, encoded for the pool.
-pub(crate) fn worker_arm_frames(prog: &ConsoleProgram) -> Option<String> {
-    prog.arm_frames().map(|record| record.encode())
+pub(crate) fn worker_discovery(prog: &ConsoleProgram) -> jobs::WorkerDiscovery {
+    jobs::WorkerDiscovery {
+        arm_frames: prog.arm_frames().map(|record| record.encode()),
+        cold_entries: prog.cold_entries().map(<[u64]>::to_vec),
+    }
 }
 
-/// (kuna `armframes`) Replay the parent's frame recovery in a worker that skips
-/// discovery, so its Listing is the parent's without the search.
-fn replay_worker_arm_frames(prog: &mut ConsoleProgram, args: &Args) -> Result<(), String> {
+/// Install the parent's discoveries before the worker builds its Listing.
+fn replay_worker_discovery(prog: &mut ConsoleProgram, args: &Args) -> Result<(), String> {
     let Some(scratch) = args.jobs_worker.as_deref().filter(|_| !args.jobs_full_load) else {
         return Ok(());
     };
+    let path = std::path::Path::new(scratch).join(jobs::COLD_ENTRIES_FILE);
+    if path.is_file() {
+        let bytes = std::fs::read(&path)
+            .map_err(|e| format!("cannot read cold entries {}: {e}", path.display()))?;
+        let entries = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        prog.replay_cold_entries(entries);
+    }
     let path = std::path::Path::new(scratch).join(jobs::ARM_FRAMES_FILE);
     if !path.is_file() {
         return Ok(());
@@ -1098,7 +1106,7 @@ pub(crate) fn pool_config<'a>(
         synth_base: None,
         serial_callee_first: false,
         elem_objects: false,
-        arm_frames: None,
+        discovery: jobs::WorkerDiscovery::default(),
         watch: None,
     }
 }
@@ -1111,10 +1119,16 @@ pub(crate) fn pool_config<'a>(
 ///
 /// The human surface has no `assertions[]` to read, and a directive that was
 /// silently dropped is the failure mode this plane exists to end -- so a
-/// rejection is always spoken, on both surfaces.
+/// rejection is always spoken, on both surfaces. So is each warning an outcome
+/// carries, which never counts as a rejection.
 pub(crate) fn report_rejected_assertions(
     outcomes: &[kuna_console::assertions::Outcome],
 ) -> bool {
+    for outcome in outcomes {
+        for warning in &outcome.warnings {
+            eprintln!("warning: --assert {:?}: {warning}", outcome.directive);
+        }
+    }
     let mut any = false;
     for outcome in outcomes.iter().filter(|o| o.status == "rejected") {
         let reason = outcome.detail.as_deref().unwrap_or("no reason given");
@@ -1440,7 +1454,7 @@ fn decompile_all(args: &mut Args, filters: &Filters) -> Result<AllRun, String> {
         let mut outcomes = assertions.iter();
         args.assertions.retain(|_| outcomes.next().is_some_and(|o| o.status == "applied"));
         let synth = synth_base(&prog);
-        let arm_frames = worker_arm_frames(&prog);
+        let discovery = worker_discovery(&prog);
         drop(prog);
         let pooled = decompile_targets_pooled(
             args,
@@ -1452,7 +1466,7 @@ fn decompile_all(args: &mut Args, filters: &Filters) -> Result<AllRun, String> {
             load_seconds,
             synth,
             callee_first,
-            arm_frames,
+            discovery,
             None,
         )?;
         return Ok(AllRun { funcs: pooled.results, discovered, assertions, interior, declared, code });
@@ -2010,7 +2024,7 @@ fn finish_program_load(
         prog.set_assertions(args.assertions.clone());
         kuna_console::assertions::apply_image_scoped(&mut prog);
     }
-    replay_worker_arm_frames(&mut prog, args)?;
+    replay_worker_discovery(&mut prog, args)?;
     if let Some(request) = request {
         if args.apply_rust_signatures.is_some() {
             prog.request_rust_signature_names(request);
@@ -2759,6 +2773,10 @@ fn assertions_json(outcomes: &[kuna_console::assertions::Outcome]) -> Json {
                         o.detail.clone().map(Json::Str).unwrap_or(Json::Null),
                     ),
                     ("fatal".into(), Json::Bool(o.fatal)),
+                    (
+                        "warnings".into(),
+                        Json::Array(o.warnings.iter().cloned().map(Json::Str).collect()),
+                    ),
                 ])
             })
             .collect(),

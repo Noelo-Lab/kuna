@@ -1,7 +1,6 @@
 //! Instruction records in bounded chunks, with an ordered page address index.
-//! Tree nodes hold page buckets rather than large instruction payloads; each
-//! bucket stores sorted addresses and row numbers. Chunks never relocate records
-//! or grow a second whole-image buffer during the walk.
+//! The index maps sorted key ranges to consecutive row numbers. Chunks never
+//! relocate records or grow a second whole-image buffer during the walk.
 //!
 //! Store snapshots share immutable instruction chunks. A write to a shared
 //! chunk clones just that chunk; appending through a partial tail detaches that
@@ -91,7 +90,7 @@ impl InstructionStore {
         let chunks = &self.chunks;
         self.index
             .iter()
-            .map(move |(address, &slot)| (address, &chunks[slot / CHUNK_ROWS].rows[slot % CHUNK_ROWS]))
+            .map(move |(address, slot)| (address, &chunks[slot / CHUNK_ROWS].rows[slot % CHUNK_ROWS]))
     }
 
     pub fn range(
@@ -101,7 +100,7 @@ impl InstructionStore {
         let chunks = &self.chunks;
         self.index
             .range(bounds)
-            .map(move |(address, &slot)| (address, &chunks[slot / CHUNK_ROWS].rows[slot % CHUNK_ROWS]))
+            .map(move |(address, slot)| (address, &chunks[slot / CHUNK_ROWS].rows[slot % CHUNK_ROWS]))
     }
 }
 

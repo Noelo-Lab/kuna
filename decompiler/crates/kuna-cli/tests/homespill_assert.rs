@@ -8,14 +8,19 @@ const CALLER: &str =
     "unsigned long long sub_140001100(unsigned int a0,unsigned int a1,unsigned int a2,char a3)";
 
 fn decompile_all(extra: &[&str]) -> String {
+    let (out, err) = decompile_all_reporting(extra);
+    assert!(!err.contains("rejected"), "{extra:?}: {err}");
+    out
+}
+
+fn decompile_all_reporting(extra: &[&str]) -> (String, String) {
     let image = common::fixture(FIXTURE);
     let specs = common::repo_root().join("specs");
     let mut args = vec!["decompile-all", image.as_str(), "--sleighpath", specs.to_str().unwrap()];
     args.extend_from_slice(extra);
     let (out, err, code) = common::run_kuna(&args);
     assert_eq!(code, 0, "{args:?}: {err}");
-    assert!(!err.contains("rejected"), "{args:?}: {err}");
-    out
+    (out, err)
 }
 
 fn header(extra: &[&str]) -> String {
@@ -111,7 +116,10 @@ fn a_different_callee_declaration_still_reaches_the_call() {
     let typed = "unsigned long long sub_140001100(unsigned int a0,unsigned int a1,unsigned int a2,unsigned char a3)";
     assert_eq!(signature(&five, "@ 0x140001100"), format!("{typed} // return-dupe"), "{five}");
     assert!(five.contains(",0x22,a3) =="), "{five}");
-    let two = decompile_all(&["--assert", "prototype sub_140001200 long long f(long long *a,long long *b)"]);
+    // The callee reads R8 and R9, so a two-parameter declaration is reported
+    // (`prototype_calls.rs`) and still governs the call.
+    let (two, err) = decompile_all_reporting(&["--assert", "prototype sub_140001200 long long f(long long *a,long long *b)"]);
+    assert!(err.contains("sub_140001200 uses incoming R8, R9"), "{err}");
     assert_eq!(signature(&two, "@ 0x140001100"), format!("{CALLER} // return-dupe"), "{two}");
     assert!(two.contains("sub_140001200(dat_140002000,dat_140002008) =="), "{two}");
 }

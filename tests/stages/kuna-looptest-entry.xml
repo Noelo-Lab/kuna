@@ -64,6 +64,8 @@ e39090c9c3662e0f1f8400000000009031c0c366662e0f1f8400000000006690c366662e0f1f8400
 <symbol space="ram" offset="0x1001f0" name="release"/>
 </binaryimage>
 <script>
+  <!-- kuna: forstep default wide; this test pins the loop as the binary steps it -->
+  <com>option forstep mid</com>
   <!-- kuna: tailform default-on; this test pins the binary's own function-tail return layout -->
   <com>option tailform off</com>
   <com>parse line struct Args { int8 *list; uint4 num; uint4 nalloc; };</com>

@@ -416,6 +416,7 @@ impl Action for ActionHeritage {
         // while the stack is not yet heritaged (`kuna_varargsave.rs`).
         crate::kuna_varargsave::fold(data);
         crate::kuna_homespill::record(data);
+        crate::kuna_lockedcallargs::record(data);
         // (kuna) Repair any synthetic lowered-switch BRANCHIND whose input
         // heritage normalized away (see `kuna_repair_lowered_switch_inputs`).
         // A no-op unless a lowered-switch was installed this function, so it

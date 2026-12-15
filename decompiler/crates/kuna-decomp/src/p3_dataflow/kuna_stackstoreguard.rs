@@ -3,7 +3,7 @@
 //! indexed STORE of any width guards a written slot inside the array it may write.
 
 use kuna_base::address::Address;
-use kuna_base::types::int4;
+use kuna_base::types::{int4, uintm};
 use std::rc::Rc;
 
 pub(super) fn enabled(
@@ -79,9 +79,10 @@ fn store_bound(
     guard: &super::heritage::LoadGuard,
     bounds: &mut StoreBounds,
 ) -> Option<(u64, u64)> {
-    *bounds
-        .entry(guard.op)
-        .or_insert_with(|| crate::p6_variables::kuna_storereach::store_window(fd, guard.op, &guard.spc))
+    *bounds.entry(guard.op).or_insert_with(|| {
+        crate::p6_variables::kuna_storereach::store_window(fd, guard.op, &guard.spc)
+            .or_else(|| crate::kuna_repstring::rep_store_window(fd, guard.op))
+    })
 }
 
 /// Can this STORE overlap `[lo, lo + size)`? Unanalyzed guards may write
@@ -262,6 +263,115 @@ pub(super) fn keeps_store_indirect_whole(
                     fd.obank().get(use_op).is_some_and(|u| u.code() != OpCode::CPUI_INDIRECT)
                 })
         })
+}
+
+/// Must `RulePropagateCopy` leave `vn`, a frame slot's stored value, as the
+/// input of marker `op` in a function heritage left unguarded? Only when a
+/// store-guard STORE that may write the slot lies between the store and the
+/// marker: heritage put no INDIRECT for the slot at that STORE, so the marker
+/// reads the stored value across a loop that may overwrite it. Taking `invn`
+/// would kill the store's COPY, and the merge would then print the store at
+/// `invn`'s definition or, when it keeps `invn` apart from the slot, at the
+/// marker, past that loop.
+pub(super) fn keeps_unguarded_store(
+    fd: &crate::funcdata::Funcdata,
+    op: crate::context::OpId,
+    vn: crate::context::VarnodeId,
+    invn: crate::context::VarnodeId,
+) -> bool {
+    use kuna_num::opcodes::OpCode;
+    if fd.stack_store_guard() {
+        return false;
+    }
+    let (Some(slot), Some(value)) = (fd.vbank().get(vn), fd.vbank().get(invn)) else {
+        return false;
+    };
+    let spc = slot.get_space();
+    if !slot.is_addr_tied()
+        || slot.is_persist()
+        || value.is_addr_tied()
+        || !fd.get_arch().manage().get_stack_space().is_some_and(|s| Rc::ptr_eq(s, spc))
+    {
+        return false;
+    }
+    let lo = slot.get_offset() as u128;
+    let last = lo + slot.get_size().max(1) as u128 - 1;
+    let stores: Vec<_> = fd
+        .get_store_guards()
+        .iter()
+        .filter(|guard| {
+            Rc::ptr_eq(&guard.spc, spc)
+                && guard.is_valid(fd, OpCode::CPUI_STORE)
+                && guard.get_minimum() as u128 <= last
+                && lo <= guard.get_maximum() as u128
+        })
+        .filter_map(|guard| op_point(fd, guard.op))
+        .collect();
+    if stores.is_empty() {
+        return false;
+    }
+    let (Some((copy_bl, copy_at)), Some((mark_bl, mark_at))) =
+        (slot.get_def().and_then(|copy| op_point(fd, copy)), op_point(fd, op))
+    else {
+        return false;
+    };
+    // Only a path from the store to the marker that passes neither of them
+    // again carries the stored value to the marker; a STORE reached around a
+    // loop through the marker or the store does not.
+    if copy_bl == mark_bl && copy_at < mark_at {
+        return stores.iter().any(|&(bl, at)| bl == copy_bl && copy_at < at && at < mark_at);
+    }
+    let after_copy = reachable(fd, copy_bl, true, mark_bl);
+    let before_mark = reachable(fd, mark_bl, false, copy_bl);
+    stores.iter().any(|&(bl, at)| {
+        let from_copy = if bl == copy_bl {
+            at > copy_at
+        } else {
+            after_copy.contains(&bl) && (bl != mark_bl || at < mark_at)
+        };
+        let to_mark = if bl == mark_bl {
+            at < mark_at
+        } else {
+            before_mark.contains(&bl) && (bl != copy_bl || at > copy_at)
+        };
+        from_copy && to_mark
+    })
+}
+
+/// The block and in-block order of `op`.
+fn op_point(fd: &crate::funcdata::Funcdata, op: crate::context::OpId) -> Option<(crate::context::BlockId, uintm)> {
+    let o = fd.obank().get(op)?;
+    Some((o.get_parent()?, o.get_seq_num().get_order()))
+}
+
+/// The blocks reachable from `start` along at least one edge, following
+/// out-edges if `forward` and in-edges otherwise. `stop`, and `start` when
+/// reached again, are included but not walked through.
+fn reachable(
+    fd: &crate::funcdata::Funcdata,
+    start: crate::context::BlockId,
+    forward: bool,
+    stop: crate::context::BlockId,
+) -> std::collections::HashSet<crate::context::BlockId> {
+    let graph = fd.bblocks_ref();
+    let mut seen = std::collections::HashSet::new();
+    let mut work = vec![start];
+    let mut first = true;
+    while let Some(bl) = work.pop() {
+        if !first && (bl == stop || bl == start) {
+            continue;
+        }
+        first = false;
+        let block = graph.block(bl);
+        let count = if forward { block.size_out() } else { block.size_in() };
+        for i in 0..count {
+            let next = if forward { block.get_out(i) } else { block.get_in(i) };
+            if seen.insert(next) {
+                work.push(next);
+            }
+        }
+    }
+    seen
 }
 
 #[cfg(test)]

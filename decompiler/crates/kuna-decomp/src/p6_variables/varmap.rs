@@ -3376,11 +3376,10 @@ impl MapState {
         self.libc_seen.through.push((sst, sst.saturating_add(size.max(1) as intb), at, store));
     }
 
-    /// (kuna `libctypes`) Whether a call takes a frame address, so the basic
-    /// blocks' predecessors and the frame's values are wanted
-    /// ([`Self::set_libc_pred`], [`Self::set_libc_flow`]).
+    /// A typed claim needs flow evidence only for a record that could lose its slot.
     pub(crate) fn libc_wants_flow(&self) -> bool {
         !self.libc_seen.claims.is_empty()
+            && crate::p6_variables::kuna_libcslot::needs_flow(&self.maplist, &self.libc_released)
     }
 
     /// (kuna `libctypes`) Each basic block's predecessors, by index.
@@ -3402,12 +3401,12 @@ impl MapState {
         let mut users: Vec<Vec<u32>> = vec![Vec::new(); nodes.len()];
         let mut out = Vec::with_capacity(nodes.len());
         for (i, (st, size, def)) in nodes.into_iter().enumerate() {
-            let from: Vec<u32> = match &def {
-                Def::Call(_, Some(b)) | Def::Store(Some(b)) => vec![*b],
-                Def::Join(values) | Def::Write(_, _, values) => values.clone(),
-                _ => Vec::new(),
+            let from: &[u32] = match &def {
+                Def::Call(_, Some(b)) | Def::Store(Some(b)) => std::slice::from_ref(b),
+                Def::Join(values) | Def::Write(_, _, values) => values,
+                _ => &[],
             };
-            for f in from {
+            for &f in from {
                 if let Some(u) = users.get_mut(f as usize) {
                     u.push(i as u32);
                 }

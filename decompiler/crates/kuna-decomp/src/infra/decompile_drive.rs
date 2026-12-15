@@ -1705,6 +1705,7 @@ fn drain_pipeline_comments(arch: &mut Architecture, fd: &mut Funcdata) {
         return;
     }
     let func_addr = fd.get_address().clone();
+    crate::p8_structure::kuna_outlinetwin::report(arch, fd);
     crate::kuna_gottailcall::note_unproven(arch, fd);
     // (kuna `tailmerge`) A merged tail call's other sites no longer hold a call.
     if !fd.kuna_tailmerge_dropped.is_empty() {
@@ -3263,6 +3264,8 @@ pub fn print_c_prototype(arch: &mut Architecture, fd: &Funcdata) -> String {
 /// `KUNA_ANY_ARGS` is the parameter list of a helper the header declares
 /// ([`crate::kuna_unitcalls`]): `...` where `()` means no parameters (C23,
 /// and the c2x modes of gcc 13 and clang 16 on), and empty before.
+/// Under `compactc on` it also defines `KUNA_BITCAST`, which the bodies print
+/// for a bit reinterpretation ([`crate::kuna_compactc`]).
 pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     use crate::dtype::type_metatype::*;
     let mut out = String::new();
@@ -3270,6 +3273,9 @@ pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     out.push_str("#include <stdbool.h>\n");
     out.push_str("#ifndef NULL\n#define NULL ((void *)0)\n#endif\n");
     out.push_str("#if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L && (__STDC_VERSION__ >= 202311L || (defined(__clang__) && __clang_major__ >= 16) || (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 13))\n#define KUNA_ANY_ARGS ...\n#else\n#define KUNA_ANY_ARGS\n#endif\n");
+    if arch.print().options.compact_c.bitcast_macro() {
+        out.push_str(crate::kuna_compactc::BITCAST_DEFINE);
+    }
     // A recovered aggregate can hold target pointers, and a host that compiles
     // this header for a different data model sizes them differently and moves
     // every field after such a member -- which also moves what `p[1]` means in
@@ -4219,6 +4225,7 @@ pub(crate) fn uncharge(arch: &mut Architecture, spent: std::time::Duration) {
 /// [`PROBE_STRIDE`]th call reads it, and once one has seen the budget spent
 /// every call answers `true` at once until the drive ends. It names no site;
 /// the loop that drives the walk does.
+#[inline(always)]
 pub(crate) fn budget_probe() -> bool {
     if FN_SPENT.with(std::cell::Cell::get) {
         return true;
@@ -4228,7 +4235,12 @@ pub(crate) fn budget_probe() -> bool {
         c.set(n);
         n
     });
-    if n % PROBE_STRIDE != 0 || !deadline_passed() {
+    n % PROBE_STRIDE == 0 && check_probe_budget()
+}
+
+#[cold]
+fn check_probe_budget() -> bool {
+    if !deadline_passed() {
         return false;
     }
     FN_SPENT.with(|s| s.set(true));

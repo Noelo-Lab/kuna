@@ -64,6 +64,7 @@ c04839ca75ea31c04585c00f95c0c39031c0c366662e0f1f84000000000066904885ff741b4889f8
 </binaryimage>
 <script>
   <!-- kuna: tailform default-on; this test pins the binary's own function-tail return layout -->
+  <com>option forstep off</com>
   <com>option tailform off</com>
   <com>parse line extern float8 dsum(float8 *a,int8 n);</com>
   <com>parse line extern int4 lsum_or_minus(int8 *p);</com>

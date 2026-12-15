@@ -212,10 +212,7 @@ pub(crate) fn release_shared(
         here.peek().is_some() && here.all(|(_, _, g, _)| *g)
     };
     let asked_here = |h: &RangeHint| -> Option<(Rc<Datatype>, bool)> {
-        if h.range_type == RangeType::Endpoint || h.is_type_lock() {
-            return None;
-        }
-        let r = named_record(&h.type_)?;
+        let r = candidate(h)?;
         let untyped = new_to_the_tables(&r) || gained(h, &r);
         (untyped || laid_out(&r, types)).then_some((r, untyped))
     };
@@ -390,8 +387,7 @@ pub(crate) fn release_shared(
                     && !read_at.is_some_and(|at| flow.unfilled_on_a_stop(n, at, &mut budget))
             })
         };
-        let before = || released_before.iter().any(|(at, name)| *at == h.sstart && name == rec.get_name());
-        if before() || misfit() || claimed() || built() || untied() {
+        if was_released(h, rec, released_before) || misfit() || claimed() || built() || untied() {
             released.push(i);
         }
     }
@@ -646,6 +642,22 @@ fn extent(h: &RangeHint) -> (i64, i64) {
 
 fn overlaps(a: (i64, i64), b: (i64, i64)) -> bool {
     a.0 < b.1 && b.0 < a.1
+}
+
+/// An earlier release settles the slot before any of the flow tests run.
+pub(crate) fn needs_flow(hints: &[RangeHint], released: &[(i64, String)]) -> bool {
+    hints.iter().any(|h| candidate(h).is_some_and(|r| !was_released(h, &r, released)))
+}
+
+fn was_released(h: &RangeHint, record: &Datatype, released: &[(i64, String)]) -> bool {
+    released.iter().any(|(at, name)| *at == h.sstart && name == record.get_name())
+}
+
+fn candidate(h: &RangeHint) -> Option<Rc<Datatype>> {
+    if h.range_type == RangeType::Endpoint || h.is_type_lock() {
+        return None;
+    }
+    named_record(&h.type_)
 }
 
 /// Is `t` a record with members under a name `libctypes` owns, or an array of
@@ -1018,6 +1030,22 @@ fn reached(pred: &[Vec<u32>], to: At, writes: &[At], stops: &[At]) -> bool {
         }
     }
     false
+}
+
+/// Record only the values that reach this join exclusively over back edges.
+/// Sorting puts a forward arrival first when the same value takes both paths.
+pub(super) fn record_carried(
+    join: u32,
+    block: u32,
+    arrivals: &mut smallvec::SmallVec<[(u32, bool); 4]>,
+    carried: &mut Vec<(u32, u32, u32)>,
+) {
+    if arrivals.iter().any(|&(_, back)| back) {
+        arrivals.sort_unstable_by_key(|&(v, back)| (u64::from(v) << 1) | u64::from(back));
+        arrivals.dedup_by_key(|e| e.0);
+        carried.extend(arrivals.iter().filter_map(|&(v, back)| back.then_some((join, v, block))));
+    }
+    arrivals.clear();
 }
 
 /// The edges (from, to) of the control flow `pred` describes, by block, that

@@ -259,6 +259,91 @@ fn unlinked_children_remain_errors_after_reset() {
     assert!(walker.borrow_fixed_handle(0).unwrap_err().to_string().contains("not resolved"));
 }
 
+fn resolved(ctx: ParserContext) -> ResolvedCtx {
+    ResolvedCtx {
+        addr: ctx.addr.clone(),
+        ctx: ParserContextGuard {
+            context: Some(Box::new(ctx)),
+            pool: Rc::new(RefCell::new(Vec::new())),
+        },
+    }
+}
+
+fn build_at_root<'a>(
+    contexts: &'a [ResolvedCtx],
+    table: &'a SymbolTable,
+    engine: &'a Sleigh,
+    space: Rc<AddrSpace>,
+    cache: &'a mut PcodeCacher,
+) -> SleighBuilder<'a> {
+    let mut builder = SleighBuilder {
+        labelbase: 0,
+        labelcount: 0,
+        cur: WalkCursor::new(),
+        cur_ctx: 0,
+        cross_ctx: None,
+        contexts,
+        table,
+        templates: &[],
+        engine,
+        const_space: Rc::clone(&space),
+        uniq_space: space,
+        uniquemask: 0,
+        uniqueoffset: 0,
+        cache,
+    };
+    builder.cur.point = Some(0);
+    builder
+}
+
+#[test]
+fn dynamic_loads_keep_their_slots_between_other_inputs() {
+    let (table, mut ctx, engine) = setup(true);
+    let space = Rc::new(AddrSpace::new(
+        spacetype::IPTR_PROCESSOR, "ram", false, 8, 1, 1, 0, 1, 1,
+    ));
+    ctx.state[2].hand = FixedHandle {
+        space: Some(Rc::clone(&space)),
+        size: 4,
+        offset_offset: 0x10,
+        ..Default::default()
+    };
+    ctx.state[1].hand = FixedHandle {
+        space: Some(Rc::clone(&space)),
+        size: 4,
+        offset_space: Some(Rc::clone(&space)),
+        offset_offset: 0x20,
+        offset_size: 8,
+        temp_space: Some(Rc::clone(&space)),
+        temp_offset: 0x30,
+        ..Default::default()
+    };
+    let contexts = [resolved(ctx)];
+    let mut cache = PcodeCacher::new();
+    let mut builder = build_at_root(&contexts, &table, &engine, space, &mut cache);
+    let mut op = OpTpl::new(OpCode::CPUI_CALLOTHER);
+    for index in [0, 1, 0, 1, 0] {
+        op.add_input(VarnodeTpl::new_from_handle(index, false));
+    }
+    op.set_output(VarnodeTpl::new_from_handle(1, false));
+    builder.dump(&op).unwrap();
+    let [a, b, main, store] = &cache.issued[..] else { panic!("expected four ops") };
+    assert_eq!((a.opc, b.opc), (OpCode::CPUI_LOAD, OpCode::CPUI_LOAD));
+    assert_eq!((main.opc, store.opc), (OpCode::CPUI_CALLOTHER, OpCode::CPUI_STORE));
+    let start = main.invar.unwrap();
+    assert_eq!(main.isize, 5);
+    assert_eq!(a.outvar, Some(start + 1));
+    assert_eq!(b.outvar, Some(start + 3));
+    assert_eq!(main.outvar, Some(store.invar.unwrap() + 2));
+    let actual: Vec<_> = cache.pool[start..start + 5].iter().map(|v| v.offset).collect();
+    assert_eq!(actual, [0x10, 0x30, 0x10, 0x30, 0x10]);
+    for extra in [a, b, store] {
+        let args = extra.invar.unwrap();
+        assert!(args >= start + 5);
+        assert_eq!(cache.pool[args + 1].offset, 0x20);
+    }
+}
+
 #[test]
 fn borrowed_builder_cursor_uses_target_tree_and_cross_addresses() {
     let (table, mut target, engine) = setup(true);
@@ -281,34 +366,10 @@ fn borrowed_builder_cursor_uses_target_tree_and_cross_addresses() {
     caller.naddr = Address::new(Rc::clone(&space), 0x908);
     caller.calladdr = Address::new(Rc::clone(&space), 0xabc);
     caller.context[0] = u32::MAX;
-    let contexts: Vec<_> = [target, caller]
-        .into_iter()
-        .map(|ctx| ResolvedCtx {
-            addr: ctx.addr.clone(),
-            ctx: ParserContextGuard {
-                context: Some(Box::new(ctx)),
-                pool: Rc::new(RefCell::new(Vec::new())),
-            },
-        })
-        .collect();
+    let contexts = [resolved(target), resolved(caller)];
     let mut cache = PcodeCacher::new();
-    let mut builder = SleighBuilder {
-        labelbase: 0,
-        labelcount: 0,
-        cur: WalkCursor::new(),
-        cur_ctx: 0,
-        cross_ctx: Some(1),
-        contexts: &contexts,
-        table: &table,
-        templates: &[],
-        engine: &engine,
-        const_space: Rc::clone(&space),
-        uniq_space: space,
-        uniquemask: 0,
-        uniqueoffset: 0,
-        cache: &mut cache,
-    };
-    builder.cur.point = Some(0);
+    let mut builder = build_at_root(&contexts, &table, &engine, space, &mut cache);
+    builder.cross_ctx = Some(1);
     let mut walker = builder.walker();
     assert!(matches!(walker.cur, Cow::Borrowed(_)));
     assert_eq!(walker.get_addr().get_offset(), 0x900);
@@ -358,4 +419,59 @@ fn change_walker_reader_navigates_independently() {
     }
     change.push_operand(1).unwrap();
     assert_eq!(change.as_reader().get_constructor().unwrap().ct_id, 1);
+}
+
+#[test]
+fn handle_steps_follow_parse_order_through_arena_growth_and_reuse() {
+    let sla = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../specs/Ghidra/Processors/x86/data/languages/x86-64.sla");
+    let mut engine = Sleigh::new(Box::new(EmptyImage), Box::new(ContextInternal::new()));
+    engine.initialize_from_sla(&std::fs::read(sla).unwrap()).unwrap();
+    let space = Rc::clone(engine.base().manager().get_space_by_name("ram").unwrap());
+    let addr = Address::new(space, 0x1000);
+
+    for mode in [1, 2, 1] {
+        engine.set_context_default("addrsize", mode);
+        let mut pos = engine.obtain_context(&addr, ParseState::Disassembly).unwrap();
+        assert!(pos.handle_steps.is_empty());
+        let mut expected = Vec::new();
+        let mut stack = vec![(pos.base_state, 0, false)];
+        let table = &engine.base.symtab;
+        while let Some((i, depth, returning)) = stack.pop() {
+            let state = &pos.state[i];
+            let source = if let Some(ct) = state.ct {
+                if !returning {
+                    stack.push((i, depth, true));
+                    stack.extend(state.resolve.iter().rev().map(|&child| (child, depth + 1, false)));
+                    continue;
+                }
+                let Some(h) = table.get_constructor(ct).unwrap().get_templ() else { continue };
+                if engine.base.templates[h].get_result().is_none() {
+                    continue;
+                }
+                HandleSource::Result(h)
+            } else {
+                let parent = &pos.state[state.parent.unwrap()];
+                let slot = parent.resolve.iter().position(|&child| child == i).unwrap();
+                let ct = table.get_constructor(parent.ct.unwrap()).unwrap();
+                let id = ct.get_operand(slot as i32).unwrap();
+                let SymbolKind::Operand(op) = table.find_symbol_by_id(id).unwrap().kind() else {
+                    panic!("expected operand");
+                };
+                match op.get_defining_symbol() {
+                    Some(sym) => HandleSource::Symbol(sym),
+                    None => HandleSource::Expression(id),
+                }
+            };
+            expected.push(HandleStep { from_root: pos.base_state - i, depth, source });
+        }
+
+        let capacity = expected.first().unwrap().from_root + 1;
+        assert!(expected.iter().any(|step| step.from_root >= capacity));
+        pos.initialize(engine.const_space(), capacity as i32);
+        engine.resolve(&mut pos, false, None, true).unwrap();
+        assert!(pos.state.len() > capacity);
+        assert_eq!(pos.handle_steps, expected);
+        engine.resolve_handles(&mut pos).unwrap();
+    }
 }

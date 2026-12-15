@@ -1,0 +1,96 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `option threadguard` (default `on`), P8 structuring: a rotated
+    loop's guard whose skip edge gcc threaded past the test after the loop
+    goes back through that test, so the guard meets the loop's exit and
+    looptest prints the loop with its test at the top
+    (p8_structure/kuna_threadguard.rs).
+
+    gcc 11 -O2 (-fno-pic -fno-stack-protector -fcf-protection=none -fno-inline
+    -fno-tree-vectorize -fno-asynchronous-unwind-tables -DTHREADGUARD_NO_MAIN),
+    linked with -Ttext 0x100000 -Trodata=0x101000 -Tbss 0x102000 -e list_sum,
+    from kuna-analysis/tests/fixtures/threadguard.c:
+        struct node { struct node *next; int v; };
+        int list_sum(struct node *p)
+        { int s = 0; for (; p; p = p->next) s += p->v;
+          if (s == 0) fail("empty"); return s; }
+        int list_len(struct node *p)
+        { int n = 0; while (p) { n++; p = p->next; }
+          if (n > 10) n = 10; return n; }
+        int list_find(struct node *p, int key)
+        { int i = 0; for (; p; p = p->next, i++) if (p->v == key) return i;
+          if (i > 3) fail("long"); return -1; }
+
+    gcc guards each loop with `p != NULL` and sends the guard's other edge
+    where the test after the loop goes on a sum, count or index still at its
+    start value: list_sum's to `fail("empty")`, list_len's to `return 0`,
+    list_find's to `return -1`.  The loop's own test `p != NULL` fails on
+    the guard's other edge, so the guard is the loop's.  list_sum's sum and
+    the copy of it the return reads share one join after the loop.
+
+    Pass 1 (default on): each loop prints as a while (or for) loop with no
+    guard (#1, #2, #3).  Pass 2 (option threadguard off): each keeps its
+    guard (#4, #5, #6).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+486305f91f000083f8077f118d500148893cc5202010008915e31f0000c366904885ff741b31c0660f1f840000000000034708488b3f4885ff75f585c07401c34883ec08bf00101000e8b2
+ffffff31c04883c408c366662e0f1f8400000000004885ff742b31c0660f1f840000000000817f0800000080488b3f83d8ff4885ff75ee85c0740ac3660f1f8400000000004883ec08bf06
+101000e862ffffff31c04883c408c366662e0f1f84000000000031c04885ff7429660f1f840000000000488b3f83c0014885ff75f5ba0a00000039d00f4fc2c3662e0f1f840000000000c3
+66662e0f1f8400000000000f1f40004885ff742bb8ffffffff660f1f4400008b5708488b3f39d00f4cc24885ff75f031d285c00f48c2c30f1f84000000000031c0c366662e0f1f84000000
+000066904885ff742831c0eb120f1f8000000000488b3f83c0014885ff740d39770875f0c30f1f800000000083f8037f0bb8ffffffffc30f1f4400004883ec08bf0b101000e88afeffffb8
+ffffffff4883c408c3
+</bytechunk>
+<bytechunk space="ram" offset="0x101000" readonly="true">
+656d707479006e6f6e65006c6f6e6700
+</bytechunk>
+<bytechunk space="ram" offset="0x102000">
+000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="fail"/>
+<symbol space="ram" offset="0x100020" name="list_sum"/>
+<symbol space="ram" offset="0x1000b0" name="list_len"/>
+<symbol space="ram" offset="0x100130" name="list_find"/>
+</binaryimage>
+<script>
+  <com>lo fu list_sum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu list_len</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu list_find</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option threadguard off</com>
+  <com>lo fu list_sum</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu list_len</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu list_find</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="THREADGUARD #1: list_sum's loop has no guard and returns its sum, with no copy (pass 1)" min="1" max="1">^  v1 = 0;
+^  while \(a0\) \{
+^    v1 \+= \*\(int4 \*\)&amp;a0\[1\];
+^    a0 = \(int8 \*\)\*a0;
+^  \}
+^  if \(v1\)
+^    return v1;</stringmatch>
+<stringmatch name="THREADGUARD #2: list_len counts in a for loop with no guard (pass 1)" min="1" max="1">^  v1 = 0;
+^  for \(; a0; a0 = \(unsigned long \*\)\*a0\) \{</stringmatch>
+<stringmatch name="THREADGUARD #3: list_find's loop has no guard (pass 1)" min="1" max="1">^  v1 = 0;
+^  while \(a0\) \{
+^    if \(\*\(int4 \*\)&amp;a0\[1\] == a1\)</stringmatch>
+<stringmatch name="THREADGUARD #4: list_sum keeps its guard under off (pass 2)" min="1" max="1">^  if \(a0\) \{
+^    v1 = 0;
+^    do \{</stringmatch>
+<stringmatch name="THREADGUARD #5: list_len returns from its guard under off (pass 2)" min="1" max="1">^  if \(!a0\)
+^    return 0;</stringmatch>
+<stringmatch name="THREADGUARD #6: list_find returns from its guard under off (pass 2)" min="1" max="1">^  if \(!a0\)
+^    return -1;</stringmatch>
+</decompilertest>

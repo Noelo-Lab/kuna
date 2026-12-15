@@ -46,6 +46,9 @@ mod aif_lea_padding;
 #[path = "switchextent_cli.rs"]
 mod switchextent_cli;
 
+#[path = "outline_report_cli.rs"]
+mod outline_report_cli;
+
 #[path = "ambiguous_selector_cli.rs"]
 mod ambiguous_selector_cli;
 
@@ -413,6 +416,8 @@ mod loopcontinuehead_round_trip;
 mod loopexitcond_round_trip;
 #[path = "busywait_round_trip.rs"]
 mod busywait_round_trip;
+#[path = "nesteddo_round_trip.rs"]
+mod nesteddo_round_trip;
 #[path = "latchthread_round_trip.rs"]
 mod latchthread_round_trip;
 #[path = "looptestlocator_round_trip.rs"]
@@ -427,12 +432,20 @@ mod looptestwrap_round_trip;
 mod loopexittail_round_trip;
 #[path = "testsink_round_trip.rs"]
 mod testsink_round_trip;
+#[path = "threadguard_round_trip.rs"]
+mod threadguard_round_trip;
+#[path = "teststep_round_trip.rs"]
+mod teststep_round_trip;
+#[path = "forstep_round_trip.rs"]
+mod forstep_round_trip;
 #[path = "headsink_round_trip.rs"]
 mod headsink_round_trip;
 #[path = "stdiomacro_round_trip.rs"]
 mod stdiomacro_round_trip;
 #[path = "looptestsplit_round_trip.rs"]
 mod looptestsplit_round_trip;
+#[path = "looptestbody_round_trip.rs"]
+mod looptestbody_round_trip;
 #[path = "testjoin_round_trip.rs"]
 mod testjoin_round_trip;
 
@@ -1121,6 +1134,8 @@ mod nullable_relocations;
 mod call_site_prototype;
 #[path = "homespill_assert.rs"]
 mod homespill_assert;
+#[path = "prototype_calls.rs"]
+mod prototype_calls;
 
 #[path = "xrefs_immutable_got.rs"]
 mod xrefs_immutable_got;
@@ -1147,6 +1162,9 @@ mod calleereadarg_forwarded;
 
 #[path = "varargsave_stdarg.rs"]
 mod varargsave_stdarg;
+
+#[path = "compactc_cli.rs"]
+mod compactc_cli;
 
 #[path = "tokens_cli.rs"]
 mod tokens_cli;

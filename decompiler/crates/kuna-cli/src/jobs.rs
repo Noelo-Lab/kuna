@@ -166,6 +166,13 @@ impl SynthWorker {
     }
 }
 
+/// Whole-image searches the parent can share with a reduced-load worker.
+#[derive(Default)]
+pub(crate) struct WorkerDiscovery {
+    pub(crate) arm_frames: Option<String>,
+    pub(crate) cold_entries: Option<Vec<u64>>,
+}
+
 /// Everything a worker needs on its command line, resolved once by the parent.
 pub(crate) struct PoolConfig<'a> {
     pub(crate) jobs: usize,
@@ -224,9 +231,7 @@ pub(crate) struct PoolConfig<'a> {
     /// workers of any larger pool type neither, as a serial run that is not
     /// callee-first does not.
     pub(crate) elem_objects: bool,
-    /// (kuna `armframes`) The parent's frame-recovery record, which a worker
-    /// replays instead of searching the image again.
-    pub(crate) arm_frames: Option<String>,
+    pub(crate) discovery: WorkerDiscovery,
     /// Told about the first decompile of every target as its chunk lands — the
     /// `decompile-project --progress` feed.
     pub(crate) watch: Option<&'a dyn PoolWatch>,
@@ -517,7 +522,13 @@ impl Session {
             let path = scratch.path().join(INVENTORY_FILE);
             std::fs::write(&path, encode_spec(inventory))
                 .map_err(|e| format!("cannot write the worker inventory {}: {e}", path.display()))?;
-            if let Some(record) = &cfg.arm_frames {
+            if let Some(entries) = &cfg.discovery.cold_entries {
+                let path = scratch.path().join(COLD_ENTRIES_FILE);
+                let bytes = serde_json::to_vec(entries).map_err(|e| format!("encoding cold entries: {e}"))?;
+                std::fs::write(&path, bytes)
+                    .map_err(|e| format!("cannot write cold entries {}: {e}", path.display()))?;
+            }
+            if let Some(record) = &cfg.discovery.arm_frames {
                 let path = scratch.path().join(ARM_FRAMES_FILE);
                 std::fs::write(&path, record)
                     .map_err(|e| format!("cannot write the worker frame record {}: {e}", path.display()))?;
@@ -1796,6 +1807,7 @@ pub(crate) const INVENTORY_FILE: &str = "inventory.spec";
 /// The parent's `armframes` record, replayed by every worker that did not run
 /// its own discovery.
 pub(crate) const ARM_FRAMES_FILE: &str = "armframes.record";
+pub(crate) const COLD_ENTRIES_FILE: &str = "cold-entries.json";
 
 /// (issue #1971) The parent's `--define-function` declarations and
 /// `--boundaries` ranges: files, because a map of 300,000 ranges does not fit in
@@ -3101,7 +3113,7 @@ mod tests {
             synth_base: None,
             serial_callee_first: false,
             elem_objects: false,
-            arm_frames: None,
+            discovery: WorkerDiscovery::default(),
             watch: None,
         }
     }

@@ -1,5 +1,5 @@
 <decompilertest>
-<!-- P8 structuring, option testsink (default on). gcc 11 -O2 -fno-inline,
+<!-- P8 structuring, option testsink (default step, which includes on). gcc 11 -O2 -fno-inline,
      x86-64; functions of decompiler/crates/kuna-analysis/tests/fixtures/testsink.c
      (nest is assembly):
 

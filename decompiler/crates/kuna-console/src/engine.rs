@@ -688,6 +688,8 @@ pub struct ConsoleProgram {
     /// (kuna `armframes`) The whole-image frame recovery: set before the commit,
     /// it is replayed instead of searched; after it, the record that commit made.
     arm_frames: Option<kuna_analysis::aif::kuna_framereplay::ArmFrameReplay>,
+    /// The cold-entry scan can rule out all candidates. Preserve that result too.
+    cold_entries: Option<Vec<u64>>,
     /// (kuna) The loader's defined `STT_OBJECT` data symbols as `(addr, name,
     /// size)`, read from `.symtab`/`.dynsym` at load
     /// ([`ObjectLoadImage::data_symbols`]) and installed as named globals by
@@ -2553,6 +2555,16 @@ impl ConsoleProgram {
         self.arm_frames.as_ref()
     }
 
+    /// Confirmed interior entries from the deferred x86 ELF scan.
+    pub fn cold_entries(&self) -> Option<&[u64]> {
+        self.cold_entries.as_deref()
+    }
+
+    /// Use a worker's parent scan of this image at the next analysis commit.
+    pub fn replay_cold_entries(&mut self, entries: Vec<u64>) {
+        self.cold_entries = Some(entries);
+    }
+
     /// Replay a function inventory another process derived into this one, and
     /// install it through the loader-symbol seam ([`Self::read_loader_symbols`]).
     /// Returns how many entries were new here.
@@ -2926,6 +2938,14 @@ impl ConsoleProgram {
     pub fn set_assertion_outcome(&mut self, i: usize, outcome: crate::assertions::Outcome) {
         if let Some(slot) = self.assertion_outcomes.get_mut(i) {
             *slot = Some(outcome);
+        }
+    }
+
+    /// Add `warning` once to directive `i`'s recorded outcome, whatever its status.
+    pub(crate) fn add_assertion_warning(&mut self, i: usize, warning: String) {
+        let Some(Some(outcome)) = self.assertion_outcomes.get_mut(i) else { return };
+        if !outcome.warnings.contains(&warning) {
+            outcome.warnings.push(warning);
         }
     }
 
@@ -3696,14 +3716,22 @@ impl ConsoleProgram {
                     // extra roots (`armdiscseed`).
                     {
                         let arch = self.arch();
-                        let entry_out =
-                            kuna_analysis::passes::run_deferred_entry_passes_without_image(
+                        let cold = arch.archid.starts_with("x86:") && analysis_pass_enabled(arch, "coldentry");
+                        let replay = self.cold_entries.as_deref().filter(|_| cold);
+                        if let Some(entries) = replay {
+                            // These entries seed the Listing and survive the later FDE filter.
+                            merged.fde_interior_entries.extend_from_slice(entries);
+                        }
+                        let entry_out = kuna_analysis::passes::run_deferred_entry_passes_without_image(
                             &bytes,
                             arch,
                             image_path,
-                            &|id| analysis_pass_enabled(arch, id),
+                            &|id| analysis_pass_enabled(arch, id) && !(replay.is_some() && id == "coldentry"),
                         );
-                        for (_, out) in entry_out {
+                        for (id, out) in entry_out {
+                            if cold && id == "coldentry" {
+                                self.cold_entries = Some(out.fde_interior_entries.clone());
+                            }
                             merged.merge(out);
                         }
                     }
@@ -4965,6 +4993,7 @@ fn empty_program(
         rust_profile_report: None,
         analysis_image: None,
         arm_frames: None,
+        cold_entries: None,
         loader_data_objects: Vec::new(),
         loader_data_lookup_names: Vec::new(),
         loader_data_spellings: Vec::new(),

@@ -60,6 +60,30 @@ pub fn guard_memory(
     guard(data, ops, flags, addr, size, write);
 }
 
+/// Guard a stack range across each copy or fill builtin `repstring frame`
+/// placed over the bytes it overlaps, as heritage guarded the store of the
+/// loop the builtin replaced. `ops` caches the builtins for the heritage pass.
+pub fn guard_frame_builtins(
+    data: &mut Funcdata,
+    ops: &mut Option<Vec<OpId>>,
+    flags: uint4,
+    addr: &Address,
+    size: int4,
+    write: &mut Vec<VarnodeId>,
+) {
+    let ops = ops.get_or_insert_with(|| crate::kuna_repstring::frame_builtins(data));
+    if ops.is_empty() || !guarded(data, flags, addr) {
+        return;
+    }
+    let Some(stack) = data.get_arch().manage().get_stack_space() else { return };
+    if addr.get_space().is_none_or(|space| space.get_index() != stack.get_index()) {
+        return;
+    }
+    let hit: Vec<OpId> =
+        ops.iter().copied().filter(|&op| crate::kuna_repstring::writes_frame(data, op, addr.get_offset(), size)).collect();
+    guard(data, &hit, flags, addr, size, write);
+}
+
 /// Guard the range `[addr, addr+size)` with heritage properties `flags` across
 /// each of `ops`, pushing every guard output onto `write`.
 fn guard(data: &mut Funcdata, ops: &[OpId], flags: uint4, addr: &Address, size: int4, write: &mut Vec<VarnodeId>) {

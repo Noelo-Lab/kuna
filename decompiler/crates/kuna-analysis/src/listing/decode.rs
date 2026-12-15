@@ -210,6 +210,18 @@ pub fn decode_one(
     })
 }
 
+/// The control-flow result of a full lift, without keeping the p-code.
+pub(crate) fn decode_flow(
+    translate: &dyn Translate,
+    vma: u64,
+    code_space: &Rc<AddrSpace>,
+) -> KunaResult<(u32, Classified)> {
+    let d = capture_instruction::<FlowCapture>(
+        translate, vma, code_space, false, false, &mut AsmCapture::default(), None,
+    )?;
+    Ok((d.len, d.ops.finish(vma, d.len)))
+}
+
 /// Decode for the Listing walker, interning mnemonic text in the serial store
 /// or current parallel lane as soon as the assembly callback provides it.
 ///
@@ -550,6 +562,26 @@ mod tests {
         let (sleigh, ram, reads) = x86_with(&[0x68, 0x00, 0x20, 0x00, 0x00], true);
         assert!(decode_one(&sleigh, 0x1000, &ram, true, true).is_err());
         assert_eq!(reads.get(), 1, "a failed lift must not attempt assembly capture");
+    }
+
+    #[test]
+    fn flow_only_lifts_match_full_decode_at_cold_boundaries() {
+        let cases: &[&[u8]] = &[
+            &[0x90], &[0xc3], &[0xeb, 0x20], &[0x0f, 0x85, 2, 0, 0, 0],
+            &[0xe8, 4, 0, 0, 0], &[0x2e, 0xe9, 5, 0, 0, 0],
+        ];
+        for bytes in cases {
+            let (sleigh, ram, _) = x86_with(bytes, false);
+            let d = decode_one(&sleigh, 0x1000, &ram, false, false).unwrap();
+            let expected = super::super::classify::classify(&d.ops, 0x1000, d.len);
+            let (len, got) = decode_flow(&sleigh, 0x1000, &ram).unwrap();
+            assert_eq!(len, d.len);
+            assert_eq!(got.flow, expected.flow);
+            assert_eq!(got.flows, expected.flows);
+            assert_eq!(got.fall_through, expected.fall_through);
+        }
+        let (sleigh, ram, _) = x86_with(&[0x90], true);
+        assert!(decode_flow(&sleigh, 0x1000, &ram).is_err());
     }
 
     #[test]
