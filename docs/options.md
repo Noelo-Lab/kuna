@@ -436,6 +436,8 @@ Three tiers:
 | the declared signedness contradicts the casts in the body | [`signedness`](#signedness----upstream--auto--prefer-signed--prefer-unsigned-default-auto) |
 | want C-conventional signed declarations for values no operation settles | [`signedness`](#signedness----upstream--auto--prefer-signed--prefer-unsigned-default-auto) |
 | want the declaration type inference produced, without any rounding | [`signedness`](#signedness----upstream--auto--prefer-signed--prefer-unsigned-default-auto) |
+| an if/else at the end of a function is printed as an if whose arm returns, followed by the else arm's statements and a second identical return | [`tailelse`](#tailelse----on--off-default-on) |
+| the same return statement is printed at the end of an if arm and right after it | [`tailelse`](#tailelse----on--off-default-on) |
 | a stack local is declared unsigned long and every comparison on it is written (long)v | [`castsign`](#castsign----on--off-default-on) |
 | if (0 <= (long)v15) with unsigned long v15; // stack - 0x60 | [`castsign`](#castsign----on--off-default-on) |
 | the declared signedness of a frame local contradicts the casts in the body | [`castsign`](#castsign----on--off-default-on) |
@@ -2001,6 +2003,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** Nothing to set for the common case: the default `auto` already declares an -O2 loop counter `int`/`long` when every comparison on it is signed, instead of declaring it `unsigned int`/`unsigned long` and then writing `(int)v`/`(long)v` at each comparison. Set `prefer-signed` when you want the C convention for values no operation settles either -- the most DWARF-faithful arm, and the one to reach for when reading -O2 code -- and `prefer-unsigned` for the opposite tie-break (its own measurement says it is worse than doing nothing; it exists as that control). Set `upstream` to get the declaration type inference produced, byte-identical to not having the option, which is what to do when diffing against Ghidra or against kuna before this option existed. This is a readability/fidelity option: the decbench type_match metric normalizes signedness away, so it scores exactly zero either way.
 - **Where / provenance:** P9/naming-policy · kuna · presentation-default · kuna-signedness
 - **Example:** `option signedness prefer-signed`
+
+### `tailelse` -- on | off, default `on`
+
+- **Symptoms:** an if/else at the end of a function is printed as an if whose arm returns, followed by the else arm's statements and a second identical return; the same return statement is printed at the end of an if arm and right after it.
+- **What it does:** In a function that returns a value, a function-tail `if` whose arm is straight-line code ending in the `return K;` the function ends with takes the plain statements between it and that return as its `else`: `if (c) { A; return K; } B; return K;` prints `if (c) { A } else { B } return K;`. An optimizing compiler often gives each arm of an if/else that ends a function its own copy of the return, and the structurer then prints the else arm after the if. Every path runs the same statements in the same order and returns the same value; only the nesting changes. Runs in the tailform pass (nothing changes under `tailform off`), and not where `returndup auto` placed the returns of an unoptimized function from the binary.
+- **When to flip:** `on` is the default. Turn it OFF when the source writes the early return (`if (c) { A; return K; } B; return K;`), as error paths that clean up and return often are.
+- **Where / provenance:** P8/goto-quality · kuna · structure-recovery · tailelse
+- **Example:** `option tailelse off`
 
 ### `castsign` -- on | off, default `on`
 

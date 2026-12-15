@@ -4011,6 +4011,28 @@ live_true = "on"
 live_false = "off"
 
 [[settable]]
+option = "tailelse"
+values = "on|off"
+default = "on"
+live_field = "tail_else"
+live_true = "on"
+live_false = "off"
+destructive = false
+phase = "P8"
+subphase = "goto-quality"
+strength = "HARD"
+rewind = "P8"
+issue = "tailelse"
+summary = "In a function that returns a value, a function-tail `if` whose arm is straight-line code ending in the `return K;` the function ends with takes the plain statements between it and that return as its `else`: `if (c) { A; return K; } B; return K;` prints `if (c) { A } else { B } return K;`. An optimizing compiler often gives each arm of an if/else that ends a function its own copy of the return, and the structurer then prints the else arm after the if. Every path runs the same statements in the same order and returns the same value; only the nesting changes. Runs in the tailform pass (nothing changes under `tailform off`), and not where `returndup auto` placed the returns of an unoptimized function from the binary."
+use_when = "`on` is the default. Turn it OFF when the source writes the early return (`if (c) { A; return K; } B; return K;`), as error paths that clean up and return often are."
+example = "option tailelse off"
+source_decompiler = "kuna"
+inspiration = "decbench corpus: zlib inflateValidate printed `if (check && wrap) { wrap |= 4; return v3; } wrap &= ~4; return v3;` for the source's if/else"
+change_kind = "structure-recovery"
+tier = "transform"
+symptoms = "an if/else at the end of a function is printed as an if whose arm returns, followed by the else arm's statements and a second identical return|the same return statement is printed at the end of an if arm and right after it"
+
+[[settable]]
 option = "voidtailreturn"
 values = "on|off|break"
 default = "break"
