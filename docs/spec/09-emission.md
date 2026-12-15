@@ -726,7 +726,7 @@ prints as the first statement of the body: `while( true ) { c = f(x); if (c
 == -1) break; if (g(c)) break; body }`. Likewise `while (a && b);` is a test of
 `a` that leaves the loop and a bottom test of `b`, which structures as
 `do { if (!a) break; } while (b);`. Under `option loopexitcond`, whose
-values `on`, `tail` (the default) and `alltail` all do this,
+values `on`, `tail`, `calltail` (the default) and `alltail` all do this,
 `printc.rs (PrintC::emit_block_while_do_c)` and
 `printc.rs (PrintC::emit_block_do_while_c)` print such loops through
 `kuna_loopexitcond.rs (PrintC::emit_exit_fold_loop)` as `while ((c = f(x)) !=
@@ -808,7 +808,8 @@ as `while( true ) { if (t) return v; ... }`.
 
 `tail` also folds the exit tests that end a `do` loop's body, in a function
 the unoptimized-code verdict (`kuna_unoptimized.rs (is_unoptimized)`) calls
-unoptimized; `alltail` folds them in every function. gcc -O0 lays
+unoptimized; `calltail` does that too, and `alltail` folds them in every
+function. gcc -O0 lays
 `do { c = f(); } while (c != '\n' && c != -1);` out as the body, a test that
 leaves the loop and the bottom test, the same blocks as
 `do { c = f(); if (c == 10) break; } while (c != -1);`, and the structurer
@@ -834,6 +835,18 @@ condition is itself an `&&`/`||` of two blocks is not a leaf and stays in the
 body. An optimizing compiler leaves the same blocks from a rotated
 `while (b) { S; if (t) break; }`, and the decbench corpus measured the fold
 there as a loss, hence the verdict gate.
+
+`calltail` (the default) keeps one family of optimized loops: those whose
+last statement before the first folded test is a call, `x = f(...);` or
+`f(...);`, possibly cast (`kuna_loopexitcond.rs (PrintC::tail_follows_call)`
+reads the last op the head leaf prints before its test, or the last op of the
+body's final leaf when the first test prints only its test). That loop polls a
+call and tests its result on the way out, as `while ((r = waitpid(...)) == -1
+&& errno == EINTR);` compiles: `do { r = waitpid(...); if (r != -1) break; }
+while (errno == EINTR);`. On the decbench corpus the optimized tail folds
+that follow a call gained 5 functions and lost none, while those that follow
+anything else lost 22. The check only chooses where the `tail` fold applies,
+so the argument above covers every loop it prints.
 
 The tests print as `chainassoc` clauses under `COMMA_SEPARATE` and
 `LOOP_CONDITION` (`kuna_loopexitcond.rs (PrintC::emit_exit_tests)`). An exit
