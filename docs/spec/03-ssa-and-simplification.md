@@ -3637,6 +3637,48 @@ millions of keys, so `all` spends more on hashing and roughly 1 GB of resident
 memory and measured slower. `off` removes the memo and restores the exact
 re-evaluation schedule for diagnosis.
 
+The necessity of removing a factor rather than tuning a constant follows from
+the multiplicative structure of the pull-based pool. For each pass the
+scheduler walks every op and offers it to every rule registered for its
+opcode, so the work is
+
+`T = sum over sweeps w=1..W, ops o, and rules r in R(o) of C(r,o)`,
+
+a product of independent multipliers: the fixed-point sweep count `W` (about
+1,136 `oppool1` passes on the measured VM function), the op population, the
+per-opcode rule fan-out `|R(o)|`, and the per-test cost `C(r,o)`, which for a
+far rule is itself the size `k` of the web it walks. These factors multiply,
+so shrinking one constant does not change the scaling in the others. The
+sharp case is `RuleSelectCse` on a root with `k` readers: each of the `k`
+sibling offers repeats the same scan and stable sort of the group at
+`O(k log k)`, giving `O(k^2 log k)` per sweep for that root and
+`O(W k^2 log k)` across sweeps; the measured ~14.3M `RuleSubvarSext` entries
+are the same innermost multiplier for the generic far rules. The function
+missed the 120 s budget because both `W` and `k` are large in a flattened
+dispatcher -- hundreds of convergence sweeps over thousands of shared readers
+-- so micro-optimizing `C` alone leaves the `W * k^2` product intact.
+
+A versioned memo deletes a redundant factor from that product instead of
+reducing a constant. A cached offer pays only the version comparison over its
+recorded read set, `C_cache`, proportional to the small number of dependencies
+rather than to `k`; the full `C(r,o)` is paid on the first evaluation and on
+`I` real invalidations. The bound becomes
+
+`T' = O(W * N * R * C_eligibility) + sum_{(r,o)} (1 + I_{r,o}) C(r,o) + H C_cache`,
+
+where `H` is the count of unchanged re-offers and the first term is the cheap
+eligibility scan that still visits every offer. In the convergence sweeps of a
+flattened VM the webs are stable, so `I` is small and `H` dominates; for the
+CSE root the per-sweep `O(k^2 log k)` collapses to one `O(k log k)` scan plus
+`k` `O(1)` checks, and while the generation stays fixed across sweeps the
+heavy scan is paid only once. The irreducible floor is the first evaluation of
+each distinct `(rule, op)` and the graph construction behind it: the residual
+profile after PR2 was dominated by `SubvariableFlow` shadow-graph construction
+rather than by repeated re-tests. That same floor explains why `all` does not
+pay: for cheap local rules `C(r,o)` is already comparable to `C_cache` while
+the key population is millions, so the extra factor is hashing and resident
+memory rather than saved walks.
+
 `decompiler/crates/kuna-decomp/src/p3_dataflow/subflow.rs (SubvariableFlow)`
 shrinks a logical value out of a larger container: given a *root* varnode and a
 bit-mask identifying where the small value lives, it traces the value's flow
