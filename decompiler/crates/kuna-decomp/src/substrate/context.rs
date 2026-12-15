@@ -932,6 +932,8 @@ pub struct ArchContext {
     pub bool_ret_tree: bool,
     /// (kuna `tailjoin`) Mirror of `Architecture::tail_join`.
     pub tail_join: bool,
+    /// (kuna `retbranch`) Mirror of `Architecture::ret_branch`.
+    pub ret_branch: bool,
     /// (kuna) refuse to split a shared RETURN block that stores to GLOBALS
     /// (`retsplitglobal`).  Read by
     /// [`Funcdata::return_split_is_splittable`](crate::funcdata::Funcdata),
@@ -1946,6 +1948,7 @@ impl ArchContext {
             flag_hoist: false,
             bool_ret_tree: false,
             tail_join: false,
+            ret_branch: false,
             ret_split_global: false,     // retsplitglobal (the ArchSeam carries the real default)
             ret_split_limit: None,       // retsplitlimit (the ArchSeam carries the real default)
             simd_shuffle_userops: Vec::new(),

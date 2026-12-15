@@ -14,6 +14,7 @@ pub(crate) mod kuna_deadcascade;
 pub(crate) mod kuna_prunedssa;
 mod kuna_bytestorewidth;
 pub mod kuna_boolbranch;
+pub mod kuna_retbranch;
 pub(crate) mod kuna_renamereads;
 pub mod subflow;
 pub(crate) mod kuna_lowbit;

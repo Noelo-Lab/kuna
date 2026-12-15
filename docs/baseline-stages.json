@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7408,
-    7408
+    7411,
+    7411
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -6566,6 +6566,9 @@
     "data:retarms #2: the one-block if keeps the shared return inside the last branch (pass 1 only)",
     "data:retarms #3: off, the arms assign one variable in an else-if chain (pass 2 only)",
     "data:retarms #4: off, one return ends the function (pass 2 only)",
+    "data:retbranch #1: by default the branch keeps its if",
+    "data:retbranch #2: off, the call prints as a statement",
+    "data:retbranch #3: the call prints once per pass",
     "data:retshape arms #1: default, the measured arm returns its call",
     "data:retshape arms #2: default, the error arm returns -1",
     "data:retshape arms #3: the one-armed update keeps one return",
