@@ -304,6 +304,26 @@ fn infinite_self_loop_collapses() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn nested_exit_search_keeps_the_container_and_clears_temporary_marks() {
+    let (mut g, root, b) = build_graph(7);
+    g.set_start_block(root, b[0]);
+    for (src, dst) in [(0, 1), (1, 2), (2, 3), (3, 2), (3, 6), (2, 4), (4, 5), (5, 1), (1, 6)] {
+        g.add_edge(b[src], b[dst]);
+    }
+    label_loops_and_doms(&mut g, root);
+    let mut collapse = CollapseStructure::new(&mut g, root);
+    collapse.order_loop_bodies();
+    let loops = &collapse.loopbody;
+    assert_eq!(loops.len(), 2);
+    assert_eq!(loops[0].get_head(), Some(b[2]));
+    assert_eq!(loops[0].immed_container, Some(1));
+    // The tail can jump out of both loops. Prefer the exit into the outer body.
+    assert_eq!(loops[0].get_exit_block(), Some(b[4]));
+    assert_eq!(loops[1].get_exit_block(), Some(b[6]));
+    assert!(b.iter().all(|&bl| !collapse.graph.block(bl).is_mark()));
+}
+
+#[test]
 fn nested_loops_collapse() {
     // Outer loop head 1, inner loop head 2.
     // 0 -> 1
