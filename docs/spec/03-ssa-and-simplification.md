@@ -3535,6 +3535,12 @@ slice for P9 source comments. Its address respects the source space's byte
 order. A bit-field extraction that cannot describe a byte slice does not claim
 the entire containing register as its storage.
 
+A placeholder keeps its first input and slot number inline. A trace that
+stops after a single input of a wide MULTIEQUAL avoids allocating the earlier
+empty slots. A second distinct input creates the full slot list, preserving
+input order, gaps and completeness checks. Each slot stores the index plus
+one so zero still represents a gap.
+
 Six trigger rules in oppool1 (group `subvar`) seed it from ops that *prove* a
 smaller logical value exists: `RuleSubvarAnd` (INT_AND by a low mask),
 `RuleSubvarSubpiece` (SUBPIECE), `RuleSubvarCompZero` (INT_EQUAL/INT_NOTEQUAL
