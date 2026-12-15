@@ -44,6 +44,7 @@ use object::{BinaryFormat, SectionFlags};
 
 use super::kuna_itaniumctors::{earliest_entry, hex_literals, Stored, Walker};
 use super::vftable::TextRanges;
+use crate::sourcelang::{detect_compiler_pe, Compiler};
 use crate::listing::Listing;
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase, SymFact, SymKind};
 
@@ -104,7 +105,8 @@ impl AnalysisPass for VftableShapePass {
             .map(|s| (s.address(), s.address().saturating_add(s.size())))
             .collect();
         let in_rodata = |v: u64| rodata.iter().any(|&(lo, hi)| (lo..hi).contains(&v));
-        let kept = installed(&walker, &refs, &tables, ptr, &in_rodata);
+        let itanium = itanium_abi(ctx.file, ctx.bytes);
+        let kept = installed(&walker, &refs, &tables, ptr, &in_rodata, itanium);
         for table in &tables {
             if kept.contains(&table.base) && !named.contains(&table.base) {
                 emit(table, ptr, &mut out);
@@ -147,6 +149,38 @@ fn read_only_data(flags: SectionFlags) -> bool {
     c & IMAGE_SCN_CNT_INITIALIZED_DATA != 0
         && c & IMAGE_SCN_MEM_READ != 0
         && c & (IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_CNT_CODE) == 0
+}
+
+/// Does the image follow the Itanium C++ ABI (MinGW g++, or clang targeting
+/// MinGW), which passes a by-value result slot before `this`? The evidence is
+/// the MinGW `GCC:` toolchain record ([`detect_compiler_pe`]), an Itanium
+/// vtable, typeinfo or personality symbol, or an import of libstdc++, libc++
+/// or a `__gxx_personality` routine. An image with none of them is taken for
+/// MSVC-ABI (cl or clang-cl), the stricter rule: on an Itanium image that
+/// leaves no trace it can only leave a table unnamed.
+fn itanium_abi(file: &object::File, bytes: &[u8]) -> bool {
+    use object::read::ObjectSymbol;
+    detect_compiler_pe(file, bytes) == Compiler::Gcc
+        || file.symbols().any(|s| s.name().is_ok_and(itanium_symbol))
+        || file.imports().is_ok_and(|imports| {
+            imports.iter().any(|i| {
+                itanium_library(i.library()) || std::str::from_utf8(i.name()).is_ok_and(itanium_symbol)
+            })
+        })
+}
+
+/// An Itanium vtable (`_ZTV`), VTT (`_ZTT`) or typeinfo (`_ZTI`) symbol, or
+/// a `__gxx_personality` routine; x86 MinGW adds one leading underscore.
+fn itanium_symbol(name: &str) -> bool {
+    let n = name.strip_prefix('_').filter(|n| n.starts_with("_Z")).unwrap_or(name);
+    ["_ZTV", "_ZTT", "_ZTI"].iter().any(|p| n.starts_with(p)) || n.trim_start_matches('_').starts_with("gxx_personality")
+}
+
+/// A C++ runtime DLL of the Itanium-ABI toolchains (`libstdc++-6.dll`,
+/// `libc++.dll`).
+fn itanium_library(name: &[u8]) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with(b"libstdc++") || n.starts_with(b"libc++")
 }
 
 /// Every run of at least [`MIN_RUN`] aligned pointer-width words in read-only
@@ -248,15 +282,20 @@ enum Slot {
 /// method returning by value is passed its result slot first and `this`
 /// second, and builds the result in the slot's first word, so a walk that
 /// returns its first parameter or reaches its second may store anything
-/// there, and one that reads its second parameter may point that word into
-/// the object (a string's result at its own buffer). A thunk that adjusts
-/// `this` and jumps is judged by the method it reaches.
+/// there, and may point that word into the object (a string's result at its
+/// own buffer) even when the walk never reaches its return or `this`, so on an
+/// Itanium-ABI image ([`itanium_abi`]) any slot may store such a pointer. An
+/// MSVC-ABI method is passed its result slot second and never stores one in
+/// its own first word, so elsewhere only a slot that also reads its second
+/// parameter may. A thunk that adjusts `this` and jumps is judged by the
+/// method it reaches.
 fn slot(
     walker: &Walker,
     owner_of: &HashMap<u64, (usize, bool)>,
     f: u64,
     ptr: u64,
     in_rodata: &dyn Fn(u64) -> bool,
+    itanium: bool,
 ) -> (Slot, Vec<u64>) {
     let mut w = walker.walk(f, owner_of, MAX_INSNS);
     if w.accesses.is_empty() {
@@ -266,18 +305,19 @@ fn slot(
     }
     let result_slot = w.returns_this || w.via_second;
     let own: Vec<u64> = w.this_stores().filter(|s| s.1 == 0).map(|s| s.0).collect();
-    let judged = verdict(&w.reads, &w.writes, result_slot, w.uses_second, ptr, in_rodata);
+    let judged = verdict(&w.reads, &w.writes, result_slot, itanium || w.uses_second, ptr, in_rodata);
     (judged, own)
 }
 
 /// [`slot`]'s judgement of a walk's loads through `this` (offset, width,
 /// through a float register) and stores through it (the same, and what was
-/// stored), when `result_slot` says `this` may be a by-value result.
+/// stored), when `result_slot` says `this` may be a by-value result and
+/// `self_ptr` that a pointer into it may be stored in its first word.
 fn verdict(
     reads: &[(i64, u32, bool)],
     writes: &[(i64, u32, bool, Stored)],
     result_slot: bool,
-    uses_second: bool,
+    self_ptr: bool,
     ptr: u64,
     in_rodata: &dyn Fn(u64) -> bool,
 ) -> Slot {
@@ -288,7 +328,7 @@ fn verdict(
     let vptr = |&(o, n, float, s): &(i64, u32, bool, Stored)| {
         let address = match s {
             Stored::Addr(a) => in_rodata(a),
-            Stored::Inside => uses_second,
+            Stored::Inside => self_ptr,
             Stored::Other => false,
         };
         (word(o, n, float) && address) || (o == 0 && i64::from(n) >= 2 * width)
@@ -321,6 +361,7 @@ fn installed(
     tables: &[Table],
     ptr: u64,
     in_rodata: &dyn Fn(u64) -> bool,
+    itanium: bool,
 ) -> BTreeSet<u64> {
     // The walker's own map type; only looked up, never iterated.
     let owner_of: HashMap<u64, (usize, bool)> =
@@ -333,7 +374,7 @@ fn installed(
         for &g in &t.slots {
             let (v, own) = verdicts
                 .entry(g)
-                .or_insert_with(|| slot(walker, &owner_of, g, ptr, in_rodata));
+                .or_insert_with(|| slot(walker, &owner_of, g, ptr, in_rodata, itanium));
             if own.contains(&table) {
                 return true;
             }
@@ -529,6 +570,34 @@ mod tests {
         assert_eq!(verdict(&[], &[(0, 8, false, Addr(u64::MAX))], true, false, 8, &rodata), Slot::Method);
         assert_eq!(verdict(&[], &[(0, 4, false, Other)], true, false, 8, &rodata), Slot::Method);
         assert_eq!(verdict(&[(0, 4, false)], &[], true, false, 8, &rodata), Slot::NotVptr);
+    }
+
+    #[test]
+    fn the_abi_decides_whether_a_slot_may_store_a_self_pointer() {
+        let read = |name: &str| {
+            let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+            std::fs::read(&path).unwrap_or_else(|e| panic!("read fixture {name}: {e}"))
+        };
+        // MinGW (its `GCC:` record): the result slot comes first, so a slot
+        // pointing its first parameter's first word into itself may be a
+        // method returning a string.
+        let mingw = read("pe_imports.exe");
+        assert!(itanium_abi(&object::File::parse(&*mingw).unwrap(), &mingw));
+        // clang-cl and MSVC: it never is.
+        for name in ["vftableshape_pe_x64.exe", "vftableshape_lookalike_pe_x64.exe"] {
+            let msvc = read(name);
+            assert!(!itanium_abi(&object::File::parse(&*msvc).unwrap(), &msvc), "{name}");
+        }
+        assert!(itanium_symbol("_ZTVSt9exception") && itanium_symbol("__ZTV3Foo"));
+        assert!(itanium_symbol("__gxx_personality_seh0") && itanium_symbol("___gxx_personality_v0"));
+        assert!(!itanium_symbol("??_7Foo@@6B@") && !itanium_symbol("_Zfoo"));
+        assert!(itanium_library(b"libstdc++-6.dll") && itanium_library(b"LIBC++.DLL"));
+        assert!(!itanium_library(b"MSVCP140.dll"));
+        // The verdict on `b->cur = b->data` follows.
+        let rodata = |v: u64| (0x1000..0x9000).contains(&v);
+        let store = [(0, 8, false, Stored::Inside)];
+        assert_eq!(verdict(&[], &store, false, true, 8, &rodata), Slot::Method);
+        assert_eq!(verdict(&[], &store, false, false, 8, &rodata), Slot::NotVptr);
     }
 
     #[test]

@@ -6238,9 +6238,18 @@ every other binary's pass list is byte-identical to before the pass existed):
   slot whose walk returns its first parameter or reaches its second may store
   anything there: an Itanium method returning by value is passed its result slot
   before `this` and builds the result in it (a stream position of -1, an error
-  code's integer); a string's result points that word into itself, which a slot
-  may store only if it also reads its second parameter, so a callback of one
-  parameter that points a buffer's cursor into the buffer refuses its table. A
+  code's integer); a string's result points that word into itself, and its walk
+  may end at a jump before the return without reading `this`, so on an
+  Itanium-ABI image any slot may store a pointer into the object there. The
+  image is Itanium-ABI when it carries MinGW's `GCC:` toolchain record (the
+  compiler detection of `sourcelang`), an Itanium vtable, VTT, typeinfo or
+  `__gxx_personality` symbol, or an import of libstdc++, libc++ or a personality
+  routine. An MSVC-ABI method is passed its result slot second and never stores
+  such a pointer in its own first word, so on any other image, an image with no
+  evidence either way included, only a slot that also reads its second parameter
+  may, and a callback of one parameter that points a buffer's cursor into the
+  buffer refuses its table. Defaulting to the stricter rule costs at most an
+  unnamed table on an Itanium image that leaves no trace, never a false one. A
   slot that adjusts `this` and jumps (an adjustor or incremental-link thunk) is
   judged by the method it reaches. A table one of whose slots stores the table
   itself at offset 0 (its class's destructor) holds methods whatever the other
@@ -6267,10 +6276,11 @@ every other binary's pass list is byte-identical to before the pass existed):
   vftable in all but name and is named like one; a constant callback table
   stored there whose functions take some other object is named too when none of
   them touches that object's first word, or when they read it only whole as an
-  integer and store there only a read-only address or, while also reading a
-  second parameter, a pointer into the object. The pass reads the Listing, which
-  `fast` mode (what `auto` picks at 2 MiB and up) turns off: there it needs
-  `--option listing on` or `--mode reliable`.
+  integer and store there only a read-only address or a pointer into the object
+  (on an Itanium-ABI image, or from a function that also reads a second
+  parameter). The pass reads the Listing, which `fast` mode (what `auto` picks
+  at 2 MiB and up) turns off: there it needs `--option listing on` or `--mode
+  reliable`.
 
   Measured against ground truth with the Listing on, no kept table was false:
   clang-cl 21 `/GR-` builds at `/O2`, `/O1` and `/Od`, x64 and x86 (map files),
