@@ -593,6 +593,9 @@ Three tiers:
 | one native word store prints as four byte assignments into a char array | [`bytestorewidth`](#bytestorewidth----on--off-default-on) |
 | v1[1].preceding[0] = 3; followed by three = 0 assignments | [`bytestorewidth`](#bytestorewidth----on--off-default-on) |
 | a stack char array receives byte-by-byte copies of an integer constant | [`bytestorewidth`](#bytestorewidth----on--off-default-on) |
+| an unoptimized if whose arms return the same value is missing | [`retbranch`](#retbranch----on--off-default-on) |
+| if (c) return 0; return 0; in the source prints as return 0; | [`retbranch`](#retbranch----on--off-default-on) |
+| a call in an if condition prints as a statement because both arms return the same value | [`retbranch`](#retbranch----on--off-default-on) |
 | if (c) return 1; return 0; in the source prints as return c; | [`boolbranch`](#boolbranch----fold--keep--return--tree-default-tree) |
 | if (a && b) return 1; return 0; where the source returns a && b | [`boolbranch`](#boolbranch----fold--keep--return--tree-default-tree) |
 | return (a && b); where the source has if (a && b) return 1; return 0; | [`boolbranch`](#boolbranch----fold--keep--return--tree-default-tree) |
@@ -2335,6 +2338,14 @@ The control surface: each of these can make output worse on the wrong source sha
 - **When to flip:** On by default. Turn off to see upstream's split of every constant write into a byte array, one assignment per byte, for example to compare with Ghidra or to read an integer's bytes one by one.
 - **Where / provenance:** P3/simplification-quiescence · kuna · presentation-default · kuna-byte-store-width
 - **Example:** `option bytestorewidth off`
+
+### `retbranch` -- on | off, default `on`
+
+- **Symptoms:** an unoptimized if whose arms return the same value is missing; if (c) return 0; return 0; in the source prints as return 0;; a call in an if condition prints as a statement because both arms return the same value.
+- **What it does:** In a function the per-function detector (p3_dataflow/kuna_unoptimized.rs) calls unoptimized, a conditional branch whose two edges reach the same exit block keeps its `if`: `if (probe(x)) return 7; return 7;` prints as written instead of `probe(x); return 7;`. An unoptimizing compiler emits a branch for every source `if`; when both arms only load the value the function returns, the arms empty out and upstream `ActionRedundBranch` removes the branch. p3_dataflow/kuna_retbranch.rs gives the second edge its own copy of the exit block instead (a node split along an out edge, like `ActionReturnSplit`'s), so the structurer prints the branch as an `if` that returns. The exit block must only return a value: at most 8 ops, each a COPY, a MULTIEQUAL taking the same value along both edges, or the final RETURN (an exit that computes is where a rule merged two arms that did work, such as `RuleConditionalMove` folding a 0/1 select under `boolbranch fold` or the halves of an unsigned 64-bit to float conversion, and is left alone); the branch must be a machine branch (not the skip of an ARM IT block or x86 cmov, whose target is the next instruction, recorded after the flow) and its condition may read only constants, call results and possible parameters (the `test al,al` guarding a variadic prologue's register save is not kept), with no truth value in it read elsewhere. Both paths run the same copied ops to the same value, and the condition is computed once, by the same ops, before the branch: a call in it still runs once.
+- **When to flip:** `on` is the default and changes only unoptimized code. Turn it OFF for upstream's output, where a test that cannot change the result is removed and a call in its condition prints as a statement.
+- **Where / provenance:** P3/simplification-quiescence · kuna · structure-recovery · retbranch
+- **Example:** `option retbranch off`
 
 ### `boolbranch` -- fold | keep | return | tree, default `tree`
 

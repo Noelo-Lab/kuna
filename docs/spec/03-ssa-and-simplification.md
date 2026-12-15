@@ -5297,6 +5297,48 @@ constant-propagation result (P5 facts) edits the P2 control-flow artifact
 without any restart (§0.7): the next mainloop iteration simply re-heritages
 the smaller graph.
 
+(kuna) **Unoptimized branches to one exit** (`option retbranch`, default on;
+`decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_retbranch.rs (split)`).
+At `-O0` gcc emits a branch for every source `if`. When both arms of
+`if (c) return K; return K;` only load K, the arm blocks empty out and the
+branch's two edges reach one exit block, which `ActionRedundBranch` removes,
+leaving `return K;` (with any call in `c` as a statement). In a function the
+unoptimized detector accepts (`p3_dataflow/kuna_unoptimized.rs`), the action
+first asks `split`, which gives the branch's second edge its own copy of the
+exit block (`decompiler/crates/kuna-decomp/src/substrate/funcdata_block.rs
+(Funcdata::node_split_out_edge)`, the out-edge form of `node_split`); the
+structurer then prints `if (c) return K; return K;`. It requires:
+
+1. the exit block only returns a value (`copyable`): it has no out edges and
+   at most 8 ops, each a COPY, a MULTIEQUAL or the final RETURN, reading no
+   free varnode, so the cloner copies every op. An exit that computes is left
+   alone: there the arms emptied because a rule merged the work they did into
+   one computation at the join (`RuleConditionalMove`, §3.4, folding a 0/1
+   select into `return x > 0;` under `boolbranch fold`; the two halves of an
+   unsigned 64-bit integer to float conversion), and copying the exit would
+   undo the merge;
+2. each MULTIEQUAL in it takes the same varnode, or equal constants, along
+   both edges: the branch has no effect on any value;
+3. the CBRANCH is a machine branch. A conditionally executed instruction (an
+   ARM IT block, an x86 `cmov`) lifts to a CBRANCH whose target is the next
+   instruction; `record` lists those from the flow's instruction sizes right
+   after the flow, and they are left to `ActionRedundBranch`;
+4. the condition reads only constants, call results and inputs that are
+   possible parameters (`source_condition`), so the `test al,al` that guards a
+   variadic prologue's register save does not become an `if`; and no truth
+   value in it is read outside the condition (a folded select that reuses the
+   condition's own varnode).
+
+Soundness: control reaches the exit from the branch either way; each copy of
+the exit block holds the same ops, and by (2) each MULTIEQUAL of the original
+gives the same value on both edges, so the copy computes and returns what the
+original did on every path. The condition's ops are not copied: they run once,
+before the branch, exactly as before, so a call in the condition prints once,
+in the `if`. Functions the detector calls optimized are untouched, and
+`retbranch off` restores upstream's removal. Stage test
+`tests/stages/kuna-retbranch.xml`; round trip
+`decompiler/crates/kuna-cli/tests/retbranch_round_trip.rs`.
+
 
 The bounded local policy (`kuna_localstackviews.rs`) adds only positively proved local byte ranges to
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_stackeffects.rs`.

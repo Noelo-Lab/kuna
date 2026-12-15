@@ -199,6 +199,8 @@ mod repstring_round_trip;
 mod exitjoin_round_trip;
 #[path = "exitthread_round_trip.rs"]
 mod exitthread_round_trip;
+#[path = "retbranch_round_trip.rs"]
+mod retbranch_round_trip;
 
 #[path = "coff_strings.rs"]
 mod coff_strings;

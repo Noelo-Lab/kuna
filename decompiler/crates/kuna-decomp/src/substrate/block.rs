@@ -2208,6 +2208,12 @@ impl BlockGraph {
         }
     }
 
+    /// (kuna) Point out edge `slot` of `in_id` at `outafter`, leaving any other
+    /// edge to the same block alone.
+    pub fn switch_out_edge(&mut self, in_id: BlockId, slot: int4, outafter: BlockId) {
+        self.replace_out_edge(in_id, slot, outafter);
+    }
+
     /// Move the indicated \e out edge to a new input FlowBlock
     /// (C++ `BlockGraph::moveOutEdge`, `block.cc:1505`).
     pub fn move_out_edge(&mut self, blold: BlockId, slot: int4, blnew: BlockId) {
