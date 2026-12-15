@@ -6558,13 +6558,10 @@ impl<'a> CoverContext for FuncdataCoverCtx<'a> {
         let is_multiequal = o.code() == OpCode::CPUI_MULTIEQUAL;
         let mut preds = Vec::new();
         if is_multiequal {
-            let n = o.num_input();
-            for j in 0..n {
-                if o.get_in(j) == Some(vn) {
-                    let pred = self.fd.bblocks.block(parent).get_in(j);
-                    preds.push(self.fd.bblocks.block(pred).get_index());
-                }
-            }
+            o.visit_input_slots(vn, |j| {
+                let pred = self.fd.bblocks.block(parent).get_in(j);
+                preds.push(self.fd.bblocks.block(pred).get_index());
+            });
         }
         (bl, point, is_multiequal, preds)
     }
