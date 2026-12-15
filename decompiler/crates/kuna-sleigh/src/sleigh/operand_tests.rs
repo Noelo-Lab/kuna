@@ -359,3 +359,58 @@ fn change_walker_reader_navigates_independently() {
     change.push_operand(1).unwrap();
     assert_eq!(change.as_reader().get_constructor().unwrap().ct_id, 1);
 }
+
+#[test]
+fn handle_steps_follow_parse_order_through_arena_growth_and_reuse() {
+    let sla = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../specs/Ghidra/Processors/x86/data/languages/x86-64.sla");
+    let mut engine = Sleigh::new(Box::new(EmptyImage), Box::new(ContextInternal::new()));
+    engine.initialize_from_sla(&std::fs::read(sla).unwrap()).unwrap();
+    let space = Rc::clone(engine.base().manager().get_space_by_name("ram").unwrap());
+    let addr = Address::new(space, 0x1000);
+
+    for mode in [1, 2, 1] {
+        engine.set_context_default("addrsize", mode);
+        let mut pos = engine.obtain_context(&addr, ParseState::Disassembly).unwrap();
+        assert!(pos.handle_steps.is_empty());
+        let mut expected = Vec::new();
+        let mut stack = vec![(pos.base_state, 0, false)];
+        let table = &engine.base.symtab;
+        while let Some((i, depth, returning)) = stack.pop() {
+            let state = &pos.state[i];
+            let source = if let Some(ct) = state.ct {
+                if !returning {
+                    stack.push((i, depth, true));
+                    stack.extend(state.resolve.iter().rev().map(|&child| (child, depth + 1, false)));
+                    continue;
+                }
+                let Some(h) = table.get_constructor(ct).unwrap().get_templ() else { continue };
+                if engine.base.templates[h].get_result().is_none() {
+                    continue;
+                }
+                HandleSource::Result(h)
+            } else {
+                let parent = &pos.state[state.parent.unwrap()];
+                let slot = parent.resolve.iter().position(|&child| child == i).unwrap();
+                let ct = table.get_constructor(parent.ct.unwrap()).unwrap();
+                let id = ct.get_operand(slot as i32).unwrap();
+                let SymbolKind::Operand(op) = table.find_symbol_by_id(id).unwrap().kind() else {
+                    panic!("expected operand");
+                };
+                match op.get_defining_symbol() {
+                    Some(sym) => HandleSource::Symbol(sym),
+                    None => HandleSource::Expression(id),
+                }
+            };
+            expected.push(HandleStep { from_root: pos.base_state - i, depth, source });
+        }
+
+        let capacity = expected.first().unwrap().from_root + 1;
+        assert!(expected.iter().any(|step| step.from_root >= capacity));
+        pos.initialize(engine.const_space(), capacity as i32);
+        engine.resolve(&mut pos, false, None, true).unwrap();
+        assert!(pos.state.len() > capacity);
+        assert_eq!(pos.handle_steps, expected);
+        engine.resolve_handles(&mut pos).unwrap();
+    }
+}
