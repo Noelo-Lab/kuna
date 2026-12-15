@@ -2527,7 +2527,8 @@ mod tests {
         // and kuna-deadtail / a return tail copied to its gotos is not printed again after a return
         // and kuna-tailjoin / a function tail gcc copied into a returning if arm prints once (option tailjoin)
         // and kuna-retbranch / an unoptimized branch whose two edges reach one exit keeps its if (option retbranch)
-        assert_eq!(count, 1159, "corpus file count drifted");
+        // and kuna-guardwin / a slot past four elements read after an unbounded indexed frame store reads the array
+        assert_eq!(count, 1160, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

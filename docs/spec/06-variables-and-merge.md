@@ -3100,7 +3100,10 @@ copies and PIECEs into the range, and SUBPIECEs above the low end, which print
 as the bytes (`v1._6_2_`), do not. `decompile_drive.rs
 (decompile_func_full_with_override_dyn_prefollowed)` analyzes a spoiled
 function (`Funcdata::spoil_stack_store_guard`) again from a freshly built copy
-with the guard off for it, not by a restart in place, so nothing the guarded
+with the guard off for it, not by a restart in place (when the guard kept a
+slot only an unbounded store's whole window reaches, the first such copy keeps
+the guard with that window cut to four elements, chapter 03, and only a second
+spoil turns it off), so nothing the guarded
 analysis recovered (its pending comments, its Override entries) seeds the
 second. The second analysis therefore prints
 the unguarded analysis. Another example is a buffer written only by a walk through a
