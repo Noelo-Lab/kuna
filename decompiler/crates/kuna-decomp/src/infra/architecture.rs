@@ -1454,6 +1454,9 @@ pub struct Architecture {
     /// (kuna `testjoin`) Join two copies of a conditional test the compiler
     /// duplicated; see [`crate::p8_structure::kuna_testjoin`].
     pub test_join: bool,
+    /// (kuna `testjoin entry`) Also join copies that load through the same register
+    /// and drop a copy the join emptied; see [`crate::p8_structure::kuna_testjoin`].
+    pub test_join_entry: bool,
     /// (kuna `testsink step`) Test a loop counter's stepped value where the latch
     /// tests it before the step; see [`crate::p8_structure::kuna_teststep`].
     pub test_step: bool,
@@ -2959,6 +2962,7 @@ impl Architecture {
             head_sink: false, // (kuna) option headsink; reset_defaults sets the shipped default
             frameless_home: false, // (kuna) option framelesshome; reset_defaults sets the shipped default
             test_join: false, // (kuna) option testjoin; reset_defaults sets the shipped default
+            test_join_entry: false, // (kuna) option testjoin entry; reset_defaults sets the shipped default
             test_step: false, // (kuna) option testsink step; reset_defaults sets the shipped default
             goto_next: false, // (kuna) option gotonext; reset_defaults sets the shipped default
             import_data: false,
@@ -3344,6 +3348,7 @@ impl Architecture {
         self.head_sink = true; // (kuna) option headsink default-on: a loop latch statement the loop entry also ends with runs once at the loop top when that is exact
         self.frameless_home = true; // (kuna) option framelesshome default-on: a value homed in the frame of a function with no frame pointer calls it unoptimized
         self.test_join = true; // (kuna) option testjoin default-on: two copies of a conditional test the compiler duplicated join into one block
+        self.test_join_entry = true; // (kuna) option testjoin default `entry`: a loop entered at its test through a jump has one entry
         self.test_step = true; // (kuna) option testsink default `step`: a single-exit loop's latch test of a counter before its step tests the stepped value
         self.loop_test = crate::p8_structure::kuna_looptest::LoopTestMode::Proven; // (kuna) option looptest default `proven`; `option looptest binary` prints every loop where the binary tests it
         self.for_step = crate::p8_structure::kuna_forstep::ForStep::Wide; // (kuna) option forstep default `wide`: a top-tested loop's exact step scheduled ahead of the rest of the body prints as the `for` update, also when the body reads the stepped value, the step goes through a temporary, or an exit that never reads the variable follows it; `option forstep mid` keeps the narrower rule, `off` prints `while`
@@ -4283,6 +4288,7 @@ impl Architecture {
         ctx.volatile_shape = self.volatile_shape; // volatileshape
         ctx.head_sink = self.head_sink; // headsink
         ctx.test_join = self.test_join; // testjoin
+        ctx.test_join_entry = self.test_join_entry; // testjoin entry
         ctx.test_step = self.test_step; // testsink step
         ctx.iteregion = self.iteregion; // iteregion (diamond -> ?: ternary, runtime-choice)
         ctx.iteregion_record = self.iteregion_record; // iteregion auto

@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7368,
-    7368
+    7373,
+    7373
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -4155,6 +4155,11 @@
     "data:TESTJOIN #2: off enters both loops past their first test with a goto",
     "data:TESTJOIN #3: count_blanks's range tests stay apart under both values",
     "data:TESTJOIN #4: one goto per function under off, count_blanks's alone by default",
+    "data:TESTJOIN ENTRY #1: free_lists prints three whiles by default, one under on",
+    "data:TESTJOIN ENTRY #2: on enters free_lists's second loop through a goto",
+    "data:TESTJOIN ENTRY #3: attach's loop tests *name by default",
+    "data:TESTJOIN ENTRY #4: attach's loop tests a copy of *name under on",
+    "data:TESTJOIN ENTRY #5: the one goto is free_lists's under on",
     "data:TESTSINK #1: the back-edge copy runs ahead of the test and the loop prints top-tested by default",
     "data:TESTSINK #2: off keeps the copy behind the break",
     "data:TESTSINK #3: a latch that loads the next node keeps its if-break under both values",

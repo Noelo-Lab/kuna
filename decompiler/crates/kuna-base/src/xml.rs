@@ -2516,7 +2516,8 @@ mod tests {
         // and kuna-repframe / a rep fill or copy into the function's own frame is a builtin (repstring frame)
         // and kuna-condstmts-nest / a call ahead of a later && test starts a nested if (condstmts nest)
         // and kuna-vftableshape / a /GR- PE names the vftables its constructors store (option vftableshape)
-        assert_eq!(count, 1148, "corpus file count drifted");
+        // and kuna-testjoin-entry / a loop entered at its bottom test gets one entry (testjoin entry)
+        assert_eq!(count, 1149, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

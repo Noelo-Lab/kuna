@@ -1659,7 +1659,7 @@ the same way, which is exact but prints one loop where the source has two.
 `option dedupitetail on` keeps only the if/else hoisting above and prints the
 copies as before; `off` turns both off.
 
-**Duplicated tests (`testjoin`, the default).** The compiler copies other
+**Duplicated tests (`testjoin on`).** The compiler copies other
 small test blocks too: loop rotation puts a copy of a loop's first test in front
 of the loop, so a `while (*s == ' ' || *s == '\t') s++;` compiles to an entry
 test of `' '`, a body that steps and tests `' '` again (looping on itself), and
@@ -1704,6 +1704,48 @@ Unoptimized functions are left alone, as are tests whose copies branch with
 opposite senses on a condition computed before the run (`count_blanks` in
 `tests/stages/kuna-testjoin.xml`). `option testjoin off` prints each copy where
 the binary has it.
+
+**Loops entered at their test (`testjoin entry`, the default).** gcc lays out a
+rotated loop with its test `L` at the bottom of the body and a copy `G` in front
+of the loop. A path that skips earlier work (an `if` around the code before the
+loop, or the previous loop's guard when several loops run in turn) jumps
+straight to `L`, so the loop has two entries and the structurer prints
+`goto label;` into the last statement of its body. `G` and `L` end in a
+conditional branch to the same two targets, but `testjoin on` cannot join them
+when each loads the value it tests through a different SSA value of one
+register (`*name` from the two values of `name`), and the joined `L` would stay
+behind as an empty block the skip path still enters. Under `entry`,
+`kuna_testjoin.rs (entry_copy)` picks a pair where every op of `L` but its
+MULTIEQUALs is in its run, `L` has two or more predecessors and lies on a
+cycle, `G` is not reachable from `L`,
+and the function reaches `L` without passing either branch target
+(`kuna_testjoin.rs (entered_outside)`): `L` really is a second way into the
+loop. For that pair two loads join when their addresses are values of the same
+register (`kuna_latchjoin.rs (same_register)`; not a constant, not storage whose
+address matters), and after the join each copy left with only MULTIEQUALs and a
+branch to `J` (`kuna_testjoin.rs (emptied)`) is removed, so every entry reaches
+`J`.
+
+The upstream node join, which runs first, often takes only the compare and the
+branch of `G` and `L` into a block `J` of its own and leaves each load in its
+copy, which now falls into `J`. `kuna_testjoin.rs (find_sink)` handles that
+shape when no pair joins: `J` has two predecessors that fall into it, `L` (two
+or more predecessors) on a cycle and entered from outside as above, `G` not reachable from `L`, and no
+predecessor of `L` already branches to `J`. `kuna_testjoin.rs (match_tails)`
+pairs every op of `L` with one of the last ops of `G` (stepping over up to
+`kuna_testjoin.rs (MAX_SINK_SKIPS)` = 2 side-effect-free ops of `G`) under the
+identity rule above, with equal constants matching. `kuna_testjoin.rs
+(execute_sink)` moves `G`'s matched ops to the top of `J`, reads each input the
+copies differ in through a MULTIEQUAL of `J` (an existing one that already
+selects the two values, or a new one), points `J`'s MULTIEQUALs of the two
+copies' outputs at the moved ops, and deletes `L`'s matched ops; `L` is then
+empty and removed. *Soundness:* as for the join: the moved ops hold no call,
+store or user op, a stepped-over op of `G` reads none of them, and their outputs
+were read only by each other and by `J`'s MULTIEQUALs pairing them, so each path
+into `J` computes what its own copy computed. The kmod `cfg_free` loops (four
+lists freed in turn, each guard jumping to the next loop's bottom test) print as
+four `while` loops without a goto. `option testjoin on` keeps the earlier joins
+only (`tests/stages/kuna-testjoin-entry.xml`).
 
 ### iteregion — `?:` recovery (angr `ITERegionConverter`)
 
