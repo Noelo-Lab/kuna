@@ -1114,7 +1114,9 @@ fn find(data: &Funcdata) -> Option<Reroute> {
     None
 }
 
-/// Move `r.x`'s edge from `r.t` to `r.h`.
+/// Move `r.x`'s edge from `r.t` to `r.h`. Every check that can fail comes
+/// before the first change: a failure after it would leave `T`'s MULTIEQUALs
+/// and in-edges out of step, so it panics instead of returning.
 fn apply(data: &mut Funcdata, r: &Reroute) -> KunaResult<()> {
     let tb = data.bblocks_ref().block(r.t);
     let sx = tb.get_in_index(r.x);
@@ -1141,19 +1143,19 @@ fn apply(data: &mut Funcdata, r: &Reroute) -> KunaResult<()> {
     if shrink {
         for op in multiequals(data, r.t) {
             data.op_remove_input(op, sx);
-            data.op_zero_multi(op)?;
+            data.op_zero_multi(op).expect("exitthread: zero a MULTIEQUAL of T");
         }
     }
     data.bblocks_mut().switch_edge(r.x, r.t, r.h);
     let slot = data.bblocks_ref().block(r.h).get_in_index(r.x);
     for &(op, v) in &r.hvals {
-        data.op_insert_input(op, v, slot)?;
+        data.op_insert_input(op, v, slot).expect("exitthread: a MULTIEQUAL input for the moved edge");
     }
     // A value H's blocks read from above H: a MULTIEQUAL in H of it and the
     // value of its storage at the end of X, read wherever H dominates the read.
     for ((v, b, _), uses) in r.patches.iter().zip(&uses) {
         let (addr, size) = {
-            let vn = data.vbank().get(*v).ok_or_else(|| KunaError::lowlevel("exitthread: stale value"))?;
+            let vn = data.vbank().get(*v).expect("exitthread: stale value");
             (vn.get_addr().clone(), vn.get_size())
         };
         let n = data.bblocks_ref().block(r.h).size_in();
@@ -1161,11 +1163,11 @@ fn apply(data: &mut Funcdata, r: &Reroute) -> KunaResult<()> {
         let pc = data.bb_op_head(r.h).and_then(|o| data.obank().get(o)).map(|o| o.get_addr().clone()).unwrap_or_else(|| addr.clone());
         let phi = data.new_op(n, pc);
         data.op_set_opcode(phi, crate::typeop::type_op_for(OpCode::CPUI_MULTIEQUAL));
-        let out = data.new_varnode_out(size, &addr, phi)?;
-        data.op_set_all_input(phi, &ins)?;
+        let out = data.new_varnode_out(size, &addr, phi).expect("exitthread: a patch MULTIEQUAL output");
+        data.op_set_all_input(phi, &ins).expect("exitthread: patch MULTIEQUAL inputs");
         data.op_insert_begin(phi, r.h);
         for &(u, s) in uses {
-            data.op_set_input(u, out, s)?;
+            data.op_set_input(u, out, s).expect("exitthread: a patched read");
         }
     }
     data.structure_reset();
