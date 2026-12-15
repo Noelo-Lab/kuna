@@ -701,7 +701,10 @@ enormously for output quality, and the machinery is layered:
 - *Loops first, innermost first.* `blockaction.rs (LoopBody)` records every
   natural-loop body up front (identical heads merged, bodies ordered deepest
   first), because gotos must be resolved inside the innermost loop before the
-  containing loop can collapse. The candidate list survives graph mutation as
+  containing loop can collapse. Exit selection reads the enclosing loop by
+  its index in this order. Both exit choices under `loopcondhoist` read the
+  same records before the selected exit is stored.
+  The candidate list survives graph mutation as
   `blockaction.rs (FloatingEdge)` records — an edge is remembered by its
   endpoints' current collapsed representatives, not by index.
 - *The trace.* `blockaction.rs (TraceDAG)` traces every path from the scope's
