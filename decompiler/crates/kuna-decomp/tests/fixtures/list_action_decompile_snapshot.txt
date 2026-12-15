@@ -329,7 +329,8 @@
 0322                  iteregion
 0323                  iteboolean
 0324                  nestand
-0325                  paramcopyhoist
-0326                  lowerswitchkeep
-0327        !         prototypewarnings
-0328                  stop
+0325                  condnest
+0326                  paramcopyhoist
+0327                  lowerswitchkeep
+0328        !         prototypewarnings
+0329                  stop

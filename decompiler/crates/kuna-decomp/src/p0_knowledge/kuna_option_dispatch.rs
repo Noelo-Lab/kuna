@@ -575,9 +575,10 @@ kuna_options! { self, p1;
         Ok(msg)
     },
     "condstmts" => {
-        let (val, msg) =
+        let ((val, nest), msg) =
             crate::p8_structure::kuna_condstmts::OptionCondStmts.apply(p1)?;
         self.cond_stmts = val;
+        self.cond_stmts_nest = nest;
         Ok(msg)
     },
     "gotoreduce" => {

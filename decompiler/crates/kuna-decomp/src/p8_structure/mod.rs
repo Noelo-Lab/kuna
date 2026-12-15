@@ -8,6 +8,7 @@ pub mod kuna_armtail;
 mod kuna_compgraph;
 pub mod kuna_clonephiorder;
 pub mod kuna_condfold;
+pub mod kuna_condnest;
 pub mod kuna_condstmts;
 pub mod kuna_crossjumpreverter;
 pub mod kuna_dedupitetail;

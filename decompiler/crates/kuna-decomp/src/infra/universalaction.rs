@@ -935,6 +935,8 @@ pub fn universal_sched(
             act!(crate::p8_structure::kuna_iteboolean::ActionIteBoolean::boxed("blockrecovery")),
             // (kuna `condfold auto`) `if (a) { if (b) S }` prints `if (a && b) S`.
             act!(crate::p8_structure::kuna_nestand::ActionNestAnd::boxed("blockrecovery")),
+            // (kuna `condstmts nest`) `if (a && (f(), b)) S` prints `if (a) { f(); if (b) S }`.
+            act!(crate::p8_structure::kuna_condnest::ActionCondNest::boxed("blockrecovery")),
             // (kuna) paramcopyhoist (option `paramcopyhoist`, default-OFF - a runtime
             // choice).  Re-anchors an unmodified incoming parameter's trim COPY in the
             // entry block so its copy-shadow prints with the other parameter spills.
