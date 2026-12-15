@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7405,
-    7405
+    7408,
+    7408
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -7028,6 +7028,9 @@
     "data:tailform no-return #9: off, lookup returns inside the if after its loop and abort ends it",
     "data:tailform void return #1: off, the arm ends in a return",
     "data:tailform void return #2: on, the arm ends in its store",
+    "data:tailjoin #1: by default the store prints once, after the if",
+    "data:tailjoin #2: off, the arm prints its own copy and returns",
+    "data:tailjoin #3: three stores across both passes",
     "data:tee-O2 tail-jumps #1: indirect-jump-as-call marker (pass 1 off only)",
     "data:tee-O2 tail-jumps #2: unresolved GOT-pointer indirect call (pass 1 off only)",
     "data:tee-O2 tail-jumps #3: tail call resolves to named setlocale (pass 2 on only)",

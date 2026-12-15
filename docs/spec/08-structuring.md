@@ -4242,6 +4242,38 @@ functions printed from a gcc -O2 fixture under `return` and `tree` beside their
 source with gcc and clang at -O0 and -O2 and checks that each returns what the
 source returns and calls its helpers as often.
 
+### tailjoin — a function tail the compiler copied into an `if` arm
+
+`if (p) dispose(p); p = 0;` compiles, under shrink-wrapping, to a call path
+with its own copy of the store and the epilogue, so structuring prints
+`if (p) { dispose(p); p = 0; return; } p = 0;`.
+`decompiler/crates/kuna-decomp/src/p8_structure/kuna_tailjoin.rs (ActionTailJoin)`
+runs after `armtail` (`option tailjoin`, default on). It matches an `if`
+without `else` that is the second-to-last statement of the function body,
+whose arm is straight-line code (leaves only) ending in `S; return R;`, where
+the body's last statement is a leaf that prints exactly `S` and returns `R`
+(`kuna_tailjoin.rs (site)`). The arm's last leaf is flagged, and the printer
+skips that copy of `S` and its `return` (`kuna_tailjoin.rs (skipped)`), so the
+arm falls out of the `if` into the remaining copy: `if (p) dispose(p); p = 0;`.
+
+Sound because the two copies print the same C. Each pair of statements has the
+same operation and callee, equal constants, the same variables (one high
+variable) or global storage, and inline expressions of the same shape
+(`kuna_tailjoin.rs (same_op)`). On the arm's path no statement runs between the
+arm's other statements and the remaining copy, so that copy reads the
+variables and memory the skipped copy read, computes the same values and
+returns the same value. The other path is unchanged. No op is cloned, moved or
+removed. An arm with its own nested control flow is left alone, because sources
+write a copy for each early-exit path (`cleanup(); return;` after each failed
+check).
+
+On the decbench corpus, `tailjoin` on against off changes 13 functions: 10
+more are structurally exact and none fewer (11 closer, 2 further). Requiring a
+straight-line arm keeps the losses at zero. Joining every identical copy,
+nested arms included, made 4 exact functions worse; each source wrote
+`cliShowParseError(); return;` or `osalSysUnlock(); return;` after its own
+failed check.
+
 ### flaghoist — one assignment of a flag a chain of failed tests sets
 
 `done = 0; if (a && b) { S; done = 1; }` compiles to a test of `a`, a test of

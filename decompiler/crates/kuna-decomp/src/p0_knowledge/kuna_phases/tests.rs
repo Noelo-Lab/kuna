@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_286() {
-    assert_eq!(kuna_num_settables(), 286);
-    assert_eq!(SETTABLE_TABLE.len(), 286);
+fn settable_count_is_287() {
+    assert_eq!(kuna_num_settables(), 287);
+    assert_eq!(SETTABLE_TABLE.len(), 287);
 }
 
 #[test]
-fn tier_counts_are_55_core_163_transform_68_analysis() {
+fn tier_counts_are_55_core_164_transform_68_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_55_core_163_transform_68_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (55, 163, 68));
+    assert_eq!((core, transform, analysis), (55, 164, 68));
 }
 
 #[test]
@@ -999,7 +999,8 @@ fn option_values_live_value_present_for_78() {
     // +1 for `tailelse` (live_field = tail_else).
     // +1 for `nestedexit` (live_field = nested_exit).
     // +1 for `flaghoist` (live_field = flag_hoist).
-    assert_eq!(with_live, 107);
+    // +1 for `tailjoin` (live_field = tail_join).
+    assert_eq!(with_live, 108);
 }
 
 #[test]
@@ -1283,7 +1284,7 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `framelesshome`; its P3 row sits after `headsink`.
     // +1 for `retarms`; its P8 row sits after `errtail`.
     // +1 for `exitthread`; its P8 row sits after `exitjoin`.
-    assert_eq!(json.matches("},\n").count(), 285);
+    assert_eq!(json.matches("},\n").count(), 286);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

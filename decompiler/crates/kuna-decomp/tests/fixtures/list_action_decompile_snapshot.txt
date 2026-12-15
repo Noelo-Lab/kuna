@@ -328,12 +328,13 @@
 0321                  tailform
 0322                  armtail
 0323                  flaghoist
-0324                  boolret
-0325                  iteregion
-0326                  iteboolean
-0327                  nestand
-0328                  condnest
-0329                  paramcopyhoist
-0330                  lowerswitchkeep
-0331        !         prototypewarnings
-0332                  stop
+0324                  tailjoin
+0325                  boolret
+0326                  iteregion
+0327                  iteboolean
+0328                  nestand
+0329                  condnest
+0330                  paramcopyhoist
+0331                  lowerswitchkeep
+0332        !         prototypewarnings
+0333                  stop

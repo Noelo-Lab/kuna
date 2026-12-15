@@ -4877,8 +4877,13 @@ impl PrintC {
             }
             let skip = crate::p8_structure::kuna_tailform::skipped_return(fd, blk);
             let saved = std::mem::replace(&mut self.tailform_skip, skip);
+            // (kuna tailjoin) The arm's copy of the function tail is not printed.
+            let joined = crate::p8_structure::kuna_tailjoin::skipped(fd, blk).unwrap_or_default();
+            let skip_base = self.select_skip.len();
+            self.select_skip.extend(joined);
             // The copy's `copy` field is a *bblocks* BlockId.
             self.emit_basic_block_ops(fd, arch, under, true);
+            self.select_skip.truncate(skip_base);
             self.tailform_skip = saved;
         }
     }
@@ -5498,6 +5503,7 @@ impl PrintC {
             return false;
         };
         let tailform_skip = crate::p8_structure::kuna_tailform::skipped_return(fd, body);
+        let joined = crate::p8_structure::kuna_tailjoin::skipped(fd, body).unwrap_or_default();
         let mut printed = 0;
         let mut cur = fd.bb_op_head(under);
         while let Some(inst) = cur {
@@ -5506,7 +5512,7 @@ impl PrintC {
                 Some(o) => o,
                 None => continue,
             };
-            if self.is_suppressed_statement(fd, inst) || Some(inst) == tailform_skip {
+            if self.is_suppressed_statement(fd, inst) || Some(inst) == tailform_skip || joined.contains(&inst) {
                 continue;
             }
             // The body always prints under NO_BRANCH: every branch op is skipped.

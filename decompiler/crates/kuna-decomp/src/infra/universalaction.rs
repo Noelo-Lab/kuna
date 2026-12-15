@@ -929,6 +929,9 @@ pub fn universal_sched(
             // (kuna `flaghoist`) `if (a) v = K; else if (b) v = K; else { S; v = K2; }`
             // prints `v = K; if (!a && !b) { S; v = K2; }` (print-tree edit only).
             act!(crate::p8_structure::kuna_flaghoist::ActionFlagHoist::boxed("blockrecovery")),
+            // (kuna `tailjoin`) `if (c) { A; S; return; } S;` prints `if (c) { A; } S;`
+            // (print-only: the arm's copy of `S` is skipped).
+            act!(crate::p8_structure::kuna_tailjoin::ActionTailJoin::boxed("blockrecovery")),
             act!(crate::p8_structure::kuna_boolret::ActionBoolRet::boxed("blockrecovery")),
             // (kuna) angr ITERegionConverter (option `iteregion`, default-OFF — a
             // runtime choice).  After the tree is final + goto targets labelled,
