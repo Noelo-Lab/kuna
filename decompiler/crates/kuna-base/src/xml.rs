@@ -2524,7 +2524,8 @@ mod tests {
         // and kuna-loopcalltail / an optimized do loop's exit test right after a call prints in its condition (option loopexitcond calltail)
         // and kuna-nestedexit / a nested loop leaves through its other exit when its first is the enclosing loop's head
         // and kuna-flaghoist / a flag cleared on each failed test prints one clear before one && test (option flaghoist)
-        assert_eq!(count, 1156, "corpus file count drifted");
+        // and kuna-deadtail / a return tail copied to its gotos is not printed again after a return
+        assert_eq!(count, 1157, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
