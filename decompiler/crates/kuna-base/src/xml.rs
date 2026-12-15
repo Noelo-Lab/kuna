@@ -2511,7 +2511,8 @@ mod tests {
         // and kuna-compactc / option compactc leaves out storage comments and structuring notes and shortens union puns
         // and kuna-framelesshome / a frameless -O0 function homes its parameter (option framelesshome)
         // and kuna-teststep / a latch test of a count before its step tests the stepped value (testsink step)
-        assert_eq!(count, 1143, "corpus file count drifted");
+        // and kuna-nesteddo / a retry of one call in two nested do loops prints as one do-while joined by || (option loopexitcond)
+        assert_eq!(count, 1144, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
