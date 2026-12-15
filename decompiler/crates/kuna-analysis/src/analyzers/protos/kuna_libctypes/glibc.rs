@@ -61,7 +61,7 @@ use kuna_base::types::{int4, uint4};
 use kuna_decomp::dtype::{type_metatype, Datatype, TypeFactory, TypeField};
 use std::rc::Rc;
 
-use super::{named_aggregate, Layout};
+use super::named_aggregate;
 
 /// The type of one field of a published layout. Spelled in C terms rather than
 /// in glibc's `__dev_t`/`__off_t` typedefs, which carry no more information than
@@ -110,7 +110,7 @@ pub(super) struct GlibcField {
 }
 
 /// Shorthand for a row.
-const fn f(off: int4, name: &'static str, ty: FTy) -> GlibcField {
+pub(super) const fn f(off: int4, name: &'static str, ty: FTy) -> GlibcField {
     GlibcField { off, name, ty }
 }
 
@@ -411,6 +411,7 @@ fn field_type(
     types: &dyn TypeFactory,
     word_size: uint4,
     this: Option<&Rc<Datatype>>,
+    naming: super::super::LibcNaming,
 ) -> KunaResult<Rc<Datatype>> {
     let ptr = types.get_size_of_pointer();
     match ty {
@@ -440,15 +441,15 @@ fn field_type(
             types.get_type_pointer(ptr, v, word_size)
         }
         FTy::Arr(elem, count) => {
-            let e = field_type(elem, types, word_size, this)?;
+            let e = field_type(elem, types, word_size, this, naming)?;
             types.get_type_array(*count, e)
         }
         // One level deep by construction (`stat` holds `timespec`s and nothing
         // else nests), so this recursion has no cycle to fall into; the unit
         // test `glibc_layouts_nest_at_most_one_level` is what keeps it that way.
-        FTy::Named(n) => named_aggregate(n, types, word_size, Layout::Glibc),
+        FTy::Named(n) => named_aggregate(n, types, word_size, naming),
         FTy::NamedPtr(n) => {
-            let s = named_aggregate(n, types, word_size, Layout::Glibc)?;
+            let s = named_aggregate(n, types, word_size, naming)?;
             types.get_type_pointer(ptr, s, word_size)
         }
         FTy::SelfPtr => {
@@ -473,10 +474,11 @@ pub(super) fn build_fields(
     types: &dyn TypeFactory,
     word_size: uint4,
     this: Option<&Rc<Datatype>>,
+    naming: super::super::LibcNaming,
 ) -> KunaResult<Vec<TypeField>> {
     let mut out = Vec::with_capacity(fields.len());
     for field in fields {
-        let ty = field_type(&field.ty, types, word_size, this)?;
+        let ty = field_type(&field.ty, types, word_size, this, naming)?;
         out.push(TypeField::new(field.off, field.off, field.name, ty));
     }
     Ok(out)
@@ -501,7 +503,7 @@ pub(super) fn build_fields(
 /// place. Everything refused here keeps the sized opaque shells, which is the
 /// `opaque` value's behaviour exactly.
 pub(crate) fn target_is_glibc_x86_64(file: &object::File) -> bool {
-    x86_64_elf(file) && dynstr(file).is_some_and(names_glibc)
+    is_x86_64(file) && dynstr(file).is_some_and(names_glibc)
 }
 
 /// Is this image one the WIDTHS in [`super::NAMED_AGGREGATES`] are true of?
@@ -522,13 +524,48 @@ pub(crate) fn target_is_glibc_x86_64(file: &object::File) -> bool {
 /// i386, ARM, AArch64 (whose `stat` is 128 bytes and `pthread_mutex_t` 48), PE
 /// and Mach-O are all refused, and keep the width-stable `void *` signatures.
 pub(crate) fn target_takes_the_widths(file: &object::File) -> bool {
-    x86_64_elf(file) && dynstr(file).is_none_or(names_glibc)
+    is_x86_64(file) && dynstr(file).is_none_or(names_glibc)
 }
 
-fn x86_64_elf(file: &object::File) -> bool {
+pub(crate) fn is_x86_64(file: &object::File) -> bool {
     use object::Object;
     file.format() == object::BinaryFormat::Elf
         && file.architecture() == object::Architecture::X86_64
+}
+
+pub(crate) fn is_aarch64(file: &object::File) -> bool {
+    use object::Object;
+    file.format() == object::BinaryFormat::Elf
+        && file.architecture() == object::Architecture::Aarch64
+}
+
+/// Which C library an ELF image targets, from structural evidence only.
+///
+/// The layout tables are keyed by `(architecture, libc family)` because the
+/// same architecture ships different records under different libcs (AArch64
+/// `pthread_mutex_t` is 48 bytes on glibc but 40 on bionic; `sigaction` is
+/// 152 vs 32). An unrecognised family is [`super::super::LibcFamily::Unknown`]
+/// and the caller must stay on the portable set rather than guess.
+pub(crate) fn libc_family(file: &object::File) -> super::super::LibcFamily {
+    use object::Object;
+    if file.format() != object::BinaryFormat::Elf {
+        return super::super::LibcFamily::Unknown;
+    }
+    if file.section_by_name(".note.android.ident").is_some() {
+        return super::super::LibcFamily::Bionic;
+    }
+    let Some(data) = dynstr(file) else {
+        return super::super::LibcFamily::Unknown;
+    };
+    if names_glibc(data) {
+        super::super::LibcFamily::Glibc
+    } else if names_bionic(data) {
+        super::super::LibcFamily::Bionic
+    } else if names_musl(data) {
+        super::super::LibcFamily::Musl
+    } else {
+        super::super::LibcFamily::Unknown
+    }
 }
 
 fn dynstr<'d>(file: &object::File<'d>) -> Option<&'d [u8]> {
@@ -539,4 +576,22 @@ fn dynstr<'d>(file: &object::File<'d>) -> Option<&'d [u8]> {
 fn names_glibc(data: &[u8]) -> bool {
     data.split(|b| *b == 0)
         .any(|s| s == b"libc.so.6" || s.starts_with(b"GLIBC_"))
+}
+
+/// Bionic's soname is `libc.so` (never `libc.so.6`); the split Android library
+/// names (`libdl.so`, `liblog.so`, `libandroid.so`) are likewise bionic-only.
+/// `libm.so` is deliberately NOT a marker: the unversioned math soname is a
+/// generic development name other libcs/toolchains may carry.
+fn names_bionic(data: &[u8]) -> bool {
+    data.split(|b| *b == 0).any(|s| {
+        matches!(
+            s,
+            b"libc.so" | b"libdl.so" | b"liblog.so" | b"libandroid.so"
+        )
+    })
+}
+
+fn names_musl(data: &[u8]) -> bool {
+    data.split(|b| *b == 0)
+        .any(|s| s.starts_with(b"libc.musl-") || s.starts_with(b"ld-musl-"))
 }

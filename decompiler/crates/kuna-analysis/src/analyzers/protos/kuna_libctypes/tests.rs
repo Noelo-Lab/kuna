@@ -430,7 +430,14 @@ fn glibc_layouts_fit_their_aggregate() {
             .unwrap_or_else(|| panic!("`{name}` has a layout but no width"));
         let this = glibc::refers_to_itself(rows)
             .then(|| types.kuna_declare_record(name, false).expect("declare the record"));
-        let fields = glibc::build_fields(rows, &types, 1, this.as_ref()).expect("build the layout");
+        let fields = glibc::build_fields(
+            rows,
+            &types,
+            1,
+            this.as_ref(),
+            super::super::LibcNaming::Glibc,
+        )
+        .expect("build the layout");
         let mut end = 0;
         for (row, field) in rows.iter().zip(&fields) {
             assert!(
@@ -866,28 +873,259 @@ fn only_an_x86_64_glibc_abi_takes_the_widths() {
     }
 }
 
-/// The pass and `formatstring static` share one decision, and on a refused target
-/// it is `Off` whatever the option asked for: the i386 witness gets the shipped
-/// `void *` tables, and so does a name the operator declares there.
+/// The pass and `formatstring static` share one ABI decision, and on a refused
+/// target it is `Off` whatever the option asked for: the i386 witness gets the
+/// shipped `void *` tables, and so does a name the operator declares there.
+/// A non-x86-64 LP64 witness instead gets the portable set (`Lp64Portable`).
 #[test]
 fn a_refused_target_is_off_whatever_was_asked() {
     use kuna_decomp::kuna_libctypes::{set_libctypes_env_layout, LibcTypesLayout, LIBCTYPES_ENV};
+    use super::super::LibcNaming;
     let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     for asked in [LibcTypesLayout::Opaque, LibcTypesLayout::Glibc] {
         set_libctypes_env_layout(asked);
         let i386 = fixture_bytes("libctypes_widths_i386");
         let file = object::File::parse(i386.as_slice()).expect("parse the i386 witness");
-        assert_eq!(super::super::effective_libctypes_layout(&file), Layout::Off, "{asked:?} on i386");
+        assert_eq!(LibcNaming::resolve(asked, &file, 4, 4), LibcNaming::Off, "{asked:?} on i386");
         let x86_64 = fixture_bytes("libctypes_container_x86_64");
         let file = object::File::parse(x86_64.as_slice()).expect("parse the x86-64 fixture");
-        assert_ne!(super::super::effective_libctypes_layout(&file), Layout::Off, "{asked:?} on x86-64");
+        assert_ne!(LibcNaming::resolve(asked, &file, 8, 8), LibcNaming::Off, "{asked:?} on x86-64");
     }
     std::env::remove_var(LIBCTYPES_ENV);
     let types = factory();
-    let pieces = super::super::declared_libc_prototype("fopen", &types, 1, Layout::Off).expect("fopen");
+    let pieces = super::super::declared_libc_prototype("fopen", &types, 1, LibcNaming::Off).expect("fopen");
     let pointee = pieces.outtype.as_ref().and_then(|t| t.get_ptr_to()).expect("a pointer result");
     assert_eq!(pointee.get_metatype(), kuna_decomp::dtype::type_metatype::TYPE_VOID, "`void *`, not `FILE *`");
     assert!(types.find_by_name("FILE").expect("lookup").is_none(), "and no shell is minted");
+}
+
+/// The LP64-portable set is gated on the true pointer width, not the arch
+/// name: a 64-bit AArch64 image admits the UAPI records and the verified POSIX
+/// records but refuses `FILE`/`stat`, while the same AArch64 object at an ILP32
+/// width is fully refused. `addrinfo` is refused despite its portable width:
+/// bionic orders its trailing pointers differently from glibc.
+#[test]
+fn lp64_uapi_subset_is_width_and_name_gated() {
+    use super::super::LibcNaming;
+    let bytes = fixture_bytes("et_rel_status_aarch64.o");
+    let file = object::File::parse(bytes.as_slice()).expect("parse the aarch64 witness");
+    let lp64 = LibcNaming::resolve(kuna_decomp::kuna_libctypes::LibcTypesLayout::Glibc, &file, 8, 8);
+    assert_eq!(lp64, LibcNaming::Lp64Portable);
+    for name in ["msghdr", "iovec", "tm", "passwd", "group", "option", "hostent", "servent", "utsname", "dirent", "sockaddr", "lconv"] {
+        assert!(lp64.admits(name), "{name} should be portable");
+    }
+    assert!(!lp64.admits("FILE"));
+    assert!(!lp64.admits("stat"));
+    assert!(!lp64.admits("addrinfo"), "bionic swaps ai_addr/ai_canonname");
+    let ilp32 = LibcNaming::resolve(kuna_decomp::kuna_libctypes::LibcTypesLayout::Glibc, &file, 4, 4);
+    assert_eq!(ilp32, LibcNaming::Off);
+    // LLP64 (Windows on ARM64/x86-64): 8-byte pointers but a 4-byte `long`.
+    let llp64 = LibcNaming::resolve(kuna_decomp::kuna_libctypes::LibcTypesLayout::Glibc, &file, 8, 4);
+    assert_eq!(llp64, LibcNaming::Off, "LLP64 long width is not LP64");
+}
+
+/// Every promoted LP64-portable aggregate mints its published rows under
+/// `Lp64Portable` with the verified width and offsets. This is the durable CI
+/// witness for the cross-target compile-time check (`clang --target=
+/// x86_64-linux-gnu` / `aarch64-linux-gnu` static asserts, plus the bionic
+/// `android-14` header check): the values below are identical on every LP64
+/// architecture and across glibc/musl/bionic.
+#[test]
+fn lp64_uapi_mints_verified_layouts() {
+    use super::super::LibcNaming;
+    let types = factory();
+    // name, sizeof, (offset, field) witnesses.
+    let cases: &[(&str, i32, &[(i32, &str)])] = &[
+        ("iovec", 16, &[(0, "iov_base"), (8, "iov_len")]),
+        (
+            "msghdr",
+            56,
+            &[
+                (0, "msg_name"),
+                (8, "msg_namelen"),
+                (16, "msg_iov"),
+                (24, "msg_iovlen"),
+                (32, "msg_control"),
+                (40, "msg_controllen"),
+                (48, "msg_flags"),
+            ],
+        ),
+        ("timeval", 16, &[(0, "tv_sec"), (8, "tv_usec")]),
+        ("timespec", 16, &[(0, "tv_sec"), (8, "tv_nsec")]),
+        ("pollfd", 8, &[(0, "fd"), (4, "events"), (6, "revents")]),
+        ("fd_set", 128, &[(0, "fds_bits")]),
+        ("rlimit", 16, &[(0, "rlim_cur"), (8, "rlim_max")]),
+        ("itimerval", 32, &[(0, "it_interval"), (16, "it_value")]),
+        ("utimbuf", 16, &[(0, "actime"), (8, "modtime")]),
+        (
+            "rusage",
+            144,
+            &[(0, "ru_utime"), (16, "ru_stime"), (32, "ru_maxrss"), (136, "ru_nivcsw")],
+        ),
+        (
+            "utsname",
+            390,
+            &[(0, "sysname"), (65, "nodename"), (130, "release"), (195, "version"), (260, "machine"), (325, "domainname")],
+        ),
+        (
+            "dirent",
+            280,
+            &[(0, "d_ino"), (8, "d_off"), (16, "d_reclen"), (18, "d_type"), (19, "d_name")],
+        ),
+        ("tm", 56, &[(32, "tm_isdst"), (40, "tm_gmtoff"), (48, "tm_zone")]),
+        ("passwd", 48, &[(16, "pw_uid"), (20, "pw_gid"), (24, "pw_gecos"), (40, "pw_shell")]),
+        ("group", 32, &[(16, "gr_gid"), (24, "gr_mem")]),
+        ("option", 32, &[(8, "has_arg"), (16, "flag"), (24, "val")]),
+        ("hostent", 32, &[(16, "h_addrtype"), (20, "h_length"), (24, "h_addr_list")]),
+        ("servent", 32, &[(16, "s_port"), (24, "s_proto")]),
+    ];
+    for (name, size, witnesses) in cases {
+        let ct = named_aggregate(name, &types, 8, LibcNaming::Lp64Portable)
+            .unwrap_or_else(|e| panic!("mint {name}: {e}"));
+        assert_eq!(ct.get_size(), *size, "{name} LP64 width");
+        assert!(!ct.is_incomplete(), "{name} carries its fields");
+        for (off, want) in *witnesses {
+            let field = (0..ct.num_depend())
+                .filter_map(|i| ct.get_field(i))
+                .find(|f| f.offset == *off)
+                .unwrap_or_else(|| panic!("{name}: no field at {off:#x}"));
+            assert_eq!(field.name, *want, "{name}@{off:#x}");
+        }
+    }
+    // Width-only shells are admitted for records the portable tier does not
+    // give field rows to (same treatment as under `glibc`).
+    for (name, size) in [("sockaddr", 16), ("lconv", 96)] {
+        let ct = named_aggregate(name, &types, 8, LibcNaming::Lp64Portable)
+            .unwrap_or_else(|e| panic!("mint shell {name}: {e}"));
+        assert_eq!(ct.get_size(), size, "{name} LP64 width");
+    }
+    // A libc-private aggregate stays refused even though it has a layout row,
+    // and `addrinfo` is refused because the glibc rows are wrong on bionic.
+    for name in ["stat", "FILE", "addrinfo"] {
+        assert!(
+            named_aggregate(name, &types, 8, LibcNaming::Lp64Portable).is_err(),
+            "{name} must stay refused"
+        );
+    }
+}
+
+/// An explicit `libctypes=opaque` on a non-x86-64 LP64 image keeps the
+/// restricted portable name set and widths but installs NO field rows: the
+/// option's "name + size only" intent survives the cross-arch gate. The
+/// default `glibc` arm still fields the same records.
+#[test]
+fn lp64_opaque_keeps_names_and_widths_but_drops_fields() {
+    use super::super::LibcNaming;
+    use kuna_decomp::kuna_libctypes::LibcTypesLayout;
+    let bytes = fixture_bytes("et_rel_status_aarch64.o");
+    let file = object::File::parse(bytes.as_slice()).expect("parse the aarch64 witness");
+
+    let opaque = LibcNaming::resolve(LibcTypesLayout::Opaque, &file, 8, 8);
+    assert_eq!(opaque, LibcNaming::Lp64Opaque);
+    assert!(!opaque.installs_fields());
+    assert!(opaque.admits("tm"));
+    assert!(opaque.admits("msghdr"));
+    assert!(!opaque.admits("stat"));
+    assert!(!opaque.admits("addrinfo"));
+
+    let glibc = LibcNaming::resolve(LibcTypesLayout::Glibc, &file, 8, 8);
+    assert_eq!(glibc, LibcNaming::Lp64Portable);
+    assert!(glibc.installs_fields());
+
+    let types = factory();
+    let tm = named_aggregate("tm", &types, 8, LibcNaming::Lp64Opaque).expect("opaque tm shell");
+    assert_eq!(tm.get_size(), 56, "the verified LP64 width is kept");
+    assert!(tm.is_incomplete(), "no field rows are installed");
+    let named = (0..tm.num_depend())
+        .filter_map(|i| tm.get_field(i))
+        .any(|f| f.name == "tm_gmtoff");
+    assert!(!named, "opaque must not name tm_gmtoff");
+
+    assert!(named_aggregate("stat", &types, 8, LibcNaming::Lp64Opaque).is_err());
+    assert!(named_aggregate("addrinfo", &types, 8, LibcNaming::Lp64Opaque).is_err());
+}
+
+/// The minimal NDK-built AArch64 Android shared object carries both bionic
+/// markers (`.note.android.ident` and `NEEDED libc.so`), so the family
+/// detector names Bionic and the default policy resolves to the bionic overlay
+/// rather than the generic portable set. Explicit `opaque` stays fieldless.
+#[test]
+fn bionic_aarch64_family_and_resolution() {
+    use super::super::LibcFamily;
+    use super::super::LibcNaming;
+    use kuna_decomp::kuna_libctypes::LibcTypesLayout;
+    let bytes = fixture_bytes("libctypes_bionic_arm64.so");
+    let file = object::File::parse(bytes.as_slice()).expect("parse the bionic fixture");
+    assert!(glibc::is_aarch64(&file));
+    assert_eq!(glibc::libc_family(&file), LibcFamily::Bionic);
+    assert_eq!(
+        LibcNaming::resolve(LibcTypesLayout::Glibc, &file, 8, 8),
+        LibcNaming::BionicAArch64
+    );
+    assert_eq!(
+        LibcNaming::resolve(LibcTypesLayout::Opaque, &file, 8, 8),
+        LibcNaming::Lp64Opaque
+    );
+    // A relocatable AArch64 object with no bionic marker is Unknown and keeps
+    // the portable tier — the detector must not infer bionic from the arch.
+    let rel = fixture_bytes("et_rel_status_aarch64.o");
+    let rel = object::File::parse(rel.as_slice()).expect("parse the relocatable witness");
+    assert_eq!(glibc::libc_family(&rel), LibcFamily::Unknown);
+}
+
+/// The bionic `addrinfo` overlay keeps the 48-byte width but installs the
+/// bionic pointer order: `ai_canonname` at 0x18 and `ai_addr` at 0x20, the
+/// reverse of the glibc x86-64 rows. This is the CI lock for the NDK
+/// `-fdump-record-layouts` measurement.
+#[test]
+fn bionic_aarch64_addrinfo_uses_bionic_pointer_order() {
+    use super::super::LibcNaming;
+    let types = factory();
+    let ai = named_aggregate("addrinfo", &types, 8, LibcNaming::BionicAArch64)
+        .expect("mint bionic addrinfo");
+    assert_eq!(ai.get_size(), 48);
+    assert!(!ai.is_incomplete());
+    for (off, want) in [
+        (0x00, "ai_flags"),
+        (0x10, "ai_addrlen"),
+        (0x18, "ai_canonname"),
+        (0x20, "ai_addr"),
+        (0x28, "ai_next"),
+    ] {
+        let field = (0..ai.num_depend())
+            .filter_map(|i| ai.get_field(i))
+            .find(|f| f.offset == off)
+            .unwrap_or_else(|| panic!("bionic addrinfo: no field at {off:#x}"));
+        assert_eq!(field.name, want, "bionic addrinfo@{off:#x}");
+    }
+    // The glibc ordering is the mirror image and must NOT be installed here.
+    let canon = (0..ai.num_depend())
+        .filter_map(|i| ai.get_field(i))
+        .find(|f| f.name == "ai_canonname")
+        .expect("ai_canonname");
+    assert_eq!(canon.offset, 0x18, "bionic ai_canonname is at 0x18");
+    // Records without a measured bionic overlay stay refused rather than being
+    // silently minted with the wrong glibc x86-64 width.
+    assert!(named_aggregate("stat", &types, 8, LibcNaming::BionicAArch64).is_err());
+    // The portable base still reaches the overlay policy.
+    assert!(named_aggregate("msghdr", &types, 8, LibcNaming::BionicAArch64).is_ok());
+}
+
+/// The portable tier is the Linux/Android ELF contract only. A PE or Mach-O
+/// image stays `Off` even when handed LP64 widths: Windows is LLP64 (`long`
+/// 4) and Darwin's UAPI-shaped records (`dirent`/`utsname`/`msghdr`) differ.
+#[test]
+fn lp64_portable_requires_elf_and_lp64_long() {
+    use super::super::LibcNaming;
+    use kuna_decomp::kuna_libctypes::LibcTypesLayout;
+    for name in ["crtmain_x86_64.exe", "win32sigs_pe_i386.exe", "macho_imports"] {
+        let bytes = fixture_bytes(name);
+        let file = object::File::parse(bytes.as_slice()).unwrap_or_else(|e| panic!("parse {name}: {e}"));
+        assert_ne!(file.format(), object::BinaryFormat::Elf, "{name} is the non-ELF witness");
+        // Even asserting an 8/8 LP64 width, the format gate refuses it.
+        let got = LibcNaming::resolve(LibcTypesLayout::Glibc, &file, 8, 8);
+        assert_eq!(got, LibcNaming::Off, "{name} must not get the Linux portable set");
+    }
 }
 
 /// The P5 fit rule (`kuna_decomp::kuna_libcfit`) recognises this table's
