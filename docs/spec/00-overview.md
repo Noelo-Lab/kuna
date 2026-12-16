@@ -2729,6 +2729,23 @@ exact lookup as written, then in upper and lower case, so `rax` is x86's `RAX`. 
 number is still read in C notation (`%4000` is decimal), and its suffix is read
 from where the number ends.
 
+(kuna) **A key names a local by its storage and its first definition.**
+`name` and `type` take `%<register>@<definition>` or
+`stack<+|->0x<offset>@<definition>` in place of a printed name
+(`decompiler/crates/kuna-console/src/kuna_hightarget.rs`, `VariableKey`). The
+key is resolved against the high variables of the decompile the directives
+are applied to: each high not global with an instance at exactly the key's
+register (same space, offset and width) or with its first stack byte at the
+key's offset, identified by the Symbol the naming pass linked it to, else by
+itself. Its definition is the lowest address of an operation writing one of
+its instances in the key's storage, a `MULTIEQUAL` and an `INDIRECT`
+excluded, or none: the register itself, or the stack bytes from the key's
+offset to the end of the widest instance that starts there (a Symbol with no
+instance there: to the end of the Symbol). Exactly one match binds; none or
+several rejects the directive. A key after a directive
+that recorded a retype that is not a unit retype (`retypes_as_unit`), which
+can split or merge variables in the next decompile, is rejected.
+
 A data assertion with `[space,addr]` resolves the named processor space and
 scales the hexadecimal address by that space's word size before inserting the
 symbol. The mapping and any outer `volatile` qualifier apply only to that
@@ -2786,7 +2803,11 @@ same reason a declared boundary is: an assertion outranks discovery.
 **Function-scoped** directives (`param`, `return`, `comment`, `flow`,
 `callproto`) become
 decompile SEEDS (`assertions::function_seed`), because a prototype fact is
-consumed at flow time and cannot be applied afterwards. **Symbol-scoped** directives (`name`,
+consumed at flow time and cannot be applied afterwards. A `comment` seed is
+stored in the program's comment database, which keeps what it is given across
+decompiles, so it is stored once (`add_comment_no_duplicate`): a program that
+decompiles the function again seeds it again and still prints it once.
+**Symbol-scoped** directives (`name`,
 `type`) can only be applied to an already-decompiled function — the local they
 name does not exist until a decompile has produced it — so
 `decompiler/crates/kuna-console/src/project.rs (decompile_targets)` decompiles,
