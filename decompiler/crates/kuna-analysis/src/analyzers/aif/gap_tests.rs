@@ -985,7 +985,15 @@ fn jump_table_hole(table: &[u32]) -> (Sleigh, Rc<AddrSpace>, Listing, u64) {
 /// hole's first byte splits that function's first instruction.
 #[test]
 fn a_jump_table_at_a_hole_start_hides_no_function() {
-    for table in [vec![], vec![0x0040_1234, 0x0040_123c]] {
+    // 0x4012cc's low byte is `int3`, and 0x401f0f's word is `nop dword [eax+0]`:
+    // padding only where the code after it starts 16-aligned.
+    let tables = [
+        vec![],
+        vec![0x0040_1234, 0x0040_123c],
+        vec![0x0040_12cc, 0x0040_123c],
+        vec![0x0040_1f0f, 0x0040_123c],
+    ];
+    for table in tables {
         for strict in [true, false] {
             let (engine, space, listing, entry) = jump_table_hole(&table);
             let mut decoder = GapDecoder::new(&engine, space, listing.exec_ranges());
@@ -999,18 +1007,20 @@ fn a_jump_table_at_a_hole_start_hides_no_function() {
 /// decode refuses inside instructions only after padding that aligns code.
 #[test]
 fn linear_decode_at_a_hole_refuses_only_after_padding_that_aligns_code() {
-    let bytes = pthread_create_hole();
+    // The hole opens at +1, so `pthread_create` starts 16-aligned, as in the gate.
+    let mut bytes = vec![0xc3];
+    bytes.extend(pthread_create_hole());
     let end = BASE + bytes.len() as u64;
     let (engine, space) = x86_64(bytes);
     let listing = Listing::from_model_for_test(Vec::new(), Vec::new(), Vec::new(), vec![(BASE, end)]);
     let mut decoder = GapDecoder::new(&engine, space, listing.exec_ranges());
     let mut chain = kuna_aiflinear::LinearDecode::default();
     // Three `nopw cs:[rax+rax]` align `pthread_create`.
-    chain.restart_at_hole(BASE);
-    assert!(chain.splits(&mut decoder, &listing, None, BASE + 0x2b));
+    chain.restart_at_hole(BASE + 1);
+    assert!(chain.splits(&mut decoder, &listing, None, BASE + 1 + 0x2b));
     // A one-byte `nop` alone is no evidence: MSVC's `npad 1` aligns jump tables.
-    chain.restart_at_hole(BASE + 0x1e);
-    assert!(!chain.splits(&mut decoder, &listing, None, BASE + 0x2b));
+    chain.restart_at_hole(BASE + 1 + 0x1e);
+    assert!(!chain.splits(&mut decoder, &listing, None, BASE + 1 + 0x2b));
     // After a return, the decode waits for padding again.
     let mut ret = vec![0xc3];
     ret.extend(pthread_create_hole());
@@ -1020,4 +1030,28 @@ fn linear_decode_at_a_hole_refuses_only_after_padding_that_aligns_code() {
     let mut decoder = GapDecoder::new(&engine, space, listing.exec_ranges());
     chain.restart(BASE);
     assert!(chain.splits(&mut decoder, &listing, None, BASE + 1 + 0x2b));
+}
+
+/// A table the Listing read is data, wherever it sits: here its first word,
+/// `0f 1f 40 00`, is a 4-byte `nop` that ends 16-aligned, so the alignment
+/// rule alone takes the second word, `3c 12 40 00`, for code, and its `00`
+/// swallows the next function's `55 8b`. Named as data, the table stops the
+/// decode at its first byte.
+#[test]
+fn linear_decode_stops_at_a_table_decoded_code_names() {
+    let mut bytes = vec![0xcc; 0xc];
+    bytes.extend(0x0040_1f0f_u32.to_le_bytes());
+    bytes.extend(0x0040_123c_u32.to_le_bytes());
+    bytes.extend([0x55, 0x8b, 0xec, 0x8b, 0x45, 0x08, 0x5d, 0xc3]);
+    let end = BASE + bytes.len() as u64;
+    let (engine, space) = sleigh("x86/data/languages/x86.sla", bytes, &[("addrsize", 1), ("opsize", 1)]);
+    let mut listing = Listing::from_model_for_test(Vec::new(), Vec::new(), Vec::new(), vec![(BASE, end)]);
+    let ranges = listing.exec_ranges().to_vec();
+    let mut decoder = GapDecoder::new(&engine, space, &ranges);
+    let mut chain = kuna_aiflinear::LinearDecode::default();
+    chain.restart_at_hole(BASE + 0xc);
+    assert!(chain.splits(&mut decoder, &listing, None, BASE + 0x14), "unnamed, the table reads as code");
+    listing.set_named_data([BASE + 0xc].into());
+    chain.restart_at_hole(BASE + 0xc);
+    assert!(!chain.splits(&mut decoder, &listing, None, BASE + 0x14));
 }

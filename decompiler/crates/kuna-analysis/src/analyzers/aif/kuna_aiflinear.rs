@@ -43,7 +43,12 @@
 //! has passed padding that aligns code. A one-byte `nop` and the `lea` and
 //! `mov` self-moves (MSVC's `npad`) also align jump tables, so they are skipped
 //! without counting; any other instruction stops the decode until the next
-//! boundary.
+//! boundary. The padding ends where the assemblers align a function, on a
+//! 16-byte boundary: a table word can hold an `int3` (a case address whose low
+//! byte is `cc`) or a `nop` encoding (`0f 1f 40 00`), and the code after it is
+//! then not aligned. And the decode stops at any byte decoded code reads or
+//! forms as a value ([`Listing::names_data_in`]), so the words of a jump table
+//! the Listing read are never taken for padding or code.
 //!
 //! The decode only refuses while it has evidence. It stops, refusing nothing until
 //! the next boundary, at an undecodable byte, at zero fill (which no code is, and
@@ -72,6 +77,10 @@ use super::kuna_aifnoppad::{is_padding, is_zero_fill};
 use super::kuna_aifpoolslide::LiteralWords;
 use super::{GapDecoder, ProbedInsn};
 
+/// Where the assemblers align a function: the code after padding that aligns
+/// code starts on such a boundary, or the padding was a pattern in data.
+const CODE_ALIGN: u64 = 16;
+
 /// The linear decode of the current hole from its last known boundary.
 #[derive(Default)]
 pub(super) struct LinearDecode {
@@ -87,6 +96,9 @@ pub(super) struct LinearDecode {
     /// Where the last instruction that does not fall through ends, its delay
     /// slots included: the processor runs a delayed branch's slots first.
     flow_end: Option<u64>,
+    /// Inside the padding that ended `after_flow_end`: the code after it must
+    /// start aligned, or the padding was a pattern in data.
+    in_padding: bool,
 }
 
 impl LinearDecode {
@@ -96,6 +108,7 @@ impl LinearDecode {
         self.spans.clear();
         self.after_flow_end = false;
         self.flow_end = None;
+        self.in_padding = false;
     }
 
     /// Restart the decode at the first byte of a hole, which follows an
@@ -168,7 +181,9 @@ impl LinearDecode {
             let in_step = (next..end).all(|byte| {
                 listing.is_undefined(byte) && literals.is_none_or(|words| words.run_end(byte).is_none())
             });
-            if is_zero_fill(&insn) || !in_step {
+            // A byte decoded code reads or forms as a value is data, a switch's
+            // table among them: never padding, never code.
+            if is_zero_fill(&insn) || !in_step || listing.names_data_in(next, end) {
                 self.stop();
                 return;
             }
@@ -176,11 +191,22 @@ impl LinearDecode {
             if self.after_flow_end {
                 if aligns_code(&insn) {
                     self.after_flow_end = false;
+                    self.in_padding = true;
                 } else if !is_padding(&insn, false) && !is_padding(&insn, true) {
                     self.stop();
                     return;
                 }
                 continue;
+            }
+            if self.in_padding && !is_padding(&insn, false) && !is_padding(&insn, true) {
+                // Padding that aligns code ends where code starts on a
+                // [`CODE_ALIGN`] boundary: a jump table's word can hold an
+                // `int3` or a `nop` encoding.
+                if next % CODE_ALIGN != 0 {
+                    self.stop();
+                    return;
+                }
+                self.in_padding = false;
             }
             self.spans.push_back((next, end));
             if insn.fall_through.is_none() && self.flow_end.is_none() {
