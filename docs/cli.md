@@ -250,8 +250,9 @@ status), `failures` (`unit`, `data`, `data_errors`), `parity` (with `--baseline`
 `data.matched` lists the corpus files the harness ran: the whole corpus when no `--name`
 was given, so an empty corpus is `matched: []`. `unit.matched` lists the unit tests
 the harness reported running. `data` is `null` under `--unittests` and `unit` is `null`
-under `--datatests`. A saved baseline keeps its four fields only (`unit_footer`,
-`data_footer`, `passing`, `returncode`), so recording one never depends on `selection`.
+under `--datatests`. A saved baseline (`--save-baseline`) is only the sorted `passing`
+array, one key per line, so recording one never depends on `selection` and two branches
+that add different tests change different lines.
 
 A baseline must be a JSON object with one `passing` array containing only strings.
 Other metadata is optional. Malformed JSON, trailing non-whitespace content, a
@@ -5621,10 +5622,10 @@ it needs to drive it.
 | `jvm` | `docs/jvm.md` | the JVM engine: its inputs, the JDK it reads, the options worth knowing, Kotlin output, failures, its limits |
 | `options-jvm` | `docs/options-jvm.md` | the generated `jvm_*` option catalog |
 
-`docs/options.md` is generated (`kuna catalog --markdown > docs/options.md`) and dominates
-the embedded bytes at ~281 KB. A test asserts the embedded copy is byte-identical to the file
-on disk, so a rebuild cannot ship a stale catalog — the same hazard
-`kuna-decomp/tests/options_md_fresh.rs` guards for the file itself.
+The `options` topic is not embedded: `kuna docs options` renders the catalog in-process
+from the registry the binary was built with (the bytes of `kuna catalog --markdown`), so
+it cannot be stale. `docs/options.md` holds the same bytes for reading on GitHub; the
+`options-md` workflow regenerates it after each push to main.
 
 Exit codes: `0` ok, `2` unknown topic (the message lists the valid ones).
 
