@@ -147,14 +147,17 @@ the order is load-bearing:
    slot's import and the binding of the undefined symbol it imports), and
    `FunctionEntry::import` names the import a loader-bound stub forwards to. The
    function and data records hold one record per spelling at an address, where
-   the stream and the installed globals hold one name: identical-code folding
+   the stream and the installed globals hold at most one name: identical-code folding
    puts one generic function's instances at one entry under spellings the loader
    names alike (Rust's `RawVec<T,A>::grow_one` instances differ only in their
    hash), and a symbol table can give one data object several names (glibc's
    `environ`, `__environ` and `_environ`). The loader keeps each further
-   spelling for the records only
+   spelling in a list only the records read
    (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (distinct_alias_spellings)`),
-   where `loader_alias` marks it; lookups read one alias per name. A
+   where `loader_alias` marks it. `loader_alias` states where the name stands in
+   the table, not what uses it: a function lookup reads one alias per name, and a
+   data lookup still resolves a later name another source gives the address too,
+   such as each data name a Mach-O image exports. A
    stub's import and its slot record's import name are the same string, the name
    kuna installs (`printf` for a Mach-O `_printf`, an ELF name without its
    `@VERSION`), so a stub joins its slot by it; the slot record's `NameOrigin`

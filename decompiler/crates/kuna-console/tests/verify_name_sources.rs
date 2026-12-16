@@ -345,16 +345,25 @@ struct TableSymbol {
     size: u64,
     /// The binding, read as the loader reads it.
     binding: &'static str,
+    /// Whether the image exports it: dynamic scope (a Mach-O `N_EXT` symbol
+    /// that is not `N_PEXT`).
+    exported: bool,
 }
 
 /// Fixture `name`'s defined symbol-table symbols of `kind`, in table order.
 fn table_symbols(name: &str, kind: object::SymbolKind) -> Vec<TableSymbol> {
+    table_symbols_where(name, |k| k == kind)
+}
+
+/// Fixture `name`'s defined symbol-table symbols whose kind `keep` accepts, in
+/// table order.
+fn table_symbols_where(name: &str, keep: impl Fn(object::SymbolKind) -> bool) -> Vec<TableSymbol> {
     use object::{Object, ObjectSymbol};
     let path = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(name);
     let bytes = std::fs::read(path).unwrap();
     let file = object::File::parse(&*bytes).unwrap();
     file.symbols()
-        .filter(|s| s.kind() == kind && !s.is_undefined())
+        .filter(|s| keep(s.kind()) && !s.is_undefined())
         .filter_map(|s| {
             let spelling = s.name().ok().filter(|n| !n.is_empty())?.to_owned();
             let binding = if s.is_weak() {
@@ -366,7 +375,8 @@ fn table_symbols(name: &str, kind: object::SymbolKind) -> Vec<TableSymbol> {
             } else {
                 "unknown"
             };
-            Some(TableSymbol { addr: s.address(), spelling, size: s.size(), binding })
+            let exported = s.scope() == object::SymbolScope::Dynamic;
+            Some(TableSymbol { addr: s.address(), spelling, size: s.size(), binding, exported })
         })
         .collect()
 }
@@ -417,9 +427,9 @@ fn each_spelling_at_a_folded_entry_has_its_record() {
 
 /// A symbol table can give one data object several names: glibc's `environ`,
 /// `_environ` and `__environ`, or two switch tables folded into one
-/// (`CSWTCH.102`, `CSWTCH.103`). The engine installs the first name the table
-/// gives; every name keeps a record of its own with its own size and binding,
-/// and each but the installed one is marked a loader alias.
+/// (`CSWTCH.102`, `CSWTCH.103`). Every name keeps a record of its own with its
+/// own size and binding, and each but the first the table gives the address is
+/// marked a loader alias.
 #[test]
 fn each_name_of_a_shared_data_object_has_its_record() {
     let fixture = "mcount_x86_64";
@@ -442,11 +452,59 @@ fn each_name_of_a_shared_data_object_has_its_record() {
             assert_eq!(with[0].size, Some(symbol.size), "{spelling}");
             assert_eq!(with[0].binding.as_deref(), Some(symbol.binding), "{spelling}");
             assert_eq!(with[0].origin.source, NameSource::SymbolTable, "{spelling}");
-            assert_eq!(with[0].loader_alias, index > 0, "{spelling}: the engine installs the table's first name at {addr:#x}");
+            assert_eq!(with[0].loader_alias, index > 0, "{spelling}: marked only after the table's first name at {addr:#x}");
         }
     }
     let expected: usize = shared.values().map(Vec::len).sum();
     let listed =
         records.iter().filter(|r| shared.get(&r.addr).is_some_and(|at| at.iter().any(|s| r.raw_name() == s))).count();
     assert_eq!(listed, expected, "one record per name at the {} shared addresses", shared.len());
+}
+
+/// A Mach-O dylib lists each data name it exports in its export trie as well
+/// as its symbol table, so a lookup resolves a later name the flag marks: the
+/// flag states where a name stands in the table, not what uses it. Each dylib
+/// exports several names at one address: `_$s4objt3SymCN` and
+/// `_OBJC_CLASS_$__TtC4objt3Sym` name one Swift class, and six key-path
+/// property descriptors share one. An `nlist` states no size, and no later name
+/// is installed. The table is read as the loader reads a Mach-O image's data:
+/// each defined symbol outside code, whatever kind `object` gives it.
+#[test]
+fn a_later_data_name_is_marked_though_a_macho_export_resolves_it() {
+    use object::SymbolKind;
+    for fixture in ["macho_swift_objcthunk_inlined_arm64", "swift_outlined_macho"] {
+        let table =
+            table_symbols_where(fixture, |k| !matches!(k, SymbolKind::Text | SymbolKind::Section | SymbolKind::File));
+        let shared = shared_spellings(&table);
+        let prog = load(fixture);
+        let records = prog.data_symbol_records();
+        let installed = prog.global_data_symbols();
+        let mut marked_exports = 0;
+        for (&addr, spellings) in &shared {
+            for (index, spelling) in spellings.iter().enumerate() {
+                let with: Vec<_> = records.iter().filter(|r| r.addr == addr && r.raw_name() == spelling).collect();
+                assert_eq!(with.len(), 1, "{fixture}: {spelling} at {addr:#x}: {with:?}");
+                let record = with[0];
+                let symbol = table.iter().find(|s| s.addr == addr && &s.spelling == spelling).unwrap();
+                assert_eq!(record.size, None, "{fixture}: {spelling}");
+                assert_eq!(record.binding.as_deref(), Some(symbol.binding), "{fixture}: {spelling}");
+                assert_eq!(
+                    record.loader_alias,
+                    index > 0,
+                    "{fixture}: {spelling}: marked only after the table's first name at {addr:#x}"
+                );
+                if symbol.exported {
+                    assert_eq!(prog.lookup_data_alias(spelling), Some(addr), "{fixture}: {spelling} is exported");
+                }
+                if record.loader_alias {
+                    marked_exports += usize::from(symbol.exported);
+                    assert!(
+                        installed.iter().all(|(name, at, _)| *at != addr || name != &record.name),
+                        "{fixture}: {spelling} is installed at {addr:#x}"
+                    );
+                }
+            }
+        }
+        assert!(marked_exports > 0, "{fixture} exports a later name at an address it shares: {shared:?}");
+    }
 }

@@ -863,7 +863,9 @@ pub struct ObjectLoadImage {
     datasyms: Vec<DataSym>,
     /// Every further name the symbol table gives a data object at an address
     /// [`Self::datasyms`] holds; see
-    /// [`ObjectLoadImage::data_symbol_spelling_records`]. For records only.
+    /// [`ObjectLoadImage::data_symbol_spelling_records`]. Only the records read
+    /// this list: the engine installs and looks up [`Self::datasyms`], and
+    /// looks up [`Self::data_exports`] too.
     datasym_spellings: Vec<DataSym>,
     /// A PE or Mach-O image's data exports as `(vma, name)`; see [`ObjectLoadImage::data_exports`].
     data_exports: Vec<(u64, String)>,
@@ -955,9 +957,9 @@ pub struct ObjectLoadImage {
 /// (`__bss_start`, `_edata`, `_end`) are exactly the zero-size entries that would
 /// otherwise plant a spurious name on the first byte of an unrelated object.
 ///
-/// A symbol at an address an earlier one holds goes to `further` instead, for
-/// the records only ([`distinct_data_spellings`]): glibc names one object
-/// `_environ`, `__environ` and `environ`.
+/// A symbol at an address an earlier one holds goes to `further` instead, a
+/// list only the records read ([`distinct_data_spellings`]): glibc names one
+/// object `_environ`, `__environ` and `environ`.
 fn collect_data_sym<'a>(
     sym: &impl object::ObjectSymbol<'a>,
     addr: u64,
@@ -986,8 +988,8 @@ fn collect_data_sym<'a>(
 
 /// The symbols of `further` whose `(addr, spelling)` neither `primary` nor an
 /// earlier one already carries: every name the symbol table gives a data
-/// object beside the one the engine installs at its address, which a second
-/// table repeating a symbol does not add to.
+/// object after the first it gives the address, the only one the engine may
+/// install there, which a second table repeating a symbol does not add to.
 fn distinct_data_spellings(primary: &[DataSym], further: Vec<DataSym>) -> Vec<DataSym> {
     let mut known: std::collections::BTreeSet<(u64, Vec<u8>)> =
         primary.iter().map(|s| (s.addr, s.spelling.clone())).collect();
@@ -2302,9 +2304,10 @@ impl ObjectLoadImage {
     /// (kuna) Each [`Self::data_symbols`] entry with the table's spelling
     /// (unsanitized, `@VERSION` stripped), what states the name (the symbol
     /// table, or the loader's composed name for a relocatable object's pointer
-    /// word), and the binding the table states: one per address, the name the
-    /// engine installs ([`Self::data_symbol_spelling_records`] lists the
-    /// table's further names there).
+    /// word), and the binding the table states: one per address, the first
+    /// name the table gives there and the only one the engine may install
+    /// ([`Self::data_symbol_spelling_records`] lists the table's further names
+    /// there).
     pub fn data_symbol_records(&self) -> Vec<LoaderSymbol> {
         self.datasyms.iter().map(DataSym::record).collect()
     }
@@ -2313,8 +2316,9 @@ impl ObjectLoadImage {
     /// address a [`Self::data_symbols`] entry holds, one record per spelling,
     /// each with its own size and binding: glibc names one object `_environ`,
     /// `__environ` and `environ`, and two folded switch tables share one
-    /// (`CSWTCH.102`, `CSWTCH.103`). The engine installs only the entry's
-    /// name; these are for records only.
+    /// (`CSWTCH.102`, `CSWTCH.103`). The engine installs none of them and
+    /// reads this list for the records only, though a lookup still resolves
+    /// each one a Mach-O image exports ([`Self::data_exports`]).
     pub fn data_symbol_spelling_records(&self) -> Vec<LoaderSymbol> {
         self.datasym_spellings.iter().map(DataSym::record).collect()
     }

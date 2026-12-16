@@ -885,10 +885,18 @@ pub struct DataSymbolRecord {
     pub origin: NameOrigin,
     /// The binding the symbol table states; `None` where none is read.
     pub binding: Option<String>,
-    /// Whether the name is one the symbol table gives beside the one the
-    /// engine installs at the address, the first the table lists there (glibc
-    /// names one object `_environ`, `__environ` and `environ`): a name of the
-    /// object that no lookup or output uses.
+    /// Whether the symbol table gives the name at the address after another:
+    /// the loader takes the first name it reads there, in table order, as the
+    /// object's data symbol, and each later one is marked (glibc names one
+    /// object `_environ`, `__environ` and `environ`). The flag states where the
+    /// name stands in the table, not what uses it. From the table, the engine
+    /// installs at most the first name (spelled as the `symbolnamechars` mode
+    /// asks), and only where nothing holds the address already, such as a
+    /// function, a debug-information global or a detected string; it installs
+    /// no later one. A lookup ([`ConsoleProgram::lookup_data_alias`]) still
+    /// resolves a later name that another source gives the address too: each
+    /// data name a Mach-O image exports, and a name an analysis gives the
+    /// object.
     pub loader_alias: bool,
 }
 
@@ -2577,12 +2585,12 @@ impl ConsoleProgram {
     /// symbols, named as the loader names them, and each data name the
     /// analysis installed from a name fact (debug information, runtime
     /// metadata, or a label it composes), each with what states it. One record
-    /// per spelling at an address, each with its own size and binding: the
-    /// engine installs one name per address, and
-    /// [`DataSymbolRecord::loader_alias`] marks each further name the symbol
-    /// table gives the object there, which it does not install. Sorted by
-    /// address, then name, then spelling; a name the loader and an analysis
-    /// both give at one address is listed once, as the loader states it.
+    /// per spelling at an address, each with its own size and binding. From
+    /// the symbol table the engine installs at most one name per address, the
+    /// first the table gives there, and [`DataSymbolRecord::loader_alias`]
+    /// marks each later name the table gives the object. Sorted by address,
+    /// then name, then spelling; a name the loader and an analysis both give
+    /// at one address is listed once, as the loader states it.
     pub fn data_symbol_records(&self) -> Vec<DataSymbolRecord> {
         let loader = |s: &kuna_analysis::loadimage_object::LoaderSymbol, loader_alias| DataSymbolRecord {
             addr: s.addr,
@@ -2601,9 +2609,9 @@ impl ConsoleProgram {
             self.analysis_data_names.iter().filter(|r| stated.insert((r.addr, r.name.as_str()))).cloned().collect()
         };
         out.extend(analysis);
-        // Installed first among records alike in address, name and spelling,
-        // so the dedup keeps the installed one; the kept records differ in
-        // that key, so their order is total.
+        // An unmarked record sorts before a marked one alike in address, name
+        // and spelling, so the dedup keeps the unmarked; the kept records
+        // differ in that key, so their order is total.
         out.sort_by(|a, b| (a.spelling_key(), a.loader_alias).cmp(&(b.spelling_key(), b.loader_alias)));
         out.dedup_by(|later, kept| later.spelling_key() == kept.spelling_key());
         out
