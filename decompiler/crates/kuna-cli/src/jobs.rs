@@ -2230,6 +2230,7 @@ mod tests {
                 aggregate: true,
                 elem: true,
                 integer: true,
+                read_as: Vec::new(),
             }],
             field_calls: vec![
                 kuna_decomp::kuna_calltargettype::FieldDecl {
