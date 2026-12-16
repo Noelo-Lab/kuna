@@ -135,6 +135,8 @@ mod kuna_rustoption;
 pub mod kuna_ctypes; // (kuna) valid per-architecture C spelling of the core types
 pub mod coreaction_render;
 pub mod kuna_srcmap; // (kuna) the token-level source map of a rendered function
+pub mod kuna_syntaxtree; // (kuna) the syntax of each kept plain-text C render
+pub mod kuna_typerecords; // (kuna) each type a project header defines, as a record
 
 pub(crate) mod kuna_stackmarkers;
 pub(crate) mod kuna_stackversions;
