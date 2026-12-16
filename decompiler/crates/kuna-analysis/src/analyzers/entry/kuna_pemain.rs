@@ -21,11 +21,10 @@
 //!   (`__winitenv`) data import immediately before `main(argc, argv, envp)`;
 //!   the reference is direct or through a `.refptr` word holding the IAT slot's
 //!   address. The next direct call into the image is `main` (`wmain`).
-//! - **MSVC, static CRT (x86-64).** The same `invoke_main` shape with the
-//!   accessors linked in: three calls whose results are consumed as a pointer,
-//!   a dereferenced pointer and a dereferenced 32-bit count, then the call. No
-//!   name vouches for it, so it is used only when no import-anchored shape
-//!   matched and only when exactly one site in the image has the shape.
+//! - **No name to go by.** A static CRT links the accessors in, and a UCRT build
+//!   of MinGW-w64 its `__initenv`. The startup is then decoded from the entry
+//!   point and the user entry is the callee whose arguments are `argc`, `argv`
+//!   and `envp`, or the image base and null ([`super::kuna_startupargs`]).
 //!
 //! An incremental-link `jmp` thunk at the call target is followed to the body.
 //!
@@ -35,15 +34,24 @@
 //! - a callee outside every executable section, or at an import thunk/slot;
 //! - a callee that already carries a function symbol (COFF `.symtab`, export),
 //!   and an image that already defines a symbol with the chosen name;
-//! - an ambiguous image: two different callees from the same shape.
+//! - an ambiguous image: two different callees from the same shape;
+//! - without a name to go by, a DLL or an image whose subsystem is neither the GUI
+//!   nor the console one (a driver, an EFI image): it has no user entry.
 //!
 //! The name rides the `entry_names` overlay; the prototype `entrymainproto`
 //! recovers is parked by address, so the two compose.
 
+use std::rc::Rc;
+
+use kuna_base::space::AddrSpace;
+use kuna_sleigh::translate::Translate;
+use object::read::pe::{ImageNtHeaders, ImageOptionalHeader, PeFile};
 use object::read::{Object, ObjectSection, ObjectSymbol};
+use object::{FileKind, LittleEndian as LE};
 
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase};
 
+use super::kuna_startupargs::{pe_user_entry, Startup, UserEntry};
 use super::{executable_sections, existing_function_addrs, in_executable_section};
 
 /// (kuna) The PE user-entry naming pass (`pemain`).
@@ -60,7 +68,9 @@ impl AnalysisPass for PeMainPass {
 
     fn run(&self, ctx: &AnalysisCtx) -> AnalysisOutput {
         let mut out = AnalysisOutput::default();
-        if let Some((vma, name)) = pe_main(ctx.file, ctx.bytes) {
+        let translate: &dyn Translate = ctx.arch.translate();
+        let code = ctx.arch.manage().get_default_code_space().map(|space| (translate, space));
+        if let Some((vma, name)) = pe_main(ctx.file, ctx.bytes, code) {
             out.entries.push(vma);
             out.entry_names.push((vma, name.to_string()));
         }
@@ -72,7 +82,13 @@ impl AnalysisPass for PeMainPass {
 const WINDOW: u64 = 96;
 
 /// The user entry function's VMA and name, once every refusal has been applied.
-pub(crate) fn pe_main(file: &object::File, bytes: &[u8]) -> Option<(u64, &'static str)> {
+/// `code` decodes the image, for the startups no import names
+/// ([`super::kuna_startupargs`]).
+fn pe_main(
+    file: &object::File,
+    bytes: &[u8],
+    code: Option<(&dyn Translate, &Rc<AddrSpace>)>,
+) -> Option<(u64, &'static str)> {
     if file.format() != object::BinaryFormat::Pe {
         return None;
     }
@@ -96,10 +112,8 @@ pub(crate) fn pe_main(file: &object::File, bytes: &[u8]) -> Option<(u64, &'stati
         hit
     } else if let Some(hit) = mingw_main_call(file, &execs, &imports, &local) {
         hit
-    } else if file.architecture() == object::Architecture::X86_64 {
-        (static_invoke_main(&execs, &local)?, "main")
     } else {
-        return None;
+        startup_call(file, bytes, code?, &execs, &named, &local)?
     };
 
     let vma = follow_jmp_thunks(&execs, site_target);
@@ -118,6 +132,64 @@ pub(crate) fn pe_main(file: &object::File, bytes: &[u8]) -> Option<(u64, &'stati
         }
     }
     Some((vma, name))
+}
+
+/// The callee the startup code's own arguments show to be the user entry.
+///
+/// Which spelling it has is read off the imports where they tell: a runtime that
+/// sets up only the wide command line serves `wmain`. A UCRT linked into the
+/// image imports both kinds, and there the callee is called `main`.
+fn startup_call(
+    file: &object::File,
+    bytes: &[u8],
+    (translate, code_space): (&dyn Translate, &Rc<AddrSpace>),
+    execs: &[(u64, u64, Vec<u8>)],
+    named: &dyn Fn(&str) -> bool,
+    local: &dyn Fn(u64) -> bool,
+) -> Option<(u64, &'static str)> {
+    if !runs_a_program(bytes)? {
+        return None;
+    }
+    let data = |at: u64| {
+        !in_executable_section(execs, at)
+            && file.sections().any(|s| s.address() <= at && at < s.address().saturating_add(s.size()))
+    };
+    let startup = Startup { translate, code_space, wide: file.is_64(), entry: file.entry(), local };
+    let (target, entry) = pe_user_entry(&startup, file.relative_address_base(), &data)?;
+    const WIDE: [&str; 5] =
+        ["__p___wargv", "__wgetmainargs", "_wcmdln", "_get_wide_winmain_command_line", "GetCommandLineW"];
+    const NARROW: [&str; 5] =
+        ["__p___argv", "__getmainargs", "_acmdln", "_get_narrow_winmain_command_line", "GetCommandLineA"];
+    // The UCRT exports the same routines under a private `_o_` spelling.
+    let imported = |name: &str| named(name) || named(&format!("_o_{name}"));
+    let wide = WIDE.into_iter().any(imported) && !NARROW.into_iter().any(imported);
+    Some((target, match entry {
+        UserEntry::Main if wide => "wmain",
+        UserEntry::Main => "main",
+        UserEntry::WinMain { wide: read } if read || wide => "wWinMain",
+        UserEntry::WinMain { .. } => "WinMain",
+    }))
+}
+
+/// Whether the image is a program, which has a user entry, rather than a DLL, a
+/// driver or an EFI image. `None` where the headers do not parse.
+fn runs_a_program(bytes: &[u8]) -> Option<bool> {
+    fn typed<Pe: ImageNtHeaders>(bytes: &[u8]) -> Option<bool> {
+        let pe = PeFile::<Pe>::parse(bytes).ok()?;
+        let headers = pe.nt_headers();
+        Some(
+            headers.file_header().characteristics.get(LE) & object::pe::IMAGE_FILE_DLL == 0
+                && matches!(
+                    headers.optional_header().subsystem(),
+                    object::pe::IMAGE_SUBSYSTEM_WINDOWS_GUI | object::pe::IMAGE_SUBSYSTEM_WINDOWS_CUI
+                ),
+        )
+    }
+    match FileKind::parse(bytes).ok()? {
+        FileKind::Pe64 => typed::<object::pe::ImageNtHeaders64>(bytes),
+        FileKind::Pe32 => typed::<object::pe::ImageNtHeaders32>(bytes),
+        _ => None,
+    }
 }
 
 /// Every direct `E8 rel32` in the executable bytes as `(site, target)`.
@@ -288,37 +360,6 @@ fn refptrs(file: &object::File, slots: &[u64], ptr: usize) -> Vec<u64> {
     out
 }
 
-/// MSVC static CRT on x86-64: `call envp; call argv; mov r,[rax]; call argc;
-/// mov r32,[rax]; call main` within 64 bytes, unique in the image.
-fn static_invoke_main(execs: &[(u64, u64, Vec<u8>)], local: &dyn Fn(u64) -> bool) -> Option<u64> {
-    let all = calls(execs);
-    let qword_deref_rax = |b: &[u8]| {
-        b.windows(3).any(|w| (w[0] == 0x48 || w[0] == 0x4C) && w[1] == 0x8B && w[2] & 0xC7 == 0)
-    };
-    let dword_deref_rax = |b: &[u8]| {
-        (0..b.len().saturating_sub(1)).any(|i| {
-            b[i] == 0x8B && b[i + 1] & 0xC7 == 0 && (i == 0 || b[i - 1] & 0xF8 != 0x48)
-        })
-    };
-    let hits = all.windows(4).filter_map(|w| {
-        let [(c1, t1), (c2, t2), (c3, t3), (x, m)] = [w[0], w[1], w[2], w[3]];
-        if x - c1 > 64 || c2 < c1 + 5 || c3 < c2 + 5 || x < c3 + 5 {
-            return None;
-        }
-        let targets = [t1, t2, t3, m];
-        if !targets.iter().all(|t| local(*t)) {
-            return None;
-        }
-        if (1..4).any(|i| targets[..i].contains(&targets[i])) {
-            return None;
-        }
-        let argv = span(execs, c2 + 5, c3)?;
-        let argc = span(execs, c3 + 5, x)?;
-        (argv.len() <= 16 && qword_deref_rax(argv) && dword_deref_rax(argc)).then_some(m)
-    });
-    unique(hits)
-}
-
 /// Follow up to four `E9 rel32` incremental-link thunks from `vma`.
 fn follow_jmp_thunks(execs: &[(u64, u64, Vec<u8>)], mut vma: u64) -> u64 {
     for _ in 0..4 {
@@ -348,7 +389,7 @@ mod tests {
     fn claim(name: &str) -> Option<(u64, &'static str)> {
         let bytes = fixture(name);
         let file = object::File::parse(bytes.as_slice()).unwrap_or_else(|e| panic!("{name}: {e}"));
-        pe_main(&file, bytes.as_slice())
+        pe_main(&file, bytes.as_slice(), None)
     }
 
     /// A stripped MinGW image: `__tmainCRTStartup` stores `envp` through

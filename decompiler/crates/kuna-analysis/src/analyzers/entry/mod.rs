@@ -94,6 +94,7 @@ pub mod kuna_elfmain;
 pub mod kuna_machomain;
 pub mod kuna_unwindinfo;
 pub mod kuna_pemain;
+mod kuna_startupargs;
 pub mod kuna_cortexmvectors;
 pub mod kuna_mapvectors;
 pub mod kuna_coldentry;

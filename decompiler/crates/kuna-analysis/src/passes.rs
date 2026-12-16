@@ -167,12 +167,6 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // consults the `entry_names` overlay this pass writes and installs the
         // function the prototype is parked on.
         Box::new(crate::entry::kuna_machomain::MachoMainPass),
-        // (kuna `pemain`) S1 PE user-entry naming: the function the in-image C
-        // runtime startup calls (MSVC `invoke_main`, MinGW `__tmainCRTStartup`) is
-        // named `main`/`wmain`/`WinMain`/`wWinMain`, so a stripped PE stops
-        // reporting its program entry as one more `sub_<addr>`. Registered always
-        // (the pass self-gates on a PE whose recovered entry is unnamed).
-        Box::new(crate::entry::kuna_pemain::PeMainPass),
         // (kuna `armlibcmain`) S1 non-PIE ARM `_start`->`main`: the arm of entry
         // oracle 4 that reads the value crt1 hands `__libc_start_main` out of the
         // image (a literal-pool word, or a statically filled `.got` slot) instead
@@ -625,10 +619,24 @@ fn listing_seeds_for_language(
 /// output-neutral: the commit boundary's entry arm is idempotent by address and
 /// resolves each name from the fully merged `entry_names`, so where a pass's
 /// entries land in the merge order does not change what is installed.
+///
+/// `coldentry`, `pemain` and the half of `elfmain` that reads `_start` are here
+/// because they decode, and the decoder has its image only after the load-time list
+/// has run.
 fn deferred_entry_passes() -> Vec<Box<dyn AnalysisPass>> {
     vec![
         Box::new(crate::entry::FuncStartPatternPass),
         Box::new(crate::entry::kuna_coldentry::ColdEntryPass),
+        // (kuna `pemain`) S1 PE user-entry naming: the function the in-image C
+        // runtime startup calls (MSVC `invoke_main`, MinGW `__tmainCRTStartup`) is
+        // named `main`/`wmain`/`WinMain`/`wWinMain`, so a stripped PE stops
+        // reporting its program entry as one more `sub_<addr>`. Registered always
+        // (the pass self-gates on a PE whose recovered entry is unnamed). Deferred
+        // because a startup linked into the image is read through the decoder.
+        Box::new(crate::entry::kuna_pemain::PeMainPass),
+        // (kuna `elfmain`) The same for a stripped ELF whose C runtime is linked
+        // in, where the load-time half of the pass has no name to go by.
+        Box::new(crate::entry::kuna_elfmain::ElfStartupMainPass),
     ]
 }
 

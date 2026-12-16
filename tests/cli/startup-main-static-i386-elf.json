@@ -1,0 +1,27 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "timeout_s": 60,
+  "cmd": [
+    "{{KUNA}}",
+    "decompile",
+    "{{BIN}}",
+    "main"
+  ],
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "int main\\(int argc,char \\*\\*argv,char \\*\\*envp\\)"
+    ]
+  },
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/startupmain_i386",
+    "binary_sha256": "e47f0146c9968f0d6e2931e6d399421717668ab322406829fead5bbb69d4e877",
+    "binary_size": 488,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/startupmain_i386"
+  },
+  "notes": "A stripped static i386 ELF, which names no __libc_start_main: main is what _start passes in front of the argc and argv it read off the initial stack."
+}
