@@ -2529,7 +2529,8 @@ mod tests {
         // and kuna-retbranch / an unoptimized branch whose two edges reach one exit keeps its if (option retbranch)
         // and kuna-guardwin / a slot past four elements read after an unbounded indexed frame store reads the array
         // and kuna-statedwrite / a slot inside the bytes a call states it writes past the gap is the buffer's
-        assert_eq!(count, 1161, "corpus file count drifted");
+        // and kuna-aiflinear / no gap entry starts inside an instruction of the hole's linear decode (aif)
+        assert_eq!(count, 1162, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
