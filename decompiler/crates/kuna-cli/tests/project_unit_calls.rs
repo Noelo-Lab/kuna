@@ -376,6 +376,57 @@ fn a_jump_stub_with_a_declared_prototype_keeps_it() {
     assert!(!header.contains("abort(KUNA_ANY_ARGS)") && !body.contains("abort(KUNA_ANY_ARGS)"));
 }
 
+/// `decompile-all` (so `decompile --json` too, which emits the same document)
+/// states a jump stub as the export does: its definition line is the export's
+/// prototype without the `;`. A stub kuna recovered no parameters for takes
+/// `(KUNA_ANY_ARGS)` there, as in the export, not a `(void)` that says it takes
+/// nothing, and the token map (`--tokens`) reads the macro as punctuation with
+/// no type; `abort`, whose prototype a library declaration gave, keeps `(void)`
+/// in both.
+#[test]
+fn decompile_all_states_a_jump_stub_as_the_export_does() {
+    let specs = common::repo_root().join("specs");
+    for (fixture, stub, open) in [
+        ("plt_import_x86_64", "strfry", true),
+        ("jump_stubs_x86_64", "plain_stub", true),
+        ("noreturn_propagate_x86_64", "abort", false),
+    ] {
+        let dir = export(fixture);
+        let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+        let prototypes = &header[header.find("/* function prototypes */").expect("a prototype block")..];
+        let declared = prototypes
+            .lines()
+            .find(|line| line.ends_with(';') && (line.contains(&format!(" {stub}(")) || line.contains(&format!("*{stub}("))))
+            .unwrap_or_else(|| panic!("{fixture}'s header declares no {stub}:\n{header}"));
+        assert_eq!(declared.ends_with(&format!("{stub}(KUNA_ANY_ARGS);")), open, "{fixture}: {declared}");
+        let (stdout, stderr, code) = common::run_kuna(&[
+            "decompile-all",
+            &common::fixture(fixture),
+            "--functions",
+            stub,
+            "--json",
+            "--tokens",
+            "--sleighpath",
+            specs.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 0, "kuna decompile-all {fixture}: {stderr}");
+        let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let record = &document["functions"][0];
+        let text = record["code"].as_str().unwrap_or_else(|| panic!("{fixture}: no code for {stub}:\n{stdout}"));
+        let lines: Vec<&str> = text.lines().collect();
+        let definition = lines.windows(2).find(|pair| pair[1] == "{").map(|pair| pair[0]);
+        assert_eq!(definition, Some(declared.trim_end_matches(';')), "{fixture}:\n{text}");
+        assert!(record["tokens_error"].is_null(), "{fixture}: {}", record["tokens_error"]);
+        let tokens = record["tokens"].as_array().unwrap();
+        let macro_token = tokens.iter().find(|token| token["text"] == "KUNA_ANY_ARGS");
+        assert_eq!(macro_token.is_some(), open, "{fixture}: {tokens:?}");
+        if let Some(token) = macro_token {
+            assert_eq!(token["kind"], "punctuation", "{token}");
+            assert!(token.get("type").is_none() && token.get("decl").is_none(), "{token}");
+        }
+    }
+}
+
 /// A call through an import's GOT slot prints as a call by the import's name,
 /// so an export declares an import no prototype table lists as taking any
 /// arguments, at the type of its call's output, whether or not the including

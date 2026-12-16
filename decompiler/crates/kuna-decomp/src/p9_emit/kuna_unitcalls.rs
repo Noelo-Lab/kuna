@@ -58,6 +58,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use kuna_num::opcodes::OpCode;
 
@@ -208,24 +209,22 @@ pub(crate) fn declarable(name: &str) -> bool {
 /// is, and so is a declarator whose last `(void)` is not the function's own, as
 /// in a function returning a function pointer. Before C23, clang warns at a
 /// call that passes arguments to `()` (`-Wdeprecated-non-prototype`); it
-/// compiles.
-pub fn unknown_stub_params(proto: &mut Option<String>, code: &mut Option<String>) {
+/// compiles. Returns the bytes of the old `code` it rewrote, the definition's
+/// `void`, so a caller holding a map of the code's tokens can follow the edit.
+pub fn unknown_stub_params(proto: &mut Option<String>, code: &mut Option<String>) -> Option<Range<usize>> {
     let (Some(proto), Some(code)) = (proto.as_mut(), code.as_mut()) else {
-        return;
+        return None;
     };
     let declarator = proto.trim().trim_end_matches(';').to_owned();
-    let Some(head) = declarator
+    let head = declarator
         .strip_suffix("(void)")
-        .filter(|head| head.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
-    else {
-        return;
-    };
-    let Some(at) = definition_line(code, &declarator) else {
-        return;
-    };
+        .filter(|head| head.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))?;
+    let at = definition_line(code, &declarator)?;
     let open = format!("{head}(KUNA_ANY_ARGS)");
     code.replace_range(at..at + declarator.len(), &open);
     *proto = proto.replacen(&declarator, &open, 1);
+    let void = at + head.len() + 1;
+    Some(void..void + "void".len())
 }
 
 /// Where `code`'s definition line starts with `declarator`: at the start of a
@@ -396,6 +395,13 @@ mod tests {
             unknown_stub_params(&mut proto, &mut code);
             (proto.unwrap(), code.unwrap())
         };
+        // What it returns is where the definition's `void` was.
+        let old = "// was void f(void) once\nvoid f(void) // warn: bad data\n{\n}";
+        let (mut proto, mut code) = (Some("void f(void);".to_owned()), Some(old.to_owned()));
+        let void = unknown_stub_params(&mut proto, &mut code).expect("the stub's (void) is rewritten");
+        assert_eq!((&old[void.clone()], void.start), ("void", old.find("f(void) //").unwrap() + 2));
+        let (mut proto, mut code) = (Some("char *strdup(char *a0);".to_owned()), Some("char *strdup(char *a0)\n{\n}".to_owned()));
+        assert_eq!(unknown_stub_params(&mut proto, &mut code), None);
         assert_eq!(
             rewrite("unsigned long strfry(void);", "unsigned long strfry(void)\n{\n  return (*dat_1002730)();\n}"),
             (

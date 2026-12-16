@@ -5137,15 +5137,23 @@ These names are left out:
   target, a type, a global);
 - a C keyword or a name that is not a C identifier.
 
-**A jump stub takes any arguments in an export.** kuna decompiles an import's
+**A jump stub takes any arguments.** kuna decompiles an import's
 PLT stub as a function of the program, and its body only jumps through the
 import's GOT slot, so kuna recovers `(void)` for it. Its callers pass the
 import's arguments, so `main`'s `strfry(&v1)` against `unsigned long
-strfry(void)` did not compile. In a `decompile-project` export with C output,
-`decompiler/crates/kuna-console/src/project.rs (decompile_pulled)` gives a jump
-stub that kuna recovered no parameters for the parameter list `(KUNA_ANY_ARGS)`
-in place of `(void)`, in its prototype and its definition line alike, or in
-neither (`kuna_unitcalls.rs (unknown_stub_params)`). A jump stub
+strfry(void)` did not compile, and `(void)` states that the stub takes no
+arguments, which kuna has not shown. In every C render
+`decompiler/crates/kuna-console/src/project.rs (decompile_pulled)` serves (a
+`decompile-project` export, `decompile-all`, `decompile --json` and
+`decompile-graph`), a jump stub that kuna recovered no parameters for takes the
+parameter list `(KUNA_ANY_ARGS)` in place of `(void)`, in its prototype and its
+definition line alike, or in neither (`kuna_unitcalls.rs (unknown_stub_params)`),
+so the function a render prints and the prototype an export declares for it
+agree. The render captures the stub's prototype for that even where its caller
+asks for none, and keeps it only where the caller asked. A token map
+(`--tokens`) follows the edit (`inspect.rs (FuncDetail::follow_stub_params)`):
+the `void` token reads `KUNA_ANY_ARGS`, as punctuation with no type or
+declaration role, and the tokens after it on the line move right. A jump stub
 (`project.rs (is_jump_stub)`) is one indirect jump, perhaps after `endbr64` or
 `endbr32`: an x86 PLT stub, a CET `.plt.sec` stub (GNU ld's `bnd jmp` decodes as
 one jump), or a PE or Mach-O import thunk. On an AArch64 image it is also a PLT
@@ -5169,10 +5177,10 @@ decompiled function is not a stub, and neither is a Mach-O arm64 stub
 (`adrp; ldr x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`). gcc before
 13 at `-std=c2x` has no spelling for such a definition: it rejects `f(...)` and
 reads the definition `f()` as taking nothing, so there a call with arguments
-that follows the stub's definition still fails. The open parameter list is
-written only in C project exports. Function bodies and every other prototype
-do not change with it, and neither does the output of `kuna decompile` and
-`decompile-all`, with one exception that sits in the loader, not the export:
+that follows the stub's definition still fails. Function bodies and every
+other prototype do not change with it. `kuna decompile` without `--json` prints
+through the console's `print C`, which this rule does not reach, so that text
+still states `(void)`. One more change sits in the loader, not the render:
 the loader names a BTI PLT entry at its opening `bti c`, where callers branch,
 and not at the `adrp` after it (`elf_plt.rs (decode_aarch64)`). Every command
 that loads an ELF sees that name and address, so `kuna decompile` and

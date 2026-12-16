@@ -1023,6 +1023,12 @@ pub fn decompile_pulled(
                     fd.set_display_name(&display);
                 }
                 let emitted_name = fd.get_display_name().to_string();
+                // A jump stub forwards whatever its caller passes, so a C render states
+                // one kuna recovered no parameters for as taking any, the export's and
+                // `decompile-all`'s alike (`unknown_stub_params`, below).
+                let any_args_stub = prog.arch().print().out_lang() == kuna_decomp::kuna_lang::OutLang::C
+                    && !fd.get_func_proto().is_input_locked()
+                    && is_jump_stub(prog, byte_address);
                 prog.arch_mut().print_mut().set_record_pointer_arguments(want_pointer_arguments);
                 let line_size = prog.arch_mut().print_mut().suspend_line_size();
                 let budget = kuna_decomp::decompile_drive::RenderBudget::enter(prog.arch(), &fd);
@@ -1094,7 +1100,9 @@ pub fn decompile_pulled(
                     // The prototype must be captured HERE (fd is dropped at the
                     // end of the iteration) and inside the same guard (the
                     // declarator walk shares the printer's fail-fast invariants).
-                    let proto = if want_proto {
+                    // A stub's is captured even where the caller wants none: it
+                    // names the definition line the stub rule rewrites.
+                    let proto = if want_proto || any_args_stub {
                         Some(print_c_prototype(prog.arch_mut(), &fd))
                     } else {
                         None
@@ -1129,13 +1137,16 @@ pub fn decompile_pulled(
                     if replay {
                         crate::assertions::verify_formats(prog, &fd, &name, single_target);
                     }
-                    let (mut code, mut proto) = (Some(code), proto);
-                    if header_carries_types
-                        && prog.arch().print().out_lang() == kuna_decomp::kuna_lang::OutLang::C
-                        && !fd.get_func_proto().is_input_locked()
-                        && is_jump_stub(prog, byte_address)
-                    {
-                        kuna_decomp::kuna_unitcalls::unknown_stub_params(&mut proto, &mut code);
+                    let (mut code, mut proto, mut detail) = (Some(code), proto, detail);
+                    if any_args_stub {
+                        let before = code.clone().unwrap_or_default();
+                        let void = kuna_decomp::kuna_unitcalls::unknown_stub_params(&mut proto, &mut code);
+                        if let (Some(void), Some(detail), Some(after)) = (void, detail.as_mut(), code.as_deref()) {
+                            detail.follow_stub_params(&before, void, after);
+                        }
+                        if !want_proto {
+                            proto = None;
+                        }
                     }
                     sink(FuncResult {
                         name,
