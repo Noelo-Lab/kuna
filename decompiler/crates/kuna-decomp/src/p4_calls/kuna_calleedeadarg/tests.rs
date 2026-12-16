@@ -193,6 +193,7 @@ fn a_target_takes_only_what_it_stated() {
     let stated = crate::kuna_protoorder::RecoveredTypes {
         inputs: vec![(rdi.clone(), 8, Rc::clone(&long)), (rsi.clone(), 8, long)],
         arity_sound: true,
+        takes_nothing: false,
         output: None,
         result: None,
         vararg_tail: vec![rsi],

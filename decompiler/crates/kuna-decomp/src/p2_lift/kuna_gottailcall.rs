@@ -28,12 +28,15 @@
 //!   which only the export's prototype states, so [`bound_tail_pieces`] gives
 //!   the call that prototype or refuses the stub: a declared fixed prototype, or
 //!   the one the export's own decompile stated, for a stub that hands every
-//!   argument on unchanged. A refused stub has no C, no prototype and no
-//!   document, never an argument list nobody recovered. A stub planned before
-//!   its export (a `.plt.sec` ahead of `.text`) is refused for want of the
-//!   statement, waits for the export to be decompiled, and is decompiled again
-//!   ([`Ledger::take_due`]). The run decompiles the export again too, and each
-//!   time it parks another statement, so a stub whose export was decompiled
+//!   argument on unchanged. A refused stub gets no prototype, no statement and
+//!   no document, never an argument list nobody recovered: `decompile-all` and
+//!   a project carry no C for it, and `kuna decompile`'s text prints the
+//!   failure shell it prints for every failed decompile, `void NAME_plt(void)`
+//!   around the `decompilation failed` warning, and exits 1. A stub planned
+//!   before its export (a `.plt.sec` ahead of `.text`) is refused for want of
+//!   the statement, waits for the export to be decompiled, and is decompiled
+//!   again ([`Ledger::take_due`]). The run decompiles the export again too, and
+//!   each time it parks another statement, so a stub whose export was decompiled
 //!   after the stub's first decompile is decompiled once more before the
 //!   `structsynth` sweep, which may forget the export's statement and keep its
 //!   body, and again after the last round if the export was decompiled since
@@ -162,6 +165,26 @@ pub fn callable(arch: &Architecture, data: &Funcdata, dest: &Address) -> bool {
     ok
 }
 
+/// What the run filed for the function keyed `k` ([`record`]): whether a tail
+/// call to it loses nothing, for [`restore`].
+pub fn filed(arch: &Architecture, k: Key) -> Option<Callee> {
+    arch.kuna_gottailcall.callable.get(&k).copied()
+}
+
+/// Put back `filed`, what the run filed for the function keyed `k` before a
+/// decompile it then discarded (`kuna_protoorder::Statements`), so a caller's
+/// tail call to it rests on the body the run prints.
+pub fn restore(arch: &mut Architecture, k: Key, filed: Option<Callee>) {
+    match filed {
+        Some(c) => {
+            arch.kuna_gottailcall.callable.insert(k, c);
+        }
+        None => {
+            arch.kuna_gottailcall.callable.remove(&k);
+        }
+    }
+}
+
 /// Note that the flow of `data` follows a one-destination table to `dest`
 /// instead of taking a tail call.
 pub fn followed(arch: &Architecture, data: &Funcdata, dest: &Address) {
@@ -180,6 +203,17 @@ const UNPROVEN: &str = "gottailcall: arguments of this tail call are unknown";
 /// The export the image binds the function `data` to, when it is a PLT stub.
 fn bound_target(arch: &Architecture, data: &Funcdata) -> Option<uintb> {
     crate::p4_calls::kuna_pltlocal::target_of(&arch.plt_local, data.get_address().get_offset())
+}
+
+/// The export the image binds the PLT stub `data` to ([`bound_target`]), in the
+/// stub's own space; `None` for every other function. A drive with no
+/// callee-first run behind it decompiles that export as the export's own
+/// decompile is before the stub's pipeline runs
+/// (`decompile_drive.rs (recover_own_export)`).
+pub(crate) fn bound_export(arch: &Architecture, data: &Funcdata) -> Option<Address> {
+    let dest = bound_target(arch, data)?;
+    let space = data.get_address().get_space()?;
+    Some(Address::new(Rc::clone(space), dest))
 }
 
 /// Warn at each tail call of a PLT stub to its bound export whose arguments and
@@ -239,6 +273,90 @@ pub(crate) fn note_unproven(arch: &mut Architecture, data: &mut Funcdata) {
     }
 }
 
+/// Does the function at `entry`, whose own decompile `data` with prototype
+/// `proto` recovered no parameter, prove that it takes no argument at all?
+///
+/// An empty recovered list is no arity claim
+/// ([`crate::p4_calls::kuna_protoorder::RecoveredTypes::arity_sound`]): a body
+/// that hands its registers on to a call or a jump reads none of them itself,
+/// whatever its callee takes. So the proof is over every place the function's
+/// convention passes an argument in, and anything it cannot model refuses:
+///
+/// * The convention is modeled: every entry of its input list, the compiler
+///   spec's `<input>`, is a register or the stack. x86-64 System V checks `RDI`,
+///   `RSI`, `RDX`, `RCX`, `R8`, `R9`, the low 8 bytes of `XMM0`-`XMM7` and the
+///   stack from `[RSP+8]`, above the return address. AArch64 (AAPCS64) checks
+///   `x0`-`x7`, `q0`-`q7`, the hidden-return register `x8` and the stack from
+///   `[SP]`. Every other convention checks its own list the same way. A list
+///   with joined or any other storage is not modeled, nor is one with no
+///   register at all (x86-32's cdecl passes every argument on the stack), nor
+///   a prototype with no model.
+/// * The body calls nothing and leaves for no code it does not read: `data` has
+///   no call spec (no call, tail call or indirect call), and its entry walk
+///   ([`crate::kuna_calleedeadarg::CalleeEntryDead`]) completed and decoded
+///   every instruction, and found every path ending at a return, with no call,
+///   indirect jump or user op on the way.
+/// * No register of the list is read before it is written on any of those
+///   paths ([`CalleeEntryDead::returns_untouched`]), a register-save prologue's
+///   store included, and no path reaches a system call with one still holding
+///   the caller's value ([`CalleeEntryDead::traps_unwritten`]).
+/// * No stack slot from the first stack argument up is read: `data` has no
+///   incoming Varnode there.
+///
+/// [`CalleeEntryDead::returns_untouched`]: crate::kuna_calleedeadarg::CalleeEntryDead::returns_untouched
+/// [`CalleeEntryDead::traps_unwritten`]: crate::kuna_calleedeadarg::CalleeEntryDead::traps_unwritten
+pub(crate) fn takes_nothing(
+    arch: &mut Architecture,
+    entry: &Address,
+    data: &Funcdata,
+    proto: &crate::fspec::FuncProto,
+) -> bool {
+    use kuna_base::space::spacetype;
+    if !proto.has_model() || data.num_calls() != 0 {
+        return false;
+    }
+    let mut registers = Vec::new();
+    let mut stack: Option<(Rc<kuna_base::space::AddrSpace>, i64)> = None;
+    for e in proto.model().input().get_entry() {
+        let space = e.get_space();
+        match space.get_type() {
+            spacetype::IPTR_PROCESSOR => registers.push((Address::new(Rc::clone(space), e.get_base()), e.get_size())),
+            spacetype::IPTR_SPACEBASE => {
+                let first = signed(space, e.get_base());
+                let lowest = stack.as_ref().map_or(first, |(_, f)| first.min(*f));
+                stack = Some((Rc::clone(space), lowest));
+            }
+            _ => return false,
+        }
+    }
+    if registers.is_empty() {
+        return false;
+    }
+    let Some(reg_idx) = arch.manage().get_space_by_name("register").map(|s| s.get_index()).filter(|&i| i >= 0) else {
+        return false;
+    };
+    let Some(walk) = crate::kuna_calleedeadarg::probe_cached(arch, entry, reg_idx) else {
+        return false;
+    };
+    if !walk.answers() || !registers.iter().all(|(a, s)| walk.returns_untouched(a, *s) && !walk.traps_unwritten(a, *s)) {
+        return false;
+    }
+    let Some((space, first)) = stack else { return true };
+    !data.vbank().iter_def_flag(crate::varnode::varnode_flags::input).any(|v| {
+        data.vbank().get(v).is_some_and(|vn| {
+            let at = vn.get_addr();
+            at.get_space().is_some_and(|s| s.get_index() == space.get_index())
+                && signed(&space, at.get_offset()) + i64::from(vn.get_size()) > first
+        })
+    })
+}
+
+/// `off` in `space` as a signed offset from its base: a stack slot below the
+/// entry's stack pointer is negative.
+fn signed(space: &kuna_base::space::AddrSpace, off: uintb) -> i64 {
+    kuna_base::address::sign_extend(off as i64, space.get_addr_size() as i32 * 8 - 1)
+}
+
 /// The prototype `ActionDefaultParams` locks call spec `i` to when it is a PLT
 /// stub's own tail call to the export the image binds the stub to
 /// ([`mark_bound_tail`]), or why the function is refused; `None` for every
@@ -259,16 +377,18 @@ pub(crate) fn note_unproven(arch: &mut Architecture, data: &mut Funcdata) {
 ///   assertion), as at every other call to the export;
 /// * otherwise the list the export's own decompile stated (`protoorder`), where
 ///   that statement proves its arity (`arity_sound`, no parameter fed only to a
-///   variadic tail) and states the value the export returns.
+///   variadic tail; an empty list only where the export's body proves it takes
+///   nothing, [`takes_nothing`]) and states the value the export returns.
 ///
 /// Anything else refuses the stub (`Err`, the function's error): an open list
 /// (a variadic declaration, or a recovery parked with room for more inputs),
 /// whose arguments past the listed ones are the stub's caller's and no C call
 /// forwards; an export this decompile states no prototype for; a statement
 /// whose arity or return is not proven; a stub that is no pure thunk; or a list
-/// the calling convention would not put where the statement found it. Nothing
-/// of a refused stub is published: no C, no prototype, no document, and no
-/// statement of its own.
+/// the calling convention would not put where the statement found it. A
+/// refused stub publishes no prototype, no document and no statement of its
+/// own, and no C but the failure shell `kuna decompile`'s text prints for every
+/// function whose decompile failed.
 pub(crate) fn bound_tail_pieces(data: &Funcdata, i: int4) -> Result<Option<PrototypePieces>, String> {
     let fc = data.get_call_specs(i);
     if !fc.is_bound_tail() {
@@ -301,7 +421,8 @@ pub(crate) fn bound_tail_pieces(data: &Funcdata, i: int4) -> Result<Option<Proto
     let Some(stated) = data.kuna_protoorder_types(&entry) else {
         return Err(refuse("this decompile states no prototype for its export"));
     };
-    if !stated.arity_sound || !stated.vararg_tail.is_empty() {
+    // An empty list proves nothing unless the export's body does ([`takes_nothing`]).
+    if !(stated.arity_sound || stated.takes_nothing) || !stated.vararg_tail.is_empty() {
         return Err(refuse("its export's recovered parameter list is not proven complete"));
     }
     // Only a stated value says what the export returns. A recovered `void` is
@@ -620,7 +741,8 @@ pub fn take_stale_stubs(arch: &mut Architecture) -> BTreeSet<Key> {
     arch.kuna_gottailcall.take_stale_stubs()
 }
 
-/// Is the trace of the run's stub redos on (`KUNA_GOTTAILCALL_TRACE=1`)?
+/// Is the trace of the run's stub redos, and of the redos a round drops and
+/// whose statements it puts back, on (`KUNA_GOTTAILCALL_TRACE=1`)?
 pub fn trace() -> bool {
     std::env::var("KUNA_GOTTAILCALL_TRACE").is_ok_and(|v| v != "0" && !v.is_empty())
 }

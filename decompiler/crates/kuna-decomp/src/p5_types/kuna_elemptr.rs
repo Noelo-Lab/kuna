@@ -2167,6 +2167,26 @@ pub fn state(arch: &mut crate::architecture::Architecture, entry: &Address, data
     }
 }
 
+/// What the function keyed `k` stated for its callers ([`state`]), for
+/// [`restore`].
+pub fn statement(arch: &crate::architecture::Architecture, k: (int4, uintb)) -> Option<Rc<Stated>> {
+    arch.kuna_elemptr.stated.get(&k).cloned()
+}
+
+/// Put back `stated`, what the function keyed `k` stated before a decompile
+/// the run then discarded (`kuna_protoorder::Statements`), so its callers read
+/// what the body the run prints states.
+pub fn restore(arch: &mut crate::architecture::Architecture, k: (int4, uintb), stated: Option<Rc<Stated>>) {
+    match stated {
+        Some(s) => {
+            arch.kuna_elemptr.stated.insert(k, s);
+        }
+        None => {
+            arch.kuna_elemptr.stated.remove(&k);
+        }
+    }
+}
+
 /// (printer) Does the constant `vn` reach, through copies, a pointer this rule
 /// gave its type?  A `char *` constant then prints as its address: the reader
 /// indexes the bytes and may read past a zero byte a literal would end at.

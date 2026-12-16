@@ -8127,8 +8127,15 @@ states nothing, which bounds the cost: over 40 tail-calling functions of gawk,
 decompiled one at a time, the bound costs 2.0% more user-mode instructions and
 keeps 261 of the 265 output lines the unbounded bootstrap changes, where no
 bound costs 11.0%. The nested drives do not recurse, and declared or
-already-stated callees are skipped. `protoorder off` decompiles the function
-from its own body alone.
+already-stated callees are skipped. The one exception is the export a PLT
+stub is bound to, whose statement is the stub's whole prototype (chapter
+[02](02-lift-and-flow.md)). It is decompiled the way its own decompile on the
+same surface is: the drive at depth 0, with its own callee-contract arming
+and tail-callee bootstrap and no instruction bound but the run's
+(`decompile_drive.rs (recover_own_export)`). Only its statement is kept, and
+that drive starts no other: a call through a stub in the export's body is a
+call to the stub's export, stated as any tail callee is. `protoorder off`
+decompiles the function from its own body alone.
 
 The bootstrap also states, after the tail callees and within the same four, the
 direct callee of the CALL just before each tail call whose callee it stated

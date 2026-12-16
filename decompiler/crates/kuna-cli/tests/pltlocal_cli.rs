@@ -184,9 +184,8 @@ fn a_bound_stub_decompiled_alone_is_named_apart_from_its_export() {
 /// selection and in the whole run. Recovered by itself, a stub no caller reads came out
 /// `void export_it_plt(unsigned int a0)` with `export_it(a0); // tail-call`, dropping the `int`
 /// the export returns: its return value comes straight from the call. Alone or in a selection the
-/// export is stated by a decompile of the export by itself, which installs the format sites the
-/// loader parked for it, as the export's own decompile does (`printf("exported %d\n",a0)` types
-/// `a0` `int`).
+/// export is stated by the export's own decompile on that surface, which installs the format sites
+/// the loader parked for it (`printf("exported %d\n",a0)` types `a0` `int`).
 #[test]
 fn a_bound_stub_takes_its_exports_prototype_on_every_path() {
     let lib = common::fixture("pltstub_bindnow_x86_64.so");
@@ -219,8 +218,48 @@ fn a_bound_stub_of_an_asserted_export_takes_its_prototype() {
     assert!(stub.starts_with(signature) && stub.contains(call), "{out}");
 }
 
+/// The prototype `kuna decompile` prints for the function at `addr` of `lib`, on the text path or,
+/// with `json`, the path a server's `function` request takes before `analyze`.
+fn alone(lib: &str, addr: &str, json: bool) -> String {
+    let mut args = vec!["decompile", lib, addr];
+    if json {
+        args.push("--json");
+    }
+    let (out, err, code) = common::run_kuna(&args);
+    assert_eq!(code, 0, "{addr} {json}: {out}\n{err}");
+    let code = if json {
+        let doc: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+        doc["functions"][0]["code"].as_str().unwrap_or_else(|| panic!("{out}")).to_owned()
+    } else {
+        out
+    };
+    code.lines().next().unwrap_or_else(|| panic!("{addr} {json}: no C")).to_owned()
+}
+
+/// Decompiled alone, a stub prints what its export prints decompiled alone, on the text path and on
+/// the path a server's `function` request takes before `analyze`. `count` jumps to `length@plt`,
+/// a stub met inside `count`'s own decompile, which takes it as a call to `length` there as it
+/// does by itself, and only `length`'s contract, stated before `count`'s pipeline runs, gives
+/// `count` its argument and its result. The stub's export was stated by a bounded nested decompile
+/// that states none of its own callees, which recovered `count` `void`, so `count_plt` was refused
+/// while `count` printed `int count(long *a0)`.
+#[test]
+fn a_bound_stub_decompiled_alone_prints_what_its_export_prints_alone() {
+    let lib = common::fixture("pltstub_alone_x86_64.so");
+    for json in [false, true] {
+        for (export, stub, signature) in
+            [("0x13d0", "0x1410", "int count(long *a0)"), ("0x13b0", "0x1400", "int length(long *a0)")]
+        {
+            assert_eq!(alone(&lib, export, json), signature, "{json}");
+            assert_eq!(alone(&lib, stub, json), signature.replacen('(', "_plt(", 1), "{json}");
+        }
+    }
+}
+
 /// `bump`'s decompile by itself recovers it `void`, as the whole run does, and a recovered `void`
 /// proves no return: the stub is refused alone as it is in `decompile-all` and in a project.
+/// The text prints the failure shell it prints for every function whose decompile failed, and the
+/// run exits 1.
 #[test]
 fn a_bound_stub_decompiled_alone_whose_export_is_recovered_void_is_refused() {
     let lib = common::fixture("selfplt_x86_64.so");
@@ -228,6 +267,40 @@ fn a_bound_stub_decompiled_alone_whose_export_is_recovered_void_is_refused() {
     assert_eq!(code, 1, "{stub}\n{err}");
     let why = "gottailcall: the PLT stub of bump is not decompiled: its export's recovered `void` return is not proven";
     assert!(err.contains(why) && !stub.contains("bump(a0)"), "{stub}\n{err}");
+    let shell = format!("void bump_plt(void)\n{{\n  /* WARNING: decompilation failed: {why} */\n}}\n");
+    assert_eq!(stub.trim_end(), shell.trim_end(), "{err}");
+}
+
+/// `answer` (`mov $7,%eax; ret`) calls nothing and reads no register or stack slot its convention
+/// passes an argument in, so its empty list is its whole list, and its stub takes it, with the
+/// export's whole statement, in the whole run and alone. `ask` takes nothing too but calls
+/// `answer`, and a body that calls can hand its callee a register it never reads, so its empty
+/// list proves nothing and its stub is refused. `half` reads only its floating-point argument
+/// register and `first` only its stack argument: neither stub is printed taking nothing.
+#[test]
+fn only_an_export_that_proves_it_takes_nothing_gives_its_stub_an_empty_list() {
+    let out = decompile_all("pltstub_leaf_x86_64.so", &[]);
+    let export = function(&out, "answer", "0x1480");
+    let declared = export.lines().next().unwrap_or_default();
+    assert!(declared.ends_with(" answer(void)"), "{out}");
+    let as_stub = format!("{}\n", declared.replacen(" answer(", " answer_plt(", 1));
+    let stub = function(&out, "answer", "0x1530");
+    assert!(stub.starts_with(&as_stub), "{out}");
+    assert!(stub.contains("\n  return answer(); // tail-call\n"), "{out}");
+    assert_eq!(
+        refusal(&out, "ask", "0x1540"),
+        "gottailcall: the PLT stub of ask is not decompiled: its export's recovered parameter list is not proven complete",
+        "{out}"
+    );
+    assert!(function(&out, "half", "0x1550").starts_with("double half_plt(double a0)\n"), "{out}");
+    assert!(!out.contains("half_plt(void)") && !out.contains("first_plt(void)"), "{out}");
+    let lib = common::fixture("pltstub_leaf_x86_64.so");
+    let (export, err, code) = common::run_kuna(&["decompile", &lib, "0x1480"]);
+    assert_eq!(code, 0, "{export}\n{err}");
+    assert!(export.starts_with(&format!("{declared}\n")), "{export}");
+    let (alone, err, code) = common::run_kuna(&["decompile", &lib, "0x1530"]);
+    assert_eq!(code, 0, "{alone}\n{err}");
+    assert!(alone.starts_with(&as_stub), "{alone}");
 }
 
 #[test]

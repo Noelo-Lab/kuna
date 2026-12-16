@@ -315,6 +315,7 @@ fn stated(params: &[(Address, int4, Rc<Datatype>)]) -> RecoveredTypes {
     RecoveredTypes {
         inputs: params.to_vec(),
         arity_sound: false,
+        takes_nothing: false,
         output: None,
         result: None,
         vararg_tail: Vec::new(),
@@ -996,4 +997,228 @@ fn value_walks_agree_with_the_reference_walks() {
         }
     }
     assert!(framed > 100 && cut_short > 10 && full_families > 10 && memo_hits > 1000, "{framed} {cut_short} {full_families} {memo_hits}");
+}
+
+/// Each table of statements holds what the decompile the run keeps stated, or
+/// nothing: a park that declines takes an earlier decompile's statement off
+/// ([`declined`]), and a redo the run discards is undone by putting back every
+/// statement [`Statements::of`] read before it ([`Statements::restore`]).
+mod kept_statement {
+    use super::*;
+
+    use kuna_base::error::{KunaError, KunaResult};
+    use kuna_base::space::{addrspace_flags, ConstantSpace, UniqueSpace};
+    use kuna_sleigh::globalcontext::ContextInternal;
+    use kuna_sleigh::loadimage::LoadImage;
+    use kuna_sleigh::sleigh::Sleigh;
+
+    use crate::context::ArchContext;
+    use crate::kuna_callrettype::StatedReturn;
+    use crate::kuna_gottailcall::Callee;
+    use crate::kuna_narrowret::NarrowReturn;
+    use crate::kuna_voidret::Returns;
+
+    struct NoImage;
+    impl LoadImage for NoImage {
+        fn get_file_name(&self) -> &str {
+            "none"
+        }
+        fn load_fill(&mut self, _ptr: &mut [u8], _addr: &Address) -> KunaResult<()> {
+            Err(KunaError::data_unavail("none"))
+        }
+        fn get_arch_type(&self) -> Vec<u8> {
+            Vec::new()
+        }
+        fn adjust_vma(&mut self, _adjust: i64) {}
+    }
+
+    /// A program with nothing declared, and `passthrough` off so a park states
+    /// the recovered types alone.
+    fn program() -> Architecture {
+        let mut arch = Architecture::new("test:LE:32", Sleigh::new(Box::new(NoImage), Box::new(ContextInternal::new())));
+        arch.pass_through = false;
+        arch
+    }
+
+    /// A function at 0x1000, and the key its statements are filed under.
+    fn function() -> (Funcdata, Address, (int4, uintb)) {
+        let mut manager = AddrSpaceManager::new();
+        manager.insert_space(Rc::new(ConstantSpace::new())).unwrap();
+        manager.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
+        let ram = Rc::new(AddrSpace::new(spacetype::IPTR_PROCESSOR, "ram", false, 8, 1, 2, addrspace_flags::hasphysical, 1, 1));
+        manager.insert_space(ram.clone()).unwrap();
+        let entry = Address::new(ram, 0x1000);
+        let fd = Funcdata::new("f", "f", Rc::new(ArchContext::new(manager)), entry.clone(), 0x10000000, 0x40).unwrap();
+        let key = stated_key(&entry).unwrap();
+        (fd, entry, key)
+    }
+
+    /// `int f(int)`, `int f(int, int)`: what a decompile that states recovers.
+    fn takes(n: usize) -> FuncProto {
+        let reg = reg_space();
+        let params: Vec<(Address, Rc<Datatype>)> = (0..n).map(|i| (at(&reg, 0x38 - 8 * i as uintb), int8())).collect();
+        recovered_proto(&params, int8())
+    }
+
+    fn park(arch: &mut Architecture, fd: &Funcdata, entry: &Address, proto: &FuncProto, mode: ProtoOrderMode) -> Result<Recovered, Decline> {
+        park_recovered(arch, entry, "f", fd, proto, mode)
+    }
+
+    /// What a decompile writes beside its park, as `kuna-console`'s park step
+    /// does after [`park_recovered`]: its return (`callrettype`), its narrow
+    /// return (`narrowret`), whether it returns and where (`voidret`), its
+    /// element pointers (`elemptr`), and whether a tail call to it loses nothing
+    /// (`gottailcall`). `returns` picks one of two different sets.
+    fn record_the_rest(arch: &mut Architecture, k: (int4, uintb), returns: bool) {
+        let eax = at(&reg_space(), 0);
+        if returns {
+            crate::kuna_callrettype::restore(arch, k, Some(Rc::new(StatedReturn { addr: eax.clone(), size: 8, ct: int8(), made: false })));
+            crate::kuna_narrowret::restore(arch, k, Some(Rc::new(NarrowReturn { addr: eax.clone(), size: 1, ct: None })));
+            crate::kuna_voidret::restore(arch, k, Some(Returns::Other), Some((eax.clone(), 8)));
+            crate::kuna_elemptr::restore(arch, k, Some(Rc::new(crate::kuna_elemptr::Stated { params: vec![(eax, 8)], ret: true })));
+            crate::kuna_gottailcall::restore(arch, k, Some(Callee { stated: true, returns: true }));
+        } else {
+            crate::kuna_callrettype::restore(arch, k, None);
+            crate::kuna_narrowret::restore(arch, k, None);
+            crate::kuna_voidret::restore(arch, k, Some(Returns::Void), None);
+            crate::kuna_elemptr::restore(arch, k, None);
+            crate::kuna_gottailcall::restore(arch, k, Some(Callee { stated: false, returns: false }));
+        }
+    }
+
+    fn same<T: ?Sized>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// Does every table hold exactly what `before` read: the same statements,
+    /// not equal copies?
+    fn holds(arch: &Architecture, entry: &Address, before: &Statements) -> bool {
+        let now = Statements::of(arch, entry);
+        now.key == before.key
+            && same(&now.parked, &before.parked)
+            && same(&now.returned, &before.returned)
+            && same(&now.narrow, &before.narrow)
+            && now.returns == before.returns
+            && now.storage == before.storage
+            && same(&now.elements, &before.elements)
+            && now.tail == before.tail
+    }
+
+    /// Is every table empty for the function?
+    fn holds_nothing(arch: &Architecture, entry: &Address) -> bool {
+        let now = Statements::of(arch, entry);
+        now.parked.is_none()
+            && now.returned.is_none()
+            && now.narrow.is_none()
+            && now.returns.is_none()
+            && now.storage.is_none()
+            && now.elements.is_none()
+            && now.tail.is_none()
+    }
+
+    #[test]
+    fn a_decompile_that_recovers_nothing_takes_the_earlier_statement_off() {
+        let (mut arch, (fd, entry, k)) = (program(), function());
+        park(&mut arch, &fd, &entry, &takes(1), ProtoOrderMode::Types).expect("int f(int) is stated");
+        assert!(statement(&arch, k).is_some());
+        // `void f(void)`: declined while the pieces are read.
+        let why = park(&mut arch, &fd, &entry, &recovered_proto(&[], voidt()), ProtoOrderMode::Types).err();
+        assert_eq!(why, Some(Decline::VoidVoid));
+        assert!(statement(&arch, k).is_none(), "an earlier decompile's int f(int) outlived a void f(void) redo");
+    }
+
+    #[test]
+    fn a_decompile_whose_statement_says_nothing_takes_the_earlier_statement_off() {
+        let (mut arch, (fd, entry, k)) = (program(), function());
+        park(&mut arch, &fd, &entry, &takes(1), ProtoOrderMode::Cycles).expect("int f(int) is stated");
+        // No parameter, and a return nothing states (`passthrough` off):
+        // declined when the statement is made.
+        let why = park(&mut arch, &fd, &entry, &recovered_proto(&[], int8()), ProtoOrderMode::Cycles).err();
+        assert_eq!(why, Some(Decline::VoidVoid));
+        assert!(statement(&arch, k).is_none());
+    }
+
+    #[test]
+    fn a_variadic_redo_takes_the_earlier_statement_off() {
+        let (mut arch, (fd, entry, k)) = (program(), function());
+        park(&mut arch, &fd, &entry, &takes(1), ProtoOrderMode::Types).expect("int f(int) is stated");
+        let mut variadic = takes(1);
+        variadic.set_dotdotdot(true);
+        assert_eq!(park(&mut arch, &fd, &entry, &variadic, ProtoOrderMode::Types).err(), Some(Decline::Variadic));
+        assert!(statement(&arch, k).is_none());
+    }
+
+    #[test]
+    fn lock_takes_nothing_off_the_table() {
+        let (mut arch, (fd, entry, k)) = (program(), function());
+        park(&mut arch, &fd, &entry, &takes(1), ProtoOrderMode::Types).expect("int f(int) is stated");
+        let kept = statement(&arch, k);
+        let why = park(&mut arch, &fd, &entry, &recovered_proto(&[], voidt()), ProtoOrderMode::Lock).err();
+        assert_eq!(why, Some(Decline::VoidVoid));
+        assert!(same(&statement(&arch, k), &kept));
+    }
+
+    /// `calleevote` and the caller-argument round drop a redo that moved the arity.
+    #[test]
+    fn a_redo_dropped_for_its_arity_leaves_every_statement_of_the_kept_decompile() {
+        let (mut arch, (fd, entry, k)) = (program(), function());
+        park(&mut arch, &fd, &entry, &takes(1), ProtoOrderMode::Types).expect("the kept decompile states int f(int)");
+        record_the_rest(&mut arch, k, true);
+        let before = Statements::of(&arch, &entry);
+        // The redo states int f(int, int) and returns nothing, and the run drops it.
+        park(&mut arch, &fd, &entry, &takes(2), ProtoOrderMode::Types).expect("the redo states int f(int, int)");
+        record_the_rest(&mut arch, k, false);
+        assert_eq!(statement(&arch, k).map(|s| s.inputs.len()), Some(2));
+        assert!(!holds(&arch, &entry, &before));
+        before.restore(&mut arch);
+        assert!(holds(&arch, &entry, &before), "a statement of the dropped redo outlived it");
+        assert_eq!(statement(&arch, k).map(|s| s.inputs.len()), Some(1));
+    }
+
+    /// A round drops a redo whose C failed after the redo parked: the render ran
+    /// past its budget or panicked, after every statement was written.
+    #[test]
+    fn a_redo_whose_c_failed_after_it_parked_leaves_every_statement_of_the_kept_decompile() {
+        let (mut arch, (fd, entry, k)) = (program(), function());
+        park(&mut arch, &fd, &entry, &takes(1), ProtoOrderMode::Types).expect("the kept decompile states int f(int)");
+        record_the_rest(&mut arch, k, false);
+        let before = Statements::of(&arch, &entry);
+        // The same arity, stated anew, with the other set beside it; then its C fails.
+        park(&mut arch, &fd, &entry, &takes(1), ProtoOrderMode::Types).expect("the redo states int f(int) again");
+        record_the_rest(&mut arch, k, true);
+        assert!(!same(&statement(&arch, k), &before.parked), "the redo parked a statement of its own");
+        before.restore(&mut arch);
+        assert!(holds(&arch, &entry, &before), "a statement of the failed redo outlived it");
+    }
+
+    /// A redo whose park declined took the statement off; dropping the redo puts
+    /// the kept decompile's back.
+    #[test]
+    fn a_redo_dropped_after_its_park_declined_leaves_every_statement_of_the_kept_decompile() {
+        let (mut arch, (fd, entry, k)) = (program(), function());
+        park(&mut arch, &fd, &entry, &takes(1), ProtoOrderMode::Types).expect("the kept decompile states int f(int)");
+        record_the_rest(&mut arch, k, true);
+        let before = Statements::of(&arch, &entry);
+        assert!(park(&mut arch, &fd, &entry, &recovered_proto(&[], voidt()), ProtoOrderMode::Types).is_err());
+        record_the_rest(&mut arch, k, false);
+        assert!(statement(&arch, k).is_none());
+        before.restore(&mut arch);
+        assert!(holds(&arch, &entry, &before));
+    }
+
+    #[test]
+    fn a_dropped_redo_of_a_function_that_stated_nothing_leaves_nothing() {
+        let (mut arch, (fd, entry, k)) = (program(), function());
+        let before = Statements::of(&arch, &entry);
+        assert!(holds_nothing(&arch, &entry));
+        park(&mut arch, &fd, &entry, &takes(1), ProtoOrderMode::Types).expect("the redo states int f(int)");
+        record_the_rest(&mut arch, k, true);
+        assert!(!holds_nothing(&arch, &entry));
+        before.restore(&mut arch);
+        assert!(holds_nothing(&arch, &entry), "a statement of the dropped redo outlived it");
+    }
 }

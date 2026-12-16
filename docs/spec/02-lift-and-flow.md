@@ -1438,7 +1438,24 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   `passthrough` proves it complete (`arity_sound`: every parameter a
   register, the slot after the last neither read nor past the register file,
   and no parameter fed only to a variadic tail) and it states the value the
-  destination returns. Either way the calling convention must put the list
+  destination returns. An empty list is no such claim, since a body that
+  hands its registers on to a call reads none of them itself. It is the
+  destination's whole list only where the destination's own decompile proves
+  that it takes nothing (`kuna_gottailcall.rs (takes_nothing)`, stated as
+  `kuna_protoorder.rs (RecoveredTypes::takes_nothing)`, which no other reader
+  of `arity_sound` sees). That proof needs every entry of the convention's
+  input list to be a register or the stack (x86-64 System V: `RDI`..`R9`, the
+  low 8 bytes of `XMM0`-`XMM7` and the stack from `[RSP+8]`; AArch64: `x0`-`x7`,
+  `q0`-`q7`, the hidden-return `x8` and the stack from `[SP]`; a list with no
+  register, such as x86-32's cdecl, is not modeled), no call spec,
+  and an entry walk that completed and found every path ending at a return,
+  with no call, indirect jump or user op on the way. On those paths no
+  register of the list may be read before it is written or left to a system
+  call, and no stack slot from the first argument up may be an input.
+  `answer`, `mov $7,%eax; ret`, proves it, and its stub prints `answer`'s
+  whole statement, `unsigned long answer_plt(void)`. A destination that calls anything proves nothing by
+  its empty list, and a convention with other storage is not modeled. Either
+  way the calling convention must put the list
   where the prototype says, and the stub must be a pure thunk: it writes no
   argument register, stack pointer or memory before its jump
   (`kuna_gottailcall.rs (hands_on_unchanged)`; a compiler spec's injected
@@ -1467,18 +1484,36 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   `void` is no proof of one: a function that ends `call g; ret` is recovered
   `void` whether or not it hands `g`'s result back, until its callers settle
   it (`kuna_voidret.rs`), so only a declaration gives a stub a `void` return.
-  A refused stub has no C, no prototype and no document, never a call with an
-  argument list nobody recovered. A stub that a callee-first run plans before its
+  A refused stub gets no prototype, no statement and no document, never a
+  call with an argument list nobody recovered. `decompile-all` and a project
+  carry no C for it, and `--json` gives `"code": null`. `kuna decompile`'s text
+  prints the failure shell it prints for every failed decompile,
+  `void NAME_plt(void)` around the `decompilation failed` warning, and exits
+  1. A stub that a callee-first run plans before its
   destination (GNU ld puts `.plt.sec` ahead of `.text`) is refused for want
   of the statement and decompiled again once the destination is
   (`kuna_gottailcall.rs (Ledger::take_due)`), so the redo has the
   destination's statement; `--jobs` workers state nothing, so they refuse
-  it. Decompiled alone or in a selection (`kuna decompile`, a server request,
-  `--addr`), the stub's destination is stated by a decompile of the
-  destination by itself (`decompile_drive.rs (bootstrap_tail_callees)`,
-  chapter [04](04-calls-and-prototypes.md)), which installs the format sites
-  the loader parked for the destination as its own decompile does, so a
-  `printf("exported %d\n",x)` types `x` `int` there as in the whole run.
+  it. The rule is per path: a stub prints the statement its destination's
+  own decompile gives on the same path, so a consumer gets one answer about
+  one prototype whenever it asks. After a whole run, both come from the run.
+  Decompiled alone or in a selection (`kuna decompile`, a server request,
+  `--addr`), the stub's destination is stated by the destination's own
+  decompile on that surface (`decompile_drive.rs (recover_own_export)`, from
+  `bootstrap_tail_callees`, chapter [04](04-calls-and-prototypes.md)). That
+  is the single-function or batch drive at depth 0, with the callee-contract
+  arming and the tail-callee bootstrap the destination's own decompile has,
+  no instruction bound but the run's, and the format sites the loader parked
+  for the destination, so a `printf("exported %d\n",x)` types `x` `int` there
+  as in the whole run. libpng's `png_malloc` takes its `void *` from the
+  contract of the function it calls, so its stub prints the same type alone.
+  Where that decompile fails or states nothing, the stub is refused, as
+  under `--jobs`. A request mints its own records, numbered in the order it
+  makes them, so one record can carry another number in another request's
+  answer: decompiled alone, libtiff's `TIFFFlushData` takes `struct_1 *`, its
+  decompile having minted `struct_0` for `TIFFFlushData1` first, and its
+  stub, which states it, takes `struct_1 *` too, while after a whole run one
+  process numbers every record and both take `struct_42 *`.
   The `structsynth` sweep that ends a callee-first run
   (`kuna-cli/src/decompile_all/callee_first.rs (converge_callee_first)`)
   forgets every statement that names a superseded structure, so it redoes a
@@ -1500,7 +1535,20 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   ends `struct_0 * alloc_node_plt(unsigned int a0,unsigned long a1)`, as
   `alloc_node` is printed. Nothing reads a stub's statement back (a call
   through it is built at the destination, `kuna_pltlocal.rs`), so no other
-  function is redone. `kuna_gottailcall.rs (note_unproven)` warns,
+  function is redone. The destination's statement is the one the decompile
+  the run keeps parked, or none. A park that declines (`void f(void)`, a
+  `...`, a hidden return parameter) takes an earlier decompile's statement
+  off (`kuna_protoorder.rs (declined)`); a declared prototype is left as it
+  is, and `lock` parks on the symbol. And a round that drops a redo, because
+  it moved the arity or the narrow return or because its C failed after it
+  parked, puts back every statement the redo wrote: its prototype, its return
+  (`kuna_callrettype.rs`), its narrow return, whether it returns and where
+  (`kuna_voidret.rs`), its element pointers (`kuna_elemptr.rs`) and whether a
+  tail call to it loses nothing. Each redo reads them first
+  (`kuna_protoorder.rs (Statements)`,
+  `kuna-cli/src/decompile_all/callee_first.rs (Redo)`), so a stub, and a
+  caller decompiled after the drop, read what the printed body states.
+  `kuna_gottailcall.rs (note_unproven)` warns,
   `gottailcall: arguments of this tail call are unknown`, only at a bound tail
   call that reaches the C unlocked, which a prototype override at the call
   site alone leaves.
