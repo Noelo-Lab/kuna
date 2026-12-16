@@ -13220,9 +13220,10 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   interrupt, which ends the wait, so the walk goes on at the next instruction: a
   kernel's `hlt; ret` idle returns, and a `jmp .` reads as returning too. The
   Listing stops at the wait, so where the next instruction is not decoded the
-  function is refused ("the code after its wait for an interrupt (hlt) is not
-  decoded"): musl's `abort` and a `for (;;) hlt;` stub keep the default, with the
-  reason in their C. An x86 `UD2` stays an unresolved transfer, so it answers
+  function is refused ("the code after its branch to itself (a hlt wait or a
+  jmp . loop) is not decoded"): musl's `abort`, a `for (;;) hlt;` stub and a
+  `for (;;);` loop keep the default, with the reason in their C. An x86 `UD2`
+  stays an unresolved transfer, so it answers
   "returns". A computed jump's cases are what the Listing read from its table, and
   a table without a range check is read until a word that is not code, so a case
   that returns can be missing: a walk that passes a computed jump concludes only
@@ -13291,12 +13292,14 @@ fall-through, so such a pad follows a jump or a return, like the catch block aft
 an endless loop, and `eh_frame_full` (§1.5) is the option that decodes pads, as
 functions. So does an ELF image whose `.eh_frame` kuna cannot find: without a
 section table only `PT_GNU_EH_FRAME` points at it, and `gcc -static` links without
-one. Tables that put one address in more than 64 ranges, or that hold more than
-2^22 call-site and scope records counting every time one is read, refuse every
-function, as do an `.ARM.exidx` or `__unwind_info` table out of order and an
-`__unwind_info` page its index names twice: the unwinder searches them as they
-lie. The last `.ARM.exidx` entry runs to the top of the address space, as it does
-for libgcc and libunwind.
+one. Tables that put one address in more than 8 ranges refuse every function (no
+image measured nests deeper than 1), as do an `.ARM.exidx` or `__unwind_info`
+table out of order and an `__unwind_info` page its index names twice: the unwinder
+searches them as they lie. Once the tables have given 2^22 call-site and scope
+records, counting every time one is read, a table that fails to parse included,
+each table read after that refuses the functions it covers; the tables read
+before it keep their sites. The last `.ARM.exidx` entry runs to the top of the
+address space, as it does for libgcc and libunwind.
 
 Finally, (angr) **flow-time extern matching** closes the case no address-keyed fact
 can reach: in an ET_REL `.o`, a libc no-return is a UND symbol with no address and

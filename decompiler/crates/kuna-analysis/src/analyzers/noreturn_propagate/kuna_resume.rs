@@ -94,7 +94,7 @@ pub(crate) struct Region {
 /// The most intervals one address may lie in. A real table nests a few deep (a
 /// `__try` in a `__try`, an FDE beside a compact entry); a crafted one stacks
 /// thousands, and its tables are then refused as a whole.
-const MAX_DEPTH: u32 = 64;
+const MAX_DEPTH: u32 = 8;
 
 /// The refusal for tables that put an address in more than [`MAX_DEPTH`] ranges.
 const TOO_DEEP: &str = "its exception tables put one address in more ranges than kuna reads";

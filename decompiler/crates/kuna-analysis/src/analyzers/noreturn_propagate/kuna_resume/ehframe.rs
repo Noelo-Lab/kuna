@@ -137,10 +137,15 @@ pub(super) fn lsda_cover(mem: &Mem, at: u64, (start, len): (u64, u64), ptr: usiz
         return Cover::Unknown(super::TOO_MANY);
     }
     let Some(data) = mem.tail(at) else { return Cover::Unknown(lsda::UNDECODED) };
-    match lsda::call_sites_counted(data, at, (start, len), ptr, little) {
-        Ok((_, records)) if !mem.spend(records) => Cover::Unknown(super::TOO_MANY),
-        Ok((sites, _)) if sites.is_empty() => Cover::Never,
-        Ok((sites, _)) => Cover::Sites(sites),
+    let mut records = 0;
+    let read = lsda::call_sites_counted(data, at, (start, len), ptr, little, &mut records);
+    // A table the parse refuses was read too.
+    if !mem.spend(records) {
+        return Cover::Unknown(super::TOO_MANY);
+    }
+    match read {
+        Ok(sites) if sites.is_empty() => Cover::Never,
+        Ok(sites) => Cover::Sites(sites),
         Err(reason) => Cover::Unknown(reason),
     }
 }

@@ -138,17 +138,19 @@ pub(super) fn call_sites(
     ptr: usize,
     little: bool,
 ) -> Result<Vec<Site>, &'static str> {
-    call_sites_counted(data, lsda, (start, len), ptr, little).map(|(sites, _)| sites)
+    call_sites_counted(data, lsda, (start, len), ptr, little, &mut 0)
 }
 
-/// [`call_sites`], with the number of call-site records read.
+/// [`call_sites`], adding each call-site record it reads to `records`, the
+/// record a refusal stops at included.
 pub(super) fn call_sites_counted(
     data: &[u8],
     lsda: u64,
     (start, len): (u64, u64),
     ptr: usize,
     little: bool,
-) -> Result<(Vec<Site>, usize), &'static str> {
+    records: &mut usize,
+) -> Result<Vec<Site>, &'static str> {
     let mut c = Cursor { data, pos: 0, base: lsda, ptr, little };
     let lp_enc = c.byte().ok_or(UNDECODED)?;
     let lp_start = if lp_enc == DW_EH_PE_OMIT { start } else { c.pointer(lp_enc).ok_or(UNDECODED)? };
@@ -164,9 +166,8 @@ pub(super) fn call_sites_counted(
     }
     c.data = &data[..end];
     let mut sites = Vec::new();
-    let mut records = 0usize;
     while c.pos < end {
-        records += 1;
+        *records += 1;
         let site_start = c.offset(cs_enc).ok_or(UNDECODED)?;
         let site_len = c.offset(cs_enc).ok_or(UNDECODED)?;
         let pad = c.offset(cs_enc).ok_or(UNDECODED)?;
@@ -179,7 +180,7 @@ pub(super) fn call_sites_counted(
             sites.push(Site { start: start + site_start, end: start + site_end, at: lp_start.wrapping_add(pad) });
         }
     }
-    Ok((sites, records))
+    Ok(sites)
 }
 
 #[cfg(test)]

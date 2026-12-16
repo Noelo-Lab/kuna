@@ -143,6 +143,27 @@ fn entries_that_share_one_lsda_stop_at_the_record_budget() {
     assert_eq!(ehframe::lsda_cover(&mem, 0x9000, (0x1000, 0x40), 8, true), Cover::Unknown(TOO_MANY));
 }
 
+/// A table the parse refuses at its last record was read whole: its records
+/// count, or every entry naming it parses it again for free.
+#[test]
+fn an_lsda_refused_at_its_last_record_still_spends_the_budget() {
+    let records = 2048usize;
+    let table_len = 4 * records;
+    let mut lsda = vec![0xff, 0xff, 0x01];
+    lsda.extend([(table_len & 0x7f) as u8 | 0x80, ((table_len >> 7) & 0x7f) as u8]);
+    for _ in 0..records - 1 {
+        lsda.extend([0x00, 0x01, 0x00, 0x00]);
+    }
+    // The last call site runs to 0x7f, past the 0x40-byte function.
+    lsda.extend([0x00, 0x7f, 0x00, 0x00]);
+    let mem = mem::Mem::from_spans(vec![(0x9000, &lsda[..])]);
+    for _ in 0..mem::MAX_RECORDS / records {
+        let cover = ehframe::lsda_cover(&mem, 0x9000, (0x1000, 0x40), 8, true);
+        assert!(matches!(cover, Cover::Unknown(reason) if reason != TOO_MANY), "{cover:?}");
+    }
+    assert_eq!(ehframe::lsda_cover(&mem, 0x9000, (0x1000, 0x40), 8, true), Cover::Unknown(TOO_MANY));
+}
+
 /// The landing-pad fixture with its section table cleared and its
 /// `PT_GNU_EH_FRAME` made `PT_NULL`, as `gcc -static` links and a section
 /// strip leaves it: the FDEs are still mapped, but nothing names them.

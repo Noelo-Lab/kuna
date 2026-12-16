@@ -949,8 +949,9 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
     refused.map_or(Verdict::NoReturn, Verdict::Refused)
 }
 
-/// The refusal when the code after a wait for an interrupt is not decoded.
-pub(crate) const WAIT_NOT_DECODED: &str = "the code after its wait for an interrupt (hlt) is not decoded";
+/// The refusal when the code after a branch to itself is not decoded. SLEIGH
+/// spells x86 `hlt` and `jmp .` alike, so the text names both.
+pub(crate) const WAIT_NOT_DECODED: &str = "the code after its branch to itself (a hlt wait or a jmp . loop) is not decoded";
 
 /// The refusal when only a computed jump's recovered cases close the loop.
 pub(crate) const COMPUTED_CASES: &str = "a computed jump closes its loop, and its recovered cases may not be all its targets";
