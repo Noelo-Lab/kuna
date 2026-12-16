@@ -39,6 +39,13 @@ pub enum NameSource {
     /// data (a relocatable object's `ptr_<name>` word, `selRef_<selector>`,
     /// `AddrTable<addr>`).
     Composed,
+    /// The Mach-O `LC_MAIN` convention (`machomain`): `main` for the entry
+    /// `LC_MAIN` states, in an image whose `LC_BUILD_VERSION` lists Apple's
+    /// linker or LLVM's (tool `LD` or `LLD`), whose entry is `_main` unless
+    /// `-e` names another, with no Go marker and no symbol or export naming
+    /// the entry. The image does not record `-e`, so an entry linked with it
+    /// is named `main` all the same.
+    LcMainConvention,
     /// A placeholder for an address nothing names (`sub_<addr>`, `FUN_<addr>`).
     Placeholder,
     /// The caller declared it: a console `map function`, a declaration file, an

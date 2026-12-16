@@ -132,7 +132,8 @@ the order is load-bearing:
    (`decompiler/crates/kuna-analysis/src/kuna_namesource.rs (NameOrigin)`): the
    source that states it (the symbol table, an ordinal table, debug information,
    runtime metadata, a signature match, a known body, a name the analysis composes,
-   a placeholder, or a caller's declaration) and that source's own spelling where
+   the Mach-O `LC_MAIN` convention, a placeholder, or a caller's declaration) and
+   that source's own spelling where
    the registered name is not it (demangled, sanitized, a Mach-O name without its
    `_`). Registration takes it as an argument; a name enters the stream without one
    only where the engine cannot state it: a name `declare_function` or
@@ -415,7 +416,14 @@ Four front-ends drive one engine assembly:
   (`decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::function_entries)`)
   holds one record per NAME (§0.1), so without it a whole-binary run reports — and
   decompiles — the same function once per name it carries. Each record keeps the
-  most informative name and carries the rest as aliases, ranked by
+  most informative name and carries the rest as aliases. A caller's declaration
+  comes first. After it, any name but a generated placeholder comes before one, and
+  a name some source states (a symbol, an export, debug information such as Go's
+  `pclntab`, runtime metadata, a signature or a known body), or one whose source is
+  not recorded, comes before one the analysis makes up (composed, or the Mach-O
+  `LC_MAIN` convention), whatever the two are spelled
+  (`decompiler/crates/kuna-console/src/engine.rs (made_up_name)`). Names of equal
+  standing are ranked by
   `decompiler/crates/kuna-console/src/engine.rs (entry_name_rank)`: a real symbol
   outranks a synthesized dynamic-table name (`_INIT_<i>` / `_FINI_<i>` /
   `_DT_INIT` / `_DT_FINI`,

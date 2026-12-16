@@ -8741,16 +8741,33 @@ answer needs no recovery at all. A stripped Mach-O executable answers
 `kuna functions` with an inventory of `sub_<addr>` and nothing else, so the one
 function an agent needs first — where the program starts — is indistinguishable
 from the other twenty-three, and finding it means reading bodies until one looks
-like a prompt loop. The image already says which it is, and says it somewhere
-`strip` does not reach: `LC_MAIN` is a load command whose `entryoff` field is
-documented as the file offset of `main()`, `ld64` emits it for every
-normally-linked executable, and `dyld` calls `__TEXT.vmaddr + entryoff` as
-`main(argc, argv, envp, apple)`. The name is therefore a restatement of the
-container rather than an inference, and it is applied through the same
-`entry_names` overlay the dynamic `_INIT_<i>`/`_DT_INIT` names ride (§1.6), so
-the commit's idempotent cross-scope probe still lets a real symbol win. It is
-spelled `main`, not `_main`: the underscore is the Mach-O assembler's C-symbol
-decoration, and the C name is what was asked for.
+like a prompt loop. `LC_MAIN` is a load command that `strip` does not reach, and
+`dyld` calls `__TEXT.vmaddr + entryoff` as `main(argc, argv, envp, apple)`. Its
+header comment calls `entryoff` the offset of `main()`, but the command holds only
+an address: the linker writes there whatever its entry symbol is. Go's linker
+points it at the runtime's `_rt0_arm64_darwin`, and `-e` points it anywhere. The
+name `main` is a fact only through the linker's default entry symbol. Apple's `ld`
+takes `_main` when no `-e` names another (`apple-oss-distributions/ld64`,
+`src/ld/Options.cpp`, `Options::reconfigureDefaults`, the `LC_MAIN` case:
+`if ( fEntryName == NULL ) fEntryName = "_main";`), and so does LLVM's `ld64.lld`
+(`lld/MachO/Driver.cpp` at `llvmorg-21.1.8`, `link()`:
+`if (config->outputType == MH_EXECUTE) config->entry =
+symtab->addUndefined(args.getLastArgValue(OPT_e, "_main"), ...)`). The pass
+therefore names the entry only in an image whose `LC_BUILD_VERSION` lists one of
+those two linkers (tool `LD`, 3, or `LLD`, 4, in `mach-o/loader.h`). It refuses an
+image that lists any other tool, lists none (Go's linker writes `LC_BUILD_VERSION`
+with no tools), or has no `LC_BUILD_VERSION` (one built for macOS 10.13 or earlier
+records `LC_VERSION_MIN_MACOSX`, which names no tool). It also refuses one that carries a Go
+section (`__gopclntab`, `__go_buildinfo`) whatever linked it. The name's source
+is its own, `NameSource::LcMainConvention`, not a composed name. The limit: the
+image does not record `-e`, so an entry linked with `-e _other` is named `main` all
+the same (`tests/fixtures/macho-lc-main/c-x86_64-entry-other-stripped`). The name
+is applied through the same `entry_names` overlay the dynamic
+`_INIT_<i>`/`_DT_INIT` names ride (§1.6), with its source in
+`entry_name_sources`. The commit's idempotent cross-scope probe still lets a real
+symbol win, and the canonical inventory reports a name any source states before
+this one (§0.1). It is spelled `main`, not `_main`: the underscore is the Mach-O
+assembler's C-symbol decoration, and the C name is what was asked for.
 
 The prototype rides the same fact, for the reason `entrymainproto` exists — body-driven
 recovery has nothing to find in a `main` that ignores its arguments — but it is
@@ -8758,9 +8775,10 @@ typed differently on purpose. `entrymainproto` reports the widths a recovered PE
 call site establishes and refuses to assert the C library's declaration, because
 the evidence it has is a call site and the same shape carries `wmain`'s
 `wchar_t **`. Mach-O has no in-image call site to read (the C runtime that calls
-`main` lives in `libdyld.dylib`) and needs none, because `LC_MAIN` *is* the POSIX
-`main` by definition: the honest spelling is `int main(int argc, char **argv)`,
-which also lets a string literal render through `argv[i]`. `envp` is deliberately
+`main` lives in `libdyld.dylib`) and needs none: where the pass names the entry
+at all, the linker's default made it the C `main` (with the `-e` limit above), so
+the honest spelling is `int main(int argc, char **argv)`, which also lets a
+string literal render through `argv[i]`. `envp` is deliberately
 not declared — `dyld` does pass it and a fourth `apple` pointer, but the extra
 unused slots cost more noise than they buy, and a `main` that really reads `envp`
 still shows the third argument register in its body.
@@ -8771,10 +8789,13 @@ carry a `_main` symbol at that address (a named entry has a better name coming
 from whatever named it, and the pass never overwrites one), and 3 are
 `LC_UNIXTHREAD`-only pre-10.8 images whose entry is the crt's `start`, not
 `main`, so nothing is claimed. It also refuses anything that is not an
-`MH_EXECUTE` Mach-O, an entry outside every executable section, and an image that
-already defines a symbol spelled `main`, which would make the by-name prototype
-park ambiguous. Of the 8 that fire, 6 change only the declaration line; 2 also
-gain one spurious argument at an unprototyped callee
+`MH_EXECUTE` Mach-O, an entry outside every executable section, an entry a
+symbol, stub or export already names (the Mach-O import resolver registers the
+export trie, which `llvm-strip` keeps), an image that already defines a symbol
+spelled `main`, which would make the by-name prototype park ambiguous, and every
+image the linker rule above refuses. These counts predate that rule, which also
+refuses an image with no `LC_BUILD_VERSION`. Of the 8 that fire, 6 change only the
+declaration line; 2 also gain one spurious argument at an unprototyped callee
 (`___chkstk_darwin(CONCAT44(v7,argc))`) — the same standing behaviour the PE pass
 above measures at 4 of its 30, and the same answer applies: a live argument
 register at a callee with no prototype is a prototype-coverage problem, not a

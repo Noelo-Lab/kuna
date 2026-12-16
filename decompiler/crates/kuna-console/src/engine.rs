@@ -1193,7 +1193,8 @@ impl ConsoleProgram {
     /// (`vma & !1` on an ARM-family spec), which is also what the loader does when
     /// it turns an odd `st_value` into an even entry address.
     ///
-    /// The retained `name` is the most informative one ([`entry_name_rank`]);
+    /// The retained `name` is one a source states before one the analysis makes
+    /// up ([`made_up_name`]), then the most informative ([`entry_name_rank`]);
     /// `aliases` keeps the rest so a name-keyed lookup
     /// ([`Self::find_entry_by_name`], behind `--functions <alias>`) still
     /// resolves.  Nothing is lost — one function is simply reported, and
@@ -1251,13 +1252,7 @@ impl ConsoleProgram {
         let mut entries: Vec<FunctionEntry> = groups
             .into_iter()
             .map(|(vma, (addr, mut records))| {
-                // A caller's declaration first, then the most informative name —
-                // see `is_not_declared_name` and `entry_name_rank`.
-                records.sort_by(|a, b| {
-                    (self.is_not_declared_name(vma, &a.name), entry_name_rank(&a.name))
-                        .cmp(&(self.is_not_declared_name(vma, &b.name), entry_name_rank(&b.name)))
-                        .then_with(|| a.name.cmp(&b.name))
-                });
+                self.sort_entry_names(vma, &mut records);
                 let canonical = records.remove(0);
                 let object_record = std::iter::once(canonical)
                     .chain(records.iter().copied())
@@ -1873,11 +1868,7 @@ impl ConsoleProgram {
             return None;
         }
         let vma = address.get_offset();
-        records.sort_by(|a, b| {
-            (self.is_not_declared_name(vma, &a.name), entry_name_rank(&a.name))
-                .cmp(&(self.is_not_declared_name(vma, &b.name), entry_name_rank(&b.name)))
-                .then_with(|| a.name.cmp(&b.name))
-        });
+        self.sort_entry_names(vma, &mut records);
         let canonical = records.remove(0);
         let object_record = std::iter::once(canonical)
             .chain(records.iter().copied())
@@ -3127,6 +3118,22 @@ impl ConsoleProgram {
     /// address becomes an alias.
     fn is_not_declared_name(&self, vma: u64, name: &str) -> bool {
         self.declared_names.get(&self.thumb_normalized(vma)).map(String::as_str) != Some(name)
+    }
+
+    /// The names at entry `vma`, the one to report first: a caller's
+    /// declaration, then any name but a placeholder, then a name a source
+    /// states before one the analysis makes up ([`made_up_name`]), then the
+    /// most informative spelling ([`entry_name_rank`]), then lexicographic.
+    fn sort_entry_names(&self, vma: u64, records: &mut [&ProgramSymbol]) {
+        let key = |record: &ProgramSymbol| {
+            (
+                self.is_not_declared_name(vma, &record.name),
+                is_generic_placeholder_name(&record.name),
+                made_up_name(record.origin.as_ref()),
+                entry_name_rank(&record.name),
+            )
+        };
+        records.sort_by(|a, b| key(a).cmp(&key(b)).then_with(|| a.name.cmp(&b.name)));
     }
 
     // --- the `--assert` override plane (see `crate::assertions`) -------------
@@ -4650,6 +4657,22 @@ fn is_vtable_slot_name(name: &str) -> bool {
     };
     let index = rest.rsplit_once('_').map_or(rest, |(_, i)| i);
     !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// How far from a stated fact an entry name's origin is, smaller first, when
+/// [`ConsoleProgram::function_entries_canonical`] picks which of an entry's
+/// names to report: 0 for a name a source states (a symbol, an export, debug
+/// information such as Go's `pclntab`, runtime metadata, a signature, a known
+/// body, a declaration) or one with no recorded origin, 1 for a name the
+/// analysis makes up (composed, or the Mach-O `LC_MAIN` convention), 2 for a
+/// placeholder. So a stated name always beats a made-up one at the same entry,
+/// whatever the two are spelled.
+fn made_up_name(origin: Option<&NameOrigin>) -> u8 {
+    match origin.map(|origin| origin.source) {
+        Some(NameSource::Composed | NameSource::LcMainConvention) => 1,
+        Some(NameSource::Placeholder) => 2,
+        _ => 0,
+    }
 }
 
 /// (kuna, issue #197) How informative is `name`?  Smaller sorts first when
@@ -7127,13 +7150,21 @@ fn commit_analysis_output(
             continue;
         }
         let addr = Address::new(Rc::clone(code_space), vma);
-        // Every `entry_names` name is one an analysis composes (`_INIT_<n>`,
-        // `main` found from the start code); the rest are placeholders.
+        // An `entry_names` name is one an analysis composes (`_INIT_<n>`, `main`
+        // found from the start code) unless `entry_name_sources` states its
+        // source (`machomain`'s `LC_MAIN` convention); the rest are placeholders.
         let (name, origin) = out
             .entry_names
             .iter()
             .find(|(a, _)| *a == vma)
-            .map(|(_, n)| (n.clone(), NameOrigin::new(NameSource::Composed)))
+            .map(|(_, n)| {
+                let source = out
+                    .entry_name_sources
+                    .iter()
+                    .find(|(a, named, _)| *a == vma && named == n)
+                    .map_or(NameSource::Composed, |&(_, _, source)| source);
+                (n.clone(), NameOrigin::new(source))
+            })
             .unwrap_or_else(|| (prog.arch().name_function(&addr), NameOrigin::new(NameSource::Placeholder)));
         let type_code = prog.arch().types().get_type_code()?;
         let min_size = prog.arch().min_funcsymbol_size;

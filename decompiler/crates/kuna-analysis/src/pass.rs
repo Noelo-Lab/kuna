@@ -506,6 +506,14 @@ pub struct AnalysisOutput {
     /// binary's real `.symtab`/`.dynsym` name still wins — only a genuinely new
     /// (never-symboled) array-element start receives the `_INIT_<i>` name.
     pub entry_names: Vec<(u64, String)>,
+    /// (kuna) The source of an [`Self::entry_names`] name the analysis does not
+    /// compose, by address and name: `machomain`'s `main`, which is the Mach-O
+    /// `LC_MAIN` convention ([`NameSource::LcMainConvention`]). Every other
+    /// overlay name is [`NameSource::Composed`].
+    ///
+    /// [`NameSource::LcMainConvention`]: crate::kuna_namesource::NameSource::LcMainConvention
+    /// [`NameSource::Composed`]: crate::kuna_namesource::NameSource::Composed
+    pub entry_name_sources: Vec<(u64, String, crate::kuna_namesource::NameSource)>,
     /// Functions that do not return (`exit`, `abort`, ...), by `(addr, name)`.
     /// The commit resolves each by ADDRESS (stable across demangling), falling
     /// back to the name path. See [`NoReturnFact`].
@@ -890,6 +898,7 @@ impl AnalysisOutput {
         self.go_type_globals.iter_mut().for_each(|d| fix_data(&mut d.name));
         self.go_itabs.iter_mut().for_each(|s| fix_spelled(&mut s.name, &mut s.origin, data_mode));
         self.entry_names.iter_mut().for_each(|(_, n)| fix(n));
+        self.entry_name_sources.iter_mut().for_each(|(_, n, _)| fix(n));
         self.locals.iter_mut().for_each(|l| fix(&mut l.name));
         self.fid_names.iter_mut().for_each(fix_match);
         self.signature_vetoes.iter_mut().for_each(fix_match);
@@ -1005,6 +1014,7 @@ impl AnalysisOutput {
         self.fde_interior_entries.extend(other.fde_interior_entries);
         self.pdb_bodies.extend(other.pdb_bodies);
         self.entry_names.extend(other.entry_names);
+        self.entry_name_sources.extend(other.entry_name_sources);
         self.ppc32_pic_slots.extend(other.ppc32_pic_slots);
         self.noreturn.extend(other.noreturn);
         self.no_fallthru_calls.extend(other.no_fallthru_calls);

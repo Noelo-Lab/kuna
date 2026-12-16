@@ -1,0 +1,54 @@
+# Mach-O `LC_MAIN` entry fixtures
+
+These fixtures test `machomain`
+(`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_machomain.rs`), which names the
+`LC_MAIN` entry `main` under the Mach-O `LC_MAIN` convention (`NameSource::LcMainConvention`).
+It does so only when Apple's or LLVM's linker built the image, no Go marker is present, and nothing
+else names the entry.
+
+| File | Size | SHA-256 |
+| --- | --- | --- |
+| `go-arm64` | 1732674 | `4a67391d0f5e9f662543992ce246eada6ae56cf94671ad0dc4ab51f9be1a3208` |
+| `go-arm64-stripped` | 1145394 | `90202a858608b7e757f84868964b69060c627144f25fda26ffa36b340a93ea00` |
+| `go-amd64-stripped` | 1185520 | `dab15188651cef25774504c0ad114c8bd82394514366611789c30ac721071148` |
+| `c-x86_64-stripped` | 4208 | `0448853a9d65334ca8dceecb4f3a73e99bcce278959d9f6ae033267cf0c9519b` |
+| `c-x86_64-entry-other-stripped` | 4208 | `9f704e9946e886246bb3998afd02e1767bcc352f0c1621185bbcfbc2a2ebc005` |
+
+## Go: `tiny.go`, go1.26.0, internal linking
+
+```
+GOFLAGS= GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 \
+  go build -trimpath -buildvcs=false -ldflags='-buildid=' -o go-arm64 tiny.go
+GOFLAGS= GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 \
+  go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o go-arm64-stripped tiny.go
+GOFLAGS= GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 \
+  go build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o go-amd64-stripped tiny.go
+```
+
+Go's linker writes `LC_BUILD_VERSION` with no tools. It also keeps `__gopclntab` and
+`__go_buildinfo` through `-s -w`.
+
+- **darwin/arm64:** `LC_MAIN` names the runtime's `_rt0_arm64_darwin` at `0x10006eca0`, not
+  `main`. The unstripped image names that address in its symbol table (`__rt0_arm64_darwin`). The
+  stripped one names it only in `pclntab`.
+- **darwin/amd64:** the image has `LC_UNIXTHREAD` and no `LC_MAIN`. Its `rip` is
+  `_rt0_amd64_darwin` at `0x10747e0`.
+
+## C: `main.c`, Apple clang 21.0.0 (clang-2100.5.3.3), Apple ld (ld-27200)
+
+```
+clang -arch x86_64 -mmacosx-version-min=11.0 -O1 -o c-x86_64-stripped main.c
+strip c-x86_64-stripped
+clang -arch x86_64 -mmacosx-version-min=11.0 -O1 -Wl,-e,_other -o c-x86_64-entry-other-stripped main.c
+strip c-x86_64-entry-other-stripped
+```
+
+`LC_BUILD_VERSION` lists tool `LD` (3). After `strip`, the symbol table and the export trie hold
+only `__mh_execute_header`.
+
+- **`c-x86_64-stripped`:** `LC_MAIN` is `main`, at `0x100000350`.
+- **`c-x86_64-entry-other-stripped`:** linked with `-e _other`, so `LC_MAIN` is `other`, at
+  `0x100000340`. The image does not record `-e`, so `machomain` still names that entry `main`.
+  This is the pass's documented limit.
+
+Every build above is reproducible: a second build gives the same SHA-256.

@@ -13,10 +13,17 @@
 //! The second test is the guard that keeps this from overwriting better
 //! knowledge: the un-stripped twin names that same address `_main` from its own
 //! symbol table, and the pass leaves it alone.
+//!
+//! `tests/fixtures/macho-lc-main` holds the linker rule's images: `main` is a
+//! fact only where Apple's or LLVM's linker took its default entry `_main`.
+//! Its C images, Apple-linked and stripped, are named `main` by the
+//! `LC_MAIN` convention, including the one linked with `-e _other` (the
+//! limit). Its Go images keep the runtime's own entry name. Last, a name a
+//! source states outranks a made-up one at the same entry.
 
 use std::path::PathBuf;
 
-use kuna_console::engine::{bootstrap_from_object, ConsoleProgram};
+use kuna_console::engine::{bootstrap_from_object, ConsoleProgram, FunctionEntry, NameOrigin, NameSource};
 use kuna_console::ifacedecomp::{
     execute, register_decomp_commands, IfaceDecompData, DECOMPILE_MODULE,
 };
@@ -30,7 +37,15 @@ fn repo_root() -> PathBuf {
 }
 
 fn bootstrap(fixture: &str) -> ConsoleProgram {
-    let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(fixture);
+    bootstrap_path(repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(fixture))
+}
+
+/// A file of `tests/fixtures/macho-lc-main` (its README holds each build).
+fn bootstrap_lc_main(fixture: &str) -> ConsoleProgram {
+    bootstrap_path(repo_root().join("tests/fixtures/macho-lc-main").join(fixture))
+}
+
+fn bootstrap_path(bin: PathBuf) -> ConsoleProgram {
     let specs = repo_root().join("specs");
     let spec_roots = vec![specs.to_str().unwrap().to_string()];
     let mut prog = bootstrap_from_object(bin.to_str().unwrap(), "", &spec_roots)
@@ -99,4 +114,87 @@ fn a_named_entry_keeps_its_own_name() {
         prog.lookup_symbol("main").is_none(),
         "the pass must not claim an entry that already carries a symbol"
     );
+}
+
+fn entry_at(prog: &ConsoleProgram, vma: u64) -> FunctionEntry {
+    prog.function_entries_canonical()
+        .into_iter()
+        .find(|entry| entry.addr.get_offset() == vma)
+        .unwrap_or_else(|| panic!("no entry at {vma:#x}"))
+}
+
+fn named(entry: &FunctionEntry) -> (&str, Option<NameSource>) {
+    (entry.name.as_str(), entry.origin.as_ref().map(|origin| origin.source))
+}
+
+/// The convention's `main` has a source of its own, not a composed name's.
+/// LLVM's `ld64.lld` linked this image (tool `LLD`).
+#[test]
+fn the_lc_main_name_has_its_own_source() {
+    let prog = bootstrap("macho_stripped_main");
+    assert_eq!(named(&entry_at(&prog, 0x1000005b0)), ("main", Some(NameSource::LcMainConvention)));
+}
+
+/// Apple's `ld` linked this image (tool `LD`) with its default entry `_main`:
+/// stripped, its `LC_MAIN` entry is `main` by the convention, and `other`
+/// beside it stays a placeholder.
+#[test]
+fn an_apple_ld_entry_is_main_by_the_convention() {
+    let prog = bootstrap_lc_main("c-x86_64-stripped");
+    assert_eq!(named(&entry_at(&prog, 0x100000350)), ("main", Some(NameSource::LcMainConvention)));
+    assert_eq!(entry_at(&prog, 0x100000340).name, "sub_100000340");
+}
+
+/// The limit: linked with `-e _other`, the image's `LC_MAIN` entry is `other`,
+/// and nothing in the image records `-e`, so it is named `main` all the same.
+#[test]
+fn an_entry_linked_with_e_is_main_all_the_same() {
+    let prog = bootstrap_lc_main("c-x86_64-entry-other-stripped");
+    assert_eq!(named(&entry_at(&prog, 0x100000340)), ("main", Some(NameSource::LcMainConvention)));
+    assert_eq!(entry_at(&prog, 0x100000350).name, "sub_100000350");
+}
+
+/// Go's darwin/arm64 `LC_MAIN` entry is the runtime's `_rt0_arm64_darwin`,
+/// which `pclntab` names. Stripped, that is its only name, and before the
+/// linker rule the made-up `main` displaced it. Unstripped, the symbol
+/// table's own spelling, `__rt0_arm64_darwin`, is an alias of it.
+#[test]
+fn a_go_entry_keeps_the_runtime_name() {
+    for fixture in ["go-arm64-stripped", "go-arm64"] {
+        let prog = bootstrap_lc_main(fixture);
+        let entry = entry_at(&prog, 0x10006eca0);
+        assert_eq!(named(&entry), ("_rt0_arm64_darwin", Some(NameSource::DebugInfo)), "{fixture}");
+        assert!(!entry.aliases.iter().any(|alias| alias == "main"), "{fixture}: {:?}", entry.aliases);
+        assert!(prog.lookup_symbol("main").is_none(), "{fixture}");
+    }
+    let entry = entry_at(&bootstrap_lc_main("go-arm64"), 0x10006eca0);
+    assert!(entry.aliases.iter().any(|alias| alias == "__rt0_arm64_darwin"), "{:?}", entry.aliases);
+}
+
+/// A guard, not a regression test: Go's darwin/amd64 image starts at
+/// `LC_UNIXTHREAD`'s `rip` and has no `LC_MAIN`, so `machomain` never runs on
+/// it, and this held before the linker rule too. Its entry keeps the
+/// `pclntab` name.
+#[test]
+fn a_go_amd64_entry_keeps_the_runtime_name() {
+    let prog = bootstrap_lc_main("go-amd64-stripped");
+    assert_eq!(named(&entry_at(&prog, 0x10747e0)), ("_rt0_amd64_darwin", Some(NameSource::DebugInfo)));
+    assert!(prog.lookup_symbol("main").is_none());
+}
+
+/// A name a source states outranks a made-up one at the same entry, whatever
+/// the two are spelled: the shorter, composed `a` and the convention's `b`
+/// stay aliases of the symbol table's name.
+#[test]
+fn a_stated_name_outranks_a_made_up_one() {
+    let mut prog = bootstrap("macho_imports");
+    let stated = entry_at(&prog, 0x1000005b0);
+    assert_eq!(stated.origin.as_ref().map(|origin| origin.source), Some(NameSource::SymbolTable));
+    prog.register_symbol("a", stated.addr.clone(), NameOrigin::new(NameSource::Composed));
+    prog.register_symbol("b", stated.addr.clone(), NameOrigin::new(NameSource::LcMainConvention));
+    let entry = entry_at(&prog, 0x1000005b0);
+    assert_eq!(named(&entry), (stated.name.as_str(), Some(NameSource::SymbolTable)));
+    for made_up in ["a", "b"] {
+        assert!(entry.aliases.iter().any(|alias| alias == made_up), "{made_up}: {:?}", entry.aliases);
+    }
 }

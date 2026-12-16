@@ -96,6 +96,7 @@ fn source_code(source: NameSource) -> u8 {
         NameSource::Composed => 7,
         NameSource::Placeholder => 8,
         NameSource::Declared => 9,
+        NameSource::LcMainConvention => 10,
     }
 }
 
@@ -110,6 +111,7 @@ fn source_of(code: u8) -> Option<NameSource> {
         7 => Some(NameSource::Composed),
         8 => Some(NameSource::Placeholder),
         9 => Some(NameSource::Declared),
+        10 => Some(NameSource::LcMainConvention),
         _ => None,
     }
 }
