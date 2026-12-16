@@ -434,6 +434,8 @@ pub fn universal_sched(
         rrow!("divchain", "analysis", crate::ruleaction_7::RuleDivChain),
         rrow!("signnearmult", "analysis", crate::ruleaction_7::RuleSignNearMult),
         rrow!("modopt", "analysis", crate::ruleaction_7::RuleModOpt),
+        // (kuna) after modopt, so a constant remainder is recognized first.
+        rrow!("divnarrow", "analysis", crate::kuna_divnarrow::RuleDivNarrow::new("analysis")),
         rrow!("signmod2nopt", "analysis", crate::ruleaction_7::RuleSignMod2nOpt),
         rrow!("signmod2nopt2", "analysis", crate::ruleaction_7::RuleSignMod2nOpt2),
         rrow!("signmod2opt", "analysis", crate::ruleaction_7::RuleSignMod2Opt),
