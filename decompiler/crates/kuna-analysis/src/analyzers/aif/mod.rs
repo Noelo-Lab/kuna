@@ -113,6 +113,7 @@ pub mod kuna_aifbracket;
 pub mod kuna_aifcorroborate;
 pub mod kuna_aifnoppad;
 mod kuna_aifpoolslide;
+mod kuna_aifrunin;
 pub mod kuna_aifstrict;
 pub mod kuna_poolentry;
 pub(crate) mod kuna_entrychecks;
@@ -1106,6 +1107,8 @@ fn aif_candidates(
     let mut section_start = 0;
     let mut scan_end = 0;
     let mut gap_hi = u64::MAX;
+    // (kuna, `aifrunin`) The end of the last body claimed.
+    let mut consumed = 0;
     while let Some(gap_start) = cursor {
         decoder.retire_before(gap_start);
         while frame_spans.peek().is_some_and(|&(&start, &len)| {
@@ -1209,6 +1212,23 @@ fn aif_candidates(
                 }) => Probe::Uncorroborated(body),
                 other => other,
             };
+            // (kuna, `aifrunin`) So is a candidate the code in front of it, in the
+            // same hole, falls through into.
+            let mut run_in = None;
+            let probe = match (probe, bracket) {
+                (Probe::Accept(body), Some(evidence)) => {
+                    let at = padding_entry.unwrap_or(gap_start);
+                    match kuna_aifrunin::run_in(listing, decoder, evidence, consumed, at, gap_hi) {
+                        kuna_aifrunin::RunIn::No => Probe::Accept(body),
+                        kuna_aifrunin::RunIn::Block => Probe::Uncorroborated(body),
+                        kuna_aifrunin::RunIn::Function(start, whole) => {
+                            run_in = Some(start);
+                            Probe::Accept(whole)
+                        }
+                    }
+                }
+                (other, _) => other,
+            };
             // (kuna, `aifpoolslide`) A candidate on a literal-pool word plants its
             // accept on the code after the pool; it is refused, consuming its body,
             // when that is data, and rejected when its body never decoded there.
@@ -1223,7 +1243,7 @@ fn aif_candidates(
                 (_, Some(_)) => Probe::Reject,
                 (probe, None) => probe,
             };
-            let mut entry = pool_end.or(padding_entry).unwrap_or(gap_start);
+            let mut entry = pool_end.or(run_in).or(padding_entry).unwrap_or(gap_start);
             if let Probe::Accept(body) = &mut probe {
                 if roots.is_none() && entry == gap_start {
                     if let Some(prefix) = kuna_sparcprologue::prefix(decoder, listing, &claimed, entry) {
@@ -1247,6 +1267,7 @@ fn aif_candidates(
                     claimed.insert(at, last);
                 }
                 advanced = body.last().copied().unwrap_or(gap_start).saturating_add(1);
+                consumed = body.last().map_or(consumed, |&at| at.saturating_add(u64::from(decoder.recorded(at).len)));
             }
             match probe
             {

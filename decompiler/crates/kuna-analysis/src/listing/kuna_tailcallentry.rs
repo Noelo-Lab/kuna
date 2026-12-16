@@ -52,15 +52,36 @@
 //!    A function does not begin by tearing down a frame it never built; such a
 //!    target is the caller's shared epilogue.
 //!
-//! ARM-gated like the sibling Stage-2/3 seed scans, so every non-ARM binary is a
-//! strict no-op (the mechanism is architecture-neutral; the evidence is not).
+//! # i386
+//!
+//! MSVC's startup is the plain case: the entry point is `call
+//! __security_init_cookie ; jmp __scrt_common_main_seh`, and nothing else names
+//! that function. But MSVC also keeps blocks of one function apart from its
+//! straight line and jumps between them, and protectors jump anywhere, so three
+//! things are read more strictly:
+//!
+//! - an entry bounds a region only where something vouches for it, a symbol,
+//!   another oracle or a direct call, and not where the walk was merely seeded
+//!   by a prologue pattern. Nor does a `__finally` body the function calls and
+//!   jumps over ([`jumped_over_funclet`]);
+//! - the target must not use or tear down a stack frame it never built
+//!   ([`super::kuna_foreignframe`]);
+//! - the target must not be code behind a call of the very routine that jumps to
+//!   it ([`reenters_caller`]).
+//!
+//! 32-bit ARM and i386 only. The other architectures are a strict no-op: the
+//! mechanism is architecture-neutral, the evidence is not.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::kuna_foreignframe::FrameInsn;
 use super::{FlowKind, Insn, Listing, RefKind};
 
 /// Instruction cap on a speculative region closure (`followSubFlows`' 4000).
 const MAX_REGION_INSNS: usize = 4000;
+
+/// The longest x86 instruction.
+const MAX_X86_INSN: u64 = 15;
 
 /// Why a candidate tail-call target was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,25 +98,44 @@ pub enum Guard {
 
 /// The accepted tail-call function entries, address-sorted.
 ///
-/// ARM-only (the corpus the containment model was measured on); a strict no-op
-/// on every other architecture, and on a Listing built without the reference
-/// model or the disassembly text — [`predecessors_are_branches`] and
-/// [`restores_frame`] are satisfied by an absent model rather than by evidence,
-/// so the precondition is structural and not left to the caller's gate.
-pub fn tail_call_entries(file: &object::File, listing: &Listing) -> Vec<u64> {
+/// `vouched` holds the starts another oracle gives, which bound a region on i386.
+///
+/// 32-bit ARM and i386; a strict no-op on every other architecture, and on a
+/// Listing built without the reference model or the disassembly text —
+/// [`predecessors_are_branches`] and [`restores_frame`] are satisfied by an absent
+/// model rather than by evidence, so the precondition is structural and not left to
+/// the caller's gate.
+pub fn tail_call_entries(file: &object::File, listing: &Listing, vouched: &BTreeSet<u64>) -> Vec<u64> {
     use object::read::Object;
-    if file.architecture() != object::Architecture::Arm {
-        return Vec::new();
-    }
+    let i386 = match file.architecture() {
+        object::Architecture::Arm => false,
+        object::Architecture::I386 => true,
+        _ => return Vec::new(),
+    };
     if !listing.has_refs() || !listing.has_assembly() {
         return Vec::new();
     }
     let entries: Vec<u64> = listing.functions().map(|(&a, _)| a).collect();
+    let mut bounds = entries.clone();
+    if i386 {
+        bounds.retain(|&e| is_vouched_for(listing, vouched, e) && !jumped_over_funclet(listing, &entries, e));
+    }
     branch_targets(listing, &entries)
         .into_iter()
-        .filter(|(target, srcs)| probe(listing, &entries, *target, srcs).is_ok())
+        .filter(|(target, srcs)| probe(listing, &bounds, *target, srcs).is_ok())
+        .filter(|(target, srcs)| {
+            !i386 || !(foreign_frame(listing, *target) || reenters_caller(listing, &entries, *target, srcs))
+        })
         .map(|(target, _)| target)
         .collect()
+}
+
+/// True iff a symbol, another oracle or a direct call says a function starts at
+/// `entry`.
+fn is_vouched_for(listing: &Listing, vouched: &BTreeSet<u64>, entry: u64) -> bool {
+    vouched.contains(&entry)
+        || listing.function_at(entry).is_some_and(|f| f.from_symbol)
+        || listing.refs_to(entry).iter().any(|r| r.kind == RefKind::Call)
 }
 
 /// Every unconditional-branch target that is a decoded instruction and not
@@ -205,6 +245,40 @@ fn restores_frame(i: &Insn) -> bool {
         "add" | "adds" => o.starts_with("sp"),
         _ => false,
     }
+}
+
+/// True iff the function entry `entry` is a block its neighbour jumps over and
+/// calls, the form MSVC gives a `__finally` body: `call L ; jmp end ; L: ... ;
+/// ret ; end:`. The jump does not leave the function.
+fn jumped_over_funclet(listing: &Listing, entries: &[u64], entry: u64) -> bool {
+    let Some(owner) = entry.checked_sub(1).and_then(|before| region_of(entries, before)) else { return false };
+    listing.instruction_before(entry).is_some_and(|i| {
+        i.addr + u64::from(i.len) == entry && i.flow.kind == FlowKind::UnconditionalBranch && !i.flow.is_call
+    }) && listing.refs_to(entry).iter().any(|r| r.kind == RefKind::Call && owner <= r.from && r.from < entry)
+}
+
+/// True iff a routine that branches to `target` returns that way: it drops its
+/// return address and jumps behind a call of it, over a few bytes nothing executes
+/// (`call L ; db 0x39 ; target:`). `target` is then the middle of the function that
+/// makes the call.
+fn reenters_caller(listing: &Listing, entries: &[u64], target: u64, srcs: &[u64]) -> bool {
+    let behind = |call: u64| {
+        let len = listing.instruction_at(call).map_or(0, |i| u64::from(i.len));
+        target.checked_sub(call + len).is_some_and(|over| over < MAX_X86_INSN)
+    };
+    srcs.iter().filter_map(|&src| region_of(entries, src)).any(|routine| {
+        listing.refs_to(routine).iter().any(|r| r.kind == RefKind::Call && behind(r.from))
+    })
+}
+
+/// True iff the i386 code at `target` uses or tears down a frame it never built
+/// ([`super::kuna_foreignframe`]): a block of the function that branched to it.
+fn foreign_frame(listing: &Listing, target: u64) -> bool {
+    super::kuna_foreignframe::foreign_frame(target, |at| {
+        let i = listing.instruction_at(at)?;
+        let next = i.fall_through.into_iter().chain(i.branches().iter().copied());
+        Some(FrameInsn::new(&i.mnemonic, &i.operands, i.flow.kind, i.flow.is_call, next))
+    })
 }
 
 #[cfg(test)]

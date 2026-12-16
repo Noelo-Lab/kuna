@@ -1,0 +1,36 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "timeout_s": 60,
+  "cmd": [
+    "{{KUNA}}",
+    "functions",
+    "{{BIN}}"
+  ],
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "^0x4012ce\\b",
+      "^0x4012f1\\b",
+      "^0x4012f9\\b",
+      "^0x401305\\b"
+    ],
+    "stdout_absent": [
+      "^0x4012e0\\b",
+      "^0x401354\\b",
+      "^0x40121b\\b",
+      "^0x401240\\b",
+      "^0x4013b6\\b"
+    ]
+  },
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/crtstart_pe_i386.exe",
+    "binary_sha256": "d6b4f9fd8c08c9c2febae1d55eb19ff4a34835798319595676aec175794eb6cd",
+    "binary_size": 2560,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/crtstart_pe_i386.exe"
+  },
+  "notes": "The functions around a 32-bit MSVC program's startup code: three that only the initializer tables name and the one the entry point ends in a jmp to. 0x4012e0 and 0x401354 are `push eax; call` in the middle of two of them; 0x40121b, 0x401240 and 0x4013b6 are lookalikes of the two rules."
+}
