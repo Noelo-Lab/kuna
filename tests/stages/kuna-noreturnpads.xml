@@ -1,0 +1,59 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    (kuna) No rule states that a function does not return while an exception
+    can resume it at a landing pad the rule has not walked
+    (noreturn_propagate/kuna_resume.rs). A strict fix with no option. Each
+    function's pads come from its FDE's LSDA call-site table in
+    .gcc_except_table and are walked as more roots of the function; a pad
+    kuna has not decoded leaves the function returning, and its C says why.
+
+    The image is decompiler/crates/kuna-analysis/tests/fixtures/
+    noreturn_landingpad_x86_64 (recipe in its .cpp; the C++ runtime is a stub
+    file). caught calls raise_code, which throws, and its catch-all pad
+    returns 1: before the rule caught and its caller use_caught were stated
+    no-return, and _start lost everything after `use_caught(1)` (#1, #2).
+    caught_self throws itself; its pad follows `call __cxa_throw`, so the
+    listing decodes it as the call's fall-through, the walk takes it, and
+    caught_self is kept returning (#4). caught_loop loops forever around a
+    call that may throw, and its pad follows the loop's jump, so no flow
+    decodes it: the loop alone would be no-return, but kuna keeps it
+    returning and its C says why (#3, #6).
+    guarded's pad runs ~Guard and resumes unwinding through _Unwind_Resume,
+    so guarded still does not return (#5).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/noreturn_landingpad_x86_64</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>lo fu use_caught</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu _start</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu caught_loop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu use_caught_self</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu guarded</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu use_caught_loop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="noreturn pads #1: use_caught returns after caught" min="1" max="1">^  return 3;$</stringmatch>
+<stringmatch name="noreturn pads #2: _start goes on after use_caught" min="1" max="1">use_caught_self\(2\)</stringmatch>
+<stringmatch name="noreturn pads #3: caught_loop says why it is kept returning" min="1" max="1">noreturn: assumed to return because an exception resumes it at a landing pad kuna has not decoded</stringmatch>
+<stringmatch name="noreturn pads #4: use_caught_self returns after caught_self" min="1" max="1">^  return 4;$</stringmatch>
+<stringmatch name="noreturn pads #5: guarded still ends at its call to raise_code" min="1" max="1">^  raise_code\(.*\);.*no-return.*$</stringmatch>
+<stringmatch name="noreturn pads #6: use_caught_loop returns after caught_loop" min="1" max="1">^  return 5;$</stringmatch>
+</decompilertest>

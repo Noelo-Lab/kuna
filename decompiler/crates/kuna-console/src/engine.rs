@@ -3283,10 +3283,14 @@ impl ConsoleProgram {
         let Some(code_space) = self.analysis_code_space.clone() else {
             return;
         };
+        let trace = kuna_analysis::noreturn_propagate::tracing();
         for fact in facts {
             let addr = Address::new(Rc::clone(&code_space), fact.addr);
             let sid = self.arch().symboltab.find_function_across_scopes(&addr).map(|(sid, _)| sid);
             if let Some(sid) = sid {
+                if trace {
+                    eprintln!("noreturn-fact {:#x} {}", fact.addr, fact.name);
+                }
                 self.arch_mut().symboltab.set_function_no_return(sid, true);
             }
         }
@@ -6889,9 +6893,27 @@ fn commit_analysis_output(
             None => prog.arch().query_global_function(&fact.name).ok(),
         };
         if let Some(sid) = sid {
+            if kuna_analysis::noreturn_propagate::tracing() {
+                eprintln!("noreturn-fact {:#x} {}", fact.addr, fact.name);
+            }
             prog.arch_mut().symboltab.set_function_no_return(sid, true);
         }
     }
+    // (kuna `noreturn_propagate`) The functions a no-return rule refused and no
+    // fact concluded keep the default, and their render says why.
+    let mut refused = std::collections::BTreeMap::new();
+    for refusal in &out.noreturn_refusals {
+        let addr = Address::new(Rc::clone(code_space), refusal.addr);
+        if !prog.arch().symboltab.function_is_no_return_across_scopes(&addr) {
+            refused.entry(refusal.addr).or_insert(refusal.reason);
+        }
+    }
+    if kuna_analysis::noreturn_propagate::tracing() {
+        for (addr, reason) in &refused {
+            eprintln!("noreturn-refused {addr:#x} {reason}");
+        }
+    }
+    prog.arch_mut().noreturn_refusals = refused;
     // (kuna `elfgotimports`) The import slots now no-return, so the flow makes a
     // call through one direct (`kuna_msvcimportcall::noreturn_import_slot`).
     for (slot, _) in &out.import_slot_names {

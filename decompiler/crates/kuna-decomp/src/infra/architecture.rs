@@ -2124,6 +2124,13 @@ pub struct Architecture {
     /// with a nonzero status never returns, so without the prune the flow-follower walks
     /// past the call into the next function and absorbs it. Sorted/deduped.
     pub error_noreturn_callsites: Vec<u64>,
+    /// (kuna `noreturn_propagate`) The functions a no-return rule would have
+    /// concluded but for a point an exception resumes them at that the image's
+    /// tables do not state, by entry, with the reason. Populated at the analysis
+    /// commit from `AnalysisOutput::noreturn_refusals` less the functions another
+    /// rule concluded (empty without the Listing); each one's render says why it
+    /// is assumed to return.
+    pub noreturn_refusals: std::collections::BTreeMap<u64, &'static str>,
     /// (kuna #1288) The MS-DOS exit interrupts (`INT 20h`, `INT 27h`, `INT 21h`
     /// with AH 00h/31h/4Ch) of a real-mode raw or MZ load, sorted. The raw
     /// discovery finds them (`kuna_analysis::listing::kuna_dosexit`); flow ends
@@ -3119,6 +3126,7 @@ impl Architecture {
             analysis_noreturn_propagate: false,
             analysis_noreturn_reach: false,
             error_noreturn_callsites: Vec::new(),
+            noreturn_refusals: std::collections::BTreeMap::new(),
             dos_exit_sites: Vec::new(),
             kernel_bug_sites: Vec::new(),
             analysis_fid: false,

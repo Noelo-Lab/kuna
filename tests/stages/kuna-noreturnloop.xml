@@ -1,0 +1,68 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    (kuna) `noreturn_propagate` (default on): a function whose only way on is
+    an endless loop does not return, and neither does a function whose every
+    path ends in a call to one (noreturn_propagate/mod.rs). A strict fix with
+    no option: the walk used to require a path ending at a call to a known
+    no-return function, so a loop with no such call was read as returning.
+
+    The image is decompiler/crates/kuna-analysis/tests/fixtures/
+    noreturn_loop_x86_64 (recipe in its .s); no name in it is on a no-return
+    list. spin_exit is musl's _Exit (exit_group, then exit for ever) and
+    wrap_exit is musl's exit (two returning helpers, then spin_exit).
+    caller_a (in one branch) and caller_b end in a call to wrap_exit, and
+    padding follows.
+    Before the rule each of the three ran past its last call into the next
+    function, and the flow was cut there with a funcboundflow warning on the
+    call (#1). Now the call does not return, and the flow ends at it (#2 to
+    #4).
+
+    The controls keep the code after their call (#5): halt_wait waits for an
+    interrupt and returns (`hlt; ret`, as kernels idle), loop_exit leaves its
+    loop for a return, loop_tail leaves it by a conditional tail call to a
+    returning function, loop_jump loops through an unresolved indirect jump,
+    and trap is a ud2.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/noreturn_loop_x86_64</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>lo fu wrap_exit</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu caller_a</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu caller_b</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu use_wait</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu use_loop_exit</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu use_loop_tail</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu use_loop_jump</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu use_trap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="noreturn loop #1: no flow runs past its last call into the next function" min="0" max="0">funcboundflow</stringmatch>
+<stringmatch name="noreturn loop #2: wrap_exit ends at its call to spin_exit, which does not return" min="1" max="1">^  spin_exit\(a0\); // no-return$
+^\}$</stringmatch>
+<stringmatch name="noreturn loop #3: caller_a's branch ends at its call to wrap_exit, which does not return" min="1" max="1">^ +wrap_exit\(1\); // no-return$</stringmatch>
+<stringmatch name="noreturn loop #4: caller_b ends at its call to wrap_exit, which does not return" min="1" max="1">^  wrap_exit\(2\); // no-return$
+^\}$</stringmatch>
+<stringmatch name="noreturn loop #5: each control returns its value after its call" min="5" max="5">^  return [34568];$</stringmatch>
+</decompilertest>
