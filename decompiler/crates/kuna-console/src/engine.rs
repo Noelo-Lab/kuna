@@ -1695,6 +1695,7 @@ impl ConsoleProgram {
                     selector: selector.display(),
                     relocatable: !self.object_sections.is_empty(),
                     rebased: self.rebased_vma(raw),
+                    decimal: self.decimal_reading(raw).map(|meant| (raw, meant)),
                 })
             }
         }
@@ -1762,6 +1763,7 @@ impl ConsoleProgram {
             selector,
             relocatable: !self.object_sections.is_empty(),
             rebased: None,
+            decimal: None,
         })
     }
 
@@ -2024,7 +2026,7 @@ impl ConsoleProgram {
         self.vma_is_mapped(self.thumb_normalized(vma)).then_some((base, vma))
     }
 
-    fn vma_is_mapped(&self, vma: u64) -> bool {
+    pub(crate) fn vma_is_mapped(&self, vma: u64) -> bool {
         let sections = self.sections();
         if sections.is_empty() {
             return self.vma_bytes_mapped(vma);

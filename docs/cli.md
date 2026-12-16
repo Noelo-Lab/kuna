@@ -493,6 +493,17 @@ kuna decompile ./app.exe 0x1010
 kuna decompile ./app.exe --rva 0x1010       # the same as 0x140001010
 ```
 
+Every address argument is hexadecimal, with or without `0x`, while the `address`
+fields of `--json` output are decimal. One copied from there is refused with the
+address its digits are in decimal, by these commands and by `read`, `disassemble`
+and `raw-pcode`; `address_hex` is the field to pass on:
+
+```bash
+kuna decompile ./app.exe --addr 5368713232
+#   error: address 0x5368713232 is not mapped in this input; addresses are
+#          hexadecimal, and 5368713232 read as decimal is 0x140001010, which is mapped
+```
+
 `decompile-all`, `decompile-project` and `decompile-graph` take `--rva OFFSET|@FILE`
 beside `--addr` (see *`--functions` / `--addr`* below). A relocatable object has no
 image base, so `--rva` refuses it. It refuses `--raw-image` too, whose base is the
@@ -3380,6 +3391,19 @@ for whichever one the symbol table holds first. A name that identifies several
 addresses of the **same** callable is not ambiguous in any sense the caller can
 act on and is answered; see below.
 
+An address outside the image is not answered with `0 references`. The header line, a
+`note:` and `coverage.notes` say instead that it is outside and where the image is,
+and name the address its digits are in decimal when that one is mapped:
+
+```
+$ kuna xrefs ./a.out --to 4196125
+# 0x4196125 is outside the image, which spans 0x400000-0x601060: no direct call or jump goes there, and reads, writes and other uses of it are not tracked; addresses are hexadecimal, and 4196125 read as decimal is 0x40071d, which is mapped
+```
+
+It is not an error. A direct call or jump is listed wherever it goes, so firmware that
+calls its ROM gets its rows. Every other use is filed only for memory the image maps:
+zero rows for a device register do not say that nothing reads or writes it.
+
 | `kind` | What it is |
 |---|---|
 | `call` | A CALL to the target (a call site): a direct `CALL 0x1030`, or a `CALL qword ptr [slot]` that reads its destination out of a fixed slot — the shape every imported Windows API call has. The slot is where the edge lands, because the slot is what carries the import's name. Also a call through a register an earlier instruction loaded from such a slot — `adrp x16,_malloc@GOTPAGE; ldr x16,[x16,…]; blr x16`, `mov rax,[rip+slot]; call rax` — filed from the call; the load is its own `read` row of the slot. |
@@ -3686,7 +3710,7 @@ no such gap.
 | `unwalked` | The targets of decoded direct calls and branches that lie in executable memory not marked as code, that a symbol names, and that the walk did not decode. The references they make are in no answer; `--from` one decodes it. |
 | `unread_tables_count` | How many computed jumps through a jump table the walk could not read (see below) the answer may be missing code behind: for `--from` a function, the ones it dispatches from; for `--from` such a jump, that jump; for a `--to` that finds nothing, every one in the image. Code only they reach was not decoded. `0` otherwise. |
 | `unread_tables` | The first three of those jumps in address order, the ones the note names, with the function each is in (`null` when nothing owns it). |
-| `notes` | The sentences also printed on stderr as `note:`. A `--from` answer gets one unless it is code decoded in a code section, and one when the function (or the jump) asked about dispatches through a jump table the walk could not read (see below); a `--to` answer gets one while `unwalked` is not empty, when it finds nothing and the image has such a jump, and when the image is one entry of a kernel collection and the address is in another entry or in none ([`--option kernelcache`](#--option-kernelcache-id--one-entry-of-an-apple-kernel-collection)). |
+| `notes` | The sentences also printed on stderr as `note:`. A `--from` answer gets one unless it is code decoded in a code section, and one when the function (or the jump) asked about dispatches through a jump table the walk could not read (see below); a `--to` answer gets one when the address is outside the image and has no rows, while `unwalked` is not empty, when it finds nothing and the image has such a jump, and when the image is one entry of a kernel collection and the address is in another entry or in none ([`--option kernelcache`](#--option-kernelcache-id--one-entry-of-an-apple-kernel-collection)). |
 
 An incoming JSON answer may include `target.call_destination_candidate`. It names
 the lowest-address decoded direct call site to the exact selected address. The

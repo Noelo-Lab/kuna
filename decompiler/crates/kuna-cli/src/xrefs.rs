@@ -345,10 +345,24 @@ fn query(args: &XrefArgs) -> Result<String, String> {
         Direction::From if function => index.refs_from_function(target.addr),
         Direction::From => index.refs_from_instruction(target.addr),
     };
+    let data = kuna_analysis::loader::kuna_dataptrs::data_pointers(&file, &bytes);
+    let operands = matches!(
+        object::Object::architecture(&file),
+        object::Architecture::I386 | object::Architecture::X86_64 | object::Architecture::X86_64_X32
+    );
+    let mut pointers = data_rows(&prog, &index, &names, &target, args.direction, &data.pointers, operands);
+    if !rows.is_empty() || !pointers.is_empty() {
+        coverage.outside = None;
+    } else if let (Some(text), Direction::To) = (&coverage.outside, args.direction) {
+        coverage.notes.insert(0, text.clone());
+    }
     let rows: Vec<&Xref> = rows
         .into_iter()
         .filter(|r| args.instructions && (args.kinds.is_empty() || args.kinds.contains(&r.kind)))
         .collect();
+    if !args.pointers {
+        pointers.clear();
+    }
     if args.instructions {
         coverage.unread = unread_tables(&prog, &file, &index, &target, (args.direction, function, rows.is_empty()));
         let scope = (args.direction, function);
@@ -357,16 +371,6 @@ fn query(args: &XrefArgs) -> Result<String, String> {
     for note in &coverage.notes {
         eprintln!("note: {note}");
     }
-    let data = kuna_analysis::loader::kuna_dataptrs::data_pointers(&file, &bytes);
-    let operands = matches!(
-        object::Object::architecture(&file),
-        object::Architecture::I386 | object::Architecture::X86_64 | object::Architecture::X86_64_X32
-    );
-    let pointers = if args.pointers {
-        data_rows(&prog, &index, &names, &target, args.direction, &data.pointers, operands)
-    } else {
-        Vec::new()
-    };
     let data = DataRefs { coverage: data.coverage, reason: data.reason, rows: pointers };
 
     Ok(if args.json {
@@ -376,7 +380,8 @@ fn query(args: &XrefArgs) -> Result<String, String> {
         }
         format!("{}\n", dumps_indent2(&doc))
     } else {
-        let mut text = render_text(args, &prog, &index, &names, &target, &rows, &data);
+        let mut text =
+            render_text(args, &prog, &index, &names, &target, &rows, &data, coverage.outside.as_deref());
         if !java_calls.is_empty() { text.push_str(&java::text_rows(&java_calls, &names)); }
         text
     })
@@ -465,6 +470,11 @@ struct Coverage {
     /// [`unread_tables`].
     unread: Vec<u64>,
     call_destination_site: Option<u64>,
+    /// [`ConsoleProgram::outside_image`] of an address nothing names: the answer
+    /// when there are no rows. The walk files a direct call or jump wherever it
+    /// goes, but any other use only of mapped memory, so a count of zero would not
+    /// say that nothing uses the address.
+    outside: Option<String>,
     notes: Vec<String>,
 }
 
@@ -513,11 +523,23 @@ fn coverage_of(
     let decoded = index.is_decoded(if names.arm { addr & !1 } else { addr });
     let placement = placement(file, addr);
     let elsewhere = fileset.and_then(|map| fileset_note(map, addr, direction));
+    let so = match direction {
+        Direction::To => {
+            "no direct call or jump goes there, and reads, writes and other uses of it are not tracked"
+        }
+        Direction::From => "nothing was decoded there",
+    };
+    let outside = match (&elsewhere, &target.name) {
+        (None, None) => prog.outside_image(addr, so),
+        _ => None,
+    };
     let mut notes = Vec::new();
     match direction {
-        Direction::From => {
-            notes.extend(elsewhere.or_else(|| source_note(file, index, addr, decoded, &placement)))
-        }
+        Direction::From => notes.extend(
+            elsewhere
+                .or_else(|| outside.clone())
+                .or_else(|| source_note(file, index, addr, decoded, &placement)),
+        ),
         Direction::To => {
             notes.extend(elsewhere);
             notes.extend(unwalked_note(prog, index, names, &unwalked));
@@ -529,7 +551,7 @@ fn coverage_of(
             && unwalked.iter().any(|(address, _)| *address == addr)
             && declared_data(file, addr).is_none()
     });
-    Coverage { decoded, placement, unwalked, unread: Vec::new(), call_destination_site, notes }
+    Coverage { decoded, placement, unwalked, unread: Vec::new(), call_destination_site, outside, notes }
 }
 
 /// The note for an address of a kernel collection the loaded entry does not
@@ -1230,7 +1252,9 @@ fn data_refs_json(data: &DataRefs) -> Json {
 /// The human surface: a `#` header naming the query, then one tab-separated row
 /// per reference.  `--to` rows lead with the referencing site and name the
 /// function it sits in; `--from` rows lead with the referenced location and name
-/// the site the reference was made from.
+/// the site the reference was made from. `outside` takes the place of the header's
+/// count, which would read as a finding about the program.
+#[allow(clippy::too_many_arguments)]
 fn render_text(
     args: &XrefArgs,
     prog: &ConsoleProgram,
@@ -1239,6 +1263,7 @@ fn render_text(
     target: &Target,
     rows: &[&Xref],
     data: &DataRefs,
+    outside: Option<&str>,
 ) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
@@ -1247,12 +1272,10 @@ fn render_text(
         None => format!("0x{:x}", target.addr),
     };
     let plural = if rows.len() == 1 { "reference" } else { "references" };
-    let _ = writeln!(
-        out,
-        "# {} {plural} {} {label}",
-        rows.len(),
-        args.direction.as_str()
-    );
+    let _ = match outside {
+        Some(text) => writeln!(out, "# {text}"),
+        None => writeln!(out, "# {} {plural} {} {label}", rows.len(), args.direction.as_str()),
+    };
     // Say which other address the answer was taken over, so a count that does not
     // match a raw disassembly grep of the target explains itself on the spot.
     let import = index.alias_class(target.addr);

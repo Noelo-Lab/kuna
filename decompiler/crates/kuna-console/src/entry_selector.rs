@@ -126,6 +126,9 @@ pub enum EntryLookupError {
         /// is unmapped but the same value added to the image base is mapped:
         /// what an RVA passed as an address looks like.
         rebased: Option<(u64, u64)>,
+        /// The address and what its digits are in decimal, when that is mapped
+        /// instead ([`crate::engine::ConsoleProgram::decimal_reading`]).
+        decimal: Option<(u64, u64)>,
     },
     Ambiguous {
         selector: String,
@@ -180,8 +183,12 @@ impl fmt::Display for EntryLookupError {
                 selector,
                 relocatable,
                 rebased,
+                decimal,
             } => {
                 write!(f, "address {selector} is not mapped in this input")?;
+                if let Some((vma, meant)) = decimal {
+                    f.write_str(&crate::kuna_outsideimage::decimal_hint(*vma, *meant))?;
+                }
                 if let Some((base, vma)) = rebased {
                     write!(
                         f,

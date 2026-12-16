@@ -325,6 +325,8 @@ mod entry_selectors;
 mod selection_files_cli;
 #[path = "rva_selection_cli.rs"]
 mod rva_selection_cli;
+#[path = "outside_image_cli.rs"]
+mod outside_image_cli;
 #[path = "define_function_spellings_cli.rs"]
 mod define_function_spellings_cli;
 #[path = "boundaries_cli.rs"]

@@ -99,6 +99,7 @@ use kuna_console::disasm::{
     self, hex, mapped_run_end, read_upto, CodeWalk, Row, Skip, Window, DERIVED_INSTRUCTION_CAP,
 };
 use kuna_console::engine::ConsoleProgram;
+use kuna_console::kuna_outsideimage::decimal_hint;
 use kuna_sleigh::loadimage::section_flags;
 
 use crate::args::take_value as take;
@@ -460,9 +461,12 @@ fn require_mapped(args: &DisArgs, prog: &ConsoleProgram, region: &Region) -> Res
             region.address(region.start), args.binary
         ));
     }
+    let decimal = prog
+        .decimal_reading(region.start)
+        .map_or_else(String::new, |meant| decimal_hint(region.start, meant));
     Err(format!(
         "no bytes mapped at 0x{:x} in {}: no loaded segment covers it \
-         (a packed image maps none of its original addresses -- `kuna unpack` first)",
+         (a packed image maps none of its original addresses -- `kuna unpack` first){decimal}",
         region.address(region.start), args.binary
     ))
 }

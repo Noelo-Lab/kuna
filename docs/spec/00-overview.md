@@ -580,7 +580,14 @@ Four front-ends drive one engine assembly:
   just past mapped bytes can pass it; on a mapped-flow-boundary-eligible image it then
   fails in the checked decode with `Instruction bytes at <addr> are not mapped`,
   while an address far from any segment is refused by the CLI selector with
-  `address <addr> is not mapped in this input`. A PE IAT slot
+  `address <addr> is not mapped in this input`. Address arguments are hexadecimal and
+  `--json` gives addresses in decimal, so the refusal also names what the digits are in
+  decimal when that is mapped
+  (`decompiler/crates/kuna-console/src/kuna_outsideimage.rs (ConsoleProgram::decimal_reading)`).
+  `kuna xrefs` refuses no address, since a direct call or jump may go to one nothing is
+  mapped at. Its walk files no other use of such an address, so about one without rows
+  it says that it is outside the image, and where the image is
+  (`(ConsoleProgram::outside_image)`), in place of a count of zero. A PE IAT slot
   is different:
   its pointer bytes are mapped, so body selection consults the loader's import
   ranges and returns a non-success diagnostic naming the import and slot before
