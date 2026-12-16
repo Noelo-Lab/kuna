@@ -708,7 +708,9 @@ impl Namer<'_> {
     /// claim named by `name_of`, whether only value witnesses claim it, and
     /// what states the name: the metadata, or this pass where the name is a
     /// slot's or requirement's position (`vtable#3`, `requirement#2`,
-    /// `witness#1`) or one it gives folded code (`merged#2`, `<*:P>.m`, `.2`).
+    /// `witness#1`), a slot's member an `@objc` thunk's call names
+    /// (`Replay.addFrameWithTimestamp:label:`), or one it gives folded code
+    /// (`merged#2`, `<*:P>.m`, `.2`).
     fn resolved(
         &self,
         name_of: impl Fn(&Claim) -> &String,
