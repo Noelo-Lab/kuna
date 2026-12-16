@@ -3584,3 +3584,21 @@ whose slots are adjustor thunks). Used by `tests/stages/kuna-vftableshape.xml`.
 `job_owner` and `job_due`, and one node to `node_key` and `parent_key`. `job_owner` passes the job's
 `own` member to `owner_name`, and `parent_key` passes the node's `parent` member to `node_key`. Used by
 `kuna-cli/tests/structmerge_flow.rs`.
+
+## crtstart_pe_i386.exe
+
+`crtstart_pe_i386.exe` (2,560 bytes, PE32/i386, no symbols, SHA-256
+`d6b4f9fd8c08c9c2febae1d55eb19ff4a34835798319595676aec175794eb6cd`) is a clean-room
+reduction of the startup code of a 32-bit MSVC program. Nothing calls `pre_c_init`
+(`0x4012ce`), `post_pgo_init` (`0x4012f1`) and `pre_cpp_init` (`0x4012f9`): they are the words of
+two initializer tables in `.rdata`, whose ends `common_main` (`0x401305`) passes to `run_table_e`
+and `run_table`. `common_main` is reached only by the `jmp` that ends the entry point
+(`0x401386`), `report` (`0x401260`) and `flush` (`0x4012b0`) only by the one that ends
+`check_cookie` and `finish`. `push eax; call`, which four wrappers open with, also stands on a
+4-byte boundary inside `pre_c_init` (`0x4012e0`) and inside the `__except` filter of `common_main`
+(`0x401354`). Three lookalikes are no functions: the code addresses `0x40121b` and `0x401105`, whose
+table `add_up` only sums; `left.tail` (`0x401240`), a block of `left` behind `right`; and `hop.after`
+(`0x4013b6`), where `drop_return` jumps back to, behind the call of it and a byte nothing executes.
+Rebuild from this directory with nasm 3.01:
+`nasm -f bin -I . -o crtstart_pe_i386.exe crtstart_pe_i386.asm`. Used by
+`tests/stages/kuna-crtstart.xml` and `tests/cli/msvc-x86-startup-functions.json`.

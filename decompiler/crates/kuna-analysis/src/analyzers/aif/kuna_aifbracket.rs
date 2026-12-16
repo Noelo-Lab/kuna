@@ -78,6 +78,10 @@ const HOLE_SLOT: u64 = 4;
 #[derive(Default)]
 pub struct BracketEvidence {
     pointers: HashSet<u64>,
+    /// On i386, the addresses of those words that lie in executable memory: the
+    /// entries of a switch table the compiler put behind its function
+    /// ([`super::kuna_aifrunin`]).
+    tables: Option<HashSet<u64>>,
 }
 
 impl BracketEvidence {
@@ -87,6 +91,9 @@ impl BracketEvidence {
         let width = if file.is_64() { 8 } else { 4 };
         let little = file.is_little_endian();
         let mut evidence = BracketEvidence::default();
+        if file.architecture() == object::Architecture::I386 {
+            evidence.tables = Some(HashSet::new());
+        }
         for sec in file.sections() {
             let allocated = match sec.flags() {
                 object::SectionFlags::Elf { sh_flags } => {
@@ -144,6 +151,11 @@ impl BracketEvidence {
         self.pointers.contains(&addr)
     }
 
+    /// Whether a switch table starts or continues at `at`; `None` off i386.
+    pub(super) fn switch_table_at(&self, at: u64) -> Option<bool> {
+        self.tables.as_ref().map(|tables| tables.contains(&at))
+    }
+
     /// Add each aligned `width`-byte word of `data`, mapped at `address`, whose
     /// value (with or without the Thumb bit) lies in `exec`.
     fn add_pointers(&mut self, address: u64, data: &[u8], width: u64, little: bool, exec: &[(u64, u64)]) {
@@ -152,7 +164,7 @@ impl BracketEvidence {
         }
         let in_exec = |v: u64| exec.iter().any(|&(lo, hi)| lo <= v && v < hi);
         let skew = ((width - address % width) % width) as usize;
-        for word in data.get(skew..).unwrap_or(&[]).chunks_exact(width as usize) {
+        for (n, word) in data.get(skew..).unwrap_or(&[]).chunks_exact(width as usize).enumerate() {
             let value = match (width, little) {
                 (8, true) => u64::from_le_bytes(word.try_into().unwrap()),
                 (8, false) => u64::from_be_bytes(word.try_into().unwrap()),
@@ -163,6 +175,12 @@ impl BracketEvidence {
             for v in [value, value & !1] {
                 if in_exec(v) {
                     self.pointers.insert(v);
+                }
+            }
+            if let Some(tables) = &mut self.tables {
+                let at = address + skew as u64 + n as u64 * width;
+                if in_exec(value) && in_exec(at) {
+                    tables.insert(at);
                 }
             }
         }

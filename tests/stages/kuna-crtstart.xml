@@ -1,0 +1,48 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    The functions around the startup code of a 32-bit MSVC program.
+
+    `crtstart_pe_i386.exe` (source `crtstart_pe_i386.asm` beside it) starts like one:
+    the entry point ends in `jmp common_main` (0x401305), which hands both ends of
+    two initializer tables to the routines that call through them. Nothing else
+    names `common_main`, the initializers (0x4012ce, 0x4012f1, 0x4012f9) or the two
+    routines another function ends in a `jmp` to (0x401260, 0x4012b0). They were
+    missing, and the gap walk started a function at the first `push eax; call` on a
+    4-byte boundary instead: 0x4012e0, inside the first initializer, and 0x401354,
+    inside the `__except` filter of `common_main`.
+
+    Pass 1 (`mode aggressive`) lists all six and neither of the two, nor the three
+    lookalikes: code addresses a routine only adds up (0x40121b), a block laid out
+    behind another function that uses its own function's frame (0x401240), and the
+    code behind a call that the routine called jumps back to (0x4013b6).
+    Pass 2 (`option tailcallentry off`) shows that the branches are what names the
+    last three.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtstart_pe_i386.exe</com>
+  <com>mode aggressive</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtstart_pe_i386.exe</com>
+  <com>mode aggressive</com>
+  <com>option tailcallentry off</com>
+  <com>read symbols</com>
+  <com>functions</com>
+  <com>quit</com>
+</script>
+<stringmatch name="CRTSTART #1: the three functions of the initializer tables, in both passes" min="6" max="6">0x(4012ce|4012f1|4012f9) sub_</stringmatch>
+<stringmatch name="CRTSTART #2: the function the entry point jumps to, by its branch" min="1" max="1">0x401305 sub_401305</stringmatch>
+<stringmatch name="CRTSTART #3: the two routines a function ends in a jump to, by theirs" min="2" max="2">0x(401260|4012b0) sub_</stringmatch>
+<stringmatch name="CRTSTART #4: no start inside the initializer or the exception filter" min="0" max="0">0x(4012e0|401354) sub_</stringmatch>
+<stringmatch name="CRTSTART #5: code addresses nothing calls through are no functions" min="0" max="0">0x(40121b|401105) sub_</stringmatch>
+<stringmatch name="CRTSTART #6: a block that uses the frame of the function around it is none" min="0" max="0">0x401240 sub_</stringmatch>
+<stringmatch name="CRTSTART #7: nor is the code a called routine jumps back to" min="0" max="0">0x4013b6 sub_</stringmatch>
+</decompilertest>
