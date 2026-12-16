@@ -9029,7 +9029,10 @@ reachability walk rooted there returns nothing. The helper rebases only the
 falls through to the raw field otherwise, so an `LC_UNIXTHREAD` image does not have
 `__TEXT.vmaddr` added to an address that already carries it. A `0` entry is
 reported as absent rather than as `0x0`, because a relocatable declares no entry
-and `0` is a real address there. The loader keeps that answer, after the ELFv1
+and `0` is a real address there. A PE `AddressOfEntryPoint` of `0` is absent too:
+`object` adds `ImageBase` to the field, so the helper reads the header's own field
+(`decompiler/crates/kuna-analysis/src/loader/pe_headers.rs (declared_entry_rva)`)
+rather than report a resource-only DLL's image base as its entry. The loader keeps that answer, after the ELFv1
 descriptor resolution of §1.3 and the ARM Thumb-bit fold, as
 `decompiler/crates/kuna-analysis/src/loadimage_object.rs (ObjectLoadImage::image_entry)`,
 and every reporting surface reads it from the loaded program's image metadata

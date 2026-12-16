@@ -2424,15 +2424,16 @@ fn classify_code_evidence(bytes: &[u8]) -> CodeEvidence {
     }
 
     // A resource-only PE and a data-only relocatable object both reach here and
-    // must stay the honest empty case, so the entry has to land INSIDE a
-    // section: `object` reports a PE with no `AddressOfEntryPoint` as entering
-    // at its bare image base, which no section covers.
-    let entry = file.entry();
-    let landed = (entry != 0).then(|| {
-        file.sections()
-            .find(|sec| sec.size() != 0 && entry >= sec.address() && entry - sec.address() < sec.size())
-    });
-    match landed.flatten() {
+    // must stay the honest empty case: neither states an entry point
+    // (`image_entry_vma`), and an entry that does not land INSIDE a section
+    // proves no code either.
+    let Some(entry) = kuna_analysis::analyzers::entry::image_entry_vma(&file, bytes) else {
+        return CodeEvidence::None;
+    };
+    let landed = file
+        .sections()
+        .find(|sec| sec.size() != 0 && entry >= sec.address() && entry - sec.address() < sec.size());
+    match landed {
         Some(sec) => CodeEvidence::EntryPointOnly {
             entry,
             section: match sec.name() {
@@ -3970,7 +3971,8 @@ mod discovery_tests {
     }
 
     /// The legitimate empty case: an image with no executable content has no
-    /// functions to find, so the empty inventory stays a success.
+    /// functions to find, so the empty inventory stays a success. A
+    /// resource-only DLL states no entry point (`AddressOfEntryPoint` 0).
     #[test]
     fn an_image_with_no_code_keeps_its_honest_empty_answer() {
         let bytes = data_only_object();
@@ -3978,6 +3980,14 @@ mod discovery_tests {
         let path = temp_image("dataonly", &bytes);
         assert_eq!(zero_discovery_error(path.to_str().unwrap()), None);
         std::fs::remove_file(path).expect("remove the discovery fixture");
+
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kuna-analysis/tests/fixtures");
+        for name in ["resonly_dll_x86_64.dll", "resonly_dll_i386.dll"] {
+            let fixture = fixtures.join(name);
+            let bytes = std::fs::read(&fixture).expect("the fixture is checked in");
+            assert!(matches!(classify_code_evidence(&bytes), CodeEvidence::None), "{name}");
+            assert_eq!(zero_discovery_error(fixture.to_str().unwrap()), None, "{name}");
+        }
     }
 
     /// Anything `object` cannot parse is not evidence of innocence: a run that

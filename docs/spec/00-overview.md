@@ -128,6 +128,21 @@ the order is load-bearing:
    iteration skips the tombstones and reports exactly the sequence a
    retain-and-append would, so the indexing is invisible to every consumer above.
 
+   Each record also keeps where its name came from
+   (`decompiler/crates/kuna-analysis/src/kuna_namesource.rs (NameOrigin)`): the
+   source that states it (the symbol table, an ordinal table, debug information,
+   runtime metadata, a signature match, a known body, a name the analysis composes,
+   a placeholder, or a caller's declaration) and that source's own spelling where
+   the registered name is not it (demangled, sanitized, a Mach-O name without its
+   `_`). Registration takes it as an argument, so no name enters the stream without
+   one; the spelling alone proves nothing, since a binary may carry a symbol named
+   `sub_<addr>`. Registering a name again at the same address keeps the record's
+   origin and binding. `ConsoleProgram::function_symbol_records`,
+   `data_symbol_records` and `import_slot_records` list the records with the
+   loader's own (each data symbol's spelling, stated size and binding; each import
+   slot's import and the binding of the undefined symbol it imports), and
+   `FunctionEntry::import` names the import a loader-bound stub forwards to.
+
 Two pass families cannot run at load at all and are deferred *into* the commit:
 the Listing walk and its consumers (the call-graph no-return fixpoint, §1.6–§1.7;
 `decompiler/crates/kuna-analysis/src/passes.rs (run_listing_consumers)`) and the
@@ -2543,8 +2558,9 @@ an agent could still get a body out of. An image that declares an **entry point
 inside one of its sections** carries code whatever its flags claim, so it is a
 failure instead, and the message names the address and the section it landed in
 and points at `--define-function`, which is the command that recovers the run.
-Landing inside a section is the whole test: a PE with no `AddressOfEntryPoint` is
-reported as entering at its bare image base, which no section covers, so the
+Landing inside a section is the whole test: a PE with no `AddressOfEntryPoint`
+states no entry point
+(`decompiler/crates/kuna-analysis/src/analyzers/entry/mod.rs (image_entry_vma)`), so the
 resource-only case keeps its honest empty answer.
 
 Two surfaces reach it. The console command is `function bounds <start> [<end>]
