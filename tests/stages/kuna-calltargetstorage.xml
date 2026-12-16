@@ -1,10 +1,13 @@
 <decompilertest>
 <binaryimage arch="x86:LE:64:default:gcc">
 <!--
-    calltargettype (GH-869): a call through a parameter, a global or a field
-    of a synthesized record gives that storage itself the function-pointer
-    type the call states, so the call compiles without a cast. A cast at the
-    call is left for a target whose type is declared otherwise.
+    calltargettype (GH-869): a call through a parameter or a global gives that
+    storage itself the function-pointer type the call states, so the call
+    compiles without a cast. A call through a field of a record is cast to
+    the call's type at the call instead: a synthesized record is one type for
+    every function that names it and nothing proves one type for a called
+    field, so no call declares it, and a declared record keeps its
+    declaration.
 
     Stage: P5 type recovery, just before casts are decided, and the type
     definitions P9 prints. P0 assertion: option calltargettype on|off.
@@ -23,12 +26,14 @@
 
     Pass 1 (ctypes on, option calltargettype off, the shipped catalog default)
     is the bug: the parameter and the record's two fields are void *, so each
-    call is a call of a void * that no C compiler accepts (asserts 1, 5). Pass 2
-    (calltargettype on, what the aggressive preset selects) declares the
-    parameter and the fields with the types their calls state (asserts 2, 6,
-    7), and every call is still printed bare (asserts 3, 4, 8, 9). The global
-    gets the type in the function too; nothing in the body prints it, and no
-    cast is added at its call (assert 4).
+    call is a call of a void * that no C compiler accepts (asserts 1, 5, 8,
+    9). Pass 2 (calltargettype on, what the aggressive preset selects)
+    declares the parameter with the type its call states (assert 2) and calls
+    it bare (assert 3). The global gets the type in the function too; nothing
+    in the body prints it, and no cast is added at its call (assert 4). The
+    record prints as the factory holds it, its fields void * in both passes
+    (asserts 5, 6, 7), and pass 2 casts each call through them to that call's
+    type (asserts 14, 15).
 
     Pass 3 declares the record, with add as void * and done as a prototype-less
     code *, the way a declaration that does not say what it holds reaches kuna.
@@ -78,13 +83,15 @@ efff53084883c4085b5dc3
 <stringmatch name="CALLTARGETSTORAGE #2: on declares the parameter with its call's type" min="1" max="1">int viaparam\(int \(\*a0\)\(unsigned int,unsigned long\),unsigned int a1\)</stringmatch>
 <stringmatch name="CALLTARGETSTORAGE #3: the parameter is called bare in every pass" min="4" max="4">return (\(\*a0\)\(a1,3\) \+ 1|i32::wrapping_add\(\(\*a0\)\(a1,3\) as i32,1\));</stringmatch>
 <stringmatch name="CALLTARGETSTORAGE #4: the global is called bare in both passes" min="2" max="2">v1 = \(\*dat_200000\)\(a0,5\);</stringmatch>
-<stringmatch name="CALLTARGETSTORAGE #5: off declares the synthesized fields void *" min="2" max="2">^    void \*field_0x(8|10);</stringmatch>
-<stringmatch name="CALLTARGETSTORAGE #6: on declares each field with its call's type" min="1" max="1">^    void \(\*field_0x8\)\(unsigned int,long\);</stringmatch>
-<stringmatch name="CALLTARGETSTORAGE #7: on declares the field called with no argument void (*)(void)" min="1" max="1">^    void \(\*field_0x10\)\(void\);</stringmatch>
-<stringmatch name="CALLTARGETSTORAGE #8: the fields are called bare in both passes" min="2" max="2">^  \(\*a0-&gt;field_0x10\)\(\);</stringmatch>
-<stringmatch name="CALLTARGETSTORAGE #9: the field called with arguments is called bare too" min="2" max="2">^  \(\*a0-&gt;field_0x8\)\(a1,\(long\)a0-&gt;field_0x0\);</stringmatch>
+<stringmatch name="CALLTARGETSTORAGE #5: both passes print the synthesized fields void *" min="4" max="4">^    void \*field_0x(8|10);</stringmatch>
+<stringmatch name="CALLTARGETSTORAGE #6: no pass declares a field with its call's type" min="0" max="0">^    void \(\*field_0x8\)\(unsigned int,long\);</stringmatch>
+<stringmatch name="CALLTARGETSTORAGE #7: nor the field called with no argument" min="0" max="0">^    void \(\*field_0x10\)\(void\);</stringmatch>
+<stringmatch name="CALLTARGETSTORAGE #8: off calls the field bare" min="1" max="1">^  \(\*a0-&gt;field_0x10\)\(\);</stringmatch>
+<stringmatch name="CALLTARGETSTORAGE #9: off calls the field with arguments bare too" min="1" max="1">^  \(\*a0-&gt;field_0x8\)\(a1,\(long\)a0-&gt;field_0x0\);</stringmatch>
 <stringmatch name="CALLTARGETSTORAGE #10: a field declared code * is cast at its call" min="1" max="1">^  \(\*\(void \(\*\)\(void\)\)o-&gt;done\)\(\);</stringmatch>
 <stringmatch name="CALLTARGETSTORAGE #11: the local a void * field is read into takes the call's type" min="1" max="1">int \(\*v2\)\(int,long\); // tmp</stringmatch>
 <stringmatch name="CALLTARGETSTORAGE #12: Rust declares the parameter alike with the option off and on" min="2" max="2">unsafe fn viaparam\(mut a0: \*mut \*const \(\), mut a1: u32\) -&gt; i32</stringmatch>
 <stringmatch name="CALLTARGETSTORAGE #13: Rust converts the result without casting the call target" min="2" max="2">return i32::wrapping_add\(\(\*a0\)\(a1,3\) as i32,1\);</stringmatch>
+<stringmatch name="CALLTARGETSTORAGE #14: on casts the call through the field to its type" min="1" max="1">^  \(\*\(void \(\*\)\(void\)\)a0-&gt;field_0x10\)\(\);</stringmatch>
+<stringmatch name="CALLTARGETSTORAGE #15: and the call with arguments" min="1" max="1">^  \(\*\(void \(\*\)\(unsigned int,long\)\)a0-&gt;field_0x8\)\(a1,\(long\)a0-&gt;field_0x0\);</stringmatch>
 </decompilertest>

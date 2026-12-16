@@ -33,7 +33,7 @@
 //! overwrites is still read -- a result in `xmm0` that its recovered output
 //! does not hold.
 //!
-//! Four kinds of target are retyped:
+//! Three kinds of target are retyped:
 //!
 //! * a value of another type, which today is cast to `void *` at the call: the
 //!   cast is to the call's own type instead;
@@ -42,9 +42,12 @@
 //!   through, so the cast already printed on the way names the function pointer;
 //! * a variable that holds the target, when nothing it exchanges values with
 //!   fixes another function type: a local and, in C output, a parameter, whose
-//!   prototype slot takes the type too, and a global;
-//! * a field of a synthesized record the target is read from, which the project
-//!   header declares where every call through it agrees ([`declare_field`]).
+//!   prototype slot takes the type too, and a global.
+//!
+//! A field of a record the target is read from is not: its call is cast to the
+//! call's type at the call, and no answer declares the field from its calls
+//! ([`bare_call`]). Every answer that prints the record, the whole program's
+//! export included, prints it as the factory holds it.
 //!
 //! A variable that feeds calls of different signatures has no single type, so
 //! it is left alone rather than guessed. So is one whose address is taken, a
@@ -81,26 +84,6 @@ use crate::context::{HighVariableId, OpId, VarnodeId};
 use crate::dtype::{type_metatype, Datatype, TypeFactory};
 use crate::fspec::{FuncProto, ParameterPieces, ProtoParameter, PrototypePieces};
 use crate::funcdata::Funcdata;
-
-/// A call through a field of a synthesized record: the record, the field's
-/// offset, and the type the call states, or `None` when the function's calls
-/// through the field disagree (see [`declare_field`]).
-#[derive(Debug, Clone)]
-pub struct FieldCall {
-    pub record: String,
-    pub field: String,
-    pub offset: int4,
-    pub ty: Option<Rc<Datatype>>,
-}
-
-/// A [`FieldCall`] as the project header declares it: the field's name and its
-/// declaration, `void (*field_0x10)(void)`, or `None` for disagreeing calls.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FieldDecl {
-    pub record: String,
-    pub field: String,
-    pub declaration: Option<String>,
-}
 
 /// Carries `calltargettype` to the DWARF type mapper, which runs at `load file`
 /// before any option is applied; the CLI exports it ahead of the load.
@@ -500,7 +483,7 @@ pub fn retype_call_targets(data: &mut Funcdata) {
     if data.get_arch().call_target_c {
         for (high, group) in &groups {
             for (op, ty) in group {
-                if !declare_field(data, *op, ty, chosen.contains_key(high)) {
+                if !bare_call(data, *op, chosen.contains_key(high)) {
                     data.kuna_set_call_target_type(*op, Rc::clone(ty));
                 }
             }
@@ -549,85 +532,24 @@ fn uncallable_field(data: &mut Funcdata, op: OpId) -> Option<(Rc<Datatype>, int4
     None
 }
 
-/// Does the call `op`, of type `ty`, print without a cast: its target is not a
-/// field read, or it is a field of a synthesized record that the calls agree
-/// on (`agreed`).
+/// Does the call `op` print without a cast: its target is not a field read,
+/// and the calls through it agree (`agreed`).
 ///
 /// A target read from a record field prints as the member access, whose C type
-/// is the field's, so typing the value read changes nothing at the call; the
-/// field itself has to have the type. A synthesized record is shared by every
-/// function that took a pointer to it and never changes once minted, so each
-/// call is recorded ([`FieldCall`]) and the field is declared with the type
-/// where every call through it in the export agrees: the project header does
-/// that across functions, the `structdefs` preamble within one
-/// ([`with_declared_fields`]). Calls that disagree within the function are cast
-/// at the call, as is any call through a field of a declared record, whose
-/// declaration says `void *`.
-fn declare_field(data: &mut Funcdata, op: OpId, ty: &Rc<Datatype>, agreed: bool) -> bool {
-    let Some((rec, offset)) = uncallable_field(data, op) else { return agreed };
-    if !crate::kuna_structsynth::ledger::is_minted(&rec) {
-        return false;
-    }
-    let Some(field) = (0..).map_while(|i| rec.get_field(i)).find(|f| f.offset == offset) else { return false };
-    let (record, field) = (rec.get_name().to_string(), field.name.clone());
-    data.kuna_add_field_call(FieldCall { record, field, offset, ty: agreed.then(|| Rc::clone(ty)) });
-    agreed
-}
-
-/// The type each called field of a synthesized record is declared with in
-/// `fd`: the one its calls there agree on.
-fn agreed_fields(fd: &Funcdata) -> BTreeMap<(String, int4), Rc<Datatype>> {
-    let mut seen: BTreeMap<(String, int4), Option<Rc<Datatype>>> = BTreeMap::new();
-    for call in fd.kuna_field_calls() {
-        let entry = seen.entry((call.record.clone(), call.offset)).or_insert_with(|| call.ty.clone());
-        let same = entry.as_ref().zip(call.ty.as_ref()).is_some_and(|(a, b)| same_type(a, b));
-        if !same {
-            *entry = None;
-        }
-    }
-    seen.into_iter().filter_map(|(k, v)| Some((k, v?))).collect()
-}
-
-/// `types` with each synthesized record's called fields given the type `fd`'s
-/// calls agree on, for printing its definition.
-pub fn with_declared_fields(types: Vec<Rc<Datatype>>, fd: &Funcdata) -> Vec<Rc<Datatype>> {
-    let calls = agreed_fields(fd);
-    if calls.is_empty() {
-        return types;
-    }
-    types
-        .into_iter()
-        .map(|ct| {
-            let mut copy = (*ct).clone();
-            let crate::dtype::DatatypeKind::Struct { field, .. } = &mut copy.kind else { return ct };
-            let mut changed = false;
-            for f in field.iter_mut() {
-                if let Some(ty) = calls.get(&(ct.get_name().to_string(), f.offset)) {
-                    f.field_type = Rc::clone(ty);
-                    changed = true;
-                }
-            }
-            if changed {
-                Rc::new(copy)
-            } else {
-                ct
-            }
-        })
-        .collect()
-}
-
-/// The calls through fields of synthesized records `fd` makes, as the project
-/// header declares them.
-pub fn field_declarations(arch: &crate::architecture::Architecture, fd: &Funcdata) -> Vec<FieldDecl> {
-    let rt = crate::printc::RealTypeCtx::from_arch(arch, arch.print().out_lang());
-    fd.kuna_field_calls()
-        .iter()
-        .map(|call| FieldDecl {
-            record: call.record.clone(),
-            field: call.field.clone(),
-            declaration: call.ty.as_ref().map(|ty| crate::printc::declaration_text(ty, &call.field, rt.clone())),
-        })
-        .collect()
+/// is the field's, so typing the value read changes nothing at the call: the
+/// call is cast to its own type there, and the field is never declared from a
+/// call. Nothing proves one type for a field of a record `structsynth` minted,
+/// a type every function that names it shares: a call through a copy of the
+/// field's value (`v = o->f; v(x)`) types the local, not the field, so it states
+/// nothing here; a function that failed to decompile states none of its calls;
+/// and a record that stands for a library's type can be called through by code
+/// outside the binary. So every answer, the whole program's export included,
+/// prints the record as the factory holds it (`void *field_0x10;`) and casts
+/// each call (`(*(void (*)(void))a0->field_0x10)();`). A field of a declared
+/// record keeps the type its declaration gives, and its calls are cast the same
+/// way.
+fn bare_call(data: &mut Funcdata, op: OpId, agreed: bool) -> bool {
+    agreed && uncallable_field(data, op).is_none()
 }
 
 fn instances(data: &Funcdata, high: HighVariableId) -> Vec<VarnodeId> {

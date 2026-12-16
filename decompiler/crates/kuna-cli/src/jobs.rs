@@ -1695,7 +1695,6 @@ fn lost_result(t: &TargetSpec, reason: &str) -> FuncResult {
         android_calls: None,
         stack_objects: Vec::new(),
         globals: Vec::new(),
-        field_calls: Vec::new(),
         line_mappings: Vec::new(),
         aliases: t.aliases.clone(),
         object_location: t.object_location.clone(),
@@ -2231,18 +2230,6 @@ mod tests {
                 elem: true,
                 integer: true,
             }],
-            field_calls: vec![
-                kuna_decomp::kuna_calltargettype::FieldDecl {
-                    record: "struct_3".into(),
-                    field: "field_0x8".into(),
-                    declaration: Some("int (*field_0x8)(unsigned int,long)".into()),
-                },
-                kuna_decomp::kuna_calltargettype::FieldDecl {
-                    record: "struct_3".into(),
-                    field: "field_0x10".into(),
-                    declaration: None,
-                },
-            ],
             line_mappings: vec![LineMapping { line_number: 3, addresses: vec![0x401004] }],
             aliases: vec!["_main".into()],
             object_location: Some(ObjectLocation {
@@ -2312,7 +2299,6 @@ mod tests {
             && a.object_location == b.object_location
             && a.callee_hints == b.callee_hints
             && a.ranges == b.ranges
-            && a.field_calls == b.field_calls
             && a.pointerargs == b.pointerargs
             && a.stdarg == b.stdarg
             && same_detail(a.detail.as_deref(), b.detail.as_deref())
@@ -2432,7 +2418,6 @@ mod tests {
             android_calls: None,
             stack_objects: Vec::new(),
             globals: Vec::new(),
-            field_calls: Vec::new(),
             line_mappings: Vec::new(),
             aliases: Vec::new(),
             object_location: None,
@@ -2472,7 +2457,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_eighteen_wire_layout() {
+    fn result_encoding_matches_the_version_nineteen_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2492,7 +2477,6 @@ mod tests {
             android_calls: None,
             stack_objects: Vec::new(),
             globals: Vec::new(),
-            field_calls: Vec::new(),
             line_mappings: Vec::new(),
             aliases: Vec::new(),
             object_location: None,
@@ -2505,7 +2489,7 @@ mod tests {
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES18\x01\x5f\0\0\0".as_slice(),
+            b"KUNAJOBRES19\x01\x5b\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",
@@ -2516,7 +2500,6 @@ mod tests {
             b"\0\0\0\0", // types
             b"\0\0\0\0", // stack objects
             b"\0\0\0\0", // globals
-            b"\0\0\0\0", // field calls
             b"\0\0\0\0", // callee hints
             b"\0\0\0\0", // ranges
             b"\0\0", // synth and pointer arguments
@@ -3057,7 +3040,6 @@ mod tests {
             android_calls: None,
             stack_objects: Vec::new(),
             globals: Vec::new(),
-            field_calls: Vec::new(),
             line_mappings: Vec::new(),
             aliases: Vec::new(),
             object_location: None,
