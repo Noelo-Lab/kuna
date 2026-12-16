@@ -3584,3 +3584,31 @@ whose slots are adjustor thunks). Used by `tests/stages/kuna-vftableshape.xml`.
 `job_owner` and `job_due`, and one node to `node_key` and `parent_key`. `job_owner` passes the job's
 `own` member to `owner_name`, and `parent_key` passes the node's `parent` member to `node_key`. Used by
 `kuna-cli/tests/structmerge_flow.rs`.
+
+## startupmain (a startup whose C runtime is linked in)
+
+Six stripped images, each one startup that calls `main` with nothing in the image naming the C
+runtime. In every one but the GUI form `main` is `return argc < 2 ? 0 : length(argv[1]);`. Used by
+`kuna-console/tests/verify_startupmain.rs` and `tests/stages/kuna-startupmain.xml`.
+
+| File | Startup | Bytes | SHA-256 |
+|---|---|---|---|
+| `startupmain_pe_i386.exe` | MSVC, static UCRT: `main(*p_argc(), *p_argv(), environment())`; `main`@`0x4010b0`, called at `0x40103c` | 2048 | `e87ced7dbb0e8d7132a926353053b77661235886c73eb7aea8797c0719830d2d` |
+| `startupmain_gui_pe_i386.exe` | the same, GUI: `wWinMain(&__ImageBase, NULL, command_line(), show)`; `wWinMain`@`0x4010b0` | 2048 | `e5d04ce4eef8aeaa0e0ecc628d5f3d27a04640583be731e4f2b030f0865e3ef6` |
+| `startupmain_pe_x86_64.exe` | MinGW-w64, UCRT: `*p_initenv() = envp; main(argc, argv, envp)`; `main`@`0x140001090` | 2048 | `1311c8865240f74b5be85339c2f1673c7e83f38e531195276607dbfa3ba34e1b` |
+| `startupmain_x86_64` | glibc's `_start`, non-PIE static; `main`@`0x400100` | 512 | `2650fcd8af0a41d591186dc9e3fcbe4c0314fcda4299d7c330bd6407394fe677` |
+| `startupmain_musl_x86_64` | musl's `_start` and `_start_c`, which jumps to the runtime; `main`@`0x400100` | 512 | `55db6f93d0d8f8876963720e2d926721e094029da20ed08181ac347a94e8f1d9` |
+| `startupmain_i386` | glibc's position-independent i386 `_start`, with its PC thunk; `main`@`0x80480f0` | 488 | `e47f0146c9968f0d6e2931e6d399421717668ab322406829fead5bbb69d4e877` |
+
+The PE images are assembled from this directory with nasm 3.01, the ELF ones with gcc 11.4.0
+(Ubuntu 22.04):
+
+```bash
+nasm -f bin -I . -o startupmain_pe_i386.exe startupmain_pe_i386.asm
+nasm -f bin -I . -DGUI=1 -o startupmain_gui_pe_i386.exe startupmain_pe_i386.asm
+nasm -f bin -I . -o startupmain_pe_x86_64.exe startupmain_pe_x86_64.asm
+F="-nostdlib -static -s -Wl,--build-id=none -Wl,-z,noseparate-code -no-pie"
+gcc $F -o startupmain_x86_64 startupmain.S
+gcc $F -DMUSL -o startupmain_musl_x86_64 startupmain.S
+gcc $F -m32 -o startupmain_i386 startupmain.S
+```
