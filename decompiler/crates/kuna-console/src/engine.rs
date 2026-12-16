@@ -2590,7 +2590,7 @@ impl ConsoleProgram {
     /// and execute its format states
     /// ([`kuna_analysis::loadimage_object::ObjectLoadImage::segment_records`]);
     /// [`Self::segments`] keeps only execute and write. Empty for a program
-    /// another loader built, and for a relocatable object.
+    /// another loader built, and for an ELF or COFF relocatable object.
     pub fn segment_records(&self) -> &[kuna_analysis::loadimage_object::SegmentRecord] {
         &self.loader_records.segments
     }
@@ -2929,12 +2929,14 @@ impl ConsoleProgram {
     /// (a restored symbol database's): `None`.
     fn known_name_origin(&self, name: &str, addr: &Address) -> Option<NameOrigin> {
         let recorded = |at: &Address| {
-            let record = self.symbols.lookup_at(name, at).or_else(|| {
-                let qualified = self.arch().symboltab.function_display_name_across_scopes(at)?;
-                let shortened = qualified.strip_suffix(name).is_some_and(|scope| scope.ends_with("::"));
-                shortened.then(|| self.symbols.lookup_at(&qualified, at)).flatten()
-            })?;
-            record.origin.clone()
+            if let Some(record) = self.symbols.lookup_at(name, at) {
+                return record.origin.clone();
+            }
+            let qualified = self.arch().symboltab.function_display_name_across_scopes(at)?;
+            let shortened = qualified.strip_suffix(name).is_some_and(|scope| scope.ends_with("::"));
+            let record = shortened.then(|| self.symbols.lookup_at(&qualified, at)).flatten()?;
+            // The display name drops the scope path the record's source spells.
+            record.origin.clone().map(|origin| origin.rewritten(&qualified, name))
         };
         let vma = addr.get_offset();
         if let Some(origin) = recorded(addr) {
@@ -6726,7 +6728,10 @@ fn commit_analysis_output(
     out.go_dwarf.clear();
     out.symbols.extend(go_prototypes.iter().map(|fact| kuna_analysis::pass::SymFact {
         addr: fact.entry, name: fact.pieces.name.clone(), kind: SymKind::Function,
-        origin: NameOrigin::new(NameSource::DebugInfo),
+        origin: match &fact.raw_name {
+            Some(raw) => NameOrigin::spelled(NameSource::DebugInfo, &fact.pieces.name, raw),
+            None => NameOrigin::new(NameSource::DebugInfo),
+        },
     }));
     // 0a'. (kuna `swiftobjcthunk`) Off, every function the Swift metadata
     //      pass named after an `@objc` member takes its positional name back.
@@ -6734,13 +6739,15 @@ fn commit_analysis_output(
     if !prog.arch().analysis_swiftobjcthunk && !positional.is_empty() {
         let back: HashMap<u64, (String, String)> =
             positional.into_iter().map(|(addr, member, slot)| (addr, (member, slot))).collect();
-        let rename = |addr: u64, name: &mut String| {
+        // The positional name is one the Swift metadata pass composes.
+        let rename = |addr: u64, name: &mut String, origin: &mut NameOrigin| {
             if let Some((_, slot)) = back.get(&addr).filter(|(member, _)| member == name) {
                 *name = slot.clone();
+                *origin = NameOrigin::new(NameSource::Composed);
             }
         };
-        out.symbols.iter_mut().for_each(|s| rename(s.addr, &mut s.name));
-        out.fid_names.iter_mut().for_each(|f| rename(f.addr, &mut f.name));
+        out.symbols.iter_mut().for_each(|s| rename(s.addr, &mut s.name, &mut s.origin));
+        out.fid_names.iter_mut().for_each(|f| rename(f.addr, &mut f.name, &mut f.origin));
     }
     // 0b. (kuna `swifttypes`) The Swift type-layout arm's facts, the same
     //     deferred shape: on, the typed metadata records and the accessor

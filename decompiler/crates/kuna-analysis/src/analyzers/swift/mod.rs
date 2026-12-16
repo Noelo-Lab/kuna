@@ -684,33 +684,35 @@ impl Namer<'_> {
             let positional: HashMap<u64, String> = self
                 .resolved(|c| c.positional.as_ref().unwrap_or(&c.name))
                 .into_iter()
-                .map(|(addr, name, _)| (addr, name))
+                .map(|(addr, name, _, _)| (addr, name))
                 .collect();
-            for (addr, name, _) in &names {
+            for (addr, name, _, _) in &names {
                 if let Some(p) = positional.get(addr).filter(|p| *p != name) {
                     out.swift_positional_names.push((*addr, name.clone(), p.clone()));
                 }
             }
         }
-        for (addr, name, witness_only) in names {
-            let sym = SymFact {
-                addr,
-                name: name.clone(),
-                kind: SymKind::Function,
-                origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata),
-            };
+        for (addr, name, witness_only, source) in names {
+            let origin = crate::kuna_namesource::NameOrigin::new(source);
+            let sym = SymFact { addr, name: name.clone(), kind: SymKind::Function, origin: origin.clone() };
             if witness_only {
                 out.swift_witnesses.names.push(sym);
                 continue;
             }
             out.symbols.push(sym);
-            out.fid_names.push(FidMatch { addr, name, by_signature: false, origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata) });
+            out.fid_names.push(FidMatch { addr, name, by_signature: false, origin });
         }
     }
 
     /// The name [`Self::resolve_claims`] gives each claimed function, each
-    /// claim named by `name_of`, and whether only value witnesses claim it.
-    fn resolved(&self, name_of: impl Fn(&Claim) -> &String) -> Vec<(u64, String, bool)> {
+    /// claim named by `name_of`, whether only value witnesses claim it, and
+    /// what states the name: the metadata, or this pass where the name is a
+    /// slot's or requirement's position (`vtable#3`, `requirement#2`,
+    /// `witness#1`) or one it gives folded code (`merged#2`, `<*:P>.m`, `.2`).
+    fn resolved(
+        &self,
+        name_of: impl Fn(&Claim) -> &String,
+    ) -> Vec<(u64, String, bool, crate::kuna_namesource::NameSource)> {
         let mut out = Vec::new();
         let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut next: HashMap<String, usize> = HashMap::new();
@@ -721,6 +723,7 @@ impl Namer<'_> {
             let mut names: Vec<&str> = claims.iter().map(|c| name_of(c).as_str()).collect();
             names.sort_unstable();
             names.dedup();
+            let mut composed = names.len() > 1 || names.iter().any(|name| name.contains('#'));
             let mut name = if names.len() == 1 {
                 names[0].to_string()
             } else if claims.iter().all(|c| c.owner == claims[0].owner)
@@ -737,6 +740,7 @@ impl Namer<'_> {
                 continue;
             };
             if !used.insert(name.clone()) {
+                composed = true;
                 let k = next.entry(name.clone()).or_insert(2);
                 let base = std::mem::take(&mut name);
                 loop {
@@ -747,7 +751,12 @@ impl Namer<'_> {
                     }
                 }
             }
-            out.push((addr, name, witness_only));
+            let source = if composed {
+                crate::kuna_namesource::NameSource::Composed
+            } else {
+                crate::kuna_namesource::NameSource::RuntimeMetadata
+            };
+            out.push((addr, name, witness_only, source));
         }
         out
     }

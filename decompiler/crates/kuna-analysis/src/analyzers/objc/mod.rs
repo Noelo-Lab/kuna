@@ -203,11 +203,12 @@ impl AnalysisPass for ObjcMetadataPass {
             });
             let self_type = objcivars.then(|| structs.self_type(&tctx, name)).flatten();
             let shown = display_class_name(name);
+            let stem = (shown.as_str(), name.as_str());
             for list in classt::method_lists(&img, class.ro) {
-                self.emit_methods(&img, &tctx, architecture, &shown, '-', list, self_type.as_ref(), &mut selectors, &mut out);
+                self.emit_methods(&img, &tctx, architecture, stem, '-', list, self_type.as_ref(), &mut selectors, &mut out);
             }
             for list in classt::metaclass_ro(&img, class.isa).map(|ro| classt::method_lists(&img, ro)).unwrap_or_default() {
-                self.emit_methods(&img, &tctx, architecture, &shown, '+', list, None, &mut selectors, &mut out);
+                self.emit_methods(&img, &tctx, architecture, stem, '+', list, None, &mut selectors, &mut out);
             }
             if let Some(ivar_list) = classt::base_ivars(&img, class.ro) {
                 emit_ivars(&classt::walk_ivar_list(&img, ivar_list), &shown, objcivars, &mut out);
@@ -215,12 +216,18 @@ impl AnalysisPass for ObjcMetadataPass {
         }
 
         for cat in &categories {
+            // The label with its class put back as the runtime spells it.
+            let spelled = match &cat.class {
+                Some(class) => cat.label.replacen(&display_class_name(class), class, 1),
+                None => cat.label.clone(),
+            };
+            let stem = (cat.label.as_str(), spelled.as_str());
             let self_type = cat.class.as_deref().filter(|_| objcivars).and_then(|c| structs.self_type(&tctx, c));
             if let Some(list) = cat.instance_methods {
-                self.emit_methods(&img, &tctx, architecture, &cat.label, '-', list, self_type.as_ref(), &mut selectors, &mut out);
+                self.emit_methods(&img, &tctx, architecture, stem, '-', list, self_type.as_ref(), &mut selectors, &mut out);
             }
             if let Some(list) = cat.class_methods {
-                self.emit_methods(&img, &tctx, architecture, &cat.label, '+', list, None, &mut selectors, &mut out);
+                self.emit_methods(&img, &tctx, architecture, stem, '+', list, None, &mut selectors, &mut out);
             }
         }
         kuna_objcdirect::emit(&img, architecture, &tctx, objcivars.then_some(&structs), &mut out);
@@ -253,7 +260,9 @@ impl AnalysisPass for ObjcMetadataPass {
 impl ObjcMetadataPass {
     /// Emit the rename + function/selector symbols + (PR-O2) the typed prototype
     /// for one method list. `kind` is `-` (instance) or `+` (class); `class` is the
-    /// label stem, `Greeter` or `Greeter(Extra)`. `self_type` is the class's own
+    /// label stem, `Greeter` or `Greeter(Extra)`, and `spelled` the stem as the
+    /// runtime spells it (`_TtC6Sample3Foo` where the label shows `Sample.Foo`),
+    /// which the label's origin keeps. `self_type` is the class's own
     /// struct pointer, recorded apart from the prototype so `objcivars` decides
     /// at the commit whether `self` is typed by it.
     fn emit_methods(
@@ -261,7 +270,7 @@ impl ObjcMetadataPass {
         img: &MachoImage,
         tctx: &TypeCtx,
         architecture: object::Architecture,
-        class: &str,
+        (class, spelled): (&str, &str),
         kind: char,
         list_va: u64,
         self_type: Option<&Rc<kuna_decomp::dtype::Datatype>>,
@@ -277,10 +286,15 @@ impl ObjcMetadataPass {
             // the printer renders. Selectors are ASCII, so no demangling. A symbol
             // spelling the same method under another category name is kept.
             let owner = class.split('(').next().unwrap_or(class);
-            let label = match img.method_symbol(m.imp, kind, owner, &m.selector) {
-                Some(symbol) => symbol.to_string(),
-                None => format!("{kind}[{class} {sel}]", sel = m.selector),
+            let (label, raw) = match img.method_symbol(m.imp, kind, owner, &m.selector) {
+                Some(symbol) => (symbol.to_string(), String::new()),
+                None => (format!("{kind}[{class} {sel}]", sel = m.selector), format!("{kind}[{spelled} {sel}]", sel = m.selector)),
             };
+            let origin = crate::kuna_namesource::NameOrigin::spelled(
+                crate::kuna_namesource::NameSource::RuntimeMetadata,
+                &label,
+                raw,
+            );
             if img.in_cache() && img.read(m.imp, 4).is_none() {
                 out.import_slot_names.push((m.imp, label));
                 continue;
@@ -291,16 +305,11 @@ impl ObjcMetadataPass {
             // LC_FUNCTION_STARTS). The idempotent SymFact add is a no-op if the
             // function already exists, and the placeholder name it installs is what
             // the fid_names rename then overwrites.
-            out.symbols.push(SymFact {
-                addr: m.imp,
-                name: label.clone(),
-                kind: SymKind::Function,
-                origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata),
-            });
+            out.symbols.push(SymFact { addr: m.imp, name: label.clone(), kind: SymKind::Function, origin: origin.clone() });
             // The label-gated rename (the FID precedent): overwrite the engine's
             // own sub_*/FUN_* placeholder with the ObjC method name, never a real
             // symbol.
-            out.fid_names.push(FidMatch { addr: m.imp, name: label.clone(), by_signature: false, origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata) });
+            out.fid_names.push(FidMatch { addr: m.imp, name: label.clone(), by_signature: false, origin });
 
             // The typed prototype from the ObjC type encoding (PR-O2): `i20@0:8i16`
             // → `int -[Greeter greet:](id self, SEL _cmd, int n)`. Keyed by the
@@ -340,7 +349,9 @@ fn emit_ivars(ivars: &[classt::Ivar], class: &str, objcivars: bool, out: &mut An
             addr: iv.offset_va,
             name: format!("{class}::{}", iv.name),
             size: 4,
-            origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata),
+            // A label the pass composes: the variable's own symbol is
+            // `OBJC_IVAR_$_<Class>.<ivar>`.
+            origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
         });
         let Some(last_open) = iv.offset_va.checked_add(4).filter(|_| objcivars) else { continue };
         out.const_ranges.push(ConstRange { first: iv.offset_va, last_open, gate: ConstGate::ObjcIvars });

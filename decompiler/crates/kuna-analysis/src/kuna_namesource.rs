@@ -23,7 +23,7 @@ pub enum NameSource {
     /// Compaq Visual Fortran `.trace` section.
     DebugInfo,
     /// A language runtime's metadata in the image: Objective-C classes,
-    /// protocols and methods, and Swift type descriptors.
+    /// protocols and methods, Swift type descriptors, and Go's itabs.
     RuntimeMetadata,
     /// A signature database matched the function's bytes: FID, FLIRT or a Rust
     /// profile.
@@ -90,16 +90,28 @@ impl From<NameSource> for NameOrigin {
 }
 
 /// The demangler's full form of `raw`, with its parameter list
-/// ([`crate::demangle::demangle_raw`]), or `raw` itself when it demangles
-/// nothing.
+/// ([`crate::demangle::demangle_raw`], else `undname` for an MSVC name only it
+/// reads, as [`crate::demangle::demangle_name`] falls back), or `raw` itself
+/// when it demangles nothing.
 pub fn full_name(raw: &str) -> String {
-    crate::demangle::demangle_raw(raw).unwrap_or_else(|| raw.to_string())
+    crate::demangle::demangle_raw(raw)
+        .or_else(|| raw.starts_with('?').then(|| undname::demangle(raw, undname::Flags::empty()).ok()).flatten())
+        .filter(|full| !full.is_empty() && full != raw)
+        .unwrap_or_else(|| raw.to_string())
 }
 
 /// The binding an object file's symbol table states for `sym`: `weak`,
-/// `local` or `global`, else `unknown`.
+/// `local` or `global`, else `unknown`. An undefined Mach-O symbol is `weak`
+/// only with `N_WEAK_REF` (0x40), the import that may be missing. Its 0x80 is
+/// `N_REF_TO_WEAK`, a strong reference to a weak definition, and not the
+/// `N_WEAK_DEF` it is on a definition (`mach-o/nlist.h`); `object`'s
+/// `is_weak` tests both bits.
 pub fn symbol_binding<'data, S: object::ObjectSymbol<'data>>(sym: &S) -> &'static str {
-    if sym.is_weak() {
+    let weak = match sym.flags() {
+        object::SymbolFlags::MachO { n_desc } if sym.is_undefined() => n_desc & object::macho::N_WEAK_REF != 0,
+        _ => sym.is_weak(),
+    };
+    if weak {
         "weak"
     } else if sym.is_local() {
         "local"
@@ -135,5 +147,31 @@ mod tests {
     fn the_full_name_is_the_demangled_signature_or_the_raw_name() {
         assert_eq!(full_name("_ZN2ns1fEi"), "ns::f(int)");
         assert_eq!(full_name("main"), "main");
+    }
+
+    /// (kuna) An MSVC name msvc-demangler rejects has `undname`'s full form,
+    /// as its registered name is `undname`'s (the seven constructs of
+    /// `demangle::msvc_constructs_msvc_demangler_rejects`); a name
+    /// msvc-demangler reads keeps its form.
+    #[test]
+    fn an_msvc_name_only_undname_reads_has_its_full_form() {
+        assert_eq!(
+            full_name("??__M@YA?AUstrong_ordering@std@@AEBVQString@@0@Z"),
+            "struct std::strong_ordering __cdecl operator<=>(class QString const &, class QString const &)"
+        );
+        for raw in [
+            "??$_Max_vectorized@$$CBH@std@@YA?A_PQEBH0@Z",
+            "??$staticMetaObject@$1?staticMetaObject@QFile@@2UQMetaObject@@B@QMetaObject@@SAPEBU0@XZ",
+            "??$lower_bound@PEBUWindowsData@QtTimeZoneCldr@@VQByteArray@@P6A_NU12@VQByteArrayView@@@_E@std@@YAPEBUWindowsData@QtTimeZoneCldr@@PEBU12@QEBU12@AEBVQByteArray@@P6A_NU12@VQByteArrayView@@@_E@Z",
+            "?detachAndGrow@?$QArrayDataPointer@P6AXXZ@@QEAAXW4GrowthPosition@QArrayData@@_JPEAPEBQ6AXXZPEAU1@@Z",
+            "?error@QDtlsBasePrivate@@$4PPPPPPPM@A@EBA?AW4QDtlsError@@XZ",
+            "??_EQDtlsBasePrivate@@$4PPPPPPPM@A@EAAPEAXI@Z",
+        ] {
+            assert_eq!(crate::demangle::demangle_raw(raw), None, "{raw}");
+            let full = full_name(raw);
+            assert!(full != raw && full.contains('('), "{raw}: {full}");
+        }
+        let read = "?foo@Bar@@QEAAXXZ";
+        assert_eq!(Some(full_name(read)), crate::demangle::demangle_raw(read));
     }
 }

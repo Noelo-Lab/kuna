@@ -134,8 +134,11 @@ the order is load-bearing:
    runtime metadata, a signature match, a known body, a name the analysis composes,
    a placeholder, or a caller's declaration) and that source's own spelling where
    the registered name is not it (demangled, sanitized, a Mach-O name without its
-   `_`). Registration takes it as an argument, so no name enters the stream without
-   one; the spelling alone proves nothing, since a binary may carry a symbol named
+   `_`). Registration takes it as an argument; a name enters the stream without one
+   only where the engine cannot state it: a name `declare_function` or
+   `ensure_function_symbol` keeps that no record sources, or an inventory entry
+   `seed_function_inventory` is given none for. The spelling alone proves nothing,
+   since a binary may carry a symbol named
    `sub_<addr>`. Registering a name again at the same address keeps the record's
    origin and binding. `ConsoleProgram::function_symbol_records`,
    `data_symbol_records` and `import_slot_records` list the records with the
@@ -2567,7 +2570,8 @@ and points at `--define-function`, which is the command that recovers the run.
 Landing inside a section is the whole test: a PE with no `AddressOfEntryPoint`
 states no entry point
 (`decompiler/crates/kuna-analysis/src/analyzers/entry/mod.rs (image_entry_vma)`), so the
-resource-only case keeps its honest empty answer.
+resource-only case keeps its honest empty answer, and a Mach-O `LC_MAIN` entry is
+tested at its address (`__TEXT` plus `entryoff`), not at the bare `entryoff`.
 
 Two surfaces reach it. The console command is `function bounds <start> [<end>]
 [as <name>]`

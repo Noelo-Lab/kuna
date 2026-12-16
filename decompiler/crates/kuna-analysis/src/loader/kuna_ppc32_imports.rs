@@ -114,7 +114,12 @@ fn resolve_impl(file: &object::File<'_>, prove_pic: bool) -> Vec<PltSym> {
     if bss {
         return slots
             .into_iter()
-            .map(|(addr, name)| PltSym { addr, name, slot: Some(addr) })
+            .map(|(addr, name)| PltSym {
+                addr,
+                name,
+                slot: Some(addr),
+                source: crate::kuna_namesource::NameSource::SymbolTable,
+            })
             .collect();
     }
     if slots.is_empty() {
@@ -127,6 +132,7 @@ fn resolve_impl(file: &object::File<'_>, prove_pic: bool) -> Vec<PltSym> {
                 addr,
                 name: name.clone(),
                 slot: Some(u64::from(slot)),
+                source: crate::kuna_namesource::NameSource::SymbolTable,
             }),
             Stub::Pic(_) => None,
         })

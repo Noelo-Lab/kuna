@@ -871,24 +871,35 @@ impl AnalysisOutput {
         let fix_data = |s: &mut String| {
             if let std::borrow::Cow::Owned(v) = sanitize_symbol_name(s, data_mode) { *s = v; }
         };
-        self.symbols.iter_mut().for_each(|s| {
-            if s.kind == SymKind::Data { fix_data(&mut s.name); } else { fix(&mut s.name); }
-        });
-        self.data_objects.iter_mut().for_each(|d| fix_data(&mut d.name));
+        // (kuna) A name fact keeps the spelling its source states: a name's
+        // first rewrite records the source's own in its origin.
+        let fix_spelled = |s: &mut String, origin: &mut crate::kuna_namesource::NameOrigin, mode: NameChars| {
+            if let std::borrow::Cow::Owned(v) = sanitize_symbol_name(s, mode) {
+                let given = std::mem::replace(s, v);
+                origin.raw.get_or_insert(given);
+            }
+        };
+        let fix_fact = |s: &mut SymFact| {
+            let m = if s.kind == SymKind::Data { data_mode } else { mode };
+            fix_spelled(&mut s.name, &mut s.origin, m);
+        };
+        let fix_match = |f: &mut FidMatch| fix_spelled(&mut f.name, &mut f.origin, mode);
+        self.symbols.iter_mut().for_each(fix_fact);
+        self.data_objects.iter_mut().for_each(|d| fix_spelled(&mut d.name, &mut d.origin, data_mode));
         self.typed_data.iter_mut().for_each(|d| fix_data(&mut d.name));
         self.go_type_globals.iter_mut().for_each(|d| fix_data(&mut d.name));
-        self.go_itabs.iter_mut().for_each(|s| fix_data(&mut s.name));
+        self.go_itabs.iter_mut().for_each(|s| fix_spelled(&mut s.name, &mut s.origin, data_mode));
         self.entry_names.iter_mut().for_each(|(_, n)| fix(n));
         self.locals.iter_mut().for_each(|l| fix(&mut l.name));
-        self.fid_names.iter_mut().for_each(|f| fix(&mut f.name));
-        self.signature_vetoes.iter_mut().for_each(|f| fix(&mut f.name));
-        self.fallback_names.iter_mut().for_each(|f| fix(&mut f.name));
+        self.fid_names.iter_mut().for_each(fix_match);
+        self.signature_vetoes.iter_mut().for_each(fix_match);
+        self.fallback_names.iter_mut().for_each(fix_match);
         self.prototypes.iter_mut().for_each(fix_proto);
         self.mips_import_declarations.by_name.values_mut().flatten().for_each(|(_, p)| fix_proto(p));
         self.prototypes_at.iter_mut().for_each(|(_, p)| fix_proto(p));
         self.arm_float_prototypes.iter_mut().for_each(|(_, p)| fix_proto(p));
         self.main_decl_at.iter_mut().for_each(|(_, p)| fix_proto(p));
-        self.cpp_dwarf.symbols.iter_mut().for_each(|s| fix(&mut s.name));
+        self.cpp_dwarf.symbols.iter_mut().for_each(fix_fact);
         self.cpp_dwarf.locals.iter_mut().for_each(|l| fix(&mut l.name));
         self.cpp_dwarf.prototypes.iter_mut().for_each(|(_, p)| fix_proto(p));
         self.cpp_sig.proven.iter_mut().for_each(|(_, p)| fix_proto(p));
@@ -897,10 +908,8 @@ impl AnalysisOutput {
         self.cpp_sig.msvc_byval.iter_mut().for_each(|(_, d)| fix_proto(&mut d.pieces));
         self.format_sites.iter_mut().for_each(|f| fix_proto(&mut f.pieces));
         let helpers = &mut self.swift_helpers;
-        helpers.symbols.iter_mut().for_each(|s| {
-            if s.kind == SymKind::Data { fix_data(&mut s.name); } else { fix(&mut s.name); }
-        });
-        helpers.fid_names.iter_mut().for_each(|f| fix(&mut f.name));
+        helpers.symbols.iter_mut().for_each(fix_fact);
+        helpers.fid_names.iter_mut().for_each(fix_match);
         helpers.typed_data.iter_mut().for_each(|d| fix_data(&mut d.name));
         helpers.prototypes_at.iter_mut().for_each(|(_, p)| fix_proto(p));
     }
@@ -1135,4 +1144,49 @@ pub fn run_analyses(ctx: &AnalysisCtx, passes: &[Box<dyn AnalysisPass>]) -> Anal
     out.exclude_ambiguous_mips_imports(&crate::loader::kuna_mipsabi::ambiguous_imports(ctx.file));
     out.apply_mips_import_declarations();
     out
+}
+
+#[cfg(test)]
+mod kuna_sanitize_tests {
+    use super::*;
+    use crate::kuna_namesource::{NameOrigin, NameSource};
+
+    /// (kuna) A name the sanitizer rewrites keeps the spelling its source
+    /// states. Under the default `safe` mode a quote or a backslash, which a
+    /// hostile image's metadata may carry, is escaped; the origin keeps the
+    /// name as read, a spelling it already records stays, and a name left
+    /// alone records none.
+    #[test]
+    fn a_rewritten_name_keeps_its_sources_spelling() {
+        let fact = |name: &str, kind, origin| SymFact { addr: 0x10, name: name.into(), kind, origin };
+        let fid = |name: &str| FidMatch {
+            addr: 0x40,
+            name: name.into(),
+            by_signature: true,
+            origin: NameOrigin::new(NameSource::Signature),
+        };
+        let mut out = AnalysisOutput::default();
+        out.data_objects.push(DataObjectFact {
+            addr: 0x20,
+            name: "it's".into(),
+            size: 4,
+            origin: NameOrigin::new(NameSource::RuntimeMetadata),
+        });
+        out.symbols.push(fact("a\\b", SymKind::Function, NameOrigin::new(NameSource::DebugInfo)));
+        out.symbols.push(fact("c\"d", SymKind::Function, NameOrigin::spelled(NameSource::SymbolTable, "c\"d", "_c\"d")));
+        out.symbols.push(fact("plain", SymKind::Function, NameOrigin::new(NameSource::DebugInfo)));
+        out.go_itabs.push(fact("go:itab.*main.T,main.I'", SymKind::Data, NameOrigin::new(NameSource::RuntimeMetadata)));
+        out.fid_names.push(fid("lib\\fn"));
+        out.sanitize_names(NameChars::Safe);
+
+        let d = &out.data_objects[0];
+        assert_eq!((d.name.as_str(), d.origin.raw.as_deref()), ("it_x27s", Some("it's")));
+        let named = |s: &SymFact| (s.name.clone(), s.origin.raw.clone());
+        assert_eq!(named(&out.symbols[0]), ("a_x5cb".into(), Some("a\\b".into())));
+        assert_eq!(named(&out.symbols[1]), ("c_x22d".into(), Some("_c\"d".into())), "the first spelling stays");
+        assert_eq!(named(&out.symbols[2]), ("plain".into(), None));
+        assert_eq!(named(&out.go_itabs[0]), ("go:itab.*main.T,main.I_x27".into(), Some("go:itab.*main.T,main.I'".into())));
+        let f = &out.fid_names[0];
+        assert_eq!((f.name.as_str(), f.origin.raw.as_deref()), ("lib_x5cfn", Some("lib\\fn")));
+    }
 }

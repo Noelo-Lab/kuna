@@ -2426,7 +2426,8 @@ fn classify_code_evidence(bytes: &[u8]) -> CodeEvidence {
     // A resource-only PE and a data-only relocatable object both reach here and
     // must stay the honest empty case: neither states an entry point
     // (`image_entry_vma`), and an entry that does not land INSIDE a section
-    // proves no code either.
+    // proves no code either. A Mach-O `LC_MAIN` entry is tested at its address
+    // (`__TEXT` plus `entryoff`), not at the bare `entryoff` `object` reports.
     let Some(entry) = kuna_analysis::analyzers::entry::image_entry_vma(&file, bytes) else {
         return CodeEvidence::None;
     };

@@ -719,6 +719,13 @@ section's `Characteristics` once per segment, derives the flags from it, and
 keeps read, write and execute for `ObjectLoadImage::segment_records`, which
 reaches the console as `ConsoleProgram::segment_records`. The header page above
 is read-only there, as Windows maps it, even where its flags say `CODE`.
+When SectionAlignment is below 0x1000 or not a multiple of it, loaders map a PE image with one protection or merge sections that share a page, so no region's access is stated: the header's and every section's access is unknown.
+Wine maps such an image flat, readable, writable and executable
+(`IMAGE_FLAGS_ImageMappedFlat`), and ReactOS ORs the protections of the sections
+that share a page (`MmspPageAlignSegments`); the segment flags still come from the
+Characteristics (`loadimage_object.rs (pe_access_unstated)`). An ELF or COFF
+relocatable object is laid out by section and lists no segment; a Mach-O
+`MH_OBJECT` keeps its one segment.
 
 (kuna) **A segment's zero-filled tail is mapped, not a hole**
 (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (Segment::mapped_size)`).

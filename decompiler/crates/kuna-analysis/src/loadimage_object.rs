@@ -410,8 +410,9 @@ pub struct SegmentAccess {
 }
 
 impl SegmentAccess {
-    /// What the PE loader maps the header page with: read-only. No permission
-    /// word describes the page.
+    /// What the PE loader maps the header page with where the image is
+    /// page-aligned ([`pe_access_unstated`]): read-only. No permission word
+    /// describes the page.
     const PE_HEADER: Self = Self { read: true, write: false, execute: false };
 }
 
@@ -422,7 +423,8 @@ pub struct SegmentRecord {
     pub vma: u64,
     pub size: u64,
     /// `None` for a permission word in a format [`segment_access`] does not
-    /// model.
+    /// model, and for every region of a PE image whose alignment leaves its
+    /// access unstated ([`pe_access_unstated`]).
     pub access: Option<SegmentAccess>,
 }
 
@@ -456,6 +458,29 @@ fn segment_access(flags: SegmentFlags) -> Option<SegmentAccess> {
 /// is DATA, and a segment that cannot be written is READONLY. A permission word
 /// in a format this does not model yields no bits, so a reader that keys on
 /// CODE ignores the segment rather than guessing.
+/// (kuna) Whether no region of the PE image in `bytes` has a stated access.
+/// When SectionAlignment is below 0x1000 or not a multiple of it, loaders map
+/// a PE image with one protection or merge sections that share a page, so no
+/// region's access is stated: the header's and every section's access is
+/// unknown. Wine maps such an image flat, read, write and execute
+/// (`IMAGE_FLAGS_ImageMappedFlat`), and ReactOS ORs the protections of the
+/// sections that share a page (`MmspPageAlignSegments`), so neither the
+/// Characteristics nor any one access is what the image runs with. `false` for
+/// any other format.
+fn pe_access_unstated(bytes: &[u8]) -> bool {
+    use object::read::pe::{ImageNtHeaders, ImageOptionalHeader, PeFile32, PeFile64};
+    let alignment = match object::FileKind::parse(bytes) {
+        Ok(object::FileKind::Pe32) => {
+            PeFile32::parse(bytes).ok().map(|pe| pe.nt_headers().optional_header().section_alignment())
+        }
+        Ok(object::FileKind::Pe64) => {
+            PeFile64::parse(bytes).ok().map(|pe| pe.nt_headers().optional_header().section_alignment())
+        }
+        _ => return false,
+    };
+    alignment.is_none_or(|alignment| alignment < 0x1000 || alignment % 0x1000 != 0)
+}
+
 fn segment_bits(access: Option<SegmentAccess>) -> u32 {
     let Some(access) = access else { return 0 };
     let mut bits = if access.execute { section_flags::CODE } else { section_flags::DATA };
@@ -518,8 +543,9 @@ struct SectionInfo {
     /// kuna [`section_flags`] (the translated BFD `SEC_*` flags).
     flags: u32,
     /// (kuna) A load segment's access as its format states it
-    /// ([`segment_access`]); `None` for a section, and for a segment whose
-    /// format's permission word is not modeled.
+    /// ([`segment_access`]); `None` for a section, for a segment whose
+    /// format's permission word is not modeled, and for every region of a PE
+    /// image whose alignment leaves its access unstated ([`pe_access_unstated`]).
     access: Option<SegmentAccess>,
 }
 
@@ -602,8 +628,10 @@ pub struct ImportSlotRecord {
     pub import: Option<(String, NameOrigin)>,
     /// The binding of the undefined symbol the import is (`global`, `weak`;
     /// an ELF dynamic symbol, a Mach-O `nlist`); `None` where the loader reads
-    /// none (a PE import, a dyld shared cache image), or two undefined symbols
-    /// of that spelling state different ones.
+    /// none (a PE import, a dyld shared cache image), where the image has no
+    /// undefined symbol of that spelling (adb's `__Znwm` slot binds the
+    /// image's own weak definition), or where two undefined symbols of that
+    /// spelling state different ones.
     pub binding: Option<&'static str>,
 }
 
@@ -962,14 +990,17 @@ fn distinct_data_names(mut datasyms: Vec<DataSym>, functions: &[&[FuncSym]]) -> 
 /// An ELF stub is an entry in `elf_bound_stubs` (a PLT entry whose slot an
 /// import's relocation fills); on every other format an import named at an
 /// address outside the import slots is a stub (a PE `jmp [slot]` thunk, a
-/// Mach-O stub). The slots are the named addresses inside `import_slots`, and
-/// each ELF PLT slot with its import.
-#[allow(clippy::type_complexity)]
+/// Mach-O stub), unless a section that holds no code holds the address
+/// (`in_data`): a Mach-O `S_THREAD_LOCAL_VARIABLE_POINTERS` or
+/// `S_LAZY_DYLIB_SYMBOL_POINTERS` word is neither. The slots are the named
+/// addresses inside `import_slots`, and each ELF PLT slot with its import.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn import_bindings(
     named: Vec<(u64, Vec<u8>, Option<Vec<u8>>, NameSource)>,
     elf_stub_slots: Vec<(u64, Vec<u8>)>,
     import_slots: &[(u64, u64)],
     elf_bound_stubs: Option<&HashSet<u64>>,
+    in_data: &dyn Fn(u64) -> bool,
     arm32: bool,
     width: u64,
     bindings: &HashMap<Vec<u8>, Option<&'static str>>,
@@ -993,6 +1024,7 @@ fn import_bindings(
                 let binding = bindings.get(raw.as_ref().unwrap_or(&name)).copied().flatten();
                 slots.push(NamedSlot { addr, width, name, raw, source, binding });
             }
+            None if in_data(addr) => {}
             None => stubs.push((addr, name)),
         }
     }
@@ -1240,6 +1272,7 @@ impl ObjectLoadImage {
         let mut segment_info: Vec<SectionInfo> = Vec::new();
         let mut executable_segments = Vec::new();
         let mut inaccessible_segments = Vec::new();
+        let access_unstated = pe_access_unstated(bytes);
         for seg in file.segments() {
             let vma = seg.address();
             if matches!(seg.flags(), SegmentFlags::MachO { initprot: 0, .. }) && seg.size() != 0 {
@@ -1254,9 +1287,11 @@ impl ObjectLoadImage {
                 KunaError::lowlevel(format!("File: {filename} : unreadable segment data: {e}"))
             })?;
             // The metadata records the RAM footprint whether or not the file
-            // backs it, so a `.bss` tail still reads as mapped.
-            let access = segment_access(seg.flags());
-            let bits = segment_bits(access);
+            // backs it, so a `.bss` tail still reads as mapped. The flags come
+            // from the stated word even where the record states no access.
+            let stated = segment_access(seg.flags());
+            let bits = segment_bits(stated);
+            let access = if access_unstated { None } else { stated };
             if seg.size() != 0 {
                 segment_info.push(SectionInfo { vma, size: seg.size(), flags: bits, access });
             }
@@ -1293,7 +1328,7 @@ impl ObjectLoadImage {
             size: region.len as u64, // cast: clamped to the file length
             flags: if region.code { section_flags::CODE } else { section_flags::DATA }
                 | section_flags::READONLY,
-            access: Some(SegmentAccess::PE_HEADER),
+            access: (!access_unstated).then_some(SegmentAccess::PE_HEADER),
         });
         if let Some(region) = &header {
             segments.push(Segment::file_backed(
@@ -1614,12 +1649,17 @@ impl ObjectLoadImage {
         let import_slots = fmt.import_slots(&file, bytes);
         if is_elf {
             elf_stub_slots.extend(crate::loader::kuna_elfgotimports::resolve(&file));
+            elf_stub_slots.extend(crate::loader::elf_plt::mips_import_slots(&file));
         }
+        let in_data = |addr: u64| {
+            sections.iter().any(|s| s.flags & section_flags::CODE == 0 && addr.wrapping_sub(s.vma) < s.size)
+        };
         let (import_stubs, import_slot_names) = import_bindings(
             named_imports,
             elf_stub_slots,
             &import_slots,
             is_elf.then_some(&elf_functions.bound_import_stubs),
+            &in_data,
             arm32_decoder,
             if file.is_64() { 8 } else { 4 },
             &undefined_bindings(&file),
@@ -1952,9 +1992,14 @@ impl ObjectLoadImage {
     /// (kuna) The load segments [`LoadImage::get_segments`] reports, each with
     /// the access its format states: read, write and execute from ELF
     /// `p_flags`, Mach-O `initprot` or a PE section's `Characteristics`, and
-    /// read-only for a PE's header page, as the PE loader maps it. The
-    /// segment flags keep only execute (CODE) and write (READONLY). Ascending
-    /// by vma; empty for a relocatable object.
+    /// read-only for a PE's header page, as the PE loader maps it. When
+    /// SectionAlignment is below 0x1000 or not a multiple of it, loaders map a
+    /// PE image with one protection or merge sections that share a page, so no
+    /// region's access is stated: the header's and every section's access is
+    /// unknown ([`pe_access_unstated`]). The segment flags keep only execute
+    /// (CODE) and write (READONLY). Ascending by vma; empty for an ELF or COFF
+    /// relocatable object, which is laid out by section. A Mach-O `MH_OBJECT`
+    /// keeps its one segment.
     pub fn segment_records(&self) -> Vec<SegmentRecord> {
         self.segment_info.iter().map(|s| SegmentRecord { vma: s.vma, size: s.size, access: s.access }).collect()
     }
@@ -4067,6 +4112,150 @@ mod tests {
         assert_eq!(at(&macho, 0x1_0000_0000).1, access(true, false, true), "__TEXT");
         assert_eq!(at(&macho, 0x1_0000_3000).1, access(true, true, false), "__DATA");
         assert_eq!(at(&macho, 0x1_0000_4000).1, access(true, false, false), "__LINKEDIT");
+    }
+
+    /// (kuna) The loader composes an IFUNC stub's `ifunc_<resolver>`; no symbol
+    /// table names it. `ifunc_plt_x86_64.so`'s `g` and `h` call the hidden
+    /// IFUNC `f` through the `.iplt` stub at 0x1450, whose slot 0x2528 an
+    /// `R_X86_64_IRELATIVE` fills with resolver 0x1400.
+    #[test]
+    fn an_ifunc_stubs_name_is_composed() {
+        let path = format!("{}/tests/fixtures/ifunc_plt_x86_64.so", env!("CARGO_MANIFEST_DIR"));
+        let bytes = std::fs::read(&path).expect("fixture");
+        let image = ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image");
+        let records = image.func_symbol_records();
+        let at = |addr: u64| records.iter().find(|s| s.addr == addr).unwrap_or_else(|| panic!("no symbol at {addr:#x}"));
+        assert_eq!((at(0x1450).name.as_str(), at(0x1450).origin.source), ("ifunc_1400", NameSource::Composed));
+        assert_eq!((at(0x1410).name.as_str(), at(0x1410).origin.source), ("g", NameSource::SymbolTable));
+        assert!(image.import_stubs().iter().all(|stub| stub.0 != 0x1450), "the stub binds no import");
+    }
+
+    /// (kuna) A MIPS `.MIPS.stubs` stub joins its slot by name: each global
+    /// GOT entry of an undefined function is an import slot, as
+    /// `llvm-readelf -A mipsstubs_noreturn_el.so` lists them; the defined
+    /// object `sink` at 0x10608 is none.
+    #[test]
+    fn a_mips_stub_joins_its_global_got_slot() {
+        let path = format!("{}/tests/fixtures/mipsstubs_noreturn_el.so", env!("CARGO_MANIFEST_DIR"));
+        let bytes = std::fs::read(&path).expect("fixture");
+        let image = ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image");
+        let slots: Vec<(u64, u64, String)> = image
+            .import_slot_records()
+            .into_iter()
+            .map(|slot| (slot.addr, slot.size, slot.import.map(|(name, _)| name).unwrap_or_default()))
+            .collect();
+        let expected = [
+            (0x10600, "fputs"),
+            (0x10604, "exit"),
+            (0x1060c, "strcmp"),
+            (0x10610, "fclose"),
+            (0x10614, "fopen"),
+            (0x10618, "abort"),
+            (0x1061c, "puts"),
+            (0x10620, "memcpy"),
+        ];
+        assert_eq!(slots, expected.map(|(addr, name)| (addr, 4, name.to_string())));
+        let stubs = image.import_stubs();
+        assert_eq!(stubs.len(), expected.len(), "{stubs:?}");
+        assert!(stubs.iter().all(|(_, name)| expected.iter().any(|(_, slot)| slot == name)), "{stubs:?}");
+    }
+
+    /// (kuna) A name the loader reads at an address inside a section that
+    /// holds no code, such as a Mach-O `__thread_ptrs` word, is neither a stub
+    /// nor a slot. Slots are classified first, so a slot in a data section
+    /// stays a slot, and a name in code is a stub.
+    #[test]
+    fn a_name_in_a_section_without_code_is_neither_a_stub_nor_a_slot() {
+        let named = vec![
+            (0x1000, b"in_code".to_vec(), None, NameSource::SymbolTable),
+            (0x2000, b"in_slot".to_vec(), None, NameSource::SymbolTable),
+            (0x3008, b"thread_ptr".to_vec(), None, NameSource::SymbolTable),
+        ];
+        let in_data = |addr: u64| (0x2000..0x4000).contains(&addr);
+        let (stubs, slots) =
+            import_bindings(named, Vec::new(), &[(0x2000, 0x2008)], None, &in_data, false, 8, &HashMap::new());
+        assert_eq!(stubs, [(0x1000, b"in_code".to_vec())]);
+        assert_eq!(slots.iter().map(|slot| (slot.addr, slot.name.clone())).collect::<Vec<_>>(), [(0x2000, b"in_slot".to_vec())]);
+    }
+
+    /// (kuna) An undefined Mach-O symbol is `weak` only with `N_WEAK_REF`
+    /// (0x40). With 0x80 alone, `N_REF_TO_WEAK` (a strong reference to a weak
+    /// definition, as ld64 marks `operator new`), it is `global`.
+    /// `macho_imports`' `_printf` is patched to each.
+    #[test]
+    fn an_undefined_mach_o_symbol_is_weak_only_with_n_weak_ref() {
+        let path = format!("{}/tests/fixtures/macho_imports", env!("CARGO_MANIFEST_DIR"));
+        let bytes = std::fs::read(&path).expect("fixture");
+        // `_printf`'s `n_desc`: LC_SYMTAB's table of 16-byte `nlist_64`s.
+        let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("word")) as usize;
+        let mut command = 32;
+        let (symoff, nsyms, stroff) = loop {
+            if word(command) == 0x2 {
+                break (word(command + 8), word(command + 12), word(command + 16));
+            }
+            command += word(command + 4);
+        };
+        let n_desc = (0..nsyms)
+            .map(|i| symoff + 16 * i)
+            .find(|&nlist| bytes[stroff + word(nlist)..].starts_with(b"_printf\0"))
+            .expect("_printf")
+            + 6;
+        let binding = |desc: u16| {
+            let mut patched = bytes.clone();
+            patched[n_desc..n_desc + 2].copy_from_slice(&desc.to_le_bytes());
+            let image = ObjectLoadImage::from_bytes(&path, &patched).expect("load the image");
+            let records = image.import_slot_records();
+            let slot = records
+                .iter()
+                .find(|slot| slot.import.as_ref().is_some_and(|(name, _)| name == "printf"))
+                .expect("the printf slot");
+            slot.binding
+        };
+        let ordinal = u16::from_le_bytes(bytes[n_desc..n_desc + 2].try_into().expect("n_desc")) & 0xff00;
+        assert_eq!(binding(ordinal), Some("global"));
+        assert_eq!(binding(ordinal | 0x80), Some("global"), "N_REF_TO_WEAK");
+        assert_eq!(binding(ordinal | 0x40), Some("weak"), "N_WEAK_REF");
+    }
+
+    /// (kuna) When SectionAlignment is below 0x1000 or not a multiple of it,
+    /// loaders map a PE image with one protection or merge sections that share
+    /// a page, so no region's access is stated: the header's and every
+    /// section's access is unknown. `lowalign_pe_x86_64.dll` is linked with
+    /// 0x200 alignments; `readprov_pe_x86_64.exe` with its SectionAlignment
+    /// set to 0x1800, which no linker writes, is the other branch. The
+    /// segment flags still come from the Characteristics.
+    #[test]
+    fn a_pe_off_page_alignment_states_no_access() {
+        let fixture = |name: &str| {
+            let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+            let bytes = std::fs::read(&path).expect("fixture");
+            (path, bytes)
+        };
+        let (path, bytes) = fixture("lowalign_pe_x86_64.dll");
+        let image = ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image");
+        let records = image.segment_records();
+        let base = 0x1_8000_0000;
+        assert_eq!(
+            records.iter().map(|s| s.vma - base).collect::<Vec<_>>(),
+            [0, 0x400, 0x600, 0x800, 0xa00],
+            "the header and .text, .rdata, .data and .pdata"
+        );
+        assert!(records.iter().all(|s| s.access.is_none()), "{records:?}");
+        let flags = |vma: u64| image.segment_info.iter().find(|s| s.vma == vma).map(|s| s.flags);
+        assert_eq!(flags(base + 0x400), Some(section_flags::CODE | section_flags::READONLY), ".text");
+        assert_eq!(flags(base + 0x800), Some(section_flags::DATA), ".data");
+
+        let (path, mut bytes) = fixture("readprov_pe_x86_64.exe");
+        let stated = ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image").segment_records();
+        assert!(stated.iter().all(|s| s.access.is_some()), "{stated:?}");
+        // SectionAlignment, 32 bytes into the optional header in PE32 and PE32+.
+        let e_lfanew = u32::from_le_bytes(bytes[0x3c..0x40].try_into().expect("e_lfanew")) as usize;
+        let at = e_lfanew + 4 + 20 + 32;
+        assert_eq!(u32::from_le_bytes(bytes[at..at + 4].try_into().expect("alignment")), 0x1000);
+        bytes[at..at + 4].copy_from_slice(&0x1800u32.to_le_bytes());
+        let records = ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image").segment_records();
+        assert_eq!(records.len(), stated.len());
+        assert!(records.iter().all(|s| s.access.is_none()), "{records:?}");
     }
 
     /// PE import slots retain their loader identity independently of section

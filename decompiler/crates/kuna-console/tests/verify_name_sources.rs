@@ -207,6 +207,67 @@ fn an_rtti_name_is_composed() {
     assert_eq!(vftable.binding, None);
 }
 
+/// A Swift vtable slot has no name in the metadata, so the name the pass
+/// gives it by position is composed; the unstripped build's symbol at
+/// `0x2fe0` is `metafix.Animal.sound()` (`$s7metafix6AnimalC5soundSSyF`,
+/// `verify_swiftmetadata.rs`). So are a requirement's positional name and the
+/// name of code two witnesses share. A metadata accessor's name is the one the
+/// demangler gives its symbol (`$s7metafix6AnimalCMa`).
+#[test]
+fn a_swift_slot_name_is_composed() {
+    let prog = load("swift_metadata_elf");
+    let named = |vma: u64| {
+        let e = entry(&prog, vma);
+        (e.name, e.origin.map(|o| o.source))
+    };
+    assert_eq!(named(0x2fe0), ("metafix.Animal.vtable#4.method".into(), Some(NameSource::Composed)));
+    assert_eq!(named(0x2a10), ("<metafix.Square:metafix.Shape>.requirement#0".into(), Some(NameSource::Composed)));
+    assert_eq!(named(0x2b20), ("metafix.Point.destroy_value_witness.merged#2".into(), Some(NameSource::Composed)));
+    assert_eq!(named(0x30d0), ("metafix.Animal.type_metadata_accessor".into(), Some(NameSource::RuntimeMetadata)));
+}
+
+/// A declaration without a name at a namespaced function registers its
+/// display name, which drops the scope the record's source spells: RTTI's
+/// composed `Box::vfunc_0` is declared as `vfunc_0` and keeps that spelling.
+/// A record that keeps its mangled spelling keeps it.
+#[test]
+fn a_shortened_display_name_keeps_the_qualified_spelling() {
+    let declare = |fixture: &str, vma: u64| {
+        let mut prog = load(fixture);
+        let space = prog.arch().manage().get_default_code_space().expect("code space").clone();
+        let addr = kuna_base::address::Address::new(std::rc::Rc::clone(&space), vma);
+        prog.declare_function(addr, None, 0, NameSource::Declared).expect("the declaration is accepted");
+        entry(&prog, vma)
+    };
+    let vfunc = declare("msvc_rtti_x64.exe", 0x140001040);
+    assert_eq!(vfunc.name, "vfunc_0");
+    assert_eq!(vfunc.origin.as_ref().map(|o| o.source), Some(NameSource::Composed));
+    assert_eq!(vfunc.raw_name(), Some("Box::vfunc_0"));
+    let baz = declare("cpp_mangled_x86_64", 0x401136);
+    assert_eq!(baz.raw_name(), Some("_ZN3foo3Bar3bazEi"));
+}
+
+/// An Objective-C method label shows a Swift class by its demangled name and
+/// keeps the runtime's spelling of it; an ivar offset label is one the pass
+/// composes, beside the variable's own `OBJC_IVAR_$_` symbol.
+#[test]
+fn an_objc_label_keeps_the_runtime_spelling() {
+    let prog = load("macho_swift_names_arm64");
+    let records = prog.function_symbol_records();
+    let greet = records.iter().find(|r| r.name == "-[main.Greeter greet:]").expect("-[main.Greeter greet:]");
+    assert_eq!(greet.addr, 0x1000005f0);
+    assert_eq!(greet.origin.as_ref().map(|o| o.source), Some(NameSource::RuntimeMetadata));
+    assert_eq!(greet.raw_name(), Some("-[_TtC4main7Greeter greet:]"));
+
+    let prog = load("macho_swift_objcthunk_arm64");
+    let records = prog.function_symbol_records();
+    let scroll = records.iter().find(|r| r.name == "-[objcfix.Replay scrollView]").expect("-[objcfix.Replay scrollView]");
+    assert_eq!(scroll.raw_name(), Some("-[_TtC7objcfix6Replay scrollView]"));
+    let data = prog.data_symbol_records();
+    let ivar = data.iter().find(|d| d.name == "objcfix.Replay::scrollView").expect("objcfix.Replay::scrollView");
+    assert_eq!((ivar.addr, ivar.origin.source), (0xc000, NameSource::Composed));
+}
+
 /// A segment keeps the read permission its format states, which the segment
 /// flags drop: the PE section without `MEM_READ` is `---`, beside the
 /// `r--` header page and `rw-` data.
@@ -223,4 +284,29 @@ fn a_segment_states_whether_it_may_be_read() {
     assert_eq!(access(0x140003000), (true, true, false), ".data");
     let flags = prog.segments().into_iter().find(|s| s.0 == 0x140006000).expect(".sealed's flags").2;
     assert_eq!(flags, kuna_sleigh::loadimage::section_flags::DATA | kuna_sleigh::loadimage::section_flags::READONLY);
+}
+
+/// A name the sanitizer rewrites keeps the spelling its source states: under
+/// `symbolnamechars ident`, the stripped Go 1.16 fixture's pclntab name
+/// `main.add3` is registered `main_add3`.
+#[test]
+fn a_sanitized_analysis_name_keeps_its_sources_spelling() {
+    use kuna_console::engine::Bootstrap;
+    use kuna_decomp::kuna_loadoptions::LoadOptions;
+    use kuna_decomp::kuna_symbolnamechars::NameChars;
+
+    let root = repo_root();
+    let specs = vec![root.join("specs").to_str().unwrap().to_string()];
+    let path = root.join("decompiler/crates/kuna-analysis/tests/fixtures/go116_stackabi_x86_64");
+    let options = LoadOptions { symbolnamechars: NameChars::Ident, ..LoadOptions::default() };
+    let mut prog = Bootstrap::new(&specs)
+        .options(&options)
+        .object(path.to_str().unwrap())
+        .unwrap_or_else(|e| panic!("bootstrap: {}", e.explain()));
+    prog.commit_pending_analysis().expect("analysis commit succeeds");
+    let records = prog.function_symbol_records();
+    let add3 = records.iter().find(|r| r.name == "main_add3").expect("main_add3");
+    assert_eq!(add3.origin.as_ref().map(|o| o.source), Some(NameSource::DebugInfo));
+    assert_eq!(add3.raw_name(), Some("main.add3"));
+    assert!(records.iter().all(|r| r.name != "main.add3"), "every pclntab name is sanitized");
 }
