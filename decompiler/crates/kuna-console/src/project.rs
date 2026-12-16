@@ -135,6 +135,13 @@ pub struct FuncResult {
     /// only bounds. Kept when the C fails to render; empty when the decompile
     /// itself failed or never ran.
     pub ranges: Vec<(u64, u64)>,
+    /// (kuna `flowgraph`) The instruction-level control-flow graph of the flow
+    /// the decompile followed, addresses in the units of `address`
+    /// ([`crate::kuna_coverage::output_flow`]). Kept when the C fails to
+    /// render; `None` when the decompile itself failed or never ran, and for a
+    /// flow that cannot be read as instructions
+    /// ([`kuna_decomp::kuna_flowgraph`]).
+    pub flow: Option<std::sync::Arc<kuna_decomp::kuna_flowgraph::FlowGraph>>,
     /// (kuna `structsynth`) What this decompile asked the synthesized-structure
     /// ledger, recorded only by a `--jobs` worker whose architecture carries the
     /// shard hook, so the parent can name every `struct_N` as the serial run
@@ -721,6 +728,7 @@ pub fn decompile_pulled(
                 object_location,
                 callee_hints: Vec::new(),
                 ranges: Vec::new(),
+                flow: None,
                 synth: None,
                 pointerargs: None,
                 stdarg: false,
@@ -765,6 +773,7 @@ pub fn decompile_pulled(
                 object_location,
                 callee_hints: Vec::new(),
                 ranges: Vec::new(),
+                flow: None,
                 synth: None,
                 pointerargs: None,
                 stdarg: false,
@@ -797,6 +806,7 @@ pub fn decompile_pulled(
                 object_location,
                 callee_hints: Vec::new(),
                 ranges: Vec::new(),
+                flow: None,
                 synth: None,
                 pointerargs: None,
                 stdarg: false,
@@ -1123,6 +1133,7 @@ pub fn decompile_pulled(
                 prog.arch_mut().print_mut().restore_line_size(line_size);
                 fd.set_display_name(&original_display);
                 let ranges = crate::kuna_coverage::output_ranges(prog, &fd);
+                let flow = crate::kuna_coverage::output_flow(prog, &fd);
                 match rendered {
                     Ok((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects)) => {
                     crate::assertions::verify_printed(prog, &fd, &code, &replayed);
@@ -1160,6 +1171,7 @@ pub fn decompile_pulled(
                         object_location,
                         callee_hints,
                         ranges,
+                        flow: flow.clone(),
                         synth: None,
                         pointerargs,
                         stdarg,
@@ -1190,6 +1202,7 @@ pub fn decompile_pulled(
                         object_location,
                         callee_hints: Vec::new(),
                         ranges,
+                        flow: flow.clone(),
                         synth: None,
                         pointerargs: None,
                         stdarg: false,
@@ -1221,6 +1234,7 @@ pub fn decompile_pulled(
                 object_location,
                 callee_hints: Vec::new(),
                 ranges: Vec::new(),
+                flow: None,
                 synth: None,
                 pointerargs: None,
                 stdarg: false,
@@ -3608,6 +3622,7 @@ mod tests {
             object_location: None,
             callee_hints: vec![],
             ranges: Vec::new(),
+            flow: None,
             synth: None,
             pointerargs: None,
             stdarg: false,

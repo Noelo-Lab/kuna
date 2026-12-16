@@ -632,6 +632,29 @@ leaves the map alone and adds none. The ranges outlive the simplifications that
 later drop a dead block, and are what a decompile reports as its function's body
 (§1, *coverage*).
 
+(kuna `flowgraph`) Beside the decoded ranges, the drive keeps the control-flow
+graph the flow's instructions form (`kuna_flowgraph.rs (capture)`,
+`Funcdata::flow_graph`), read from the same `visited` map right after
+`generate_blocks`. Flow's blocks are p-code blocks, and one can start inside a
+machine instruction: an x86 `REP` prefix branches back to its own first op, and
+a conditionally executed ARM instruction branches over its own effect. So the
+graph is projected onto instructions, the steps the decoded ranges count, a step
+with delay slots being one instruction. A block starts at the entry, at an
+instruction with other than exactly one predecessor, and after an instruction
+that does more than fall into the next one; a call ends no block, and neither
+does an instruction whose p-code branches only within itself or only to the next
+instruction. An edge is named only where the p-code proves its kind: `True` and
+`False` for the two ways out of one conditional branch, `Indirect` for a case of
+a recovered jump table, `Unconditional` for an instruction's one way out. A
+block's exit says how control can leave the function there: a return, a halt (a
+call that does not return, or the edge of a function the flow stopped at), a
+decode that failed, or a computed jump with no recovered table. A flow the
+projection cannot read as instructions, such as a branch into the middle of
+another instruction's p-code, keeps no graph rather than a partial one. Nothing
+prints the graph. A decompile reports it as `FuncResult::flow` in the target's
+address units (`kuna_coverage.rs (output_flow)`), across the `--jobs` wire and
+the result store as the ranges go, and keeps it when only the C failed to render.
+
 **The dead list is a list, and the walk must treat it as one.** The C++ holds
 `std::list<PcodeOp *>::iterator`s directly (`insertiter` on each op), so
 "the op after this one", "the op before this one" and "the last op" are all

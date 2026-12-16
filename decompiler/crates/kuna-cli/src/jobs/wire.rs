@@ -10,11 +10,12 @@ use kuna_console::engine::{EntryProvenance, ObjectLocation};
 use kuna_console::project::FuncResult;
 use kuna_decomp::decompile_drive::{GlobalInfo, LineMapping, TypeInfo, VarInfo};
 use kuna_decomp::kuna_structsynth::shard::FunctionRecord;
+use kuna_decomp::kuna_flowgraph::{EdgeKind, Exit, FlowBlock, FlowGraph};
 
 use super::TargetSpec;
 
 const SPEC_MAGIC: &[u8; 12] = b"KUNAJOBSPEC3";
-pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES18";
+pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES19";
 
 /// Result-stream frame kinds.  The envelope is what lets a truncated tail be
 /// dropped rather than guessed.
@@ -386,6 +387,14 @@ pub(crate) fn encode_result(r: &FuncResult) -> Vec<u8> {
         put_u64(&mut body, start);
         put_u64(&mut body, end);
     }
+    // (kuna `flowgraph`) The instruction-level graph of the decompile's flow.
+    match &r.flow {
+        Some(graph) => {
+            body.push(1);
+            put_flow(&mut body, graph);
+        }
+        None => body.push(0),
+    }
     match &r.synth {
         Some(record) => {
             body.push(1);
@@ -418,6 +427,77 @@ pub(crate) fn encode_result(r: &FuncResult) -> Vec<u8> {
         serde_json::to_writer(&mut body, facts).expect("Android call facts serialize into a Vec");
     }
     body
+}
+
+/// (kuna `flowgraph`) A flow graph: its instructions as address and length,
+/// then each block's bounds, exit and edges, the kinds as one byte each.
+fn put_flow(body: &mut Vec<u8>, graph: &FlowGraph) {
+    put_u32(body, graph.instructions.len() as u32);
+    for &(at, len) in &graph.instructions {
+        put_u64(body, at);
+        put_u32(body, len);
+    }
+    put_u32(body, graph.blocks.len() as u32);
+    for block in &graph.blocks {
+        put_u64(body, block.start);
+        put_u64(body, block.end);
+        body.push(match block.exit {
+            None => 0,
+            Some(Exit::Return) => 1,
+            Some(Exit::Halt) => 2,
+            Some(Exit::Undecoded) => 3,
+            Some(Exit::Unresolved) => 4,
+        });
+        put_u32(body, block.edges.len() as u32);
+        for &(to, kind) in &block.edges {
+            put_u64(body, to);
+            body.push(match kind {
+                None => 0,
+                Some(EdgeKind::True) => 1,
+                Some(EdgeKind::False) => 2,
+                Some(EdgeKind::Unconditional) => 3,
+                Some(EdgeKind::Indirect) => 4,
+            });
+        }
+    }
+}
+
+fn read_flow(r: &mut Reader<'_>) -> Option<FlowGraph> {
+    let count = r.u32()? as usize;
+    let mut instructions = r.sized(count);
+    for _ in 0..count {
+        instructions.push((r.u64()?, r.u32()?));
+    }
+    let count = r.u32()? as usize;
+    let mut blocks = r.sized(count);
+    for _ in 0..count {
+        let start = r.u64()?;
+        let end = r.u64()?;
+        let exit = match r.u8()? {
+            0 => None,
+            1 => Some(Exit::Return),
+            2 => Some(Exit::Halt),
+            3 => Some(Exit::Undecoded),
+            4 => Some(Exit::Unresolved),
+            _ => return None,
+        };
+        let edges_count = r.u32()? as usize;
+        let mut edges = r.sized(edges_count);
+        for _ in 0..edges_count {
+            let to = r.u64()?;
+            let kind = match r.u8()? {
+                0 => None,
+                1 => Some(EdgeKind::True),
+                2 => Some(EdgeKind::False),
+                3 => Some(EdgeKind::Unconditional),
+                4 => Some(EdgeKind::Indirect),
+                _ => return None,
+            };
+            edges.push((to, kind));
+        }
+        blocks.push(FlowBlock { start, end, edges, exit });
+    }
+    Some(FlowGraph { instructions, blocks })
 }
 
 /// A worker result file: every complete record, and the chunk position the
@@ -586,6 +666,11 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
     for _ in 0..nr {
         ranges.push((r.u64()?, r.u64()?));
     }
+    let flow = match r.u8()? {
+        0 => None,
+        1 => Some(std::sync::Arc::new(read_flow(&mut r)?)),
+        _ => return None,
+    };
     let synth = match r.u8()? {
         0 => None,
         1 => {
@@ -656,6 +741,7 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
         object_location,
         callee_hints,
         ranges,
+        flow,
         synth,
         pointerargs,
         stdarg,
