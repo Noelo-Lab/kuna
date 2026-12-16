@@ -4475,6 +4475,17 @@ there is a kind at once; else a kuna warning's producer tag, else `other`.
 give the same records but for `line`. The verdict does not move here either;
 `error` stays reserved for a failed function.
 
+**A whole-program run counts the functions that hit bad instructions.** A body
+cut short by bytes that do not decode is still a decompiled function, so a run
+decoded in the wrong mode reports no failure.
+`decompiler/crates/kuna-console/src/project.rs (FuncResult::hit_bad_instruction)`
+reads the same records: a function counts when one of its warnings has kind
+`bad-instruction`. The
+`decompile-all --json` document carries the count as `bad_instruction_functions`
+and the `decompile-project` completion line as `N ran into bad instructions`,
+both only when it is not 0, so a clean run's output is unchanged. The verdict
+and the exit status stay as they were.
+
 Go integer stores use `p9_emit/kuna_gostorevalue.rs` to match the rendered
 pointer's pointee type. When both source and destination are signed or unsigned
 integers of the same one-, two-, four- or eight-byte width with different
