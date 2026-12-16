@@ -34,7 +34,8 @@
 //! passes over these operands, as it did while they were dead: a `this` formed
 //! past the guess sits at an offset that says nothing about another call's
 //! slots. On by default on x86-32 Windows (`x86win.cspec`); option
-//! `calleereginputs off` keeps the default model.
+//! `calleereginputs off` keeps the default model. The default `auto` is that `on`,
+//! or `usercall` on a whole-binary run of an MSVC-linked image ([`resolve_auto`]).
 //!
 //! An indirect call has no callee to read, but MSVC's virtual dispatch states
 //! its convention in the caller: `mov eax,[ecx]; call [eax+k]` (or the slot
@@ -72,9 +73,9 @@ const ARGUMENTS: u8 = 1 | ECX | EDX;
 /// EAX and the callee-saved registers.
 const FOREIGN: u8 = 1 | (1 << 3) | (1 << 4) | (1 << 5);
 
-/// The shipped default of the `custom` extension (option `calleereginputs
-/// custom`): callee-saved EBX/ESI/EDI custom arguments. Opt-in — the default
-/// `on` stays byte-identical to what #1575 shipped.
+/// Whether the `custom` extension (callee-saved EBX/ESI/EDI custom arguments)
+/// is on before any option: off. Under the default `auto`, [`resolve_auto`]
+/// turns it on for one run.
 pub const CUSTOM_DEFAULT: bool = false;
 
 /// The callee-saved registers the `custom` extension recovers, with the bit it
@@ -353,14 +354,28 @@ pub fn usercall_applies(arch: &Architecture) -> bool {
     custom_applies(arch) && arch.callee_reginputs_usercall
 }
 
-/// Can the `custom` extension act on this image at all: x86-32 Windows under a
-/// default model whose extrapop is unknown, with the `custom` value on? The
-/// whole-image caller scan is skipped where this is false, so the extension
-/// costs nothing off its target.
+/// Can the `custom` extension act on this image at all: [`custom_target`], with
+/// the `custom` value on? The whole-image caller scan is skipped where this is
+/// false, so the extension costs nothing off its target.
 pub fn custom_applies(arch: &Architecture) -> bool {
-    arch.callee_reginputs
-        && arch.callee_reginputs_custom
-        && arch.archid.starts_with("x86:LE:32:")
+    arch.callee_reginputs && arch.callee_reginputs_custom && custom_target(arch)
+}
+
+/// (option `calleereginputs auto`, the default) Take `usercall` for this run
+/// when Microsoft's linker wrote the image (its `Rich` header) and the value
+/// can act on it ([`custom_target`]). Only the whole-binary callee-first driver
+/// calls this, before its first decompile: it alone holds every caller and
+/// callee the decision reads. Every other run leaves `auto` as `on`.
+pub fn resolve_auto(arch: &mut Architecture) {
+    if arch.callee_reginputs_auto && arch.image_rich_header && custom_target(arch) {
+        arch.callee_reginputs_custom = true;
+        arch.callee_reginputs_usercall = true;
+    }
+}
+
+/// x86-32 Windows under a default model whose extrapop is unknown.
+fn custom_target(arch: &Architecture) -> bool {
+    arch.archid.starts_with("x86:LE:32:")
         && crate::kuna_fastfailnoreturn::archid_is_windows(&arch.archid)
         && arch.default_fp().map(|m| m.get_extra_pop()) == Some(EXTRAPOP_UNKNOWN)
 }
@@ -401,7 +416,25 @@ pub fn key_registers(key: u16) -> (Vec<&'static str>, bool) {
 /// and EDX) beside EBX/ESI/EDI must carry all of them, or the unmodelled ECX/EDX
 /// stays a phantom read and the recovery misaligns.
 pub fn ecx_edx_key(arch: &Architecture, entry: &Address) -> u16 {
-    let Some(raw) = callee_register_inputs(arch, entry) else { return 0 };
+    callee_register_inputs(arch, entry).map_or(0, raw_key)
+}
+
+/// (`usercall`) [`ecx_edx_key`] along a line that also steps over a call to a
+/// stack-moving CRT helper: a probe (`_chkstk`) or a frame prologue
+/// (`__SEH_prolog4`, `__EH_prolog`) changes EAX and hands ECX and EDX on as the
+/// caller set them. The finished body loses ECX at that call (the helper saves
+/// it on the stack it moves) and keeps EDX, so its own reads would state a
+/// `__fastcall` callee by EDX alone. Past the helper, a register handed on
+/// untouched to a callee whose own opening line reads it is read too.
+pub fn ecx_edx_key_past_helper(arch: &Architecture, entry: &Address) -> u16 {
+    if callee_register_inputs(arch, entry).is_none() {
+        return 0;
+    }
+    walk(arch, entry, true).map_or(0, raw_key)
+}
+
+/// The [`KEY_ECX`] and [`KEY_EDX`] bits of a walk's raw read bits.
+fn raw_key(raw: u8) -> u16 {
     let mut key = 0;
     if raw & ECX != 0 {
         key |= KEY_ECX;
@@ -421,6 +454,35 @@ pub const READS_ECX_EDX: u8 = 1 << 3;
 /// beyond what `custom` does for the callee.
 pub const SCRATCH_STACK_ARGUMENT: u8 = 1 << 7;
 
+/// (`custom`, `usercall`) The argument count of every direct call the last
+/// decompile of each function printed, and the parameter count it recovered.
+#[derive(Default)]
+pub struct PrintedArgs {
+    /// By `(caller entry, call instruction)`: the callee entry and its arguments.
+    calls: std::collections::BTreeMap<(u64, u64), (u64, usize)>,
+    /// By function entry.
+    params: std::collections::HashMap<u64, usize>,
+}
+
+impl PrintedArgs {
+    /// Each call `caller` prints, as `(call instruction, callee, arguments)`.
+    pub fn of(&self, caller: u64) -> impl Iterator<Item = (u64, u64, usize)> + '_ {
+        self.calls.range((caller, 0)..=(caller, u64::MAX)).map(|(&(_, site), &(callee, n))| (site, callee, n))
+    }
+
+    /// The parameters `entry` recovered, when it was decompiled.
+    pub fn params(&self, entry: u64) -> Option<usize> {
+        self.params.get(&entry).copied()
+    }
+
+    fn forget(&mut self, caller: u64) {
+        let sites: Vec<u64> = self.of(caller).map(|(site, _, _)| site).collect();
+        for site in sites {
+            self.calls.remove(&(caller, site));
+        }
+    }
+}
+
 /// Record the callee-saved registers `entry`'s own body read on entry (the
 /// post-heritage entry reads, kept only where the finished body still uses the
 /// incoming value), as [`CUSTOM`] bits plus [`READS_ECX_EDX`] (also set when
@@ -431,14 +493,19 @@ pub const SCRATCH_STACK_ARGUMENT: u8 = 1 << 7;
 /// first branch or call (passed to a sub-call, then compared), which is the
 /// shape the `custom` rule exists for.
 pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
+    arch.kuna_custom_reg_args.forget(entry.get_offset());
+    arch.kuna_custom_reg_args.params.insert(entry.get_offset(), data.get_func_proto().num_params() as usize);
     for i in 0..data.num_calls() {
         let fc = data.get_call_specs(i);
         let callee = fc.get_entry_address();
         if callee.is_invalid() {
             continue;
         }
-        if let Some(site) = data.obank().get(fc.get_op()).map(|o| o.get_addr().get_offset()) {
-            arch.kuna_custom_reg_calls.entry(callee.get_offset()).or_default().insert((entry.get_offset(), site));
+        if let Some(call) = data.obank().get(fc.get_op()) {
+            let (caller, site) = (entry.get_offset(), call.get_addr().get_offset());
+            arch.kuna_custom_reg_calls.entry(callee.get_offset()).or_default().insert((caller, site));
+            let arguments = call.num_input().saturating_sub(1) as usize;
+            arch.kuna_custom_reg_args.calls.insert((caller, site), (callee.get_offset(), arguments));
         }
     }
     let Some(reads) = data.kuna_entry_reads() else { return };
@@ -730,7 +797,7 @@ pub fn callee_register_inputs(arch: &Architecture, entry: &Address) -> Option<u8
     if let Some(hit) = arch.kuna_callee_reginputs.borrow().get(&off) {
         return *hit;
     }
-    let found = walk(arch, entry);
+    let found = walk(arch, entry, false);
     arch.kuna_callee_reginputs.borrow_mut().insert(off, found);
     found
 }
@@ -784,6 +851,8 @@ pub(crate) struct Step {
     /// The next instruction of the line: `Some(target)` for a direct jump,
     /// `None` when the line ends here; falls through when [`Self::ends`] is false.
     pub jump: Option<uintb>,
+    /// The target of a direct call, which ends the line.
+    pub call: Option<uintb>,
     pub ends: bool,
 }
 
@@ -846,9 +915,12 @@ pub(crate) fn step(
                 s.jump = Some(ins[0].offset);
                 s.ends = true;
             }
+            OpCode::CPUI_CALL => {
+                s.call = ins.first().map(|d| d.offset);
+                s.ends = true;
+            }
             OpCode::CPUI_CBRANCH
             | OpCode::CPUI_BRANCHIND
-            | OpCode::CPUI_CALL
             | OpCode::CPUI_CALLIND
             | OpCode::CPUI_RETURN => {
                 s.ends = true;
@@ -873,12 +945,13 @@ fn registers(arch: &Architecture) -> Option<Regs> {
 /// The registers the straight line from `entry` reads before writing. Its
 /// instructions come from the walks' cache, which a host front-end's bytes
 /// keep valid ([`crate::p4_calls::kuna_calleepurge::decode`]).
-fn walk(arch: &Architecture, entry: &Address) -> Option<u8> {
+fn walk(arch: &Architecture, entry: &Address, past_helper: bool) -> Option<u8> {
     let space = entry.get_space()?.clone();
     let regs = registers(arch)?;
     let mut at = entry.get_offset();
     let mut written = [0u8; 6];
     let mut read = 0u8;
+    let mut crossed = false;
     let mut seen = std::collections::HashSet::new();
     for _ in 0..BUDGET {
         if !seen.insert(at) {
@@ -889,9 +962,23 @@ fn walk(arch: &Architecture, entry: &Address) -> Option<u8> {
         let s = step(ops, &regs, written);
         read |= s.read;
         written = s.written;
+        let helper = |target: &uintb| {
+            crate::p4_calls::kuna_calleepurge::moves_stack(arch, &Address::new(space.clone(), *target))
+        };
         match (s.ends, s.jump) {
             (true, Some(target)) => at = target,
-            (true, None) => break,
+            (true, None) if past_helper && s.call.as_ref().is_some_and(helper) => {
+                crossed = true;
+                written[0] = 0xf;
+                at = at.wrapping_add(len.max(1));
+            }
+            (true, None) => {
+                if let Some(target) = s.call.filter(|_| crossed) {
+                    let taken = callee_register_inputs(arch, &Address::new(space.clone(), target)).unwrap_or(0);
+                    read |= (1..=2).filter(|&k| written[k] == 0).fold(0, |m, k| m | (taken & (1 << k)));
+                }
+                break;
+            }
             (false, _) => at = at.wrapping_add(len.max(1)),
         }
     }

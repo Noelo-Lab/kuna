@@ -2224,7 +2224,11 @@ a `--jobs` run that does not ask for it states nothing and says so on stderr, so
 its output can differ from the serial run's (see the `--jobs` contract below).
 `--option calleereginputs custom` (a callee-saved register argument on 32-bit
 Windows, decided over every caller and callee of the image) and `usercall` (EAX,
-ECX and EDX as well) ride the same whole-binary run: each is refused alongside
+ECX and EDX as well) ride the same whole-binary run. On a 32-bit PE that
+Microsoft's linker wrote (it has a Rich header) `usercall` is that run's default.
+Every other run and image defaults to `on`, so on such a PE `kuna decompile f`
+can print fewer arguments than `decompile-all` does until `usercall` is named.
+Only a named value is refused or warned about: each is refused alongside
 `--jobs N`, and `decompile-project --stream` and `decompile-graph` warn that it
 has no effect. A selection (`kuna decompile`, `--addr` or `--functions` on
 `decompile-all` or `decompile-project`) decides the selected functions and their
@@ -3125,10 +3129,13 @@ Behaviors specific to `decompile-all`:
     decides which globals and tables are arrays (`elemptr`): a global is
     declared an element pointer only where every function that uses it agrees,
     which no worker sees, so a pool of more than one function types no global
-    or table, and neither does a serial run that is not callee-first. Under
+    or table, and neither does a serial run that is not callee-first. The
+    register arguments a serial run recovers by default on a 32-bit MSVC image
+    (`calleereginputs usercall`) need every caller and callee too, so a pool
+    does not print them. Under
     `--jobs N` with the default, the parent prints a note and call-argument
-    types and array globals can differ from the serial run; add `--option
-    protoorder off` to both to compare them byte for byte.
+    types, those arguments and array globals can differ from the serial run; add
+    `--option protoorder off` to both to compare them byte for byte.
   - **It can depend on how the work was divided, wherever the engine's own output
     already does.** A few emission decisions are first-toucher-wins in the
     per-process type and symbol database, so they are a function of which *other*

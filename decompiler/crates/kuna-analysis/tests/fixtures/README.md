@@ -2538,8 +2538,27 @@ hands its EAX on to `eaxarg`. `slot`@`0x401040` pushes EAX only to reserve a loc
 keeps ECX only in the slot its `push ecx` reserves, clears that slot's top byte
 and hands its address to `setbyte`@`0x401180`; `stackarg`@`0x401190` tests EDX and
 pushes ECX for `cdeclsum`@`0x4011b0`. The `.data` string
-`Acmecor` is a slot a test overwrites with a vendor name. Used by
-`kuna-cli/tests/calleereginputs_custom.rs` (#2122).
+`Acmecor` is a slot a test overwrites with a vendor name.
+`calleeregrich_pe_i386.exe` (2,048 bytes, SHA-256
+`0dbc3ecd9385f04eaf1119787607141cc6f298ceadd0e1b66883974a8e468367`) is the same
+source built with `-DRICH`, which puts a Rich header (a made-up `@comp.id` and
+key) between the DOS and PE headers, so it stands for an image Microsoft's linker
+wrote. Both used by `kuna-cli/tests/calleereginputs_custom.rs` (#2122).
+
+### Register arguments that would cost a call or a prototype one of its own
+
+`calleeregloss_pe_i386.exe` (2,048 bytes, PE32/i386, SHA-256
+`2e1c996bcd21ba4b70bf50315f49d949f8405f43234f30d513ecb7ad18f2a4a8`) is clean-room
+(`nasm -f bin -DRICH -I . -o calleeregloss_pe_i386.exe calleeregloss_pe_i386.asm`,
+NASM 2.15.05, with a Rich header): `guessed`@`0x401050` pushes a string for the first
+of two calls to `take`@`0x401020` (`ret 4`), calls through a global whose pop nothing
+states, reloads `[esp+4]` and loads EDI through it for `ediarg`@`0x401030`. The stack
+solver guesses that `take` pops nothing, which puts the reload on the string's slot.
+`fine`@`0x4010a0` sets EDI for `plain`@`0x401040` with a `mov`. `probed`@`0x4010c0`
+reads ECX and EDX after it calls `probe`@`0x401100`, which takes EAX bytes off its
+caller's stack and keeps both; `relayed`@`0x401120` does too, but only hands ECX on to
+`reader`@`0x401150`. Used by `kuna-cli/tests/calleereginputs_custom.rs`
+(#2122).
 
 ### Calls through the vtable of the object in ECX
 

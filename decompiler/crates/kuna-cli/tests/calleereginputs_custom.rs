@@ -13,7 +13,10 @@
 //! EDX for an import keeps the default. `calleeregeax_pe_i386.exe` (same recipe)
 //! covers `usercall`: EAX, EDX and ECX arguments, a call result as the next
 //! call's EAX, a second round, and the slot-reserving, unset-site and SEH-helper
-//! counterexamples.
+//! counterexamples. `calleeregrich_pe_i386.exe` is the same code behind the Rich
+//! header Microsoft's linker writes, which is what the default (`auto`) asks for.
+//! In `calleeregloss_pe_i386.exe` one decision would cost another call its
+//! argument, and one callee reads ECX past its stack probe.
 use crate::common;
 use common::process;
 use std::process::Command;
@@ -40,8 +43,12 @@ fn bodies_of(name: &str, mode: &str, extra: &[&str]) -> std::collections::HashMa
 }
 
 fn bodies_at(path: &str, mode: &str, extra: &[&str]) -> std::collections::HashMap<String, String> {
+    all_bodies(path, &[&["--option", "calleereginputs", mode], extra].concat())
+}
+
+fn all_bodies(path: &str, args: &[&str]) -> std::collections::HashMap<String, String> {
     let mut command = Command::new(kuna());
-    command.args(["decompile-all", path, "--option", "calleereginputs", mode, "--json"]).args(extra);
+    command.args(["decompile-all", path, "--json"]).args(args);
     let output = process::required_output(&mut command);
     let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     document["functions"]
@@ -374,4 +381,149 @@ fn usercall_leaves_a_borland_image_to_custom() {
     std::fs::write(&path, &patched).unwrap();
     let path = path.to_str().unwrap();
     assert_eq!(bodies_at(path, "usercall", &[]), bodies_at(path, "custom", &[]));
+}
+
+/// With no option named, a whole-binary run of a 32-bit PE with a Rich header
+/// decides as `usercall` does, and one without it as `on` does. A named value
+/// always wins.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn the_default_is_usercall_only_behind_a_rich_header() {
+    let rich = common::fixture("calleeregrich_pe_i386.exe");
+    let plain = common::fixture("calleeregeax_pe_i386.exe");
+    let default = all_bodies(&rich, &[]);
+    let entry = &default["0x4010b0"];
+    for call in ["sub_401010(sub_401000(5,3))", "sub_401020(2,dat_403020)", "sub_401060(6)"] {
+        assert!(entry.contains(call), "default: {call}:\n{entry}");
+    }
+    assert!(default["0x401020"].contains("int sub_401020(int a0,int a1)"), "default callee:\n{}", default["0x401020"]);
+    assert_eq!(default, bodies_at(&rich, "usercall", &[]), "Rich header: the default is usercall");
+    assert_eq!(default, bodies_at(&rich, "auto", &[]), "naming auto is the default");
+    assert_eq!(all_bodies(&plain, &[]), bodies_at(&plain, "on", &[]), "no Rich header: the default is on");
+    // The two images hold the same code, so a named value prints the same.
+    for value in ["off", "on", "custom", "usercall"] {
+        assert_eq!(bodies_at(&rich, value, &[]), bodies_at(&plain, value, &[]), "{value} must win over the default");
+    }
+    assert_ne!(default, bodies_at(&rich, "on", &[]), "the fixture must tell the two apart");
+
+    // Either mark of the header broken is no Rich header.
+    let bytes = std::fs::read(&rich).unwrap();
+    for mark in [&b"Rich"[..], &[0x44 ^ 0x34, 0x61 ^ 0x12, 0x6e ^ 0x5a, 0x53 ^ 0x5a]] {
+        let at = bytes.windows(4).position(|w| w == mark).expect("header mark");
+        let mut broken = bytes.clone();
+        broken[at] ^= 1;
+        let path = common::scratch_file("calleeregrich-broken", "exe");
+        std::fs::write(&path, &broken).unwrap();
+        let path = path.to_str().unwrap();
+        assert_eq!(all_bodies(path, &[]), bodies_at(path, "on", &[]), "broken header at {at:#x}");
+    }
+}
+
+/// The serial project export is a whole-binary run too.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn the_default_project_export_is_usercall() {
+    let fixture = common::fixture("calleeregrich_pe_i386.exe");
+    let export = |extra: &[&str]| {
+        let dir = common::scratch_file("calleeregrich", "kuna");
+        let dir = dir.to_str().unwrap();
+        let (_, stderr, ok) = run(&[&["decompile-project", &fixture, "-o", dir], extra].concat());
+        assert!(ok && !stderr.contains("calleereginputs"), "{extra:?}:\n{stderr}");
+        ["c", "h"].map(|x| std::fs::read_to_string(format!("{dir}/calleeregrich_pe_i386.exe.{x}")).unwrap())
+    };
+    let default = export(&[]);
+    assert_eq!(default, export(&["--option", "calleereginputs", "usercall"]));
+    assert!(default[0].contains("sub_401010(sub_401000(5,3))"), ".c:\n{}", default[0]);
+    assert!(default[1].contains("int sub_401020(int a0,int a1);"), ".h:\n{}", default[1]);
+    // A streamed or a narrowed export, and a pool, cannot decide: `on`, unsaid.
+    for extra in [&["--stream"][..], &["--addr", "0x4010b0"], &["--jobs", "2"]] {
+        let on = export(&[extra, &["--option", "calleereginputs", "on"]].concat());
+        assert_eq!(export(extra), on, "{extra:?}");
+        assert!(!on[0].contains("sub_401000(5,3)"), "{extra:?}:\n{}", on[0]);
+    }
+}
+
+/// A run that cannot hold the whole-image decision refuses or warns about a
+/// value the user named. The default is nobody's request, so there it is `on`,
+/// with the same output, the same stderr and the same exit status.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn the_default_is_silent_where_a_named_value_is_refused() {
+    let fixture = common::fixture("calleeregrich_pe_i386.exe");
+    let fixture = fixture.as_str();
+    let caller = ["decompile", fixture, "0x4010b0", "--addr"];
+    let whole = ["decompile-all", fixture];
+    let said = "calleereginputs usercall";
+    // A pool's progress lines carry times.
+    let untimed = |(out, err, ok): (String, String, bool)| {
+        let err: Vec<String> = err.lines().filter(|l| !l.starts_with("[kuna --jobs]")).map(String::from).collect();
+        (out, err, ok)
+    };
+    for (args, named) in [
+        ([&whole[..], &["--jobs", "2"]].concat(), said),
+        ([&whole[..], &["--option", "protoorder", "off"]].concat(), said),
+        ([&whole[..], &["--addr", "0x4010b0"]].concat(), ""),
+        ([&whole[..], &["--functions", "sub_4010b0"]].concat(), ""),
+        (vec!["decompile-graph", fixture], said),
+        (caller.to_vec(), ""),
+        ([&caller[..], &["--json"]].concat(), ""),
+        ([&caller[..], &["--raw"]].concat(), said),
+        ([&caller[..], &["--regions"]].concat(), said),
+        ([&caller[..], &["--kassert", "nop:0x4010b0"]].concat(), said),
+        (vec!["functions", fixture], ""),
+        (vec!["xrefs", fixture, "--to", "0x401000"], ""),
+    ] {
+        let (out, err, ok) = run(&args);
+        assert!(ok, "{args:?} failed:\n{err}");
+        assert!(!err.contains("calleereginputs"), "{args:?} must not mention the default:\n{err}");
+        if !matches!(args[0], "functions" | "xrefs") {
+            let on = run(&[&args[..], &["--option", "calleereginputs", "on"]].concat());
+            assert_eq!(untimed((out, err, ok)), untimed(on), "{args:?}: the default must be `on`");
+            let (_, err, _) = run(&[&args[..], &["--option", "calleereginputs", "usercall"]].concat());
+            assert!(err.contains(named), "{args:?}: a named value must still say so:\n{err}");
+        }
+    }
+}
+
+/// `guessed` reloads its object from the frame after two calls whose pops the
+/// stack solver guesses, so the EDI it computes for `ediarg` would come from the
+/// slot the string for `take` was pushed to, and `take` would lose the string.
+/// That decision is taken back, in the callee and its caller; `plain`'s stands.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn a_decision_that_costs_a_call_its_argument_is_undone() {
+    let fixture = common::fixture("calleeregloss_pe_i386.exe");
+    let on = bodies_at(&fixture, "on", &[]);
+    for decided in [all_bodies(&fixture, &[]), bodies_at(&fixture, "custom", &[]), bodies_at(&fixture, "usercall", &[])] {
+        assert!(decided["0x401050"].contains("sub_401020((int)\"argument\")"), "take:\n{}", decided["0x401050"]);
+        for f in ["0x401030", "0x401050"] {
+            assert_eq!(decided[f], on[f], "{f} must be what `on` prints");
+        }
+        assert!(decided["0x401040"].contains("int sub_401040(int *a0,int a1)"), "plain:\n{}", decided["0x401040"]);
+        assert!(decided["0x4010a0"].contains("sub_401040(&dat_403000,5)"), "fine:\n{}", decided["0x4010a0"]);
+    }
+    // So is a selection's.
+    let selected = bodies_at(&fixture, "usercall", &["--addr", "0x401050", "--addr", "0x4010a0"]);
+    // (Without the callees decompiled first, the arguments take no types from them.)
+    assert_eq!(selected["0x401050"], on["0x401050"].replace("(int)\"", "\""), "selected caller");
+    assert!(selected["0x4010a0"].contains("sub_401040(0x403000,5)"), "selected:\n{}", selected["0x4010a0"]);
+}
+
+/// `probed` reads ECX and EDX after the call that reserves its frame, where its
+/// finished body loses ECX and keeps EDX; `relayed` only hands that ECX on to its
+/// first callee. `usercall` takes both in either, so the prototypes `on` prints
+/// keep their arity and the calls pass both values.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn usercall_takes_ecx_with_edx_past_a_stack_probe() {
+    let fixture = common::fixture("calleeregloss_pe_i386.exe");
+    let on = bodies_at(&fixture, "on", &[]);
+    assert!(on["0x4010c0"].contains("int sub_4010c0(unsigned int a0,int a1)"), "on:\n{}", on["0x4010c0"]);
+    assert!(on["0x401120"].contains("int sub_401120(unsigned int a0,int a1)"), "on:\n{}", on["0x401120"]);
+    assert!(on["0x401000"].contains("sub_4010c0()"), "on: the call drops both:\n{}", on["0x401000"]);
+    let default = all_bodies(&fixture, &[]);
+    assert!(default["0x4010c0"].contains("int sub_4010c0(unsigned int a0,int a1)"), "callee:\n{}", default["0x4010c0"]);
+    assert!(default["0x401000"].contains("sub_4010c0(0x403000,6)"), "caller:\n{}", default["0x401000"]);
+    assert_eq!(default["0x401120"], on["0x401120"], "relayed");
+    assert!(default["0x4010c0"].contains("sub_401120(0x403000,9)"), "relayed's caller:\n{}", default["0x4010c0"]);
 }

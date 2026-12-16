@@ -6195,6 +6195,9 @@ pub(crate) fn bootstrap_object(
     // auto` acts only when it is.
     sleigh.base_mut().unwrap().image_windows_user =
         kuna_analysis::loader::format::pe::is_windows_user_mode_image(&bytes);
+    // (kuna `calleereginputs`) And whether Microsoft's linker wrote the image:
+    // `option calleereginputs auto` recovers MSVC's register arguments only then.
+    sleigh.base_mut().unwrap().image_rich_header = kuna_analysis::sourcelang::has_rich_header(&bytes);
     // (kuna `syscallregs`) And whether this is a program for an operating
     // system's user space, whose system calls return a result: `option
     // syscallregs auto` acts only when it is.
