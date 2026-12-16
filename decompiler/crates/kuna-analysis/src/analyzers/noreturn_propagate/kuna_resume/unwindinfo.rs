@@ -13,9 +13,9 @@
 
 use object::{Object, ObjectSection, ObjectSegment};
 
-use super::ehframe::EhFrame;
+use super::ehframe::{lsda_cover, EhFrame};
 use super::mem::Mem;
-use super::{lsda, Cover, Region};
+use super::{Cover, Region};
 
 const UNWIND_SECTION_VERSION: u32 = 1;
 const REGULAR: u32 = 2;
@@ -81,11 +81,17 @@ pub(super) fn entries(buf: &[u8], base: u64) -> Result<Vec<Entry>, &'static str>
 
     // (function offset, encoding), then ends from the next start.
     let mut raw: Vec<(u32, u32)> = Vec::new();
+    // A real index names each page once; one page named by every index entry
+    // would multiply its entries.
+    let mut pages = std::collections::BTreeSet::new();
     for i in 0..index_count - 1 {
         let first = index(i, 0).ok_or(MALFORMED)?;
         let page = index(i, 1).ok_or(MALFORMED)? as usize;
         if page == 0 {
             continue;
+        }
+        if !pages.insert(page) {
+            return Err(MALFORMED);
         }
         let kind = u32_at(buf, page).ok_or(MALFORMED)?;
         let entries_off = page.checked_add(u16_at(buf, page + 4).ok_or(MALFORMED)? as usize).ok_or(MALFORMED)?;
@@ -116,7 +122,11 @@ pub(super) fn entries(buf: &[u8], base: u64) -> Result<Vec<Entry>, &'static str>
             _ => return Err(MALFORMED),
         }
     }
-    raw.sort_unstable_by_key(|&(start, _)| start);
+    // libunwind binary-searches the index and each page as they lie, so a table
+    // out of order gives an entry other ranges than sorting would.
+    if raw.windows(2).any(|pair| pair[0].0 > pair[1].0) {
+        return Err(MALFORMED);
+    }
     raw.dedup_by_key(|&mut (start, _)| start);
     let mut out = Vec::with_capacity(raw.len());
     for (i, &(start, encoding)) in raw.iter().enumerate() {
@@ -168,12 +178,7 @@ pub(super) fn cover(
         return Cover::Never;
     }
     let Some(at) = entry.lsda else { return Cover::Unknown(NO_LSDA) };
-    let Some(data) = mem.tail(at) else { return Cover::Unknown(lsda::UNDECODED) };
-    match lsda::call_sites(data, at, (entry.start, entry.end - entry.start), ptr, little) {
-        Ok(sites) if sites.is_empty() => Cover::Never,
-        Ok(sites) => Cover::Sites(sites),
-        Err(reason) => Cover::Unknown(reason),
-    }
+    lsda_cover(mem, at, (entry.start, entry.end.wrapping_sub(entry.start)), ptr, little)
 }
 
 /// Read the image's `__unwind_info` into `regions`. `Err` when the section is
@@ -240,6 +245,35 @@ pub(super) fn table(entries: &[(u32, u32)], lsdas: &[(u32, u32)], end: u32) -> V
 mod tests {
     use super::super::Site;
     use super::*;
+
+    /// A real index names each second-level page once; one page every index
+    /// entry names would multiply its rows.
+    #[test]
+    fn a_page_the_index_names_twice_is_refused() {
+        let header_len = 28u32;
+        let index_off = header_len;
+        let page_off = index_off + 36;
+        let mut buf = Vec::new();
+        for v in [UNWIND_SECTION_VERSION, header_len, 0, header_len, 0, index_off, 3] {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [0x1000, page_off, page_off, 0x1020, page_off, page_off, 0x1040, 0, page_off] {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        buf.extend_from_slice(&REGULAR.to_le_bytes());
+        buf.extend_from_slice(&8u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&0x1000u32.to_le_bytes());
+        buf.extend_from_slice(&0x0200_0000u32.to_le_bytes());
+        assert_eq!(entries(&buf, 0), Err(MALFORMED));
+    }
+
+    /// libunwind binary-searches the index and each page as they lie.
+    #[test]
+    fn a_page_out_of_order_is_refused() {
+        let buf = table(&[(0x1040, 0x0200_0000), (0x1000, 0x0200_0000)], &[], 0x1080);
+        assert_eq!(entries(&buf, 0), Err(MALFORMED));
+    }
 
     #[test]
     fn regular_page_entries_run_to_the_next_start_and_find_their_lsda() {

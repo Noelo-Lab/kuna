@@ -13218,8 +13218,16 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   jump sits in it, and no landing pad of it may return. A branch to itself with no
   fall-through, SLEIGH's spelling of x86 `HLT` (`goto inst_start`), waits for an
   interrupt, which ends the wait, so the walk goes on at the next instruction: a
-  kernel's `hlt; ret` idle returns, and a `jmp .` reads as returning too. An x86
-  `UD2` stays an unresolved transfer, so it answers "returns". Only a plain
+  kernel's `hlt; ret` idle returns, and a `jmp .` reads as returning too. The
+  Listing stops at the wait, so where the next instruction is not decoded the
+  function is refused ("the code after its wait for an interrupt (hlt) is not
+  decoded"): musl's `abort` and a `for (;;) hlt;` stub keep the default, with the
+  reason in their C. An x86 `UD2` stays an unresolved transfer, so it answers
+  "returns". A computed jump's cases are what the Listing read from its table, and
+  a table without a range check is read until a word that is not code, so a case
+  that returns can be missing: a walk that passes a computed jump concludes only
+  when some path ends at a no-return transfer, as before loops counted, and is
+  refused otherwise. Only a plain
   call (no branch, no predicate) to terminal callees ends a path; a jump follows
   each static target, any of which may end at a terminal entry, and an instruction
   that also models a return, as a SPARC call does, counts as a reachable RETURN.
@@ -13278,8 +13286,17 @@ does not parse, a handler kuna does not know, an image that unwinds with
 setjmp/longjmp frames (`_Unwind_SjLj_Register`), and a relocatable object whose
 tables are not relocated. A landing pad the Listing has not decoded — the unwinder
 alone enters it, so it is code only where a call's fall-through runs into it —
-refuses too: in a C++ image a pad after a call to `__cxa_throw` is such a pad, and
-`eh_frame_full` (§1.5) is the option that decodes pads, as functions.
+refuses too: a pad after a call, `__cxa_throw` included, is decoded as the call's
+fall-through, so such a pad follows a jump or a return, like the catch block after
+an endless loop, and `eh_frame_full` (§1.5) is the option that decodes pads, as
+functions. So does an ELF image whose `.eh_frame` kuna cannot find: without a
+section table only `PT_GNU_EH_FRAME` points at it, and `gcc -static` links without
+one. Tables that put one address in more than 64 ranges, or that hold more than
+2^22 call-site and scope records counting every time one is read, refuse every
+function, as do an `.ARM.exidx` or `__unwind_info` table out of order and an
+`__unwind_info` page its index names twice: the unwinder searches them as they
+lie. The last `.ARM.exidx` entry runs to the top of the address space, as it does
+for libgcc and libunwind.
 
 Finally, (angr) **flow-time extern matching** closes the case no address-keyed fact
 can reach: in an ET_REL `.o`, a libc no-return is a UND symbol with no address and

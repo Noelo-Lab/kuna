@@ -252,11 +252,19 @@ fn handler_cover(
 
 /// A `C_SCOPE_TABLE` at `data`: `Count`, then `{Begin, End, Handler, JumpTarget}`.
 fn scopes(data: u64, base: u64, thumb: bool, mem: &Mem) -> Cover {
+    if mem.exhausted() {
+        return Cover::Unknown(super::TOO_MANY);
+    }
     let Some(count) = mem.word(data, 4, true) else { return Cover::Unknown(MALFORMED) };
     let Some(table) = usize::try_from(count).ok().and_then(|n| n.checked_mul(16)).and_then(|n| mem.read(data + 4, n))
     else {
         return Cover::Unknown(MALFORMED);
     };
+    // Every record read counts against the image's budget, so entries that all
+    // name one scope table cannot multiply the work without bound.
+    if !mem.spend(table.len() / 16) {
+        return Cover::Unknown(super::TOO_MANY);
+    }
     let clear = |rva: u32| base + u64::from(if thumb { rva & !1 } else { rva });
     let mut sites = Vec::new();
     for scope in table.chunks_exact(16) {

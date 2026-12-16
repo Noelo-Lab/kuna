@@ -17,6 +17,9 @@ use super::{lsda, Cover, Region};
 /// The refusal for an address outside every FDE when some FDE did not parse.
 pub(super) const INCOMPLETE: &str = "an .eh_frame record does not parse, so the unwind data of its code is unknown";
 
+/// The refusal for an ELF image whose `.eh_frame` kuna cannot find.
+pub(super) const UNLOCATED: &str = "it has no section table and no readable PT_GNU_EH_FRAME, so kuna cannot find its .eh_frame";
+
 const PT_GNU_EH_FRAME: u32 = 0x6474_e550;
 
 type Slice<'a> = gimli::EndianSlice<'a, gimli::RunTimeEndian>;
@@ -127,13 +130,28 @@ impl<'a> EhFrame<'a> {
 }
 
 /// The cover the LSDA at `at` gives the function `[start, start + len)`.
+/// Every record read counts against the image's budget ([`Mem::spend`]), so
+/// entries that all name one LSDA cannot multiply the work without bound.
 pub(super) fn lsda_cover(mem: &Mem, at: u64, (start, len): (u64, u64), ptr: usize, little: bool) -> Cover {
+    if mem.exhausted() {
+        return Cover::Unknown(super::TOO_MANY);
+    }
     let Some(data) = mem.tail(at) else { return Cover::Unknown(lsda::UNDECODED) };
-    match lsda::call_sites(data, at, (start, len), ptr, little) {
-        Ok(sites) if sites.is_empty() => Cover::Never,
-        Ok(sites) => Cover::Sites(sites),
+    match lsda::call_sites_counted(data, at, (start, len), ptr, little) {
+        Ok((_, records)) if !mem.spend(records) => Cover::Unknown(super::TOO_MANY),
+        Ok((sites, _)) if sites.is_empty() => Cover::Never,
+        Ok((sites, _)) => Cover::Sites(sites),
         Err(reason) => Cover::Unknown(reason),
     }
+}
+
+/// Could this ELF image hold an `.eh_frame` that [`EhFrame::find`] cannot see?
+/// Without a section table only `PT_GNU_EH_FRAME` points at it, and `gcc -static`
+/// links without `--eh-frame-hdr`: its `crtbeginT.o` hands `.eh_frame` to the
+/// unwinder at run time (`__register_frame_info`), so the FDEs are there but
+/// unnamed.
+pub(super) fn unlocated(file: &object::File) -> bool {
+    file.format() == object::BinaryFormat::Elf && !file.sections().any(|section| section.address() != 0)
 }
 
 /// `.eh_frame`'s address as `PT_GNU_EH_FRAME`'s `.eh_frame_hdr` names it.

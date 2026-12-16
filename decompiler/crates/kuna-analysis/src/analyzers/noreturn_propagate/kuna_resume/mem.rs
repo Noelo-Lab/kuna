@@ -1,7 +1,16 @@
 //! The image's initialized bytes by address, as the exception tables are read.
 
+use std::cell::Cell;
+
 use object::read::elf::{FileHeader, ProgramHeader};
 use object::{Object, ObjectSection};
+
+/// The most call-site and scope records kuna reads from one image's tables,
+/// counting each time a record is read. A real table is read once per function
+/// that names it, and its records are the image's call sites; a crafted image
+/// that names one LSDA or scope table from every entry multiplies the work and
+/// the sites instead.
+pub(crate) const MAX_RECORDS: usize = 1 << 22;
 
 /// Spans of initialized bytes, each `(address, bytes)`, sorted by address: the
 /// file's sections, or an ELF's loadable segments when it has no section with
@@ -9,6 +18,8 @@ use object::{Object, ObjectSection};
 #[derive(Debug, Default)]
 pub(crate) struct Mem<'a> {
     spans: Vec<(u64, &'a [u8])>,
+    /// Records read so far ([`MAX_RECORDS`]).
+    spent: Cell<usize>,
 }
 
 impl<'a> Mem<'a> {
@@ -36,7 +47,21 @@ impl<'a> Mem<'a> {
 
     pub(crate) fn from_spans(mut spans: Vec<(u64, &'a [u8])>) -> Self {
         spans.sort_by_key(|&(at, _)| at);
-        Mem { spans }
+        Mem { spans, spent: Cell::new(0) }
+    }
+
+    /// Count `records` more records read; false once the image has given more
+    /// than [`MAX_RECORDS`].
+    pub(crate) fn spend(&self, records: usize) -> bool {
+        let spent = self.spent.get().saturating_add(records);
+        self.spent.set(spent);
+        spent <= MAX_RECORDS
+    }
+
+    /// Whether the image has given more than [`MAX_RECORDS`] records: no more
+    /// table is read.
+    pub(crate) fn exhausted(&self) -> bool {
+        self.spent.get() > MAX_RECORDS
     }
 
     /// The bytes from `vma` to the end of the span holding it (the longest such

@@ -91,17 +91,30 @@ pub(crate) struct Region {
     pub(crate) cover: Cover,
 }
 
-/// Intervals sorted by start, with the running maximum of their ends, so a
-/// stabbing query visits only the intervals that can hold the point.
+/// The most intervals one address may lie in. A real table nests a few deep (a
+/// `__try` in a `__try`, an FDE beside a compact entry); a crafted one stacks
+/// thousands, and its tables are then refused as a whole.
+const MAX_DEPTH: u32 = 64;
+
+/// The refusal for tables that put an address in more than [`MAX_DEPTH`] ranges.
+const TOO_DEEP: &str = "its exception tables put one address in more ranges than kuna reads";
+
+/// Intervals cut at every start and end into disjoint segments, each naming the
+/// intervals that hold it, so a stabbing query is one binary search and visits
+/// at most [`MAX_DEPTH`] intervals. `deep` when some segment would hold more;
+/// the segments are then left empty.
 #[derive(Debug)]
 struct Spans<T> {
     items: Vec<(u64, u64, T)>,
-    reach: Vec<u64>,
+    bounds: Vec<u64>,
+    offsets: Vec<usize>,
+    held: Vec<u32>,
+    deep: bool,
 }
 
 impl<T> Default for Spans<T> {
     fn default() -> Self {
-        Spans { items: Vec::new(), reach: Vec::new() }
+        Spans { items: Vec::new(), bounds: Vec::new(), offsets: Vec::new(), held: Vec::new(), deep: false }
     }
 }
 
@@ -109,31 +122,46 @@ impl<T> Spans<T> {
     fn new(mut items: Vec<(u64, u64, T)>) -> Self {
         items.retain(|&(start, end, _)| start < end);
         items.sort_by_key(|&(start, end, _)| (start, end));
-        let mut reach = Vec::with_capacity(items.len());
-        let mut most = 0u64;
-        for &(_, end, _) in &items {
-            most = most.max(end);
-            reach.push(most);
+        let mut bounds: Vec<u64> = items.iter().flat_map(|&(start, end, _)| [start, end]).collect();
+        bounds.sort_unstable();
+        bounds.dedup();
+        let cut = |addr: u64| bounds.partition_point(|&b| b < addr);
+        let ranges: Vec<(usize, usize)> = items.iter().map(|&(start, end, _)| (cut(start), cut(end))).collect();
+        let mut depth = vec![0u32; bounds.len().saturating_sub(1)];
+        for &(first, last) in &ranges {
+            for d in &mut depth[first..last] {
+                if *d == MAX_DEPTH {
+                    return Spans { items, deep: true, ..Spans::default() };
+                }
+                *d += 1;
+            }
         }
-        Spans { items, reach }
+        let mut offsets = Vec::with_capacity(depth.len() + 1);
+        let mut total = 0usize;
+        offsets.push(0);
+        for &d in &depth {
+            total += d as usize;
+            offsets.push(total);
+        }
+        let mut fill = offsets.clone();
+        let mut held = vec![0u32; total];
+        for (i, &(first, last)) in ranges.iter().enumerate() {
+            for segment in first..last {
+                held[fill[segment]] = i as u32;
+                fill[segment] += 1;
+            }
+        }
+        Spans { items, bounds, offsets, held, deep: false }
     }
 
     /// Call `f` on every interval holding `addr`; false when none does.
     fn stab(&self, addr: u64, mut f: impl FnMut(&T)) -> bool {
-        let mut i = self.items.partition_point(|&(start, _, _)| start <= addr);
-        let mut hit = false;
-        while i > 0 {
-            i -= 1;
-            if self.reach[i] <= addr {
-                break;
-            }
-            let (_, end, ref item) = self.items[i];
-            if addr < end {
-                hit = true;
-                f(item);
-            }
+        let Some(segment) = self.bounds.partition_point(|&b| b <= addr).checked_sub(1) else { return false };
+        let (Some(&lo), Some(&hi)) = (self.offsets.get(segment), self.offsets.get(segment + 1)) else { return false };
+        for &i in &self.held[lo..hi] {
+            f(&self.items[i as usize].2);
         }
-        hit
+        lo < hi
     }
 }
 
@@ -169,7 +197,9 @@ impl Resumption {
             }
             covers.push((region.start, region.end, region.cover));
         }
-        Resumption { regions: Spans::new(covers), sites: Spans::new(sites), uncovered, everywhere: None, seh: None }
+        let (regions, sites) = (Spans::new(covers), Spans::new(sites));
+        let everywhere = (regions.deep || sites.deep).then_some(TOO_DEEP);
+        Resumption { regions, sites, uncovered, everywhere, seh: None }
     }
 
     /// Read the image's tables (see the module doc).
@@ -259,6 +289,10 @@ impl Resumption {
         None
     }
 }
+
+/// The refusal once the tables have given [`mem::MAX_RECORDS`] call-site and
+/// scope records.
+pub(crate) const TOO_MANY: &str = "its exception tables hold more call-site and scope records than kuna reads";
 
 /// The refusal a rule that walks no code gives a function with a resumption point.
 pub(crate) const NOT_WALKED: &str = "an exception can resume it inside its body, which this rule does not walk";
@@ -375,12 +409,8 @@ fn build(ctx: &AnalysisCtx, listing: &Listing) -> Resumption {
         everywhere = everywhere.or(Some("the object's exception tables are not relocated"));
     }
 
-    let frame = ehframe::EhFrame::find(file, &mem);
-    if let Some(frame) = &frame {
-        if !frame.regions(&mem, ptr, little, &mut regions) {
-            uncovered = Some(ehframe::INCOMPLETE);
-        }
-    }
+    let (frame, eh_uncovered) = eh_frame(file, &mem, ptr, little, &mut regions);
+    uncovered = uncovered.or(eh_uncovered);
     match file.format() {
         object::BinaryFormat::Elf if file.architecture() == object::Architecture::Arm => {
             let exec = ctx.image.map(|image| image.executable_ranges()).unwrap_or_default();
@@ -421,9 +451,31 @@ fn build(ctx: &AnalysisCtx, listing: &Listing) -> Resumption {
     }
 
     let mut resumption = Resumption::from_regions(regions, extra, uncovered);
-    resumption.everywhere = everywhere;
+    resumption.everywhere = resumption.everywhere.or(everywhere);
     resumption.seh = seh;
     resumption
+}
+
+/// Read `.eh_frame` into `regions`, with the refusal for an address no FDE
+/// covers: none when the table was read whole, or the image has no `.eh_frame`;
+/// a refusal when a record does not parse, or when an ELF image's `.eh_frame`
+/// cannot be located (no section table and no `PT_GNU_EH_FRAME`), since then
+/// its FDEs may be there unnamed.
+fn eh_frame<'a>(
+    file: &'a object::File<'a>,
+    mem: &Mem<'a>,
+    ptr: usize,
+    little: bool,
+    regions: &mut Vec<Region>,
+) -> (Option<ehframe::EhFrame<'a>>, Option<&'static str>) {
+    let frame = ehframe::EhFrame::find(file, mem);
+    let uncovered = match &frame {
+        Some(frame) if !frame.regions(mem, ptr, little, regions) => Some(ehframe::INCOMPLETE),
+        Some(_) => None,
+        None if ehframe::unlocated(file) => Some(ehframe::UNLOCATED),
+        None => None,
+    };
+    (frame, uncovered)
 }
 
 /// A relocatable object section whose words a resumption point is read from

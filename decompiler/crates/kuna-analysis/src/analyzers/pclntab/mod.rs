@@ -752,7 +752,8 @@ pub(crate) fn function_entries(file: &object::File) -> Vec<u64> {
 /// deferred call recovers a panic, `_func.deferreturn` (an offset from the
 /// entry; 0 when the function defers nothing). The field follows `entry`,
 /// `nameoff` and `args` in every layout since go1.12; before that the slot held
-/// the legacy frame size, which can only add a root, and those versions resume
+/// the legacy frame size (go1.2 to go1.10, unused from go1.6) or the `funcID`
+/// (go1.11), either of which can only add a root, and those versions resume
 /// after `deferproc`'s call, on the normal flow. `None` when there is no table
 /// or a record does not read, so no function's recovery point is known.
 pub(crate) fn recovery_points(file: &object::File) -> Option<Vec<(u64, u64, Option<u64>)>> {

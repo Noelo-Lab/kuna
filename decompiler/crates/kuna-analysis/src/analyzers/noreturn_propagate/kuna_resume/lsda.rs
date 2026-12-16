@@ -130,6 +130,7 @@ impl Cursor<'_> {
 /// The call sites with a landing pad of the LSDA at `lsda`, whose bytes (up to
 /// the end of the span holding them) are `data`, for the function occupying
 /// `[start, start + len)`. `ptr` is the target's pointer size.
+#[cfg(test)]
 pub(super) fn call_sites(
     data: &[u8],
     lsda: u64,
@@ -137,6 +138,17 @@ pub(super) fn call_sites(
     ptr: usize,
     little: bool,
 ) -> Result<Vec<Site>, &'static str> {
+    call_sites_counted(data, lsda, (start, len), ptr, little).map(|(sites, _)| sites)
+}
+
+/// [`call_sites`], with the number of call-site records read.
+pub(super) fn call_sites_counted(
+    data: &[u8],
+    lsda: u64,
+    (start, len): (u64, u64),
+    ptr: usize,
+    little: bool,
+) -> Result<(Vec<Site>, usize), &'static str> {
     let mut c = Cursor { data, pos: 0, base: lsda, ptr, little };
     let lp_enc = c.byte().ok_or(UNDECODED)?;
     let lp_start = if lp_enc == DW_EH_PE_OMIT { start } else { c.pointer(lp_enc).ok_or(UNDECODED)? };
@@ -152,7 +164,9 @@ pub(super) fn call_sites(
     }
     c.data = &data[..end];
     let mut sites = Vec::new();
+    let mut records = 0usize;
     while c.pos < end {
+        records += 1;
         let site_start = c.offset(cs_enc).ok_or(UNDECODED)?;
         let site_len = c.offset(cs_enc).ok_or(UNDECODED)?;
         let pad = c.offset(cs_enc).ok_or(UNDECODED)?;
@@ -165,7 +179,7 @@ pub(super) fn call_sites(
             sites.push(Site { start: start + site_start, end: start + site_end, at: lp_start.wrapping_add(pad) });
         }
     }
-    Ok(sites)
+    Ok((sites, records))
 }
 
 #[cfg(test)]

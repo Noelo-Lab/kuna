@@ -97,10 +97,21 @@ pub(super) fn read(
     regions: &mut Vec<Region>,
 ) -> Result<(), &'static str> {
     let Some((base, data)) = table(file, mem) else { return Ok(()) };
+    entries(base, data, file.is_little_endian(), mem, exec, regions)
+}
+
+/// The regions of the `.ARM.exidx` table `data` at `base`.
+fn entries(
+    base: u64,
+    data: &[u8],
+    little: bool,
+    mem: &Mem,
+    exec: &[(u64, u64)],
+    regions: &mut Vec<Region>,
+) -> Result<(), &'static str> {
     if data.len() % 8 != 0 {
         return Err(MALFORMED);
     }
-    let little = file.is_little_endian();
     let mut rows: Vec<(u64, u32, u64)> = Vec::with_capacity(data.len() / 8);
     for (i, pair) in data.chunks_exact(8).enumerate() {
         let at = base + 8 * i as u64;
@@ -111,11 +122,18 @@ pub(super) fn read(
         }
         rows.push((prel31(first, at) & !1, second, at + 4));
     }
-    rows.sort_by_key(|&(start, _, _)| start);
+    // The unwinder binary-searches the table as it lies (libgcc's
+    // `search_EIT_table`, libunwind's `EHABISectionUpperBound`), so an entry's
+    // code runs to the next entry in table order; a table that is not sorted
+    // gives it other ranges than sorting would.
+    if rows.windows(2).any(|pair| pair[0].0 > pair[1].0) {
+        return Err(MALFORMED);
+    }
     for (i, &(start, word, at)) in rows.iter().enumerate() {
         let end = match rows.get(i + 1) {
             Some(&(next, _, _)) => next,
-            None => exec_end(exec, start).unwrap_or(start),
+            // libgcc and libunwind run the last entry to the top of the address space.
+            None => exec_end(exec, start).unwrap_or(1 << 32),
         };
         if end <= start {
             continue;
@@ -128,6 +146,36 @@ pub(super) fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `.ARM.exidx` at 0x9000 from `(function, second word)` rows.
+    fn exidx(rows: &[(u64, u32)]) -> Vec<u8> {
+        let mut data = Vec::new();
+        for (i, &(function, second)) in rows.iter().enumerate() {
+            let at = 0x9000 + 8 * i as u64;
+            data.extend_from_slice(&((function.wrapping_sub(at) as u32) & 0x7fff_ffff).to_le_bytes());
+            data.extend_from_slice(&second.to_le_bytes());
+        }
+        data
+    }
+
+    /// The unwinder binary-searches the table as it lies, so a table out of
+    /// order gives an entry other code than sorting it would.
+    #[test]
+    fn a_table_out_of_order_is_refused() {
+        let data = exidx(&[(0x8000, EXIDX_CANTUNWIND), (0x8080, EXIDX_CANTUNWIND), (0x8040, EXIDX_CANTUNWIND)]);
+        let mut regions = Vec::new();
+        assert_eq!(entries(0x9000, &data, true, &Mem::default(), &[], &mut regions), Err(MALFORMED));
+    }
+
+    /// libgcc and libunwind run the last entry to the top of the address space.
+    #[test]
+    fn the_last_entry_runs_to_the_top_of_the_address_space() {
+        let data = exidx(&[(0x8000, EXIDX_CANTUNWIND), (0x8040, 0x80b0_b0b0)]);
+        let mut regions = Vec::new();
+        entries(0x9000, &data, true, &Mem::default(), &[], &mut regions).unwrap();
+        let spans: Vec<(u64, u64)> = regions.iter().map(|region| (region.start, region.end)).collect();
+        assert_eq!(spans, vec![(0x8000, 0x8040), (0x8040, 1 << 32)]);
+    }
 
     #[test]
     fn prel31_sign_extends() {

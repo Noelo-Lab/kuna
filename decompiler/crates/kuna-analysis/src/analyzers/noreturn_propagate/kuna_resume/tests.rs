@@ -98,3 +98,88 @@ fn names_drop_import_prefixes_underscores_and_stdcall_suffixes() {
     assert_eq!(normalize("name@"), "name@");
     assert_eq!(normalize("@4"), "@4");
 }
+
+/// One FDE over most of the address space beside many small ones: a point in
+/// a small one finds both, and past the cap of nested ranges the tables are
+/// refused as a whole instead of costing every query a walk over all of them.
+#[test]
+fn nested_ranges_are_found_and_a_deep_stack_is_refused() {
+    let never = |start, end| Region { start, end, cover: Cover::Never };
+    let mut regions: Vec<Region> = (0..4096u64).map(|i| never(0x1000 + 0x10 * i, 0x1008 + 0x10 * i)).collect();
+    regions.push(never(0x1000, 1 << 62));
+    let sites = vec![Site { start: 0x2000, end: 0x2008, at: 0x2010 }];
+    regions.push(Region { start: 0x2000, end: 0x2008, cover: Cover::Sites(sites) });
+    let resumption = Resumption::from_regions(regions, vec![], None);
+    assert_eq!(points(&resumption, 0x2004, 1), Ok(vec![0x2010]));
+    assert_eq!(points(&resumption, 0x1004, 1), Ok(vec![]));
+
+    let stack = |depth: u64| {
+        let regions = (0..depth).map(|i| never(0x1000 - i, 0x1010 + i)).collect();
+        Resumption::from_regions(regions, vec![], None)
+    };
+    assert_eq!(points(&stack(u64::from(MAX_DEPTH)), 0x1008, 1), Ok(vec![]));
+    assert_eq!(points(&stack(u64::from(MAX_DEPTH) + 1), 0x1008, 1), Err(TOO_DEEP));
+}
+
+/// Every FDE naming one LSDA reads it again: each record read counts against
+/// the image's budget, call sites without a landing pad included, so the work
+/// stops at [`mem::MAX_RECORDS`] records.
+#[test]
+fn entries_that_share_one_lsda_stop_at_the_record_budget() {
+    // 2048 records of 4 bytes: the table's length fits a two-byte uleb128.
+    let records = 2048usize;
+    let table_len = 4 * records;
+    let mut lsda = vec![0xff, 0xff, 0x01];
+    lsda.extend([(table_len & 0x7f) as u8 | 0x80, ((table_len >> 7) & 0x7f) as u8]);
+    for _ in 0..records {
+        lsda.extend([0x00, 0x01, 0x00, 0x00]);
+    }
+    let mem = mem::Mem::from_spans(vec![(0x9000, &lsda[..])]);
+    let rounds = mem::MAX_RECORDS / records;
+    for _ in 0..rounds {
+        assert_eq!(ehframe::lsda_cover(&mem, 0x9000, (0x1000, 0x40), 8, true), Cover::Never);
+    }
+    assert_eq!(ehframe::lsda_cover(&mem, 0x9000, (0x1000, 0x40), 8, true), Cover::Unknown(TOO_MANY));
+    assert_eq!(ehframe::lsda_cover(&mem, 0x9000, (0x1000, 0x40), 8, true), Cover::Unknown(TOO_MANY));
+}
+
+/// The landing-pad fixture with its section table cleared and its
+/// `PT_GNU_EH_FRAME` made `PT_NULL`, as `gcc -static` links and a section
+/// strip leaves it: the FDEs are still mapped, but nothing names them.
+fn section_stripped(mut bytes: Vec<u8>) -> Vec<u8> {
+    let u16_at = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]) as usize;
+    let phoff = u64::from_le_bytes(bytes[0x20..0x28].try_into().unwrap()) as usize;
+    let (phentsize, phnum) = (u16_at(&bytes, 0x36), u16_at(&bytes, 0x38));
+    bytes[0x28..0x30].fill(0);
+    bytes[0x3c..0x40].fill(0);
+    for i in 0..phnum {
+        let at = phoff + i * phentsize;
+        if bytes[at..at + 4] == 0x6474_e550u32.to_le_bytes() {
+            bytes[at..at + 4].fill(0);
+        }
+    }
+    bytes
+}
+
+#[test]
+fn an_elf_whose_eh_frame_cannot_be_located_is_refused() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/noreturn_landingpad_x86_64");
+    let original = std::fs::read(&path).unwrap();
+    let read = |bytes: &[u8]| {
+        let file = object::File::parse(bytes).unwrap();
+        let mem = mem::Mem::new(&file);
+        let mut regions = Vec::new();
+        let (frame, uncovered) = eh_frame(&file, &mem, 8, true, &mut regions);
+        (frame.is_some(), uncovered, Resumption::from_regions(regions, vec![], uncovered))
+    };
+    // `caught` calls `raise_code` at 0x4010b1, whose throw lands on the catch
+    // block at 0x4010b6.
+    let (found, uncovered, resumption) = read(&original);
+    assert!(found);
+    assert_eq!(uncovered, None);
+    assert_eq!(points(&resumption, 0x4010b1, 5), Ok(vec![0x4010b6]));
+    let (found, uncovered, resumption) = read(&section_stripped(original));
+    assert!(!found);
+    assert_eq!(uncovered, Some(ehframe::UNLOCATED));
+    assert_eq!(points(&resumption, 0x4010b1, 5), Err(ehframe::UNLOCATED));
+}
