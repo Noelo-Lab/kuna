@@ -13,32 +13,25 @@
 //! printed, so nothing it computes changes. The functions' `globals` then name
 //! the one declaration, and the header declares the global once.
 //!
-//! The declaration:
+//! The declaration is the global's bytes: `undefinedN name` for a width of 1,
+//! 2, 4 or 8 bytes, the prelude's unsigned integer of that width, and
+//! `undefined1 name[N]` for any other width. It states the extent every access
+//! reads, the extent the header states for a global read at one type, and no
+//! type: each access states the type it reads, and the header's comment on the
+//! line names them ([`note`]). Where an access's type is not one C11 6.5p7
+//! lets access the declared bytes (a `float` read of an `unsigned int`, a
+//! `long` read of an `unsigned long long`, any access of the array but a
+//! character's), the comment adds that rebuilding the unit needs
+//! `-fno-strict-aliasing`, which the pointer casts the bodies already print
+//! (`*(float *)&a0[0x14]`) need as well. A signed and an unsigned variant of
+//! one integer type read through the bytes of their width (`short` and
+//! `unsigned short` through `undefined2`) need no flag. A value conversion
+//! would change the bits a reader sees, and a `memcpy` through a local would
+//! need statement-level rewrites of every store, so neither is attempted.
 //!
-//! * when every function reads the global at one type, and those types are a
-//!   signed and an unsigned variant of one integer type (`short`, `int`,
-//!   `long`, `long long`) or character types, the type most of the functions
-//!   read it at. C11 6.5p7 lets each of these types access an object of the
-//!   others, and qualified types, which it also permits, are not among them.
-//! * otherwise, its bytes ([`Rule::Bytes`]): `undefinedN name` for a width of
-//!   1, 2, 4 or 8 bytes, the prelude's unsigned integer of that width, and
-//!   `undefined1 name[N]` for any other width. It states the extent every
-//!   access reads, the extent the header states for a global read at one type,
-//!   and no type: each access states the type it reads, and the header's
-//!   comment on the line names them ([`note`]). Where an access's type is not
-//!   one C11 6.5p7 lets access the declared bytes (a `float` read of an
-//!   `unsigned int`, a `long` read of an `unsigned long long`, any access of
-//!   the array but a character's), the comment adds that rebuilding the unit
-//!   needs `-fno-strict-aliasing`, which the pointer casts the bodies already
-//!   print (`*(float *)&a0[0x14]`) need as well. A value conversion would
-//!   change the bits a reader sees, and a `memcpy` through a local would need
-//!   statement-level rewrites of every store, so neither is attempted.
-//!
-//! A function that reads the global at two types is declared by the bytes
-//! too. Every cast comes from the type the render recorded at that access's own
-//! token, never from the function's summary, so two types in one function are
-//! cast as two functions' would be; only the first rule counts functions, and
-//! so only it needs each function to read the global at one type.
+//! Every cast comes from the type the render recorded at that access's own
+//! token, never from the function's summary, so a function that reads the
+//! global at two types is cast at each access, as two functions' would be.
 //!
 //! A type the program states for the symbol never reaches this pass: a `data`
 //! directive locks the symbol's type, the render then prints every access at
@@ -58,19 +51,18 @@
 //! its cast type is the declaration the render emitted that token at, never the
 //! function's summary. A token with no emitted type declines the global, unless
 //! its function's only facts are an agnostic placeholder and the declaration is
-//! an integer, which any such read accepts. A token emitted at another rank than
-//! the first rule's declaration declines it too, and so does one emitted at a
-//! type no function's facts hold when the bytes declare it. The recorded text
-//! is then checked to spell the name as a whole identifier before any edit. A
-//! global is left as it was, undeclared, when two functions use it at two
-//! widths, when it is an array or an aggregate, when the layout omits it, when
-//! any function that uses it, cast or not, has no recorded token for it, or
-//! when a recorded token that spells its name does not resolve to its address,
-//! has no emitted type it may take, or no longer spells it. That checks the
-//! tokens the render recorded; it is not proof that the render recorded every
-//! access. A function's agnostic integer placeholder yields to the typed reads,
-//! as `global_declarations` has it, so a global with one typed declaration is
-//! left to that rule and gets no casts.
+//! an integer, which any such read accepts. A token emitted at a type no
+//! function's facts hold declines it too. The recorded text is then checked to
+//! spell the name as a whole identifier before any edit. A global is left as it
+//! was, undeclared, when two functions use it at two widths, when it is an
+//! array or an aggregate, when the layout omits it, when any function that uses
+//! it, cast or not, has no recorded token for it, or when a recorded token that
+//! spells its name does not resolve to its address, has no emitted type it may
+//! take, or no longer spells it. That checks the tokens the render recorded; it
+//! is not proof that the render recorded every access. A function's agnostic
+//! integer placeholder yields to the typed reads, as `global_declarations` has
+//! it, so a global with one typed declaration is left to that rule and gets no
+//! casts.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -86,25 +78,6 @@ struct Wrap {
     prefix: String,
 }
 
-/// How a global read at two types is declared.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Rule {
-    /// At the type most functions read it at: each function reads it at one
-    /// type, a signed or an unsigned variant of one integer type or a
-    /// character type, so each access may alias the declared object.
-    Vote,
-    /// By its bytes, each access cast to the type it reads.
-    Bytes,
-}
-
-/// The declaration [`choose`] gives a global, how it chose it, and the
-/// results whose `globals` must name it afterwards.
-struct Choice {
-    declared: GlobalInfo,
-    rule: Rule,
-    rewrite: Vec<usize>,
-}
-
 pub(crate) fn reconcile(results: &mut [FuncResult]) {
     let layout = crate::project::GlobalLayout::of(results);
     let mut by_name: BTreeMap<&str, Vec<(usize, usize)>> = BTreeMap::new();
@@ -116,21 +89,22 @@ pub(crate) fn reconcile(results: &mut [FuncResult]) {
                 .push((r, g));
         }
     }
-    let mut chosen: Vec<(String, GlobalInfo, Vec<usize>)> = Vec::new();
+    let mut chosen: Vec<(String, GlobalInfo, BTreeSet<usize>)> = Vec::new();
     let mut wraps: BTreeMap<usize, Vec<Wrap>> = BTreeMap::new();
     for (name, uses) in &by_name {
-        let Some(choice) = choose(results, uses) else {
+        let Some(declared) = choose(results, uses) else {
             continue;
         };
-        if layout.omits(choice.declared.address) {
+        if layout.omits(declared.address) {
             continue;
         }
-        match plan(results, uses, name, &choice) {
+        match plan(results, uses, name, &declared) {
             Some(planned) if !planned.is_empty() => {
                 for (r, wrap) in planned {
                     wraps.entry(r).or_default().push(wrap);
                 }
-                chosen.push((name.to_string(), choice.declared, choice.rewrite));
+                let rewrite = uses.iter().map(|&(r, _)| r).collect();
+                chosen.push((name.to_string(), declared, rewrite));
             }
             _ => {}
         }
@@ -158,20 +132,14 @@ pub(crate) fn reconcile(results: &mut [FuncResult]) {
 /// validated site, or a site's cast cannot be spelled or is one the global may
 /// not take. A site with no emitted type takes no cast when its function's
 /// facts are all an agnostic placeholder and the declaration is an integer,
-/// which any such read accepts, and declines otherwise. Under [`Rule::Vote`] a
-/// site emitted at another rank than the declaration's declines; under
-/// [`Rule::Bytes`] one emitted at a type no function's facts hold does.
+/// which any such read accepts, and declines otherwise. A site emitted at a
+/// type no function's facts hold declines.
 fn plan(
     results: &[FuncResult],
     uses: &[(usize, usize)],
     name: &str,
-    choice: &Choice,
+    declared: &GlobalInfo,
 ) -> Option<Vec<(usize, Wrap)>> {
-    let declared = &choice.declared;
-    let rank = match choice.rule {
-        Rule::Vote => Some(alias_rank(&declared.declaration, name)?),
-        Rule::Bytes => None,
-    };
     let facts: BTreeSet<&str> = uses
         .iter()
         .map(|&(r, g)| results[r].globals[g].declaration.as_str())
@@ -197,11 +165,7 @@ fn plan(
             if emitted == declared.declaration {
                 continue;
             }
-            let allowed = match rank {
-                Some(rank) => alias_rank(&emitted, name) == Some(rank),
-                None => facts.contains(emitted.as_str()),
-            };
-            if !allowed {
+            if !facts.contains(emitted.as_str()) {
                 return None;
             }
             let wrap = Wrap {
@@ -218,6 +182,7 @@ fn plan(
 /// The rank of a plain integer declaration `ty name`, the same for the types
 /// C lets one access through the other: a signed or unsigned variant of one
 /// integer type, and the three character types (which may access any object).
+/// [`note`] reads it to tell whether an access needs `-fno-strict-aliasing`.
 pub(crate) fn alias_rank(declaration: &str, name: &str) -> Option<u8> {
     let head = declaration.strip_suffix(name)?.trim_end();
     let (mut short, mut chars, mut longs, mut other) = (false, false, 0u8, false);
@@ -243,12 +208,11 @@ pub(crate) fn alias_rank(declaration: &str, name: &str) -> Option<u8> {
         })
 }
 
-/// The declaration a named global takes, how, and the results whose globals
-/// must name it, or `None` when its uses already agree or cannot be
-/// reconciled.
-fn choose(results: &[FuncResult], uses: &[(usize, usize)]) -> Option<Choice> {
+/// The declaration of a named global's bytes, naming the types its functions
+/// read it at, or `None` when its uses already agree or cannot be reconciled.
+fn choose(results: &[FuncResult], uses: &[(usize, usize)]) -> Option<GlobalInfo> {
     let first = &results[uses[0].0].globals[uses[0].1];
-    let mut per_result: BTreeMap<usize, Vec<&GlobalInfo>> = BTreeMap::new();
+    let mut facts: Vec<&GlobalInfo> = Vec::new();
     for &(r, g) in uses {
         let global = &results[r].globals[g];
         let scalar = global.direct
@@ -260,15 +224,12 @@ fn choose(results: &[FuncResult], uses: &[(usize, usize)]) -> Option<Choice> {
         if !scalar || results[r].error.is_some() || results[r].code.is_none() {
             return None;
         }
-        let entries = per_result.entry(r).or_default();
-        if !entries.iter().any(|e| e.declaration == global.declaration) {
-            entries.push(global);
-        }
+        facts.push(global);
     }
-    let all = || per_result.values().flatten().copied();
-    let integers = all().any(|g| !g.unknown) && all().all(|g| g.unknown || g.integer);
+    let integers =
+        facts.iter().any(|g| !g.unknown) && facts.iter().all(|g| g.unknown || g.integer);
     let mut read: Vec<&str> = Vec::new();
-    for global in all().filter(|g| !(integers && g.unknown && g.integer)) {
+    for global in facts.iter().filter(|g| !(integers && g.unknown && g.integer)) {
         if !read.contains(&global.declaration.as_str()) {
             read.push(&global.declaration);
         }
@@ -277,14 +238,10 @@ fn choose(results: &[FuncResult], uses: &[(usize, usize)]) -> Option<Choice> {
         return None;
     }
     read.sort_unstable();
-    if let Some(choice) = vote(&per_result) {
-        return Some(choice);
-    }
-    let declaration = bytes(&first.name, first.size)?;
-    let declared = GlobalInfo {
+    Some(GlobalInfo {
         address: first.address,
         name: first.name.clone(),
-        declaration,
+        declaration: bytes(&first.name, first.size)?,
         size: first.size,
         unknown: false,
         direct: true,
@@ -292,57 +249,6 @@ fn choose(results: &[FuncResult], uses: &[(usize, usize)]) -> Option<Choice> {
         elem: false,
         integer: bytes_integer(first.size).is_some(),
         read_as: read.iter().map(|d| d.to_string()).collect(),
-    };
-    Some(Choice {
-        declared,
-        rule: Rule::Bytes,
-        rewrite: per_result.keys().copied().collect(),
-    })
-}
-
-/// [`Rule::Vote`]: the type most functions read the global at, when each reads
-/// it at one type and those types share one [`alias_rank`].
-fn vote(per_result: &BTreeMap<usize, Vec<&GlobalInfo>>) -> Option<Choice> {
-    let mut single: BTreeMap<usize, &GlobalInfo> = BTreeMap::new();
-    for (&r, entries) in per_result {
-        let [global] = entries.as_slice() else {
-            return None;
-        };
-        single.insert(r, *global);
-    }
-    let mut ranks = single
-        .values()
-        .map(|g| alias_rank(&g.declaration, &g.name));
-    let rank = ranks.next()??;
-    if !ranks.all(|r| r == Some(rank)) {
-        return None;
-    }
-    let mut counts: Vec<(&GlobalInfo, usize)> = Vec::new();
-    for global in single.values() {
-        match counts
-            .iter_mut()
-            .find(|(d, _)| d.declaration == global.declaration)
-        {
-            Some((_, n)) => *n += 1,
-            None => counts.push((global, 1)),
-        }
-    }
-    if counts.len() < 2 {
-        return None;
-    }
-    let declared = counts
-        .iter()
-        .fold(counts[0], |best, &c| if c.1 > best.1 { c } else { best })
-        .0;
-    let rewrite = single
-        .iter()
-        .filter(|(_, g)| g.declaration != declared.declaration)
-        .map(|(&r, _)| r)
-        .collect();
-    Some(Choice {
-        declared: declared.clone(),
-        rule: Rule::Vote,
-        rewrite,
     })
 }
 

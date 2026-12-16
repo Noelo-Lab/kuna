@@ -2568,8 +2568,10 @@ mod tests {
     }
 
     /// `mode` is a `short` to `quarter` and an `unsigned short` to `scaled` and
-    /// `set_mode`: the header declares it `unsigned short`, and `quarter` reads
-    /// the same bytes as a `short`. Its pointer-argument sites move with the text.
+    /// `set_mode`: the header declares its two bytes, `quarter` reads them as a
+    /// `short`, and `scaled` and `set_mode` as an `unsigned short`, a pair that
+    /// needs no `-fno-strict-aliasing`. Its pointer-argument sites move with the
+    /// text.
     #[test]
     fn a_global_read_at_two_types_is_declared_once_and_cast_where_it_differs() {
         use kuna_decomp::kuna_pointerargs::{Call, Kind, Name, Position, Record, Site};
@@ -2617,7 +2619,7 @@ mod tests {
         );
         let scaled = function(0x2000, "unsigned int scaled(void)\n{\n  return mode >> 2;\n}", "unsigned short", vec![at(3, 9, "unsigned short")], vec![]);
         let set = function(0x3000, "void set_mode(unsigned short a0)\n{\n  mode = a0;\n}", "unsigned short", vec![at(3, 2, "unsigned short")], vec![]);
-        let mut results = vec![quarter, scaled.clone(), set.clone()];
+        let mut results = vec![quarter, scaled, set];
         crate::kuna_globaltypes::reconcile(&mut results);
         assert_eq!(
             results[0].code.as_deref(),
@@ -2626,10 +2628,25 @@ mod tests {
         let record = results[0].pointerargs.as_ref().unwrap();
         assert_eq!((record.calls[0].position.column, record.calls[0].expression.as_str()), (7, "(*(short *)&mode)"));
         assert_eq!((record.calls[1].position.column, record.calls[1].expression.as_str()), (25, "&v1"));
-        assert_eq!(results[1].code, scaled.code);
-        assert_eq!(results[2].code, set.code);
-        assert!(results.iter().all(|r| r.globals == vec![global("unsigned short")]));
-        assert_eq!(global_declarations(&results), "extern unsigned short mode;\n");
+        assert_eq!(
+            results[1].code.as_deref(),
+            Some("unsigned int scaled(void)\n{\n  return (*(unsigned short *)&mode) >> 2;\n}")
+        );
+        assert_eq!(
+            results[2].code.as_deref(),
+            Some("void set_mode(unsigned short a0)\n{\n  (*(unsigned short *)&mode) = a0;\n}")
+        );
+        let bytes = super::GlobalInfo {
+            declaration: "undefined2 mode".into(),
+            read_as: vec!["short mode".into(), "unsigned short mode".into()],
+            ..global("unsigned short")
+        };
+        assert!(results.iter().all(|r| r.globals == vec![bytes.clone()]));
+        assert_eq!(
+            global_declarations(&results),
+            "extern undefined2 mode; /* mode is read at two types (short, unsigned short): declared by its 2 bytes, \
+             each access cast to the type it reads */\n"
+        );
         let once = results.clone();
         crate::kuna_globaltypes::reconcile(&mut results);
         assert!(results.iter().zip(&once).all(|(a, b)| a.code == b.code), "a second pass changes nothing");
@@ -2700,11 +2717,10 @@ mod tests {
             vec![wide, function("y = mode;", &["unsigned short"], 4), function("z = mode;", &["unsigned short"], 4)],
             // A function that already has the chosen type but no record of its access.
             vec![function("x = mode;", &["short"], 4), function("y = mode;", &["unsigned short"], 4), unrecorded("z = mode;", "unsigned short")],
-            // A site with no emitted type, and one emitted at a type the summary does not hold.
+            // A typed function's site with no emitted type, and a site emitted at a
+            // type no function's facts hold.
             vec![function("x = mode;", &["short"], 4), function("y = mode;", &["unsigned short"], 4), untyped("z = mode;", "short")],
             vec![function("x = mode;", &["short"], 4), function("y = mode;", &["unsigned short"], 4), retyped("z = mode;", "short", "int")],
-            // The same two for a pair the bytes declare: a typed function's site
-            // with no type, and a site at a type no function's facts hold.
             vec![function("x = mode;", &["float"], 4), function("y = mode;", &["unsigned int"], 4), untyped("z = mode;", "unsigned int")],
             vec![function("x = mode;", &["float"], 4), function("y = mode;", &["unsigned int"], 4), retyped("z = mode;", "unsigned int", "int")],
             // A token spelled like the global that the render did not resolve to it.
@@ -2890,20 +2906,27 @@ mod tests {
         );
     }
 
-    /// Two types of one width that C does not let alias take the bytes, and
-    /// the comment asks for `-fno-strict-aliasing`. (A pair it lets alias
-    /// takes the bytes only when one function reads both, above, and then
-    /// needs no flag.)
+    /// Every pair of one width takes the bytes. The comment asks for
+    /// `-fno-strict-aliasing` where C does not let a type read them, and not
+    /// for a signed and an unsigned variant of the bytes' own integer.
     #[test]
-    fn the_bytes_take_every_pair_the_vote_cannot_and_name_the_flag_per_global() {
+    fn every_pair_takes_the_bytes_and_the_flag_is_the_globals_own() {
         for (types, declaration, flag) in [
+            (["short", "unsigned short", "unsigned short"], "undefined2 mode", false),
+            (["int", "unsigned int", "unsigned int"], "undefined4 mode", false),
+            (["long long", "unsigned long long", "long long"], "undefined8 mode", false),
+            (["long", "unsigned long", "unsigned long"], "undefined8 mode", true),
             (["float", "unsigned int", "unsigned int"], "undefined4 mode", true),
             (["int", "unsigned int", "float"], "undefined4 mode", true),
             (["long", "long long", "long long"], "undefined8 mode", true),
             (["char *", "unsigned long", "unsigned long"], "undefined8 mode", true),
             (["double", "unsigned long", "long"], "undefined8 mode", true),
         ] {
-            let size = if declaration.starts_with("undefined8") { 8 } else { 4 };
+            let size = match &declaration[..10] {
+                "undefined8" => 8,
+                "undefined2" => 2,
+                _ => 4,
+            };
             let mut results: Vec<FuncResult> = types
                 .iter()
                 .map(|&ty| global_user("mode", size, "x = mode;", &[(ty, false)], &[(1, 4, Some(ty))]))
@@ -3035,8 +3058,9 @@ mod tests {
         let mut after = results.clone();
         crate::kuna_globaltypes::reconcile(&mut after);
         assert_eq!(after[0].code.as_deref(), Some("x = (*(short *)&dat_5004);"));
+        assert_eq!(after[1].code.as_deref(), Some("x = (*(unsigned short *)&dat_5004);"));
         let header = global_declarations(&after);
-        assert!(header.contains("extern unsigned short dat_5004;"), "{header}");
+        assert!(header.contains("extern undefined2 dat_5004; /* dat_5004 is read at two types"), "{header}");
         assert!(header.contains("extern int dat_5000;"), "{header}");
         assert!(!header.contains("overlapped"), "{header}");
         let results = vec![
@@ -3048,12 +3072,14 @@ mod tests {
         crate::kuna_globaltypes::reconcile(&mut after);
         assert!(after.iter().zip(&results).all(|(a, b)| a.code == b.code && a.globals == b.globals));
         let header = global_declarations(&after);
-        assert!(!header.contains("extern unsigned short dat_5004;"), "{header}");
+        assert!(!header.contains("extern undefined2 dat_5004;"), "{header}");
         assert!(header.contains("dat_5004"), "{header}");
     }
 
+    /// The pairs C11 6.5p7 lets access each other share a rank, which the
+    /// bytes' comment reads to leave out `-fno-strict-aliasing`.
     #[test]
-    fn a_global_read_as_signed_and_unsigned_of_one_rank_is_the_only_pair_reconciled() {
+    fn a_signed_and_an_unsigned_variant_of_one_rank_share_it() {
         for (a, b, ok) in [
             ("short", "unsigned short", true),
             ("int", "unsigned int", true),

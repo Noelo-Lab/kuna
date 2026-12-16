@@ -1540,42 +1540,31 @@ printed, so a signed compare, a division, a `float` add or a call through the
 slot computes what it did. The functions' `globals` then name the one
 declaration, so `global_declarations` declares the global once.
 
-The declaration comes from one of two rules. When each function reads the
-global at one type, and those types are a pair on the exporter's allowlist, the
-global is declared at the type the most functions use. The allowlist is a
-subset of what C11 6.5p7 permits (a qualified version of a compatible type is
-also permitted, and stays rejected): a signed or unsigned variant of one
-integer type, and the character types, which may access any object. They are
-`short` with `unsigned short`, `int` with `unsigned int`, `long` with `unsigned
-long`, `long long` with `unsigned long long`, and `char`, `signed char` and
-`unsigned char`. Every cast this rule makes is an access C defines, so it does
-not rely on `-fno-strict-aliasing`.
-
-Any other global read at two types (a pair of one width off the allowlist: a
-`float` and an `unsigned int`, a `long` and a `long long`, distinct types even
-where, as on LP64, they share a width (C11 6.2.5p14), a pointer and an
-integer; or a function that reads the global at two types) is declared by its
-bytes: `undefinedN name` for a width N of 1, 2, 4 or 8, the prelude's unsigned
-integer of that width, and `undefined1 name[N]` for any other width. That
-states the global's extent, the extent the header states for a global read at
-one type (for a `dat_<addr>`, the width its accesses read), and no type: every
-access that reads another type is cast to it, and the header's comment on the
-line names the types and the width (`extern undefined4 Fltsize; /* Fltsize is
-read at two types (float, unsigned int): declared by its 4 bytes, each access
-cast to the type it reads; rebuilding needs -fno-strict-aliasing */`). The
-last clause is the global's own. It is there when some access's type is one
-C11 6.5p7 does not let access the declared bytes (neither a character type nor
-a signed or unsigned variant of the declared integer; for an array, anything
-but a character type), and absent otherwise, as for a function that reads
-`mode` as `short` and as `unsigned short` through `undefined2`. The bodies'
-own pointer casts (`*(float *)&a0[0x14]`) need the same option. Every cast is
-the type the render recorded at its own token, never the function's summary,
-so a function that reads the global at two types is cast at each access, as
-two functions' would be; only the allowlist rule counts functions, and so only
-it needs each function to read the global at one type. Two other rewrites were
-weighed and not taken: a value conversion (`(T)name`) changes the bits a
-`float` reader sees, and a `memcpy` through a local would need every store,
-compound assignment and address-of rewritten as statements.
+The declaration is the global's bytes: `undefinedN name` for a width N of 1,
+2, 4 or 8, the prelude's unsigned integer of that width, and `undefined1
+name[N]` for any other width. That states the global's extent, the extent the
+header states for a global read at one type (for a `dat_<addr>`, the width its
+accesses read), and no type: every access that reads another type is cast to
+it, and the header's comment on the line names the types and the width
+(`extern undefined4 Fltsize; /* Fltsize is read at two types (float, unsigned
+int): declared by its 4 bytes, each access cast to the type it reads;
+rebuilding needs -fno-strict-aliasing */`). The last clause is the global's
+own. It is there when some access's type is one C11 6.5p7 does not let access
+the declared bytes: neither a character type, which may access any object, nor
+a signed or unsigned variant of the declared integer (a qualified version of
+either is also permitted, and still asks for the flag); for an array, anything
+but a character type. It is absent otherwise: `tiffcp`'s `compression`, a
+`short` and an `unsigned short`, is read through `undefined2` with no flag.
+Pairs of one width that are distinct types, even where, as on LP64, they share
+a representation (C11 6.2.5p14), ask for it: `long` and `unsigned long` read
+through `undefined8`, an `unsigned long long`, as `long` and `long long` do. The
+bodies' own pointer casts (`*(float *)&a0[0x14]`) need the same option. Every
+cast is the type the render recorded at its own token, never the function's
+summary, so a function that reads the global at two types is cast at each
+access, as two functions' would be. Two other rewrites were weighed and not
+taken: a value conversion (`(T)name`) changes the bits a `float` reader sees,
+and a `memcpy` through a local would need every store, compound assignment and
+address-of rewritten as statements.
 
 A type the program states for the symbol never reaches this pass: a `data`
 directive locks the symbol's type, the render then prints every access at it,
@@ -1602,9 +1591,8 @@ does not prove the render recorded every access. Functions that use the
 global at two widths (a wide store gcc merged from adjacent fields, which the
 layout below must still see), a function whose render recorded none of its
 accesses, a token that spells the name but was not resolved to its address, a
-site with no emitted type it may take, a site off the allowlist where that rule
-declares the global or at a type no function's facts hold where the bytes do, a
-site that no longer spells the name, an aggregate, an array, a
+site with no emitted type it may take, a site at a type no function's facts
+hold, a site that no longer spells the name, an aggregate, an array, a
 name two addresses share, or a global the header will omit (another global's
 extent covers it, or a second name shares its address) leaves the global and
 every function's text as before, undeclared with its comment. What the header
@@ -5599,8 +5587,8 @@ reconciled it first (**Globals read at two types**, in the pointer-argument
 section above); and with no direct access, a type is preferred to the unknown
 byte a `void *` use stands for, then the larger object, then the declaration
 more functions make. For a global the batch did not reconcile, every other type
-is listed in a comment on the line; a reconciled one carries its other types in
-the casts, and one declared by its bytes keeps a comment naming them. Over the 45 exports of the cast
+is listed in a comment on the line; a reconciled one is declared by its bytes,
+carries its types in the casts, and keeps a comment naming them. Over the 45 exports of the cast
 corpus that is 891 declarations, 173 of them with such a comment and 60
 addresses left undeclared; `gcc -fsyntax-only` reports 36,471 errors against
 36,648 without the option, because direct reads of a now-declared name
