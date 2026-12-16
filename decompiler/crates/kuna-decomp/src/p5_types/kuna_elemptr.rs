@@ -2167,16 +2167,10 @@ pub fn state(arch: &mut crate::architecture::Architecture, entry: &Address, data
     }
 }
 
-/// What the function keyed `k` stated for its callers ([`state`]), for
-/// [`restore`].
-pub fn statement(arch: &crate::architecture::Architecture, k: (int4, uintb)) -> Option<Rc<Stated>> {
-    arch.kuna_elemptr.stated.get(&k).cloned()
-}
-
-/// Put back `stated`, what the function keyed `k` stated before a decompile
-/// the run then discarded (`kuna_protoorder::Statements`), so its callers read
-/// what the body the run prints states.
-pub fn restore(arch: &mut crate::architecture::Architecture, k: (int4, uintb), stated: Option<Rc<Stated>>) {
+/// Set what the function keyed `k` stated for its callers, as [`state`] does,
+/// for a test of a round's put-back (`kuna_protoorder::Statements`).
+#[cfg(test)]
+pub(crate) fn restore(arch: &mut crate::architecture::Architecture, k: (int4, uintb), stated: Option<Rc<Stated>>) {
     match stated {
         Some(s) => {
             arch.kuna_elemptr.stated.insert(k, s);
@@ -2564,7 +2558,7 @@ impl GlobalVerdict {
 /// reads it through its address another way prints its own cast, and compiles
 /// against any declaration).  The functions that typed an object another
 /// function disagrees about are decompiled again with it blocked.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Ledger {
     /// A batch is running and recording.
     pub recording: bool,

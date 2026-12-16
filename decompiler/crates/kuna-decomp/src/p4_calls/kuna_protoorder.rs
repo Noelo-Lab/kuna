@@ -2194,74 +2194,64 @@ pub fn restore(arch: &mut Architecture, k: (int4, uintb), stated: Option<Rc<Reco
     }
 }
 
-/// Everything a decompile of one function states for the functions the run
-/// decompiles after it, each under the key [`stated_key`] gives: its recovered
-/// prototype ([`park_recovered`]), what it returns (`kuna_callrettype`), the
-/// narrow value it returns zero-extended (`kuna_narrowret`), whether it returns
-/// a value and in what storage (`kuna_voidret`), which of its pointers are
-/// indexed buffers (`kuna_elemptr`), and whether a tail call to it loses nothing
-/// (`kuna_gottailcall`). These are the tables a decompile that parks writes
-/// (`kuna-console`'s `park_recovered_proto`).
+/// Everything a decompile of one function leaves for the decompiles and the
+/// rounds after it. Its statements, each under the key [`stated_key`] gives:
+/// its recovered prototype ([`park_recovered`]), what it returns
+/// (`kuna_callrettype`) and the narrow value it returns zero-extended
+/// (`kuna_narrowret`). And whole, since a decompile writes them under other
+/// functions' keys too: `kuna_voidret`'s ledger (whether it returns a value
+/// and in what storage, each parameter's class, a float return's bits and
+/// sources, and the reads of its callees' returns it made as a caller),
+/// `kuna_callrettype`'s refusals of its callees' statements, `kuna_elemptr`'s
+/// ledger (its indexed buffers and what it said of each global),
+/// `kuna_gottailcall`'s (whether a tail call to it loses nothing, and the
+/// stubs waiting on it), and the records a round collects from every
+/// decompile: `kuna_calleevote`'s call sites, `kuna_callerargs`',
+/// `kuna_structflow`'s summaries, `kuna_callbacktype`'s facts and
+/// `kuna_calleereginputs`' custom-register reads and calls. These are every
+/// table on [`Architecture`] a decompile writes that something after it reads,
+/// all but the caches of what the image's own bytes say.
 ///
 /// The callee-first run decompiles a function again in several rounds, and each
 /// round drops a redo by its own rule: one that moved the arity or the narrow
 /// return, or one whose C failed after its statements were written (a render
-/// past its budget, or a panic). The dropped redo has written them all, and a caller
-/// decompiled after it, or a bound PLT stub that takes the statement as its
-/// export's prototype (`kuna_gottailcall::bound_tail_pieces`), would read a body
-/// the run does not print. So every redo takes them first ([`Statements::of`])
-/// and the round puts them back where it drops it ([`Statements::restore`]): each
-/// table then holds what the decompile the run keeps stated, or nothing.
-#[derive(Clone)]
+/// past its budget, or a panic). The dropped redo has written them all, and a
+/// caller decompiled after it, a round's vote, or a bound PLT stub that takes
+/// the statement as its export's prototype
+/// (`kuna_gottailcall::bound_tail_pieces`), would read a body the run does not
+/// print. So every redo takes them first ([`Statements::of`]) and the round puts
+/// them back where it drops it ([`Statements::restore`]). A round keeps or drops
+/// each redo before it starts the next decompile, so only that redo ran between
+/// the two: putting the whole tables back undoes exactly what it wrote, and each
+/// table then holds what the decompiles the run keeps wrote.
 pub struct Statements {
     key: Option<(int4, uintb)>,
     parked: Option<Rc<RecoveredTypes>>,
     returned: Option<Rc<crate::kuna_callrettype::StatedReturn>>,
     narrow: Option<Rc<crate::kuna_narrowret::NarrowReturn>>,
-    returns: Option<crate::kuna_voidret::Returns>,
-    storage: Option<(Address, int4)>,
-    elements: Option<Rc<crate::kuna_elemptr::Stated>>,
-    tail: Option<crate::kuna_gottailcall::Callee>,
+    refused: std::collections::HashSet<crate::kuna_callrettype::Refusal>,
+    voidret: crate::kuna_voidret::Ledger,
+    elemptr: crate::kuna_elemptr::Ledger,
+    gottailcall: crate::kuna_gottailcall::Ledger,
+    calleevote: crate::kuna_calleevote::Ledger,
+    callerargs: crate::kuna_callerargs::Ledger,
+    structflow: crate::kuna_structflow::Ledger,
+    callbacktype: crate::kuna_callbacktype::Ledger,
+    custom_reads: std::collections::HashMap<uintb, u8>,
+    custom_calls: std::collections::HashMap<uintb, std::collections::BTreeSet<(uintb, uintb)>>,
 }
 
-impl Statements {
-    /// What the function entered at `entry` has stated so far.
-    pub fn of(arch: &Architecture, entry: &Address) -> Statements {
-        let Some(k) = stated_key(entry) else {
-            return Statements {
-                key: None,
-                parked: None,
-                returned: None,
-                narrow: None,
-                returns: None,
-                storage: None,
-                elements: None,
-                tail: None,
-            };
-        };
-        Statements {
-            key: Some(k),
-            parked: statement(arch, k),
-            returned: crate::kuna_callrettype::statement(arch, k),
-            narrow: crate::kuna_narrowret::statement(arch, k),
-            returns: crate::kuna_voidret::returns(arch, k),
-            storage: crate::kuna_voidret::return_storage(arch, k),
-            elements: crate::kuna_elemptr::statement(arch, k),
-            tail: crate::kuna_gottailcall::filed(arch, k),
-        }
-    }
+/// What a function had stated before a redo, for a round that compares the
+/// redo's statement with it ([`Statements::said`]).
+#[derive(Clone)]
+pub struct Said {
+    returned: Option<Rc<crate::kuna_callrettype::StatedReturn>>,
+    narrow: Option<Rc<crate::kuna_narrowret::NarrowReturn>>,
+    returns: Option<crate::kuna_voidret::Returns>,
+    storage: Option<(Address, int4)>,
+}
 
-    /// Put every table back as [`Statements::of`] read it.
-    pub fn restore(&self, arch: &mut Architecture) {
-        let Some(k) = self.key else { return };
-        restore(arch, k, self.parked.clone());
-        crate::kuna_callrettype::restore(arch, k, self.returned.clone());
-        crate::kuna_narrowret::restore(arch, k, self.narrow.clone());
-        crate::kuna_voidret::restore(arch, k, self.returns, self.storage.clone());
-        crate::kuna_elemptr::restore(arch, k, self.elements.clone());
-        crate::kuna_gottailcall::restore(arch, k, self.tail);
-    }
-
+impl Said {
     /// What it stated it returns (`kuna_callrettype`).
     pub fn returned(&self) -> Option<&crate::kuna_callrettype::StatedReturn> {
         self.returned.as_deref()
@@ -2280,6 +2270,70 @@ impl Statements {
     /// The storage it returned a value in (`kuna_voidret`).
     pub fn return_storage(&self) -> Option<(Address, int4)> {
         self.storage.clone()
+    }
+}
+
+impl Statements {
+    /// What the function entered at `entry`, and every decompile before it,
+    /// has left so far.
+    pub fn of(arch: &Architecture, entry: &Address) -> Statements {
+        let key = stated_key(entry);
+        Statements {
+            key,
+            parked: key.and_then(|k| statement(arch, k)),
+            returned: key.and_then(|k| crate::kuna_callrettype::statement(arch, k)),
+            narrow: key.and_then(|k| crate::kuna_narrowret::statement(arch, k)),
+            refused: arch.kuna_callret_refused.clone(),
+            voidret: arch.kuna_voidret.clone(),
+            elemptr: arch.kuna_elemptr.clone(),
+            gottailcall: arch.kuna_gottailcall.clone(),
+            calleevote: arch.kuna_calleevote.clone(),
+            callerargs: arch.kuna_callerargs.clone(),
+            structflow: arch.kuna_structflow.clone(),
+            callbacktype: arch.kuna_callbacktype.clone(),
+            custom_reads: arch.kuna_custom_reg_reads.clone(),
+            custom_calls: arch.kuna_custom_reg_calls.clone(),
+        }
+    }
+
+    /// Put every table back as [`Statements::of`] read it. A forced decompile
+    /// that displaced the function's return is over either way, so it is no
+    /// longer displacing and its return is settled again
+    /// (`kuna_voidret::restore`).
+    pub fn restore(self, arch: &mut Architecture) {
+        arch.kuna_callret_refused = self.refused;
+        arch.kuna_voidret = self.voidret;
+        arch.kuna_elemptr = self.elemptr;
+        arch.kuna_gottailcall = self.gottailcall;
+        arch.kuna_calleevote = self.calleevote;
+        arch.kuna_callerargs = self.callerargs;
+        arch.kuna_structflow = self.structflow;
+        arch.kuna_callbacktype = self.callbacktype;
+        arch.kuna_custom_reg_reads = self.custom_reads;
+        arch.kuna_custom_reg_calls = self.custom_calls;
+        let Some(k) = self.key else { return };
+        restore(arch, k, self.parked);
+        crate::kuna_callrettype::restore(arch, k, self.returned);
+        crate::kuna_narrowret::restore(arch, k, self.narrow);
+        let (returns, storage) = (crate::kuna_voidret::returns(arch, k), crate::kuna_voidret::return_storage(arch, k));
+        crate::kuna_voidret::restore(arch, k, returns, storage);
+    }
+
+    /// What the function had stated about what it returns, for a round that
+    /// compares a redo's statement with it.
+    pub fn said(&self) -> Said {
+        let k = self.key;
+        Said {
+            returned: self.returned.clone(),
+            narrow: self.narrow.clone(),
+            returns: k.and_then(|k| self.voidret.returns.get(&k).copied()),
+            storage: k.and_then(|k| self.voidret.storage.get(&k).cloned()),
+        }
+    }
+
+    /// The narrow value it stated it returns (`kuna_narrowret`).
+    pub fn narrow(&self) -> Option<&crate::kuna_narrowret::NarrowReturn> {
+        self.narrow.as_deref()
     }
 }
 

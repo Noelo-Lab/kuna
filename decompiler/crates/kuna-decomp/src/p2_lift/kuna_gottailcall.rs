@@ -165,26 +165,6 @@ pub fn callable(arch: &Architecture, data: &Funcdata, dest: &Address) -> bool {
     ok
 }
 
-/// What the run filed for the function keyed `k` ([`record`]): whether a tail
-/// call to it loses nothing, for [`restore`].
-pub fn filed(arch: &Architecture, k: Key) -> Option<Callee> {
-    arch.kuna_gottailcall.callable.get(&k).copied()
-}
-
-/// Put back `filed`, what the run filed for the function keyed `k` before a
-/// decompile it then discarded (`kuna_protoorder::Statements`), so a caller's
-/// tail call to it rests on the body the run prints.
-pub fn restore(arch: &mut Architecture, k: Key, filed: Option<Callee>) {
-    match filed {
-        Some(c) => {
-            arch.kuna_gottailcall.callable.insert(k, c);
-        }
-        None => {
-            arch.kuna_gottailcall.callable.remove(&k);
-        }
-    }
-}
-
 /// Note that the flow of `data` follows a one-destination table to `dest`
 /// instead of taking a tail call.
 pub fn followed(arch: &Architecture, data: &Funcdata, dest: &Address) {

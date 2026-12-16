@@ -246,7 +246,7 @@ impl VoidReads {
         for &(index, park) in plan {
             let Some(k) = vote_key(&targets[index]).filter(|k| keys.contains(k)) else { continue };
             let redo = Redo::of(prog, &targets[index], park, base);
-            let before = redo.before.clone();
+            let before = redo.before.said();
             if slots.get(index).is_none_or(|first| kuna_console::project::redo_replaces(&first, &redo.again)) {
                 slots.put(index, redo.again);
             } else {
@@ -343,8 +343,8 @@ fn caller_args_round(
             Some(first)
                 if !same_arity(&first, &redo.again) || !kuna_console::project::redo_replaces(&first, &redo.again) =>
             {
-                prog.arch_mut().kuna_callerargs.stated.remove(&key.1);
                 redo.discard(prog);
+                prog.arch_mut().kuna_callerargs.stated.remove(&key.1);
             }
             _ => slots.put(index, redo.again),
         }
@@ -746,8 +746,8 @@ fn callee_vote_rounds(
             redone += 1;
             match slots.get(index) {
                 Some(first) if !same_arity(&first, &redo.again) => {
-                    prog.arch_mut().kuna_calleevote.forget(key);
                     redo.discard(prog);
+                    prog.arch_mut().kuna_calleevote.forget(key);
                 }
                 Some(first)
                     if !kuna_console::project::redo_replaces(&first, &redo.again)
@@ -997,13 +997,14 @@ fn redo_stale_stubs(
 }
 
 /// A redo of a planned target in a round that may keep the target's first
-/// result, with everything the target stated before the redo
-/// ([`kuna_decomp::kuna_protoorder::Statements`]). The redo writes its own
-/// statements as it parks, so a round that keeps the first result
-/// [`Redo::discard`]s the redo, which puts the statements back: whatever rule
-/// drops it (the arity or the narrow return moved, or its C failed after it
-/// parked), a caller or a bound PLT stub decompiled after it reads what the
-/// body the run prints states.
+/// result, with every table the run's decompiles had written before the redo
+/// ([`kuna_decomp::kuna_protoorder::Statements`]). The redo writes them as it
+/// parks and records, so a round that keeps the first result
+/// [`Redo::discard`]s the redo, which puts them back: whatever rule drops it
+/// (the arity or the narrow return moved, or its C failed after it parked), a
+/// caller, a round's vote or a bound PLT stub after it reads what the bodies
+/// the run prints state. Each round keeps or discards a redo before it starts
+/// the next decompile, and edits a ledger of its own only after the discard.
 struct Redo {
     /// The redo's result.
     again: FuncResult,

@@ -1452,8 +1452,11 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   with no call, indirect jump or user op on the way. On those paths no
   register of the list may be read before it is written or left to a system
   call, and no stack slot from the first argument up may be an input.
-  `answer`, `mov $7,%eax; ret`, proves it, and its stub prints `answer`'s
-  whole statement, `unsigned long answer_plt(void)`. A destination that calls anything proves nothing by
+  `pltstub_leaf_x86_64.so`'s `answer`, `push %rbp; mov %rsp,%rbp; mov $7,%eax;
+  pop %rbp; ret`, proves it (`%rbp` is no input of the convention, so its read
+  in the prologue is no argument), and its stub prints `answer`'s whole
+  statement, `unsigned long answer_plt(void)`. Its `shut` takes nothing a
+  recovery lists but hands `%rdi` to `syscall`, so its stub is refused. A destination that calls anything proves nothing by
   its empty list, and a convention with other storage is not modeled. Either
   way the calling convention must put the list
   where the prototype says, and the stub must be a pure thunk: it writes no
@@ -1541,13 +1544,25 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   off (`kuna_protoorder.rs (declined)`); a declared prototype is left as it
   is, and `lock` parks on the symbol. And a round that drops a redo, because
   it moved the arity or the narrow return or because its C failed after it
-  parked, puts back every statement the redo wrote: its prototype, its return
-  (`kuna_callrettype.rs`), its narrow return, whether it returns and where
-  (`kuna_voidret.rs`), its element pointers (`kuna_elemptr.rs`) and whether a
-  tail call to it loses nothing. Each redo reads them first
+  parked, puts back every table the redo wrote. Its statements are its
+  prototype, its return (`kuna_callrettype.rs`) and its narrow return. Whole
+  tables, since a decompile writes them under other functions' keys too:
+  `kuna_voidret.rs`'s ledger (whether it returns and where, each parameter's
+  class, a float return's bits and sources, and its reads of its callees'
+  returns), `kuna_callrettype.rs`'s refusals of its callees' statements,
+  `kuna_elemptr.rs`'s ledger (its element pointers and what it said of each
+  global), `kuna_gottailcall.rs`'s (whether a tail call to it loses nothing,
+  and the stubs waiting on it), and the records a round collects
+  (`kuna_calleevote.rs`, `kuna_callerargs.rs`, `kuna_structflow.rs`,
+  `kuna_callbacktype.rs`, `kuna_calleereginputs.rs`): every table on
+  `Architecture` a decompile writes and something after it reads, but the
+  caches of what the image's own bytes say. Each redo copies them first
   (`kuna_protoorder.rs (Statements)`,
-  `kuna-cli/src/decompile_all/callee_first.rs (Redo)`), so a stub, and a
-  caller decompiled after the drop, read what the printed body states.
+  `kuna-cli/src/decompile_all/callee_first.rs (Redo)`). A round keeps or
+  drops each redo before it starts the next decompile, and edits its own
+  ledger only after the drop, so putting the whole tables back undoes exactly
+  that redo: a stub, a caller decompiled after the drop and a round's vote
+  read what the printed bodies state.
   `kuna_gottailcall.rs (note_unproven)` warns,
   `gottailcall: arguments of this tail call are unknown`, only at a bound tail
   call that reaches the C unlocked, which a prototype override at the call

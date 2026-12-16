@@ -201,7 +201,7 @@ pub struct Summary {
 }
 
 /// The whole-program run's summaries and the merge decided from them.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Ledger {
     /// The whole-binary driver is recording the decompiles it runs.
     pub recording: bool,

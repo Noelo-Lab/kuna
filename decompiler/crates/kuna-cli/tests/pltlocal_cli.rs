@@ -271,34 +271,42 @@ fn a_bound_stub_decompiled_alone_whose_export_is_recovered_void_is_refused() {
     assert_eq!(stub.trim_end(), shell.trim_end(), "{err}");
 }
 
-/// `answer` (`mov $7,%eax; ret`) calls nothing and reads no register or stack slot its convention
-/// passes an argument in, so its empty list is its whole list, and its stub takes it, with the
-/// export's whole statement, in the whole run and alone. `ask` takes nothing too but calls
+/// `answer` (`push %rbp; mov %rsp,%rbp; mov $7,%eax; pop %rbp; ret`) calls nothing and reads no
+/// register or stack slot its convention passes an argument in (`%rbp` is not one), so its empty
+/// list is its whole list, and its stub takes it, with the export's whole statement, in the whole
+/// run and alone. `ask` takes nothing too but calls
 /// `answer`, and a body that calls can hand its callee a register it never reads, so its empty
 /// list proves nothing and its stub is refused. `half` reads only its floating-point argument
-/// register and `first` only its stack argument: neither stub is printed taking nothing.
+/// register and `first` only its stack argument: neither stub is printed taking nothing. `shut`
+/// reads its argument register nowhere but in the kernel, and recovery lists nothing for it, so
+/// only the entry walk's system-call check refuses its stub.
 #[test]
 fn only_an_export_that_proves_it_takes_nothing_gives_its_stub_an_empty_list() {
     let out = decompile_all("pltstub_leaf_x86_64.so", &[]);
-    let export = function(&out, "answer", "0x1480");
+    let export = function(&out, "answer", "0x1500");
     let declared = export.lines().next().unwrap_or_default();
     assert!(declared.ends_with(" answer(void)"), "{out}");
     let as_stub = format!("{}\n", declared.replacen(" answer(", " answer_plt(", 1));
-    let stub = function(&out, "answer", "0x1530");
+    let stub = function(&out, "answer", "0x15d0");
     assert!(stub.starts_with(&as_stub), "{out}");
     assert!(stub.contains("\n  return answer(); // tail-call\n"), "{out}");
     assert_eq!(
-        refusal(&out, "ask", "0x1540"),
+        refusal(&out, "ask", "0x15e0"),
         "gottailcall: the PLT stub of ask is not decompiled: its export's recovered parameter list is not proven complete",
         "{out}"
     );
-    assert!(function(&out, "half", "0x1550").starts_with("double half_plt(double a0)\n"), "{out}");
+    assert_eq!(
+        refusal(&out, "shut", "0x1610"),
+        "gottailcall: the PLT stub of shut is not decompiled: its export's recovered parameter list is not proven complete",
+        "{out}"
+    );
+    assert!(function(&out, "half", "0x15f0").starts_with("double half_plt(double a0)\n"), "{out}");
     assert!(!out.contains("half_plt(void)") && !out.contains("first_plt(void)"), "{out}");
     let lib = common::fixture("pltstub_leaf_x86_64.so");
-    let (export, err, code) = common::run_kuna(&["decompile", &lib, "0x1480"]);
+    let (export, err, code) = common::run_kuna(&["decompile", &lib, "0x1500"]);
     assert_eq!(code, 0, "{export}\n{err}");
     assert!(export.starts_with(&format!("{declared}\n")), "{export}");
-    let (alone, err, code) = common::run_kuna(&["decompile", &lib, "0x1530"]);
+    let (alone, err, code) = common::run_kuna(&["decompile", &lib, "0x15d0"]);
     assert_eq!(code, 0, "{alone}\n{err}");
     assert!(alone.starts_with(&as_stub), "{alone}");
 }
