@@ -287,6 +287,29 @@ pub struct FunctionEntry {
     pub object_location: Option<ObjectLocation>,
     /// Defined/mapped versus genuinely undefined/import provenance.
     pub provenance: EntryProvenance,
-    /// Object symbol binding (`local`, `global`, `weak`, or `unknown`).
+    /// The binding the symbol table states for the name's symbol (`local`,
+    /// `global`, `weak`, or `unknown`); `None` where the loader reads none.
     pub binding: Option<String>,
+    /// (kuna) What states `name`, and its spelling there; `None` where the
+    /// engine cannot state it: a name a function symbol it did not register
+    /// carries, such as one a restored symbol database holds.
+    pub origin: Option<kuna_analysis::kuna_namesource::NameOrigin>,
+    /// (kuna) The import this entry is a stub of, as the loader binds it
+    /// ([`kuna_analysis::loadimage_object::ObjectLoadImage::import_stubs`]):
+    /// an ELF PLT entry, a PE import thunk, a Mach-O stub. `None` for any other
+    /// entry, including a jump stub the loader binds to no import.
+    pub import: Option<String>,
+}
+
+impl FunctionEntry {
+    /// The source's own spelling of [`Self::name`], where it is recorded.
+    pub fn raw_name(&self) -> Option<&str> {
+        self.origin.as_ref().map(|origin| origin.raw_name(&self.name))
+    }
+
+    /// The demangler's full form of [`Self::raw_name`], with its parameter
+    /// list, or the raw name itself where it demangles nothing.
+    pub fn full_name(&self) -> Option<String> {
+        self.raw_name().map(kuna_analysis::kuna_namesource::full_name)
+    }
 }

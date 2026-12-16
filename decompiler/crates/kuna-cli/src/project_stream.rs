@@ -1450,6 +1450,8 @@ mod tests {
             object_location: None,
             provenance: EntryProvenance::Mapped,
             binding: None,
+            origin: None,
+            import: None,
             synth: None,
         }
     }
@@ -1481,6 +1483,7 @@ mod tests {
             synth: None,
             pointerargs: None,
             stdarg: false,
+            input_locked: None,
             warnings: Vec::new(),
             detail: None,
         }

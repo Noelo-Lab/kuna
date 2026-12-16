@@ -200,11 +200,12 @@ where
             if xref.kind == super::kuna_dyldcache::xrefs::XrefKind::Slot {
                 out.import_slots.push((xref.addr, xref.addr.saturating_add(8)));
             }
-            out.imports.push(ImportSym {
-                addr: xref.addr,
-                name: strip_leading_underscore(&xref.name),
-                kind: ImportSymKind::Import,
-            });
+            out.imports.push(ImportSym::spelled(
+                xref.addr,
+                strip_leading_underscore(&xref.name),
+                &xref.name,
+                ImportSymKind::Import,
+            ));
         }
     }
 
@@ -286,11 +287,7 @@ where
                     continue;
                 }
             }
-            out.imports.push(ImportSym {
-                addr,
-                name,
-                kind: ImportSymKind::Import,
-            });
+            out.imports.push(ImportSym::spelled(addr, name, raw_name, ImportSymKind::Import));
         }
     }
 
@@ -314,7 +311,7 @@ fn push_kext_bound_imports<Mach: MachHeader<Endian = Endianness>>(
     symtab: &SymbolTable<Mach>,
     endian: Endianness,
     out: &mut MachOIndirectSymbols,
-) -> std::collections::HashMap<u64, Vec<u8>> {
+) -> std::collections::HashMap<u64, (Vec<u8>, Vec<u8>)> {
     use object::read::macho::Nlist;
     let mut bound = std::collections::HashMap::new();
     for nlist in symtab.iter() {
@@ -328,9 +325,10 @@ fn push_kext_bound_imports<Mach: MachHeader<Endian = Endianness>>(
         let addr: u64 = nlist.n_value(endian).into();
         let Ok(name) = nlist.name(endian, symtab.strings()) else { continue };
         if addr != 0 && !name.is_empty() {
+            let spelling = name;
             let name = strip_leading_underscore(name);
-            bound.entry(addr).or_insert_with(|| name.clone());
-            out.imports.push(ImportSym { addr, name, kind: ImportSymKind::Import });
+            bound.entry(addr).or_insert_with(|| (name.clone(), spelling.to_vec()));
+            out.imports.push(ImportSym::spelled(addr, name, spelling, ImportSymKind::Import));
         }
     }
     bound
@@ -347,7 +345,7 @@ fn push_kext_bound_slots<Mach: MachHeader<Endian = Endianness>>(
     sections: &[&Mach::Section],
     endian: Endianness,
     bytes: &[u8],
-    bound: &std::collections::HashMap<u64, Vec<u8>>,
+    bound: &std::collections::HashMap<u64, (Vec<u8>, Vec<u8>)>,
     out: &mut MachOIndirectSymbols,
 ) {
     const WIDTH: u64 = 8;
@@ -363,8 +361,8 @@ fn push_kext_bound_slots<Mach: MachHeader<Endian = Endianness>>(
         for (i, word) in data.chunks_exact(WIDTH as usize).enumerate() {
             let target = u64::from_le_bytes(word.try_into().unwrap());
             let Some(addr) = base.checked_add(i as u64 * WIDTH).filter(|a| !named.contains(a)) else { continue };
-            let Some(name) = bound.get(&target) else { continue };
-            out.imports.push(ImportSym { addr, name: name.clone(), kind: ImportSymKind::Import });
+            let Some((name, spelling)) = bound.get(&target) else { continue };
+            out.imports.push(ImportSym::spelled(addr, name.clone(), spelling, ImportSymKind::Import));
             out.import_slots.push((addr, addr.saturating_add(WIDTH)));
         }
     }
@@ -403,7 +401,7 @@ fn finish_with_exports(
     for e in named_exports(neutral).iter() {
         if e.code {
             let name = strip_leading_underscore(&e.name);
-            out.imports.push(ImportSym { addr: e.addr, name, kind: ImportSymKind::Export });
+            out.imports.push(ImportSym::spelled(e.addr, name, &e.name, ImportSymKind::Export));
         }
     }
     out
@@ -715,11 +713,7 @@ mod tests {
             let Some(raw_name) = symbol_name(raw) else { continue };
             let name = strip_leading_underscore(raw_name);
             let addr = stub_base + (i as u64) * stride;
-            out.push(ImportSym {
-                addr,
-                name,
-                kind: ImportSymKind::Import,
-            });
+            out.push(ImportSym::spelled(addr, name, raw_name, ImportSymKind::Import));
         }
 
         assert_eq!(out.len(), 1, "only the real import is named, the LOCAL is skipped");
@@ -740,11 +734,7 @@ mod tests {
                 continue;
             }
             let name = strip_leading_underscore(b"_printf");
-            out.push(ImportSym {
-                addr: slot_base + (i as u64) * ptr,
-                name,
-                kind: ImportSymKind::Import,
-            });
+            out.push(ImportSym::spelled(slot_base + (i as u64) * ptr, name, b"_printf", ImportSymKind::Import));
             let _ = raw;
         }
         assert_eq!(out.len(), 1);

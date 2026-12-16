@@ -923,6 +923,8 @@ fn rehydrate_entries(
                 object_location: t.object_location,
                 provenance: t.provenance,
                 binding: t.binding,
+                origin: t.origin,
+                import: t.import,
             })
         })
         .collect()
@@ -945,14 +947,14 @@ fn seed_worker_inventory(prog: &mut ConsoleProgram, path: &str) -> Result<(), St
     let callwide_inventory = prog.arch().call_wide.then(|| inventory.iter().map(|entry| kuna_console::kuna_callwide::InventoryEntry {
         address: entry.addr, size: entry.size, name: entry.name.clone(), aliases: entry.aliases.clone(),
     }).collect());
-    let entries: Vec<(String, Address)> = inventory
+    let entries: Vec<(String, Address, Option<kuna_console::engine::NameOrigin>)> = inventory
         .into_iter()
         .map(|t| {
             let space = manage
                 .get_space_by_name(&t.space)
                 .cloned()
                 .unwrap_or_else(|| std::rc::Rc::clone(&code_space));
-            (t.name, Address::new(space, t.addr))
+            (t.name, Address::new(space, t.addr), t.origin)
         })
         .collect();
     prog.seed_function_inventory(&entries)
@@ -1062,6 +1064,8 @@ pub(crate) fn flatten_targets(entries: &[FunctionEntry]) -> Vec<jobs::TargetSpec
             object_location: e.object_location.clone(),
             provenance: e.provenance,
             binding: e.binding.clone(),
+            origin: e.origin.clone(),
+            import: e.import.clone(),
             synth: None,
         })
         .collect()
@@ -2962,6 +2966,7 @@ mod provenance_json_tests {
             synth: None,
             pointerargs: None,
             stdarg: false,
+            input_locked: None,
             warnings: Vec::new(),
             detail: None,
         }

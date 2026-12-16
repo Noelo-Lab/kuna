@@ -1481,7 +1481,7 @@ impl IfaceCommandAction for IfcKunaFunctionBounds {
             .ok_or_else(|| IfaceError::execution("No default code space"))?;
         let addr = kuna_base::address::Address::new(space, start);
         let name = prog
-            .declare_function(addr, name.as_deref(), size)
+            .declare_function(addr, name.as_deref(), size, crate::engine::NameSource::Declared)
             .map_err(|e| IfaceError::execution(e.explain().to_string()))?;
         let unmapped = prog.declaration_note(start);
         status.out(&format!(

@@ -52,7 +52,7 @@
 //! (PE/Mach-O) are a hook — this loader is ELF-only, matching the W11 task.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -70,6 +70,8 @@ use kuna_sleigh::loadimage::{
 };
 
 use kuna_decomp::kuna_symbolnamechars::{sanitize_symbol_name_bytes, symbolnamechars_mode, NameChars};
+
+use crate::kuna_namesource::{NameOrigin, NameSource};
 
 /// Default read-buffer size (C++ `LoadImageBfd::bufsize`, `loadimage_bfd.cc:36`).
 const BUFSIZE: usize = IMAGE_WINDOW_BYTES;
@@ -486,6 +488,126 @@ struct FuncSym {
     /// The byte size the symbol table states (`st_size`); 0 when it states
     /// none or the symbol is synthetic (a PLT stub, an extern call target).
     size: u64,
+    /// The table's own spelling when `name` is not it (demangled, sanitized,
+    /// or a Mach-O name without its leading `_`); an ELF `@VERSION` suffix is
+    /// never part of it.
+    raw: Option<Vec<u8>>,
+    /// What states the name.
+    source: NameSource,
+    /// The binding the symbol table states (`global`, `weak`, `local`,
+    /// `unknown`); `None` where the entry is not a symbol-table symbol, or its
+    /// table states none the loader reads.
+    binding: Option<&'static str>,
+}
+
+impl FuncSym {
+    /// A symbol-table function the table spells `spelling` (version stripped),
+    /// named as the loader names functions ([`demangle_funcsym_name`]).
+    fn read(addr: u64, spelling: Vec<u8>, size: u64, binding: Option<&'static str>, mode: NameChars) -> Self {
+        let name = demangle_funcsym_name(spelling.clone(), mode);
+        let raw = (name != spelling).then_some(spelling);
+        FuncSym { addr, name, size, raw, source: NameSource::SymbolTable, binding }
+    }
+
+    /// The loader's record of this symbol.
+    fn record(&self) -> LoaderSymbol {
+        let name = String::from_utf8_lossy(&self.name).into_owned();
+        let raw = self.raw.as_ref().map(|raw| String::from_utf8_lossy(raw).into_owned());
+        LoaderSymbol {
+            addr: self.addr,
+            size: self.size,
+            origin: NameOrigin::spelled(self.source, &name, raw.unwrap_or_default()),
+            name,
+            binding: self.binding,
+        }
+    }
+}
+
+/// (kuna) One symbol the loader read, as [`ObjectLoadImage::func_symbol_records`]
+/// and [`ObjectLoadImage::data_symbol_records`] list them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoaderSymbol {
+    /// The symbol's address, rebased as [`ObjectLoadImage::func_symbols`] is.
+    pub addr: u64,
+    /// The name the loader installs.
+    pub name: String,
+    /// The byte size the table states; 0 when it states none.
+    pub size: u64,
+    /// What states the name, and the table's own spelling of it.
+    pub origin: NameOrigin,
+    /// The binding the table states (`global`, `weak`, `local`, `unknown`);
+    /// `None` where the loader reads none.
+    pub binding: Option<&'static str>,
+}
+
+/// (kuna) One import slot: the pointer word the loader binds to an import.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportSlotRecord {
+    /// The slot's first byte.
+    pub addr: u64,
+    /// The slot's byte width.
+    pub size: u64,
+    /// The import the loader names the slot with, and what states that name;
+    /// `None` for a slot whose import the loader does not name.
+    pub import: Option<(String, NameOrigin)>,
+    /// The binding of the undefined symbol the import is (`global`, `weak`;
+    /// an ELF dynamic symbol, a Mach-O `nlist`); `None` where the loader reads
+    /// none (a PE import, a dyld shared cache image), or two undefined symbols
+    /// of that spelling state different ones.
+    pub binding: Option<&'static str>,
+}
+
+/// (kuna) An import slot the loader names for its import.
+#[derive(Debug, Clone)]
+struct NamedSlot {
+    addr: u64,
+    width: u64,
+    name: Vec<u8>,
+    /// The table's spelling, when `name` is not it.
+    raw: Option<Vec<u8>>,
+    source: NameSource,
+    binding: Option<&'static str>,
+}
+
+/// The binding of each undefined symbol an ELF image's dynamic symbol table or
+/// a Mach-O image's symbol table holds, by the table's spelling (an ELF
+/// `@VERSION` suffix dropped). A spelling undefined symbols of different
+/// bindings share maps to `None`.
+fn undefined_bindings(file: &object::File) -> HashMap<Vec<u8>, Option<&'static str>> {
+    let mut out = HashMap::new();
+    let (symbols, elf) = match file.format() {
+        object::BinaryFormat::Elf => (file.dynamic_symbols(), true),
+        object::BinaryFormat::MachO => (file.symbols(), false),
+        _ => return out,
+    };
+    for sym in symbols.filter(|s| s.is_undefined()) {
+        let Ok(name) = sym.name_bytes() else { continue };
+        let name = if elf { crate::loader::elf_plt::strip_version(name) } else { name.to_vec() };
+        if name.is_empty() {
+            continue;
+        }
+        let binding = crate::kuna_namesource::symbol_binding(&sym);
+        out.entry(name)
+            .and_modify(|seen: &mut Option<&'static str>| {
+                if *seen != Some(binding) {
+                    *seen = None;
+                }
+            })
+            .or_insert(Some(binding));
+    }
+    out
+}
+
+/// The binding each defined symbol of `file`'s symbol table states, by
+/// `(address, spelling)`.
+fn defined_bindings(file: &object::File) -> HashMap<(u64, Vec<u8>), &'static str> {
+    file.symbols()
+        .filter(|sym| !sym.is_undefined())
+        .filter_map(|sym| {
+            let name = sym.name_bytes().ok()?.to_vec();
+            Some(((sym.address(), name), crate::kuna_namesource::symbol_binding(&sym)))
+        })
+        .collect()
 }
 
 /// Linked ELF definitions and import stubs at normalized code addresses, before
@@ -531,6 +653,16 @@ struct DataSym {
     /// The symbol table's own spelling when `name` is its demangled form, kept
     /// so a lookup by the mangled name still finds the object.
     raw: Option<Vec<u8>>,
+    /// The table's spelling, unsanitized, version stripped.
+    spelling: Vec<u8>,
+    /// What states the name: the symbol table, or the loader's composed name
+    /// for a pointer word.
+    source: NameSource,
+    /// The binding the symbol table states; `None` where the loader reads none.
+    binding: Option<&'static str>,
+    /// Whether the table states `size` (an ELF `st_size`); a Mach-O `nlist`
+    /// states none, and the loader's own guess stands in.
+    size_stated: bool,
 }
 
 /// \brief A [`LoadImage`] over a real ELF executable, backed by the [`object`]
@@ -657,6 +789,13 @@ pub struct ObjectLoadImage {
     /// a whole-binary enumeration needs to keep them out of the decompile set.
     /// Empty for every non-PE image and for a relocatable object.
     import_slots: Vec<(u64, u64)>,
+    /// (kuna) Each import stub the loader binds, `(entry, import)`: an ELF PLT
+    /// entry whose slot an import's relocation fills, a PE `jmp [slot]` thunk
+    /// through an Import Address Table slot, a Mach-O stub through its symbol
+    /// pointer. The import is spelled as its table spells it.
+    import_stubs: Vec<(u64, Vec<u8>)>,
+    /// (kuna) The import each named import slot holds.
+    import_slot_names: Vec<NamedSlot>,
     nullable_relocations: Vec<kuna_decomp::kuna_nullable_reloc::NullableRelocation>,
     function_address_aliases: Vec<(u64, u64)>,
     /// (kuna `pltlocal`) `(stub, definition)` for each PLT stub the image's own
@@ -711,8 +850,10 @@ fn collect_data_sym<'a>(
         return;
     }
     let Some((name, raw)) = data_symbol_names(sym, mode) else { return };
+    let spelling = crate::loader::elf_plt::strip_version(sym.name_bytes().unwrap_or_default());
+    let binding = Some(crate::kuna_namesource::symbol_binding(sym));
     if seen.insert(addr) {
-        out.push(DataSym { addr, name, size, raw });
+        out.push(DataSym { addr, name, size, raw, spelling, source: NameSource::SymbolTable, binding, size_stated: true });
     }
 }
 
@@ -763,6 +904,56 @@ fn distinct_data_names(mut datasyms: Vec<DataSym>, functions: &[&[FuncSym]]) -> 
         }
     }
     datasyms
+}
+
+/// Split the imports the function-symbol stream names into the stubs that
+/// forward to them and the slots that hold them.
+///
+/// An ELF stub is an entry in `elf_bound_stubs` (a PLT entry whose slot an
+/// import's relocation fills); on every other format an import named at an
+/// address outside the import slots is a stub (a PE `jmp [slot]` thunk, a
+/// Mach-O stub). The slots are the named addresses inside `import_slots`, and
+/// each ELF PLT slot with its import.
+#[allow(clippy::type_complexity)]
+fn import_bindings(
+    named: Vec<(u64, Vec<u8>, Option<Vec<u8>>, NameSource)>,
+    elf_stub_slots: Vec<(u64, Vec<u8>)>,
+    import_slots: &[(u64, u64)],
+    elf_bound_stubs: Option<&HashSet<u64>>,
+    arm32: bool,
+    width: u64,
+    bindings: &HashMap<Vec<u8>, Option<&'static str>>,
+) -> (Vec<(u64, Vec<u8>)>, Vec<NamedSlot>) {
+    let in_slot = |addr: u64| import_slots.iter().any(|&(lo, hi)| (lo..hi).contains(&addr));
+    let mut stubs = Vec::new();
+    let mut slots = Vec::new();
+    for (addr, name, raw, source) in named {
+        match elf_bound_stubs {
+            Some(bound) => {
+                if bound.contains(&if arm32 { addr & !1 } else { addr }) {
+                    stubs.push((addr, raw.unwrap_or(name)));
+                }
+            }
+            None if in_slot(addr) => {
+                let binding = bindings.get(raw.as_ref().unwrap_or(&name)).copied().flatten();
+                slots.push(NamedSlot { addr, width, name, raw, source, binding });
+            }
+            None => stubs.push((addr, raw.unwrap_or(name))),
+        }
+    }
+    slots.extend(elf_stub_slots.into_iter().map(|(addr, name)| NamedSlot {
+        addr,
+        width,
+        binding: bindings.get(&name).copied().flatten(),
+        name,
+        raw: None,
+        source: NameSource::SymbolTable,
+    }));
+    stubs.sort_unstable();
+    stubs.dedup_by_key(|stub| stub.0);
+    slots.sort_by_key(|slot| slot.addr);
+    slots.dedup_by_key(|slot| slot.addr);
+    (stubs, slots)
 }
 
 /// The name of the pointer word that holds the address of data named `name`:
@@ -1174,12 +1365,11 @@ impl ObjectLoadImage {
             if let Some(parent) = split_part_parent(&name) {
                 split_candidates.push((addr, parent.to_vec()));
             }
-            let name = demangle_funcsym_name(name, namechars);
-            let size = sym.size();
+            let symbol = FuncSym::read(addr, name, sym.size(), Some(crate::kuna_namesource::symbol_binding(&sym)), namechars);
             if seen.insert(addr) || !elfv1.0.is_empty() {
-                funcsyms.push(FuncSym { addr, name, size });
+                funcsyms.push(symbol);
             } else {
-                aliases.push(FuncSym { addr, name, size });
+                aliases.push(symbol);
             }
         }
         let func_split_parts = resolve_split_parts(&file, split_candidates, |addr| elfv1.code_address(addr));
@@ -1188,21 +1378,26 @@ impl ObjectLoadImage {
         // after `strip -N`), spelled as the symbol table spells its names; at an
         // entry another name holds, it is an alias.
         for (addr, name) in crate::loader::macho_stubs::trie_functions(&file) {
-            let name = demangle_funcsym_name(name, namechars);
+            let symbol = FuncSym::read(addr, name, 0, None, namechars);
             if seen.insert(addr) {
-                funcsyms.push(FuncSym { addr, name, size: 0 });
+                funcsyms.push(symbol);
             } else {
-                aliases.push(FuncSym { addr, name, size: 0 });
+                aliases.push(symbol);
             }
         }
 
         // A Mach-O `nlist` records no size; `data_symbols` guesses one from
         // the next symbol of its section, capped at 8 bytes. Demangled as the
-        // ELF data names are ([`data_names`]).
-        for (addr, name, size) in crate::loader::macho_stubs::data_symbols(&file) {
+        // ELF data names are ([`data_names`]). A name only the export trie
+        // gives states no binding.
+        let macho_data = crate::loader::macho_stubs::data_symbols(&file);
+        let bindings = if macho_data.is_empty() { HashMap::new() } else { defined_bindings(&file) };
+        for (addr, name, size) in macho_data {
+            let binding = bindings.get(&(addr, name.clone())).copied();
+            let spelling = name.clone();
             let (name, raw) = data_names(name, namechars);
             if !name.is_empty() && seen_data.insert(addr) {
-                datasyms.push(DataSym { addr, name, size, raw });
+                datasyms.push(DataSym { addr, name, size, raw, spelling, source: NameSource::SymbolTable, binding, size_stated: false });
             }
         }
 
@@ -1222,6 +1417,10 @@ impl ObjectLoadImage {
         let glibc_names = if is_elf { crate::loader::elf_plt::mips_glibc_import_names(&file) } else { HashSet::new() };
         let mips_linkage = crate::loader::kuna_mipsstubs::linkage(&file);
         let mut segment_stubs = false;
+        // Every import the stream names, `(address, name, spelling, source)`,
+        // and each ELF PLT entry's slot with its import's name.
+        let mut named_imports: Vec<(u64, Vec<u8>, Option<Vec<u8>>, NameSource)> = Vec::new();
+        let mut elf_stub_slots: Vec<(u64, Vec<u8>)> = Vec::new();
         let names = if is_elf {
             let x86 = matches!(file.architecture(), Architecture::X86_64 | Architecture::X86_64_X32);
             let bindings = (mips_linkage.is_none() && file.dynamic_symbol_table().is_none()
@@ -1237,7 +1436,7 @@ impl ObjectLoadImage {
                         let Some(raw_name) = sym.name else { continue };
                         let name = crate::loader::elf_plt::strip_version(raw_name);
                         if name.is_empty() { continue; }
-                        let symbol = FuncSym { addr: sym.addr, size: sym.size, name: demangle_funcsym_name(name, namechars) };
+                        let symbol = FuncSym::read(sym.addr, name, sym.size, None, namechars);
                         if seen.insert(sym.addr) {
                             funcsyms.push(symbol);
                         } else {
@@ -1251,6 +1450,9 @@ impl ObjectLoadImage {
                     elf_functions.bound_import_slots = crate::loader::elf_plt::undefined::slots(&file);
                 }
                 for stub in &stubs {
+                    if let Some(slot) = stub.slot.filter(|slot| elf_functions.bound_import_slots.contains(slot)) {
+                        elf_stub_slots.push((slot, stub.name.clone()));
+                    }
                     if stub.slot.is_some_and(|slot| elf_functions.bound_import_slots.contains(&slot)) {
                         elf_functions.bound_import_stubs.insert(if arm32_decoder {stub.addr & !1} else {stub.addr});
                     }
@@ -1265,22 +1467,31 @@ impl ObjectLoadImage {
             if glibc_names.contains(&p.name) {
                 elf_functions.glibc_imports.insert(p.addr, String::from_utf8_lossy(&p.name).into_owned());
             }
+            let stated = |p: &crate::loader::format::ImportSym, size: u64| {
+                let mut symbol = FuncSym::read(p.addr, p.name.clone(), size, None, namechars);
+                symbol.source = p.source;
+                if p.raw.is_some() {
+                    symbol.raw = p.raw.clone();
+                }
+                symbol
+            };
+            if p.kind == crate::loader::format::ImportSymKind::Import {
+                named_imports.push((p.addr, p.name.clone(), p.raw.clone(), p.source));
+            }
             if seen.insert(p.addr) {
                 if is_macho {
                     named_by_imports.insert(p.addr);
                 }
-                let name = demangle_funcsym_name(p.name, namechars);
-                funcsyms.push(FuncSym { addr: p.addr, name, size: 0 });
+                funcsyms.push(stated(&p, 0));
             } else if let Some(&i) = import_names.get(&p.addr) {
-                let name = demangle_funcsym_name(p.name, namechars);
-                let previous = std::mem::replace(&mut funcsyms[i].name, name);
-                aliases.push(FuncSym { addr: p.addr, name: previous, size: 0 });
+                let replacement = stated(&p, funcsyms[i].size);
+                let previous = std::mem::replace(&mut funcsyms[i], replacement);
+                aliases.push(FuncSym { size: 0, ..previous });
             } else if !is_macho
                 || p.kind != crate::loader::format::ImportSymKind::Export
                 || named_by_imports.contains(&p.addr)
             {
-                let name = demangle_funcsym_name(p.name, namechars);
-                aliases.push(FuncSym { addr: p.addr, name, size: 0 });
+                aliases.push(stated(&p, 0));
             }
         }
 
@@ -1313,12 +1524,11 @@ impl ObjectLoadImage {
                     elf_functions.exports.insert(code);
                 }
             }
-            let name = demangle_funcsym_name(name, namechars);
-            let size = sym.size();
+            let symbol = FuncSym::read(addr, name, sym.size(), Some(crate::kuna_namesource::symbol_binding(&sym)), namechars);
             if seen.insert(addr) || !elfv1.0.is_empty() {
-                funcsyms.push(FuncSym { addr, name, size });
+                funcsyms.push(symbol);
             } else if is_elf {
-                aliases.push(FuncSym { addr, name, size });
+                aliases.push(symbol);
             }
         }
 
@@ -1345,6 +1555,18 @@ impl ObjectLoadImage {
             elf_functions.bound_import_stubs.retain(|stub| !elf_functions.definitions.contains(stub));
         }
         let import_slots = fmt.import_slots(&file, bytes);
+        if is_elf {
+            elf_stub_slots.extend(crate::loader::kuna_elfgotimports::resolve(&file));
+        }
+        let (import_stubs, import_slot_names) = import_bindings(
+            named_imports,
+            elf_stub_slots,
+            &import_slots,
+            is_elf.then_some(&elf_functions.bound_import_stubs),
+            arm32_decoder,
+            if file.is_64() { 8 } else { 4 },
+            &undefined_bindings(&file),
+        );
 
         // (kuna `dynrelocs`) A linked image's `PT_LOAD` bytes are the LINKER's,
         // not the run-time loader's: every slot a dynamic relocation fills reads
@@ -1402,6 +1624,8 @@ impl ObjectLoadImage {
             const_ranges,
             dynreloc_const,
             import_slots,
+            import_stubs,
+            import_slot_names,
             nullable_relocations: Vec::new(),
             function_address_aliases: Vec::new(),
             plt_local,
@@ -1530,11 +1754,11 @@ impl ObjectLoadImage {
             if name.is_empty() {
                 continue;
             }
-            let name = demangle_funcsym_name(name, namechars);
+            let symbol = FuncSym::read(addr, name, size, None, namechars);
             if seen.insert(addr) {
-                funcsyms.push(FuncSym { addr, name, size });
+                funcsyms.push(symbol);
             } else {
-                aliases.push(FuncSym { addr, name, size });
+                aliases.push(symbol);
             }
         }
         let funcsym_aliases = distinct_aliases(&funcsyms, aliases);
@@ -1570,7 +1794,8 @@ impl ObjectLoadImage {
                 let name = pointer_slot_name(&symbol);
                 let raw = raw.map(|raw| pointer_slot_name(&raw));
                 if names.insert(name.clone()) {
-                    datasyms.push(DataSym { addr, name, size, raw });
+                    let spelling = name.clone();
+                    datasyms.push(DataSym { addr, name, size, raw, spelling, source: NameSource::Composed, binding: None, size_stated: false });
                 }
             }
         }
@@ -1622,6 +1847,8 @@ impl ObjectLoadImage {
             // are relocations, resolved by the layout pass. A MIPS object's
             // undefined weak symbols keep GOT entries the run-time loader fills.
             import_slots,
+            import_stubs: Vec::new(),
+            import_slot_names: Vec::new(),
             nullable_relocations,
             function_address_aliases,
             plt_local: Vec::new(),
@@ -1856,6 +2083,86 @@ impl ObjectLoadImage {
             .iter()
             .map(|s| (s.addr, String::from_utf8_lossy(&s.name).into_owned(), s.size))
             .collect()
+    }
+
+    /// (kuna) Each function symbol the loader read, in the order
+    /// [`Self::func_symbols`] lists them (the order `getNextSymbol` yields),
+    /// with the table's spelling, what states the name, and its binding.
+    pub fn func_symbol_records(&self) -> Vec<LoaderSymbol> {
+        self.funcsyms.iter().map(FuncSym::record).collect()
+    }
+
+    /// (kuna) [`Self::func_symbol_aliases`] as [`LoaderSymbol`] records.
+    pub fn func_symbol_alias_records(&self) -> Vec<LoaderSymbol> {
+        self.funcsym_aliases.iter().map(FuncSym::record).collect()
+    }
+
+    /// (kuna) Each [`Self::data_symbols`] entry with the table's spelling
+    /// (unsanitized, `@VERSION` stripped), what states the name (the symbol
+    /// table, or the loader's composed name for a relocatable object's pointer
+    /// word), and the binding the table states.
+    pub fn data_symbol_records(&self) -> Vec<LoaderSymbol> {
+        self.datasyms
+            .iter()
+            .map(|s| {
+                let name = String::from_utf8_lossy(&s.name).into_owned();
+                let spelling = String::from_utf8_lossy(&s.spelling).into_owned();
+                LoaderSymbol {
+                    addr: s.addr,
+                    size: if s.size_stated { s.size } else { 0 },
+                    origin: NameOrigin::spelled(s.source, &name, spelling),
+                    name,
+                    binding: s.binding,
+                }
+            })
+            .collect()
+    }
+
+    /// (kuna) Each import stub the loader binds, as `(entry, import)`: an ELF
+    /// PLT entry whose slot an import's relocation fills, a PE `jmp [slot]`
+    /// thunk through an Import Address Table slot, or a Mach-O stub through its
+    /// symbol pointer. The import is spelled as its table spells it (an ELF
+    /// `@VERSION` suffix dropped; a PE import by ordinal as the loader names
+    /// it). Raw addresses, rebased as [`Self::func_symbols`] is.
+    pub fn import_stubs(&self) -> Vec<(u64, String)> {
+        self.import_stubs
+            .iter()
+            .map(|(addr, name)| (*addr, String::from_utf8_lossy(name).into_owned()))
+            .collect()
+    }
+
+    /// (kuna) Each import slot: every [`Self::import_slot_ranges`] range and
+    /// every ELF PLT slot an import's relocation fills, with the import the
+    /// loader names it for. Ascending by address.
+    pub fn import_slot_records(&self) -> Vec<ImportSlotRecord> {
+        let by_addr: HashMap<u64, &NamedSlot> = self.import_slot_names.iter().map(|s| (s.addr, s)).collect();
+        let named = |addr: u64| {
+            let slot = by_addr.get(&addr)?;
+            let name = String::from_utf8_lossy(&slot.name).into_owned();
+            let raw = slot.raw.as_ref().map(|raw| String::from_utf8_lossy(raw).into_owned());
+            let origin = NameOrigin::spelled(slot.source, &name, raw.unwrap_or_default());
+            Some(((name, origin), slot.binding))
+        };
+        let record = |addr: u64, size: u64| {
+            let (import, binding) = named(addr).map_or((None, None), |(import, binding)| (Some(import), binding));
+            ImportSlotRecord { addr, size, import, binding }
+        };
+        let mut out: Vec<ImportSlotRecord> =
+            self.import_slots.iter().map(|&(lo, hi)| record(lo, hi - lo)).collect();
+        out.sort_by_key(|s| s.addr);
+        let covered = |addr: u64| {
+            let below = out.partition_point(|s| s.addr <= addr);
+            below.checked_sub(1).is_some_and(|i| addr - out[i].addr < out[i].size)
+        };
+        let rest: Vec<ImportSlotRecord> = self
+            .import_slot_names
+            .iter()
+            .filter(|slot| !covered(slot.addr))
+            .map(|slot| record(slot.addr, slot.width))
+            .collect();
+        out.extend(rest);
+        out.sort_by_key(|s| s.addr);
+        out
     }
 
     /// The symbol table's own spelling of each [`Self::data_symbols`] entry whose
@@ -2134,6 +2441,12 @@ impl LoadImage for ObjectLoadImage {
             .map(|(addr, name)| (addr.wadd(badjust), name)).collect();
         for s in self.funcsyms.iter_mut().chain(&mut self.funcsym_aliases) {
             s.addr = s.addr.wadd(badjust);
+        }
+        for (addr, _) in &mut self.import_stubs {
+            *addr = addr.wadd(badjust);
+        }
+        for slot in &mut self.import_slot_names {
+            slot.addr = slot.addr.wadd(badjust);
         }
         for sym in &mut self.datasyms {
             sym.addr = sym.addr.wadd(badjust);

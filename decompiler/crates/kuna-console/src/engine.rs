@@ -75,6 +75,7 @@ use kuna_sleigh::loadimage_xml::register_loadimage_xml_ids;
 use kuna_sleigh::translate::register_translate_ids;
 
 use crate::entry_selector::ObjectSectionLocation;
+pub use kuna_analysis::kuna_namesource::{NameOrigin, NameSource};
 pub use crate::kuna_bootstrap::{Bootstrap, LanguageSource};
 pub use crate::kuna_loadmap::{LoadEntry, LoadMap, LoadRegion, RegionBytes, VectorTable};
 pub use crate::entry_selector::{
@@ -108,6 +109,10 @@ struct ProgramSymbol {
     object_location: Option<ObjectLocation>,
     binding: Option<String>,
     provenance: EntryProvenance,
+    /// (kuna) What states `name`, and its spelling there; `None` for a name
+    /// the stream records again for a function symbol whose source the engine
+    /// cannot state ([`ConsoleProgram::known_name_origin`]).
+    origin: Option<NameOrigin>,
 }
 
 /// (kuna) The console's function-symbol stream: the records in registration
@@ -602,6 +607,10 @@ pub struct ConsoleProgram {
     /// (kuna) Names a memory map gave some of [`Self::pending_synthetic_entries`],
     /// keyed by entry offset; the rest take generated names.
     pending_entry_names: BTreeMap<u64, String>,
+    /// (kuna) The origin of each function symbol's name that no
+    /// [`ProgramSymbol`] records: an import slot's, by slot address, where
+    /// the loader's record of the slot names the same import.
+    unrecorded_names: BTreeMap<u64, NameOrigin>,
     /// (kuna) Auto-generated CMSIS handler names from a memory map's vector
     /// tables, applied at commit only when no explicit entry name (after
     /// sanitization) claims the target or the name.
@@ -831,6 +840,84 @@ pub struct ConsoleProgram {
     /// The names the loader keeps only as aliases, keyed by normalized entry
     /// (`ObjectLoadImage::func_symbol_aliases`).
     loader_aliases: BTreeMap<u64, Vec<String>>,
+    /// (kuna) The import each loader-bound stub forwards to, keyed by
+    /// normalized entry (`ObjectLoadImage::import_stubs`).
+    stub_imports: BTreeMap<u64, String>,
+    /// (kuna) The loader's own records of its symbols, for the per-symbol
+    /// listings ([`ConsoleProgram::function_symbol_records`],
+    /// [`ConsoleProgram::data_symbol_records`],
+    /// [`ConsoleProgram::import_slot_records`]).
+    loader_records: LoaderRecords,
+    /// (kuna) Each data name the analysis tier installed from a name fact.
+    analysis_data_names: Vec<DataSymbolRecord>,
+}
+
+/// (kuna) One function name the program registered at an entry, as
+/// [`ConsoleProgram::function_symbol_records`] lists them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionSymbolRecord {
+    pub name: String,
+    /// The entry, Thumb bit folded as [`FunctionEntry::addr`] is.
+    pub addr: u64,
+    /// What states the name, and its spelling there; `None` where the engine
+    /// cannot state it (a function symbol it did not itself register, such as
+    /// one a restored symbol database holds).
+    pub origin: Option<NameOrigin>,
+    /// The binding the symbol table states; `None` where none is read.
+    pub binding: Option<String>,
+    /// Whether the name is one the loader keeps only as a lookup alias (a
+    /// second name at an entry the stream already names).
+    pub loader_alias: bool,
+}
+
+/// (kuna) One named data object, as [`ConsoleProgram::data_symbol_records`]
+/// lists them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataSymbolRecord {
+    pub addr: u64,
+    pub name: String,
+    /// The byte size its source states; `None` where it states none.
+    pub size: Option<u64>,
+    /// What states the name: the symbol table or debug information for the
+    /// binary's own data symbols, the analysis for a label it composes.
+    pub origin: NameOrigin,
+    /// The binding the symbol table states; `None` where none is read.
+    pub binding: Option<String>,
+}
+
+impl FunctionSymbolRecord {
+    /// The source's own spelling of [`Self::name`], where the origin is known.
+    pub fn raw_name(&self) -> Option<&str> {
+        self.origin.as_ref().map(|origin| origin.raw_name(&self.name))
+    }
+
+    /// The demangler's full form of [`Self::raw_name`], or the raw name itself
+    /// where it demangles nothing.
+    pub fn full_name(&self) -> Option<String> {
+        self.raw_name().map(kuna_analysis::kuna_namesource::full_name)
+    }
+}
+
+impl DataSymbolRecord {
+    /// The source's own spelling of [`Self::name`].
+    pub fn raw_name(&self) -> &str {
+        self.origin.raw_name(&self.name)
+    }
+
+    /// The demangler's full form of [`Self::raw_name`], or the raw name itself
+    /// where it demangles nothing.
+    pub fn full_name(&self) -> String {
+        kuna_analysis::kuna_namesource::full_name(self.raw_name())
+    }
+}
+
+/// (kuna) The symbols an object image's loader read, kept as it states them;
+/// its function symbols' records are in the symbol stream.
+#[derive(Debug, Default)]
+struct LoaderRecords {
+    aliases: Vec<kuna_analysis::loadimage_object::LoaderSymbol>,
+    data: Vec<kuna_analysis::loadimage_object::LoaderSymbol>,
+    import_slots: Vec<kuna_analysis::loadimage_object::ImportSlotRecord>,
 }
 
 fn code_offset_in_target_units(value: u64, word_size: u64) -> u64 {
@@ -1201,6 +1288,8 @@ impl ConsoleProgram {
                         .or_else(|| canonical.binding.clone()),
                     provenance,
                     size: 0,
+                    origin: canonical.origin.clone(),
+                    import: self.stub_imports.get(&vma).cloned(),
                 }
             })
             .collect();
@@ -1737,11 +1826,17 @@ impl ConsoleProgram {
         let known = self.entry_at_exact_address(address);
         if self.entry_bytes_mapped(address) {
             return Ok(known.unwrap_or_else(|| {
-                let name = self
+                let (name, origin) = match self
                     .arch()
                     .symboltab
                     .function_display_name_across_scopes(address)
-                    .unwrap_or_else(|| self.arch().name_function(address));
+                {
+                    Some(name) => {
+                        let origin = self.known_name_origin(&name, address);
+                        (name, origin)
+                    }
+                    None => (self.arch().name_function(address), Some(NameOrigin::new(NameSource::Placeholder))),
+                };
                 FunctionEntry {
                     name,
                     addr: address.clone(),
@@ -1750,6 +1845,8 @@ impl ConsoleProgram {
                     provenance: EntryProvenance::Mapped,
                     binding: None,
                     size: self.function_extent_at(address.get_offset()),
+                    origin,
+                    import: self.stub_imports.get(&self.thumb_normalized(address.get_offset())).cloned(),
                 }
             }));
         }
@@ -1809,6 +1906,8 @@ impl ConsoleProgram {
                 .or_else(|| canonical.binding.clone()),
             provenance,
             size: self.function_extent_at(address.get_offset()),
+            origin: canonical.origin.clone(),
+            import: self.stub_imports.get(&self.thumb_normalized(vma)).cloned(),
         })
     }
 
@@ -1986,9 +2085,13 @@ impl ConsoleProgram {
             .expect("default code space after bootstrap");
         let addr = Address::new(Rc::clone(code_space), vma);
         let object_location = self.object_location_at(vma);
-        let name = self
-            .function_named_at(vma)
-            .unwrap_or_else(|| self.arch().name_function(&addr));
+        let (name, origin) = match self.function_named_at(vma) {
+            Some(name) => {
+                let origin = self.known_name_origin(&name, &addr);
+                (name, origin)
+            }
+            None => (self.arch().name_function(&addr), Some(NameOrigin::new(NameSource::Placeholder))),
+        };
         let size = self.function_extent_at(vma);
         FunctionEntry {
             name,
@@ -2002,6 +2105,8 @@ impl ConsoleProgram {
             object_location,
             binding: None,
             size,
+            origin,
+            import: self.stub_imports.get(&self.thumb_normalized(vma)).cloned(),
         }
     }
 
@@ -2418,6 +2523,68 @@ impl ConsoleProgram {
             .collect()
     }
 
+    /// (kuna) Every function name the program registered, at every entry, and
+    /// every name the loader keeps only as an alias there, each with what
+    /// states it and its spelling there. Sorted by entry, then name; one
+    /// record per name at an entry.
+    pub fn function_symbol_records(&self) -> Vec<FunctionSymbolRecord> {
+        let mut out: Vec<FunctionSymbolRecord> = self
+            .inventory_symbols()
+            .filter(|s| s.addr.get_space().is_some())
+            .map(|s| FunctionSymbolRecord {
+                name: s.name.clone(),
+                addr: self.thumb_normalized(s.addr.get_offset()),
+                origin: s.origin.clone(),
+                binding: s.binding.clone(),
+                loader_alias: false,
+            })
+            .collect();
+        for alias in &self.loader_records.aliases {
+            let name = kuna_decomp::kuna_symbolnamebound::bound_scope_path(&alias.name, "::").into_owned();
+            out.push(FunctionSymbolRecord {
+                addr: self.thumb_normalized(alias.addr),
+                origin: Some(alias.origin.clone().rewritten(&alias.name, &name)),
+                name,
+                binding: alias.binding.map(str::to_string),
+                loader_alias: true,
+            });
+        }
+        out.sort_by(|a, b| (a.addr, &a.name).cmp(&(b.addr, &b.name)));
+        out.dedup_by(|later, kept| later.addr == kept.addr && later.name == kept.name);
+        out
+    }
+
+    /// (kuna) Every named data object: the loader's data symbols, named as
+    /// the loader names them, and each data name the analysis installed from
+    /// a name fact (debug information, runtime metadata, or a label it
+    /// composes), each with what states it. Sorted by address, then name; a
+    /// name the loader and an analysis both give at one address is listed
+    /// once, as the loader states it.
+    pub fn data_symbol_records(&self) -> Vec<DataSymbolRecord> {
+        let mut out: Vec<DataSymbolRecord> = self
+            .loader_records
+            .data
+            .iter()
+            .map(|s| DataSymbolRecord {
+                addr: s.addr,
+                name: s.name.clone(),
+                size: (s.size > 0).then_some(s.size),
+                origin: s.origin.clone(),
+                binding: s.binding.map(str::to_string),
+            })
+            .chain(self.analysis_data_names.iter().cloned())
+            .collect();
+        out.sort_by(|a, b| (a.addr, &a.name).cmp(&(b.addr, &b.name)));
+        out.dedup_by(|later, kept| later.addr == kept.addr && later.name == kept.name);
+        out
+    }
+
+    /// (kuna) Every import slot the loader found, with the import it names
+    /// the slot for ([`kuna_analysis::loadimage_object::ObjectLoadImage::import_slot_records`]).
+    pub fn import_slot_records(&self) -> &[kuna_analysis::loadimage_object::ImportSlotRecord] {
+        &self.loader_records.import_slots
+    }
+
     /// Resolve an imported data object's original spelling after identifier folding.
     pub fn lookup_data_alias(&self, name: &str) -> Option<u64> {
         self.data_name_aliases.get(name).copied()
@@ -2583,9 +2750,12 @@ impl ConsoleProgram {
     /// buries a name the worker had derived correctly. The taken-name set is
     /// built once rather than probed per entry, so seeding a 33,000-function
     /// inventory is linear.
+    ///
+    /// Each entry carries what states its name, as the other process's
+    /// [`FunctionEntry::origin`] says; `None` where that states nothing.
     pub fn seed_function_inventory(
         &mut self,
-        entries: &[(String, Address)],
+        entries: &[(String, Address, Option<NameOrigin>)],
     ) -> KunaResult<usize> {
         let _load = self.arch().load_scope();
         self.callwide_changed();
@@ -2593,8 +2763,8 @@ impl ConsoleProgram {
         let taken: std::collections::HashSet<String> =
             self.symbols.iter().map(|s| s.name.clone()).collect();
         let mut seeded = 0usize;
-        for (name, addr) in entries {
-            let name = &*kuna_decomp::kuna_symbolnamebound::bound_scope_path(name, "::");
+        for (given, addr, origin) in entries {
+            let name = &*kuna_decomp::kuna_symbolnamebound::bound_scope_path(given, "::");
             if taken.contains(name) || self.anonymous_address(name).is_some() {
                 continue;
             }
@@ -2613,6 +2783,7 @@ impl ConsoleProgram {
                 },
                 object_location,
                 binding: None,
+                origin: origin.clone().map(|origin| origin.rewritten(given, name)),
             });
             seeded += 1;
         }
@@ -2672,19 +2843,25 @@ impl ConsoleProgram {
     /// provenance: an import's synthetic address is an `UndefinedExternal`, and
     /// recomputing it as `Mapped` would make [`Self::resolve_entry`] answer "not
     /// mapped in this input" for an entry it used to select.
-    pub fn register_symbol(&mut self, name: &str, addr: Address) {
-        self.register_symbol_record(name, addr, true);
+    ///
+    /// `origin` states what gives the name; a record of the same name at the
+    /// same address keeps the origin (where it has one) and the binding it
+    /// already has, since a later stream repeating a name does not change
+    /// where it came from.
+    pub fn register_symbol(&mut self, name: &str, addr: Address, origin: NameOrigin) {
+        self.register_symbol_record(name, addr, true, Some(origin));
     }
 
     /// [`Self::register_symbol`] for one member of an overload set: a record of
     /// the same name at another address stays, as the loader's funcsym stream
     /// keeps it, since every C++ overload and template instance of one
     /// qualified name is a function of its own.
-    pub fn register_overload(&mut self, name: &str, addr: Address) {
-        self.register_symbol_record(name, addr, false);
+    pub fn register_overload(&mut self, name: &str, addr: Address, origin: NameOrigin) {
+        self.register_symbol_record(name, addr, false, Some(origin));
     }
 
-    fn register_symbol_record(&mut self, name: &str, addr: Address, sole: bool) {
+    fn register_symbol_record(&mut self, given: &str, addr: Address, sole: bool, origin: Option<NameOrigin>) {
+        let name = given;
         let _load = self.arch().load_scope();
         self.callwide_changed();
         self.anonymous_symbols.take();
@@ -2700,7 +2877,12 @@ impl ConsoleProgram {
         // analysis-discovered or hand-mapped name agrees with the scope path the
         // symbol table nests it under.
         let name = &*kuna_decomp::kuna_symbolnamebound::bound_scope_path(name, "::");
-        let prior = self.symbols.lookup_at(name, &addr).map(|s| s.provenance);
+        let prior = self.symbols.lookup_at(name, &addr).map(|s| (s.provenance, s.origin.clone(), s.binding.clone()));
+        let origin = origin.map(|origin| origin.rewritten(given, name));
+        let (prior, origin, binding) = match prior {
+            Some((provenance, kept, binding)) => (Some(provenance), kept.or(origin), binding),
+            None => (None, origin, None),
+        };
         if sole {
             self.symbols.remove_name(name);
         } else {
@@ -2717,8 +2899,46 @@ impl ConsoleProgram {
                 EntryProvenance::Mapped
             }),
             object_location,
-            binding: None,
+            binding,
+            origin,
         });
+    }
+
+    /// (kuna) The origin of `name`, the name a function symbol at `addr`
+    /// carries, for a caller that keeps the name rather than giving one.
+    ///
+    /// A registered name answers with its record's origin, found under the
+    /// name or, for a display name the symbol table shortened to its last
+    /// scope component, under the qualified name; at a second address the
+    /// image names one function at (`function_address_aliases`), under the
+    /// function's own address. A function symbol the engine creates without a
+    /// record is an import slot's ([`Self::unrecorded_names`]) or carries the
+    /// engine's placeholder for its address (`name_function`, as a lazily
+    /// created entry does), which no source states: a symbol so spelled has a
+    /// record. Any other name is one the engine cannot state the source of
+    /// (a restored symbol database's): `None`.
+    fn known_name_origin(&self, name: &str, addr: &Address) -> Option<NameOrigin> {
+        let recorded = |at: &Address| {
+            let record = self.symbols.lookup_at(name, at).or_else(|| {
+                let qualified = self.arch().symboltab.function_display_name_across_scopes(at)?;
+                let shortened = qualified.strip_suffix(name).is_some_and(|scope| scope.ends_with("::"));
+                shortened.then(|| self.symbols.lookup_at(&qualified, at)).flatten()
+            })?;
+            record.origin.clone()
+        };
+        let vma = addr.get_offset();
+        if let Some(origin) = recorded(addr) {
+            return Some(origin);
+        }
+        if let Some(origin) = self.unrecorded_names.get(&vma) {
+            return Some(origin.clone());
+        }
+        if let (Some(&canonical), Some(space)) = (self.function_address_aliases.get(&vma), addr.get_space()) {
+            if let Some(origin) = recorded(&Address::new(Rc::clone(space), canonical)) {
+                return Some(origin);
+            }
+        }
+        (self.arch().name_function(addr) == name).then(|| NameOrigin::new(NameSource::Placeholder))
     }
 
     /// Record a caller-declared byte extent for the function entered at `vma`
@@ -3017,11 +3237,16 @@ impl ConsoleProgram {
     ///
     /// A declaration under which an installed `jumptable` destination would
     /// enter another function is refused before anything changes.
+    ///
+    /// `source` states what gives `name`: [`NameSource::Declared`] for a
+    /// caller's own declaration. An entry declared without a name keeps the
+    /// origin of the name it has, where the engine can state it.
     pub fn declare_function(
         &mut self,
         addr: Address,
         name: Option<&str>,
         size: int4,
+        source: NameSource,
     ) -> KunaResult<String> {
         let _load = self.arch().load_scope();
         let addr = match addr.get_space() {
@@ -3069,7 +3294,11 @@ impl ConsoleProgram {
             }
         };
         let vma = addr.get_offset();
-        self.register_symbol(&name, addr.clone());
+        let origin = match &explicit {
+            Some(_) => Some(NameOrigin::new(source)),
+            None => self.known_name_origin(&name, &addr),
+        };
+        self.register_symbol_record(&name, addr.clone(), true, origin);
         self.declare_extent(vma, size);
         self.declared_entries.insert(vma);
         let extent = u64::try_from(size).unwrap_or(0);
@@ -3094,7 +3323,10 @@ impl ConsoleProgram {
     /// through it to that symbol), and the slot recorded as a pointer word rather
     /// than a function body. A symbol already at the slot is renamed; the
     /// built-in signature for `name` is parked there as `declare_function` does.
-    pub fn declare_import(&mut self, slot: Address, name: &str) -> KunaResult<String> {
+    ///
+    /// `source` states what gives `name`: [`NameSource::Declared`] for a
+    /// caller's own declaration.
+    pub fn declare_import(&mut self, slot: Address, name: &str, source: NameSource) -> KunaResult<String> {
         let _load = self.arch().load_scope();
         let Some(space) = slot.get_space().cloned() else {
             return Err(KunaError::lowlevel("import slot has no address space"));
@@ -3120,7 +3352,7 @@ impl ConsoleProgram {
         };
         install_named_call_fixup(arch, sym, &basename);
         self.import_slots.insert(first, end);
-        self.register_symbol(name, slot.clone());
+        self.register_symbol(name, slot.clone(), NameOrigin::new(source));
         self.declared_revision = next_revision();
         self.seed_declared_libc_prototype(name, &slot);
         Ok(name.to_string())
@@ -3138,8 +3370,12 @@ impl ConsoleProgram {
             ),
             None => addr,
         };
-        let name = match self.arch().symboltab.find_function_across_scopes(&addr) {
-            Some((sym, _)) => self.arch().symboltab.symbol(sym).get_display_name().to_string(),
+        let (name, origin) = match self.arch().symboltab.find_function_across_scopes(&addr) {
+            Some((sym, _)) => {
+                let name = self.arch().symboltab.symbol(sym).get_display_name().to_string();
+                let origin = self.known_name_origin(&name, &addr);
+                (name, origin)
+            }
             None => {
                 let name = self.arch().name_function(&addr);
                 let type_code = self.arch().types().get_type_code()?;
@@ -3151,10 +3387,10 @@ impl ConsoleProgram {
                     .find_create_scope_from_symbol_name(&name, "::", None, num_spaces)?;
                 arch.symboltab
                     .add_function(scope, &addr, &basename, min_size, type_code)?;
-                name
+                (name, Some(NameOrigin::new(NameSource::Placeholder)))
             }
         };
-        self.register_symbol(&name, addr);
+        self.register_symbol_record(&name, addr, true, origin);
         Ok(name)
     }
 
@@ -3495,7 +3731,7 @@ impl ConsoleProgram {
             let entries = std::mem::take(&mut self.pending_synthetic_entries);
             let raw_names = std::mem::take(&mut self.pending_entry_names);
             let table_names = std::mem::take(&mut self.pending_table_names);
-            let mut names: BTreeMap<u64, String> = BTreeMap::new();
+            let mut names: BTreeMap<u64, (String, NameOrigin)> = BTreeMap::new();
             let mut used_names: BTreeMap<String, u64> = BTreeMap::new();
             if !raw_names.is_empty() || !table_names.is_empty() {
                 let mode = kuna_decomp::kuna_symbolnamechars::symbolnamechars_mode();
@@ -3514,21 +3750,25 @@ impl ConsoleProgram {
                         )));
                     }
                     used_names.insert(bounded.clone(), offset);
-                    names.insert(offset, bounded);
+                    // A memory map's named entry is the caller's declaration.
+                    let origin = NameOrigin::spelled(NameSource::Declared, &bounded, raw);
+                    names.insert(offset, (bounded, origin));
                 }
                 for (offset, raw) in table_names {
                     let bounded = sanitize(&raw);
                     if !names.contains_key(&offset) && !used_names.contains_key(&bounded) {
                         used_names.insert(bounded.clone(), offset);
-                        names.insert(offset, bounded);
+                        // A CMSIS handler name the vector table's slot gives.
+                        let origin = NameOrigin::spelled(NameSource::Composed, &bounded, raw);
+                        names.insert(offset, (bounded, origin));
                     }
                 }
             }
             let mut symbols = Vec::with_capacity(entries.len());
             for addr in entries {
                 let offset = addr.get_offset();
-                let name = match names.remove(&offset) {
-                    Some(explicit) => explicit,
+                let (name, origin) = match names.remove(&offset) {
+                    Some(named) => named,
                     None => {
                         let base = self.arch().name_function(&addr);
                         let mut candidate = base.clone();
@@ -3538,7 +3778,7 @@ impl ConsoleProgram {
                             suffix += 1;
                         }
                         used_names.insert(candidate.clone(), offset);
-                        candidate
+                        (candidate, NameOrigin::new(NameSource::Placeholder))
                     }
                 };
                 symbols.push(ProgramSymbol {
@@ -3548,6 +3788,7 @@ impl ConsoleProgram {
                     object_location: None,
                     binding: None,
                     provenance: EntryProvenance::Mapped,
+                    origin: Some(origin),
                 });
             }
             for symbol in symbols {
@@ -4972,6 +5213,7 @@ fn empty_program(
         symbols: SymbolStream::default(),
         pending_synthetic_entries: Vec::new(),
         pending_entry_names: BTreeMap::new(),
+        unrecorded_names: BTreeMap::new(),
         pending_table_names: BTreeMap::new(),
         raw_excluded_spans: Vec::new(),
         object_sections: Vec::new(),
@@ -5027,6 +5269,9 @@ fn empty_program(
         load_notes: Vec::new(),
         elf_functions: Default::default(),
         loader_aliases: BTreeMap::new(),
+        stub_imports: BTreeMap::new(),
+        loader_records: LoaderRecords::default(),
+        analysis_data_names: Vec::new(),
     }
 }
 
@@ -6058,6 +6303,12 @@ pub(crate) fn bootstrap_object(
         .chain(loader.got_function_slots().iter().map(|&(slot, _)| slot))
         .collect();
     let loader_aliases = loader.func_symbol_aliases();
+    let stub_imports = loader.import_stubs();
+    let loader_records = LoaderRecords {
+        aliases: loader.func_symbol_alias_records(),
+        data: loader.data_symbol_records(),
+        import_slots: loader.import_slot_records(),
+    };
 
     // (kuna `litpoolconst`) The image's executable read-only regions, read off the
     // same loader: `r-x` memory cannot be written, so the literal-pool words the
@@ -6096,7 +6347,7 @@ pub(crate) fn bootstrap_object(
     let split_parts = loader.func_split_parts().to_vec();
 
     // readLoaderSymbols (the ELF FUNC symbols) BEFORE handing the loader off.
-    let mut symbols = read_loader_symbols_generic(&loader);
+    let mut symbols = read_loader_symbols_generic(&loader, Some(&loader.func_symbol_records()));
     let object_sections: Vec<ObjectSectionLocation> = loader
         .reloc_sections()
         .iter()
@@ -6303,6 +6554,11 @@ pub(crate) fn bootstrap_object(
         let vma = prog.thumb_normalized(raw);
         prog.loader_aliases.entry(vma).or_default().push(name);
     }
+    for (raw, import) in stub_imports {
+        let vma = prog.thumb_normalized(raw);
+        prog.stub_imports.insert(vma, import);
+    }
+    prog.loader_records = loader_records;
     prog.pending_entry_thumb = entry_thumb_walk;
     // (kuna) A Cortex-M core's device regions are volatile; painted before the
     // symbols are mapped so a symbol over a register takes the property.
@@ -6459,6 +6715,7 @@ fn commit_analysis_output(
     out.go_dwarf.clear();
     out.symbols.extend(go_prototypes.iter().map(|fact| kuna_analysis::pass::SymFact {
         addr: fact.entry, name: fact.pieces.name.clone(), kind: SymKind::Function,
+        origin: NameOrigin::new(NameSource::DebugInfo),
     }));
     // 0a'. (kuna `swiftobjcthunk`) Off, every function the Swift metadata
     //      pass named after an `@objc` member takes its positional name back.
@@ -6647,7 +6904,7 @@ fn commit_analysis_output(
                         Some(_) => {}
                     }
                 }
-                prog.register_overload(&s.name, addr);
+                prog.register_overload(&s.name, addr, s.origin.clone());
             }
             SymKind::Data => {
                 let name = data_names.name(&s.name, s.addr);
@@ -6662,6 +6919,13 @@ fn commit_analysis_output(
                     arch.symboltab.add_symbol_mapped(scope, &base, ct, &addr, &Address::new_invalid())?;
                 arch.symboltab
                     .set_attribute(sid, kuna_decomp::varnode::varnode_flags::namelock);
+                prog.analysis_data_names.push(DataSymbolRecord {
+                    addr: s.addr,
+                    origin: s.origin.clone().rewritten(&s.name, &name),
+                    name: name.into_owned(),
+                    size: None,
+                    binding: None,
+                });
             }
         }
     }
@@ -6679,6 +6943,14 @@ fn commit_analysis_output(
         let (scope, base) = arch.symboltab.find_create_scope_from_symbol_name(name, "::", None, num_spaces)?;
         if arch.symboltab.find_function(scope, &addr).is_none() {
             arch.symboltab.add_function(scope, &addr, &base, min_size, type_code)?;
+            // The producers (`machodataslots`, `elfgotimports`) name a slot for
+            // the import its binding states, as the loader's record of the slot
+            // does; the record keeps the table's spelling.
+            let slots = &prog.loader_records.import_slots;
+            let stated = slots.binary_search_by_key(slot, |s| s.addr).ok().and_then(|i| slots[i].import.as_ref());
+            if let Some((_, origin)) = stated.filter(|(stated, _)| stated == name) {
+                prog.unrecorded_names.insert(*slot, origin.clone());
+            }
         }
     }
     let code_space_index = code_space.get_index();
@@ -6737,6 +7009,13 @@ fn commit_analysis_output(
         let (sid, _) =
             arch.symboltab.add_symbol_mapped(scope, &base, ct, &addr, &Address::new_invalid())?;
         arch.symboltab.set_attribute(sid, kuna_decomp::varnode::varnode_flags::namelock);
+        prog.analysis_data_names.push(DataSymbolRecord {
+            addr: d.addr,
+            origin: d.origin.clone().rewritten(&d.name, &name),
+            name: name.into_owned(),
+            size: Some(u64::from(d.size)),
+            binding: None,
+        });
     }
 
     // 1b. Extra read-only address ranges a pass discovered (`out.readonly`) — e.g.
@@ -6830,12 +7109,14 @@ fn commit_analysis_output(
             continue;
         }
         let addr = Address::new(Rc::clone(code_space), vma);
-        let name = out
+        // Every `entry_names` name is one an analysis composes (`_INIT_<n>`,
+        // `main` found from the start code); the rest are placeholders.
+        let (name, origin) = out
             .entry_names
             .iter()
             .find(|(a, _)| *a == vma)
-            .map(|(_, n)| n.clone())
-            .unwrap_or_else(|| prog.arch().name_function(&addr));
+            .map(|(_, n)| (n.clone(), NameOrigin::new(NameSource::Composed)))
+            .unwrap_or_else(|| (prog.arch().name_function(&addr), NameOrigin::new(NameSource::Placeholder)));
         let type_code = prog.arch().types().get_type_code()?;
         let min_size = prog.arch().min_funcsymbol_size;
         if !lazy_funcs || eager.contains(&vma) {
@@ -6847,7 +7128,7 @@ fn commit_analysis_output(
                 arch.symboltab.add_function(scope, &addr, &base, min_size, type_code)?;
             }
         }
-        prog.register_symbol(&name, addr);
+        prog.register_symbol(&name, addr, origin);
     }
 
     prog.anonymous_entries.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
@@ -7051,7 +7332,7 @@ fn commit_analysis_output(
     }
     fids.extend(by_addr.into_iter().filter(|(_, names)| names.len() == 1).filter_map(|(addr, names)| {
         let name = names.into_iter().next()?;
-        Some(FidMatch { addr, name, by_signature: true })
+        Some(FidMatch { addr, name, by_signature: true, origin: NameOrigin::new(NameSource::Signature) })
     }));
     let mut signature_renames = Vec::new();
     for m in &fids {
@@ -7063,21 +7344,21 @@ fn commit_analysis_output(
             }
             if m.by_signature {
                 if !signature_names.blocks(prog, m.addr, &m.name) {
-                    signature_renames.push((addr, sid, m.name.as_str()));
+                    signature_renames.push((addr, sid, m.name.as_str(), &m.origin));
                 }
                 continue;
             }
             prog.arch_mut().symboltab.rename_symbol(sid, &m.name)?;
-            prog.register_symbol(&m.name, addr);
+            prog.register_symbol(&m.name, addr, m.origin.clone());
         }
     }
     let contested = kuna_signature_names::contested_addresses(signature_renames.iter().map(
-        |(addr, _, name)| (prog.thumb_normalized(addr.get_offset()), *name),
+        |(addr, _, name, _)| (prog.thumb_normalized(addr.get_offset()), *name),
     ));
-    for (addr, sid, name) in signature_renames {
+    for (addr, sid, name, origin) in signature_renames {
         if !contested.contains(&prog.thumb_normalized(addr.get_offset())) {
             prog.arch_mut().symboltab.rename_symbol(sid, name)?;
-            prog.register_symbol(name, addr);
+            prog.register_symbol(name, addr, origin.clone());
         }
     }
 
@@ -7098,7 +7379,7 @@ fn commit_analysis_output(
             continue;
         }
         prog.arch_mut().symboltab.rename_symbol(sid, &m.name)?;
-        prog.register_symbol(&m.name, addr);
+        prog.register_symbol(&m.name, addr, m.origin.clone());
     }
 
     // 3'''. (kuna `thunknames`) A placeholder jump thunk takes its target's name
@@ -7965,7 +8246,7 @@ pub(crate) fn arm_isa_from_env() -> KunaResult<Option<ArmIsa>> {
 /// [`ProgramSymbol`] list (the `readLoaderSymbols` hook).
 fn read_loader_symbols(loader: Option<&LoadImageXml>) -> Vec<ProgramSymbol> {
     match loader {
-        Some(l) => read_loader_symbols_generic(l),
+        Some(l) => read_loader_symbols_generic(l, None),
         None => Vec::new(),
     }
 }
@@ -7973,7 +8254,16 @@ fn read_loader_symbols(loader: Option<&LoadImageXml>) -> Vec<ProgramSymbol> {
 /// `readLoaderSymbols` over any opened [`LoadImage`] (the ELF path reuses this
 /// against the [`ObjectLoadImage`]; the symbol must already be attached to a
 /// space so `getNextSymbol` can build the `Address`).
-fn read_loader_symbols_generic(loader: &dyn LoadImage) -> Vec<ProgramSymbol> {
+///
+/// `records` are the loader's own records of the same symbols, in the order
+/// `getNextSymbol` yields them ([`ObjectLoadImage::func_symbol_records`]),
+/// which state each name's origin and binding; a symbol they do not match
+/// states neither. Without them (an XML image), every name is the image's
+/// symbol list's, as it spells it, with no binding.
+fn read_loader_symbols_generic(
+    loader: &dyn LoadImage,
+    records: Option<&[kuna_analysis::loadimage_object::LoaderSymbol]>,
+) -> Vec<ProgramSymbol> {
     let mut out = Vec::new();
     loader.open_symbols();
     loop {
@@ -7987,14 +8277,22 @@ fn read_loader_symbols_generic(loader: &dyn LoadImage) -> Vec<ProgramSymbol> {
         // reaches every surface -- `functions`, the `// Function:` header, the
         // emitted declaration and the call site. A no-op (borrowed, unallocated)
         // for every real name.
-        let name =
+        let bounded =
             kuna_decomp::kuna_symbolnamebound::bound_scope_path(&name, "::").into_owned();
+        let (origin, binding) = match records {
+            Some(records) => {
+                let stated = records.get(out.len()).filter(|r| r.name == name && r.addr == record.address.get_offset());
+                stated.map_or((None, None), |r| (Some(r.origin.clone()), r.binding.map(str::to_string)))
+            }
+            None => (Some(NameOrigin::new(NameSource::SymbolTable)), None),
+        };
         out.push(ProgramSymbol {
             ordinal: 0,
-            name,
+            origin: origin.map(|origin| origin.rewritten(&name, &bounded)),
+            name: bounded,
             addr: record.address,
             object_location: None,
-            binding: None,
+            binding,
             provenance: EntryProvenance::Mapped,
         });
     }
@@ -8314,7 +8612,7 @@ mod symbolstream_tests {
     use kuna_base::address::Address;
     use kuna_base::space::{spacetype, AddrSpace};
 
-    use super::{EntryProvenance, ProgramSymbol, SymbolStream};
+    use super::{EntryProvenance, NameOrigin, NameSource, ProgramSymbol, SymbolStream};
 
     fn space() -> Rc<AddrSpace> {
         Rc::new(AddrSpace::new_for_decode(spacetype::IPTR_PROCESSOR))
@@ -8328,6 +8626,7 @@ mod symbolstream_tests {
             object_location: None,
             binding: None,
             provenance: EntryProvenance::Mapped,
+            origin: Some(NameOrigin::new(NameSource::SymbolTable)),
         }
     }
 

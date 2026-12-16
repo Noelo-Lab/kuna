@@ -328,12 +328,14 @@ fn emit_for_col(
         addr: col.addr,
         name: format!("{self_class}::RTTI_Complete_Object_Locator"),
         kind: SymKind::Data,
+        origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
     });
     if let Some(vftable_base) = recover_vftable(img, rk, meta_slots) {
         out.symbols.push(SymFact {
             addr: vftable_base,
             name: format!("{self_class}::vftable"),
             kind: SymKind::Data,
+            origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
         });
         // R3: walk the vftable's slots, naming each virtual-method function
         // `<Class>::vfunc_<i>` and marking the slot array read-only. The virtual
@@ -363,6 +365,7 @@ fn emit_type_descriptor_label(class: &str, td_addr: u64, out: &mut AnalysisOutpu
         addr: td_addr,
         name: format!("{class}::RTTI_Type_Descriptor"),
         kind: SymKind::Data,
+        origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
     });
 }
 
@@ -392,6 +395,7 @@ fn emit_vftable_methods(
             addr: fn_addr,
             name: vfunc_name(class, i),
             kind: SymKind::Function,
+            origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::Composed),
         });
     }
     // The slot array itself is constant data — mark it read-only so a load of a vtable

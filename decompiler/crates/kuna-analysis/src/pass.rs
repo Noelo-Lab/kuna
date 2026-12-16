@@ -49,6 +49,9 @@ pub struct SymFact {
     pub name: String,
     /// Function vs data.
     pub kind: SymKind,
+    /// The fact the name comes from, and its spelling there
+    /// ([`crate::kuna_namesource`]).
+    pub origin: crate::kuna_namesource::NameOrigin,
 }
 
 /// A named data global: a symbol-table / DWARF data object at `addr` whose
@@ -73,6 +76,9 @@ pub struct DataObjectFact {
     pub name: String,
     /// Byte size of the object's storage (from `DW_AT_type`), `>= 1`.
     pub size: u32,
+    /// The fact the name comes from, and its spelling there
+    /// ([`crate::kuna_namesource`]).
+    pub origin: crate::kuna_namesource::NameOrigin,
 }
 
 /// A detected NUL-terminated string literal: a `char[len]` data object at `addr`.
@@ -419,6 +425,9 @@ pub struct FidMatch {
     /// metadata states (PDB, Objective-C, Swift). Signature names at one address
     /// apply only when they all agree, and never over a metadata name.
     pub by_signature: bool,
+    /// The fact the name comes from, and its spelling there
+    /// ([`crate::kuna_namesource`]).
+    pub origin: crate::kuna_namesource::NameOrigin,
 }
 
 /// Which option decides whether a [`ConstRange`] is committed.

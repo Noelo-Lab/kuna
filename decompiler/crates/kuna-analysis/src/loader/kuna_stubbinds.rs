@@ -43,8 +43,9 @@ impl AnalysisPass for StubBindsPass {
 
     fn run(&self, ctx: &AnalysisCtx) -> AnalysisOutput {
         let mut out = AnalysisOutput::default();
-        for (addr, name) in stub_binds(ctx.file, ctx.bytes) {
-            out.symbols.push(SymFact { addr, name, kind: SymKind::Function });
+        for (addr, (name, spelling)) in stub_binds(ctx.file, ctx.bytes) {
+            let origin = crate::kuna_namesource::NameOrigin::spelled(crate::kuna_namesource::NameSource::SymbolTable, &name, spelling);
+            out.symbols.push(SymFact { addr, name, kind: SymKind::Function, origin });
         }
         out
     }
@@ -53,7 +54,7 @@ impl AnalysisPass for StubBindsPass {
 /// `(stub, name)` for every `S_SYMBOL_STUBS` entry the indirect-symbol walk
 /// left unnamed whose slot carries an addend-free chained bind, sorted by stub.
 /// The chains are walked only when the walk left some stub unnamed.
-pub(crate) fn stub_binds(file: &object::File, bytes: &[u8]) -> Vec<(u64, String)> {
+pub(crate) fn stub_binds(file: &object::File, bytes: &[u8]) -> Vec<(u64, (String, String))> {
     let object::File::MachO64(macho) = file else { return Vec::new() };
     let decode: fn(&[u8], u64) -> Option<u64> = match file.architecture() {
         object::Architecture::Aarch64 => a64_stub_slot,
@@ -83,7 +84,7 @@ pub(crate) fn stub_binds(file: &object::File, bytes: &[u8]) -> Vec<(u64, String)
         return Vec::new();
     }
     let fixups = resolve_chained_fixups(file, bytes);
-    let mut out: Vec<(u64, String)> = unnamed
+    let mut out: Vec<(u64, (String, String))> = unnamed
         .into_iter()
         .filter_map(|(addr, stub)| Some((addr, decode(stub, addr).and_then(|slot| bind_name(&fixups, slot))?)))
         .collect();
@@ -118,14 +119,16 @@ fn stub_sections<'data, 'file>(
 }
 
 /// The import name of the addend-free bind on `slot`, demangled.
-fn bind_name(fixups: &ChainedFixups, slot: u64) -> Option<String> {
+/// The name the bind at `slot` states, as the loader spells an import, with the
+/// bind's own spelling.
+fn bind_name(fixups: &ChainedFixups, slot: u64) -> Option<(String, String)> {
     let bind = fixups.bind_at(slot).filter(|bind| bind.addend == 0)?;
-    let name = std::str::from_utf8(&bind.name).ok()?;
-    let name = name.strip_prefix('_').unwrap_or(name);
+    let spelling = std::str::from_utf8(&bind.name).ok()?;
+    let name = spelling.strip_prefix('_').unwrap_or(spelling);
     if name.is_empty() {
         return None;
     }
-    Some(crate::demangle::demangle_name(name).unwrap_or_else(|| name.to_string()))
+    Some((crate::demangle::demangle_name(name).unwrap_or_else(|| name.to_string()), spelling.to_string()))
 }
 
 /// The slot an arm64 stub at `pc` jumps through: fold `adrp`, `add` and the
@@ -185,7 +188,10 @@ mod tests {
     fn a_stripped_stub_is_named_from_its_slots_bind() {
         let bytes = fixture("macho_stubs_stripped_arm64");
         let file = object::File::parse(bytes.as_slice()).expect("parse Mach-O");
-        assert_eq!(stub_binds(&file, &bytes), vec![(0x100000520, "__chkstk_darwin".to_string())]);
+        assert_eq!(
+            stub_binds(&file, &bytes),
+            vec![(0x100000520, ("__chkstk_darwin".to_string(), "___chkstk_darwin".to_string()))]
+        );
     }
 
     /// The same image before stripping: the indirect-symbol walk names the

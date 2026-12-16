@@ -237,7 +237,7 @@ mod tests {
         let space = Rc::clone(program.arch().manage().get_default_code_space().unwrap());
         let at = |offset| Address::new(Rc::clone(&space), offset);
         for (offset, name) in [(0x6000, "bump"), (0x7000, "other"), (0x1040, "bump"), (0x1050, "other"), (0x1060, "bump")] {
-            program.declare_function(at(offset), Some(name), 4).unwrap();
+            program.declare_function(at(offset), Some(name), 4, crate::engine::NameSource::Declared).unwrap();
         }
         program.arch_mut().plt_local = Rc::new(vec![(0x1040, 0x6000), (0x1050, 0x7000), (0x1060, 0x6000)]);
         let named = |offset, name| super::named(program.arch(), &at(offset), name);
@@ -251,7 +251,7 @@ mod tests {
     fn a_stub_name_skips_a_symbol_a_type_and_an_enumerator() {
         let mut program = boolless();
         let space = Rc::clone(program.arch().manage().get_default_code_space().unwrap());
-        program.declare_function(Address::new(space, 0x6000), Some("bump_plt"), 4).unwrap();
+        program.declare_function(Address::new(space, 0x6000), Some("bump_plt"), 4, crate::engine::NameSource::Declared).unwrap();
         for decl in ["typedef int bump_plt_1", "typedef enum { bump_plt_2 = 1 } stub_mode_t"] {
             let typedef = crate::assertions::Body::Typedef { decl: decl.into() };
             crate::assertions::apply_one_program_scoped(&mut program, 0, &typedef).unwrap();
@@ -308,14 +308,14 @@ mod tests {
         let space = Rc::clone(program.arch().manage().get_default_code_space().unwrap());
         let entry = Address::new(Rc::clone(&space), 0x6000);
         program
-            .declare_function(entry.clone(), Some("helper_linkage"), 4)
+            .declare_function(entry.clone(), Some("helper_linkage"), 4, crate::engine::NameSource::Declared)
             .unwrap();
         assert_eq!(
             super::display_at(program.arch(), &entry, "helper").as_deref(),
             Some("helper_linkage")
         );
         program
-            .declare_function(entry.clone(), Some("caller_named"), 4)
+            .declare_function(entry.clone(), Some("caller_named"), 4, crate::engine::NameSource::Declared)
             .unwrap();
         assert_eq!(
             super::display_at(program.arch(), &entry, "helper").as_deref(),
@@ -323,7 +323,7 @@ mod tests {
         );
         let method = Address::new(space, 0x7000);
         program
-            .declare_function(method.clone(), Some("ns::method"), 4)
+            .declare_function(method.clone(), Some("ns::method"), 4, crate::engine::NameSource::Declared)
             .unwrap();
         assert_eq!(super::display_at(program.arch(), &method, "method"), None);
         assert_eq!(

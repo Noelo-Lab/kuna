@@ -301,6 +301,9 @@ mod elf_symbol_aliases;
 #[path = "elfv1_entries.rs"]
 mod elfv1_entries;
 
+#[path = "pe_without_entry.rs"]
+mod pe_without_entry;
+
 #[path = "elfv1_imports.rs"]
 mod elfv1_imports;
 

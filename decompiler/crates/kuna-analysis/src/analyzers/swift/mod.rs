@@ -510,12 +510,14 @@ impl Namer<'_> {
                     addr: ctx.addr,
                     name: format!("{path}.module_descriptor"),
                     kind: SymKind::Data,
+                    origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata),
                 }),
                 ContextKind::Protocol => {
                     data.push(SymFact {
                         addr: ctx.addr,
                         name: format!("{path}.protocol_descriptor"),
                         kind: SymKind::Data,
+                        origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata),
                     });
                     for (k, (_, default_impl)) in ctx.requirements.iter().enumerate() {
                         if let Some(f) = default_impl {
@@ -534,6 +536,7 @@ impl Namer<'_> {
                         addr: ctx.addr,
                         name: format!("{path}.nominal_type_descriptor"),
                         kind: SymKind::Data,
+                        origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata),
                     });
                     if let Some(a) = ctx.accessor {
                         self.claim(
@@ -549,6 +552,7 @@ impl Namer<'_> {
                             addr: f,
                             name: format!("{path}.reflection_field_descriptor"),
                             kind: SymKind::Data,
+                            origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata),
                         });
                     }
                     for e in &ctx.vtable {
@@ -580,12 +584,14 @@ impl Namer<'_> {
                 addr: c.addr,
                 name: format!("{cn}.protocol_conformance_descriptor"),
                 kind: SymKind::Data,
+                origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata),
             });
             if let Some(w) = c.witness_table {
                 data.push(SymFact {
                     addr: w,
                     name: format!("{cn}.protocol_witness_table"),
                     kind: SymKind::Data,
+                    origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata),
                 });
             }
             let witness = |addr: u64, member: String, getter: bool| {
@@ -691,13 +697,14 @@ impl Namer<'_> {
                 addr,
                 name: name.clone(),
                 kind: SymKind::Function,
+                origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata),
             };
             if witness_only {
                 out.swift_witnesses.names.push(sym);
                 continue;
             }
             out.symbols.push(sym);
-            out.fid_names.push(FidMatch { addr, name, by_signature: false });
+            out.fid_names.push(FidMatch { addr, name, by_signature: false, origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata) });
         }
     }
 

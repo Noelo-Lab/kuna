@@ -199,6 +199,7 @@ impl AnalysisPass for ObjcMetadataPass {
                 addr: class.addr,
                 name: format!("_OBJC_CLASS_$_{name}"),
                 kind: SymKind::Data,
+                origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata),
             });
             let self_type = objcivars.then(|| structs.self_type(&tctx, name)).flatten();
             let shown = display_class_name(name);
@@ -228,6 +229,7 @@ impl AnalysisPass for ObjcMetadataPass {
                 addr: proto.addr,
                 name: format!("_OBJC_PROTOCOL_$_{}", proto.name),
                 kind: SymKind::Data,
+                origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata),
             });
             for m in &proto.methods {
                 if m.selector_va != 0 {
@@ -293,11 +295,12 @@ impl ObjcMetadataPass {
                 addr: m.imp,
                 name: label.clone(),
                 kind: SymKind::Function,
+                origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata),
             });
             // The label-gated rename (the FID precedent): overwrite the engine's
             // own sub_*/FUN_* placeholder with the ObjC method name, never a real
             // symbol.
-            out.fid_names.push(FidMatch { addr: m.imp, name: label.clone(), by_signature: false });
+            out.fid_names.push(FidMatch { addr: m.imp, name: label.clone(), by_signature: false, origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata) });
 
             // The typed prototype from the ObjC type encoding (PR-O2): `i20@0:8i16`
             // → `int -[Greeter greet:](id self, SEL _cmd, int n)`. Keyed by the
@@ -337,6 +340,7 @@ fn emit_ivars(ivars: &[classt::Ivar], class: &str, objcivars: bool, out: &mut An
             addr: iv.offset_va,
             name: format!("{class}::{}", iv.name),
             size: 4,
+            origin: crate::kuna_namesource::NameOrigin::new(crate::kuna_namesource::NameSource::RuntimeMetadata),
         });
         let Some(last_open) = iv.offset_va.checked_add(4).filter(|_| objcivars) else { continue };
         out.const_ranges.push(ConstRange { first: iv.offset_va, last_open, gate: ConstGate::ObjcIvars });

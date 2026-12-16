@@ -146,6 +146,11 @@ pub struct FuncResult {
     /// `va_list` the project header declares by including `<stdarg.h>`; set by
     /// the printer where it emits that initializer, never read from the text.
     pub stdarg: bool,
+    /// (kuna) Whether the function's prototype was input-locked when it
+    /// rendered: its parameters were stated (a declaration, the binary's type
+    /// information, a prototype parked for its name) rather than recovered.
+    /// `None` on every record that did not render.
+    pub input_locked: Option<bool>,
     /// The analysis warnings `code` carries as comments, each at the address
     /// the engine recorded it at (in the target's address units). Empty on
     /// every error record.
@@ -724,6 +729,7 @@ pub fn decompile_pulled(
                 synth: None,
                 pointerargs: None,
                 stdarg: false,
+                input_locked: None,
                 warnings: Vec::new(),
                 detail: None,
             });
@@ -768,6 +774,7 @@ pub fn decompile_pulled(
                 synth: None,
                 pointerargs: None,
                 stdarg: false,
+                input_locked: None,
                 warnings: Vec::new(),
                 detail: None,
             });
@@ -800,6 +807,7 @@ pub fn decompile_pulled(
                 synth: None,
                 pointerargs: None,
                 stdarg: false,
+                input_locked: None,
                 warnings: Vec::new(),
                 detail: None,
             });
@@ -1130,9 +1138,10 @@ pub fn decompile_pulled(
                         crate::assertions::verify_formats(prog, &fd, &name, single_target);
                     }
                     let (mut code, mut proto) = (Some(code), proto);
+                    let input_locked = fd.get_func_proto().is_input_locked();
                     if header_carries_types
                         && prog.arch().print().out_lang() == kuna_decomp::kuna_lang::OutLang::C
-                        && !fd.get_func_proto().is_input_locked()
+                        && !input_locked
                         && is_jump_stub(prog, byte_address)
                     {
                         kuna_decomp::kuna_unitcalls::unknown_stub_params(&mut proto, &mut code);
@@ -1163,6 +1172,7 @@ pub fn decompile_pulled(
                         synth: None,
                         pointerargs,
                         stdarg,
+                        input_locked: Some(input_locked),
                         warnings,
                         detail,
                     })
@@ -1193,6 +1203,7 @@ pub fn decompile_pulled(
                         synth: None,
                         pointerargs: None,
                         stdarg: false,
+                        input_locked: None,
                         warnings: Vec::new(),
                         detail: None,
                     }),
@@ -1224,6 +1235,7 @@ pub fn decompile_pulled(
                 synth: None,
                 pointerargs: None,
                 stdarg: false,
+                input_locked: None,
                 warnings: Vec::new(),
                 detail: None,
             }),
@@ -1408,7 +1420,7 @@ pub fn sanitize_guard(file_name: &str) -> String {
 /// stub (`adrp; ldr x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`) is
 /// not, and a direct `jmp` to a decompiled function keeps the parameters
 /// recovered for it.
-fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
+pub fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
     prog.lone_jump_target(vma) == Some(None)
         || (prog
             .read_bytes(vma, 4)
@@ -1424,7 +1436,7 @@ fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
 /// Both are required: the shape alone proves no import, and an import's entry of
 /// another shape keeps the parameters recovered for it. AArch64 instructions are
 /// little-endian in either data order.
-fn is_aarch64_plt_entry(prog: &ConsoleProgram, vma: u64) -> bool {
+pub fn is_aarch64_plt_entry(prog: &ConsoleProgram, vma: u64) -> bool {
     let is_import_entry = prog.arch().manage().get_default_code_space().is_some_and(|space| {
         let entry = Address::new(std::rc::Rc::clone(space), vma);
         prog.arch().translate().loader_rc().borrow().is_elf_import_entry(&entry)
@@ -3611,6 +3623,7 @@ mod tests {
             synth: None,
             pointerargs: None,
             stdarg: false,
+            input_locked: None,
             warnings: Vec::new(),
             detail: None,
         }
