@@ -8783,19 +8783,26 @@ not declared — `dyld` does pass it and a fourth `apple` pointer, but the extra
 unused slots cost more noise than they buy, and a `main` that really reads `envp`
 still shows the third argument register in its body.
 
-The refusals are what keep the claim honest, and on the 23 Mach-O images of the
-RE corpus they account for every one of the 15 the pass declines: 12 already
-carry a `_main` symbol at that address (a named entry has a better name coming
-from whatever named it, and the pass never overwrites one), and 3 are
-`LC_UNIXTHREAD`-only pre-10.8 images whose entry is the crt's `start`, not
-`main`, so nothing is claimed. It also refuses anything that is not an
-`MH_EXECUTE` Mach-O, an entry outside every executable section, an entry a
-symbol, stub or export already names (the Mach-O import resolver registers the
-export trie, which `llvm-strip` keeps), an image that already defines a symbol
-spelled `main`, which would make the by-name prototype park ambiguous, and every
-image the linker rule above refuses. These counts predate that rule, which also
-refuses an image with no `LC_BUILD_VERSION`. Of the 8 that fire, 6 change only the
-declaration line; 2 also gain one spurious argument at an unprototyped callee
+The refusals are what keep the claim honest. The pass refuses anything that is
+not an `MH_EXECUTE` Mach-O, an image with no `LC_MAIN` (an `LC_UNIXTHREAD`-only
+image's entry is the crt's `start`, not `main`), an entry outside every
+executable section, an entry a symbol, stub or export already names (a named
+entry has a better name coming from whatever named it, and the Mach-O import
+resolver registers the export trie, which `llvm-strip` keeps), an image that
+already defines a symbol spelled `main`, which would make the by-name prototype
+park ambiguous, and every image the linker rule above refuses
+(`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_machomain.rs
+(entry_main_vma)`, the linker rule last). A sweep of the 23 Mach-O images of the
+RE corpus predates the linker rule. Then the pass fired on 8 and declined 15: 12
+already carried a `_main` symbol at that address and 3 were `LC_UNIXTHREAD`-only
+pre-10.8 images. The rule only adds a refusal, so those 15 are still declined. It
+is not known how many of the 8 still fire: since the rule, an image whose
+`LC_BUILD_VERSION` names neither `LD` nor `LLD`, or that has no
+`LC_BUILD_VERSION` (one built for macOS 10.13 or earlier), no longer fires, and
+the sweep has not been rerun with it, so this section states no current count,
+nor whether the corpus's acceptance image `bin/crackme0x04` is still named
+`main`. Of the 8 that fired then, 6 changed only the declaration line; 2 also
+gained one spurious argument at an unprototyped callee
 (`___chkstk_darwin(CONCAT44(v7,argc))`) — the same standing behaviour the PE pass
 above measures at 4 of its 30, and the same answer applies: a live argument
 register at a callee with no prototype is a prototype-coverage problem, not a

@@ -211,8 +211,9 @@ fn an_rtti_name_is_composed() {
 /// gives it by position is composed; the unstripped build's symbol at
 /// `0x2fe0` is `metafix.Animal.sound()` (`$s7metafix6AnimalC5soundSSyF`,
 /// `verify_swiftmetadata.rs`). So are a requirement's positional name and the
-/// name of code two witnesses share. A metadata accessor's name is the one the
-/// demangler gives its symbol (`$s7metafix6AnimalCMa`).
+/// name of code two witnesses share, and a slot's member that an `@objc`
+/// thunk's call names. A metadata accessor's name is the one the demangler
+/// gives its symbol (`$s7metafix6AnimalCMa`).
 #[test]
 fn a_swift_slot_name_is_composed() {
     let prog = load("swift_metadata_elf");
@@ -224,6 +225,32 @@ fn a_swift_slot_name_is_composed() {
     assert_eq!(named(0x2a10), ("<metafix.Square:metafix.Shape>.requirement#0".into(), Some(NameSource::Composed)));
     assert_eq!(named(0x2b20), ("metafix.Point.destroy_value_witness.merged#2".into(), Some(NameSource::Composed)));
     assert_eq!(named(0x30d0), ("metafix.Animal.type_metadata_accessor".into(), Some(NameSource::RuntimeMetadata)));
+
+    // A slot an `@objc` thunk names takes the selector: `addFrame(timestamp:label:)`
+    // is `addFrameWithTimestamp:label:` here (the fixture README's pinned VMAs).
+    // No table of this `-x` image holds that name, so it is composed too.
+    let prog = load("macho_swift_objcthunk_arm64");
+    let named = |vma: u64| {
+        let e = entry(&prog, vma);
+        (e.name, e.origin.map(|o| o.source))
+    };
+    assert_eq!(named(0x4410), ("objcfix.Replay.addFrameWithTimestamp:label:".into(), Some(NameSource::Composed)));
+    assert_eq!(named(0x4060), ("objcfix.Replay.scrollView.getter".into(), Some(NameSource::Composed)));
+    assert_eq!(named(0x4740), ("objcfix.Replay.type_metadata_accessor".into(), Some(NameSource::RuntimeMetadata)));
+}
+
+/// A stated name spelled like a placeholder outranks a composed one: at
+/// `swift_metadata_elf`'s `0x2fe0`, a symbol `sub_cafe` is reported before the
+/// slot's `metafix.Animal.vtable#4.method`, which stays an alias.
+#[test]
+fn a_stated_sub_name_outranks_a_composed_one() {
+    let mut prog = load("swift_metadata_elf");
+    let composed = entry(&prog, 0x2fe0);
+    assert_eq!(composed.origin.as_ref().map(|o| o.source), Some(NameSource::Composed));
+    prog.register_symbol("sub_cafe", composed.addr.clone(), NameOrigin::new(NameSource::SymbolTable));
+    let stated = entry(&prog, 0x2fe0);
+    assert_eq!((stated.name.as_str(), stated.origin.map(|o| o.source)), ("sub_cafe", Some(NameSource::SymbolTable)));
+    assert!(stated.aliases.iter().any(|alias| alias == "metafix.Animal.vtable#4.method"), "{:?}", stated.aliases);
 }
 
 /// A declaration without a name at a namespaced function registers its

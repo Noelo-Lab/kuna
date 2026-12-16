@@ -417,8 +417,12 @@ Four front-ends drive one engine assembly:
   holds one record per NAME (§0.1), so without it a whole-binary run reports — and
   decompiles — the same function once per name it carries. Each record keeps the
   most informative name and carries the rest as aliases. A caller's declaration
-  comes first. After it, any name but a generated placeholder comes before one, and
-  a name some source states (a symbol, an export, debug information such as Go's
+  comes first. After it, any name but a generated placeholder comes before one. A
+  placeholder is known by its recorded source, or by its spelling (`sub_`, `func_`,
+  `FUN_`, `LAB_`) only where no record sources the name, so a binary's own
+  `sub_total` is a stated name
+  (`decompiler/crates/kuna-console/src/engine.rs (sort_entry_names)`). Then a name
+  some source states (a symbol, an export, debug information such as Go's
   `pclntab`, runtime metadata, a signature or a known body), or one whose source is
   not recorded, comes before one the analysis makes up (composed, or the Mach-O
   `LC_MAIN` convention), whatever the two are spelled

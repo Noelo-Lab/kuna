@@ -451,13 +451,6 @@ fn segment_access(flags: SegmentFlags) -> Option<SegmentAccess> {
     Some(SegmentAccess { read, write, execute })
 }
 
-/// A load segment's [`section_flags`] bits, from its [`segment_access`] — the
-/// segment-level counterpart of the per-format `section_bits`.
-///
-/// Execute permission is what the CODE bit means here; everything else mapped
-/// is DATA, and a segment that cannot be written is READONLY. A permission word
-/// in a format this does not model yields no bits, so a reader that keys on
-/// CODE ignores the segment rather than guessing.
 /// (kuna) Whether no region of the PE image in `bytes` has a stated access.
 /// When SectionAlignment is below 0x1000 or not a multiple of it, loaders map
 /// a PE image with one protection or merge sections that share a page, so no
@@ -481,6 +474,13 @@ fn pe_access_unstated(bytes: &[u8]) -> bool {
     alignment.is_none_or(|alignment| alignment < 0x1000 || alignment % 0x1000 != 0)
 }
 
+/// A load segment's [`section_flags`] bits, from its [`segment_access`] — the
+/// segment-level counterpart of the per-format `section_bits`.
+///
+/// Execute permission is what the CODE bit means here; everything else mapped
+/// is DATA, and a segment that cannot be written is READONLY. A permission word
+/// in a format this does not model yields no bits, so a reader that keys on
+/// CODE ignores the segment rather than guessing.
 fn segment_bits(access: Option<SegmentAccess>) -> u32 {
     let Some(access) = access else { return 0 };
     let mut bits = if access.execute { section_flags::CODE } else { section_flags::DATA };

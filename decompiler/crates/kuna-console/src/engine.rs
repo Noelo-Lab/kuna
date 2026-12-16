@@ -1193,9 +1193,10 @@ impl ConsoleProgram {
     /// (`vma & !1` on an ARM-family spec), which is also what the loader does when
     /// it turns an odd `st_value` into an even entry address.
     ///
-    /// The retained `name` is one a source states before one the analysis makes
-    /// up ([`made_up_name`]), then the most informative ([`entry_name_rank`]);
-    /// `aliases` keeps the rest so a name-keyed lookup
+    /// The retained `name` is the first in [`Self::sort_entry_names`]' order: a
+    /// declaration, then any name but a placeholder, then one a source states
+    /// before one the analysis makes up ([`made_up_name`]), then the most
+    /// informative ([`entry_name_rank`]); `aliases` keeps the rest so a name-keyed lookup
     /// ([`Self::find_entry_by_name`], behind `--functions <alias>`) still
     /// resolves.  Nothing is lost — one function is simply reported, and
     /// decompiled, once.
@@ -3121,14 +3122,20 @@ impl ConsoleProgram {
     }
 
     /// The names at entry `vma`, the one to report first: a caller's
-    /// declaration, then any name but a placeholder, then a name a source
-    /// states before one the analysis makes up ([`made_up_name`]), then the
-    /// most informative spelling ([`entry_name_rank`]), then lexicographic.
+    /// declaration, then any name but a placeholder (by its source, or by its
+    /// spelling where no record sources it), then a name a source states
+    /// before one the analysis makes up ([`made_up_name`]), then the most
+    /// informative spelling ([`entry_name_rank`]), then lexicographic.
     fn sort_entry_names(&self, vma: u64, records: &mut [&ProgramSymbol]) {
+        // A binary's own `sub_total` or `sub_401000` is a stated name.
+        let placeholder = |record: &ProgramSymbol| match &record.origin {
+            Some(origin) => origin.source == NameSource::Placeholder,
+            None => is_generic_placeholder_name(&record.name),
+        };
         let key = |record: &ProgramSymbol| {
             (
                 self.is_not_declared_name(vma, &record.name),
-                is_generic_placeholder_name(&record.name),
+                placeholder(record),
                 made_up_name(record.origin.as_ref()),
                 entry_name_rank(&record.name),
             )

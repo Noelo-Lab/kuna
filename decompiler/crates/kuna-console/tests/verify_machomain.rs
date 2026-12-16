@@ -198,3 +198,18 @@ fn a_stated_name_outranks_a_made_up_one() {
         assert!(entry.aliases.iter().any(|alias| alias == made_up), "{made_up}: {:?}", entry.aliases);
     }
 }
+
+/// A stated name spelled like a placeholder is still a stated name: the sort
+/// asks a record's source whether it is a placeholder, and reads the spelling
+/// only where no record sources the name. A symbol `sub_cafe` at
+/// `macho_stripped_main`'s `LC_MAIN` entry outranks the convention's `main`.
+#[test]
+fn a_stated_sub_name_outranks_the_conventions_main() {
+    let mut prog = bootstrap("macho_stripped_main");
+    let convention = entry_at(&prog, 0x1000005b0);
+    assert_eq!(named(&convention), ("main", Some(NameSource::LcMainConvention)));
+    prog.register_symbol("sub_cafe", convention.addr.clone(), NameOrigin::new(NameSource::SymbolTable));
+    let entry = entry_at(&prog, 0x1000005b0);
+    assert_eq!(named(&entry), ("sub_cafe", Some(NameSource::SymbolTable)));
+    assert!(entry.aliases.iter().any(|alias| alias == "main"), "{:?}", entry.aliases);
+}

@@ -723,7 +723,11 @@ impl Namer<'_> {
             let mut names: Vec<&str> = claims.iter().map(|c| name_of(c).as_str()).collect();
             names.sort_unstable();
             names.dedup();
-            let mut composed = names.len() > 1 || names.iter().any(|name| name.contains('#'));
+            // A member an `@objc` thunk names (`positional`) is this pass's
+            // inference from the thunk's call, not a name the metadata states.
+            let mut composed = names.len() > 1
+                || names.iter().any(|name| name.contains('#'))
+                || claims.iter().any(|c| c.positional.is_some());
             let mut name = if names.len() == 1 {
                 names[0].to_string()
             } else if claims.iter().all(|c| c.owner == claims[0].owner)
