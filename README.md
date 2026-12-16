@@ -17,7 +17,7 @@ It is highly performant, holding the top 🏆 position on [DecBench](https://dec
 It is also fast, decompiling a 19MB binary in under [3 minutes](https://github.com/Noelo-Lab/kuna/issues/510#issuecomment-5645307854).
 These wins are only possible thanks to our growing contributors and [sponsors](#acknowledgement) who keep Kuna improving.
 
-Learn more about the approach, goals, and why you should care in this [post](https://noelo.org/blog/kuna-pipeline/).
+Learn more about the approach, goals, and science of Kuna in this [post](https://noelo.org/blog/kuna-pipeline/).
 
 **Questions? Join our Discord**:
 
@@ -51,6 +51,8 @@ kuna install-skill
 
 Note: Kuna intentionally does not contain an MCP implementation, which we found to be categorically slower and more inefficient than a CLI.
 The intended use of Kuna is to provide an agent with one-time source that can be generated using the `decompile-project` feature.
+
+A demo from the talk at [Unprompted Con 2026](https://youtu.be/CQ1Pvkk-B0U?t=930) demonstrates how this design can benefit agents.
 
 ### Web Browser
 Since Kuna is written in Rust, you can also use it in the web browser through WebAssembly.
