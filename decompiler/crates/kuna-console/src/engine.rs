@@ -865,13 +865,15 @@ pub struct FunctionSymbolRecord {
     pub origin: Option<NameOrigin>,
     /// The binding the symbol table states; `None` where none is read.
     pub binding: Option<String>,
-    /// Whether the name is one the loader keeps only as a lookup alias (a
-    /// second name at an entry the stream already names).
+    /// Whether the name is one the loader keeps beside the one the stream
+    /// registers at the entry: a second name there, which lookups accept, or
+    /// a further spelling of a name there (an instance of a generic function
+    /// that identical-code folding put at the entry).
     pub loader_alias: bool,
 }
 
-/// (kuna) One named data object, as [`ConsoleProgram::data_symbol_records`]
-/// lists them.
+/// (kuna) One name of a data object, as
+/// [`ConsoleProgram::data_symbol_records`] lists them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataSymbolRecord {
     pub addr: u64,
@@ -883,6 +885,11 @@ pub struct DataSymbolRecord {
     pub origin: NameOrigin,
     /// The binding the symbol table states; `None` where none is read.
     pub binding: Option<String>,
+    /// Whether the name is one the symbol table gives beside the one the
+    /// engine installs at the address, the first the table lists there (glibc
+    /// names one object `_environ`, `__environ` and `environ`): a name of the
+    /// object that no lookup or output uses.
+    pub loader_alias: bool,
 }
 
 impl FunctionSymbolRecord {
@@ -895,6 +902,12 @@ impl FunctionSymbolRecord {
     /// where it demangles nothing.
     pub fn full_name(&self) -> Option<String> {
         self.raw_name().map(kuna_analysis::kuna_namesource::full_name)
+    }
+
+    /// The entry, the name and its spelling (the name where no origin states
+    /// one): what tells one record from another.
+    fn spelling_key(&self) -> (u64, &str, &str) {
+        (self.addr, &self.name, self.raw_name().unwrap_or(&self.name))
     }
 }
 
@@ -909,6 +922,12 @@ impl DataSymbolRecord {
     pub fn full_name(&self) -> String {
         kuna_analysis::kuna_namesource::full_name(self.raw_name())
     }
+
+    /// The address, the name and its spelling: what tells one record from
+    /// another.
+    fn spelling_key(&self) -> (u64, &str, &str) {
+        (self.addr, &self.name, self.raw_name())
+    }
 }
 
 /// (kuna) The symbols an object image's loader read, kept as it states them;
@@ -917,6 +936,7 @@ impl DataSymbolRecord {
 struct LoaderRecords {
     aliases: Vec<kuna_analysis::loadimage_object::LoaderSymbol>,
     data: Vec<kuna_analysis::loadimage_object::LoaderSymbol>,
+    data_spellings: Vec<kuna_analysis::loadimage_object::LoaderSymbol>,
     import_slots: Vec<kuna_analysis::loadimage_object::ImportSlotRecord>,
     segments: Vec<kuna_analysis::loadimage_object::SegmentRecord>,
 }
@@ -2517,9 +2537,12 @@ impl ConsoleProgram {
     }
 
     /// (kuna) Every function name the program registered, at every entry, and
-    /// every name the loader keeps only as an alias there, each with what
-    /// states it and its spelling there. Sorted by entry, then name; one
-    /// record per name at an entry.
+    /// each other name and spelling the loader read for the function there,
+    /// each with what states it and its spelling there. Sorted by entry, then
+    /// name, then spelling; one record per spelling at an entry, so each
+    /// instance of a generic function that identical-code folding put at one
+    /// entry keeps its own, though the loader names them alike. A registered
+    /// name and a loader name spelled alike are one record, the registered one.
     pub fn function_symbol_records(&self) -> Vec<FunctionSymbolRecord> {
         let mut out: Vec<FunctionSymbolRecord> = self
             .inventory_symbols()
@@ -2542,33 +2565,47 @@ impl ConsoleProgram {
                 loader_alias: true,
             });
         }
-        out.sort_by(|a, b| (a.addr, &a.name).cmp(&(b.addr, &b.name)));
-        out.dedup_by(|later, kept| later.addr == kept.addr && later.name == kept.name);
+        // Registered first among records alike in entry, name and spelling, so
+        // the dedup keeps the registered one; the kept records differ in that
+        // key, so their order is total.
+        out.sort_by(|a, b| (a.spelling_key(), a.loader_alias).cmp(&(b.spelling_key(), b.loader_alias)));
+        out.dedup_by(|later, kept| later.spelling_key() == kept.spelling_key());
         out
     }
 
-    /// (kuna) Every named data object: the loader's data symbols, named as
-    /// the loader names them, and each data name the analysis installed from
-    /// a name fact (debug information, runtime metadata, or a label it
-    /// composes), each with what states it. Sorted by address, then name; a
-    /// name the loader and an analysis both give at one address is listed
-    /// once, as the loader states it.
+    /// (kuna) Every name of every named data object: the loader's data
+    /// symbols, named as the loader names them, and each data name the
+    /// analysis installed from a name fact (debug information, runtime
+    /// metadata, or a label it composes), each with what states it. One record
+    /// per spelling at an address, each with its own size and binding: the
+    /// engine installs one name per address, and
+    /// [`DataSymbolRecord::loader_alias`] marks each further name the symbol
+    /// table gives the object there, which it does not install. Sorted by
+    /// address, then name, then spelling; a name the loader and an analysis
+    /// both give at one address is listed once, as the loader states it.
     pub fn data_symbol_records(&self) -> Vec<DataSymbolRecord> {
-        let mut out: Vec<DataSymbolRecord> = self
-            .loader_records
-            .data
-            .iter()
-            .map(|s| DataSymbolRecord {
-                addr: s.addr,
-                name: s.name.clone(),
-                size: (s.size > 0).then_some(s.size),
-                origin: s.origin.clone(),
-                binding: s.binding.map(str::to_string),
-            })
-            .chain(self.analysis_data_names.iter().cloned())
+        let loader = |s: &kuna_analysis::loadimage_object::LoaderSymbol, loader_alias| DataSymbolRecord {
+            addr: s.addr,
+            name: s.name.clone(),
+            size: (s.size > 0).then_some(s.size),
+            origin: s.origin.clone(),
+            binding: s.binding.map(str::to_string),
+            loader_alias,
+        };
+        let mut out: Vec<DataSymbolRecord> = self.loader_records.data.iter().map(|s| loader(s, false))
+            .chain(self.loader_records.data_spellings.iter().map(|s| loader(s, true)))
             .collect();
-        out.sort_by(|a, b| (a.addr, &a.name).cmp(&(b.addr, &b.name)));
-        out.dedup_by(|later, kept| later.addr == kept.addr && later.name == kept.name);
+        let analysis: Vec<DataSymbolRecord> = {
+            let mut stated: std::collections::BTreeSet<(u64, &str)> =
+                out.iter().map(|r| (r.addr, r.name.as_str())).collect();
+            self.analysis_data_names.iter().filter(|r| stated.insert((r.addr, r.name.as_str()))).cloned().collect()
+        };
+        out.extend(analysis);
+        // Installed first among records alike in address, name and spelling,
+        // so the dedup keeps the installed one; the kept records differ in
+        // that key, so their order is total.
+        out.sort_by(|a, b| (a.spelling_key(), a.loader_alias).cmp(&(b.spelling_key(), b.loader_alias)));
+        out.dedup_by(|later, kept| later.spelling_key() == kept.spelling_key());
         out
     }
 
@@ -6347,8 +6384,9 @@ pub(crate) fn bootstrap_object(
     let loader_aliases = loader.func_symbol_aliases();
     let stub_imports = loader.import_stubs();
     let loader_records = LoaderRecords {
-        aliases: loader.func_symbol_alias_records(),
+        aliases: loader.func_symbol_spelling_records(),
         data: loader.data_symbol_records(),
+        data_spellings: loader.data_symbol_spelling_records(),
         import_slots: loader.import_slot_records(),
         segments: loader.segment_records(),
     };
@@ -6973,6 +7011,7 @@ fn commit_analysis_output(
                     name: name.into_owned(),
                     size: None,
                     binding: None,
+                    loader_alias: false,
                 });
             }
         }
@@ -7063,6 +7102,7 @@ fn commit_analysis_output(
             name: name.into_owned(),
             size: Some(u64::from(d.size)),
             binding: None,
+            loader_alias: false,
         });
     }
 

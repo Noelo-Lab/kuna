@@ -337,3 +337,116 @@ fn a_sanitized_analysis_name_keeps_its_sources_spelling() {
     assert_eq!(add3.raw_name(), Some("main.add3"));
     assert!(records.iter().all(|r| r.name != "main.add3"), "every pclntab name is sanitized");
 }
+
+/// One defined symbol of a fixture's symbol table.
+struct TableSymbol {
+    addr: u64,
+    spelling: String,
+    size: u64,
+    /// The binding, read as the loader reads it.
+    binding: &'static str,
+}
+
+/// Fixture `name`'s defined symbol-table symbols of `kind`, in table order.
+fn table_symbols(name: &str, kind: object::SymbolKind) -> Vec<TableSymbol> {
+    use object::{Object, ObjectSymbol};
+    let path = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(name);
+    let bytes = std::fs::read(path).unwrap();
+    let file = object::File::parse(&*bytes).unwrap();
+    file.symbols()
+        .filter(|s| s.kind() == kind && !s.is_undefined())
+        .filter_map(|s| {
+            let spelling = s.name().ok().filter(|n| !n.is_empty())?.to_owned();
+            let binding = if s.is_weak() {
+                "weak"
+            } else if s.is_local() {
+                "local"
+            } else if s.is_global() {
+                "global"
+            } else {
+                "unknown"
+            };
+            Some(TableSymbol { addr: s.address(), spelling, size: s.size(), binding })
+        })
+        .collect()
+}
+
+/// The distinct spellings of `symbols` at each address that holds more than
+/// one, in table order.
+fn shared_spellings(symbols: &[TableSymbol]) -> std::collections::BTreeMap<u64, Vec<String>> {
+    let mut at: std::collections::BTreeMap<u64, Vec<String>> = std::collections::BTreeMap::new();
+    for symbol in symbols {
+        let list = at.entry(symbol.addr).or_default();
+        if !list.contains(&symbol.spelling) {
+            list.push(symbol.spelling.clone());
+        }
+    }
+    at.retain(|_, list| list.len() > 1);
+    at
+}
+
+/// Identical-code folding puts one generic function's instances at one entry
+/// under spellings the loader names alike: Rust's `RawVec<T,A>::grow_one`
+/// instances differ only in their hash. Every spelling the symbol table gives
+/// an entry it shares keeps a record of its own.
+#[test]
+fn each_spelling_at_a_folded_entry_has_its_record() {
+    let fixture = "rust_fmt_result_real_x86_64";
+    let shared = shared_spellings(&table_symbols(fixture, object::SymbolKind::Text));
+    let prog = load(fixture);
+    let records = prog.function_symbol_records();
+    let mut named_alike = 0;
+    for (&addr, spellings) in &shared {
+        let mut names = std::collections::BTreeSet::new();
+        for spelling in spellings {
+            let with: Vec<_> =
+                records.iter().filter(|r| r.addr == addr && r.raw_name() == Some(spelling.as_str())).collect();
+            assert_eq!(with.len(), 1, "{spelling} at {addr:#x}: {with:?}");
+            names.insert(with[0].name.as_str());
+        }
+        named_alike += usize::from(names.len() < spellings.len());
+    }
+    let expected: usize = shared.values().map(Vec::len).sum();
+    let listed = records
+        .iter()
+        .filter(|r| shared.get(&r.addr).is_some_and(|at| at.iter().any(|s| r.raw_name() == Some(s.as_str()))))
+        .count();
+    assert_eq!(listed, expected, "one record per spelling at the {} shared entries", shared.len());
+    assert!(named_alike > 0, "the fixture folds instances the loader names alike");
+}
+
+/// A symbol table can give one data object several names: glibc's `environ`,
+/// `_environ` and `__environ`, or two switch tables folded into one
+/// (`CSWTCH.102`, `CSWTCH.103`). The engine installs the first name the table
+/// gives; every name keeps a record of its own with its own size and binding,
+/// and each but the installed one is marked a loader alias.
+#[test]
+fn each_name_of_a_shared_data_object_has_its_record() {
+    let fixture = "mcount_x86_64";
+    let table: Vec<_> =
+        table_symbols(fixture, object::SymbolKind::Data).into_iter().filter(|s| s.size > 0).collect();
+    let shared = shared_spellings(&table);
+    for stated in [["environ", "__environ"], ["CSWTCH.102", "CSWTCH.103"]] {
+        assert!(
+            shared.values().any(|at| stated.iter().all(|n| at.iter().any(|s| s == n))),
+            "the table gives {stated:?} one address"
+        );
+    }
+    let prog = load(fixture);
+    let records = prog.data_symbol_records();
+    for (&addr, spellings) in &shared {
+        for (index, spelling) in spellings.iter().enumerate() {
+            let with: Vec<_> = records.iter().filter(|r| r.addr == addr && r.raw_name() == spelling).collect();
+            assert_eq!(with.len(), 1, "{spelling} at {addr:#x}: {with:?}");
+            let symbol = table.iter().find(|s| s.addr == addr && &s.spelling == spelling).unwrap();
+            assert_eq!(with[0].size, Some(symbol.size), "{spelling}");
+            assert_eq!(with[0].binding.as_deref(), Some(symbol.binding), "{spelling}");
+            assert_eq!(with[0].origin.source, NameSource::SymbolTable, "{spelling}");
+            assert_eq!(with[0].loader_alias, index > 0, "{spelling}: the engine installs the table's first name at {addr:#x}");
+        }
+    }
+    let expected: usize = shared.values().map(Vec::len).sum();
+    let listed =
+        records.iter().filter(|r| shared.get(&r.addr).is_some_and(|at| at.iter().any(|s| r.raw_name() == s))).count();
+    assert_eq!(listed, expected, "one record per name at the {} shared addresses", shared.len());
+}

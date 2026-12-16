@@ -84,6 +84,18 @@ fn distinct_aliases(primary: &[FuncSym], aliases: Vec<FuncSym>) -> Vec<FuncSym> 
     aliases.into_iter().filter(|s| known.insert((s.addr, s.name.clone()))).collect()
 }
 
+/// The symbols of `aliases` whose `(addr, spelling)` neither `primary` nor an
+/// earlier alias already carries, the spelling being the table's own
+/// ([`FuncSym::spelling`]). [`distinct_aliases`] keeps one symbol per name,
+/// and identical-code folding puts one generic function's instances at one
+/// address under spellings the loader names alike: Rust's
+/// `RawVec<T,A>::grow_one` instances differ only in their hash.
+fn distinct_alias_spellings<'a>(primary: &[FuncSym], aliases: impl IntoIterator<Item = &'a FuncSym>) -> Vec<FuncSym> {
+    let mut known: std::collections::BTreeSet<(u64, &[u8])> =
+        primary.iter().map(|s| (s.addr, s.spelling())).collect();
+    aliases.into_iter().filter(|s| known.insert((s.addr, s.spelling()))).cloned().collect()
+}
+
 /// Demangle a loader funcsym name (the kuna analog of Ghidra's
 /// `GnuDemanglerAnalyzer`; see [`crate::demangle`]).  Applied to every
 /// `.symtab` / PLT / `.dynsym` name *after* `@VERSION` stripping and *before* it
@@ -580,6 +592,11 @@ impl FuncSym {
         FuncSym { addr, name, size, raw, source: NameSource::SymbolTable, binding }
     }
 
+    /// The table's own spelling of the name.
+    fn spelling(&self) -> &[u8] {
+        self.raw.as_deref().unwrap_or(&self.name)
+    }
+
     /// The loader's record of this symbol.
     fn record(&self) -> LoaderSymbol {
         let name = String::from_utf8_lossy(&self.name).into_owned();
@@ -743,6 +760,21 @@ struct DataSym {
     size_stated: bool,
 }
 
+impl DataSym {
+    /// The loader's record of this symbol.
+    fn record(&self) -> LoaderSymbol {
+        let name = String::from_utf8_lossy(&self.name).into_owned();
+        let spelling = String::from_utf8_lossy(&self.spelling).into_owned();
+        LoaderSymbol {
+            addr: self.addr,
+            size: if self.size_stated { self.size } else { 0 },
+            origin: NameOrigin::spelled(self.source, &name, spelling),
+            name,
+            binding: self.binding,
+        }
+    }
+}
+
 /// \brief A [`LoadImage`] over a real ELF executable, backed by the [`object`]
 /// crate (the kuna substitution for C++ `LoadImageBfd`).
 ///
@@ -814,6 +846,11 @@ pub struct ObjectLoadImage {
     /// ELF function names that share an address with an earlier name in
     /// [`Self::funcsyms`]; see [`ObjectLoadImage::func_symbol_aliases`].
     funcsym_aliases: Vec<FuncSym>,
+    /// Every spelling the symbol table gives a function at an address an
+    /// earlier symbol holds; see
+    /// [`ObjectLoadImage::func_symbol_spelling_records`]. For records only:
+    /// lookups read [`Self::funcsym_aliases`].
+    funcsym_alias_spellings: Vec<FuncSym>,
     /// `(part, parent)` entries of split function parts; see
     /// [`ObjectLoadImage::func_split_parts`].
     func_split_parts: Vec<(u64, u64)>,
@@ -824,6 +861,10 @@ pub struct ObjectLoadImage {
     /// Defined data symbols (`STT_OBJECT`), in symbol-table order. See
     /// [`DataSym`]; surfaced through [`ObjectLoadImage::data_symbols`].
     datasyms: Vec<DataSym>,
+    /// Every further name the symbol table gives a data object at an address
+    /// [`Self::datasyms`] holds; see
+    /// [`ObjectLoadImage::data_symbol_spelling_records`]. For records only.
+    datasym_spellings: Vec<DataSym>,
     /// A PE or Mach-O image's data exports as `(vma, name)`; see [`ObjectLoadImage::data_exports`].
     data_exports: Vec<(u64, String)>,
     /// (kuna `globalref`) Sorted, merged `[start, stop]` ranges of the sections
@@ -913,10 +954,15 @@ pub struct ObjectLoadImage {
 /// `SymbolEntry` against, and the linker's section-boundary markers
 /// (`__bss_start`, `_edata`, `_end`) are exactly the zero-size entries that would
 /// otherwise plant a spurious name on the first byte of an unrelated object.
+///
+/// A symbol at an address an earlier one holds goes to `further` instead, for
+/// the records only ([`distinct_data_spellings`]): glibc names one object
+/// `_environ`, `__environ` and `environ`.
 fn collect_data_sym<'a>(
     sym: &impl object::ObjectSymbol<'a>,
     addr: u64,
     out: &mut Vec<DataSym>,
+    further: &mut Vec<DataSym>,
     seen: &mut HashSet<u64>,
     mode: NameChars,
 ) {
@@ -930,9 +976,22 @@ fn collect_data_sym<'a>(
     let Some((name, raw)) = data_symbol_names(sym, mode) else { return };
     let spelling = crate::loader::elf_plt::strip_version(sym.name_bytes().unwrap_or_default());
     let binding = Some(crate::kuna_namesource::symbol_binding(sym));
+    let symbol = DataSym { addr, name, size, raw, spelling, source: NameSource::SymbolTable, binding, size_stated: true };
     if seen.insert(addr) {
-        out.push(DataSym { addr, name, size, raw, spelling, source: NameSource::SymbolTable, binding, size_stated: true });
+        out.push(symbol);
+    } else {
+        further.push(symbol);
     }
+}
+
+/// The symbols of `further` whose `(addr, spelling)` neither `primary` nor an
+/// earlier one already carries: every name the symbol table gives a data
+/// object beside the one the engine installs at its address, which a second
+/// table repeating a symbol does not add to.
+fn distinct_data_spellings(primary: &[DataSym], further: Vec<DataSym>) -> Vec<DataSym> {
+    let mut known: std::collections::BTreeSet<(u64, Vec<u8>)> =
+        primary.iter().map(|s| (s.addr, s.spelling.clone())).collect();
+    further.into_iter().filter(|s| known.insert((s.addr, s.spelling.clone()))).collect()
 }
 
 fn data_symbol_name<'a>(sym: &impl object::ObjectSymbol<'a>, mode: NameChars) -> Option<Vec<u8>> {
@@ -1406,6 +1465,9 @@ impl ObjectLoadImage {
         // the same walks and deduped on its own address set.  See [`DataSym`].
         let mut datasyms: Vec<DataSym> = Vec::new();
         let mut seen_data: HashSet<u64> = HashSet::new();
+        // Each further data name at an address the stream holds, for the
+        // records ([`distinct_data_spellings`]).
+        let mut further_data: Vec<DataSym> = Vec::new();
         // A Mach-O `N_SECT` symbol's kind comes from its section's name, so the
         // Mach header symbol (`__mh_execute_header`, numbered into `__text` but
         // addressed at the image base) reads as text. An entry must lie inside a
@@ -1433,7 +1495,7 @@ impl ObjectLoadImage {
         //    COFF object's defined-at-0 function (design §3.6 object-vs-image).
         for sym in file.symbols() {
             if sym.kind() == SymbolKind::Data {
-                collect_data_sym(&sym, sym.address(), &mut datasyms, &mut seen_data, namechars);
+                collect_data_sym(&sym, sym.address(), &mut datasyms, &mut further_data, &mut seen_data, namechars);
                 continue;
             }
             if sym.kind() != SymbolKind::Text {
@@ -1488,8 +1550,14 @@ impl ObjectLoadImage {
             let binding = bindings.get(&(addr, name.clone())).copied();
             let spelling = name.clone();
             let (name, raw) = data_names(name, namechars);
-            if !name.is_empty() && seen_data.insert(addr) {
-                datasyms.push(DataSym { addr, name, size, raw, spelling, source: NameSource::SymbolTable, binding, size_stated: false });
+            if name.is_empty() {
+                continue;
+            }
+            let symbol = DataSym { addr, name, size, raw, spelling, source: NameSource::SymbolTable, binding, size_stated: false };
+            if seen_data.insert(addr) {
+                datasyms.push(symbol);
+            } else {
+                further_data.push(symbol);
             }
         }
 
@@ -1592,7 +1660,7 @@ impl ObjectLoadImage {
         //    functions in `.dynsym`.
         for sym in file.dynamic_symbols() {
             if sym.kind() == SymbolKind::Data {
-                collect_data_sym(&sym, sym.address(), &mut datasyms, &mut seen_data, namechars);
+                collect_data_sym(&sym, sym.address(), &mut datasyms, &mut further_data, &mut seen_data, namechars);
                 continue;
             }
             if sym.kind() != SymbolKind::Text {
@@ -1624,10 +1692,16 @@ impl ObjectLoadImage {
             }
         }
 
+        // A spelling the ELFv1 dedup drops (one name, another spelling) is
+        // still a record's.
+        let mut folded = Vec::new();
         if !elfv1.0.is_empty() {
             let mut aliases = HashSet::new();
-            funcsyms.retain(|s| aliases.insert((s.addr, s.name.clone())));
+            (funcsyms, folded) = std::mem::take(&mut funcsyms)
+                .into_iter()
+                .partition(|s| aliases.insert((s.addr, s.name.clone())));
         }
+        let funcsym_alias_spellings = distinct_alias_spellings(&funcsyms, aliases.iter().chain(&folded));
         let funcsym_aliases = distinct_aliases(&funcsyms, aliases);
 
         // (kuna) MIPS GOT external slots → constant ranges, so the engine folds the
@@ -1705,9 +1779,11 @@ impl ObjectLoadImage {
             segment_info,
             executable_segments,
             inaccessible_segments,
+            datasym_spellings: distinct_data_spellings(&datasyms, further_data),
             datasyms: distinct_data_names(datasyms, &[&funcsyms, &funcsym_aliases]),
             funcsyms,
             funcsym_aliases,
+            funcsym_alias_spellings,
             func_split_parts,
             reloc_sections: Vec::new(),
             reloc_symbols: Vec::new(),
@@ -1858,10 +1934,12 @@ impl ObjectLoadImage {
                 aliases.push(symbol);
             }
         }
+        let funcsym_alias_spellings = distinct_alias_spellings(&funcsyms, &aliases);
         let funcsym_aliases = distinct_aliases(&funcsyms, aliases);
 
         let mut datasyms = Vec::new();
         let mut seen_data = HashSet::new();
+        let mut further_data = Vec::new();
         for sym in file.symbols().filter(|sym| sym.kind() == SymbolKind::Data) {
             let addr = match sym.section() {
                 object::SymbolSection::Section(section) => layout
@@ -1872,7 +1950,7 @@ impl ObjectLoadImage {
                 _ => None,
             };
             if let Some(addr) = addr {
-                collect_data_sym(&sym, addr, &mut datasyms, &mut seen_data, namechars);
+                collect_data_sym(&sym, addr, &mut datasyms, &mut further_data, &mut seen_data, namechars);
             }
         }
 
@@ -1919,9 +1997,11 @@ impl ObjectLoadImage {
             segment_info: Vec::new(),
             executable_segments: Vec::new(),
             inaccessible_segments: Vec::new(),
+            datasym_spellings: distinct_data_spellings(&datasyms, further_data),
             datasyms: distinct_data_names(datasyms, &[&funcsyms, &funcsym_aliases]),
             funcsyms,
             funcsym_aliases,
+            funcsym_alias_spellings,
             func_split_parts: Vec::new(),
             reloc_sections,
             reloc_symbols,
@@ -2209,25 +2289,34 @@ impl ObjectLoadImage {
         self.funcsym_aliases.iter().map(FuncSym::record).collect()
     }
 
+    /// (kuna) Each function symbol at an address an earlier one holds, one
+    /// record per spelling the table gives it there, where
+    /// [`Self::func_symbol_alias_records`] keeps one per name: identical-code
+    /// folding puts one generic function's instances at one address, under
+    /// spellings the loader names alike. For records only; lookups read
+    /// [`Self::func_symbol_aliases`].
+    pub fn func_symbol_spelling_records(&self) -> Vec<LoaderSymbol> {
+        self.funcsym_alias_spellings.iter().map(FuncSym::record).collect()
+    }
+
     /// (kuna) Each [`Self::data_symbols`] entry with the table's spelling
     /// (unsanitized, `@VERSION` stripped), what states the name (the symbol
     /// table, or the loader's composed name for a relocatable object's pointer
-    /// word), and the binding the table states.
+    /// word), and the binding the table states: one per address, the name the
+    /// engine installs ([`Self::data_symbol_spelling_records`] lists the
+    /// table's further names there).
     pub fn data_symbol_records(&self) -> Vec<LoaderSymbol> {
-        self.datasyms
-            .iter()
-            .map(|s| {
-                let name = String::from_utf8_lossy(&s.name).into_owned();
-                let spelling = String::from_utf8_lossy(&s.spelling).into_owned();
-                LoaderSymbol {
-                    addr: s.addr,
-                    size: if s.size_stated { s.size } else { 0 },
-                    origin: NameOrigin::spelled(s.source, &name, spelling),
-                    name,
-                    binding: s.binding,
-                }
-            })
-            .collect()
+        self.datasyms.iter().map(DataSym::record).collect()
+    }
+
+    /// (kuna) Each further name the symbol table gives a data object at an
+    /// address a [`Self::data_symbols`] entry holds, one record per spelling,
+    /// each with its own size and binding: glibc names one object `_environ`,
+    /// `__environ` and `environ`, and two folded switch tables share one
+    /// (`CSWTCH.102`, `CSWTCH.103`). The engine installs only the entry's
+    /// name; these are for records only.
+    pub fn data_symbol_spelling_records(&self) -> Vec<LoaderSymbol> {
+        self.datasym_spellings.iter().map(DataSym::record).collect()
     }
 
     /// (kuna) Each import stub the loader binds, as `(entry, import)`: an ELF
@@ -2553,7 +2642,7 @@ impl LoadImage for ObjectLoadImage {
             .map(|addr| addr.wadd(badjust)).collect();
         self.elf_functions.glibc_imports = self.elf_functions.glibc_imports.drain()
             .map(|(addr, name)| (addr.wadd(badjust), name)).collect();
-        for s in self.funcsyms.iter_mut().chain(&mut self.funcsym_aliases) {
+        for s in self.funcsyms.iter_mut().chain(&mut self.funcsym_aliases).chain(&mut self.funcsym_alias_spellings) {
             s.addr = s.addr.wadd(badjust);
         }
         for (addr, _) in &mut self.import_stubs {
@@ -2562,7 +2651,7 @@ impl LoadImage for ObjectLoadImage {
         for slot in &mut self.import_slot_names {
             slot.addr = slot.addr.wadd(badjust);
         }
-        for sym in &mut self.datasyms {
+        for sym in self.datasyms.iter_mut().chain(&mut self.datasym_spellings) {
             sym.addr = sym.addr.wadd(badjust);
         }
         for (part, parent) in &mut self.func_split_parts {
