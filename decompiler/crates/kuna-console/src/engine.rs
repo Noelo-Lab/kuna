@@ -918,6 +918,7 @@ struct LoaderRecords {
     aliases: Vec<kuna_analysis::loadimage_object::LoaderSymbol>,
     data: Vec<kuna_analysis::loadimage_object::LoaderSymbol>,
     import_slots: Vec<kuna_analysis::loadimage_object::ImportSlotRecord>,
+    segments: Vec<kuna_analysis::loadimage_object::SegmentRecord>,
 }
 
 fn code_offset_in_target_units(value: u64, word_size: u64) -> u64 {
@@ -2583,6 +2584,15 @@ impl ConsoleProgram {
     /// the slot for ([`kuna_analysis::loadimage_object::ObjectLoadImage::import_slot_records`]).
     pub fn import_slot_records(&self) -> &[kuna_analysis::loadimage_object::ImportSlotRecord] {
         &self.loader_records.import_slots
+    }
+
+    /// (kuna) The object loader's load segments, each with the read, write
+    /// and execute its format states
+    /// ([`kuna_analysis::loadimage_object::ObjectLoadImage::segment_records`]);
+    /// [`Self::segments`] keeps only execute and write. Empty for a program
+    /// another loader built, and for a relocatable object.
+    pub fn segment_records(&self) -> &[kuna_analysis::loadimage_object::SegmentRecord] {
+        &self.loader_records.segments
     }
 
     /// Resolve an imported data object's original spelling after identifier folding.
@@ -6308,6 +6318,7 @@ pub(crate) fn bootstrap_object(
         aliases: loader.func_symbol_alias_records(),
         data: loader.data_symbol_records(),
         import_slots: loader.import_slot_records(),
+        segments: loader.segment_records(),
     };
 
     // (kuna `litpoolconst`) The image's executable read-only regions, read off the

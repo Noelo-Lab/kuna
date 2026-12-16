@@ -142,6 +142,8 @@ the order is load-bearing:
    loader's own (each data symbol's spelling, stated size and binding; each import
    slot's import and the binding of the undefined symbol it imports), and
    `FunctionEntry::import` names the import a loader-bound stub forwards to.
+   `ConsoleProgram::segment_records` lists the loader's segments with the read,
+   write and execute their format states (§1.2 of `01-program-prep.md`).
 
 Two pass families cannot run at load at all and are deferred *into* the commit:
 the Listing walk and its consumers (the call-graph no-return fixpoint, §1.6–§1.7;

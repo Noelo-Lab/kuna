@@ -401,24 +401,65 @@ impl ImageBytes for SegmentBytes {
     }
 }
 
-/// A load segment's [`section_flags`] bits, from the format's own permission
-/// word — the segment-level counterpart of the per-format `section_bits`.
+/// (kuna) The access a load segment's format states for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SegmentAccess {
+    pub read: bool,
+    pub write: bool,
+    pub execute: bool,
+}
+
+impl SegmentAccess {
+    /// What the PE loader maps the header page with: read-only. No permission
+    /// word describes the page.
+    const PE_HEADER: Self = Self { read: true, write: false, execute: false };
+}
+
+/// (kuna) One load segment as [`ObjectLoadImage::segment_records`] lists it:
+/// its whole RAM footprint, and the access its format states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegmentRecord {
+    pub vma: u64,
+    pub size: u64,
+    /// `None` for a permission word in a format [`segment_access`] does not
+    /// model.
+    pub access: Option<SegmentAccess>,
+}
+
+/// A load segment's access, from the format's own permission word: ELF
+/// `p_flags`, Mach-O `initprot`, a PE section's `Characteristics`. `None` for
+/// a word in a format this does not model.
+fn segment_access(flags: SegmentFlags) -> Option<SegmentAccess> {
+    let (read, write, execute) = match flags {
+        SegmentFlags::Elf { p_flags, .. } => {
+            (p_flags & object::elf::PF_R != 0, p_flags & object::elf::PF_W != 0, p_flags & object::elf::PF_X != 0)
+        }
+        SegmentFlags::MachO { initprot, .. } => (
+            initprot & object::macho::VM_PROT_READ != 0,
+            initprot & object::macho::VM_PROT_WRITE != 0,
+            initprot & object::macho::VM_PROT_EXECUTE != 0,
+        ),
+        SegmentFlags::Coff { characteristics } => (
+            characteristics & object::pe::IMAGE_SCN_MEM_READ != 0,
+            characteristics & object::pe::IMAGE_SCN_MEM_WRITE != 0,
+            characteristics & object::pe::IMAGE_SCN_MEM_EXECUTE != 0,
+        ),
+        _ => return None,
+    };
+    Some(SegmentAccess { read, write, execute })
+}
+
+/// A load segment's [`section_flags`] bits, from its [`segment_access`] — the
+/// segment-level counterpart of the per-format `section_bits`.
 ///
 /// Execute permission is what the CODE bit means here; everything else mapped
 /// is DATA, and a segment that cannot be written is READONLY. A permission word
 /// in a format this does not model yields no bits, so a reader that keys on
 /// CODE ignores the segment rather than guessing.
-fn segment_bits(flags: SegmentFlags) -> u32 {
-    let (exec, write) = match flags {
-        SegmentFlags::Elf { p_flags, .. } => (p_flags & 1 != 0, p_flags & 2 != 0),
-        SegmentFlags::MachO { initprot, .. } => (initprot & 4 != 0, initprot & 2 != 0),
-        SegmentFlags::Coff { characteristics } => {
-            (characteristics & 0x2000_0000 != 0, characteristics & 0x8000_0000 != 0)
-        }
-        _ => return 0,
-    };
-    let mut bits = if exec { section_flags::CODE } else { section_flags::DATA };
-    if !write {
+fn segment_bits(access: Option<SegmentAccess>) -> u32 {
+    let Some(access) = access else { return 0 };
+    let mut bits = if access.execute { section_flags::CODE } else { section_flags::DATA };
+    if !access.write {
         bits |= section_flags::READONLY;
     }
     bits
@@ -476,6 +517,10 @@ struct SectionInfo {
     size: u64,
     /// kuna [`section_flags`] (the translated BFD `SEC_*` flags).
     flags: u32,
+    /// (kuna) A load segment's access as its format states it
+    /// ([`segment_access`]); `None` for a section, and for a segment whose
+    /// format's permission word is not modeled.
+    access: Option<SegmentAccess>,
 }
 
 /// One function symbol (the BFD `BSF_FUNCTION` entries the loader iterates).
@@ -1205,9 +1250,10 @@ impl ObjectLoadImage {
             })?;
             // The metadata records the RAM footprint whether or not the file
             // backs it, so a `.bss` tail still reads as mapped.
-            let bits = segment_bits(seg.flags());
+            let access = segment_access(seg.flags());
+            let bits = segment_bits(access);
             if seg.size() != 0 {
-                segment_info.push(SectionInfo { vma, size: seg.size(), flags: bits });
+                segment_info.push(SectionInfo { vma, size: seg.size(), flags: bits, access });
             }
             // (kuna, `pe-zero-filled-data`) The RAM footprint is what the tail
             // is zero-filled to — but only where the image says the region holds
@@ -1242,6 +1288,7 @@ impl ObjectLoadImage {
             size: region.len as u64, // cast: clamped to the file length
             flags: if region.code { section_flags::CODE } else { section_flags::DATA }
                 | section_flags::READONLY,
+            access: Some(SegmentAccess::PE_HEADER),
         });
         if let Some(region) = &header {
             segments.push(Segment::file_backed(
@@ -1265,7 +1312,7 @@ impl ObjectLoadImage {
         let mut data_object_rows: Vec<(u64, u64)> = Vec::new();
         for sec in file.sections() {
             let flags = fmt.section_bits(sec.name().unwrap_or(""), sec.kind(), sec.flags());
-            sections.push(SectionInfo { vma: sec.address(), size: sec.size(), flags });
+            sections.push(SectionInfo { vma: sec.address(), size: sec.size(), flags, access: None });
             if flags & section_flags::UNALLOC == 0
                 && crate::loader::kuna_globalref::holds_program_objects(
                     sec.name().unwrap_or(""),
@@ -1714,7 +1761,7 @@ impl ObjectLoadImage {
         let sections: Vec<SectionInfo> = layout
             .sections
             .into_iter()
-            .map(|(vma, size, flags)| SectionInfo { vma, size, flags })
+            .map(|(vma, size, flags)| SectionInfo { vma, size, flags, access: None })
             .collect();
         // The laid-out sections at their synthetic load VMAs, so the export
         // metadata names the addresses the rest of the export uses.
@@ -1895,6 +1942,16 @@ impl ObjectLoadImage {
     /// `kuna_sleigh::loadimage::section_flags::*`.
     pub fn section_snapshot(&self) -> Vec<(u64, u64, u32)> {
         self.sections.iter().map(|s| (s.vma, s.size, s.flags)).collect()
+    }
+
+    /// (kuna) The load segments [`LoadImage::get_segments`] reports, each with
+    /// the access its format states: read, write and execute from ELF
+    /// `p_flags`, Mach-O `initprot` or a PE section's `Characteristics`, and
+    /// read-only for a PE's header page, as the PE loader maps it. The
+    /// segment flags keep only execute (CODE) and write (READONLY). Ascending
+    /// by vma; empty for a relocatable object.
+    pub fn segment_records(&self) -> Vec<SegmentRecord> {
+        self.segment_info.iter().map(|s| SegmentRecord { vma: s.vma, size: s.size, access: s.access }).collect()
     }
 
     /// The named sections as export metadata (see [`ObjectSectionMetadata`]).
@@ -3969,6 +4026,42 @@ mod tests {
         assert_eq!(outside((0x100, 0x120), &[(0x11c, 0x120), (0x100, 0x104)]), [(0x104, 0x11b)]);
         assert_eq!(outside((0x100, 0x108), &[(0x100, 0x104), (0x104, 0x108)]), []);
         assert_eq!(outside((0x100, 0x108), &[(0x200, 0x208)]), [(0x100, 0x107)]);
+    }
+
+    /// (kuna) Each load segment keeps the read, write and execute its format
+    /// states, a segment that may not be read included: the read-provenance
+    /// fixtures' flagless ELF `PT_LOAD` and PE section without `MEM_READ`, and
+    /// a Mach-O executable's `__PAGEZERO`. A PE's header page is read-only.
+    #[test]
+    fn segment_records_keep_each_segments_stated_access() {
+        let access = |read, write, execute| Some(SegmentAccess { read, write, execute });
+        let records = |fixture: &str| {
+            let path = format!("{}/tests/fixtures/{fixture}", env!("CARGO_MANIFEST_DIR"));
+            let bytes = std::fs::read(&path).expect("fixture");
+            ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image").segment_records()
+        };
+        let at = |records: &[SegmentRecord], vma: u64| {
+            let record = records.iter().find(|s| s.vma == vma);
+            record.map(|s| (s.size, s.access)).unwrap_or_else(|| panic!("no segment at {vma:#x}"))
+        };
+
+        let elf = records("readprov_elf_x86_64");
+        assert_eq!(at(&elf, 0x40_0000), (0xef, access(true, false, true)));
+        assert_eq!(at(&elf, 0x40_1000), (8, access(false, false, false)));
+        assert_eq!(at(&elf, 0x40_2000), (0x48, access(true, true, false)));
+
+        let pe = records("readprov_pe_x86_64.exe");
+        assert_eq!(at(&pe, 0x1_4000_0000).1, access(true, false, false), "the header page");
+        assert_eq!(at(&pe, 0x1_4000_1000).1, access(true, false, true), ".text");
+        assert_eq!(at(&pe, 0x1_4000_2000).1, access(true, false, false), ".rdata");
+        assert_eq!(at(&pe, 0x1_4000_3000).1, access(true, true, false), ".data");
+        assert_eq!(at(&pe, 0x1_4000_6000).1, access(false, false, false), ".sealed");
+
+        let macho = records("macho_imports");
+        assert_eq!(at(&macho, 0), (0x1_0000_0000, access(false, false, false)), "__PAGEZERO");
+        assert_eq!(at(&macho, 0x1_0000_0000).1, access(true, false, true), "__TEXT");
+        assert_eq!(at(&macho, 0x1_0000_3000).1, access(true, true, false), "__DATA");
+        assert_eq!(at(&macho, 0x1_0000_4000).1, access(true, false, false), "__LINKEDIT");
     }
 
     /// PE import slots retain their loader identity independently of section

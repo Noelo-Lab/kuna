@@ -1,7 +1,8 @@
-//! What states each name the engine registers, and the loader's stub, slot and
-//! binding facts, on real images: `ConsoleProgram::function_symbol_records`,
-//! `data_symbol_records` and `import_slot_records`, and `FunctionEntry`'s
-//! `origin` and `import`.
+//! What states each name the engine registers, and the loader's stub, slot,
+//! binding and segment access facts, on real images:
+//! `ConsoleProgram::function_symbol_records`, `data_symbol_records`,
+//! `import_slot_records` and `segment_records`, and `FunctionEntry`'s `origin`
+//! and `import`.
 
 use std::path::PathBuf;
 
@@ -204,4 +205,22 @@ fn an_rtti_name_is_composed() {
     assert_eq!((vftable.addr, vftable.size), (0x140002010, None));
     assert_eq!(vftable.origin, NameOrigin::new(NameSource::Composed));
     assert_eq!(vftable.binding, None);
+}
+
+/// A segment keeps the read permission its format states, which the segment
+/// flags drop: the PE section without `MEM_READ` is `---`, beside the
+/// `r--` header page and `rw-` data.
+#[test]
+fn a_segment_states_whether_it_may_be_read() {
+    let prog = load("readprov_pe_x86_64.exe");
+    let access = |vma: u64| {
+        let record = prog.segment_records().iter().find(|s| s.vma == vma).cloned();
+        let access = record.unwrap_or_else(|| panic!("no segment at {vma:#x}")).access.expect("PE access");
+        (access.read, access.write, access.execute)
+    };
+    assert_eq!(access(0x140006000), (false, false, false), ".sealed");
+    assert_eq!(access(0x140000000), (true, false, false), "the header page");
+    assert_eq!(access(0x140003000), (true, true, false), ".data");
+    let flags = prog.segments().into_iter().find(|s| s.0 == 0x140006000).expect(".sealed's flags").2;
+    assert_eq!(flags, kuna_sleigh::loadimage::section_flags::DATA | kuna_sleigh::loadimage::section_flags::READONLY);
 }

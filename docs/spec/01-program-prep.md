@@ -709,6 +709,17 @@ non-executable is **not** exempt: there the flag is a statement about those byte
 and kuna answers it by naming the cause and the `--define-function` that overrides
 it (§1.9), rather than overriding it silently.
 
+(kuna) **A segment keeps the access its format states**
+(`decompiler/crates/kuna-analysis/src/loadimage_object.rs (segment_access)`).
+The segment flags speak only for execute (`CODE`) and write (`READONLY`), so a
+segment the image declares unreadable, such as a `PT_LOAD` with no flags, a PE
+section without `MEM_READ` or a Mach-O `__PAGEZERO`, looked like any other
+non-writable data. The loader reads ELF `p_flags`, Mach-O `initprot` or a PE
+section's `Characteristics` once per segment, derives the flags from it, and
+keeps read, write and execute for `ObjectLoadImage::segment_records`, which
+reaches the console as `ConsoleProgram::segment_records`. The header page above
+is read-only there, as Windows maps it, even where its flags say `CODE`.
+
 (kuna) **A segment's zero-filled tail is mapped, not a hole**
 (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (Segment::mapped_size)`).
 Every format states a segment's RAM footprint separately from the bytes the file
