@@ -116,6 +116,34 @@ fn an_x86_operand_is_the_instructions_row_and_a_text_table_is_a_pointer() {
     assert_eq!(rows(&helper), ["0x401054", "0x403000"], "the push's operand 0x401001 is not a pointer row: {helper}");
 }
 
+/// On 32-bit ARM a pointer to Thumb code holds the code's address with bit 0
+/// set. A Thumb shared object stores a table of two static Thumb functions,
+/// each word relocated by `R_ARM_RELATIVE` (`arm_static_thumb_so_le32.c`). The
+/// walk decodes both functions, so each slot is its function's pointer: listed
+/// `--to` the function's entry, not `--to` the entry plus one, and `--from` the
+/// table as the two entries.
+#[test]
+fn a_stored_thumb_pointer_is_its_functions_pointer() {
+    let so = fixture("arm_static_thumb_so_o2_le32");
+    let slots = |doc: &serde_json::Value| -> Vec<String> {
+        doc["data_refs"].as_array().unwrap().iter().map(|r| r["from_address_hex"].as_str().unwrap().to_string()).collect()
+    };
+    for (entry, odd, slot) in [("0x234", "0x235", "0x2010"), ("0x240", "0x241", "0x2014")] {
+        let doc = json(&[&so, "--to", entry]);
+        assert_eq!(doc["data_refs_coverage"], "dynamic-relocations", "{doc}");
+        assert_eq!(slots(&doc), [slot], "{entry}: {doc}");
+        assert_eq!(doc["data_refs"][0]["to_address_hex"], entry, "{doc}");
+        let doc = json(&[&so, "--to", odd]);
+        assert_eq!(doc["data_refs_count"], 0, "{odd}: {doc}");
+    }
+    let table = json(&[&so, "--from", "0x2010"]);
+    let targets: Vec<&str> =
+        table["data_refs"].as_array().unwrap().iter().map(|r| r["to_address_hex"].as_str().unwrap()).collect();
+    assert_eq!(targets, ["0x234", "0x240"], "{table}");
+    let text = xrefs(&[&so, "--to", "0x234"]);
+    assert!(text.contains("0x2010\tpointer\ttable\n"), "{text}");
+}
+
 /// A copy of fixture `name` with `patch` applied, under cargo's scratch
 /// directory.
 fn patched(name: &str, patch: impl FnOnce(&mut Vec<u8>)) -> String {

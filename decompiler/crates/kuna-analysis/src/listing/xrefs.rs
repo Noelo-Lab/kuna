@@ -204,6 +204,11 @@ pub struct XrefIndex {
     /// The spans a carrying ARM walk decoded in a function whose mode a `blx`
     /// wrote, `(start, end, mode)` in address order ([`XrefIndex::publish_called_modes`]).
     called_spans: Vec<(u64, u64, u32)>,
+    /// (kuna) `picpool`: the executable sections a pointer stored in data may
+    /// name Thumb code in with bit 0 set, sorted and disjoint; empty except on
+    /// a 32-bit ARM image whose sections are the runtime ones
+    /// ([`XrefIndex::stored_pointer`]).
+    thumb_code: Vec<(u64, u64)>,
 }
 
 /// Every decoded instruction and its intra-function successors, so each entry's
@@ -549,6 +554,31 @@ impl XrefIndex {
     /// Did the walk decode an instruction at `vma`?
     pub fn is_decoded(&self, vma: u64) -> bool {
         self.decoded.contains(&vma)
+    }
+
+    /// (kuna) `picpool`: the address a pointer the image stores in its data
+    /// names, filed as the walk files the Thumb pointers it composes
+    /// (`thumb_target`). On 32-bit ARM a stored pointer to Thumb code holds
+    /// the code's address with bit 0 set, and no instruction starts at an odd
+    /// address. So an odd `v` whose even half lies in an executable section is
+    ///
+    /// - a Thumb pointer, filed at that even half, where the walk decoded an
+    ///   instruction or knows a function entry there;
+    /// - `None` where it knows neither: `v` may name Thumb code at the even
+    ///   half or a byte at `v`, and nothing the walk saw tells which. Only
+    ///   such a pointer is filed nowhere; a caller leaves it out and counts it.
+    ///
+    /// An odd `v` whose even half lies outside the executable sections is the
+    /// address of a byte, such as a string's at an odd address. No instruction
+    /// or function entry can be there, so it is filed as stored, as is every
+    /// even `v`, and every `v` of another architecture or of an image whose
+    /// section addresses are not the runtime ones.
+    pub fn stored_pointer(&self, v: u64) -> Option<u64> {
+        let entry = v & !1;
+        if v & 1 == 0 || !in_range(&self.thumb_code, entry) {
+            return Some(v);
+        }
+        (self.decoded.contains(&entry) || self.funcs.contains(&entry)).then_some(entry)
     }
 
     /// Does a decoded direct call or branch target `vma` outside the sections the
@@ -2254,6 +2284,9 @@ fn descend(
     }
     index.stopped = stopped;
     index.stopped_direct_calls = stopped_direct_calls;
+    if arm && sections_are_runtime {
+        index.thumb_code = exec_set;
+    }
     called_spans.sort_unstable();
     for span in called_spans {
         match index.called_spans.last_mut() {
@@ -2784,6 +2817,7 @@ impl State {
             stopped: BTreeSet::new(),
             stopped_direct_calls: BTreeMap::new(),
             called_spans: Vec::new(),
+            thumb_code: Vec::new(),
         }
     }
 }
@@ -2848,6 +2882,7 @@ fn empty() -> XrefIndex {
         stopped: BTreeSet::new(),
         stopped_direct_calls: BTreeMap::new(),
         called_spans: Vec::new(),
+        thumb_code: Vec::new(),
     }
 }
 
@@ -4010,5 +4045,27 @@ mod tests {
         assert!(!under_data(&markers, 0x1000, 4) && !under_data(&markers, 0x1010, 2));
         assert!(under_data(&markers, 0x1006, 4) && under_data(&markers, 0x100c, 2));
         assert!(!under_data(&markers, 0xff0, 4), "below every marker");
+    }
+
+    /// `.text` is `[0x1000, 0x1100)` on a 32-bit ARM image, where the walk
+    /// decoded an instruction at 0x1040 and knows a function at 0x1060: a
+    /// stored pointer one past either is that code's, at its even address; one
+    /// past 0x1080, where it decoded nothing, is filed nowhere. An even pointer,
+    /// an odd one into data and any pointer of another architecture's walk are
+    /// filed as stored.
+    #[test]
+    fn a_stored_thumb_pointer_is_filed_at_its_code_or_not_at_all() {
+        let mut index = empty();
+        index.thumb_code = vec![(0x1000, 0x1100)];
+        index.decoded.insert(0x1040);
+        index.funcs.insert(0x1060);
+        assert_eq!(index.stored_pointer(0x1041), Some(0x1040));
+        assert_eq!(index.stored_pointer(0x1061), Some(0x1060));
+        assert_eq!(index.stored_pointer(0x1081), None);
+        assert_eq!(index.stored_pointer(0x1080), Some(0x1080));
+        assert_eq!(index.stored_pointer(0x2001), Some(0x2001));
+        index.thumb_code.clear();
+        assert_eq!(index.stored_pointer(0x1041), Some(0x1041));
+        assert_eq!(index.stored_pointer(0x1081), Some(0x1081));
     }
 }
