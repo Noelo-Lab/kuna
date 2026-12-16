@@ -593,7 +593,12 @@ pub struct ImportSlotRecord {
     /// The slot's byte width.
     pub size: u64,
     /// The import the loader names the slot with, and what states that name;
-    /// `None` for a slot whose import the loader does not name.
+    /// `None` for a slot whose import the loader does not name. The name is
+    /// the one kuna installs (a Mach-O name without its leading `_`, an ELF
+    /// name without its `@VERSION`), which [`ObjectLoadImage::import_stubs`]
+    /// names a stub's import with too, so a stub joins its slot by it. The
+    /// origin's [`NameOrigin::raw_name`] is the import table's own spelling
+    /// (`_printf`).
     pub import: Option<(String, NameOrigin)>,
     /// The binding of the undefined symbol the import is (`global`, `weak`;
     /// an ELF dynamic symbol, a Mach-O `nlist`); `None` where the loader reads

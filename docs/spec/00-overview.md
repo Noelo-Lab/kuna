@@ -141,7 +141,11 @@ the order is load-bearing:
    `data_symbol_records` and `import_slot_records` list the records with the
    loader's own (each data symbol's spelling, stated size and binding; each import
    slot's import and the binding of the undefined symbol it imports), and
-   `FunctionEntry::import` names the import a loader-bound stub forwards to.
+   `FunctionEntry::import` names the import a loader-bound stub forwards to. A
+   stub's import and its slot record's import name are the same string, the name
+   kuna installs (`printf` for a Mach-O `_printf`, an ELF name without its
+   `@VERSION`), so a stub joins its slot by it; the slot record's `NameOrigin`
+   keeps the import table's own spelling (`_printf`), which `raw_name` gives.
    `ConsoleProgram::segment_records` lists the loader's segments with the read,
    write and execute their format states (§1.2 of `01-program-prep.md`).
 
