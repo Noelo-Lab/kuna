@@ -28,7 +28,7 @@ fn a_forwarded_register_reaches_the_definition_through_its_stub() {
     assert!(wrapper.contains("  send_helper(a0,(unsigned long)a1); // tail-call\n"), "{wrapper}");
     assert!(wrapper.starts_with("void timer_wrapper(struct_0 *a0,void *a1,unsigned int a2,unsigned int a3)\n"), "{wrapper}");
     let stub = function(&out, "timer_helper", "0x10380");
-    assert!(stub.contains("(*dat_30468)(); // jump-as-call"), "{stub}");
+    assert!(stub.contains("  timer_helper(a0,a1,a2,a3); // tail-call\n"), "{stub}");
 }
 
 #[test]
@@ -143,11 +143,37 @@ fn a_caller_that_tail_calls_a_bound_stub_keeps_its_tail_call() {
     assert!(tail.contains("\n  return export_it(a0 + 5); // tail-call\n"), "{tail}");
 }
 
+/// The slot of `-z lazy` is writable and leads to the lazy resolver until the first call binds
+/// it, so recovery reads no table from it; the stub is still a tail call to the export its
+/// relocation names, not `unsigned int export_it_plt(void)` jumping through `dat_35e8`.
 #[test]
-fn a_lazily_bound_plt_stub_stays_a_jump_through_its_slot() {
-    let out = decompile_all("pltstub_lazy_x86_64.so", &[]);
-    let stub = function(&out, "export_it", "0x14c0");
-    assert!(stub.contains("(*dat_35e8)(); // jump-as-call") && !stub.contains("printf"), "{stub}");
+fn a_lazily_bound_plt_stub_is_a_tail_call_to_its_export() {
+    assert_stub_is_a_tail_call("pltstub_lazy_x86_64.so", "0x14c0", "0x1460");
+}
+
+/// AArch64's `-z lazy` stub loads its writable slot into x17 and jumps through it: a tail call to
+/// the export the slot's relocation names. The stub reads the slot as a global, so the call's
+/// return stays in a local before the stub hands it back.
+#[test]
+fn an_aarch64_lazily_bound_plt_stub_is_a_tail_call_to_its_export() {
+    let out = decompile_all("pltstub_lazy_aarch64.so", &[]);
+    let export = function(&out, "export_it", "0x10454");
+    assert!(export.contains("printf(\"exported %d\\n\""), "{export}");
+    let stub = function(&out, "export_it", "0x104d0");
+    assert!(stub.starts_with("int export_it_plt(unsigned int a0)\n"), "{stub}");
+    assert!(stub.contains(" = export_it(a0); // tail-call\n") && !stub.contains("printf"), "{stub}");
+}
+
+/// `-fno-plt` calls printf with `ldr x8,[x8,#slot]; blr x8`, so x8, AArch64's indirect-result
+/// register, holds printf's own address at the call. printf's prototype returns in a register:
+/// it has no result buffer, and x8 is no argument.
+#[test]
+fn an_aarch64_call_through_a_got_slot_does_not_pass_its_own_target() {
+    let out = decompile_all("pltstub_noplt_aarch64.so", &[]);
+    let export = function(&out, "export_it", "0x1041c");
+    let line = export.lines().map(str::trim).find(|l| l.starts_with("printf(")).unwrap_or_else(|| panic!("{export}"));
+    let args = line.strip_prefix("printf(\"exported %d\\n\",").unwrap_or_else(|| panic!("{export}"));
+    assert!(args.ends_with("a0);") && !args.contains(','), "{export}");
 }
 
 /// The stub's call to `export`, whose arguments nothing proves: its line names the export, says
@@ -220,10 +246,10 @@ fn a_project_defines_the_export_once_and_its_stub_under_a_name_of_its_own() {
     let c = std::fs::read_to_string(dir.join("selfplt_x86_64.so.c")).unwrap();
     let h = std::fs::read_to_string(dir.join("selfplt_x86_64.so.h")).unwrap();
     assert!(function(&c, "bump", "0x1120").starts_with("void bump(int a0)\n"), "{c}");
-    assert!(function(&c, "bump", "0x1050").starts_with("void bump_plt(KUNA_ANY_ARGS)\n"), "{c}");
+    assert!(function(&c, "bump", "0x1050").starts_with("void bump_plt(int a0)\n"), "{c}");
     assert!(function(&c, "bump_and_read", "0x1150").contains("  bump(a0);\n"), "{c}");
     assert_eq!(h.matches("void bump(").count(), 1, "{h}");
-    assert!(h.contains("void bump_plt(KUNA_ANY_ARGS);\n"), "{h}");
+    assert!(h.contains("void bump_plt(int a0);\n"), "{h}");
     assert!(!h.contains("multiple owning entries"), "{h}");
     let all = decompile_all("selfplt_x86_64.so", &[]);
     assert!(function(&all, "bump", "0x1050").starts_with("void bump_plt("), "{all}");
@@ -232,5 +258,5 @@ fn a_project_defines_the_export_once_and_its_stub_under_a_name_of_its_own() {
         common::run_kuna(&["decompile-project", &lib, "-o", workers.to_str().unwrap(), "--jobs", "2"]);
     assert_eq!(code, 0, "{out}\n{err}");
     let parallel = std::fs::read_to_string(workers.join("selfplt_x86_64.so.c")).unwrap();
-    assert!(function(&parallel, "bump", "0x1050").starts_with("void bump_plt(KUNA_ANY_ARGS)\n"), "{parallel}");
+    assert!(function(&parallel, "bump", "0x1050").starts_with("void bump_plt(int a0)\n"), "{parallel}");
 }

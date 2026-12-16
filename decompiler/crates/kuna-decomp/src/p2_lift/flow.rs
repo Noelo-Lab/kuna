@@ -1898,6 +1898,35 @@ following this call as a branch"
         let dest = crate::kuna_tailcalljump::kuna_sole_table_destination(
             self.data.get_jump_table(jt_idx as int4),
         )?;
+        self.tail_call_dest(op, dest)
+    }
+
+    /// (kuna `gottailcall`) The definition a PLT stub's computed jump `op`
+    /// reaches, taken as a tail call before any table is read.
+    ///
+    /// The loader binds the stub to a function the image defines when the slot
+    /// the decoded stub jumps through carries a dynamic relocation naming that
+    /// function (`kuna_pltlocal`). The dynamic linker fills the slot with it
+    /// either at load (`-z now`), where recovery would read the same one-entry
+    /// table from the read-only slot, or on the first call (`-z lazy`), where the
+    /// slot is writable and leads to the lazy resolver until then: the resolver
+    /// binds it and jumps on with the stub's arguments untouched.
+    /// Recovery reads no table from a writable slot, so a lazy stub printed as a
+    /// jump through it, `unsigned int export_it_plt(void) { v1 = (*dat_35e8)();
+    /// ... }`: a stub that takes nothing, where it forwards everything to the
+    /// definition. A call through the stub is already a call to the definition
+    /// (`query_call_definition`), lazily bound or not; this takes the stub's own
+    /// jump the same way, under the same test as a table's sole destination.
+    fn bound_stub_dest(&self, op: OpId) -> Option<Address> {
+        let jump = self.data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_BRANCHIND);
+        let dest = jump.then(|| self.env.query_call_definition(self.data.get_address())).flatten()?;
+        self.tail_call_dest(op, dest)
+    }
+
+    /// (kuna `tailcalljump`) `dest` when the computed jump `op` to it is a tail
+    /// call: outside the function's declared extent, and taken by the
+    /// environment's tail-call test.
+    fn tail_call_dest(&self, op: OpId, dest: Address) -> Option<Address> {
         if self.is_inside_declared_extent(&dest) {
             return None;
         }
@@ -4306,6 +4335,12 @@ truncating the fall-through here"
             }
             if !for_inline && self.is_stated_tail_call(op) {
                 self.stated_tail_call(op)?;
+                continue;
+            }
+            // (kuna `gottailcall`) A bound PLT stub's jump reaches its
+            // definition, whether the slot is bound at load or lazily.
+            if let Some(dest) = (!for_inline).then(|| self.bound_stub_dest(op)).flatten() {
+                self.recover_table_tail_call(op, &dest)?;
                 continue;
             }
             let retried = self.data.find_jump_table_index(op).filter(|&idx| {

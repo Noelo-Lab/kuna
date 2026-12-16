@@ -1413,7 +1413,17 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   destination, so the table has that one entry, and following it would print
   the destination's whole body at the stub's own address. The stub is a tail
   call to the destination, `export_it(a0); // tail-call`, as it already was
-  where the destination stated a prototype. The binding is evidence of the
+  where the destination stated a prototype. An image linked `-z lazy` has a
+  writable slot that leads to the lazy resolver until the first call binds
+  it, so recovery reads no table from it, and the stub printed as a jump
+  through the slot that takes nothing, `unsigned int export_it_plt(void)`
+  with `v1 = (*dat_35e8)(); // jump-as-call`. Before any table is read,
+  `flow.rs (FlowInfo::bound_stub_dest)` asks for the definition a call
+  through the stub reaches (`query_call_definition`, which is the binding)
+  and hands it to the same tail-call test, so a lazily bound stub is the same
+  tail call. On AArch64 the stub reads its writable slot as a global, so the
+  call's return stays in a local before the stub hands it back,
+  `v1 = export_it(a0); // tail-call` then `return v1;`. The binding is evidence of the
   destination and nothing more: the call is not filed as one that loses
   nothing. `record` runs the argument and return check on it. A stub that a
   callee-first run plans before its destination (GNU ld puts `.plt.sec`

@@ -3153,7 +3153,19 @@ classified:
   calls by the user op the language's `svc` lowers to, the one `syscallregs`
   names.
 
-  Where the body does not settle it, facts about the value do. First, a
+  Where the body does not settle it, a locked prototype can. A callee whose
+  stated return comes back in registers, or that returns nothing, has no
+  result buffer, so `x8` carries nothing it takes, and the trial is vetoed
+  (`kuna_hiddenretarg.rs (returns_without_buffer)`). That is the variadic
+  import an AArch64 `-fno-plt` build reaches through its GOT slot:
+  `ldr x8,[x8,#slot]; mov w1,w19; blr x8` leaves `printf`'s own address in
+  `x8`, and `printf`'s body is not in the image, so the variadic tail's trials
+  printed it as one more argument, `printf("exported %d\n",printf,a0)`. A
+  locked return too large for the output registers keeps the trial: the
+  prototype model returns it through the buffer (its output is indirect
+  storage), so that callee does take `x8`.
+
+  Where neither settles it, facts about the value do. First, a
   value already vetoed from another call is vetoed here too. clang -O0
   computes a comparison into `w8` ahead of two calls on different paths
   (`if (pg < 1) return corrupt(4321); if (pagecount(bt) == 0) ...`). The value

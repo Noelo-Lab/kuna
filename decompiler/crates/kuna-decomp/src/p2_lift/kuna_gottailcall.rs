@@ -20,8 +20,9 @@
 //!   recovered prototype for its callers (`protoorder`), from which
 //!   `passthrough` gives the call the registers the caller forwards and the
 //!   caller the callee's return value;
-//! * a PLT stub the image binds to its own export (`kuna_pltlocal`): the loader
-//!   has filled the stub's slot with the export, so the destination is known.
+//! * a PLT stub the image binds to its own export (`kuna_pltlocal`): the slot's
+//!   relocation names the export, which the dynamic linker fills in at load or
+//!   on the first call, so the destination is known.
 //!   That is evidence of the destination and nothing more. The tail call is
 //!   taken, but what it passes and returns is only as proven as in the cases
 //!   above: [`record`] runs the same argument and return check on it, and
@@ -103,9 +104,10 @@ pub struct Ledger {
 }
 
 /// Is a tail call from `data` to `dest` taken? It is where `data` is a PLT stub
-/// the image's relocations bind to `dest` (`kuna_pltlocal`): the loader has
-/// filled the stub's slot with `dest`, and following that table would print
-/// `dest`'s body at the stub's address. That match is evidence of the
+/// the image's relocations bind to `dest` (`kuna_pltlocal`): the dynamic linker
+/// fills the stub's slot with `dest`, at load or on the first call, and
+/// following that table would print `dest`'s body at the stub's address. That
+/// match is evidence of the
 /// destination only; what the call passes and returns is checked by [`record`]
 /// and [`note_unproven`]. Elsewhere the tail call loses nothing, which depends
 /// on what this run recorded. A callee that returns a value hands it back only
