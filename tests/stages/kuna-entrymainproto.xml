@@ -1,47 +1,80 @@
 <decompilertest>
 <binaryimage arch="x86:LE:64:default:gcc">
 <!--
-    kuna issue testcase: the PE CRT entry-function prototype.
+    The declarations of a PE program's own entry functions.
 
-    Issue:      kuna-analysis-entrymainproto - `kuna decompile` on
-                crackmes.one/65acadf3eef082e477ff5ede (ObfuscationFiesta.exe,
-                PE32+ x86-64, stripped) renders `void sub_140002530(void)`
-                while kuna's own decompilation of sub_14000518c renders
-                `sub_140002530(v7,v1,v6)` three lines after the
-                __p___argc / __p___argv / _get_initial_narrow_environment
-                accessor calls.
-    Stage:      P1 program prep - prototype source (the analyzer tier's
-                `AnalysisOutput::prototypes` seam, the same one the libc
-                signature table uses).
+    The XML wrapper only provides the harness architecture; each pass clears it
+    and loads an in-tree PE through the CLI's own loader.
 
-    The analyzer tier runs ONLY on the real-object bootstrap path, never on this
-    XML binaryimage path (docs/spec/01-program-prep.md section 1.1), which is
-    exactly why the parity oracle is structurally untouched by the pass.  This
-    case pins that the XML path renders as before.
+    Passes 1 and 2 are console programs whose COFF symbol table names the entry
+    functions (`userentry_pe_x86_64.exe`, `userentry_pe_i386.exe`). Read from
+    their bodies alone those came out `unsigned long long main(void)`,
+    `int wmain(int4 a0,long long a1)` and `int _main(int4 a0,void *a1)` with
+    `*((char **)a1)[1]` for `*argv[1]`.
 
-    The end-to-end proof (the argc/argv/envp slots) needs a real PE and lives
-    in the cargo gate
-    `decompiler/crates/kuna-console/tests/verify_entrymainproto.rs`, over the
-    `crtmain_x86_64.exe` fixture: a minimal PE32+ whose startup fetches the
-    three arguments through the named UCRT accessors and whose main ignores
-    them.
+    `main` in pass 1 calls `probe` while rcx, rdx and r8 still hold its own
+    arguments, and nothing says `probe` reads them, so it stays `probe()`: the
+    declaration says what the runtime passes, not what the body uses. `wmain`
+    leaves the same registers alone in front of `count`, which does read ecx and
+    rdx, and that call keeps both.
 
-    Reuses the GH-558 bytes as a small, deterministic loadable function.
+    `WinMain` stores hInstance in a zeroed record on its frame and passes the
+    record on. The handle's declared type is no evidence about the record, whose
+    nine pointers stay one array.
 
-    Source:           int gh558(int x) { if (x LE 8) return 1; return 0; }
-    Compiled (as):    cmp $8,%edi ; jg +6 ; mov $1,%eax ; ret ; xor %eax,%eax ; ret
+    In pass 2 `_main` is `__cdecl` and `_WinMain` is `__stdcall`; `_start` drops
+    the first one's twelve bytes itself, so its later pushes still line up with
+    the calls they belong to.
+
+    Pass 3 is the dynamic UCRT startup (`crtmain_x86_64.exe`), whose `main` is
+    named from the call the startup makes.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
-83ff087f06b801000000c331c0c3
+c3
 </bytechunk>
-<symbol space="ram" offset="0x100000" name="gh558"/>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
 </binaryimage>
 <script>
-  <com>parse line extern int4 gh558(int4 x);</com>
-  <com>lo fu gh558</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/userentry_pe_x86_64.exe</com>
+  <com>read symbols</com>
+  <com>load function main</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function wmain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function WinMain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/userentry_pe_i386.exe</com>
+  <com>read symbols</com>
+  <com>load function _main</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function _WinMain</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function _start</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtmain_x86_64.exe</com>
+  <com>read symbols</com>
+  <com>load function main</com>
   <com>decompile</com>
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="KUNA-ENTRYMAINPROTO #1: the XML path renders the source form x &lt;= 8" min="1" max="1">if \(x &lt;= 8\)</stringmatch>
+<stringmatch name="KUNA-ENTRYMAINPROTO #1: main takes the runtime's declaration, by symbol and by startup call" min="2" max="2">int4 main\(int4 argc,char \*\*argv,char \*\*envp\)</stringmatch>
+<stringmatch name="KUNA-ENTRYMAINPROTO #2: a register main leaves alone is not an argument of its first call" min="1" max="1">  probe\(\);</stringmatch>
+<stringmatch name="KUNA-ENTRYMAINPROTO #3: wmain takes wide strings" min="1" max="1">int4 wmain\(int4 argc,wchar2 \*\*argv,wchar2 \*\*envp\)</stringmatch>
+<stringmatch name="KUNA-ENTRYMAINPROTO #4: a callee that reads the registers still gets them" min="1" max="1">count\(argc,argv\)</stringmatch>
+<stringmatch name="KUNA-ENTRYMAINPROTO #5: WinMain takes the four Windows passes, in both images" min="2" max="2">int4 _?WinMain\(void \*hInstance,void \*hPrevInstance,char \*lpCmdLine,int4 nShowCmd\)</stringmatch>
+<stringmatch name="KUNA-ENTRYMAINPROTO #6: a handle stored in a record leaves the record whole" min="1" max="1">v\d+\[3\] = hInstance;
+bump\(v\d+\);</stringmatch>
+<stringmatch name="KUNA-ENTRYMAINPROTO #7: an i386 symbol's _main takes the same declaration" min="1" max="1">int4 _main\(int4 argc,char \*\*argv,char \*\*envp\)</stringmatch>
+<stringmatch name="KUNA-ENTRYMAINPROTO #8: argv is a vector of strings" min="1" max="1">return \*argv\[1\];</stringmatch>
+<stringmatch name="KUNA-ENTRYMAINPROTO #9: the i386 caller cleans _main's arguments and pushes WinMain's" min="1" max="1">_WinMain\(dat_402004,NULL,\(char \*\)dat_402004,10\)</stringmatch>
 </decompilertest>

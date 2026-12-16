@@ -3030,7 +3030,8 @@ funcsym stream:
   for at most four rounds; a name already in use takes the first free `_<n>`
   suffix, in thunk address order within a round. After every prototype
   stream has run, each renamed thunk also takes what its chain's target
-  carries for a call to it: the parked prototype and the bound prototype model (each
+  carries for a call to it: the parked prototype, with the convention it is
+  declared under, and the bound prototype model (each
   only where the thunk has none of its own), and the target's Swift `self`
   classification, so a call through the thunk is typed as a call to the
   target. A thunk with a name of its own (`cmp3: jmp memcmp`) keeps its
@@ -8614,64 +8615,61 @@ the `.pdb` gets none. x86, x64 and ARM64 PE only; 32-bit ARM abstains because a
 Thumb entry may carry the interworking bit, which would put an entry that is a
 procedure's start one byte inside it.
 
-(kuna) **The PE CRT entry-function prototype** (`entrymainproto`, always on;
-`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_entrymainproto.rs
-(EntryMainProtoPass)`) is discovery's answer to a question the rest of the pipeline
-cannot reach. kuna recovers a callee's parameters from the callee's OWN body — an
-ABI argument register read before it is written is a parameter — which is why a
-stripped PE's helpers come out correctly typed. It is also why `main` comes out
-`void(void)`: a `main` that ignores `argc` and `argv` never reads `rcx`/`rdx`/`r8`,
-so body-driven recovery finds nothing, and the agent reading that output sees a
-callee declared to take nothing being called with three arguments a few lines up in
-its own caller. The entry point is the one place where the arguments are visible
-*without* the body, because on a PE the C runtime startup is inside the image and
-kuna already decompiles it correctly: MSVC's `__scrt_common_main_seh` fetches each
-argument through a named UCRT accessor (`__p___argc`, `__p___argv`/`__p___wargv`,
-`_get_initial_narrow_environment`/`_get_initial_wide_environment`) in the
-instructions immediately before the call. Those names are imported by the startup
-and by nothing else, so the window between the accessor cluster and the next direct
-call to a non-accessor names the entry function; the pass scans the executable
-bytes for `E8 rel32` rather than disassembling, because the CRT startup is ordinary
-compiler output with no overlapping encodings. The parameters are typed at the
-WIDTH the call site establishes — the 4-byte `argc` slot and the two pointer-width
-slots — and named after the accessor that produced each; they are deliberately not
-typed `int` / `char **`, which would assert the C library's declaration of `main`,
-and the pass has no evidence for that (the same shape carries `wmain`'s
-`wchar_t **`, and a hand-rolled entry point need not be `main` at all). The address
-rides out with the prototype as a discovered entry, because the prototype is parked
-by ENTRY ADDRESS (`prototypes_at`) and on an obfuscated image whose prologue no
-oracle recognises the callee is not a registered function, so the park would be a
-silent no-op. Keying it by address rather than by the `sub_<addr>` name minted at
-load is what lets it compose with `pemain`, which renames the same callee `main`.
+(kuna) **The declarations of a PE program's entry functions** (`entrymainproto`,
+always on; `decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_entrymainproto.rs
+(EntryMainProtoPass)`). kuna recovers a function's parameters from its body, and
+nothing in the body of a `main` says that its first argument is a count or that its
+result is the exit status: one that ignores its arguments prints `main(void)`, one
+that reads them `main(unsigned int a0,char **a1)`, and both return the width the body
+last wrote. What the image does say is that the function is `main`: a COFF symbol, an
+export, a PDB, or the startup code (`pemain` below). The C runtime calls a function of
+that name as `exit(main(argc, argv, envp))`, so the name states the declaration, and
+Windows documents the other four:
 
-One consequence is worth naming, because it is the price of the recovery rather
-than a defect in it. Declaring `argc` makes the first ABI argument register live at
-the entry function's own entry, so a call there to an import kuna has no prototype
-for now finds a value in it and renders `IsDebuggerPresent(CONCAT44(dat_c,argc))`
-where it used to render `IsDebuggerPresent()`. That is the standing behaviour at any
-unprototyped callee reached with a live argument register — the same shape as a
-call-site argument recovered for an unnamed helper — and the real answer is a Win32
-prototype table beside the libc ones (§1.4), not withholding the entry prototype.
-Measured over 139 PE crackmes: the byte scan locates a candidate on 37, the guards
-reject 7, and of the 30 that fire, 4 gain one such argument — against 30 that gain
-the entry prototype.
+| name | declaration |
+|---|---|
+| `main` | `int main(int argc,char **argv,char **envp)` |
+| `wmain` | `int wmain(int argc,wchar_t **argv,wchar_t **envp)` |
+| `WinMain` | `int WinMain(void *hInstance,void *hPrevInstance,char *lpCmdLine,int nShowCmd)` |
+| `wWinMain` | the same with `wchar_t *lpCmdLine` |
+| `DllMain` | `int DllMain(void *hinstDLL,unsigned int fdwReason,void *lpvReserved)` |
 
-Three guards keep it from firing where it would be wrong. It is PE-only, and the reason is the
-evidence rather than the symptom: a stripped ELF whose `main` ignores its arguments
-comes out `sub_<addr>(void)` too, but on ELF the CRT lives in libc — `_start` hands
-`main` to `__libc_start_main` and the argument passing happens in another image — so
-there is no call site in the object to read. The ELF `main` oracle above finds the
-address; asserting three slots there would be quoting the C convention rather than
-observing a caller, a weaker claim than this pass makes (and body-driven recovery
-already types the arguments wherever `main` uses them). The callee must carry **no** function symbol — a named `main`, from
-`.symtab`, an export, a PDB or DWARF, already has a better signature coming from
-that source. And a call to msvcrt's `__getmainargs`
-shim family inside the window abandons the cluster: MinGW reaches the same three
-values through OUT pointers and its shim calls `__p___argc`/`__p___argv` too, so the
-accessor test alone matches inside it and the following call is `_set_new_mode`, not
-`main`. Seven crackmes images have that shape. The unnamed-callee guard happens to
-reject all seven — every candidate the shim produces is a named import — but that is
-luck rather than reasoning, so the shim's own accessors are named and bailed on.
+The pass emits them by name (`AnalysisOutput::user_entries`) and the commit applies
+them after every stream that names or declares a function
+(`decompiler/crates/kuna-console/src/kuna_userentries.rs (commit)`), so it does not matter
+which source named the function, and an i386 symbol's `_main` is matched as well. A
+declaration is dropped where two functions carry the name, where the function is at
+`AddressOfEntryPoint` (a program linked without the runtime, whose `main` the loader
+calls with no `argc`), and where another stream declared the function (DWARF, a
+decorated name); a declaration the user gives replaces it. The pass emits nothing for
+an image whose subsystem is neither the GUI nor the console one, nothing but `DllMain`
+for a DLL, and nothing for a name the image imports. On i386 the default convention
+is `__stdcall`, under which three declared stack arguments are twelve bytes the
+function pops, so `main` and `wmain` are declared `__cdecl`; a jump thunk that takes a
+function's declaration (`thunknames`, §1.3) takes its convention with it.
+
+All three arguments of `main` are declared for the reason `elfmain` gives below: the
+declaration is applied locked, and one that leaves `envp` out turns a body's read of
+it into a local nothing assigns.
+
+A declared parameter is normally evidence about the calls in the body too. Where a
+locked input is still in its argument register at a call kuna has no prototype for,
+`ancestor_op_use`
+(`decompiler/crates/kuna-decomp/src/substrate/funcdata_varnode.rs (ancestor_op_step)`)
+takes it as that call's argument, because a declaration the source gives says the
+body uses the parameter. These declarations do not say that: they state what the
+runtime passes, whether or not the body looks at it. Taken as evidence they printed
+`__main(CONCAT44(v1,argc))` in every MinGW `main` and the same at the stack probe an
+MSVC one opens with. So the commit marks them
+(`decompiler/crates/kuna-decomp/src/infra/architecture.rs (set_stated_entry_prototype_at)`),
+and in a marked function an argument register the body leaves alone is not an argument
+of the next call, exactly as when the parameter is recovered from the body. A callee
+kuna knows to read the register still gets it: `main(argc, argv)` that hands both on
+untouched prints `real_main(argc,argv)`. For the same reason a frame slot the function
+copies such a pointer into takes no type from it
+(`decompiler/crates/kuna-decomp/src/p6_variables/funcdata_spacebase.rs (frame_slot_type)`):
+`hInstance` is stored among the fields of a `WNDCLASS`, and a `void *` there would end
+the array those fields form part way through.
 
 (kuna) **The PE user entry** (`pemain`, always on;
 `decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_pemain.rs`). A PE's
@@ -8736,13 +8734,9 @@ decoration, and the C name is what was asked for.
 
 The prototype rides the same fact, for the reason `entrymainproto` exists — body-driven
 recovery has nothing to find in a `main` that ignores its arguments — but it is
-typed differently on purpose. `entrymainproto` reports the widths a recovered PE
-call site establishes and refuses to assert the C library's declaration, because
-the evidence it has is a call site and the same shape carries `wmain`'s
-`wchar_t **`. Mach-O has no in-image call site to read (the C runtime that calls
-`main` lives in `libdyld.dylib`) and needs none, because `LC_MAIN` *is* the POSIX
-`main` by definition: the honest spelling is `int main(int argc, char **argv)`,
-which also lets a string literal render through `argv[i]`. `envp` is deliberately
+spelled with two parameters on purpose. `LC_MAIN` *is* the POSIX `main` by
+definition, so the spelling is `int main(int argc, char **argv)`, which also lets a
+string literal render through `argv[i]`. `envp` is deliberately
 not declared — `dyld` does pass it and a fourth `apple` pointer, but the extra
 unused slots cost more noise than they buy, and a `main` that really reads `envp`
 still shows the third argument register in its body.
@@ -8757,10 +8751,8 @@ from whatever named it, and the pass never overwrites one), and 3 are
 already defines a symbol spelled `main`, which would make the by-name prototype
 park ambiguous. Of the 8 that fire, 6 change only the declaration line; 2 also
 gain one spurious argument at an unprototyped callee
-(`___chkstk_darwin(CONCAT44(v7,argc))`) — the same standing behaviour the PE pass
-above measures at 4 of its 30, and the same answer applies: a live argument
-register at a callee with no prototype is a prototype-coverage problem, not a
-reason to withhold the entry declaration. Structurally inert on every ELF, PE and
+(`___chkstk_darwin(CONCAT44(v7,argc))`): a live argument register at a callee with
+no prototype, under a declaration that is not marked as `entrymainproto`'s are. Structurally inert on every ELF, PE and
 COFF target, which is also why neither parity corpus can observe it in either
 direction: both are symbol-less ELF bytechunks.
 
@@ -8845,10 +8837,8 @@ parameters are the half it supplies only by accident. Both are stated by the C
 runtime's contract — the first argument to `__libc_start_main` IS `main`, and what
 that runtime then calls is `main(argc, argv, envp)` — so this pass applies the
 name through the `entry_names` overlay (§1.6) and parks that prototype by it,
-exactly as `machomain` does from `LC_MAIN`, and for the same reason it spells the
-real `int`/`char **` rather than `entrymainproto`'s call-site widths: a glibc
-crt1's first argument is the POSIX `main` by definition, where a recovered PE call
-site of the same shape can be `wmain`'s `wchar_t **`.
+exactly as `machomain` does from `LC_MAIN`: a glibc crt1's first argument is the
+POSIX `main` by definition.
 
 All three of those arguments are declared, including the `envp` most programs
 ignore, and the reason is that the parked prototype is applied LOCKED. Declaring

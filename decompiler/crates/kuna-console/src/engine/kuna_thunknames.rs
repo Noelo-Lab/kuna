@@ -165,7 +165,14 @@ pub(super) fn inherit_prototypes(
             continue;
         };
         pieces.name = symboltab.symbol(sid).get_name().to_string();
+        // The declaration is laid out under the target's convention.
+        let target_addr = Address::new(Rc::clone(code_space), target);
+        let target_name = symboltab.find_function_across_scopes(&target_addr).map(|(t, _)| symboltab.symbol(t).get_name());
+        let model = prog.arch().declared_model_at(&target_addr, target_name.unwrap_or_default()).cloned();
         prog.arch_mut().symboltab.set_function_proto_pieces(sid, pieces);
+        if let Some(model) = model {
+            prog.arch_mut().set_function_prototype_model_at(&Address::new(Rc::clone(code_space), thunk), model);
+        }
     }
     prog.arch_mut().loader_proto_models = Rc::new(models);
     if let Some(abi) = abi {

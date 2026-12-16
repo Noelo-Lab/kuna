@@ -147,15 +147,10 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // byte-identical and an image carrying `LC_FUNCTION_STARTS` gains nothing
         // (unwind starts are a strict subset there). After EntryDiscoveryPass.
         Box::new(crate::entry::kuna_unwindinfo::UnwindInfoStartsPass),
-        // (kuna `entrymainproto`) S1 PE CRT entry-function prototype recovery: the
-        // function `__scrt_common_main_seh` calls immediately after the named
-        // argc/argv/envp CRT accessors gets the prototype that call site
-        // establishes, because a `main` that ignores its arguments reads none of the
-        // ABI argument registers and body-driven recovery therefore declares it
-        // `void(void)`. Registered always (the pass self-gates on a PE image and on
-        // the callee being unnamed, so it emits nothing anywhere else).
-        // After EntryDiscoveryPass, whose commit installs the `sub_<addr>` name this
-        // prototype is parked on.
+        // (kuna `entrymainproto`) S1 the declarations Windows and its C runtimes
+        // state for `main`, `wmain`, `WinMain`, `wWinMain` and `DllMain`. Emitted by
+        // name on every GUI or console PE; the commit applies each to the function
+        // that carries the name, whichever source named it.
         Box::new(crate::entry::kuna_entrymainproto::EntryMainProtoPass),
         // (kuna `machomain`) S1 Mach-O `LC_MAIN` entry naming + prototype: the load
         // command whose `entryoff` field is documented as the offset of `main()`

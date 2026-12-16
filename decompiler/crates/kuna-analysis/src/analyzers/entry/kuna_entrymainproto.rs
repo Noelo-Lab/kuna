@@ -1,94 +1,53 @@
-//! (kuna) `entrymainproto` — give the function the MSVC CRT startup calls with
-//! argc/argv/envp the prototype that call site establishes (P1 program prep).
+//! (kuna) `entrymainproto` — the declarations of a PE program's own entry
+//! functions: `main`, `wmain`, `WinMain`, `wWinMain` and `DllMain` (P1 program
+//! prep).
 //!
-//! kuna recovers a callee's parameters from the callee's own body: a register
-//! the ABI reserves for argument `i` that is READ before it is written is
-//! parameter `i`. That is why `sub_140004e8c(int a0)` comes out right on a
-//! stripped PE — its body reads `ecx`. It is also why `main` comes out
-//! `void(void)`: a `main` that ignores `argc`/`argv` never reads `rcx`/`rdx`/`r8`,
-//! so there is nothing for body-driven recovery to find, and the agent reading
-//! the output sees a callee declared to take nothing being called with three
-//! arguments a few lines up in its caller.
+//! kuna recovers a function's parameters from its body, and nothing inside the
+//! image says what a `main` returns or that its first argument is a count: a
+//! `main` that ignores its arguments prints `main(void)`, one that reads them
+//! prints `main(unsigned int a0,char **a1)`, and both return whatever width the
+//! body last wrote. The C runtime states all of it. Whatever names the function
+//! `main` ([`super::kuna_pemain`], a COFF symbol, an export, a PDB) names the
+//! routine the startup calls as `exit(main(argc, argv, envp))`, and Windows
+//! documents the other four.
 //!
-//! The entry point is the one place where the arguments are visible *without*
-//! the body, because on PE the C runtime startup is INSIDE the image and kuna
-//! already decompiles it correctly. MSVC's `__scrt_common_main_seh` fetches each
-//! argument through a named CRT accessor immediately before the call:
+//! This pass emits the five declarations by NAME
+//! ([`AnalysisOutput::user_entries`]) and the commit applies each once every
+//! source has named its functions (`kuna_console::kuna_userentries`).
 //!
-//! ```text
-//!   call _get_initial_narrow_environment ; mov rdi,rax    -> envp
-//!   call __p___argv                      ; mov rbx,[rax]  -> argv
-//!   call __p___argc                      ; mov ecx,[rax]  -> argc
-//!   mov  r8,rdi ; mov rdx,rbx
-//!   call <main>
-//! ```
+//! ## Why three parameters
 //!
-//! In a UCRT image those names are called from the startup and from nowhere else,
-//! so the window between the first accessor call and the next direct call to a
-//! non-accessor names the program's entry function (`main`, `wmain`, or a
-//! `WinMain` reached the same way). MinGW's msvcrt shim calls two of them as
-//! well, which is what [`REJECTORS`] is for.
+//! The runtime passes `envp` to every `main`. The declaration is applied locked,
+//! so one that leaves `envp` out turns the body's read of it into a local nothing
+//! assigns, while an `envp` the program ignores is one unused parameter
+//! ([`super::kuna_elfmain`] makes the same choice).
 //!
-//! ## What is asserted, and what is not
+//! ## Conventions
 //!
-//! The parameters are typed at the width the call site establishes — the 4-byte
-//! `argc` slot and the two pointer-width slots — and named after the accessor
-//! that produced each. They are deliberately NOT typed `int` / `char **`: that
-//! would assert the C library's declaration of `main`, which this pass has no
-//! evidence for (the same shape carries `wmain`'s `wchar_t **`, and a hand-rolled
-//! entry point need not be `main` at all). The names carry the meaning; the types
-//! stay at the level of what was observed, which is also how every other kuna
-//! prototype recovered from code reads.
+//! An i386 image's default convention is `__stdcall`, under which three declared
+//! stack arguments are twelve bytes the function pops. `main` and `wmain` are
+//! `__cdecl`; the other three are `__stdcall`.
 //!
-//! The prototype is parked by ENTRY ADDRESS on the callee, through the
-//! `AnalysisOutput::prototypes_at` seam, so the commit boundary applies it like
-//! any other recovered signature whatever the callee ends up being called
-//! (`pemain` names it `main`; `--option namestyle` respells `sub_<addr>`).
+//! ## What it refuses
 //!
-//! ## Guards
-//!
-//! * PE only, and the reason is the evidence rather than the symptom. The symptom
-//!   is general: a stripped ELF whose `main` ignores its arguments comes out
-//!   `sub_1149(void)` too (`gcc -O1 int main(int,char**){puts("hi");return 42;}`,
-//!   stripped). But on ELF the CRT lives in libc — `_start` hands `main` to
-//!   `__libc_start_main` and the argument passing happens in another image — so
-//!   there is no call site in the object to read. kuna's ELF `main` oracle finds
-//!   the address; asserting three slots there would be quoting the C convention,
-//!   not observing a caller, which is a weaker claim than this pass makes.
-//! * The callee must carry **no function symbol**. A named `main` — from
-//!   `.symtab`, an export, a PDB, or DWARF — already has, or will get, a better
-//!   signature from that source, and this pass must not overwrite it.
-//! * At least the `argc` and `argv` accessors must appear in the window; `envp`
-//!   adds its slot only when its own accessor is there, so a startup that passes
-//!   two arguments is described with two.
-//! * The callee must be inside an executable section and must not be one of the
-//!   accessors itself.
-//! * A call to msvcrt's `__getmainargs` shim family inside the window abandons
-//!   the cluster: MinGW reaches the same three values through OUT pointers and
-//!   its shim calls `__p___argc`/`__p___argv` too, so without this the scan
-//!   matches inside it.
-//!
-//! ## The measured cost
-//!
-//! Declaring `argc` makes the first ABI argument register live at the entry
-//! function's own entry, so a call there to an import kuna has no prototype for
-//! now finds a value in it and renders `IsDebuggerPresent(CONCAT44(dat_c,argc))`
-//! where it used to render `IsDebuggerPresent()`. That is the standing behaviour
-//! at any unprototyped callee reached with a live argument register, and the real
-//! answer is a Win32 prototype table beside the libc ones, not withholding the
-//! entry prototype. Measured over 139 PE crackmes: the scan locates a candidate
-//! on 37 images, the guards reject 7, and of the 30 that fire 4 gain one such
-//! argument.
+//! - anything that is not a PE, and an image whose subsystem is neither the GUI
+//!   nor the console one (a driver, an EFI image);
+//! - in a DLL, everything but `DllMain`: no runtime calls a library's `main`;
+//! - a name the image imports, which is another image's function;
+//! - at the commit: a name two functions carry, the function at
+//!   `AddressOfEntryPoint` (the loader passes that one no `argc`), and a function
+//!   another source declares (DWARF, a decorated name).
 
-use kuna_decomp::architecture::Architecture;
-use kuna_decomp::dtype::type_metatype;
+use kuna_decomp::dtype::{type_metatype, Datatype};
 use kuna_decomp::fspec::PrototypePieces;
+use object::read::pe::{ImageNtHeaders, ImageOptionalHeader, PeFile};
+use object::read::Object;
+use object::{pe, FileKind, LittleEndian as LE};
+use std::rc::Rc;
 
-use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase};
+use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase, UserEntryDecl};
 
-use super::{executable_sections, in_executable_section};
-
-/// (kuna) The PE CRT entry-function prototype pass (`entrymainproto`).
+/// (kuna) The PE user-entry declaration pass (`entrymainproto`).
 pub struct EntryMainProtoPass;
 
 impl AnalysisPass for EntryMainProtoPass {
@@ -102,18 +61,118 @@ impl AnalysisPass for EntryMainProtoPass {
 
     fn run(&self, ctx: &AnalysisCtx) -> AnalysisOutput {
         let mut out = AnalysisOutput::default();
-        if let Some((addr, pieces)) = entry_main_prototype(ctx) {
-            // The prototype is parked BY ADDRESS, so the entry function has to be a
-            // registered function for it to land. It usually already is (it is a
-            // direct CALL target from code the walk reaches), but on an obfuscated
-            // image whose prologue no oracle recognizes it is not, and the park
-            // would be a silent no-op. Emitting the address as an entry is the same
-            // evidence the prototype rests on -- the C runtime calls it -- so the
-            // two travel together.
-            out.entries.push(addr);
-            out.prototypes_at.push((addr, pieces));
-        }
+        out.user_entries = user_entries(ctx);
         out
+    }
+}
+
+/// What an image can declare: a program's entry functions, or a library's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Program,
+    Library,
+}
+
+fn image_kind(file: &object::File, bytes: &[u8]) -> Option<Kind> {
+    fn read<Pe: ImageNtHeaders>(bytes: &[u8]) -> Option<(u16, u16)> {
+        let nt = PeFile::<Pe>::parse(bytes).ok()?.nt_headers();
+        Some((nt.file_header().characteristics.get(LE), nt.optional_header().subsystem()))
+    }
+    if file.format() != object::BinaryFormat::Pe {
+        return None;
+    }
+    let (characteristics, subsystem) = match FileKind::parse(bytes).ok()? {
+        FileKind::Pe32 => read::<pe::ImageNtHeaders32>(bytes)?,
+        FileKind::Pe64 => read::<pe::ImageNtHeaders64>(bytes)?,
+        _ => return None,
+    };
+    if !matches!(subsystem, pe::IMAGE_SUBSYSTEM_WINDOWS_GUI | pe::IMAGE_SUBSYSTEM_WINDOWS_CUI) {
+        return None;
+    }
+    Some(if characteristics & pe::IMAGE_FILE_DLL != 0 { Kind::Library } else { Kind::Program })
+}
+
+/// Every declaration this image can apply, empty off PE.
+fn user_entries(ctx: &AnalysisCtx) -> Vec<UserEntryDecl> {
+    let Some(kind) = image_kind(ctx.file, ctx.bytes) else {
+        return Vec::new();
+    };
+    let Some(types) = EntryTypes::new(ctx) else {
+        return Vec::new();
+    };
+    let EntryTypes { int, uint, handle, text, texts, wtext, wtexts } = &types;
+    let arguments = |vector| [(int, "argc"), (vector, "argv"), (vector, "envp")];
+    let windows = |line| {
+        [(handle, "hInstance"), (handle, "hPrevInstance"), (line, "lpCmdLine"), (int, "nShowCmd")]
+    };
+    let decls: &[(Kind, &str, &[(&Rc<Datatype>, &str)])] = &[
+        (Kind::Program, "main", &arguments(texts)),
+        (Kind::Program, "wmain", &arguments(wtexts)),
+        (Kind::Program, "WinMain", &windows(text)),
+        (Kind::Program, "wWinMain", &windows(wtext)),
+        (
+            Kind::Library,
+            "DllMain",
+            &[(handle, "hinstDLL"), (uint, "fdwReason"), (handle, "lpvReserved")],
+        ),
+    ];
+    let i386 = ctx.file.architecture() == object::Architecture::I386;
+    let imports = ctx.file.imports().unwrap_or_default();
+    decls
+        .iter()
+        // A program links a library's `DllMain` too, from a static runtime.
+        .filter(|(k, name, _)| {
+            (kind == Kind::Program || *k == kind) && !imports.iter().any(|i| i.name() == name.as_bytes())
+        })
+        .map(|(_, name, params)| UserEntryDecl {
+            spellings: if i386 { vec![name.to_string(), format!("_{name}")] } else { vec![name.to_string()] },
+            image_entry: ctx.file.entry(),
+            model: (i386 && name.ends_with("main")).then_some("__cdecl"),
+            pieces: PrototypePieces {
+                name: name.to_string(),
+                outtype: Some(Rc::clone(int)),
+                intypes: params.iter().map(|(ty, _)| Rc::clone(ty)).collect(),
+                innames: params.iter().map(|(_, name)| name.to_string()).collect(),
+                first_var_arg_slot: -1,
+                output_storage: None,
+                input_storage: Vec::new(),
+                kuna_library_names: None,
+                kuna_library_table: false,
+                void_prototype_source: None,
+            },
+        })
+        .collect()
+}
+
+/// The types the declarations are spelled in. A handle is `void *`, as the Win32
+/// import prototypes spell it.
+struct EntryTypes {
+    int: Rc<Datatype>,
+    uint: Rc<Datatype>,
+    handle: Rc<Datatype>,
+    text: Rc<Datatype>,
+    texts: Rc<Datatype>,
+    wtext: Rc<Datatype>,
+    wtexts: Rc<Datatype>,
+}
+
+impl EntryTypes {
+    fn new(ctx: &AnalysisCtx) -> Option<Self> {
+        let types = ctx.arch.types();
+        let (_, word_size) = ctx.arch.data_org();
+        let pointer =
+            |to: &Rc<Datatype>| types.get_type_pointer(types.get_size_of_pointer(), Rc::clone(to), word_size).ok();
+        let text = pointer(&types.get_type_char(types.get_size_of_char()).ok()?)?;
+        let wtext = pointer(&types.get_type_char(types.get_size_of_wchar()).ok()?)?;
+        Some(Self {
+            int: types.get_base(4, type_metatype::TYPE_INT).ok()?,
+            uint: types.get_base(4, type_metatype::TYPE_UINT).ok()?,
+            handle: pointer(&types.get_type_void().ok()?)?,
+            texts: pointer(&text)?,
+            wtexts: pointer(&wtext)?,
+            text,
+            wtext,
+        })
     }
 }
 
@@ -161,28 +220,6 @@ pub(super) enum Slot {
 /// the bound is generous enough for an inlined `__scrt_initialize_onexit_tables`
 /// tail without reaching a second, unrelated call cluster.
 const WINDOW: u64 = 96;
-
-/// The entry function's address and the prototype recovered for it, or `None`
-/// when the image is not a PE, carries no MSVC CRT startup, or names its entry
-/// function already.
-///
-/// An image that matches nothing contributes nothing, so the commit is
-/// byte-identical to before.
-fn entry_main_prototype(ctx: &AnalysisCtx) -> Option<(u64, PrototypePieces)> {
-    if ctx.file.format() != object::BinaryFormat::Pe {
-        return None;
-    }
-    let execs = executable_sections(ctx.file);
-    let (main, slots) = ucrt_main_call(ctx.file, ctx.bytes, &execs)?;
-    if !in_executable_section(&execs, main) {
-        return None;
-    }
-    // A named entry function has a better signature coming from whatever named it.
-    if super::existing_function_addrs(ctx.file, ctx.bytes).binary_search(&main).is_ok() {
-        return None;
-    }
-    Some((main, prototype_for(ctx.arch, main, &slots)?))
-}
 
 /// The callee of the UCRT startup's accessor-cluster call and the slots the
 /// cluster established, or `None` when the image imports no accessor or no
@@ -280,49 +317,4 @@ fn find_main_call(
         }
     }
     None
-}
-
-/// Build the `PrototypePieces` for the entry function at `main`.
-///
-/// Slots are emitted in ABI order (`argc`, `argv`, `envp`) regardless of the
-/// order the CRT fetched them in, and only for the ones actually observed. The
-/// return type is the 4-byte integer the startup reads back into its exit-code
-/// register.
-fn prototype_for(arch: &Architecture, main: u64, slots: &[Slot]) -> Option<PrototypePieces> {
-    let space = arch.manage().get_default_code_space()?;
-    let addr = kuna_base::address::Address::new(std::rc::Rc::clone(space), main);
-    let name = arch.name_function(&addr);
-
-    let types = arch.types();
-    let uint4 = types.get_base(4, type_metatype::TYPE_UINT).ok()?;
-    let ptr_size = space.get_addr_size() as kuna_base::types::int4;
-    let uintp = types.get_base(ptr_size, type_metatype::TYPE_UINT).ok()?;
-
-    let mut intypes = Vec::new();
-    let mut innames = Vec::new();
-    for (slot, slot_name, ty) in [
-        (Slot::Argc, "argc", &uint4),
-        (Slot::Argv, "argv", &uintp),
-        (Slot::Envp, "envp", &uintp),
-    ] {
-        if slots.contains(&slot) {
-            intypes.push(std::rc::Rc::clone(ty));
-            innames.push(slot_name.to_string());
-        }
-    }
-    if intypes.len() < 2 {
-        return None;
-    }
-    Some(PrototypePieces {
-        name,
-        outtype: Some(uint4),
-        intypes,
-        innames,
-        first_var_arg_slot: -1,
-        output_storage: None,
-        input_storage: Vec::new(),
-        kuna_library_names: None,
-        kuna_library_table: false,
-        void_prototype_source: None,
-    })
 }
