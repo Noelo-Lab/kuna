@@ -2742,7 +2742,14 @@ mod tests {
         // The origin's source code follows the binding (`Some("weak")`).
         let at = unknown_source.windows(8).position(|w| w == b"\x04\0\0\0weak").unwrap() + 8;
         assert_eq!(unknown_source[at], 8, "the placeholder source's code");
+        // 10, the last code, is the LC_MAIN convention's; 11 is no source's.
         unknown_source[at] = 10;
+        let convention = decode_spec(&unknown_source).unwrap();
+        assert_eq!(
+            convention[0].origin.as_ref().map(|origin| origin.source),
+            Some(kuna_console::engine::NameSource::LcMainConvention)
+        );
+        unknown_source[at] = 11;
         assert!(decode_spec(&unknown_source).is_none());
     }
 
