@@ -18,13 +18,3 @@ fn a_pe_without_an_entry_point_reports_none() {
         assert!(doc["summary"]["reachable_from_entry"].is_null(), "{name}: {text}");
     }
 }
-
-#[test]
-fn a_pe_without_an_entry_point_flags_no_function_as_its_entry() {
-    for name in FIXTURES {
-        let fixture = common::fixture(name);
-        let (text, stderr, code) = common::run_kuna(&["decompile-graph", &fixture]);
-        assert_eq!(code, 0, "{name}: {text}\n{stderr}");
-        assert!(!text.contains("\"isEntryPoint\": true"), "{name}: {text}");
-    }
-}

@@ -792,7 +792,7 @@ pub struct ObjectLoadImage {
     /// (kuna) Each import stub the loader binds, `(entry, import)`: an ELF PLT
     /// entry whose slot an import's relocation fills, a PE `jmp [slot]` thunk
     /// through an Import Address Table slot, a Mach-O stub through its symbol
-    /// pointer. The import is spelled as its table spells it.
+    /// pointer. The import is named as the slot that holds it is.
     import_stubs: Vec<(u64, Vec<u8>)>,
     /// (kuna) The import each named import slot holds.
     import_slot_names: Vec<NamedSlot>,
@@ -924,21 +924,26 @@ fn import_bindings(
     width: u64,
     bindings: &HashMap<Vec<u8>, Option<&'static str>>,
 ) -> (Vec<(u64, Vec<u8>)>, Vec<NamedSlot>) {
-    let in_slot = |addr: u64| import_slots.iter().any(|&(lo, hi)| (lo..hi).contains(&addr));
+    let mut ranges = import_slots.to_vec();
+    ranges.sort_unstable();
+    let in_slot = |addr: u64| {
+        let below = ranges.partition_point(|&(lo, _)| lo <= addr);
+        below.checked_sub(1).is_some_and(|i| addr < ranges[i].1)
+    };
     let mut stubs = Vec::new();
     let mut slots = Vec::new();
     for (addr, name, raw, source) in named {
         match elf_bound_stubs {
             Some(bound) => {
                 if bound.contains(&if arm32 { addr & !1 } else { addr }) {
-                    stubs.push((addr, raw.unwrap_or(name)));
+                    stubs.push((addr, name));
                 }
             }
             None if in_slot(addr) => {
                 let binding = bindings.get(raw.as_ref().unwrap_or(&name)).copied().flatten();
                 slots.push(NamedSlot { addr, width, name, raw, source, binding });
             }
-            None => stubs.push((addr, raw.unwrap_or(name))),
+            None => stubs.push((addr, name)),
         }
     }
     slots.extend(elf_stub_slots.into_iter().map(|(addr, name)| NamedSlot {
@@ -2121,9 +2126,11 @@ impl ObjectLoadImage {
     /// (kuna) Each import stub the loader binds, as `(entry, import)`: an ELF
     /// PLT entry whose slot an import's relocation fills, a PE `jmp [slot]`
     /// thunk through an Import Address Table slot, or a Mach-O stub through its
-    /// symbol pointer. The import is spelled as its table spells it (an ELF
-    /// `@VERSION` suffix dropped; a PE import by ordinal as the loader names
-    /// it). Raw addresses, rebased as [`Self::func_symbols`] is.
+    /// symbol pointer. The import is named as [`Self::import_slot_records`]
+    /// names the slot that holds it: the import table's spelling, without a
+    /// Mach-O name's leading `_` (the slot's record keeps that spelling), and a
+    /// PE import by ordinal as the loader names it. Raw addresses, rebased as
+    /// [`Self::func_symbols`] is.
     pub fn import_stubs(&self) -> Vec<(u64, String)> {
         self.import_stubs
             .iter()

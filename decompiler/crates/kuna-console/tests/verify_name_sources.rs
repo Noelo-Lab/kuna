@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use kuna_console::engine::{bootstrap_from_object, ConsoleProgram, FunctionEntry, NameSource};
+use kuna_console::engine::{bootstrap_from_object, ConsoleProgram, FunctionEntry, NameOrigin, NameSource};
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
@@ -102,16 +102,21 @@ fn a_pe_ordinal_import_states_which_table_names_it() {
     assert_eq!(named(0x401020), ("MYLIB_Ordinal_7", NameSource::Composed, None));
 }
 
-/// A Mach-O stub states its import as the symbol table spells it, with the
-/// leading `_`; the defined `main` keeps that spelling too.
+/// A Mach-O stub states its import as its slot's record names it, without
+/// the leading `_` the record's origin keeps. A defined function is
+/// registered as the table spells it, `_main`, which is its own raw name.
 #[test]
-fn a_macho_stub_states_its_import_as_the_table_spells_it() {
+fn a_macho_stub_states_its_import_as_its_slot_names_it() {
     let prog = load("macho_imports");
-    assert_eq!(entry(&prog, 0x1000005cc).import.as_deref(), Some("_printf"));
-    let main = prog.function_symbol_records().into_iter().find(|r| r.addr == 0x1000005b0 && r.name == "main");
-    let main = main.expect("main's record");
+    let stub = entry(&prog, 0x1000005cc);
+    assert_eq!(stub.import.as_deref(), Some("printf"));
+    assert_eq!(stub.raw_name(), Some("_printf"));
+    assert!(kuna_console::project::is_jump_stub(&prog, 0x1000005cc));
+    let main = prog.function_symbol_records().into_iter().find(|r| r.addr == 0x1000005b0 && r.name == "_main");
+    let main = main.expect("_main's record");
+    assert_eq!(main.origin, Some(NameOrigin::new(NameSource::SymbolTable)));
     assert_eq!(main.raw_name(), Some("_main"));
-    assert_eq!(main.origin.as_ref().map(|o| o.source), Some(NameSource::SymbolTable));
+    assert_eq!(main.binding.as_deref(), Some("global"));
     let slot = prog.import_slot_records().iter().find(|s| s.addr == 0x100003000).cloned().expect("printf's slot");
     let (name, origin) = slot.import.expect("named slot");
     assert_eq!((name.as_str(), origin.raw_name(&name)), ("printf", "_printf"));
@@ -137,4 +142,66 @@ fn a_resource_only_dll_has_no_entry_point() {
         let prog = load(name);
         assert_eq!(prog.image_metadata().and_then(|m| m.entry), None, "{name}");
     }
+}
+
+/// A CET image's `.plt.sec` entries are stubs of the imports their slots'
+/// relocations bind, and so is the `.plt.got` entry that jumps through
+/// `__cxa_finalize`'s `GLOB_DAT` slot.
+#[test]
+fn a_cet_plt_sec_entry_states_its_import() {
+    let prog = load("cet_pie_x86_64");
+    for (vma, import) in [(0x10c0, "__cxa_finalize"), (0x10d0, "free"), (0x10e0, "fread"), (0x1150, "fwrite")] {
+        let stub = entry(&prog, vma);
+        assert_eq!(stub.import.as_deref(), Some(import), "{vma:#x}");
+        assert_eq!(stub.origin, Some(NameOrigin::new(NameSource::SymbolTable)), "{vma:#x}");
+        assert!(kuna_console::project::is_jump_stub(&prog, vma), "{vma:#x}");
+    }
+    assert_eq!(entry(&prog, 0x1160).import, None, "_start is no stub");
+}
+
+/// An AArch64 PLT entry states its import; upstream's shape test for one is
+/// public.
+#[test]
+fn an_aarch64_plt_entry_states_its_import() {
+    let prog = load("plt_import_aarch64");
+    assert_eq!(entry(&prog, 0x4002e0).import.as_deref(), Some("strfry"));
+    assert!(kuna_console::project::is_aarch64_plt_entry(&prog, 0x4002e0));
+    assert!(!kuna_console::project::is_aarch64_plt_entry(&prog, 0x400318));
+}
+
+/// MinGW's `jmp [slot]` veneers and a hand-built image's `jmp [slot]` thunk
+/// state the import their slot holds. `my_lconv_init` is a jump stub by shape,
+/// but its jump through `__lconv_init`'s slot is REX-prefixed, the tail call a
+/// compiler emits, which the loader binds to no import
+/// (`loader/kuna_rexthunk.rs`), so it states none.
+#[test]
+fn a_pe_import_thunk_states_its_import() {
+    let prog = load("pe_imports.exe");
+    assert_eq!(entry(&prog, 0x140007240).import.as_deref(), Some("puts"));
+    assert_eq!(entry(&prog, 0x140007a08).import.as_deref(), Some("DeleteCriticalSection"));
+    let lconv = entry(&prog, 0x1400016a0);
+    assert_eq!(lconv.name, "my_lconv_init");
+    assert!(kuna_console::project::is_jump_stub(&prog, 0x1400016a0));
+    assert_eq!(lconv.import, None);
+
+    let prog = load("importslot_pe_x86_64.exe");
+    assert_eq!(entry(&prog, 0x140001000).import.as_deref(), Some("terminate"));
+    let slot = prog.import_slot_records().iter().find(|s| s.addr == 0x140002000).cloned().expect("terminate's slot");
+    assert_eq!(slot.import.map(|(name, _)| name).as_deref(), Some("terminate"));
+    assert_eq!(slot.binding, None, "a PE import states no binding");
+}
+
+/// Names the RTTI analysis composes, for a function and for data, are
+/// `Composed`; the data ones are listed apart from the loader's symbols.
+#[test]
+fn an_rtti_name_is_composed() {
+    let prog = load("msvc_rtti_x64.exe");
+    let vfunc = entry(&prog, 0x140001040);
+    assert_eq!(vfunc.name, "Box::vfunc_0");
+    assert_eq!(vfunc.origin, Some(NameOrigin::new(NameSource::Composed)));
+    let data = prog.data_symbol_records();
+    let vftable = data.iter().find(|d| d.name == "Box::vftable").expect("Box::vftable");
+    assert_eq!((vftable.addr, vftable.size), (0x140002010, None));
+    assert_eq!(vftable.origin, NameOrigin::new(NameSource::Composed));
+    assert_eq!(vftable.binding, None);
 }

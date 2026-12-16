@@ -296,7 +296,8 @@ pub struct FunctionEntry {
     pub origin: Option<kuna_analysis::kuna_namesource::NameOrigin>,
     /// (kuna) The import this entry is a stub of, as the loader binds it
     /// ([`kuna_analysis::loadimage_object::ObjectLoadImage::import_stubs`]):
-    /// an ELF PLT entry, a PE import thunk, a Mach-O stub. `None` for any other
+    /// an ELF PLT entry, a PE import thunk, a Mach-O stub. Named as the
+    /// loader's record of the import's slot names it. `None` for any other
     /// entry, including a jump stub the loader binds to no import.
     pub import: Option<String>,
 }
