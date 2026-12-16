@@ -2182,6 +2182,14 @@ fn recover_isolated_callee<T>(
     let staged_model = arch.kuna_pending_proto_model.take();
     let saved_record_names = arch.kuna_record_names;
     let saved_prior_names = std::mem::take(&mut arch.kuna_prior_names);
+    // (kuna `formatstring static`) The callee's own decompile, the console's
+    // decompile step, installs the per-call-site overrides the load-time resolver
+    // parked for it, withdraws those its first drive contradicts and drives it
+    // again. This drive does the same, with the console's own audit: without the
+    // overrides its statement typed a `printf("%d", x)` argument `unsigned int`
+    // where the callee's own decompile says `int`, and a stub that takes the
+    // statement printed another prototype than the batch's.
+    let mut sites = parked_format_sites(arch, entry);
     let saved_format_sites = std::mem::take(&mut arch.format_override_callpoints);
     let saved_readonly = arch.readonlypropagate;
     let name = format!("sub_{:x}", entry.get_offset());
@@ -2195,7 +2203,14 @@ fn recover_isolated_callee<T>(
     }
     CONTRACT_DEPTH.with(|depth| depth.set(depth.get() + 1));
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let callee = decompile_func(arch, &name, entry.clone(), size).ok()?;
+        let mut callee = drive_with_format_sites(arch, &name, entry, size, &sites).ok()?;
+        if let Some(audit) = arch.format_site_audit.filter(|_| !sites.is_empty()) {
+            let withdrawn = audit(arch, &callee, &sites);
+            if !withdrawn.is_empty() {
+                sites.retain(|site| !withdrawn.contains(&site.callpoint));
+                callee = drive_with_format_sites(arch, &name, entry, size, &sites).ok()?;
+            }
+        }
         extract(arch, &callee)
     }));
     CONTRACT_DEPTH.with(|depth| depth.set(depth.get() - 1));
@@ -2211,6 +2226,46 @@ fn recover_isolated_callee<T>(
     arch.format_override_callpoints = saved_format_sites;
     arch.readonlypropagate = saved_readonly;
     result.ok().flatten()
+}
+
+/// The call-site overrides the load-time format resolver parked for the
+/// function at `entry` (`formatstring static`), which the console's decompile
+/// step installs on that function's own decompile; none where the console's
+/// audit of them ([`Architecture::format_site_audit`]) is not there to run.
+fn parked_format_sites(arch: &Architecture, entry: &Address) -> Vec<crate::kuna_formatstring::ParkedFormatSite> {
+    if !arch.analysis_formatstring.statik() || arch.format_site_audit.is_none() || entry.get_space().is_none() {
+        return Vec::new();
+    }
+    arch.format_call_overrides.get(&entry.get_offset()).cloned().unwrap_or_default()
+}
+
+/// One nested drive of the function at `entry`, with the format `sites` it
+/// installs as prototype overrides at their call points.
+fn drive_with_format_sites(
+    arch: &mut Architecture,
+    name: &str,
+    entry: &Address,
+    size: int4,
+    sites: &[crate::kuna_formatstring::ParkedFormatSite],
+) -> KunaResult<Funcdata> {
+    let overrides: Vec<(Address, crate::fspec::PrototypePieces)> = entry.get_space().map_or_else(Vec::new, |space| {
+        sites.iter().map(|site| (Address::new(Rc::clone(space), site.callpoint), site.pieces.clone())).collect()
+    });
+    arch.format_override_callpoints = sites.iter().map(|site| site.callpoint).collect();
+    decompile_func_full_with_override_dyn(
+        arch,
+        name,
+        entry.clone(),
+        size,
+        &[],
+        &[],
+        &[],
+        None,
+        &[],
+        &overrides,
+        &[],
+        DrivePurpose::Batch,
+    )
 }
 
 /// The direct-callee statements whose callee lies on a call cycle with the root

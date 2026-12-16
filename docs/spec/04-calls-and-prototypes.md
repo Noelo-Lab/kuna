@@ -8116,7 +8116,12 @@ CALL the flow made from a tail jump (a CALL with an artificial `RETURN` at its
 own address), decompiles those callees in a nested drive
 (`decompile_drive.rs (bootstrap_tail_callees)`), and states each one's recovered
 prototype as a callee-first run parks it: the types, the arity where it is
-sound, the output and the forwarded inputs. At most four callees are tried, and
+sound, the output and the forwarded inputs. A nested drive installs the format
+sites the loader parked for its callee (`formatstring static`), withdraws those
+the console's audit finds contradicted and drives the callee again, as the
+callee's own decompile does (`decompile_drive.rs (recover_isolated_callee)`,
+`Architecture::format_site_audit`): without them a `printf("%d", x)` in the
+callee typed `x` `unsigned int` where its own decompile says `int`. At most four callees are tried, and
 a callee of more than 512 instructions stops while its flow is followed and
 states nothing, which bounds the cost: over 40 tail-calling functions of gawk,
 decompiled one at a time, the bound costs 2.0% more user-mode instructions and
@@ -8187,7 +8192,8 @@ forwarder `ldr x8,[x3]; cbz x8,L; b target` the selected function printed
 `target(); // tail-call` while `kuna decompile` printed
 `target(a0,a1,a2,a3,a4); // tail-call`. Such a batch now runs the same
 bootstrap for each of its functions (`Architecture::kuna_tail_callee_batch`,
-set around the loop by `decompile_entries`), under the same two bounds, and a
+set around the loop by `decompile_entries`, and around a selection's export by
+`decompile_project.rs (decompile_project)`), under the same two bounds, and a
 callee stated for one function of the batch is not decompiled again for the
 next. A whole-program run, callee-first or not, does not run it. Over the first
 3000 functions of git 2.54 (x86-64, `decompile-all --limit 3000`) the bootstrap

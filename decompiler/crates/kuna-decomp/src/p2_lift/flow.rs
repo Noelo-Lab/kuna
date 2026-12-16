@@ -1916,7 +1916,12 @@ following this call as a branch"
     /// ... }`: a stub that takes nothing, where it forwards everything to the
     /// definition. A call through the stub is already a call to the definition
     /// (`query_call_definition`), lazily bound or not; this takes the stub's own
-    /// jump the same way, under the same test as a table's sole destination.
+    /// jump the same way. Of the checks a table's sole destination gets, only a
+    /// declared extent covering the definition and `tailcalljump`'s table option
+    /// can refuse it here: gottailcall accepts a stub's own definition outright.
+    /// What the tail call passes and returns is settled later, when
+    /// `ActionDefaultParams` gives it the definition's prototype or refuses the
+    /// function (`kuna_gottailcall::bound_tail_pieces`).
     fn bound_stub_dest(&self, op: OpId) -> Option<Address> {
         let jump = self.data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_BRANCHIND);
         let dest = jump.then(|| self.env.query_call_definition(self.data.get_address())).flatten()?;

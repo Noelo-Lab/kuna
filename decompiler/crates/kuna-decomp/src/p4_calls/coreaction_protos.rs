@@ -495,13 +495,34 @@ impl Action for ActionDefaultParams {
         let mut ordered: Option<Vec<crate::context::OpId>> = None;
         let size = data.num_calls();
         for i in 0..size {
+            // (kuna `gottailcall`) A PLT stub's own tail call to the export the
+            // image binds it to is a call to that function, and takes its
+            // whole prototype or refuses the stub: its arguments are the
+            // stub's, which nothing else states. The stub, a pure thunk,
+            // takes the same prototype as its own. This holds however the
+            // call got its prototype: flow already gave one to a call whose
+            // callee's symbol carries a locked prototype (an `--assert
+            // prototype` at the export, `FlowInfo::build_call_specs`), and the
+            // call keeps it; only a call without one is given it below.
+            let bound_tail = match crate::kuna_gottailcall::bound_tail_pieces(data, i).and_then(|pieces| {
+                if let Some(export) = &pieces {
+                    crate::kuna_gottailcall::take_export_prototype(data, i, export)?;
+                }
+                Ok(pieces)
+            }) {
+                Ok(pieces) => pieces,
+                Err(reason) => {
+                    data.kuna_call_mechanisms.failure = Some(reason);
+                    return 0;
+                }
+            };
             if !data.get_call_specs(i).proto().has_model() {
                 // C++ `coreaction.cc:2382-2390`.
                 // The callee's locked `FuncProto` is re-built here from the source-
                 // declared prototype pieces parked on its global FunctionSymbol by
                 // `Architecture::set_function_prototype_pieces` (the kuna stand-in for
                 // the C++ callee `Funcdata`'s lazily-built `FuncProto`).
-                let has_funcdata = data.get_call_specs(i).has_funcdata();
+                let has_funcdata = data.get_call_specs(i).has_funcdata() || bound_tail.is_some();
                 let indirect_slot = if has_funcdata {
                     None
                 } else {
@@ -561,6 +582,9 @@ impl Action for ActionDefaultParams {
                 } else {
                     (None, None, None)
                 };
+                // (kuna `gottailcall`) A PLT stub's own tail call takes the whole
+                // prototype of the export it is bound to, or the function is refused.
+                let callee_pieces = bound_tail.or(callee_pieces);
                 // (kuna) An *output-only* callee pieces (no declared inputs / void
                 // outtype, but a custom locked output) is what the console
                 // `map return <addr>` parks: in C++ `map return` locks only the

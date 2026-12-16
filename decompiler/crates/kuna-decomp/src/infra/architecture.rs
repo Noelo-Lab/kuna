@@ -262,6 +262,11 @@ impl CommentDatabase {
 // Architecture
 // ---------------------------------------------------------------------------
 
+/// (kuna `formatstring static`) The console's audit of a drive that installed a
+/// function's parked format sites: the call points whose override the drive
+/// contradicts ([`Architecture::format_site_audit`]).
+pub type FormatSiteAudit = fn(&Architecture, &Funcdata, &[crate::kuna_formatstring::ParkedFormatSite]) -> Vec<u64>;
+
 /// \brief Manager for all the major decompiler subsystems (C++ `class
 /// Architecture : public AddrSpaceManager`, `architecture.hh:165`).
 ///
@@ -2058,6 +2063,14 @@ pub struct Architecture {
     /// installs those overrides with an open tail
     /// ([`crate::p4_calls::kuna_formattail`]).
     pub format_override_callpoints: std::collections::BTreeSet<u64>,
+    /// (kuna `formatstring static`) The console's audit of a drive that installed
+    /// a function's [`Self::format_call_overrides`]: the call points whose
+    /// override the drive contradicts, which the console's decompile step
+    /// withdraws before it drives the function again. Set by that step around
+    /// each drive, as [`Self::format_override_callpoints`] is; a nested callee
+    /// drive (`decompile_drive.rs (recover_isolated_callee)`) installs a callee's
+    /// sites only when it can audit them the same way.
+    pub format_site_audit: Option<FormatSiteAudit>,
     /// (kuna `--assert callee`) Caller-stated destinations of indirect calls:
     /// function entry -> call site -> callee entry
     /// ([`crate::p2_lift::kuna_calleeoverride`]).
@@ -3107,6 +3120,7 @@ impl Architecture {
             format_stack_args: std::rc::Rc::new(std::collections::BTreeMap::new()),
             elfmain_main_decl: None,
             format_override_callpoints: std::collections::BTreeSet::new(),
+            format_site_audit: None,
             kuna_callee_overrides: std::collections::BTreeMap::new(),
             stated_jump_targets: Default::default(),
             runtime_code_relocation: true,

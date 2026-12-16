@@ -152,6 +152,7 @@ pub(crate) fn decompile_callee_first(
     if !custom_plan.is_empty() {
         custom_reg_round(prog, &custom_plan, &targets, &plan, &base, &mut slots);
     }
+    redo_stale_stubs(prog, &targets, &plan, &base, &mut slots);
     converge_callee_first(prog, &targets, &plan, &base, &mut slots);
     prog.arch_mut().kuna_structflow = Default::default();
     prog.arch_mut().kuna_callbacktype.recording = false;
@@ -161,6 +162,7 @@ pub(crate) fn decompile_callee_first(
         }
     }
     converge_element_globals_callee_first(prog, &targets, &plan, &base, &mut slots);
+    redo_stale_stubs(prog, &targets, &plan, &base, &mut slots);
     prog.arch_mut().kuna_settle_caller_reads = previous_settling;
     prog.arch_mut().kuna_gottailcall = Default::default();
     kuna_decomp::kuna_elemptr::stop(prog.arch_mut());
@@ -973,6 +975,37 @@ fn converge_callee_first(
 /// exception: the slot declares its return.
 fn narrow_changed(prog: &ConsoleProgram, k: (i32, u64), before: Option<&kuna_decomp::kuna_narrowret::NarrowReturn>) -> bool {
     !kuna_decomp::kuna_narrowret::same_statement(before, kuna_decomp::kuna_narrowret::statement(prog.arch(), k).as_deref())
+}
+
+/// (kuna `gottailcall`) Decompile once more, in plan order, each bound PLT
+/// stub whose export was decompiled again after the stub's first decompile, or
+/// since this last redid it ([`kuna_decomp::kuna_gottailcall::take_stale_stubs`]),
+/// and keep that result, a refusal included: the stub's result so far may rest
+/// on a statement the export no longer parks, and this one rests on the
+/// export's last. It runs before the `structsynth` sweep, which may forget the
+/// statement of an export its budget leaves out and keep that export's body
+/// (the stub then keeps this redo, read before the forgetting), and again after
+/// the last round. Nothing reads a stub's statement back, so no other function
+/// is redone.
+fn redo_stale_stubs(
+    prog: &mut ConsoleProgram,
+    targets: &[FunctionEntry],
+    plan: &[(usize, bool)],
+    base: &kuna_console::project::DecompileOptions,
+    slots: &mut ResultStore,
+) {
+    let stale = kuna_decomp::kuna_gottailcall::take_stale_stubs(prog.arch_mut());
+    if kuna_decomp::kuna_gottailcall::trace() {
+        eprintln!("[gottailcall] {} bound stubs decompiled again: their exports were decompiled since", stale.len());
+    }
+    if stale.is_empty() {
+        return;
+    }
+    for &(index, park) in plan {
+        if vote_key(&targets[index]).is_some_and(|k| stale.contains(&k)) {
+            slots.put(index, decompile_planned(prog, &targets[index], park, base));
+        }
+    }
 }
 
 /// Decompile one planned target with its prototype-parking decision.

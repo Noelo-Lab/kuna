@@ -2191,6 +2191,10 @@ pub(crate) fn names_type(ct: &Rc<Datatype>, names: &[String]) -> bool {
 /// statement is what an earlier decompile of this same function said, and a
 /// redo exists because that answer changed.
 pub fn seed_protoorder_types(arch: &Architecture, data: &mut crate::substrate::funcdata::Funcdata) {
+    // (kuna `gottailcall`) A PLT stub's own tail call takes its export's
+    // statement whole or refuses the stub; mark it here, where the binding is
+    // still in view, before `ActionDefaultParams` reads it.
+    crate::kuna_gottailcall::mark_bound_tail(arch, data);
     if arch.kuna_protoorder_types.is_empty() {
         return;
     }

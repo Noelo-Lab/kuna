@@ -1421,36 +1421,89 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   `flow.rs (FlowInfo::bound_stub_dest)` asks for the definition a call
   through the stub reaches (`query_call_definition`, which is the binding)
   and hands it to the same tail-call test, so a lazily bound stub is the same
-  tail call. On AArch64 the stub reads its writable slot as a global, so the
-  call's return stays in a local before the stub hands it back,
-  `v1 = export_it(a0); // tail-call` then `return v1;`. The binding is evidence of the
-  destination and nothing more: the call is not filed as one that loses
-  nothing. `record` runs the argument and return check on it. A stub that a
-  callee-first run plans before its destination (GNU ld puts `.plt.sec`
-  ahead of `.text`) waits for the destination as a caller that copied it in
-  does, and is decompiled again once the destination is filed, so the redo
-  has the destination's statement. The `structsynth` sweep that ends a callee-first run
+  tail call, on AArch64 as well, `return export_it(a0); // tail-call`. Of the
+  checks a table's sole destination gets, only a declared extent covering the
+  definition and `tailcalljump`'s table option can refuse it there:
+  `callable` accepts a stub's own definition outright. The binding is
+  evidence of the destination and nothing more: the call is not filed as one that loses
+  nothing. What it passes and returns is the stub's own arguments and the
+  destination's result, which only the destination's prototype states, so the
+  call takes that prototype whole or the stub is refused.
+  `kuna_protoorder.rs (seed_protoorder_types)` marks the stub's own tail call
+  from the same binding (`kuna_gottailcall.rs (mark_bound_tail)`), and
+  `coreaction_protos.rs (ActionDefaultParams)` locks it to
+  `kuna_gottailcall.rs (bound_tail_pieces)`: a declared fixed prototype with
+  its return (an `--assert prototype`, a library signature, DWARF or a
+  demangled name), or else the destination's `protoorder` statement, when
+  `passthrough` proves it complete (`arity_sound`: every parameter a
+  register, the slot after the last neither read nor past the register file,
+  and no parameter fed only to a variadic tail) and it states the value the
+  destination returns. Either way the calling convention must put the list
+  where the prototype says, and the stub must be a pure thunk: it writes no
+  argument register, stack pointer or memory before its jump
+  (`kuna_gottailcall.rs (hands_on_unchanged)`; a compiler spec's injected
+  no-op, ARM's `r0 = r0` for `setISAMode`, writes nothing). Every parameter
+  then reaches the destination as the stub received it, and the destination's
+  result reaches the stub's caller, so the stub takes the same prototype as
+  its own (`kuna_gottailcall.rs (take_export_prototype)`, in the same step):
+  `int export_it_plt(int a0)` with `return export_it(a0); // tail-call`.
+  Recovery would not find it. The stub's return value comes straight from the
+  call, which upstream never takes as evidence of a return (`ancestorOpUse`),
+  so a stub no caller read came out `void export_it_plt(unsigned int a0)`
+  while its call returned `int`. The rule holds however the call got its
+  prototype. An `--assert prototype` at the destination locks it on the
+  destination's symbol, so flow seeds the call with it
+  (`flow.rs (FlowInfo::build_call_specs)`). The call keeps that prototype,
+  and the stub is held to the same proof and takes the same prototype.
+  A prototype the stub already has, its own
+  declaration or the one `thunknames` copies from a declared destination, is
+  kept. Anything else fails the function
+  with its reason, `gottailcall: the PLT stub of NAME is not decompiled: WHY`:
+  a variadic or open-ended list, no statement (`protoorder` never states a
+  recovery that takes and returns nothing), a statement `passthrough` does
+  not prove complete (`export_stack`'s seventh parameter is on the stack), one
+  that states no returned value, or a stub that is no pure thunk (the
+  PowerPC64 call stub's TOC save, `std r2,24(r1)`, is a store). A recovered
+  `void` is no proof of one: a function that ends `call g; ret` is recovered
+  `void` whether or not it hands `g`'s result back, until its callers settle
+  it (`kuna_voidret.rs`), so only a declaration gives a stub a `void` return.
+  A refused stub has no C, no prototype and no document, never a call with an
+  argument list nobody recovered. A stub that a callee-first run plans before its
+  destination (GNU ld puts `.plt.sec` ahead of `.text`) is refused for want
+  of the statement and decompiled again once the destination is
+  (`kuna_gottailcall.rs (Ledger::take_due)`), so the redo has the
+  destination's statement; `--jobs` workers state nothing, so they refuse
+  it. Decompiled alone or in a selection (`kuna decompile`, a server request,
+  `--addr`), the stub's destination is stated by a decompile of the
+  destination by itself (`decompile_drive.rs (bootstrap_tail_callees)`,
+  chapter [04](04-calls-and-prototypes.md)), which installs the format sites
+  the loader parked for the destination as its own decompile does, so a
+  `printf("exported %d\n",x)` types `x` `int` there as in the whole run.
+  The `structsynth` sweep that ends a callee-first run
   (`kuna-cli/src/decompile_all/callee_first.rs (converge_callee_first)`)
   forgets every statement that names a superseded structure, so it redoes a
   bound stub after every other function, once the destination has stated
   again, and keeps the stub's first decompile when its budget leaves the
-  destination out. `kuna_gottailcall.rs (note_unproven)` warns,
-  `gottailcall: arguments of this tail call are unknown`, at a call that
-  nothing accounts for. A destination with a declared prototype (an
-  `--assert prototype`, a library signature, DWARF or a demangled name) is
-  accounted for by that prototype when it is a fixed list. One with none is
-  accounted for by its `protoorder` statement, with `passthrough` on. Either
-  fails on a parameter the call lacks (a stack argument is never forwarded)
-  or a return the stub does not hand back (a statement with no output counts as one
-  when the destination's last decompile returned a value, as an x0:x1 pair
-  passthrough does not state), and a variadic declared prototype
-  or a missing statement accounts for nothing. An `--assert prototype` on the
-  export's address alone leaves the stub recovered as returning nothing, so
-  the stub does not hand the return back and keeps the warning. `protoorder` never states a
-  recovery that takes and returns nothing, so the stub of an undeclared export
-  recovered as `void f(void)` keeps the warning. The C then names the destination and
-  prints the arguments it recovered, none when none were, and never the
-  destination's body.
+  destination out. The run decompiles the destination again as its callers
+  settle its return (`kuna_voidret.rs`) or its narrow return's signedness
+  (`kuna_narrowret.rs`), and each decompile parks another statement, while
+  each round keeps or drops a stub's redo by its own rules (a refusal never
+  replaces a body). So a stub whose destination was decompiled after the
+  stub's first decompile is decompiled once more, and that result is kept, a
+  refusal included
+  (`kuna-cli/src/decompile_all/callee_first.rs (redo_stale_stubs)`,
+  `kuna_gottailcall.rs (take_stale_stubs)`): before the `structsynth` sweep,
+  whose forgetting the stub then outlasts, and again after the last round if
+  the destination was decompiled since.
+  `return_hint_caller.c`'s `alloc_node` is first stated `void`, which refuses
+  its stub, and is decompiled again returning `get_mem`'s pointer; the stub
+  ends `struct_0 * alloc_node_plt(unsigned int a0,unsigned long a1)`, as
+  `alloc_node` is printed. Nothing reads a stub's statement back (a call
+  through it is built at the destination, `kuna_pltlocal.rs`), so no other
+  function is redone. `kuna_gottailcall.rs (note_unproven)` warns,
+  `gottailcall: arguments of this tail call are unknown`, only at a bound tail
+  call that reaches the C unlocked, which a prototype override at the call
+  site alone leaves.
 
 After each function of a callee-first run, `kuna_gottailcall.rs (record)`
 files it when a call to it loses nothing a copied-in body would show. A

@@ -27,8 +27,12 @@ fn a_forwarded_register_reaches_the_definition_through_its_stub() {
     assert!(wrapper.contains("  timer_helper(a0,(unsigned long)a1,a2,a3);\n"), "{wrapper}");
     assert!(wrapper.contains("  send_helper(a0,(unsigned long)a1); // tail-call\n"), "{wrapper}");
     assert!(wrapper.starts_with("void timer_wrapper(struct_0 *a0,void *a1,unsigned int a2,unsigned int a3)\n"), "{wrapper}");
-    let stub = function(&out, "timer_helper", "0x10380");
-    assert!(stub.contains("  timer_helper(a0,a1,a2,a3); // tail-call\n"), "{stub}");
+    // `timer_helper` is recovered `void`, which proves no return, so its own stub is refused.
+    assert_eq!(
+        refusal(&out, "timer_helper", "0x10380"),
+        "gottailcall: the PLT stub of timer_helper is not decompiled: its export's recovered `void` return is not proven",
+        "{out}"
+    );
 }
 
 #[test]
@@ -98,19 +102,27 @@ fn a_bound_stub_planned_before_its_export_is_decompiled_again_with_its_statement
     assert_eq!(declared_name(stub), "export_it_plt", "{stub}");
 }
 
-/// The export hands back an x0:x1 pair its statement does not state. A stub that returns
-/// nothing does not hand it back, so its tail call either returns the value or says so.
+/// Why decompile-all refused the function `name` at `addr`: the text of its `(error: ...)`.
+fn refusal<'a>(out: &'a str, name: &str, addr: &str) -> &'a str {
+    let header = format!("// Function: {name} @ {addr}  (error: ");
+    let start = out.find(&header).unwrap_or_else(|| panic!("no {header:?} in\n{out}")) + header.len();
+    let end = out[start..].find(")\n").map_or(out.len(), |e| start + e);
+    &out[start..end]
+}
+
+/// The export hands back an x0:x1 pair, and nothing proves its recovered parameter list
+/// complete: the stub is refused, with no C and no prototype, rather than printed with an
+/// argument list or a return nothing proves.
 #[test]
-fn a_bound_stub_that_drops_its_exports_return_says_its_arguments_are_unknown() {
+fn a_bound_stub_of_an_export_that_returns_a_register_pair_is_refused() {
     let out = decompile_all("pltstub_pair_aarch64.so", &[]);
     assert!(function(&out, "mkpair", "0x660").contains("puts(\"pair\")"), "{out}");
-    let stub = function(&out, "mkpair", "0x540");
-    let call = stub.lines().find(|line| line.contains("mkpair(")).unwrap_or_else(|| panic!("{stub}"));
-    assert!(call.contains("// tail-call") && !stub.contains("puts"), "{stub}");
-    assert!(
-        call.contains("return mkpair(") || call.contains("gottailcall: arguments of this tail call are unknown"),
-        "{stub}"
+    assert_eq!(
+        refusal(&out, "mkpair", "0x540"),
+        "gottailcall: the PLT stub of mkpair is not decompiled: its export's recovered parameter list is not proven complete",
+        "{out}"
     );
+    assert!(!out.contains("arguments of this tail call are unknown"), "{out}");
 }
 
 /// `big` supersedes the structure `get_ab` minted, so the `structsynth` sweep forgets
@@ -125,15 +137,97 @@ fn a_bound_stub_the_struct_sweep_redoes_keeps_its_exports_return() {
     assert!(stub.contains("\n  return get_ab(a0); // tail-call\n"), "{stub}");
 }
 
+/// `alloc_node`'s first decompile recovers it `void`, which refuses its stub, ahead of it in
+/// `.plt`. `add_node` reads its result, so the run decompiles it again returning `get_mem`'s
+/// pointer (`voidret`). After the last round the run decompiles again each stub whose export was
+/// decompiled after the stub's first decompile, so each stub states exactly what its export's
+/// last decompile does.
+#[test]
+fn a_bound_stub_takes_the_prototype_its_exports_last_decompile_states() {
+    let out = decompile_all("return_hint_caller_x86_64.so", &[]);
+    for (name, stub, export, head, call) in [
+        (
+            "alloc_node",
+            "0x1060",
+            "0x10b0",
+            "struct_0 * alloc_node(unsigned int a0,unsigned long a1)",
+            "return alloc_node(a0,a1); // tail-call",
+        ),
+        (
+            "alloc_sub",
+            "0x10a0",
+            "0x10e0",
+            "struct_1 * alloc_sub(unsigned long a0,int a1,int a2)",
+            "return alloc_sub(a0,a1,a2); // tail-call",
+        ),
+    ] {
+        assert!(function(&out, name, export).starts_with(&format!("{head}\n")), "{out}");
+        let stub = function(&out, name, stub);
+        let plt = head.replacen(&format!(" {name}("), &format!(" {name}_plt("), 1);
+        assert!(stub.starts_with(&format!("{plt}\n")), "{stub}");
+        assert!(stub.contains(&format!("\n  {call}\n")), "{stub}");
+    }
+}
+
 /// `kuna decompile` prints one function through `decomp_dbg`, and the stub takes its own name
 /// there too.
 #[test]
 fn a_bound_stub_decompiled_alone_is_named_apart_from_its_export() {
-    let lib = common::fixture("pltstub_bindnow_x86_64.so");
-    let (stub, err, code) = common::run_kuna(&["decompile", &lib, "0x1430"]);
+    let lib = common::fixture("pltstub_ibt_x86_64.so");
+    let (stub, err, code) = common::run_kuna(&["decompile", &lib, "0x1550"]);
     assert_eq!(code, 0, "{err}");
-    assert_eq!(declared_name(&stub), "export_it_plt", "{stub}");
+    assert!(stub.starts_with("int export_it_plt(int a0)\n"), "{stub}");
     assert!(stub.contains("\n  return export_it(a0); // tail-call") && !stub.contains("printf"), "{stub}");
+}
+
+/// The stub takes its export's prototype as its own, so it prints the same signature alone, in a
+/// selection and in the whole run. Recovered by itself, a stub no caller reads came out
+/// `void export_it_plt(unsigned int a0)` with `export_it(a0); // tail-call`, dropping the `int`
+/// the export returns: its return value comes straight from the call. Alone or in a selection the
+/// export is stated by a decompile of the export by itself, which installs the format sites the
+/// loader parked for it, as the export's own decompile does (`printf("exported %d\n",a0)` types
+/// `a0` `int`).
+#[test]
+fn a_bound_stub_takes_its_exports_prototype_on_every_path() {
+    let lib = common::fixture("pltstub_bindnow_x86_64.so");
+    let signature = "int export_it_plt(int a0)\n";
+    let call = "\n  return export_it(a0); // tail-call\n";
+    let (alone, err, code) = common::run_kuna(&["decompile", &lib, "0x1430"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(alone.starts_with(signature) && alone.contains(call), "{alone}");
+    for extra in [&["--addr", "0x1430"][..], &[]] {
+        let out = decompile_all("pltstub_bindnow_x86_64.so", extra);
+        let stub = function(&out, "export_it", "0x1430");
+        assert!(stub.starts_with(signature) && stub.contains(call), "{extra:?}: {out}");
+    }
+}
+
+/// An `--assert prototype` on the export states its prototype as a declaration does, and the
+/// stub takes it whole. It printed `void export_it_plt(int a0)` with `export_it(a0);`, though the
+/// assertion says the export returns `int`.
+#[test]
+fn a_bound_stub_of_an_asserted_export_takes_its_prototype() {
+    let lib = common::fixture("pltstub_bindnow_x86_64.so");
+    let assertion = "prototype 0x13d0 int export_it(int x)";
+    let signature = "int export_it_plt(int a0)\n";
+    let call = "\n  return export_it(a0); // tail-call\n";
+    let (alone, err, code) = common::run_kuna(&["decompile", &lib, "0x1430", "--assert", assertion]);
+    assert_eq!(code, 0, "{err}");
+    assert!(alone.starts_with(signature) && alone.contains(call), "{alone}");
+    let out = decompile_all("pltstub_bindnow_x86_64.so", &["--assert", assertion]);
+    let stub = function(&out, "export_it", "0x1430");
+    assert!(stub.starts_with(signature) && stub.contains(call), "{out}");
+}
+
+/// `bump`'s decompile by itself recovers it `void`, as the whole run does, and a recovered `void`
+/// proves no return: the stub is refused alone as it is in `decompile-all` and in a project.
+#[test]
+fn a_bound_stub_decompiled_alone_whose_export_is_recovered_void_is_refused() {
+    let lib = common::fixture("selfplt_x86_64.so");
+    let (stub, err, code) = common::run_kuna(&["decompile", &lib, "0x1050"]);
+    assert_eq!(code, 1, "{stub}\n{err}");
+    let why = "gottailcall: the PLT stub of bump is not decompiled: its export's recovered `void` return is not proven";
+    assert!(err.contains(why) && !stub.contains("bump(a0)"), "{stub}\n{err}");
 }
 
 #[test]
@@ -152,8 +246,8 @@ fn a_lazily_bound_plt_stub_is_a_tail_call_to_its_export() {
 }
 
 /// AArch64's `-z lazy` stub loads its writable slot into x17 and jumps through it: a tail call to
-/// the export the slot's relocation names. The stub reads the slot as a global, so the call's
-/// return stays in a local before the stub hands it back.
+/// the export the slot's relocation names, locked to the export's stated prototype, so the stub
+/// hands the export's result straight back.
 #[test]
 fn an_aarch64_lazily_bound_plt_stub_is_a_tail_call_to_its_export() {
     let out = decompile_all("pltstub_lazy_aarch64.so", &[]);
@@ -161,7 +255,7 @@ fn an_aarch64_lazily_bound_plt_stub_is_a_tail_call_to_its_export() {
     assert!(export.contains("printf(\"exported %d\\n\""), "{export}");
     let stub = function(&out, "export_it", "0x104d0");
     assert!(stub.starts_with("int export_it_plt(unsigned int a0)\n"), "{stub}");
-    assert!(stub.contains(" = export_it(a0); // tail-call\n") && !stub.contains("printf"), "{stub}");
+    assert!(stub.contains("\n  return export_it(a0); // tail-call\n") && !stub.contains("printf"), "{stub}");
 }
 
 /// `-fno-plt` calls printf with `ldr x8,[x8,#slot]; blr x8`, so x8, AArch64's indirect-result
@@ -176,58 +270,76 @@ fn an_aarch64_call_through_a_got_slot_does_not_pass_its_own_target() {
     assert!(args.ends_with("a0);") && !args.contains(','), "{export}");
 }
 
-/// The stub's call to `export`, whose arguments nothing proves: its line names the export, says
-/// the arguments are unknown, and the text holds neither the export's body nor `unproven`.
-fn assert_stub_says_arguments_are_unknown(stub: &str, export: &str, unproven: &[&str]) {
-    let call = stub
-        .lines()
-        .find(|line| line.contains(&format!("{export}(")) && line.contains("tail-call"))
-        .unwrap_or_else(|| panic!("a call to {export}: {stub}"));
-    assert!(
-        call.contains("// tail-call") && call.contains("gottailcall: arguments of this tail call are unknown"),
-        "{call}\n{stub}"
-    );
-    assert!(!stub.contains("printf") && !stub.contains("exported") && !stub.contains("stacked"), "{stub}");
-    for argument in unproven {
-        assert!(!stub.contains(argument), "an argument nobody recovered, {argument}: {stub}");
-    }
-}
-
+/// `use_big` points x8 at its stack buffer and calls the import `make_big` through its PLT stub,
+/// whose body settles nothing about x8, so the callee's declared prototype decides. Declared
+/// returning a 24-byte struct, which AAPCS64 returns through the buffer x8 points at, the call
+/// keeps x8 as that buffer. Declared returning a `long` in x0, the callee has no buffer to take,
+/// and x8 is no argument of it.
 #[test]
-fn a_bound_stub_whose_arguments_nothing_proves_names_its_export_and_says_so() {
-    let out = decompile_all("pltstub_bindnow_x86_64.so", &["--option", "passthrough", "off"]);
-    let stub = function(&out, "export_it", "0x1430");
-    assert_stub_says_arguments_are_unknown(stub, "export_it", &["a0"]);
+fn a_declared_variadic_callee_that_returns_through_x8_keeps_its_result_buffer() {
+    let call = |prototype: &str| {
+        let assert = format!("prototype make_big {prototype}");
+        let out = decompile_all("hiddenret_import_aarch64.so", &["--assert", &assert]);
+        function(&out, "use_big", "0x10314").to_owned()
+    };
+    let kept = call("struct big make_big(int n, ...)");
+    assert!(kept.contains("\n  make_big(&v1,2,x,x + 1);\n"), "{kept}");
+    let vetoed = call("long make_big(int n, ...)");
+    assert!(vetoed.contains("\n  make_big(2,x,x + 1);\n"), "{vetoed}");
 }
 
-/// DWARF declares the export, so its prototype accounts for the stub's call. An `--assert
-/// prototype` on the export's address alone would not: the stub would hand back no return.
+/// With `passthrough off` nothing proves the export's statement complete (`arity_sound` is
+/// computed only with it on), so the stub is refused rather than printed with a list nothing
+/// proves.
+#[test]
+fn a_bound_stub_whose_exports_list_nothing_proves_is_refused() {
+    let out = decompile_all("pltstub_bindnow_x86_64.so", &["--option", "passthrough", "off"]);
+    assert_eq!(
+        refusal(&out, "export_it", "0x1430"),
+        "gottailcall: the PLT stub of export_it is not decompiled: its export's recovered parameter list is not proven complete",
+        "{out}"
+    );
+    assert!(function(&out, "export_it", "0x13d0").contains("printf"), "{out}");
+}
+
+/// DWARF declares the export, so its prototype accounts for the stub's call, and `thunknames`
+/// gives the stub the declaration, its parameter's name included.
 #[test]
 fn a_bound_stub_of_an_export_whose_prototype_is_declared_passes_its_arguments() {
     let out = decompile_all("pltstub_bindnow_dwarf_x86_64.so", &[]);
     assert!(function(&out, "export_it", "0x13d0").starts_with("int export_it(int x)\n"), "{out}");
     let stub = function(&out, "export_it", "0x1430");
+    assert!(stub.starts_with("int export_it_plt(int x)\n"), "{out}");
     let call = stub.lines().find(|line| line.contains("export_it(")).unwrap_or_else(|| panic!("{stub}"));
     assert!(call.contains("return export_it(") && call.contains("// tail-call"), "{stub}");
     assert!(!stub.contains("arguments of this tail call are unknown") && !stub.contains("printf"), "{stub}");
 }
 
+/// `protoorder` states no `void(void)` recovery, so nothing states the export's prototype and
+/// the stub is refused.
 #[test]
-fn a_bound_stub_of_an_export_recovered_as_taking_nothing_says_its_arguments_are_unknown() {
+fn a_bound_stub_of_an_export_with_no_statement_is_refused() {
     let out = decompile_all("pltstub_void_x86_64.so", &[]);
     assert!(function(&out, "tick", "0x13b0").starts_with("void tick(void)\n"), "{out}");
-    let stub = function(&out, "tick", "0x13f0");
-    assert_stub_says_arguments_are_unknown(stub, "tick", &[]);
-    assert!(!stub.contains("ticks"), "{stub}");
+    assert_eq!(
+        refusal(&out, "tick", "0x13f0"),
+        "gottailcall: the PLT stub of tick is not decompiled: this decompile states no prototype for its export",
+        "{out}"
+    );
 }
 
+/// The export's seventh argument is on the stack, and `arity_sound` proves only a list of
+/// registers complete: the stub is refused rather than printed with six of its seven arguments.
 #[test]
-fn a_bound_stub_of_an_export_with_a_stack_argument_says_its_arguments_are_unknown() {
+fn a_bound_stub_of_an_export_with_a_stack_argument_is_refused() {
     let out = decompile_all("pltstub_stack_x86_64.so", &[]);
-    let stub = function(&out, "export_stack", "0x1470");
-    assert_stub_says_arguments_are_unknown(stub, "export_stack", &["a6"]);
-    assert_eq!(declared_name(stub), "export_stack_plt", "{stub}");
     assert!(function(&out, "export_stack", "0x13d0").contains("stacked %d"), "{out}");
+    assert_eq!(
+        refusal(&out, "export_stack", "0x1470"),
+        "gottailcall: the PLT stub of export_stack is not decompiled: its export's recovered parameter list is not proven complete",
+        "{out}"
+    );
+    assert!(!out.contains("arguments of this tail call are unknown"), "{out}");
 }
 
 #[test]
@@ -239,24 +351,70 @@ fn a_real_jump_table_of_one_entry_stays_a_table() {
 
 #[test]
 fn a_project_defines_the_export_once_and_its_stub_under_a_name_of_its_own() {
+    let lib = common::fixture("pltstub_ibt_x86_64.so");
+    let dir = common::scratch_file("pltlocal-project-ibt", "d");
+    let (out, err, code) = common::run_kuna(&["decompile-project", &lib, "-o", dir.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    let c = std::fs::read_to_string(dir.join("pltstub_ibt_x86_64.so.c")).unwrap();
+    let h = std::fs::read_to_string(dir.join("pltstub_ibt_x86_64.so.h")).unwrap();
+    assert!(function(&c, "export_it", "0x14b0").starts_with("int export_it(int a0)\n"), "{c}");
+    assert!(function(&c, "export_it", "0x1550").starts_with("int export_it_plt(int a0)\n"), "{c}");
+    assert_eq!(h.matches("int export_it(").count(), 1, "{h}");
+    assert!(h.contains("int export_it_plt(int a0);\n"), "{h}");
+    assert!(!h.contains("multiple owning entries"), "{h}");
+}
+
+/// A project of the stub alone decompiles the export it leaves out by itself, as `decompile` and a
+/// narrowed `decompile-all` do, so the stub takes the export's prototype and the header declares
+/// the export the stub calls. Without that decompile the project states no prototype for the
+/// export, and the stub is refused.
+#[test]
+fn a_project_of_a_bound_stub_alone_takes_its_exports_prototype() {
+    let lib = common::fixture("pltstub_bindnow_x86_64.so");
+    let dir = common::scratch_file("pltlocal-project-stub", "d");
+    let (out, err, code) =
+        common::run_kuna(&["decompile-project", &lib, "--addr", "0x1430", "-o", dir.to_str().unwrap()]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    let c = std::fs::read_to_string(dir.join("pltstub_bindnow_x86_64.so.c")).unwrap();
+    let h = std::fs::read_to_string(dir.join("pltstub_bindnow_x86_64.so.h")).unwrap();
+    let stub = function(&c, "export_it", "0x1430");
+    assert!(stub.starts_with("int export_it_plt(int a0)\n"), "{c}");
+    assert!(stub.contains("\n  return export_it(a0); // tail-call\n"), "{c}");
+    assert!(h.contains("\n/* declared call targets */\nextern int export_it(int);\n"), "{h}");
+    assert!(h.contains("\nint export_it_plt(int a0);\n"), "{h}");
+}
+
+/// `bump` is recovered `void`, which proves no return, so its stub is refused, in a project as in
+/// `decompile-all`; the project still declares `bump` once and builds `bump_and_read`'s call at
+/// its body.
+#[test]
+fn a_project_refuses_the_stub_of_an_export_whose_return_nothing_proves() {
     let lib = common::fixture("selfplt_x86_64.so");
     let dir = common::scratch_file("pltlocal-project", "d");
     let (out, err, code) = common::run_kuna(&["decompile-project", &lib, "-o", dir.to_str().unwrap()]);
     assert_eq!(code, 0, "{out}\n{err}");
     let c = std::fs::read_to_string(dir.join("selfplt_x86_64.so.c")).unwrap();
     let h = std::fs::read_to_string(dir.join("selfplt_x86_64.so.h")).unwrap();
+    let unproven = "gottailcall: the PLT stub of bump is not decompiled: its export's recovered `void` return is not proven";
     assert!(function(&c, "bump", "0x1120").starts_with("void bump(int a0)\n"), "{c}");
-    assert!(function(&c, "bump", "0x1050").starts_with("void bump_plt(int a0)\n"), "{c}");
+    assert_eq!(refusal(&c, "bump", "0x1050"), unproven, "{c}");
     assert!(function(&c, "bump_and_read", "0x1150").contains("  bump(a0);\n"), "{c}");
     assert_eq!(h.matches("void bump(").count(), 1, "{h}");
-    assert!(h.contains("void bump_plt(int a0);\n"), "{h}");
+    assert!(h.contains("/* bump @ 0x1050: decompile failed */\n") && !h.contains("bump_plt"), "{h}");
     assert!(!h.contains("multiple owning entries"), "{h}");
     let all = decompile_all("selfplt_x86_64.so", &[]);
-    assert!(function(&all, "bump", "0x1050").starts_with("void bump_plt("), "{all}");
+    assert_eq!(refusal(&all, "bump", "0x1050"), unproven, "{all}");
     let workers = common::scratch_file("pltlocal-project-jobs", "d");
     let (out, err, code) =
         common::run_kuna(&["decompile-project", &lib, "-o", workers.to_str().unwrap(), "--jobs", "2"]);
     assert_eq!(code, 0, "{out}\n{err}");
+    // `--jobs` decompiles outside the callee-first order, so nothing states `bump` before its
+    // stub: the stub is refused there rather than printed with an argument list nothing proves.
     let parallel = std::fs::read_to_string(workers.join("selfplt_x86_64.so.c")).unwrap();
-    assert!(function(&parallel, "bump", "0x1050").starts_with("void bump_plt(int a0)\n"), "{parallel}");
+    assert_eq!(
+        refusal(&parallel, "bump", "0x1050"),
+        "gottailcall: the PLT stub of bump is not decompiled: this decompile states no prototype for its export",
+        "{parallel}"
+    );
+    assert!(!parallel.contains("arguments of this tail call are unknown"), "{parallel}");
 }

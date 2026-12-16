@@ -3125,10 +3125,15 @@ Behaviors specific to `decompile-all`:
     decides which globals and tables are arrays (`elemptr`): a global is
     declared an element pointer only where every function that uses it agrees,
     which no worker sees, so a pool of more than one function types no global
-    or table, and neither does a serial run that is not callee-first. Under
-    `--jobs N` with the default, the parent prints a note and call-argument
-    types and array globals can differ from the serial run; add `--option
-    protoorder off` to both to compare them byte for byte.
+    or table, and neither does a serial run that is not callee-first. A PLT
+    stub's own tail call to the export the image binds it to takes the
+    export's whole prototype or the stub is not decompiled; where the export
+    declares none, the prototype comes from the export's recovered statement,
+    which a pool worker does not hold, so the pool refuses such a stub, as a
+    serial run with `--option protoorder off` does. Under `--jobs N` with the
+    default, the parent prints a note and call-argument types, array globals
+    and which of those stubs are decompiled can differ from the serial run;
+    add `--option protoorder off` to both to compare them byte for byte.
   - **It can depend on how the work was divided, wherever the engine's own output
     already does.** A few emission decisions are first-toucher-wins in the
     per-process type and symbol database, so they are a function of which *other*

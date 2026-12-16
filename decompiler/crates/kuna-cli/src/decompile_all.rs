@@ -1444,9 +1444,9 @@ fn decompile_all(args: &mut Args, filters: &Filters) -> Result<AllRun, String> {
         if callee_first {
             eprintln!(
                 "note: --jobs decompiles without the callee-first order (option protoorder, on by \
-                 default), so call-argument types, and which globals and tables are arrays, can \
-                 differ from a serial run; add --option protoorder off to make the two \
-                 byte-identical"
+                 default), so call-argument types, which globals and tables are arrays, and \
+                 which PLT stubs are decompiled can differ from a serial run; add --option \
+                 protoorder off to make the two byte-identical"
             );
         }
         let inventory = prog.function_entries_canonical();

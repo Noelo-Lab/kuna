@@ -236,6 +236,9 @@ fn decompile_one_prefollowed_once(
     };
     let proto_overrides: &[(Address, PrototypePieces)] = &first_overrides;
     arch.format_override_callpoints = parked.iter().map(|s| s.callpoint).collect();
+    // A nested callee drive inside this one installs the callee's parked sites
+    // too, and withdraws what this step's audit finds contradicted.
+    arch.format_site_audit = Some(audit_parked_format_sites);
     // A RET-call chain beginning at the function entry is safe to recognize
     // without an assertion: every link stored its own fall-through before the
     // RETURN, which distinguishes it from the incoming return address and from
@@ -456,6 +459,7 @@ fn decompile_one_prefollowed_once(
         }
     }
     arch.format_override_callpoints.clear();
+    arch.format_site_audit = None;
     arch.readonlypropagate = saved_readonlypropagate;
     DecompileStep { result, discovered }
 }
