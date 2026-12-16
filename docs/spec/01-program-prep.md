@@ -8688,7 +8688,9 @@ site the pass recognises by bytes, in this order:
    the image base, which is `invoke_main` passing `&__ImageBase` as `hInstance`.
    That callee is `WinMain` (`wWinMain`).
 3. MinGW: `__tmainCRTStartup` stores `envp` into msvcrt's `__initenv`
-   (`__winitenv`) data import immediately before `main(argc, argv, envp)`. The
+   (`__winitenv`) data import immediately before `main(argc, argv, envp)`. A load
+   of the pointer that is then returned is the runtime's `__p___initenv`, whose
+   neighbours call anything, and is not a store. The
    store reaches the IAT slot directly or through a `.refptr` word holding the
    slot's address, so both are markers; the next direct call into the image within
    96 bytes is `main` (`wmain`). A GUI MinGW image reaches `WinMain` through
