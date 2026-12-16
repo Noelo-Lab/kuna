@@ -68,11 +68,11 @@ triggers the workspace suite in CI.
   unconditionally with a one-pass stage test. Extend a related option or add a
   value to it when refining an existing feature.
 - Put new native logic in `kuna_<slug>.rs` in its phase folder. For a new option,
-  fill every `[[settable]]` field in `decompiler/crates/kuna-decomp/phases.toml`,
-  including tier and symptoms, and add a handler in `src/p0_knowledge/kuna_option_dispatch.rs`.
-  Update counts in `kuna_phases/tests.rs`, `tests/catalog_bytecompat.rs` and
-  `tests/stages/kuna-catalog.xml`. Regenerate `docs/options.md` with
-  `kuna catalog --markdown > docs/options.md`.
+  add its `[[settable]]` row as `decompiler/crates/kuna-decomp/phases.d/NNNN-<option>.toml`
+  (`NNNN` one past the highest there) with every field filled, including tier and
+  symptoms, and add a handler in `src/p0_knowledge/kuna_option_dispatch.rs`.
+  Recapture `tests/fixtures/phase_catalog_rows.json` as `tests/catalog_bytecompat.rs`
+  shows. Regenerate `docs/options.md` with `kuna catalog --markdown > docs/options.md`.
 - The catalog gives the product default. Use mode presets for size and risk trade-offs.
   A target-specific feature defaults on for that target. Name it in the first
   sentence of the catalog row and verify byte-identical output off target.
@@ -88,10 +88,11 @@ triggers the workspace suite in CI.
   an end-to-end stage test for a native feature (option off and default) and a
   measured speed delta. Submit one feature per PR and open a draft `[PROPOSAL]`
   first for large or multipart features. [Standing requirements](improvement-pipeline.md#standing-requirements-every-pipeline-pr-must-satisfy-these)
-- For each added stage XML, bump the corpus count in
-  `decompiler/crates/kuna-base/src/xml.rs` and run
+- For each added stage XML, run
   `kuna test --datatests --datatests-dir tests/stages --save-baseline docs/baseline-stages.json`.
-  On conflict, count all merged tests and regenerate. Re-pin `docs/baseline.json`
+  The file holds only the sorted passing keys, so on a conflict re-record it on the
+  merged tree. No test pins a registry-wide or corpus-wide total; do not add one,
+  because every parallel PR would edit it. Re-pin `docs/baseline.json`
   only for an intentional upstream sync or deliberate default change and name the
   reason in the commit. [Stage test conventions](../tests/stages/README.md)
 
