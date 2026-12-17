@@ -1110,3 +1110,96 @@ fn only_inputs_exclusive_to_back_edges_are_carried() {
     }
     assert_eq!(carried, [(1, 0, 11), (1, 7, 11), (3, u32::MAX, 13), (4, 3, 14), (4, 8, 14)]);
 }
+
+/// A 24-byte record of the Windows table: two 32-bit halves, a byte array and
+/// a handle.
+fn sdk(f: &TypeFactoryImpl) -> Rc<Datatype> {
+    let word = base(f, 4, type_metatype::TYPE_UINT);
+    let bytes = f.get_type_array(8, base(f, 1, type_metatype::TYPE_INT)).unwrap();
+    let shell = f.get_type_struct("WNDTEST").unwrap();
+    let fields = vec![
+        TypeField::new(0, 0, "low", Rc::clone(&word)),
+        TypeField::new(4, 4, "high", word),
+        TypeField::new(8, 8, "data", bytes),
+        TypeField::new(16, 16, "handle", charptr(f)),
+    ];
+    f.set_fields_struct_raw(&shell, fields, Vec::new(), 24, 8, crate::dtype::flags::sdk_record).unwrap()
+}
+
+#[test]
+fn a_windows_record_keeps_what_initializes_it() {
+    let f = factory();
+    let unknown = base(&f, 1, type_metatype::TYPE_UNKNOWN);
+    let decide = |t: &Rc<Datatype>, nodes: Vec<(i64, i64, Def)>, reads: Vec<(u32, At)>| {
+        let seen =
+            Evidence { claims: vec![(-0x40, Rc::clone(t), false, (1, 4))], pred: vec![vec![], vec![0], vec![0], vec![1, 2]], ..Default::default() };
+        let mut hints = vec![hint(-0x40, t, RangeType::Open)];
+        release_shared(&mut hints, &with_nodes(seen, nodes, reads), &mut Vec::new(), &unknown, &f);
+        Rc::ptr_eq(&hints[0].type_, t)
+    };
+    let (own, libc) = (sdk(&f), stat(&f));
+    let fill = (1, 4);
+    let word = |def| (-0x40, -0x38, def);
+
+    // si = {0}; GetStartupInfoW(&si);
+    let cleared = || vec![word(Def::Write((0, 1), false, vec![])), word(Def::Call(fill, Some(0)))];
+    assert!(decide(&own, cleared(), vec![]), "a store the call then fills over");
+    assert!(!decide(&libc, cleared(), vec![]), "a libc record's rule is unchanged");
+    assert!(!decide(&own, cleared(), vec![(0, (0, 2))]), "a value the function reads before the call is another object's");
+
+    // wc = {0}; wc.hCursor = LoadCursorA(...); with nothing reading the zero.
+    let replaced = vec![word(Def::Write((0, 1), false, vec![]))];
+    assert!(decide(&own, replaced, vec![]), "a store nothing reads");
+
+    // if (parent) GetWindowRect(parent, &rc); else rc = mi.rcWork; use(rc.left);
+    let either = || {
+        vec![
+            word(Def::Open),
+            word(Def::Call(fill, Some(0))),
+            word(Def::Write((2, 1), false, vec![])),
+            word(Def::Join(vec![1, 2])),
+        ]
+    };
+    assert!(decide(&own, either(), vec![(3, (3, 1))]), "a store that meets the filled record at a join");
+    assert!(!decide(&libc, either(), vec![(3, (3, 1))]), "a libc record's rule is unchanged");
+    assert!(!decide(&own, either(), vec![(2, (2, 3)), (0, (2, 4))]), "a read of what the other branch held");
+}
+
+#[test]
+fn a_whole_windows_record_used_as_one_number_is_a_number() {
+    let f = factory();
+    let word = base(&f, 4, type_metatype::TYPE_UINT);
+    let shell = f.get_type_struct("FILETIME").unwrap();
+    let halves = vec![TypeField::new(0, 0, "dwLowDateTime", Rc::clone(&word)), TypeField::new(4, 4, "dwHighDateTime", word)];
+    let time = f.set_fields_struct_raw(&shell, halves, Vec::new(), 8, 4, crate::dtype::flags::sdk_record).unwrap();
+    let number = base(&f, 8, type_metatype::TYPE_UINT);
+    let copied = base(&f, 8, type_metatype::TYPE_UNKNOWN);
+    let half = base(&f, 4, type_metatype::TYPE_INT);
+    assert!(!holds(&time, &time, 0, &number), "ticks");
+    assert!(holds(&time, &time, 0, &copied), "a copy of the record");
+    assert!(holds(&time, &time, 4, &half), "its high half");
+    let record = sdk(&f);
+    assert!(holds(&record, &record, 0, &number), "a wider record's first two members, cleared at once");
+    let port = base(&f, 4, type_metatype::TYPE_UNKNOWN);
+    assert!(holds(&record, &record, 10, &port), "a word across later bytes of an array clears them");
+    let shell = f.get_type_struct("SOCKADDR").unwrap();
+    let bytes = f.get_type_array(14, base(&f, 1, type_metatype::TYPE_INT)).unwrap();
+    let fields = vec![TypeField::new(0, 0, "sa_family", base(&f, 2, type_metatype::TYPE_UINT)), TypeField::new(2, 2, "sa_data", bytes)];
+    let address = f.set_fields_struct_raw(&shell, fields, Vec::new(), 16, 2, crate::dtype::flags::sdk_record).unwrap();
+    assert!(!holds(&address, &address, 4, &port), "a SOCKADDR's bytes are another record's members");
+}
+
+/// A pointer sits on an integer member of an SDK record only where the SDK
+/// declares it as wide as one.
+#[test]
+fn an_address_sits_on_a_member_as_wide_as_a_pointer() {
+    let f = factory();
+    let (word, wide) = (base(&f, 4, type_metatype::TYPE_UINT), base(&f, 8, type_metatype::TYPE_UINT));
+    let shell = f.get_type_struct("RECTEST").unwrap();
+    let fields = vec![TypeField::new(0, 0, "code", Rc::clone(&word)), TypeField::new(4, 4, "flags", word), TypeField::new(8, 8, "parameter", wide)];
+    let own = f.set_fields_struct_raw(&shell, fields, Vec::new(), 16, 8, crate::dtype::flags::sdk_record).unwrap();
+    assert!(holds(&own, &own, 8, &charptr(&f)));
+    assert!(!holds(&own, &own, 0, &charptr(&f)), "two members, not an address");
+    let libc = stat(&f);
+    assert!(!holds(&libc, &libc, 8, &charptr(&f)), "a libc record's rule is unchanged");
+}

@@ -601,6 +601,21 @@ pub(super) fn gather(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>)
     state.set_stated_sizes(sizes, unproven, reaches, level != LEVEL_OFF);
 }
 
+/// (kuna `wintypes`) The size of the one Windows object the open range `cur`
+/// holds, where only the `gap` to the next hint says there are a few of them:
+/// `GetClientRect (hWnd, &rc)` takes one `RECT`, and the bytes behind it are
+/// padding or a slot nothing reads.
+pub fn single(cur: &RangeHint, cur_end: intb, gap: intb, state: &MapState) -> Option<int4> {
+    let elem = cur.type_.get_align_size();
+    let (start, one) = (cur.sstart, elem as intb);
+    let few = elem > 2 && (2 * one..5 * one).contains(&gap);
+    if !few || !cur.type_.kuna_is_windows_object() || cur.highind >= 0 || cur_end - start > one {
+        return None;
+    }
+    let stated = state.stated_sizes(start).is_some_and(|ev| ev.counts.iter().any(|c| c.0 > one));
+    (!stated && !state.unproven_index_in(start - INDEX_BELOW, start + gap)).then_some(elem)
+}
+
 /// The byte size the open range `cur`, whose absorbed hints end at `cur_end`,
 /// takes instead of the `gap` to the next hint; `None` keeps the gap.
 pub fn fit(cur: &RangeHint, cur_end: intb, gap: intb, state: &MapState) -> Option<int4> {

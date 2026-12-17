@@ -923,6 +923,21 @@ accessor, is not this rule's business. The variables the spill slot itself forms
 table type: the slot's address is taken, so every value it ever holds is one
 variable, and a variable is typed by its most specific member.
 
+(kuna) **The Windows table's types (`wintypes`, chapter 01).** A record of that
+table (`Datatype::kuna_is_sdk_record`) answers every question above as a laid-out
+libc record does, whatever `libctypes` says, plus one: a 2-, 4- or 8-byte word
+over a byte array inside it is not that array (`is_a_word_of_bytes`), so the port
+and address a program stores into `SOCKADDR::sa_data` keep the slot a run of
+integers. A typedef compares equal to the type it stands for, so which of the two a
+variable is declared with was an accident of order. `Datatype::kuna_preferred_to`
+breaks exactly that tie toward the type a Windows typedef spells, or a pointer to or
+array of one, wherever one of two candidate types is chosen: propagation
+(`coreaction_infertypes.rs`), a variable's representative (`variable.rs`), the stack
+layout (`varmap.rs`) and the declaration (`kuna_declhightype.rs`). Two types that do
+not compare equal are ordered as before, and an image without such typedefs never
+meets the rule. A result the API declares `DWORD` is therefore declared `DWORD` where
+nothing else types the variable, and keeps `unsigned int` after it joins one.
+
 (kuna) **A libc record without members is an incomplete type.** A libc record
 the table names but does not lay out (`kuna_libcfit::incomplete`: `sockaddr`,
 `obstack`, `termios`, `utmp` and others under the default, and every named

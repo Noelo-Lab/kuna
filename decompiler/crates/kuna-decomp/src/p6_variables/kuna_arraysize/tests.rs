@@ -145,3 +145,26 @@ fn the_option_levels_parse() {
     assert_eq!(OptionArraySize.apply("calls").unwrap().0, LEVEL_CALLS);
     assert!(OptionArraySize.apply("bogus").is_err());
 }
+
+/// One element of a Windows record, or of any other type, at 0x100.
+fn record_at(size: int4, windows: bool, highind: int4) -> RangeHint {
+    let mut t = Datatype::new_with_align(size, 4, type_metatype::TYPE_STRUCT);
+    if windows {
+        t.flags |= crate::dtype::flags::sdk_record;
+    }
+    RangeHint::new(0x100, size, 0x100, Rc::new(t), 0, RangeType::Open, highind)
+}
+
+#[test]
+fn a_windows_record_with_a_little_room_behind_it_is_one_record() {
+    let none = || with(0x100, Evidence::default(), Vec::new(), Vec::new());
+    let one = |h: &RangeHint, end: intb, gap: intb, st: &MapState| single(h, end, gap, st);
+    assert_eq!(one(&record_at(16, true, -1), 0x110, 0x24, &none()), Some(16), "a RECT and twenty spare bytes");
+    assert_eq!(one(&record_at(16, true, -1), 0x110, 0x1c, &none()), None, "no second record fits anyway");
+    assert_eq!(one(&record_at(4, true, -1), 0x104, 0x400, &none()), None, "a DWORD buffer");
+    assert_eq!(one(&record_at(16, false, -1), 0x110, 0x24, &none()), None, "only the Windows table's types");
+    assert_eq!(one(&record_at(16, true, 1), 0x110, 0x24, &none()), None, "an index");
+    assert_eq!(one(&record_at(16, true, -1), 0x118, 0x24, &none()), None, "an access to the second element");
+    assert_eq!(one(&record_at(2, true, -1), 0x102, 8, &none()), None, "characters");
+    assert_eq!(one(&record_at(16, true, -1), 0x110, 0x24, &state(0x100, &[(0x20, Says::Fills)])), None, "a stated length");
+}

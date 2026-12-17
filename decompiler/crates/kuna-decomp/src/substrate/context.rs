@@ -1087,6 +1087,9 @@ pub struct ArchContext {
     /// read by [`kuna_libcfit`](crate::p5_types::kuna_libcfit), which holds a
     /// named libc pointer vote to what the caller does through it.
     pub libctypes: bool,
+    /// (kuna `wintypes`) The load built types from the Windows API table, whose
+    /// records answer to the same rules as the laid-out libc records.
+    pub sdk_types: bool,
     /// (kuna) reconstruct a compiler-lowered comparison cascade into a switch
     /// (C++ `recover_lowered_switch`, default-on).  Read by the
     /// [`crate::kuna_loweredswitch`] detect/install actions.
@@ -1992,6 +1995,7 @@ impl ArchContext {
             elem_ptr_ranges: std::rc::Rc::new(Vec::new()), // (kuna) elemptr
             section_table: false, // (kuna) ptrfromuse
             libctypes: false, // (kuna) option libctypes, copied from Architecture
+            sdk_types: false, // (kuna) wintypes, copied from Architecture
             recover_lowered_switch: false, // loweredswitch
             nul_terminator: false,
             // endptrbound only re-expresses an address the walk already compares

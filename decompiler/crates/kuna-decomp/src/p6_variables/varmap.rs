@@ -305,7 +305,7 @@ impl RangeHint {
         }
 
         // Prefer the more specific.
-        Ok(0 > self.type_.type_order(&b.type_)?)
+        Ok(self.type_.kuna_preferred_to(&b.type_, false))
     }
 
     fn integer_storage(&self) -> bool {
@@ -1870,7 +1870,7 @@ impl ScopeLocal {
                 }
                 cur.absorb(&next);
                 cur_end = cur_end.max(next_end);
-            } else if cur.attempt_join(&next) {
+            } else if !Self::windows_object_apart(&cur, &next, state) && cur.attempt_join(&next) {
                 cur_end = cur_end.max(next_end);
             } else {
                 if let Some(closed) = crate::p6_variables::kuna_nulterminator::close_at_terminator(
@@ -1902,9 +1902,9 @@ impl ScopeLocal {
                 }
                 if self.adjust_fit(&mut cur) {
                     if open {
-                        if let Some(size) =
-                            crate::p6_variables::kuna_arraysize::fit(&cur, cur_end, cur.size as intb, state)
-                        {
+                        use crate::p6_variables::kuna_arraysize::{fit, single};
+                        let gap = cur.size as intb;
+                        if let Some(size) = fit(&cur, cur_end, gap, state).or_else(|| single(&cur, cur_end, gap, state)) {
                             cur.size = size;
                         }
                     }
@@ -1920,6 +1920,13 @@ impl ScopeLocal {
         // The last range is artificial so we don't build an entry for it.
         self.overlap_problems = overlap_problems;
         Ok(overlap_problems)
+    }
+
+    /// (kuna `wintypes`) Does `next` start an object of its own after the
+    /// Windows object `cur`: one whose address the function takes too
+    /// (`DWORD64 base = 0, frame = 0; f(&base, &frame)`)?
+    fn windows_object_apart(cur: &RangeHint, next: &RangeHint, state: &MapState) -> bool {
+        cur.highind < 0 && cur.type_.kuna_is_windows_object() && state.address_taken_ahead(next.sstart)
     }
 
     /// (kuna) The end of the bytes a call states for the open range `cur`
@@ -3163,7 +3170,7 @@ impl MapState {
                 && cur_hint.flags == start_hint_flags
             {
                 let cur_datatype = Rc::clone(&cur_hint.type_);
-                if cur_datatype.type_order(&start_datatype)? < 0 {
+                if cur_datatype.kuna_preferred_to(&start_datatype, false) {
                     // Take the most specific variant of data-type
                     start_datatype = cur_datatype;
                 }
@@ -3269,6 +3276,13 @@ impl MapState {
     /// (kuna `nulterminator`) The hint sorted immediately after the current one.
     pub fn peek_after_next(&self) -> Option<&RangeHint> {
         self.maplist.get(self.iter + 1)
+    }
+
+    /// (kuna `wintypes`) Does an open hint with no index start at `at`, the
+    /// current hint or one sorted after it?
+    fn address_taken_ahead(&self, at: intb) -> bool {
+        let ahead = self.maplist.iter().skip(self.iter).take_while(|h| h.sstart == at);
+        ahead.into_iter().any(|h| h.range_type == RangeType::Open && h.highind < 0)
     }
 
     /// (kuna `nulterminator`) Does an open hint with no index evidence (a plain

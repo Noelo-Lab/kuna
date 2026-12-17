@@ -5303,6 +5303,13 @@ exactly the referenced subset, which is the order §9.7's
 here from the roots instead so a whole-binary run costs the types a function
 touches rather than the types the program interned.
 
+A Windows callback typedef (`wintypes`, `WNDPROC`) also needs the types of its
+result and parameters, which no other typedef spells in its own text. Both walks take
+them from `Datatype::kuna_sdk_typedef_needs`: what the typedef holds by value or names
+through a typedef comes before it, and a record it only points at comes after, since
+the header has already declared that record by its tag and the record may hold the
+callback (`WNDCLASSEXA::lpfnWndProc`).
+
 **Those roots are chosen to be a superset of what the printer spells.** Every
 type name in the emitted C is read off one of them — a local declaration off a
 high or its mapped symbol, the signature off the prototype, a cast off the

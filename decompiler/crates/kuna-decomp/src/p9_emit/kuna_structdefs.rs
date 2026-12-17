@@ -164,6 +164,12 @@ fn visit(ct: &Rc<Datatype>, seen: &mut HashSet<*const Datatype>, order: &mut Vec
     if !seen.insert(Rc::as_ptr(ct)) {
         return;
     }
+    if let Some((before, after)) = ct.kuna_sdk_typedef_needs() {
+        before.iter().for_each(|t| visit(t, seen, order));
+        order.push(Rc::clone(ct));
+        after.iter().for_each(|t| visit(t, seen, order));
+        return;
+    }
     if let Some(base) = ct.get_typedef() {
         let base = Rc::clone(base);
         visit(&base, seen, order);

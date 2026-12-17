@@ -67,8 +67,10 @@ use crate::context::{OpId, VarnodeId};
 use crate::dtype::{type_metatype, Datatype, TypeFactory};
 use crate::funcdata::Funcdata;
 use crate::kuna_libcfit::{laid_out, starts_a_field};
+use crate::op::PcodeOp;
 use crate::varmap::{RangeHint, RangeType};
-use kuna_base::types::int4;
+use kuna_base::space::spacetype;
+use kuna_base::types::{int4, uintb};
 
 /// `None` when neither hint is a laid-out libc record or both are the same one;
 /// otherwise whether the two can share their bytes.
@@ -355,16 +357,18 @@ pub(crate) fn release_shared(
                 }
             }
             let graph = |b: u32| within.iter().find(|w| w.0 == cycle(b)).map_or(&seen.pred, |w| &w.1);
+            let sdk = rec.kuna_is_sdk_record();
             let loose = through.into_iter().any(|&(blo, bhi, op, store)| {
+                let ends = if sdk && store { &stops } else { &reading };
                 let hits = |t: &&(i64, i64, At, bool)| overlaps((t.0, t.1), (blo, bhi));
                 let others: Vec<At> = takers.iter().filter(|t| !t.3).filter(hits).map(|t| t.2).collect();
                 let blockers: Vec<At> = takers
                     .iter()
-                    .filter(|t| if t.3 { !reading.contains(&t.2) } else { !members.contains(&t.2) })
+                    .filter(|t| if t.3 { !ends.contains(&t.2) } else { !members.contains(&t.2) })
                     .filter(hits)
                     .map(|t| t.2)
                     .collect();
-                let to_reader = reading.iter().any(|&s| {
+                let to_reader = ends.iter().any(|&s| {
                     let g = if store { &seen.pred } else { graph(s.0) };
                     path(g, op, s) && reached(g, s, &[op], &blockers)
                 });
@@ -385,6 +389,9 @@ pub(crate) fn release_shared(
                 });
                 !flow.tied(n, at.unwrap_or((u32::MAX, 0)), &mut budget)
                     && !read_at.is_some_and(|at| flow.unfilled_on_a_stop(n, at, &mut budget))
+                    && !(sdk
+                        && read_at.is_none()
+                        && (flow.initializes(n, &mut budget) || flow.joins_a_fill(n, &mut budget)))
             })
         };
         if was_released(h, rec, released_before) || misfit() || claimed() || built() || untied() {
@@ -548,6 +555,91 @@ impl Flow<'_> {
         self.reaches(n, None, &mut onward, budget)
     }
 
+    /// Is the value the function wrote at node `n` the record's initializer:
+    /// one that reaches a call that takes the record by its name with nothing
+    /// reading it on the way, though the call only fills it
+    /// (`STARTUPINFOW si = {0};` before `GetStartupInfoW(&si)`), or one
+    /// nothing reads and no other call takes before another write replaces it
+    /// (`WNDCLASSEXA wc = {0}; wc.hCursor = ...;`)?
+    fn initializes(&self, n: u32, budget: &mut usize) -> bool {
+        let mut seen = vec![false; self.seen.nodes.len()];
+        let mut work = vec![n];
+        let mut unread = true;
+        while let Some(n) = work.pop() {
+            if !self.visit(n, &mut seen, budget) {
+                continue;
+            }
+            if self.seen.reads.binary_search_by_key(&n, |r| r.0).is_ok() {
+                return false;
+            }
+            for &u in self.seen.users.get(n as usize).map_or(&[][..], |u| &u[..]) {
+                let node = &self.seen.nodes[u as usize];
+                match &node.def {
+                    Def::Call(call, _) | Def::Write(call, true, _) => {
+                        match self.taken_by(*call, node.lo, node.hi) {
+                            Some(Taken::Other) => unread = false,
+                            Some(_) => return true,
+                            None => work.push(u),
+                        }
+                    }
+                    Def::Join(_) => work.push(u),
+                    _ => unread = false,
+                }
+            }
+        }
+        unread && *budget > 0
+    }
+
+    /// Does the value the function wrote at node `n` meet, at a join, one a
+    /// call that takes the record by its name left there? One variable then
+    /// holds both (`if (parent) GetWindowRect(parent, &rc); else rc = mi.rcWork;`).
+    fn joins_a_fill(&self, n: u32, budget: &mut usize) -> bool {
+        let Def::Write(at, ..) = &self.seen.nodes[n as usize].def else { return false };
+        let mut seen = vec![false; self.seen.nodes.len()];
+        let mut work = vec![n];
+        while let Some(n) = work.pop() {
+            if !self.visit(n, &mut seen, budget) {
+                continue;
+            }
+            for &u in self.seen.users.get(n as usize).map_or(&[][..], |u| &u[..]) {
+                let node = &self.seen.nodes[u as usize];
+                let passes = match &node.def {
+                    Def::Join(values) => {
+                        let mut back = vec![false; self.seen.nodes.len()];
+                        back[n as usize] = true;
+                        if values.iter().any(|&v| !self.carried(v, u, at.0) && self.filled(v, at.0, &mut back, budget)) {
+                            return true;
+                        }
+                        true
+                    }
+                    Def::Call(call, _) => self.taken_by(*call, node.lo, node.hi).is_none(),
+                    _ => false,
+                };
+                if passes {
+                    work.push(u);
+                }
+            }
+        }
+        false
+    }
+
+    /// Did a call that takes the record by its name leave the value of node
+    /// `n` ([`Flow::read_tied`] without the function's own writes)?
+    fn filled(&self, n: u32, at: u32, seen: &mut [bool], budget: &mut usize) -> bool {
+        if !self.visit(n, seen, budget) {
+            return false;
+        }
+        let node = &self.seen.nodes[n as usize];
+        match &node.def {
+            Def::Call(call, before) => match self.taken_by(*call, node.lo, node.hi) {
+                Some(taken) => taken != Taken::Other,
+                None => before.is_some_and(|b| self.filled(b, at, seen, budget)),
+            },
+            Def::Join(values) => values.iter().any(|&v| !self.carried(v, n, at) && self.filled(v, at, seen, budget)),
+            Def::Store(..) | Def::Write(..) | Def::Open => false,
+        }
+    }
+
     /// Is the value of node `n`, which the op at `at` reads, one nothing in
     /// the function wrote or filled, read before a call that takes the record
     /// by its name and reads it, and not again after it? A copy of the whole
@@ -668,7 +760,7 @@ fn named_record(t: &Rc<Datatype>) -> Option<Rc<Datatype>> {
 }
 
 fn is_libc_name(t: &Datatype) -> bool {
-    crate::kuna_libctypes::AGGREGATE_NAMES.contains(&t.get_name())
+    crate::kuna_libcfit::tabled(t)
 }
 
 fn new_to_the_tables(t: &Datatype) -> bool {
@@ -750,21 +842,46 @@ pub(crate) enum Claim {
 /// alias walk's own bases); and the loads and stores through it (whether
 /// each stores). Copies, casts and joins of the address outside memory are
 /// followed.
-pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> (Vec<(Claim, OpId)>, Vec<OpId>, Vec<(OpId, bool, int4)>) {
+///
+/// On an image typed from the Windows table, an address kept in a pointer
+/// member of one of `windows_records` ([`records_at`]) is taken as what the
+/// member points at ([`kept_in`]); one pushed early for a
+/// later call is taken as that call takes it ([`pushed`]); and one XORed into
+/// the frame cookie goes nowhere.
+pub(crate) fn claims(
+    data: &Funcdata,
+    base: VarnodeId,
+    windows_records: &[(uintb, Rc<Datatype>)],
+) -> (Vec<(Claim, OpId)>, Vec<OpId>, Vec<(OpId, bool, int4)>) {
     use kuna_num::opcodes::OpCode;
     let mut out = Vec::new();
     let mut escapes = Vec::new();
     let mut through = Vec::new();
     let mut seen: crate::kuna_fasthash::FxHashSet<VarnodeId> = Default::default();
     let mut work = vec![base];
+    let sdk = data.get_arch().sdk_types;
+    let in_frame = |op: &PcodeOp| {
+        let out = op.get_out().and_then(|o| data.vbank().get(o));
+        out.is_some_and(|o| o.get_space().get_type() == spacetype::IPTR_SPACEBASE)
+    };
     while let Some(v) = work.pop() {
         if seen.len() > 32 || !seen.insert(v) {
             continue;
         }
         let Some(node) = data.vbank().get(v) else { continue };
+        // A fill or a copy of a constant length is the function's own access.
+        let fill = |r: OpId| sdk.then(|| crate::kuna_repstring::access_through(data, r, v)).flatten();
         for r in node.descend_iter() {
             let Some(op) = data.obank().get(r) else { continue };
             match op.code() {
+                // A frame slot the address is kept in, as the copy or folded
+                // into the effect of the next call.
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT if sdk && in_frame(op) => {
+                    match kept_in(data, r, windows_records).or_else(|| pushed(data, r)) {
+                        Some(taken) => out.extend(taken),
+                        None => escapes.push(r),
+                    }
+                }
                 // A join of the address with others may be any of them.
                 OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL => {
                     let held = op.get_out().and_then(|o| data.vbank().get(o)).is_some_and(|o| o.is_addr_tied());
@@ -775,6 +892,10 @@ pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> (Vec<(Claim, OpId)>, V
                     }
                 }
                 OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
+                    if let Some((stores, size)) = fill(r) {
+                        through.push((r, stores, size));
+                        continue;
+                    }
                     for slot in 1..op.num_input() {
                         if op.get_in(slot) == Some(v) {
                             out.extend(claimed_pointee(data, r, slot).map(|c| (c, r)));
@@ -789,6 +910,10 @@ pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> (Vec<(Claim, OpId)>, V
                     let size = op.get_in(2).and_then(|o| data.vbank().get(o)).map_or(1, |o| o.get_size());
                     through.push((r, true, size));
                 }
+                OpCode::CPUI_CALLOTHER => match fill(r) {
+                    Some((stores, size)) => through.push((r, stores, size)),
+                    None => escapes.push(r),
+                },
                 OpCode::CPUI_INT_ADD
                 | OpCode::CPUI_INT_SUB
                 | OpCode::CPUI_PTRADD
@@ -800,11 +925,69 @@ pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> (Vec<(Claim, OpId)>, V
                 | OpCode::CPUI_INT_SLESS
                 | OpCode::CPUI_INT_LESSEQUAL
                 | OpCode::CPUI_INT_SLESSEQUAL => {}
+                OpCode::CPUI_INT_XOR if sdk => {}
                 _ => escapes.push(r),
             }
         }
     }
     (out, escapes, through)
+}
+
+/// The Windows records the frame addresses `bases`, each an offset, an index
+/// and the address, point at, by frame offset.
+pub(crate) fn records_at(
+    data: &Funcdata,
+    bases: &[(uintb, Option<VarnodeId>, VarnodeId)],
+) -> Vec<(uintb, Rc<Datatype>)> {
+    let record = |&(at, index, base): &(uintb, Option<VarnodeId>, VarnodeId)| {
+        let t = data.vbank().get(base).filter(|_| index.is_none())?.get_type();
+        let to = bare(t.get_ptr_to().filter(|_| t.get_metatype() == type_metatype::TYPE_PTR)?);
+        to.kuna_is_sdk_record().then_some((at, to))
+    };
+    bases.iter().filter_map(record).collect()
+}
+
+/// The record a frame address is taken as by the copy `op`, which keeps it in
+/// a member of one of `records` that points at a Windows record
+/// (`ExceptionInfo.ContextRecord = &context`).
+fn kept_in(data: &Funcdata, op: OpId, records: &[(uintb, Rc<Datatype>)]) -> Option<Vec<(Claim, OpId)>> {
+    let out = data.vbank().get(data.obank().get(op)?.get_out()?)?;
+    let (at, size) = (out.get_offset(), out.get_size() as i64);
+    let (start, rec) = records.iter().find(|(start, t)| at.wrapping_sub(*start) < t.get_size() as uintb)?;
+    let member = member_at(rec, at.wrapping_sub(*start) as i64, size)?;
+    let pointee = bare(member.get_ptr_to().filter(|_| member.get_metatype() == type_metatype::TYPE_PTR)?);
+    pointee.kuna_is_sdk_record().then(|| vec![(Claim::As(pointee, false, true), op)])
+}
+
+/// How many ops [`pushed`] follows one argument slot through.
+const PUSH_STEPS: usize = 32;
+
+/// What the calls that take the frame address the copy `op` stored in an
+/// argument slot take it as, past the calls made between the push and the one
+/// it is for (`push &ps; call GetWindow; push eax; call BeginPaint`). `None`
+/// where anything else reads the slot or no call takes a Windows record there.
+fn pushed(data: &Funcdata, op: OpId) -> Option<Vec<(Claim, OpId)>> {
+    use kuna_num::opcodes::OpCode;
+    let mut work = vec![data.obank().get(op)?.get_out()?];
+    let mut taken = Vec::new();
+    let mut steps = 0;
+    while let Some(v) = work.pop() {
+        for r in data.vbank().get(v)?.descend_iter() {
+            steps += 1;
+            let user = data.obank().get(r).filter(|_| steps <= PUSH_STEPS)?;
+            match user.code() {
+                OpCode::CPUI_INDIRECT | OpCode::CPUI_COPY => work.push(user.get_out()?),
+                OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
+                    let slot = (1..user.num_input()).find(|&s| user.get_in(s) == Some(v))?;
+                    let claim = claimed_pointee(data, r, slot)?;
+                    matches!(&claim, Claim::As(t, ..) if t.kuna_is_sdk_record()).then_some(())?;
+                    taken.push((claim, r));
+                }
+                _ => return None,
+            }
+        }
+    }
+    (!taken.is_empty()).then_some(taken)
 }
 
 /// The cast a call argument needs where the callee's own decompile states a
@@ -814,7 +997,7 @@ pub(crate) fn claims(data: &Funcdata, base: VarnodeId) -> (Vec<(Claim, OpId)>, V
 /// a pointer to another type does not convert to the record's in C (e2fsck
 /// `ext2fs_get_device_size2` hands `ext2fs_fstat` the buffer `uname` filled).
 pub(crate) fn stated_record_cast(data: &Funcdata, op: OpId, slot: int4, cur: &Datatype) -> Option<Rc<Datatype>> {
-    if !data.get_arch().libctypes || slot < 1 || cur.get_metatype() != type_metatype::TYPE_PTR {
+    if !crate::kuna_libcfit::in_force(data) || slot < 1 || cur.get_metatype() != type_metatype::TYPE_PTR {
         return None;
     }
     let fc = data.get_call_specs(data.get_call_specs_index(op)?);
@@ -872,7 +1055,13 @@ fn claimed_pointee(data: &Funcdata, op: OpId, slot: int4) -> Option<Claim> {
     };
     match pointee.get_metatype() {
         type_metatype::TYPE_STRUCT => {
-            let reads = locked && reads_the_record(fc.get_name(), (slot - 1) as usize, pointee.get_name());
+            let index = (slot - 1) as usize;
+            let reads = locked
+                && if pointee.kuna_is_sdk_record() {
+                    !data.get_arch().types()?.kuna_fills_parameter(fc.get_name(), index)
+                } else {
+                    reads_the_record(fc.get_name(), index, pointee.get_name())
+                };
             (pointee.get_size() > 0).then_some(Claim::As(pointee, gained, reads))
         }
         // A pointer to a scalar wider than a byte, declared (`pipe`'s `int *`)
@@ -1195,6 +1384,12 @@ fn record(t: &Rc<Datatype>, types: &dyn TypeFactory) -> Option<Rc<Datatype>> {
     laid_out(&r, types).then_some(r)
 }
 
+/// The integer types of the Windows SDK as wide as a pointer, which hold an
+/// address where one is passed; so do any of 64 bits (`CONTEXT::Rsp`) and the
+/// registers of a 32-bit `CONTEXT`.
+const POINTER_WIDE: [&str; 10] =
+    ["DWORD_PTR", "INT_PTR", "LONG_PTR", "LPARAM", "LRESULT", "SIZE_T", "SSIZE_T", "UINT_PTR", "ULONG_PTR", "WPARAM"];
+
 /// Can `other`, `rel` bytes into the hint typed `container` (the record `rec`
 /// or an array of it), share the record's bytes?
 fn holds(container: &Rc<Datatype>, rec: &Rc<Datatype>, rel: i64, other: &Rc<Datatype>) -> bool {
@@ -1223,28 +1418,52 @@ fn holds(container: &Rc<Datatype>, rec: &Rc<Datatype>, rel: i64, other: &Rc<Data
         // typed or not (e2fsck's inode words in a `stat`'s `st_ino`); a byte
         // test of one is the member's (`testb $0x8, st_mode+1`).
         type_metatype::TYPE_UNKNOWN => {
-            width < 2 || !leaf_at(rec, at).is_some_and(|(leaf, off)| off > 0 && is_scalar(&leaf))
+            // A word inside a `SOCKADDR`'s bytes is a member of the address
+            // it stands for (`sockaddr_in`); a wider one copies the record.
+            let family = rec.kuna_is_sdk_record() && rec.get_name() == "SOCKADDR";
+            let across = |leaf: &Datatype| width <= 8 && width > leaf.get_size() as i64 && !starts_a_field(rec, at);
+            let inside = |(leaf, off): (Rc<Datatype>, i64)| (off > 0 && is_scalar(&leaf)) || (family && across(&leaf));
+            width < 2 || !leaf_at(rec, at).is_some_and(inside)
         }
         // An integer that starts a member is that member or its low bytes,
         // unless the member is a pointer (rsyslog's `int` in a `group`'s
         // `gr_name`); one on a later element of an array stays inside it.
         type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_BOOL => {
-            if starts_a_field(rec, at) {
-                leaf_at(rec, at).is_none_or(|(leaf, _)| leaf.get_metatype() != type_metatype::TYPE_PTR)
+            // A whole Windows record used as one number (`FILETIME` ticks).
+            let number = rec.kuna_is_sdk_record() && rec.get_metatype() == type_metatype::TYPE_STRUCT && width == size;
+            if number && leaf_at(rec, at).is_some_and(|(leaf, _)| (leaf.get_size() as i64) < width) {
+                false
+            } else if starts_a_field(rec, at) {
+                // Windows code keeps numbers in its handles and addresses
+                // (`hbrBackground = COLOR_WINDOW + 1`).
+                let whole = |leaf: &Datatype| rec.kuna_is_sdk_record() && leaf.get_size() as i64 == width;
+                leaf_at(rec, at).is_none_or(|(leaf, _)| leaf.get_metatype() != type_metatype::TYPE_PTR || whole(&leaf))
             } else {
                 leaf_at(rec, at).is_some_and(|(leaf, off)| {
                     is_integer(&leaf) && (if off == 0 { width <= leaf.get_size() as i64 } else { width == 1 })
                 })
             }
         }
+        // Windows keeps addresses in integers declared as wide as a pointer.
         type_metatype::TYPE_PTR | type_metatype::TYPE_FLOAT => {
-            member_at(rec, at, lead.get_size() as i64).is_some_and(|m| m.get_metatype() == lead.get_metatype())
+            member_at(rec, at, lead.get_size() as i64).is_some_and(|m| {
+                let meta = lead.get_metatype();
+                m.get_metatype() == meta
+                    || (meta == type_metatype::TYPE_PTR
+                        && rec.kuna_is_sdk_record()
+                        && is_integer(&m)
+                        && (m.get_size() == 8
+                            || rec.get_name() == "CONTEXT"
+                            || POINTER_WIDE.contains(&m.get_name())))
+            })
         }
         // A struct exactly on a struct member is that member, whatever the
         // two spellings (the table's `sigset_t` is DWARF's `__sigset_t`).
         type_metatype::TYPE_STRUCT => member_at(rec, at, lead.get_size() as i64).is_some_and(|m| {
             m.get_metatype() == type_metatype::TYPE_STRUCT && (!Rc::ptr_eq(&m, rec) || m.get_name() == lead.get_name())
         }),
+        type_metatype::TYPE_UNION if rec.kuna_is_sdk_record() => member_at(rec, at, lead.get_size() as i64)
+            .is_some_and(|m| m.get_metatype() == type_metatype::TYPE_UNION && m.get_name() == lead.get_name()),
         _ => false,
     }
 }

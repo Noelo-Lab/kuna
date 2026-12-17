@@ -4640,6 +4640,57 @@ moves.
   both. PE/COFF only; a same-named definition/export is never retyped because this
   pass emits no global by-name prototype.
 
+- **(kuna) The Windows API as the SDK declares it** (`wintypes`, default `sdk`,
+  `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_wintypes.rs (WinTypesPass)`):
+  the hand table above states 147 exports, so on x86 every other API call lost its
+  arguments (`GetVersionExA()`), and the ones it does state take `void *` and
+  `unsigned int`. This pass parks the SDK's own declaration at each import of a
+  system library, over what the hand table parked there: the parameter count, the
+  bytes an x86 callee pops or that it is `__cdecl` (`wsprintfA`), its open
+  argument tail, the SDK's typedef names and its records.
+
+  *The table.* `decompiler/crates/kuna-analysis/data/win32api` holds two deflate
+  streams of sorted text lines, `functions.z` (13,000 exports of 95 libraries) and
+  `types.z` (4,600 types), 370 KB together, unpacked on first use: a run that meets
+  no PE import of a covered library never unpacks them. `scripts/win32api/gen.py` writes them from two
+  sources. The Windows metadata in the `windows-bindgen` 0.66.0 crate (MIT or
+  Apache-2.0, read as ECMA-335 tables by `winmd.py`) gives every function, record,
+  callback and the library that exports it. It spells parameters in its own reduced
+  vocabulary, so the typedef names (`LPCSTR`, `LPARAM`, `SIZE_T`) come from the
+  mingw-w64 13.0.0 headers, read through clang (`spellings.py`), and are used only
+  where both sources agree on the width. A line starts with the targets it holds
+  for (x86, x86-64, Arm64, other 32-bit), because a layout differs with pointer
+  width and, on x86, with packing. `check_layouts.py` compares every layout with
+  what clang computes from the mingw-w64 headers.
+
+  *Shapes.* An unnamed member structure gives its members to the record that holds
+  it, as C does (`OVERLAPPED::Offset`, `VARIANT::vt`), and so does an unnamed
+  two-arm union for the arm that is such a structure. A 32-bit program reads a
+  `LARGE_INTEGER` by its halves and a 64-bit one whole, so a pointer to one is a
+  pointer to the union on the first and to `LONGLONG` on the second.
+
+  *Which function gets a declaration.* One the image imports from a library the
+  table covers, by the DLL the import directory names. The same spelling from
+  another library is another function (`cygwin1.dll`'s `connect` is `__cdecl`), and
+  so is a C runtime export, which the libc tables declare. A name a `--declare`
+  directive or a symbol gives to an address of a Windows image resolves through the
+  same table (`declared_prototype`). `_CxxThrowException` is the one hand-table
+  entry the table lacks and keeps.
+
+  *Types.* A typedef is interned under its SDK name over the type it stands for
+  and flagged `sdk_typedef`; it compares equal to that type, and chapter 05 says
+  when its name is printed. A record is flagged `sdk_record`, which holds it to the
+  frame and reach rules of a laid-out libc record (chapters 05 and 06). Where the
+  image's own DWARF or PDB defines the record, under the SDK's name or its tag
+  (`_STARTUPINFOA`, `tagMSG`) and as wide, that definition is used; where another
+  type holds the name, a pointer to the record is `void *`. The calls name their
+  arguments and results as `libcnames` does for the hand table: that table's names
+  first, the SDK's for the rest, and a result after the kind of handle it is
+  (`hWnd`, `hKey`).
+
+  Off a PE the pass reads nothing and every output is unchanged. `option wintypes
+  off` restores the hand table alone. `tests/stages/kuna-wintypes.xml`.
+
   The libc tables meet the same `__stdcall` default on an i386 PE and need the
   opposite answer: every export of a Microsoft C runtime DLL is `__cdecl`, so the
   caller removes the arguments. Left under the default model, a locked

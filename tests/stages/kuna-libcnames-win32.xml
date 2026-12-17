@@ -72,7 +72,7 @@ c3
 <stringmatch name="libcnames-win32 #1: with the option off LoadLibraryW's result is a vN" min="1" max="1">^  v1 = LoadLibraryW\(a0\);$</stringmatch>
 <stringmatch name="libcnames-win32 #2: with the option on it is hModule, on i386 and x86-64" min="2" max="2">^  hModule = LoadLibraryW\(a0\);$</stringmatch>
 <stringmatch name="libcnames-win32 #3: GetProcAddress takes hModule and its result keeps v2" min="2" max="2">^  v2 = GetProcAddress\(hModule,a1\);$</stringmatch>
-<stringmatch name="libcnames-win32 #4: the module handle is declared void * under its SDK name" min="2" max="2">^  void \*hModule; // </stringmatch>
+<stringmatch name="libcnames-win32 #4: the module handle is declared HMODULE under its SDK name" min="2" max="2">^  HMODULE hModule; // </stringmatch>
 <stringmatch name="libcnames-win32 #5: CreateFileW's result is hFile, its pointer slots NULL" min="2" max="2">^  hFile = CreateFileW\(a0,0x80000000,1,NULL,3,0x80,NULL\);$</stringmatch>
 <stringmatch name="libcnames-win32 #6: CloseHandle reads hFile" min="2" max="2">^ +CloseHandle\(hFile\);$</stringmatch>
 <stringmatch name="libcnames-win32 #7: renaming hModule renames it alone" min="1" max="1">^  v2 = GetProcAddress\(mod,a1\);$</stringmatch>

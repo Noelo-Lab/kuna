@@ -1,0 +1,111 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna `wintypes`: a call to a Windows library has the parameters, the stack
+    cleanup, the typedef names and the structures the Windows SDK gives it.
+
+    Stage / sub-stage: P1 "external-refinement" (the declarations), with the P5
+    and P6 rules a Windows structure is held to on the stack.  The table is
+    generated from Microsoft's Windows metadata by scripts/win32api/gen.py and
+    read by kuna-analysis protos/kuna_wintypes.rs.
+
+    The fixtures are
+    decompiler/crates/kuna-analysis/tests/fixtures/wintypes_{i386,x86_64}.exe
+    (clang 14 -O2 for i686-pc-windows-msvc and x86_64-pc-windows-msvc,
+    lld-link; source and recipe in wintypes.c), stripped.
+
+    Pass 1 (i386) sets the option off, the hand-written table of 150
+    functions: `launch` passes untyped pointers and GetVersionExA has no
+    declaration.  Pass 2 is the shipped default.  `is_nt` reads two members of
+    the OSVERSIONINFOA the call filled.  `launch` clears a STARTUPINFOA member
+    by member, hands wsprintfA (__cdecl, variadic) its four arguments and reads
+    the PROCESS_INFORMATION.  `window` stores zeros that later stores replace
+    and a callback in the WNDCLASSEXA it registers.  `seed` reads a FILETIME
+    and a LARGE_INTEGER by their halves, each one object though spare bytes
+    follow it.  `total` keeps its array.  `report` hands its EXCEPTION_RECORD to
+    no declared function: the EXCEPTION_POINTERS member that holds its address
+    says what it is.  Pass 3 (x86-64) has the 64-bit layouts; there `seed` uses
+    the FILETIME as one number, which stays one.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>option wintypes off</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/wintypes_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401130</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option wintypes sdk</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/wintypes_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401040</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401130</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401260</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401360</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401490</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/wintypes_x86_64.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x140001000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1400011e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x140001300</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1400013e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x140001630</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="WINTYPES #1: off, GetVersionExA is handed an array" min="1" max="1">^  GetVersionExA\(v1\);$</stringmatch>
+<stringmatch name="WINTYPES #2: off, CreateProcessA is handed untyped storage" min="1" max="1">^  if \(CreateProcessA\(0,v1,0,0,0,0,0,0,&amp;Stack[0-9a-f]+,v2\)\) \{$</stringmatch>
+<stringmatch name="WINTYPES #3: the version record, on i386 and x86-64" min="2" max="2">^  OSVERSIONINFOA VersionInformation; // </stringmatch>
+<stringmatch name="WINTYPES #4: two members of it are tested" min="2" max="2">^  return 5 &lt;= VersionInformation\.dwMajorVersion &amp;&amp; VersionInformation\.dwPlatformId == 2;$</stringmatch>
+<stringmatch name="WINTYPES #5: an array of a typedef stays an array" min="1" max="1">^  DWORD idProcess \[256\]; // </stringmatch>
+<stringmatch name="WINTYPES #6: one DWORD is no array" min="1" max="1">^  DWORD cbNeeded; // </stringmatch>
+<stringmatch name="WINTYPES #7: a cleared record is cleared by member" min="2" max="2">^  StartupInfo\.lpReserved2 = NULL;$</stringmatch>
+<stringmatch name="WINTYPES #8: its size is the size of the target layout" min="1" max="1">^  StartupInfo\.cb = 0x44;$</stringmatch>
+<stringmatch name="WINTYPES #9: and 0x68 on x86-64" min="1" max="1">^  StartupInfo\.cb = 0x68;$</stringmatch>
+<stringmatch name="WINTYPES #10: a __cdecl variadic import keeps its arguments" min="2" max="2">^  wsprintfA\(CommandLine,"\\"%s\\" /q %d",a0,.*GetTickCount\(\)\);$</stringmatch>
+<stringmatch name="WINTYPES #11: both records are passed by address" min="2" max="2">CreateProcessA\(NULL,CommandLine,NULL,NULL,0,0,NULL,NULL,&amp;StartupInfo,&amp;ProcessInformation\)</stringmatch>
+<stringmatch name="WINTYPES #12: the handle the call filled is read by name" min="2" max="2">^ +WaitForSingleObject\(ProcessInformation\.hProcess,0xffffffff\);$</stringmatch>
+<stringmatch name="WINTYPES #13: zeros that later stores replace do not cost the class its slot" min="2" max="2">^  WNDCLASSEXA v[0-9]; // </stringmatch>
+<stringmatch name="WINTYPES #14: a cursor kept in the record does not name it" min="2" max="2">^  v[0-9]\.hCursor = LoadCursorA\(NULL,\(LPCSTR\)0x7f00\);$</stringmatch>
+<stringmatch name="WINTYPES #15: the callback member takes the function" min="2" max="2">^  v[0-9]\.lpfnWndProc = \(WNDPROC\)0x(401240|1400012f0);$</stringmatch>
+<stringmatch name="WINTYPES #16: the message loop reads the MSG" min="1" max="1">^  return Msg\.wParam;$</stringmatch>
+<stringmatch name="WINTYPES #17: a FILETIME and a LARGE_INTEGER are read by their halves on i386" min="1" max="1">^  return SystemTimeAsFileTime\.dwHighDateTime \^ SystemTimeAsFileTime\.dwLowDateTime \^ PerformanceCount\.u\.LowPart \^ PerformanceCount\.u\.HighPart;$</stringmatch>
+<stringmatch name="WINTYPES #18: a FILETIME used as one number is a number" min="1" max="1">^  return \(PerformanceCount \^ SystemTimeAsFileTime\) &gt;&gt; 7;$</stringmatch>
+<stringmatch name="WINTYPES #19: the call casts its address" min="1" max="1">^  GetSystemTimeAsFileTime\(\(FILETIME \*\)&amp;SystemTimeAsFileTime\);$</stringmatch>
+<stringmatch name="WINTYPES #20: a record is what the member that keeps its address points at" min="2" max="2">^  EXCEPTION_RECORD v[0-9]; // </stringmatch>
+<stringmatch name="WINTYPES #21: and its members are named" min="2" max="2">^  v[0-9]\.ExceptionAddress = (a1|v1);$</stringmatch>
+<stringmatch name="WINTYPES #22: an address sits on an integer register of a CONTEXT" min="1" max="1">^  ContextRecord\.Esp = \(DWORD\)&amp;Stack</stringmatch>
+<stringmatch name="WINTYPES #23: and on a 64-bit one" min="1" max="1">^  ContextRecord\.Rsp = \(DWORD64\)v[0-9];$</stringmatch>
+</decompilertest>
