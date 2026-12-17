@@ -4531,15 +4531,15 @@ divided by -1 fits the wide signed division and not the narrow one, so a signed
 division is narrowed only when a constant or a narrower operand rules that pair
 out, or when the division is wider than a register and every read takes its low
 half: that form faults on the pair itself. `(long)a / b` of two 32-bit values in
-a 64-bit register does not, and keeps its width. A
+a 64-bit register does not, and keeps its width. The most negative constant is
+refused in a signed division, because its literal is unsigned in C. So are a
 dividend with a real high half, a free operand and a 16-byte constant whose bit
-63 is set (its high half is not recorded) are refused. Where `RuleSubCommute`
-applies, or `RuleSubZext` is about to fold the read into its extension, the
-division is left to them. A quotient that may be multiplied back by its divisor
-keeps its width, because `RuleModOpt` matches `x - (x / c) * c` at one width;
-the remainder it makes is then narrowed. Only a constant factor unrelated to a
-constant divisor rules that out. An 8-byte remainder shifted into the high
-half of the next dividend keeps its width too, so a long division step prints as
+63 is set (its high half is not recorded). Where `RuleSubCommute` applies, or
+`RuleSubZext` is about to fold the read into its extension, the division is left
+to them. A result that arithmetic takes at its full width, directly or through
+copies, keeps it: a narrower division would only move the extension behind it,
+and would hide it from `RuleModOpt`, which makes `x % c` of `x - (x / c) * c` at
+one width, and from the next step of a long division, which prints as
 `(hi % d << 0x20 | lo) / d`. `tests/stages/kuna-divnarrow.xml` pins each shape.
 
 **De-vectorized reductions** (`option devectorize`, default **off**) —

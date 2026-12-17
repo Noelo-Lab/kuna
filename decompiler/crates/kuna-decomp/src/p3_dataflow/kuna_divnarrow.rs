@@ -37,6 +37,8 @@ use crate::funcdata::Funcdata;
 
 /// Operations followed below a constant operand.
 const MAX_DEPTH: u32 = 4;
+/// Copies of a result followed to its readers.
+const MAX_COPIES: usize = 16;
 
 pub struct RuleDivNarrow {
     group: String,
@@ -126,11 +128,14 @@ fn operand(data: &Funcdata, vn: VarnodeId) -> Option<Operand> {
     }
 }
 
-/// Does extending the low `half` bytes of `operand` give all of it?
+/// Does extending the low `half` bytes of `operand` give all of it?  The most
+/// negative constant is left wide: its literal is unsigned in C, and would make
+/// the narrower signed division an unsigned one.
 fn fits(data: &Funcdata, operand: Operand, half: i32, signed: bool) -> bool {
     match operand {
         Operand::Const(value) if signed => {
-            sign_extended(value, half * 2) == sign_extended(value & wide_mask(half), half)
+            let low = value & wide_mask(half);
+            low != 1 << (half * 8 - 1) && sign_extended(value, half * 2) == sign_extended(low, half)
         }
         Operand::Const(value) => value <= wide_mask(half),
         Operand::Sext(vn) => signed && size(data, vn) <= half,
@@ -140,11 +145,11 @@ fn fits(data: &Funcdata, operand: Operand, half: i32, signed: bool) -> bool {
     }
 }
 
-/// Can `a s/ b` be the most negative value of `half` bytes divided by -1?
+/// Can `a s/ b`, whose operands fit, be the most negative value of `half` bytes
+/// divided by -1?
 fn may_overflow(data: &Funcdata, a: Operand, b: Operand, half: i32) -> bool {
-    let lowest = 1u128 << (half * 8 - 1);
     let dividend = match a {
-        Operand::Const(value) => value & wide_mask(half) == lowest,
+        Operand::Const(_) => false,
         Operand::Zext(vn) | Operand::Sext(vn) => size(data, vn) == half,
     };
     let divisor = match b {
@@ -207,33 +212,28 @@ fn subpiece_commutes(data: &Funcdata, out: VarnodeId, divisor_vn: VarnodeId, a: 
         })
 }
 
-/// Is the result shifted into the high half of a wider value, as a long
-/// division does with the remainder of each step?
-fn becomes_high_half(data: &Funcdata, out: VarnodeId, half: i32) -> bool {
-    data.vbank().get(out).expect("divnarrow: stale varnode").descend_iter().any(|reader| {
-        data.obank().get(reader).is_some_and(|op| {
-            op.code() == CPUI_INT_LEFT
-                && op.get_in(1).and_then(|amount| constant(data, amount)) == Some((half * 8) as u64)
-        })
-    })
-}
-
-/// May the quotient be multiplied back by its divisor?  `RuleModOpt` turns
-/// `x - (x / c) * c` into `x % c`, and matches it at one width.  A factor or a
-/// divisor held in a register may become a constant only later.
-fn may_become_remainder(data: &Funcdata, out: VarnodeId, divisor: Operand) -> bool {
-    let mask = calc_mask(size(data, out));
-    data.vbank().get(out).expect("divnarrow: stale varnode").descend_iter().any(|reader| {
-        let Some(op) = data.obank().get(reader).filter(|op| op.code() == CPUI_INT_MULT) else { return false };
-        let factor = if op.get_in(0) == Some(out) { op.get_in(1) } else { op.get_in(0) };
-        match (divisor, factor.and_then(|factor| constant(data, factor))) {
-            (Operand::Const(value), Some(by)) => {
-                let value = value as u64;
-                (by.wrapping_sub(value) & mask) == 0 || (by.wrapping_add(value) & mask) == 0
+/// Does arithmetic take the result at its full width, directly or through
+/// copies?  A narrower division then only moves the extension behind it, and can
+/// hide it from a rule that has yet to fold both: `RuleModOpt` makes `x % c` of
+/// `x - (x / c) * c`, whose product may still be a shift and a difference, and a
+/// long division shifts each remainder into the high half of the next dividend.
+fn continues_wide(data: &Funcdata, out: VarnodeId) -> bool {
+    let mut values = vec![out];
+    let mut next = 0;
+    while let Some(&value) = values.get(next) {
+        next += 1;
+        let Some(value) = data.vbank().get(value) else { continue };
+        for op in value.descend_iter().filter_map(|reader| data.obank().get(reader)) {
+            match op.code() {
+                CPUI_INT_ADD | CPUI_INT_SUB | CPUI_INT_MULT | CPUI_INT_LEFT | CPUI_INT_2COMP => return true,
+                CPUI_COPY if values.len() < MAX_COPIES => {
+                    values.extend(op.get_out().filter(|copy| !values.contains(copy)));
+                }
+                _ => {}
             }
-            _ => true,
         }
-    })
+    }
+    false
 }
 
 fn insert_before(
@@ -297,10 +297,7 @@ impl Rule for RuleDivNarrow {
         if width <= 8 && matches!((a, b), (Operand::Const(_), Operand::Const(_))) {
             return 0;
         }
-        if subpiece_commutes(data, out, divisor, a, b, signed)
-            || (width <= 8 && becomes_high_half(data, out, half))
-            || (matches!(code, CPUI_INT_DIV | CPUI_INT_SDIV) && may_become_remainder(data, out, b))
-        {
+        if subpiece_commutes(data, out, divisor, a, b, signed) || continues_wide(data, out) {
             return 0;
         }
         if signed && may_overflow(data, a, b, half) && !(faults_on_overflow(data, width) && reads_low(data, out, half)) {

@@ -297,23 +297,30 @@ fn operands_that_need_the_full_width_keep_it() {
             refused(code, half, sext, extended_constant, low_reads);
         }
     }
+    // `INT_MIN / d`: C reads the literal of `INT_MIN` as unsigned.
+    let lowest: Shape = |fd, at, half, _| {
+        let value = fd.new_constant(half, 1 << (half * 8 - 1));
+        (insert_before(fd, at, CPUI_INT_SEXT, half * 2, &[value]), None)
+    };
+    for half in [4, 8] {
+        for code in SIGNED {
+            refused(code, half, lowest, sext, low_reads);
+            refused(code, half, lowest, zext_narrow, low_reads);
+            refused(code, half, sext, lowest, low_reads);
+        }
+    }
     // A 16-byte constant with bit 63 set does not state its high half.
     let ambiguous: Shape = |fd, _, half, _| (fd.new_constant(half * 2, u64::MAX), None);
     refused(CPUI_INT_DIV, 8, ambiguous, zext, low_reads);
     refused(CPUI_INT_SDIV, 8, sext, ambiguous, low_reads);
 }
 
-/// One truncation of a division of two extensions belongs to `RuleSubCommute`,
-/// and the remainder of a long division step stays in the next dividend.
+/// One truncation of a division of two extensions belongs to `RuleSubCommute`.
 #[test]
 fn shapes_other_rules_fold_are_left_to_them() {
     fn low_read(fd: &mut Funcdata, at: OpId, wide: VarnodeId, half: i32) {
         let zero = fd.new_constant(4, 0);
         insert_before(fd, at, CPUI_SUBPIECE, half, &[wide, zero]);
-    }
-    fn high_half(fd: &mut Funcdata, at: OpId, wide: VarnodeId, half: i32) {
-        let amount = fd.new_constant(4, (half * 8) as u64);
-        insert_before(fd, at, CPUI_INT_LEFT, half * 2, &[wide, amount]);
     }
     for half in [4, 8] {
         for code in UNSIGNED {
@@ -327,35 +334,43 @@ fn shapes_other_rules_fold_are_left_to_them() {
             refused(code, half, sext, small_constant, low_read);
         }
     }
-    refused(CPUI_INT_REM, 4, zext, zext, high_half);
 }
 
-/// `x - (x / c) * c` is a remainder `RuleModOpt` has yet to fold.
+/// Arithmetic on the whole result may still fold with the division: `x / 7 * 7`
+/// before and after its product is recognized, and a long division step.
 #[test]
-fn a_quotient_multiplied_back_by_its_divisor_keeps_its_width() {
-    fn times<const FACTOR: u64>(fd: &mut Funcdata, at: OpId, wide: VarnodeId, half: i32) {
-        let factor = fd.new_constant(half * 2, FACTOR & calc_mask(half * 2));
-        insert_before(fd, at, CPUI_INT_MULT, half * 2, &[wide, factor]);
+fn a_result_that_continues_at_the_full_width_keeps_it() {
+    fn by<const CODE: i32, const VALUE: u64>(fd: &mut Funcdata, at: OpId, wide: VarnodeId, half: i32) {
+        let value = if VALUE == HALF_BITS { (half * 8) as u64 } else { VALUE };
+        let value = fd.new_constant(half * 2, value);
+        let code = [CPUI_INT_MULT, CPUI_INT_LEFT, CPUI_INT_ADD, CPUI_INT_SUB][CODE as usize];
+        insert_before(fd, at, code, half * 2, &[wide, value]);
     }
+    const HALF_BITS: u64 = u64::MAX;
     fn times_register(fd: &mut Funcdata, at: OpId, wide: VarnodeId, half: i32) {
         let factor = input(fd, half * 2, 0x400);
         insert_before(fd, at, CPUI_INT_MULT, half * 2, &[factor, wide]);
     }
-    for half in [4, 8] {
-        refused(CPUI_INT_DIV, half, zext, small_constant, times::<10>);
-        refused(CPUI_INT_DIV, half, zext, small_constant, times::<{ 0u64.wrapping_sub(10) }>);
-        refused(CPUI_INT_DIV, half, zext, small_constant, times_register);
-        refused(CPUI_INT_DIV, half, zext, zext, times_register);
-        refused(CPUI_INT_DIV, half, zext, zext, times::<10>);
-        refused(CPUI_INT_SDIV, half, sext, small_constant, times::<{ 0u64.wrapping_sub(10) }>);
+    fn negated(fd: &mut Funcdata, at: OpId, wide: VarnodeId, half: i32) {
+        insert_before(fd, at, CPUI_INT_2COMP, half * 2, &[wide]);
     }
-    let (mut fd, anchor) = fixture();
-    let (a, _) = zext(&mut fd, anchor, 4, 0x200);
-    let (b, _) = small_constant(&mut fd, anchor, 4, 0x300);
-    let wide = insert_before(&mut fd, anchor, CPUI_INT_DIV, 8, &[a, b]);
-    times::<3>(&mut fd, anchor, wide, 4);
-    let op = fd.vbank().get(wide).unwrap().get_def().unwrap();
-    assert_eq!(RuleDivNarrow::new("analysis").apply_op(op, &mut fd), 1);
+    fn copied(fd: &mut Funcdata, at: OpId, wide: VarnodeId, half: i32) {
+        let copy = insert_before(fd, at, CPUI_COPY, half * 2, &[wide]);
+        by::<1, 3>(fd, at, copy, half);
+    }
+    let readers: [fn(&mut Funcdata, OpId, VarnodeId, i32); 8] =
+        [by::<0, 10>, by::<1, 3>, by::<1, HALF_BITS>, by::<2, 1>, by::<3, 1>, times_register, negated, copied];
+    for half in [4, 8] {
+        for read in readers {
+            for code in UNSIGNED {
+                refused(code, half, zext, small_constant, read);
+                refused(code, half, zext, zext, read);
+            }
+            for code in SIGNED {
+                refused(code, half, sext, small_constant, read);
+            }
+        }
+    }
 }
 
 /// `SUB164(ZEXT416(n) / ZEXT816(4),0)`: the constant keeps its extension, which
