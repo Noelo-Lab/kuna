@@ -402,6 +402,12 @@ fn call_output_type_local(data: &Funcdata, op: OpId, opcode: OpCode) -> Option<R
             }
         }
     }
+    // (kuna `wintypes`) `GetProcAddress(h,"Name")` returns a pointer to Name.
+    if opcode == OpCode::CPUI_CALL {
+        if let Some(ct) = crate::kuna_procaddress::output_type(data, op) {
+            return Some(ct);
+        }
+    }
     // C++ `TypeOpCall`: the prototype lives only when in(0) is an fspec reference;
     // a CALL whose in(0) is not an fspec falls through to the default.
     if opcode == OpCode::CPUI_CALL {

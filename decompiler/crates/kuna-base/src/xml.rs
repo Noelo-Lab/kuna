@@ -2534,7 +2534,8 @@ mod tests {
         // and kuna-stringcalls / the string routines MSVC inlines print as calls (option stringcalls)
         // and kuna-divnarrow / a division at the width of its operands, not of the divide instruction
         // and kuna-winconstants / a Windows API call's constants print as the SDK's names (option wintypes constants)
-        assert_eq!(count, 1166, "corpus file count drifted");
+        // and kuna-procaddress / GetProcAddress of an API's name returns a pointer to the API (option wintypes)
+        assert_eq!(count, 1167, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

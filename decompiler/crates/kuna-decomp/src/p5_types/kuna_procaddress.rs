@@ -1,0 +1,339 @@
+//! (kuna `wintypes`) What `GetProcAddress(h,"Name")` returns: a pointer to the
+//! API the table declares under `Name`.
+//!
+//! The SDK declares the result `FARPROC`, a pointer to a function of no stated
+//! parameters, so a call through the variable that holds it has no prototype:
+//! on x86 the arguments pushed for it stay behind as stores to locals, and the
+//! bytes the callee pops are unknown, which leaves return addresses in the
+//! frame (`v38 = (void *)0x401902`). Where the name is a literal the table
+//! declares, the call's result is typed as a pointer to that declaration
+//! ([`output_type`]), and the variable takes the API's name through the
+//! library naming pass (`kuna_libcnames`). `FARPROC` is `void *` in the
+//! table, so the assignment needs no cast. A call through it then takes the
+//! prototype the way any call through a typed function pointer does
+//! (`ActionDeindirect`), purge included.
+//!
+//! The type is declined where it could be wrong:
+//! - the name is not a literal (an ordinal, a computed string);
+//! - a value or a storage location the result reaches also holds the result
+//!   of a `GetProcAddress` for another name: one variable, two prototypes;
+//! - the result is kept in a global, which other functions read;
+//! - the module handle comes from `LoadLibrary`/`GetModuleHandle` of a
+//!   literal library that does not export the name as the SDK declares it,
+//!   or of `NULL`, the image itself.
+
+use std::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use kuna_base::address::Address;
+use kuna_base::types::{int4, uint4};
+use kuna_num::opcodes::OpCode;
+
+use crate::context::{OpId, VarnodeId};
+use crate::dtype::{Datatype, TypeFactory};
+use crate::fspec::{FuncCallSpecs, FuncProto, PrototypePieces, EXTRAPOP_UNKNOWN};
+use crate::funcdata::Funcdata;
+
+/// The table's declaration of the API `name` for an image of the language
+/// `archid`, and whether it is `__cdecl`.
+pub type Prototype = fn(name: &str, archid: &str, types: &dyn TypeFactory, word_size: uint4) -> Option<(PrototypePieces, bool)>;
+
+/// Whether the library `dll` (a file name, `kernel32.dll`, or its stem) exports
+/// `name` as the SDK declares it; `None` when the table does not cover it.
+pub type Exports = fn(name: &str, dll: &str) -> Option<bool>;
+
+/// The table, as one function's decompile reads it.
+pub struct SdkApi {
+    pub prototype: Prototype,
+    pub exports: Exports,
+    pub archid: String,
+    pub word_size: uint4,
+    /// The pointer type built for each name, `None` for one the table refuses.
+    built: RefCell<HashMap<String, Option<Rc<Datatype>>>>,
+    /// The (space, offset) of each callee declared as the table's
+    /// `GetProcAddress`.
+    resolvers: OnceCell<Vec<(int4, u64)>>,
+    /// The answers of [`Exports`], by name and library.
+    exported: RefCell<HashMap<(String, String), Option<bool>>>,
+}
+
+impl SdkApi {
+    pub fn new(prototype: Prototype, exports: Exports, archid: String, word_size: uint4) -> SdkApi {
+        SdkApi {
+            prototype,
+            exports,
+            archid,
+            word_size,
+            built: RefCell::new(HashMap::new()),
+            resolvers: OnceCell::new(),
+            exported: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// [`Exports`], asked once per name and library.
+    fn exports(&self, name: &str, dll: &str) -> Option<bool> {
+        let key = (name.to_string(), dll.to_string());
+        if let Some(&known) = self.exported.borrow().get(&key) {
+            return known;
+        }
+        let known = (self.exports)(name, dll);
+        self.exported.borrow_mut().insert(key, known);
+        known
+    }
+
+    /// Is the callee at `entry` the table's `GetProcAddress`?
+    fn resolves(&self, fd: &Funcdata, entry: &Address) -> bool {
+        let resolvers = self.resolvers.get_or_init(|| {
+            let protos = &fd.get_arch().callee_protos;
+            protos
+                .iter()
+                .filter(|(_, _, p)| p.kuna_library_table && p.name == "GetProcAddress" && p.intypes.len() == 2)
+                .map(|(space, offset, _)| (*space, *offset))
+                .collect()
+        });
+        entry.get_space().is_some_and(|space| resolvers.contains(&(space.get_index(), entry.get_offset())))
+    }
+
+    /// A pointer to the declaration of `name`, built once.
+    fn pointer(&self, types: &dyn TypeFactory, name: &str) -> Option<Rc<Datatype>> {
+        if let Some(done) = self.built.borrow().get(name) {
+            return done.clone();
+        }
+        let built = (self.prototype)(name, &self.archid, types, self.word_size).and_then(|(pieces, cdecl)| {
+            let code = if cdecl {
+                types.get_type_code_proto_named(&pieces, "__cdecl")
+            } else {
+                types.get_type_code_proto(&pieces)
+            };
+            types.get_type_pointer(types.get_size_of_pointer(), code.ok()?, self.word_size).ok()
+        });
+        self.built.borrow_mut().insert(name.to_string(), built.clone());
+        built
+    }
+}
+
+/// The names a `GetProcAddress` result may take, interned for the naming pass.
+fn intern(name: &str) -> &'static str {
+    thread_local! {
+        static NAMES: RefCell<HashSet<&'static str>> = RefCell::new(HashSet::new());
+    }
+    NAMES.with(|names| {
+        if let Some(&held) = names.borrow().get(name) {
+            return held;
+        }
+        let held: &'static str = Box::leak(name.to_string().into_boxed_str());
+        names.borrow_mut().insert(held);
+        held
+    })
+}
+
+/// Is `fc` a call to the `GetProcAddress` the load declared from the table?
+fn is_get_proc_address(fd: &Funcdata, sdk: &SdkApi, fc: &FuncCallSpecs) -> bool {
+    fd.obank().get(fc.get_op()).is_some_and(|o| o.code() == OpCode::CPUI_CALL && o.num_input() == 3)
+        && sdk.resolves(fd, fc.get_entry_address())
+}
+
+/// The value `vn` is, through copies and casts: a constant's, or the address
+/// of a global the printer spells as one (`PTRSUB(0,#addr)`).
+fn constant(fd: &Funcdata, mut vn: VarnodeId) -> Option<u64> {
+    for _ in 0..4 {
+        let v = fd.vbank().get(vn)?;
+        if v.is_constant() {
+            return Some(v.get_offset());
+        }
+        let def = fd.obank().get(v.get_def()?)?;
+        match def.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST => vn = def.get_in(0)?,
+            OpCode::CPUI_PTRSUB => {
+                let base = fd.vbank().get(def.get_in(0)?)?;
+                let offset = fd.vbank().get(def.get_in(1)?)?;
+                return (base.is_constant() && offset.is_constant())
+                    .then(|| base.get_offset().wrapping_add(offset.get_offset()));
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The identifier spelled at `addr` of the image, in bytes of `wide` width,
+/// up to its terminator.
+fn literal(fd: &Funcdata, addr: u64, wide: bool) -> Option<String> {
+    let arch = fd.get_arch();
+    let space = arch.manage.get_default_data_space()?;
+    let loader = arch.loader.as_ref()?;
+    let mut image = loader.try_borrow_mut().ok()?;
+    let width = if wide { 2 } else { 1 };
+    let mut bytes = [0u8; 128];
+    image.load_fill(&mut bytes, &Address::new(Rc::clone(space), addr)).ok()?;
+    let mut out = String::new();
+    for unit in bytes.chunks(width) {
+        let c = if wide { u16::from_le_bytes([unit[0], unit[1]]) } else { u16::from(unit[0]) };
+        if c == 0 {
+            return (!out.is_empty()).then_some(out);
+        }
+        let c = char::from_u32(u32::from(c)).filter(|c| c.is_ascii_graphic())?;
+        out.push(c);
+    }
+    None
+}
+
+/// The API `GetProcAddress` call `op` asks for: a literal the table declares.
+fn asked(fd: &Funcdata, op: OpId) -> Option<String> {
+    let addr = constant(fd, fd.obank().get(op)?.get_in(2)?)?;
+    let name = literal(fd, addr, false)?;
+    let mut chars = name.chars();
+    let identifier = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    identifier.then_some(name)
+}
+
+/// Where a `GetProcAddress` result goes: the values it reaches through
+/// copies, casts and joins, and the frame and register locations of those
+/// kept in storage.
+struct Reach {
+    values: Vec<VarnodeId>,
+    stored: Vec<(i32, u64)>,
+    /// Whether one is a global, which other functions read as they type it.
+    global: bool,
+}
+
+/// How many values a result may reach before it is followed no further.
+const REACH: usize = 64;
+
+/// Where the result of `op` goes; `None` past [`REACH`] values.
+fn reach(fd: &Funcdata, op: OpId) -> Option<Reach> {
+    let mut out = Reach { values: Vec::new(), stored: Vec::new(), global: false };
+    let mut work: Vec<VarnodeId> = fd.obank().get(op).and_then(|o| o.get_out()).into_iter().collect();
+    while let Some(vn) = work.pop() {
+        if out.values.contains(&vn) {
+            continue;
+        }
+        out.values.push(vn);
+        if out.values.len() > REACH {
+            return None;
+        }
+        let Some(v) = fd.vbank().get(vn) else { continue };
+        out.global |= v.is_persist();
+        if v.is_addr_tied() {
+            if let Some(space) = v.get_addr().get_space() {
+                out.stored.push((space.get_index(), v.get_offset()));
+            }
+        }
+        for d in v.descend_iter() {
+            let Some(o) = fd.obank().get(d) else { continue };
+            if matches!(o.code(), OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT)
+            {
+                work.extend(o.get_out());
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The libraries a module handle is of, where `vn` is the result of
+/// `LoadLibrary`/`GetModuleHandle` of a literal: their file names, lower case
+/// and without a directory; `""` for `GetModuleHandle(NULL)`, the image.
+fn libraries(fd: &Funcdata, vn: VarnodeId) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    let mut work = vec![vn];
+    while let Some(vn) = work.pop() {
+        if seen.len() >= REACH || !seen.insert(vn) {
+            continue;
+        }
+        let Some((d, o)) = fd.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d).map(|o| (d, o)))
+        else {
+            continue;
+        };
+        match o.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL => {
+                work.extend((0..o.num_input()).filter_map(|i| o.get_in(i)));
+            }
+            OpCode::CPUI_INDIRECT => work.extend(o.get_in(0)),
+            OpCode::CPUI_CALL => {
+                let Some(index) = fd.get_call_specs_index(d) else { continue };
+                let entry = fd.get_call_specs(index).get_entry_address();
+                let Some((callee, _)) = fd.get_arch().callee_library_declaration(entry) else { continue };
+                let wide = match callee {
+                    "LoadLibraryA" | "LoadLibraryExA" | "GetModuleHandleA" => false,
+                    "LoadLibraryW" | "LoadLibraryExW" | "GetModuleHandleW" => true,
+                    _ => continue,
+                };
+                let Some(at) = o.get_in(1).and_then(|n| constant(fd, n)) else { continue };
+                if at == 0 {
+                    found.push(String::new());
+                    continue;
+                }
+                let Some(file) = literal(fd, at, wide) else { continue };
+                let file = file.to_ascii_lowercase();
+                found.push(file.rsplit(['\\', '/']).next().unwrap_or(&file).to_string());
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The API `GetProcAddress` call `op` returns a pointer to, where its result
+/// may be typed so: a literal the table declares, kept in no global and in no
+/// value or location another name's result also reaches, from a module that
+/// exports it as the SDK declares it.
+pub fn requested(fd: &Funcdata, op: OpId) -> Option<&'static str> {
+    let sdk = fd.get_arch().sdk_api.as_ref()?;
+    let calls = (0..fd.num_calls()).map(|i| fd.get_call_specs(i));
+    if !calls.clone().find(|fc| fc.get_op() == op).is_some_and(|fc| is_get_proc_address(fd, sdk, fc)) {
+        return None;
+    }
+    let name = asked(fd, op)?;
+    sdk.pointer(fd.get_arch().types()?, &name)?;
+    let module = fd.obank().get(op)?.get_in(1)?;
+    if libraries(fd, module).iter().any(|dll| sdk.exports(&name, dll) != Some(true)) {
+        return None;
+    }
+    let mut mine = reach(fd, op).filter(|r| !r.global)?;
+    mine.values.sort_unstable();
+    mine.stored.sort_unstable();
+    for fc in calls {
+        let other = fc.get_op();
+        if other == op || !is_get_proc_address(fd, sdk, fc) || asked(fd, other).as_deref() == Some(&name) {
+            continue;
+        }
+        let shared = reach(fd, other).is_none_or(|r| {
+            r.values.iter().any(|v| mine.values.binary_search(v).is_ok())
+                || r.stored.iter().any(|s| mine.stored.binary_search(s).is_ok())
+        });
+        if shared {
+            return None;
+        }
+    }
+    Some(intern(&name))
+}
+
+/// The prototype of `code` with the bytes its callee pops, where `code` is
+/// an API's declaration a `GetProcAddress` result points to and its calling
+/// convention leaves them to the parameters (`__stdcall` on x86).
+pub fn with_purge(fd: &Funcdata, code: &Rc<Datatype>, proto: &Rc<FuncProto>) -> Option<Rc<FuncProto>> {
+    if proto.get_extra_pop() != EXTRAPOP_UNKNOWN || !proto.is_input_locked() {
+        return None;
+    }
+    let sdk = fd.get_arch().sdk_api.as_ref()?;
+    let built = sdk.built.borrow();
+    if !built.values().flatten().any(|p| p.get_ptr_to().is_some_and(|c| Rc::ptr_eq(&c, code))) {
+        return None;
+    }
+    let mut purged = FuncProto::new();
+    purged.copy(proto);
+    purged.resolve_extra_pop();
+    (purged.get_extra_pop() != EXTRAPOP_UNKNOWN).then(|| Rc::new(purged))
+}
+
+/// The type of the result of `op`, where it is a `GetProcAddress` the table
+/// says the pointer of: [`requested`].
+pub fn output_type(fd: &Funcdata, op: OpId) -> Option<Rc<Datatype>> {
+    let name = requested(fd, op)?;
+    let pointer = fd.get_arch().sdk_api.as_ref()?.pointer(fd.get_arch().types()?, name)?;
+    let out = fd.vbank().get(fd.obank().get(op)?.get_out()?)?;
+    (out.get_size() == pointer.get_size()).then_some(pointer)
+}

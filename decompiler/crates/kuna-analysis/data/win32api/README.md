@@ -6,7 +6,7 @@ deflated blocks of 4 KB of text,
 so a lookup inflates one block. `src/analyzers/protos/kuna_wintypes/table.rs` reads them and
 documents the line format.
 
-- **Functions, records, callbacks and libraries**: `Windows.Win32.winmd` and `Windows.Wdk.winmd` of the
+- **Functions, records, callbacks and the libraries that export each function**: `Windows.Win32.winmd` and `Windows.Wdk.winmd` of the
   crate [`windows-bindgen`](https://crates.io/crates/windows-bindgen) 0.66.0 (SHA-256
   `81b7ec123a4eadd44d1f44f76804316b477b2537abed9a2ab950b3c54afa1fcf`), Copyright (c) Microsoft Corporation,
   MIT OR Apache-2.0. The MIT text is in the repository's `NOTICE`.

@@ -1177,7 +1177,11 @@ the printer folds into the statement (`x = (T)call()`, `call((T)x)`) and
 through nothing else, so a value used inside an expression (`malloc(len + 1)`)
 names nothing. The local must be one the walk numbered: not an input, a
 global, a constant or a structure piece, and not a speculative merge of
-several classes. A clash takes `_2`, `_3`, ... in the order of the evidence
+several classes. (kuna `wintypes`) A `GetProcAddress` result typed as a
+pointer to an API (chapter 05) is result evidence under the API's name
+(`EnumProcesses = GetProcAddress(h,"EnumProcesses")`), in place of the
+result name its own declaration carries, and so may be a frame slot that some
+path reads before the call writes it (`kuna_libcnames.rs (pointer_local)`). A clash takes `_2`, `_3`, ... in the order of the evidence
 (`fd`, `fd_2` for two `open`s), and no spelling repeats a name any variable of
 the function prints, any global the program names (`GlobalQuery::has_symbol_name`,
 whether or not the function reads it), the scope holds, a callee or the

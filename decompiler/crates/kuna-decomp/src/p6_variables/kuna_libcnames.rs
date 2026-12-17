@@ -44,6 +44,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kuna_base::address::Address;
+use kuna_base::space::spacetype;
 use kuna_num::opcodes::OpCode;
 
 use crate::context::{HighVariableId, VarnodeId};
@@ -136,6 +137,28 @@ fn local_of(fd: &mut Funcdata, vn: VarnodeId) -> Option<HighVariableId> {
         return None;
     }
     if [vn, rep].into_iter().any(|v| in_a_windows_record(fd, v)) {
+        return None;
+    }
+    Some(high)
+}
+
+/// (kuna `wintypes`) The local a `GetProcAddress` result is kept in: as
+/// [`local_of`], and also a frame slot some path reads before the call writes
+/// it, which a function pointer kept for later calls often is.
+fn pointer_local(fd: &mut Funcdata, vn: VarnodeId) -> Option<HighVariableId> {
+    let v = fd.vbank().get(vn)?;
+    if v.is_constant() || v.is_input() || v.is_persist() || v.is_implied() || v.is_free() {
+        return None;
+    }
+    let high = v.get_high()?;
+    let h = fd.high_bank().get(high)?;
+    if h.kuna_global() || h.kuna_name().is_some() || h.get_num_merge_classes() > 1 {
+        return None;
+    }
+    let rep = fd.high_name_representative(high)?;
+    let rep = fd.vbank().get(rep)?;
+    let frame = rep.get_space().get_type() == spacetype::IPTR_SPACEBASE;
+    if (rep.is_input() && !frame) || rep.is_free() || rep.is_proto_partial() {
         return None;
     }
     Some(high)
@@ -259,6 +282,15 @@ fn evidence(fd: &mut Funcdata) -> BTreeMap<Target, (HighVariableId, bool, Vec<Ev
         found.entry(target).or_insert_with(|| (high, scalar, Vec::new())).2.push(e);
     };
     for i in 0..fd.num_calls() {
+        // (kuna `wintypes`) `GetProcAddress(h,"Name")` returns Name.
+        let call = fd.get_call_specs(i).get_op();
+        let resolved = crate::kuna_procaddress::requested(fd, call);
+        if let Some((name, o)) = resolved.zip(fd.obank().get(call)) {
+            let at = (o.get_addr().clone(), o.get_time());
+            if let Some(high) = o.get_out().and_then(|out| pointer_local(fd, folded_into(fd, out))) {
+                note(Target::Local(high), high, false, (0, at, -1, name));
+            }
+        }
         let fc = fd.get_call_specs(i);
         let Some(names) = fd.get_arch().callee_library_names(fc.get_entry_address()) else { continue };
         if !fc.proto().is_input_locked() {
@@ -272,7 +304,7 @@ fn evidence(fd: &mut Funcdata) -> BTreeMap<Target, (HighVariableId, bool, Vec<Ev
         let at = (o.get_addr().clone(), o.get_time());
         let out = o.get_out();
         let args: Vec<Option<VarnodeId>> = (1..o.num_input()).map(|slot| o.get_in(slot)).collect();
-        if let (Some(ret), Some(out)) = (names.ret, out) {
+        if let (Some(ret), Some(out), None) = (names.ret, out, resolved) {
             let vn = folded_into(fd, out);
             if let Some(high) = local_of(fd, vn) {
                 note(Target::Local(high), high, false, (0, at.clone(), -1, ret));

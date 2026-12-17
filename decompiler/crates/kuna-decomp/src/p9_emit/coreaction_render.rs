@@ -1437,12 +1437,27 @@ impl Action for ActionDeindirect {
                     .and_then(|proto| crate::kuna_typedcallabi::admit(data, proto));
                 if let Some(proto) = proto {
                     let proto = crate::p4_calls::kuna_jnigetenv::specialized(data, op, &proto).unwrap_or(proto);
+                    // (kuna `wintypes`) A pointer `GetProcAddress` returned
+                    // for an API pops what the API's parameters take.
+                    let purged = code.as_ref().and_then(|c| crate::kuna_procaddress::with_purge(data, c, &proto));
+                    let proto = purged.clone().unwrap_or(proto);
                     let pending = data.has_restart_pending();
                     let mut fc = data.replace_call_specs(i);
                     let mut recovered = crate::fspec::FuncProto::new();
                     recovered.copy(fc.proto());
+                    // The stack was laid out before the purge was known: redo
+                    // it where the stack solver read another one off the code.
+                    let misread = purged.as_ref().is_some_and(|p| {
+                        let read = fc.get_effective_extra_pop();
+                        fc.get_extra_pop() == crate::fspec::EXTRAPOP_UNKNOWN
+                            && read != crate::fspec::EXTRAPOP_UNKNOWN
+                            && read != p.get_extra_pop()
+                    });
                     let mut restartlog = crate::kuna_restartlog::RestartLog::new();
                     let result = fc.force_set(data, &proto, &mut restartlog);
+                    if misread {
+                        data.set_restart_pending(true);
+                    }
                     // (kuna `valuewitness`) A value witness slot learned this
                     // late, when the call's inputs no longer fit it, keeps the
                     // inputs already recovered rather than restart the function.
