@@ -16,6 +16,8 @@ use std::hash::BuildHasherDefault;
 
 use kuna_sleigh::loadimage::ImageBytes;
 
+use crate::listing::model::FlowKind;
+
 use super::kuna_insnmemo::InsnMemo;
 use super::kuna_pcodevm::Spread;
 
@@ -107,7 +109,8 @@ impl Code<'_> {
 /// may end a function or hold an address, also those of them before a root that is no
 /// entry, back to an entry that is a function whatever it is named, and those after
 /// each function up to such an entry. `None` once that is all of them, once the walk
-/// is past its budget, or once it meets a call or jump whose target is computed.
+/// is past its budget, or once it meets a call or jump whose target is computed or a
+/// return the decompiler may take for a jump.
 pub(super) fn reach(
     memo: &mut InsnMemo<'_>,
     code: &Code<'_>,
@@ -150,6 +153,9 @@ pub(super) fn reach(
         for &entry in entries[after..].iter().take_while(|&&entry| !settled(entry)) {
             show(&mut shown, entry);
         }
+        if returns_where_it_stored(memo, start) {
+            return None;
+        }
         let mut targets: Vec<u64> = Vec::new();
         let mut data: Vec<u64> = Vec::new();
         let found = |to: u64, targets: &mut Vec<u64>, data: &mut Vec<u64>| {
@@ -163,6 +169,11 @@ pub(super) fn reach(
         while let Some(vma) = pending.pop() {
             if !code.executable(vma) || !walked.insert(vma) {
                 continue;
+            }
+            // Code that runs on into an entry, as a part placed apart from the rest of
+            // its function may, ends there if the entry is a function.
+            if vma != start && is_entry(vma) {
+                show(&mut shown, vma);
             }
             let Some(step) = memo.step(vma) else { continue };
             // A jump table's cases, or a call to an address the code works out, may be
@@ -202,6 +213,30 @@ pub(super) fn reach(
     }
     shown.extend(code.stored_in_code(candidates));
     (shown.len() < candidates.len()).then_some(shown)
+}
+
+/// The instructions of an entry's straight-line run that [`returns_where_it_stored`]
+/// reads: more than the decompiler's proof of a return's target takes.
+const RUN: usize = 512;
+
+/// Whether the straight-line run from `start` returns after a write to memory. The
+/// decompiler takes such a return to a target the run proves constant (`returnbranch`,
+/// as `push offset code; ret` does) for a jump, and follows it.
+fn returns_where_it_stored(memo: &mut InsnMemo<'_>, start: u64) -> bool {
+    let (mut at, mut stored) = (start, false);
+    for _ in 0..RUN {
+        let Some(step) = memo.step(at) else { return false };
+        let flow = &step.flow.flow;
+        if flow.kind == FlowKind::Return {
+            return stored;
+        }
+        stored |= step.stores;
+        match step.flow.fall_through {
+            Some(next) if !flow.is_call && !flow.is_jump => at = next,
+            _ => return false,
+        }
+    }
+    false
 }
 
 #[cfg(test)]

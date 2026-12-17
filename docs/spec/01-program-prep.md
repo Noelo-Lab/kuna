@@ -7774,8 +7774,11 @@ every other binary's pass list is byte-identical to before the pass existed):
   since the decompiler folds a read of the code to its value (`litpoolconst`). Where
   a call or a jump goes when its target is computed (a jump table's cases, which may
   lie past the next function, or a register the code works out) only the decompiler
-  can tell, so a walk that meets one works out every name; so does a run with
-  `readonly` on, which folds reads through any number of pointers. A value the code
+  can tell, so a walk that meets one works out every name, and so does one that meets
+  a return after a write to memory on a function's straight-line entry run, which
+  `returnbranch` may take for a jump (`push offset code; ret`). So does a run with
+  `readonly` on, or `formatstring full`, which turns it on while it decompiles: reads
+  then fold through any number of pointers. A value the code
   works out by arithmetic and only passes on, never calls, is not followed: if it is
   a candidate's address, the run prints `sub_` where the whole run prints the name.
   Where a name adds an entry (`call_targets`), the

@@ -3696,14 +3696,15 @@ with clang and lld-link (recipe in its header). Used by `tests/stages/kuna-crtbe
 
 ### `crtscope_pe_i386.exe` — routines a function reaches only in ways its code does not show
 
-`crtscope_pe_i386.exe` (2,048 bytes, PE32/i386, SHA-256
-`394949e3d05ade0f007afd6bd74f3972490f444903943dd405e156bf5e9dbf1c`) is clean-room and imports
-nothing. Five functions each reach one string or memory routine of its own writing: through a
+`crtscope_pe_i386.exe` (2,560 bytes, PE32/i386, SHA-256
+`5739b2d04cd42dcf2a049ab5edca844f258a2e97dff931a0169d8c13e83d9236`) is clean-room and imports
+nothing. Six functions each reach one string or memory routine of its own writing: through a
 jump table case placed after the routines (`0x401000`, `memcpy`), code reached through a
 register (`0x401030`, `strlen`), a call to a sum of two addresses (`0x401040`, `memset`), a
-call through a word kept in the code section (`0x401060`, `strcpy`), and a pointer read through
-a read-only pointer to a read-only table (`0x401080`, `strcmp`). Built from the `.s` file with
-clang and lld-link (recipe in its header). Used by `tests/stages/kuna-crtscope.xml`.
+call through a word kept in the code section (`0x401060`, `strcpy`), a pointer read through
+a read-only pointer to a read-only table (`0x401080`, `strcmp`), and code a return reaches
+after a push of its address (`0x4010a0`, `memcpy`). Built from the `.s` file with clang and
+lld-link (recipe in its header). Used by `tests/stages/kuna-crtscope.xml`.
 
 ## winconstants_i386, winconstants_x86_64, winconstants_ambiguous_i386
 

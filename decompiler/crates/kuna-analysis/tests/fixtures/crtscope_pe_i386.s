@@ -11,9 +11,11 @@
 #   by_slot     (0x401060): calls through a word in the code section that holds dup.
 #   by_pointer  (0x401080): passes entry 2 of a table in .rdata, read through a
 #                           pointer in .rdata, to one: that entry is order.
-#   copy (memcpy, 0x4010a0), measure (strlen), fill (memset), dup (strcpy),
-#   order (strcmp), zero (0x401140) and one (0x401150), which return 0 and 1, and
-#   start (0x401190).
+#   by_return   (0x4010a0): pushes the address of code after the routines and
+#                           returns to it; that code calls copy(d, s, n).
+#   copy (memcpy, 0x4010b0), measure (strlen), fill (memset), dup (strcpy),
+#   order (strcmp), zero (0x401150) and one (0x401160), which return 0 and 1, and
+#   start (0x4011c0).
 #
 # Build (clang 21.1.8, LLD 21.1.8; /Brepro makes it byte-reproducible):
 #   clang --target=i686-pc-windows-msvc -c crtscope_pe_i386.s -o c.obj
@@ -75,6 +77,12 @@ _by_pointer:
     push eax
     call _one
     add esp, 4
+    ret
+
+    .p2align 4, 0xcc
+_by_return:
+    .byte 0x68                          # push offset _back
+    .long _back
     ret
 
     .p2align 4, 0xcc
@@ -193,6 +201,15 @@ _far:
     ret
 
     .p2align 4, 0xcc
+_back:
+    push dword ptr [esp + 12]
+    push dword ptr [esp + 12]
+    push dword ptr [esp + 12]
+    call _copy
+    add esp, 12
+    ret
+
+    .p2align 4, 0xcc
     .globl _start
 _start:
     push 0
@@ -205,6 +222,7 @@ _start:
     call _by_sum
     call _by_slot
     call _by_pointer
+    call _by_return
     call _zero
     push 0
     push 0

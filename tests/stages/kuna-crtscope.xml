@@ -20,9 +20,10 @@
     does not follow, and each prints its name as the whole file does: a case placed
     after the routines (#8) and code reached through a register (#9), behind computed
     jumps; a call to a sum of addresses (#10); a call through a word kept in the code
-    (#11); and, with read-only memory folded, a pointer read through a read-only
-    pointer (#12). A walk that read one word where the code points and the bytes up to
-    the next function printed sub_ for all five.
+    (#11); with read-only memory folded, by `readonly` or while `formatstring full`
+    decompiles, a pointer read through a read-only pointer (#12); and code that a
+    return reaches after a push of its address (#13). A walk that read one word where
+    the code points and the bytes up to the next function printed sub_ for all six.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -108,6 +109,25 @@ c3
   <com>load addr 0x401080</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtscope_pe_i386.exe</com>
+  <com>option listing on</com>
+  <com>option funcstart_patterns on</com>
+  <com>option formatstring full</com>
+  <com>function selected 0x401080</com>
+  <com>read symbols</com>
+  <com>load addr 0x401080</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtscope_pe_i386.exe</com>
+  <com>option listing on</com>
+  <com>option funcstart_patterns on</com>
+  <com>function selected 0x4010a0</com>
+  <com>read symbols</com>
+  <com>load addr 0x4010a0</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="CRTSCOPE #1: selected, the copy of a counted buffer is memcpy" min="1" max="1">  memcpy\(dest,a0,a1\);</stringmatch>
@@ -121,5 +141,6 @@ c3
 <stringmatch name="CRTSCOPE #9: code reached through a register calls strlen" min="1" max="1">  strlen\(a0\);</stringmatch>
 <stringmatch name="CRTSCOPE #10: the call to a sum of addresses is memset" min="1" max="1">  memset\(a0,0,a1\);</stringmatch>
 <stringmatch name="CRTSCOPE #11: the call through a word in the code is strcpy" min="1" max="1">  strcpy\(a0,a1\);</stringmatch>
-<stringmatch name="CRTSCOPE #12: read-only memory folded, the pointer passed is strcmp" min="1" max="1">sub_401150\(strcmp\)</stringmatch>
+<stringmatch name="CRTSCOPE #12: read-only memory folded, the pointer passed is strcmp" min="2" max="2">sub_401160\(strcmp\)</stringmatch>
+<stringmatch name="CRTSCOPE #13: code a return reaches after a push of its address calls memcpy" min="1" max="1">  memcpy\(a0,a1,a2\);</stringmatch>
 </decompilertest>

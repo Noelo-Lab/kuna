@@ -105,6 +105,8 @@ pub(super) struct Step {
     pub(super) dispatches: bool,
     /// A call or jump whose target is computed, not read from a fixed slot.
     pub(super) computed: bool,
+    /// A write to memory, as a `push` is.
+    pub(super) stores: bool,
 }
 
 impl Step {
@@ -112,7 +114,8 @@ impl Step {
         let computed_by = |opcode| ops.iter().any(|op| op.opcode == opcode && !reads_fixed_slot(op, code_space));
         let dispatches = computed_by(OpCode::CPUI_BRANCHIND);
         let computed = dispatches || computed_by(OpCode::CPUI_CALLIND);
-        Self { len, flow: classify(ops, vma, len), dispatches, computed }
+        let stores = ops.iter().any(|op| op.opcode == OpCode::CPUI_STORE);
+        Self { len, flow: classify(ops, vma, len), dispatches, computed, stores }
     }
 
     pub(super) fn decode(translate: &dyn Translate, vma: u64, code_space: &Rc<AddrSpace>) -> Option<Self> {
