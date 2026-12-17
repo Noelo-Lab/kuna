@@ -384,6 +384,8 @@ fn option_values_live_value_present_for_78() {
         // (kuna) MSVC vftables by shape: a PE-only Listing-consumer gate read
         // console-side like `rtti`. Default-off.
         "vftableshape",
+        // (kuna) The static C runtime names: a PE-only analysis-tier gate. Default-on.
+        "crtnames",
         // (kuna) ELF libc-start `main` naming + prototype -- the ELF counterpart of
         // `machomain` above and the same seam: an analysis-tier gate with no
         // codegen live reader, read console-side via kuna_live_value. Default-ON.
