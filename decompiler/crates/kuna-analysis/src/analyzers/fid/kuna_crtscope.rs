@@ -5,9 +5,11 @@
 //! so this follows those transitively. The code is walked from each function, and the
 //! bytes of each instruction walked are also read as displacements, addresses and image
 //! offsets, and so is the address in the data each one points to, which a call through
-//! it may be folded to. A function that jumps through a table has the bytes up to the
-//! next function read the same way, which finds the cases the walk cannot take.
-//! Reading too much costs time, never output.
+//! it may be folded to. The decompiler also folds a read of the code section to the
+//! value stored there, so a function whose address is stored in the code is always
+//! shown. Where a call or jump goes when its target is computed, only the decompiler
+//! can tell, so a walk that meets one gives up. Reading too much costs time, never
+//! output.
 
 use std::collections::{BTreeSet, HashSet};
 use std::hash::BuildHasherDefault;
@@ -54,12 +56,40 @@ impl Code<'_> {
             let word = u32::from_le_bytes(bytes[o..o + 4].try_into().expect("four bytes"));
             found(at.wrapping_add(o as u64 + 4).wrapping_add(i64::from(word as i32) as u64));
             found(self.image_base.wrapping_add(u64::from(word)));
-            if self.pointer == 4 {
-                found(u64::from(word));
-            } else if let Some(wide) = bytes.get(o..o + 8) {
-                found(u64::from_le_bytes(wide.try_into().expect("eight bytes")));
+            found(u64::from(word));
+            if self.pointer == 8 {
+                // A 32-bit immediate, sign-extended, as a `mov` to a 64-bit register has it.
+                found(i64::from(word as i32) as u64);
+                if let Some(wide) = bytes.get(o..o + 8) {
+                    found(u64::from_le_bytes(wide.try_into().expect("eight bytes")));
+                }
             }
         }
+    }
+
+    /// The `candidates` (sorted) whose address the code stores as a word, an image
+    /// offset or a pointer: a read there folds to it.
+    fn stored_in_code(&self, candidates: &[u64]) -> Vec<u64> {
+        let (Some(&low), Some(&high)) = (candidates.first(), candidates.last()) else { return Vec::new() };
+        let mut stored = BTreeSet::new();
+        let mut note = |vma: u64| {
+            if (low..=high).contains(&vma) && candidates.binary_search(&vma).is_ok() {
+                stored.insert(vma);
+            }
+        };
+        for &(lo, hi) in self.exec {
+            let mut bytes = vec![0; usize::try_from(hi.saturating_sub(lo)).unwrap_or(0)];
+            self.image.fill_span(&mut bytes, lo);
+            for o in 0..bytes.len().saturating_sub(3) {
+                let word = u32::from_le_bytes(bytes[o..o + 4].try_into().expect("four bytes"));
+                note(u64::from(word));
+                note(self.image_base.wrapping_add(u64::from(word)));
+                if let Some(wide) = bytes.get(o..o + 8).filter(|_| self.pointer == 8) {
+                    note(u64::from_le_bytes(wide.try_into().expect("eight bytes")));
+                }
+            }
+        }
+        stored.into_iter().collect()
     }
 
     /// Where the bytes of an instruction that ends at `end` may go as a displacement.
@@ -72,11 +102,12 @@ impl Code<'_> {
 }
 
 /// The `candidates` (sorted entries) whose names a decompile of the functions at
-/// `roots` can show or read: each function their code reaches, transitively. As a
-/// candidate that joins the inventory by its name may end a function or hold an
-/// address, also those of them before a root that is no entry, back to an entry that
-/// is a function whatever it is named, and those after each function up to such an
-/// entry. `None` once that is all of them, or once the walk is past its budget.
+/// `roots` can show or read: each function their code reaches, transitively, and each
+/// whose address the code stores. As a candidate that joins the inventory by its name
+/// may end a function or hold an address, also those of them before a root that is no
+/// entry, back to an entry that is a function whatever it is named, and those after
+/// each function up to such an entry. `None` once that is all of them, once the walk
+/// is past its budget, or once it meets a call or jump whose target is computed.
 pub(super) fn reach(
     memo: &mut InsnMemo<'_>,
     code: &Code<'_>,
@@ -116,12 +147,7 @@ pub(super) fn reach(
         }
         show(&mut shown, start);
         let after = entries.partition_point(|&entry| entry <= start);
-        let mut end = code.exec.iter().find(|&&(lo, hi)| (lo..hi).contains(&start)).map_or(start, |&(_, hi)| hi);
-        for &entry in &entries[after..] {
-            if settled(entry) {
-                end = end.min(entry);
-                break;
-            }
+        for &entry in entries[after..].iter().take_while(|&&entry| !settled(entry)) {
             show(&mut shown, entry);
         }
         let mut targets: Vec<u64> = Vec::new();
@@ -133,14 +159,17 @@ pub(super) fn reach(
                 data.push(to);
             }
         };
-        // The code, as walked.
-        let mut dispatches = false;
         let mut pending = vec![start];
         while let Some(vma) = pending.pop() {
             if !code.executable(vma) || !walked.insert(vma) {
                 continue;
             }
             let Some(step) = memo.step(vma) else { continue };
+            // A jump table's cases, or a call to an address the code works out, may be
+            // anywhere and call anything.
+            if step.computed {
+                return None;
+            }
             let mut insn = [0; 16];
             let insn = &mut insn[..(step.len as usize).min(16)];
             code.image.fill_span(insn, vma);
@@ -148,7 +177,6 @@ pub(super) fn reach(
             let next = vma + u64::from(step.len);
             code.referred(insn, vma, |to| found(to, &mut targets, &mut data));
             Code::displaced(insn, next, |to| found(to, &mut targets, &mut data));
-            dispatches |= step.dispatches;
             targets.extend(step.flow.calls().iter().copied());
             for &to in step.flow.branches() {
                 if is_entry(to) && to != start {
@@ -158,15 +186,6 @@ pub(super) fn reach(
                 }
             }
             pending.extend(step.flow.fall_through.filter(|_| !step.flow.flow.is_terminal));
-        }
-        // Where a jump through a table goes, only the bytes up to the next function
-        // tell: its cases and the table.
-        if dispatches {
-            let length = usize::try_from(end.saturating_sub(start)).unwrap_or(usize::MAX);
-            budget = budget.checked_sub(length)?;
-            let mut bytes = vec![0; length];
-            code.image.fill_span(&mut bytes, start);
-            code.referred(&bytes, start, |to| found(to, &mut targets, &mut data));
         }
         // The address the data the code points into holds.
         for at in data {
@@ -181,6 +200,7 @@ pub(super) fn reach(
         }
         functions.extend(targets.into_iter().filter(|&to| code.executable(to) && followed.insert(to)));
     }
+    shown.extend(code.stored_in_code(candidates));
     (shown.len() < candidates.len()).then_some(shown)
 }
 
@@ -230,5 +250,52 @@ mod tests {
         assert!(seen.contains(&0x1017));
         assert!(seen.contains(&0x40_0010), "an image offset");
         assert!(seen.contains(&0x10), "an address");
+    }
+
+    /// An image below 4 GiB may hold a 64-bit program's address in 32 bits:
+    /// `mov ecx, offset f` takes it as an immediate.
+    #[test]
+    fn a_64_bit_program_reads_four_bytes_as_an_address_too() {
+        let code = Code {
+            image: &Bytes(0, Vec::new()),
+            exec: &[],
+            data: &[],
+            entries: &[],
+            image_base: 0x40_0000,
+            joins: &[],
+            pointer: 8,
+        };
+        let mut seen = Vec::new();
+        // b9 <imm32 = 0x401020>: mov ecx, 0x401020.
+        code.referred(&[0xb9, 0x20, 0x10, 0x40, 0], 0x40_1000, |to| seen.push(to));
+        assert!(seen.contains(&0x40_1020));
+    }
+
+    /// A word the code section stores is shown, at any byte, as an address, an image
+    /// offset or a 64-bit pointer: the decompiler folds a read of it.
+    #[test]
+    fn a_routine_whose_address_the_code_stores_is_shown() {
+        let mut text = vec![0xcc; 0x40];
+        text[0x13..0x17].copy_from_slice(&0x40_1030u32.to_le_bytes());
+        text[0x21..0x25].copy_from_slice(&0x1038u32.to_le_bytes());
+        let image = Bytes(0x40_1000, text);
+        let mut code = Code {
+            image: &image,
+            exec: &[(0x40_1000, 0x40_1040)],
+            data: &[],
+            entries: &[],
+            image_base: 0x40_0000,
+            joins: &[],
+            pointer: 4,
+        };
+        assert_eq!(code.stored_in_code(&[0x40_1008, 0x40_1030, 0x40_1038]), [0x40_1030, 0x40_1038]);
+        let mut wide = vec![0xcc; 0x40];
+        wide[0x09..0x11].copy_from_slice(&0x1_4000_1020u64.to_le_bytes());
+        let image = Bytes(0x1_4000_1000, wide);
+        code.image = &image;
+        code.exec = &[(0x1_4000_1000, 0x1_4000_1040)];
+        code.image_base = 0x1_4000_0000;
+        code.pointer = 8;
+        assert_eq!(code.stored_in_code(&[0x1_4000_1010, 0x1_4000_1020]), [0x1_4000_1020]);
     }
 }

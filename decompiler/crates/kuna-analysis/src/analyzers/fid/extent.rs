@@ -103,13 +103,16 @@ pub(super) struct Step {
     pub(super) flow: Classified,
     /// A computed jump whose targets must be proven.
     pub(super) dispatches: bool,
+    /// A call or jump whose target is computed, not read from a fixed slot.
+    pub(super) computed: bool,
 }
 
 impl Step {
     pub(super) fn new(ops: &[RawOp], vma: u64, len: u32, code_space: &Rc<AddrSpace>) -> Self {
-        let dispatches =
-            ops.iter().any(|op| op.opcode == OpCode::CPUI_BRANCHIND && !reads_fixed_slot(op, code_space));
-        Self { len, flow: classify(ops, vma, len), dispatches }
+        let computed_by = |opcode| ops.iter().any(|op| op.opcode == opcode && !reads_fixed_slot(op, code_space));
+        let dispatches = computed_by(OpCode::CPUI_BRANCHIND);
+        let computed = dispatches || computed_by(OpCode::CPUI_CALLIND);
+        Self { len, flow: classify(ops, vma, len), dispatches, computed }
     }
 
     pub(super) fn decode(translate: &dyn Translate, vma: u64, code_space: &Rc<AddrSpace>) -> Option<Self> {
@@ -179,7 +182,7 @@ pub(super) fn decode_extent(
                 continue;
             }
             work = work.checked_sub(1).ok_or("extent_limit")?;
-            let Step { len, flow: cls, dispatches: computed } = step(vma).ok_or("extent_decode_failed")?;
+            let Step { len, flow: cls, dispatches: computed, .. } = step(vma).ok_or("extent_decode_failed")?;
             let insn_end = vma.checked_add(u64::from(len)).ok_or("extent_decode_failed")?;
             if insn_end > range_end {
                 return Err(coverage.outside_error());

@@ -7735,10 +7735,17 @@ every other binary's pass list is byte-identical to before the pass existed):
   `Architecture::kuna_selected`. The behaviour check then runs to the end only on the
   candidates those decompiles can show: what the selected functions reach by calls,
   jumps and references, transitively, as a decompile drives its callees. The bytes of
-  every instruction walked are read as displacements, addresses and image offsets, and
-  the address held where one points into data counts too, as a call through it may
-  fold to it. A function with a jump through a table also has its bytes up to the next
-  entry read, which holds the cases. Where a name adds an entry (`call_targets`), the
+  every instruction walked are read as displacements, addresses (32-bit ones on
+  x86-64 too) and image offsets, and the address held where one points into data
+  counts too. Every candidate whose address the code section stores counts as well,
+  since the decompiler folds a read of the code to its value (`litpoolconst`). Where
+  a call or a jump goes when its target is computed (a jump table's cases, which may
+  lie past the next function, or a register the code works out) only the decompiler
+  can tell, so a walk that meets one works out every name; so does a run with
+  `readonly` on, which folds reads through any number of pointers. A value the code
+  works out by arithmetic and only passes on, never calls, is not followed: if it is
+  a candidate's address, the run prints `sub_` where the whole run prints the name.
+  Where a name adds an entry (`call_targets`), the
   candidates that only a name makes entries count too when they lie between a selected
   address and the entry below it, or after a function walked and before the next
   entry: they decide which function holds an address and where one ends. Every other

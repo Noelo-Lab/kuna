@@ -255,7 +255,9 @@ pub fn run(
             image_base,
             pointer: space.get_addr_size() as usize,
         };
-        let selected = arch.kuna_selected.as_deref();
+        // With read-only memory folded, a value may be read through any number of
+        // pointers: every function is worked out.
+        let selected = arch.kuna_selected.as_deref().filter(|_| !arch.readonlypropagate);
         let mut behaved = kuna_crtbehave::identify(translate, space, &known, &mut memo, &code, has_name, selected);
         behaved.retain(|(_, name)| crt_names.iter().all(|(_, given)| given != name));
         crt_names.extend(behaved.into_iter().map(|(at, name)| (at, name.to_owned())));

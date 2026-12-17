@@ -43,6 +43,7 @@ struct Known {
     flow: Classified,
     targets: Vec<Target>,
     dispatches: bool,
+    computed: bool,
     tail: Tail,
     /// Without its addresses marked where the tail is a value of it.
     fingerprint: Rc<InsnFingerprint>,
@@ -84,7 +85,7 @@ impl<'a> InsnMemo<'a> {
             let next = vma.wrapping_add(known.len as u64);
             flow.fall_through = flow.fall_through.map(|_| next);
             flow.flows.extend(known.targets.iter().map(|target| self.locate(*target, vma, known.len, &code)));
-            return Some(Step { len: known.len as u32, flow, dispatches: known.dispatches });
+            return Some(Step { len: known.len as u32, flow, dispatches: known.dispatches, computed: known.computed });
         }
         let mut context = None;
         let (len, ops) = decode_ops_certified(self.translate, vma, self.space, self.image, &mut context).ok()?;
@@ -195,8 +196,8 @@ impl<'a> InsnMemo<'a> {
         let keyed = if tail == Tail::Keyed { len } else { len - 4 };
         self.lengths[usize::from(code[0])] |= 1 << keyed;
         let flow = Classified { flows: Vec::new(), ..step.flow.clone() };
-        let known =
-            Known { len, flow, targets, dispatches: step.dispatches, tail, fingerprint: Rc::new(fingerprint) };
+        let fingerprint = Rc::new(fingerprint);
+        let known = Known { len, flow, targets, dispatches: step.dispatches, computed: step.computed, tail, fingerprint };
         self.known.insert(key(code, keyed), known);
     }
 

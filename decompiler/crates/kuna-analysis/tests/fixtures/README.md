@@ -3691,6 +3691,17 @@ forwards (`0x10001240`) and a `strnlen` whose VEX path is chosen by the variable
 the code after a `cpuid` writes (`0x100012e0`) are routines. Built from the `.s` file
 with clang and lld-link (recipe in its header). Used by `tests/stages/kuna-crtbehave.xml`.
 
+### `crtscope_pe_i386.exe` — routines a function reaches only in ways its code does not show
+
+`crtscope_pe_i386.exe` (2,048 bytes, PE32/i386, SHA-256
+`394949e3d05ade0f007afd6bd74f3972490f444903943dd405e156bf5e9dbf1c`) is clean-room and imports
+nothing. Five functions each reach one string or memory routine of its own writing: through a
+jump table case placed after the routines (`0x401000`, `memcpy`), code reached through a
+register (`0x401030`, `strlen`), a call to a sum of two addresses (`0x401040`, `memset`), a
+call through a word kept in the code section (`0x401060`, `strcpy`), and a pointer read through
+a read-only pointer to a read-only table (`0x401080`, `strcmp`). Built from the `.s` file with
+clang and lld-link (recipe in its header). Used by `tests/stages/kuna-crtscope.xml`.
+
 ## winconstants_i386, winconstants_x86_64, winconstants_ambiguous_i386
 
 `winconstants_i386.exe` (3072 bytes, SHA-256

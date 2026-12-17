@@ -15,6 +15,14 @@
     the function selected (#4, #5), and the copies at 0x10001210 and 0x10001240, which
     nothing it reaches calls, are not worked out (#6): the selected run never prints
     them. Without the selection both copies have their names (#7).
+
+    crtscope_pe_i386.exe's functions reach a routine only in ways the walk of their code
+    does not follow, and each prints its name as the whole file does: a case placed
+    after the routines (#8) and code reached through a register (#9), behind computed
+    jumps; a call to a sum of addresses (#10); a call through a word kept in the code
+    (#11); and, with read-only memory folded, a pointer read through a read-only
+    pointer (#12). A walk that read one word where the code points and the bytes up to
+    the next function printed sub_ for all five.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -54,6 +62,52 @@ c3
   <com>load addr 0x10001000</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtscope_pe_i386.exe</com>
+  <com>option listing on</com>
+  <com>option funcstart_patterns on</com>
+  <com>function selected 0x401000</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtscope_pe_i386.exe</com>
+  <com>option listing on</com>
+  <com>option funcstart_patterns on</com>
+  <com>function selected 0x401030</com>
+  <com>read symbols</com>
+  <com>load addr 0x401030</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtscope_pe_i386.exe</com>
+  <com>option listing on</com>
+  <com>option funcstart_patterns on</com>
+  <com>function selected 0x401040</com>
+  <com>read symbols</com>
+  <com>load addr 0x401040</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtscope_pe_i386.exe</com>
+  <com>option listing on</com>
+  <com>option funcstart_patterns on</com>
+  <com>function selected 0x401060</com>
+  <com>read symbols</com>
+  <com>load addr 0x401060</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtscope_pe_i386.exe</com>
+  <com>option listing on</com>
+  <com>option funcstart_patterns on</com>
+  <com>option readonly on</com>
+  <com>function selected 0x401080</com>
+  <com>read symbols</com>
+  <com>load addr 0x401080</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="CRTSCOPE #1: selected, the copy of a counted buffer is memcpy" min="1" max="1">  memcpy\(dest,a0,a1\);</stringmatch>
@@ -63,4 +117,9 @@ c3
 <stringmatch name="CRTSCOPE #5: its caller calls it by name" min="1" max="1">  strnlen\(string,</stringmatch>
 <stringmatch name="CRTSCOPE #6: copies no selected function reaches are not worked out" min="2" max="2">  sub_100012(10|40)\(\);</stringmatch>
 <stringmatch name="CRTSCOPE #7: without a selection they are memmove and memcpy" min="2" max="2">  mem(move|cpy)\(dest,src,n\);</stringmatch>
+<stringmatch name="CRTSCOPE #8: a case past the next function calls memcpy" min="1" max="1">      memcpy\(a1,a2,a3\);</stringmatch>
+<stringmatch name="CRTSCOPE #9: code reached through a register calls strlen" min="1" max="1">  strlen\(a0\);</stringmatch>
+<stringmatch name="CRTSCOPE #10: the call to a sum of addresses is memset" min="1" max="1">  memset\(a0,0,a1\);</stringmatch>
+<stringmatch name="CRTSCOPE #11: the call through a word in the code is strcpy" min="1" max="1">  strcpy\(a0,a1\);</stringmatch>
+<stringmatch name="CRTSCOPE #12: read-only memory folded, the pointer passed is strcmp" min="1" max="1">sub_401150\(strcmp\)</stringmatch>
 </decompilertest>

@@ -2004,7 +2004,13 @@ of an address gives before `read symbols`. Selected, the i386 function that call
 file does. A selected `strnlen` has its name, and so does its call (#4, #5), while the
 two copies nothing it reaches calls are not worked out (#6), which a run of the
 selection never prints; without a selection they are `memmove` and `memcpy` (#7).
-Main has no such command and fails #6 and #7.
+Main has no such command and fails #6 and #7. The functions of `crtscope_pe_i386.exe`
+reach a routine only through a jump table case placed after the routines (#8), code
+reached through a register (#9), a call to a sum of addresses (#10), a call through a
+word kept in the code (#11) and, with `readonly` on, a pointer read through a read-only
+pointer (#12); each prints the routine's name, as a run of the whole file does. A walk
+that read one word where the code points and the bytes up to the next function printed
+`sub_` for all five.
 
 `kuna-sehentry.xml` checks an x86 program entry that calls an init function and
 then opens an `_SEH_prolog4` frame. The frame's size is loaded back from the
