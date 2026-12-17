@@ -48,7 +48,9 @@ pub mod kuna_fidapply;
 pub mod schema;
 pub mod skipper;
 mod kuna_cookiecheck;
+mod kuna_crtbehave;
 mod kuna_insnmemo;
+mod kuna_pcodevm;
 pub mod kuna_crtnames;
 mod kuna_fidstrict;
 

@@ -2538,9 +2538,10 @@ mod tests {
         // and kuna-crtnames / a PE's static C runtime functions are named (option crtnames)
         // and kuna-sehentry / a frame size loaded back past a call of unknown pop resolves the stack pointer
         // and kuna-cexitreturns / a call to _cexit returns to its caller
+        // and kuna-crtbehave / a PE's string and memory routines are named by what they do (option crtnames)
         // and kuna-popmix / an undeclared C runtime import pops nothing, and a pointer difference is no stack address
         // and kuna-popmix-gcc / a C runtime import's bound pop does not move a declared pop's error
-        assert_eq!(count, 1173, "corpus file count drifted");
+        assert_eq!(count, 1174, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
