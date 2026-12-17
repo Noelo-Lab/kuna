@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7635,
-    7635
+    7644,
+    7644
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -4843,6 +4843,8 @@
     "data:arrayextent-long #5: no array stops 256 slots past its first four",
     "data:arrayextent-long #6: off is upstream, four elements and a scalar per later entry",
     "data:arrayextent-long #7: every later entry but the null one is a scalar only when off",
+    "data:arraysize fill #10: an index from inside the clear reaches past it in the same array",
+    "data:arraysize fill #11: so does one of other elements than the clear's",
     "data:arraysize fill #1: the buffer is the 260 bytes memset clears",
     "data:arraysize fill #2: the copy behind its first byte writes into it",
     "data:arraysize fill #3: a field set after the clear is a member of the record",
@@ -4850,6 +4852,13 @@
     "data:arraysize fill #5: off keeps the byte and the rest apart",
     "data:arraysize fill #6: off keeps a field set after the clear as a local",
     "data:arraysize fill #7: either way the bytes read after the call are one buffer",
+    "data:arraysize fill #8: a clear of the first bytes does not end the buffer the loop reads",
+    "data:arraysize fill #9: the copy behind the clear writes into the same buffer",
+    "data:arraysize fill x64 #1: the context the loop indexes is its own 208 bytes",
+    "data:arraysize fill x64 #2: the digest behind it is a second object",
+    "data:arraysize fill x64 #3: a context cleared whole ends at its clear",
+    "data:arraysize fill x64 #4: the digest is passed as its own object",
+    "data:arraysize fill x64 #5: a clear of the first 0x50 bytes does not end the context the loop indexes",
     "data:backing initialization reads the actual ABI parameter",
     "data:backward BLX #1: retains the call",
     "data:backward BLX #2: no invented store",

@@ -2825,11 +2825,23 @@ root[0]; strcpy(root + 1, ":\\");` printed `char v1; char dest[259];` with
 `memset(&v1,0,0x104)`, and a record cleared before its fields are set
 (`memset(&h, 0, sizeof h); h.ver = 10; put(&h, sizeof h);`) printed each field
 as a local assigned once and never read; they print `char v1 [260];` with
-`strcpy(&v1[1],..)` and `*(unsigned short *)&v1[4] = 10;`. A range that grew
-this way takes no join (`RangeHint::attempt_join`) with a hint at or past the
-count, which is another object the constant stores before it only border
-(`ScopeLocal::past_count`). `off` keeps one local per slot there, as before
-(`tests/stages/kuna-arraysize-fill.xml`).
+`strcpy(&v1[1],..)` and `*(unsigned short *)&v1[4] = 10;`. A range that took
+a hint only the count joins, one that `RangeHint::attempt_join` refuses so
+upstream ends the range there, takes no join with a hint at or past the count,
+which is another object the constant stores before it only border
+(`ScopeLocal::past_count`). An index such a hint carries, or one merged into
+the range after it, still reaches past the count: a hint that index joins
+(`RangeHint::attempt_join`) joins the buffer as well, since
+`RangeHint::absorb` drops an index of another element size (`int t[64];
+memset(t, 0, 8); t[3] = 9;` and a loop over `t[i + 1]` print one array). A
+hint at which a call states an exact length of its own starts another object
+and stays apart (a hash context and the digest behind it, each cleared with
+`explicit_bzero`, an index into the context's block reaching one element past
+it). A range whose hints all join without the
+count keeps upstream's joins past it, since a count is only a lower bound:
+`unsigned char pkt[128]; memset(pkt, 0, 8); memcpy(pkt + 8, body, 32);` and a
+loop over the first 40 bytes still print one `[128]` array. `off` keeps one
+local per slot there, as before (`tests/stages/kuna-arraysize-fill.xml`).
 
 A string initializer of several steps does not split its buffer. `char s[260] =
 "text";` compiles to a copy of the literal and a zero fill of the bytes behind

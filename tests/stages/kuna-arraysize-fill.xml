@@ -7,8 +7,9 @@
     (stated_end, exact_end), option arraysize on|off.
 
     gcc 11 -m32 -O0 -fno-stack-protector -fno-pic -mno-sse
-    -fcf-protection=none -fno-builtin, linked at 0x401000; the library
-    stand-ins after `dots` are compiled at -O1:
+    -fcf-protection=none -fno-builtin, linked at 0x401000; `table1` (the
+    body of `table`) and the library stand-ins after it are compiled at
+    -O1:
 
         struct hdr { unsigned sig; unsigned short ver, flags; unsigned sum; };
 
@@ -33,6 +34,22 @@
           if (!fetch(name)) return 0;
           return name[0] == '.' && name[1] == '.' && name[2] == 0;
         }
+        int packet(const char *body) {
+          unsigned char pkt[128]; unsigned sum = 0; int i;
+          memset(pkt, 0, 8);
+          pkt[0] = 0x45;
+          memcpy(pkt + 8, body, 32);
+          for (i = 0; i < 40; i++) sum += pkt[i];
+          pkt[6] = sum;
+          return put(pkt, 40);
+        }
+        int table(int n) {
+          int t[64]; int i, s = 0;
+          memset(t, 0, 8);
+          t[3] = 9;
+          for (i = 0; i < n; i++) s += t[i + 1];
+          return s;
+        }
 
     scan printed `char v1; char v2 [259];` with `memset(&v1,0,0x104)` and
     `strcpy(v2,..)`: the byte the loop steps made a local of its own and the
@@ -42,32 +59,53 @@
     (#1 to #3); `option arraysize off` keeps one local per slot (#5, #6).
     dots printed `name[1]` and `name[2]` as locals nothing writes, since the
     byte read at the buffer's start hid the open range from the stated end;
-    that is fixed with the option off too (#4, #7).
+    that is fixed with the option off too (#4, #7).  packet's clear
+    covers only its first 8 bytes and the loop reads the copy behind
+    them through the same array: the clear does not end it there (#8,
+    #9).  table's loop reads from t + 4 on: that index reaches past
+    the clear into the same array, whether its elements are the
+    clear's (#10) or not (#11, -O1, where the clear starts an untyped
+    range).
 -->
 <bytechunk space="ram" offset="0x401000" readonly="true">
 5589e581ec18010000c745f40000000083ec0468040100006a008d85effeffff
-50e81101000083c4100fb685effeffff8845f38d85effeffff83c00183ec0868
-0020400050e81001000083c410c685effeffff43eb370fb685effeffff3845f3
-741b83ec0c8d85effeffff50e80901000083c41083f80375048345f4010fb685
+50e84802000083c4100fb685effeffff8845f38d85effeffff83c00183ec0868
+0020400050e84702000083c410c685effeffff43eb370fb685effeffff3845f3
+741b83ec0c8d85effeffff50e84002000083c41083f80375048345f4010fb685
 effeffff83c0018885effeffff0fb685effeffff3c587ebe8b45f4c9c35589e5
-83ec1883ec046a0c6a008d45ec50e88400000083c410c745ec504b030466c745
-f00a00e8ba0000008945f483ec086a0c8d45ec50e8af00000083c410c9c35589
-e583ec4883ec046a406a008d45b850e84300000083c41083ec0c8d45b850e88a
-00000083c41085c07507b800000000eb240fb645b83c2e75170fb645b93c2e75
-0f0fb645ba84c07507b801000000eb05b800000000c9c3538b5c24088b4c240c
-8b54241085d2740e01da89d883c0018848ff39c275f689d85bc3538b4c24088b
-5c240cb8000000000fb6140388140183c00184d275f289c85bc38b4424040fbe
-00c3b807000000c38b442408c38b442404c6002eb801000000c3
+83ec1883ec046a0c6a008d45ec50e8bb01000083c410c745ec504b030466c745
+f00a00e8f10100008945f483ec086a0c8d45ec50e8e601000083c410c9c35589
+e583ec4883ec046a406a008d45b850e87a01000083c41083ec0c8d45b850e8c1
+01000083c41085c07507b800000000eb240fb645b83c2e75170fb645b93c2e75
+0f0fb645ba84c07507b801000000eb05b800000000c9c35589e581ec98000000
+c745f40000000083ec046a086a008d8570ffffff50e81401000083c410c68570
+ffffff458d8570ffffff83c00883ec046a20ff750850e85601000083c410c745
+f000000000eb188d9570ffffff8b45f001d00fb6000fb6c00145f48345f00183
+7df0277ee28b45f4888576ffffff83ec086a288d8570ffffff50e80001000083
+c410c9c35589e581ec18010000c745f00000000083ec046a086a008d85f0feff
+ff50e88700000083c410c785fcfeffff09000000c745f400000000eb148b45f4
+83c0018b8485f0feffff0145f08345f4018b45f43b45087ce48b45f0c9c35381
+ec0c0100008b9c24140100006a086a008d44240c50e834000000c744241c0900
+000083c41085db7e1e89e08d0c98ba0000000003500483c00439c875f689d081
+c4080100005bc3ba00000000ebef538b5c24088b4c240c8b54241085d2740e01
+da89d883c0018848ff39c275f689d85bc3538b4c24088b5c240cb8000000000f
+b6140388140183c00184d275f289c85bc38b4424040fbe00c3b807000000c38b
+442408c38b442404c6002eb801000000c356538b74240c8b5424108b5c241485
+db741501f389f083c20183c0010fb64aff8848ff39c375ef89f05b5ec3
 </bytechunk>
 <symbol space="ram" offset="0x401000" name="scan"/>
 <symbol space="ram" offset="0x40109d" name="header"/>
 <symbol space="ram" offset="0x4010de" name="dots"/>
-<symbol space="ram" offset="0x401137" name="memset"/>
-<symbol space="ram" offset="0x40115a" name="strcpy"/>
-<symbol space="ram" offset="0x40117a" name="kind"/>
-<symbol space="ram" offset="0x401182" name="crc"/>
-<symbol space="ram" offset="0x401188" name="put"/>
-<symbol space="ram" offset="0x40118d" name="fetch"/>
+<symbol space="ram" offset="0x401137" name="packet"/>
+<symbol space="ram" offset="0x4011c4" name="table"/>
+<symbol space="ram" offset="0x40121e" name="table1"/>
+<symbol space="ram" offset="0x40126e" name="memset"/>
+<symbol space="ram" offset="0x401291" name="strcpy"/>
+<symbol space="ram" offset="0x4012b1" name="kind"/>
+<symbol space="ram" offset="0x4012b9" name="crc"/>
+<symbol space="ram" offset="0x4012bf" name="put"/>
+<symbol space="ram" offset="0x4012c4" name="fetch"/>
+<symbol space="ram" offset="0x4012d1" name="memcpy"/>
 </binaryimage>
 <script>
   <com>parse line extern void *memset(void *d, int4 c, uint4 n);</com>
@@ -76,6 +114,7 @@ e583ec4883ec046a406a008d45b850e84300000083c41083ec0c8d45b850e88a
   <com>parse line extern uint4 crc(void);</com>
   <com>parse line extern int4 put(void *p, uint4 n);</com>
   <com>parse line extern int4 fetch(char *s);</com>
+  <com>parse line extern void *memcpy(void *d, void *s, uint4 n);</com>
   <com>lo fu scan</com>
   <com>decompile</com>
   <com>print C</com>
@@ -83,6 +122,15 @@ e583ec4883ec046a406a008d45b850e84300000083c41083ec0c8d45b850e88a
   <com>decompile</com>
   <com>print C</com>
   <com>lo fu dots</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu packet</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu table</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu table1</com>
   <com>decompile</com>
   <com>print C</com>
   <com>option arraysize off</com>
@@ -103,4 +151,8 @@ e583ec4883ec046a406a008d45b850e84300000083c41083ec0c8d45b850e88a
 <stringmatch name="arraysize fill #5: off keeps the byte and the rest apart" min="1" max="1">^  char v2 \[259\]; // stack - 0x114$</stringmatch>
 <stringmatch name="arraysize fill #6: off keeps a field set after the clear as a local" min="1" max="1">^  v2 = 10;$</stringmatch>
 <stringmatch name="arraysize fill #7: either way the bytes read after the call are one buffer" min="2" max="2">^  char v1 \[72\]; // stack - 0x4c$</stringmatch>
+<stringmatch name="arraysize fill #8: a clear of the first bytes does not end the buffer the loop reads" min="1" max="1">^  uint1 v1 \[128\]; // stack - 0x94$</stringmatch>
+<stringmatch name="arraysize fill #9: the copy behind the clear writes into the same buffer" min="1" max="1">^  memcpy\(&amp;v1\[8\],</stringmatch>
+<stringmatch name="arraysize fill #10: an index from inside the clear reaches past it in the same array" min="1" max="1">^  v1\[3\] = 9;$</stringmatch>
+<stringmatch name="arraysize fill #11: so does one of other elements than the clear's" min="1" max="1">^  \*\(unsigned int \*\)&amp;v3\[0xc\] = 9;$</stringmatch>
 </decompilertest>

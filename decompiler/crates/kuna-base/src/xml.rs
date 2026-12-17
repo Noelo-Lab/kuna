@@ -2546,7 +2546,8 @@ mod tests {
         // and kuna-popmix-near / a register call keeps the guess beside such a pop, a decorated or ordinal export is not __cdecl
         // and kuna-arrayextent-long / a table of 270 pointers walked to its null entry is one array (option arrayextent)
         // and kuna-arraysize-fill / a fill or copy longer than the local at its start makes the local that long (option arraysize)
-        assert_eq!(count, 1179, "corpus file count drifted");
+        // and kuna-arraysize-fill-x64 / an index past a clear joins the buffer, an object with a clear of its own stays apart
+        assert_eq!(count, 1180, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

@@ -710,6 +710,13 @@ pub fn stated_end(cur: &RangeHint, cur_end: intb, state: &MapState) -> Option<in
     (end > cur_end).then_some(end)
 }
 
+/// With the option on, does a library function write or read an exact length
+/// at `sstart`, an address that is only ever the start of its object
+/// (`Evidence::exact`)?
+pub fn starts_exact(sstart: intb, state: &MapState) -> bool {
+    state.array_size_on() && state.stated_sizes(sstart).is_some_and(|ev| !ev.exact.is_empty())
+}
+
 /// With the option on, where the longest length a library function writes or
 /// reads exactly at the start of the open range `cur` ends (`Evidence::exact`).
 pub fn exact_end(cur: &RangeHint, state: &MapState) -> Option<intb> {
