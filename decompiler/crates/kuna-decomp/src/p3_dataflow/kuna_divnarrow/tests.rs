@@ -20,7 +20,12 @@ const VALUES: [u64; 9] = [
     u64::MAX,
 ];
 
+/// An x86-64 function, whose 16-byte `idiv` faults on an overflowing quotient.
 fn fixture() -> (Funcdata, OpId) {
+    function(|arch| arch.x64_float_lane = true)
+}
+
+fn function(configure: fn(&mut ArchContext)) -> (Funcdata, OpId) {
     let mut manager = AddrSpaceManager::new();
     manager.insert_space(Rc::new(ConstantSpace::new())).unwrap();
     manager.insert_space(Rc::new(UniqueSpace::new(1, 0, false))).unwrap();
@@ -36,10 +41,12 @@ fn fixture() -> (Funcdata, OpId) {
         1,
     ));
     manager.insert_space(ram.clone()).unwrap();
+    let mut arch = ArchContext::new(manager);
+    configure(&mut arch);
     let mut fd = Funcdata::new(
         "div_narrow",
         "div_narrow",
-        Rc::new(ArchContext::new(manager)),
+        Rc::new(arch),
         Address::new(ram.clone(), 0x1000),
         0x10000000,
         0x40,
@@ -125,6 +132,19 @@ fn cleared_high(fd: &mut Funcdata, at: OpId, half: i32, _: u64) -> (VarnodeId, O
     let high = insert_before(fd, at, CPUI_INT_LEFT, half * 2, &[zero, amount]);
     let ones = fd.new_constant(half, calc_mask(half));
     let low = insert_before(fd, at, CPUI_INT_ZEXT, half * 2, &[ones]);
+    (insert_before(fd, at, CPUI_INT_OR, half * 2, &[high, low]), None)
+}
+
+/// `mov eax,100; cqo`: RDX is the high half of the extension of RAX.
+fn cqo_constant(fd: &mut Funcdata, at: OpId, half: i32, _: u64) -> (VarnodeId, Option<VarnodeId>) {
+    let low = fd.new_constant(half, calc_mask(half) - 99);
+    let wide = insert_before(fd, at, CPUI_INT_SEXT, half * 2, &[low]);
+    let offset = fd.new_constant(4, half as u64);
+    let high = insert_before(fd, at, CPUI_SUBPIECE, half, &[wide, offset]);
+    let high = insert_before(fd, at, CPUI_INT_ZEXT, half * 2, &[high]);
+    let amount = fd.new_constant(4, half as u64 * 8);
+    let high = insert_before(fd, at, CPUI_INT_LEFT, half * 2, &[high, amount]);
+    let low = insert_before(fd, at, CPUI_INT_ZEXT, half * 2, &[low]);
     (insert_before(fd, at, CPUI_INT_OR, half * 2, &[high, low]), None)
 }
 
@@ -221,13 +241,13 @@ fn zero_extended_operands_divide_at_half_the_width() {
 
 #[test]
 fn sign_extended_operands_divide_at_half_the_width_when_the_low_half_is_read() {
-    let shapes: [Shape; 5] = [sext, sext_narrow, zext_narrow, negative_constant, small_constant];
+    let shapes: [Shape; 6] = [sext, sext_narrow, zext_narrow, negative_constant, small_constant, cqo_constant];
     for code in SIGNED {
         for half in [4, 8] {
             for (i, a) in shapes.into_iter().enumerate() {
                 for (j, b) in shapes.into_iter().enumerate() {
-                    // 8 bytes are one register here, so INT_MIN / -1 did not
-                    // fault, and constant folding has two constants.
+                    // An 8-byte division of x86-64 did not fault on INT_MIN / -1,
+                    // and constant folding has two constants.
                     let overflows = i == 0 && j < 2;
                     let expected = half == 8 || ((i < 3 || j < 3) && !overflows);
                     assert_eq!(divide(code, half, a, b, false), expected, "{code:?} {half} {i} {j}");
@@ -249,6 +269,31 @@ fn a_signed_quotient_read_whole_keeps_its_width_unless_it_cannot_overflow() {
             assert!(divide(code, half, sext, zext_narrow, true));
             assert!(divide(code, half, small_constant, sext, true));
             assert!(divide(code, half, sext_narrow, sext, true));
+        }
+    }
+}
+
+/// Only x86's double width `idiv` says that INT_MIN / -1 does not happen. A
+/// 64-bit MIPS or PowerPC with 32-bit addresses divides 8 bytes in one register.
+#[test]
+fn a_division_that_does_not_fault_keeps_the_overflowing_quotient() {
+    let targets: [(fn(&mut ArchContext), [bool; 2]); 3] = [
+        (|_| {}, [false, false]),
+        (|arch| arch.x86_32_slots = true, [true, false]),
+        (|arch| arch.x64_float_lane = true, [false, true]),
+    ];
+    for (configure, narrows) in targets {
+        for code in SIGNED {
+            for (half, narrows) in [4, 8].into_iter().zip(narrows) {
+                let (mut fd, anchor) = function(configure);
+                let (a, _) = sext(&mut fd, anchor, half, 0x200);
+                let (b, _) = sext(&mut fd, anchor, half, 0x300);
+                let wide = insert_before(&mut fd, anchor, code, half * 2, &[a, b]);
+                low_reads(&mut fd, anchor, wide, half);
+                let op = fd.vbank().get(wide).unwrap().get_def().unwrap();
+                let fired = RuleDivNarrow::new("analysis").apply_op(op, &mut fd) == 1;
+                assert_eq!(fired, narrows, "{code:?} half={half}");
+            }
         }
     }
 }
@@ -307,6 +352,21 @@ fn operands_that_need_the_full_width_keep_it() {
             refused(code, half, lowest, sext, low_reads);
             refused(code, half, lowest, zext_narrow, low_reads);
             refused(code, half, sext, lowest, low_reads);
+        }
+    }
+    // `-0xfffffffd / d`: C negates an `unsigned int`, which gives 3.
+    fn negative<const MAGNITUDE: i64>(fd: &mut Funcdata, at: OpId, half: i32, _: u64) -> (VarnodeId, Option<VarnodeId>) {
+        let value = fd.new_constant(half, -MAGNITUDE as u64);
+        (insert_before(fd, at, CPUI_INT_SEXT, half * 2, &[value]), None)
+    }
+    for code in SIGNED {
+        for shape in [negative::<0x8000_0000>, negative::<0xffff_fffd>, negative::<0xffff_ffff>] {
+            refused(code, 8, shape, sext, low_reads);
+            refused(code, 8, sext, shape, low_reads);
+        }
+        for shape in [negative::<0x7fff_ffff>, negative::<0x1_0000_0000>] {
+            assert!(divide(code, 8, shape, sext, false));
+            assert!(divide(code, 8, sext, shape, false));
         }
     }
     // A 16-byte constant with bit 63 set does not state its high half.
@@ -371,6 +431,25 @@ fn a_result_that_continues_at_the_full_width_keeps_it() {
             }
         }
     }
+}
+
+/// `100 % d << 0x20 | low` heads the next dividend of a long division also when
+/// the remainder is read as a register first.
+#[test]
+fn a_remainder_shifted_through_its_register_keeps_the_width() {
+    fn step(fd: &mut Funcdata, at: OpId, wide: VarnodeId, half: i32) {
+        let zero = fd.new_constant(4, 0);
+        let edx = insert_before(fd, at, CPUI_SUBPIECE, half, &[wide, zero]);
+        let clear = fd.new_constant(half, 0);
+        let rdx = insert_before(fd, at, CPUI_PIECE, half * 2, &[clear, edx]);
+        let register = insert_before(fd, at, CPUI_SUBPIECE, half, &[rdx, zero]);
+        let extension = insert_before(fd, at, CPUI_INT_ZEXT, half * 2, &[register]);
+        let amount = fd.new_constant(4, half as u64 * 8);
+        insert_before(fd, at, CPUI_INT_LEFT, half * 2, &[extension, amount]);
+        insert_before(fd, at, CPUI_COPY, half, &[register]);
+    }
+    refused(CPUI_INT_REM, 4, small_constant, zext, step);
+    refused(CPUI_INT_SREM, 4, small_constant, sext, step);
 }
 
 /// `SUB164(ZEXT416(n) / ZEXT816(4),0)`: the constant keeps its extension, which

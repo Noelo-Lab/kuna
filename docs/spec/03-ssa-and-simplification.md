@@ -4526,21 +4526,29 @@ remainder of 16 or 8 bytes the rule shows that each operand is a constant, zero
 extension or sign extension that fits half the width, divides at that half and
 extends the result: `zext(a) / zext(b) => zext(a / b)`, `sext(a) s/ sext(b) =>
 sext(a s/ b)`, and the same for the remainders. `SUB164(ZEXT416(n) /
-ZEXT816(4),0)` prints as `n / 4`. *Bounds/failure:* the most negative value
+ZEXT816(4),0)` prints as `n / 4`. A constant counts through the operations that
+assemble it, so `LONG_MAX / n`, whose dividend is the `cqo` extension of
+0x7fffffffffffffff, narrows too. *Bounds/failure:* the most negative value
 divided by -1 fits the wide signed division and not the narrow one, so a signed
 division is narrowed only when a constant or a narrower operand rules that pair
-out, or when the division is wider than a register and every read takes its low
-half: that form faults on the pair itself. `(long)a / b` of two 32-bit values in
-a 64-bit register does not, and keeps its width. The most negative constant is
-refused in a signed division, because its literal is unsigned in C. So are a
-dividend with a real high half, a free operand and a 16-byte constant whose bit
-63 is set (its high half is not recorded). Where `RuleSubCommute` applies, or
-`RuleSubZext` is about to fold the read into its extension, the division is left
-to them. A result that arithmetic takes at its full width, directly or through
-copies, keeps it: a narrower division would only move the extension behind it,
-and would hide it from `RuleModOpt`, which makes `x % c` of `x - (x / c) * c` at
-one width, and from the next step of a long division, which prints as
-`(hi % d << 0x20 | lo) / d`. `tests/stages/kuna-divnarrow.xml` pins each shape.
+out, or when the division is x86's `idiv` of a two-register dividend (16 bytes
+in 64-bit code, 8 in 32-bit) and every read takes its low half: that instruction
+faults on the pair itself. `(long)a / b` of two 32-bit values in a 64-bit
+register does not, and keeps its width, as does a doubleword divide on a target
+that does not fault. A signed division also refuses a negative constant whose
+literal is unsigned in C, which are the most negative value of either width and
+an 8-byte constant from -0xffffffff to -0x80000000: `a / -0xfffffffd` would
+divide by 3. So are refused a dividend with a real high half, a free operand and
+a 16-byte constant whose bit 63 is set (its high half is not recorded). Where
+`RuleSubCommute` applies, or `RuleSubZext` is about to fold the read into its
+extension, the division is left to them. A result that arithmetic takes at its
+full width, directly or through copies, keeps it: a narrower division would only
+move the extension behind it, and would hide it from `RuleModOpt`, which makes
+`x % c` of `x - (x / c) * c` at one width, and from the next step of a long
+division, which prints as `(hi % d << 0x20 | lo) / d`. An 8-byte remainder
+shifted into the high half is followed through its 4-byte register as well, so
+the first step keeps that form when its dividend is a constant.
+`tests/stages/kuna-divnarrow.xml` pins each shape.
 
 **De-vectorized reductions** (`option devectorize`, default **off**) —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_devectorize.rs

@@ -24,9 +24,9 @@
 //!
 //! The signed quotient has one exception, the most negative value divided by
 //! -1, which fits the wide division and not the narrow one.  A signed division
-//! is therefore narrowed when its operands rule that case out, or when the
-//! division is wider than a register and only its low half is read: `idiv`
-//! itself faults there, so no run reads the quotient.
+//! is therefore narrowed when its operands rule that case out, or when it is
+//! x86's `idiv` of a two-register dividend and only its low half is read: the
+//! instruction itself faults there, so no run reads the quotient.
 
 use kuna_base::address::calc_mask;
 use kuna_num::opcodes::OpCode::{self, *};
@@ -35,8 +35,9 @@ use crate::action::{ActionGroupList, Rule};
 use crate::context::{OpId, VarnodeId};
 use crate::funcdata::Funcdata;
 
-/// Operations followed below a constant operand.
-const MAX_DEPTH: u32 = 4;
+/// Operations followed below a constant operand: a `cqo` dividend is an OR of a
+/// shifted extension of the high `SUBPIECE` of a sign extension.
+const MAX_DEPTH: u32 = 5;
 /// Copies of a result followed to its readers.
 const MAX_COPIES: usize = 16;
 
@@ -106,6 +107,7 @@ fn wide_constant(data: &Funcdata, vn: VarnodeId, depth: u32) -> Option<u128> {
         CPUI_INT_SEXT => sign_extended(first, size(data, op.get_in(0)?)),
         CPUI_INT_LEFT => first.checked_shl(u32::try_from(second()?).ok()?).unwrap_or(0),
         CPUI_INT_OR => first | second()?,
+        CPUI_SUBPIECE => first.checked_shr(u32::try_from(second()?).ok()?.checked_mul(8)?).unwrap_or(0),
         CPUI_PIECE => (first << (size(data, op.get_in(1)?) * 8)) | second()?,
         _ => return None,
     };
@@ -128,14 +130,22 @@ fn operand(data: &Funcdata, vn: VarnodeId) -> Option<Operand> {
     }
 }
 
-/// Does extending the low `half` bytes of `operand` give all of it?  The most
-/// negative constant is left wide: its literal is unsigned in C, and would make
-/// the narrower signed division an unsigned one.
+/// Is the literal of the negative constant `low` of `half` bytes unsigned in C?
+/// `-0xfffffffd` negates an `unsigned int` and is 3, and the most negative value
+/// of either width has no signed literal.
+fn literal_is_unsigned(low: u128, half: i32) -> bool {
+    let value = sign_extended(low, half) as i128;
+    value < 0 && matches!(value.unsigned_abs(), 0x8000_0000..=0xffff_ffff | 0x8000_0000_0000_0000)
+}
+
+/// Does extending the low `half` bytes of `operand` give all of it?  A constant
+/// whose literal is unsigned in C is left wide: it would make the narrower
+/// signed division an unsigned one.
 fn fits(data: &Funcdata, operand: Operand, half: i32, signed: bool) -> bool {
     match operand {
         Operand::Const(value) if signed => {
             let low = value & wide_mask(half);
-            low != 1 << (half * 8 - 1) && sign_extended(value, half * 2) == sign_extended(low, half)
+            !literal_is_unsigned(low, half) && sign_extended(value, half * 2) == sign_extended(low, half)
         }
         Operand::Const(value) => value <= wide_mask(half),
         Operand::Sext(vn) => signed && size(data, vn) <= half,
@@ -161,11 +171,12 @@ fn may_overflow(data: &Funcdata, a: Operand, b: Operand, half: i32) -> bool {
 }
 
 /// Does the instruction behind a division of `width` bytes fault when the
-/// quotient needs more than half of them?  A dividend wider than a register is
-/// the double width form, whose quotient has one register to go to.  A compiler
-/// may have widened the operands of any other division to avoid the fault.
+/// quotient needs more than half of them?  x86's `idiv` with a dividend of two
+/// registers does.  A compiler may have widened the operands of any other
+/// division to avoid the fault, and other targets do not fault at all.
 fn faults_on_overflow(data: &Funcdata, width: i32) -> bool {
-    data.get_address().get_space().is_some_and(|space| width > space.get_addr_size() as i32)
+    let arch = data.get_arch();
+    (arch.x64_float_lane && width == 16) || (arch.x86_32_slots && width == 8)
 }
 
 /// Is `out` read only through its low `half` bytes?
@@ -217,19 +228,30 @@ fn subpiece_commutes(data: &Funcdata, out: VarnodeId, divisor_vn: VarnodeId, a: 
 /// hide it from a rule that has yet to fold both: `RuleModOpt` makes `x % c` of
 /// `x - (x / c) * c`, whose product may still be a shift and a difference, and a
 /// long division shifts each remainder into the high half of the next dividend.
-fn continues_wide(data: &Funcdata, out: VarnodeId) -> bool {
-    let mut values = vec![out];
+/// That shift also counts behind the register the remainder goes through, except
+/// at 16 bytes, which print as two assembled halves and not as a shift.
+fn continues_wide(data: &Funcdata, out: VarnodeId, half: i32) -> bool {
+    let high = Some(half as u64 * 8);
+    // A value, and whether it is the low half of the result.
+    let mut values = vec![(out, false)];
     let mut next = 0;
-    while let Some(&value) = values.get(next) {
+    while let Some(&(vn, low)) = values.get(next) {
         next += 1;
-        let Some(value) = data.vbank().get(value) else { continue };
+        let Some(value) = data.vbank().get(vn) else { continue };
         for op in value.descend_iter().filter_map(|reader| data.obank().get(reader)) {
-            match op.code() {
-                CPUI_INT_ADD | CPUI_INT_SUB | CPUI_INT_MULT | CPUI_INT_LEFT | CPUI_INT_2COMP => return true,
-                CPUI_COPY if values.len() < MAX_COPIES => {
-                    values.extend(op.get_out().filter(|copy| !values.contains(copy)));
-                }
-                _ => {}
+            let operand = op.get_in(1).and_then(|vn| constant(data, vn));
+            let low = match op.code() {
+                CPUI_INT_LEFT if !low || operand == high => return true,
+                CPUI_INT_ADD | CPUI_INT_SUB | CPUI_INT_MULT | CPUI_INT_2COMP if !low => return true,
+                CPUI_COPY => low,
+                CPUI_INT_ZEXT if half == 4 => low,
+                CPUI_PIECE if half == 4 && op.get_in(1) == Some(vn) => low,
+                CPUI_SUBPIECE if half == 4 && operand == Some(0) => true,
+                CPUI_INT_AND if half == 4 && operand == Some(calc_mask(half)) => true,
+                _ => continue,
+            };
+            if let Some(copy) = op.get_out().filter(|&copy| values.len() < MAX_COPIES && values.iter().all(|v| v.0 != copy)) {
+                values.push((copy, low));
             }
         }
     }
@@ -297,7 +319,7 @@ impl Rule for RuleDivNarrow {
         if width <= 8 && matches!((a, b), (Operand::Const(_), Operand::Const(_))) {
             return 0;
         }
-        if subpiece_commutes(data, out, divisor, a, b, signed) || continues_wide(data, out) {
+        if subpiece_commutes(data, out, divisor, a, b, signed) || continues_wide(data, out, half) {
             return 0;
         }
         if signed && may_overflow(data, a, b, half) && !(faults_on_overflow(data, width) && reads_low(data, out, half)) {
