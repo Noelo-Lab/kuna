@@ -2531,7 +2531,9 @@ mod tests {
         // and kuna-statedwrite / a slot inside the bytes a call states it writes past the gap is the buffer's
         // and kuna-wintypes / Windows library calls carry the SDK's parameters, typedef names and structures (option wintypes)
         // and kuna-varhomes / a local's comment names the one location it lives in (option varhomes)
-        assert_eq!(count, 1164, "corpus file count drifted");
+        // and kuna-stringcalls / the string routines MSVC inlines print as calls (option stringcalls)
+        // and kuna-divnarrow / a division at the width of its operands, not of the divide instruction
+        assert_eq!(count, 1165, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

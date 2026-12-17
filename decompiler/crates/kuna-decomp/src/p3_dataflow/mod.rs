@@ -80,7 +80,11 @@ pub mod kuna_cancelbytearithmetic;
 pub mod kuna_wideslice;
 pub(crate) mod kuna_divnarrow;
 pub mod kuna_devectorize;
+pub(crate) mod kuna_strbase;
+pub mod kuna_stringcalls;
 pub mod kuna_strlenscan;
+pub mod kuna_strloop;
+pub mod kuna_strmerge;
 pub mod kuna_repstring;
 pub mod kuna_stdiomacro;
 pub mod kuna_narrowload; // (kuna) a narrow LOAD keeps its own width

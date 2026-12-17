@@ -79,6 +79,9 @@ pub(crate) fn output_type_local(data: &Funcdata, op: OpId) -> Rc<Datatype> {
         if let Some(ty) = crate::kuna_repstring::output_type(data, op) {
             return ty;
         }
+        if let Some(ty) = crate::kuna_strloop::output_type(data, op) {
+            return ty;
+        }
         if let Some(ty) = crate::kuna_varargsave::output_type(data, op) {
             return ty;
         }
@@ -188,7 +191,13 @@ fn input_type_local_with(data: &Funcdata, op: OpId, slot: int4, recovered: bool)
         if let Some(ty) = crate::kuna_roundingops::input_type(data, op, slot) {
             return ty;
         }
+        if let Some(ty) = crate::kuna_stringcalls::input_type(data, op, slot) {
+            return ty;
+        }
         if let Some(ty) = crate::kuna_repstring::input_type(data, op, slot) {
+            return ty;
+        }
+        if let Some(ty) = crate::kuna_strloop::input_type(data, op, slot) {
             return ty;
         }
         if let Some(ty) = crate::kuna_stdiomacro::input_type(data, op, slot) {
