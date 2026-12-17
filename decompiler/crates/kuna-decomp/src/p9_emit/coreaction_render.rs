@@ -137,6 +137,8 @@ pub struct ActionStackPtrFlow {
     /// C++ `bool analysis_finished` — true once analysis has been performed for
     /// the current function (cleared by `reset`).
     analysis_finished: bool,
+    /// (kuna) The solve ran again for a clog behind a call it settled.
+    solved_again: bool,
 }
 
 impl ActionStackPtrFlow {
@@ -147,6 +149,7 @@ impl ActionStackPtrFlow {
             base: ActionBase::new(0, "stackptrflow", g),
             stackspace: ss,
             analysis_finished: false,
+            solved_again: false,
         })
     }
 }
@@ -167,12 +170,14 @@ impl Action for ActionStackPtrFlow {
             base: self.base.clone(),
             stackspace: self.stackspace.clone(),
             analysis_finished: false,
+            solved_again: false,
         }))
     }
     /// C++ `ActionStackPtrFlow::reset`: `{ analysis_finished = false; }` (replaces
     /// `Action::reset`, does not chain).
     fn reset(&mut self, _data: &mut Funcdata) {
         self.analysis_finished = false;
+        self.solved_again = false;
     }
     fn apply(&mut self, data: &mut Funcdata, _ctx: &mut ActionContext) -> ApplyResult {
         // C++ coreaction.cc:496 — ActionStackPtrFlow::apply
@@ -194,8 +199,13 @@ impl Action for ActionStackPtrFlow {
         }
         if numchange == 0 {
             // analyzeExtraPop: full linear solve + INT_ADD rewrite of the solution.
-            crate::coreaction_stackptr::analyze_extra_pop(data, &stackspace, 0);
-            self.analysis_finished = true;
+            let solved = crate::coreaction_stackptr::analyze_extra_pop(data, &stackspace, 0);
+            let again = solved > 0
+                && !self.solved_again
+                && crate::coreaction_stackptr::clog_remains(data, &stackspace, 0);
+            self.solved_again = again;
+            self.analysis_finished = !again;
+            count += int4::from(again);
         }
         count
     }

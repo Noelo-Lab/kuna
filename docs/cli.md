@@ -5986,6 +5986,10 @@ does not verify reference identity.
 
 ## `kuna fid` — function identification by fingerprint
 
+The Visual C++ runtime a Windows program links statically needs no database:
+kuna names those functions from a built-in table (`docs/options.md`, option
+`crtnames`, on by default). For any other library:
+
 `kuna fid build <lib.a|*.o ...> -o <out.fid> --lang <id> --cspec <id>` writes a kuna
 `.fid` database of FID fingerprints; `--option listing on --option fid on` with the
 `kuna_fid_db` environment variable naming it renames matching stripped functions
@@ -6077,7 +6081,7 @@ its fingerprint had no unique match; beside any other status, nothing was looked
 Build and lookup walk reachable instructions, bounded by the next function
 entry. They include direct branches and proven switch cases, and decline to
 fingerprint functions with unresolved indirect jumps. ARM32 Thumb symbols
-decode in Thumb mode at their even address. Rebuild version-1 Kuna `.fid`
+decode in Thumb mode at their even address. Rebuild version 1 and 2 Kuna `.fid`
 databases from the original inputs; their fingerprints are incompatible.
 
 ### `kuna fid query` — candidates for an address, without renaming

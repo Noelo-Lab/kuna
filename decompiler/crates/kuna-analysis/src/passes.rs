@@ -746,6 +746,21 @@ fn dispatch_if_enabled<T>(enabled: bool, run: impl FnOnce() -> T) -> Option<T> {
     enabled.then(run)
 }
 
+/// (kuna `crtnames`) The static C runtime names among `entries` and what they call,
+/// for a run that builds no Listing.
+pub fn run_crt_names(bytes: &[u8], arch: &Architecture, entries: Vec<u64>) -> AnalysisOutput {
+    match crate::loadimage_object::parse_object(bytes) {
+        Ok(file) if crate::fid::kuna_crtnames::applies(&file) => {
+            let exec: Vec<(u64, u64)> = crate::entry::executable_sections(&file)
+                .iter()
+                .map(|(start, end, _)| (*start, *end))
+                .collect();
+            crate::fid::kuna_crtnames::run(arch, bytes, entries, &exec, true)
+        }
+        _ => AnalysisOutput::default(),
+    }
+}
+
 /// Build the Listing/xref tier and run the Listing **consumer** passes over it,
 /// returning each consumer's output keyed by its [`AnalysisPass::id`] (the same
 /// per-pass-split shape as [`run_default_analyses_per_pass`]).
@@ -1327,7 +1342,30 @@ pub fn run_listing_consumers_replaying_observed(
     // Seed the function model's no-return / call-fixup flags from the load-time
     // Known passes so the consumer skips already-modeled callees and the fixpoint
     // treats a Known-no-return callee as terminal.
-    let listing = listing.with_noreturn_seeds(noreturn_seeds, callfixup_seeds);
+    let mut listing = listing.with_noreturn_seeds(noreturn_seeds, callfixup_seeds);
+    let mut out: Vec<(&'static str, AnalysisOutput)> = Vec::new();
+    // (kuna `crtnames`) Name the static C runtime before the consumers run, so
+    // they read it like an import. The gap walk below may find more of it.
+    if arch.analysis_crtnames && crate::fid::kuna_crtnames::applies(&file) {
+        if let Some(code_space) = arch.manage().get_default_code_space().filter(|_| {
+            arch.analysis_listing && arch.analysis_aif.enabled() && frame_aif.is_none()
+        }) {
+            frame_aif = Some(crate::aif::kuna_entrychecks::run(
+                &listing, None, arch, translate, std::rc::Rc::clone(code_space), ptrentry_out.clone(),
+                bracket(listing.exec_ranges()), None,
+            ));
+        }
+        let entries = listing.functions().map(|(&entry, _)| entry).chain(committed_entries.iter().copied())
+            .chain(frame_aif.iter().flat_map(|checked| checked.entries.iter().copied()))
+            .chain(fast_pointer_seeds.iter().copied())
+            .collect();
+        // Neither gap walk ran, so the functions only a pointer reaches are missing.
+        let follow = frame_aif.is_none() && !arch.analysis_fast_funcdisc;
+        let crt = crate::fid::kuna_crtnames::run(arch, bytes, entries, listing.exec_ranges(), follow);
+        let noreturn: Vec<u64> = crt.noreturn.iter().map(|fact| fact.addr).collect();
+        listing = listing.with_noreturn_seeds(&noreturn, &[]).with_library_names(crt.crt_names.clone());
+        out.push(("crtnames", crt));
+    }
     let ctx = AnalysisCtx {
         file: &file,
         bytes,
@@ -1336,17 +1374,12 @@ pub fn run_listing_consumers_replaying_observed(
         listing: Some(&listing),
         image_path: None,
     };
-    let mut out: Vec<(&'static str, AnalysisOutput)> = if arch.analysis_listing {
-        listing_consumer_passes(arch)
-            .into_iter()
-            .filter_map(|(enabled, pass)| {
-                let id = pass.id();
-                dispatch_if_enabled(enabled, || (id, pass.run(&ctx)))
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    if arch.analysis_listing {
+        out.extend(listing_consumer_passes(arch).into_iter().filter_map(|(enabled, pass)| {
+            let id = pass.id();
+            dispatch_if_enabled(enabled, || (id, pass.run(&ctx)))
+        }));
+    }
 
     // The Aggressive Instruction Finder gap-walk (`aif`) is NOT a pure-`ctx`
     // pass: it speculatively decodes undecoded gap bytes, so it needs the live

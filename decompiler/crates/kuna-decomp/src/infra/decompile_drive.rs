@@ -253,6 +253,13 @@ impl FlowEnvironment for ArchFlowEnv {
     fn query_call_return_pop(&self, entry: &Address) -> Option<u32> {
         crate::p4_calls::kuna_calleestackargs::callee_return_pop(self.arch(), entry)
     }
+    fn query_call_stack_probe_size(&self, entry: &Address) -> Option<kuna_num::pcoderaw::VarnodeData> {
+        let arch = self.arch();
+        if !arch.kuna_stack_probes.contains(&entry.get_offset()) {
+            return None;
+        }
+        arch.translate().probe_register("EAX").map(|eax| kuna_sleigh::translate::varnode_data_from_storage(&eax))
+    }
     fn query_call_moves_stack(&self, entry: &Address) -> bool {
         crate::p4_calls::kuna_calleestackargs::callee_moves_stack(self.arch(), entry)
     }

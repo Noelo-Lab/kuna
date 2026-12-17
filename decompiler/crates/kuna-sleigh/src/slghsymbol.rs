@@ -878,21 +878,25 @@ impl SubtableSymbol {
     /// C++ `SubtableSymbol::resolve`: `decisiontree->resolve(walker)`
     /// (a null tree dereference is UB in C++; an error here).
     pub fn resolve(&self, walker: &(impl SymbolWalker + ?Sized)) -> KunaResult<u32> {
-        self.resolve_matched(walker).map(|(_, id)| *id)
+        self.decision_tree()?.resolve(walker)
+    }
+
+    fn decision_tree(&self) -> KunaResult<&DecisionNode> {
+        self.decisiontree
+            .as_deref()
+            .ok_or_else(|| KunaError::sleigh("subtable has no decision tree (not decoded)"))
     }
 
     /// Like [`SubtableSymbol::resolve`], but returns the matched
-    /// `(DisjointPattern, ct)` leaf via [`DecisionNode::resolve_matched`].
-    /// Used by `Sleigh::instruction_mask` to recover the constructor's
-    /// fixed-bit mask.
+    /// `(DisjointPattern, ct)` leaf via [`DecisionNode::resolve_matched`], and
+    /// the instruction-bit fields decided on the way to it.
     pub fn resolve_matched(
         &self,
         walker: &(impl SymbolWalker + ?Sized),
+        decisions: &mut Vec<(i32, i32)>,
     ) -> KunaResult<&(DisjointPattern, u32)> {
-        let tree = self
-            .decisiontree
-            .as_ref()
-            .ok_or_else(|| KunaError::sleigh("subtable has no decision tree (not decoded)"))?;
+        let tree = self.decision_tree()?;
+        tree.instruction_decisions(walker, decisions)?;
         tree.resolve_matched(walker)
     }
 }
@@ -1758,6 +1762,26 @@ impl DecisionNode {
             walker.get_instruction_bits(self.startbit, self.bitsize)?
         };
         self.children[val as usize].resolve_matched(walker)
+    }
+
+    /// The `(startbit, bitsize)` instruction fields decided on the way to the
+    /// leaf [`Self::resolve_matched`] selects.
+    fn instruction_decisions(
+        &self,
+        walker: &(impl SymbolWalker + ?Sized),
+        decisions: &mut Vec<(i32, i32)>,
+    ) -> KunaResult<()> {
+        let mut node = self;
+        while node.bitsize != 0 {
+            let val = if node.contextdecision {
+                walker.get_context_bits(node.startbit, node.bitsize)?
+            } else {
+                decisions.push((node.startbit, node.bitsize));
+                walker.get_instruction_bits(node.startbit, node.bitsize)?
+            };
+            node = &node.children[val as usize];
+        }
+        Ok(())
     }
 
     /// The terminal pattern list (test/inspection surface).
@@ -2851,30 +2875,6 @@ impl SleighSymbol {
             }
             SymbolKind::Subtable(v) => Ok(Some(v.resolve(walker)?)),
             _ => Ok(None), // TripleSymbol::resolve base: null
-        }
-    }
-
-    /// Resolve and clone the matched subtable pattern under the active decode
-    /// context. Other symbols retain the validation performed by [`Self::resolve`]
-    /// and return no pattern.
-    pub fn resolve_matched(
-        &self,
-        walker: &(impl SymbolWalker + ?Sized),
-    ) -> KunaResult<(Option<u32>, Option<DisjointPattern>)> {
-        let (ct, pat) = self.resolve_matched_ref(walker)?;
-        Ok((ct, pat.cloned()))
-    }
-
-    pub(crate) fn resolve_matched_ref(
-        &self,
-        walker: &(impl SymbolWalker + ?Sized),
-    ) -> KunaResult<(Option<u32>, Option<&DisjointPattern>)> {
-        match &self.kind {
-            SymbolKind::Subtable(v) => {
-                let (pat, ct) = v.resolve_matched(walker)?;
-                Ok((Some(*ct), Some(pat)))
-            }
-            _ => Ok((self.resolve(walker)?, None)),
         }
     }
 

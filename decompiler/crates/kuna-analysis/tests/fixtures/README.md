@@ -3584,3 +3584,19 @@ whose slots are adjustor thunks). Used by `tests/stages/kuna-vftableshape.xml`.
 `job_owner` and `job_due`, and one node to `node_key` and `parent_key`. `job_owner` passes the job's
 `own` member to `owner_name`, and `parent_key` passes the node's `parent` member to `node_key`. Used by
 `kuna-cli/tests/structmerge_flow.rs`.
+
+### `crtnames_pe_i386.exe`, `crtnames_pe_x64.exe` — a static runtime with no symbols
+
+`crtnames_pe_i386.exe` (2,560 bytes, PE32/i386, SHA-256
+`30291541b31b601dba02ca087d544f09a6dbf8f8ef4eef209b0b93386758b568`) and
+`crtnames_pe_x64.exe` (3,072 bytes, PE32+/x86-64, SHA-256
+`316fe19054e5e1ca9ae75b5e1bf8bf7ab67911e67a3818fc2bfa48a3684ec029`) are clean-room. Each
+has one function with an 8 KB buffer (`work`@`0x401000`, `0x140001000`) that calls `Fill`
+(from `fill.dll`) between the stack probe (`0x401050`, `0x140001060`) and the cookie check
+(`0x401080`, `0x1400010b0`), written with the instructions of the Visual C++ runtime's.
+The check jumps to a handler that calls `TerminateProcess` (`0x401090`, `0x1400010d0`), and
+the load configuration names the cookie. In the i386 file `watch`@`0x4010b0` has the
+check's instructions on another global, and `scratch`@`0x4010e0` calls the probe with
+a size it computes, through a jump at `0x401110`. Built from the `.s` files with clang 21,
+llvm-dlltool import libraries and lld-link (recipe in their headers). Used by
+`tests/stages/kuna-crtnames.xml`.

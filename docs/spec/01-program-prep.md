@@ -3030,10 +3030,10 @@ funcsym stream:
   for at most four rounds; a name already in use takes the first free `_<n>`
   suffix, in thunk address order within a round. After every prototype
   stream has run, each renamed thunk also takes what its chain's target
-  carries for a call to it: the parked prototype and the bound prototype model (each
-  only where the thunk has none of its own), and the target's Swift `self`
-  classification, so a call through the thunk is typed as a call to the
-  target. A thunk with a name of its own (`cmp3: jmp memcmp`) keeps its
+  carries for a call to it: the parked prototype with the convention it was
+  declared under, the bound prototype model and the call-fixup (each only where
+  the thunk has none of its own), and the target's Swift `self` classification, so
+  a call through the thunk is read as a call to the target. A thunk with a name of its own (`cmp3: jmp memcmp`) keeps its
   own prototype recovery, since its source signature need not be the
   target's. Under `lazyfuncs` only the
   thunks whose chain ends at an entry some fact names are made functions
@@ -7430,8 +7430,8 @@ every other binary's pass list is byte-identical to before the pass existed):
   `decompiler/crates/kuna-analysis/src/analyzers/fid/mod.rs (FidPass)`): the
   operand-masked FNV-1a64 full hash of a function's instruction stream
   (SLEIGH `instruction_mask`, x86 NOP padding skipped) looks up candidates in
-  a Kuna `.fid` v2 or a Ghidra `.fidbf` or `.fidb`. The v2 fingerprint is
-  incompatible with v1; v1 databases must be rebuilt. Only a bucket that
+  a Kuna `.fid` v3 or a Ghidra `.fidbf` or `.fidb`. The v3 fingerprint is
+  incompatible with v1 and v2; older databases must be rebuilt. Only a bucket that
   collapses to exactly one eligible name renames. With `fid strict`, at least one record
   for that unique name must also match both the specific hash and code-unit
   count; a mismatch declines the rename even when the name is correct. This
@@ -7461,12 +7461,15 @@ every other binary's pass list is byte-identical to before the pass existed):
   A proven x86-64 switch adds every table target:
   the guard must bound the index used by the table load, all entries must be
   readable, and no discovered edge may enter after the guard's comparison.
-  An unresolved indirect jump makes the fingerprint unavailable. Hashing in
+  A jump through a pointer at a fixed address (an import slot) leaves the
+  function; any other unresolved indirect jump makes the fingerprint
+  unavailable. An unconditional jump to another function's entry counts as a
+  call, so it is not a code unit, as under Ghidra's flow override. Hashing in
   address order excludes interleaved code and alignment padding without
   losing reachable code after an earlier return. Against Ghidra's own
-  `FidService.hashFunction` on a 56-function MSVC program, 36 fingerprints
-  agreed bit for bit and 53 agreed on code-unit count; Kuna does not reproduce
-  every Ghidra body or digest.
+  `FidService.hashFunction` on 33,000 functions of 116 MSVC programs, 92% of the
+  fingerprints agreed bit for bit and 98% agreed on code-unit count; Kuna does
+  not reproduce every Ghidra body or digest.
 
   The SLEIGH instruction mask uses the root constructor's operand print
   order. It follows printed subtable operands to collect visible registers
@@ -7564,6 +7567,67 @@ every other binary's pass list is byte-identical to before the pass existed):
   declared length. Stored members borrow the input. The cap limits inflated
   payload bytes, not the compressed input or the lookup index.
 
+- **Static C runtime** (`crtnames`, kuna, default-on, PE x86 and x86-64 only;
+  `decompiler/crates/kuna-analysis/src/analyzers/fid/kuna_crtnames.rs (run)`): the
+  functions of the Visual C++ runtime a program links statically, named from a table
+  embedded in the binary (`decompiler/crates/kuna-analysis/data/crtnames/`).
+  **Table.** `scripts/gen_crtnames.py` distils it from Ghidra's FunctionID databases of
+  the Visual Studio 6 to 2019 libraries. It keeps the functions of the C runtime's own
+  objects whose name is a C name, under that name, and for every other library function
+  with the same full hash an unnamed competitor, so code the runtime shares with another
+  library stays ambiguous. One routine under several names (`memcpy`, which the
+  libraries implement as `memmove`; `_alloca_probe` and `_chkstk`; `_malloc_base` and
+  `malloc`; a `long` function that is its `int` twin) has one name. Each candidate
+  carries its length, its database flags, the specific hashes it was seen with, and the
+  full hashes of the functions it calls and is called by.
+  **Score.** The fingerprint is FID's, over the body Ghidra would give the function
+  (`extent.rs (ExtentBound::Entries)`): it ends at any other function's entry, and code
+  a conditional branch reaches past one, such as an exception funclet, is still its own.
+  A configured database keeps the next entry as the end. The score is the whole of
+  Ghidra's `FidProgramSeeker`: the length in code units (24 at least for `AUTO_PASS`),
+  0.67 per constant where the specific hash agrees, and the length of every callee and
+  of every caller the library function also has, with calls followed through jump
+  thunks. `AUTO_FAIL` never names, `FORCE_SPECIFIC` needs the specific hash and
+  `FORCE_RELATION` a callee. The one name with the highest score is taken if it reaches
+  `FidService.SCORE_THRESHOLD` (14.6); a tie names nothing. So does a winner whose
+  constants differ where another candidate's agree (kuna): two wrappers with the same
+  code differ in the constants they pass, and one shared callee must not outvote them.
+  **Cookie check.** `__security_check_cookie` is too short for a score. It is recognised
+  by its instructions
+  (`decompiler/crates/kuna-analysis/src/analyzers/fid/kuna_cookiecheck.rs
+  (failure_target)`): a compare of the cookie register with the global that the image's
+  load configuration names as `SecurityCookie`, a return where they agree, and a jump
+  where they do not. The jump's target is `__report_gsfailure`. An x86 image with no
+  load configuration needs the handler to open as a CRT's does ([chapter
+  04](04-calls-and-prototypes.md), `cookie_check_report`).
+  **Where it runs.** Over the function inventory, before the Listing consumers read it,
+  so the no-return, format-string and entry passes see `exit`, `printf` and `_chkstk` as
+  they would see an import. A function strictly inside a `.pdata` body is not an entry.
+  On a run that walks no gaps, as `kuna decompile` of one address does, the inventory
+  lacks what only a pointer reaches, so `call_targets` adds to the run's entries what
+  the code they reach calls, the target of a function that is one jump, and what an `e8
+  rel32` among the bytes that walk did not reach calls, where the target is unreached
+  too and follows a return or padding. None of these becomes a function unless it gets a
+  name.
+  **Cost.** A fingerprint needs every instruction of a body decoded. `kuna_insnmemo.rs
+  (InsnMemo)` decodes each distinct x86 instruction once, keyed by its bytes less a
+  trailing address or 32-bit value, which it patches back in; one whose decode read the
+  context register is not kept.
+  **Commit** (`decompiler/crates/kuna-console/src/engine/kuna_crtnames.rs (commit)`).
+  Only a placeholder is renamed, after the symbol table, the exports, a PDB and a
+  configured FID or FLIRT database, and never to a name one of those gives. Two
+  functions share a name only as copies: the same fingerprint, the same constants and
+  the same callees. A name that functions of different code earn goes to none of them.
+  The named function gets what a symbol of that name gets: the declared C prototype by
+  address (the rows the runtime adds are in
+  `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_crtsigs.rs`), read under
+  `__cdecl` where the image's default is `__stdcall`, the call-fixup the compiler
+  specification targets at it (`__chkstk`, `_SEH_prolog4`), and a no-return flag for the
+  functions the headers declare so. A call to the x86 probe with a run-time size keeps
+  the call ([chapter 02](02-lift-and-flow.md)). The cookie check gets no fixup: that
+  drops the call and keeps the prologue's store of the cookie. On x86 it is read under
+  `__fastcall` popping its return address alone, the stated pop `msvcstackguard`
+  ([chapter 07](07-regions.md)) needs to remove the call and the store.
 - **BSim** (`decompiler/crates/kuna-analysis/src/analyzers/bsim/`): function
   similarity rather than identification. The CLI loads through the decompiling
   driver and enumerates its canonical function inventory, excluding entries
@@ -13001,7 +13065,8 @@ terminate family, and two kuna divergence blocks appended in place, each fenced 
 its own `# (kuna divergence, DIV-nn)` comment: (DIV-21) the genuinely-unconditional
 libc additions upstream omits — the BSD `err`/`errx`/`verr`/`verrx`/`errc`/`verrc`
 family, `quick_exit`, `__assert_perror_fail`, `__chk_fail`, `__libc_fatal`;
-`warn`/`warnx` return and stay out — and (DIV-78) the libstdc++ `std::__throw_*`
+`warn`/`warnx` return and stay out, and Microsoft's `_cexit`/`_c_exit`, which
+upstream's list has, are taken off it because they also return — and (DIV-78) the libstdc++ `std::__throw_*`
 family, below — plus a GNU Fortran block: the four libgfortran fatal diagnostics
 `_gfortran_runtime_error`, `_gfortran_runtime_error_at`, `_gfortran_os_error` and
 `_gfortran_os_error_at`, which libgfortran declares no-return; the warning

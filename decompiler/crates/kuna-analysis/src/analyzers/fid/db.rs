@@ -9,7 +9,7 @@
 //!
 //! ```text
 //! magic        "KFID"                         # 4 bytes
-//! version      u32  (= FID_DB_VERSION = 2)
+//! version      u32  (= FID_DB_VERSION = 3)
 //! lang_id      len-prefixed UTF-8
 //! cspec_id     len-prefixed UTF-8
 //! n_records    u32
@@ -33,8 +33,9 @@ pub const FID_DB_MAGIC: &[u8; 4] = b"KFID";
 
 /// The on-disk format and fingerprint version. Bump on changes to the hash,
 /// instruction masks, skipper rules, body extent, or record layout. Version 1
-/// did not account for the current masks or switch case bodies.
-pub const FID_DB_VERSION: u32 = 2;
+/// did not account for switch case bodies; version 2 masked x86 operands, tail
+/// jumps and linked addresses differently from Ghidra.
+pub const FID_DB_VERSION: u32 = 3;
 
 /// `flags` bit 0 — the record's hash was computed over a body with a terminator
 /// (return/halt) as its last code unit. Other flag bits are reserved.
@@ -420,7 +421,7 @@ mod tests {
             rec(7, 50, 0, 0, ""),
         ]);
         let bytes = db.serialize();
-        assert_eq!(&bytes[..22], b"KFID\x02\0\0\0\x01\0\0\0L\x01\0\0\0C\x04\0\0\0");
+        assert_eq!(&bytes[..22], b"KFID\x03\0\0\0\x01\0\0\0L\x01\0\0\0C\x04\0\0\0");
         let table = &bytes[22..22 + 4 * 24];
         let fields: Vec<_> = table.chunks_exact(24).map(|record| (
             u64::from_le_bytes(record[..8].try_into().unwrap()),

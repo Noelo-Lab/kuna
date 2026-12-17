@@ -703,6 +703,10 @@ pub struct AnalysisOutput {
     /// only when no function, data symbol or alias anywhere already uses it. No
     /// function is created. Produced only by [`crate::kuna_cvftrace::CvfTracePass`].
     pub fallback_names: Vec<FidMatch>,
+    /// (kuna `crtnames`) Statically linked C runtime functions by entry VMA,
+    /// committed after `fid_names` under the same placeholder test, with the
+    /// prototype, call-fixup and no-return flag the name stands for.
+    pub crt_names: Vec<(u64, String)>,
     /// (kuna `cppproto`) The DWARF recoveries that only the C++ arm of the DWARF
     /// pass produces, held APART from the streams above so the commit boundary
     /// merges them in its own order. See [`CppDwarfFacts`].
@@ -1030,6 +1034,7 @@ impl AnalysisOutput {
         self.interior_entries.extend(other.interior_entries);
         self.fid_databases.extend(other.fid_databases);
         self.fallback_names.extend(other.fallback_names);
+        self.crt_names.extend(other.crt_names);
         self.cpp_dwarf.symbols.extend(other.cpp_dwarf.symbols);
         self.cpp_dwarf.locals.extend(other.cpp_dwarf.locals);
         self.cpp_dwarf.prototypes.extend(other.cpp_dwarf.prototypes);
