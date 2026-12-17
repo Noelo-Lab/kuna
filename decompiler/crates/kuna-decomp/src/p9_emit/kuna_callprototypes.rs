@@ -110,6 +110,7 @@ pub fn declarations(arch: &Architecture, fd: &Funcdata) -> Result<Declarations, 
     }
     declarations.extend(imports.import_declarations());
     declarations.extend(arch.print().unit_calls().declarations());
+    declarations.extend(arch.print().unit_constants());
     declarations.extend(arch.print().import_data_declarations(rt, || {
         prelude_macros(&crate::decompile_drive::print_c_recompile_prelude(arch))
     })?);

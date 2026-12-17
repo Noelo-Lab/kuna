@@ -925,11 +925,13 @@ kuna_options! { self, p1;
     "libgccsigs" => on_off!(analysis_libgccsigs, "libgcc __divdi3 and __stack_chk_fail_local contracts"),
     "gotypeglobals" => on_off!(analysis_go_type_globals, "Go type-descriptor globals"),
     "wintypes" => {
-        let on = crate::kuna_wintypes::parse(p1)?;
+        let mode = crate::kuna_wintypes::parse(p1)?;
+        let on = mode != crate::kuna_wintypes::Mode::Off;
         self.analysis_wintypes = on;
-        self.load_options_mut().wintypes = on;
-        crate::kuna_wintypes::set_wintypes_env(on);
-        Ok(format!("Windows API types set to {}", if on { "sdk" } else { "off" }))
+        self.wintypes_constants = mode == crate::kuna_wintypes::Mode::Constants;
+        self.load_options_mut().wintypes = mode;
+        crate::kuna_wintypes::set_wintypes_env(mode);
+        Ok(format!("Windows API types set to {}", mode.as_str()))
     },
     "libctypes" => {
         use crate::kuna_libctypes::LibcTypesLayout;

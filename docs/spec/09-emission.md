@@ -5018,6 +5018,53 @@ header. The table's wide strings (`LPCWSTR`, `BSTR`) are `wchar_t *`, which no
 header the prelude includes defines, so for such an image the recompile prelude
 also has `typedef unsigned short wchar_t;` (`print_c_recompile_prelude`).
 
+**The SDK's names for constants (`wintypes constants`).** Under the default
+value of `wintypes`, a constant in a slot the Windows metadata ties to a set of
+values prints by the SDK's name for it:
+`OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,FALSE,pid)` rather
+than `OpenProcess(0x410,0,pid)`, `GetLastError() == ERROR_ALREADY_EXISTS`,
+`RegOpenKeyExA(HKEY_CURRENT_USER,...)` rather than `(HKEY)0x80000001`
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_winconstants.rs (name)`). The
+metadata ties a parameter, result or record member to an enum by declaring it
+as one or associating it with one, and the constants it types with a typedef
+name the values of `BOOL` parameters (`FALSE`, `TRUE`), of `HKEY` parameters,
+and of `HANDLE`, `SOCKET` and `NTSTATUS` results (`INVALID_HANDLE_VALUE`); a
+handle's zero stays `NULL`. `enums.z` (chapter 01) holds, for each declared
+function and table record, the set each slot takes, and each set's names. The
+generator keeps only names the mingw-w64 headers define, so a name the metadata
+coins (`FILE_SHARE_NONE`, `PROCESS_SYNCHRONIZE`) is never printed; one name per
+value, and none where two families of flags share bits
+(`FILE_ATTRIBUTE_READONLY` and `PIPE_ACCESS_INBOUND`), nor for a flag holding
+those bits. Of flags of one family, names of one value that the headers do not
+define as one another mean different things in different calls (`WS_GROUP` for
+a dialog's control and `WS_MINIMIZEBOX` for a window, the states
+`DrawFrameControl` reads per kind of control): that value is named by none of
+them, nor by a flag spelled as a number that holds it, nor is that set's zero
+named unless its names are aliases (`WS_OVERLAPPED`). Of aliases the name the
+others are defined as is kept (`WS_OVERLAPPEDWINDOW`, not `WS_TILEDWINDOW`).
+Members no tied call takes are left out: the metadata's `WS_ACTIVECAPTION` is a
+window's state, not a style, whose low 16 bits are the control's own
+(`BS_DEFPUSHBUTTON`), and `ChangeMenu`'s operations share bits with the menu
+flags (`MF_DEFAULT`, not `MF_REMOVE`). An `NTSTATUS` of zero is
+`STATUS_SUCCESS`, not `STATUS_WAIT_0`.
+
+A constant is named only where its slot is tied: an argument of a call to an
+import the load declared from the table, when the declaration has the table's
+parameter count; a value compared `==` or `!=` with such a call's result, read
+directly or through one cast; and a value stored to, compared with or masked
+with (`&`) a whole member of a table record, in a local record or through a
+pointer to one (`mbi.State == MEM_COMMIT`). A value is named by the member it
+equals, or, for a flags enum, by the OR of the largest members inside it when
+they are disjoint and cover every bit, highest first (`MB_ICONQUESTION |
+MB_YESNO` is `0x24`; `0x7` of the same set stays a number). A comparison
+takes an exact name only. The printer records each name it prints
+(`printc.rs (unit_constants)`), the export carries them with the call
+declarations as `#define NAME VALUE`, and the project header defines each one
+under `#ifndef`, a handle's as its cast (`((HKEY)0x80000001)`), after the types.
+`option wintypes sdk` prints the numbers. Only a load that declared an import
+from the table sets the printer's lookup, so an ELF, a Mach-O and a PE without
+such an import print as before. `tests/stages/kuna-winconstants.xml`.
+
 **A data import read through its GOT slot is declared.** With `importdata` on,
 a read through an import's GOT slot prints as the import itself
 (`return stream != 0;`, `v25 = (void *)stderr;`), the way an arm64 program

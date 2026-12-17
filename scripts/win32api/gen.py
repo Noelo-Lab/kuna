@@ -7,11 +7,12 @@ DIR holds `Windows.Win32.winmd` and `Windows.Wdk.winmd`, the `default/` director
 `windows-bindgen` 0.66.0 (https://crates.io/crates/windows-bindgen, sha256 CRATE_SHA256 below), which
 its readme licenses, like the rest of that repository, "via MIT or Apache-2.0". INCLUDE is the
 `include` directory of mingw-w64 13.0.0, read with clang for the typedef names alone
-(`spellings.py`). `--text` also writes the table before compression, to read or diff.
+(`spellings.py`), and for which constant names its headers define and which of them they define as
+another. `--text` also writes the table before compression, to read or diff.
 
-The output is one file per table, `functions.z` and `types.z`: lines sorted by name in deflated blocks
-of about BLOCK bytes, after a deflated index of their first names. `kuna_wintypes/table.rs` reads them
-and documents the line format.
+The output is one file per table, `functions.z`, `types.z` and `enums.z`: lines sorted by name in
+deflated blocks of about BLOCK bytes, after a deflated index of their first names.
+`kuna_wintypes/table.rs` reads them and documents the line format.
 """
 
 from __future__ import annotations
@@ -79,6 +80,22 @@ SMALL = {name for name, p in SCALARS.items() if p in ("u2", "i2", "u1")}
 MEMBER = {("IP_ADAPTER_INFO", "LeaseObtained"): ".n", ("IP_ADAPTER_INFO", "LeaseExpires"): ".n"}
 ALIGN = {("SLIST_ENTRY", X64): 16, ("SLIST_ENTRY", ARM64): 16}  # DECLSPEC_ALIGN(16)
 
+# The typedefs whose constants (`FALSE`, `HKEY_CURRENT_USER`) name the values of a function's slot of
+# that type, and which slots: "in" its parameters, "out" its result. `INVALID_HANDLE_VALUE` is also
+# the pseudo-handle `GetCurrentProcess()` hands a function, so it names only a result, which is
+# compared with it. `HWND_TOPMOST` is a window handle only to `SetWindowPos`.
+CONSTANT_SETS = {"BOOL": "in", "HKEY": "in", "HANDLE": "out", "SOCKET": "out", "NTSTATUS": "out"}
+
+# Members the metadata puts in a set no call it ties takes them in: `WS_ACTIVECAPTION` is a window's
+# state in `WINDOWINFO`, and the low 16 bits of a window style are its class's own (`BS_DEFPUSHBUTTON`).
+# `MF_INSERT` to `MF_REMOVE` are `ChangeMenu`'s operations, `MF_END` ends a menu resource and `MF_HELP`
+# is `MF_RIGHTJUSTIFY`'s old name; each has the bits of a flag the other menu calls take (`MF_DEFAULT`).
+NOT_MEMBERS = {"WS_ACTIVECAPTION", "MF_INSERT", "MF_CHANGE", "MF_APPEND", "MF_DELETE", "MF_REMOVE", "MF_END", "MF_HELP"}
+
+# Names kept over another of the same value and family: an NTSTATUS of zero is a success, and
+# `STATUS_WAIT_0` only a wait function's.
+PREFERRED = {"STATUS_SUCCESS"}
+
 # Delegates the metadata gives an empty signature: an untyped code pointer.
 UNTYPED = {"FARPROC", "NEARPROC", "PROC"}
 
@@ -118,6 +135,11 @@ class Table:
         self.owner: dict[str, tuple[str, str]] = {}
         self.used: Counter = Counter()
         self.names = {row[1] for w in files for row in w.rows["TypeDef"]}
+        self.consts = [{p[1]: (typ, blob) for typ, p, blob in w.rows["Constant"] if p[0] == "Field"} for w in files]
+        self.sets: dict[str, str] = {}  # value set name -> body, for the slots tied to one
+        self.known: dict[str, set[str]] = {}  # the names the headers define, and what each is spelled with
+        self.fn_ties: dict[str, dict[int, str]] = {}
+        self.field_ties: dict[tuple[str, int], str] = {}
         for k, w in enumerate(files):
             parents = {c: p for c, p in w.rows["NestedClass"]}
             self.enclosing.append(parents)
@@ -176,6 +198,76 @@ class Table:
 
     def underlying(self, k: int, row: int) -> str:
         return next(t for _, flags, name, t in self.fields(k, row) if name == "value__")
+
+    # --- value sets ---
+
+    def constant(self, k: int, field: int) -> int:
+        typ, blob = self.consts[k][field]
+        b = self.files[k].blob(blob)
+        width = {0x02: 1, 0x04: 1, 0x05: 1, 0x06: 2, 0x07: 2, 0x08: 4, 0x09: 4, 0x0A: 8, 0x0B: 8}[typ]
+        return int.from_bytes(b.take(width), "little", signed=typ in (0x04, 0x06, 0x08, 0x0A))
+
+    def tie(self, k: int, t, owner, result: bool, field: bool = False) -> str:
+        """The value set the metadata ties to a slot of type `t` whose attributes are `owner`'s: the
+        enum it is declared as or associated with, or for a function's slot a typedef's constants.
+        Nothing where the set names no value."""
+        name = self.tied(k, t, owner, result, field)
+        return name if name and not self.sets[name].endswith(";") else ""
+
+    def tied(self, k: int, t, owner, result: bool, field: bool) -> str:
+        for name, blob in self.attrs[k].get(owner, []) if owner else []:
+            if name == "AssociatedEnumAttribute":
+                b = self.files[k].blob(blob)
+                b.take(2)
+                enum = b.string()
+                places = [p for key, ps in self.defs.items() if key[1] == enum for p in ps]
+                return self.enum_set(enum, *places[0]) if places and self.base(*places[0]) == "Enum" else ""
+        if not (isinstance(t, tuple) and t[0] == "named"):
+            return ""
+        try:
+            key = self.resolve(k, t, None)
+        except KeyError:
+            return ""
+        places = self.defs.get(key) if isinstance(key[0], str) else None
+        if not places:
+            return ""
+        if self.base(*places[0]) == "Enum":
+            return self.enum_set(key[1], *places[0])
+        if not field and CONSTANT_SETS.get(key[1]) == ("out" if result else "in"):
+            return self.constant_set(key[1], *places[0])
+        return ""
+
+    def enum_set(self, name: str, k: int, row: int) -> str:
+        if name not in self.sets:
+            under = self.underlying(k, row)
+            size = PRIMITIVE[under][1]
+            members = [(field, self.constant(k, f)) for f, _, field, _ in self.fields(k, row) if field != "value__"]
+            kind = "f" if "FlagsAttribute" in self.attr(k, "TypeDef", row) else "e"
+            self.sets[name] = members_text(kind, size, members, self.known)
+        return name
+
+    def constant_set(self, name: str, k: int, row: int) -> str:
+        if name not in self.sets:
+            _, _, _, t = next(self.fields(k, row))
+            members = []
+            for kk, w in enumerate(self.files):
+                for owner in (r for r, row in enumerate(w.rows["TypeDef"]) if row[1] == "Apis"):
+                    for f, _, field, ft in self.fields(kk, owner):
+                        if f in self.consts[kk] and isinstance(ft, tuple) and ft[0] == "named" \
+                                and self.resolve(kk, ft, None)[1] == name:
+                            members.append((field, self.constant(kk, f)))
+            pointer = isinstance(t, tuple) and t[0] == "ptr"
+            size = None if pointer else PRIMITIVE[t][1]
+            self.sets[name] = members_text("h" if pointer else "c", size, members, self.known)
+        return name
+
+    def ties(self, k: int, method: int) -> str:
+        """The value sets of a function's result and parameters, or nothing where it has none."""
+        w = self.files[k]
+        _, ret, params = w.method_signature(w.rows["MethodDef"][method][4])
+        rows = {w.rows["Param"][p][1]: p for p in w.span("MethodDef", method, 5, "Param")}
+        out = [self.tie(k, t, ("Param", rows[i]) if i in rows else None, i == 0) for i, t in enumerate([ret] + params)]
+        return ",".join(out) if any(out) else ""
 
     # --- spelling ---
 
@@ -362,7 +454,7 @@ class Table:
         union = w.rows["TypeDef"][row][0] & 0x18 == 0x10
         pack = self.class_layout[k].get(row) or 8 * 4
         spelled = self.rec_spelled.get(name) or self.rec_spelled.get("_" + name) or self.rec_spelled.get("tag" + name) or {}
-        size, align, out = 0, ALIGN.get((name, arch), 1), []
+        size, align, out, ties = 0, ALIGN.get((name, arch), 1), [], []
         for f, flags, field, t in self.fields(k, row):
             if flags & 0x10:  # static
                 continue
@@ -379,6 +471,10 @@ class Table:
             if unnamed:
                 self.unnamed.add((name, self.member(field)))
             out.append((text, self.member(field), off))
+            tie = self.tie(k, t, ("Field", f), False, field=True)
+            if tie and text[0] != "[":
+                ties.append(f"{off}:{tie}")
+        self.field_ties[(name, arch)] = ",".join(ties)
         size = (size + align - 1) // align * align
         if not out or size == 0:
             raise ValueError(f"{name} has no members")
@@ -492,12 +588,88 @@ def functions(table: Table) -> tuple[dict, list]:
             dropped.append((name, repr(e)))
             continue
         out.setdefault(name, {})[mask] = line
+        tie = table.ties(k, method)
+        if tie:
+            table.fn_ties.setdefault(name, {})[mask] = tie
     for line in EXTRA:
         name, body = line.split("=", 1)
         out.setdefault(name, {int(body[0], 16): body[1:]})
     for name, real in ALIASES.items():
         out.setdefault(name, out[real])
+        if real in table.fn_ties:
+            table.fn_ties.setdefault(name, table.fn_ties[real])
     return out, dropped
+
+
+def members_text(kind: str, size: int | None, members: list[tuple[str, int]], known: dict[str, set[str]]) -> str:
+    """`<kind><size>;<name>=<hex>,...` in value order, `p` for a pointer's size and `-` before a value
+    sign-extended to it. A name the headers do not define (`FILE_SHARE_NONE`) is left out, and so is a
+    null handle. One name is kept for each value: of an enumeration's, the first of the family most of
+    its names are in (`ERROR_SUCCESS` over `NO_ERROR`), a `PREFERRED` one first. Of flags, the first,
+    or the one the others are spelled with (`MB_ICONHAND`, which `MB_ICONERROR` is defined as), unless
+    their names differ before the last `_` (`FILE_ATTRIBUTE_VIRTUAL`, `SECURITY_IDENTIFICATION`): then
+    those bits name nothing, nor does a flag that holds them (`PIPE_ACCESS_DUPLEX` holds
+    `PIPE_ACCESS_INBOUND`, which is also `FILE_ATTRIBUTE_READONLY`). Names of one family whose
+    definitions do not spell one with another mean different things in different calls (`WS_GROUP` and
+    `WS_MINIMIZEBOX`, the states of a button and of a caption): that value names nothing, nor does a
+    flag spelled as a number that holds it, nor does zero in that set unless its names are spellings of
+    one (`WS_OVERLAPPED`). Zero is named only by one family (`MB_OK`, not `REG_OPTION_RESERVED` and
+    `REG_OPTION_NON_VOLATILE`), the main one (not `SECURITY_ANONYMOUS`): it is no flag of the others."""
+    signed = size is None
+    mask = (1 << 8 * size) - 1 if size else (1 << 64) - 1
+    members = [(n, v if signed else v & mask) for n, v in members
+               if n in known and (v or kind != "h") and n not in NOT_MEMBERS]
+    families: dict[str, int] = {}
+    for n, _ in members:
+        families[n.split("_")[0]] = families.get(n.split("_")[0], 0) + 1
+    main = max(families, key=families.get, default="")
+    by_value: dict[int, list[str]] = {}
+    for name, value in members:
+        by_value.setdefault(value, []).append(name)
+    if kind == "f":
+        everyone = {n for n, _ in members}
+        spelled = {n: known[n] & everyone for n in everyone}
+        shared = [v for v, names in by_value.items() if len({n.rsplit("_", 1)[0] for n in names}) > 1]
+        unrelated = [v for v, names in by_value.items() if v and v not in shared and not aliases(names, spelled)]
+        by_value = {v: names for v, names in by_value.items() if not any(v & s == s for s in shared if s or not v)
+                    and not any(v & s == s and (v == s or not any(spelled[n] for n in names)) for s in unrelated)
+                    and (v or (names[0].split("_")[0] == main and (not unrelated or aliases(names, spelled))))}
+        kept = [(next((n for n in names if not spelled[n] & set(names)), names[0]), v) for v, names in sorted(by_value.items())]
+    else:
+        kept = [(max(names, key=lambda n: (families[n.split("_")[0]], n in PREFERRED)), v) for v, names in sorted(by_value.items())]
+    text = ",".join(f"{n}={'-' if v < 0 else ''}{abs(v):x}" for n, v in kept)
+    return f"{kind}{size or 'p'};{text}"
+
+
+def aliases(names: list[str], spelled: dict[str, set[str]]) -> bool:
+    """Are `names`, of one value, spellings of one name: each defined as another, or as a name another
+    is defined as (`MB_ICONERROR` and `MB_ICONSTOP` as `MB_ICONHAND`)?"""
+    group, grown = {names[0]}, True
+    while grown:
+        reach = group | {m for g in group for m in spelled[g]}
+        more = {n for n in names if n not in group and (n in reach or spelled[n] & reach)}
+        group |= more
+        grown = bool(more)
+    return len(group) == len(names)
+
+
+def enum_lines(table: Table, funcs: dict, types: dict) -> str:
+    """The `enums.z` text: what each function's slots and each record's members are tied to, and the
+    value sets they name."""
+    entries: dict[str, dict[int, str]] = {}
+    for name, ties in table.fn_ties.items():
+        kept = {m: t for m, t in ties.items() if any(m & mm for mm in funcs.get(name, {}))}
+        if kept:
+            entries["f." + name] = kept
+    for name in types:
+        bodies = {m: table.field_ties.get((name, m), "") for m in (X86, X64, ARM64, NARROW)}
+        bodies = {m: b for m, b in bodies.items() if b and any(m & mm for mm in types[name])}
+        if bodies:
+            entries["r." + name] = bodies
+    used = {s for e in entries.values() for b in e.values() for s in re.findall(r"(?:^|[,:])(\w+)", b) if s in table.sets}
+    for name in used:
+        entries["e." + name] = {15: table.sets[name]}
+    return lines(entries)
 
 
 def lines(table: dict[str, dict[int, str]]) -> str:
@@ -534,9 +706,11 @@ def main() -> int:
     args = ap.parse_args()
     files = [Winmd(os.path.join(args.winmd, f"Windows.{part}.winmd")) for part in ("Win32", "Wdk")]
     table = Table(files, spellings.read(args.mingw, args.clang))
+    table.known = spellings.names(args.mingw)
     funcs, dropped = functions(table)
     types = reachable(funcs, table.types)
-    texts = {"functions": f"={' '.join(sorted(re.sub(r'[.].*', '', m) for m in MODULES))}\n" + lines(funcs), "types": lines(types)}
+    texts = {"functions": f"={' '.join(sorted(re.sub(r'[.].*', '', m) for m in MODULES))}\n" + lines(funcs), "types": lines(types),
+             "enums": enum_lines(table, funcs, types)}
     os.makedirs(args.out, exist_ok=True)
     for name, text in texts.items():
         data = pack(text)
@@ -545,7 +719,7 @@ def main() -> int:
         print(f"{name}: {text.count(chr(10))} lines, {len(text)} bytes, {len(data)} compressed")
     if args.text:
         with open(args.text, "w") as f:
-            f.write(texts["functions"] + "\n" + texts["types"])
+            f.write(texts["functions"] + "\n" + texts["types"] + "\n" + texts["enums"])
     print(f"dropped {len(dropped)}:", *(f"{n} ({why})" for n, why in dropped[:40]), sep="\n  ")
     return 0
 
