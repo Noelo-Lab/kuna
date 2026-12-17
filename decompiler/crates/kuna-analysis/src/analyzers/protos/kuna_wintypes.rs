@@ -106,6 +106,39 @@ pub fn declared_prototype(
     Sdk::for_archid(archid, types, word_size)?.declare(name)
 }
 
+/// (kuna `wintypes`) What a decompile reads to type the result of a
+/// `GetProcAddress` of a tabled name ([`kuna_decomp::kuna_procaddress`]).
+pub const API: (kuna_decomp::kuna_procaddress::Prototype, kuna_decomp::kuna_procaddress::Exports) =
+    (declared_prototype, exports);
+
+/// Whether the library `dll` (a file name or its stem, any case) exports `name`
+/// as the SDK declares it; `None` for one the table does not cover, which is
+/// another program's (the image's own, for an empty name). Libraries that
+/// forward to one another count as one: `kernel32`, `kernelbase`, `ntdll` and
+/// the API sets, and `ws2_32` and `wsock32`.
+pub fn exports(name: &str, dll: &str) -> Option<bool> {
+    if !table::covers(dll) {
+        return None;
+    }
+    let family = |stem: &str| -> String {
+        let stem = stem.to_ascii_lowercase();
+        let stem = stem.rsplit_once('.').map_or(stem.as_str(), |(s, _)| s).to_string();
+        match stem.as_str() {
+            "kernel32" | "kernelbase" | "ntdll" | "onecore" => "kernel32".into(),
+            s if s.starts_with("api-ms-win-") || s.starts_with("ext-ms-") => "kernel32".into(),
+            "wsock32" => "ws2_32".into(),
+            _ => stem,
+        }
+    };
+    let wanted = family(dll);
+    let body = [table::X86, table::X64, table::ARM64, table::NARROW].into_iter().find_map(|t| table::functions().find(name, t))?;
+    let mut listed = table::exporters(body).peekable();
+    if listed.peek().is_none() {
+        return Some(true);
+    }
+    Some(listed.any(|l| family(l) == wanted))
+}
+
 /// (kuna `wintypes constants`) The line of `enums.z` named `key` (`f.OpenProcess`,
 /// `e.HKEY`) for an image of the language `archid` whose pointers are `ptr`
 /// bytes: what the printer reads to name a constant in a declared import's slot.

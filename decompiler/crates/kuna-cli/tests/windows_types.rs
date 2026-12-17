@@ -2,8 +2,9 @@
 //! parameters, and the records and typedefs they mention reach the locals, the
 //! signatures and the exported header.
 //!
-//! Fixtures: `kuna-analysis/tests/fixtures/wintypes_{i386,x86_64}.exe` and
-//! `winconstants_{i386,x86_64}.exe` (sources beside them). The printed C is
+//! Fixtures: `kuna-analysis/tests/fixtures/wintypes_{i386,x86_64}.exe`,
+//! `winconstants_{i386,x86_64}.exe` and `procaddress_declined_i386.exe`
+//! (sources beside them). The printed C is
 //! pinned by `tests/stages/kuna-wintypes.xml` and `kuna-winconstants.xml`;
 //! here are the surfaces that print it.
 
@@ -103,6 +104,17 @@ fn off_is_the_hand_written_table() {
     assert!(!text.contains("STARTUPINFOA") && !text.contains("HANDLE"), "{text}");
     let text = decompile("wintypes_i386.exe", "0x401130", &[]);
     assert!(text.contains("STARTUPINFOA StartupInfo;") && text.contains("WaitForSingleObject(ProcessInformation.hProcess,"), "{text}");
+}
+
+/// (`wintypes`) A function that returns one of two names' `GetProcAddress`
+/// results returns `FARPROC`: typed as the first name's pointer, it would give
+/// every call through its result that API's arguments
+/// (`procaddress_declined.c`, `either`).
+#[test]
+fn a_function_returning_two_names_results_returns_farproc() {
+    let text = decompile("procaddress_declined_i386.exe", "0x4010b0", &[]);
+    assert!(text.contains("FARPROC sub_4010b0(HMODULE a0,int a1)\n"), "{text}");
+    assert!(!text.contains("(DWORD)"), "{text}");
 }
 
 /// An image that is no PE prints the same either way.

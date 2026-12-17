@@ -1395,6 +1395,9 @@ impl Action for ActionActiveParam {
         // (kuna `tailmerge`) A merged tail call's trials, before one verdict
         // over the join drops an argument only some paths pass.
         crate::p8_structure::kuna_tailmerge::keep_apart_dropped_trials(data);
+        // (kuna `wintypes`) A call through a `GetProcAddress` result takes the
+        // API's declaration before its trials close.
+        self.base.count += crate::kuna_procaddress::declare_early(data);
         // aliascheck.gather(&data, getStackSpace(), true): deferred local-alias
         // checker for the spacebase-parameter branch.
         let mut aliascheck = data.build_alias_checker_deferred();

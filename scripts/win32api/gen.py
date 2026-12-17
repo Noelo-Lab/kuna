@@ -563,9 +563,12 @@ class Conflict(Exception):
 
 
 def functions(table: Table) -> tuple[dict, list]:
+    """Each export's line, `@` and the libraries that export it, as indexes into the index's list."""
     out: dict[str, dict[int, str]] = {}
     rank = {m: i for i, m in enumerate(MODULES)}
+    listed = libraries()
     dropped, rows = [], []
+    exporters: dict[str, set[int]] = {}
     for k, w in enumerate(table.files):
         for flags, (_, method), name, module in w.rows["ImplMap"]:
             dll = re.sub(r"\.(dll|exe|sys)$", "", w.rows["ModuleRef"][module][0].lower())
@@ -573,6 +576,7 @@ def functions(table: Table) -> tuple[dict, list]:
                 dll = "onecore"
             if dll in rank:
                 rows.append((rank[dll], k, method, flags, name))
+                exporters.setdefault(name, set()).add(listed.index(re.sub(r"[.].*", "", dll)))
     rows.sort()
     for _, k, method, flags, name in rows:
         if not re.fullmatch(r"\w+", name):
@@ -587,7 +591,7 @@ def functions(table: Table) -> tuple[dict, list]:
             table.pending.clear()
             dropped.append((name, repr(e)))
             continue
-        out.setdefault(name, {})[mask] = line
+        out.setdefault(name, {})[mask] = line + "@" + ".".join(map(str, sorted(exporters[name])))
         tie = table.ties(k, method)
         if tie:
             table.fn_ties.setdefault(name, {})[mask] = tie
@@ -599,6 +603,11 @@ def functions(table: Table) -> tuple[dict, list]:
         if real in table.fn_ties:
             table.fn_ties.setdefault(name, table.fn_ties[real])
     return out, dropped
+
+
+def libraries() -> list[str]:
+    """The libraries the function file covers, as its index lists them."""
+    return sorted(re.sub(r"[.].*", "", m) for m in MODULES)
 
 
 def members_text(kind: str, size: int | None, members: list[tuple[str, int]], known: dict[str, set[str]]) -> str:
@@ -709,7 +718,7 @@ def main() -> int:
     table.known = spellings.names(args.mingw)
     funcs, dropped = functions(table)
     types = reachable(funcs, table.types)
-    texts = {"functions": f"={' '.join(sorted(re.sub(r'[.].*', '', m) for m in MODULES))}\n" + lines(funcs), "types": lines(types),
+    texts = {"functions": f"={' '.join(libraries())}\n" + lines(funcs), "types": lines(types),
              "enums": enum_lines(table, funcs, types)}
     os.makedirs(args.out, exist_ok=True)
     for name, text in texts.items():

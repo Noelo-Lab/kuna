@@ -1090,6 +1090,9 @@ pub struct ArchContext {
     /// (kuna `wintypes`) The load built types from the Windows API table, whose
     /// records answer to the same rules as the laid-out libc records.
     pub sdk_types: bool,
+    /// (kuna `wintypes`) The Windows API table, for the pointer a
+    /// `GetProcAddress` of a tabled name returns ([`crate::kuna_procaddress`]).
+    pub sdk_api: Option<Rc<crate::kuna_procaddress::SdkApi>>,
     /// (kuna) reconstruct a compiler-lowered comparison cascade into a switch
     /// (C++ `recover_lowered_switch`, default-on).  Read by the
     /// [`crate::kuna_loweredswitch`] detect/install actions.
@@ -2007,6 +2010,7 @@ impl ArchContext {
             section_table: false, // (kuna) ptrfromuse
             libctypes: false, // (kuna) option libctypes, copied from Architecture
             sdk_types: false, // (kuna) wintypes, copied from Architecture
+            sdk_api: None,
             recover_lowered_switch: false, // loweredswitch
             nul_terminator: false,
             // endptrbound only re-expresses an address the walk already compares

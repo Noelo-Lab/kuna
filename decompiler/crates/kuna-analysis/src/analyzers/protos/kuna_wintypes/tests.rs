@@ -192,3 +192,27 @@ fn only_a_system_library_is_covered() {
         assert!(!table::covers(dll), "{dll}");
     }
 }
+
+/// `GetProcAddress` resolves an API's name only in a library that exports it:
+/// the libraries the metadata names, the ones they forward to, and none the
+/// table does not cover.
+#[test]
+fn a_function_is_exported_by_the_libraries_the_metadata_names() {
+    for (name, dll, answer) in [
+        ("GetTickCount", "kernel32", Some(true)),
+        ("GetTickCount", "KERNEL32.DLL", Some(true)),
+        ("GetTickCount", "kernelbase.dll", Some(true)),
+        ("GetTickCount", "api-ms-win-core-sysinfo-l1-1-0.dll", Some(true)),
+        ("GetTickCount", "user32.dll", Some(false)),
+        ("GetTickCount", "plugin.dll", None),
+        ("GetTickCount", "", None),
+        ("EnumProcesses", "psapi.dll", Some(true)),
+        ("EnumProcesses", "kernel32.dll", Some(false)),
+        ("NtQueryInformationProcess", "ntdll.dll", Some(true)),
+        ("connect", "ws2_32.dll", Some(true)),
+        ("connect", "WSOCK32.DLL", Some(true)),
+        ("connect", "user32.dll", Some(false)),
+    ] {
+        assert_eq!(exports(name, dll), answer, "{name} in {dll}");
+    }
+}
