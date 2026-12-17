@@ -2533,9 +2533,11 @@ mod tests {
         // and kuna-varhomes / a local's comment names the one location it lives in (option varhomes)
         // and kuna-stringcalls / the string routines MSVC inlines print as calls (option stringcalls)
         // and kuna-divnarrow / a division at the width of its operands, not of the divide instruction
+        // and kuna-splitinit, -regs / a string buffer and the zero fill behind its text are one array (option arraysize)
+        // and kuna-splitinit-apart / a text and a zeroed array behind it that is passed, stored or read in place stay two
         // and kuna-winconstants / a Windows API call's constants print as the SDK's names (option wintypes constants)
         // and kuna-procaddress / GetProcAddress of an API's name returns a pointer to the API (option wintypes)
-        assert_eq!(count, 1167, "corpus file count drifted");
+        assert_eq!(count, 1170, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

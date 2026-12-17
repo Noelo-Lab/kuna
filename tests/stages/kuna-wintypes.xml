@@ -25,7 +25,9 @@
     follow it.  `total` keeps its array.  `report` hands its EXCEPTION_RECORD to
     no declared function: the EXCEPTION_POINTERS member that holds its address
     says what it is.  Pass 3 (x86-64) has the 64-bit layouts; there `seed` uses
-    the FILETIME as one number, which stays one.
+    the FILETIME as one number, which stays one.  Pass 4 (wintypes_rects_x86_64.exe,
+    source and recipe in wintypes_rects.c) fills four RECTs through a pointer a
+    loop advances, so they stay four though no access names one past the first.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -83,6 +85,12 @@ c3
   <com>load addr 0x140001630</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/wintypes_rects_x86_64.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x140001000</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="WINTYPES #1: off, GetVersionExA is handed an array" min="1" max="1">^  GetVersionExA\(v1\);$</stringmatch>
@@ -108,4 +116,5 @@ c3
 <stringmatch name="WINTYPES #21: and its members are named" min="2" max="2">^  v[0-9]\.ExceptionAddress = (a1|v1);$</stringmatch>
 <stringmatch name="WINTYPES #22: an address sits on an integer register of a CONTEXT" min="1" max="1">^  ContextRecord\.Esp = \(DWORD\)&amp;Stack</stringmatch>
 <stringmatch name="WINTYPES #23: and on a 64-bit one" min="1" max="1">^  ContextRecord\.Rsp = \(DWORD64\)v[0-9];$</stringmatch>
+<stringmatch name="WINTYPES #24: four RECTs a loop fills through a pointer stay four" min="1" max="1">^  RECT v[0-9]+ \[4\]; // </stringmatch>
 </decompilertest>

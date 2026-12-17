@@ -5014,7 +5014,9 @@ parameters but no locked result. Where the image has the Windows types
 prototype (`extern HANDLE OpenProcess(DWORD,BOOL,DWORD);` rather than
 `extern undefined8 OpenProcess(KUNA_ANY_ARGS);`), and
 `kuna_structdefs.rs (referenced_call_types)` adds the types it names to the
-header.
+header. The table's wide strings (`LPCWSTR`, `BSTR`) are `wchar_t *`, which no
+header the prelude includes defines, so for such an image the recompile prelude
+also has `typedef unsigned short wchar_t;` (`print_c_recompile_prelude`).
 
 **The SDK's names for constants (`wintypes constants`).** Under the default
 value of `wintypes`, a constant in a slot the Windows metadata ties to a set of

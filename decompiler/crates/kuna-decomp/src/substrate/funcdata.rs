@@ -193,6 +193,9 @@ pub struct Funcdata {
     /// (kuna) The argument registers the first heritage saw spilled to their
     /// Windows x64 home slots (`p4_calls/kuna_homespill.rs`).
     pub(crate) kuna_home_spills: Vec<(Address, int4)>,
+    /// (kuna `arraysize`) The frame offsets whose address a call held where an
+    /// argument goes and its recovered list dropped (`p6_variables/kuna_splitinit.rs`).
+    pub(crate) kuna_dropped_frame_args: Vec<i64>,
     /// (kuna) The undeclared argument registers the first heritage saw written
     /// for each locked call (`p4_calls/kuna_lockedcallargs.rs`).
     pub(crate) kuna_locked_call_writes: Vec<crate::kuna_lockedcallargs::UndeclaredWrites>,
@@ -994,6 +997,7 @@ impl Funcdata {
             kuna_flag_tests: Box::default(),
             kuna_vararg_save: false,
             kuna_home_spills: Vec::new(),
+            kuna_dropped_frame_args: Vec::new(),
             kuna_locked_call_writes: Vec::new(),
             kuna_frame_realigns: Vec::new(),
             kuna_frame_bases_subtracted: false,
@@ -5230,6 +5234,7 @@ impl Funcdata {
         *self.kuna_flag_tests = Default::default();
         self.kuna_vararg_save = false;
         self.kuna_home_spills.clear();
+        self.kuna_dropped_frame_args.clear();
         self.kuna_locked_call_writes.clear();
         self.kuna_frame_realigns.clear();
         self.kuna_frame_bases_subtracted = false;
