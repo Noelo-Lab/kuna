@@ -465,6 +465,9 @@ pub struct PrintCOptions {
     /// under `on` print a bit reinterpretation as `KUNA_BITCAST`. See
     /// [`crate::kuna_compactc`].
     pub compact_c: crate::kuna_compactc::CompactC,
+    /// (kuna `varhomes`) What a declaration's storage comment lists.  See
+    /// [`crate::kuna_varhomes`].
+    pub var_homes: crate::kuna_varhomes::VarHomes,
     /// Render unconditional C loops with the condition at the top.
     pub inf_loop_top: bool,
     /// Render supported mapped byte-array transfers with standard C helpers.
@@ -531,6 +534,7 @@ impl PrintCOptions {
             inf_loop_top: true,
             warn_inline: true, // (kuna) DIV-39; no upstream equivalent
             compact_c: crate::kuna_compactc::CompactC::Off, // (kuna) option compactc
+            var_homes: crate::kuna_varhomes::VarHomes::Primary, // (kuna) option varhomes
             bytearray_c: false,
             partial_access: true, // (kuna) `option partialaccess off` restores `name._<off>_<size>_`
             header_carries_types: false,
@@ -4077,21 +4081,7 @@ impl PrintC {
             }
         }
         crate::kuna_declorder::order_decls(&mut decls, arch.decl_order, arch.name_style_angr);
-        let mut source_comments = std::collections::HashMap::new();
-        if arch.name_style_angr {
-            for (high, _) in &decls {
-                if let Some(comment) = crate::kuna_varsources::high_comment(fd, arch, *high) {
-                    source_comments.insert(*high, comment);
-                }
-            }
-            for (&high, &owner) in &self.local_name_aliases {
-                let comments = source_comments.remove(&owner).into_iter()
-                    .chain(crate::kuna_varsources::high_comment(fd, arch, high));
-                if let Some(comment) = crate::kuna_varsources::combine_comments(comments) {
-                    source_comments.insert(owner, comment);
-                }
-            }
-        }
+        let mut source_comments = self.storage_comments(fd, arch, decls.iter().map(|(high, _)| *high));
         for (high, name) in &decls {
             // C++ `emitVarDecl(sym)` always writes the declared symbol's id
             // (prettyprint.cc:154 `writeUnsignedInteger(ATTRIB_SYMREF, sym->getId())`),
@@ -4221,6 +4211,35 @@ impl PrintC {
         // last decl; the body's first statement then starts on its own line).
         self.emit.tag_line();
         true
+    }
+
+    /// The storage comment of each declaration, over the declared high and the
+    /// highs declared through it.
+    fn storage_comments(
+        &self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        declared: impl Iterator<Item = crate::context::HighVariableId>,
+    ) -> std::collections::HashMap<crate::context::HighVariableId, crate::kuna_varsources::StorageComment> {
+        use crate::kuna_varsources::{combine_comments, high_comment};
+        if !arch.name_style_angr {
+            return Default::default();
+        }
+        let mut through = self.declared_through();
+        declared
+            .filter_map(|high| {
+                let mut highs = vec![high];
+                highs.extend(through.remove(&high).unwrap_or_default());
+                let comment = match self.options.var_homes {
+                    crate::kuna_varhomes::VarHomes::Primary => crate::kuna_varhomes::home_comment(fd, arch, &highs),
+                    crate::kuna_varhomes::VarHomes::All if highs.len() == 1 => high_comment(fd, arch, high),
+                    crate::kuna_varhomes::VarHomes::All => {
+                        combine_comments(highs.iter().filter_map(|&high| high_comment(fd, arch, high)))
+                    }
+                };
+                comment.map(|comment| (high, comment))
+            })
+            .collect()
     }
 
     /// Point every declared-through high at the end of its owner chain, so a body
