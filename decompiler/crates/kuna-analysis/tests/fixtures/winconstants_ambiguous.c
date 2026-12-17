@@ -50,8 +50,8 @@ NOINLINE int draw(handle dc, struct rect *r)
     return DrawFrameControl(dc, r, 4, 0);
 }
 
-/* MF_DEFAULT, which is also MF_REMOVE; an icon of MB_ICONHAND, which
- * MB_ICONERROR is defined as. */
+/* MF_DEFAULT, which is also ChangeMenu's MF_REMOVE; an icon of MB_ICONHAND,
+ * which MB_ICONERROR is defined as. */
 NOINLINE int menu(handle m)
 {
     AppendMenuA(m, 0x1000, 1, "x");

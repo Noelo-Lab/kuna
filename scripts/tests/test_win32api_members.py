@@ -15,10 +15,10 @@ class FlagNamesTests(unittest.TestCase):
         known = {n: set() for n, _ in members}
         known["WS_OVERLAPPEDWINDOW"] = {"WS_OVERLAPPED", "WS_CAPTION", "WS_SYSMENU", "WS_MINIMIZEBOX", "WS_MAXIMIZEBOX"}
         known["WS_TILEDWINDOW"] = {"WS_OVERLAPPEDWINDOW"}
-        # 0x10000 and 0x20000 are a control's tab stop and group, or a window's boxes: no name, and no
-        # name for zero; the composite keeps its name, the one the other is defined as.
-        self.assertEqual(flags(members, known), "f4;WS_SYSMENU=80000,WS_CAPTION=c00000,WS_OVERLAPPEDWINDOW=cf0000,"
-                                                "WS_CHILD=40000000")
+        # 0x10000 and 0x20000 are a control's tab stop and group, or a window's boxes: no name; the
+        # composite keeps its name, the one the other is defined as, and zero its one name.
+        self.assertEqual(flags(members, known), "f4;WS_OVERLAPPED=0,WS_SYSMENU=80000,WS_CAPTION=c00000,"
+                                                "WS_OVERLAPPEDWINDOW=cf0000,WS_CHILD=40000000")
 
     def test_a_number_that_holds_such_a_value_names_nothing(self):
         members = [("DFCS_CAPTIONCLOSE", 0), ("DFCS_BUTTONCHECK", 0), ("DFCS_CAPTIONMIN", 1), ("DFCS_BUTTONRADIOIMAGE", 1),
@@ -39,6 +39,11 @@ class FlagNamesTests(unittest.TestCase):
     def test_a_member_of_another_set_is_left_out(self):
         members = [("WS_ACTIVECAPTION", 1), ("WS_VISIBLE", 0x10000000), ("WS_CHILD", 0x40000000)]
         self.assertEqual(flags(members, {n: set() for n, _ in members}), "f4;WS_VISIBLE=10000000,WS_CHILD=40000000")
+        # ChangeMenu's operations share bits with the flags the other menu calls take.
+        members = [("MF_BYCOMMAND", 0), ("MF_INSERT", 0), ("MF_STRING", 0), ("MF_CHANGE", 0x80), ("MF_HILITE", 0x80),
+                   ("MF_REMOVE", 0x1000), ("MF_DEFAULT", 0x1000), ("MF_HELP", 0x4000), ("MF_RIGHTJUSTIFY", 0x4000)]
+        self.assertEqual(flags(members, {n: set() for n, _ in members}),
+                         "f4;MF_BYCOMMAND=0,MF_HILITE=80,MF_DEFAULT=1000,MF_RIGHTJUSTIFY=4000")
 
     def test_families_sharing_a_bit_still_drop_it_and_its_holders(self):
         members = [("FILE_ATTRIBUTE_READONLY", 1), ("PIPE_ACCESS_INBOUND", 1), ("PIPE_ACCESS_DUPLEX", 3),

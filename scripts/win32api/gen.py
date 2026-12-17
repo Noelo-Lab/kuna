@@ -86,9 +86,11 @@ ALIGN = {("SLIST_ENTRY", X64): 16, ("SLIST_ENTRY", ARM64): 16}  # DECLSPEC_ALIGN
 # compared with it. `HWND_TOPMOST` is a window handle only to `SetWindowPos`.
 CONSTANT_SETS = {"BOOL": "in", "HKEY": "in", "HANDLE": "out", "SOCKET": "out", "NTSTATUS": "out"}
 
-# Members the metadata puts in a set they do not belong to: `WS_ACTIVECAPTION` is a window's state in
-# `WINDOWINFO`, and the low 16 bits of a window style are its class's own (`BS_DEFPUSHBUTTON`).
-NOT_MEMBERS = {"WS_ACTIVECAPTION"}
+# Members the metadata puts in a set no call it ties takes them in: `WS_ACTIVECAPTION` is a window's
+# state in `WINDOWINFO`, and the low 16 bits of a window style are its class's own (`BS_DEFPUSHBUTTON`).
+# `MF_INSERT` to `MF_REMOVE` are `ChangeMenu`'s operations, `MF_END` ends a menu resource and `MF_HELP`
+# is `MF_RIGHTJUSTIFY`'s old name; each has the bits of a flag the other menu calls take (`MF_DEFAULT`).
+NOT_MEMBERS = {"WS_ACTIVECAPTION", "MF_INSERT", "MF_CHANGE", "MF_APPEND", "MF_DELETE", "MF_REMOVE", "MF_END", "MF_HELP"}
 
 # Names kept over another of the same value and family: an NTSTATUS of zero is a success, and
 # `STATUS_WAIT_0` only a wait function's.
@@ -609,9 +611,9 @@ def members_text(kind: str, size: int | None, members: list[tuple[str, int]], kn
     those bits name nothing, nor does a flag that holds them (`PIPE_ACCESS_DUPLEX` holds
     `PIPE_ACCESS_INBOUND`, which is also `FILE_ATTRIBUTE_READONLY`). Names of one family whose
     definitions do not spell one with another mean different things in different calls (`WS_GROUP` and
-    `WS_MINIMIZEBOX`, `MF_DEFAULT` and `MF_REMOVE`, the states of a button and of a caption): that value
-    names nothing, nor does a flag spelled as a number that holds it, nor does zero in that set.
-    Elsewhere zero is named only by one family (`MB_OK`, not `REG_OPTION_RESERVED` and
+    `WS_MINIMIZEBOX`, the states of a button and of a caption): that value names nothing, nor does a
+    flag spelled as a number that holds it, nor does zero in that set unless its names are spellings of
+    one (`WS_OVERLAPPED`). Zero is named only by one family (`MB_OK`, not `REG_OPTION_RESERVED` and
     `REG_OPTION_NON_VOLATILE`), the main one (not `SECURITY_ANONYMOUS`): it is no flag of the others."""
     signed = size is None
     mask = (1 << 8 * size) - 1 if size else (1 << 64) - 1
@@ -631,7 +633,7 @@ def members_text(kind: str, size: int | None, members: list[tuple[str, int]], kn
         unrelated = [v for v, names in by_value.items() if v and v not in shared and not aliases(names, spelled)]
         by_value = {v: names for v, names in by_value.items() if not any(v & s == s for s in shared if s or not v)
                     and not any(v & s == s and (v == s or not any(spelled[n] for n in names)) for s in unrelated)
-                    and (v or (names[0].split("_")[0] == main and not unrelated))}
+                    and (v or (names[0].split("_")[0] == main and (not unrelated or aliases(names, spelled))))}
         kept = [(next((n for n in names if not spelled[n] & set(names)), names[0]), v) for v, names in sorted(by_value.items())]
     else:
         kept = [(max(names, key=lambda n: (families[n.split("_")[0]], n in PREFERRED)), v) for v, names in sorted(by_value.items())]

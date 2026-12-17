@@ -5037,14 +5037,16 @@ value, and none where two families of flags share bits
 (`FILE_ATTRIBUTE_READONLY` and `PIPE_ACCESS_INBOUND`), nor for a flag holding
 those bits. Of flags of one family, names of one value that the headers do not
 define as one another mean different things in different calls (`WS_GROUP` for
-a dialog's control and `WS_MINIMIZEBOX` for a window, `MF_DEFAULT` and
-`MF_REMOVE`, the states `DrawFrameControl` reads per kind of control): that
-value is named by none of them, nor by a flag spelled as a number that holds it,
-nor is that set's zero named. Of names that are aliases the one the others are
-defined as is kept (`WS_OVERLAPPEDWINDOW`, not `WS_TILEDWINDOW`). The
-metadata's `WS_ACTIVECAPTION` is a window's state, not a style, whose low 16
-bits are the control's own (`BS_DEFPUSHBUTTON`), so it is left out. An
-`NTSTATUS` of zero is `STATUS_SUCCESS`, not `STATUS_WAIT_0`.
+a dialog's control and `WS_MINIMIZEBOX` for a window, the states
+`DrawFrameControl` reads per kind of control): that value is named by none of
+them, nor by a flag spelled as a number that holds it, nor is that set's zero
+named unless its names are aliases (`WS_OVERLAPPED`). Of aliases the name the
+others are defined as is kept (`WS_OVERLAPPEDWINDOW`, not `WS_TILEDWINDOW`).
+Members no tied call takes are left out: the metadata's `WS_ACTIVECAPTION` is a
+window's state, not a style, whose low 16 bits are the control's own
+(`BS_DEFPUSHBUTTON`), and `ChangeMenu`'s operations share bits with the menu
+flags (`MF_DEFAULT`, not `MF_REMOVE`). An `NTSTATUS` of zero is
+`STATUS_SUCCESS`, not `STATUS_WAIT_0`.
 
 A constant is named only where its slot is tied: an argument of a call to an
 import the load declared from the table, when the declaration has the table's
