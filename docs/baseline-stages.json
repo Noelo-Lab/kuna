@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7565,
-    7565
+    7574,
+    7574
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3251,6 +3251,15 @@
     "data:POINTERWALK-BUDGET #1: the function decompiles",
     "data:POINTERWALK-MEMO #1: buf is one array of sixteen bytes",
     "data:POINTERWALK-MEMO #2: ext receives buf[0], which f loads into edi",
+    "data:POPMIX #1: srand keeps its argument",
+    "data:POPMIX #2: srand is never left without its argument",
+    "data:POPMIX #3: no slot is read 4 bytes high",
+    "data:POPMIX #4: puts prints the buffer RegQueryValueExA fills",
+    "data:POPMIX #5: RegCloseKey closes the key RegOpenKeyExA opened",
+    "data:POPMIX GCC #1: the declared callee keeps its arguments",
+    "data:POPMIX GCC #2: the buffer puts prints sits where the code writes it",
+    "data:POPMIX GCC #3: no slot after the join is read 16 bytes high",
+    "data:POPMIX GCC #4: puts prints that buffer",
     "data:PPC lwarx #1: the reservation is set, not read uninitialized",
     "data:PPC lwarx #2: the conditional store runs once without a loop",
     "data:PPC64 TOC reload #1: on recovers the switch over the table",
