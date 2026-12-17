@@ -214,6 +214,7 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         "memsetrecover" => on_off(conf.memset_recover),
         // (kuna `repstring`) Three-valued (off|on|frame), so it reports its own token.
         "repstring" => if conf.rep_string_frame { "frame" } else { on_off(conf.rep_string) },
+        "stringcalls" => conf.string_calls.name(),
         "rodatastring" => on_off(conf.rodata_string),
         "returnpair" => {
             if conf.return_single {

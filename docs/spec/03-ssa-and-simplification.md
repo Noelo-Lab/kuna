@@ -4817,6 +4817,126 @@ the same values, does the same for the frame fixture under the default, and
 checks that a `rep stosd` and a `rep movsd` under `x86:LE:64:compat32` still
 print as builtins.
 
+**Inlined string routines as library calls** (`option stringcalls`, values
+`off`, `auto` and `on`, default **auto**: the Windows compiler models, where
+`archid_is_windows` holds) — three passes that make one call of what a compiler
+spelled out.
+
+*Loops.* `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_strloop.rs
+(ActionStrLoop)`, in the fullloop tail right after `repstring`. MSVC expands
+`strlen`, `wcslen`, `strcmp` and `strcpy` as byte loops. `find_chain` matches a
+loop whose head is entered from one block outside and from the last block of the
+chain, whose other blocks are each entered only from the one before, and whose
+blocks all end in a branch that either goes round or leaves. The chain may hold
+loads, pure ops and at most one store; every value the head merges must be an
+induction variable, stepped by a constant each round (or, for a store, a frame
+slot heritage carries across it with an INDIRECT); and every load address is a
+sum of induction variables and values from outside (`Affine`) that steps by the
+characters the loop reads a round. An index the loop widens or masks before it
+adds it is neither of the two, and declines the loop (`Chain::known`).
+
+- A loop of one load that stays exactly while the character is not zero, over
+  all its 256 or 65536 values, is `n = strlen(s)` (`wcslen` for two-byte
+  characters), `s` being the first address loaded. Every induction variable `v`
+  becomes `v0 + n * step`, the character zero, and the back edge is removed; the
+  pointer arithmetic after the loop folds to `n` from there. If the loop stores
+  what it loads at an address stepping alike it is `strcpy(d, s)` (`wcscpy`),
+  and the length is taken only when something reads a pointer afterwards. The
+  INDIRECTs of the store move to the call. A destination a known distance above
+  the source is as good: a copy that ran into its own source would have written a
+  character over the terminator before reading it, and not ended. One a known
+  distance below keeps its loop, as `p[0] = p[1]` down a string is defined and
+  `strcpy` there is not, unless both are in the function's frame and the string
+  would have to run over the return address to reach the copy
+  (`may_run_over_itself`). When the distance is not known,
+  `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_strbase.rs (may_share)`
+  walks back from both addresses to the parameters, loaded pointers, call
+  results, frame and image they are built on. A loop whose two strings share one
+  of those may move a string inside its buffer (`shift(p, p + n)`, or a trim of
+  leading blanks) and stays a loop, and so does one whose address is the result
+  of a call that was given the other string (`strchr(p, ' ')`). An index both
+  addresses add to pointers of their own is no shared object. Two strings with
+  nothing in common, such as two parameters, are taken not to overlap, as the
+  loop the compiler makes of `strcpy` is this one; the loop alone does not show
+  it.
+- A loop of two strings is `r = strcmp(a, b)` when, over all 65536 values of
+  each pair of characters it reads, it goes on exactly while they are equal and
+  not zero. `Exits` evaluates each value read after the loop for the characters
+  each exit leaves with, through pure ops and through merges only the loop's
+  exits reach. It must be one constant for equal strings, one for a lower first
+  string and one for a higher, and those three a test of `r` against zero, or 0,
+  -1 and 1: `r` itself. Microsoft's `strcmp` returns exactly those, so under the
+  Windows models `r` stands for them anywhere, and elsewhere only where the
+  reader tests the sign. The substitution is made as far from the loop as it
+  holds, so that `-(x < y) | 1` is `r` and not a flag of it. Exits that become
+  one must agree on every value merged where they go. A value that is none of
+  these declines the loop: its final pointers, or the difference of the two
+  characters. So does a loop that nothing after it reads, which may have counted
+  how far the strings are the same, and one that writes a variable in memory.
+
+*Halves.* `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_strmerge.rs
+(ActionStrMerge)`, right after it. Compilers before Visual Studio 2005 expand a
+copy of `m` bytes as `rep movsd` of `m >> 2` and `rep movsb` of `m & 3`. Two
+`repstring` copies (or fills with one byte) become one when the second starts
+where the first stops at both ends, their lengths are `m & ~3` and `m & 3` of
+one `m` (so constant lengths of 8 and 3, not of 32 and 140), the whole would
+not reach its own source when each half stopped short of it, and no op between
+them, in straight-line code, reads or writes memory a pointer can reach
+(`AliasChecker`, so an argument pushed in between does not count). A copy of
+`strlen(s) + 1` bytes from `s`, with nothing written since the length was
+taken, is then `strcpy(d, s)`, and `strcat(t, s)` when `d` is `t + strlen(t)`.
+Addresses are compared as sums, since the compiler computes the source as `(s +
+n + 1) - m`. `strcat(t, "text")` is `strlen(t)` and a store of each word of the
+literal past the end it gives: `appended` takes the stores that follow when
+each has its value from read-only memory, as far into one literal as it writes
+past the end, and together they write every byte of it through its only zero.
+In the function's own frame those offsets would otherwise fold into the
+buffer's slot and lay it out as one variable for each word. For the same reason
+a frame address given to one of the calls is an open array of its characters in
+the layout (`frame_strings`, read by `p6_variables/funcdata_spacebase.rs`), as
+the load the loop made there showed. The characters of a wide string that were
+stored one by one join it, and so does the address of one of them
+(`join_wide`). The pass also folds `(0 < r) == (r < 0)`, what gcc's flag
+arithmetic after `repz cmpsb` leaves, to `r == 0`.
+
+*Names.* `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_stringcalls.rs
+(library_call)` gives the printer the name and argument count of a builtin the
+other passes recovered: `memcpy`, `memset`, `memcmp`, `strncpy` and `wcsncpy`
+without the prefix, and `strcpy(d, "text")` or `strcmp(p, "text")` for a copy
+or compare of a constant length from a read-only literal whose only zero byte
+is the last one. Such a compare stops where `memcmp` does, with the same sign.
+A run of constant stores the constant-sequence pass collapses is `strcpy` under
+the same condition. None of the three passes names a routine inside the
+function that has its name (`is_routine`): the body of a linked `strlen` is the
+loop, and `memcpy` there keeps the prefix. Arithmetic on a `wchar_t` the calls
+bring in prints `c - 0x30U`, as it does on an `unsigned short`, where the
+addend would be the character `L'\xffd0'` (`RuleAddUnsigned`).
+`builtin_memset16`/`32`/`64` are no library call and keep their names.
+
+Under the option `repstring` also takes three shapes it otherwise leaves: a copy
+of a length that is not constant into the function's own frame (the slots
+heritage guarded its store with are guarded with the builtin, and
+`p6_variables/funcdata_spacebase.rs` gives the layout an open array at its
+start), a pointer whose step sits in the head (`lea edi, [eax+4]` before the
+instruction), and a `repe cmpsw`/`cmpsd` whose elements are only told equal or
+different; and `strlenscan` takes a scan whose count is read without a NOT.
+
+`tests/stages/kuna-stringcalls.xml` runs hand-written i386 functions in the
+shapes of MSVC under `x86:LE:32:default:windows` by default and with `off`: a
+length by the distance of two pointers, a compare returned and one tested, an
+append by scans and repeated moves, a copy into a local, a literal appended to
+one, a literal copied and one compared, and two near misses that keep their loops
+in both passes. Six more must not become one call by default: a string moved down
+its own buffer by a run-time distance and one trimmed of its leading blanks, a
+pointer that steps beside a masked index, two copies that would overlap as one,
+two fills that are not the halves of one, and the body of a function named
+`strlen`. The last two are a digit test on the `wchar_t` a `wcslen` ends at and a
+wide string stored a character at a time.
+`kuna-cli/tests/stringcalls_round_trip.rs` prints
+`kuna-analysis/tests/fixtures/stringcalls_pe_x86_64.exe` with the option off and
+by default, compiles both with gcc and clang at `-O0` and `-O2`, and checks every
+function against the library over pairs of strings.
+
 **Inlined stdio fast paths** (`option stdiomacro`, default **on**) —
 `decompiler/crates/kuna-decomp/src/p3_dataflow/kuna_stdiomacro.rs
 (ActionStdioMacro)`, in the fullloop tail right after `repstring`. glibc

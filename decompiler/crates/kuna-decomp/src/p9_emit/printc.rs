@@ -8374,6 +8374,12 @@ impl PrintC {
                 (false, Some(op)) => String::from_utf8_lossy(op.get_name()).into_owned(),
                 (false, None) => format!("CALLOTHER[{:#x}]", in0_off),
             };
+            // (kuna stringcalls) a recovered copy, fill or compare is the
+            // library call, which shows no length where a literal has its own.
+            let (nm, nin) = match crate::kuna_stringcalls::library_call(fd, op, in0_off) {
+                Some((library, inputs)) if !rust => (library.to_string(), inputs.min(nin)),
+                _ => (nm, nin),
+            };
             self.unit_calls.record(fd, op, &nm);
             self.push_op(&tokens::FUNCTION_CALL, Some(op_key(op)));
             self.push_atom(&Atom::with_op(
