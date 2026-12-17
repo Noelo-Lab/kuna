@@ -1733,8 +1733,8 @@ that machinery.
   `kuna decompile f` can print fewer arguments for `f` and its calls than
   `decompile-all` does on the same image. A selection is left on `on` because
   deciding one needs the image's full function discovery and its callees'
-  decompiles, which multiplies the run's time (about 2.3 times
-  over 331 functions a whole run changes, up to 19 times on one); naming
+  decompiles, which multiplies the run's time (about twice the CPU
+  over 398 functions a whole run changes, up to 21 times the wall time on one); naming
   `usercall` there asks for it. The load records the header as an image fact
   (`Architecture::image_rich_header`), beside the one `pebnames auto` tests, and
   `decompile_all/callee_first.rs (decompile_callee_first)` resolves the value
@@ -1855,12 +1855,22 @@ that machinery.
   callee whose group does not fit is dropped from the decision before any redo,
   so a callee and its callers never disagree about the argument. A decision that
   takes an argument away from a call is undone, and its group decompiled once
-  more without it: a call in a redone function that prints fewer arguments than
-  before (plus the registers its callee was given) and fewer than its callee has
-  parameters (`custom_reg_callers.rs (lost_arguments)`). It happens where the
+  more without it (`custom_reg_callers.rs (lost_arguments)`). A call has lost one
+  when it prints fewer than before, plus the registers its callee was given, and
+  fewer than its callee has parameters. An import, its `jmp [iat]` stub and a
+  pointer have no parameters to compare with, and a callee can pop more than it
+  reads, so there the count is the stack slots the callee's returns or the
+  caller take off after the call, or every argument where neither shows (an
+  `int3`, which prints as a call to its handler, is pushed none); the junk
+  of a slot the caller reserved with `push ecx`
+  (`kuna_calleereginputs.rs (reserved_slots)`) is no argument. It happens where the
   stack solver guessed a callee's pop: a register reloaded from the frame is then
   read from a slot an earlier call's argument was pushed to, and that read takes
-  the argument from its call. A streamed
+  the argument from its call. A decision is undone as well when a member of its
+  group could not be decompiled again within `--max-fn-seconds`: that function
+  keeps the body it had before the round, which prints none of the round's
+  registers. A function no decision is left for, and whose last decompile still
+  lost an argument, gets that body back too. A streamed
   export and `decompile-graph` (which warn) decide nothing, and naming `custom`
   alongside `--jobs N` is refused, since the decision does not cross a worker
   process.
@@ -1909,7 +1919,14 @@ that machinery.
   (`mov al,[esi]` then `push eax`) are not a use; and once an op has dropped
   the low byte, the rest only counts where it reaches memory, a call or a
   branch, not the undefined bytes of a narrow return (EAX over a `bool` in
-  AL). On the caller side a call's result is a write of EAX (not after a
+  AL). Where that finds no use of an input the finished body still prints, the
+  callee's own instructions decide, up to the first call on each path
+  (`kuna_calleereginputs.rs (entry_reads)`). A store that is not a push reads
+  its register (`mov [esp+14h],edx` into a structure a callback gets), and so
+  does a push below a frame `sub esp,N` already made: MSVC reserves a local's
+  slot with `push ecx` in place of that `sub`. The slot it reserves below one for
+  a float argument (`push ecx; fstp [esp]`) is written over, so the finished body
+  prints no such input. On the caller side a call's result is a write of EAX (not after a
   stack-moving helper), and every call clears ECX and EDX
   (`custom_reg_callers.rs (Kills)`). A callee the opening-line decode already
   gives `__thiscall` or `__fastcall` keeps that model; one whose opening line

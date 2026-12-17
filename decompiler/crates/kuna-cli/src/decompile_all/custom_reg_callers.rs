@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kuna_analysis::loader::macho_fat::SlicePref;
 use kuna_base::address::Address;
 use kuna_console::engine::{ConsoleProgram, EntrySelector};
-use kuna_decomp::kuna_calleereginputs::{CUSTOM, USERCALL};
+use kuna_decomp::kuna_calleereginputs::{PrintedCall, CUSTOM, USERCALL};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
 use kuna_sleigh::kuna_mappedimage::MappedBytes;
@@ -140,35 +140,49 @@ pub(crate) fn install(prog: &mut ConsoleProgram, keys: &BTreeMap<u64, u16>) {
     prog.arch_mut().kuna_custom_reg_models = std::rc::Rc::new(models.into_iter().collect());
 }
 
-/// The arguments each direct call of `callers` prints now, by `(caller, call
-/// instruction)`.
-pub(crate) fn printed_arguments(prog: &ConsoleProgram, callers: &BTreeSet<u64>) -> BTreeMap<(u64, u64), usize> {
+/// The calls `callers` print now, by `(caller, call instruction)`.
+pub(crate) fn printed_calls(prog: &ConsoleProgram, callers: &BTreeSet<u64>) -> BTreeMap<(u64, u64), PrintedCall> {
     let printed = &prog.arch().kuna_custom_reg_args;
-    callers.iter().flat_map(|&c| printed.of(c).map(move |(site, _, n)| ((c, site), n))).collect()
+    callers.iter().flat_map(|&c| printed.of(c).map(move |(site, call)| ((c, site), call))).collect()
 }
 
-/// The functions of `callers` the decision `fresh` (the keys of one round) cost
-/// a stack argument: a call prints fewer arguments than it did `before` and the
-/// registers its callee was given, and fewer than its callee has parameters.
-/// Where the stack solver guessed a callee's pop, a register reloaded from the
-/// frame can come from a slot another call's argument was pushed to, and reading
-/// it there takes that argument from its call.
+/// The functions of `callers` the decision `fresh` (the keys of one round,
+/// `installed` those of every round) cost an argument: a call prints fewer than
+/// it did `before` and the registers its callee was given, leaving out the junk
+/// of a slot the caller reserved, and fewer than its callee takes. That is the
+/// parameters the callee recovered, or the stack slots its returns or the caller
+/// take off after the call where it pops more than it reads or has no body (an
+/// import, a pointer); where neither shows, every argument counts. Where the
+/// stack solver guessed a callee's pop, a register reloaded from the frame can
+/// come from a slot another call's argument was pushed to, and reading it there
+/// takes that argument from its call.
 pub(crate) fn lost_arguments(
     prog: &ConsoleProgram,
     callers: &BTreeSet<u64>,
-    before: &BTreeMap<(u64, u64), usize>,
+    before: &BTreeMap<(u64, u64), PrintedCall>,
     fresh: &BTreeMap<u64, u16>,
+    installed: &BTreeMap<u64, u16>,
 ) -> BTreeSet<u64> {
-    use kuna_decomp::kuna_calleereginputs::key_registers;
+    use kuna_decomp::kuna_calleereginputs::{key_registers, pushed_slots};
     let printed = &prog.arch().kuna_custom_reg_args;
-    let lost = |caller: u64| {
-        printed.of(caller).any(|(site, callee, n)| {
-            let given = fresh.get(&callee).map_or(0, |&k| key_registers(k).0.len());
-            before.get(&(caller, site)).is_some_and(|&b| n < b + given)
-                && printed.params(callee).is_some_and(|p| n < p)
-        })
+    let registers = |keys: &BTreeMap<u64, u16>, callee: Option<u64>| {
+        callee.and_then(|c| keys.get(&c)).map_or(0, |&k| key_registers(k).0.len())
     };
-    callers.iter().copied().filter(|&c| lost(c)).collect()
+    let lost = |(caller, site): (u64, u64), now: PrintedCall| {
+        let Some(was) = before.get(&(caller, site)) else { return false };
+        let given = registers(fresh, now.callee);
+        let real = |call: PrintedCall| call.arguments - call.junk;
+        if now.arguments >= was.arguments + given || real(now) >= real(*was) + given {
+            return false;
+        }
+        let params = now.callee.and_then(|c| printed.params(c));
+        params.is_some_and(|p| now.arguments < p)
+            || match pushed_slots(prog.arch(), now.callee.filter(|_| params.is_some()), site) {
+                None => params.is_none(),
+                Some(slots) => now.arguments < slots + registers(installed, now.callee),
+            }
+    };
+    callers.iter().copied().filter(|&c| printed.of(c).any(|(site, now)| lost((c, site), now))).collect()
 }
 
 #[derive(Default)]

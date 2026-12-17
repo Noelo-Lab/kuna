@@ -454,33 +454,70 @@ pub const READS_ECX_EDX: u8 = 1 << 3;
 /// beyond what `custom` does for the callee.
 pub const SCRATCH_STACK_ARGUMENT: u8 = 1 << 7;
 
-/// (`custom`, `usercall`) The argument count of every direct call the last
-/// decompile of each function printed, and the parameter count it recovered.
+/// (`custom`, `usercall`) What every call the last decompile of each function
+/// printed takes, and the parameter count it recovered.
 #[derive(Default)]
 pub struct PrintedArgs {
-    /// By `(caller entry, call instruction)`: the callee entry and its arguments.
-    calls: std::collections::BTreeMap<(u64, u64), (u64, usize)>,
+    /// By `(caller entry, call instruction)`.
+    calls: std::collections::BTreeMap<(u64, u64), PrintedCall>,
     /// By function entry.
     params: std::collections::HashMap<u64, usize>,
 }
 
+/// One call [`PrintedArgs`] holds.
+#[derive(Clone, Copy)]
+pub struct PrintedCall {
+    /// The callee entry, if the call states one: one through a pointer does not.
+    pub callee: Option<u64>,
+    /// The arguments it prints.
+    pub arguments: usize,
+    /// Those of them that are only the junk a slot the caller reserved with
+    /// `push ecx` holds ([`reserved_slots`]).
+    pub junk: usize,
+}
+
 impl PrintedArgs {
-    /// Each call `caller` prints, as `(call instruction, callee, arguments)`.
-    pub fn of(&self, caller: u64) -> impl Iterator<Item = (u64, u64, usize)> + '_ {
-        self.calls.range((caller, 0)..=(caller, u64::MAX)).map(|(&(_, site), &(callee, n))| (site, callee, n))
+    /// Each call `caller` prints, by call instruction.
+    pub fn of(&self, caller: u64) -> impl Iterator<Item = (u64, PrintedCall)> + '_ {
+        self.calls.range((caller, 0)..=(caller, u64::MAX)).map(|(&(_, site), &call)| (site, call))
     }
 
-    /// The parameters `entry` recovered, when it was decompiled.
+    /// The parameters `entry` recovered, when it was decompiled and has a body
+    /// of its own.
     pub fn params(&self, entry: u64) -> Option<usize> {
         self.params.get(&entry).copied()
     }
 
     fn forget(&mut self, caller: u64) {
-        let sites: Vec<u64> = self.of(caller).map(|(site, _, _)| site).collect();
+        let sites: Vec<u64> = self.of(caller).map(|(site, _)| site).collect();
         for site in sites {
             self.calls.remove(&(caller, site));
         }
     }
+}
+
+/// The stack slots the call at `site` was pushed, where its code says: what the
+/// `callee`'s returns pop, or what the caller takes off the stack after the
+/// call. An `int 3`, which prints as a call to its handler, is pushed none.
+pub fn pushed_slots(arch: &Architecture, callee: Option<u64>, site: u64) -> Option<usize> {
+    use crate::p4_calls::kuna_calleepurge::{call_cleanup, callee_window, decode};
+    let code = arch.manage().get_default_code_space()?;
+    let at = |offset: u64| Address::new(code.clone(), offset);
+    let bytes = match callee {
+        Some(entry) => callee_window(arch, &at(entry), &at(site))?,
+        None if decode(arch, code, site)?.0.iter().any(|(opc, ..)| *opc == OpCode::CPUI_CALLOTHER) => return Some(0),
+        None => call_cleanup(arch, &at(site)),
+    };
+    Some(bytes as usize / 4).filter(|&slots| slots > 0)
+}
+
+/// Is `entry` a stub that jumps through a pointer (`jmp [__imp__f]`)? Its body
+/// says nothing about the arguments it hands on.
+fn jumps_through_pointer(arch: &Architecture, entry: &Address) -> bool {
+    entry
+        .get_space()
+        .and_then(|space| crate::p4_calls::kuna_calleepurge::decode(arch, space, entry.get_offset()))
+        .is_some_and(|insn| insn.0.iter().any(|(opc, ..)| *opc == OpCode::CPUI_BRANCHIND))
 }
 
 /// Record the callee-saved registers `entry`'s own body read on entry (the
@@ -494,18 +531,21 @@ impl PrintedArgs {
 /// shape the `custom` rule exists for.
 pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
     arch.kuna_custom_reg_args.forget(entry.get_offset());
-    arch.kuna_custom_reg_args.params.insert(entry.get_offset(), data.get_func_proto().num_params() as usize);
+    if !jumps_through_pointer(arch, entry) {
+        arch.kuna_custom_reg_args.params.insert(entry.get_offset(), data.get_func_proto().num_params() as usize);
+    }
+    let reserved = reserved_slots(arch, data);
     for i in 0..data.num_calls() {
         let fc = data.get_call_specs(i);
-        let callee = fc.get_entry_address();
-        if callee.is_invalid() {
-            continue;
-        }
+        let callee = Some(fc.get_entry_address()).filter(|a| !a.is_invalid()).map(|a| a.get_offset());
         if let Some(call) = data.obank().get(fc.get_op()) {
             let (caller, site) = (entry.get_offset(), call.get_addr().get_offset());
-            arch.kuna_custom_reg_calls.entry(callee.get_offset()).or_default().insert((caller, site));
+            if let Some(callee) = callee {
+                arch.kuna_custom_reg_calls.entry(callee).or_default().insert((caller, site));
+            }
             let arguments = call.num_input().saturating_sub(1) as usize;
-            arch.kuna_custom_reg_args.calls.insert((caller, site), (callee.get_offset(), arguments));
+            let junk = (1..call.num_input()).filter(|&k| call.get_in(k).is_some_and(|v| reserved.contains(&v))).count();
+            arch.kuna_custom_reg_args.calls.insert((caller, site), PrintedCall { callee, arguments, junk });
         }
     }
     let Some(reads) = data.kuna_entry_reads() else { return };
@@ -572,11 +612,12 @@ pub fn record(arch: &mut Architecture, entry: &Address, data: &Funcdata) {
 /// say one of them reaches a call only as a stack argument, and as one in front
 /// of another.
 fn used_inputs(arch: &Architecture, data: &Funcdata, regs: &[(&str, u8)], scratch: bool) -> (u8, bool, bool) {
-    let regs: Vec<(u64, u64, u8)> = regs
+    let regs: Vec<(u64, u64, u8, u8)> = regs
         .iter()
         .filter_map(|&(name, bit)| {
             let v = arch.translate().get_register_data(name).ok()?;
-            Some((v.offset, v.offset + v.size as u64, bit))
+            let tracked = REGISTERS.iter().position(|&r| r == name)?;
+            Some((v.offset, v.offset + v.size as u64, bit, 1 << tracked))
         })
         .collect();
     let Some(reg_idx) = arch.manage().get_space_by_name("register").map(|s| s.get_index()) else {
@@ -585,16 +626,26 @@ fn used_inputs(arch: &Architecture, data: &Funcdata, regs: &[(&str, u8)], scratc
     let mut mask = 0u8;
     let mut stack_argument = false;
     let mut inner = false;
+    let mut in_code = None;
     for vn in data.vbank().iter_def_flag(crate::varnode::varnode_flags::input) {
         let Some(v) = data.vbank().get(vn) else { continue };
         if v.get_addr().get_space().map(|s| s.get_index()) != Some(reg_idx) {
             continue;
         }
         let at = v.get_addr().get_offset();
-        let Some(&(_, _, bit)) = regs.iter().find(|&&(lo, hi, _)| (lo..hi).contains(&at)) else { continue };
+        let Some(&(_, _, bit, tracked)) = regs.iter().find(|&&(lo, hi, ..)| (lo..hi).contains(&at)) else { continue };
         if mask & bit == 0 {
+            let printed = || {
+                v.descend_iter().any(|op| data.obank().get(op).is_some_and(|o| o.code() != OpCode::CPUI_RETURN))
+            };
             match reaches_use(data, vn, scratch) {
                 Reach::Used => mask |= bit,
+                _ if scratch
+                    && printed()
+                    && *in_code.get_or_insert_with(|| entry_reads(arch, data.get_address())) & tracked != 0 =>
+                {
+                    mask |= bit
+                }
                 Reach::StackArgument(in_front) => {
                     stack_argument = true;
                     inner |= in_front;
@@ -604,6 +655,133 @@ fn used_inputs(arch: &Architecture, data: &Funcdata, regs: &[(&str, u8)], scratc
         }
     }
     (mask, stack_argument, inner)
+}
+
+/// The entry values of EAX, ECX and EDX that reach a call of `data` only as a
+/// stack argument and that its instructions never read: what a slot the
+/// prologue reserved with `push ecx` held when the call's arguments were
+/// pushed below it.
+fn reserved_slots(arch: &Architecture, data: &Funcdata) -> Vec<VarnodeId> {
+    let Some(space) = arch.manage().get_space_by_name("register").map(|s| s.get_index()) else { return Vec::new() };
+    let regs: Vec<(u64, u8)> = REGISTERS[..3]
+        .iter()
+        .enumerate()
+        .filter_map(|(k, r)| arch.translate().get_register_data(r).ok().map(|v| (v.offset, 1 << k)))
+        .collect();
+    let mut in_code = None;
+    data.vbank()
+        .iter_def_flag(crate::varnode::varnode_flags::input)
+        .filter(|&vn| {
+            let Some(at) = data.vbank().get(vn).map(|v| v.get_addr()) else { return false };
+            let tracked = regs.iter().find(|&&(offset, _)| {
+                at.get_offset() == offset && at.get_space().is_some_and(|s| s.get_index() == space)
+            });
+            tracked.is_some_and(|&(_, bit)| {
+                matches!(reaches_use(data, vn, true), Reach::StackArgument(_))
+                    && *in_code.get_or_insert_with(|| entry_reads(arch, data.get_address())) & bit == 0
+            })
+        })
+        .collect()
+}
+
+/// The instructions [`entry_reads`] decodes at most.
+const ENTRY_READS_BUDGET: usize = 256;
+
+/// Which of EAX, ECX and EDX (as [`REGISTERS`] bits) the code at `entry` reads
+/// while they still hold what the caller left there, on any path up to a call:
+/// what the finished body cannot always tell from a reserved slot. A store that
+/// is not a push (`mov [esp+14h],edx`) reads its register. A push does only
+/// below a frame `sub esp,N` already made, since MSVC reserves a local's slot
+/// with `push ecx` in place of that `sub`. One that reserves a float argument's
+/// (`push ecx; fstp [esp]`) counts here, but no finished body prints its input.
+fn entry_reads(arch: &Architecture, entry: &Address) -> u8 {
+    let (Some(space), Some(regs)) = (entry.get_space().cloned(), registers(arch)) else { return 0 };
+    let carry = arch.translate().get_register_data("CF").ok();
+    let mut found = 0u8;
+    let mut seen = std::collections::HashSet::new();
+    let mut work = vec![(entry.get_offset(), [0u8; 6], false)];
+    for _ in 0..ENTRY_READS_BUDGET {
+        let Some((at, written, framed)) = work.pop() else { break };
+        if written[..3].iter().all(|&w| w != 0) || !seen.insert((at, written, framed)) {
+            continue;
+        }
+        let Some(insn) = crate::p4_calls::kuna_calleepurge::decode(arch, &space, at) else { continue };
+        let (ops, next) = (&insn.0, at.wrapping_add(insn.1.max(1)));
+        let s = step(ops, &regs, written);
+        if !fills_from_carry(ops, &regs, carry.as_ref()) {
+            found |= s.read & ARGUMENTS;
+        }
+        if framed {
+            found |= pushed(ops, &regs, written) & ARGUMENTS;
+        }
+        let framed = framed || reserves_frame(ops, &regs);
+        let far = |v: &VarnodeData| v.space.as_ref().is_some_and(|sp| sp.get_type() != spacetype::IPTR_CONSTANT);
+        let branch = ops.iter().find(|(opc, ..)| *opc == OpCode::CPUI_CBRANCH).and_then(|(_, _, ins)| ins.first());
+        match (s.jump, s.call, branch) {
+            (Some(target), ..) => work.push((target, s.written, framed)),
+            (_, Some(target), _) => {
+                // A stack probe or a frame prologue hands ECX and EDX on.
+                if crate::p4_calls::kuna_calleepurge::moves_stack(arch, &Address::new(space.clone(), target)) {
+                    let mut written = s.written;
+                    written[0] = 0xf;
+                    work.push((next, written, framed));
+                }
+            }
+            (_, _, Some(target)) => {
+                work.push((next, s.written, framed));
+                if far(target) {
+                    work.push((target.offset, s.written, framed));
+                }
+            }
+            _ if s.ends => {}
+            _ => work.push((next, s.written, framed)),
+        }
+    }
+    found
+}
+
+/// The registers, not `written` yet, whose value an instruction pushes.
+fn pushed(ops: &[(OpCode, Option<VarnodeData>, Vec<VarnodeData>)], regs: &Regs, written: [u8; 6]) -> u8 {
+    let bits = |v: &VarnodeData| {
+        regs.tracked
+            .iter()
+            .enumerate()
+            .filter(|&(k, r)| written[k] == 0 && same(v, r))
+            .fold(0u8, |m, (k, _)| m | (1 << k))
+    };
+    ops.iter()
+        .filter(|(opc, _, ins)| *opc == OpCode::CPUI_STORE && ins.len() == 3 && same(&ins[1], &regs.sp))
+        .fold(0, |m, (_, _, ins)| {
+            let held = ops.iter().find_map(|(opc, out, from)| {
+                (*opc == OpCode::CPUI_COPY && out.as_ref().is_some_and(|o| same(o, &ins[2]))).then(|| bits(&from[0]))
+            });
+            m | bits(&ins[2]) | held.unwrap_or(0)
+        })
+}
+
+/// Does an instruction take a frame off the stack pointer (`sub esp,N`), with
+/// nothing stored there or loaded from there?
+fn reserves_frame(ops: &[(OpCode, Option<VarnodeData>, Vec<VarnodeData>)], regs: &Regs) -> bool {
+    ops.iter().any(|(opc, out, _)| {
+        matches!(opc, OpCode::CPUI_INT_SUB | OpCode::CPUI_INT_ADD) && out.as_ref().is_some_and(|o| same(o, &regs.sp))
+    }) && !ops.iter().any(|(opc, ..)| matches!(opc, OpCode::CPUI_STORE | OpCode::CPUI_LOAD))
+}
+
+/// Is an instruction `sbb r,r`, which fills `r` from the carry flag whatever it
+/// held: it reads one tracked register and the flag alone, and writes that one?
+fn fills_from_carry(
+    ops: &[(OpCode, Option<VarnodeData>, Vec<VarnodeData>)],
+    regs: &Regs,
+    carry: Option<&VarnodeData>,
+) -> bool {
+    let wrote = |r: &VarnodeData| ops.iter().any(|(_, out, _)| out.as_ref().is_some_and(|o| same(o, r)));
+    let (Some(carry), Some(r)) = (carry, regs.tracked.iter().find(|r| wrote(r))) else { return false };
+    let mut reads = ops.iter().flat_map(|(_, _, ins)| ins).filter(|v| same_space(v, &regs.sp));
+    let mut flag = false;
+    reads.all(|v| {
+        flag |= same(v, carry);
+        same(v, carry) || same(v, r)
+    }) && flag
 }
 
 /// Does `vn` reach a reader that is not a `RETURN`, through `COPY`,

@@ -1685,25 +1685,26 @@ pub(crate) fn decide_selected(
             custom_reg_callers::CustomRegPlan::empty()
         }
     };
-    let mut result = decompile(prog, targets.clone(), true);
+    let first = decompile(prog, targets.clone(), true);
     if plan.is_empty() {
-        return result;
+        return first;
     }
     let selected = targets.iter().map(|t| t.addr.get_offset()).collect();
-    let before = custom_reg_callers::printed_arguments(prog, &selected);
+    let before = custom_reg_callers::printed_calls(prog, &selected);
     let mut keys = custom_reg_callers::decide_selection(prog, plan, &targets);
-    let mut decided = keys.len();
-    while decided > 0 {
-        result = decompile(prog, targets.clone(), false);
+    while !keys.is_empty() {
+        let result = decompile(prog, targets.clone(), false);
         // A decision that costs a call an argument is taken back.
-        let lost = custom_reg_callers::lost_arguments(prog, &selected, &before, &keys);
-        decided = keys.len();
+        let lost = custom_reg_callers::lost_arguments(prog, &selected, &before, &keys, &keys);
+        let decided = keys.len();
         let printed = &prog.arch().kuna_custom_reg_args;
-        keys.retain(|c, _| !lost.iter().any(|&f| f == *c || printed.of(f).any(|(_, callee, _)| callee == *c)));
-        decided -= keys.len();
+        keys.retain(|c, _| !lost.iter().any(|&f| f == *c || printed.of(f).any(|(_, call)| call.callee == Some(*c))));
+        if keys.len() == decided {
+            return result;
+        }
         custom_reg_callers::install(prog, &keys);
     }
-    result
+    first
 }
 
 /// Enumerate the program's full callable-symbol inventory, one

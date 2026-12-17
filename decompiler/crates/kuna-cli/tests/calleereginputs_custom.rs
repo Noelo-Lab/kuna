@@ -16,7 +16,9 @@
 //! counterexamples. `calleeregrich_pe_i386.exe` is the same code behind the Rich
 //! header Microsoft's linker writes, which is what the default (`auto`) asks for.
 //! In `calleeregloss_pe_i386.exe` one decision would cost another call its
-//! argument, and one callee reads ECX past its stack probe.
+//! argument, and one callee reads ECX past its stack probe;
+//! `calleeregkeep_pe_i386.exe` holds the same where no parameter count or
+//! finished body shows it.
 use crate::common;
 use common::process;
 use std::process::Command;
@@ -507,6 +509,88 @@ fn a_decision_that_costs_a_call_its_argument_is_undone() {
     // (Without the callees decompiled first, the arguments take no types from them.)
     assert_eq!(selected["0x401050"], on["0x401050"].replace("(int)\"", "\""), "selected caller");
     assert!(selected["0x4010a0"].contains("sub_401040(0x403000,5)"), "selected:\n{}", selected["0x4010a0"]);
+}
+
+/// The argument such a decision costs is missed by nobody's parameter count when
+/// the call is to an import through its `jmp [iat]` stub, through a pointer, or
+/// to a callee that pops more than it reads. Those decisions are taken back too.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn a_lost_argument_no_parameter_count_shows_is_undone() {
+    let fixture = common::fixture("calleeregkeep_pe_i386.exe");
+    let on = bodies_at(&fixture, "on", &[]);
+    for decided in [all_bodies(&fixture, &[]), bodies_at(&fixture, "custom", &[])] {
+        for (caller, callee, calls) in [
+            ("0x401110", "0x401100", &["FooBar(\"argument\")", "FooBar(7)"][..]),
+            ("0x401170", "0x401160", &["dat_403024)(\"argument\")", "dat_403024)(7)"]),
+            ("0x4011d0", "0x4011c0", &["sub_4010f0((int)\"argument\",1)", "sub_4010f0(7,1)"]),
+        ] {
+            for call in calls {
+                assert!(decided[caller].contains(call), "{call}:\n{}", decided[caller]);
+            }
+            assert_eq!(decided[caller], on[caller], "{caller} must be what `on` prints");
+            assert_eq!(decided[callee], on[callee], "{callee} must be what `on` prints");
+        }
+    }
+}
+
+/// `message` pushes ECX for an import below the frame it reserved, and `guts`
+/// stores EDX into a structure it hands to a callback. Neither shows as a use in
+/// the finished body, so only the instructions say the callee takes the register:
+/// `usercall` keeps both, and `custom`, which has no ECX, leaves them to `on`.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn a_register_only_the_instructions_show_is_kept() {
+    let fixture = common::fixture("calleeregkeep_pe_i386.exe");
+    let on = bodies_at(&fixture, "on", &[]);
+    assert!(on["0x401050"].contains("Format(v1,0x40,a1,a0)"), "on:\n{}", on["0x401050"]);
+    assert!(on["0x401080"].contains("sub_401080(void *a0,unsigned int a1,int a2)"), "on:\n{}", on["0x401080"]);
+    let default = all_bodies(&fixture, &[]);
+    let (message, guts, entry) = (&default["0x401050"], &default["0x401080"], &default["0x401000"]);
+    assert!(message.contains("sub_401050(unsigned int a0,void *a1,unsigned int a2)"), "message:\n{message}");
+    assert!(message.contains("Format(v1,0x40,a2,a0)"), "message keeps its last argument:\n{message}");
+    assert_eq!(guts, &on["0x401080"], "guts keeps EDX");
+    assert!(entry.contains("sub_401050(6,&dat_403000,"), "message's caller:\n{entry}");
+    assert!(entry.contains("sub_401080(&dat_403000,9,4)"), "guts' caller:\n{entry}");
+    let custom = bodies_at(&fixture, "custom", &[]);
+    for f in ["0x401050", "0x401080"] {
+        assert_eq!(custom[f], on[f], "custom: {f} must be what `on` prints");
+    }
+}
+
+/// `keeps` holds its pointer in EDX across a call to `mix`, which writes EBX
+/// unsaved and leaves EDX alone. Taking EBX as an argument must not turn that
+/// evidence off, or the pointer is gone after the call.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn a_decided_callee_still_keeps_a_register_it_never_writes() {
+    let fixture = common::fixture("calleeregkeep_pe_i386.exe");
+    let on = bodies_at(&fixture, "on", &[]);
+    assert!(on["0x401220"].contains("*a0 = sub_401240();"), "on:\n{}", on["0x401220"]);
+    let default = all_bodies(&fixture, &[]);
+    let keeps = &default["0x401220"];
+    assert!(keeps.contains("sub_401220(int *a0)") && keeps.contains("*a0 = sub_401240(3,5);"), "keeps:\n{keeps}");
+}
+
+/// `on` prints the slot a prologue `push ecx` reserves as an argument of the
+/// `int3` in `trap`, and of `report` in `init`. Taking EDI or ESI drops it, which
+/// costs neither an argument, so both decisions stand.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn a_decision_that_drops_only_junk_stands() {
+    let fixture = common::fixture("calleeregkeep_pe_i386.exe");
+    let on = bodies_at(&fixture, "on", &[]);
+    assert!(on["0x401250"].contains("swi(3))(a0);"), "on:\n{}", on["0x401250"]);
+    assert!(on["0x401290"].contains("sub_4012c0(6,(int)\"argument\",0x7b,a0);"), "on:\n{}", on["0x401290"]);
+    for decided in [all_bodies(&fixture, &[]), bodies_at(&fixture, "custom", &[])] {
+        let (trap, init, rest) = (&decided["0x401250"], &decided["0x401290"], &decided["0x4012e0"]);
+        assert!(trap.contains("a0->field_0x4"), "trap:\n{trap}");
+        assert!(init.contains("sub_401290(int *a0)") && init.contains("*a0 + 0x1c))(a0);"), "init:\n{init}");
+        assert!(init.contains("sub_4012c0(6,(int)\"argument\",0x7b);"), "init:\n{init}");
+        for call in ["sub_401250(", "sub_401290("] {
+            assert!(rest.contains(call) && !rest.contains(&format!("{call})")), "rest:\n{rest}");
+        }
+    }
 }
 
 /// `probed` reads ECX and EDX after the call that reserves its frame, where its

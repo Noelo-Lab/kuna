@@ -2560,6 +2560,21 @@ caller's stack and keeps both; `relayed`@`0x401120` does too, but only hands ECX
 `reader`@`0x401150`. Used by `kuna-cli/tests/calleereginputs_custom.rs`
 (#2122).
 
+`calleeregkeep_pe_i386.exe` (2,560 bytes, PE32/i386, SHA-256
+`049c6c120356f179a16c2e0bb756916fb9051e822252a9bc2fa46da0f6394144`) is clean-room
+(`nasm -f bin -DRICH -I . -o calleeregkeep_pe_i386.exe calleeregkeep_pe_i386.asm`,
+NASM 2.15.05, with a Rich header). `message`@`0x401050` takes ESI and ECX and pushes
+ECX for an import below a `sub esp,40h`; `guts`@`0x401080` takes ECX and EDX and stores
+EDX into a structure it hands to a callback. `guess_stub`@`0x401110`,
+`guess_ptr`@`0x401170` and `guess_wide`@`0x4011d0` have the shape of `guessed` above,
+with the string pushed for an import's `jmp [iat]` stub (`0x4010e0`), for a pointer, and
+for a callee that pops two arguments and reads one (`0x4010f0`). `keeps`@`0x401220` holds
+a pointer in EDX across a call to `mix`@`0x401240`, which takes EAX and EBX and writes
+EBX unsaved. `trap`@`0x401250` takes EDI and ends one path in an `int3`, and
+`init`@`0x401290` takes ESI and passes three arguments to `report`@`0x4012c0`, which
+reads four: `on` prints the slot their `push ecx` reserves there. `rest`@`0x4012e0`
+calls both. Used by `kuna-cli/tests/calleereginputs_custom.rs` (#2122).
+
 ### Calls through the vtable of the object in ECX
 
 `vcall_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256

@@ -374,8 +374,9 @@ fn caller_args_round(
 /// printed (bodies of at most [`CALLEE_VOTE_MAX_LINES`] lines are free); a
 /// callee whose group does not fit states nothing, so a callee and its callers
 /// never disagree about the argument. A decision that costs a call of its group
-/// an argument ([`super::custom_reg_callers::lost_arguments`]) is taken back and
-/// the group decompiled once more without it.
+/// an argument ([`super::custom_reg_callers::lost_arguments`]), or a member its
+/// redo (it ran out of its budget), is taken back and the group decompiled once
+/// more without it.
 fn custom_reg_round(
     prog: &mut ConsoleProgram,
     custom_plan: &super::custom_reg_callers::CustomRegPlan,
@@ -429,28 +430,43 @@ fn custom_reg_round(
         if fresh.is_empty() {
             return;
         }
-        let before = super::custom_reg_callers::printed_arguments(prog, &admitted);
+        let before = super::custom_reg_callers::printed_calls(prog, &admitted);
+        let mut undecided = BTreeMap::new();
         // Each pass after the first takes back the decisions that cost a call an
-        // argument, so it runs at most once per decision.
+        // argument or a function its redo, so it runs at most once per decision.
         while !admitted.is_empty() {
             let installed = keys.iter().chain(&fresh).map(|(&c, &k)| (c, k)).collect();
             super::custom_reg_callers::install(prog, &installed);
+            let mut lost = BTreeSet::new();
             for &(index, park) in plan {
-                if !vote_key(&targets[index]).is_some_and(|k| admitted.contains(&k.1)) {
-                    continue;
-                }
+                let Some(k) = vote_key(&targets[index]).filter(|k| admitted.contains(&k.1)) else { continue };
+                undecided.entry(index).or_insert_with(|| slots.snapshot(index));
                 let again = decompile_planned(prog, &targets[index], park, base);
                 match slots.get(index) {
-                    Some(first) if !kuna_console::project::redo_replaces(&first, &again) => {}
+                    // It keeps the body it had without any of this round's decisions.
+                    Some(first) if !kuna_console::project::redo_replaces(&first, &again) => {
+                        slots.restore(index, undecided[&index].clone());
+                        lost.insert(k.1);
+                    }
                     _ => slots.put(index, again),
                 }
             }
-            let lost = super::custom_reg_callers::lost_arguments(prog, &admitted, &before, &fresh);
+            let failed = lost.clone();
+            lost.extend(super::custom_reg_callers::lost_arguments(prog, &admitted, &before, &fresh, &installed));
+            // A function no decision stands for can lose one in the redo itself,
+            // which sees more than its first decompile did: it keeps that one.
+            let decided: BTreeSet<u64> =
+                decision.groups().filter(|(c, ..)| fresh.contains_key(c)).flat_map(|(_, members, ..)| members).collect();
+            for &(index, _) in plan {
+                if vote_key(&targets[index]).is_some_and(|k| lost.contains(&k.1) && !decided.contains(&k.1)) {
+                    slots.restore(index, undecided[&index].clone());
+                }
+            }
             admitted.clear();
             for (callee, members, _, _) in decision.groups() {
                 if !members.is_disjoint(&lost) && fresh.remove(&callee).is_some() {
                     refused.insert(callee);
-                    admitted.extend(members);
+                    admitted.extend(members.difference(&failed));
                 }
             }
         }

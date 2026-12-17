@@ -148,3 +148,39 @@ fn the_inputs_choose_thiscall_fastcall_or_nothing() {
     assert_eq!(model_name(ECX | 1), None, "EAX in: a register convention no model states");
     assert_eq!(model_name(ECX | EDX | (1 << 5)), None, "EDI read: a register capture");
 }
+
+/// `sub esp,N` makes a frame; a `push` moves the stack pointer too, but stores.
+#[test]
+fn only_a_frame_allocation_reserves_a_frame() {
+    let f = fx();
+    let sub = (OpCode::CPUI_INT_SUB, Some(f.regs.sp.clone()), vec![f.regs.sp.clone(), vn(&f.cst, 4, 4)]);
+    let store = (OpCode::CPUI_STORE, None, vec![vn(&f.cst, 3, 8), f.regs.sp.clone(), vn(&f.reg, ECXO, 4)]);
+    assert!(reserves_frame(std::slice::from_ref(&sub), &f.regs));
+    assert!(!reserves_frame(&[sub, store.clone()], &f.regs));
+    assert_eq!(pushed(std::slice::from_ref(&store), &f.regs, [0; 6]), ECX);
+    assert_eq!(pushed(&[store], &f.regs, [0, 0xf, 0, 0, 0, 0]), 0);
+    let tmp = vn(&f.ram, 0x41500, 4);
+    let through = [
+        (OpCode::CPUI_COPY, Some(tmp.clone()), vec![vn(&f.reg, EDXO, 4)]),
+        (OpCode::CPUI_STORE, None, vec![vn(&f.cst, 3, 8), f.regs.sp.clone(), tmp]),
+    ];
+    assert_eq!(pushed(&through, &f.regs, [0; 6]), EDX);
+}
+
+/// `sbb eax,eax` fills EAX from the carry flag, which `sbb eax,ecx` does not.
+#[test]
+fn a_fill_from_the_carry_flag_reads_no_register() {
+    let f = fx();
+    let carry = vn(&f.reg, 0x200, 1);
+    let tmp = vn(&f.ram, 0x41500, 4);
+    let sbb = |from: u64| {
+        vec![
+            (OpCode::CPUI_INT_ZEXT, Some(tmp.clone()), vec![carry.clone()]),
+            (OpCode::CPUI_INT_ADD, Some(tmp.clone()), vec![vn(&f.reg, from, 4), tmp.clone()]),
+            (OpCode::CPUI_INT_SUB, Some(vn(&f.reg, EAX, 4)), vec![vn(&f.reg, EAX, 4), tmp.clone()]),
+        ]
+    };
+    assert!(fills_from_carry(&sbb(EAX), &f.regs, Some(&carry)));
+    assert!(!fills_from_carry(&sbb(ECXO), &f.regs, Some(&carry)));
+    assert!(!fills_from_carry(&[copy(&f, EAX, EAX)], &f.regs, Some(&carry)));
+}
