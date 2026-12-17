@@ -28,6 +28,7 @@ use kuna_num::pcoderaw::VarnodeData;
 
 use crate::context::FixedHandle;
 use crate::globalcontext::{ContextCache, ContextDatabase};
+use crate::kuna_operandpieces::{print_body_pieces, StructuredAssembly};
 use crate::loadimage::{ImageBytes, LoadImage};
 use crate::semantics::{ConstructTpl, OpTpl, PcodeBuilder, VField, VarnodeTpl};
 use crate::sleighbase::{exact_register_name_from_xref, register_name_from_xref, SleighBase};
@@ -2607,6 +2608,48 @@ impl Sleigh {
         result
     }
 
+    /// (kuna) Disassemble with typed operand pieces. Length, mnemonic and body
+    /// are byte-identical to [`Self::print_assembly_into`]; synthetic overlays
+    /// and instructions whose operand handles cannot be resolved return the
+    /// body as one text piece.
+    pub fn print_assembly_structured(&self, baseaddr: &Address) -> KunaResult<StructuredAssembly> {
+        if let Some(ov) = self.kuna_overlay.borrow().as_ref() {
+            if let Some(insn) = ov.get(baseaddr) {
+                return Ok(StructuredAssembly::text_only(
+                    insn.length,
+                    insn.mnemonic.clone(),
+                    insn.body.clone(),
+                ));
+            }
+        }
+        let mut pos = self.obtain_context(baseaddr, ParseState::Disassembly)?;
+        let length = pos.get_length();
+        if self.resolve_handles(&mut pos).is_ok() {
+            let table = &self.base.symtab;
+            let mut walker = ParserWalker::new(&pos, table, self);
+            walker.base_state();
+            if let Ok(ct) = walker
+                .get_constructor_inner()
+                .and_then(|c| table.get_constructor(c))
+            {
+                let mut mnemonic = String::new();
+                if ct.print_mnemonic(&mut mnemonic, &mut walker, table).is_ok() {
+                    if let Ok((body, pieces)) = print_body_pieces(ct, &mut walker, table) {
+                        return Ok(StructuredAssembly {
+                            length,
+                            mnemonic,
+                            body,
+                            pieces,
+                        });
+                    }
+                }
+            }
+        }
+        let (mut mnemonic, mut body) = (String::new(), String::new());
+        self.render_assembly(&pos, &mut mnemonic, &mut body)?;
+        Ok(StructuredAssembly::text_only(length, mnemonic, body))
+    }
+
     fn render_assembly(
         &self,
         pos: &ParserContext,
@@ -2958,5 +3001,9 @@ impl Translate for Sleigh {
         body: &mut String,
     ) -> KunaResult<i32> {
         Sleigh::print_assembly_into(self, baseaddr, mnemonic, body)
+    }
+
+    fn print_assembly_structured(&self, baseaddr: &Address) -> KunaResult<StructuredAssembly> {
+        Sleigh::print_assembly_structured(self, baseaddr)
     }
 }
