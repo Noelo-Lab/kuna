@@ -83,7 +83,8 @@ int main(void) {
     CHECK(F(unsigned long, text_span)(x), lx);
     CHECK(F(unsigned long, wide_len)(wx), lx);
     CHECK(F(bool, is_four)(x), lx == 4);
-    CHECK(F(int, order)(x, y), same ? 0 : less ? -1 : 1);
+    /* Microsoft's strcmp returns -1, 0 or 1, the host's any value of the sign. */
+    CHECK((F(int, order)(x, y) > 0) - (F(int, order)(x, y) < 0), same ? 0 : less ? -1 : 1);
     CHECK(F(int, either)(x, "abc", y) & 0xff, same || !strcmp(x, "abc"));
     CHECK(F(unsigned char, below)(x, y), less);
     CHECK(F(bool, is_option)(x), !strcmp(x, "-x"));
