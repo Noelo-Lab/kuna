@@ -167,4 +167,11 @@ fn a_windows_record_with_a_little_room_behind_it_is_one_record() {
     assert_eq!(one(&record_at(16, true, -1), 0x118, 0x24, &none()), None, "an access to the second element");
     assert_eq!(one(&record_at(2, true, -1), 0x102, 8, &none()), None, "characters");
     assert_eq!(one(&record_at(16, true, -1), 0x110, 0x24, &state(0x100, &[(0x20, Says::Fills)])), None, "a stated length");
+    let walked = |r: Reach| with(0x100, Evidence::default(), Vec::new(), vec![r]);
+    let rec = record_at(16, true, -1);
+    assert_eq!(one(&rec, 0x110, 0x40, &walked(reach(0x100, 0x100, 0x100, true, false))), None, "a loop walks the address");
+    assert_eq!(one(&rec, 0x110, 0x40, &walked(reach(0x100, 0x100, 0x118, false, false))), None, "a read through it past one");
+    assert_eq!(one(&rec, 0x110, 0x40, &walked(reach(0x100, 0x100, 0x110, false, false))), Some(16), "reads within one");
+    assert_eq!(one(&rec, 0x110, 0x40, &walked(reach(0x100, 0x100, 0x100, false, true))), Some(16), "a walk down from it");
+    assert_eq!(one(&rec, 0x110, 0x40, &walked(reach(0xf0, 0xf0, 0xf0, true, true))), Some(16), "another object's walk");
 }

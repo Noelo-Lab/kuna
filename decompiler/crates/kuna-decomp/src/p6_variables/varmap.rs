@@ -3285,6 +3285,11 @@ impl MapState {
         ahead.into_iter().any(|h| h.range_type == RangeType::Open && h.highind < 0)
     }
 
+    /// (kuna `wintypes`) Does a hint of a type of the Windows table start at `at`?
+    pub(crate) fn windows_object_at(&self, at: intb) -> bool {
+        self.maplist.iter().any(|h| h.sstart == at && h.type_.kuna_is_windows_object())
+    }
+
     /// (kuna `nulterminator`) Does an open hint with no index evidence (a plain
     /// address into the frame), sorted before the current one, start strictly
     /// between `lo` and `hi`?

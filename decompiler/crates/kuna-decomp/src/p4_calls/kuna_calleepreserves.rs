@@ -245,6 +245,9 @@ fn reader_evidence(data: &Funcdata, indop: OpId, reader: OpId, shipped_enough: b
 /// not a description of it. The stack pointer and the program counter do not
 /// count -- every `RET` writes them, and `ARM.cspec` lists `pc` as preserved.
 ///
+/// A model `calleereginputs` gave the call does not promise EBX, ESI or EDI
+/// where the callee takes it, so there the default model is asked as well.
+///
 /// A helper that clobbers only scratch registers is invisible to this reading
 /// and is admitted by
 /// [`calleescratchbody`](crate::p4_calls::kuna_calleescratchbody) instead.
@@ -258,6 +261,7 @@ fn body_departs_from_convention(
         .get_stack_space()
         .and_then(|s| s.get_spacebase(0).ok())
         .and_then(|p| p.space.clone().map(|sp| (sp.get_index(), p.offset, p.size as u64)));
+    let default = fc.callee_reg_model().and_then(|_| data.get_arch().default_fp());
     for &(idx, off, sz) in w.written_ranges() {
         if let Some((sidx, soff, ssz)) = stack_pointer {
             if idx == sidx && off < soff + ssz && soff < off + sz as u64 {
@@ -269,7 +273,9 @@ fn body_departs_from_convention(
         }
         let Some(space) = manage.get_space(idx) else { continue };
         let waddr = Address::new(std::rc::Rc::clone(space), off);
-        if fc.proto().has_effect(&waddr, sz) == crate::fspec::effect_type::UNAFFECTED {
+        if fc.proto().has_effect(&waddr, sz) == crate::fspec::effect_type::UNAFFECTED
+            || default.is_some_and(|m| m.has_effect(&waddr, sz) == crate::fspec::effect_type::UNAFFECTED)
+        {
             return true;
         }
     }
