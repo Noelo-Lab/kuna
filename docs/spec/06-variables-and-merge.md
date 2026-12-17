@@ -2772,6 +2772,35 @@ takes keeps its own local (`memset(&req, 0, sizeof req); req.n = 6;` still
 prints `v6 = 6`), as does one past the count (`memset(a, 0, 16)` leaves
 `a[5]`) (`tests/stages/kuna-statedwrite.xml`). A call that states no count
 (`memset(a, 0, n)`, `strcpy` without `_FORTIFY_SOURCE`) extends nothing.
+
+A string initializer of several steps does not split its buffer. `char s[260] =
+"text";` compiles to a copy of the literal and a zero fill of the bytes behind
+it, and `char s[260] = "";` to a store of the first byte and a fill; the fill
+takes an address of its own, so the open ranges gathered from it ended the
+buffer there, and `use(s)` printed as `use(&v2)` of a 4-byte `v2`. With the
+option on,
+`decompiler/crates/kuna-decomp/src/p6_variables/kuna_splitinit.rs (coalesce)`
+runs before `gather` and lays the steps out as one array of bytes. The fill
+(`memset`, or the fill builtin of an inlined `rep stos`) has a constant length,
+and constant stores or copies from a fixed address that run straight into it end
+exactly where it starts (`kuna_splitinit.rs (start_of)`). Two facts tell the
+buffer from a variable with a zeroed array behind it. The address the steps
+start at has another use and the fill's own address has none: a second object
+would be used by its address or its slots. And the steps hold bytes
+(`kuna_splitinit.rs (element)`): the start address points to a byte type, or
+nothing types it and the steps are printable text with zeros behind it, read
+from the load image for a copy, or one zero byte. A word in front of a fill
+(`int n = 5;`, a zeroed record) is neither. An inlined fill of 16 bytes or more
+at an address that is not a multiple of four may have other uses, because no
+compiler starts an array there (`kuna_splitinit.rs (starts_inside)`): an inlined
+`strlen(s)` subtracts `s + 1`. Zeros stored right behind the fill, fewer than 8
+bytes and read by nothing, are the bytes a fill by words leaves over
+(`kuna_splitinit.rs (end_of_tail)`). *Bounds/failure:* a locked type, a slot
+wider than a byte accessed on its own inside the filled bytes, and a range that
+leaves the buffer keep the layout (`kuna_splitinit.rs (is_part)`). The array has
+the bytes the initializer writes, which C says are all of it; a gap up to the
+next object is alignment padding (`tests/stages/kuna-splitinit.xml`).
+
 **A pointer walk's buffer and its end bound (kuna `endptrbound`, default on).**
 A loop that walks a stack buffer with a pointer stops on the address one past
 the buffer's last element, and nothing in the hint sources above says that
