@@ -1859,6 +1859,8 @@ impl ScopeLocal {
                 if absorbing && was_open && !cur.is_type_lock() && !aggregate {
                     cur.range_type = RangeType::Open;
                 }
+                // (kuna) A hint at the same start may have opened the range.
+                stated = Self::stated_end(&cur, cur_end, state);
             } else if cur.range_type == RangeType::Open
                 && ((absorbing && next.sstart < cur_end) || stated_reach)
                 && next.range_type != RangeType::Endpoint
@@ -1870,7 +1872,10 @@ impl ScopeLocal {
                 }
                 cur.absorb(&next);
                 cur_end = cur_end.max(next_end);
-            } else if !Self::windows_object_apart(&cur, &next, state) && cur.attempt_join(&next) {
+            } else if !Self::past_count(&cur, &next, stated_joined, state)
+                && !Self::windows_object_apart(&cur, &next, state)
+                && cur.attempt_join(&next)
+            {
                 cur_end = cur_end.max(next_end);
             } else {
                 if let Some(closed) = crate::p6_variables::kuna_nulterminator::close_at_terminator(
@@ -1927,6 +1932,15 @@ impl ScopeLocal {
     /// (`DWORD64 base = 0, frame = 0; f(&base, &frame)`)?
     fn windows_object_apart(cur: &RangeHint, next: &RangeHint, state: &MapState) -> bool {
         cur.highind < 0 && cur.type_.kuna_is_windows_object() && state.address_taken_ahead(next.sstart)
+    }
+
+    /// (kuna `arraysize`) Does `next` start at or past the length a library
+    /// call writes or reads exactly at `cur`, which absorbed hints for it? The
+    /// object ends there, so a join that only extends it does not take `next`.
+    fn past_count(cur: &RangeHint, next: &RangeHint, joined: bool, state: &MapState) -> bool {
+        joined
+            && cur.range_type == RangeType::Open
+            && crate::p6_variables::kuna_arraysize::exact_end(cur, state).is_some_and(|end| next.sstart >= end)
     }
 
     /// (kuna) The end of the bytes a call states for the open range `cur`
