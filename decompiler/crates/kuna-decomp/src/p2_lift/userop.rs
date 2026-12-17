@@ -161,6 +161,14 @@ pub const BUILTIN_GETCHAR_UNLOCKED: uint4 = 0x10000013;
 /// AAPCS64 variadic function initialises its `va_list` with (`varargsave`).
 pub const BUILTIN_VA_START: uint4 = 0x10000014;
 
+/// (kuna) Built-in ids for the calls an inlined string loop stands for (option
+/// `stringcalls`).
+pub const BUILTIN_STRCMP: uint4 = 0x10000015;
+pub const BUILTIN_STRCPY: uint4 = 0x10000016;
+pub const BUILTIN_WCSLEN: uint4 = 0x10000017;
+pub const BUILTIN_WCSCPY: uint4 = 0x10000018;
+pub const BUILTIN_STRCAT: uint4 = 0x10000019;
+
 // ---------------------------------------------------------------------------
 // UserOpBase + UserPcodeOp hierarchy (userop.hh:47-318)
 // ---------------------------------------------------------------------------
@@ -1056,6 +1064,23 @@ impl UserOpManage {
                 let ptr_type = types.get_type_pointer(ptr_size, c_type, word_size);
                 let len_type = types.get_base_int(ptr_size);
                 UserPcodeOp::new_datatype(b"strlen", BUILTIN_STRLEN as int4, Some(len_type), &[Some(ptr_type)])
+            }
+            BUILTIN_STRCMP | BUILTIN_STRCPY | BUILTIN_STRCAT | BUILTIN_WCSLEN | BUILTIN_WCSCPY => {
+                let ptr_size = types.get_size_of_pointer();
+                let word_size = types.get_default_data_space_word_size();
+                let wide = matches!(i, BUILTIN_WCSLEN | BUILTIN_WCSCPY);
+                let element = if wide { types.get_type_wchar() } else { types.get_type_char() };
+                let ptr_type = types.get_type_pointer(ptr_size, element, word_size);
+                let pair = [Some(Rc::clone(&ptr_type)), Some(Rc::clone(&ptr_type))];
+                match i {
+                    BUILTIN_STRCMP => UserPcodeOp::new_datatype(b"strcmp", i as int4, Some(types.get_base_int(4)), &pair),
+                    BUILTIN_WCSLEN => {
+                        UserPcodeOp::new_datatype(b"wcslen", i as int4, Some(types.get_base_int(ptr_size)), &pair[..1])
+                    }
+                    BUILTIN_STRCPY => UserPcodeOp::new_datatype(b"strcpy", i as int4, None, &pair),
+                    BUILTIN_STRCAT => UserPcodeOp::new_datatype(b"strcat", i as int4, None, &pair),
+                    _ => UserPcodeOp::new_datatype(b"wcscpy", i as int4, None, &pair),
+                }
             }
             BUILTIN_MEMSET16 | BUILTIN_MEMSET32 | BUILTIN_MEMSET64 => {
                 let (name, width): (&[u8], int4) = match i {

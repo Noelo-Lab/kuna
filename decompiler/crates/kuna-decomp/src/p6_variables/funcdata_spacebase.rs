@@ -1542,13 +1542,30 @@ impl Funcdata {
         // store loop it replaced, whose guard made its range one array.
         if self.get_arch().manage().get_stack_space().is_some_and(|s| s.get_index() == space.get_index()) {
             for op in crate::kuna_repstring::frame_builtins(self) {
-                let Some((frame, width)) = crate::kuna_repstring::frame_of(self, op) else { continue };
+                let Some((frame, width)) = crate::kuna_repstring::frame_of(self, op) else {
+                    // A copy of unknown length is an array of no known end. (A
+                    // string's is hinted below, by the width of its characters.)
+                    let copy = self.obank().get(op).is_some_and(|o| o.num_input() == 4);
+                    let Some(lo) = crate::kuna_repstring::frame_start(self, op).filter(|_| copy) else { continue };
+                    let byte = self.get_arch().types().and_then(|t| t.get_base(1, crate::dtype::type_metatype::TYPE_UNKNOWN).ok());
+                    state.add_range_pub(lo, byte, 0, crate::varmap::RangeType::Open, 3);
+                    continue;
+                };
                 let items = frame.bytes / width as u64;
                 let Some(ct) = self.get_arch().types().and_then(|t| t.get_base(width, crate::dtype::type_metatype::TYPE_UNKNOWN).ok()) else { continue };
                 if items == 0 || items > int4::MAX as u64 {
                     continue;
                 }
                 state.add_range_pub(frame.lo, Some(ct), 0, crate::varmap::RangeType::Open, items as int4 - 1);
+            }
+            // (kuna `stringcalls`) So does the operand of a string call for the
+            // loop that read it, whose load guard did the same.
+            for (lo, width) in crate::kuna_strloop::frame_strings(self) {
+                let element = self.get_arch().types().and_then(|t| t.get_base(width, crate::dtype::type_metatype::TYPE_UNKNOWN).ok());
+                state.add_range_pub(lo, element, 0, crate::varmap::RangeType::Open, 3);
+            }
+            if self.get_arch().string_calls {
+                crate::kuna_strloop::join_wide(self, state);
             }
         }
         unbounded
