@@ -1827,6 +1827,10 @@ pub struct ArchContext {
     /// to it does the same at the call site.
     pub bound_proto_models:
         Rc<std::collections::BTreeMap<(int4, kuna_base::types::uintb), Rc<crate::fspec::ProtoModel>>>,
+    /// (kuna `entrymainproto`) The functions whose prototype states what the
+    /// platform passes, by entry `(space index, offset)`
+    /// ([`crate::Architecture::set_stated_entry_prototype_at`]).
+    pub stated_entries: Rc<std::collections::BTreeSet<(int4, kuna_base::types::uintb)>>,
     /// (kuna `swiftcall`) The Swift registers and the throwing model, when the
     /// image binds the Swift convention ([`crate::kuna_swiftcall`]).
     pub swift_abi: Option<Rc<crate::kuna_swiftcall::SwiftAbi>>,
@@ -1874,6 +1878,7 @@ impl ArchContext {
             floatformats: Vec::new(),
             callee_proto_models: Vec::new(),
             bound_proto_models: Rc::default(),
+            stated_entries: Rc::default(),
             swift_abi: None,
             swift_enum_cases: Rc::default(),
             virtual_this: None,
@@ -2371,6 +2376,13 @@ impl ArchContext {
     pub fn bound_proto_model(&self, addr: &Address) -> Option<std::rc::Rc<crate::fspec::ProtoModel>> {
         let key = (addr.get_space()?.get_index(), addr.get_offset());
         self.bound_proto_models.get(&key).cloned()
+    }
+
+    /// Is the prototype parked on the callee at `addr` what the platform passes
+    /// it ([`Self::stated_entries`])?
+    pub fn is_stated_entry(&self, addr: &Address) -> bool {
+        !self.stated_entries.is_empty()
+            && addr.get_space().is_some_and(|s| self.stated_entries.contains(&(s.get_index(), addr.get_offset())))
     }
 
     /// (kuna `libcnames`) The library names the prototype parked on the

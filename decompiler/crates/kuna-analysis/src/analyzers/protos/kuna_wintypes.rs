@@ -103,17 +103,25 @@ pub fn declared_prototype(
     types: &dyn TypeFactory,
     word_size: uint4,
 ) -> Option<(PrototypePieces, bool)> {
-    use object::Architecture as A;
-    if !archid.ends_with(":windows") {
-        return None;
+    Sdk::for_archid(archid, types, word_size)?.declare(name)
+}
+
+/// Spell the declaration of a Windows image's function in the SDK's types:
+/// `names` has one for the result and then for each parameter, or "" for one that
+/// keeps the type it has, as does one the image's own types refuse.
+pub fn respell(
+    pieces: &mut PrototypePieces,
+    names: &[&'static str],
+    archid: &str,
+    types: &dyn TypeFactory,
+    word_size: uint4,
+) {
+    let Some(mut sdk) = Sdk::for_archid(archid, types, word_size) else { return };
+    for (held, name) in pieces.outtype.iter_mut().chain(&mut pieces.intypes).zip(names) {
+        if let Some(of) = (!name.is_empty()).then(|| sdk.named(name).ok()).flatten() {
+            *held = of;
+        }
     }
-    let machine = match (archid.split(':').next()?, types.get_size_of_pointer()) {
-        ("x86", 4) => A::I386,
-        ("x86", _) => A::X86_64,
-        ("AARCH64", _) => A::Aarch64,
-        _ => A::Arm,
-    };
-    Sdk::for_machine(machine, types, word_size)?.declare(name)
 }
 
 /// The table read into one image's type factory.
@@ -136,6 +144,21 @@ impl<'a> Sdk<'a> {
     fn new(file: &object::File, types: &'a dyn TypeFactory, word_size: uint4) -> Option<Self> {
         use object::Object;
         Self::for_machine(file.architecture(), types, word_size)
+    }
+
+    /// The table for an image loaded under the language `archid`, if a Windows one.
+    fn for_archid(archid: &str, types: &'a dyn TypeFactory, word_size: uint4) -> Option<Self> {
+        use object::Architecture as A;
+        if !archid.ends_with(":windows") {
+            return None;
+        }
+        let machine = match (archid.split(':').next()?, types.get_size_of_pointer()) {
+            ("x86", 4) => A::I386,
+            ("x86", _) => A::X86_64,
+            ("AARCH64", _) => A::Aarch64,
+            _ => A::Arm,
+        };
+        Self::for_machine(machine, types, word_size)
     }
 
     fn for_machine(machine: object::Architecture, types: &'a dyn TypeFactory, word_size: uint4) -> Option<Self> {
