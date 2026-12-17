@@ -118,10 +118,13 @@ fn an_x86_operand_is_the_instructions_row_and_a_text_table_is_a_pointer() {
 
 /// On 32-bit ARM a pointer to Thumb code holds the code's address with bit 0
 /// set. A Thumb shared object stores a table of two static Thumb functions,
-/// each word relocated by `R_ARM_RELATIVE` (`arm_static_thumb_so_le32.c`). The
-/// walk decodes both functions, so each slot is its function's pointer: listed
-/// `--to` the function's entry, not `--to` the entry plus one, and `--from` the
-/// table as the two entries.
+/// each word relocated by `R_ARM_RELATIVE` (`arm_static_thumb_so_le32.c`).
+/// Asked `--to` a function's entry, the walk takes that entry up and decodes
+/// it, so the slot is the function's pointer: listed `--to` the entry, not
+/// `--to` the entry plus one. Asked `--from` the table, the walk descends only
+/// from the image's entries, which reach neither static function, so nothing
+/// proves a slot names Thumb code rather than the byte at its odd address:
+/// neither is listed, and the note counts both.
 #[test]
 fn a_stored_thumb_pointer_is_its_functions_pointer() {
     let so = fixture("arm_static_thumb_so_o2_le32");
@@ -136,10 +139,15 @@ fn a_stored_thumb_pointer_is_its_functions_pointer() {
         let doc = json(&[&so, "--to", odd]);
         assert_eq!(doc["data_refs_count"], 0, "{odd}: {doc}");
     }
-    let table = json(&[&so, "--from", "0x2010"]);
-    let targets: Vec<&str> =
-        table["data_refs"].as_array().unwrap().iter().map(|r| r["to_address_hex"].as_str().unwrap()).collect();
-    assert_eq!(targets, ["0x234", "0x240"], "{table}");
+    let out = Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .args(["xrefs", &so, "--from", "0x2010", "--json"])
+        .output()
+        .expect("run kuna xrefs");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let table: serde_json::Value = serde_json::from_slice(&out.stdout).expect("xrefs JSON");
+    assert_eq!(table["data_refs_count"], 0, "{table}");
+    let notes = String::from_utf8_lossy(&out.stderr);
+    assert!(notes.contains("note: 2 data-held pointers not listed: each holds an odd address in code"), "{notes}");
     let text = xrefs(&[&so, "--to", "0x234"]);
     assert!(text.contains("0x2010\tpointer\ttable\n"), "{text}");
 }
