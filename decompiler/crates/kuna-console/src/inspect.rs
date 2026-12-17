@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kuna_decomp::decompile_drive::VarInfo;
 use kuna_decomp::funcdata::Funcdata;
+use kuna_decomp::kuna_reglocals::DeclarationHighs;
 use kuna_decomp::kuna_srcmap::{self, CodeToken};
 use kuna_decomp::prettyprint::EmitToken;
 use kuna_sleigh::loadimage::section_flags;
@@ -30,6 +31,9 @@ pub struct FuncDetail {
     pub globals: Vec<GlobalRef>,
     /// Per token, the index in `globals` of the global it names.
     pub token_globals: Vec<Option<usize>>,
+    /// Each declared local that has been on the stack and the frame offsets it
+    /// was at ([`DeclarationHighs::stack_homes`]).
+    pub stack_homes: Vec<(String, Vec<i64>)>,
 }
 
 /// A global data symbol the code names: its name, address, size and type.
@@ -53,16 +57,24 @@ impl FuncDetail {
         code: &str,
         variables: &[VarInfo],
     ) -> Self {
+        let stack_homes = DeclarationHighs::of(prog.arch().print(), fd).stack_homes(fd, prog.arch());
         let mut tokens = kuna_srcmap::resolve(fd, var_refs, raw, untrimmed, variables);
         if let Err(error) = kuna_srcmap::verify(&tokens, code) {
-            return FuncDetail { tokens_error: Some(error), ..FuncDetail::default() };
+            return FuncDetail { tokens_error: Some(error), stack_homes, ..FuncDetail::default() };
         }
         for t in &mut tokens {
             t.address = t.address.map(|a| prog.output_code_offset(a));
             t.callee = t.callee.map(|a| prog.output_code_offset(a));
         }
         let (globals, token_globals) = global_refs(prog, fd, &tokens);
-        FuncDetail { tokens, tokens_error: None, globals, token_globals }
+        FuncDetail { tokens, tokens_error: None, globals, token_globals, stack_homes }
+    }
+
+    /// Report no token map, for the reason `error` gives. The frame locations do
+    /// not depend on it.
+    fn withdraw_tokens(&mut self, error: String) {
+        let stack_homes = std::mem::take(&mut self.stack_homes);
+        *self = FuncDetail { tokens_error: Some(error), stack_homes, ..FuncDetail::default() };
     }
 
     /// Follow the `(T)` casts written into `before` at the byte offsets
@@ -112,7 +124,7 @@ impl FuncDetail {
         }
         (self.tokens, self.token_globals) = tokens.into_iter().unzip();
         if let Err(error) = kuna_srcmap::verify(&self.tokens, after) {
-            *self = FuncDetail { tokens_error: Some(format!("after the pointer-argument casts: {error}")), ..FuncDetail::default() };
+            self.withdraw_tokens(format!("after the pointer-argument casts: {error}"));
         }
     }
 
@@ -134,7 +146,7 @@ impl FuncDetail {
             return;
         }
         if let Err(error) = self.try_follow_renames(before, edits, after, respell) {
-            *self = FuncDetail { tokens_error: Some(format!("after the structure renaming: {error}")), ..FuncDetail::default() };
+            self.withdraw_tokens(format!("after the structure renaming: {error}"));
         }
     }
 

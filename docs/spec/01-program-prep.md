@@ -3030,9 +3030,10 @@ funcsym stream:
   for at most four rounds; a name already in use takes the first free `_<n>`
   suffix, in thunk address order within a round. After every prototype
   stream has run, each renamed thunk also takes what its chain's target
-  carries for a call to it: the parked prototype and the bound prototype model (each
-  only where the thunk has none of its own), and the target's Swift `self`
-  classification, so a call through the thunk is typed as a call to the
+  carries for a call to it: the parked prototype with the convention it was
+  declared under, the bound prototype model and the call-fixup (each only where
+  the thunk has none of its own), and the target's Swift `self`
+  classification, so a call through the thunk is read as a call to the
   target. A thunk with a name of its own (`cmp3: jmp memcmp`) keeps its
   own prototype recovery, since its source signature need not be the
   target's. Under `lazyfuncs` only the
@@ -4640,6 +4641,67 @@ moves.
   both. PE/COFF only; a same-named definition/export is never retyped because this
   pass emits no global by-name prototype.
 
+- **(kuna) The Windows API as the SDK declares it** (`wintypes`, default `constants`,
+  `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_wintypes.rs (WinTypesPass)`):
+  the hand table above states 147 exports, so on x86 every other API call lost its
+  arguments (`GetVersionExA()`), and the ones it does state take `void *` and
+  `unsigned int`. This pass parks the SDK's own declaration at each import of a
+  system library, over what the hand table parked there: the parameter count, the
+  bytes an x86 callee pops or that it is `__cdecl` (`wsprintfA`), its open
+  argument tail, the SDK's typedef names and its records.
+
+  *The table.* `decompiler/crates/kuna-analysis/data/win32api` holds three files of
+  sorted text lines, `functions.z` (13,000 exports of 95 libraries), `types.z`
+  (4,600 types) and `enums.z` (the value sets chapter 09 names constants from),
+  690 KB together. Each is a deflated index of deflated 4 KB blocks, and
+  a lookup inflates the one its name is in, so a run that meets no PE import of a
+  covered library inflates nothing and a small program a few blocks.
+  `scripts/win32api/gen.py` writes them from two sources. The Windows metadata in the `windows-bindgen` 0.66.0 crate (MIT or
+  Apache-2.0, read as ECMA-335 tables by `winmd.py`) gives every function, record,
+  callback and the library that exports it. It spells parameters in its own reduced
+  vocabulary, so the typedef names (`LPCSTR`, `LPARAM`, `SIZE_T`) come from the
+  mingw-w64 13.0.0 headers, read through clang (`spellings.py`), and are used only
+  where both sources agree on the width. A line starts with the targets it holds
+  for (x86, x86-64, Arm64, other 32-bit), because a layout differs with pointer
+  width and, on x86, with packing. `check_layouts.py` compares every layout with
+  what clang computes from the mingw-w64 headers.
+
+  *Shapes.* An unnamed member structure gives its members to the record that holds
+  it, as C does (`OVERLAPPED::Offset`, `VARIANT::vt`), and so does an unnamed
+  two-arm union for the arm that is such a structure. A 32-bit program reads a
+  `LARGE_INTEGER` by its halves and a 64-bit one whole, so a pointer to one is a
+  pointer to the union on the first and to `LONGLONG` on the second.
+
+  *Which function gets a declaration.* One the image imports from a library the
+  table covers, by the DLL the import directory names. The same spelling from
+  another library is another function (`cygwin1.dll`'s `connect` is `__cdecl`), and
+  so is a C runtime export, which the libc tables declare. A name a `--declare`
+  directive or a symbol gives to an address of a Windows image resolves through the
+  same table (`declared_prototype`). `_CxxThrowException` is the one hand-table
+  entry the table lacks and keeps.
+
+  *Types.* A typedef is interned under its SDK name over the type it stands for
+  and flagged `sdk_typedef`; it compares equal to that type, and chapter 05 says
+  when its name is printed. A record is flagged `sdk_record`, which holds it to the
+  frame and reach rules of a laid-out libc record (chapters 05 and 06). Where the
+  image's own DWARF or PDB defines the record, under the SDK's name or its tag
+  (`_STARTUPINFOA`, `tagMSG`) and as wide, that definition is used; where another
+  type holds the name, a pointer to the record is `void *`. The calls name their
+  arguments and results as `libcnames` does for the hand table: that table's names
+  first, the SDK's for the rest, and a result after the kind of handle it is
+  (`hWnd`, `hKey`).
+
+  *Pointers `GetProcAddress` returns.* `functions.z` also records which libraries
+  export each function, so a call `GetProcAddress(h,"Name")` of a name the table
+  declares returns a pointer to that declaration, named after the API, where
+  nothing says the module is another (chapter 05, *A pointer `GetProcAddress`
+  returns for an API points to its declaration*).
+
+  Off a PE the pass reads nothing and every output is unchanged. `option wintypes
+  off` restores the hand table alone, and `sdk` keeps the declarations but prints
+  the constants of their slots as numbers (chapter 09, *The SDK's names for
+  constants*). `tests/stages/kuna-wintypes.xml`.
+
   The libc tables meet the same `__stdcall` default on an i386 PE and need the
   opposite answer: every export of a Microsoft C runtime DLL is `__cdecl`, so the
   caller removes the arguments. Left under the default model, a locked
@@ -4665,6 +4727,39 @@ moves.
   `[esp+k]` in a GCC fixed frame by 4. Only where the default model's `extrapop`
   is unknown and the spec registers a `__cdecl` model of its own, so x86-64 and
   every ELF are untouched.
+
+  A C runtime import that no table declares has no prototype to carry that
+  model: the call kept the default's unknown pop, and the stack solver guessed
+  it from the pushes in front of the call. Beside a declared `__stdcall` import
+  the guesses credited msvcr80's `srand` with the argument pushed for it, and
+  every later stack offset in the function was 4 bytes high. On an i386 PE,
+  `LibProtoPass` therefore also binds the spec's `__cdecl` model by address to
+  each import from a Microsoft C or C++ runtime DLL (the list above and
+  `msvcp*`) that the pass does not declare itself (a declaration takes
+  `__cdecl` by name, as above), at its address-table slot and at any thunk
+  that jumps through it
+  (`decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_crtcdecl.rs
+  (bind)`), so the call's arguments are recovered under that model and its pop
+  is exact. The exceptions are what the runtimes export under another
+  convention, as the mingw-w64 import libraries decorate them
+  (`_CxxThrowException@8`, `@_malloc_crt@4`) or the export table itself does
+  (msvcr90's `___fls_getvalue@4` pops its argument), an import by ordinal,
+  which names no export (`msvcp60_Ordinal_100` is a `__thiscall` member), the
+  compiler's 64-bit arithmetic
+  helpers (`_alldiv` and its kin pop their operands), the stack-moving helpers
+  the compiler spec replaces by name (`_chkstk`, `_EH_prolog`), the helpers
+  that take their operand in a register (`_ftol`, the `libm_sse2` family),
+  whose callers push nothing, so the guess is exact already, a mangled C++
+  name, which its demangled declaration covers, and an x87 intrinsic. A call
+  through a register loaded from the slot (`mov ebx,[rand]; call ebx`) is
+  resolved only after the calls took their models; `ActionDeindirect` then
+  gives it the bound model's pop
+  (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_slotdeindirect.rs
+  (bound_pop)`) and keeps its model, so the function does not restart. In a
+  function that keeps a declared pop its callee's own code contradicts, the
+  bound pop goes back to the guess, at a direct call and at a register call
+  alike (Chapter 04, `settle_declared_pops`). `tests/stages/kuna-popmix.xml`,
+  `tests/stages/kuna-popmix-near.xml`.
 - **(kuna) Declared names** (`declaredlibcproto`,
   `decompiler/crates/kuna-analysis/src/analyzers/protos/mod.rs (declared_libc_prototype)`,
   consulted from `decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::declare_function)`):
@@ -7430,8 +7525,8 @@ every other binary's pass list is byte-identical to before the pass existed):
   `decompiler/crates/kuna-analysis/src/analyzers/fid/mod.rs (FidPass)`): the
   operand-masked FNV-1a64 full hash of a function's instruction stream
   (SLEIGH `instruction_mask`, x86 NOP padding skipped) looks up candidates in
-  a Kuna `.fid` v2 or a Ghidra `.fidbf` or `.fidb`. The v2 fingerprint is
-  incompatible with v1; v1 databases must be rebuilt. Only a bucket that
+  a Kuna `.fid` v3 or a Ghidra `.fidbf` or `.fidb`. The v3 fingerprint is
+  incompatible with v1 and v2; older databases must be rebuilt. Only a bucket that
   collapses to exactly one eligible name renames. With `fid strict`, at least one record
   for that unique name must also match both the specific hash and code-unit
   count; a mismatch declines the rename even when the name is correct. This
@@ -7461,12 +7556,15 @@ every other binary's pass list is byte-identical to before the pass existed):
   A proven x86-64 switch adds every table target:
   the guard must bound the index used by the table load, all entries must be
   readable, and no discovered edge may enter after the guard's comparison.
-  An unresolved indirect jump makes the fingerprint unavailable. Hashing in
+  A jump through a pointer at a fixed address (an import slot) leaves the
+  function; any other unresolved indirect jump makes the fingerprint
+  unavailable. An unconditional jump to another function's entry counts as a
+  call, so it is not a code unit, as under Ghidra's flow override. Hashing in
   address order excludes interleaved code and alignment padding without
   losing reachable code after an earlier return. Against Ghidra's own
-  `FidService.hashFunction` on a 56-function MSVC program, 36 fingerprints
-  agreed bit for bit and 53 agreed on code-unit count; Kuna does not reproduce
-  every Ghidra body or digest.
+  `FidService.hashFunction` on 33,000 functions of 116 MSVC programs, 92% of the
+  fingerprints agreed bit for bit and 98% agreed on code-unit count; Kuna does
+  not reproduce every Ghidra body or digest.
 
   The SLEIGH instruction mask uses the root constructor's operand print
   order. It follows printed subtable operands to collect visible registers
@@ -7564,6 +7662,130 @@ every other binary's pass list is byte-identical to before the pass existed):
   declared length. Stored members borrow the input. The cap limits inflated
   payload bytes, not the compressed input or the lookup index.
 
+- **Static C runtime** (`crtnames`, kuna, default-on, PE x86 and x86-64 only;
+  `decompiler/crates/kuna-analysis/src/analyzers/fid/kuna_crtnames.rs (run)`): the
+  functions of the Visual C++ runtime a program links statically, named from a table
+  embedded in the binary (`decompiler/crates/kuna-analysis/data/crtnames/`).
+  **Table.** `scripts/gen_crtnames.py` distils it from Ghidra's FunctionID databases of
+  the Visual Studio 6 to 2019 libraries. It keeps the functions of the C runtime's own
+  objects whose name is a C name, under that name, and for every other library function
+  with the same full hash an unnamed competitor, so code the runtime shares with another
+  library stays ambiguous. One routine under several names (`memcpy`, which the
+  libraries implement as `memmove`; `_alloca_probe` and `_chkstk`; `_malloc_base` and
+  `malloc`; a `long` function that is its `int` twin) has one name. Each candidate
+  carries its length, its database flags, the specific hashes it was seen with, and the
+  full hashes of the functions it calls and is called by. A named candidate alone under
+  its hash, unrestricted and at the threshold on its length, keeps neither specific
+  hashes nor relations: they cannot change its outcome. The generator records its
+  inputs and their digests in the `README.md` beside the table.
+  **Score.** The fingerprint is FID's, over the body Ghidra would give the function
+  (`extent.rs (ExtentBound::Entries)`): it ends at any other function's entry, and code
+  a conditional branch reaches past one, such as an exception funclet, is still its own.
+  A configured database keeps the next entry as the end. The score is the whole of
+  Ghidra's `FidProgramSeeker`: the length in code units (24 at least for `AUTO_PASS`),
+  0.67 per constant where the specific hash agrees, and the length of every callee and
+  of every caller the library function also has, with calls followed through jump
+  thunks. `AUTO_FAIL` never names, `FORCE_SPECIFIC` needs the specific hash and
+  `FORCE_RELATION` a callee. The one name with the highest score is taken if it reaches
+  `FidService.SCORE_THRESHOLD` (14.6); a tie names nothing. So does a winner whose
+  constants differ where another candidate's agree (kuna): two wrappers with the same
+  code differ in the constants they pass, and one shared callee must not outvote them.
+  **Cookie check.** `__security_check_cookie` is too short for a score. It is recognised
+  by its instructions
+  (`decompiler/crates/kuna-analysis/src/analyzers/fid/kuna_cookiecheck.rs
+  (failure_target)`): a compare of the cookie register with the global that the image's
+  load configuration names as `SecurityCookie`, a return where they agree, and a jump
+  where they do not. The jump's target is `__report_gsfailure`. An x86 image with no
+  load configuration needs the handler to open as a CRT's does ([chapter
+  04](04-calls-and-prototypes.md), `cookie_check_report`).
+  **Routines known by what they do** (value `on`; `table` leaves them out). A string or
+  memory routine of a toolset newer than the databases, or one whose jump table keeps it
+  from a fingerprint, is named by its behaviour
+  (`decompiler/crates/kuna-analysis/src/analyzers/fid/kuna_crtbehave.rs (identify)`).
+  `ROUTINES` specifies 33 of them: the `str` and `wcs` functions that need no locale,
+  `memcpy`, `memmove`, `memset`, `memcmp` and `memchr`. A candidate has no name, calls
+  nothing but the cookie check, and goes backwards, repeats a string instruction or
+  jumps through a table and is no thunk. `kuna_pcodevm.rs (Machine)` interprets its
+  p-code on fixed calls (`vectors`) over a few mapped pages with nothing mapped around
+  them: 480 that set strings, counts and characters against each other and against a
+  page end, 16 with every byte value, and six with strings of 4,200 characters, which a
+  copy or a scan that stops at a count does not finish. It is a routine if on every
+  call C defines for that routine it returns what the routine returns (the sign, for a
+  comparison), leaves the same bytes in both argument areas, writes nowhere else but
+  its stack, and keeps the stack pointer and the saved registers. It has the name if it
+  is one routine only. Registers and arguments the routine does not take hold changing
+  values. The image's own bytes may be read and not written. A name that survives a
+  comparison is tried on 508 more calls (`pair_vectors`) whose first units differ in
+  bit 5 only, as a letter and its other case do, for every byte and in wide strings
+  every Latin-1 unit, so a compare that folds case or maps a code page fails. A copy
+  that is both `memcpy` and `memmove` is tried on 64 overlapping copies either way
+  (`overlap_vectors`): one that is right on them all is `memmove`, which is what it
+  does, and one that is not is `memcpy`. Then:
+  - A function that read a writable section is run again with other values in all of
+    its variables but the cookie, since the runtime picks its vector loops by a processor
+    flag there: eight fixed ones and every constant any instruction run compares with
+    or masks by, with the one past it for an order and its negative for a carry. Each
+    is tried alone on every eleventh call, or every thirty-third for a constant that
+    no instruction near a read of a variable takes. One under which a run comes to an
+    instruction no run had is tried on more calls: every call for a comparison, which
+    may then fold case, and otherwise those between and the ones with every byte. A
+    call, a fault or another result under one refuses the function. Only a vector
+    instruction of a newer processor (a VEX or EVEX prefix, or the `0f 38` and `0f 3a`
+    maps), which the machine does not model, is passed over, and only when every
+    variable the function read is one that the code after a `cpuid` instruction writes,
+    where the runtime keeps what the processor supports (`processor_variables`). A run
+    stopped there counts for nothing.
+  - Every instruction that follows one a run went through must have run, past the
+    failing half of the `/GS` check and a call of `__report_rangecheckfailure`; code no
+    call reached does what nothing showed. Until it has, the function is run on more
+    calls (`more_vectors`): the long ones under each value of its variables, then every
+    alignment of two areas, overlaps either way (where C leaves a copy undefined, so any
+    result is taken), counts that stop inside an unbroken string, and every length up to
+    40 with the first difference at every place, with its variables mixed: the eight
+    fixed values and the constants of the instruction that read a variable and the two
+    after it. A round of 640 that takes no new instruction or way ends it.
+  - A function that may count in 16 bits (it steps a word by a constant, or widens the
+    word of a register it steps or a word of its frame) is run on three calls with
+    strings of 65,792 characters, more than it can count. One with a jump that no call
+    took one way, which sets a register to, adds or compares with a constant between
+    4,200 and that, gets strings 256 characters longer than the constant, which a copy
+    that stops at a buffer's size does not finish.
+  - A null pointer must fault, as in the library.
+  The first call may take 40,000 p-code operations, and a later one as many more for
+  each call before it, up to 20,000,000. Every instruction takes at least one, and all
+  runs of a function together take at most 64,000,000 and decode at most 4,096
+  instructions, so a slide of no-operations or a loop that decodes new code stops. A
+  return with the caller's stack pointer or a saved register changed stops the run. A
+  name the table gave is not given again, and functions of different code that are the
+  same routine get none, since one of them is the program's own.
+  **Where it runs.** Over the function inventory, before the Listing consumers read it,
+  so the no-return, format-string and entry passes see `exit`, `printf` and `_chkstk` as
+  they would see an import. A function strictly inside a `.pdata` body is not an entry.
+  On a run that walks no gaps, as `kuna decompile` of one address does, the inventory
+  lacks what only a pointer reaches, so `call_targets` adds to the run's entries what
+  the code they reach calls, the target of a function that is one jump, and what an `e8
+  rel32` among the bytes that walk did not reach calls, where the target is unreached
+  too and follows a return or padding. None of these becomes a function unless it gets a
+  name.
+  **Cost.** A fingerprint needs every instruction of a body decoded. `kuna_insnmemo.rs
+  (InsnMemo)` decodes each distinct x86 instruction once, keyed by its bytes less a
+  trailing address or 32-bit value, which it patches back in; one whose decode read the
+  context register is not kept.
+  **Commit** (`decompiler/crates/kuna-console/src/engine/kuna_crtnames.rs (commit)`).
+  Only a placeholder is renamed, after the symbol table, the exports, a PDB and a
+  configured FID or FLIRT database, and never to a name one of those gives. Two
+  functions share a name only as copies: the same fingerprint, the same constants and
+  the same callees. A name that functions of different code earn goes to none of them.
+  The named function gets what a symbol of that name gets: the declared C prototype by
+  address (the rows the runtime adds are in
+  `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_crtsigs.rs`), read under
+  `__cdecl` where the image's default is `__stdcall`, the call-fixup the compiler
+  specification targets at it (`__chkstk`, `_SEH_prolog4`), and a no-return flag for the
+  functions the headers declare so. A call to the x86 probe with a run-time size keeps
+  the call ([chapter 02](02-lift-and-flow.md)). The cookie check gets no fixup: that
+  drops the call and keeps the prologue's store of the cookie. On x86 it is read under
+  `__fastcall` popping its return address alone, the stated pop `msvcstackguard`
+  ([chapter 07](07-regions.md)) needs to remove the call and the store.
 - **BSim** (`decompiler/crates/kuna-analysis/src/analyzers/bsim/`): function
   similarity rather than identification. The CLI loads through the decompiling
   driver and enumerates its canonical function inventory, excluding entries
@@ -8614,64 +8836,73 @@ the `.pdb` gets none. x86, x64 and ARM64 PE only; 32-bit ARM abstains because a
 Thumb entry may carry the interworking bit, which would put an entry that is a
 procedure's start one byte inside it.
 
-(kuna) **The PE CRT entry-function prototype** (`entrymainproto`, always on;
-`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_entrymainproto.rs
-(EntryMainProtoPass)`) is discovery's answer to a question the rest of the pipeline
-cannot reach. kuna recovers a callee's parameters from the callee's OWN body — an
-ABI argument register read before it is written is a parameter — which is why a
-stripped PE's helpers come out correctly typed. It is also why `main` comes out
-`void(void)`: a `main` that ignores `argc` and `argv` never reads `rcx`/`rdx`/`r8`,
-so body-driven recovery finds nothing, and the agent reading that output sees a
-callee declared to take nothing being called with three arguments a few lines up in
-its own caller. The entry point is the one place where the arguments are visible
-*without* the body, because on a PE the C runtime startup is inside the image and
-kuna already decompiles it correctly: MSVC's `__scrt_common_main_seh` fetches each
-argument through a named UCRT accessor (`__p___argc`, `__p___argv`/`__p___wargv`,
-`_get_initial_narrow_environment`/`_get_initial_wide_environment`) in the
-instructions immediately before the call. Those names are imported by the startup
-and by nothing else, so the window between the accessor cluster and the next direct
-call to a non-accessor names the entry function; the pass scans the executable
-bytes for `E8 rel32` rather than disassembling, because the CRT startup is ordinary
-compiler output with no overlapping encodings. The parameters are typed at the
-WIDTH the call site establishes — the 4-byte `argc` slot and the two pointer-width
-slots — and named after the accessor that produced each; they are deliberately not
-typed `int` / `char **`, which would assert the C library's declaration of `main`,
-and the pass has no evidence for that (the same shape carries `wmain`'s
-`wchar_t **`, and a hand-rolled entry point need not be `main` at all). The address
-rides out with the prototype as a discovered entry, because the prototype is parked
-by ENTRY ADDRESS (`prototypes_at`) and on an obfuscated image whose prologue no
-oracle recognises the callee is not a registered function, so the park would be a
-silent no-op. Keying it by address rather than by the `sub_<addr>` name minted at
-load is what lets it compose with `pemain`, which renames the same callee `main`.
+(kuna) **The declarations of a PE program's entry functions** (`entrymainproto`,
+always on; `decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_entrymainproto.rs
+(EntryMainProtoPass)`). kuna recovers a function's parameters from its body, and
+nothing in the body of a `main` says that its first argument is a count or that its
+result is the exit status: one that ignores its arguments prints `main(void)`, one
+that reads them `main(unsigned int a0,char **a1)`, and both return the width the body
+last wrote. What the image does say is that the function is `main`: a COFF symbol, an
+export, a PDB, or the startup code (`pemain` below). The C runtime calls a function of
+that name as `exit(main(argc, argv, envp))`, so the name states the declaration, and
+Windows documents the other four:
 
-One consequence is worth naming, because it is the price of the recovery rather
-than a defect in it. Declaring `argc` makes the first ABI argument register live at
-the entry function's own entry, so a call there to an import kuna has no prototype
-for now finds a value in it and renders `IsDebuggerPresent(CONCAT44(dat_c,argc))`
-where it used to render `IsDebuggerPresent()`. That is the standing behaviour at any
-unprototyped callee reached with a live argument register — the same shape as a
-call-site argument recovered for an unnamed helper — and the real answer is a Win32
-prototype table beside the libc ones (§1.4), not withholding the entry prototype.
-Measured over 139 PE crackmes: the byte scan locates a candidate on 37, the guards
-reject 7, and of the 30 that fire, 4 gain one such argument — against 30 that gain
-the entry prototype.
+| name | declaration |
+|---|---|
+| `main` | `int main(int argc,char **argv,char **envp)` |
+| `wmain` | `int wmain(int argc,wchar_t **argv,wchar_t **envp)` |
+| `WinMain` | `int WinMain(HINSTANCE hInstance,HINSTANCE hPrevInstance,LPSTR lpCmdLine,int nShowCmd)` |
+| `wWinMain` | the same with `LPWSTR lpCmdLine` |
+| `DllMain` | `BOOL DllMain(HINSTANCE hinstDLL,DWORD fdwReason,void *lpvReserved)` |
 
-Three guards keep it from firing where it would be wrong. It is PE-only, and the reason is the
-evidence rather than the symptom: a stripped ELF whose `main` ignores its arguments
-comes out `sub_<addr>(void)` too, but on ELF the CRT lives in libc — `_start` hands
-`main` to `__libc_start_main` and the argument passing happens in another image — so
-there is no call site in the object to read. The ELF `main` oracle above finds the
-address; asserting three slots there would be quoting the C convention rather than
-observing a caller, a weaker claim than this pass makes (and body-driven recovery
-already types the arguments wherever `main` uses them). The callee must carry **no** function symbol — a named `main`, from
-`.symtab`, an export, a PDB or DWARF, already has a better signature coming from
-that source. And a call to msvcrt's `__getmainargs`
-shim family inside the window abandons the cluster: MinGW reaches the same three
-values through OUT pointers and its shim calls `__p___argc`/`__p___argv` too, so the
-accessor test alone matches inside it and the following call is `_set_new_mode`, not
-`main`. Seven crackmes images have that shape. The unnamed-callee guard happens to
-reject all seven — every candidate the shim produces is a named import — but that is
-luck rather than reasoning, so the shim's own accessors are named and bailed on.
+The last three are in the types of the SDK table (`wintypes`, §1.4), which has no
+`LPVOID`; with `option wintypes off` they are in what those stand for (`void *`,
+`char *`, `wchar_t *`, `unsigned int`, `int`). The commit builds the types, and only
+for a declaration it applies, because a project's header defines every type the image
+has.
+
+The pass emits them by name (`AnalysisOutput::user_entries`) and the commit applies
+them after every stream that names or declares a function
+(`decompiler/crates/kuna-console/src/kuna_userentries.rs (commit)`), so it does not matter
+which source named the function, and an i386 symbol's `_main` is matched as well. A
+declaration is dropped where two functions carry the name, where the function is at
+`AddressOfEntryPoint` (a program linked without the runtime, whose `main` the loader
+calls with no `argc`), and where another stream declared the function (DWARF, a
+decorated name); a declaration the user gives replaces it. The pass emits nothing for
+an image whose subsystem is neither the GUI nor the console one, nothing but `DllMain`
+for a DLL, nothing for a name the image imports, and no `main` beside Free Pascal's
+`PASCALMAIN`, a second name of the program body, which that runtime calls with no
+argument. On i386 the default convention
+is `__stdcall`, under which three declared stack arguments are twelve bytes the
+function pops, so `main` and `wmain` are declared `__cdecl`; a jump thunk that takes a
+function's declaration (`thunknames`, §1.3) takes its convention with it.
+
+All three arguments of `main` are declared for the reason `elfmain` gives below: the
+declaration is applied locked, and one that leaves `envp` out turns a body's read of
+it into a local nothing assigns.
+
+A declared parameter is normally evidence about the calls in the body too. Where a
+locked input is still in its argument register at a call kuna has no prototype for,
+`ancestor_op_use`
+(`decompiler/crates/kuna-decomp/src/substrate/funcdata_varnode.rs (ancestor_op_step)`)
+takes it as that call's argument, because a declaration the source gives says the
+body uses the parameter. These declarations do not say that: they state what the
+runtime passes, whether or not the body looks at it. Taken as evidence they printed
+`__main(CONCAT44(v1,argc))` in every MinGW `main` and the same at the stack probe an
+MSVC one opens with. So the commit marks them
+(`decompiler/crates/kuna-decomp/src/infra/architecture.rs (set_stated_entry_prototype_at)`),
+and in a marked function an argument register the body leaves alone is not an argument
+of the next call, exactly as when the parameter is recovered from the body. A callee
+kuna knows to read the register still gets it: `main(argc, argv)` that hands both on
+untouched prints `real_main(argc,argv)`. For the same reason a frame slot the function
+copies such a pointer into takes no type from it
+(`decompiler/crates/kuna-decomp/src/p6_variables/funcdata_spacebase.rs (frame_slot_type)`):
+`hInstance` is stored among the fields of a `WNDCLASS`, and a `void *` there would end
+the array those fields form part way through.
+
+The runtime is not the only caller: a program that starts over calls `main()` itself,
+and passes it nothing. §4.4 (`kuna_statedcall.rs`) decides which calls take the
+declared arguments. A jump thunk to a marked function is marked too.
 
 (kuna) **The PE user entry** (`pemain`, always on;
 `decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_pemain.rs`). A PE's
@@ -8690,7 +8921,9 @@ site the pass recognises by bytes, in this order:
    the image base, which is `invoke_main` passing `&__ImageBase` as `hInstance`.
    That callee is `WinMain` (`wWinMain`).
 3. MinGW: `__tmainCRTStartup` stores `envp` into msvcrt's `__initenv`
-   (`__winitenv`) data import immediately before `main(argc, argv, envp)`. The
+   (`__winitenv`) data import immediately before `main(argc, argv, envp)`. A load
+   of the pointer that is then returned is the runtime's `__p___initenv`, whose
+   neighbours call anything, and is not a store. The
    store reaches the IAT slot directly or through a `.refptr` word holding the
    slot's address, so both are markers; the next direct call into the image within
    96 bytes is `main` (`wmain`). A GUI MinGW image reaches `WinMain` through
@@ -8736,13 +8969,9 @@ decoration, and the C name is what was asked for.
 
 The prototype rides the same fact, for the reason `entrymainproto` exists — body-driven
 recovery has nothing to find in a `main` that ignores its arguments — but it is
-typed differently on purpose. `entrymainproto` reports the widths a recovered PE
-call site establishes and refuses to assert the C library's declaration, because
-the evidence it has is a call site and the same shape carries `wmain`'s
-`wchar_t **`. Mach-O has no in-image call site to read (the C runtime that calls
-`main` lives in `libdyld.dylib`) and needs none, because `LC_MAIN` *is* the POSIX
-`main` by definition: the honest spelling is `int main(int argc, char **argv)`,
-which also lets a string literal render through `argv[i]`. `envp` is deliberately
+spelled with two parameters on purpose. `LC_MAIN` *is* the POSIX `main` by
+definition, so the spelling is `int main(int argc, char **argv)`, which also lets a
+string literal render through `argv[i]`. `envp` is deliberately
 not declared — `dyld` does pass it and a fourth `apple` pointer, but the extra
 unused slots cost more noise than they buy, and a `main` that really reads `envp`
 still shows the third argument register in its body.
@@ -8757,10 +8986,8 @@ from whatever named it, and the pass never overwrites one), and 3 are
 already defines a symbol spelled `main`, which would make the by-name prototype
 park ambiguous. Of the 8 that fire, 6 change only the declaration line; 2 also
 gain one spurious argument at an unprototyped callee
-(`___chkstk_darwin(CONCAT44(v7,argc))`) — the same standing behaviour the PE pass
-above measures at 4 of its 30, and the same answer applies: a live argument
-register at a callee with no prototype is a prototype-coverage problem, not a
-reason to withhold the entry declaration. Structurally inert on every ELF, PE and
+(`___chkstk_darwin(CONCAT44(v7,argc))`): a live argument register at a callee with
+no prototype, under a declaration that is not marked as `entrymainproto`'s are. Structurally inert on every ELF, PE and
 COFF target, which is also why neither parity corpus can observe it in either
 direction: both are symbol-less ELF bytechunks.
 
@@ -8845,10 +9072,8 @@ parameters are the half it supplies only by accident. Both are stated by the C
 runtime's contract — the first argument to `__libc_start_main` IS `main`, and what
 that runtime then calls is `main(argc, argv, envp)` — so this pass applies the
 name through the `entry_names` overlay (§1.6) and parks that prototype by it,
-exactly as `machomain` does from `LC_MAIN`, and for the same reason it spells the
-real `int`/`char **` rather than `entrymainproto`'s call-site widths: a glibc
-crt1's first argument is the POSIX `main` by definition, where a recovered PE call
-site of the same shape can be `wmain`'s `wchar_t **`.
+exactly as `machomain` does from `LC_MAIN`: a glibc crt1's first argument is the
+POSIX `main` by definition.
 
 All three of those arguments are declared, including the `envp` most programs
 ignore, and the reason is that the parked prototype is applied LOCKED. Declaring
@@ -13043,7 +13268,8 @@ terminate family, and two kuna divergence blocks appended in place, each fenced 
 its own `# (kuna divergence, DIV-nn)` comment: (DIV-21) the genuinely-unconditional
 libc additions upstream omits — the BSD `err`/`errx`/`verr`/`verrx`/`errc`/`verrc`
 family, `quick_exit`, `__assert_perror_fail`, `__chk_fail`, `__libc_fatal`;
-`warn`/`warnx` return and stay out — and (DIV-78) the libstdc++ `std::__throw_*`
+`warn`/`warnx` return and stay out, and Microsoft's `_cexit`/`_c_exit`, which
+upstream's list has, are taken off it because they also return — and (DIV-78) the libstdc++ `std::__throw_*`
 family, below — plus a GNU Fortran block: the four libgfortran fatal diagnostics
 `_gfortran_runtime_error`, `_gfortran_runtime_error_at`, `_gfortran_os_error` and
 `_gfortran_os_error_at`, which libgfortran declares no-return; the warning

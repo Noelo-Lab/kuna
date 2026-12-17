@@ -500,7 +500,7 @@ mod tests {
     #[test]
     fn does_not_flag_unlisted_names() {
         let (exact, wildcard) = sets();
-        for n in ["puts", "read", "main", "authenticate", "printf", "strcmp"] {
+        for n in ["puts", "read", "main", "authenticate", "printf", "strcmp", "_cexit", "_c_exit"] {
             assert!(!name_matches(n, &exact, &wildcard), "{n} must not be flagged");
         }
     }

@@ -79,6 +79,9 @@ pub(crate) fn output_type_local(data: &Funcdata, op: OpId) -> Rc<Datatype> {
         if let Some(ty) = crate::kuna_repstring::output_type(data, op) {
             return ty;
         }
+        if let Some(ty) = crate::kuna_strloop::output_type(data, op) {
+            return ty;
+        }
         if let Some(ty) = crate::kuna_varargsave::output_type(data, op) {
             return ty;
         }
@@ -188,7 +191,13 @@ fn input_type_local_with(data: &Funcdata, op: OpId, slot: int4, recovered: bool)
         if let Some(ty) = crate::kuna_roundingops::input_type(data, op, slot) {
             return ty;
         }
+        if let Some(ty) = crate::kuna_stringcalls::input_type(data, op, slot) {
+            return ty;
+        }
         if let Some(ty) = crate::kuna_repstring::input_type(data, op, slot) {
+            return ty;
+        }
+        if let Some(ty) = crate::kuna_strloop::input_type(data, op, slot) {
             return ty;
         }
         if let Some(ty) = crate::kuna_stdiomacro::input_type(data, op, slot) {
@@ -393,6 +402,12 @@ fn call_output_type_local(data: &Funcdata, op: OpId, opcode: OpCode) -> Option<R
             }
         }
     }
+    // (kuna `wintypes`) `GetProcAddress(h,"Name")` returns a pointer to Name.
+    if opcode == OpCode::CPUI_CALL {
+        if let Some(ct) = crate::kuna_procaddress::output_type(data, op) {
+            return Some(ct);
+        }
+    }
     // C++ `TypeOpCall`: the prototype lives only when in(0) is an fspec reference;
     // a CALL whose in(0) is not an fspec falls through to the default.
     if opcode == OpCode::CPUI_CALL {
@@ -464,7 +479,7 @@ fn get_local_type(data: &Funcdata, vn: VarnodeId) -> (Rc<Datatype>, bool) {
         ct = Some(match ct {
             None => newct,
             Some(cur) => {
-                if 0 > newct.type_order(&cur).unwrap_or(0) {
+                if newct.kuna_preferred_to(&cur, false) {
                     newct
                 } else {
                     cur
@@ -798,7 +813,7 @@ fn propagate_type_edge(data: &mut Funcdata, op: OpId, inslot: int4, outslot: int
     if crate::kuna_inputhints::took_hint_type(data, outvn, &cur) {
         return false;
     }
-    if 0 > newtype.type_order(&cur).unwrap_or(0) {
+    if newtype.kuna_preferred_to(&cur, false) {
         // (kuna `libctypes`) A libc aggregate pointer is not carried onto a Varnode
         // the function reads past that aggregate's end. See `kuna_libcfit`.
         if crate::kuna_libcfit::refuses(data, outvn, &newtype) {
@@ -1901,7 +1916,7 @@ fn propagate_ref(data: &mut Funcdata, vn: VarnodeId, addr: &Address) {
             Some(t) => t,
             None => continue,
         };
-        if 0 > lct.type_order(&cur_temp).unwrap_or(0)
+        if lct.kuna_preferred_to(&cur_temp, false)
             && !crate::kuna_libcfit::refuses(data, curvn, &lct)
             && !crate::kuna_libcfit::refuses_piece(data, &ct, curoff as i64, cursize as i64)
         {
@@ -2029,7 +2044,7 @@ fn canonical_return_op(data: &Funcdata) -> Option<OpId> {
                     bestdt = Some(ct);
                 }
                 Some(best) => {
-                    if ct.type_order(best).unwrap_or(0) < 0 {
+                    if ct.kuna_preferred_to(best, false) {
                         res = Some(retop);
                         bestdt = Some(ct);
                     }

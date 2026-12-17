@@ -434,6 +434,8 @@ pub fn universal_sched(
         rrow!("divchain", "analysis", crate::ruleaction_7::RuleDivChain),
         rrow!("signnearmult", "analysis", crate::ruleaction_7::RuleSignNearMult),
         rrow!("modopt", "analysis", crate::ruleaction_7::RuleModOpt),
+        // (kuna) after modopt, so a constant remainder is recognized first.
+        rrow!("divnarrow", "analysis", crate::kuna_divnarrow::RuleDivNarrow::new("analysis")),
         rrow!("signmod2nopt", "analysis", crate::ruleaction_7::RuleSignMod2nOpt),
         rrow!("signmod2nopt2", "analysis", crate::ruleaction_7::RuleSignMod2nOpt2),
         rrow!("signmod2opt", "analysis", crate::ruleaction_7::RuleSignMod2Opt),
@@ -724,6 +726,13 @@ pub fn universal_sched(
             // `rep movs`, `rep stos` and `repz cmpsb`, collapsed into a copy,
             // fill or compare builtin by removing the edge into the body.
             act!(Box::new(crate::kuna_repstring::ActionRepString::new("returnsplit"))),
+            // (kuna) stringcalls (option `stringcalls`): the byte loop MSVC
+            // expands strlen, strcmp and strcpy to, collapsed into the call by
+            // giving it its final values and removing its back edge.
+            act!(Box::new(crate::kuna_strloop::ActionStrLoop::new("returnsplit"))),
+            // (kuna) stringcalls: the word and byte halves of an inlined copy
+            // are one call, and a copy of a whole string is strcpy or strcat.
+            act!(Box::new(crate::kuna_strmerge::ActionStrMerge::new("returnsplit"))),
             // (kuna) stdiomacro (option `stdiomacro`): glibc's inlined
             // putc_unlocked/getc_unlocked diamond becomes the call by turning
             // the `__overflow`/`__uflow` call into the builtin and removing the

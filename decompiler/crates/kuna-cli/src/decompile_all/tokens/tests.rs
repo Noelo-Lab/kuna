@@ -95,7 +95,7 @@ fn function(tokens: Vec<CodeToken>) -> FuncResult {
         pointerargs: None,
         stdarg: false,
         warnings: Vec::new(),
-        detail: Some(Box::new(FuncDetail { tokens, tokens_error: None, globals: Vec::new(), token_globals })),
+        detail: Some(Box::new(FuncDetail { tokens, token_globals, ..Default::default() })),
     }
 }
 
