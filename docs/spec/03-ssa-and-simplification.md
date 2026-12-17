@@ -823,7 +823,9 @@ half of the test is what keeps the rule off a body that is not really a body. A
 summary with no writes at all is the maximal claim — *every* register survives
 this call — drawn from the weakest possible reading, and a one-byte `ret` is
 what a stub, a placeholder and a misidentified entry all decode to. So the
-callee must also have written a register the model itself marks `<unaffected>`,
+callee must also have written a register the model itself marks `<unaffected>`
+(or the default model does, where `calleereginputs` gave the call one that takes
+EBX, ESI or EDI as an argument),
 excluding the stack pointer, which every `RET` writes, and the program counter a
 return instruction writes and then transfers through, which `ARM.cspec` lists as
 `<unaffected>` and every `bx lr` writes
