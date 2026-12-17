@@ -7,7 +7,7 @@
 //! anything that would leave that model: a call, a user-defined or float operation,
 //! an access to an unmapped byte, or more work than its budget.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
@@ -70,16 +70,122 @@ struct Operand {
     size: usize,
 }
 
+#[derive(Clone, Copy)]
 struct Op {
     code: OpCode,
     out: Option<Operand>,
     ins: [Option<Operand>; 3],
+    /// The operation again where it computes a register of at most eight bytes from
+    /// such registers and constants, which most do.
+    narrow: Option<Narrow>,
+}
+
+#[derive(Clone, Copy)]
+struct Narrow {
+    out: usize,
+    size: usize,
+    x: Source,
+    y: Source,
+    sizes: (usize, usize),
+}
+
+/// A register's offset and mask, or a constant.
+#[derive(Clone, Copy)]
+enum Source {
+    Register(usize, u64),
+    Constant(u64),
+}
+
+impl Op {
+    fn new(code: OpCode, out: Option<Operand>, ins: [Option<Operand>; 3]) -> Self {
+        let source = |operand: Option<Operand>| match operand {
+            None => Some((Source::Constant(0), 0)),
+            Some(Operand { place: Place::Register(at), size }) if size <= 8 => {
+                Some((Source::Register(at, narrow_mask(size)), size))
+            }
+            Some(Operand { place: Place::Constant(value), size }) if size <= 8 => {
+                Some((Source::Constant(value & narrow_mask(size)), size))
+            }
+            _ => None,
+        };
+        let narrow = || {
+            let Some(Operand { place: Place::Register(out), size }) = out else { return None };
+            if size > 8 || ins[2].is_some() || matches!(code, CPUI_LOAD | CPUI_STORE) {
+                return None;
+            }
+            // A byte or a word of a vector register is one in place.
+            if let (
+                CPUI_SUBPIECE,
+                Some(Operand { place: Place::Register(at), size: whole }),
+                Some(Operand { place: Place::Constant(by), size: of }),
+            ) = (code, ins[0], ins[1])
+            {
+                let by = usize::try_from(by & narrow_mask(of)).ok()?;
+                if (9..=WIDE).contains(&whole) && by + size <= whole {
+                    let x = Source::Register(at + by, narrow_mask(size));
+                    return Some(Narrow { out, size, x, y: Source::Constant(0), sizes: (size, 0) });
+                }
+            }
+            let ((x, xs), (y, ys)) = (source(ins[0])?, source(ins[1])?);
+            Some(Narrow { out, size, x, y, sizes: (xs, ys) })
+        };
+        Op { code, out, ins, narrow: narrow() }
+    }
 }
 
 struct Insn {
     next: u64,
     ops: Vec<Op>,
+    /// What the instruction reads and writes, where it only computes registers from
+    /// registers: it runs once for each value of what it reads.
+    pure: Option<Summary>,
 }
+
+/// The registers an instruction reads before it writes them, and those it writes.
+struct Summary {
+    reads: Vec<(usize, usize)>,
+    writes: Vec<(usize, usize)>,
+    /// How often what it read had and had not been seen: one that reads an address is
+    /// rarely worth keeping.
+    seen: Cell<(u32, u32)>,
+}
+
+impl Summary {
+    fn of(ops: &[Op]) -> Option<Self> {
+        if ops.len() < RECALLED || !ops.iter().all(pure) {
+            return None;
+        }
+        let (mut reads, mut written) = (Vec::new(), Vec::<(usize, usize)>::new());
+        for op in ops {
+            for operand in op.ins.iter().flatten() {
+                let Place::Register(at) = operand.place else { continue };
+                let end = at + operand.size;
+                if written.iter().any(|&(from, to)| from <= at && end <= to) {
+                    continue;
+                }
+                // Part of it written here, or a temporary before it is.
+                if at >= REGISTERS || written.iter().any(|&(from, to)| from < end && at < to) {
+                    return None;
+                }
+                if !reads.contains(&(at, operand.size)) {
+                    reads.push((at, operand.size));
+                }
+            }
+            let Operand { place: Place::Register(at), size } = op.out? else { return None };
+            written.push((at, at + size));
+        }
+        let mut writes: Vec<_> =
+            written.into_iter().filter(|&(at, _)| at < REGISTERS).map(|(at, end)| (at, end - at)).collect();
+        writes.sort_unstable();
+        writes.dedup();
+        Some(Summary { reads, writes, seen: Cell::default() })
+    }
+}
+
+/// The fewest operations an instruction [`Summary`] is kept for, and the most values
+/// kept for one routine.
+const RECALLED: usize = 8;
+const RECALLS: usize = 1 << 16;
 
 /// The x86 register space, and the room after it for one instruction's temporaries.
 const REGISTERS: usize = 0x4000;
@@ -97,7 +203,13 @@ impl Hasher for Spread {
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        bytes.iter().for_each(|&byte| self.write_u64(u64::from(byte)));
+        let mut words = bytes.chunks_exact(8);
+        for word in &mut words {
+            self.write_u64(u64::from_le_bytes(word.try_into().unwrap_or_default()));
+        }
+        let mut last = [0; 8];
+        last[..words.remainder().len()].copy_from_slice(words.remainder());
+        self.write_u64(u64::from_le_bytes(last));
     }
 
     fn write_u64(&mut self, value: u64) {
@@ -148,9 +260,20 @@ pub(super) struct Machine<'a> {
     /// The instruction being run.
     at: u64,
     code: HashMap<u64, Option<Rc<Insn>>, BuildHasherDefault<Spread>>,
+    /// The instructions as translated, with every flag they set.
+    translated: HashMap<u64, Option<Rc<Insn>>, BuildHasherDefault<Spread>>,
     /// The instructions a run stopped at for want of a model.
     beyond: HashSet<u64>,
     pub(super) registers: Vec<u8>,
+    /// The registers the instructions so far write, and the end of the temporaries they
+    /// use: every other byte is zero.
+    written: Vec<(usize, usize)>,
+    temporaries: usize,
+    /// The offsets of [`FLAGS`].
+    flags: Vec<usize>,
+    /// What instructions with a [`Summary`] wrote, by their address and what they read.
+    recalled: HashMap<Box<[u8]>, Box<[u8]>, BuildHasherDefault<Spread>>,
+    key: Vec<u8>,
     pub(super) memory: Memory,
 }
 
@@ -174,8 +297,18 @@ impl<'a> Machine<'a> {
             readers: RefCell::default(),
             at: 0,
             code: HashMap::default(),
+            translated: HashMap::default(),
             beyond: HashSet::new(),
             registers: vec![0; REGISTERS + TEMPORARIES + WIDE],
+            written: Vec::new(),
+            temporaries: 0,
+            recalled: HashMap::default(),
+            key: Vec::new(),
+            flags: FLAGS
+                .iter()
+                .filter_map(|name| translate.get_register_data(name).ok())
+                .map(|flag| flag.offset as usize)
+                .collect(),
             memory: Memory::default(),
         }
     }
@@ -183,6 +316,11 @@ impl<'a> Machine<'a> {
     /// Drop what was run, for another routine.
     pub(super) fn forget(&mut self) {
         self.code.clear();
+        self.translated.clear();
+        self.recalled.clear();
+        self.registers.fill(0);
+        self.written.clear();
+        self.temporaries = 0;
         self.beyond.clear();
         self.assumed = None;
         self.readers.get_mut().clear();
@@ -193,7 +331,10 @@ impl<'a> Machine<'a> {
         let mut pc = entry;
         while pc != until {
             self.at = pc;
-            let stepped = self.decode(pc).ok_or(Stop::Unmodelled).and_then(|insn| self.step(&insn, &mut budget));
+            let stepped = self.decode(pc).ok_or(Stop::Unmodelled).and_then(|insn| match &insn.pure {
+                Some(summary) if budget as usize >= insn.ops.len() => self.recall(pc, &insn, summary, &mut budget),
+                _ => self.step(&insn, &mut budget),
+            });
             if stepped == Err(Stop::Unmodelled) {
                 self.beyond.insert(pc);
             }
@@ -225,7 +366,8 @@ impl<'a> Machine<'a> {
     /// The constants that the instructions which read a variable, and the two after each,
     /// compare with or mask by.
     pub(super) fn compared(&self) -> BTreeSet<u64> {
-        let after = |pc: &u64| self.code.get(pc).cloned().flatten();
+        // As translated: a compare may set only flags nothing reads.
+        let after = |pc: &u64| self.translated.get(pc).cloned().flatten();
         let mut near = Vec::new();
         for reader in self.readers.borrow().iter() {
             let mut insn = after(reader);
@@ -236,7 +378,8 @@ impl<'a> Machine<'a> {
             }
         }
         let ops = near.iter().flat_map(|insn| &insn.ops);
-        let compares = ops.filter(|op| matches!(op.code, CPUI_INT_LESS | CPUI_INT_EQUAL | CPUI_INT_NOTEQUAL | CPUI_INT_AND));
+        let compares =
+            ops.filter(|op| matches!(op.code, CPUI_INT_LESS | CPUI_INT_EQUAL | CPUI_INT_NOTEQUAL | CPUI_INT_AND));
         compares
             .flat_map(|op| op.ins)
             .filter_map(|operand| match operand?.place {
@@ -250,9 +393,105 @@ impl<'a> Machine<'a> {
         if let Some(insn) = self.code.get(&pc) {
             return insn.clone();
         }
-        let insn = self.translate_at(pc).map(Rc::new);
+        let insn = self.translated(pc).map(|insn| {
+            // A branch within the instruction counts its ops.
+            let internal = |op: &Op| {
+                matches!(op.code, CPUI_BRANCH | CPUI_CBRANCH)
+                    && matches!(op.ins[0], Some(Operand { place: Place::Constant(_), .. }))
+            };
+            if insn.ops.iter().any(internal) {
+                return insn;
+            }
+            let mut live: Vec<bool> = (0..insn.ops.len())
+                .map(|index| {
+                    let op = &insn.ops[index];
+                    !(pure(op) && self.flag(op.out).is_some_and(|at| self.unread(&insn, index + 1, at, LOOKAHEAD)))
+                })
+                .collect();
+            // Then what computed only those: a temporary is the instruction's own.
+            for index in (0..insn.ops.len()).rev() {
+                let Some(Operand { place: Place::Register(at), size }) = insn.ops[index].out else { continue };
+                let read = |op: &Op| {
+                    op.ins.iter().flatten().any(|operand| match operand.place {
+                        Place::Register(from) => from < at + size && at < from + operand.size,
+                        _ => false,
+                    })
+                };
+                let later = insn.ops[index + 1..].iter().zip(&live[index + 1..]).any(|(op, live)| *live && read(op));
+                if at >= REGISTERS && !later && pure(&insn.ops[index]) {
+                    live[index] = false;
+                }
+            }
+            let ops: Vec<Op> = insn.ops.iter().zip(live).filter(|(_, live)| *live).map(|(op, _)| *op).collect();
+            let pure = Summary::of(&ops);
+            Rc::new(Insn { next: insn.next, ops, pure })
+        });
         self.code.insert(pc, insn.clone());
         insn
+    }
+
+    fn translated(&mut self, pc: u64) -> Option<Rc<Insn>> {
+        if let Some(insn) = self.translated.get(&pc) {
+            return insn.clone();
+        }
+        let insn = self.translate_at(pc).map(Rc::new);
+        for op in insn.iter().flat_map(|insn| &insn.ops) {
+            for operand in op.ins.iter().chain([&op.out]).flatten() {
+                match operand.place {
+                    Place::Register(at) if at >= REGISTERS => {
+                        self.temporaries = self.temporaries.max(at + operand.size)
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(Operand { place: Place::Register(at), size }) = op.out {
+                if at < REGISTERS && !self.written.contains(&(at, size)) {
+                    self.written.push((at, size));
+                }
+            }
+        }
+        self.translated.insert(pc, insn.clone());
+        insn
+    }
+
+    /// Whether the flag at `at` is set again, from op `from` of `insn` on, on every path
+    /// before anything reads it, looking at most `depth` instructions ahead. Flags are
+    /// most of an x86 instruction's p-code, and most are never read.
+    fn unread(&mut self, insn: &Insn, from: usize, at: usize, depth: u32) -> bool {
+        for op in &insn.ops[from..] {
+            if op
+                .ins
+                .iter()
+                .flatten()
+                .any(|operand| matches!(operand.place, Place::Register(r) if r <= at && at < r + operand.size))
+            {
+                return false;
+            }
+            if self.flag(op.out) == Some(at) {
+                return true;
+            }
+            match (op.code, op.ins[0]) {
+                // What a routine leaves in a flag is not its result.
+                (CPUI_RETURN, _) => return true,
+                (CPUI_BRANCH | CPUI_CBRANCH, Some(Operand { place: Place::Memory(to), .. })) => {
+                    if !self.unread_at(to, at, depth) {
+                        return false;
+                    }
+                    if op.code == CPUI_BRANCH {
+                        return true;
+                    }
+                }
+                (CPUI_BRANCH | CPUI_CBRANCH | CPUI_BRANCHIND | CPUI_CALL | CPUI_CALLIND | CPUI_CALLOTHER, _) => {
+                    return false
+                }
+                _ => {}
+            }
+        }
+        self.unread_at(insn.next, at, depth)
+    }
+
+    fn unread_at(&mut self, pc: u64, at: usize, depth: u32) -> bool {
+        depth > 0 && self.translated(pc).is_some_and(|insn| self.unread(&insn, 0, at, depth - 1))
     }
 
     fn translate_at(&self, pc: u64) -> Option<Insn> {
@@ -279,10 +518,44 @@ impl<'a> Machine<'a> {
                     *slot = Some(temporaries.operand(var)?);
                 }
                 let out = out.as_ref().map(|out| temporaries.operand(out));
-                Some(Op { code: *code, out: if let Some(out) = out { Some(out?) } else { None }, ins })
+                Some(Op::new(*code, if let Some(out) = out { Some(out?) } else { None }, ins))
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(Insn { next: pc.wrapping_add(len as u64), ops })
+        Some(Insn { next: pc.wrapping_add(len as u64), ops, pure: None })
+    }
+
+    /// [`Self::step`] for an instruction with a [`Summary`]: what it wrote, if it has run
+    /// on what it now reads.
+    fn recall(&mut self, pc: u64, insn: &Insn, summary: &Summary, budget: &mut u32) -> Result<u64, Stop> {
+        let (hits, misses) = summary.seen.get();
+        if misses > 32 && misses > 2 * hits {
+            return self.step(insn, budget);
+        }
+        self.key.clear();
+        self.key.extend_from_slice(&pc.to_le_bytes());
+        for &(at, size) in &summary.reads {
+            self.key.extend_from_slice(&self.registers[at..at + size]);
+        }
+        if let Some(wrote) = self.recalled.get(&self.key[..]) {
+            let mut from = 0;
+            for &(at, size) in &summary.writes {
+                self.registers[at..at + size].copy_from_slice(&wrote[from..from + size]);
+                from += size;
+            }
+            *budget -= insn.ops.len() as u32;
+            summary.seen.set((hits + 1, misses));
+            return Ok(insn.next);
+        }
+        summary.seen.set((hits, misses + 1));
+        let next = self.step(insn, budget)?;
+        if self.recalled.len() < RECALLS {
+            let mut wrote = Vec::with_capacity(summary.writes.iter().map(|&(_, size)| size).sum());
+            for &(at, size) in &summary.writes {
+                wrote.extend_from_slice(&self.registers[at..at + size]);
+            }
+            self.recalled.insert(self.key.as_slice().into(), wrote.into_boxed_slice());
+        }
+        Ok(next)
     }
 
     /// Execute one instruction and return the address of the next.
@@ -292,15 +565,18 @@ impl<'a> Machine<'a> {
             *budget = budget.checked_sub(1).ok_or(Stop::Budget)?;
             let taken = match op.code {
                 CPUI_BRANCH => true,
-                CPUI_CBRANCH => self.value(op.ins[1])? & 1 != 0,
-                CPUI_BRANCHIND | CPUI_RETURN => return Ok(self.value(op.ins[0])? as u64),
+                CPUI_CBRANCH => self.narrow(op.ins[1])? & 1 != 0,
+                CPUI_BRANCHIND | CPUI_RETURN => return self.narrow(op.ins[0]),
                 CPUI_CALL => match (op.ins[0], self.known.cookie_check) {
                     (Some(Operand { place: Place::Memory(to), .. }), Some(check)) if to == check => return Ok(to),
                     _ => return Err(Stop::Call),
                 },
                 CPUI_CALLIND => return Err(Stop::Call),
                 _ => {
-                    self.execute(op)?;
+                    match op.narrow {
+                        Some(narrow) => self.compute(op, &narrow)?,
+                        None => self.execute(op)?,
+                    }
                     false
                 }
             };
@@ -320,19 +596,53 @@ impl<'a> Machine<'a> {
         Ok(insn.next)
     }
 
+    #[inline(always)]
+    fn compute(&mut self, op: &Op, narrow: &Narrow) -> Result<(), Stop> {
+        let source = |source: Source| match source {
+            Source::Register(at, mask) => self
+                .registers
+                .get(at..at + 8)
+                .map(|bytes| u64::from_le_bytes(bytes.try_into().unwrap_or_default()) & mask),
+            Source::Constant(value) => Some(value),
+        };
+        let (Some(x), Some(y)) = (source(narrow.x), source(narrow.y)) else { return Err(Stop::Unmodelled) };
+        let value = match op.code {
+            CPUI_COPY | CPUI_SUBPIECE if narrow.sizes.1 == 0 => Some(x),
+            code => evaluate_narrow(code, narrow.size, narrow.sizes, x, y),
+        };
+        let Some(value) = value else { return self.execute(op) };
+        let mask = narrow_mask(narrow.size);
+        let slot: &mut [u8; 8] = self
+            .registers
+            .get_mut(narrow.out..narrow.out + 8)
+            .and_then(|slot| slot.try_into().ok())
+            .ok_or(Stop::Unmodelled)?;
+        *slot = (u64::from_le_bytes(*slot) & !mask | value & mask).to_le_bytes();
+        Ok(())
+    }
+
     fn execute(&mut self, op: &Op) -> Result<(), Stop> {
         let [a, b, _] = op.ins;
         match op.code {
             CPUI_STORE => {
-                let (addr, from) = (self.value(a)? as u64, b.ok_or(Stop::Unmodelled)?);
+                let (addr, from) = (self.narrow(a)?, b.ok_or(Stop::Unmodelled)?);
                 return self.copy(from, Operand { place: Place::Memory(addr), size: from.size });
             }
             CPUI_LOAD => {
-                let (addr, out) = (self.value(a)? as u64, op.out.ok_or(Stop::Unmodelled)?);
-                return self.copy(Operand { place: Place::Memory(addr), size: out.size }, out);
+                let (addr, out) = (self.narrow(a)?, op.out.ok_or(Stop::Unmodelled)?);
+                let from = Operand { place: Place::Memory(addr), size: out.size };
+                if out.size <= 8 {
+                    let value = self.narrow(Some(from))?;
+                    return self.store_narrow(out, value);
+                }
+                return self.copy(from, out);
             }
             CPUI_COPY => {
                 let (from, to) = (a.ok_or(Stop::Unmodelled)?, op.out.ok_or(Stop::Unmodelled)?);
+                if from.size <= 8 && to.size <= 8 {
+                    let value = self.narrow(a)?;
+                    return self.store_narrow(to, value);
+                }
                 if from.size > WIDE {
                     return self.copy(from, to);
                 }
@@ -343,6 +653,21 @@ impl<'a> Machine<'a> {
         }
         let out = op.out.ok_or(Stop::Unmodelled)?;
         let sizes = (a.map_or(0, |a| a.size), b.map_or(0, |b| b.size));
+        // A byte or a word of a vector register: read in place.
+        if let (CPUI_SUBPIECE, Some(Operand { place: Place::Register(at), size })) = (op.code, a) {
+            let by = usize::try_from(self.narrow(b)?).unwrap_or(usize::MAX);
+            if (9..=WIDE).contains(&size) && out.size <= 8 && by.saturating_add(out.size) <= size {
+                let value = self.narrow(Some(Operand { place: Place::Register(at + by), size: out.size }))?;
+                return self.store_narrow(out, value);
+            }
+        }
+        if out.size <= 8 && sizes.0 <= 8 && sizes.1 <= 8 {
+            let x = self.narrow(a)?;
+            let y = if b.is_some() { self.narrow(b)? } else { 0 };
+            if let Some(value) = evaluate_narrow(op.code, out.size, sizes, x, y) {
+                return self.store_narrow(out, value);
+            }
+        }
         let x = self.value(a)?;
         let y = if b.is_some() { self.value(b)? } else { 0 };
         let value = evaluate(op.code, out.size, sizes, x, y).ok_or(Stop::Unmodelled)?;
@@ -357,6 +682,45 @@ impl<'a> Machine<'a> {
         self.write(to, bytes)
     }
 
+    /// [`Self::value`] of at most eight bytes, which is most of them.
+    #[inline(always)]
+    fn narrow(&self, from: Option<Operand>) -> Result<u64, Stop> {
+        match from {
+            Some(Operand { place: Place::Register(at), size }) if size <= 8 => match self.registers.get(at..at + 8) {
+                Some(bytes) => Ok(u64::from_le_bytes(bytes.try_into().unwrap_or_default()) & narrow_mask(size)),
+                None => Err(Stop::Unmodelled),
+            },
+            Some(Operand { place: Place::Constant(value), size }) => Ok(value & narrow_mask(size)),
+            _ => self.narrow_elsewhere(from),
+        }
+    }
+
+    #[inline(never)]
+    fn narrow_elsewhere(&self, from: Option<Operand>) -> Result<u64, Stop> {
+        let from = from.ok_or(Stop::Unmodelled)?;
+        if from.size > 8 {
+            return self.value(Some(from)).map(|value| value as u64);
+        }
+        let mut bytes = [0; 8];
+        self.read(from, &mut bytes[..from.size])?;
+        Ok(u64::from_le_bytes(bytes))
+    }
+
+    #[inline]
+    fn store_narrow(&mut self, to: Operand, value: u64) -> Result<(), Stop> {
+        match to.place {
+            Place::Register(at) => {
+                let slot: &mut [u8; 8] =
+                    self.registers.get_mut(at..at + 8).and_then(|slot| slot.try_into().ok()).ok_or(Stop::Unmodelled)?;
+                let kept = u64::from_le_bytes(*slot) & !narrow_mask(to.size);
+                *slot = (kept | value & narrow_mask(to.size)).to_le_bytes();
+                Ok(())
+            }
+            _ => self.write(to, &value.to_le_bytes()),
+        }
+    }
+
+    #[inline]
     fn value(&self, from: Option<Operand>) -> Result<u128, Stop> {
         let from = from.ok_or(Stop::Unmodelled)?;
         if from.size > WIDE {
@@ -378,11 +742,15 @@ impl<'a> Machine<'a> {
     }
 
     /// Write the low bytes of `value` to `to`.
+    #[inline]
     fn store(&mut self, to: Operand, value: u128) -> Result<(), Stop> {
         match to.place {
             Place::Register(at) if to.size <= WIDE => {
-                let slot: &mut [u8; WIDE] =
-                    self.registers.get_mut(at..at + WIDE).and_then(|slot| slot.try_into().ok()).ok_or(Stop::Unmodelled)?;
+                let slot: &mut [u8; WIDE] = self
+                    .registers
+                    .get_mut(at..at + WIDE)
+                    .and_then(|slot| slot.try_into().ok())
+                    .ok_or(Stop::Unmodelled)?;
                 let kept = u128::from_le_bytes(*slot) & !mask(to.size);
                 *slot = (kept | value & mask(to.size)).to_le_bytes();
                 Ok(())
@@ -398,7 +766,9 @@ impl<'a> Machine<'a> {
                 let count = into.len().min(value.len());
                 into[..count].copy_from_slice(&value[..count]);
             }
-            Place::Register(at) => into.copy_from_slice(self.registers.get(at..at + into.len()).ok_or(Stop::Unmodelled)?),
+            Place::Register(at) => {
+                into.copy_from_slice(self.registers.get(at..at + into.len()).ok_or(Stop::Unmodelled)?)
+            }
             Place::Memory(addr) => match self.memory.get(addr, into.len()) {
                 Some(bytes) => into.copy_from_slice(bytes),
                 None if self.image.fill_span(into, addr) != 0 => return Err(Stop::Fault),
@@ -426,11 +796,38 @@ impl<'a> Machine<'a> {
         Ok(())
     }
 
-    /// The register named `name`, as a value the routine is entered with or leaves.
-    pub(super) fn register(&mut self, name: &str) -> Option<&mut [u8]> {
+    /// The offset of the register named `name`, which holds a pointer.
+    pub(super) fn place(&mut self, name: &str) -> Option<usize> {
         let storage = self.translate.get_register_data(name).ok()?;
-        let at = storage.offset as usize;
-        self.registers.get_mut(at..at + storage.size as usize)
+        let (at, size) = (storage.offset as usize, storage.size as usize);
+        (size == self.pointer && at + size <= REGISTERS).then(|| {
+            if !self.written.contains(&(at, size)) {
+                self.written.push((at, size));
+            }
+            at
+        })
+    }
+
+    /// The register at `at`, from [`Self::place`]: a value the routine is entered with
+    /// or leaves.
+    pub(super) fn register(&mut self, at: usize) -> &mut [u8] {
+        &mut self.registers[at..at + self.pointer]
+    }
+
+    /// The offset of the flag `operand` is.
+    fn flag(&self, operand: Option<Operand>) -> Option<usize> {
+        match operand {
+            Some(Operand { place: Place::Register(at), size: 1 }) if self.flags.contains(&at) => Some(at),
+            _ => None,
+        }
+    }
+
+    /// Every register and temporary to zero.
+    pub(super) fn clear(&mut self) {
+        for &(at, size) in &self.written {
+            self.registers[at..at + size].fill(0);
+        }
+        self.registers[REGISTERS..self.temporaries.max(REGISTERS)].fill(0);
     }
 
     pub(super) fn pointer(&self) -> usize {
@@ -444,6 +841,56 @@ impl<'a> Machine<'a> {
         shape.sort_unstable();
         shape
     }
+}
+
+/// Instructions [`Machine::unread`] looks ahead.
+const LOOKAHEAD: u32 = 3;
+
+/// The flags an arithmetic instruction sets.
+const FLAGS: [&str; 6] = ["CF", "PF", "AF", "ZF", "SF", "OF"];
+
+/// Whether `op` only computes its output, from registers and constants, and cannot stop a
+/// run: what nothing reads can go.
+fn pure(op: &Op) -> bool {
+    let operands = op.ins.iter().chain([&op.out]).flatten();
+    let held = operands.clone().all(|operand| operand.size <= WIDE && !matches!(operand.place, Place::Memory(_)));
+    let pieces = op.code != CPUI_PIECE || operands.map(|operand| operand.size).sum::<usize>() <= 2 * WIDE;
+    held && pieces
+        && op.out.is_some()
+        && matches!(
+            op.code,
+            CPUI_COPY
+                | CPUI_INT_EQUAL
+                | CPUI_INT_NOTEQUAL
+                | CPUI_INT_SLESS
+                | CPUI_INT_SLESSEQUAL
+                | CPUI_INT_LESS
+                | CPUI_INT_LESSEQUAL
+                | CPUI_INT_ZEXT
+                | CPUI_INT_SEXT
+                | CPUI_INT_ADD
+                | CPUI_INT_SUB
+                | CPUI_INT_CARRY
+                | CPUI_INT_SCARRY
+                | CPUI_INT_SBORROW
+                | CPUI_INT_2COMP
+                | CPUI_INT_NEGATE
+                | CPUI_INT_XOR
+                | CPUI_INT_AND
+                | CPUI_INT_OR
+                | CPUI_INT_LEFT
+                | CPUI_INT_RIGHT
+                | CPUI_INT_SRIGHT
+                | CPUI_INT_MULT
+                | CPUI_BOOL_NEGATE
+                | CPUI_BOOL_XOR
+                | CPUI_BOOL_AND
+                | CPUI_BOOL_OR
+                | CPUI_PIECE
+                | CPUI_SUBPIECE
+                | CPUI_POPCOUNT
+                | CPUI_LZCOUNT
+        )
 }
 
 /// Where one instruction's temporaries go. They carry nothing to the next one.
@@ -492,8 +939,93 @@ impl Temporaries {
     }
 }
 
+/// [`evaluate`] on operands of at most eight bytes, in 64 bits; `None` leaves the
+/// operation to it.
+#[inline(always)]
+fn evaluate_narrow(code: OpCode, size: usize, sizes: (usize, usize), x: u64, y: u64) -> Option<u64> {
+    let signed = |value: u64, size: usize| {
+        let unused = 64 - 8 * size.clamp(1, 8) as u32;
+        ((value << unused) as i64) >> unused
+    };
+    let shift = u32::try_from(y).unwrap_or(u32::MAX);
+    let bits = 8 * sizes.0 as u32;
+    let overflows = |result: u64, y: i64| {
+        let (sx, result) = (signed(x, sizes.0), signed(result & narrow_mask(sizes.0), sizes.0));
+        (sx < 0) == (y < 0) && (result < 0) != (sx < 0)
+    };
+    let value = match code {
+        CPUI_INT_EQUAL => u64::from(x == y),
+        CPUI_INT_NOTEQUAL => u64::from(x != y),
+        CPUI_INT_SLESS => u64::from(signed(x, sizes.0) < signed(y, sizes.1)),
+        CPUI_INT_SLESSEQUAL => u64::from(signed(x, sizes.0) <= signed(y, sizes.1)),
+        CPUI_INT_LESS => u64::from(x < y),
+        CPUI_INT_LESSEQUAL => u64::from(x <= y),
+        CPUI_INT_ZEXT => x,
+        CPUI_INT_SEXT => signed(x, sizes.0) as u64,
+        CPUI_INT_ADD => x.wrapping_add(y),
+        CPUI_INT_SUB => x.wrapping_sub(y),
+        CPUI_INT_CARRY => u64::from(x > narrow_mask(sizes.0).wrapping_sub(y)),
+        CPUI_INT_SCARRY => u64::from(overflows(x.wrapping_add(y), signed(y, sizes.1))),
+        // x - y overflows as x + (-y) would, with the sign of y turned.
+        CPUI_INT_SBORROW => u64::from(overflows(x.wrapping_sub(y), !signed(y, sizes.1))),
+        CPUI_INT_2COMP => x.wrapping_neg(),
+        CPUI_INT_NEGATE => !x,
+        CPUI_INT_XOR => x ^ y,
+        CPUI_INT_AND => x & y,
+        CPUI_INT_OR => x | y,
+        CPUI_INT_LEFT => {
+            if shift < bits {
+                x << shift
+            } else {
+                0
+            }
+        }
+        CPUI_INT_RIGHT => {
+            if shift < bits {
+                x >> shift
+            } else {
+                0
+            }
+        }
+        CPUI_INT_SRIGHT => (signed(x, sizes.0) >> shift.min(63)) as u64,
+        CPUI_INT_MULT => x.wrapping_mul(y),
+        CPUI_INT_DIV => x.checked_div(y)?,
+        CPUI_INT_REM => x.checked_rem(y)?,
+        CPUI_INT_SDIV if y != 0 => signed(x, sizes.0).wrapping_div(signed(y, sizes.1)) as u64,
+        CPUI_INT_SREM if y != 0 => signed(x, sizes.0).wrapping_rem(signed(y, sizes.1)) as u64,
+        CPUI_BOOL_NEGATE => (x & 1) ^ 1,
+        CPUI_BOOL_XOR => (x ^ y) & 1,
+        CPUI_BOOL_AND => x & y & 1,
+        CPUI_BOOL_OR => (x | y) & 1,
+        CPUI_PIECE if sizes.0 + sizes.1 <= 8 && sizes.1 < 8 => (x << (8 * sizes.1)) | y,
+        CPUI_SUBPIECE => {
+            if shift < 8 {
+                x >> (8 * shift)
+            } else {
+                0
+            }
+        }
+        CPUI_POPCOUNT => u64::from(x.count_ones()),
+        CPUI_LZCOUNT => u64::from(x.leading_zeros() - (64 - bits)),
+        _ => return None,
+    };
+    Some(value & narrow_mask(size))
+}
+
+fn narrow_mask(size: usize) -> u64 {
+    if size >= 8 {
+        u64::MAX
+    } else {
+        (1 << (8 * size)) - 1
+    }
+}
+
 fn mask(size: usize) -> u128 {
-    if size >= 16 { u128::MAX } else { (1 << (8 * size)) - 1 }
+    if size >= 16 {
+        u128::MAX
+    } else {
+        (1 << (8 * size)) - 1
+    }
 }
 
 fn sign_extend(value: u128, size: usize) -> i128 {
@@ -506,7 +1038,7 @@ fn evaluate(code: OpCode, size: usize, sizes: (usize, usize), x: u128, y: u128) 
     if size > WIDE || sizes.0 > WIDE || sizes.1 > WIDE {
         return None;
     }
-    let (sx, sy) = (sign_extend(x, sizes.0), sign_extend(y, sizes.1));
+    let (sx, sy) = (|| sign_extend(x, sizes.0), || sign_extend(y, sizes.1));
     let shift = u32::try_from(y).unwrap_or(u32::MAX);
     let bits = 8 * sizes.0 as u32;
     let sum = || sign_extend(x.wrapping_add(y) & mask(sizes.0), sizes.0);
@@ -514,36 +1046,54 @@ fn evaluate(code: OpCode, size: usize, sizes: (usize, usize), x: u128, y: u128) 
     let value = match code {
         CPUI_INT_EQUAL => u128::from(x == y),
         CPUI_INT_NOTEQUAL => u128::from(x != y),
-        CPUI_INT_SLESS => u128::from(sx < sy),
-        CPUI_INT_SLESSEQUAL => u128::from(sx <= sy),
+        CPUI_INT_SLESS => u128::from(sx() < sy()),
+        CPUI_INT_SLESSEQUAL => u128::from(sx() <= sy()),
         CPUI_INT_LESS => u128::from(x < y),
         CPUI_INT_LESSEQUAL => u128::from(x <= y),
         CPUI_INT_ZEXT => x,
-        CPUI_INT_SEXT => sx as u128,
+        CPUI_INT_SEXT => sx() as u128,
         CPUI_INT_ADD => x.wrapping_add(y),
         CPUI_INT_SUB => x.wrapping_sub(y),
         CPUI_INT_CARRY => u128::from(x > mask(sizes.0) - y),
-        CPUI_INT_SCARRY => u128::from((sx < 0) == (sy < 0) && (sum() < 0) != (sx < 0)),
-        CPUI_INT_SBORROW => u128::from((sx < 0) != (sy < 0) && (difference() < 0) != (sx < 0)),
+        CPUI_INT_SCARRY => u128::from((sx() < 0) == (sy() < 0) && (sum() < 0) != (sx() < 0)),
+        CPUI_INT_SBORROW => u128::from((sx() < 0) != (sy() < 0) && (difference() < 0) != (sx() < 0)),
         CPUI_INT_2COMP => x.wrapping_neg(),
         CPUI_INT_NEGATE => !x,
         CPUI_INT_XOR => x ^ y,
         CPUI_INT_AND => x & y,
         CPUI_INT_OR => x | y,
-        CPUI_INT_LEFT => if shift < bits { x << shift } else { 0 },
-        CPUI_INT_RIGHT => if shift < bits { x >> shift } else { 0 },
-        CPUI_INT_SRIGHT => (sx >> shift.min(127)) as u128,
+        CPUI_INT_LEFT => {
+            if shift < bits {
+                x << shift
+            } else {
+                0
+            }
+        }
+        CPUI_INT_RIGHT => {
+            if shift < bits {
+                x >> shift
+            } else {
+                0
+            }
+        }
+        CPUI_INT_SRIGHT => (sx() >> shift.min(127)) as u128,
         CPUI_INT_MULT => x.wrapping_mul(y),
         CPUI_INT_DIV => x.checked_div(y)?,
         CPUI_INT_REM => x.checked_rem(y)?,
-        CPUI_INT_SDIV => sx.checked_div(sy)? as u128,
-        CPUI_INT_SREM => sx.checked_rem(sy)? as u128,
+        CPUI_INT_SDIV => sx().checked_div(sy())? as u128,
+        CPUI_INT_SREM => sx().checked_rem(sy())? as u128,
         CPUI_BOOL_NEGATE => (x & 1) ^ 1,
         CPUI_BOOL_XOR => (x ^ y) & 1,
         CPUI_BOOL_AND => x & y & 1,
         CPUI_BOOL_OR => (x | y) & 1,
         CPUI_PIECE if sizes.0 + sizes.1 <= WIDE => (x << (8 * sizes.1)) | y,
-        CPUI_SUBPIECE => if shift < WIDE as u32 { x >> (8 * shift) } else { 0 },
+        CPUI_SUBPIECE => {
+            if shift < WIDE as u32 {
+                x >> (8 * shift)
+            } else {
+                0
+            }
+        }
         CPUI_POPCOUNT => u128::from(x.count_ones()),
         CPUI_LZCOUNT => u128::from(x.leading_zeros() - (128 - bits)),
         // The only user-defined operation given inputs: PSHUFLW.
@@ -583,6 +1133,88 @@ mod tests {
         let words = 0x8888_7777_6666_5555_4444_3333_2222_1111;
         assert_eq!(evaluate(CPUI_CALLOTHER, 16, (16, 8), words, 0x1b), Some(0x8888_7777_6666_5555_1111_2222_3333_4444));
         assert_eq!(evaluate(CPUI_FLOAT_ADD, 4, (4, 4), 0, 0), None);
+    }
+
+    #[test]
+    fn narrow_evaluation_is_the_wide_one() {
+        let codes = [
+            CPUI_INT_EQUAL,
+            CPUI_INT_NOTEQUAL,
+            CPUI_INT_SLESS,
+            CPUI_INT_SLESSEQUAL,
+            CPUI_INT_LESS,
+            CPUI_INT_LESSEQUAL,
+            CPUI_INT_ZEXT,
+            CPUI_INT_SEXT,
+            CPUI_INT_ADD,
+            CPUI_INT_SUB,
+            CPUI_INT_CARRY,
+            CPUI_INT_SCARRY,
+            CPUI_INT_SBORROW,
+            CPUI_INT_2COMP,
+            CPUI_INT_NEGATE,
+            CPUI_INT_XOR,
+            CPUI_INT_AND,
+            CPUI_INT_OR,
+            CPUI_INT_LEFT,
+            CPUI_INT_RIGHT,
+            CPUI_INT_SRIGHT,
+            CPUI_INT_MULT,
+            CPUI_INT_DIV,
+            CPUI_INT_REM,
+            CPUI_INT_SDIV,
+            CPUI_INT_SREM,
+            CPUI_BOOL_NEGATE,
+            CPUI_BOOL_XOR,
+            CPUI_BOOL_AND,
+            CPUI_BOOL_OR,
+            CPUI_PIECE,
+            CPUI_SUBPIECE,
+            CPUI_POPCOUNT,
+            CPUI_LZCOUNT,
+            CPUI_FLOAT_ADD,
+        ];
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let edges = [0, 1, 2, 7, 8, 0x7f, 0x80, 0xff, 0x7fff_ffff, 0x8000_0000, i64::MAX as u64, 1 << 63, u64::MAX];
+        let mut checked = 0;
+        for code in codes {
+            for round in 0..3000 {
+                let pick = |n: u64| [1, 2, 4, 8, 3][(n % 5) as usize];
+                let (s0, s1, n) = (pick(next()), pick(next()), next());
+                let (s1, size) = match code {
+                    CPUI_PIECE => (s1.min(8 - s0.min(7)), (s0 + s1.min(8 - s0.min(7))).min(8)),
+                    CPUI_INT_EQUAL | CPUI_INT_NOTEQUAL | CPUI_INT_LESS | CPUI_INT_LESSEQUAL | CPUI_INT_SLESS
+                    | CPUI_INT_SLESSEQUAL | CPUI_INT_CARRY | CPUI_INT_SCARRY | CPUI_INT_SBORROW => (s0, 1),
+                    CPUI_INT_ZEXT | CPUI_INT_SEXT => (s1, pick(n).max(s0)),
+                    CPUI_SUBPIECE | CPUI_INT_LEFT | CPUI_INT_RIGHT | CPUI_INT_SRIGHT => (s1, s0),
+                    _ => (s0, s0),
+                };
+                let value = |n: u64, size: usize| {
+                    let n = if round % 4 == 0 { edges[(n % edges.len() as u64) as usize] } else { n };
+                    n & narrow_mask(size)
+                };
+                let x = value(next(), s0);
+                let y = if matches!(code, CPUI_SUBPIECE | CPUI_INT_LEFT | CPUI_INT_RIGHT | CPUI_INT_SRIGHT)
+                    && round % 2 == 0
+                {
+                    next() % 80
+                } else {
+                    value(next(), s1)
+                };
+                if let Some(narrow) = evaluate_narrow(code, size, (s0, s1), x, y) {
+                    let wide = evaluate(code, size, (s0, s1), x.into(), y.into());
+                    assert_eq!(wide, Some(narrow.into()), "{code:?} sizes {s0} {s1} -> {size} of {x:#x} {y:#x}");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 90_000, "{checked}");
     }
 
     #[test]

@@ -7611,7 +7611,7 @@ every other binary's pass list is byte-identical to before the pass existed):
   table and is no thunk. `kuna_pcodevm.rs (Machine)` interprets its p-code on fixed
   calls (`vectors`) over a few mapped pages with nothing mapped around them: 480 that
   set strings, counts and characters against each other and against a page end, 16 with
-  every byte value, and six with strings of 5,000 characters, which a copy or a scan that
+  every byte value, and six with strings of 4,200 characters, which a copy or a scan that
   stops at a count does not finish. It is a routine if on every call C defines for that
   routine it returns what the routine returns (the sign, for a comparison), leaves the
   same bytes in both argument areas, writes nowhere else but its stack, and keeps the

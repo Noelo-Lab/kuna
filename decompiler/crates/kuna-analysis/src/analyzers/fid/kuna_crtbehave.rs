@@ -30,7 +30,7 @@ const AREA: usize = 0x400;
 /// the two of the [`long_vectors`].
 const PAGES: u64 = 32;
 /// Units in the longest string: more than a buffer a program's own copy stops at.
-const LONG: u64 = 5000;
+const LONG: u64 = 4200;
 /// P-code operations the first vector may take. Each later one may take as many more, up
 /// to [`LAST_BUDGET`]: a loop without an end stops at the first, and the search for a
 /// character of a set takes the product of two lengths.
@@ -97,18 +97,30 @@ const ROUTINES: &[(&str, usize, Effect)] = &[
     ("strpbrk", 2, Reads(|m, [s, set, _]| first_of(m, s, set, 1))),
     ("wcspbrk", 2, Reads(|m, [s, set, _]| first_of(m, s, set, 2))),
     ("memcpy", 2, Writes(|m, [d, s, n]| if apart(d, n, s, n) { transfer(m, d, s, n) } else { None })),
-    ("memset", 1, Writes(|m, [d, c, n]| {
-        m.get_mut(d, usize::try_from(n).ok()?)?.fill(c as u8);
-        Some(Returned::Value(d))
-    })),
-    ("memcmp", 2, Reads(|m, [a, b, n]| {
-        let n = usize::try_from(n).ok()?;
-        Some(Returned::Sign(m.get(a, n)?.cmp(m.get(b, n)?)))
-    })),
-    ("memchr", 1, Reads(|m, [s, c, n]| {
-        let at = m.get(s, usize::try_from(n).ok()?)?.iter().position(|&b| b == c as u8);
-        Some(Returned::Value(at.map_or(0, |at| s + at as u64)))
-    })),
+    (
+        "memset",
+        1,
+        Writes(|m, [d, c, n]| {
+            m.get_mut(d, usize::try_from(n).ok()?)?.fill(c as u8);
+            Some(Returned::Value(d))
+        }),
+    ),
+    (
+        "memcmp",
+        2,
+        Reads(|m, [a, b, n]| {
+            let n = usize::try_from(n).ok()?;
+            Some(Returned::Sign(m.get(a, n)?.cmp(m.get(b, n)?)))
+        }),
+    ),
+    (
+        "memchr",
+        1,
+        Reads(|m, [s, c, n]| {
+            let at = m.get(s, usize::try_from(n).ok()?)?.iter().position(|&b| b == c as u8);
+            Some(Returned::Value(at.map_or(0, |at| s + at as u64)))
+        }),
+    ),
 ];
 
 fn unit(m: &Memory, at: u64, width: u64) -> Option<u64> {
@@ -195,7 +207,8 @@ fn search(m: &Memory, s: u64, t: u64, width: u64) -> Option<Returned> {
 
 /// How many units at `s` are in the string `set`, or with `inside` false are not.
 fn span(m: &Memory, s: u64, set: u64, width: u64, inside: bool) -> Option<u64> {
-    let set = (0..length(m, set, width, u64::MAX)?).map(|n| unit(m, set + n * width, width)).collect::<Option<Vec<_>>>()?;
+    let set =
+        (0..length(m, set, width, u64::MAX)?).map(|n| unit(m, set + n * width, width)).collect::<Option<Vec<_>>>()?;
     let n = length(m, s, width, u64::MAX)?;
     Some((0..n).find(|n| unit(m, s + n * width, width).is_some_and(|c| set.contains(&c)) != inside).unwrap_or(n))
 }
@@ -235,9 +248,18 @@ impl Noise {
     /// The mapped end of the page at `page`, with a terminator of every width here and
     /// there.
     fn area(&mut self, page: u64) -> (u64, Vec<u8>) {
-        let mut words = std::iter::repeat_with(|| if self.below(4) == 0 { 0 } else { self.next() });
-        let bytes = words.by_ref().take(AREA / 8).flat_map(u64::to_le_bytes).collect();
+        let mut bytes = Vec::new();
+        self.fill(&mut bytes);
         (page + PAGE - AREA as u64, bytes)
+    }
+
+    /// `bytes` to what [`Self::area`] maps.
+    fn fill(&mut self, bytes: &mut Vec<u8>) {
+        bytes.clear();
+        for _ in 0..AREA / 8 {
+            let word = if self.below(4) == 0 { 0 } else { self.next() };
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
     }
 
     /// What a register or argument the routine does not take may hold.
@@ -258,13 +280,17 @@ fn place(noise: &mut Noise, memory: &mut Memory, index: usize, units: &[u64], wi
     };
     for (n, unit) in units.iter().chain([&0]).enumerate() {
         let at = at + n as u64 * width;
-        memory.get_mut(at, width as usize).expect("inside the page").copy_from_slice(&unit.to_le_bytes()[..width as usize]);
+        memory
+            .get_mut(at, width as usize)
+            .expect("inside the page")
+            .copy_from_slice(&unit.to_le_bytes()[..width as usize]);
     }
     at
 }
 
 const LENGTHS: &[u64] = &[0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 23, 31, 32, 33, 40];
-const SIZES: &[u64] = &[0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 63, 64, 65, 100, 127, 128, 129, 200, 257, 300];
+const SIZES: &[u64] =
+    &[0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 63, 64, 65, 100, 127, 128, 129, 200, 257, 300];
 /// Letters, and units that a signed or a narrower compare orders otherwise.
 const NARROW: &[u64] = &[0x61, 0x62, 0x41, 1, 0x7f, 0x80, 0xff];
 const WIDE: &[u64] = &[0x61, 0x62, 0x41, 0x6100, 0x100, 0x7fff, 0x8000, 0xff80, 0xffff];
@@ -408,9 +434,9 @@ struct Calls {
 /// [`PAGES`] pages the image maps no byte of, below half of a 32-bit address space: a
 /// pointer plus a count stays in range.
 fn free_pages(image: &dyn ImageBytes) -> Option<u64> {
-    (1..0x80u64).map(|n| n << 24).find(|base| {
-        (0..PAGES * 8).all(|eighth| image.fill_span(&mut [0], base + eighth * (PAGE / 8)) != 0)
-    })
+    (1..0x80u64)
+        .map(|n| n << 24)
+        .find(|base| (0..PAGES * 8).all(|eighth| image.fill_span(&mut [0], base + eighth * (PAGE / 8)) != 0))
 }
 
 struct Convention {
@@ -447,11 +473,13 @@ fn behaves_as(
     Calls { vectors, long, more }: &Calls,
 ) -> Option<&'static str> {
     let convention = if machine.pointer() == 8 { &X64 } else { &X86 };
+    let convention = &Places::of(machine, convention)?;
     let mut alive: Vec<_> = ROUTINES.iter().collect();
     let mut scratch = Memory::default();
     let mut noise = Noise(SEED);
     for (passed, vector) in (0..).zip(vectors.iter().chain(long)) {
-        let outcome = call(machine, convention, entry, base, vector, (BUDGET * (passed + 1)).min(LAST_BUDGET), &mut noise);
+        let outcome =
+            call(machine, convention, entry, base, vector, (BUDGET * (passed + 1)).min(LAST_BUDGET), &mut noise);
         alive.retain(|(_, _, effect)| agrees(*effect, vector, outcome, &machine.memory, &mut scratch));
         if alive.is_empty() {
             return None;
@@ -466,7 +494,8 @@ fn behaves_as(
     let mut holds = |machine: &mut Machine<'_>, vector| {
         let outcome = call(machine, convention, entry, base, vector, LAST_BUDGET, &mut noise);
         // A vector loop of a newer processor is beyond the machine.
-        machine.assumed.is_some() && outcome == Err(Stop::Unmodelled) || agrees(*effect, vector, outcome, &machine.memory, &mut scratch)
+        machine.assumed.is_some() && outcome == Err(Stop::Unmodelled)
+            || agrees(*effect, vector, outcome, &machine.memory, &mut scratch)
     };
     for state in &states {
         machine.assumed = Some((Rc::new([*state]), 0));
@@ -537,7 +566,7 @@ fn agrees(effect: Effect, vector: &Vector, outcome: Result<u64, Stop>, after: &M
 /// registers and stack. The machine's memory holds what it wrote.
 fn call(
     machine: &mut Machine<'_>,
-    convention: &Convention,
+    convention: &Places,
     entry: u64,
     base: u64,
     vector: &Vector,
@@ -545,10 +574,17 @@ fn call(
     noise: &mut Noise,
 ) -> Result<u64, Stop> {
     let width = machine.pointer();
-    let stack = noise.area(base + 5 * PAGE);
+    // The argument areas, then the stack, each with what it held before.
+    let areas = vector.memory.blocks.len();
+    machine.memory.blocks.resize_with(areas + 1, Default::default);
+    for (into, from) in machine.memory.blocks.iter_mut().zip(&vector.memory.blocks) {
+        into.0 = from.0;
+        into.1.clone_from(&from.1);
+    }
+    let stack = &mut machine.memory.blocks[areas];
+    stack.0 = base + 6 * PAGE - AREA as u64;
+    noise.fill(&mut stack.1);
     let top = stack.0 + AREA as u64 - 0x100;
-    machine.memory.blocks.clone_from(&vector.memory.blocks);
-    machine.memory.blocks.push(stack);
     // Nothing maps the return address, which ends the run.
     let mut frame = vec![base];
     if convention.arguments.is_empty() {
@@ -558,39 +594,60 @@ fn call(
         let slot = machine.memory.get_mut(top + (n * width) as u64, width).ok_or(Stop::Fault)?;
         slot.copy_from_slice(&value.to_le_bytes()[..width]);
     }
-    machine.registers.fill(0);
+    machine.clear();
     let saved: Vec<u64> = convention.saved.iter().map(|_| noise.garbage()).collect();
-    let scratch = convention.scratch.iter().map(|&name| (name, noise.garbage()));
-    let entered = scratch.collect::<Vec<_>>().into_iter()
+    let scratch: Vec<_> = convention.scratch.iter().map(|&at| (at, noise.garbage())).collect();
+    let entered = scratch
+        .into_iter()
         .chain(convention.saved.iter().copied().zip(saved.iter().copied()))
         .chain(convention.arguments.iter().copied().zip(vector.args))
         .chain([(convention.stack, top)]);
-    for (name, value) in entered {
-        machine.register(name).ok_or(Stop::Unmodelled)?.copy_from_slice(&value.to_le_bytes()[..width]);
+    for (at, value) in entered {
+        machine.register(at).copy_from_slice(&value.to_le_bytes()[..width]);
     }
     machine.run(entry, base, budget)?;
-    let mut holds = |name: &str| {
+    let mut holds = |at: usize| {
         let mut value = [0; 8];
-        value[..width].copy_from_slice(machine.register(name).ok_or(Stop::Unmodelled)?);
-        Ok(u64::from_le_bytes(value))
+        value[..width].copy_from_slice(machine.register(at));
+        u64::from_le_bytes(value)
     };
-    let mut kept = holds(convention.stack)? == top + width as u64;
-    for (name, value) in convention.saved.iter().zip(saved) {
-        kept &= holds(name)?.to_le_bytes()[..width] == value.to_le_bytes()[..width];
+    let mut kept = holds(convention.stack) == top + width as u64;
+    for (&at, value) in convention.saved.iter().zip(saved) {
+        kept &= holds(at).to_le_bytes()[..width] == value.to_le_bytes()[..width];
     }
-    if kept { holds(convention.result) } else { Err(Stop::Unmodelled) }
+    if kept {
+        Ok(holds(convention.result))
+    } else {
+        Err(Stop::Unmodelled)
+    }
+}
+
+/// The registers of a [`Convention`], as offsets of the machine's.
+struct Places {
+    stack: usize,
+    result: usize,
+    arguments: Vec<usize>,
+    saved: Vec<usize>,
+    scratch: Vec<usize>,
+}
+
+impl Places {
+    fn of(machine: &mut Machine<'_>, convention: &Convention) -> Option<Self> {
+        let mut at = |names: &[&str]| names.iter().map(|name| machine.place(name)).collect::<Option<Vec<_>>>();
+        Some(Places {
+            stack: at(&[convention.stack])?[0],
+            result: at(&[convention.result])?[0],
+            arguments: at(convention.arguments)?,
+            saved: at(convention.saved)?,
+            scratch: at(convention.scratch)?,
+        })
+    }
 }
 
 /// Whether the code at `entry` calls nothing but the `/GS` checks and may loop: it
 /// goes backwards, repeats a string instruction or jumps through a table. One that only
 /// jumps to another function is a thunk of it, not the routine.
-fn is_leaf_loop(
-    memo: &mut InsnMemo<'_>,
-    image: &dyn ImageBytes,
-    known: &Image,
-    entries: &[u64],
-    entry: u64,
-) -> bool {
+fn is_leaf_loop(memo: &mut InsnMemo<'_>, image: &dyn ImageBytes, known: &Image, entries: &[u64], entry: u64) -> bool {
     let (mut seen, mut pending) = (HashSet::new(), vec![entry]);
     let (mut loops, mut straight) = (false, true);
     while let Some(start) = pending.pop() {
@@ -630,7 +687,8 @@ fn missed(memo: &mut InsnMemo<'_>, known: &Image, machine: &Machine<'_>) -> bool
         let mut unseen = step.flow.branches().iter().copied().chain(next).filter(|&to| !machine.came_to(to));
         unseen.any(|to| {
             let fails = |step: Step| step.flow.calls().iter().any(|to| known.checks.contains(to));
-            !known.cookie_check.is_some_and(|check| (check..check + CHECK).contains(&to)) && !memo.step(to).is_some_and(fails)
+            !known.cookie_check.is_some_and(|check| (check..check + CHECK).contains(&to))
+                && !memo.step(to).is_some_and(fails)
         })
     })
 }
@@ -702,9 +760,35 @@ mod tests {
             let defined = runs[is].iter().flatten().count();
             assert!(defined >= 30, "{name} is defined on {defined} vectors");
             for (other, (theirs, ..)) in ROUTINES.iter().enumerate().filter(|(other, _)| *other != is) {
-                let refuted = runs[is].iter().zip(&runs[other]).any(|(does, claims)| claims.is_some() && does != claims);
+                let refuted =
+                    runs[is].iter().zip(&runs[other]).any(|(does, claims)| claims.is_some() && does != claims);
                 assert!(refuted, "{name} passes for {theirs}");
             }
+        }
+    }
+
+    /// A program's own compare that folds case differs from the library's on some call.
+    #[test]
+    fn a_compare_that_folds_case_is_no_compare() {
+        let vectors = vectors(0x0100_0000, u64::MAX);
+        let folded = |m: &Memory, [a, b, _]: [u64; 3], width: u64| {
+            let fold = |unit: u64| if (0x41..=0x5a).contains(&unit) { unit + 0x20 } else { unit };
+            let mut n = 0;
+            loop {
+                let (x, y) = (fold(unit(m, a + n * width, width)?), fold(unit(m, b + n * width, width)?));
+                if x != y || x == 0 {
+                    return Some((m.clone(), x.cmp(&y) as i64 as u64));
+                }
+                n += 1;
+            }
+        };
+        for (name, width) in [("strcmp", 1), ("wcscmp", 2)] {
+            let (_, _, effect) = ROUTINES.iter().find(|(routine, ..)| *routine == name).expect("a routine");
+            let refuted = vectors.iter().any(|vector| {
+                let claims = outcome(*effect, vector);
+                claims.is_some() && folded(&vector.memory, vector.args, width) != claims
+            });
+            assert!(refuted, "a compare that folds case passes for {name}");
         }
     }
 
@@ -738,6 +822,10 @@ mod tests {
         assert_eq!(written("strncat", [0x100, 0x200, 1]).as_deref(), Some(&b"xabcaa\0..."[..]));
         assert_eq!(written("strcpy", [0x100, 0x101, 0]), None, "an overlap is undefined");
         let sign = |args| call("strcmp", args).map(|(returned, _)| returned);
-        assert_eq!(sign([0x203, 0x100, 0]), Some(Returned::Sign(std::cmp::Ordering::Greater)), "chars compare unsigned");
+        assert_eq!(
+            sign([0x203, 0x100, 0]),
+            Some(Returned::Sign(std::cmp::Ordering::Greater)),
+            "chars compare unsigned"
+        );
     }
 }
