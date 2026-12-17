@@ -1945,11 +1945,16 @@ impl Sleigh {
                 if let Some(tsym) = triple {
                     let subct = {
                         let reader = walker.as_reader();
-                        match (fixed.as_deref_mut(), subtable_ref(table, tsym)) {
-                            (Some(patterns), Ok(subtable)) => {
+                        // Only the mask walk looks the subtable up: a plain decode
+                        // would build and drop an error for every other operand.
+                        let masked = fixed.as_deref_mut().and_then(|patterns| {
+                            subtable_ref(table, tsym).ok().map(|subtable| (patterns, subtable))
+                        });
+                        match masked {
+                            Some((patterns, subtable)) => {
                                 Some(patterns.resolve(subtable, &reader, Some(root_operand))?)
                             }
-                            _ => resolve_triple(table, tsym, &reader, reuse_matches)?,
+                            None => resolve_triple(table, tsym, &reader, reuse_matches)?,
                         }
                     };
                     if let Some(subct_id) = subct {
