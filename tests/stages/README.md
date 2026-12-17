@@ -2035,3 +2035,11 @@ frame calling `localeconv` through a register loaded from its slot (#1 to #3),
 and ESP frames calling `msvcr90.dll`'s decorated `___fls_getvalue@4` and a
 `__thiscall` member `msvcp60.dll` exports by ordinal, which pop their argument
 (#4 to #7).
+
+`kuna-varhomes-copy.xml` checks the storage comment of a variable that copies
+another one. In `drives` (gcc -O0 i386) the copy of a buffer's first byte is
+kept in `[ebp-0xd]` and named `stack - 0x11` (#1); main named the buffer's slot,
+`stack - 0x115`, the copy is made from and fails #1 and #2. In `pushed`
+(hand-written i386) the copy's only own location is the argument pushed for a
+call, so it keeps the slot of the variable it copies, `stack - 0x8` (#6).
+`option varhomes all` lists every location for both (#4, #7).

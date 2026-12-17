@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7644,
-    7644
+    7652,
+    7652
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -7533,6 +7533,14 @@
     "data:varhomes #7: all lists the slots the value was passed in",
     "data:varhomes #8: all lists the result register and the outgoing slot",
     "data:varhomes #9: all lists the pushed argument",
+    "data:varhomes copy #1: the copy lives in its own slot",
+    "data:varhomes copy #2: not in the slot it was copied from",
+    "data:varhomes copy #3: the buffer keeps its own slot",
+    "data:varhomes copy #4: all still lists every location the value passed through",
+    "data:varhomes copy #5: the statements are the same with either value",
+    "data:varhomes copy #6: a copy only pushed for a call keeps the slot it was copied from",
+    "data:varhomes copy #7: all lists the pushed argument too",
+    "data:varhomes copy #8: the call is the same with either value",
     "data:varsources #10: the independently computed loop bound does not borrow inputs",
     "data:varsources #11: an explicit variable name retains its source",
     "data:varsources #12: a narrowed byte retains both copied register homes",
