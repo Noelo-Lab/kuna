@@ -1706,6 +1706,11 @@ pub struct PrintC {
     /// emitted, which decide the casts C's own conversions make redundant.  See
     /// [`crate::kuna_castimplied`].
     cast_implied: crate::kuna_castimplied::ImpliedCasts,
+    /// (kuna `signedchar`) Whether the function being emitted prints a signed
+    /// read of a plain `char` as a read of `signed char`: the option is on, the
+    /// output is C with casts, and the target's plain `char` is unsigned.  See
+    /// [`crate::kuna_signedchar`].
+    signed_char: bool,
     /// (kuna `castimplied`) The op being printed as the statement `lhs = <op>;`.
     stmt_op: Option<OpId>,
     /// The narrow product whose result conversion the enclosing cast already prints.
@@ -1821,6 +1826,7 @@ impl PrintC {
             pointer_candidate: None,
             sign_plan: crate::kuna_typeround::SignPlan::default(),
             cast_implied: crate::kuna_castimplied::ImpliedCasts::default(),
+            signed_char: false,
             stmt_op: None,
             narrow_product_cast: None,
             globalref: crate::kuna_globalref::Plan::default(),
@@ -2984,6 +2990,10 @@ impl PrintC {
             },
             arch.cast_narrow && promotes && arch.types().get_size_of_int() == 4,
         );
+        self.signed_char = arch.signed_char
+            && promotes
+            && self.out_lang == crate::kuna_lang::OutLang::C
+            && crate::kuna_signedchar::plain_char_unsigned(&arch.archid, arch.image_apple, arch.cspec_char_unsigned());
         self.stmt_op = None;
         // (kuna) Publish the fd for the fd-free RPN leaf emitters (emit_atom /
         // emit_op) to resolve op/varnode arena keys to the <ast> ids while markup
@@ -10431,7 +10441,49 @@ impl PrintC {
             self.op_bit_transfer_ir(fd, arch, op, transfer);
             return;
         }
+        if self.signed_char {
+            if let Some(spelling) = crate::kuna_signedchar::plan(fd, vn, op) {
+                if self.push_signed_char_read(fd, arch, vn, op, spelling) {
+                    return;
+                }
+            }
+        }
         self.push_vn_ir_body(fd, arch, vn, op);
+    }
+
+    /// (kuna `signedchar`) `op`'s signed read of the plain `char` value `vn`,
+    /// spelled as a read of `signed char`: a cast to `char` cast to `signed char`
+    /// instead, a constant with the top bit set as its negative value, anything
+    /// else wrapped in `(signed char)`.  False when the core types have no signed
+    /// byte apart from `char`, and nothing was pushed.
+    fn push_signed_char_read(
+        &mut self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        vn: VarnodeId,
+        op: OpId,
+        spelling: crate::kuna_signedchar::Spelling,
+    ) -> bool {
+        use crate::kuna_signedchar::Spelling;
+        let Some(byte) = crate::kuna_signedchar::signed_byte(arch) else { return false };
+        match spelling {
+            Spelling::Cast(cast) => {
+                let Some(input) = fd.obank().get(cast).and_then(|o| o.get_in(0)) else { return false };
+                self.push_cast_open(&byte, cast);
+                self.push_vn_ir(fd, arch, input, cast);
+                self.push_cast_close(&byte);
+            }
+            Spelling::Negative => {
+                let Some(v) = fd.vbank().get(vn) else { return false };
+                self.push_constant_ir_fmt_sign(v.get_offset(), 1, op, display_format::NONE, true);
+            }
+            Spelling::Wrap => {
+                self.push_cast_open(&byte, op);
+                self.push_vn_ir_body(fd, arch, vn, op);
+                self.push_cast_close(&byte);
+            }
+        }
+        true
     }
 
     pub(crate) fn push_vn_ir_body(&mut self, fd: &Funcdata, arch: &Architecture, vn: VarnodeId, op: OpId) {
