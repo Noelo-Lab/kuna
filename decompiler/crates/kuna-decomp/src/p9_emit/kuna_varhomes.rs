@@ -60,6 +60,10 @@ type WriteSite = (int4, u64);
 
 const AT_ENTRY: WriteSite = (-1, 0);
 
+/// The [`Place::first`] of a location that held the value at entry as another
+/// variable's, an argument this one is a copy of: after every write of its own.
+const PASSED_IN: WriteSite = (int4::MAX, 0);
+
 /// The machine reads of one written range.
 #[derive(Debug)]
 struct Write {
@@ -224,12 +228,6 @@ struct Place {
 }
 
 impl Place {
-    /// The order that settles a tie: the locations the function writes, the
-    /// first written first, then those it was entered with.
-    fn seniority(&self) -> Reverse<(bool, WriteSite)> {
-        Reverse((self.first == AT_ENTRY, self.first))
-    }
-
     /// Count the accesses to `piece`, which lies inside this location, here.
     fn absorb(&mut self, piece: Place) {
         self.reads += piece.reads;
@@ -286,6 +284,7 @@ fn places(
             };
             let (Some(space), Some(site)) = (address.get_space(), site) else { return };
             let key = (space.get_index(), address.get_offset());
+            let first = if site == AT_ENTRY && instance.is_none() { PASSED_IN } else { site };
             let place = match found.entry(key) {
                 Entry::Occupied(place) => place.into_mut(),
                 Entry::Vacant(slot) => {
@@ -297,7 +296,7 @@ fn places(
                         reads: 0,
                         writes: 0,
                         carried: false,
-                        first: site,
+                        first,
                     })
                 }
             };
@@ -314,7 +313,7 @@ fn places(
             if let Some(vn) = instance {
                 direct.extend(direct_readers(fd, vn).into_iter().map(|reader| (key, reader)));
             }
-            place.first = place.first.min(site);
+            place.first = place.first.min(first);
             place.size = place.size.max(size);
         });
         if let Some(Some(first)) = first {
@@ -387,9 +386,9 @@ fn fold_join_pieces(arch: &Architecture, found: &mut BTreeMap<(int4, u64), Place
 /// reads back (a pushed argument) is not a home, and a global or the stack
 /// pointer is one only when the value has no other location.  Between registers
 /// read equally often the call-preserved one is the home, then the one written
-/// first, and last the one the caller passed the value in.
+/// first; a location an argument was passed in comes after the copy's own.
 fn choose(places: Vec<Place>, preserved: impl Fn(&Place) -> bool) -> Option<Place> {
-    let rank = |place: &Place| (place.reads, place.carried, place.seniority());
+    let rank = |place: &Place| (place.reads, place.carried, Reverse(place.first));
     let (mut registers, mut slots, mut origins) = (Vec::new(), Vec::new(), Vec::new());
     for place in places {
         match place.kind {
@@ -403,7 +402,7 @@ fn choose(places: Vec<Place>, preserved: impl Fn(&Place) -> bool) -> Option<Plac
             .reads
             .cmp(&best.reads)
             .then_with(|| preserved(&place).cmp(&preserved(&best)))
-            .then_with(|| place.seniority().cmp(&best.seniority()));
+            .then_with(|| best.first.cmp(&place.first));
         if order == Ordering::Greater { place } else { best }
     });
     let slot = slots.into_iter().max_by_key(rank);

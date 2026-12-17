@@ -3378,9 +3378,8 @@ over the declared high and the highs declared through it):
    store, and no call-preserved register is read more often. A register a call
    clobbers is only passed through when a slot keeps the value across the call.
    A slot that is only a call's stack argument never wins. Between registers read
-   equally often the call-preserved one wins, then the one written first, and last
-   the one the function was entered with: an argument copied to another register
-   lives in the copy.
+   equally often the call-preserved one wins, then the one written first. The
+   register an argument was passed in comes last for a variable that copies it.
 3. Else the same choice among the inputs of the copies and merges that define
    it. A global the value was loaded from, or the stack pointer, is named only
    when nothing else is left, and `tmp` when no location is.

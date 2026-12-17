@@ -105,13 +105,13 @@ fn equal_counts_go_to_the_first_written() {
 }
 
 #[test]
-fn the_register_a_value_arrived_in_loses_a_tie() {
-    let places = || {
-        let arrived = Place { first: AT_ENTRY, ..place(Kind::Register, ARGUMENT, 4, 2, false, 0) };
-        vec![arrived, place(Kind::Register, RESULT, 4, 2, true, 0x10)]
+fn the_register_an_argument_was_copied_from_loses_a_tie() {
+    let places = |first| {
+        let entered = Place { first, ..place(Kind::Register, ARGUMENT, 4, 2, false, 0) };
+        vec![entered, place(Kind::Register, RESULT, 4, 2, true, 0x10)]
     };
-    assert_eq!(home(places()), Some(RESULT));
-    assert_eq!(home(places().into_iter().take(1).collect()), Some(ARGUMENT));
+    assert_eq!(home(places(PASSED_IN)), Some(RESULT));
+    assert_eq!(home(places(AT_ENTRY)), Some(ARGUMENT));
 }
 
 #[test]

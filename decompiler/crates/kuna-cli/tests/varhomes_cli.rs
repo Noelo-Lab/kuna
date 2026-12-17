@@ -8,7 +8,11 @@ use serde_json::Value;
 const FIXTURE: &str = "callrettype_gcc_O0_x86_64";
 
 fn functions(options: &[&str]) -> Vec<Value> {
-    let fixture = common::fixture(FIXTURE);
+    functions_of(FIXTURE, options)
+}
+
+fn functions_of(fixture: &str, options: &[&str]) -> Vec<Value> {
+    let fixture = common::fixture(fixture);
     let specs = common::repo_root().join("specs").to_str().unwrap().to_owned();
     let mut args = vec!["decompile-all", fixture.as_str(), "--json", "--jobs", "1", "--sleighpath", specs.as_str()];
     args.extend_from_slice(options);
@@ -46,6 +50,16 @@ fn varhomes_moves_only_the_storage_comments() {
         }
     }
     assert!(listed > 0, "no local of {FIXTURE} passes through two locations");
+}
+
+/// `mov ecx,edi`, then as many reads of `rcx` as of `rdi`: the argument's
+/// register is not where its copy lives.
+#[test]
+fn a_copied_argument_lives_in_the_copy() {
+    let args = |value| ["--functions", "ipa_loop", "--option", "varhomes", value];
+    let code = |value| functions_of("lockedcallargs_gcc_O2_x86_64", &args(value))[0]["code"].as_str().unwrap().to_owned();
+    assert!(code("all").contains("  unsigned long v2; // rcx | rdi\n"), "{}", code("all"));
+    assert!(code("primary").contains("  unsigned long v2; // rcx\n"), "{}", code("primary"));
 }
 
 #[test]
