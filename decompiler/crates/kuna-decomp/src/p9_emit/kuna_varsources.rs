@@ -9,7 +9,7 @@ use kuna_base::types::int4;
 use kuna_num::opcodes::OpCode;
 
 use crate::architecture::Architecture;
-use crate::context::HighVariableId;
+use crate::context::{HighVariableId, VarnodeId};
 use crate::funcdata::Funcdata;
 
 #[derive(Debug, Clone)]
@@ -136,6 +136,11 @@ pub fn storage_comment(
     None
 }
 
+/// The comment of a declaration with no machine storage, at `place`.
+pub(crate) fn temporary((space, offset): (Rc<AddrSpace>, u64)) -> StorageComment {
+    ("tmp".to_string(), space, offset)
+}
+
 pub fn high_comment(
     fd: &Funcdata,
     arch: &Architecture,
@@ -146,8 +151,7 @@ pub fn high_comment(
     }
     let (homes, fallback) = high_homes(fd, arch, high)?;
     if homes.is_empty() {
-        let (space, offset) = fallback?;
-        return Some(("tmp".to_string(), space, offset));
+        return fallback.map(temporary);
     }
     let text = homes.keys().cloned().collect::<Vec<_>>().join(" | ");
     let (_, (space, offset)) = homes.into_iter().next()?;
@@ -171,22 +175,43 @@ pub fn high_homes(
     Some((homes, fallback))
 }
 
+/// Where a storage location [`walk_homes`] visits comes from.
+pub(crate) enum HomeOrigin<'a> {
+    /// The mapped storage of the Symbol the high refers to.
+    Symbol,
+    /// An instance of the high, or an input of the copy or merge defining one.
+    Instance(VarnodeId),
+    /// A source simplification removed.
+    Source(&'a StorageSource),
+}
+
 /// Each storage `(address, size)` [`high_homes`] draws a home from, in its
-/// order: the Symbol's storage, then every instance (an address-tied stack
-/// piece at its Symbol's start), the sources simplification removed, and the
-/// inputs of the copies and merges defining an instance.  Returns the storage
-/// of the first instance, the fallback for a high with no home.
+/// order: see [`walk_homes`].
 fn visit_homes(
     fd: &Funcdata,
     high: HighVariableId,
     visit: &mut dyn FnMut(&Address, int4),
+) -> Option<Option<(Rc<AddrSpace>, u64)>> {
+    walk_homes(fd, high, true, &mut |address, size, _| visit(address, size))
+}
+
+/// Visit the storage of `high`: the Symbol's, then every instance's (an
+/// address-tied stack piece at its Symbol's start), the sources simplification
+/// removed, and, when `inputs` is set, the inputs of the copies and merges
+/// defining an instance.  Returns the storage of the first instance, the
+/// fallback for a high with no home.
+pub(crate) fn walk_homes(
+    fd: &Funcdata,
+    high: HighVariableId,
+    inputs: bool,
+    visit: &mut dyn FnMut(&Address, int4, HomeOrigin),
 ) -> Option<Option<(Rc<AddrSpace>, u64)>> {
     let own = high;
     let high = fd.high_bank().get(high)?;
     let mut fallback = None;
     if let Some((scope, symbol)) = fd.get_scope_local().zip(high.kuna_ref_symbol()) {
         for (address, size) in scope.symbol_storage(symbol) {
-            visit(&address, size);
+            visit(&address, size, HomeOrigin::Symbol);
         }
     }
     let mut pending: Vec<_> = (0..high.num_instances())
@@ -219,12 +244,12 @@ fn visit_homes(
             address = &address - symbol_offset as i64;
         }
         if !fd.kuna_is_call_transport(id) {
-            visit(&address, varnode.get_size());
+            visit(&address, varnode.get_size(), HomeOrigin::Instance(id));
         }
         for source in fd.kuna_storage_sources(id) {
-            visit(&source.address, source.size);
+            visit(&source.address, source.size, HomeOrigin::Source(source));
         }
-        if let Some(op) = varnode.get_def().and_then(|op| fd.obank().get(op)) {
+        if let Some(op) = varnode.get_def().filter(|_| inputs).and_then(|op| fd.obank().get(op)) {
             if matches!(op.code(), OpCode::CPUI_COPY | OpCode::CPUI_MULTIEQUAL) {
                 for i in 0..op.num_input() {
                     if let Some(input) = op.get_in(i).filter(|&input| {

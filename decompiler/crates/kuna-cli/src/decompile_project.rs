@@ -554,7 +554,7 @@ pub(crate) fn decompile_project(
         }
         let base = kuna_console::project::export_options(targets.len() == 1);
         let funcs = crate::decompile_all::decompile_callee_first(
-            &mut prog, args, targets, explicit, base, &mut landed,
+            &mut prog, args, targets, explicit, whole, base, &mut landed,
         );
         (funcs, None)
     } else {

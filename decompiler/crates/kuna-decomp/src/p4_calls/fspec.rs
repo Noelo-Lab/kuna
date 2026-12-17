@@ -5035,6 +5035,13 @@ impl ProtoModel {
         self.effectlist.push(eff);
         self.effectlist.sort_by(EffectRecord::compare_by_address);
     }
+    /// (kuna `crtnames`) State that a call under this model leaves `storage` as
+    /// it was, in place of what the model says of it.
+    pub fn set_unaffected(&mut self, storage: VarnodeData) {
+        let addr = storage.get_addr();
+        self.effectlist.retain(|eff| eff.get_address() != addr);
+        self.push_effect(EffectRecord::from_varnode(storage, effect_type::UNAFFECTED));
+    }
     /// Append a likely-trash register and re-sort (test/builder hook).
     pub fn push_likely_trash(&mut self, vd: VarnodeData) {
         self.likelytrash.push(vd);

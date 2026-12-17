@@ -2319,6 +2319,55 @@ impl Statements {
         crate::kuna_voidret::restore(arch, k, returns, storage);
     }
 
+    /// Put back the function's own rows, for a round that restores its body
+    /// after other decompiles ran, so the whole tables cannot go back without
+    /// undoing those: its prototype, return and narrow return, `voidret`'s
+    /// return, storage, parameter classes and float return, `elemptr`'s element
+    /// pointers and `gottailcall`'s filing. The reads it made as a caller and
+    /// the records a round collects stay as the later decompiles left them
+    /// (`calleereginputs usercall`'s round, the one that does this).
+    pub fn restore_own(&self, arch: &mut Architecture) {
+        let Some(k) = self.key else { return };
+        restore(arch, k, self.parked.clone());
+        crate::kuna_callrettype::restore(arch, k, self.returned.clone());
+        crate::kuna_narrowret::restore(arch, k, self.narrow.clone());
+        let v = &self.voidret;
+        crate::kuna_voidret::restore(arch, k, v.returns.get(&k).copied(), v.storage.get(&k).cloned());
+        let ledger = &mut arch.kuna_voidret;
+        match v.params.get(&k) {
+            Some(p) => {
+                ledger.params.insert(k, p.clone());
+            }
+            None => {
+                ledger.params.remove(&k);
+            }
+        }
+        match v.float_sources.get(&k) {
+            Some(f) => {
+                ledger.float_sources.insert(k, f.clone());
+            }
+            None => {
+                ledger.float_sources.remove(&k);
+            }
+        }
+        for (set, was) in [(&mut ledger.float_bits, v.float_bits.contains(&k)), (&mut ledger.own_float, v.own_float.contains(&k))] {
+            if was {
+                set.insert(k);
+            } else {
+                set.remove(&k);
+            }
+        }
+        crate::kuna_elemptr::restore(arch, k, crate::kuna_elemptr::statement_in(&self.elemptr, k));
+        match self.gottailcall.callable.get(&k) {
+            Some(c) => {
+                arch.kuna_gottailcall.callable.insert(k, *c);
+            }
+            None => {
+                arch.kuna_gottailcall.callable.remove(&k);
+            }
+        }
+    }
+
     /// What the function had stated about what it returns, for a round that
     /// compares a redo's statement with it.
     pub fn said(&self) -> Said {

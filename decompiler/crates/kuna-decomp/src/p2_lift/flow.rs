@@ -629,6 +629,12 @@ pub trait FlowEnvironment {
         None
     }
 
+    /// The register the x86 stack probe at the direct-call `entry` takes its size in.
+    /// See [`crate::kuna_stackprobecall`].
+    fn query_call_stack_probe_size(&self, _entry: &Address) -> Option<kuna_num::pcoderaw::VarnodeData> {
+        None
+    }
+
     /// Does the function at the direct-call `entry` move its caller's stack
     /// pointer (`_chkstk`, `__SEH_prolog4`)? See
     /// [`crate::p4_calls::kuna_calleestackargs`].
@@ -3642,7 +3648,14 @@ truncating the fall-through here"
             // can route to inject- vs inline-subfunction.  `option inline <name>`
             // (no inject id) sets is_inline only; `IfcFixupApply` sets the inject
             // id (which also implies inline, fspec.cc `setInjectId`).
-            let inject_id = self.env.query_call_inject_id(&entry);
+            let mut inject_id = self.env.query_call_inject_id(&entry);
+            if inject_id >= 0
+                && self.env.query_call_stack_probe_size(&entry).is_some_and(|size| {
+                    !crate::kuna_stackprobecall::size_is_constant(&self.data, op, &size)
+                })
+            {
+                inject_id = -1;
+            }
             let mut is_inline_call = false;
             if inject_id >= 0 {
                 fc.proto_mut().set_inject_id(inject_id);

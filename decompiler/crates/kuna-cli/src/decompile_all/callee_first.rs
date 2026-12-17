@@ -19,6 +19,7 @@ pub(super) fn decompile_entries_callee_first(
     args: &Args,
     targets: Vec<FunctionEntry>,
     explicit: bool,
+    whole: bool,
 ) -> Vec<FuncResult> {
     let base = kuna_console::project::DecompileOptions {
         no_vars: args.no_vars,
@@ -31,7 +32,7 @@ pub(super) fn decompile_entries_callee_first(
         want_tokens: args.omit.tokens,
         want_pointer_arguments: true,
     };
-    decompile_callee_first(prog, args, targets, explicit, base, &mut |_| {})
+    decompile_callee_first(prog, args, targets, explicit, whole, base, &mut |_| {})
 }
 
 /// (kuna `protoorder`) [`decompile_entries_callee_first`] for a driver that
@@ -45,15 +46,22 @@ pub(super) fn decompile_entries_callee_first(
 /// the park's answers about the targets are taken up front
 /// ([`CallGraph::callback_refs`]) and the graph is dropped, its free pages
 /// returned, before the loop.
+///
+/// `whole` says `targets` is the whole inventory, the only run on which
+/// `calleereginputs auto` takes `usercall`.
 pub(crate) fn decompile_callee_first(
     prog: &mut ConsoleProgram,
     args: &Args,
     targets: Vec<FunctionEntry>,
     explicit: bool,
+    whole: bool,
     base: kuna_console::project::DecompileOptions,
     landed: &mut dyn FnMut(&FuncResult),
 ) -> Vec<FuncResult> {
     super::arm_fn_budgets(prog, args);
+    if whole {
+        kuna_decomp::kuna_calleereginputs::resolve_auto(prog.arch_mut());
+    }
     let cycles = prog.arch().protoorder.states_in_cycles();
     let graph = CallGraph::build(prog, &args.binary, args.slice_pref());
     let plan = match &graph {
@@ -360,7 +368,10 @@ fn caller_args_round(
 /// shortest first, within [`CALLER_ARGS_BUDGET_PCT`] of what the first pass
 /// printed (bodies of at most [`CALLEE_VOTE_MAX_LINES`] lines are free); a
 /// callee whose group does not fit states nothing, so a callee and its callers
-/// never disagree about the argument.
+/// never disagree about the argument. A decision that costs a call of its group
+/// an argument ([`super::custom_reg_callers::lost_arguments`]), or a member its
+/// redo (it ran out of its budget), is taken back and the group decompiled once
+/// more without it.
 fn custom_reg_round(
     prog: &mut ConsoleProgram,
     custom_plan: &super::custom_reg_callers::CustomRegPlan,
@@ -371,6 +382,7 @@ fn custom_reg_round(
 ) {
     let mut budget = slots.printed() * CALLER_ARGS_BUDGET_PCT / 100;
     let mut keys: BTreeMap<u64, u16> = BTreeMap::new();
+    let mut refused = BTreeSet::new();
     // (`usercall`) A second round decides a callee that only hands its EAX, ECX
     // or EDX on to a callee the first round gave that register.
     let rounds = if custom_plan.usercall() { CUSTOM_REG_ROUNDS } else { 1 };
@@ -396,35 +408,74 @@ fn custom_reg_round(
         // (`usercall`) The callees `custom` alone decides go first, in its order.
         let mut groups: Vec<(bool, bool, usize, u64, BTreeSet<u64>)> = decision
             .groups()
-            .filter(|(callee, _, _, _)| !keys.contains_key(callee))
+            .filter(|(callee, _, _, _)| !keys.contains_key(callee) && !refused.contains(callee))
             .map(|(callee, members, near, first)| (!first, !near, charge(&members, &BTreeSet::new()), callee, members))
             .collect();
         groups.sort_unstable();
         let mut admitted = BTreeSet::new();
-        let mut kept = BTreeSet::new();
+        let mut fresh: BTreeMap<u64, u16> = BTreeMap::new();
         for (_, _, _, callee, members) in groups {
             let cost = charge(&members, &admitted);
-            if cost <= budget {
+            if let Some(key) = decision.key(callee).filter(|_| cost <= budget) {
                 budget -= cost;
                 admitted.extend(members);
-                kept.insert(callee);
+                fresh.insert(callee, key);
             }
         }
-        if kept.is_empty() {
+        if fresh.is_empty() {
             return;
         }
-        keys.extend(kept.iter().filter_map(|&c| decision.key(c).map(|k| (c, k))));
-        super::custom_reg_callers::install(prog, &keys);
-        for &(index, park) in plan {
-            if !vote_key(&targets[index]).is_some_and(|k| admitted.contains(&k.1)) {
-                continue;
+        let before = super::custom_reg_callers::printed_calls(prog, &admitted);
+        let mut undecided = BTreeMap::new();
+        // Each pass after the first takes back the decisions that cost a call an
+        // argument or a function its redo, so it runs at most once per decision.
+        while !admitted.is_empty() {
+            let installed = keys.iter().chain(&fresh).map(|(&c, &k)| (c, k)).collect();
+            super::custom_reg_callers::install(prog, &installed);
+            let mut lost = BTreeSet::new();
+            for &(index, park) in plan {
+                let Some(k) = vote_key(&targets[index]).filter(|k| admitted.contains(&k.1)) else { continue };
+                undecided.entry(index).or_insert_with(|| {
+                    (slots.snapshot(index), kuna_decomp::kuna_protoorder::Statements::of(prog.arch(), &targets[index].addr))
+                });
+                let redo = Redo::of(prog, &targets[index], park, base);
+                match slots.get(index) {
+                    // It keeps the body it had without any of this round's decisions,
+                    // and what that body stated.
+                    Some(first) if !kuna_console::project::redo_replaces(&first, &redo.again) => {
+                        redo.discard(prog);
+                        let (slot, stated) = &undecided[&index];
+                        slots.restore(index, slot.clone());
+                        stated.restore_own(prog.arch_mut());
+                        lost.insert(k.1);
+                    }
+                    _ => slots.put(index, redo.again),
+                }
             }
-            let redo = Redo::of(prog, &targets[index], park, base);
-            match slots.get(index) {
-                Some(first) if !kuna_console::project::redo_replaces(&first, &redo.again) => redo.discard(prog),
-                _ => slots.put(index, redo.again),
+            let failed = lost.clone();
+            lost.extend(super::custom_reg_callers::lost_arguments(prog, &admitted, &before, &fresh, &installed));
+            // A function no decision stands for can lose one in the redo itself,
+            // which sees more than its first decompile did: it keeps that one.
+            let decided: BTreeSet<u64> =
+                decision.groups().filter(|(c, ..)| fresh.contains_key(c)).flat_map(|(_, members, ..)| members).collect();
+            for &(index, _) in plan {
+                if vote_key(&targets[index]).is_some_and(|k| lost.contains(&k.1) && !decided.contains(&k.1)) {
+                    // Restored after other decompiles ran: its own statements go
+                    // back, the tables the later decompiles wrote stay theirs.
+                    let (slot, stated) = &undecided[&index];
+                    slots.restore(index, slot.clone());
+                    stated.restore_own(prog.arch_mut());
+                }
+            }
+            admitted.clear();
+            for (callee, members, _, _) in decision.groups() {
+                if !members.is_disjoint(&lost) && fresh.remove(&callee).is_some() {
+                    refused.insert(callee);
+                    admitted.extend(members.difference(&failed));
+                }
             }
         }
+        keys.extend(fresh);
     }
 }
 

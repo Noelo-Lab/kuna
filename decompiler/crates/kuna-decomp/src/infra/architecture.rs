@@ -81,6 +81,11 @@ fn find_child(el: &Rc<kuna_base::xml::Element>, nm: &str) -> Option<Rc<kuna_base
     el.get_children().iter().find(|c| c.get_name() == nm).map(Rc::clone)
 }
 
+/// An entry address as the `(space, offset)` the per-function tables are keyed by.
+fn entry_key(addr: &Address) -> Option<(int4, uintb)> {
+    Some((addr.get_space()?.get_index(), addr.get_offset()))
+}
+
 /// String value of attribute `nm` on `el`, or `None` if absent.
 fn attr_str(el: &Rc<kuna_base::xml::Element>, nm: &str) -> Option<String> {
     el.get_attribute_value(nm).ok().map(|b| String::from_utf8_lossy(b).into_owned())
@@ -552,6 +557,10 @@ pub struct Architecture {
     /// (kuna `calleereginputs`) Does an x86-32 call take `__thiscall` or
     /// `__fastcall` from the registers its callee reads?
     pub callee_reginputs: bool,
+    /// (kuna `calleereginputs auto`, the default) Take `usercall` on a
+    /// whole-binary run of an image [`Self::image_rich_header`] marks, `on`
+    /// elsewhere; see [`crate::p4_calls::kuna_calleereginputs::resolve_auto`].
+    pub callee_reginputs_auto: bool,
     /// (kuna `calleereginputs custom`) Also recover a callee-saved register
     /// (EBX, ESI, EDI) as a custom argument where the callee reads it and
     /// every direct call site in the image sets it; see
@@ -630,6 +639,25 @@ pub struct Architecture {
     /// FACT, not an option: written once at `load file` and the thing `option
     /// pebnames auto` tests.  The XML `<binaryimage>` bootstrap never sets it.
     pub image_windows_user: bool,
+    /// (kuna `wintypes`) Did the load build types from the Windows API table?
+    /// A fact: the rules that hold a tabled record to its uses ask it.
+    pub image_sdk_types: bool,
+    /// (kuna) Does the image carry the `Rich` header only Microsoft's linker
+    /// writes?  A fact written at `load file`, like `image_windows_user`, and
+    /// the thing `option calleereginputs auto` tests.  The XML `<binaryimage>`
+    /// and `--raw-image` bootstraps never set it.
+    pub image_rich_header: bool,
+    /// (kuna `wintypes constants`) Where the printer reads the SDK's names for
+    /// the values of a declared import's slots: set by the load that declared
+    /// one ([`crate::kuna_winconstants`]).
+    pub sdk_constants: Option<crate::kuna_winconstants::Lookup>,
+    /// (kuna `wintypes`) Where a decompile reads the table's declaration of
+    /// the API a `GetProcAddress` names, and which libraries export it: set
+    /// with [`Self::sdk_constants`] ([`crate::kuna_procaddress`]).
+    pub sdk_prototype: Option<(crate::kuna_procaddress::Prototype, crate::kuna_procaddress::Exports)>,
+    /// (kuna `wintypes constants`) Print those names; `option wintypes sdk`
+    /// keeps the numbers.
+    pub wintypes_constants: bool,
     /// (kuna) Did the loader identify the image as a program for an operating
     /// system's user space (an ELF with a program interpreter, a dynamic section
     /// naming a shared object, an ABI-tag note, or a Linux/BSD `EI_OSABI`)?  A
@@ -1093,6 +1121,9 @@ pub struct Architecture {
     /// (kuna) `repstring frame`: also collapse a copy or fill of a constant
     /// count into the function's own frame.
     pub rep_string_frame: bool,
+    /// (kuna `stringcalls`) When an inlined string or memory routine prints as
+    /// the library call.  See [`crate::p3_dataflow::kuna_stringcalls`].
+    pub string_calls: crate::kuna_stringcalls::StringCalls,
     /// (kuna) Region-based (Phoenix/SAILR) structurer: structure the CFG by
     /// walking the [`KunaRegionIdentifier`](crate::p7_regions::kuna_regionid)
     /// region tree and matching Phoenix acyclic schemas instead of running
@@ -1696,6 +1727,10 @@ pub struct Architecture {
     /// some decompile reaches from a site the call graph does not attribute to
     /// that caller states nothing.
     pub kuna_custom_reg_calls: std::collections::HashMap<uintb, std::collections::BTreeSet<(uintb, uintb)>>,
+    /// (kuna `calleereginputs custom`) What each function's last decompile
+    /// printed at its direct calls, so the driver sees a decision that costs a
+    /// call an argument.
+    pub kuna_custom_reg_args: crate::p4_calls::kuna_calleereginputs::PrintedArgs,
     /// (kuna) Each x86-32 callee's stack effect read off its own code; see
     /// [`crate::kuna_calleepurge`].
     pub kuna_callee_purge: RefCell<crate::kuna_calleepurge::Cache>,
@@ -1802,6 +1837,10 @@ pub struct Architecture {
     /// pass's decision, which also requires the target to be an x86-64 ELF
     /// against glibc.
     pub analysis_libctypes_glibc: bool,
+    /// (kuna) Gate the Windows API prototypes, typedefs and records on a PE
+    /// image (`wintypes`); default `constants`. Catalog-visible twin of the load-time
+    /// [`crate::kuna_wintypes`] setting.
+    pub analysis_wintypes: bool,
     /// (kuna) Gate the string-literal pass (`strings`); default on.
     pub analysis_strings: bool,
     /// (kuna) Gate the 2-byte (UTF-16LE) width of the string-literal pass
@@ -2057,6 +2096,10 @@ pub struct Architecture {
     /// and types the parameters `main`'s own analysis recovers
     /// ([`crate::kuna_elfmaindecl`]).
     pub elfmain_main_decl: Option<(Address, crate::fspec::PrototypePieces)>,
+    /// (kuna `entrymainproto`) The functions whose parked prototype states what
+    /// the platform passes, not what the body reads
+    /// ([`Self::set_stated_entry_prototype_at`]), by `(space, offset)`.
+    stated_entries: Rc<std::collections::BTreeSet<(int4, uintb)>>,
     /// (kuna `formatstring`) The call points, among the prototype overrides of
     /// the drive in progress, whose override a resolved format string produced.
     /// Set by the console's decompile step around each drive; the flow build
@@ -2137,6 +2180,9 @@ pub struct Architecture {
     /// with a nonzero status never returns, so without the prune the flow-follower walks
     /// past the call into the next function and absorbs it. Sorted/deduped.
     pub error_noreturn_callsites: Vec<u64>,
+    /// (kuna `crtnames`) Entries of the x86 stack probes the fingerprint table
+    /// named, which take their size in EAX. See [`crate::kuna_stackprobecall`].
+    pub kuna_stack_probes: std::collections::BTreeSet<u64>,
     /// (kuna #1288) The MS-DOS exit interrupts (`INT 20h`, `INT 27h`, `INT 21h`
     /// with AH 00h/31h/4Ch) of a real-mode raw or MZ load, sorted. The raw
     /// discovery finds them (`kuna_analysis::listing::kuna_dosexit`); flow ends
@@ -2159,6 +2205,12 @@ pub struct Architecture {
     pub analysis_fid: bool,
     /// Require matching specific hash and instruction count for FID renames.
     pub analysis_fid_strict: bool,
+    /// (kuna `crtnames`) Name the statically linked Visual C++ runtime of a PE
+    /// image from the built-in fingerprint table. Default-on.
+    pub analysis_crtnames: bool,
+    /// (kuna `crtnames on`) Name the string and memory routines the table misses by
+    /// running them on test vectors. Default-on.
+    pub analysis_crtbehave: bool,
     /// (kuna) Name library functions from FLIRT `.sig` files listed in `KUNA_FLIRT_SIGS` (`flirt`). Default off.
     pub analysis_flirt: bool,
     /// (kuna) Gate the MSVC RTTI / vftable recovery pass (`rtti`); default **off**.
@@ -2800,6 +2852,7 @@ impl Architecture {
             caller_ptr: false, // (kuna) option callerptr
             vcall_this: false, // (kuna) option vcallthis; reset_defaults sets the shipped default
             callee_reginputs: true, // (kuna) option calleereginputs; default on, inert off x86-32 Windows
+            callee_reginputs_auto: true, // (kuna) option calleereginputs `auto`, the default
             callee_reginputs_custom: false, // (kuna) option calleereginputs `custom`; reset_defaults sets the shipped default
             callee_reginputs_usercall: false, // (kuna) option calleereginputs `usercall`
             return_branch: false, // (kuna) option returnbranch; reset_defaults sets the shipped default
@@ -2823,7 +2876,12 @@ impl Architecture {
             struct_merge: crate::kuna_structmerge::StructMergeMode::Off, // (kuna) option structmerge; reset_defaults sets the shipped default
             struct_headless: crate::kuna_structheadless::StructHeadlessMode::Off, // (kuna) option structheadless; reset_defaults sets the shipped default
             field_type: false, // (kuna) option fieldtype; reset_defaults sets the shipped default
+            image_sdk_types: false,
+            sdk_constants: None,
+            sdk_prototype: None,
+            wintypes_constants: false,
             image_windows_user: false, // (kuna) a load-time fact; set by the console's `load file`
+            image_rich_header: false, // (kuna) likewise
             chkstk_darwin: false, // (kuna) option chkstkdarwin; reset_defaults sets the shipped default
             type_vote: false, // (kuna) option typevote; reset_defaults sets the shipped default
             tail_merge: false, // (kuna) option tailmerge; reset_defaults sets the shipped default
@@ -2937,6 +2995,7 @@ impl Architecture {
             stdio_macro: false, // (kuna) option stdiomacro; reset_defaults sets the shipped default
             rep_string: false, // (kuna) option repstring; reset_defaults sets the shipped default
             rep_string_frame: false, // (kuna) option repstring frame; reset_defaults sets the shipped default
+            string_calls: crate::kuna_stringcalls::StringCalls::Off, // (kuna) option stringcalls; reset_defaults sets the shipped default
             region_structure: true,
             guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode::Off, // (kuna) option guardarm; reset_defaults sets the shipped default
             loop_continue: true,
@@ -3050,6 +3109,7 @@ impl Architecture {
             kuna_custom_reg_models: Rc::new(std::collections::HashMap::new()),
             kuna_custom_reg_reads: std::collections::HashMap::new(),
             kuna_custom_reg_calls: std::collections::HashMap::new(),
+            kuna_custom_reg_args: Default::default(),
             kuna_callee_purge: RefCell::new(crate::kuna_calleepurge::Cache::default()),
             kuna_calleeargs: true,
             kuna_retpop: false,
@@ -3080,6 +3140,7 @@ impl Architecture {
             analysis_go_type_globals: false,
             analysis_libctypes: false,
             analysis_libctypes_glibc: false,
+            analysis_wintypes: false,
             analysis_x86listingswitch: false,
             analysis_addrtakenentry: false,
             analysis_flowmode: false,
@@ -3119,6 +3180,7 @@ impl Architecture {
             format_call_overrides: std::collections::BTreeMap::new(),
             format_stack_args: std::rc::Rc::new(std::collections::BTreeMap::new()),
             elfmain_main_decl: None,
+            stated_entries: Rc::default(),
             format_override_callpoints: std::collections::BTreeSet::new(),
             format_site_audit: None,
             kuna_callee_overrides: std::collections::BTreeMap::new(),
@@ -3133,10 +3195,13 @@ impl Architecture {
             analysis_noreturn_propagate: false,
             analysis_noreturn_reach: false,
             error_noreturn_callsites: Vec::new(),
+            kuna_stack_probes: std::collections::BTreeSet::new(),
             dos_exit_sites: Vec::new(),
             kernel_bug_sites: Vec::new(),
             analysis_fid: false,
             analysis_fid_strict: false,
+            analysis_crtnames: false,
+            analysis_crtbehave: false,
             analysis_flirt: false,
             analysis_rtti: false,
             analysis_vftableshape: false,
@@ -3417,6 +3482,7 @@ impl Architecture {
         self.strlen_scan = true; // (kuna) option strlenscan default-on: an inline repnz scasb length prints as strlen; byte-identical on gcc 11 decbench output, 0/675 datatest assertions
         self.rep_string = true; // (kuna) option repstring default-on: an x86 rep movs/stos/cmpsb loop prints as a copy, fill or compare builtin; inert off x86, 0/675 datatest assertions
         self.rep_string_frame = true; // (kuna) option repstring default `frame`: a constant-count copy or fill into the function's own frame is a builtin too
+        self.string_calls = crate::kuna_stringcalls::StringCalls::Auto; // (kuna) option stringcalls default `auto`: the Windows compiler models only; byte-identical on every other target
         self.cortexmpriv = true; // (kuna) DIV-99: default-ON; the fixup is registered only on a language that declares the user-op (ARM), so inert elsewhere; "the core is privileged" is a modelling judgement, so `off` audits unprivileged Thread-mode code
         self.byte_store_width = true; // (kuna) option bytestorewidth: default on
         self.bool_branch_keep = true; // (kuna) option boolbranch default tree (as return): a 0/1 select under a branch instruction keeps its if; conditional execution still folds
@@ -3457,6 +3523,7 @@ impl Architecture {
         self.ptr_from_use = crate::p5_types::kuna_ptrfromuse::PtrFromUseMode::Void; // (kuna) option ptrfromuse default void: 0/675 datatests, stages PARITY OK, type_match 0 worse over 10,748 decbench functions; evidence in docs/features/ptrfromuse/default-on-evaluation.md
         self.callbacktype = crate::kuna_callbacktype::CallbackTypeMode::On; // (kuna) option callbacktype default `on`: a function whose address reaches exactly one kind of declared callback slot takes that slot's prototype; evidence in docs/features/callbacktype/default-on-evaluation.md
         self.callee_reginputs = true; // (kuna) option calleereginputs default-on: only x86-32 Windows (x86win.cspec) decodes a callee; 0/675 datatest assertions move
+        self.callee_reginputs_auto = true; // (kuna) option calleereginputs `auto`: `usercall` on a whole-binary run of an MSVC-linked image, else `on`
         self.callee_reginputs_custom = crate::p4_calls::kuna_calleereginputs::CUSTOM_DEFAULT; // (kuna) option calleereginputs `custom`: callee-saved EBX/ESI/EDI custom args; see the module and docs/spec chapter 04
         self.callee_reginputs_usercall = false; // (kuna) option calleereginputs `usercall`: EAX/ECX/EDX custom args too
         self.caller_ptr = true; // (kuna) option callerptr default-on: inert without a callee-first pass, so 0/675 datatest assertions move; on the 444-slice decbench sweep 244 decisions gain and 1 is lost
@@ -3493,6 +3560,8 @@ impl Architecture {
         // load-time env bridge, which defaults to match this.
         self.analysis_libctypes = true;
         self.analysis_libctypes_glibc = true;
+        self.analysis_wintypes = true;
+        self.wintypes_constants = true;
         // (kuna) DIV-141 built-in Win32 API signature table -- default-ON.
         // (kuna) DIV-139 declared-name libc prototype lookup -- default-ON.
         self.analysis_strings = true;
@@ -3570,6 +3639,8 @@ impl Architecture {
         self.analysis_noreturn_reach = true; // (kuna) DIV-19 default-on: REMOVES CODE (CFG-reachability no-return, Ghidra's FindNoReturnFunctionsAnalyzer.targetOnlyCallsNoReturn — mid-body no-return calls, dead returns, switch-of-no-return). Sub-rule of noreturn_propagate, gated on the Listing (default-off), so every parity gate is byte-identical (real-ELF Listing path only); restore with `option noreturn_reach off`
         self.analysis_fid = false; // FID fingerprint matcher consumer default-off
         self.analysis_fid_strict = false;
+        self.analysis_crtnames = true; // (kuna) static C runtime names, PE-only
+        self.analysis_crtbehave = true;
         self.analysis_flirt = false;
         self.analysis_jniregister = true;
         self.analysis_jnicalls = false;
@@ -3932,6 +4003,9 @@ impl Architecture {
         pieces: crate::fspec::PrototypePieces,
     ) {
         if let Ok(sid) = self.query_global_function(name) {
+            if let Some(key) = self.symboltab.function_entry_address(sid).as_ref().and_then(entry_key) {
+                Rc::make_mut(&mut self.stated_entries).remove(&key);
+            }
             self.symboltab.set_function_proto_pieces(sid, pieces);
         }
     }
@@ -3953,8 +4027,27 @@ impl Architecture {
         pieces: crate::fspec::PrototypePieces,
     ) {
         if let Some((sid, _)) = self.symboltab.find_function_across_scopes(addr) {
+            if let Some(key) = entry_key(addr) {
+                Rc::make_mut(&mut self.stated_entries).remove(&key);
+            }
             self.symboltab.set_function_proto_pieces(sid, pieces);
         }
+    }
+
+    /// (kuna `entrymainproto`) Park the prototype the platform states for the
+    /// function it calls at `addr` (`main(argc, argv, envp)`). It says what the
+    /// registers hold, not that the body uses them, so the function's own
+    /// analysis does not take it as evidence that a call the body leaves such a
+    /// register in receives it ([`Self::is_stated_entry`]).
+    pub fn set_stated_entry_prototype_at(&mut self, addr: &Address, pieces: crate::fspec::PrototypePieces) {
+        self.set_function_prototype_pieces_at(addr, pieces);
+        Rc::make_mut(&mut self.stated_entries).extend(entry_key(addr));
+    }
+
+    /// Is the prototype parked at `addr` one the platform states, not one a
+    /// source declares?
+    pub fn is_stated_entry(&self, addr: &Address) -> bool {
+        entry_key(addr).is_some_and(|key| self.stated_entries.contains(&key))
     }
 
     /// Commit a Go DWARF declaration and its verified input roles as one symbol record.
@@ -4225,6 +4318,10 @@ impl Architecture {
         ctx.elem_ptr_ranges = std::rc::Rc::clone(&self.globalref_ranges); // (kuna) elemptr
         ctx.section_table = self.section_table; // (kuna) ptrfromuse
         ctx.libctypes = self.analysis_libctypes; // (kuna) libctypes (kuna_libcfit)
+        ctx.sdk_types = self.image_sdk_types; // (kuna) wintypes (kuna_libcfit)
+        ctx.sdk_api = self.sdk_prototype.filter(|_| self.analysis_wintypes).map(|(prototype, exports)| {
+            Rc::new(crate::kuna_procaddress::SdkApi::new(prototype, exports, self.archid.clone(), self.data_org().1))
+        });
         ctx.recover_lowered_switch = self.recover_lowered_switch; // loweredswitch
         ctx.nul_terminator = self.nul_terminator; // nulterminator
         ctx.end_ptr_bound = self.end_ptr_bound; // endptrbound
@@ -4269,6 +4366,8 @@ impl Architecture {
         ctx.stdio_macro = self.stdio_macro; // stdiomacro
         ctx.rep_string = self.rep_string; // repstring
         ctx.rep_string_frame = self.rep_string_frame; // repstring frame
+        ctx.string_calls_exact = crate::kuna_fastfailnoreturn::archid_is_windows(&self.archid); // stringcalls
+        ctx.string_calls = self.string_calls.fires(ctx.string_calls_exact); // stringcalls
         ctx.region_structure = self.region_structure; // regionstructure
         ctx.guard_arm = self.guard_arm; // guardarm
         ctx.loop_continue = self.loop_continue;
@@ -4492,6 +4591,7 @@ impl Architecture {
                     .collect()
             };
         ctx.bound_proto_models = Rc::clone(&self.loader_proto_models);
+        ctx.stated_entries = Rc::clone(&self.stated_entries);
         ctx.swift_abi = self.loader_swift_abi.clone();
         ctx.swift_enum_cases = Rc::clone(&self.loader_swift_enum_cases);
         ctx.virtual_this = crate::p4_calls::kuna_calleereginputs::virtual_this(self);
@@ -5441,7 +5541,8 @@ impl Architecture {
             BUILTIN_MEMSET16, BUILTIN_MEMSET32, BUILTIN_MEMSET64,
             BUILTIN_GETCHAR_UNLOCKED, BUILTIN_GETC_UNLOCKED, BUILTIN_PUTCHAR_UNLOCKED, BUILTIN_PUTC_UNLOCKED,
             BUILTIN_STRINGDATA, BUILTIN_STRLEN, BUILTIN_STRNCPY, BUILTIN_SYSCALL_ERROR,
-            BUILTIN_VA_START, BUILTIN_VOLATILE_READ, BUILTIN_VOLATILE_WRITE, BUILTIN_WCSNCPY,
+            BUILTIN_STRCAT, BUILTIN_STRCMP, BUILTIN_STRCPY, BUILTIN_VA_START, BUILTIN_VOLATILE_READ, BUILTIN_VOLATILE_WRITE,
+            BUILTIN_WCSCPY, BUILTIN_WCSLEN, BUILTIN_WCSNCPY,
         };
         // Split the &mut userops borrow from the &self type-factory read by
         // building a small adapter over the (already-populated) factory.
@@ -5482,6 +5583,10 @@ impl Architecture {
             // (kuna repstring) the fills and the compare a repeated string
             // instruction prints as.
             for id in [BUILTIN_MEMSET16, BUILTIN_MEMSET32, BUILTIN_MEMSET64, BUILTIN_MEMCMP] {
+                userops.register_builtin(id, &adapter)?;
+            }
+            // (kuna stringcalls) the calls an inlined string loop stands for.
+            for id in [BUILTIN_STRCMP, BUILTIN_STRCPY, BUILTIN_STRCAT, BUILTIN_WCSLEN, BUILTIN_WCSCPY] {
                 userops.register_builtin(id, &adapter)?;
             }
             // (kuna stdiomacro) glibc's inline stdio fast paths.

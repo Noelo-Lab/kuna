@@ -19,19 +19,11 @@
 //! - the **prototype** `int main(int argc, char **argv)`, parked by that name.
 //!
 //! The prototype is the Mach-O analog of what [`super::kuna_entrymainproto`]
-//! recovers on a PE, and it exists for the same reason: kuna reads a callee's
+//! states on a PE, and it exists for the same reason: kuna reads a callee's
 //! parameters out of the callee's OWN body, so a `main` that ignores its
-//! arguments never reads `rdi`/`rsi` and is declared `void(void)`. On a PE the
-//! arguments are recoverable only by reading the in-image CRT startup's call
-//! site, which is why that pass is a byte scan for a named-accessor cluster.
-//! Mach-O needs none of that: the C runtime that calls `main` lives in
-//! `libdyld.dylib`, outside the image, and the ABI it uses is fixed. The two
-//! passes are deliberately typed differently for that reason — `entrymainproto`
-//! reports the widths its call site establishes and refuses to assert the C
-//! library's declaration (the same shape carries `wmain`'s `wchar_t **`),
-//! whereas `LC_MAIN` *is* the POSIX `main` by definition, so the real
-//! `int` / `char **` spelling is the honest one and lets a string literal render
-//! through `argv[i]`.
+//! arguments never reads `rdi`/`rsi` and is declared `void(void)`. `LC_MAIN` *is*
+//! the POSIX `main` by definition, so the `int` / `char **` spelling is the honest
+//! one and lets a string literal render through `argv[i]`.
 //!
 //! `envp` is deliberately NOT declared. `dyld` does pass it (and a fourth
 //! `apple` pointer), but a three- or four-parameter `main` is unconventional

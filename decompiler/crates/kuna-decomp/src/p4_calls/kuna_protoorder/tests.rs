@@ -1311,6 +1311,29 @@ mod kept_statement {
         assert!(settles_again(&arch, k));
     }
 
+    /// The `usercall` round restores a body after other decompiles ran: the
+    /// function's own rows go back, and what the later decompiles wrote stays.
+    #[test]
+    fn a_body_restored_after_other_decompiles_takes_back_its_own_rows() {
+        let (mut arch, (fd, entry, k)) = (program(), function());
+        let other = (k.0, k.1 + 0x100);
+        park(&mut arch, &fd, &entry, &takes(1), ProtoOrderMode::Types).expect("the kept decompile states int f(int)");
+        record_the_rest(&mut arch, k, true);
+        let before = Statements::of(&arch, &entry);
+        park(&mut arch, &fd, &entry, &takes(2), ProtoOrderMode::Types).expect("the redo states int f(int, int)");
+        record_the_rest(&mut arch, k, false);
+        // A later decompile of another function.
+        arch.kuna_voidret.params.insert(other, vec![Some(true)]);
+        before.restore_own(&mut arch);
+        assert_eq!(statement(&arch, k).map(|s| s.inputs.len()), Some(1));
+        assert!(same(&crate::kuna_callrettype::statement(&arch, k), &before.returned));
+        assert!(same(&crate::kuna_narrowret::statement(&arch, k), &before.narrow));
+        assert_eq!(arch.kuna_voidret.params.get(&k), Some(&vec![Some(false), Some(true)]));
+        assert!(arch.kuna_voidret.float_bits.contains(&k) && arch.kuna_voidret.own_float.contains(&k));
+        assert_eq!(arch.kuna_gottailcall.callable.get(&k), Some(&Callee { stated: true, returns: true }));
+        assert_eq!(arch.kuna_voidret.params.get(&other), Some(&vec![Some(true)]), "a later decompile's row was undone");
+    }
+
     /// The caller-argument and vote rounds edit their ledgers after they drop a
     /// redo; what the round itself wrote before the redo stays.
     #[test]

@@ -2167,9 +2167,15 @@ pub fn state(arch: &mut crate::architecture::Architecture, entry: &Address, data
     }
 }
 
-/// Set what the function keyed `k` stated for its callers, as [`state`] does,
-/// for a test of a round's put-back (`kuna_protoorder::Statements`).
-#[cfg(test)]
+/// What the function keyed `k` stated for its callers ([`state`]) in `ledger`,
+/// a copy a round took (`kuna_protoorder::Statements`).
+pub(crate) fn statement_in(ledger: &Ledger, k: (int4, uintb)) -> Option<Rc<Stated>> {
+    ledger.stated.get(&k).cloned()
+}
+
+/// Put back `stated`, what the function keyed `k` stated for its callers, as
+/// [`state`] does: for a round that restores a body after other decompiles ran
+/// (`kuna_protoorder::Statements::restore_own`), and for tests.
 pub(crate) fn restore(arch: &mut crate::architecture::Architecture, k: (int4, uintb), stated: Option<Rc<Stated>>) {
     match stated {
         Some(s) => {
