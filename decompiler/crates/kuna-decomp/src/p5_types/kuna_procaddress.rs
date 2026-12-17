@@ -9,9 +9,12 @@
 //! declares, the call's result is typed as a pointer to that declaration
 //! ([`output_type`]), and the variable takes the API's name through the
 //! library naming pass (`kuna_libcnames`). `FARPROC` is `void *` in the
-//! table, so the assignment needs no cast. A call through it then takes the
-//! prototype the way any call through a typed function pointer does
-//! (`ActionDeindirect`), purge included.
+//! table, so the assignment needs no cast. A call through it takes the
+//! declaration, purge included, while its trials are still open
+//! ([`declare_early`], from `ActionActiveParam`), so its stack arguments are
+//! found on the first pass. Types arrive only after the trials close, so
+//! `ActionDeindirect` giving it later would have to restart the function; it
+//! still does for a target the early walk does not follow.
 //!
 //! The type is declined where it could be wrong:
 //! - the name is not a literal (an ordinal, a computed string);
@@ -32,8 +35,9 @@ use kuna_num::opcodes::OpCode;
 
 use crate::context::{OpId, VarnodeId};
 use crate::dtype::{Datatype, TypeFactory};
-use crate::fspec::{FuncCallSpecs, FuncProto, PrototypePieces, EXTRAPOP_UNKNOWN};
+use crate::fspec::{Containment, FuncCallSpecs, FuncProto, PrototypePieces, EXTRAPOP_UNKNOWN};
 use crate::funcdata::Funcdata;
+use crate::funcdata_varnode::op_iop_decode;
 
 /// The table's declaration of the API `name` for an image of the language
 /// `archid`, and whether it is `__cdecl`.
@@ -200,14 +204,15 @@ struct Reach {
 }
 
 /// How many values a result may reach before it is followed no further.
-const REACH: usize = 64;
+const REACH: usize = 1024;
 
 /// Where the result of `op` goes; `None` past [`REACH`] values.
 fn reach(fd: &Funcdata, op: OpId) -> Option<Reach> {
     let mut out = Reach { values: Vec::new(), stored: Vec::new(), global: false };
-    let mut work: Vec<VarnodeId> = fd.obank().get(op).and_then(|o| o.get_out()).into_iter().collect();
+    let mut seen = HashSet::new();
+    let mut work = results(fd, op);
     while let Some(vn) = work.pop() {
-        if out.values.contains(&vn) {
+        if !seen.insert(vn) {
             continue;
         }
         out.values.push(vn);
@@ -218,7 +223,10 @@ fn reach(fd: &Funcdata, op: OpId) -> Option<Reach> {
         out.global |= v.is_persist();
         if v.is_addr_tied() {
             if let Some(space) = v.get_addr().get_space() {
-                out.stored.push((space.get_index(), v.get_offset()));
+                let at = (space.get_index(), v.get_offset());
+                if !out.stored.contains(&at) {
+                    out.stored.push(at);
+                }
             }
         }
         for d in v.descend_iter() {
@@ -232,6 +240,45 @@ fn reach(fd: &Funcdata, op: OpId) -> Option<Reach> {
     Some(out)
 }
 
+/// The values the result of call `op` starts as: its output, or, before the
+/// call's output is recovered, what the call creates in the storage it
+/// returns in.
+fn results(fd: &Funcdata, op: OpId) -> Vec<VarnodeId> {
+    let Some(o) = fd.obank().get(op) else { return Vec::new() };
+    if let Some(out) = o.get_out() {
+        return vec![out];
+    }
+    let (Some(block), Some(index)) = (o.get_parent(), fd.get_call_specs_index(op)) else { return Vec::new() };
+    let proto = fd.get_call_specs(index).proto();
+    let pointer = fd.get_arch().types().map_or(0, |types| types.get_size_of_pointer());
+    fd.bb_ops(block)
+        .into_iter()
+        .filter_map(|q| {
+            let q = fd.obank().get(q).filter(|q| q.is_indirect_creation())?;
+            let iop = fd.vbank().get(q.get_in(1)?)?;
+            let created = q.get_out()?;
+            let v = fd.vbank().get(created)?;
+            (op_iop_decode(iop.get_offset()) == op
+                && v.get_size() == pointer
+                && proto.characterize_as_output(v.get_addr(), v.get_size()) == Containment::ContainsJustified)
+                .then_some(created)
+        })
+        .collect()
+}
+
+/// The op that defines `vn`: for a value a call creates in the storage it
+/// returns in, before its output is recovered ([`results`]), the call; `None`
+/// for another value a call creates, an input or a constant.
+fn source(fd: &Funcdata, vn: VarnodeId) -> Option<OpId> {
+    let def = fd.vbank().get(vn)?.get_def()?;
+    let o = fd.obank().get(def)?;
+    if !o.is_indirect_creation() {
+        return Some(def);
+    }
+    let call = op_iop_decode(fd.vbank().get(o.get_in(1)?)?.get_offset());
+    results(fd, call).contains(&vn).then_some(call)
+}
+
 /// The libraries a module handle is of, where `vn` is the result of
 /// `LoadLibrary`/`GetModuleHandle` of a literal: their file names, lower case
 /// and without a directory; `""` for `GetModuleHandle(NULL)`, the image.
@@ -243,8 +290,7 @@ fn libraries(fd: &Funcdata, vn: VarnodeId) -> Vec<String> {
         if seen.len() >= REACH || !seen.insert(vn) {
             continue;
         }
-        let Some((d, o)) = fd.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d).map(|o| (d, o)))
-        else {
+        let Some((d, o)) = source(fd, vn).and_then(|d| fd.obank().get(d).map(|o| (d, o))) else {
             continue;
         };
         match o.code() {
@@ -336,4 +382,79 @@ pub fn output_type(fd: &Funcdata, op: OpId) -> Option<Rc<Datatype>> {
     let pointer = fd.get_arch().sdk_api.as_ref()?.pointer(fd.get_arch().types()?, name)?;
     let out = fd.vbank().get(fd.obank().get(op)?.get_out()?)?;
     (out.get_size() == pointer.get_size()).then_some(pointer)
+}
+
+/// The API a call through `vn` reaches, where every value `vn` may hold is
+/// the result of a `GetProcAddress` [`requested`] for that one name.
+fn target(fd: &Funcdata, vn: VarnodeId) -> Option<&'static str> {
+    let mut name = None;
+    let mut seen = HashSet::new();
+    let mut work = vec![vn];
+    while let Some(vn) = work.pop() {
+        if !seen.insert(vn) {
+            continue;
+        }
+        if seen.len() > REACH {
+            return None;
+        }
+        let def = source(fd, vn)?;
+        let o = fd.obank().get(def)?;
+        match o.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => work.push(o.get_in(0)?),
+            OpCode::CPUI_MULTIEQUAL => work.extend((0..o.num_input()).filter_map(|i| o.get_in(i))),
+            OpCode::CPUI_CALL => {
+                let asked = requested(fd, def)?;
+                if name.is_some_and(|n| n != asked) {
+                    return None;
+                }
+                name = Some(asked);
+            }
+            _ => return None,
+        }
+    }
+    name
+}
+
+/// Give each indirect call whose inputs are still being recovered, and whose
+/// target is a `GetProcAddress` result [`requested`] for an API, the API's
+/// declaration now, as `ActionDeindirect` would once types are known: while
+/// the call's trials are open its stack arguments transfer, where later they
+/// are gone and the function restarts. Returns how many calls it declared.
+pub fn declare_early(fd: &mut Funcdata) -> int4 {
+    let Some(sdk) = fd.get_arch().sdk_api.clone() else { return 0 };
+    let mut count = 0;
+    for i in 0..fd.num_calls() {
+        let fc = fd.get_call_specs(i);
+        if !fc.is_input_active() || fc.is_input_locked() {
+            continue;
+        }
+        let op = fc.get_op();
+        let Some(callee) = fd.obank().get(op).filter(|o| o.code() == OpCode::CPUI_CALLIND).and_then(|o| o.get_in(0)) else {
+            continue;
+        };
+        let Some(name) = target(fd, callee) else { continue };
+        let Some(code) = fd.get_arch().types().and_then(|types| sdk.pointer(types, name)).and_then(|p| p.get_ptr_to()) else {
+            continue;
+        };
+        let Some(proto) = code.get_code_prototype().cloned().and_then(|p| crate::kuna_typedcallabi::admit(fd, p)) else {
+            continue;
+        };
+        let purged = with_purge(fd, &code, &proto);
+        let proto = purged.clone().unwrap_or(proto);
+        let mut fc = fd.replace_call_specs(i);
+        let misread = purged.as_ref().is_some_and(|p| {
+            let read = fc.get_effective_extra_pop();
+            fc.get_extra_pop() == EXTRAPOP_UNKNOWN && read != EXTRAPOP_UNKNOWN && read != p.get_extra_pop()
+        });
+        let mut restartlog = crate::kuna_restartlog::RestartLog::new();
+        let result = fc.force_set(fd, &proto, &mut restartlog);
+        if misread {
+            fd.set_restart_pending(true);
+        }
+        fd.restore_call_specs_at(i, fc);
+        if result.is_ok() {
+            count += 1;
+        }
+    }
+    count
 }

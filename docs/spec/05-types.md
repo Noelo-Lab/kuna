@@ -4206,7 +4206,8 @@ The name may be a constant or a global the printer spells as one
 (`s_140083020`). The type is declined, and the result stays `FARPROC`,
 - where the name is not a literal: an ordinal, a string the caller passes;
 - where a value or a frame location the result reaches through copies, casts
-  and joins also holds the result of a `GetProcAddress` for another name
+  and joins (at most 1,024 values) also holds the result of a `GetProcAddress`
+  for another name
   (`p = GetProcAddress(h,"lstrlenA"); if (!p) p = GetProcAddress(h,"lstrlenW");`);
 - where it reaches a global, which other functions read with their own type;
 - where the handle is the result of `LoadLibrary`/`GetModuleHandle` of a
@@ -4216,13 +4217,23 @@ The name may be a constant or a global the printer spells as one
   `wsock32`), of a library the table does not cover, or of `NULL`, the program
   itself. A handle of any other origin is taken to be the system library's.
 
-`ActionDeindirect` then gives a call through the pointer the declaration as
-it does for any pointer to a typed function. On x86 the `__stdcall` model
-leaves the pop unknown, so `kuna_procaddress.rs (with_purge)` resolves it from
-the parameter list first; where the stack solver had read another pop off
-the code at that call, the function restarts so the stack is laid out with
-the API's. Where the solver read none, it keeps its layout: a restart would
-re-type other indirect calls of the function. The library naming pass
+A call through the pointer takes the declaration before its arguments are
+decided: `ActionActiveParam` first asks `kuna_procaddress.rs (declare_early)`,
+which follows the call's target back through copies, casts, joins and
+`INDIRECT`s to the value a `GetProcAddress` call creates in its return
+register (the call's output is recovered only later) and, where every path
+ends at a call for one API the rules above admit, forces the declaration on
+the call while its trials are open, so its stack arguments transfer. Type
+recovery starts only after the trials close, so `ActionDeindirect`, which
+gives the same declaration from the pointer's type, finds no stack
+placeholder left, cannot add the arguments and restarts the function; it
+still does that for a target the walk does not follow (a pointer that may
+also hold a fallback address). On x86 the `__stdcall` model leaves the pop
+unknown, so `kuna_procaddress.rs (with_purge)` resolves it from the parameter
+list first; where the stack solver had read another pop off the code at that
+call, the function restarts so the stack is laid out with the API's. Where
+the solver read none, it keeps its layout: a restart would re-type other
+indirect calls of the function. The library naming pass
 (`kuna_libcnames.rs`, chapter 06) names the local after the API
 (`EnumProcesses`), a frame slot whose first read precedes the call included,
 with `_2` where the name is taken. `tests/stages/kuna-procaddress.xml`.
