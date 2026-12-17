@@ -139,7 +139,7 @@ fn a_library_declares_its_dllmain() {
         rename(b, b"WinMain\0", b"DllMain\0");
     });
     let body = decompile(prog, "DllMain");
-    let decl = "int4 DllMain(void *hinstDLL,uint4 fdwReason,void *lpvReserved)";
+    let decl = "BOOL DllMain(HINSTANCE hinstDLL,DWORD fdwReason,void *lpvReserved)";
     assert!(body.contains(decl), "got:\n{body}");
 }
 

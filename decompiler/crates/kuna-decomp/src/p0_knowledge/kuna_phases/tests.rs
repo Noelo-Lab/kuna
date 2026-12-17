@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_290() {
-    assert_eq!(kuna_num_settables(), 290);
-    assert_eq!(SETTABLE_TABLE.len(), 290);
+fn settable_count_is_291() {
+    assert_eq!(kuna_num_settables(), 291);
+    assert_eq!(SETTABLE_TABLE.len(), 291);
 }
 
 #[test]
-fn tier_counts_are_56_core_166_transform_68_analysis() {
+fn tier_counts_are_56_core_166_transform_69_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_56_core_166_transform_68_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (56, 166, 68));
+    assert_eq!((core, transform, analysis), (56, 166, 69));
 }
 
 #[test]
@@ -307,6 +307,9 @@ fn option_values_live_value_present_for_78() {
         // every `option` command), so no codegen live reader. Default-ON
         // (`opaque`).
         "libctypes",
+        // (kuna) The Windows API declarations and types -- a load-time gate read
+        // through the `KUNA_WINTYPES` env bridge, like `libctypes`. Default-on.
+        "wintypes",
         // (kuna) The libgcc `__divdi3` contract -- an analysis-pass gate read
         // console-side via kuna_live_value, like `libcsigs`. Default-off.
         "libgccsigs",
@@ -1292,7 +1295,7 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `retarms`; its P8 row sits after `errtail`.
     // +1 for `exitthread`; its P8 row sits after `exitjoin`.
     // +1 for `stringcalls`; its P3 row sits after `repstring`.
-    assert_eq!(json.matches("},\n").count(), 289);
+    assert_eq!(json.matches("},\n").count(), 290);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

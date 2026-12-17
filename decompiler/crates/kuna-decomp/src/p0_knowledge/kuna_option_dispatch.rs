@@ -924,6 +924,13 @@ kuna_options! { self, p1;
     "noreturn_known" => on_off!(analysis_noreturn_known, "No-return-known analysis pass"),
     "libgccsigs" => on_off!(analysis_libgccsigs, "libgcc __divdi3 and __stack_chk_fail_local contracts"),
     "gotypeglobals" => on_off!(analysis_go_type_globals, "Go type-descriptor globals"),
+    "wintypes" => {
+        let on = crate::kuna_wintypes::parse(p1)?;
+        self.analysis_wintypes = on;
+        self.load_options_mut().wintypes = on;
+        crate::kuna_wintypes::set_wintypes_env(on);
+        Ok(format!("Windows API types set to {}", if on { "sdk" } else { "off" }))
+    },
     "libctypes" => {
         use crate::kuna_libctypes::LibcTypesLayout;
         let layout = match p1.trim().to_ascii_lowercase().as_str() {

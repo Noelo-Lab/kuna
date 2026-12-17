@@ -3278,6 +3278,8 @@ pub fn print_c_prototype(arch: &mut Architecture, fd: &Funcdata) -> String {
 /// header already did: `<stddef.h>` itself would clash with a recovered
 /// `typedef struct max_align_t max_align_t;`, and its `size_t` and `offsetof`
 /// may be the names of recovered functions.
+/// An image with the Windows API table's types (`wintypes`) also gets the
+/// 2-byte `wchar_t` its wide-string typedefs name.
 /// `KUNA_ANY_ARGS` is the parameter list of a helper the header declares
 /// ([`crate::kuna_unitcalls`]): `...` where `()` means no parameters (C23,
 /// and the c2x modes of gcc 13 and clang 16 on), and empty before.
@@ -3352,6 +3354,11 @@ pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     lines.dedup();
     for l in &lines {
         out.push_str(l);
+    }
+    // (kuna `wintypes`) The table's wide strings (`LPCWSTR`, `BSTR`) are
+    // `wchar_t *`, which no header included here defines: Windows's 2 bytes.
+    if arch.image_sdk_types {
+        out.push_str("#ifndef __cplusplus\ntypedef unsigned short wchar_t;\n#endif\n");
     }
 
     // The fixed Ghidra/kuna `undefined` family (the anonymous-unknown

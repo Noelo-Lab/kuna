@@ -107,29 +107,32 @@ fn user_entries(ctx: &AnalysisCtx) -> Vec<UserEntryDecl> {
     let windows = |line| {
         [(handle, "hInstance"), (handle, "hPrevInstance"), (line, "lpCmdLine"), (int, "nShowCmd")]
     };
-    let decls: &[(Kind, &str, &[(&Rc<Datatype>, &str)])] = &[
-        (Kind::Program, "main", &arguments(texts)),
-        (Kind::Program, "wmain", &arguments(wtexts)),
-        (Kind::Program, "WinMain", &windows(text)),
-        (Kind::Program, "wWinMain", &windows(wtext)),
+    type Decl<'a> = (Kind, &'a str, &'a [(&'a Rc<Datatype>, &'a str)], &'static [&'static str]);
+    let decls: &[Decl] = &[
+        (Kind::Program, "main", &arguments(texts), &[]),
+        (Kind::Program, "wmain", &arguments(wtexts), &[]),
+        (Kind::Program, "WinMain", &windows(text), &["", "HINSTANCE", "HINSTANCE", "LPSTR"]),
+        (Kind::Program, "wWinMain", &windows(wtext), &["", "HINSTANCE", "HINSTANCE", "LPWSTR"]),
         (
             Kind::Library,
             "DllMain",
             &[(handle, "hinstDLL"), (uint, "fdwReason"), (handle, "lpvReserved")],
+            &["BOOL", "HINSTANCE", "DWORD"],
         ),
     ];
+    let sdk = kuna_decomp::kuna_wintypes::wintypes_enabled();
     let i386 = ctx.file.architecture() == object::Architecture::I386;
     let imports = ctx.file.imports().unwrap_or_default();
     let pascal = ctx.file.symbols().any(|s| matches!(s.name_bytes(), Ok(b"PASCALMAIN" | b"_PASCALMAIN")));
     decls
         .iter()
         // A program links a library's `DllMain` too, from a static runtime.
-        .filter(|(k, name, _)| {
+        .filter(|(k, name, ..)| {
             (kind == Kind::Program || *k == kind)
                 && !(pascal && *name == "main")
                 && !imports.iter().any(|i| i.name() == name.as_bytes())
         })
-        .map(|(_, name, params)| UserEntryDecl {
+        .map(|&(_, name, params, sdk_names)| UserEntryDecl {
             spellings: if i386 { vec![name.to_string(), format!("_{name}")] } else { vec![name.to_string()] },
             image_entry: ctx.file.entry(),
             model: (i386 && name.ends_with("main")).then_some("__cdecl"),
@@ -145,12 +148,14 @@ fn user_entries(ctx: &AnalysisCtx) -> Vec<UserEntryDecl> {
                 kuna_library_table: false,
                 void_prototype_source: None,
             },
+            sdk_names: if sdk { sdk_names } else { &[] },
         })
         .collect()
 }
 
-/// The types the declarations are spelled in. A handle is `void *`, as the Win32
-/// import prototypes spell it.
+/// The types the declarations are built in: a handle is `void *`. The commit puts
+/// the SDK's names on those of the functions Windows documents
+/// ([`UserEntryDecl::sdk_names`]).
 struct EntryTypes {
     int: Rc<Datatype>,
     uint: Rc<Datatype>,

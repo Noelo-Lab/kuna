@@ -135,7 +135,22 @@ fn local_of(fd: &mut Funcdata, vn: VarnodeId) -> Option<HighVariableId> {
     if r.is_input() || r.is_free() || r.is_proto_partial() {
         return None;
     }
+    if [vn, rep].into_iter().any(|v| in_a_windows_record(fd, v)) {
+        return None;
+    }
     Some(high)
+}
+
+/// (kuna `wintypes`) Is `vn` a member of a Windows record on the stack? A value
+/// kept there names the member, not the record
+/// (`WndClass.hCursor = LoadCursorA(...)`).
+fn in_a_windows_record(fd: &Funcdata, vn: VarnodeId) -> bool {
+    let Some(v) = fd.vbank().get(vn) else { return false };
+    let Some(lm) = fd.get_scope_local().filter(|_| fd.get_arch().sdk_types) else { return false };
+    let db = lm.database();
+    let Some(found) = db.find_container(lm.scope_id(), v.get_addr(), 1, &Address::default()) else { return false };
+    let held = db.symbol(db.entry(lm.scope_id(), found).symbol).dtype.as_ref();
+    held.is_some_and(|t| t.kuna_is_sdk_record() && t.get_size() != v.get_size())
 }
 
 /// What a piece of evidence names: a numbered local, or a stack object by its

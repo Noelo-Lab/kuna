@@ -105,12 +105,12 @@ c3
 <stringmatch name="KUNA-ENTRYMAINPROTO #2: a register main leaves alone is not an argument of its first call" min="1" max="1">  probe\(\);</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #3: wmain takes wide strings" min="2" max="2">int4 wmain\(int4 argc,wchar2 \*\*argv,wchar2 \*\*envp\)</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #4: a callee that reads the registers still gets them" min="1" max="1">count\(argc,argv\)</stringmatch>
-<stringmatch name="KUNA-ENTRYMAINPROTO #5: WinMain takes the four Windows passes, in both images" min="2" max="2">int4 _?WinMain\(void \*hInstance,void \*hPrevInstance,char \*lpCmdLine,int4 nShowCmd\)</stringmatch>
+<stringmatch name="KUNA-ENTRYMAINPROTO #5: WinMain takes the four Windows passes, in both images" min="2" max="2">int4 _?WinMain\(HINSTANCE hInstance,HINSTANCE hPrevInstance,LPSTR lpCmdLine,int4 nShowCmd\)</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #6: a handle stored in a record leaves the record whole" min="1" max="1">v\d+\[3\] = hInstance;
 bump\(v\d+\);</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #7: an i386 symbol's _main takes the same declaration" min="1" max="1">int4 _main\(int4 argc,char \*\*argv,char \*\*envp\)</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #8: argv is a vector of strings" min="1" max="1">return \*argv\[1\];</stringmatch>
-<stringmatch name="KUNA-ENTRYMAINPROTO #9: the i386 caller cleans _main's arguments and pushes WinMain's" min="1" max="1">_WinMain\(dat_402004,NULL,\(char \*\)dat_402004,10\)</stringmatch>
+<stringmatch name="KUNA-ENTRYMAINPROTO #9: the i386 caller cleans _main's arguments and pushes WinMain's" min="1" max="1">_WinMain\(dat_402004,NULL,\(LPSTR\)dat_402004,10\)</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #10: the startup's call of _main passes the declared three, one pushed ahead of another call" min="1" max="1">  envp = dat_402004;
   dat_402008 = _main\(dat_402000,\(char \*\*\)_fetch\(\),envp\);</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #11: a program's own call of _main takes nothing from the call before" min="1" max="1">  _say\(s_40200c,0x402008,9\);

@@ -5008,6 +5008,16 @@ block declares. A wide call's declaration check
 (`callwide`) does not count these lines. Code that includes a C library header
 declaring such an import's name gets two declarations that disagree.
 
+A PE calls nearly every import this way, and such a call takes the declared
+parameters but no locked result. Where the image has the Windows types
+(`wintypes`), `declared_import` therefore declares the import with its declared
+prototype (`extern HANDLE OpenProcess(DWORD,BOOL,DWORD);` rather than
+`extern undefined8 OpenProcess(KUNA_ANY_ARGS);`), and
+`kuna_structdefs.rs (referenced_call_types)` adds the types it names to the
+header. The table's wide strings (`LPCWSTR`, `BSTR`) are `wchar_t *`, which no
+header the prelude includes defines, so for such an image the recompile prelude
+also has `typedef unsigned short wchar_t;` (`print_c_recompile_prelude`).
+
 **A data import read through its GOT slot is declared.** With `importdata` on,
 a read through an import's GOT slot prints as the import itself
 (`return stream != 0;`, `v25 = (void *)stderr;`), the way an arm64 program
@@ -5341,6 +5351,13 @@ exactly the referenced subset, which is the order §9.7's
 `TypeFactoryImpl::dependent_order` produces over the whole factory, computed
 here from the roots instead so a whole-binary run costs the types a function
 touches rather than the types the program interned.
+
+A Windows callback typedef (`wintypes`, `WNDPROC`) also needs the types of its
+result and parameters, which no other typedef spells in its own text. Both walks take
+them from `Datatype::kuna_sdk_typedef_needs`: what the typedef holds by value or names
+through a typedef comes before it, and a record it only points at comes after, since
+the header has already declared that record by its tag and the record may hold the
+callback (`WNDCLASSEXA::lpfnWndProc`).
 
 **Those roots are chosen to be a superset of what the printer spells.** Every
 type name in the emitted C is read off one of them — a local declaration off a

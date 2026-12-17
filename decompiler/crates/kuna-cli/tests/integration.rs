@@ -873,6 +873,8 @@ mod x87_empty_return;
 
 #[path = "windows_stack_argument_alignment.rs"]
 mod windows_stack_argument_alignment;
+#[path = "windows_types.rs"]
+mod windows_types;
 
 #[path = "imported_data_identifiers.rs"]
 mod imported_data_identifiers;

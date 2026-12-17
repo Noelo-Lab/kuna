@@ -3627,3 +3627,19 @@ whose slots are adjustor thunks). Used by `tests/stages/kuna-vftableshape.xml`.
 `job_owner` and `job_due`, and one node to `node_key` and `parent_key`. `job_owner` passes the job's
 `own` member to `owner_name`, and `parent_key` passes the node's `parent` member to `node_key`. Used by
 `kuna-cli/tests/structmerge_flow.rs`.
+
+## wintypes_i386, wintypes_x86_64
+
+`wintypes_i386.exe` (4096 bytes, SHA-256
+`ab19af9bf1fd489ec8cf80f74881b5dac7a6ba7f79c6a7640d6d909991cfd18e`) and `wintypes_x86_64.exe` (5120 bytes,
+SHA-256 `ea561543faa7e805733449f69dd694e12947fa8492986a54a53f38c21aec1ef8`) are built from `wintypes.c`,
+whose header comment gives the commands (Ubuntu clang 14.0.0, `llvm-dlltool` 14, the Rust toolchain's
+LLD). The source declares the Windows functions it imports itself, so no SDK is needed. Neither image has
+symbols. Used by `tests/stages/kuna-wintypes.xml` and `kuna-cli/tests/windows_types.rs`.
+
+## wintypes_rects_x86_64
+
+`wintypes_rects_x86_64.exe` (2560 bytes, SHA-256
+`d99e12b9f098c7ecb392d43e03f7096f961c0c8ebae2368290521dc036cdaca2`) is built from `wintypes_rects.c` the same
+way: four `RECT`s that `GetWindowRect` fills through a pointer a loop advances. No symbols. Used by
+`tests/stages/kuna-wintypes.xml`.
