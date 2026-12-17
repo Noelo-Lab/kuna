@@ -5987,8 +5987,9 @@ does not verify reference identity.
 ## `kuna fid` — function identification by fingerprint
 
 The Visual C++ runtime a Windows program links statically needs no database:
-kuna names those functions from a built-in table (`docs/options.md`, option
-`crtnames`, on by default). For any other library:
+kuna names those functions from a built-in table, and its string and memory
+routines also by what they do (`docs/options.md`, option `crtnames`, on by
+default). For any other library:
 
 `kuna fid build <lib.a|*.o ...> -o <out.fid> --lang <id> --cspec <id>` writes a kuna
 `.fid` database of FID fingerprints; `--option listing on --option fid on` with the

@@ -23,8 +23,9 @@ use crate::pass::AnalysisOutput;
 
 use super::extent::{decode_extent, ExtentBound, ExtentCoverage};
 use super::hash::{FidHasher, NoRelocations, SHORT_HASH_CODE_UNIT_LENGTH};
-use super::kuna_cookiecheck;
+use super::{kuna_cookiecheck, kuna_crtbehave};
 use super::kuna_insnmemo::InsnMemo;
+use super::kuna_pcodevm::Image;
 
 static X86: &[u8] = include_bytes!("../../../data/crtnames/x86.bin");
 static X64: &[u8] = include_bytes!("../../../data/crtnames/x64.bin");
@@ -228,7 +229,22 @@ pub fn run(
     entries.dedup();
     let bodies = crate::entry::kuna_pdatainterior::eligible_pdata_bodies(bytes);
     crate::entry::kuna_fdeinterior::suppress_interior_entries(&mut entries, &bodies);
-    let crt_names = identify(arch, bytes, &table, &mut memo, &entries, exec);
+    let mut crt_names = identify(arch, bytes, &table, &mut memo, &entries, exec);
+    if arch.analysis_crtbehave {
+        let named = |name: &str| crt_names.iter().find(|(_, given)| given == name).map(|(at, _)| *at);
+        let known = Image {
+            variables: writable_sections(bytes),
+            cookie: kuna_cookiecheck::security_cookie(bytes),
+            cookie_check: named("__security_check_cookie"),
+            checks: ["__security_check_cookie", "__report_rangecheckfailure"].into_iter().filter_map(named).collect(),
+        };
+        let has_name = |entry: u64| crt_names.binary_search_by_key(&entry, |(at, _)| *at).is_ok();
+        let mut behaved =
+            kuna_crtbehave::identify(translate, space, &*image, &known, &mut memo, &entries, has_name);
+        behaved.retain(|(_, name)| crt_names.iter().all(|(_, given)| given != name));
+        crt_names.extend(behaved.into_iter().map(|(at, name)| (at, name.to_owned())));
+        crt_names.sort_unstable();
+    }
     let mut out = AnalysisOutput { crt_names, ..AnalysisOutput::default() };
     if follow {
         out.entries = out.crt_names.iter().map(|(addr, _)| *addr).collect();
@@ -240,6 +256,14 @@ pub fn run(
         .map(|(addr, name)| crate::pass::NoReturnFact { name: name.clone(), addr: *addr })
         .collect();
     out
+}
+
+fn writable_sections(bytes: &[u8]) -> Vec<(u64, u64)> {
+    use object::{Object, ObjectSection, SectionFlags::Coff};
+    let writable = |flags| matches!(flags, Coff { characteristics } if characteristics & object::pe::IMAGE_SCN_MEM_WRITE != 0);
+    let Ok(file) = crate::loadimage_object::parse_object(bytes) else { return Vec::new() };
+    let sections = file.sections().filter(|section| writable(section.flags()));
+    sections.map(|section| (section.address(), section.address().saturating_add(section.size()))).collect()
 }
 
 /// Add what the code at `entries` calls, the target of every thunk's jump, and what

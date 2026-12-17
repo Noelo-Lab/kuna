@@ -1978,6 +1978,14 @@ way keeps its `sub_` name (#4). On x64 the probe call goes (#6). A probe call of
 computed size, through a jump thunk, stays and prints the size (#8), so the call
 after it has its arguments (#9). Main has no such option and fails all but #1.
 
+`kuna-crtbehave.xml` checks the value `on` of `crtnames` on two more clean-room PE
+files, whose string and memory routines are of their own writing, so no fingerprint
+knows them. With `table` they are `sub_`s (#1). By default `memcpy`, `strcpy` and
+`strcmp` have their names and prototypes in the i386 file (#2 to #4) and `memset`,
+`strcspn`, `memcpy` and `strchr` in the x64 one (#10 to #13). Functions that differ
+in one way (a null check, the end returned, a key that is 0 in the file, letter case, a
+factor that is 1 in the file) keep their `sub_` names (#5 to #8, #14).
+
 `kuna-sehentry.xml` checks an x86 program entry that calls an init function and
 then opens an `_SEH_prolog4` frame. The frame's size is loaded back from the
 stack behind a call whose pop is unknown, so the stack-pointer pass repaired it

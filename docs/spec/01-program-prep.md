@@ -7600,6 +7600,42 @@ every other binary's pass list is byte-identical to before the pass existed):
   where they do not. The jump's target is `__report_gsfailure`. An x86 image with no
   load configuration needs the handler to open as a CRT's does ([chapter
   04](04-calls-and-prototypes.md), `cookie_check_report`).
+  **Routines known by what they do** (value `on`; `table` leaves them out). A string or
+  memory routine of a toolset newer than the databases, or one whose jump table keeps it
+  from a fingerprint, is named by its behaviour
+  (`decompiler/crates/kuna-analysis/src/analyzers/fid/kuna_crtbehave.rs (identify)`).
+  `ROUTINES` specifies 32 of them: the `str` and `wcs` functions that need no locale,
+  `memcpy`, `memset`, `memcmp` and `memchr`. A candidate has no name, calls nothing but
+  the cookie check, and goes backwards, repeats a string instruction or jumps through a
+  table and is no thunk. `kuna_pcodevm.rs (Machine)` interprets its p-code on fixed
+  calls (`vectors`) over a few mapped pages with nothing mapped around them: 480 that
+  set strings, counts and characters against each other and against a page end, 16 with
+  every byte value, and six with strings of 5,000 characters, which a copy or a scan that
+  stops at a count does not finish. It is a routine if on every call C defines for that
+  routine it returns what the routine returns (the sign, for a comparison), leaves the
+  same bytes in both argument areas, writes nowhere else but its stack, and keeps the
+  stack pointer and the saved registers. It has the name if it is one routine only.
+  Registers and arguments the routine does not take hold changing values. The image's
+  own bytes may be read and not written. Then:
+  - A function that read a writable section is run again with other values in all of
+    its variables but the cookie, since the runtime picks its vector loops by a processor
+    flag there: eight fixed ones and each constant that the instruction which read it,
+    or one of the two after it, compares with or masks by. A call, a fault or another
+    result under one of them refuses the function; only an instruction the machine does
+    not model is passed over.
+  - Every instruction that follows one a run went through must have run, past the
+    failing half of the `/GS` check and a call of `__report_rangecheckfailure`; code no
+    call reached does what nothing showed. Until it has, the function is run on more
+    calls (`more_vectors`): the long ones under each value of its variables, then every
+    alignment of two areas, overlaps either way (where C leaves a copy undefined, so any
+    result is taken), counts that stop inside an unbroken string, and every length up to
+    40 with the first difference at every place, with its variables mixed. A round of
+    640 that runs no new instruction ends it.
+  - A null pointer must fault, as in the library.
+  The first call may take 40,000 p-code operations, and a later one as many more for
+  each call before it, up to 20,000,000. A name the table gave is not given again, and
+  functions of different code that are the same routine get none, since one of them is
+  the program's own. `memmove` is `memcpy`, the one body the runtime has for both.
   **Where it runs.** Over the function inventory, before the Listing consumers read it,
   so the no-return, format-string and entry passes see `exit`, `printf` and `_chkstk` as
   they would see an import. A function strictly inside a `.pdata` body is not an entry.

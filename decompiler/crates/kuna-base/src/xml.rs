@@ -2531,7 +2531,8 @@ mod tests {
         // and kuna-statedwrite / a slot inside the bytes a call states it writes past the gap is the buffer's
         // and kuna-crtnames / a PE's static C runtime functions are named (option crtnames)
         // and kuna-sehentry / a frame size loaded back past a call of unknown pop resolves the stack pointer
-        assert_eq!(count, 1163, "corpus file count drifted");
+        // and kuna-crtbehave / a PE's string and memory routines are named by what they do (option crtnames)
+        assert_eq!(count, 1164, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

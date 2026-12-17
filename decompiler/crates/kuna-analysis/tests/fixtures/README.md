@@ -3600,3 +3600,18 @@ check's instructions on another global, and `scratch`@`0x4010e0` calls the probe
 a size it computes, through a jump at `0x401110`. Built from the `.s` files with clang 21,
 llvm-dlltool import libraries and lld-link (recipe in their headers). Used by
 `tests/stages/kuna-crtnames.xml`.
+
+### `crtbehave_pe_i386.exe`, `crtbehave_pe_x64.exe` — routines known only by what they do
+
+`crtbehave_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256
+`d04d9a0ea95a189e3f3b5d2121bc78c2d7f2e06686608f3e9da02ed0638d2487`) and
+`crtbehave_pe_x64.exe` (3,072 bytes, PE32+/x86-64, SHA-256
+`daf45f4aa35ad2c106bcf17294e007597290e0233c818a2914796c8d0bb1f8fe`) are clean-room and
+import nothing. Their string and memory routines were written for them: in the i386 file
+a `strcpy`@`0x401040`, a `strcmp`@`0x4010c0` and a `memcpy`@`0x4010e0` with a jump table,
+with four functions that differ from one of them in one way and a thunk
+(`0x401140`–`0x4011e0`); in the x64 file an SSE2 `strchr`@`0x140001050`, a
+`strcspn`@`0x1400010c0` with a `/GS` cookie, a `memset`@`0x140001150` that reads a mode
+variable, a `memmove`@`0x140001180`, and a near miss (`0x1400011b0`). Built from the
+`.s` files with clang and lld-link (recipe in their headers). Used by
+`tests/stages/kuna-crtbehave.xml`.
