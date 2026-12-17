@@ -3659,3 +3659,34 @@ symbols. Used by `tests/stages/kuna-wintypes.xml` and `kuna-cli/tests/windows_ty
 `d99e12b9f098c7ecb392d43e03f7096f961c0c8ebae2368290521dc036cdaca2`) is built from `wintypes_rects.c` the same
 way: four `RECT`s that `GetWindowRect` fills through a pointer a loop advances. No symbols. Used by
 `tests/stages/kuna-wintypes.xml`.
+
+### `crtbehave_pe_i386.exe`, `crtbehave_pe_x64.exe` — routines known only by what they do
+
+`crtbehave_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256
+`d04d9a0ea95a189e3f3b5d2121bc78c2d7f2e06686608f3e9da02ed0638d2487`) and
+`crtbehave_pe_x64.exe` (3,072 bytes, PE32+/x86-64, SHA-256
+`daf45f4aa35ad2c106bcf17294e007597290e0233c818a2914796c8d0bb1f8fe`) are clean-room and
+import nothing. Their string and memory routines were written for them: in the i386 file
+a `strcpy`@`0x401040`, a `strcmp`@`0x4010c0` and a `memcpy`@`0x4010e0` with a jump table,
+with four functions that differ from one of them in one way and a thunk
+(`0x401140`–`0x4011e0`); in the x64 file an SSE2 `strchr`@`0x140001050`, a
+`strcspn`@`0x1400010c0` with a `/GS` cookie, a `memset`@`0x140001150` that reads a mode
+variable, a `memmove`@`0x140001180`, and a near miss (`0x1400011b0`). Built from the
+`.s` files with clang and lld-link (recipe in their headers). Used by
+`tests/stages/kuna-crtbehave.xml`.
+
+### `crtbehave_near_pe_i386.exe` — functions that are almost a string routine
+
+`crtbehave_near_pe_i386.exe` (3,072 bytes, PE32/i386 at 0x10000000, SHA-256
+`7f786c159c238f31b9549cd09cb3ac03f8b8cc55c5e675c00074016b2b643eb6`) is clean-room and imports
+nothing. Each of seven functions does what a C routine does on short calls and differs on
+others: a `strcpy` that stops after 0x1fff bytes (`0x10001040`), a `strlen` that
+counts in 16 bits (`0x10001080`), a `memset` that changes its byte by a variable it
+compares without a branch (`0x100010a0`), a `strcmp` that folds case by a variable
+(`0x10001100`), a `wcscmp` that folds the Latin-1 capitals (`0x10001140`), a
+`wcscpy` whose other path, chosen by a variable, runs an x87 instruction
+(`0x100011c0`) and a `wcslen` whose other path, chosen by a variable, starts with a VEX
+instruction (`0x100012b0`). A copy that handles overlap (`0x10001210`), one that copies
+forwards (`0x10001240`) and a `strnlen` whose VEX path is chosen by the variable that
+the code after a `cpuid` writes (`0x100012e0`) are routines. Built from the `.s` file
+with clang and lld-link (recipe in its header). Used by `tests/stages/kuna-crtbehave.xml`.

@@ -378,7 +378,11 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
             (true, true) => "lines",
         },
         "elfmain" => on_off(conf.analysis_elfmain),
-        "crtnames" => on_off(conf.analysis_crtnames),
+        "crtnames" => match (conf.analysis_crtnames, conf.analysis_crtbehave) {
+            (false, _) => "off",
+            (true, false) => "table",
+            (true, true) => "on",
+        },
         "fast_funcdisc" => on_off(conf.analysis_fast_funcdisc),
         // (kuna `aif`) Four-valued, so it reports its own token.
         "aif" => conf.analysis_aif.as_str(),
