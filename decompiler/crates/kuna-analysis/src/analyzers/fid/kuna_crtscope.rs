@@ -1,0 +1,234 @@
+//! (kuna `crtnames`) The functions whose names a run of some functions can show.
+//!
+//! A decompile prints the names and reads the prototypes of what its function calls,
+//! jumps to and takes the address of, and it drives callees to learn what they return,
+//! so this follows those transitively. The code is walked from each function, and the
+//! bytes of each instruction walked are also read as displacements, addresses and image
+//! offsets, and so is the address in the data each one points to, which a call through
+//! it may be folded to. A function that jumps through a table has the bytes up to the
+//! next function read the same way, which finds the cases the walk cannot take.
+//! Reading too much costs time, never output.
+
+use std::collections::{BTreeSet, HashSet};
+use std::hash::BuildHasherDefault;
+
+use kuna_sleigh::loadimage::ImageBytes;
+
+use super::kuna_insnmemo::InsnMemo;
+use super::kuna_pcodevm::Spread;
+
+type Addresses = HashSet<u64, BuildHasherDefault<Spread>>;
+
+/// What [`reach`] reads the image with.
+pub(super) struct Code<'a> {
+    pub(super) image: &'a dyn ImageBytes,
+    pub(super) exec: &'a [(u64, u64)],
+    /// The sections that hold data.
+    pub(super) data: &'a [(u64, u64)],
+    /// The entries of the inventory, sorted.
+    pub(super) entries: &'a [u64],
+    /// The entries that are functions only if they get a name, sorted.
+    pub(super) joins: &'a [u64],
+    /// The address an image offset counts from.
+    pub(super) image_base: u64,
+    /// The size of an address, 4 or 8.
+    pub(super) pointer: usize,
+}
+
+/// The bytes of code a walk reads before it stops: past that it costs more than the
+/// decompiles of what it leaves out.
+const READ_BUDGET: usize = 1 << 16;
+
+impl Code<'_> {
+    fn executable(&self, vma: u64) -> bool {
+        self.exec.iter().any(|&(lo, hi)| (lo..hi).contains(&vma))
+    }
+
+    fn in_data(&self, vma: u64) -> bool {
+        self.data.iter().any(|&(lo, hi)| (lo..hi).contains(&vma))
+    }
+
+    /// What the bytes at `at`, `bytes` long, may refer to.
+    fn referred(&self, bytes: &[u8], at: u64, mut found: impl FnMut(u64)) {
+        for o in 0..bytes.len().saturating_sub(3) {
+            let word = u32::from_le_bytes(bytes[o..o + 4].try_into().expect("four bytes"));
+            found(at.wrapping_add(o as u64 + 4).wrapping_add(i64::from(word as i32) as u64));
+            found(self.image_base.wrapping_add(u64::from(word)));
+            if self.pointer == 4 {
+                found(u64::from(word));
+            } else if let Some(wide) = bytes.get(o..o + 8) {
+                found(u64::from_le_bytes(wide.try_into().expect("eight bytes")));
+            }
+        }
+    }
+
+    /// Where the bytes of an instruction that ends at `end` may go as a displacement.
+    fn displaced(bytes: &[u8], end: u64, mut found: impl FnMut(u64)) {
+        for window in bytes.windows(4) {
+            let word = u32::from_le_bytes(window.try_into().expect("four bytes"));
+            found(end.wrapping_add(i64::from(word as i32) as u64));
+        }
+    }
+}
+
+/// The `candidates` (sorted entries) whose names a decompile of the functions at
+/// `roots` can show or read: each function their code reaches, transitively. As a
+/// candidate that joins the inventory by its name may end a function or hold an
+/// address, also those of them before a root that is no entry, back to an entry that
+/// is a function whatever it is named, and those after each function up to such an
+/// entry. `None` once that is all of them, or once the walk is past its budget.
+pub(super) fn reach(
+    memo: &mut InsnMemo<'_>,
+    code: &Code<'_>,
+    candidates: &[u64],
+    roots: &[u64],
+) -> Option<BTreeSet<u64>> {
+    let entries = code.entries;
+    let (Some(&low), Some(&high)) = (entries.first(), entries.last()) else { return None };
+    let starts: Addresses = entries.iter().copied().collect();
+    let is_entry = |vma: u64| (low..=high).contains(&vma) && starts.contains(&vma);
+    let data_span = code.data.iter().fold((u64::MAX, 0), |(lo, hi), &(from, to)| (lo.min(from), hi.max(to)));
+    let in_data = |vma: u64| (data_span.0..data_span.1).contains(&vma) && code.in_data(vma);
+    let candidate = |vma: u64| candidates.binary_search(&vma).is_ok();
+    let settled = |vma: u64| !candidate(vma) || code.joins.binary_search(&vma).is_err();
+    let mut shown = BTreeSet::new();
+    let show = |shown: &mut BTreeSet<u64>, vma: u64| {
+        if candidate(vma) {
+            shown.insert(vma);
+        }
+    };
+    let mut functions: Vec<u64> = roots.to_vec();
+    for &root in roots.iter().filter(|&&root| !is_entry(root)) {
+        let before = entries.partition_point(|&entry| entry <= root);
+        for &entry in entries[..before].iter().rev() {
+            show(&mut shown, entry);
+            if settled(entry) {
+                break;
+            }
+        }
+    }
+    let mut followed: Addresses = functions.iter().copied().collect();
+    let (mut walked, mut read) = (Addresses::default(), Addresses::default());
+    let mut budget = READ_BUDGET;
+    while let Some(start) = functions.pop() {
+        if shown.len() == candidates.len() {
+            return None;
+        }
+        show(&mut shown, start);
+        let after = entries.partition_point(|&entry| entry <= start);
+        let mut end = code.exec.iter().find(|&&(lo, hi)| (lo..hi).contains(&start)).map_or(start, |&(_, hi)| hi);
+        for &entry in &entries[after..] {
+            if settled(entry) {
+                end = end.min(entry);
+                break;
+            }
+            show(&mut shown, entry);
+        }
+        let mut targets: Vec<u64> = Vec::new();
+        let mut data: Vec<u64> = Vec::new();
+        let found = |to: u64, targets: &mut Vec<u64>, data: &mut Vec<u64>| {
+            if is_entry(to) {
+                targets.push(to);
+            } else if in_data(to) {
+                data.push(to);
+            }
+        };
+        // The code, as walked.
+        let mut dispatches = false;
+        let mut pending = vec![start];
+        while let Some(vma) = pending.pop() {
+            if !code.executable(vma) || !walked.insert(vma) {
+                continue;
+            }
+            let Some(step) = memo.step(vma) else { continue };
+            let mut insn = [0; 16];
+            let insn = &mut insn[..(step.len as usize).min(16)];
+            code.image.fill_span(insn, vma);
+            budget = budget.checked_sub(insn.len())?;
+            let next = vma + u64::from(step.len);
+            code.referred(insn, vma, |to| found(to, &mut targets, &mut data));
+            Code::displaced(insn, next, |to| found(to, &mut targets, &mut data));
+            dispatches |= step.dispatches;
+            targets.extend(step.flow.calls().iter().copied());
+            for &to in step.flow.branches() {
+                if is_entry(to) && to != start {
+                    targets.push(to);
+                } else {
+                    pending.push(to);
+                }
+            }
+            pending.extend(step.flow.fall_through.filter(|_| !step.flow.flow.is_terminal));
+        }
+        // Where a jump through a table goes, only the bytes up to the next function
+        // tell: its cases and the table.
+        if dispatches {
+            let length = usize::try_from(end.saturating_sub(start)).unwrap_or(usize::MAX);
+            budget = budget.checked_sub(length)?;
+            let mut bytes = vec![0; length];
+            code.image.fill_span(&mut bytes, start);
+            code.referred(&bytes, start, |to| found(to, &mut targets, &mut data));
+        }
+        // The address the data the code points into holds.
+        for at in data {
+            if !read.insert(at) {
+                continue;
+            }
+            let mut word = [0; 8];
+            code.image.fill_span(&mut word[..code.pointer], at);
+            let word = u64::from_le_bytes(word);
+            let offset = code.image_base.wrapping_add(word & 0xffff_ffff);
+            targets.extend([word, offset].into_iter().filter(|&to| is_entry(to)));
+        }
+        functions.extend(targets.into_iter().filter(|&to| code.executable(to) && followed.insert(to)));
+    }
+    (shown.len() < candidates.len()).then_some(shown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct Bytes(u64, Vec<u8>);
+
+    impl ImageBytes for Bytes {
+        fn fill_span(&self, dst: &mut [u8], start: u64) -> usize {
+            dst.fill(0);
+            let Some(offset) = start.checked_sub(self.0).filter(|&offset| offset < self.1.len() as u64) else {
+                return dst.len();
+            };
+            let from = &self.1[offset as usize..];
+            let n = from.len().min(dst.len());
+            dst[..n].copy_from_slice(&from[..n]);
+            dst.len() - n
+        }
+
+        fn mapped_covers(&self, lo: u64, hi: u64) -> bool {
+            lo >= self.0 && hi <= self.0 + self.1.len() as u64
+        }
+    }
+
+    /// A call's displacement, an address in the code and an image offset in data are
+    /// each read, at any byte.
+    #[test]
+    fn every_reading_of_four_bytes_is_tried() {
+        let code = Code {
+            image: &Bytes(0, Vec::new()),
+            exec: &[],
+            data: &[],
+            entries: &[],
+            image_base: 0x40_0000,
+            joins: &[],
+            pointer: 4,
+        };
+        let mut seen = Vec::new();
+        // e8 <rel32 = 0x10>: the call goes to 0x1005 + 0x10.
+        code.referred(&[0xe8, 0x10, 0, 0, 0], 0x1000, |to| seen.push(to));
+        assert!(seen.contains(&0x1015));
+        // 83 3d <disp32 = 0x10> 00: the compare reads 0x1007 + 0x10, from its end.
+        Code::displaced(&[0x83, 0x3d, 0x10, 0, 0, 0, 0], 0x1007, |to| seen.push(to));
+        assert!(seen.contains(&0x1017));
+        assert!(seen.contains(&0x40_0010), "an image offset");
+        assert!(seen.contains(&0x10), "an address");
+    }
+}

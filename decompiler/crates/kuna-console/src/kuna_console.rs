@@ -1542,6 +1542,45 @@ impl IfaceCommandAction for IfcKunaFunctionSymbol {
     }
 }
 
+/// `function selected <vma>...`: the run decompiles only the functions at these
+/// addresses. Given before `read symbols`, it lets a whole-program analysis work out
+/// only what those decompiles can show (see `Architecture::kuna_selected`).
+pub struct IfcKunaFunctionSelected;
+
+impl IfaceCommandAction for IfcKunaFunctionSelected {
+    fn execute(&self, status: &mut IfaceStatus, s: &mut CommandStream) -> IfaceResult<()> {
+        let mut vmas = Vec::new();
+        loop {
+            s.skip_ws();
+            let tok = s.read_token();
+            if tok.is_empty() {
+                break;
+            }
+            vmas.push(read_vma(&tok).ok_or_else(|| IfaceError::parse(format!("Bad function address {tok:?}")))?);
+        }
+        if vmas.is_empty() {
+            return Err(IfaceError::parse("Missing function address"));
+        }
+        let dcp = dcp_mut(status)?;
+        let prog = dcp
+            .conf
+            .as_mut()
+            .ok_or_else(|| IfaceError::execution("No load image present"))?;
+        let mut starts = vmas
+            .into_iter()
+            .map(|vma| prog.input_code_offset(vma).map_err(|e| IfaceError::execution(e.explain().to_string())))
+            .collect::<IfaceResult<Vec<u64>>>()?;
+        starts.sort_unstable();
+        starts.dedup();
+        prog.arch_mut().kuna_selected = Some(starts);
+        Ok(())
+    }
+
+    fn module(&self) -> String {
+        DECOMPILE_MODULE.to_string()
+    }
+}
+
 /// `function containing <selector>`: name the inventory entry whose extent
 /// holds the function `selector` resolves to, when that is not itself an
 /// entry and (kuna #2122) the entry's own flow may reach it
@@ -1682,6 +1721,7 @@ pub fn register_kuna_commands(status: &mut IfaceStatus) {
     status.register_com(Box::new(IfcKunaFunctionBounds), &["function", "bounds"]);
     status.register_com(Box::new(IfcKunaFunctionSymbol), &["function", "symbol"]);
     status.register_com(Box::new(IfcKunaFunctionContaining), &["function", "containing"]);
+    status.register_com(Box::new(IfcKunaFunctionSelected), &["function", "selected"]);
     // (kuna) Not a C++ command either: `parse line extern` binds a prototype by
     // the name in the declaration, which is the wrong key for an override that
     // exists because the function has no name worth keeping.

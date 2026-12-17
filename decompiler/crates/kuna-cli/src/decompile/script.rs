@@ -120,6 +120,11 @@ pub(super) fn build_script_for_input(
     for form in forms(crate::assertdecl::Slot::Image) {
         lines.push(form.line);
     }
+    // A run of one function by address says so before the commit, so a whole-program
+    // analysis can stop at what that function shows.
+    if let Some(vma) = selected_vma(target, by_address).filter(|_| !*raw_image) {
+        lines.push(format!("function selected {vma:#x}"));
+    }
     lines.push("read symbols".into());
     // `--define-function` AFTER the analysis commit and BEFORE the load: a
     // caller-declared boundary is an assertion that outranks whatever discovery

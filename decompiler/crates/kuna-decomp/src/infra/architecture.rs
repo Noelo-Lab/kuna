@@ -2121,6 +2121,10 @@ pub struct Architecture {
     /// (kuna `lazyfuncs`) Entry starts the commit installed as NAMES only, sorted, so
     /// flow reads a branch to one as a transfer, not code to follow into.
     pub lazy_entry_starts: Rc<Vec<u64>>,
+    /// (kuna) The functions a run decompiles when it names them by address before the
+    /// analysis commit, sorted; `None` for a run of the whole program. A whole-program
+    /// analysis may then work out only what the decompiles of those can show.
+    pub kuna_selected: Option<Vec<u64>>,
     /// (kuna) Gate the discovered-no-return consumer (`noreturn_disc`), the first
     /// Listing/xref consumer; default **off**. It is a flow heuristic (a callee is
     /// no-return if ≥3 of its call sites show no valid fall-through, iterated to a
@@ -3163,6 +3167,7 @@ impl Architecture {
             analysis_fast_funcdisc: false,
             analysis_lazyfuncs: false,
             lazy_entry_starts: Rc::default(),
+            kuna_selected: None,
             analysis_noreturn_disc: false,
             analysis_noreturn_propagate: false,
             analysis_noreturn_reach: false,

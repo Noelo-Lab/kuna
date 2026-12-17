@@ -1998,6 +1998,14 @@ starts with a VEX instruction keeps its `sub_` (#24); a `strnlen` whose VEX path
 chosen by a variable written after `cpuid` is `strnlen` (#25), and a `sub_` with
 `table` (#26).
 
+`kuna-crtscope.xml` checks the console's `function selected`, which `kuna decompile`
+of an address gives before `read symbols`. Selected, the i386 function that calls a
+`memcpy`, a `strcpy` and a `strcmp` prints all three (#1 to #3), as a run of the whole
+file does. A selected `strnlen` has its name, and so does its call (#4, #5), while the
+two copies nothing it reaches calls are not worked out (#6), which a run of the
+selection never prints; without a selection they are `memmove` and `memcpy` (#7).
+Main has no such command and fails #6 and #7.
+
 `kuna-sehentry.xml` checks an x86 program entry that calls an init function and
 then opens an `_SEH_prolog4` frame. The frame's size is loaded back from the
 stack behind a call whose pop is unknown, so the stack-pointer pass repaired it

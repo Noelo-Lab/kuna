@@ -49,6 +49,7 @@ pub mod schema;
 pub mod skipper;
 mod kuna_cookiecheck;
 mod kuna_crtbehave;
+mod kuna_crtscope;
 mod kuna_insnmemo;
 mod kuna_pcodevm;
 pub mod kuna_crtnames;

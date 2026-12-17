@@ -7725,6 +7725,26 @@ every other binary's pass list is byte-identical to before the pass existed):
   rel32` among the bytes that walk did not reach calls, where the target is unreached
   too and follows a return or padding. None of these becomes a function unless it gets a
   name.
+  **A run of some functions** (`decompiler/crates/kuna-analysis/src/analyzers/fid/kuna_crtscope.rs (reach)`).
+  `kuna decompile <file> <address>`, and a serial `decompile-all --addr` with no
+  `--functions`, say before the commit which functions they decompile: the console
+  command `function selected <vma>...` before `read symbols` sets
+  `Architecture::kuna_selected`. The behaviour check then runs to the end only on the
+  candidates those decompiles can show: what the selected functions reach by calls,
+  jumps and references, transitively, as a decompile drives its callees. The bytes of
+  every instruction walked are read as displacements, addresses and image offsets, and
+  the address held where one points into data counts too, as a call through it may
+  fold to it. A function with a jump through a table also has its bytes up to the next
+  entry read, which holds the cases. Where a name adds an entry (`call_targets`), the
+  candidates that only a name makes entries count too when they lie between a selected
+  address and the entry below it, or after a function walked and before the next
+  entry: they decide which function holds an address and where one ends. Every other
+  candidate runs only until none of the routines the shown ones are is left. One that
+  still is runs to the end, so functions of different code that are the same routine
+  still get no name, and only names that every function was run for are given. The
+  selected functions print what the whole run prints for them. A walk that reads more
+  than 64 KiB of code stops, and the run then works out every name, as a selection by
+  name, a whole file, `functions`, `decompile-project` and `--jobs` do.
   **Cost.** A fingerprint needs every instruction of a body decoded. `kuna_insnmemo.rs
   (InsnMemo)` decodes each distinct x86 instruction once, keyed by its bytes less a
   trailing address or 32-bit value, which it patches back in; one whose decode read the

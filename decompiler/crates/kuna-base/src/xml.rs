@@ -2539,7 +2539,8 @@ mod tests {
         // and kuna-sehentry / a frame size loaded back past a call of unknown pop resolves the stack pointer
         // and kuna-cexitreturns / a call to _cexit returns to its caller
         // and kuna-crtbehave / a PE's string and memory routines are named by what they do (option crtnames)
-        assert_eq!(count, 1172, "corpus file count drifted");
+        // and kuna-crtscope / a run of selected functions names the routines they show as the whole run does
+        assert_eq!(count, 1173, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

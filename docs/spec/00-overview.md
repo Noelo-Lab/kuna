@@ -3076,7 +3076,12 @@ preserves why that address exists — an import's synthetic address stays an
 `UndefinedExternal`, so an addressed import keeps answering with its
 external-symbol note rather than `not mapped in this input` — and folds the
 ARM/Thumb mode bit out of the address, so the declaration lands where every later
-resolution of it looks.
+resolution of it looks. Ahead of `read symbols` the same script says which function
+it decompiles (`function selected <vma>`, `Architecture::kuna_selected`), and the
+in-process driver does the same for a serial `decompile-all --addr` with no
+`--functions` (`decompiler/crates/kuna-cli/src/decompile_all.rs (finish_program_load)`),
+so a whole-program analysis may work out only what that function can show
+([chapter 01](01-program-prep.md), `crtnames`).
 
 (kuna) **A by-address selection inside another function is said to be one.**
 Pointing `--addr` at an address is how an entry discovery missed gets

@@ -23,7 +23,7 @@ use crate::pass::AnalysisOutput;
 
 use super::extent::{decode_extent, ExtentBound, ExtentCoverage};
 use super::hash::{FidHasher, NoRelocations, SHORT_HASH_CODE_UNIT_LENGTH};
-use super::{kuna_cookiecheck, kuna_crtbehave};
+use super::{kuna_cookiecheck, kuna_crtbehave, kuna_crtscope};
 use super::kuna_insnmemo::InsnMemo;
 use super::kuna_pcodevm::Image;
 
@@ -222,7 +222,10 @@ pub fn run(
         return AnalysisOutput::default();
     };
     let mut memo = InsnMemo::new(translate, space, &*image);
+    let mut inventory = Vec::new();
     if follow {
+        inventory.clone_from(&entries);
+        inventory.sort_unstable();
         call_targets(&mut memo, &*image, &mut entries, exec);
     }
     entries.sort_unstable();
@@ -240,8 +243,20 @@ pub fn run(
             checks: ["__security_check_cookie", "__report_rangecheckfailure"].into_iter().filter_map(named).collect(),
         };
         let has_name = |entry: u64| crt_names.binary_search_by_key(&entry, |(at, _)| *at).is_ok();
-        let mut behaved =
-            kuna_crtbehave::identify(translate, space, &*image, &known, &mut memo, &entries, has_name);
+        let (image_base, data) = data_sections(bytes);
+        // What the call walk added is a function only if it gets a name.
+        let joins: Vec<u64> = entries.iter().copied().filter(|entry| follow && inventory.binary_search(entry).is_err()).collect();
+        let code = kuna_crtscope::Code {
+            image: &*image,
+            exec,
+            data: &data,
+            entries: &entries,
+            joins: &joins,
+            image_base,
+            pointer: space.get_addr_size() as usize,
+        };
+        let selected = arch.kuna_selected.as_deref();
+        let mut behaved = kuna_crtbehave::identify(translate, space, &known, &mut memo, &code, has_name, selected);
         behaved.retain(|(_, name)| crt_names.iter().all(|(_, given)| given != name));
         crt_names.extend(behaved.into_iter().map(|(at, name)| (at, name.to_owned())));
         crt_names.sort_unstable();
@@ -257,6 +272,14 @@ pub fn run(
         .map(|(addr, name)| crate::pass::NoReturnFact { name: name.clone(), addr: *addr })
         .collect();
     out
+}
+
+/// The address the image's offsets count from, and the sections of its data.
+fn data_sections(bytes: &[u8]) -> (u64, Vec<(u64, u64)>) {
+    use object::{Object, ObjectSection, SectionKind};
+    let Ok(file) = crate::loadimage_object::parse_object(bytes) else { return (0, Vec::new()) };
+    let data = file.sections().filter(|section| !matches!(section.kind(), SectionKind::Text));
+    (file.relative_address_base(), data.map(|section| (section.address(), section.address() + section.size())).collect())
 }
 
 fn writable_sections(bytes: &[u8]) -> Vec<(u64, u64)> {

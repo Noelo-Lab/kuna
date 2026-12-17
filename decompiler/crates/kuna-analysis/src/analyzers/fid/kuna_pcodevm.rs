@@ -207,7 +207,7 @@ const MIX: u64 = 0x9e37_79b9_7f4a_7c15;
 
 /// The hash of an address: the machine looks one up for every instruction it runs.
 #[derive(Default)]
-struct Spread(u64);
+pub(super) struct Spread(u64);
 
 impl Hasher for Spread {
     fn finish(&self) -> u64 {

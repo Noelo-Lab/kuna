@@ -1,0 +1,66 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna testcase: a run of some functions names the string and memory routines those
+    can show, as a run of the whole file does (option crtnames, value on, the default).
+
+    Stage:      P1 external-refinement
+                (`kuna-analysis/src/analyzers/fid/kuna_crtscope.rs`, which finds what
+                the selected functions reach, and `kuna_crtbehave.rs`).
+
+    `function selected` before `read symbols` is what `kuna decompile <file> <address>`
+    says. crtbehave_pe_i386.exe's 0x401000 calls a memcpy, a strcpy and a strcmp that
+    only their behaviour names: selected, it prints all three (#1 to #3), as the whole
+    file does. crtbehave_near_pe_i386.exe's strnlen at 0x100012e0 is named when it is
+    the function selected (#4, #5), and the copies at 0x10001210 and 0x10001240, which
+    nothing it reaches calls, are not worked out (#6): the selected run never prints
+    them. Without the selection both copies have their names (#7).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtbehave_pe_i386.exe</com>
+  <com>option listing on</com>
+  <com>option funcstart_patterns on</com>
+  <com>function selected 0x401000</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtbehave_near_pe_i386.exe</com>
+  <com>option listing on</com>
+  <com>option funcstart_patterns on</com>
+  <com>function selected 0x100012e0</com>
+  <com>read symbols</com>
+  <com>load addr 0x100012e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x10001260</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x10001000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/crtbehave_near_pe_i386.exe</com>
+  <com>option listing on</com>
+  <com>option funcstart_patterns on</com>
+  <com>read symbols</com>
+  <com>load addr 0x10001000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="CRTSCOPE #1: selected, the copy of a counted buffer is memcpy" min="1" max="1">  memcpy\(dest,a0,a1\);</stringmatch>
+<stringmatch name="CRTSCOPE #2: selected, the copy up to a terminator is strcpy" min="1" max="1">  s1 = strcpy\(dest,a0\);</stringmatch>
+<stringmatch name="CRTSCOPE #3: selected, the compare is strcmp" min="1" max="1">strcmp\(s1,\"key\"\) == 0</stringmatch>
+<stringmatch name="CRTSCOPE #4: the selected strnlen has its name" min="1" max="1">strnlen\(char \*</stringmatch>
+<stringmatch name="CRTSCOPE #5: its caller calls it by name" min="1" max="1">  strnlen\(string,</stringmatch>
+<stringmatch name="CRTSCOPE #6: copies no selected function reaches are not worked out" min="2" max="2">  sub_100012(10|40)\(\);</stringmatch>
+<stringmatch name="CRTSCOPE #7: without a selection they are memmove and memcpy" min="2" max="2">  mem(move|cpy)\(dest,src,n\);</stringmatch>
+</decompilertest>

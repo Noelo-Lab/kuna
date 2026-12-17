@@ -22,6 +22,7 @@ use kuna_sleigh::loadimage::ImageBytes;
 use kuna_sleigh::sleigh::Sleigh;
 
 use super::extent::Step;
+use super::kuna_crtscope::{self, Code};
 use super::kuna_insnmemo::InsnMemo;
 use super::kuna_pcodevm::{Image, Machine, Memory, Stop};
 
@@ -551,7 +552,8 @@ const X64: Convention = Convention {
 };
 
 /// The routine of the set that `entry` is. Each name left is wrong for no vector, so
-/// more than one means the vectors do not tell them apart.
+/// more than one means the vectors do not tell them apart. With `wanted`, the answer
+/// is `None` as soon as none of those names is left: the runs up to there are the same.
 fn behaves_as(
     machine: &mut Machine<'_>,
     missed: &mut dyn FnMut(&Machine<'_>, bool) -> bool,
@@ -559,6 +561,7 @@ fn behaves_as(
     entry: u64,
     base: u64,
     calls: &Calls,
+    wanted: Option<&BTreeSet<&'static str>>,
 ) -> Option<&'static str> {
     let Calls { vectors, long, more, .. } = calls;
     let convention = if machine.pointer() == 8 { &X64 } else { &X86 };
@@ -570,7 +573,7 @@ fn behaves_as(
         let outcome =
             call(machine, convention, entry, base, vector, (BUDGET * (passed + 1)).min(LAST_BUDGET), &mut noise);
         alive.retain(|(_, _, effect)| agrees(*effect, vector, outcome, &machine.memory, &mut scratch));
-        if alive.is_empty() {
+        if alive.is_empty() || wanted.is_some_and(|wanted| alive.iter().all(|(name, ..)| !wanted.contains(name))) {
             return None;
         }
     }
@@ -868,22 +871,40 @@ fn missed(memo: &mut InsnMemo<'_>, known: &Image, machine: &Machine<'_>, ways: b
 /// The routines among the functions `entries` (sorted) that `has_name` is false of, by
 /// address. Functions of different code that do the same get no name: one of them is the
 /// program's own.
+///
+/// A run that decompiles only the functions at `selected` needs the names of those it
+/// can show ([`kuna_crtscope::reach`]) and of every other function that is one of the
+/// same routines, which decides whether they get a name: the others are run only until
+/// no such routine is left, and those not run to the end are left out.
 pub(super) fn identify(
     translate: &Sleigh,
     space: &Rc<AddrSpace>,
-    image: &dyn ImageBytes,
     known: &Image,
     memo: &mut InsnMemo<'_>,
-    entries: &[u64],
+    code: &Code<'_>,
     has_name: impl Fn(u64) -> bool,
+    selected: Option<&[u64]>,
 ) -> Vec<(u64, &'static str)> {
+    let (image, entries) = (code.image, code.entries);
     let Some(base) = free_pages(image) else { return Vec::new() };
+    let candidates: Vec<u64> = entries
+        .iter()
+        .copied()
+        .filter(|&entry| !has_name(entry) && is_leaf_loop(memo, image, known, entries, entry))
+        .collect();
+    let shown = selected.and_then(|roots| kuna_crtscope::reach(memo, code, &candidates, roots));
+    // Whether each candidate is run to the end: those shown first, so that the names
+    // the others are run for are known.
+    let (first, rest): (Vec<u64>, Vec<u64>) =
+        candidates.iter().partition(|entry| shown.as_ref().is_none_or(|shown| shown.contains(entry)));
+    let order = first.into_iter().map(|entry| (entry, true)).chain(rest.into_iter().map(|entry| (entry, false)));
+    let mut wanted: BTreeSet<&'static str> = BTreeSet::new();
     let mut tools = None;
     // Made when a candidate first needs them.
     let features = std::cell::OnceCell::new();
     let mut found: Vec<(u64, &'static str, Vec<u64>)> = Vec::new();
-    for &entry in entries {
-        if has_name(entry) || !is_leaf_loop(memo, image, known, entries, entry) {
+    for (entry, whole) in order {
+        if !whole && wanted.is_empty() {
             continue;
         }
         let (calls, machine) = tools.get_or_insert_with(|| {
@@ -896,12 +917,19 @@ pub(super) fn identify(
         let processor = |machine: &Machine<'_>| {
             machine.read_only(features.get_or_init(|| processor_variables(machine, image, &known.exec)))
         };
-        if let Some(name) = behaves_as(machine, &mut missed, &processor, entry, base, calls) {
+        let only = (!whole).then_some(&wanted);
+        if let Some(name) = behaves_as(machine, &mut missed, &processor, entry, base, calls, only) {
+            if whole {
+                wanted.insert(name);
+            }
             found.push((entry, name, machine.shape(entry)));
         }
     }
     let copies = |name: &str, shape: &[u64]| found.iter().all(|(_, other, theirs)| *other != name || theirs == shape);
-    found.iter().filter(|(_, name, shape)| copies(name, shape)).map(|(entry, name, _)| (*entry, *name)).collect()
+    // A name that not every function was run for may belong to another one as well.
+    let decided = |name: &str| shown.is_none() || wanted.contains(name);
+    let named = found.iter().filter(|(_, name, shape)| decided(name) && copies(name, shape));
+    named.map(|(entry, name, _)| (*entry, *name)).collect()
 }
 
 #[cfg(test)]

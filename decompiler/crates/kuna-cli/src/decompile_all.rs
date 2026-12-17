@@ -166,6 +166,9 @@ pub(crate) struct Args {
     /// types globals and tables as a serial batch of one does
     /// (`--jobs-objects`); a worker of a larger pool types neither.
     pub(crate) jobs_objects: bool,
+    /// The surface decompiles only what it selects (`decompile`, `decompile-all`), so
+    /// a selection by address alone is handed to the analysis commit.
+    pub(crate) selects: bool,
 }
 
 impl Args {
@@ -213,6 +216,7 @@ impl Args {
             jobs_pointerargs: false,
             jobs_synth: None,
             jobs_objects: false,
+            selects: false,
         }
     }
 
@@ -2049,6 +2053,24 @@ fn finish_program_load(
         }
     }
     crate::boundaries::install(&mut prog, &args.boundaries, args.strict_boundaries)?;
+    // A serial run of functions selected by address alone says so before the commit,
+    // as `kuna decompile`'s console script does with `function selected`.
+    let serial = args.jobs <= 1 && !args.jobs_auto && args.jobs_worker.is_none();
+    if args.selects && serial && args.names.is_none() && !args.raw_image {
+        let vmas: Option<Vec<u64>> = args
+            .addrs
+            .iter()
+            .map(|selector| match selector {
+                EntrySelector::Numeric(vma) => Some(*vma),
+                _ => None,
+            })
+            .collect();
+        if let Some(mut vmas) = vmas.filter(|vmas| !vmas.is_empty()) {
+            vmas.sort_unstable();
+            vmas.dedup();
+            prog.arch_mut().kuna_selected = Some(vmas);
+        }
+    }
     prog.commit_pending_analysis_with_raw_extent_roots(
         &mut args.func_decls.iter().chain(&args.boundaries).map(|decl| (decl.start, decl.end)),
     )
@@ -3661,6 +3683,7 @@ pub(crate) fn parse_args_with_filters(
             jobs_pointerargs,
             jobs_synth,
             jobs_objects,
+            selects: cmd == "decompile-all",
         };
     if args.apply_rust_signatures.is_some() {
         crate::rust_signatures::validate_application(&args)?;

@@ -2153,6 +2153,24 @@ Decompilation complete
         );
     }
 
+    /// A run by address tells the commit which function it decompiles; a run by name
+    /// does not, as the name may be one the commit gives.
+    #[test]
+    fn an_addressed_run_states_its_function_before_the_commit() {
+        let script = |target: &str, by_address| {
+            build_script(
+                &super::DecompileArgs { by_address, ..script_args("/tmp/a.out", target) },
+                Path::new("/tmp/kuna.c"),
+                LISTING,
+                None,
+            )
+        };
+        let addressed = script("0x401571", true);
+        let at = |needle: &str| addressed.find(needle).unwrap_or_else(|| panic!("{needle:?} missing:\n{addressed}"));
+        assert!(at("function selected 0x401571\n") < at("read symbols"), "{addressed}");
+        assert!(!script("strcpy", false).contains("function selected"));
+    }
+
     /// A bare hex target under `--addr` takes the same symbol install, and a NAMED
     /// selection takes none — the name path resolves through the symbol table
     /// that already has the entry.
