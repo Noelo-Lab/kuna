@@ -2290,6 +2290,24 @@ on the record's (`lays_on`: gnulib's `mktime_z` hands its `tm` to
 `save_abbr`, which the callee's decompile types as a struct of its own), and
 claims nothing, though it is a hand-off for the rule above.
 
+Two things the rules above read are not the program's. Where two calls that fill
+the record join (`h ? FindNextFileA(h, &fd) : FindFirstFileA(dir, &fd)`) and the
+function reads members after the join, the merge copies a member's value out to a
+temporary and back into the slot (`u = s0x120; ... s0x120 = u`), and may give a
+call's effect the copied-out value as what the slot held. The copy back is no
+write of the function's own (`gather_varnodes` skips a COPY that
+`libc_copied_back` traces to the same bytes, as `libc_flow` already did), and a
+call's effect whose input is the slot's value copied out holds that value
+(`Def::Call` names the frame values it came from, through a join when there are
+several). And a call that takes the record by its name takes it whole, so another
+of its parameters that points inside the record is handed the record, not an
+object the function built for it (`VirtualQuery(&mbi, &mbi, sizeof mbi)` after the
+members are cleared). Before, the find loop printed `DWORD FindFileData [11]` with
+three `char` locals inside `cFileName` and `(WIN32_FIND_DATAA *)FindFileData` at
+each call, and the cleared region printed as eight scalars; both are now one
+record read by member. Both corrections hold for every table's records; the ELF
+programs swept print the same. `tests/stages/kuna-sdkrecord.xml`.
+
 A hint sits on the members when it starts where a member starts: a pointer on a pointer member of its own width, a float on a float, a
 struct on a struct member of its width whatever the two spellings
 (`act.sa_mask`, the table's `sigset_t`, is DWARF's `__sigset_t`). An integer
