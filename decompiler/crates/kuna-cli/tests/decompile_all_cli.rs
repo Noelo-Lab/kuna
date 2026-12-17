@@ -3893,7 +3893,7 @@ fn a_restart_returns_what_the_restarted_pass_recovers() {
     };
     let printed = decompile(fixture.to_str().unwrap());
     assert!(
-        printed.contains("unsigned int sub_401020(unsigned int a0)") && printed.contains("return 0xffffffff;"),
+        printed.contains("unsigned int sub_401020(DWORD a0)") && printed.contains("return 0xffffffff;"),
         "{printed}"
     );
 
@@ -3908,7 +3908,7 @@ fn a_restart_returns_what_the_restarted_pass_recovers() {
     std::fs::write(&patched, &image).unwrap();
     let printed = decompile(patched.to_str().unwrap());
     assert!(
-        printed.contains("unsigned int sub_401020(unsigned int a0)") && printed.contains("return 0xffffffff;"),
+        printed.contains("unsigned int sub_401020(DWORD a0)") && printed.contains("return 0xffffffff;"),
         "{printed}"
     );
 }

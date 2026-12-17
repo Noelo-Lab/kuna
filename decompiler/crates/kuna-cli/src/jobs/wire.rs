@@ -14,7 +14,7 @@ use kuna_decomp::kuna_structsynth::shard::FunctionRecord;
 use super::TargetSpec;
 
 const SPEC_MAGIC: &[u8; 12] = b"KUNAJOBSPEC3";
-pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES19";
+pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES20";
 
 /// Result-stream frame kinds.  The envelope is what lets a truncated tail be
 /// dropped rather than guessed.
@@ -866,6 +866,12 @@ fn put_detail(out: &mut Vec<u8>, detail: Option<&kuna_console::inspect::FuncDeta
     for g in &detail.token_globals {
         put_opt_u64(out, g.map(|g| g as u64));
     }
+    put_u32(out, detail.stack_homes.len() as u32);
+    for (name, offsets) in &detail.stack_homes {
+        put_str(out, name);
+        put_u32(out, offsets.len() as u32);
+        offsets.iter().for_each(|&offset| put_u64(out, offset as u64));
+    }
 }
 
 fn read_opt_u64(r: &mut Reader<'_>) -> Option<Option<u64>> {
@@ -911,5 +917,16 @@ fn read_detail(r: &mut Reader<'_>) -> Option<Option<Box<kuna_console::inspect::F
     for _ in 0..n {
         token_globals.push(read_opt_u64(r)?.map(usize::try_from).transpose().ok()?);
     }
-    Some(Some(Box::new(FuncDetail { tokens, tokens_error, globals, token_globals })))
+    let n = r.u32()? as usize;
+    let mut stack_homes = r.sized(n);
+    for _ in 0..n {
+        let name = r.string()?;
+        let pieces = r.u32()? as usize;
+        let mut offsets = r.sized(pieces);
+        for _ in 0..pieces {
+            offsets.push(r.u64()? as i64);
+        }
+        stack_homes.push((name, offsets));
+    }
+    Some(Some(Box::new(FuncDetail { tokens, tokens_error, globals, token_globals, stack_homes })))
 }

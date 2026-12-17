@@ -185,7 +185,7 @@ fn a_structure_rename_carries_the_token_map() {
     ];
     verify(&tokens, r.code.as_deref().unwrap()).unwrap();
     let globals = vec![GlobalRef { name: "g".into(), address: 0x4000, size: 8, type_name: "struct_3 *".into() }];
-    r.detail = Some(Box::new(FuncDetail { token_globals: vec![None; tokens.len()], tokens, tokens_error: None, globals }));
+    r.detail = Some(Box::new(FuncDetail { token_globals: vec![None; tokens.len()], tokens, globals, ..Default::default() }));
     let own = [Some(("struct_3".into(), Some(request(4))))];
     let serial = [Some(("struct_100".into(), Some(request(4))))];
     let renamed = super::rename_result(&r, Some(&own), &serial, &[]).unwrap();

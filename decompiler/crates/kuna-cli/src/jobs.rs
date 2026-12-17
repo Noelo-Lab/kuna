@@ -2266,6 +2266,7 @@ mod tests {
                     type_name: "int".into(),
                 }],
                 token_globals: vec![Some(0)],
+                stack_homes: vec![("frame_é".into(), vec![-24, 8])],
             })),
         }
     }
@@ -2278,6 +2279,7 @@ mod tests {
                     && a.tokens_error == b.tokens_error
                     && a.globals == b.globals
                     && a.token_globals == b.token_globals
+                    && a.stack_homes == b.stack_homes
             }
             _ => false,
         }
@@ -2457,7 +2459,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_nineteen_wire_layout() {
+    fn result_encoding_matches_the_version_twenty_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2489,7 +2491,7 @@ mod tests {
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES19\x01\x5b\0\0\0".as_slice(),
+            b"KUNAJOBRES20\x01\x5b\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",

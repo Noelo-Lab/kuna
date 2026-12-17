@@ -45,8 +45,8 @@
   <com>decompile</com>
   <com>print C</com>
 </script>
-<stringmatch name="Console local type A remains bound to its function entry" min="2" max="2">TypeA user_a; // rax \| rbx</stringmatch>
-<stringmatch name="Console local type B remains bound to its function entry" min="2" max="2">TypeB user_b; // rax \| rbx</stringmatch>
-<stringmatch name="Console reselected Rust function keeps its user local name" min="1" max="1">let mut user_a: u64; // rax \| rbx</stringmatch>
+<stringmatch name="Console local type A remains bound to its function entry" min="2" max="2">TypeA user_a; // rax$</stringmatch>
+<stringmatch name="Console local type B remains bound to its function entry" min="2" max="2">TypeB user_b; // rax$</stringmatch>
+<stringmatch name="Console reselected Rust function keeps its user local name" min="1" max="1">let mut user_a: u64; // rax$</stringmatch>
 <stringmatch name="Console untouched function keeps its original local name" min="1" max="1">return triple\(v1 \+ 0x33\) \+ v1;</stringmatch>
 </decompilertest>

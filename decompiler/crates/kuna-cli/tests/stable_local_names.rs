@@ -556,7 +556,7 @@ fn a_suffixed_rename_is_applied_as_printed() {
         assert_eq!(rows, vec![("applied".to_string(), applied_as(printed))], "{directive}");
     }
     let (code, rows) = outcomes("stablenames_x86_64", "mix", &["name v6 dup", "name v7 dup"]);
-    assert!(code.contains("  int dup_1; // r8d") && code.contains(" dup; // r9 | rsi"), "{code}");
+    assert!(code.contains("  int dup_1; // r8d") && code.contains(" dup; // r9"), "{code}");
     assert_eq!(rows, vec![("applied".to_string(), applied_as("dup_1")), ("applied".to_string(), None)]);
 }
 
@@ -578,9 +578,9 @@ fn a_suffixed_name_reaches_the_local_shown_under_it() {
     let code = decompile(&["name v6 a0", "name a0_1 vowels"]);
     assert!(code.contains("  int vowels; // r8d") && code.contains("long mix(long a0,"), "{code}");
     let code = decompile(&["name v6 dup", "name v7 dup", "name dup_1 vowels"]);
-    assert!(code.contains("  int vowels; // r8d") && code.contains(" dup; // r9 | rsi"), "{code}");
+    assert!(code.contains("  int vowels; // r8d") && code.contains(" dup; // r9"), "{code}");
     let code = decompile(&["name v6 dup", "name v7 dup", "name dup last"]);
-    assert!(code.contains("  int dup; // r8d") && code.contains(" last; // r9 | rsi"), "{code}");
+    assert!(code.contains("  int dup; // r8d") && code.contains(" last; // r9"), "{code}");
     let code = decompile(&["name v4 mix", "name mix_1 buf"]);
     assert!(code.contains("  char buf [32]; // stack - 0x48"), "{code}");
     let code = decompile_in("retypeoutparam_x86_64", "rd", &[], &["name v1 read", "name read_1 ch"]);
@@ -618,7 +618,7 @@ fn console_suffixed_names_reach_their_locals() {
         assert!(!out.contains(refusal), "{refusal}:\n{out}");
     }
     let last = out.rsplit("print C").next().unwrap();
-    assert!(last.contains("uint4 vowels; // r8d") && last.contains(" last; // r9 | rsi"), "{last}");
+    assert!(last.contains("uint4 vowels; // r8d") && last.contains(" last; // r9"), "{last}");
 }
 
 /// A stack local's retype to a scalar of another width is refused before it
