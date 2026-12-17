@@ -638,7 +638,7 @@ impl Funcdata {
         };
 
         let mut state = MapState::new(Rc::clone(&space), &local_range, &param_range, default_unknown);
-        if self.get_arch().libctypes {
+        if crate::kuna_libcfit::in_force(self) {
             state.libc_records = self.get_arch().types_rc();
             state.libc_released = self.libc_released();
         }
@@ -706,7 +706,7 @@ impl Funcdata {
         }
         let rebased = crate::kuna_endptrbound::rebase_bounds(self, &space, &endptr_walks);
         self.note_store_reach_checks(reach_checks);
-        if self.get_arch().libctypes {
+        if crate::kuna_libcfit::in_force(self) {
             self.note_libc_released(std::mem::take(&mut state.libc_released));
         }
 
@@ -1152,6 +1152,12 @@ impl Funcdata {
         let in_frame = |v: VarnodeId| {
             self.vbank().get(v).and_then(|x| x.get_addr().get_space().map(|s| s.get_index())) == Some(space.get_index())
         };
+        let fills = if self.get_arch().sdk_types { crate::kuna_repstring::frame_fills(self) } else { Vec::new() };
+        let filled = |op: OpId, v: &crate::varnode::Varnode| {
+            fills.iter().any(|&(fill, frame)| {
+                fill == op && crate::kuna_repstring::covers(self, frame, v.get_offset(), v.get_size())
+            })
+        };
         let mut nodes = Vec::with_capacity(live.len());
         let mut extra = Vec::new();
         let mut reads = Vec::new();
@@ -1176,6 +1182,8 @@ impl Funcdata {
                                 .collect()
                         };
                         match call {
+                            // A fill or a copy into the frame writes it itself.
+                            Some(c) if filled(c, v) => Def::Write(self.libc_op_at(c), false, Vec::new()),
                             // A store folded into the call's effect.
                             Some(c) if self.writes_the_frame(d, space) => Def::Write(self.libc_op_at(c), true, updated(o)),
                             Some(c) => match node(o.get_in(0)) {
@@ -1463,9 +1471,13 @@ impl Funcdata {
                 .collect()
         };
         let base_offsets: Vec<uintb> = addbase.iter().map(|&(offset, _, _)| offset).collect();
+        let windows_records = match self.get_arch().sdk_types {
+            true => super::kuna_libcslot::records_at(self, &addbase),
+            false => Vec::new(),
+        };
         for (offset, index, base) in addbase {
             if state.libc_records.is_some() {
-                let (claims, escapes, through) = super::kuna_libcslot::claims(self, base);
+                let (claims, escapes, through) = super::kuna_libcslot::claims(self, base, &windows_records);
                 if index.is_none() {
                     for (claim, call) in claims {
                         state.add_libc_claim(offset, claim, self.libc_op_at(call));

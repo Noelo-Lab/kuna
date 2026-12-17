@@ -2345,6 +2345,37 @@ convert to the record's in C. `ActionSetCasts` asks
 stated pointer, so e2fsck prints `ext2fs_fstat(fd,(struct stat64 *)(utsname
 *)name)` and the export compiles where it did before.
 
+**A Windows record keeps its slot on a little more (`wintypes`).** A record of the
+Windows API table (chapter 01) is held to the rules above, with what C programs do
+to such records admitted as theirs. A `memset` or `rep stos` of a constant length
+from inside the record is a store of those bytes, not a hand-off of the address
+(`kuna_repstring::access_through`). A store is the record's initializer when it
+reaches a call that takes the record with nothing reading it on the way, though the
+call only fills it (`STARTUPINFOW si = {0}; GetStartupInfoW(&si)`), or when nothing
+reads it and no other call takes it before another store replaces it
+(`WNDCLASSEXA wc = {0}; wc.hCursor = ...`) (`Flow::initializes`), or when it meets
+the filled record at a join (`if (w) GetWindowRect(w, &rc); else rc = work;`)
+(`Flow::joins_a_fill`). An address sits on an integer member declared as wide as a
+pointer (`ULONG_PTR`, `LPARAM`, a `CONTEXT` register), and an integer of a pointer's
+width on a handle. The address of a record kept in a member of another that points at
+such a record is that record's by name, as a call's argument is
+(`ExceptionInfo.ExceptionRecord = &record`, `kuna_libcslot::kept_in`); one pushed for a
+later call is taken as that call declares it (`pushed`); and one XORed into the frame
+cookie is no escape. On the other side, an integer as wide as the whole record gives the slot back: a `FILETIME` a 64-bit
+program uses as one number stays that number, and the call casts its address.
+
+**One object, not a few (`kuna_arraysize::single`).** An open range runs to the next
+hint, so a `RECT` with twelve spare bytes behind it was `RECT [2]`. Where the range's
+type is a Windows record or typedef, no index, stated count or access reaches past the
+first element, no loop advances its address (`for (p = rcs; ..; p++) GetWindowRect(*h++,
+p)` keeps the gap; `gather` traces where a Windows object's address goes even where no
+call states a count), and the gap holds fewer than five, the object is one element; and the
+zero stored at an address the function takes too (`DWORD64 base = 0, frame = 0;`) is
+not the first object's next element (`varmap.rs windows_object_apart`). A
+`DWORD [1024]` buffer, whose gap holds many, stays an array. Byte and character
+types are left alone. Both rules ask only about types of the Windows table, so no
+other output changes. `tests/stages/kuna-wintypes.xml`.
+
 **Mixed-width indexed integer storage.** A fixed integer read can name only
 part of an indexed element: a loop may write six eight-byte cells and then
 read the two four-byte halves of the last cell. `RangeHint::can_join_piece`

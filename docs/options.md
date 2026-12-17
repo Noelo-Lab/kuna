@@ -698,6 +698,13 @@ Three tiers:
 | every function of an MS-DOS executable declares an unsigned short local commented // ds | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | the same DOS global gets no shared name across functions | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | a near string pointer in a DOS program resolves to a low address instead of its data segment | [`mzdgroup`](#mzdgroup----on--off-default-on) |
+| a Windows API call on x86 has no arguments, like GetVersionExA() or RegOpenKeyExA() | [`wintypes`](#wintypes----off--sdk-default-sdk) |
+| handles are declared void * or unsigned int instead of HANDLE, HMODULE or HWND | [`wintypes`](#wintypes----off--sdk-default-sdk) |
+| a DWORD or BOOL variable prints as unsigned int or int | [`wintypes`](#wintypes----off--sdk-default-sdk) |
+| the buffer passed to GetVersionExA or GetStartupInfoA is a byte array or a run of separate locals instead of a structure | [`wintypes`](#wintypes----off--sdk-default-sdk) |
+| structure fields of a Windows API structure print as offsets instead of names | [`wintypes`](#wintypes----off--sdk-default-sdk) |
+| stack arguments of an API call are left behind as assignments to locals | [`wintypes`](#wintypes----off--sdk-default-sdk) |
+| wsprintfA is missing its arguments | [`wintypes`](#wintypes----off--sdk-default-sdk) |
 | a function that only ever passes its argument to a libc stdio call still declares it long or unsigned long | [`libctypes`](#libctypes----off--opaque--glibc-default-glibc) |
 | a fopen or fdopen result is a void * that nothing can name | [`libctypes`](#libctypes----off--opaque--glibc-default-glibc) |
 | a stat or lstat call fills an untyped void * buffer | [`libctypes`](#libctypes----off--opaque--glibc-default-glibc) |
@@ -2534,6 +2541,14 @@ Program-prep enablement: what is discovered, decoded, and named before any funct
 - **When to flip:** Leave on: an MS-DOS program compiled by Turbo C, Microsoft C, MASM or a similar toolchain (anything that sets DS to its data segment at startup and keeps it there) prints its globals as named `dat_` globals at their linear address. Turn off for a program whose functions run with different data segments in DS (hand-written assembly that switches DS between segments around its calls, interrupt handlers entered with the interrupted program's DS), where a function entered with another DS would name the wrong bytes; off prints each near access as the raw DS offset.
 - **Where / provenance:** P1/environment-binding · kuna · analysis-enablement · kuna-1288-mzdgroup
 - **Example:** `kuna decompile-all dazzle.exe --option mzdgroup off`
+
+### `wintypes` -- off | sdk, default `sdk`
+
+- **Symptoms:** a Windows API call on x86 has no arguments, like GetVersionExA() or RegOpenKeyExA(); handles are declared void * or unsigned int instead of HANDLE, HMODULE or HWND; a DWORD or BOOL variable prints as unsigned int or int; the buffer passed to GetVersionExA or GetStartupInfoA is a byte array or a run of separate locals instead of a structure; structure fields of a Windows API structure print as offsets instead of names; stack arguments of an API call are left behind as assignments to locals; wsprintfA is missing its arguments.
+- **What it does:** On a PE image, declare each function imported from a Windows system library as the Windows SDK does: its parameter count, stack cleanup and variable arguments, the SDK's typedef names (`HANDLE`, `DWORD`, `LPCSTR`, `WNDPROC`) and its structures with their members (`OSVERSIONINFOA`, `STARTUPINFOA`). The built-in table covers 13,000 exports of 95 libraries and the 4,600 types they mention, for x86, x86-64 and Arm64 layouts. It is generated from Microsoft's Windows metadata and the mingw-w64 headers' typedef names and is unpacked only when a PE imports one of those libraries. A name imported from any other library is left alone, and so is an image that is not a PE. A structure is dropped from a pointer the function reaches past its end, and from a stack slot that another object shares. A type of the same name and size from the image's own debug information is used instead of the table's. `off` keeps the older hand-written table of 150 functions, which spells every handle `void *` and every structure pointer `void *`.
+- **When to flip:** On by default. Set `off` to see what the code says about a value without the API's declaration, when an image hooks or reimplements a system function under its own name with other parameters, or to compare with output made before the table existed.
+- **Where / provenance:** P1/external-refinement · ghidra · analysis-enablement · kuna-analysis-wintypes
+- **Example:** `option wintypes off`
 
 ### `libctypes` -- off | opaque | glibc, default `glibc`
 

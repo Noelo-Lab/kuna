@@ -316,6 +316,12 @@ pub fn passes_for(compiler: Compiler, format: object::BinaryFormat) -> Vec<Box<d
         // commit boundary, because with the gate off not one of those shells may
         // exist, interned or not.
         Box::new(crate::protos::kuna_libctypes::LibcTypesPass),
+        // S1 Windows API declarations (`wintypes`): the SDK's prototypes,
+        // typedefs and records for a PE's imports. After `Win32SigsPass`, whose
+        // signature it replaces at each address, and after the debug-info
+        // passes, whose records it uses in place of its own. Gates itself on the
+        // load-time setting like `LibcTypesPass`: off builds no type.
+        Box::new(crate::protos::kuna_wintypes::WinTypesPass),
         // S1 DWARF source lines: parse `.debug_line` and surface each
         // instruction's `file:line` as a `Comment::user2` on the decompiled
         // output (the kuna analog of Ghidra's `DWARFLineInfoCommentScript`).

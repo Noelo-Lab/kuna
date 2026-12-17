@@ -2529,15 +2529,16 @@ mod tests {
         // and kuna-retbranch / an unoptimized branch whose two edges reach one exit keeps its if (option retbranch)
         // and kuna-guardwin / a slot past four elements read after an unbounded indexed frame store reads the array
         // and kuna-statedwrite / a slot inside the bytes a call states it writes past the gap is the buffer's
-        // and kuna-crtnames / a PE's static C runtime functions are named (option crtnames)
-        // and kuna-sehentry / a frame size loaded back past a call of unknown pop resolves the stack pointer
+        // and kuna-wintypes / Windows library calls carry the SDK's parameters, typedef names and structures (option wintypes)
         // and kuna-varhomes / a local's comment names the one location it lives in (option varhomes)
         // and kuna-stringcalls / the string routines MSVC inlines print as calls (option stringcalls)
         // and kuna-divnarrow / a division at the width of its operands, not of the divide instruction
         // and kuna-splitinit, -regs / a string buffer and the zero fill behind its text are one array (option arraysize)
         // and kuna-splitinit-apart / a text and a zeroed array behind it that is passed, stored or read in place stay two
+        // and kuna-crtnames / a PE's static C runtime functions are named (option crtnames)
+        // and kuna-sehentry / a frame size loaded back past a call of unknown pop resolves the stack pointer
         // and kuna-cexitreturns / a call to _cexit returns to its caller
-        assert_eq!(count, 1170, "corpus file count drifted");
+        assert_eq!(count, 1171, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
