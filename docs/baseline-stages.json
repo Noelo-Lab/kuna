@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7512,
-    7512
+    7515,
+    7515
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -707,6 +707,9 @@
     "data:CASP: store zero for the second replacement from XZR",
     "data:CASP: write back the old first word",
     "data:CASP: write back the old second word",
+    "data:CEXIT #1: the call to _cexit is not marked no-return",
+    "data:CEXIT #2: the code after it is kept",
+    "data:CEXIT #3: a call to exit still ends its caller",
     "data:CHAINASSOC #10: tree keeps the expression's right-nested operand",
     "data:CHAINASSOC #11: an || heading the nested clause of a chain takes its own parentheses under both values",
     "data:CHAINASSOC #1: a right-nested && operand prints flat by default",

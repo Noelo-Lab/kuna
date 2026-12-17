@@ -1988,3 +1988,8 @@ only before it could be seen. Main leaves every later push a store through the
 stack pointer and the calls without arguments, and fails all three. A second
 function opens an `_EH_prolog3` frame of size 0, after which the stack pointer the
 first call gets is a temporary the solve did not take for one.
+
+`kuna-cexitreturns.xml` checks that a call to `_cexit`, the C runtime's
+exit-time cleanup, returns: the function keeps its `return 7` after it (#1, #2).
+A call to `exit` still ends its caller (#3). Main took `_cexit` for no-return
+from Ghidra's ELF list and fails #1 and #2.
