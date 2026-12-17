@@ -15,8 +15,9 @@
 //! address, or no object could start there, constants written just before it end
 //! exactly where it starts, the function uses the address they start at, and
 //! that address points to bytes or the constants are text. A second object that
-//! happens to follow the first has a use of its own. Zeros stored right behind
-//! the fill and read by nothing are its last bytes.
+//! happens to follow the first has a use of its own, also when that is a call the
+//! argument recovery took it away from ([`note_dropped`]). Zeros stored right
+//! behind the fill and read by nothing are its last bytes.
 
 use std::rc::Rc;
 
@@ -315,6 +316,34 @@ fn pointee(fd: &Funcdata, base: &Base) -> Option<Rc<Datatype>> {
     (!untyped).then_some(element)
 }
 
+/// Remember the frame address `vn` that a call held where an argument goes and
+/// its argument list is about to drop.  The recovery drops an address that has a
+/// second use, such as the fill of the buffer it points to, so `use(a, b)` prints
+/// as `use(a)` and nothing but the fill still reads the address of `b`.
+pub(crate) fn note_dropped(fd: &mut Funcdata, vn: VarnodeId) {
+    if fd.get_arch().array_size == super::kuna_arraysize::LEVEL_OFF {
+        return;
+    }
+    let mut value = vn;
+    for _ in 0..MAX_BLOCKS {
+        let before = fd
+            .vbank()
+            .get(value)
+            .and_then(|v| v.get_def())
+            .and_then(|op| fd.obank().get(op))
+            .filter(|op| op.code() == OpCode::CPUI_INDIRECT)
+            .and_then(|op| op.get_in(0));
+        match before {
+            Some(before) => value = before,
+            None => break,
+        }
+    }
+    let Some(address) = super::kuna_stackranges::frame_address(fd, value) else { return };
+    if address.terms.is_empty() && !fd.kuna_dropped_frame_args.contains(&address.offset) {
+        fd.kuna_dropped_frame_args.push(address.offset);
+    }
+}
+
 /// Lay out each buffer a constant prefix and a fill initialize as one array.
 pub(super) fn coalesce(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>) {
     if fd.get_arch().array_size == super::kuna_arraysize::LEVEL_OFF || space.get_word_size() != 1 {
@@ -337,6 +366,11 @@ pub(super) fn coalesce(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace
         let writes = constant_writes(fd, space, fill.op, &signed);
         let Some((start, through)) = start_of(fd, &bases, &writes, fill) else { continue };
         let hi = end_of_tail(fd, space, fill, &signed);
+        let inside = starts_inside(fd, fill);
+        let taken = |held: intb| start < held && held < hi && !(inside && held == fill.lo);
+        if fd.kuna_dropped_frame_args.iter().any(|&held| taken(held)) {
+            continue;
+        }
         if bases.iter().any(|b| b.offset > start && b.offset < hi && b.offset != fill.lo && other_use(b, &through)) {
             continue;
         }

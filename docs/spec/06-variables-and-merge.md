@@ -2786,7 +2786,12 @@ and constant stores or copies from a fixed address that run straight into it end
 exactly where it starts (`kuna_splitinit.rs (start_of)`). Two facts tell the
 buffer from a variable with a zeroed array behind it. The address the steps
 start at has another use and the fill's own address has none: a second object
-would be used by its address or its slots. And the steps hold bytes
+would be used by its address or its slots. An address a call held in an argument
+register and its recovered argument list dropped counts as a use
+(`kuna_splitinit.rs (note_dropped)`): gcc copies `rsi`, the address of `b` in
+`use(a, b)`, to `rdi` for the fill of `b`, and the trial of a register with a
+second use is inactive, so `use(a)` is what the frame layout sees
+(`tests/stages/kuna-splitinit-regs.xml`). And the steps hold bytes
 (`kuna_splitinit.rs (element)`): the start address points to a byte type, or
 nothing types it and the steps are printable text with zeros behind it, read
 from the load image for a copy, or one zero byte. A word in front of a fill
@@ -2797,7 +2802,9 @@ compiler starts an array there (`kuna_splitinit.rs (starts_inside)`): an inlined
 bytes and read by nothing, are the bytes a fill by words leaves over
 (`kuna_splitinit.rs (end_of_tail)`). *Bounds/failure:* a locked type, a slot
 wider than a byte accessed on its own inside the filled bytes, and a range that
-leaves the buffer keep the layout (`kuna_splitinit.rs (is_part)`). The array has
+leaves the buffer keep the layout (`kuna_splitinit.rs (is_part)`). A zeroed array
+nothing uses, which unoptimized code can leave right behind a text, reads as the
+rest of that text. The array has
 the bytes the initializer writes, which C says are all of it; a gap up to the
 next object is alignment padding (`tests/stages/kuna-splitinit.xml`).
 
