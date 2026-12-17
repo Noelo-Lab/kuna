@@ -2530,7 +2530,8 @@ mod tests {
         // and kuna-guardwin / a slot past four elements read after an unbounded indexed frame store reads the array
         // and kuna-statedwrite / a slot inside the bytes a call states it writes past the gap is the buffer's
         // and kuna-wintypes / Windows library calls carry the SDK's parameters, typedef names and structures (option wintypes)
-        assert_eq!(count, 1162, "corpus file count drifted");
+        // and kuna-varhomes / a local's comment names the one location it lives in (option varhomes)
+        assert_eq!(count, 1163, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

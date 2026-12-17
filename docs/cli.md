@@ -2772,12 +2772,18 @@ leave 114,080 bytes, and adding `aliases` takes it to 836 (its C is 217).
 
 `--omit` trims the document around `code`; `--option compactc comments` trims
 `code` itself for a reader that pays per token. It leaves out each local's
-storage comment (`int v2; // eax | r12d`) and the notes structuring leaves
+storage comment (`int v2; // r12d`) and the notes structuring leaves
 (`// branch-flip`, `// early-return x2`), keeping the engine's warnings
 (`// no-return`, `// jump-as-call`); `compactc on` also prints a float's bits as
 `KUNA_BITCAST(float, unsigned int, x)`, which a `decompile-project` header
 defines. Over 7,495 decbench O2 functions the C shrinks by 9.7% (`comments`)
 and 10.0% (`on`) in cl100k tokens (`kuna catalog --option compactc`).
+
+A storage comment names the one register or frame slot the variable lives in.
+`--option varhomes all` lists every location the value passed through instead,
+argument registers and pushed slots included:
+`void *v1; // rax | rcx | stack - 0x28` where the default prints
+`void *v1; // stack - 0x28`.
 
 **`--tokens`** (`decompile-all --json` and `decompile --json`, native engine)
 adds two keys to every record, for a front-end that highlights, links or edits
