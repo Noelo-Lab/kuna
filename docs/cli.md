@@ -120,9 +120,11 @@ SLEIGH tree, found in this order when nothing pins it:
   directory — `%LOCALAPPDATA%\kuna`, `~/Library/Caches/kuna`, or
   `$XDG_CACHE_HOME/kuna` (default `~/.cache/kuna`) — falling back to the system
   temp directory;
-- **a repo checkout**: the repo's `specs/`, above `decompiler/target/<profile>/`;
+- **a repo checkout**: the repo's `specs/`, above `decompiler/target/<profile>/`,
+  also when `kuna` is started through a symlink to that build;
 - **beside the binary**: a `specs/` directory inside or next to the one holding
-  `kuna`, then one in the current directory.
+  `kuna` (the binary a symlink resolves to first, then the link's own directory),
+  then one in the current directory.
 
 A probe that finds nothing names the directories it looked in, and why a built-in
 tree could not be unpacked.

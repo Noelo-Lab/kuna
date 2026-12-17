@@ -31,10 +31,27 @@ fn env_path(var: &str) -> Option<PathBuf> {
     env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
-/// The directory the running `kuna` binary lives in (its built-binary siblings).
-fn exe_dir() -> Option<PathBuf> {
-    let exe = env::current_exe().ok()?;
-    exe.parent().map(|p| p.to_path_buf())
+/// The directories the running `kuna` binary lives in, best first: the one it
+/// resolves to through symlinks, then the one it was started from when that
+/// differs. A symlink on `PATH` to an in-tree build (`~/.local/bin/kuna ->
+/// <root>/decompiler/target/release/kuna`) still finds `<root>/specs`; a release
+/// archive's `specs/` placed beside the link itself is still found too.
+fn exe_dirs() -> Vec<PathBuf> {
+    env::current_exe().map(|exe| dirs_of(&exe)).unwrap_or_default()
+}
+
+/// [`exe_dirs`] for a given executable path (separate so a test can pin it).
+fn dirs_of(exe: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let resolved = std::fs::canonicalize(exe).ok();
+    for path in resolved.as_deref().into_iter().chain([exe]) {
+        if let Some(dir) = path.parent().map(Path::to_path_buf) {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    dirs
 }
 
 /// The repo root when `dir` really is an in-tree build directory.
@@ -63,7 +80,7 @@ pub fn repo_root() -> PathBuf {
     if let Some(root) = env_path("KUNA_ROOT") {
         return root;
     }
-    if let Some(root) = exe_dir().as_deref().and_then(in_tree_root) {
+    if let Some(root) = exe_dirs().iter().find_map(|d| in_tree_root(d)) {
         return root;
     }
     env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
@@ -85,7 +102,7 @@ fn specs_search_dirs() -> Vec<PathBuf> {
             dirs.push(d);
         }
     };
-    if let Some(dir) = exe_dir() {
+    for dir in exe_dirs() {
         if let Some(root) = in_tree_root(&dir) {
             push(root.join("specs"));
         }
@@ -161,12 +178,9 @@ pub const SPECS_HINT: &str =
 
 /// The directories [`binary`] probes, in order.
 fn binary_search_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    let exe = exe_dir();
-    if let Some(dir) = exe.clone() {
-        dirs.push(dir);
-    }
-    let root = env_path("KUNA_ROOT").or_else(|| exe.as_deref().and_then(in_tree_root));
+    let exe = exe_dirs();
+    let mut dirs: Vec<PathBuf> = exe.clone();
+    let root = env_path("KUNA_ROOT").or_else(|| exe.iter().find_map(|d| in_tree_root(d)));
     if let Some(root) = root {
         let profile = env::var("KUNA_RUST_PROFILE").unwrap_or_else(|_| "release".to_string());
         let built = root.join("decompiler").join("target").join(profile);
@@ -377,6 +391,25 @@ mod tests {
         assert_eq!(in_tree_root(Path::new("/")), None);
         // `target` alone is not the marker -- its parent must be `decompiler`.
         assert_eq!(in_tree_root(Path::new("/r/other/target/release")), None);
+    }
+
+    /// A symlink on PATH to an in-tree build resolves to the build directory first,
+    /// so the checkout's `specs/` is found; the link's own directory stays second.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_in_tree_binary_finds_its_checkout() {
+        let root = std::fs::canonicalize(sandbox("symlink")).expect("canonical sandbox");
+        let built = root.join("r").join("decompiler").join("target").join("release");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&built).expect("create the build dir");
+        std::fs::create_dir_all(&bin).expect("create the PATH dir");
+        std::fs::write(built.join("kuna"), b"").expect("write the binary");
+        std::os::unix::fs::symlink(built.join("kuna"), bin.join("kuna")).expect("link it");
+        let dirs = dirs_of(&bin.join("kuna"));
+        assert_eq!(dirs, vec![built.clone(), bin.clone()]);
+        assert_eq!(dirs.iter().find_map(|d| in_tree_root(d)), Some(root.join("r")));
+        assert_eq!(dirs_of(&built.join("kuna")), vec![built], "an unlinked binary has one directory");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The specs tree an archive user extracts beside the binaries is found.
