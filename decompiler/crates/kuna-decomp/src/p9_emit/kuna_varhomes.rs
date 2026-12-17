@@ -225,6 +225,9 @@ struct Place {
     carried: bool,
     /// The first instruction that writes it.
     first: WriteSite,
+    /// Another variable's storage, which the value is only copied from: an input
+    /// of a copy or merge that belongs to a different, printed variable.
+    foreign: bool,
 }
 
 impl Place {
@@ -234,6 +237,7 @@ impl Place {
         self.writes += piece.writes;
         self.carried |= piece.carried;
         self.first = self.first.min(piece.first);
+        self.foreign &= piece.foreign;
     }
 }
 
@@ -282,6 +286,9 @@ fn places(
                 }
                 HomeOrigin::Source(source) => (site_of(source.write_address.as_ref()), false, None),
             };
+            let foreign = instance.and_then(|vn| fd.vbank().get(vn)).is_some_and(|value| {
+                !value.is_implied() && value.get_high().is_some_and(|high| !highs.contains(&high))
+            });
             let (Some(space), Some(site)) = (address.get_space(), site) else { return };
             let key = (space.get_index(), address.get_offset());
             let first = if site == AT_ENTRY && instance.is_none() { PASSED_IN } else { site };
@@ -297,6 +304,7 @@ fn places(
                         writes: 0,
                         carried: false,
                         first,
+                        foreign,
                     })
                 }
             };
@@ -315,6 +323,7 @@ fn places(
             }
             place.first = place.first.min(first);
             place.size = place.size.max(size);
+            place.foreign &= foreign;
         });
         if let Some(Some(first)) = first {
             fallback.get_or_insert(temporary(first));
@@ -408,13 +417,38 @@ fn choose(places: Vec<Place>, preserved: impl Fn(&Place) -> bool) -> Option<Plac
     let slot = slots.into_iter().max_by_key(rank);
     match (register, slot) {
         (Some(register), Some(slot)) => {
-            let holds = slot.reads > 0 && (slot.carried || slot.reads >= 2 * slot.writes);
             let better = slot.reads >= register.reads || !preserved(&register);
-            Some(if holds && better { slot } else { register })
+            Some(if holds(&slot) && better { slot } else { register })
         }
         (Some(place), None) | (None, Some(place)) => Some(place),
         (None, None) => origins.into_iter().max_by_key(rank),
     }
+}
+
+/// Does a frame slot keep its value: read back, and across a call or more than
+/// once per store?  A slot pushed for a call only carries it to the callee.
+fn holds(slot: &Place) -> bool {
+    slot.reads > 0 && (slot.carried || slot.reads >= 2 * slot.writes)
+}
+
+/// [`choose`] among the locations of the values a `width`-byte variable is
+/// copied or merged from.  The storage of a printed variable the copy is made
+/// from is that variable's home, so when a register or slot of the copy's own
+/// holds all of it, the choice is among those.
+fn choose_copy(places: Vec<Place>, width: int4, preserved: impl Fn(&Place) -> bool) -> Option<Place> {
+    let held = |place: &Place| {
+        !place.foreign
+            && place.size >= width
+            && match place.kind {
+                Kind::Register => true,
+                Kind::Frame => holds(place),
+                Kind::Origin => false,
+            }
+    };
+    if places.iter().any(|place| place.foreign) && places.iter().any(held) {
+        return choose(places.into_iter().filter(held).collect(), preserved);
+    }
+    choose(places, preserved)
 }
 
 /// The storage comment naming the home of the variable declared for `highs`,
@@ -439,8 +473,14 @@ pub fn home_comment(fd: &Funcdata, arch: &Architecture, highs: &[HighVariableId]
         fd.get_func_proto().has_effect(&place.address, place.size) == effect_type::UNAFFECTED
     };
     let (own, fallback) = places(fd, arch, highs, false);
+    let width = highs
+        .first()
+        .and_then(|&high| fd.high_bank().get(high))
+        .filter(|high| high.num_instances() > 0)
+        .and_then(|high| fd.vbank().get(high.get_instance(0)))
+        .map_or(0, |value| value.get_size());
     choose(own, preserved)
-        .or_else(|| choose(places(fd, arch, highs, true).0, preserved))
+        .or_else(|| choose_copy(places(fd, arch, highs, true).0, width, preserved))
         .and_then(|place| storage_comment(fd, arch, &place.address, place.size))
         .or(fallback)
 }

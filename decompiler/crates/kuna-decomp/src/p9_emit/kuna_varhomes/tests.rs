@@ -16,6 +16,7 @@ fn place(kind: Kind, offset: u64, reads: u32, writes: u32, carried: bool, first:
         writes,
         carried,
         first: (0, first),
+        foreign: false,
     }
 }
 
@@ -112,6 +113,38 @@ fn the_register_an_argument_was_copied_from_loses_a_tie() {
     };
     assert_eq!(home(places(PASSED_IN)), Some(RESULT));
     assert_eq!(home(places(AT_ENTRY)), Some(ARGUMENT));
+}
+
+/// The offset [`choose_copy`] picks, with register 0x18 the call-preserved one.
+fn copy_home(places: Vec<Place>) -> Option<u64> {
+    choose_copy(places, 4, |place| place.address.get_offset() == 0x18).map(|place| place.address.get_offset())
+}
+
+#[test]
+fn a_copy_is_not_homed_in_the_variable_it_is_copied_from() {
+    let source = || Place { foreign: true, ..place(Kind::Frame, SLOT, 2, 0, true, 0x10) };
+    let places = || {
+        vec![
+            source(),
+            place(Kind::Register, RESULT, 2, 1, false, 0x14),
+            place(Kind::Frame, SLOT + 0x110, 1, 1, true, 0x20),
+        ]
+    };
+    assert_eq!(home(places()), Some(SLOT));
+    assert_eq!(copy_home(places()), Some(SLOT + 0x110));
+    assert_eq!(copy_home(vec![source()]), Some(SLOT));
+    let half = Place { size: 2, ..place(Kind::Register, RESULT, 4, 1, false, 0x14) };
+    assert_eq!(copy_home(vec![source(), half]), Some(SLOT));
+}
+
+#[test]
+fn a_copy_only_pushed_for_a_call_is_held_by_the_variable_it_is_copied_from() {
+    let source = || Place { foreign: true, ..place(Kind::Frame, SLOT, 3, 0, true, 0x10) };
+    let pushed = || place(Kind::Frame, SLOT - 0x40, 1, 1, false, 0x20);
+    assert_eq!(copy_home(vec![source(), pushed()]), Some(SLOT));
+    assert_eq!(copy_home(vec![pushed()]), Some(SLOT - 0x40));
+    let global = || Place { foreign: true, ..place(Kind::Origin, 0x4000, 3, 0, true, 0x10) };
+    assert_eq!(copy_home(vec![global(), pushed()]), Some(SLOT - 0x40));
 }
 
 #[test]

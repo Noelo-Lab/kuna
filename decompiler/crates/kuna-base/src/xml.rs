@@ -2544,7 +2544,8 @@ mod tests {
         // and kuna-popmix / an undeclared C runtime import pops nothing, and a pointer difference is no stack address
         // and kuna-popmix-gcc / a C runtime import's bound pop does not move a declared pop's error
         // and kuna-popmix-near / a register call keeps the guess beside such a pop, a decorated or ordinal export is not __cdecl
-        assert_eq!(count, 1177, "corpus file count drifted");
+        // and kuna-varhomes-copy / a copy's comment names where the copy is kept, not the variable it copies
+        assert_eq!(count, 1178, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

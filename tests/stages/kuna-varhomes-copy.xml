@@ -1,0 +1,87 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    varhomes: a copy of another variable's value is named for the slot it is
+    kept in, not the slot it was copied from.  `saved` takes the first byte of
+    a buffer the loop then overwrites.  Its own stores were folded into the
+    buffer's value, so the merge keeps it as a copy with no location of its
+    own, and the comment used to name the buffer's slot (stack - 0x115).  The
+    machine code keeps it in [ebp-0xd] (stack - 0x11) and reads it from there
+    twice per pass.  Stage / sub-stage: P9 "naming-policy"
+    (kuna_varhomes.rs home_comment), option varhomes primary|all.
+
+    gcc 11 -m32 -O0 -fno-stack-protector -fno-pic -mno-sse
+    -fcf-protection=none -fno-builtin, linked at 0x401000; fill (0x40108a)
+    is `p[0] = 0;` compiled at -O1:
+
+        int drives(void) {
+          char root[260];
+          char saved;
+          int n = 0;
+          fill(root);
+          saved = root[0];
+          for (root[0] = 'C'; root[0] <= 'X'; root[0]++) {
+            if (root[0] != saved) n++;
+            if (root[0] == saved + 1) n += 2;
+          }
+          return n + root[1];
+        }
+
+    `pushed` (hand-written i386 assembly at 0x402000) pushes `p` for
+    release2 before it calls heap, so the decompiler copies `p` into a second
+    variable whose own location is only that pushed argument (stack - 0x10).
+    A pushed argument does not hold the copy, so its comment keeps naming
+    the slot of `p` (stack - 0x8):
+
+        pushed: push ebp; mov ebp,esp; sub esp,8; mov [ebp-4],0
+                lea eax,[ebp-4]; push eax; call get; add esp,4
+                cmp [ebp-4],0; je 1f
+                push [ebp-4]; call heap; push eax; call release2; add esp,8
+            1:  mov eax,[ebp-4]; leave; ret
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">
+5589e581ec18010000c745f40000000083ec0c8d85effeffff50e86b00000083
+c4100fb685effeffff8845f3c685effeffff43eb390fb685effeffff3845f374
+048345f4010fb685effeffff0fbec00fbe55f383c20139d075048345f4020fb6
+85effeffff83c0018885effeffff0fb685effeffff3c587ebc0fb685f0feffff
+0fbed08b45f401d0c9c38b442404c60000c3
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="drives"/>
+<symbol space="ram" offset="0x40108a" name="fill"/>
+<bytechunk space="ram" offset="0x402000" readonly="true">
+5589e583ec08c745fc000000008d45fc50e81f00000083c404837dfc007411ff
+75fce80f00000050e80c00000083c4088b45fcc9c3c331c0c3c3
+</bytechunk>
+<symbol space="ram" offset="0x402000" name="pushed"/>
+<symbol space="ram" offset="0x402035" name="get"/>
+<symbol space="ram" offset="0x402036" name="heap"/>
+<symbol space="ram" offset="0x402039" name="release2"/>
+</binaryimage>
+<script>
+  <com>parse line extern void fill(char *p);</com>
+  <com>parse line extern void get(int4 *p);</com>
+  <com>parse line extern int4 heap(void);</com>
+  <com>parse line extern void release2(int4 h, int4 p);</com>
+  <com>lo fu drives</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pushed</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option varhomes all</com>
+  <com>lo fu drives</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu pushed</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="varhomes copy #1: the copy lives in its own slot" min="1" max="1">^  char v1; // stack - 0x11$</stringmatch>
+<stringmatch name="varhomes copy #2: not in the slot it was copied from" min="0" max="0">^  char v1; // stack - 0x115$</stringmatch>
+<stringmatch name="varhomes copy #3: the buffer keeps its own slot" min="2" max="2">^  char v2; // (al \| stack - 0x11 \| )?stack - 0x115$</stringmatch>
+<stringmatch name="varhomes copy #4: all still lists every location the value passed through" min="1" max="1">^  char v1; // al \| stack - 0x11 \| stack - 0x115$</stringmatch>
+<stringmatch name="varhomes copy #5: the statements are the same with either value" min="2" max="2">^  v1 = v2;$</stringmatch>
+<stringmatch name="varhomes copy #6: a copy only pushed for a call keeps the slot it was copied from" min="1" max="1">^  int4 p; // stack - 0x8$</stringmatch>
+<stringmatch name="varhomes copy #7: all lists the pushed argument too" min="1" max="1">^  int4 p; // stack - 0x10 \| stack - 0x8$</stringmatch>
+<stringmatch name="varhomes copy #8: the call is the same with either value" min="2" max="2">^    release2\(heap\(\),p\);$</stringmatch>
+</decompilertest>
