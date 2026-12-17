@@ -413,8 +413,7 @@ fn build(ctx: &AnalysisCtx, listing: &Listing) -> Resumption {
     uncovered = uncovered.or(eh_uncovered);
     match file.format() {
         object::BinaryFormat::Elf if file.architecture() == object::Architecture::Arm => {
-            let exec = ctx.image.map(|image| image.executable_ranges()).unwrap_or_default();
-            if let Err(reason) = exidx::read(file, &mem, &exec, &mut regions) {
+            if let Err(reason) = exidx::read(file, &mem, &mut regions) {
                 uncovered = uncovered.or(Some(reason));
             }
         }
@@ -450,9 +449,25 @@ fn build(ctx: &AnalysisCtx, listing: &Listing) -> Resumption {
         }
     }
 
+    let mut resumption = assemble(regions, extra, uncovered, everywhere, &mem);
+    resumption.seh = seh;
+    resumption
+}
+
+/// The resumption points of `regions` and `extra`, and the image-wide refusal:
+/// `everywhere`, or the record budget's once the tables spent it. Past the
+/// budget a table that was read whole still stands beside the ones that were
+/// not read, so no region of the image is trusted.
+fn assemble(
+    regions: Vec<Region>,
+    extra: Vec<Site>,
+    uncovered: Option<&'static str>,
+    everywhere: Option<&'static str>,
+    mem: &Mem,
+) -> Resumption {
+    let everywhere = everywhere.or(mem.exhausted().then_some(TOO_MANY));
     let mut resumption = Resumption::from_regions(regions, extra, uncovered);
     resumption.everywhere = resumption.everywhere.or(everywhere);
-    resumption.seh = seh;
     resumption
 }
 
@@ -486,8 +501,3 @@ fn holds_unrelocated_tables(name: &str) -> bool {
         .any(|table| name.starts_with(table))
 }
 
-/// The end of the executable `(vma, size)` extent holding `addr`: where the
-/// last `.ARM.exidx` entry's code ends.
-pub(crate) fn exec_end(exec: &[(u64, u64)], addr: u64) -> Option<u64> {
-    exec.iter().find(|&&(vma, size)| addr >= vma && addr - vma < size).map(|&(vma, size)| vma + size)
-}

@@ -803,10 +803,6 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
     let mut after_waits: BTreeSet<u64> = BTreeSet::new();
     let mut refused: Option<&'static str> = None;
     let mut points = Vec::new();
-    // Some path ends at a no-return transfer, and the walk followed a computed
-    // jump's recovered cases (see the end of the walk).
-    let mut hit_noreturn = false;
-    let mut passed_computed = false;
 
     // Push a control successor, resolving whether it stays in the body, lands on an
     // already-no-return callee (a dead transfer), or escapes to a neighbour.
@@ -866,7 +862,7 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
                             landing_pads.insert(v);
                             todo.push(v);
                         }
-                        Succ::NoReturn => hit_noreturn = true,
+                        Succ::NoReturn => {}
                         Succ::Escape => return Verdict::MayReturn,
                     }
                 }
@@ -883,7 +879,6 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
                 && (calls_only_noreturn(insn, terminal)
                     || error_recog.call_is_terminal_error(body, vma, insn)))
         {
-            hit_noreturn = true;
             continue;
         }
 
@@ -894,11 +889,19 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
             if computed && (insn.flow.is_call || insn.flow.is_conditional || insn.branches().is_empty()) {
                 return Verdict::MayReturn;
             }
-            passed_computed |= computed;
+            // A computed jump's cases are what the Listing read from its table, and
+            // nothing tells the walk the table is complete: a table without a range
+            // check is read until a word that is not code, so a case that returns
+            // can be missing, whatever the recovered cases and the other paths do.
+            // The walk goes on, so a reachable return still says may-return, but
+            // it cannot conclude through the jump.
+            if computed {
+                refused.get_or_insert(COMPUTED_CASES);
+            }
             for &target in insn.branches() {
                 match classify(target) {
                     Succ::Follow(v) => todo.push(v),
-                    Succ::NoReturn => hit_noreturn = true,
+                    Succ::NoReturn => {}
                     Succ::Escape => return Verdict::MayReturn,
                 }
             }
@@ -915,7 +918,7 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
                             after_waits.insert(v);
                             todo.push(v);
                         }
-                        Succ::NoReturn => hit_noreturn = true,
+                        Succ::NoReturn => {}
                         Succ::Escape => return Verdict::MayReturn,
                     }
                 }
@@ -928,7 +931,7 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
         match insn.fall_through {
             Some(ft) => match classify(ft) {
                 Succ::Follow(v) => todo.push(v),
-                Succ::NoReturn => hit_noreturn = true,
+                Succ::NoReturn => {}
                 Succ::Escape => return Verdict::MayReturn,
             },
             // No fall-through and not terminal: end of the reachable stream with no
@@ -938,14 +941,7 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
     }
 
     // Every reachable path ends at a no-return transfer or runs in a loop with no
-    // way out: no path returns. A computed jump's cases are what the Listing read
-    // from its table, and a table without a range check is read until a word that
-    // is not code, so a case that returns can be missing. A loop that only such a
-    // jump closes is no proof: there, as before loops counted, some path must end
-    // at a no-return transfer.
-    if passed_computed && !hit_noreturn {
-        refused.get_or_insert(COMPUTED_CASES);
-    }
+    // way out: no path returns.
     refused.map_or(Verdict::NoReturn, Verdict::Refused)
 }
 
@@ -953,8 +949,9 @@ fn reaches_only_noreturn_walk<B: InstructionBody + ?Sized>(
 /// spells x86 `hlt` and `jmp .` alike, so the text names both.
 pub(crate) const WAIT_NOT_DECODED: &str = "the code after its branch to itself (a hlt wait or a jmp . loop) is not decoded";
 
-/// The refusal when only a computed jump's recovered cases close the loop.
-pub(crate) const COMPUTED_CASES: &str = "a computed jump closes its loop, and its recovered cases may not be all its targets";
+/// The refusal when a path passes a computed jump, whose recovered cases need
+/// not be all its targets.
+pub(crate) const COMPUTED_CASES: &str = "a computed jump's recovered cases may not be all its targets";
 
 /// (kuna #1288) The propagation of [`propagate_noreturn`] seeded from the DOS
 /// exit interrupts `sites` instead of the Known list: a function is no-return
@@ -1616,8 +1613,10 @@ mod tests {
     }
 
     #[test]
-    fn reach_switch_of_noreturn_is_noreturn() {
-        // A switch (computed jump) whose every arm calls a no-return function.
+    fn reach_switch_of_noreturn_is_refused() {
+        // A switch (computed jump) whose every recovered arm calls a no-return
+        // function: the table read can miss an arm that returns, so the walk
+        // refuses rather than concluding.
         // 0x100: jmp [table]  (computed, flows=[0x110,0x120])
         // 0x110: call ABORT   0x120: call ABORT
         let b = [
@@ -1625,7 +1624,7 @@ mod tests {
             rinsn(0x110, Some(0x115), vec![ABORT], true, false, false, false, false, true),
             rinsn(0x120, Some(0x125), vec![ABORT], true, false, false, false, false, true),
         ];
-        assert!(walk(&b), "a switch whose every arm ends in call abort is no-return");
+        assert_eq!(walk_with(&b, &Resumption::none()), Verdict::Refused(COMPUTED_CASES));
     }
 
     #[test]
@@ -1753,9 +1752,15 @@ mod tests {
         let dispatch = |addr| rinsn(addr, None, vec![0x100, 0x102], false, true, false, true, true, false);
         let b = [straight(0x100), dispatch(0x101), straight(0x102), jump(0x103, 0x100)];
         assert_eq!(walk_with(&b, &Resumption::none()), Verdict::Refused(COMPUTED_CASES));
+        // A path that ends at a no-return call proves nothing about the case the
+        // table read missed: one recovered case calling abort leaves the others
+        // as unknown as before.
         let exit = rinsn(0x102, Some(0x103), vec![ABORT], true, false, false, false, false, true);
         let b = [straight(0x100), dispatch(0x101), exit, jump(0x103, 0x100)];
-        assert_eq!(walk_with(&b, &Resumption::none()), Verdict::NoReturn);
+        assert_eq!(walk_with(&b, &Resumption::none()), Verdict::Refused(COMPUTED_CASES));
+        // A return the walk reaches still says may-return.
+        let b = [straight(0x100), dispatch(0x101), ret(0x102)];
+        assert_eq!(walk_with(&b, &Resumption::none()), Verdict::MayReturn);
     }
 
     /// An unresolved indirect jump in the loop: x86 `UD2` lifts to one.

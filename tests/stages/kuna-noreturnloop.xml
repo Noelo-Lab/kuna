@@ -18,11 +18,11 @@
     call (#1). Now the call does not return, and the flow ends at it (#2 to
     #4).
 
-    The controls keep the code after their call (#5): halt_wait waits for an
-    interrupt and returns (`hlt; ret`, as kernels idle), loop_exit leaves its
-    loop for a return, loop_tail leaves it by a conditional tail call to a
-    returning function, loop_jump loops through an unresolved indirect jump,
-    and trap is a ud2.
+    The controls keep the code after their call, each checked in its own
+    caller (#5 to #9): halt_wait waits for an interrupt and returns (`hlt;
+    ret`, as kernels idle), loop_exit leaves its loop for a return, loop_tail
+    leaves it by a conditional tail call to a returning function, loop_jump
+    loops through an unresolved indirect jump, and trap is a ud2.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
 <symbol space="ram" offset="0x100000" name="harness_stub"/>
@@ -64,5 +64,14 @@
 <stringmatch name="noreturn loop #3: caller_a's branch ends at its call to wrap_exit, which does not return" min="1" max="1">^ +wrap_exit\(1\); // no-return$</stringmatch>
 <stringmatch name="noreturn loop #4: caller_b ends at its call to wrap_exit, which does not return" min="1" max="1">^  wrap_exit\(2\); // no-return$
 ^\}$</stringmatch>
-<stringmatch name="noreturn loop #5: each control returns its value after its call" min="5" max="5">^  return [34568];$</stringmatch>
+<stringmatch name="noreturn loop #5: use_wait returns 3 after halt_wait" min="1" max="1">^  halt_wait\(\);$
+^  return 3;$</stringmatch>
+<stringmatch name="noreturn loop #6: use_loop_exit returns 4 after loop_exit" min="1" max="1">^  loop_exit\(\);$
+^  return 4;$</stringmatch>
+<stringmatch name="noreturn loop #7: use_loop_tail returns 5 after loop_tail" min="1" max="1">^  loop_tail\(\);$
+^  return 5;$</stringmatch>
+<stringmatch name="noreturn loop #8: use_loop_jump returns 6 after loop_jump" min="1" max="1">^  loop_jump\(\);$
+^  return 6;$</stringmatch>
+<stringmatch name="noreturn loop #9: use_trap returns 8 after trap" min="1" max="1">^  trap\(\);$
+^  return 8;$</stringmatch>
 </decompilertest>

@@ -20,7 +20,7 @@ use object::{Object, ObjectSection};
 
 use super::ehframe::lsda_cover;
 use super::mem::Mem;
-use super::{exec_end, Cover, Region};
+use super::{Cover, Region};
 
 const PT_ARM_EXIDX: u32 = 0x7000_0001;
 const EXIDX_CANTUNWIND: u32 = 1;
@@ -89,26 +89,14 @@ pub(super) fn cover(mem: &Mem, word: u32, at: u64, (start, end): (u64, u64), lit
     lsda_cover(mem, lsda, (start, end.saturating_sub(start)), 4, little)
 }
 
-/// Read the image's `.ARM.exidx` into `regions`; `exec` bounds the last entry.
-pub(super) fn read(
-    file: &object::File,
-    mem: &Mem,
-    exec: &[(u64, u64)],
-    regions: &mut Vec<Region>,
-) -> Result<(), &'static str> {
+/// Read the image's `.ARM.exidx` into `regions`.
+pub(super) fn read(file: &object::File, mem: &Mem, regions: &mut Vec<Region>) -> Result<(), &'static str> {
     let Some((base, data)) = table(file, mem) else { return Ok(()) };
-    entries(base, data, file.is_little_endian(), mem, exec, regions)
+    entries(base, data, file.is_little_endian(), mem, regions)
 }
 
 /// The regions of the `.ARM.exidx` table `data` at `base`.
-fn entries(
-    base: u64,
-    data: &[u8],
-    little: bool,
-    mem: &Mem,
-    exec: &[(u64, u64)],
-    regions: &mut Vec<Region>,
-) -> Result<(), &'static str> {
+fn entries(base: u64, data: &[u8], little: bool, mem: &Mem, regions: &mut Vec<Region>) -> Result<(), &'static str> {
     if data.len() % 8 != 0 {
         return Err(MALFORMED);
     }
@@ -132,8 +120,9 @@ fn entries(
     for (i, &(start, word, at)) in rows.iter().enumerate() {
         let end = match rows.get(i + 1) {
             Some(&(next, _, _)) => next,
-            // libgcc and libunwind run the last entry to the top of the address space.
-            None => exec_end(exec, start).unwrap_or(1 << 32),
+            // libgcc and libunwind run the last entry to the top of the address
+            // space, across every executable section after it.
+            None => 1 << 32,
         };
         if end <= start {
             continue;
@@ -164,17 +153,22 @@ mod tests {
     fn a_table_out_of_order_is_refused() {
         let data = exidx(&[(0x8000, EXIDX_CANTUNWIND), (0x8080, EXIDX_CANTUNWIND), (0x8040, EXIDX_CANTUNWIND)]);
         let mut regions = Vec::new();
-        assert_eq!(entries(0x9000, &data, true, &Mem::default(), &[], &mut regions), Err(MALFORMED));
+        assert_eq!(entries(0x9000, &data, true, &Mem::default(), &mut regions), Err(MALFORMED));
     }
 
-    /// libgcc and libunwind run the last entry to the top of the address space.
+    /// libgcc and libunwind run the last entry to the top of the address space,
+    /// across every executable section after the one it starts in: no extent of
+    /// the image enters the reader, so none can clip it. The address 0x2_0000
+    /// stands for code in a later executable section.
     #[test]
     fn the_last_entry_runs_to_the_top_of_the_address_space() {
         let data = exidx(&[(0x8000, EXIDX_CANTUNWIND), (0x8040, 0x80b0_b0b0)]);
         let mut regions = Vec::new();
-        entries(0x9000, &data, true, &Mem::default(), &[], &mut regions).unwrap();
+        entries(0x9000, &data, true, &Mem::default(), &mut regions).unwrap();
         let spans: Vec<(u64, u64)> = regions.iter().map(|region| (region.start, region.end)).collect();
         assert_eq!(spans, vec![(0x8000, 0x8040), (0x8040, 1 << 32)]);
+        let last = regions.last().unwrap();
+        assert!((last.start..last.end).contains(&0x2_0000));
     }
 
     #[test]

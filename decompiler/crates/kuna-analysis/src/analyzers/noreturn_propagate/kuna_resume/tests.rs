@@ -204,3 +204,24 @@ fn an_elf_whose_eh_frame_cannot_be_located_is_refused() {
     assert_eq!(uncovered, Some(ehframe::UNLOCATED));
     assert_eq!(points(&resumption, 0x4010b1, 5), Err(ehframe::UNLOCATED));
 }
+
+/// Once the tables have spent the record budget the whole image is refused: a
+/// table read whole before the limit stands beside tables that were not read,
+/// so its sites are not trusted either.
+#[test]
+fn a_spent_record_budget_refuses_the_whole_image() {
+    // One call site [0x1004, 0x1009) of the function at 0x1000 lands at 0x1020.
+    let lsda = [0xff, 0xff, 0x01, 0x04, 0x04, 0x05, 0x20, 0x01];
+    let read = |mem: &mem::Mem| {
+        let cover = ehframe::lsda_cover(mem, 0x9000, (0x1000, 0x40), 8, true);
+        vec![Region { start: 0x1000, end: 0x1040, cover }]
+    };
+    let mem = mem::Mem::from_spans(vec![(0x9000, &lsda[..])]);
+    let regions = read(&mem);
+    assert_eq!(points(&assemble(regions, vec![], None, None, &mem), 0x1004, 5), Ok(vec![0x1020]));
+    // The same table, read before the records of later tables spend the budget.
+    let mem = mem::Mem::from_spans(vec![(0x9000, &lsda[..])]);
+    let regions = read(&mem);
+    assert!(!mem.spend(mem::MAX_RECORDS));
+    assert_eq!(points(&assemble(regions, vec![], None, None, &mem), 0x1004, 5), Err(TOO_MANY));
+}

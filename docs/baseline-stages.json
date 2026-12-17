@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7429,
-    7429
+    7433,
+    7433
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -6119,12 +6119,16 @@
     "data:noreturn loop #2: wrap_exit ends at its call to spin_exit, which does not return",
     "data:noreturn loop #3: caller_a's branch ends at its call to wrap_exit, which does not return",
     "data:noreturn loop #4: caller_b ends at its call to wrap_exit, which does not return",
-    "data:noreturn loop #5: each control returns its value after its call",
+    "data:noreturn loop #5: use_wait returns 3 after halt_wait",
+    "data:noreturn loop #6: use_loop_exit returns 4 after loop_exit",
+    "data:noreturn loop #7: use_loop_tail returns 5 after loop_tail",
+    "data:noreturn loop #8: use_loop_jump returns 6 after loop_jump",
+    "data:noreturn loop #9: use_trap returns 8 after trap",
     "data:noreturn pads #1: use_caught returns after caught",
     "data:noreturn pads #2: _start goes on after use_caught",
     "data:noreturn pads #3: caught_loop says why it is kept returning",
     "data:noreturn pads #4: use_caught_self returns after caught_self",
-    "data:noreturn pads #5: guarded still ends at its call to raise_code",
+    "data:noreturn pads #5: guarded still does not return, at its call in _start",
     "data:noreturn pads #6: use_caught_loop returns after caught_loop",
     "data:noreturn_extern #1: neighbour call leaks past the no-return call (pass 1 off only)",
     "data:noreturn_extern #3: __stack_chk_fail is the bounding call (both passes)",

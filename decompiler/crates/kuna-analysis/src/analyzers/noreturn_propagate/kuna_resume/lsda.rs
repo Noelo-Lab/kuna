@@ -138,18 +138,19 @@ pub(super) fn call_sites(
     ptr: usize,
     little: bool,
 ) -> Result<Vec<Site>, &'static str> {
-    call_sites_counted(data, lsda, (start, len), ptr, little, &mut 0)
+    call_sites_counted(data, lsda, (start, len), ptr, little, &mut || true)
 }
 
-/// [`call_sites`], adding each call-site record it reads to `records`, the
-/// record a refusal stops at included.
+/// [`call_sites`], charging each call-site record before it decodes it:
+/// `charge` answers false once the image's budget is spent, and the read then
+/// stops with [`super::TOO_MANY`]. A record a refusal stops at is charged too.
 pub(super) fn call_sites_counted(
     data: &[u8],
     lsda: u64,
     (start, len): (u64, u64),
     ptr: usize,
     little: bool,
-    records: &mut usize,
+    charge: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<Site>, &'static str> {
     let mut c = Cursor { data, pos: 0, base: lsda, ptr, little };
     let lp_enc = c.byte().ok_or(UNDECODED)?;
@@ -167,7 +168,9 @@ pub(super) fn call_sites_counted(
     c.data = &data[..end];
     let mut sites = Vec::new();
     while c.pos < end {
-        *records += 1;
+        if !charge() {
+            return Err(super::TOO_MANY);
+        }
         let site_start = c.offset(cs_enc).ok_or(UNDECODED)?;
         let site_len = c.offset(cs_enc).ok_or(UNDECODED)?;
         let pad = c.offset(cs_enc).ok_or(UNDECODED)?;

@@ -13202,8 +13202,7 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   `targetOnlyCallsNoReturn` rule of Ghidra's discovered analyzer,
   `function_reaches_only_noreturn`): the tail rule is a subset — it cannot conclude
   a wrapper whose no-return call is mid-body with a dead tail after it (openssh
-  `sshpkt_fatal`), whose RETURN is present but unreachable, or that routes through
-  a switch whose every arm is no-return (`sshpkt_vfatal`). The generalization walks
+  `sshpkt_fatal`), or whose RETURN is present but unreachable. The generalization walks
   the instruction-level reachable graph from the entry and from every point an
   exception resumes the function at, treating a transfer to a terminal callee as
   ending its path, and concludes no-return iff no RETURN is reachable. Every
@@ -13224,11 +13223,16 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   jmp . loop) is not decoded"): musl's `abort`, a `for (;;) hlt;` stub and a
   `for (;;);` loop keep the default, with the reason in their C. An x86 `UD2`
   stays an unresolved transfer, so it answers
-  "returns". A computed jump's cases are what the Listing read from its table, and
-  a table without a range check is read until a word that is not code, so a case
-  that returns can be missing: a walk that passes a computed jump concludes only
-  when some path ends at a no-return transfer, as before loops counted, and is
-  refused otherwise. Only a plain
+  "returns". (kuna) A computed jump's cases are what the Listing read from its
+  table, and nothing tells the walk the table is complete: a table without a range
+  check is read until a word that is not code, so a case that returns can be
+  missing, and a path that ends at a no-return transfer elsewhere (a cleanup pad
+  that resumes unwinding, a case that jumps to an inferred endless loop) proves
+  nothing about it. So a walk that passes a computed jump never concludes: it goes
+  on, so a reachable RETURN still answers "returns", and is refused otherwise ("a
+  computed jump's recovered cases may not be all its targets"). A switch whose
+  every recovered arm is no-return (openssh `sshpkt_vfatal`) is refused with it.
+  Only a plain
   call (no branch, no predicate) to terminal callees ends a path; a jump follows
   each static target, any of which may end at a terminal entry, and an instruction
   that also models a return, as a SPARC call does, counts as a reachable RETURN.
@@ -13294,12 +13298,16 @@ functions. So does an ELF image whose `.eh_frame` kuna cannot find: without a
 section table only `PT_GNU_EH_FRAME` points at it, and `gcc -static` links without
 one. Tables that put one address in more than 8 ranges refuse every function (no
 image measured nests deeper than 1), as do an `.ARM.exidx` or `__unwind_info`
-table out of order and an `__unwind_info` page its index names twice: the unwinder
-searches them as they lie. Once the tables have given 2^22 call-site and scope
-records, counting every time one is read, a table that fails to parse included,
-each table read after that refuses the functions it covers; the tables read
-before it keep their sites. The last `.ARM.exidx` entry runs to the top of the
-address space, as it does for libgcc and libunwind.
+table out of order, an `__unwind_info` page its index names twice, and pages
+whose entry arrays leave the section or together hold more rows than the section
+has 4-byte words (distinct page headers can name one array): the unwinder searches
+them as they lie. So do tables that give more than 2^22 call-site and
+scope records, each charged before it is decoded and every time it is read, a
+table that fails to parse included: once the budget is spent, the tables read
+before the limit stand beside tables that were not read, so no region of the
+image is trusted. The last `.ARM.exidx` entry runs to the top of the 32-bit
+address space, across every executable section after it, as it does for libgcc
+and libunwind.
 
 Finally, (angr) **flow-time extern matching** closes the case no address-keyed fact
 can reach: in an ET_REL `.o`, a libc no-return is a UND symbol with no address and

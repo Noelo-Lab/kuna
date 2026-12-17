@@ -137,13 +137,9 @@ pub(super) fn lsda_cover(mem: &Mem, at: u64, (start, len): (u64, u64), ptr: usiz
         return Cover::Unknown(super::TOO_MANY);
     }
     let Some(data) = mem.tail(at) else { return Cover::Unknown(lsda::UNDECODED) };
-    let mut records = 0;
-    let read = lsda::call_sites_counted(data, at, (start, len), ptr, little, &mut records);
-    // A table the parse refuses was read too.
-    if !mem.spend(records) {
-        return Cover::Unknown(super::TOO_MANY);
-    }
-    match read {
+    // Each record is charged before it is decoded, so a table that fails late
+    // has paid for every record it read, and no table reads past the budget.
+    match lsda::call_sites_counted(data, at, (start, len), ptr, little, &mut || mem.spend(1)) {
         Ok(sites) if sites.is_empty() => Cover::Never,
         Ok(sites) => Cover::Sites(sites),
         Err(reason) => Cover::Unknown(reason),

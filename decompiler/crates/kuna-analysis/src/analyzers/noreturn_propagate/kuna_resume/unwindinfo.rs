@@ -96,6 +96,16 @@ pub(super) fn entries(buf: &[u8], base: u64) -> Result<Vec<Entry>, &'static str>
         let kind = u32_at(buf, page).ok_or(MALFORMED)?;
         let entries_off = page.checked_add(u16_at(buf, page + 4).ok_or(MALFORMED)? as usize).ok_or(MALFORMED)?;
         let count = u16_at(buf, page + 6).ok_or(MALFORMED)? as usize;
+        // A page's entry array lies inside the section, and the pages together
+        // hold no more rows than the section has 4-byte words: distinct page
+        // headers can still name overlapping arrays, which would repeat rows
+        // without bound before the order check and the dedup see them.
+        let width = if kind == REGULAR { 8 } else { 4 };
+        let in_section =
+            count.checked_mul(width).and_then(|n| entries_off.checked_add(n)).is_some_and(|end| end <= buf.len());
+        if !in_section || raw.len().saturating_add(count) > buf.len() / 4 {
+            return Err(MALFORMED);
+        }
         match kind {
             REGULAR => {
                 for e in 0..count {
@@ -265,6 +275,41 @@ mod tests {
         buf.extend_from_slice(&1u16.to_le_bytes());
         buf.extend_from_slice(&0x1000u32.to_le_bytes());
         buf.extend_from_slice(&0x0200_0000u32.to_le_bytes());
+        assert_eq!(entries(&buf, 0), Err(MALFORMED));
+    }
+
+    /// Distinct page headers that name one entry array repeat its rows: the
+    /// rows of all pages are capped at the section's 4-byte words before any
+    /// is appended. Here four pages name one array of 64 equal rows, which
+    /// sort and dedup to one entry if they are ever appended.
+    #[test]
+    fn pages_that_share_an_entry_array_are_refused() {
+        let (pages, rows) = (4u32, 64u16);
+        let header_len = 28u32;
+        let index_off = header_len;
+        let page_off = index_off + 12 * (pages + 1);
+        let array_off = page_off + 8 * pages;
+        let mut buf = Vec::new();
+        for v in [UNWIND_SECTION_VERSION, header_len, 0, header_len, 0, index_off, pages + 1] {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        for i in 0..pages {
+            for v in [0x1000, page_off + 8 * i, page_off] {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        for v in [0x1040, 0, page_off] {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+        for i in 0..pages {
+            buf.extend_from_slice(&REGULAR.to_le_bytes());
+            buf.extend_from_slice(&((array_off - (page_off + 8 * i)) as u16).to_le_bytes());
+            buf.extend_from_slice(&rows.to_le_bytes());
+        }
+        for _ in 0..rows {
+            buf.extend_from_slice(&0x1000u32.to_le_bytes());
+            buf.extend_from_slice(&0x0200_0000u32.to_le_bytes());
+        }
         assert_eq!(entries(&buf, 0), Err(MALFORMED));
     }
 
