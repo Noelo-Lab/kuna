@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7430,
-    7430
+    7443,
+    7443
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -2130,7 +2130,20 @@
     "data:KUNA-DECLAREDLIBCPROTO #2: the callee never falls back to its anonymous name",
     "data:KUNA-DECLAREDLIBCPROTO #3: the arguments never go untyped",
     "data:KUNA-DECLAREDLIBCPROTO #4: the parked signature types them",
-    "data:KUNA-ENTRYMAINPROTO #1: the XML path renders the source form x <= 8",
+    "data:KUNA-ENTRYMAINPROTO #10: the startup's call of _main passes the declared three, one pushed ahead of another call",
+    "data:KUNA-ENTRYMAINPROTO #11: a program's own call of _main takes nothing from the call before",
+    "data:KUNA-ENTRYMAINPROTO #12: a thunk takes its target's convention with the declaration",
+    "data:KUNA-ENTRYMAINPROTO #13: a function that jumps to main returns its result",
+    "data:KUNA-ENTRYMAINPROTO #14: the register argc arrives in, passed on whole, is argc",
+    "data:KUNA-ENTRYMAINPROTO #1: main takes the runtime's declaration, by symbol and by startup call",
+    "data:KUNA-ENTRYMAINPROTO #2: a register main leaves alone is not an argument of its first call",
+    "data:KUNA-ENTRYMAINPROTO #3: wmain takes wide strings",
+    "data:KUNA-ENTRYMAINPROTO #4: a callee that reads the registers still gets them",
+    "data:KUNA-ENTRYMAINPROTO #5: WinMain takes the four Windows passes, in both images",
+    "data:KUNA-ENTRYMAINPROTO #6: a handle stored in a record leaves the record whole",
+    "data:KUNA-ENTRYMAINPROTO #7: an i386 symbol's _main takes the same declaration",
+    "data:KUNA-ENTRYMAINPROTO #8: argv is a vector of strings",
+    "data:KUNA-ENTRYMAINPROTO #9: the i386 caller cleans _main's arguments and pushes WinMain's",
     "data:KUNA-FLEXARRAY #1: the prototype naming the flexible-array struct is accepted",
     "data:KUNA-FLEXARRAY #2: the read past the header is the flexible array's first element",
     "data:KUNA-FLEXARRAY #3: an indexed read of an element as wide as the record names the member",

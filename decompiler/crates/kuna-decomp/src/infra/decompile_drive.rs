@@ -2608,6 +2608,7 @@ fn decompile_func_full_with_objects_inner(
                 .or_else(|| crate::kuna_armfloatreturn::declared_helper_model(fd.get_arch(), &pieces.name))
                 .or_else(|| crate::kuna_typedcallabi::undeclared_model(fd.get_arch(), pieces));
             fd.apply_locked_prototype_with_model(pieces, declared_model)?;
+            fd.kuna_stated_entry = pending_proto.is_none() && arch.is_stated_entry(&entry_addr);
         } else if let Some(rt) = elfmain {
             // (kuna `elfmain`) Lock the `int` return alone; the inputs stay
             // unlocked and take the runtime's names and types only as far as
