@@ -316,6 +316,7 @@ fn stated(params: &[(Address, int4, Rc<Datatype>)]) -> RecoveredTypes {
         inputs: params.to_vec(),
         arity_sound: false,
         takes_nothing: false,
+        takes_nothing_else: false,
         output: None,
         result: None,
         vararg_tail: Vec::new(),

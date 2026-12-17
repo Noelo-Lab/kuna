@@ -1437,8 +1437,38 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   demangled name), or else the destination's `protoorder` statement, when
   `passthrough` proves it complete (`arity_sound`: every parameter a
   register, the slot after the last neither read nor past the register file,
-  and no parameter fed only to a variadic tail) and it states the value the
-  destination returns. An empty list is no such claim, since a body that
+  and no parameter fed only to a variadic tail), the destination's own
+  decompile proves it takes nothing past the list
+  (`kuna_gottailcall.rs (takes_nothing_else)`, stated as
+  `kuna_protoorder.rs (RecoveredTypes::takes_nothing_else)`), and it states
+  the value the destination returns. `arity_sound` asks only of the next slot
+  of the integer file, and `pltstub_handed_x86_64.so`'s `mix` is recovered
+  `(int)` while it hands its `double`, unread, in `XMM0` to an import no
+  table states. So every register of the convention's input list outside
+  the list, in both files, must be one the entry walk, complete and decoded,
+  proves never taken: never read before it is written, conditionally
+  written, left to an indirect call or jump or reached by a system call
+  unwritten, and handed unwritten only to direct callees that do not take it
+  either: the destination's decompile calls each with a locked fixed
+  prototype that passes nothing there (a declaration, a library table's, or
+  the closed prototype of a format string: `printf("%d\n", x)` takes `RDI`
+  and `RSI`), or one is declared so, or its own walk proves the same, at
+  most four calls deep and sixteen bodies wide. A tail jump to a PLT stub
+  reaches the stub as a call does: the walk follows it into the stub, whose
+  `jmp *GOT` it records with its address
+  (`kuna_calleedeadarg.rs (never_takes_but_handed_bound)`). A call or a
+  tail jump to a stub the image binds to its own definition reaches that
+  definition, so `pltstub_alone_x86_64.so`'s `count`, which jumps to
+  `length@plt`, hands its other registers to `length`, whose body takes
+  none of them. An open `printf` refuses: on AArch64 the load-time format
+  resolver does not run by default, so `pltstub_bindnow_aarch64.so`'s
+  `export_it` hands `printf` registers past `w1` that nothing proves it
+  leaves unread, and its stub is refused until `formatstring full` closes
+  the call. No stack slot from the first argument up may be an
+  input. `mix`'s stub is refused, where it printed `int mix_plt(int a0)`, and
+  so are `return_hint_caller_x86_64.so`'s stubs of `alloc_node` and
+  `alloc_sub`, which hand theirs to `get_mem`, an import no table states.
+  An empty list is no such claim, since a body that
   hands its registers on to a call reads none of them itself. It is the
   destination's whole list only where the destination's own decompile proves
   that it takes nothing (`kuna_gottailcall.rs (takes_nothing)`, stated as
@@ -1507,8 +1537,9 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   is the single-function or batch drive at depth 0, with the callee-contract
   arming and the tail-callee bootstrap the destination's own decompile has,
   no instruction bound but the run's, and the format sites the loader parked
-  for the destination, so a `printf("exported %d\n",x)` types `x` `int` there
-  as in the whole run. libpng's `png_malloc` takes its `void *` from the
+  for the destination and those the format loop finds under `formatstring
+  full`, so a `printf("exported %d\n",x)` types `x` `int` there as in the whole
+  run. libpng's `png_malloc` takes its `void *` from the
   contract of the function it calls, so its stub prints the same type alone.
   Where that decompile fails or states nothing, the stub is refused, as
   under `--jobs`. A request mints its own records, numbered in the order it
@@ -1533,10 +1564,9 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   `kuna_gottailcall.rs (take_stale_stubs)`): before the `structsynth` sweep,
   whose forgetting the stub then outlasts, and again after the last round if
   the destination was decompiled since.
-  `return_hint_caller.c`'s `alloc_node` is first stated `void`, which refuses
-  its stub, and is decompiled again returning `get_mem`'s pointer; the stub
-  ends `struct_0 * alloc_node_plt(unsigned int a0,unsigned long a1)`, as
-  `alloc_node` is printed. Nothing reads a stub's statement back (a call
+  `libctypes_streams_x86_64.c`'s `say` is first stated `void`, which refuses
+  its stub, and is decompiled again returning `fputs`'s `int`; the stub ends
+  `int say_plt(char *a0)`, as `say` is printed. Nothing reads a stub's statement back (a call
   through it is built at the destination, `kuna_pltlocal.rs`), so no other
   function is redone. The destination's statement is the one the decompile
   the run keeps parked, or none. A park that declines (`void f(void)`, a
@@ -1556,7 +1586,12 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   (`kuna_calleevote.rs`, `kuna_callerargs.rs`, `kuna_structflow.rs`,
   `kuna_callbacktype.rs`, `kuna_calleereginputs.rs`): every table on
   `Architecture` a decompile writes and something after it reads, but the
-  caches of what the image's own bytes say. Each redo copies them first
+  caches of what the image's own bytes say and the type factory: a record
+  `structsynth` minted during a dropped redo
+  (`kuna_structsynth::ledger::lookup_or_mint`) stays, for later decompiles to
+  reuse and for the `structsynth` sweep's `superseded_names` to read. Taking
+  it out would need the factory's own undo of a discarded drive's mints, a
+  change of its own. Each redo copies them first
   (`kuna_protoorder.rs (Statements)`,
   `kuna-cli/src/decompile_all/callee_first.rs (Redo)`). A round keeps or
   drops each redo before it starts the next decompile, and edits its own

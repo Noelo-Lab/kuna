@@ -8254,10 +8254,13 @@ own address), decompiles those callees in a nested drive
 prototype as a callee-first run parks it: the types, the arity where it is
 sound, the output and the forwarded inputs. A nested drive installs the format
 sites the loader parked for its callee (`formatstring static`), withdraws those
-the console's audit finds contradicted and drives the callee again, as the
+the console's audit finds contradicted, adds those the console's format loop
+finds in that drive (`formatstring full`) and drives the callee again, as the
 callee's own decompile does (`decompile_drive.rs (recover_isolated_callee)`,
-`Architecture::format_site_audit`): without them a `printf("%d", x)` in the
-callee typed `x` `unsigned int` where its own decompile says `int`. At most four callees are tried, and
+`Architecture::format_site_audit`, `Architecture::format_site_discovery`):
+without them a `printf("%d", x)` in the callee typed `x` `unsigned int` where
+its own decompile says `int`, and a format only the loop finds left the
+callee's argument `unsigned long` where its own decompile says `char *`. At most four callees are tried, and
 a callee of more than 512 instructions stops while its flow is followed and
 states nothing, which bounds the cost: over 40 tail-calling functions of gawk,
 decompiled one at a time, the bound costs 2.0% more user-mode instructions and

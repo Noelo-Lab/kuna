@@ -86,9 +86,25 @@ fn a_cet_plt_sec_stub_bound_at_load_is_a_tail_call_to_its_export() {
     assert_stub_is_a_tail_call("pltstub_ibt_x86_64.so", "0x1550", "0x14b0");
 }
 
+/// On AArch64 the load-time format resolver does not run by default, so `export_it`'s `printf`
+/// call is open: `printf` may read the registers past `w1`, which `export_it` hands it unwritten,
+/// so nothing proves `export_it` takes only `w0`, and its stub is refused. Under `formatstring
+/// full` the resolver closes the call (`printf("exported %d\n", x)` takes `x0` and `w1`), and the
+/// stub is a tail call to its export.
 #[test]
-fn an_aarch64_plt_stub_bound_at_load_is_a_tail_call_to_its_export() {
-    assert_stub_is_a_tail_call("pltstub_bindnow_aarch64.so", "0x10490", "0x1041c");
+fn an_aarch64_plt_stub_bound_at_load_is_a_tail_call_once_its_exports_format_is_read() {
+    let out = decompile_all("pltstub_bindnow_aarch64.so", &[]);
+    assert_eq!(
+        refusal(&out, "export_it", "0x10490"),
+        "gottailcall: the PLT stub of export_it is not decompiled: its export's recovered parameter list is not proven complete",
+        "{out}"
+    );
+    let out = decompile_all("pltstub_bindnow_aarch64.so", &["--option", "formatstring", "full"]);
+    assert!(function(&out, "export_it", "0x1041c").contains("printf(\"exported %d\\n\""), "{out}");
+    let stub = function(&out, "export_it", "0x10490");
+    assert!(!stub.contains("printf"), "{stub}");
+    assert!(stub.contains("\n  return export_it(a0); // tail-call\n"), "{stub}");
+    assert_eq!(declared_name(stub), "export_it_plt", "{stub}");
 }
 
 /// GNU ld puts `.plt.sec` ahead of `.text`, so the callee-first run reaches the stub first. It is
@@ -137,35 +153,32 @@ fn a_bound_stub_the_struct_sweep_redoes_keeps_its_exports_return() {
     assert!(stub.contains("\n  return get_ab(a0); // tail-call\n"), "{stub}");
 }
 
-/// `alloc_node`'s first decompile recovers it `void`, which refuses its stub, ahead of it in
-/// `.plt`. `add_node` reads its result, so the run decompiles it again returning `get_mem`'s
-/// pointer (`voidret`). After the last round the run decompiles again each stub whose export was
+/// `say`'s first decompile recovers it `void`, which refuses its stub, ahead of it in `.plt.sec`.
+/// A caller reads its result, so the run decompiles it again returning `fputs`'s `int`
+/// (`voidret`). After the last round the run decompiles again each stub whose export was
 /// decompiled after the stub's first decompile, so each stub states exactly what its export's
-/// last decompile does.
+/// last decompile does. `return_hint_caller`'s `alloc_node` and `alloc_sub` are redone the same
+/// way, but each hands the registers past its list, unwritten, to `get_mem`, an import no table
+/// states, so nothing proves their lists complete and their stubs are refused.
 #[test]
 fn a_bound_stub_takes_the_prototype_its_exports_last_decompile_states() {
+    for lib in ["libctypes_streams_so_x86_64.so", "libctypes_streams_collide_so_x86_64.so"] {
+        let out = decompile_all(lib, &[]);
+        let stub = function(&out, "say", "0x10f0");
+        assert!(stub.starts_with("int say_plt(char *a0)\n"), "{lib}: {stub}");
+        assert!(stub.contains("\n  return say(a0); // tail-call\n"), "{lib}: {stub}");
+    }
     let out = decompile_all("return_hint_caller_x86_64.so", &[]);
-    for (name, stub, export, head, call) in [
-        (
-            "alloc_node",
-            "0x1060",
-            "0x10b0",
-            "struct_0 * alloc_node(unsigned int a0,unsigned long a1)",
-            "return alloc_node(a0,a1); // tail-call",
-        ),
-        (
-            "alloc_sub",
-            "0x10a0",
-            "0x10e0",
-            "struct_1 * alloc_sub(unsigned long a0,int a1,int a2)",
-            "return alloc_sub(a0,a1,a2); // tail-call",
-        ),
+    for (name, stub, export, head) in [
+        ("alloc_node", "0x1060", "0x10b0", "struct_0 * alloc_node(unsigned int a0,unsigned long a1)"),
+        ("alloc_sub", "0x10a0", "0x10e0", "struct_1 * alloc_sub(unsigned long a0,int a1,int a2)"),
     ] {
         assert!(function(&out, name, export).starts_with(&format!("{head}\n")), "{out}");
-        let stub = function(&out, name, stub);
-        let plt = head.replacen(&format!(" {name}("), &format!(" {name}_plt("), 1);
-        assert!(stub.starts_with(&format!("{plt}\n")), "{stub}");
-        assert!(stub.contains(&format!("\n  {call}\n")), "{stub}");
+        assert_eq!(
+            refusal(&out, name, stub),
+            format!("gottailcall: the PLT stub of {name} is not decompiled: its export's recovered parameter list is not proven complete"),
+            "{out}"
+        );
     }
 }
 
@@ -221,10 +234,16 @@ fn a_bound_stub_of_an_asserted_export_takes_its_prototype() {
 /// The prototype `kuna decompile` prints for the function at `addr` of `lib`, on the text path or,
 /// with `json`, the path a server's `function` request takes before `analyze`.
 fn alone(lib: &str, addr: &str, json: bool) -> String {
+    alone_with(lib, addr, json, &[])
+}
+
+/// [`alone`] with `extra` arguments.
+fn alone_with(lib: &str, addr: &str, json: bool, extra: &[&str]) -> String {
     let mut args = vec!["decompile", lib, addr];
     if json {
         args.push("--json");
     }
+    args.extend_from_slice(extra);
     let (out, err, code) = common::run_kuna(&args);
     assert_eq!(code, 0, "{addr} {json}: {out}\n{err}");
     let code = if json {
@@ -254,6 +273,50 @@ fn a_bound_stub_decompiled_alone_prints_what_its_export_prints_alone() {
             assert_eq!(alone(&lib, stub, json), signature.replacen('(', "_plt(", 1), "{json}");
         }
     }
+}
+
+/// A stated list is the export's whole one only where its body takes nothing past it, in either
+/// register file: `mix` uses its `int` and hands its `double`, unread, in `XMM0` to `ext_scale`, an
+/// import no table states, so its recovered `(int)` is no proof, and its stub printed `int
+/// mix_plt(int a0)` before the export's walk was asked of the registers past the list.
+#[test]
+fn a_bound_stub_of_an_export_that_hands_a_register_past_its_list_on_is_refused() {
+    let out = decompile_all("pltstub_handed_x86_64.so", &[]);
+    assert!(function(&out, "mix", "0x1380").starts_with("int mix(int a0)\n"), "{out}");
+    assert_eq!(
+        refusal(&out, "mix", "0x13d0"),
+        "gottailcall: the PLT stub of mix is not decompiled: its export's recovered parameter list is not proven complete",
+        "{out}"
+    );
+}
+
+/// Under `formatstring full` the stub's export is decompiled with the format loop wherever it is
+/// decompiled: `show`'s `printf` format is found only in its own drive's constants, which make its
+/// argument the `%s` string. Its stub decompiled alone states `show` through a nested decompile,
+/// which ran the load-time resolver's sites but not the loop and printed `int show_plt(unsigned
+/// long a0)` while `show` printed `int show(char *a0)`. In the whole run `call_show` takes the
+/// same `char *`.
+#[test]
+fn a_bound_stub_takes_what_the_format_loop_finds_in_its_export() {
+    let lib = common::fixture("pltstub_fmtloop_x86_64.so");
+    let full = ["--option", "formatstring", "full"];
+    for json in [false, true] {
+        assert_eq!(alone_with(&lib, "0x1540", json, &full), "int show(char *a0)", "{json}");
+        assert_eq!(alone_with(&lib, "0x15d0", json, &full), "int show_plt(char *a0)", "{json}");
+    }
+    let out = decompile_all("pltstub_fmtloop_x86_64.so", &full);
+    assert!(function(&out, "show", "0x15d0").starts_with("int show_plt(char *a0)\n"), "{out}");
+    assert!(function(&out, "call_show", "0x1590").starts_with("int call_show(char *a0)\n"), "{out}");
+    // The load-time resolver alone finds no format here, so `show`'s `printf` call stays open:
+    // `printf` may read the registers `show` hands it unwritten, and its stub is refused.
+    let stat = ["--option", "formatstring", "static"];
+    assert_eq!(alone_with(&lib, "0x1540", false, &stat), "int show(unsigned long a0)");
+    let out = decompile_all("pltstub_fmtloop_x86_64.so", &stat);
+    assert_eq!(
+        refusal(&out, "show", "0x15d0"),
+        "gottailcall: the PLT stub of show is not decompiled: its export's recovered parameter list is not proven complete",
+        "{out}"
+    );
 }
 
 /// `bump`'s decompile by itself recovers it `void`, as the whole run does, and a recovered `void`
@@ -327,15 +390,23 @@ fn a_lazily_bound_plt_stub_is_a_tail_call_to_its_export() {
 }
 
 /// AArch64's `-z lazy` stub loads its writable slot into x17 and jumps through it: a tail call to
-/// the export the slot's relocation names, locked to the export's stated prototype, so the stub
-/// hands the export's result straight back.
+/// the export the slot's relocation names. As at load (`pltstub_bindnow_aarch64.so`), the
+/// export's `printf` call stays open by default, so the stub is refused; under `formatstring
+/// full` it is locked to the export's stated prototype and hands the export's result straight
+/// back.
 #[test]
-fn an_aarch64_lazily_bound_plt_stub_is_a_tail_call_to_its_export() {
+fn an_aarch64_lazily_bound_plt_stub_is_a_tail_call_once_its_exports_format_is_read() {
     let out = decompile_all("pltstub_lazy_aarch64.so", &[]);
+    assert_eq!(
+        refusal(&out, "export_it", "0x104d0"),
+        "gottailcall: the PLT stub of export_it is not decompiled: its export's recovered parameter list is not proven complete",
+        "{out}"
+    );
+    let out = decompile_all("pltstub_lazy_aarch64.so", &["--option", "formatstring", "full"]);
     let export = function(&out, "export_it", "0x10454");
     assert!(export.contains("printf(\"exported %d\\n\""), "{export}");
     let stub = function(&out, "export_it", "0x104d0");
-    assert!(stub.starts_with("int export_it_plt(unsigned int a0)\n"), "{stub}");
+    assert_eq!(declared_name(stub), "export_it_plt", "{stub}");
     assert!(stub.contains("\n  return export_it(a0); // tail-call\n") && !stub.contains("printf"), "{stub}");
 }
 

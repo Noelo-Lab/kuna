@@ -291,12 +291,31 @@ pub(crate) fn takes_nothing(
     data: &Funcdata,
     proto: &crate::fspec::FuncProto,
 ) -> bool {
-    use kuna_base::space::spacetype;
-    if !proto.has_model() || data.num_calls() != 0 {
+    if data.num_calls() != 0 {
         return false;
     }
+    let Some((registers, stack)) = convention_inputs(proto) else { return false };
+    let Some(walk) = entry_walk(arch, entry) else { return false };
+    if !walk.answers() || !registers.iter().all(|(a, s)| walk.returns_untouched(a, *s) && !walk.traps_unwritten(a, *s)) {
+        return false;
+    }
+    !reads_stack_arguments(data, stack.as_ref())
+}
+
+/// The lowest stack offset of a convention's input list, in its stack space.
+type StackArguments = (Rc<kuna_base::space::AddrSpace>, i64);
+
+/// The registers of `proto`'s convention input list (the compiler spec's
+/// `<input>`) and where its stack arguments start, or `None` where the list is
+/// not modeled: no model, an entry that is neither a register nor the stack, or
+/// no register at all.
+fn convention_inputs(proto: &crate::fspec::FuncProto) -> Option<(Vec<(Address, int4)>, Option<StackArguments>)> {
+    use kuna_base::space::spacetype;
+    if !proto.has_model() {
+        return None;
+    }
     let mut registers = Vec::new();
-    let mut stack: Option<(Rc<kuna_base::space::AddrSpace>, i64)> = None;
+    let mut stack: Option<StackArguments> = None;
     for e in proto.model().input().get_entry() {
         let space = e.get_space();
         match space.get_type() {
@@ -306,28 +325,175 @@ pub(crate) fn takes_nothing(
                 let lowest = stack.as_ref().map_or(first, |(_, f)| first.min(*f));
                 stack = Some((Rc::clone(space), lowest));
             }
-            _ => return false,
+            _ => return None,
         }
     }
-    if registers.is_empty() {
-        return false;
-    }
-    let Some(reg_idx) = arch.manage().get_space_by_name("register").map(|s| s.get_index()).filter(|&i| i >= 0) else {
-        return false;
-    };
-    let Some(walk) = crate::kuna_calleedeadarg::probe_cached(arch, entry, reg_idx) else {
-        return false;
-    };
-    if !walk.answers() || !registers.iter().all(|(a, s)| walk.returns_untouched(a, *s) && !walk.traps_unwritten(a, *s)) {
-        return false;
-    }
-    let Some((space, first)) = stack else { return true };
-    !data.vbank().iter_def_flag(crate::varnode::varnode_flags::input).any(|v| {
+    (!registers.is_empty()).then_some((registers, stack))
+}
+
+/// The entry walk of the function at `entry` over the `register` space.
+fn entry_walk(arch: &mut Architecture, entry: &Address) -> Option<Rc<crate::kuna_calleedeadarg::CalleeEntryDead>> {
+    let reg_idx = arch.manage().get_space_by_name("register").map(|s| s.get_index()).filter(|&i| i >= 0)?;
+    crate::kuna_calleedeadarg::probe_cached(arch, entry, reg_idx)
+}
+
+/// Does `data` read a stack slot from the first stack argument up: an incoming
+/// Varnode there?
+fn reads_stack_arguments(data: &Funcdata, stack: Option<&StackArguments>) -> bool {
+    let Some((space, first)) = stack else { return false };
+    data.vbank().iter_def_flag(crate::varnode::varnode_flags::input).any(|v| {
         data.vbank().get(v).is_some_and(|vn| {
             let at = vn.get_addr();
             at.get_space().is_some_and(|s| s.get_index() == space.get_index())
-                && signed(&space, at.get_offset()) + i64::from(vn.get_size()) > first
+                && signed(space, at.get_offset()) + i64::from(vn.get_size()) > *first
         })
+    })
+}
+
+/// Does the function at `entry`, whose own decompile `data` with prototype
+/// `proto` recovered parameters in `inputs`, prove that it takes no argument
+/// past them?
+///
+/// `arity_sound` asks only of the next slot of the integer file
+/// ([`crate::p4_calls::kuna_protoorder`]'s `arity_claim_sound`): a body that
+/// uses its `int` and hands its `double` on in `XMM0`, unread, to a callee is
+/// recovered taking the `int` alone, and a stub that took that list as its
+/// export's whole one dropped the `double`. So, as [`takes_nothing`] does for an
+/// empty list, the proof is over every place the convention passes an argument
+/// in, both register files and the stack, and anything it cannot model
+/// refuses:
+///
+/// * The convention is modeled ([`takes_nothing`]'s list), and the export's
+///   entry walk ([`crate::kuna_calleedeadarg::CalleeEntryDead`]) completed and
+///   decoded every instruction.
+/// * Every register of the list outside `inputs` is never taken: no path reads
+///   it before writing it, conditionally writes it, leaves for code the walk did
+///   not read (an indirect call or jump) or reaches a system call with it
+///   unwritten, and a path that ends at a direct call with it unwritten hands
+///   it to a callee that does not take it either
+///   ([`CalleeEntryDead::never_takes_but_handed`]): one the export's own
+///   decompile calls only with a locked fixed prototype that passes nothing
+///   there (a declaration, a library table's or the format string's closed
+///   prototype: `printf("%d\n", x)` takes `RDI` and `RSI`), one declared with
+///   such a prototype, or one whose own walk proves the same, at most
+///   [`crate::p4_calls::kuna_callkeep::MAX_TREE_DEPTH`] calls deep and
+///   [`crate::p4_calls::kuna_callkeep::MAX_TREE_BODIES`] bodies wide. A tail
+///   jump to a PLT stub reaches the stub as a call does: the walk follows it
+///   into the stub, whose `jmp *GOT` names it
+///   ([`CalleeEntryDead::never_takes_but_handed_bound`]). A call or a tail jump
+///   to a stub the image binds to its own definition reaches that definition.
+///   Any other callee refuses: an import with no such prototype (an open
+///   `printf` the load-time resolver did not close, as on AArch64 by
+///   default), a body the walk cannot read.
+/// * No stack slot from the first stack argument up is read: `data` has no
+///   incoming Varnode there (a list `arity_sound` accepts is all registers).
+///
+/// [`CalleeEntryDead::never_takes_but_handed`]: crate::kuna_calleedeadarg::CalleeEntryDead::never_takes_but_handed
+/// [`CalleeEntryDead::never_takes_but_handed_bound`]: crate::kuna_calleedeadarg::CalleeEntryDead::never_takes_but_handed_bound
+pub(crate) fn takes_nothing_else(
+    arch: &mut Architecture,
+    entry: &Address,
+    data: &Funcdata,
+    proto: &crate::fspec::FuncProto,
+    inputs: &[(Address, int4)],
+) -> bool {
+    let Some((registers, stack)) = convention_inputs(proto) else { return false };
+    let Some(walk) = entry_walk(arch, entry).filter(|w| w.answers()) else { return false };
+    let stubs = Rc::clone(&arch.plt_local);
+    registers
+        .iter()
+        .filter(|(a, s)| !crate::kuna_entryreads::overlaps(inputs, a, *s))
+        .all(|(a, s)| never_taken(arch, &stubs, Some(data), &walk, a, *s, 0, &mut vec![entry.clone()]))
+        && !reads_stack_arguments(data, stack.as_ref())
+}
+
+/// Where the indirect jump at `at` leaves for, when it is the jump of a thunk
+/// the walk followed a call or a tail jump into: a function that starts at
+/// most 12 bytes before it (a PLT stub's `jmp *GOT` at its entry or after
+/// `endbr64`, AArch64's `br x17` after `adrp`, `ldr` and `add`). That is the
+/// definition the image binds the stub to, or else the function itself, an
+/// import's stub, whose callers' prototype for it then speaks for it. `stubs`
+/// is `Architecture::plt_local`.
+fn jump_destination(arch: &Architecture, stubs: &[(u64, u64)], at: &Address) -> Option<Address> {
+    let space = at.get_space()?;
+    let entry = [0u64, 4, 8, 12]
+        .iter()
+        .filter_map(|back| at.get_offset().checked_sub(*back))
+        .map(|off| Address::new(Rc::clone(space), off))
+        .find(|entry| arch.symboltab.function_display_name_across_scopes(entry).is_some())?;
+    Some(bound_or_self(stubs, &entry))
+}
+
+/// The definition the image binds the PLT stub at `entry` to, or `entry`.
+fn bound_or_self(stubs: &[(u64, u64)], entry: &Address) -> Address {
+    crate::p4_calls::kuna_pltlocal::target_of(stubs, entry.get_offset())
+        .and_then(|def| entry.get_space().map(|space| Address::new(Rc::clone(space), def)))
+        .unwrap_or_else(|| entry.clone())
+}
+
+/// Does the prototype declared for `target` (a declaration, a library table's)
+/// have a fixed list that passes nothing in `[reg, reg+size)`?
+fn declared_fixed_without(arch: &Architecture, target: &Address, reg: &Address, size: int4) -> bool {
+    arch.symboltab.function_proto_pieces_across_scopes(target).is_some_and(|pieces| {
+        !pieces.has_open_input_tail()
+            && crate::p4_calls::kuna_protoorder::model_storage(pieces, arch)
+                .is_some_and(|storage| !crate::kuna_entryreads::overlaps(&storage, reg, size))
+    })
+}
+
+/// Does the decompile `data` call `target` only with a locked, fixed prototype
+/// that passes nothing in `[reg, reg+size)`, at least once?
+fn declared_without(data: &Funcdata, target: &Address, reg: &Address, size: int4) -> bool {
+    let mut calls = (0..data.num_calls()).map(|i| data.get_call_specs(i)).filter(|fc| fc.get_entry_address() == target).peekable();
+    calls.peek().is_some()
+        && calls.all(|fc| {
+            let proto = fc.proto();
+            proto.is_input_locked()
+                && !proto.is_dotdotdot()
+                && !(0..proto.num_params())
+                    .filter_map(|j| proto.get_param(j))
+                    .any(|p| crate::kuna_entryreads::overlaps(&[(p.get_address(), p.get_size())], reg, size))
+        })
+}
+
+/// Does the body `walk` summarizes never take `[reg, reg+size)`, through the
+/// direct callees it hands it to unwritten ([`takes_nothing_else`])? `data` is
+/// the body's own decompile, for the export alone. `seen` holds the bodies
+/// already asked, the first among them; a call back into one refuses.
+fn never_taken(
+    arch: &mut Architecture,
+    stubs: &[(u64, u64)],
+    data: Option<&Funcdata>,
+    walk: &crate::kuna_calleedeadarg::CalleeEntryDead,
+    reg: &Address,
+    size: int4,
+    depth: u32,
+    seen: &mut Vec<Address>,
+) -> bool {
+    use crate::p4_calls::kuna_callkeep::{MAX_TREE_BODIES, MAX_TREE_DEPTH};
+    if walk.traps_unwritten(reg, size) {
+        return false;
+    }
+    let view: &Architecture = arch;
+    let bound = |at: &Address| jump_destination(view, stubs, at);
+    let Some(handed) = walk.never_takes_but_handed_bound(reg, size, &bound) else { return false };
+    if !handed.is_empty() && depth >= MAX_TREE_DEPTH {
+        return false;
+    }
+    handed.iter().all(|handed| {
+        // A call to a stub the image binds is a call to its definition, as
+        // `kuna_pltlocal` builds it.
+        let target = &bound_or_self(stubs, handed);
+        if data.is_some_and(|d| declared_without(d, target, reg, size)) || declared_fixed_without(arch, target, reg, size) {
+            return true;
+        }
+        if seen.contains(target) || seen.len() >= MAX_TREE_BODIES {
+            return false;
+        }
+        seen.push(target.clone());
+        entry_walk(arch, target)
+            .filter(|w| w.answers())
+            .is_some_and(|w| never_taken(arch, stubs, None, &w, reg, size, depth + 1, seen))
     })
 }
 
@@ -357,8 +523,9 @@ fn signed(space: &kuna_base::space::AddrSpace, off: uintb) -> i64 {
 ///   assertion), as at every other call to the export;
 /// * otherwise the list the export's own decompile stated (`protoorder`), where
 ///   that statement proves its arity (`arity_sound`, no parameter fed only to a
-///   variadic tail; an empty list only where the export's body proves it takes
-///   nothing, [`takes_nothing`]) and states the value the export returns.
+///   variadic tail, and no argument past the list taken, [`takes_nothing_else`];
+///   an empty list only where the export's body proves it takes nothing,
+///   [`takes_nothing`]) and states the value the export returns.
 ///
 /// Anything else refuses the stub (`Err`, the function's error): an open list
 /// (a variadic declaration, or a recovery parked with room for more inputs),
@@ -401,8 +568,9 @@ pub(crate) fn bound_tail_pieces(data: &Funcdata, i: int4) -> Result<Option<Proto
     let Some(stated) = data.kuna_protoorder_types(&entry) else {
         return Err(refuse("this decompile states no prototype for its export"));
     };
-    // An empty list proves nothing unless the export's body does ([`takes_nothing`]).
-    if !(stated.arity_sound || stated.takes_nothing) || !stated.vararg_tail.is_empty() {
+    // An empty list proves nothing unless the export's body does ([`takes_nothing`]),
+    // and a list only where the body takes nothing past it ([`takes_nothing_else`]).
+    if !((stated.arity_sound && stated.takes_nothing_else) || stated.takes_nothing) || !stated.vararg_tail.is_empty() {
         return Err(refuse("its export's recovered parameter list is not proven complete"));
     }
     // Only a stated value says what the export returns. A recovered `void` is

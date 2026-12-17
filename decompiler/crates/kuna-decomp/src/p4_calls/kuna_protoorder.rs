@@ -158,6 +158,12 @@ pub struct RecoveredTypes {
     /// [`Self::arity_sound`] stays `false` for it, so no other reader moves.
     /// Computed only when `option passthrough` is on; `false` otherwise.
     pub takes_nothing: bool,
+    /// (`gottailcall`) [`Self::arity_sound`], and the callee's own decompile
+    /// proves it takes no argument past [`Self::inputs`], in either register
+    /// file or on the stack (`kuna_gottailcall::takes_nothing_else`): the one
+    /// list a bound PLT stub takes as its export's whole list. Computed only
+    /// when `option passthrough` is on; `false` otherwise.
+    pub takes_nothing_else: bool,
     /// The recovered return value -- storage, size and type -- when it is not
     /// `void`. Recorded when `option passthrough` is on for tail-call recovery
     /// and narrow scalar call-result emission; `None` otherwise.
@@ -1920,6 +1926,9 @@ pub fn park_recovered(
         let arity_sound = arch.pass_through && arity_claim_sound(arch, entry, &pieces, &storage);
         let takes_nothing =
             arch.pass_through && storage.is_empty() && crate::kuna_gottailcall::takes_nothing(arch, entry, data, proto);
+        let takes_nothing_else = arity_sound
+            && !storage.is_empty()
+            && crate::kuna_gottailcall::takes_nothing_else(arch, entry, data, proto, &storage);
         let output = if arch.pass_through { recovered_output(proto, data) } else { None };
         let result = if arch.pass_through { recovered_result(proto) } else { None };
         let vararg_tail = if arch.pass_through {
@@ -1944,7 +1953,8 @@ pub fn park_recovered(
                 data.vbank().find_input(*size, addr).is_some_and(|vn| crate::kuna_ptrptr::introduced(data, vn, ct))
             })
             .collect();
-        let stated = Stated { priors, made, arity_sound, takes_nothing, output, result, vararg_tail, reads, passes };
+        let stated =
+            Stated { priors, made, arity_sound, takes_nothing, takes_nothing_else, output, result, vararg_tail, reads, passes };
         return state_recovered_types(arch, entry, pieces, storage, stated).map_err(|why| declined(arch, entry, mode, why));
     }
     let mut trimmed = 0usize;
@@ -2064,6 +2074,7 @@ struct Stated {
     made: Vec<bool>,
     arity_sound: bool,
     takes_nothing: bool,
+    takes_nothing_else: bool,
     output: Option<(Address, int4, Rc<Datatype>)>,
     result: Option<(Address, int4)>,
     vararg_tail: Vec<Address>,
@@ -2137,7 +2148,8 @@ fn state_recovered_types(
     storage: Vec<(Address, int4)>,
     stated: Stated,
 ) -> Result<Recovered, Decline> {
-    let Stated { priors, made, arity_sound, takes_nothing, output, result, vararg_tail, reads, passes } = stated;
+    let Stated { priors, made, arity_sound, takes_nothing, takes_nothing_else, output, result, vararg_tail, reads, passes } =
+        stated;
     let inputs: Vec<(Address, int4, Rc<Datatype>)> = storage
         .iter()
         .zip(pieces.intypes.iter())
@@ -2157,6 +2169,7 @@ fn state_recovered_types(
                 inputs,
                 arity_sound,
                 takes_nothing,
+                takes_nothing_else: takes_nothing_else && arity_sound,
                 output,
                 result,
                 vararg_tail,
@@ -2210,7 +2223,13 @@ pub fn restore(arch: &mut Architecture, k: (int4, uintb), stated: Option<Rc<Reco
 /// `kuna_structflow`'s summaries, `kuna_callbacktype`'s facts and
 /// `kuna_calleereginputs`' custom-register reads and calls. These are every
 /// table on [`Architecture`] a decompile writes that something after it reads,
-/// all but the caches of what the image's own bytes say.
+/// all but the caches of what the image's own bytes say and the type factory:
+/// a record `structsynth` mints during a redo the round drops
+/// (`kuna_structsynth::ledger::lookup_or_mint`) stays, for a later decompile to
+/// reuse and for the `structsynth` sweep's `superseded_names` to read. A minted
+/// record is a type the kept results and other functions' statements can
+/// already name, so it cannot be taken out here: that needs the factory to
+/// undo what a dropped drive minted, a change of its own.
 ///
 /// The callee-first run decompiles a function again in several rounds, and each
 /// round drops a redo by its own rule: one that moved the arity or the narrow

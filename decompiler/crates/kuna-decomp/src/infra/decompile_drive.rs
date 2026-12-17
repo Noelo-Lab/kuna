@@ -2272,12 +2272,13 @@ fn recover_isolated_callee<T>(
     let saved_prior_names = std::mem::take(&mut arch.kuna_prior_names);
     // (kuna `formatstring static`) The callee's own decompile, the console's
     // decompile step, installs the per-call-site overrides the load-time resolver
-    // parked for it, withdraws those its first drive contradicts and drives it
-    // again. This drive does the same, with the console's own audit: without the
-    // overrides its statement typed a `printf("%d", x)` argument `unsigned int`
-    // where the callee's own decompile says `int`, and a bound PLT stub, whose
-    // export this drive decompiles ([`recover_own_export`]), printed another
-    // prototype than its export.
+    // parked for it, withdraws those its first drive contradicts, adds those the
+    // format loop finds in that drive (`formatstring full`) and drives it again.
+    // This drive does the same, with the console's own audit and loop: without
+    // the overrides its statement typed a `printf("%d", x)` argument `unsigned
+    // int` where the callee's own decompile says `int`, and a bound PLT stub,
+    // whose export this drive decompiles ([`recover_own_export`]), printed
+    // another prototype than its export.
     let mut sites = parked_format_sites(arch, entry);
     let saved_format_sites = std::mem::take(&mut arch.format_override_callpoints);
     let saved_readonly = arch.readonlypropagate;
@@ -2292,13 +2293,23 @@ fn recover_isolated_callee<T>(
     }
     CONTRACT_DEPTH.with(|d| d.set(d.get() + depth));
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut callee = drive_with_format_sites(arch, &name, entry, size, &sites, purpose).ok()?;
-        if let Some(audit) = arch.format_site_audit.filter(|_| !sites.is_empty()) {
-            let withdrawn = audit(arch, &callee, &sites);
-            if !withdrawn.is_empty() {
-                sites.retain(|site| !withdrawn.contains(&site.callpoint));
-                callee = drive_with_format_sites(arch, &name, entry, size, &sites, purpose).ok()?;
+        let mut callee = drive_with_format_sites(arch, &name, entry, size, &sites, &[], purpose).ok()?;
+        let withdrawn = match arch.format_site_audit {
+            Some(audit) if !sites.is_empty() => audit(arch, &callee, &sites),
+            _ => Vec::new(),
+        };
+        let mut discovered: Vec<(Address, crate::fspec::PrototypePieces)> = Vec::new();
+        if let Some(discover) = arch.format_site_discovery {
+            for (callpoint, pieces) in discover(arch, &callee) {
+                let at = callpoint.get_offset();
+                if !sites.iter().any(|site| site.callpoint == at) && !discovered.iter().any(|(a, _)| a.get_offset() == at) {
+                    discovered.push((callpoint, pieces));
+                }
             }
+        }
+        if !withdrawn.is_empty() || !discovered.is_empty() {
+            sites.retain(|site| !withdrawn.contains(&site.callpoint));
+            callee = drive_with_format_sites(arch, &name, entry, size, &sites, &discovered, purpose).ok()?;
         }
         extract(arch, &callee)
     }));
@@ -2328,20 +2339,27 @@ fn parked_format_sites(arch: &Architecture, entry: &Address) -> Vec<crate::kuna_
     arch.format_call_overrides.get(&entry.get_offset()).cloned().unwrap_or_default()
 }
 
-/// One nested drive of the function at `entry` for `purpose`, with the format
-/// `sites` it installs as prototype overrides at their call points.
+/// One nested drive of the function at `entry` for `purpose`, with the parked
+/// format `sites` and the `discovered` overrides of the format loop installed as
+/// prototype overrides at their call points.
 fn drive_with_format_sites(
     arch: &mut Architecture,
     name: &str,
     entry: &Address,
     size: int4,
     sites: &[crate::kuna_formatstring::ParkedFormatSite],
+    discovered: &[(Address, crate::fspec::PrototypePieces)],
     purpose: DrivePurpose,
 ) -> KunaResult<Funcdata> {
-    let overrides: Vec<(Address, crate::fspec::PrototypePieces)> = entry.get_space().map_or_else(Vec::new, |space| {
+    let mut overrides: Vec<(Address, crate::fspec::PrototypePieces)> = entry.get_space().map_or_else(Vec::new, |space| {
         sites.iter().map(|site| (Address::new(Rc::clone(space), site.callpoint), site.pieces.clone())).collect()
     });
-    arch.format_override_callpoints = sites.iter().map(|site| site.callpoint).collect();
+    overrides.extend(discovered.iter().cloned());
+    arch.format_override_callpoints = sites
+        .iter()
+        .map(|site| site.callpoint)
+        .chain(discovered.iter().map(|(at, _)| at.get_offset()))
+        .collect();
     decompile_func_full_with_override_dyn(
         arch,
         name,

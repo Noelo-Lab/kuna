@@ -233,6 +233,9 @@ pub struct CalleeEntryDead {
     /// How many of [`Self::opaque_cuts`] are an indirect jump (`BRANCHIND`).
     /// Read by [`Self::is_trampoline`].
     jumps: usize,
+    /// Each indirect jump among [`Self::opaque_cuts`]: its index there and the
+    /// jump's own address. Read by [`Self::never_takes_but_handed_bound`].
+    jump_cuts: Vec<(usize, Address)>,
     /// The subset of [`Self::cuts`] taken at a DIRECT call, with the target's
     /// entry address. Naming the target is not the same as accounting for what
     /// is forwarded to it — the callee's own recovery only accounted for a
@@ -637,6 +640,19 @@ impl CalleeEntryDead {
     /// returned, and the range is taken only where one of their bodies takes
     /// it. `None` where this body itself may take it.
     pub fn never_takes_but_handed(&self, addr: &Address, size: int4) -> Option<Vec<Address>> {
+        self.never_takes_but_handed_bound(addr, size, &|_| None)
+    }
+
+    /// [`Self::never_takes_but_handed`], where an indirect jump `bound` names a
+    /// destination for hands the range on to it as a direct call does: a PLT
+    /// stub's jump, which the image binds to the stub's definition, reached by
+    /// a call or a tail jump to the stub.
+    pub fn never_takes_but_handed_bound(
+        &self,
+        addr: &Address,
+        size: int4,
+        bound: &dyn Fn(&Address) -> Option<Address>,
+    ) -> Option<Vec<Address>> {
         let sp = addr.get_space()?;
         let (idx, off) = (self.reg_idx, addr.get_offset());
         let end = off.wrapping_add(size.max(0) as u64);
@@ -644,12 +660,20 @@ impl CalleeEntryDead {
             return None;
         }
         let mut handed = Vec::new();
-        self.takes_none_but_handed(idx, off, end, &mut handed).then_some(handed)
+        self.takes_none_but_handed(idx, off, end, bound, &mut handed).then_some(handed)
     }
 
-    /// [`Self::takes_none`], collecting the direct-call targets a path hands
-    /// the unwritten range to instead of failing there.
-    fn takes_none_but_handed(&self, idx: int4, off: u64, end: u64, handed: &mut Vec<Address>) -> bool {
+    /// [`Self::takes_none`], collecting the direct-call targets, and the
+    /// destinations `bound` names for indirect jumps, that a path hands the
+    /// unwritten range to instead of failing there.
+    fn takes_none_but_handed(
+        &self,
+        idx: int4,
+        off: u64,
+        end: u64,
+        bound: &dyn Fn(&Address) -> Option<Address>,
+        handed: &mut Vec<Address>,
+    ) -> bool {
         let overlaps = |reads: &[(int4, u64, int4)]| {
             reads
                 .iter()
@@ -661,16 +685,25 @@ impl CalleeEntryDead {
             || overlaps(&self.reads)
             || overlaps(&self.return_reads)
             || (off..end).any(|b| self.cond_written.contains(&(idx, b)))
-            || !self.opaque_cuts.iter().all(written)
         {
             return false;
+        }
+        for (i, c) in self.opaque_cuts.iter().enumerate() {
+            if written(c) {
+                continue;
+            }
+            let jump = self.jump_cuts.iter().find(|(j, _)| *j == i).map(|(_, at)| at);
+            let Some(target) = jump.and_then(bound) else { return false };
+            if !handed.contains(&target) {
+                handed.push(target);
+            }
         }
         for (target, c) in &self.named_cuts {
             if !written(c) && !handed.contains(target) {
                 handed.push(target.clone());
             }
         }
-        self.skipped.as_deref().map_or(true, |s| s.takes_none_but_handed(idx, off, end, handed))
+        self.skipped.as_deref().map_or(true, |s| s.takes_none_but_handed(idx, off, end, bound, handed))
     }
 
     /// Is this body a trampoline: every path it has leaves through an indirect
@@ -772,6 +805,7 @@ impl CalleeEntryDead {
         self.return_reads.shrink_to_fit();
         self.cuts.shrink_to_fit();
         self.opaque_cuts.shrink_to_fit();
+        self.jump_cuts.shrink_to_fit();
         self.named_cuts.shrink_to_fit();
         self.stack_arg_cuts.shrink_to_fit();
         self.trap_cuts.shrink_to_fit();
@@ -785,6 +819,17 @@ impl CalleeEntryDead {
     #[cfg(test)]
     pub(crate) fn with_opaque_cut(mut self, written: Vec<(int4, u64)>) -> Self {
         self.opaque_cuts.push(written.into_iter().collect());
+        self
+    }
+
+    /// Record one indirect-jump terminator at `at`, for the same reason.
+    #[cfg(test)]
+    pub(crate) fn with_jump_cut(mut self, at: Address, written: Vec<(int4, u64)>) -> Self {
+        let cut: ByteSet = written.into_iter().collect();
+        self.jump_cuts.push((self.opaque_cuts.len(), at));
+        self.opaque_cuts.push(cut.clone());
+        self.cuts.push(cut);
+        self.jumps += 1;
         self
     }
 
@@ -833,6 +878,7 @@ impl CalleeEntryDead {
             cuts: cuts.into_iter().map(|c| c.into_iter().collect()).collect(),
             opaque_cuts: Vec::new(),
             jumps: 0,
+            jump_cuts: Vec::new(),
             named_cuts: Vec::new(),
             stack_arg_cuts: Vec::new(),
             returning_opaque: 0,
@@ -2027,6 +2073,9 @@ fn step_instruction(
                     && !emit.internal_flow
                     && note_returning_user_op(res, &emit.ops[k + 1..]);
                 res.jumps += usize::from(op.opc == OpCode::CPUI_BRANCHIND);
+                if op.opc == OpCode::CPUI_BRANCHIND {
+                    res.jump_cuts.push((res.opaque_cuts.len(), at.clone()));
+                }
                 res.opaque_cuts.push(cur.clone());
                 res.cuts.push(cur);
                 if returns {
