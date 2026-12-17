@@ -29,6 +29,16 @@
     library the table does not cover, and the program itself, `by_number`
     passes an ordinal and a caller's string, and `keep` stores the result in
     a global, which other functions read.
+
+    Pass 4 is the shipped default on procaddress_declined_i386.exe
+    (procaddress_declined.c), whose results a call may not take the named
+    API's declaration from: `rewritten` asks with a writable name it first
+    rewrites to "Sleep" (the image holds "GetTickCount"), `spaced` asks a
+    library whose path has spaces, `skipped` calls 5 bytes past the API's
+    start, and `table` calls the result read from a table of two names'
+    results at a computed index.  `either` returns one of two names' results;
+    its return type, which a single decompile here does not recover, is
+    checked by kuna-cli/tests/windows_types.rs.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -99,6 +109,25 @@ c3
   <com>load addr 0x1400010e0</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>option wintypes constants</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/procaddress_declined_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401050</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401080</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010b0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010e0</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="PROCADDRESS #1: off, the snapshot call loses its arguments" min="1" max="1">^  v4 = \(\*v2\)\(\);$</stringmatch>
@@ -116,4 +145,8 @@ c3
 <stringmatch name="PROCADDRESS #13: the program's own exports" min="2" max="2">^  v3 = GetProcAddress\(GetModuleHandleA\(NULL\),"GetTickCount"\);$</stringmatch>
 <stringmatch name="PROCADDRESS #14: a name the caller passes" min="2" max="2">^  v2 = GetProcAddress\(a0,a1\);$</stringmatch>
 <stringmatch name="PROCADDRESS #15: a global" min="2" max="2">^  dat_403000 = GetProcAddress\(a0,"GetTickCount"\);$</stringmatch>
+<stringmatch name="PROCADDRESS #16: a writable name the program rewrites is not the API's" min="1" max="1">^  \(\*GetProcAddress\(a0,s_403000\)\)\(a1\);$</stringmatch>
+<stringmatch name="PROCADDRESS #17: a library path with spaces is no system library" min="1" max="1">^  \(\*GetProcAddress\(hModule,"MessageBoxA"\)\)\(a0,3\);$</stringmatch>
+<stringmatch name="PROCADDRESS #18: past the API's start is no pointer to it" min="1" max="1">^  \(\*\(code \*\)\(\(int4\)GetProcAddress\(a0,"Sleep"\) \+ 5\)\)\(a1\);$</stringmatch>
+<stringmatch name="PROCADDRESS #19: a table read at a computed index keeps the call's inputs" min="1" max="1">^  \(\*.*\[dat_403010\]\)\(\);$</stringmatch>
 </decompilertest>

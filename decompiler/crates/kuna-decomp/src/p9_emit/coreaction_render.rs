@@ -1441,6 +1441,12 @@ impl Action for ActionDeindirect {
                     .map(|target| target.get_type_read_facing(op))
                     .filter(|ty| ty.get_metatype() == type_metatype::TYPE_PTR)
                     .and_then(|ty| ty.get_ptr_to());
+                // (kuna `wintypes`) Not an API's declaration that only memory
+                // gave the pointer (`kuna_procaddress::typed_by_memory`).
+                let code = code.filter(|c| {
+                    let target = data.obank().get(op).and_then(|o| o.get_in(0));
+                    !target.is_some_and(|t| crate::kuna_procaddress::typed_by_memory(data, t, c))
+                });
                 let proto = code
                     .as_ref()
                     .and_then(|ty| ty.get_code_prototype().cloned())

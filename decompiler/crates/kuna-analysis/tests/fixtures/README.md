@@ -3702,3 +3702,16 @@ same way as `wintypes` above (each header comment gives the commands). Every con
 slot the Windows metadata ties to a set of values; in the second source, a value the metadata names twice
 or with a member of another set. No symbols. Used by `tests/stages/kuna-winconstants.xml` and
 `kuna-cli/tests/windows_types.rs`.
+
+## procaddress_i386, procaddress_x86_64, procaddress_declined_i386
+
+`procaddress_i386.exe` (3072 bytes, SHA-256
+`b55a1c3f07b1c388ee63c4ba5103ffd11daed6cf9a489c2be65f902a163127b0`) and `procaddress_x86_64.exe` (3072 bytes, SHA-256
+`3a2a5c8e42dede3fd30d02d3abe917dc5230237f424665e2d6647782ff0cb4fe`) are built from `procaddress.c`, and
+`procaddress_declined_i386.exe` (3072 bytes, SHA-256
+`4da1a6a93ac03a422a001149e3dd4f6a800425039d482d14a3021d1222726d8c`) from `procaddress_declined.c`, with clang
+14 and lld-link (each header comment gives the commands). Pointers `GetProcAddress` returns for a literal
+name, and calls through them; in the second source, results whose pointer is not the named API's
+declaration (a writable name the program rewrites, a library path with spaces, an address past the API's
+start, one function returning two names' results, two names' results in a table read at a computed index).
+No symbols. Used by `tests/stages/kuna-procaddress.xml`.

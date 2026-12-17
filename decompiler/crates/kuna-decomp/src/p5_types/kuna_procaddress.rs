@@ -14,13 +14,18 @@
 //! ([`declare_early`], from `ActionActiveParam`), so its stack arguments are
 //! found on the first pass. Types arrive only after the trials close, so
 //! `ActionDeindirect` giving it later would have to restart the function; it
-//! still does for a target the early walk does not follow.
+//! still does for a target the early walk does not follow, unless only memory
+//! typed that target ([`typed_by_memory`]).
 //!
 //! The type is declined where it could be wrong:
-//! - the name is not a literal (an ordinal, a computed string);
+//! - the name is not a literal in read-only memory (an ordinal, a computed
+//!   string, a writable one the program may rewrite);
 //! - a value or a storage location the result reaches also holds the result
 //!   of a `GetProcAddress` for another name: one variable, two prototypes;
+//!   the function's return value counts as one location;
 //! - the result is kept in a global, which other functions read;
+//! - arithmetic is done on the result (`p + 5` skips into the API): the
+//!   result keeps `FARPROC`, though a call through it unchanged is declared;
 //! - the module handle comes from `LoadLibrary`/`GetModuleHandle` of a
 //!   literal library that does not export the name as the SDK declares it,
 //!   or of `NULL`, the image itself.
@@ -161,47 +166,67 @@ fn constant(fd: &Funcdata, mut vn: VarnodeId) -> Option<u64> {
     None
 }
 
-/// The identifier spelled at `addr` of the image, in bytes of `wide` width,
-/// up to its terminator.
-fn literal(fd: &Funcdata, addr: u64, wide: bool) -> Option<String> {
+/// The text spelled at `addr` of the image, in bytes of `wide` width, up to
+/// its terminator: visible ASCII, and spaces where `path` (a file name such
+/// as `C:\Program Files\x.dll`).
+fn literal(fd: &Funcdata, addr: u64, wide: bool, path: bool) -> Option<String> {
     let arch = fd.get_arch();
     let space = arch.manage.get_default_data_space()?;
     let loader = arch.loader.as_ref()?;
     let mut image = loader.try_borrow_mut().ok()?;
     let width = if wide { 2 } else { 1 };
-    let mut bytes = [0u8; 128];
-    image.load_fill(&mut bytes, &Address::new(Rc::clone(space), addr)).ok()?;
+    let mut bytes = [0u8; 2 * 264];
+    let bytes = &mut bytes[..width * if path { 264 } else { 128 }];
+    image.load_fill(bytes, &Address::new(Rc::clone(space), addr)).ok()?;
     let mut out = String::new();
     for unit in bytes.chunks(width) {
         let c = if wide { u16::from_le_bytes([unit[0], unit[1]]) } else { u16::from(unit[0]) };
         if c == 0 {
             return (!out.is_empty()).then_some(out);
         }
-        let c = char::from_u32(u32::from(c)).filter(|c| c.is_ascii_graphic())?;
+        let c = char::from_u32(u32::from(c)).filter(|c| c.is_ascii_graphic() || (path && *c == ' '))?;
         out.push(c);
     }
     None
 }
 
-/// The API `GetProcAddress` call `op` asks for: a literal the table declares.
+/// Is the `size` bytes at `addr` of the image read-only, so that what the
+/// program reads there at run time is what the image holds?
+fn read_only(fd: &Funcdata, addr: u64, size: usize) -> bool {
+    let arch = fd.get_arch();
+    let Some(space) = arch.manage.get_default_data_space() else { return false };
+    let at = Address::new(Rc::clone(space), addr);
+    let size = int4::try_from(size).unwrap_or(int4::MAX);
+    arch.query_global_properties(&at, size, &Address::new_invalid()) & crate::varnode::varnode_flags::readonly != 0
+}
+
+/// The API `GetProcAddress` call `op` asks for: a literal the table declares,
+/// in read-only memory (a writable name may be rewritten before the call).
 fn asked(fd: &Funcdata, op: OpId) -> Option<String> {
     let addr = constant(fd, fd.obank().get(op)?.get_in(2)?)?;
-    let name = literal(fd, addr, false)?;
+    let name = literal(fd, addr, false, false)?;
     let mut chars = name.chars();
     let identifier = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-    identifier.then_some(name)
+    (identifier && read_only(fd, addr, name.len() + 1)).then_some(name)
 }
 
 /// Where a `GetProcAddress` result goes: the values it reaches through
 /// copies, casts and joins, and the frame and register locations of those
-/// kept in storage.
+/// kept in storage ([`RETURNED`] for the function's return value).
 struct Reach {
     values: Vec<VarnodeId>,
     stored: Vec<(i32, u64)>,
     /// Whether one is a global, which other functions read as they type it.
     global: bool,
+    /// Whether arithmetic is done on one (`p + 5`, `p ^ key`): what that
+    /// computes is no pointer to the API.
+    adjusted: bool,
 }
+
+/// The location [`Reach::stored`] lists for the function's return value: a
+/// caller reads two names' results returned from one function as one value.
+const RETURNED: (i32, u64) = (-1, 0);
 
 /// How many values a result may reach before it is followed no further.
 const REACH: usize = 1024;
@@ -209,7 +234,7 @@ const REACH: usize = 1024;
 /// Where the result of `op` goes; `None` past [`REACH`] values.
 fn reach(fd: &Funcdata, op: OpId) -> Option<Reach> {
     // Most results reach a few dozen values: size for that once.
-    let mut out = Reach { values: Vec::with_capacity(64), stored: Vec::new(), global: false };
+    let mut out = Reach { values: Vec::with_capacity(64), stored: Vec::new(), global: false, adjusted: false };
     let mut seen = FxHashSet::with_capacity_and_hasher(64, Default::default());
     let mut work = results(fd, op);
     while let Some(vn) = work.pop() {
@@ -232,9 +257,29 @@ fn reach(fd: &Funcdata, op: OpId) -> Option<Reach> {
         }
         for d in v.descend_iter() {
             let Some(o) = fd.obank().get(d) else { continue };
-            if matches!(o.code(), OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT)
-            {
-                work.extend(o.get_out());
+            match o.code() {
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT => {
+                    work.extend(o.get_out());
+                }
+                OpCode::CPUI_RETURN => {
+                    if !out.stored.contains(&RETURNED) {
+                        out.stored.push(RETURNED);
+                    }
+                }
+                OpCode::CPUI_INT_ADD
+                | OpCode::CPUI_INT_SUB
+                | OpCode::CPUI_PTRADD
+                | OpCode::CPUI_PTRSUB
+                | OpCode::CPUI_INT_AND
+                | OpCode::CPUI_INT_OR
+                | OpCode::CPUI_INT_XOR
+                | OpCode::CPUI_INT_MULT
+                | OpCode::CPUI_INT_LEFT
+                | OpCode::CPUI_INT_RIGHT
+                | OpCode::CPUI_INT_SRIGHT
+                | OpCode::CPUI_INT_NEGATE
+                | OpCode::CPUI_INT_2COMP => out.adjusted = true,
+                _ => {}
             }
         }
     }
@@ -313,7 +358,7 @@ fn libraries(fd: &Funcdata, vn: VarnodeId) -> Vec<String> {
                     found.push(String::new());
                     continue;
                 }
-                let Some(file) = literal(fd, at, wide) else { continue };
+                let Some(file) = literal(fd, at, wide, true) else { continue };
                 let file = file.to_ascii_lowercase();
                 found.push(file.rsplit(['\\', '/']).next().unwrap_or(&file).to_string());
             }
@@ -323,11 +368,23 @@ fn libraries(fd: &Funcdata, vn: VarnodeId) -> Vec<String> {
     found
 }
 
-/// The API `GetProcAddress` call `op` returns a pointer to, where its result
-/// may be typed so: a literal the table declares, kept in no global and in no
-/// value or location another name's result also reaches, from a module that
+/// The API `GetProcAddress` call `op` returns a pointer to, where a call
+/// through its result may be declared so: a literal the table declares, kept
+/// in no global and in no value or location another name's result also
+/// reaches (the function's return value included), from a module that
 /// exports it as the SDK declares it.
 pub fn requested(fd: &Funcdata, op: OpId) -> Option<&'static str> {
+    resolve(fd, op, false)
+}
+
+/// As [`requested`], where the result itself may be typed and named as the
+/// API: also no arithmetic is done on it. Asked only once the rules have run:
+/// before them a test of the result (`test eax,eax`) is an AND.
+pub fn typed(fd: &Funcdata, op: OpId) -> Option<&'static str> {
+    resolve(fd, op, true)
+}
+
+fn resolve(fd: &Funcdata, op: OpId, typed: bool) -> Option<&'static str> {
     let sdk = fd.get_arch().sdk_api.as_ref()?;
     let calls = (0..fd.num_calls()).map(|i| fd.get_call_specs(i));
     if !calls.clone().find(|fc| fc.get_op() == op).is_some_and(|fc| is_get_proc_address(fd, sdk, fc)) {
@@ -339,7 +396,7 @@ pub fn requested(fd: &Funcdata, op: OpId) -> Option<&'static str> {
     if libraries(fd, module).iter().any(|dll| sdk.exports(&name, dll) != Some(true)) {
         return None;
     }
-    let mut mine = reach(fd, op).filter(|r| !r.global)?;
+    let mut mine = reach(fd, op).filter(|r| !r.global && !(typed && r.adjusted))?;
     mine.values.sort_unstable();
     mine.stored.sort_unstable();
     for fc in calls {
@@ -365,9 +422,7 @@ pub fn with_purge(fd: &Funcdata, code: &Rc<Datatype>, proto: &Rc<FuncProto>) -> 
     if proto.get_extra_pop() != EXTRAPOP_UNKNOWN || !proto.is_input_locked() {
         return None;
     }
-    let sdk = fd.get_arch().sdk_api.as_ref()?;
-    let built = sdk.built.borrow();
-    if !built.values().flatten().any(|p| p.get_ptr_to().is_some_and(|c| Rc::ptr_eq(&c, code))) {
+    if !declares(fd, code) {
         return None;
     }
     let mut purged = FuncProto::new();
@@ -376,10 +431,59 @@ pub fn with_purge(fd: &Funcdata, code: &Rc<Datatype>, proto: &Rc<FuncProto>) -> 
     (purged.get_extra_pop() != EXTRAPOP_UNKNOWN).then(|| Rc::new(purged))
 }
 
+/// Is `code` an API's declaration a `GetProcAddress` result is typed to point to?
+fn declares(fd: &Funcdata, code: &Rc<Datatype>) -> bool {
+    let Some(sdk) = fd.get_arch().sdk_api.as_ref() else { return false };
+    let built = sdk.built.borrow();
+    built.values().flatten().any(|p| p.get_ptr_to().is_some_and(|c| Rc::ptr_eq(&c, code)))
+}
+
+/// Whether a call through `vn`, typed as a pointer to `code`, an API's
+/// declaration ([`declares`]), has that type only from memory: no value `vn`
+/// may hold is the result of a `GetProcAddress` for an API declared so, and
+/// one is read from memory, which is typed by what is stored there first (a
+/// table of two APIs' pointers read at a computed index). Such a call keeps
+/// the inputs it has. A value that is such a result on some path makes the
+/// call that API's on every path, as it must be for the program to work.
+pub fn typed_by_memory(fd: &Funcdata, vn: VarnodeId, code: &Rc<Datatype>) -> bool {
+    if !declares(fd, code) {
+        return false;
+    }
+    let mut memory = false;
+    let mut seen = FxHashSet::default();
+    let mut work = vec![vn];
+    while let Some(vn) = work.pop() {
+        if !seen.insert(vn) {
+            continue;
+        }
+        if seen.len() > REACH {
+            return false;
+        }
+        let Some(def) = source(fd, vn) else { continue };
+        let Some(o) = fd.obank().get(def) else { continue };
+        match o.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT => work.extend(o.get_in(0)),
+            OpCode::CPUI_MULTIEQUAL => work.extend((0..o.num_input()).filter_map(|i| o.get_in(i))),
+            OpCode::CPUI_CALL => {
+                let declared = requested(fd, def).and_then(|name| {
+                    let types = fd.get_arch().types()?;
+                    fd.get_arch().sdk_api.as_ref()?.pointer(types, name)?.get_ptr_to()
+                });
+                if declared.is_some_and(|c| Rc::ptr_eq(&c, code)) {
+                    return false;
+                }
+            }
+            OpCode::CPUI_LOAD => memory = true,
+            _ => {}
+        }
+    }
+    memory
+}
+
 /// The type of the result of `op`, where it is a `GetProcAddress` the table
-/// says the pointer of: [`requested`].
+/// says the pointer of: [`typed`].
 pub fn output_type(fd: &Funcdata, op: OpId) -> Option<Rc<Datatype>> {
-    let name = requested(fd, op)?;
+    let name = typed(fd, op)?;
     let pointer = fd.get_arch().sdk_api.as_ref()?.pointer(fd.get_arch().types()?, name)?;
     let out = fd.vbank().get(fd.obank().get(op)?.get_out()?)?;
     (out.get_size() == pointer.get_size()).then_some(pointer)

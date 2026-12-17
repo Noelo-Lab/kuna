@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7601,
-    7601
+    7605,
+    7605
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3284,6 +3284,10 @@
     "data:PROCADDRESS #13: the program's own exports",
     "data:PROCADDRESS #14: a name the caller passes",
     "data:PROCADDRESS #15: a global",
+    "data:PROCADDRESS #16: a writable name the program rewrites is not the API's",
+    "data:PROCADDRESS #17: a library path with spaces is no system library",
+    "data:PROCADDRESS #18: past the API's start is no pointer to it",
+    "data:PROCADDRESS #19: a table read at a computed index keeps the call's inputs",
     "data:PROCADDRESS #1: off, the snapshot call loses its arguments",
     "data:PROCADDRESS #2: off, the count is read where the arguments were",
     "data:PROCADDRESS #3: a pointer to the API, named after it",

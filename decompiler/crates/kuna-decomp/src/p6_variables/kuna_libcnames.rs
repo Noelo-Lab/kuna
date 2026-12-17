@@ -284,7 +284,7 @@ fn evidence(fd: &mut Funcdata) -> BTreeMap<Target, (HighVariableId, bool, Vec<Ev
     for i in 0..fd.num_calls() {
         // (kuna `wintypes`) `GetProcAddress(h,"Name")` returns Name.
         let call = fd.get_call_specs(i).get_op();
-        let resolved = crate::kuna_procaddress::requested(fd, call);
+        let resolved = crate::kuna_procaddress::typed(fd, call);
         if let Some((name, o)) = resolved.zip(fd.obank().get(call)) {
             let at = (o.get_addr().clone(), o.get_time());
             if let Some(high) = o.get_out().and_then(|out| pointer_local(fd, folded_into(fd, out))) {
