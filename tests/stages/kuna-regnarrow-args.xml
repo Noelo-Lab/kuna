@@ -56,7 +56,7 @@ f30f1efa69c7b179379ec1e807c36690f30f1efa400fbec769c0b179379ec1e805c366662e0f1f
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="REGNARROW-ARGS #1: a value passed to a wider parameter keeps its register" min="2" max="2">^  uint8 v\d+; // r12 \| rdx \| rsi$</stringmatch>
+<stringmatch name="REGNARROW-ARGS #1: a value passed to a wider parameter keeps its register" min="2" max="2">^  uint8 v\d+; // rsi$</stringmatch>
 <stringmatch name="REGNARROW-ARGS #2: no int-wide argument declared from r12d" min="0" max="0">^  int4 v\d+; // .*r12d</stringmatch>
 <stringmatch name="REGNARROW-ARGS #3: the rcx high half is a declared local" min="1" max="1">^  uint4 v\d+; // register 0xc$</stringmatch>
 <stringmatch name="REGNARROW-ARGS #4: no global-looking register name" min="0" max="0">dat_c</stringmatch>

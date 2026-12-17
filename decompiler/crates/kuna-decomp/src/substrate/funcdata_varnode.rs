@@ -1541,6 +1541,7 @@ impl Funcdata {
             if i < 0 {
                 continue;
             }
+            crate::kuna_varhomes::note_read(self, op, vn, newvn);
             self.op_set_input_local(op, newvn, i)?;
         }
         Ok(())

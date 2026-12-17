@@ -663,7 +663,7 @@ and a note of the student's own. A declaration's stack location is shown the way
 assembly addresses it: the engine's `// stack - 0x58` (from the stack pointer at entry)
 reads `// rbp - 0x50` when the function keeps a frame pointer, and `// rsp + 0x10` from
 the stack pointer after the prologue when it does not, each stack piece of a combined
-comment (`// rax | stack - 0x60`) alike (`render-c.js` `rebaseStackComments`, from
+comment (`// rax | stack - 0x60`, `option varhomes all`) alike (`render-c.js` `rebaseStackComments`, from
 `inspect`'s `frame.base`; a function with neither keeps the engine's text). Where it
 lives in words follows ("the stack, 80 bytes below RBP"). The *Download C code* files are the decompiler's own
 output, as the command line writes it, and keep them. `e` opens and closes the panel. *This function*: its inputs and

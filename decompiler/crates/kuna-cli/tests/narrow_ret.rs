@@ -51,11 +51,14 @@ fn a_call_result_takes_the_width_its_callee_returns() {
     let on = decompile("narrowret_thumb_O2.o", "on");
     let off = decompile("narrowret_thumb_O2.o", "off");
     for (text, byte, flag) in [
-        (&on, "unsigned char v1; // r0 | r5", "bool v1; // r0 | r6"),
-        (&off, "unsigned int v1; // r0 | r5", "unsigned int v1; // r0 | r6"),
+        (&on, "unsigned char v1; // r0", "bool v1; // r0"),
+        (&off, "unsigned int v1; // r5", "unsigned int v1; // r6"),
     ] {
-        assert!(text.contains(byte), "{text}");
-        assert!(text.contains(flag), "{text}");
+        assert!(text.contains(&format!("int larger_byte(unsigned short a0)\n{{\n  {byte}\n")), "{text}");
+        assert!(
+            text.contains(&format!("int count_above(unsigned int a0,unsigned int a1)\n{{\n  {flag}\n")),
+            "{text}"
+        );
     }
     assert!(on.contains("return mix(v2 || v1,a0) + 1;"), "{on}");
     for text in [&on, &off] {

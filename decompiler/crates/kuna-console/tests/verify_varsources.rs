@@ -42,6 +42,9 @@ fn decompile(name: &str, setup: &[&str]) -> String {
     status.optr.clone()
 }
 
+/// Every location a value passed through, not only the one it lives in.
+const LISTED: [&str; 2] = ["option namestyle angr", "option varhomes all"];
+
 fn local_declarations(output: &str) -> Vec<&str> {
     output
         .lines()
@@ -102,6 +105,28 @@ fn every_fixture_local_has_a_source() {
 }
 
 #[test]
+fn the_default_names_the_home_a_value_is_read_from() {
+    for (function, expected) in [
+        ("loop_home", "v2; // r8d"),
+        ("byte_source", "v1; // r15b"),
+        ("joined_home", "v1; // rdx:rax"),
+        ("cmov_source", "v1; // r13d"),
+        ("outgoing_definition", "v1; // esi"),
+        ("durable_call_result", "v1; // r14d"),
+    ] {
+        let output = decompile(function, &["option namestyle angr"]);
+        let listed = decompile(function, &LISTED);
+        let declarations = local_declarations(&output);
+        assert!(declarations.iter().any(|line| line.ends_with(expected)), "{function}:\n{output}");
+        assert!(!declarations.iter().any(|line| line.contains(" | ")), "{function}:\n{output}");
+        let code = |text: &str| -> Vec<String> {
+            text.lines().map(|line| line.split("; // ").next().unwrap_or("").to_string()).collect()
+        };
+        assert_eq!(code(&output), code(&listed), "{function}");
+    }
+}
+
+#[test]
 fn comments_describe_value_homes_without_borrowing_arithmetic_inputs() {
     let cases: &[(&str, &[&str])] = &[
         ("copy_home", &["v1; // eax"]),
@@ -121,7 +146,7 @@ fn comments_describe_value_homes_without_borrowing_arithmetic_inputs() {
         ("cmov_source", &["v1; // eax | r13d"]),
     ];
     for &(function, expected) in cases {
-        let output = decompile(function, &["option namestyle angr"]);
+        let output = decompile(function, &LISTED);
         for &expected in expected {
             assert!(
                 output.lines().any(|line| line.ends_with(expected)),
@@ -183,7 +208,7 @@ fn parameters_have_no_storage_comments() {
 #[test]
 fn outgoing_argument_copies_do_not_add_local_homes() {
     for function in ["outgoing_only", "outgoing_indirect"] {
-        let output = decompile(function, &["option namestyle angr"]);
+        let output = decompile(function, &LISTED);
         assert!(
             local_declarations(&output)
                 .iter()
@@ -196,7 +221,7 @@ fn outgoing_argument_copies_do_not_add_local_homes() {
         );
     }
     for function in ["outgoing_definition", "outgoing_rmw", "outgoing_local_use"] {
-        let output = decompile(function, &["option namestyle angr"]);
+        let output = decompile(function, &LISTED);
         assert!(
             local_declarations(&output)
                 .iter()
@@ -208,7 +233,7 @@ fn outgoing_argument_copies_do_not_add_local_homes() {
 
 #[test]
 fn durable_call_results_keep_callee_saved_homes() {
-    let output = decompile("durable_call_result", &["option namestyle angr"]);
+    let output = decompile("durable_call_result", &LISTED);
     assert!(
         local_declarations(&output).iter().any(|line| line.ends_with("v1; // eax | r14d")),
         "R14D remains a durable local home even when it only forwards to outgoing ESI copies:\n{output}"
@@ -222,7 +247,7 @@ fn durable_call_results_keep_callee_saved_homes() {
 
 #[test]
 fn stack_reloads_used_only_as_arguments_do_not_add_register_homes() {
-    let output = decompile("stack_outgoing", &["option namestyle angr"]);
+    let output = decompile("stack_outgoing", &LISTED);
     assert!(
         local_declarations(&output).iter().any(|line| line.ends_with("v1; // stack - 0x9")),
         "the outgoing ESI reload must not add ESI or SIL to the helper-written stack local:\n{output}"
@@ -239,7 +264,7 @@ fn stack_reloads_used_only_as_arguments_do_not_add_register_homes() {
 
 #[test]
 fn independent_computation_after_argument_setup_keeps_its_register_home() {
-    let output = decompile("outgoing_independent_write", &["option namestyle angr"]);
+    let output = decompile("outgoing_independent_write", &LISTED);
     assert!(
         local_declarations(&output).iter().any(|line| line.ends_with("v1; // esi | r14d")),
         "an earlier argument-only ESI write must not hide a later independent value's ESI home:\n{output}"

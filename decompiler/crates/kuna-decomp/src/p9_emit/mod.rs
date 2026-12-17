@@ -38,6 +38,7 @@ pub mod kuna_unsignedread; // (kuna) an unsigned read of an expression C evaluat
 pub mod kuna_narrowselector; // (kuna) a switch on a narrow expression casts it to its own width
 pub mod stringmanage;
 pub mod kuna_naming;
+pub mod kuna_varhomes; // (kuna) the one storage location a declaration's comment names
 pub mod kuna_varsources;
 mod kuna_calltransport;
 mod kuna_lanetrace;

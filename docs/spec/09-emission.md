@@ -1029,7 +1029,7 @@ warnstyle banner` restores upstream Ghidra's full
 consumer that pays per token, `comments` leaves out the text that says how
 the code was printed rather than what it does
 (`kuna_compactc.rs`). `printc.rs (PrintC::emit_local_var_decls)` prints no
-storage comment after a declaration (`// eax | r12d`, `// tmp`); the
+storage comment after a declaration (`// r12d`, `// tmp`); the
 declarations themselves, and the `dedupvardecls` collapse that compares
 those comments, are unchanged. `printc.rs (PrintC::emit_comment_func_header)`
 and `printc.rs (PrintC::emit_comment_group)` skip a warning whose slug names
@@ -3360,10 +3360,46 @@ prototype name always wins. The angr scheme's second visible artifact is P9-owne
 local declaration gains a trailing storage comment — `// rax` (register,
 lowercased), `// stack - 0x10` (frame-relative signed offset), `// rdx:rax` (a
 join value's register pieces), `// tmp` (an SSA temporary with no machine
-home). `decompiler/crates/kuna-decomp/src/p9_emit/kuna_varsources.rs` gathers
+home).
+
+A value passes through more locations than it lives in: the register a call
+returns it in, the argument registers and pushed slots that carry it to a
+callee, the scratch slots of a virtual machine. `option varhomes primary`, the
+default, names the variable's one home
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_varhomes.rs (home_comment)`,
+over the declared high and the highs declared through it):
+
+1. The storage of the Symbol the variable is bound to, at its start: an array or
+   a record is one location.
+2. Else, among the locations of the variable's own instances and the storage
+   simplification removed, the register the machine code reads the value from
+   most often, or the frame slot (`choose`). The slot wins when it holds the
+   value: something reads it back, after a call or a merge or at least twice per
+   store, and no call-preserved register is read more often. A register a call
+   clobbers is only passed through when a slot keeps the value across the call.
+   A slot that is only a call's stack argument never wins. Between registers read
+   equally often the call-preserved one wins, then the one written first.
+3. Else the same choice among the inputs of the copies and merges that define
+   it. A global the value was loaded from, or the stack pointer, is named only
+   when nothing else is left, and `tmp` when no location is.
+
+The reads are gone from the final p-code, where copy propagation has made every
+reader name the value's source, so `note_read` counts each one for the storage
+write it read (`HomeReads`) as `RulePropagateCopy`, `total_replace` and, for the
+32-bit half of a register a move also clears, `RuleSubExtComm` repoint it. Each
+instruction counts once for a location it reads. One that only names a location
+through an earlier replacement does not read it, and neither does the instruction
+that writes it. At `-O0`,
+`mov [rbp-8],rax; mov rcx,[rbp-8]; call f; mov rcx,[rbp-8]; call g` counts two
+reads of the slot, one per reload of `rcx` and one of `rax`.
+
+`option varhomes all` lists every location instead.
+`decompiler/crates/kuna-decomp/src/p9_emit/kuna_varsources.rs` gathers
 every member's machine storage and the storage retained when simplification
 removed an equivalent copy. Distinct homes print once, in sorted order, separated
-by ` | `: `// eax | ebx`. A register pair holding one split value keeps its
+by ` | `: `// eax | ebx`. The home `primary` names without a Symbol is always one
+of them. The `variables` rows of `--json` are matched to frame slots through this
+list under both values (chapter 06). A register pair holding one split value keeps its
 ordered `rdx:rax` spelling. A mapped object's address reference uses its Symbol
 storage rather than the constant offset operand. `tmp` is used only when no
 machine home survives. The declaration's storage diagnostics do not change
