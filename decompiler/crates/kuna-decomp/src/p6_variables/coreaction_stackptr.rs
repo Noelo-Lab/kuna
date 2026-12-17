@@ -77,8 +77,8 @@ struct StackSolver {
     /// The indexed set of variables — one per spacebase reference (C++ `vnlist`).
     vnlist: Vec<VarnodeId>,
     /// Index of the companion input for an INDIRECT-produced variable (C++
-    /// `companion`).
-    companion: Vec<int4>,
+    /// `companion`), and (kuna) how far the input is from it.
+    companion: Vec<(int4, int4)>,
     /// Collected solutions, parallel to `vnlist` (C++ `soln`, whose `65535`
     /// "unsolved" sentinel is a reachable 16-bit stack offset; `None` is not).
     soln: Vec<Option<int4>>,
@@ -219,6 +219,20 @@ impl StackSolver {
         self.vnlist.iter().position(|&v| v == othervn).map(|i| i as int4)
     }
 
+    /// The variable `vn` is, or (kuna) the one it is a constant above. Term
+    /// collection computes `sp + c` in a temporary while a later amount is still a
+    /// load, and once that amount is 0 the temporary is the stack pointer: a frame of
+    /// no locals set up by `_EH_prolog3`.
+    fn variable(&self, data: &Funcdata, vn: Option<VarnodeId>, spacebase: &Address) -> Option<(int4, int4)> {
+        if Self::addr_is(data, vn, spacebase) {
+            return Some((self.index_of(vn?)?, 0));
+        }
+        let add = data.obank().get(data.vbank().get(vn?)?.get_def()?)?;
+        let (base, offset) = (add.get_in(0), add.get_in(1));
+        let moved = add.code() == OpCode::CPUI_INT_ADD && Self::addr_is(data, base, spacebase) && Self::is_const(data, offset);
+        moved.then(|| Some((self.index_of(base?)?, Self::const_off(data, offset) as int4)))?
+    }
+
     /// C++ `StackSolver::build` (`coreaction.cc:162`): collect spacebase
     /// references as variables and derive the equations from their defs.
     fn build(&mut self, data: &Funcdata, id: &Rc<AddrSpace>, spcbase: int4) -> Result<(), ()> {
@@ -235,7 +249,7 @@ impl StackSolver {
                 break;
             }
             self.vnlist.push(vn);
-            self.companion.push(-1);
+            self.companion.push((-1, 0));
         }
         self.missedvariables = 0;
         self.dynamic = vec![false; self.vnlist.len()];
@@ -323,33 +337,19 @@ impl StackSolver {
                 }
                 OpCode::CPUI_COPY => {
                     let othervn = data.obank().get(op).and_then(|o| o.get_in(0));
-                    if !Self::addr_is(data, othervn, &spacebase) {
+                    let Some((idx, rhs)) = self.variable(data, othervn, &spacebase) else {
                         self.missedvariables += 1;
                         continue;
-                    }
-                    let idx = match othervn.and_then(|o| self.index_of(o)) {
-                        Some(x) => x,
-                        None => {
-                            self.missedvariables += 1;
-                            continue;
-                        }
                     };
-                    self.eqs.push(StackEqn { var1: i as int4, var2: idx, rhs: 0 });
+                    self.eqs.push(StackEqn { var1: i as int4, var2: idx, rhs });
                 }
                 OpCode::CPUI_INDIRECT => {
                     let othervn = data.obank().get(op).and_then(|o| o.get_in(0));
-                    if !Self::addr_is(data, othervn, &spacebase) {
+                    let Some((idx, below)) = self.variable(data, othervn, &spacebase) else {
                         self.missedvariables += 1;
                         continue;
-                    }
-                    let idx = match othervn.and_then(|o| self.index_of(o)) {
-                        Some(x) => x,
-                        None => {
-                            self.missedvariables += 1;
-                            continue;
-                        }
                     };
-                    self.companion[i] = idx;
+                    self.companion[i] = (idx, below);
                     // C++ coreaction.cc:221-235 — if the INDIRECT is due to a call
                     // (its in[1] is an IOP-space annotation) AND the call spec has a
                     // KNOWN extrapop (set by L0/L1's setEffectiveExtraPop in the
@@ -386,7 +386,7 @@ impl StackSolver {
                                         })
                                         .unwrap_or(host);
                                     self.settled.insert(vn, pop);
-                                    self.host_guess.push(StackEqn { var1: i as int4, var2: idx, rhs: pop });
+                                    self.host_guess.push(StackEqn { var1: i as int4, var2: idx, rhs: pop + below });
                                     continue;
                                 }
                                 let extrapop = data.get_call_specs(fc_idx).get_extra_pop();
@@ -395,7 +395,7 @@ impl StackSolver {
                                     self.eqs.push(StackEqn {
                                         var1: i as int4,
                                         var2: idx,
-                                        rhs: extrapop,
+                                        rhs: extrapop + below,
                                     });
                                     continue;
                                 }
@@ -435,25 +435,18 @@ impl StackSolver {
                             }
                         }
                     }
-                    rhs += ret_bytes - RETURN_ADDRESS_ONLY;
+                    rhs += ret_bytes - RETURN_ADDRESS_ONLY + below;
                     self.guess.push(StackEqn { var1: i as int4, var2: idx, rhs });
                 }
                 OpCode::CPUI_MULTIEQUAL => {
                     let n = data.obank().get(op).map(|o| o.num_input()).unwrap_or(0);
                     for j in 0..n {
                         let othervn = data.obank().get(op).and_then(|o| o.get_in(j));
-                        if !Self::addr_is(data, othervn, &spacebase) {
+                        let Some((idx, rhs)) = self.variable(data, othervn, &spacebase) else {
                             self.missedvariables += 1;
                             continue;
-                        }
-                        let idx = match othervn.and_then(|o| self.index_of(o)) {
-                            Some(x) => x,
-                            None => {
-                                self.missedvariables += 1;
-                                continue;
-                            }
                         };
-                        self.eqs.push(StackEqn { var1: i as int4, var2: idx, rhs: 0 });
+                        self.eqs.push(StackEqn { var1: i as int4, var2: idx, rhs });
                     }
                 }
                 OpCode::CPUI_INT_AND => {
@@ -847,6 +840,30 @@ pub(crate) fn check_clog(data: &mut Funcdata, id: &Rc<AddrSpace>, spcbase: int4)
     clogcount
 }
 
+/// (kuna) Whether the stack pointer still moves by a value loaded from memory.
+/// [`check_clog`] traces such a load from the entry stack pointer, so it cannot
+/// repair one behind a call whose pop is not settled yet: an x86 entry point
+/// calls `__security_init_cookie` and then falls into an `_SEH_prolog4` frame.
+/// Once [`analyze_extra_pop`] settles the call, a second look can.
+pub(crate) fn clog_remains(data: &Funcdata, id: &Rc<AddrSpace>, spcbase: int4) -> bool {
+    let Ok(point) = id.get_spacebase(spcbase) else { return false };
+    let Some(space) = point.space.clone() else { return false };
+    let spacebase = Address::new(space, point.offset);
+    let defined_by = |vn: VarnodeId, code: OpCode| {
+        let op = data.obank().get(data.vbank().get(vn)?.get_def()?)?;
+        (op.code() == code).then_some(op)
+    };
+    let mut refs = data.vbank().iter_loc_size_addr(point.size as int4, &spacebase);
+    refs.any(|vn| {
+        defined_by(vn, OpCode::CPUI_INT_ADD).is_some_and(|add| {
+            (0..2).filter_map(|slot| add.get_in(slot)).any(|amount| {
+                let amount = defined_by(amount, OpCode::CPUI_INT_MULT).and_then(|mult| mult.get_in(0)).unwrap_or(amount);
+                defined_by(amount, OpCode::CPUI_LOAD).is_some()
+            })
+        })
+    })
+}
+
 /// C++ `ActionStackPtrFlow::analyzeExtraPop` (`coreaction.cc:276`): full linear
 /// solve to recover stack-pointer change across undetermined sub-functions, then
 /// rewrite the solved producers to `INT_ADD const`.  Returns the number of
@@ -924,8 +941,8 @@ pub(crate) fn analyze_extra_pop(
                 if let Some(off) = iop_off {
                     let iop = crate::funcdata_varnode::op_iop_decode(off);
                     if let Some(fc_idx) = data.get_call_specs_index(iop) {
-                        let comp = solver.companion[i];
-                        let soln2 = if comp >= 0 { solver.soln[comp as usize] } else { Some(0) };
+                        let (comp, below) = solver.companion[i];
+                        let soln2 = if comp >= 0 { solver.soln[comp as usize].map(|s| s.wrapping_add(below)) } else { Some(0) };
                         if let Some(soln2) = soln2 {
                             let pop = soln.wrapping_sub(soln2);
                             data.get_call_specs_mut(fc_idx).set_effective_extra_pop(pop);

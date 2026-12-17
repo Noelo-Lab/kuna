@@ -16,6 +16,7 @@
 //! float of its width where a user-defined operation's output is a float, or
 //! `void` without one; a name called both with and without an output, or at two
 //! output sizes, takes the widest, and at one width the `undefinedN` spelling.
+//! `strcmp` and `memcmp` are `int`, since `strcmp(a,b) < 0` reads the sign.
 //!
 //! The printer keeps one [`Calls`] for the function it is printing, starts it
 //! empty with each function and answers it from `PrintC::unit_calls`, which
@@ -28,7 +29,9 @@
 //! (`__libc_start_main(main)`). [`crate::kuna_callprototypes::declarations`]
 //! records each such call in a [`Calls`] of its own, and declares it as
 //! `extern T name(KUNA_ANY_ARGS);`, at the type of the call's output, spelled
-//! as the float of its width where that output is a float.
+//! as the float of its width where that output is a float. On a PE an import
+//! with a declared prototype is declared with it (`wintypes`,
+//! [`crate::kuna_callprototypes::declared_import`]).
 //!
 //! The header writes the imports in a block of their own ([`header_block`]),
 //! one per name across every function at the widest type a call has, and the
@@ -92,7 +95,7 @@ impl Calls {
             return;
         }
         if let Some(returns) = fd.obank().get(op).and_then(|o| returns(fd, o.code(), o.get_out())) {
-            self.note(name, returns);
+            self.note(name, signed(name, returns));
         }
     }
 
@@ -178,7 +181,7 @@ fn rank_of(ty: &str) -> i32 {
     match ty {
         "void" => -1,
         "bool" => 1,
-        "float" => 4,
+        "float" | "int" => 4,
         "double" => 8,
         "long double" => 16,
         _ => ty.strip_prefix("undefined").and_then(|n| n.parse().ok()).unwrap_or(0),
@@ -245,6 +248,15 @@ fn returns(fd: &Funcdata, code: OpCode, out: Option<VarnodeId>) -> Option<Return
     let out = out.and_then(|out| fd.vbank().get(out));
     let float = out.is_some_and(|vn| vn.get_type().get_metatype() == type_metatype::TYPE_FLOAT);
     returns_of(code, out.map(|vn| vn.get_size()), float)
+}
+
+/// The type `returns` is for a call of `name`: the order a comparison gives is
+/// a signed number.
+fn signed(name: &str, returns: Returns) -> Returns {
+    match name.trim_start_matches("builtin_") {
+        "strcmp" | "memcmp" if returns.0 == 4 => (4, "int"),
+        _ => returns,
+    }
 }
 
 /// The declared type of a call to `code`'s helper, operation or import with an
@@ -429,6 +441,21 @@ mod tests {
         assert!(forward.contains("extern undefined16 FLOAT_RINT(KUNA_ANY_ARGS);"), "{forward}");
         let wider = header_block(["undefined8 FLOAT_RINT(KUNA_ANY_ARGS);", "long double FLOAT_RINT(KUNA_ANY_ARGS);"], |_| false);
         assert!(wider.contains("extern long double FLOAT_RINT(KUNA_ANY_ARGS);"), "{wider}");
+    }
+
+    #[test]
+    fn a_string_comparison_is_declared_signed() {
+        let mut calls = Calls::default();
+        for name in ["strcmp", "builtin_memcmp", "strlen"] {
+            calls.note(name, signed(name, (4, "undefined4")));
+        }
+        assert_eq!(
+            calls.declarations(),
+            ["int builtin_memcmp(KUNA_ANY_ARGS);", "int strcmp(KUNA_ANY_ARGS);", "undefined4 strlen(KUNA_ANY_ARGS);"]
+        );
+        let lines = calls.declarations();
+        let block = header_block(lines.iter().map(String::as_str), |_| false);
+        assert!(block.contains("#ifndef strcmp\nextern int strcmp(KUNA_ANY_ARGS);\n#endif\n"), "{block}");
     }
 
     #[test]

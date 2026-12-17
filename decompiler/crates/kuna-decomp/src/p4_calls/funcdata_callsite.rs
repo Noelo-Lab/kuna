@@ -401,6 +401,7 @@ pub fn check_input_trial_use(
 
         // If definitely not used, free up the dataflow.
         if data.get_call_specs_mut(idx).get_active_input().get_trial(i).is_definitely_not_used() {
+            crate::p6_variables::kuna_splitinit::note_dropped(data, vn);
             let c = data.new_constant(vn_size, 0);
             let _ = data.op_set_input(op, c, slot);
             crate::p4_calls::kuna_directalias::refresh(data, aliascheck, vn);
@@ -498,6 +499,13 @@ pub fn build_input_from_trials(
     let num_trials = fc.get_active_input().get_num_trials();
     for i in 0..num_trials {
         if !fc.get_active_input().get_trial(i).is_used() {
+            let (slot, held) = {
+                let t = fc.get_active_input().get_trial(i);
+                (t.get_slot(), !t.is_unref())
+            };
+            if let Some(vn) = data.obank().get(op).and_then(|o| o.get_in(slot)).filter(|_| held) {
+                crate::p6_variables::kuna_splitinit::note_dropped(data, vn);
+            }
             continue; // Don't keep unused parameters
         }
         let (sz, addr, slot, is_unref) = {

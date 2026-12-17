@@ -253,6 +253,13 @@ impl FlowEnvironment for ArchFlowEnv {
     fn query_call_return_pop(&self, entry: &Address) -> Option<u32> {
         crate::p4_calls::kuna_calleestackargs::callee_return_pop(self.arch(), entry)
     }
+    fn query_call_stack_probe_size(&self, entry: &Address) -> Option<kuna_num::pcoderaw::VarnodeData> {
+        let arch = self.arch();
+        if !arch.kuna_stack_probes.contains(&entry.get_offset()) {
+            return None;
+        }
+        arch.translate().probe_register("EAX").map(|eax| kuna_sleigh::translate::varnode_data_from_storage(&eax))
+    }
     fn query_call_moves_stack(&self, entry: &Address) -> bool {
         crate::p4_calls::kuna_calleestackargs::callee_moves_stack(self.arch(), entry)
     }
@@ -2612,6 +2619,7 @@ fn decompile_func_full_with_objects_inner(
                 .or_else(|| crate::kuna_armfloatreturn::declared_helper_model(fd.get_arch(), &pieces.name))
                 .or_else(|| crate::kuna_typedcallabi::undeclared_model(fd.get_arch(), pieces));
             fd.apply_locked_prototype_with_model(pieces, declared_model)?;
+            fd.kuna_stated_entry = pending_proto.is_none() && arch.is_stated_entry(&entry_addr);
         } else if let Some(rt) = elfmain {
             // (kuna `elfmain`) Lock the `int` return alone; the inputs stay
             // unlocked and take the runtime's names and types only as far as
@@ -3281,6 +3289,8 @@ pub fn print_c_prototype(arch: &mut Architecture, fd: &Funcdata) -> String {
 /// header already did: `<stddef.h>` itself would clash with a recovered
 /// `typedef struct max_align_t max_align_t;`, and its `size_t` and `offsetof`
 /// may be the names of recovered functions.
+/// An image with the Windows API table's types (`wintypes`) also gets the
+/// 2-byte `wchar_t` its wide-string typedefs name.
 /// `KUNA_ANY_ARGS` is the parameter list of a helper the header declares
 /// ([`crate::kuna_unitcalls`]): `...` where `()` means no parameters (C23,
 /// and the c2x modes of gcc 13 and clang 16 on), and empty before.
@@ -3355,6 +3365,11 @@ pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     lines.dedup();
     for l in &lines {
         out.push_str(l);
+    }
+    // (kuna `wintypes`) The table's wide strings (`LPCWSTR`, `BSTR`) are
+    // `wchar_t *`, which no header included here defines: Windows's 2 bytes.
+    if arch.image_sdk_types {
+        out.push_str("#ifndef __cplusplus\ntypedef unsigned short wchar_t;\n#endif\n");
     }
 
     // The fixed Ghidra/kuna `undefined` family (the anonymous-unknown
