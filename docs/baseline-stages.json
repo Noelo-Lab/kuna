@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7463,
-    7463
+    7476,
+    7476
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -5261,6 +5261,19 @@
     "data:dispatch-values #2: foreign source update is retained",
     "data:dispatch-values #3: indirect re-entry reaches the second store",
     "data:dispatch-values #4: no incomplete recovery",
+    "data:divnarrow #10: no operand is extended to 16 bytes",
+    "data:divnarrow #11: a quotient multiplied back is still a remainder",
+    "data:divnarrow #12: a signed constant dividend extended by cqo",
+    "data:divnarrow #13: the first step of a long division keeps its remainder shifted",
+    "data:divnarrow #1: the quotient is a division of the operands",
+    "data:divnarrow #2: a remainder read as 64 bits divides 32",
+    "data:divnarrow #3: a constant dividend with a cleared high half",
+    "data:divnarrow #4: a quotient read at two widths is computed once",
+    "data:divnarrow #5: its low word is the loop's condition",
+    "data:divnarrow #6: a signed constant dividend",
+    "data:divnarrow #7: INT_MIN / -1 keeps the width that holds it",
+    "data:divnarrow #8: a real 16-byte dividend keeps its division",
+    "data:divnarrow #9: a long division step keeps its remainder shifted",
     "data:double is stored in its declared field",
     "data:dwarf addrx #1: the scalar global takes its DWARF name on both byte orders",
     "data:dwarf addrx #2: the array global takes its DWARF name on both byte orders",
