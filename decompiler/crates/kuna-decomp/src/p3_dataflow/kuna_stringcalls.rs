@@ -85,7 +85,7 @@ pub(crate) fn library_call(data: &Funcdata, op_id: OpId, id: u64) -> Option<(&'s
     }
     let inputs = data.obank().get(op_id)?.num_input();
     let literal = literal_operand(data, op_id).is_some();
-    Some(match u32::try_from(id).ok()? {
+    let call = match u32::try_from(id).ok()? {
         BUILTIN_MEMCPY if literal => ("strcpy", 3),
         BUILTIN_MEMCPY => ("memcpy", inputs),
         BUILTIN_MEMCMP if literal => ("strcmp", 3),
@@ -97,7 +97,14 @@ pub(crate) fn library_call(data: &Funcdata, op_id: OpId, id: u64) -> Option<(&'s
         BUILTIN_STRCPY => ("strcpy", 3),
         BUILTIN_WCSCPY => ("wcscpy", 3),
         _ => return None,
-    })
+    };
+    (!is_routine(data, call.0)).then_some(call)
+}
+
+/// Is the function the library routine `name` itself? A call to it there would
+/// be one that never returns.
+pub(crate) fn is_routine(data: &Funcdata, name: &str) -> bool {
+    data.get_name().trim_start_matches('_') == name
 }
 
 /// The builtin a character-by-character copy of `bytes` is, `copy` being the one

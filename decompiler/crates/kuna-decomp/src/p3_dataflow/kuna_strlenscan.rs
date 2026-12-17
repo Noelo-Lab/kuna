@@ -181,7 +181,7 @@ fn copied_constant(data: &Funcdata, mut v: VarnodeId) -> Option<u64> {
     None
 }
 
-fn mask(width: i32) -> u64 {
+pub(crate) fn mask(width: i32) -> u64 {
     if width >= 8 {
         u64::MAX
     } else {

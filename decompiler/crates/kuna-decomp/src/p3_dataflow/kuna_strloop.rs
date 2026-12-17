@@ -35,8 +35,9 @@
 //!   one store) and every value it merges is an induction variable, stepped by a
 //!   constant each time round;
 //! * every load address is a sum of induction variables and values from before
-//!   the loop, and steps by exactly the characters the loop reads each time
-//!   round, so the loads visit consecutive characters;
+//!   the loop (not an index the loop widens or masks, which moves in its own
+//!   way), and steps by exactly the characters the loop reads each time round, so
+//!   the loads visit consecutive characters;
 //! * the branches, evaluated for every value of the characters they read, stay in
 //!   the loop exactly while a length or copy loop's character is not zero, and
 //!   exactly while a compare loop's two characters are equal and not zero.
@@ -50,8 +51,11 @@
 //! code after the loop makes of the pointer folds from there (`p - (s + 1)` is
 //! `n`). A copy loop stores what it loads at an address that steps with the
 //! load's; `strcpy(d, s)` takes the place of the store. It is declined when the
-//! two addresses are a known distance apart, where a forward byte copy is
-//! defined and `strcpy` is not. The slots of the function's own frame heritage
+//! copy may move a string inside its own buffer, where a forward byte copy is
+//! defined and `strcpy` is not: the destination is a known distance below the
+//! source, or the distance is not known and
+//! [`kuna_strbase`](crate::kuna_strbase) finds one object both may lie in. The
+//! slots of the function's own frame heritage
 //! guarded the store with are guarded with the call.
 //!
 //! # Compares
@@ -68,6 +72,9 @@
 //! difference of characters) is followed into the ops that read it, which must
 //! each give such a value. A loop whose final pointers are read keeps its loop,
 //! and so does one that nothing after it reads: what it was for is not known.
+//!
+//! The body of a function named for one of these routines keeps its loop: the
+//! call would be to itself.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -81,6 +88,8 @@ use crate::action::{Action, ActionBase, ActionContext, ActionGroupList, ApplyRes
 use crate::context::{BlockId, OpId, VarnodeId};
 use crate::dtype::{type_metatype, Datatype};
 use crate::funcdata::Funcdata;
+use crate::kuna_strbase::may_share;
+use crate::kuna_stringcalls::is_routine;
 use crate::kuna_strlenscan::{compute, eval, PURE};
 use crate::op::PcodeOp;
 use crate::userop::{BUILTIN_STRCAT, BUILTIN_STRCMP, BUILTIN_STRCPY, BUILTIN_STRLEN, BUILTIN_WCSCPY, BUILTIN_WCSLEN};
@@ -206,6 +215,13 @@ impl Chain {
     fn induction(&self, v: VarnodeId) -> Option<&Induction> {
         self.inductions.iter().find(|i| i.out == v)
     }
+    /// Is `a` a sum of induction variables and values from before the loop? A
+    /// widened or masked index is neither, and moves in its own way.
+    fn known(&self, data: &Funcdata, a: &Affine) -> bool {
+        a.terms.iter().all(|&(v, _)| {
+            self.induction(v).is_some() || !def(data, v).and_then(|d| d.get_parent()).is_some_and(|b| self.contains(b))
+        })
+    }
     /// How far `a` moves each time round.
     fn step(&self, a: &Affine) -> u64 {
         a.terms.iter().fold(0u64, |sum, &(v, k)| {
@@ -299,7 +315,7 @@ fn find_chain(data: &Funcdata, head: BlockId) -> Option<Chain> {
         let p = op(data, o)?;
         let out = p.get_out()?;
         let addr = affine(data, &chain.blocks, p.get_in(1)?)?;
-        if !full_width(data, addr.width) {
+        if !full_width(data, addr.width) || !chain.known(data, &addr) {
             return None;
         }
         chain.loads.push(Load { op: o, out, addr, width: size(data, out)? });
@@ -336,6 +352,9 @@ pub(crate) struct Affine {
 }
 
 impl Affine {
+    pub(crate) fn width(&self) -> i32 {
+        self.width
+    }
     fn plus(mut self, other: &Affine, factor: u64) -> Affine {
         for &(v, c) in &other.terms {
             let c = c.wrapping_mul(factor);
@@ -501,6 +520,14 @@ fn match_scan(data: &Funcdata, chain: &Chain) -> Option<Scan> {
     if !matches!(width, 1 | 2) || chain.step(&load.addr) != width as u64 {
         return None;
     }
+    // The library's wide characters are the compiler model's.
+    if width == 2 && data.get_arch().types()?.get_size_of_wchar() != width {
+        return None;
+    }
+    let (length, copy) = if width == 1 { ("strlen", "strcpy") } else { ("wcslen", "wcscpy") };
+    if is_routine(data, length) || (chain.store.is_some() && is_routine(data, copy)) {
+        return None;
+    }
     let tail = op(data, data.bb_op_tail(*block)?)?;
     let on_true = (data.bblocks_ref().block(*block).get_true_out() == chain.head()) != tail.is_boolean_flip();
     let cond = tail.get_in(1)?;
@@ -520,7 +547,7 @@ fn match_scan(data: &Funcdata, chain: &Chain) -> Option<Scan> {
                 return None;
             }
             let dest = affine(data, &chain.blocks, st.get_in(1)?)?;
-            if dest.width != pointer || chain.step(&dest) != width as u64 {
+            if dest.width != pointer || !chain.known(data, &dest) || chain.step(&dest) != width as u64 {
                 return None;
             }
             if may_run_over_itself(data, chain, &dest, &load.addr, width) {
@@ -562,12 +589,12 @@ fn origin(data: &Funcdata, chain: &Chain, a: &Affine) -> Option<Affine> {
 /// that ends copied fewer characters than the distance. A lower destination is
 /// clear when both are in the function's own frame and the string would have to
 /// run out of the frame, over the return address, to come round to it. A copy
-/// whose distance is not known is taken not to overlap.
+/// whose distance is not known may when both strings may lie in one object.
 fn may_run_over_itself(data: &Funcdata, chain: &Chain, dest: &Affine, source: &Affine, width: i32) -> bool {
-    let (Some(to), Some(from)) = (origin(data, chain, dest), origin(data, chain, source)) else { return false };
-    let gap = to.plus(&from, u64::MAX);
+    let (Some(to), Some(from)) = (origin(data, chain, dest), origin(data, chain, source)) else { return true };
+    let gap = to.clone().plus(&from, u64::MAX);
     if !gap.terms.is_empty() {
-        return false;
+        return may_share(data, &to, &from);
     }
     let signed = |k: u64| if from.width >= 8 { k as i64 } else { k as u32 as i32 as i64 };
     let distance = signed(gap.k);
@@ -999,7 +1026,7 @@ impl<'a> Exits<'a> {
 }
 
 fn match_compare(data: &Funcdata, chain: &Chain) -> Option<Compare> {
-    if chain.store.is_some() || chain.blocks.len() < 2 || chain.loads.len() < 2 {
+    if chain.store.is_some() || chain.blocks.len() < 2 || chain.loads.len() < 2 || is_routine(data, "strcmp") {
         return None;
     }
     // What the loop writes to a variable in memory is its value the last time
@@ -1303,10 +1330,12 @@ pub(crate) fn frame_strings(data: &Funcdata) -> Vec<(u64, i32)> {
     strings
 }
 
-/// Let the characters read one by one after the first of a wide string in the
-/// frame join its array. The layout joins no two integer types, so a `short`
-/// beside a `wchar_t` would stay a variable of its own: each one that follows the
-/// start of an array of two-byte characters without a gap is given no type.
+/// Let the characters stored or read one by one after the first of a wide string
+/// in the frame join its array. The layout joins no two integer types, so a
+/// `short` beside a `wchar_t` would stay a variable of its own: each one that
+/// follows the start of an array of two-byte characters without a gap is given
+/// no type, and so is an address taken among them (`&text[1]`), which would
+/// start an array of bytes. The array reaches as far as they do.
 pub(crate) fn join_wide(data: &Funcdata, state: &mut crate::varmap::MapState) {
     use crate::varmap::RangeType;
     let Some(element) = data.get_arch().types().and_then(|t| t.get_base(2, type_metatype::TYPE_UNKNOWN).ok()) else { return };
@@ -1315,16 +1344,25 @@ pub(crate) fn join_wide(data: &Funcdata, state: &mut crate::varmap::MapState) {
     let mut starts: Vec<u64> = frame_strings(data).into_iter().filter(|s| s.1 == 2).map(|s| s.0).collect();
     starts.extend(hints.iter().filter(|h| h.range_type == RangeType::Open && integer(&h.type_) && h.type_.is_char_print()).map(|h| h.start));
     for start in starts {
-        for at in (1u64..).map(|i| start.wrapping_add(2 * i)) {
-            let mut found = false;
-            for hint in hints.iter_mut().filter(|h| h.start == at && h.size == 2 && h.range_type == RangeType::Fixed && !h.is_type_lock()) {
-                found = true;
-                if integer(&hint.type_) {
-                    hint.type_ = Rc::clone(&element);
-                }
+        let follows = |i: &i32| {
+            let at = start.wrapping_add(2 * *i as u64);
+            hints.iter().any(|h| h.start == at && h.size == 2 && h.range_type == RangeType::Fixed && !h.is_type_lock())
+        };
+        let last = (1..i32::MAX).take_while(follows).count() as i32;
+        for hint in hints.iter_mut().filter(|h| !h.is_type_lock()) {
+            let ahead = hint.start.wrapping_sub(start);
+            if ahead % 2 != 0 || ahead > 2 * last as u64 {
+                continue;
             }
-            if !found {
-                break;
+            match hint.range_type {
+                RangeType::Open if ahead == 0 && hint.size == 2 => hint.highind = hint.highind.max(last),
+                RangeType::Open if ahead > 0 && hint.size == 1 && hint.type_.get_metatype() == type_metatype::TYPE_UNKNOWN => {
+                    hint.type_ = Rc::clone(&element);
+                    hint.size = 2;
+                    hint.highind = hint.highind.div_euclid(2);
+                }
+                RangeType::Fixed if ahead > 0 && hint.size == 2 && integer(&hint.type_) => hint.type_ = Rc::clone(&element),
+                _ => {}
             }
         }
     }

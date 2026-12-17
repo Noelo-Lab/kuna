@@ -19,9 +19,9 @@
 //!
 //! * **Halves.** Two copies (or two fills with one byte) in one run of blocks
 //!   with no branch between them are one when the second starts, at both ends,
-//!   where the first stops, the lengths are `m & ~3` and `m & 3` of one `m` or
-//!   both constant, and no op between them reads or writes memory a pointer can
-//!   reach.
+//!   where the first stops, the lengths are `m & ~3` and `m & 3` of one `m`
+//!   (constants too: fills of 32 and 140 bytes are two fields), the whole does not overlap its source where the halves do
+//!   not, and no op between them reads or writes memory a pointer can reach.
 //! * **Strings.** A copy of `m = strlen(s) + 1` bytes from `s` is `strcpy(d, s)`
 //!   when nothing between the `strlen` and the copy writes memory: the only zero
 //!   among the bytes copied is the last. When its destination is `t + strlen(t)`,
@@ -49,7 +49,8 @@ use kuna_num::opcodes::OpCode::{self, *};
 use crate::action::{Action, ActionBase, ActionContext, ActionGroupList, ApplyResult};
 use crate::context::{OpId, VarnodeId};
 use crate::funcdata::Funcdata;
-use crate::kuna_strlenscan::PURE;
+use crate::kuna_stringcalls::is_routine;
+use crate::kuna_strlenscan::{mask, PURE};
 use crate::kuna_strloop::{constant, copied, indirect_on, insert, sum_of, Affine};
 use crate::op::{pcodeop_addlflags, PcodeOp};
 use crate::varmap::AliasChecker;
@@ -293,7 +294,8 @@ fn distance(data: &Funcdata, a: &Affine, b: &Affine) -> Option<u64> {
 }
 
 /// The length `m` of which `words` is `m & ~3` (or `~1`, `~7`) and `rest` the
-/// remainder. A constant pair has their sum.
+/// remainder. A constant pair that could be such halves has their sum; any other
+/// is two copies that lie side by side.
 enum Whole {
     Value(VarnodeId),
     Constant(u64),
@@ -301,7 +303,8 @@ enum Whole {
 
 fn whole_length(data: &Funcdata, words: VarnodeId, rest: VarnodeId) -> Option<Whole> {
     if let (Some(a), Some(b)) = (constant(data, words), constant(data, rest)) {
-        return a.checked_add(b).filter(|&n| n <= i32::MAX as u64).map(Whole::Constant);
+        let halves = b < 8 && a % (b + 1).next_power_of_two() == 0 && a <= i32::MAX as u64;
+        return halves.then_some(Whole::Constant(a + b));
     }
     let def = |v: VarnodeId| op(data, data.vbank().get(v)?.get_def()?);
     let fixed = |o: &PcodeOp| constant(data, o.get_in(1)?);
@@ -376,6 +379,15 @@ fn other_half(data: &Funcdata, frame: &Frame, call: OpId) -> Option<OpId> {
     follows(1)?;
     if id == BUILTIN_MEMCPY {
         follows(2)?;
+        // Two copies that each stop short of their source can make one that does not.
+        let gap = distance(data, &sum_of(data, c.get_in(1)?)?, &sum_of(data, c.get_in(2)?)?);
+        if let (Some(gap), Some(a), Some(b)) = (gap, constant(data, c.get_in(3)?), constant(data, s.get_in(3)?)) {
+            let width = data.vbank().get(c.get_in(1)?)?.get_size();
+            let below = mask(width) & gap.wrapping_neg();
+            if gap.min(below) < a.wrapping_add(b) {
+                return None;
+            }
+        }
     } else if constant(data, c.get_in(2)?)? != constant(data, s.get_in(2)?)? {
         return None;
     }
@@ -443,6 +455,9 @@ struct Appended {
 /// last the only zero; and nothing between the `strlen` and the last of them
 /// touches memory otherwise, but for reads before the first.
 fn appended(data: &Funcdata, frame: &Frame, length: OpId) -> Option<Appended> {
+    if is_routine(data, "strcat") {
+        return None;
+    }
     let p = op(data, length)?;
     let onto = p.get_in(1)?;
     let end = sum_of(data, onto)?.and(&sum_of(data, p.get_out()?)?)?;
@@ -642,7 +657,8 @@ fn whole_string(data: &Funcdata, frame: &Frame, call: OpId) -> Option<Text> {
     let onto = of_string(&dest).and_then(|(text, rest)| {
         (distance(data, &rest, &sum_of(data, text)?)? == 0).then_some(text)
     });
-    Some(Text { source: text, onto })
+    let name = if onto.is_some() { "strcat" } else { "strcpy" };
+    (!is_routine(data, name)).then_some(Text { source: text, onto })
 }
 
 fn name_string(data: &mut Funcdata, call: OpId, text: &Text) -> KunaResult<()> {
