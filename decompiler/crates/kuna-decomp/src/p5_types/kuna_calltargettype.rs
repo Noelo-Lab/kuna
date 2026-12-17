@@ -494,9 +494,31 @@ pub fn retype_call_targets(data: &mut Funcdata) {
     }
 }
 
-/// The record and offset of the field the target of `op` is printed as a read
-/// of (`o->fn`), when that field is a pointer C cannot call.
-fn uncallable_field(data: &mut Funcdata, op: OpId) -> Option<(Rc<Datatype>, int4)> {
+/// Is the target of `op` printed as a read of a record field (`o->fn`) whose
+/// type is a pointer C cannot call ([`uncallable_pointer`])?
+fn reads_uncallable_field(data: &mut Funcdata, op: OpId) -> bool {
+    let Some((mut rec, mut off)) = read_from_record(data, op) else { return false };
+    for _ in 0..8 {
+        if rec.get_metatype() != type_metatype::TYPE_STRUCT {
+            return false;
+        }
+        let Some(field) = (0..).map_while(|i| rec.get_field(i)).find(|f| {
+            f.offset <= off && off < f.offset + f.field_type.get_size().max(1)
+        }) else {
+            return false;
+        };
+        if field.offset == off && uncallable_pointer(&field.field_type) {
+            return true;
+        }
+        off -= field.offset;
+        rec = Rc::clone(&field.field_type);
+    }
+    false
+}
+
+/// The type the target of `op` is loaded through a pointer to, and the offset
+/// in it, when the target is an implied load (`*(p + off)`).
+fn read_from_record(data: &mut Funcdata, op: OpId) -> Option<(Rc<Datatype>, int4)> {
     let target = data.obank().get(op)?.get_in(0)?;
     let v = data.vbank().get(target).filter(|v| v.is_implied() && v.is_written())?;
     let load = data.obank().get(v.get_def()?).filter(|o| o.code() == OpCode::CPUI_LOAD)?;
@@ -507,7 +529,7 @@ fn uncallable_field(data: &mut Funcdata, op: OpId) -> Option<(Rc<Datatype>, int4
         .filter(|a| a.is_implied() && a.is_written())
         .and_then(|a| a.get_def())
         .filter(|d| data.obank().get(*d).is_some_and(|o| o.code() == OpCode::CPUI_PTRSUB));
-    let (base, at, mut off) = match ptrsub {
+    let (base, at, off) = match ptrsub {
         Some(d) => {
             let o = data.obank().get(d)?;
             let c = data.vbank().get(o.get_in(1)?).filter(|c| c.is_constant())?;
@@ -515,41 +537,21 @@ fn uncallable_field(data: &mut Funcdata, op: OpId) -> Option<(Rc<Datatype>, int4
         }
         None => (addr, at, 0),
     };
-    let mut rec = data.vn_high_type_read_facing(base, at).get_ptr_to()?;
-    for _ in 0..8 {
-        if rec.get_metatype() != type_metatype::TYPE_STRUCT {
-            return None;
-        }
-        let field = (0..).map_while(|i| rec.get_field(i)).find(|f| {
-            f.offset <= off && off < f.offset + f.field_type.get_size().max(1)
-        })?;
-        if field.offset == off && uncallable_pointer(&field.field_type) {
-            return Some((rec, off));
-        }
-        off -= field.offset;
-        rec = Rc::clone(&field.field_type);
-    }
-    None
+    Some((data.vn_high_type_read_facing(base, at).get_ptr_to()?, off))
 }
 
-/// Does the call `op` print without a cast: its target is not a field read,
-/// and the calls through it agree (`agreed`).
+/// Does the call `op` print without a cast: the calls through its target agree
+/// (`agreed`), and the target is not a read of a record field whose type C
+/// cannot call ([`reads_uncallable_field`]). A field that holds a function
+/// pointer is called bare.
 ///
-/// A target read from a record field prints as the member access, whose C type
-/// is the field's, so typing the value read changes nothing at the call: the
-/// call is cast to its own type there, and the field is never declared from a
-/// call. Nothing proves one type for a field of a record `structsynth` minted,
-/// a type every function that names it shares: a call through a copy of the
-/// field's value (`v = o->f; v(x)`) types the local, not the field, so it states
-/// nothing here; a function that failed to decompile states none of its calls;
-/// and a record that stands for a library's type can be called through by code
-/// outside the binary. So every answer, the whole program's export included,
-/// prints the record as the factory holds it (`void *field_0x10;`) and casts
-/// each call (`(*(void (*)(void))a0->field_0x10)();`). A field of a declared
-/// record keeps the type its declaration gives, and its calls are cast the same
-/// way.
+/// Such a read prints as the member access (`a0->field_0x10`), and the member
+/// access has the field's C type whatever type the value read is given, so the
+/// call is cast to its own type there (`(*(void (*)(void))a0->field_0x10)()`)
+/// and the field keeps the type its record gives it. Chapter 05 of the spec
+/// says why no call declares a field.
 fn bare_call(data: &mut Funcdata, op: OpId, agreed: bool) -> bool {
-    agreed && uncallable_field(data, op).is_none()
+    agreed && !reads_uncallable_field(data, op)
 }
 
 fn instances(data: &Funcdata, high: HighVariableId) -> Vec<VarnodeId> {

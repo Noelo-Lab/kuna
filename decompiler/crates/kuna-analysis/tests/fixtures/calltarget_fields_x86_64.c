@@ -1,4 +1,4 @@
-/* calltarget_fields_x86_64.so: records whose fields are called (DEL-8546).
+/* calltarget_fields_x86_64.so: records whose fields are called.
  *
  * release_one and release_two call through `release` with one argument and
  * with two; notify_one and notify_two call through `notify` alike. finish takes

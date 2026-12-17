@@ -6076,21 +6076,33 @@ int main(void) {
 fn first_definitions(printed: &str) -> String {
     let mut seen = std::collections::HashSet::new();
     let mut out = String::new();
-    let mut lines = printed.lines();
+    for (_, item) in printed_items(printed) {
+        if !(item.starts_with("typedef ") || item.starts_with("struct ")) || seen.insert(item.clone()) {
+            out.push_str(&item);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// `text` line by line, with each record definition, a `struct NAME {` line
+/// through its `};`, taken as one item; `true` marks those.
+fn printed_items(text: &str) -> Vec<(bool, String)> {
+    let mut out = Vec::new();
+    let mut lines = text.lines();
     while let Some(line) = lines.next() {
-        let mut item = format!("{line}\n");
-        if line.starts_with("struct ") && line.ends_with('{') {
+        let record = line.starts_with("struct ") && line.ends_with(" {");
+        let mut item = line.to_string();
+        if record {
             for l in lines.by_ref() {
-                item.push_str(l);
                 item.push('\n');
+                item.push_str(l);
                 if l == "};" {
                     break;
                 }
             }
         }
-        if !(line.starts_with("typedef ") || line.starts_with("struct ")) || seen.insert(item.clone()) {
-            out.push_str(&item);
-        }
+        out.push((record, item));
     }
     out
 }
@@ -10949,50 +10961,46 @@ fn a_float_result_held_as_bits_round_trips() {
     }
 }
 
-/// Every `struct NAME {` ... `};` block of `text`, in order.
+/// Every record definition of `text` ([`printed_items`]), in order.
 fn record_blocks(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut block: Option<Vec<&str>> = None;
-    for line in text.lines() {
-        if let Some(lines) = block.as_mut() {
-            lines.push(line);
-            if line == "};" {
-                out.extend(block.take().map(|lines| lines.join("\n")));
-            }
-        } else if line.starts_with("struct ") && line.ends_with(" {") {
-            block = Some(vec![line]);
-        }
-    }
-    out
+    printed_items(text).into_iter().filter_map(|(record, item)| record.then_some(item)).collect()
 }
 
-/// (kuna `calltargettype`, DEL-8546) A record `structsynth` minted is one type
-/// for every function that names it, so no one function's calls declare its
-/// fields. `calltarget_fields_x86_64`'s `release_one` (0x1440) and
-/// `release_two` (0x1470) call through its `release` field (0x20) with one
-/// argument and with two, and `notify_one` (0x14a0) and `notify_two` (0x14d0)
-/// call through its `notify` field (0x18) with one. Decompiled alone, on the
-/// text surface and as `--json` (its `code` and its `types` alike), each answer
-/// prints the record with the called field `void *` and casts the call to its
-/// own type. No header declares a field either, not a selection's and not the
-/// whole program's, even for `notify`, whose two calls agree: nothing proves one
-/// type for a called field (a call through a copy of its value types the copy, a
-/// function that failed states none of its calls, and a library's record can be
-/// called from outside the binary). So the record is the same whichever
-/// function the selection holds, and the export's calls, cast at the call,
-/// compile.
+/// The one definition `text` gives the record `function`'s first parameter
+/// points to, its name read off `function`'s prototype or signature and put
+/// as `R`, since every answer numbers its own records.
+#[track_caller]
+fn record_of(text: &str, function: &str) -> String {
+    let call = format!(" {function}(");
+    let signature = text.lines().find(|l| l.contains(&call)).unwrap_or_else(|| panic!("no {function} in:\n{text}"));
+    let name = signature.split_once(&call).and_then(|(_, rest)| rest.split_once(" *")).map(|(n, _)| n);
+    let name = name.unwrap_or_else(|| panic!("{function} takes no record: {signature}"));
+    let head = format!("struct {name} {{");
+    let defs: Vec<String> = record_blocks(text).into_iter().filter(|b| b.lines().next() == Some(head.as_str())).collect();
+    assert_eq!(defs.len(), 1, "{function}'s {name} has {} definitions in:\n{text}", defs.len());
+    defs[0].replacen(&head, "struct R {", 1)
+}
+
+/// (kuna `calltargettype`) A record `structsynth` minted prints alike in every
+/// answer: decompiled alone, on the text surface and as `--json` (its `code`
+/// and its `types`), and in a selection's header and the whole program's, the
+/// record each function takes has one definition, the same in each, with its
+/// called field `void *`, and each call through the field is cast to its own
+/// type, so the export compiles. Chapter 05 of the spec says why no call
+/// declares the field.
 #[test]
 fn a_called_field_prints_as_its_record_holds_it_in_every_answer() {
     let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/calltarget_fields_x86_64.so");
     let bin = bin.to_str().unwrap();
     let sp = specs();
     let calls = [
-        ("0x1440", "  (*(void (*)(long))a0->field_0x20)(a0->field_0x28 + 1);", "    void *field_0x20;"),
-        ("0x1470", "  (*(void (*)(long,long))a0->field_0x20)(a0->field_0x28 + 1,a1 + 2);", "    void *field_0x20;"),
-        ("0x14a0", "  (*(void (*)(long))a0->field_0x18)(a0->field_0x28 + 3);", "    void *field_0x18;"),
-        ("0x14d0", "  (*(void (*)(long))a0->field_0x18)(a0->field_0x28 + 4);", "    void *field_0x18;"),
+        ("0x1440", "release_one", "  (*(void (*)(long))a0->field_0x20)(a0->field_0x28 + 1);", "    void *field_0x20;"),
+        ("0x1470", "release_two", "  (*(void (*)(long,long))a0->field_0x20)(a0->field_0x28 + 1,a1 + 2);", "    void *field_0x20;"),
+        ("0x14a0", "notify_one", "  (*(void (*)(long))a0->field_0x18)(a0->field_0x28 + 3);", "    void *field_0x18;"),
+        ("0x14d0", "notify_two", "  (*(void (*)(long))a0->field_0x18)(a0->field_0x28 + 4);", "    void *field_0x18;"),
     ];
-    for (addr, call, field) in calls {
+    let mut alone = Vec::new();
+    for (addr, name, call, field) in calls {
         let base = ["decompile", bin, addr, "--sleighpath", sp.as_str(), "--option", "structdefs", "on"];
         let (text, stderr, ok) = run_kuna(&base);
         assert!(ok, "kuna decompile {addr} failed: {stderr}");
@@ -11019,6 +11027,7 @@ fn a_called_field_prints_as_its_record_holds_it_in_every_answer() {
         for (surface, c) in [("text", text.as_str()), ("json", code)] {
             assert!(c.lines().any(|l| l == call), "{addr} on {surface} does not print `{call}`:\n{c}");
         }
+        alone.push((addr, name, record_of(&text, name)));
     }
     let export = |selection: &[&str]| -> (PathBuf, String, String) {
         let dir = common::scratch_file("calltarget_fields", "kuna");
@@ -11031,36 +11040,26 @@ fn a_called_field_prints_as_its_record_holds_it_in_every_answer() {
         (dir, header, body)
     };
     let (dir, header, body) = export(&[]);
-    let release = |h: &str| record_blocks(h).into_iter().find(|r| r.contains("field_0x20;") || r.contains("(*field_0x20)"));
-    let notify = |h: &str| record_blocks(h).into_iter().find(|r| r.contains("field_0x18;") || r.contains("(*field_0x18)"));
-    let whole_release = release(&header).expect("the whole program's header defines the release record");
-    assert!(whole_release.lines().any(|l| l == "    void *field_0x20;"), "calls of two arities declare no type:\n{header}");
-    let whole_notify = notify(&header).expect("the whole program's header defines the notify record");
-    assert!(
-        whole_notify.lines().any(|l| l == "    void *field_0x18;"),
-        "calls that agree declare no type either:\n{header}"
-    );
-    for (_, call, _) in calls {
+    for (addr, name, record) in &alone {
+        assert_eq!(&record_of(&header, name), record, "the whole program's header and {addr} alone define {name}'s record two ways");
+        let selected = export(&["--addr", addr]).1;
+        assert_eq!(&record_of(&selected, name), record, "a selection of {addr} and {addr} alone define {name}'s record two ways");
+    }
+    for (_, _, call, _) in calls {
         assert!(body.lines().any(|l| l == call), "the export does not print `{call}`:\n{body}");
     }
-    let one = export(&["--addr", "0x1440"]).1;
-    let two = export(&["--addr", "0x1470"]).1;
-    let notified = export(&["--addr", "0x14a0"]).1;
-    assert_eq!(release(&one), release(&two), "two selections print the release record two ways");
-    assert!(release(&one).is_some_and(|r| r.lines().any(|l| l == "    void *field_0x20;")), "{one}");
-    assert!(
-        notify(&notified).is_some_and(|r| r.lines().any(|l| l == "    void *field_0x18;")),
-        "a selection declares no field:\n{notified}"
-    );
     if process::optional_output(Command::new("cc").arg("--version")).is_none() {
         eprintln!("a_called_field_prints_as_its_record_holds_it_in_every_answer: skipping the compile (no `cc`)");
         return;
     }
     // Before, both bodies called the `void *` field bare: "called object type
     // 'void' is not a function or function pointer".
+    // The demotions turn implicit-function-declaration back into a warning, so
+    // the error flag comes after them.
     let out = Command::new("cc")
-        .args(["-std=c11", "-fsyntax-only", "-Werror=implicit-function-declaration"])
+        .args(["-std=c11", "-fsyntax-only"])
         .args(common::CC_GCC15_DEMOTE)
+        .arg("-Werror=implicit-function-declaration")
         .arg(dir.join("calltarget_fields_x86_64.so.c"))
         .capped_output()
         .expect("spawn cc");

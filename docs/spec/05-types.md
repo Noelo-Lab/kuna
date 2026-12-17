@@ -2015,8 +2015,9 @@ by default. Exercised by `tests/stages/kuna-calltargettype.xml` (gcc -O1 and cla
 callback, a local called with two arities, a local that receives a function's
 address, a local handed to `qsort`, a float held in `xmm0` as an integer, and a
 `ctypes off` pass), by `kuna-calltargetstorage.xml` (a parameter, a global,
-the fields of a synthesized record cast at their calls, a declared
-`code *` field cast at its call, and a Rust pass), and by `kuna-calltargettype-a64.xml` and
+a synthesized record's field cast at its call, the local another field is
+read into typed with its call's `int` result, a declared `code *` field cast
+at its call, and a Rust pass), and by `kuna-calltargettype-a64.xml` and
 `kuna-calltargettype-armhf.xml` (a float call typed `float (*)(float)` in `s0`,
 an integer call, and a float held in `s0` as an integer, on AArch64 and ARMv7
 hard-float).
