@@ -7,8 +7,8 @@ DIR holds `Windows.Win32.winmd` and `Windows.Wdk.winmd`, the `default/` director
 `windows-bindgen` 0.66.0 (https://crates.io/crates/windows-bindgen, sha256 CRATE_SHA256 below), which
 its readme licenses, like the rest of that repository, "via MIT or Apache-2.0". INCLUDE is the
 `include` directory of mingw-w64 13.0.0, read with clang for the typedef names alone
-(`spellings.py`), and for which constant names its headers define. `--text` also writes the table
-before compression, to read or diff.
+(`spellings.py`), and for which constant names its headers define and which of them they define as
+another. `--text` also writes the table before compression, to read or diff.
 
 The output is one file per table, `functions.z`, `types.z` and `enums.z`: lines sorted by name in
 deflated blocks of about BLOCK bytes, after a deflated index of their first names.
@@ -86,6 +86,14 @@ ALIGN = {("SLIST_ENTRY", X64): 16, ("SLIST_ENTRY", ARM64): 16}  # DECLSPEC_ALIGN
 # compared with it. `HWND_TOPMOST` is a window handle only to `SetWindowPos`.
 CONSTANT_SETS = {"BOOL": "in", "HKEY": "in", "HANDLE": "out", "SOCKET": "out", "NTSTATUS": "out"}
 
+# Members the metadata puts in a set they do not belong to: `WS_ACTIVECAPTION` is a window's state in
+# `WINDOWINFO`, and the low 16 bits of a window style are its class's own (`BS_DEFPUSHBUTTON`).
+NOT_MEMBERS = {"WS_ACTIVECAPTION"}
+
+# Names kept over another of the same value and family: an NTSTATUS of zero is a success, and
+# `STATUS_WAIT_0` only a wait function's.
+PREFERRED = {"STATUS_SUCCESS"}
+
 # Delegates the metadata gives an empty signature: an untyped code pointer.
 UNTYPED = {"FARPROC", "NEARPROC", "PROC"}
 
@@ -127,7 +135,7 @@ class Table:
         self.names = {row[1] for w in files for row in w.rows["TypeDef"]}
         self.consts = [{p[1]: (typ, blob) for typ, p, blob in w.rows["Constant"] if p[0] == "Field"} for w in files]
         self.sets: dict[str, str] = {}  # value set name -> body, for the slots tied to one
-        self.known: set[str] = set()  # the names the headers define
+        self.known: dict[str, set[str]] = {}  # the names the headers define, and what each is spelled with
         self.fn_ties: dict[str, dict[int, str]] = {}
         self.field_ties: dict[tuple[str, int], str] = {}
         for k, w in enumerate(files):
@@ -591,18 +599,24 @@ def functions(table: Table) -> tuple[dict, list]:
     return out, dropped
 
 
-def members_text(kind: str, size: int | None, members: list[tuple[str, int]], known: set[str]) -> str:
+def members_text(kind: str, size: int | None, members: list[tuple[str, int]], known: dict[str, set[str]]) -> str:
     """`<kind><size>;<name>=<hex>,...` in value order, `p` for a pointer's size and `-` before a value
     sign-extended to it. A name the headers do not define (`FILE_SHARE_NONE`) is left out, and so is a
     null handle. One name is kept for each value: of an enumeration's, the first of the family most of
-    its names are in (`ERROR_SUCCESS` over `NO_ERROR`). Of flags, the first, unless their names differ
-    before the last `_` (`FILE_ATTRIBUTE_VIRTUAL`, `SECURITY_IDENTIFICATION`): then those bits name
-    nothing, nor does a flag that holds them (`PIPE_ACCESS_DUPLEX` holds `PIPE_ACCESS_INBOUND`, which is
-    also `FILE_ATTRIBUTE_READONLY`). Zero is named only by one family (`MB_OK`, not `REG_OPTION_RESERVED`
-    and `REG_OPTION_NON_VOLATILE`), the main one (not `SECURITY_ANONYMOUS`): it is no flag of the others."""
+    its names are in (`ERROR_SUCCESS` over `NO_ERROR`), a `PREFERRED` one first. Of flags, the first,
+    or the one the others are spelled with (`MB_ICONHAND`, which `MB_ICONERROR` is defined as), unless
+    their names differ before the last `_` (`FILE_ATTRIBUTE_VIRTUAL`, `SECURITY_IDENTIFICATION`): then
+    those bits name nothing, nor does a flag that holds them (`PIPE_ACCESS_DUPLEX` holds
+    `PIPE_ACCESS_INBOUND`, which is also `FILE_ATTRIBUTE_READONLY`). Names of one family whose
+    definitions do not spell one with another mean different things in different calls (`WS_GROUP` and
+    `WS_MINIMIZEBOX`, `MF_DEFAULT` and `MF_REMOVE`, the states of a button and of a caption): that value
+    names nothing, nor does a flag spelled as a number that holds it, nor does zero in that set.
+    Elsewhere zero is named only by one family (`MB_OK`, not `REG_OPTION_RESERVED` and
+    `REG_OPTION_NON_VOLATILE`), the main one (not `SECURITY_ANONYMOUS`): it is no flag of the others."""
     signed = size is None
     mask = (1 << 8 * size) - 1 if size else (1 << 64) - 1
-    members = [(n, v if signed else v & mask) for n, v in members if n in known and (v or kind != "h")]
+    members = [(n, v if signed else v & mask) for n, v in members
+               if n in known and (v or kind != "h") and n not in NOT_MEMBERS]
     families: dict[str, int] = {}
     for n, _ in members:
         families[n.split("_")[0]] = families.get(n.split("_")[0], 0) + 1
@@ -611,14 +625,30 @@ def members_text(kind: str, size: int | None, members: list[tuple[str, int]], kn
     for name, value in members:
         by_value.setdefault(value, []).append(name)
     if kind == "f":
+        everyone = {n for n, _ in members}
+        spelled = {n: known[n] & everyone for n in everyone}
         shared = [v for v, names in by_value.items() if len({n.rsplit("_", 1)[0] for n in names}) > 1]
+        unrelated = [v for v, names in by_value.items() if v and v not in shared and not aliases(names, spelled)]
         by_value = {v: names for v, names in by_value.items() if not any(v & s == s for s in shared if s or not v)
-                    and (v or names[0].split("_")[0] == main)}
-        kept = [(names[0], v) for v, names in sorted(by_value.items())]
+                    and not any(v & s == s and (v == s or not any(spelled[n] for n in names)) for s in unrelated)
+                    and (v or (names[0].split("_")[0] == main and not unrelated))}
+        kept = [(next((n for n in names if not spelled[n] & set(names)), names[0]), v) for v, names in sorted(by_value.items())]
     else:
-        kept = [(max(names, key=lambda n: families[n.split("_")[0]]), v) for v, names in sorted(by_value.items())]
+        kept = [(max(names, key=lambda n: (families[n.split("_")[0]], n in PREFERRED)), v) for v, names in sorted(by_value.items())]
     text = ",".join(f"{n}={'-' if v < 0 else ''}{abs(v):x}" for n, v in kept)
     return f"{kind}{size or 'p'};{text}"
+
+
+def aliases(names: list[str], spelled: dict[str, set[str]]) -> bool:
+    """Are `names`, of one value, spellings of one name: each defined as another, or as a name another
+    is defined as (`MB_ICONERROR` and `MB_ICONSTOP` as `MB_ICONHAND`)?"""
+    group, grown = {names[0]}, True
+    while grown:
+        reach = group | {m for g in group for m in spelled[g]}
+        more = {n for n in names if n not in group and (n in reach or spelled[n] & reach)}
+        group |= more
+        grown = bool(more)
+    return len(group) == len(names)
 
 
 def enum_lines(table: Table, funcs: dict, types: dict) -> str:

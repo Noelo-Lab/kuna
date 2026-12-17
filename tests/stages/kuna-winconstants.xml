@@ -26,6 +26,18 @@
     `committed` compares two members of the MEMORY_BASIC_INFORMATION
     VirtualQuery filled, `window` stores a class style, `autorun` opens a
     predefined key and writes a value type.
+
+    Pass 4 is the default on winconstants_ambiguous_i386.exe (source
+    winconstants_ambiguous.c), whose values the metadata names twice or with a
+    member of another set, so no name is right in every call: bit 0 of a
+    control's style (BS_DEFPUSHBUTTON, not WS_ACTIVECAPTION), a top-level
+    window's 0x20000 (WS_MINIMIZEBOX, not WS_GROUP), a button's state for
+    DrawFrameControl (0x10 is DFCS_BUTTONPUSH, not DFCS_SCROLLSIZEGRIPRIGHT;
+    0 is DFCS_BUTTONCHECK, not DFCS_CAPTIONCLOSE), MF_DEFAULT (also
+    MF_REMOVE) and an output handle's ENABLE_PROCESSED_OUTPUT (also
+    ENABLE_PROCESSED_INPUT).  Each stays a number.  A name another is defined
+    as is kept: WS_OVERLAPPEDWINDOW (WS_TILEDWINDOW) and MB_ICONHAND
+    (MB_ICONERROR).
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -107,6 +119,24 @@ c3
   <com>load addr 0x1400011d0</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/winconstants_ambiguous_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401030</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010d0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401100</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="WINCONSTANTS #1: sdk, the numbers" min="1" max="1">^  hProcess = OpenProcess\(0x410,0,a0\);$</stringmatch>
@@ -122,4 +152,12 @@ c3
 <stringmatch name="WINCONSTANTS #11: a member stored" min="2" max="2">^  v1\.style = CS_HREDRAW \| CS_VREDRAW;$</stringmatch>
 <stringmatch name="WINCONSTANTS #12: a predefined key and an access right" min="2" max="2">RegOpenKeyExA\(HKEY_CURRENT_USER,"Software\\\\x",0,KEY_SET_VALUE,&amp;hkResult\);$</stringmatch>
 <stringmatch name="WINCONSTANTS #13: a value type" min="2" max="2">RegSetValueExA\(hkResult,"x",0,REG_SZ,a0,</stringmatch>
+<stringmatch name="WINCONSTANTS #14: a control's own style bit is no window style" min="1" max="1">CreateWindowExA\(WS_EX_LEFT,"BUTTON","OK",0x50000001,</stringmatch>
+<stringmatch name="WINCONSTANTS #15: a bit of two meanings stays a number" min="1" max="1">CreateWindowExA\(WS_EX_LEFT,"fixture","a",0xca0000,</stringmatch>
+<stringmatch name="WINCONSTANTS #16: the name an alias is defined as" min="1" max="1">CreateWindowExA\(WS_EX_TOOLWINDOW,"fixture","b",WS_VISIBLE \| WS_OVERLAPPEDWINDOW,</stringmatch>
+<stringmatch name="WINCONSTANTS #17: a state whose meaning is the control's" min="1" max="1">^  DrawFrameControl\(a0,a1,DFC_BUTTON,0x10\);$</stringmatch>
+<stringmatch name="WINCONSTANTS #18: and its zero" min="1" max="1">DrawFrameControl\(a0,a1,DFC_BUTTON,0\);$</stringmatch>
+<stringmatch name="WINCONSTANTS #19: MF_DEFAULT is also MF_REMOVE" min="1" max="1">^  AppendMenuA\(a0,0x1000,1,"x"\);$</stringmatch>
+<stringmatch name="WINCONSTANTS #20: an alias's base" min="1" max="1">MessageBoxA\(NULL,"x","y",MB_ICONHAND\);$</stringmatch>
+<stringmatch name="WINCONSTANTS #21: an input mode is also an output mode" min="1" max="1">SetConsoleMode\(a0,1\);$</stringmatch>
 </decompilertest>
