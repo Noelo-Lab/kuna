@@ -2562,8 +2562,8 @@ caller's stack and keeps both; `relayed`@`0x401120` does too, but only hands ECX
 `reader`@`0x401150`. Used by `kuna-cli/tests/calleereginputs_custom.rs`
 (#2122).
 
-`calleeregkeep_pe_i386.exe` (2,560 bytes, PE32/i386, SHA-256
-`049c6c120356f179a16c2e0bb756916fb9051e822252a9bc2fa46da0f6394144`) is clean-room
+`calleeregkeep_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256
+`453e82b9e4f21c4a14769e1828e2b08b9ba79fbe388ecac23170bdf82c4245c5`) is clean-room
 (`nasm -f bin -DRICH -I . -o calleeregkeep_pe_i386.exe calleeregkeep_pe_i386.asm`,
 NASM 2.15.05, with a Rich header). `message`@`0x401050` takes ESI and ECX and pushes
 ECX for an import below a `sub esp,40h`; `guts`@`0x401080` takes ECX and EDX and stores
@@ -2575,7 +2575,13 @@ a pointer in EDX across a call to `mix`@`0x401240`, which takes EAX and EBX and 
 EBX unsaved. `trap`@`0x401250` takes EDI and ends one path in an `int3`, and
 `init`@`0x401290` takes ESI and passes three arguments to `report`@`0x4012c0`, which
 reads four: `on` prints the slot their `push ecx` reserves there. `rest`@`0x4012e0`
-calls both. Used by `kuna-cli/tests/calleereginputs_custom.rs` (#2122).
+calls both, then `nonzero`@`0x401380`, a bool function padded with `add eax,0` and
+`nop dword [eax+eax+0]`; `byval`@`0x4013e0`, which builds a by-value argument in the
+slot its framed `push ecx` reserves; and `tagged`@`0x401420`, which passes that slot
+to `pick`, which pops it but does not read it. None of the three reads a register,
+while `relay`@`0x401440` and `relay2`@`0x401450` push ECX below their frame for a
+callee that reads it, or that pops nothing and may be variadic. Used by
+`kuna-cli/tests/calleereginputs_custom.rs` (#2122).
 
 ### Calls through the vtable of the object in ECX
 

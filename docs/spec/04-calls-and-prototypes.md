@@ -1921,12 +1921,20 @@ that machinery.
   branch, not the undefined bytes of a narrow return (EAX over a `bool` in
   AL). Where that finds no use of an input the finished body still prints, the
   callee's own instructions decide, up to the first call on each path
-  (`kuna_calleereginputs.rs (entry_reads)`). A store that is not a push reads
-  its register (`mov [esp+14h],edx` into a structure a callback gets), and so
-  does a push below a frame `sub esp,N` already made: MSVC reserves a local's
-  slot with `push ecx` in place of that `sub`. The slot it reserves below one for
-  a float argument (`push ecx; fstp [esp]`) is written over, so the finished body
-  prints no such input. On the caller side a call's result is a write of EAX (not after a
+  (`kuna_calleereginputs.rs (entry_reads)`). An instruction reads a register
+  only where the value reaches something (`value_reads`): a store that is not a
+  push (`mov [esp+14h],edx` into a structure a callback gets), a load's address,
+  a branch, a call or another register. Padding reads nothing: an address no op
+  uses (`nop dword [eax+eax]`) or a register given its own value (`add eax,0`,
+  `lea ecx,[ecx+0]`). A compare reads its register where a later instruction
+  uses the flags it set. A push below a frame `sub esp,N` already made reads its
+  register too, since MSVC reserves a local's slot with `push ecx` in place of
+  that `sub`, but only where a load reads the slot back or a call takes it
+  (`slot_read`). A slot written or addressed first holds no argument: the one
+  MSVC reserves for a by-value argument and builds in place (`push ecx; mov
+  ecx,esp`, `push ecx; fstp [esp]`). Nor does one a callee pops (`ret 8`) past
+  the parameters it recovered (an empty tag); a callee that pops nothing may be
+  variadic and still takes it. On the caller side a call's result is a write of EAX (not after a
   stack-moving helper), and every call clears ECX and EDX
   (`custom_reg_callers.rs (Kills)`). A callee the opening-line decode already
   gives `__thiscall` or `__fastcall` keeps that model; one whose opening line

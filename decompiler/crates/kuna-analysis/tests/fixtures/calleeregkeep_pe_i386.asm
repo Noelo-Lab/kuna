@@ -26,7 +26,17 @@
 ;   init(ESI p)    prints the same slot as a fourth argument of `report`, which
 ;                  takes four, until ESI is taken.
 ;   report(a, b, c, d)
-;   rest()         calls trap, init and report.
+;   rest()         calls trap, init and report, then:
+;   nonzero(p, n)  returns a bool, so the caller's EAX reaches its return, and
+;                  is padded with `add eax,0` and `nop dword [eax+eax+0]`,
+;                  which read nothing.
+;   byval(p)       builds a by-value argument in the slot its `push ecx`
+;                  reserves below the frame (`mov ecx,esp`, then a copy).
+;   tagged(x)      passes the slot its `push ecx` reserves to `pick`, which
+;                  pops it but reads only the argument before it (an empty tag).
+;   relay(ECX p)   pushes ECX below its frame for `pick`, which reads it.
+;   relay2(ECX p)  pushes ECX below its frame for `first`, past the one argument
+;                  it reads; `first` pops nothing, so it may be variadic.
 ;
 ; Build: nasm -f bin -DRICH -I . -o calleeregkeep_pe_i386.exe calleeregkeep_pe_i386.asm
 %define IMAGE_DLL 0
@@ -276,8 +286,131 @@ rest:                                   ; 0x4012e0
     push 6
     call report
     add esp, 16
+    push 5
+    push buf
+    call nonzero
+    add esp, 8
+    mov [out], eax
+    push 6
+    push buf
+    call nonzero
+    add esp, 8
+    mov [out], eax
+    mov ecx, [buf]
+    push ecx
+    call byval
+    add esp, 4
+    mov [out], eax
+    mov ecx, [buf+8]
+    push ecx
+    call tagged
+    add esp, 4
+    mov [out], eax
+    mov ecx, buf
+    call relay
+    mov [out], eax
+    mov ecx, buf
+    call relay2
+    mov [out], eax
     pop edi
     pop esi
+    ret
+
+    align 16, db 0xcc
+nonzero:
+    mov ecx, [esp+4]
+    mov edx, [esp+8]
+    db 0x05, 0, 0, 0, 0                 ; add eax,0 (MSVC's npad 5)
+    db 0x0f, 0x1f, 0x44, 0, 0           ; nop dword [eax+eax+0]
+.l:
+    cmp byte [ecx], 0
+    jz .no
+    inc ecx
+    dec edx
+    jnz .l
+    mov al, 1
+    ret
+.no:
+    xor al, al
+    ret
+
+    align 16, db 0xcc
+copy:                                   ; __thiscall copy(dst, src)
+    push esi
+    mov esi, ecx
+    mov eax, [esp+8]
+    mov eax, [eax]
+    mov [esi], eax
+    mov eax, esi
+    pop esi
+    ret 4
+
+    align 16, db 0xcc
+consume:
+    mov eax, [esp+4]
+    add eax, 8
+    ret
+
+    align 16, db 0xcc
+byval:
+    push ebp
+    mov ebp, esp
+    sub esp, 8
+    mov eax, [ebp+8]
+    push ecx
+    mov ecx, esp
+    push eax
+    call copy
+    call consume
+    add esp, 4
+    inc eax
+    mov esp, ebp
+    pop ebp
+    ret
+
+    align 16, db 0xcc
+first:
+    mov eax, [esp+4]
+    mov eax, [eax]
+    ret
+
+    align 16, db 0xcc
+pick:                                   ; __stdcall pick(p, tag)
+    mov eax, [esp+4]
+    mov eax, [eax]
+    ret 8
+
+    align 16, db 0xcc
+tagged:
+    push ebp
+    mov ebp, esp
+    sub esp, 8
+    mov eax, [ebp+8]
+    mov [ebp-4], eax
+    push ecx
+    lea eax, [ebp-4]
+    push eax
+    call pick
+    mov esp, ebp
+    pop ebp
+    ret
+
+    align 16, db 0xcc
+relay:
+    sub esp, 8
+    push 0
+    push ecx
+    call pick
+    add esp, 8
+    ret
+
+    align 16, db 0xcc
+relay2:
+    sub esp, 8
+    push ecx
+    push 7
+    call first
+    add esp, 16
     ret
 
 section .rdata

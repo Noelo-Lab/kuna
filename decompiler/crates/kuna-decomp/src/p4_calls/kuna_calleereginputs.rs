@@ -50,7 +50,7 @@
 use std::rc::Rc;
 
 use kuna_base::address::Address;
-use kuna_base::space::spacetype;
+use kuna_base::space::{spacetype, AddrSpace};
 use kuna_base::types::{int4, uintb};
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
@@ -686,58 +686,260 @@ fn reserved_slots(arch: &Architecture, data: &Funcdata) -> Vec<VarnodeId> {
 
 /// The instructions [`entry_reads`] decodes at most.
 const ENTRY_READS_BUDGET: usize = 256;
+/// The instructions [`slot_read`] follows a pushed slot through at most.
+const SLOT_BUDGET: usize = 32;
+/// The flags whose value [`value_reads`] follows from one instruction to the next.
+const FLAGS: [&str; 7] = ["CF", "PF", "AF", "ZF", "SF", "OF", "DF"];
 
 /// Which of EAX, ECX and EDX (as [`REGISTERS`] bits) the code at `entry` reads
 /// while they still hold what the caller left there, on any path up to a call:
-/// what the finished body cannot always tell from a reserved slot. A store that
-/// is not a push (`mov [esp+14h],edx`) reads its register. A push does only
-/// below a frame `sub esp,N` already made, since MSVC reserves a local's slot
-/// with `push ecx` in place of that `sub`. One that reserves a float argument's
-/// (`push ecx; fstp [esp]`) counts here, but no finished body prints its input.
+/// what the finished body cannot always tell from a reserved slot. A read is
+/// one whose value reaches something ([`value_reads`]): a store that is not a
+/// push (`mov [esp+14h],edx`), a load's address, a branch, a call or another
+/// register. A push does only below a frame `sub esp,N` already made, since
+/// MSVC reserves a local's slot with `push ecx` in place of that `sub`, and only
+/// where a call takes the slot or a load reads it back ([`slot_read`]): MSVC
+/// also reserves a by-value argument's slot below the frame and builds the
+/// argument in it.
 fn entry_reads(arch: &Architecture, entry: &Address) -> u8 {
     let (Some(space), Some(regs)) = (entry.get_space().cloned(), registers(arch)) else { return 0 };
-    let carry = arch.translate().get_register_data("CF").ok();
+    let flags: Vec<VarnodeData> = FLAGS
+        .iter()
+        .filter_map(|f| arch.translate().get_register_data(f).ok())
+        .map(|v| VarnodeData { space: v.space.clone(), offset: v.offset, size: v.size as u32 })
+        .collect();
     let mut found = 0u8;
     let mut seen = std::collections::HashSet::new();
-    let mut work = vec![(entry.get_offset(), [0u8; 6], false)];
+    let mut work = vec![(entry.get_offset(), [0u8; 6], false, [0u8; FLAGS.len()])];
     for _ in 0..ENTRY_READS_BUDGET {
-        let Some((at, written, framed)) = work.pop() else { break };
-        if written[..3].iter().all(|&w| w != 0) || !seen.insert((at, written, framed)) {
+        let Some((at, written, framed, held)) = work.pop() else { break };
+        if written[..3].iter().all(|&w| w != 0) || !seen.insert((at, written, framed, held)) {
             continue;
         }
         let Some(insn) = crate::p4_calls::kuna_calleepurge::decode(arch, &space, at) else { continue };
         let (ops, next) = (&insn.0, at.wrapping_add(insn.1.max(1)));
         let s = step(ops, &regs, written);
-        if !fills_from_carry(ops, &regs, carry.as_ref()) {
-            found |= s.read & ARGUMENTS;
-        }
+        let (read, after, held) = value_reads(ops, &regs, &flags, written, held);
+        found |= read & ARGUMENTS;
         if framed {
-            found |= pushed(ops, &regs, written) & ARGUMENTS;
+            let pushes = pushed(ops, &regs, written) & ARGUMENTS & !found;
+            if pushes != 0 && slot_read(arch, &space, &regs, next) {
+                found |= pushes;
+            }
         }
         let framed = framed || reserves_frame(ops, &regs);
         let far = |v: &VarnodeData| v.space.as_ref().is_some_and(|sp| sp.get_type() != spacetype::IPTR_CONSTANT);
         let branch = ops.iter().find(|(opc, ..)| *opc == OpCode::CPUI_CBRANCH).and_then(|(_, _, ins)| ins.first());
         match (s.jump, s.call, branch) {
-            (Some(target), ..) => work.push((target, s.written, framed)),
+            (Some(target), ..) => work.push((target, after, framed, held)),
             (_, Some(target), _) => {
                 // A stack probe or a frame prologue hands ECX and EDX on.
                 if crate::p4_calls::kuna_calleepurge::moves_stack(arch, &Address::new(space.clone(), target)) {
-                    let mut written = s.written;
+                    let mut written = after;
                     written[0] = 0xf;
-                    work.push((next, written, framed));
+                    work.push((next, written, framed, [0; FLAGS.len()]));
                 }
             }
             (_, _, Some(target)) => {
-                work.push((next, s.written, framed));
+                work.push((next, after, framed, held));
                 if far(target) {
-                    work.push((target.offset, s.written, framed));
+                    work.push((target.offset, after, framed, held));
                 }
             }
             _ if s.ends => {}
-            _ => work.push((next, s.written, framed)),
+            _ => work.push((next, after, framed, held)),
         }
     }
     found
+}
+
+/// What one instruction does with the values the caller left in the tracked
+/// registers (bytes not `written` yet) and the `flags` computed from them
+/// (`held`, per flag): the registers whose value reaches memory (a store's
+/// address or value, unless the store is a push), a load's address, a branch,
+/// a call or a register other than a flag; the registers written since; and
+/// what each flag holds after. An address nothing uses (`nop dword [eax+eax]`)
+/// reads nothing, nor does a register given its own value (`add eax,0`,
+/// `lea ecx,[ecx+0]`), which writes nothing either. A compare reads its
+/// register where a later instruction uses the flags it set.
+fn value_reads(
+    ops: &[(OpCode, Option<VarnodeData>, Vec<VarnodeData>)],
+    regs: &Regs,
+    flags: &[VarnodeData],
+    written: [u8; 6],
+    mut held: [u8; FLAGS.len()],
+) -> (u8, [u8; 6], [u8; FLAGS.len()]) {
+    let is_unique = |v: &VarnodeData| {
+        v.space.as_ref().is_some_and(|sp| sp.get_type() == kuna_base::space::spacetype::IPTR_INTERNAL)
+    };
+    let mut written = written;
+    let mut read = 0u8;
+    // Per temporary: the registers it carries, and the register it equals.
+    let mut temps: Vec<(VarnodeData, u8, Option<VarnodeData>)> = Vec::new();
+    for (opc, out, ins) in ops {
+        let carries = |v: &VarnodeData, written: &[u8; 6]| -> u8 {
+            if let Some(&(_, bits, _)) = temps.iter().find(|(t, ..)| same(t, v)) {
+                return bits;
+            }
+            if let Some(k) = flags.iter().position(|f| same(f, v)) {
+                return held[k];
+            }
+            regs.tracked.iter().enumerate().fold(0u8, |acc, (k, r)| {
+                if byte_mask(v, r) != 0 && written[k] == 0 { acc | (1 << k) } else { acc }
+            })
+        };
+        let equals = |v: &VarnodeData| match temps.iter().find(|(t, ..)| same(t, v)) {
+            Some((_, _, eq)) => eq.clone(),
+            None if is_unique(v) => None,
+            None => Some(v.clone()),
+        };
+        // The value of `ins[0]` again: a copy, or adding, subtracting, or-ing or
+        // xor-ing zero, or and-ing all ones.
+        let identity = match opc {
+            OpCode::CPUI_COPY => ins.len() == 1,
+            OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB | OpCode::CPUI_INT_OR | OpCode::CPUI_INT_XOR => {
+                ins.len() == 2 && absorbs(OpCode::CPUI_INT_AND, &ins[1])
+            }
+            OpCode::CPUI_INT_AND => ins.len() == 2 && absorbs(OpCode::CPUI_INT_OR, &ins[1]),
+            _ => false,
+        };
+        let same_value = identity.then(|| equals(&ins[0])).flatten();
+        if let Some(o) = out.as_ref().filter(|o| !is_unique(o)) {
+            if same_value.as_ref().is_some_and(|v| same(v, o)) {
+                continue;
+            }
+        }
+        // A result its inputs do not decide: `xor r,r`, `cmp r,r`, `or r,-1`.
+        let constant = (ins.len() == 2
+            && same(&ins[0], &ins[1])
+            && matches!(
+                opc,
+                OpCode::CPUI_INT_XOR
+                    | OpCode::CPUI_INT_SUB
+                    | OpCode::CPUI_INT_LESS
+                    | OpCode::CPUI_INT_SLESS
+                    | OpCode::CPUI_INT_LESSEQUAL
+                    | OpCode::CPUI_INT_SLESSEQUAL
+                    | OpCode::CPUI_INT_SBORROW
+                    | OpCode::CPUI_INT_EQUAL
+                    | OpCode::CPUI_INT_NOTEQUAL
+                    | OpCode::CPUI_BOOL_XOR
+            ))
+            || (matches!(opc, OpCode::CPUI_INT_OR | OpCode::CPUI_INT_AND)
+                && ins.len() == 2
+                && ins.iter().any(|v| absorbs(*opc, v)));
+        let carried = if constant { 0 } else { ins.iter().fold(0u8, |m, v| m | carries(v, &written)) };
+        match opc {
+            OpCode::CPUI_STORE if ins.len() == 3 => {
+                read |= carries(&ins[1], &written);
+                if !same(&ins[1], &regs.sp) {
+                    read |= carries(&ins[2], &written);
+                }
+            }
+            OpCode::CPUI_LOAD if ins.len() == 2 => read |= carries(&ins[1], &written),
+            OpCode::CPUI_CBRANCH
+            | OpCode::CPUI_BRANCHIND
+            | OpCode::CPUI_CALL
+            | OpCode::CPUI_CALLIND
+            | OpCode::CPUI_CALLOTHER
+            | OpCode::CPUI_RETURN => read |= carried,
+            _ => {}
+        }
+        let Some(o) = out else { continue };
+        if is_unique(o) {
+            temps.retain(|(t, ..)| !same(t, o));
+            temps.push((o.clone(), carried, same_value));
+        } else if let Some(k) = flags.iter().position(|f| same(f, o)) {
+            held[k] = carried;
+        } else {
+            read |= carried;
+        }
+        for (k, r) in regs.tracked.iter().enumerate() {
+            written[k] |= byte_mask(o, r);
+        }
+    }
+    (read, written, held)
+}
+
+/// Does the code from `at`, just after a push, read the pushed slot before it
+/// writes it, takes its address (`mov ecx,esp` for a by-value argument built in
+/// place) or drops it? A load from it reads it (`pop ecx`), and so does a call
+/// that takes it, which is every call but one to a callee that pops the slot
+/// and recovered fewer parameters than come before it (an empty tag). Where the
+/// line branches, or runs out, the slot counts as read.
+fn slot_read(arch: &Architecture, space: &Rc<AddrSpace>, regs: &Regs, mut at: u64) -> bool {
+    let constant = |v: &VarnodeData| {
+        v.space.as_ref().is_some_and(|sp| sp.get_type() == spacetype::IPTR_CONSTANT).then_some(v.offset as i64)
+    };
+    // The bytes the slot lies above the stack pointer.
+    let mut depth = 0i64;
+    for _ in 0..SLOT_BUDGET {
+        let Some(insn) = crate::p4_calls::kuna_calleepurge::decode(arch, space, at) else { return true };
+        let next = at.wrapping_add(insn.1.max(1));
+        // Temporaries holding the stack pointer plus an offset.
+        let mut temps: Vec<(VarnodeData, i64)> = Vec::new();
+        // A call pushes its return address before it calls.
+        let before = depth;
+        let mut jumped = false;
+        for (opc, out, ins) in &insn.0 {
+            let above = |v: &VarnodeData| {
+                if same(v, &regs.sp) { Some(0) } else { temps.iter().find(|(t, _)| same(t, v)).map(|&(_, k)| k) }
+            };
+            match opc {
+                OpCode::CPUI_LOAD if ins.len() == 2 && above(&ins[1]) == Some(depth) => return true,
+                OpCode::CPUI_STORE if ins.len() == 3 && above(&ins[1]) == Some(depth) => return false,
+                OpCode::CPUI_CALL => {
+                    // A parameter the callee pops but never reads holds nothing it
+                    // takes; one that pops nothing may be variadic.
+                    let Some(target) = ins.first() else { return true };
+                    let entry = Address::new(space.clone(), target.offset);
+                    let pops = crate::p4_calls::kuna_calleepurge::callee_return_pop(arch, &entry).unwrap_or(0) as i64;
+                    let reads = arch.kuna_custom_reg_args.params(target.offset);
+                    let index = before / 4;
+                    let unread = index < pops / 4 && reads.is_some_and(|p| index >= p as i64);
+                    return !unread;
+                }
+                OpCode::CPUI_CALLIND
+                | OpCode::CPUI_CBRANCH
+                | OpCode::CPUI_BRANCHIND
+                | OpCode::CPUI_CALLOTHER
+                | OpCode::CPUI_RETURN => return true,
+                OpCode::CPUI_BRANCH if ins.first().is_some_and(|t| constant(t).is_none()) => {
+                    at = ins[0].offset;
+                    jumped = true;
+                }
+                _ => {}
+            }
+            let Some(o) = out else { continue };
+            let from = match (opc, ins.as_slice()) {
+                (OpCode::CPUI_COPY, [v]) => above(v),
+                (OpCode::CPUI_INT_ADD, [v, c]) => above(v).zip(constant(c)).map(|(k, c)| k + c),
+                (OpCode::CPUI_INT_SUB, [v, c]) => above(v).zip(constant(c)).map(|(k, c)| k - c),
+                _ => None,
+            };
+            if same(o, &regs.sp) {
+                // A push or `sub esp,N` moves the slot up; `mov esp,ebp` drops it.
+                match from {
+                    Some(k) => depth -= k,
+                    None => return false,
+                }
+                if depth < 0 {
+                    return false;
+                }
+            } else if o.space.as_ref().is_some_and(|sp| sp.get_type() == spacetype::IPTR_INTERNAL) {
+                temps.retain(|(t, _)| !same(t, o));
+                if let Some(k) = from {
+                    temps.push((o.clone(), k));
+                }
+            } else if from == Some(depth) {
+                return false;
+            }
+        }
+        if !jumped {
+            at = next;
+        }
+    }
+    true
 }
 
 /// The registers, not `written` yet, whose value an instruction pushes.
@@ -765,23 +967,6 @@ fn reserves_frame(ops: &[(OpCode, Option<VarnodeData>, Vec<VarnodeData>)], regs:
     ops.iter().any(|(opc, out, _)| {
         matches!(opc, OpCode::CPUI_INT_SUB | OpCode::CPUI_INT_ADD) && out.as_ref().is_some_and(|o| same(o, &regs.sp))
     }) && !ops.iter().any(|(opc, ..)| matches!(opc, OpCode::CPUI_STORE | OpCode::CPUI_LOAD))
-}
-
-/// Is an instruction `sbb r,r`, which fills `r` from the carry flag whatever it
-/// held: it reads one tracked register and the flag alone, and writes that one?
-fn fills_from_carry(
-    ops: &[(OpCode, Option<VarnodeData>, Vec<VarnodeData>)],
-    regs: &Regs,
-    carry: Option<&VarnodeData>,
-) -> bool {
-    let wrote = |r: &VarnodeData| ops.iter().any(|(_, out, _)| out.as_ref().is_some_and(|o| same(o, r)));
-    let (Some(carry), Some(r)) = (carry, regs.tracked.iter().find(|r| wrote(r))) else { return false };
-    let mut reads = ops.iter().flat_map(|(_, _, ins)| ins).filter(|v| same_space(v, &regs.sp));
-    let mut flag = false;
-    reads.all(|v| {
-        flag |= same(v, carry);
-        same(v, carry) || same(v, r)
-    }) && flag
 }
 
 /// Does `vn` reach a reader that is not a `RETURN`, through `COPY`,

@@ -167,20 +167,76 @@ fn only_a_frame_allocation_reserves_a_frame() {
     assert_eq!(pushed(&through, &f.regs, [0; 6]), EDX);
 }
 
-/// `sbb eax,eax` fills EAX from the carry flag, which `sbb eax,ecx` does not.
+fn flags(f: &Fx) -> Vec<VarnodeData> {
+    [0x200, 0x202, 0x204, 0x206, 0x207, 0x20b, 0x20a].iter().map(|&o| vn(&f.reg, o, 1)).collect()
+}
+
+/// `nop dword [eax+eax]` computes an address nothing uses, and `add eax,0` and
+/// `lea ecx,[ecx+0]` give a register its own value: none of them reads it.
 #[test]
-fn a_fill_from_the_carry_flag_reads_no_register() {
+fn padding_reads_no_register() {
     let f = fx();
-    let carry = vn(&f.reg, 0x200, 1);
+    let (t1, t2) = (vn(&f.ram, 0x7200, 4), vn(&f.ram, 0x7400, 4));
+    let nop = [
+        (OpCode::CPUI_INT_MULT, Some(t1.clone()), vec![vn(&f.reg, EAX, 4), vn(&f.cst, 1, 4)]),
+        (OpCode::CPUI_INT_ADD, Some(t2), vec![vn(&f.reg, EAX, 4), t1.clone()]),
+    ];
+    let none = [0u8; FLAGS.len()];
+    assert_eq!(value_reads(&nop, &f.regs, &flags(&f), [0; 6], none), (0, [0; 6], none));
+    let zf = vn(&f.reg, 0x206, 1);
+    let add = [
+        (OpCode::CPUI_INT_ADD, Some(vn(&f.reg, EAX, 4)), vec![vn(&f.reg, EAX, 4), vn(&f.cst, 0, 4)]),
+        (OpCode::CPUI_INT_EQUAL, Some(zf.clone()), vec![vn(&f.reg, EAX, 4), vn(&f.cst, 0, 4)]),
+    ];
+    let (read, written, held) = value_reads(&add, &f.regs, &flags(&f), [0; 6], none);
+    assert_eq!((read, written), (0, [0; 6]), "add eax,0 neither reads nor writes EAX");
+    assert_eq!(held[3], 1, "ZF holds a test of EAX");
+    let lea = [
+        (OpCode::CPUI_INT_ADD, Some(t1.clone()), vec![vn(&f.reg, ECXO, 4), vn(&f.cst, 0, 4)]),
+        (OpCode::CPUI_COPY, Some(vn(&f.reg, ECXO, 4)), vec![t1]),
+    ];
+    assert_eq!(value_reads(&lea, &f.regs, &flags(&f), [0; 6], none), (0, [0; 6], none));
+}
+
+/// `test eax,eax` reads EAX where a branch uses the flags it set, and
+/// `sbb eax,eax` takes nothing from EAX, only the carry flag.
+#[test]
+fn a_compare_reads_where_its_flags_are_used() {
+    let f = fx();
+    let (zf, cf) = (vn(&f.reg, 0x206, 1), vn(&f.reg, 0x200, 1));
+    let test = [(OpCode::CPUI_INT_EQUAL, Some(zf.clone()), vec![vn(&f.reg, EAX, 4), vn(&f.cst, 0, 4)])];
+    let none = [0u8; FLAGS.len()];
+    let (read, _, held) = value_reads(&test, &f.regs, &flags(&f), [0; 6], none);
+    assert_eq!(read, 0);
+    let jz = [(OpCode::CPUI_CBRANCH, None, vec![vn(&f.cst, 0x401000, 4), zf])];
+    assert_eq!(value_reads(&jz, &f.regs, &flags(&f), [0; 6], held).0, 1);
     let tmp = vn(&f.ram, 0x41500, 4);
-    let sbb = |from: u64| {
-        vec![
-            (OpCode::CPUI_INT_ZEXT, Some(tmp.clone()), vec![carry.clone()]),
-            (OpCode::CPUI_INT_ADD, Some(tmp.clone()), vec![vn(&f.reg, from, 4), tmp.clone()]),
-            (OpCode::CPUI_INT_SUB, Some(vn(&f.reg, EAX, 4)), vec![vn(&f.reg, EAX, 4), tmp.clone()]),
+    let sbb = |carry: u8| {
+        let mut held = none;
+        held[0] = carry;
+        let ops = [
+            (OpCode::CPUI_INT_ZEXT, Some(tmp.clone()), vec![cf.clone()]),
+            (OpCode::CPUI_INT_SUB, Some(vn(&f.ram, 0x41600, 4)), vec![vn(&f.reg, EAX, 4), vn(&f.reg, EAX, 4)]),
+            (OpCode::CPUI_INT_SUB, Some(vn(&f.reg, EAX, 4)), vec![vn(&f.ram, 0x41600, 4), tmp.clone()]),
+        ];
+        value_reads(&ops, &f.regs, &flags(&f), [0; 6], held).0
+    };
+    assert_eq!(sbb(0), 0, "sbb eax,eax fills EAX from the carry flag");
+    assert_eq!(sbb(ECX), ECX, "after cmp ecx,.. it reads ECX");
+}
+
+/// A store that is not a push reads its value; a push does not.
+#[test]
+fn a_store_reads_its_value_unless_it_pushes() {
+    let f = fx();
+    let at = vn(&f.ram, 0x100, 4);
+    let none = [0u8; FLAGS.len()];
+    let store = |to: &VarnodeData| {
+        [
+            (OpCode::CPUI_INT_ADD, Some(at.clone()), vec![f.regs.sp.clone(), vn(&f.cst, 0x14, 4)]),
+            (OpCode::CPUI_STORE, None, vec![vn(&f.cst, 3, 8), to.clone(), vn(&f.reg, EDXO, 4)]),
         ]
     };
-    assert!(fills_from_carry(&sbb(EAX), &f.regs, Some(&carry)));
-    assert!(!fills_from_carry(&sbb(ECXO), &f.regs, Some(&carry)));
-    assert!(!fills_from_carry(&[copy(&f, EAX, EAX)], &f.regs, Some(&carry)));
+    assert_eq!(value_reads(&store(&at), &f.regs, &flags(&f), [0; 6], none).0, EDX);
+    assert_eq!(value_reads(&store(&f.regs.sp), &f.regs, &flags(&f), [0; 6], none).0, 0);
 }

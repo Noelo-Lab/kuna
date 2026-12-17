@@ -593,6 +593,32 @@ fn a_decision_that_drops_only_junk_stands() {
     }
 }
 
+/// `nonzero` returns a bool, so the caller's EAX reaches its return, and its
+/// padding (`add eax,0`, `nop dword [eax+eax+0]`) reads nothing. `byval` builds a
+/// by-value argument in the slot its `push ecx` reserves below the frame, and
+/// `tagged` passes that slot to a callee that pops it without reading it. None of
+/// them takes a register, so each prints as `on` prints it. `relay` and `relay2`
+/// push ECX below their frame for a callee that reads it, or that pops nothing
+/// and may read it as a variadic argument, and take ECX.
+#[test]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+fn padding_and_a_slot_built_in_place_read_no_register() {
+    let fixture = common::fixture("calleeregkeep_pe_i386.exe");
+    let on = bodies_at(&fixture, "on", &[]);
+    let default = all_bodies(&fixture, &[]);
+    for decided in [&default, &bodies_at(&fixture, "custom", &[])] {
+        for f in ["0x401380", "0x4013e0", "0x401420"] {
+            assert_eq!(decided[f], on[f], "{f}");
+        }
+        let rest = &decided["0x4012e0"];
+        for call in ["sub_401380((char *)&dat_403000,5);", "sub_4013e0(dat_403000);", "sub_401420(dat_403008);"] {
+            assert!(rest.contains(call), "rest:\n{rest}");
+        }
+    }
+    let rest = &default["0x4012e0"];
+    assert!(rest.contains("sub_401440(&dat_403000);") && !rest.contains("sub_401450()"), "rest:\n{rest}");
+}
+
 /// `probed` reads ECX and EDX after the call that reserves its frame, where its
 /// finished body loses ECX and keeps EDX; `relayed` only hands that ECX on to its
 /// first callee. `usercall` takes both in either, so the prototypes `on` prints
