@@ -26,6 +26,8 @@
 ; The `tag` string in .data is where a test writes a vendor name.
 
 ; Build: nasm -f bin -I . -o calleeregeax_pe_i386.exe calleeregeax_pe_i386.asm
+; and, behind a Rich header:
+;        nasm -f bin -DRICH -I . -o calleeregrich_pe_i386.exe calleeregeax_pe_i386.asm
 %define IMAGE_DLL 0
 %include "pe32_data.inc"
 

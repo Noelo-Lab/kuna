@@ -620,9 +620,9 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `callbacktype` is an enum field the same
                             // way; its live value is `Architecture::callbacktype`.
                             | "callbacktype"
-                            // (kuna `calleereginputs`) four-valued
-                            // (`off|on|custom|usercall`), so its live value is
-                            // read console-side from its three engine flags,
+                            // (kuna `calleereginputs`) five-valued
+                            // (`auto|off|on|custom|usercall`), so its live value
+                            // is read console-side from its four engine flags,
                             // not a single codegen `live_field`.
                             | "calleereginputs"
                             // (kuna `castwiden`) takes a MODE
