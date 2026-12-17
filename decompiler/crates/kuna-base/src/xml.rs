@@ -2531,7 +2531,8 @@ mod tests {
         // and kuna-statedwrite / a slot inside the bytes a call states it writes past the gap is the buffer's
         // and kuna-varhomes / a local's comment names the one location it lives in (option varhomes)
         // and kuna-splitinit, -regs / a string buffer and the zero fill behind its text are one array (option arraysize)
-        assert_eq!(count, 1165, "corpus file count drifted");
+        // and kuna-splitinit-apart / a text and a zeroed array behind it that is passed, stored or read in place stay two
+        assert_eq!(count, 1166, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

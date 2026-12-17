@@ -2797,12 +2797,16 @@ second use is inactive, so `use(a)` is what the frame layout sees
 nothing types it and the steps are printable text with zeros behind it, read
 from the load image for a copy, or one zero byte. A word in front of a fill
 (`int n = 5;`, a zeroed record) is neither. An inlined fill of 16 bytes or more
-at an address that is not a multiple of four may have other uses, because no
-compiler starts an array there (`kuna_splitinit.rs (starts_inside)`): an inlined
-`strlen(s)` subtracts `s + 1`. Zeros stored right behind the fill, fewer than 8
+at an address that is not a multiple of four may have other uses when they only
+subtract or compare it (`kuna_splitinit.rs (starts_inside)`): an inlined
+`strlen(s)` subtracts `s + 1`. An array can start at such an address, since
+`gcc -Os` packs `char` arrays at any byte and clears one with `rep stosb`, so a
+call, a store, a pointer walk or a dropped argument that takes the address keeps
+the second array (`tests/stages/kuna-splitinit-apart.xml`). Zeros stored right behind the fill, fewer than 8
 bytes and read by nothing, are the bytes a fill by words leaves over
 (`kuna_splitinit.rs (end_of_tail)`). *Bounds/failure:* a locked type, a slot
-wider than a byte accessed on its own inside the filled bytes, and a range that
+accessed on its own inside the filled bytes, even one byte (unoptimized code
+keeps a zeroed array behind a text and reads `b[5]` in place), and a range that
 leaves the buffer keep the layout (`kuna_splitinit.rs (is_part)`). A zeroed array
 nothing uses, which unoptimized code can leave right behind a text, reads as the
 rest of that text. The array has

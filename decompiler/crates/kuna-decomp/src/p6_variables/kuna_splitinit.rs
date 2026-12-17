@@ -12,12 +12,14 @@
 //! ```
 //!
 //! [`coalesce`] joins the steps when nothing but the fill uses the fill's
-//! address, or no object could start there, constants written just before it end
-//! exactly where it starts, the function uses the address they start at, and
-//! that address points to bytes or the constants are text. A second object that
-//! happens to follow the first has a use of its own, also when that is a call the
-//! argument recovery took it away from ([`note_dropped`]). Zeros stored right
-//! behind the fill and read by nothing are its last bytes.
+//! address, or no object could start there and the function only subtracts it,
+//! nothing reads or writes the filled bytes in place, constants written just
+//! before it end exactly where it starts, the function uses the address they
+//! start at, and that address points to bytes or the constants are text. A
+//! second object that happens to follow the first has a use of its own, also
+//! when that is a call the argument recovery took it away from
+//! ([`note_dropped`]). Zeros stored right behind the fill and read by nothing are
+//! its last bytes.
 
 use std::rc::Rc;
 
@@ -213,10 +215,41 @@ fn constant_writes(fd: &Funcdata, space: &Rc<AddrSpace>, fill: OpId, signed: &dy
     found
 }
 
-/// Does `fill` start where no object of its size does?  An inlined fill by words
-/// at an address that is not a multiple of four is past the start of its buffer.
-fn starts_inside(fd: &Funcdata, fill: Written) -> bool {
-    fill.lo % 4 != 0 && fill.hi - fill.lo >= MIN_ALIGNED && crate::kuna_repstring::is_fill(fd, fill.op)
+/// Does `fill` start where no object of its size does?  An inlined fill at an
+/// address that is not a multiple of four is past the start of its buffer when
+/// the function only subtracts or compares that address otherwise.  `gcc -Os`
+/// packs char arrays at any byte and clears one with `rep stosb`, so the address
+/// of such an array that is passed or stored on starts an object.
+fn starts_inside(fd: &Funcdata, bases: &[Base], fill: Written) -> bool {
+    fill.lo % 4 != 0
+        && fill.hi - fill.lo >= MIN_ALIGNED
+        && crate::kuna_repstring::is_fill(fd, fill.op)
+        && !handed_on(fd, bases, fill.lo, fill.op)
+}
+
+/// Does the function do more with the frame address `offset` than `fill` and
+/// arithmetic, such as the subtraction of an inlined `strlen`?  A call, a
+/// store, a pointer walk or an argument the call lost hands it on.
+fn handed_on(fd: &Funcdata, bases: &[Base], offset: intb, fill: OpId) -> bool {
+    let arithmetic = |id: OpId| {
+        fd.obank().get(id).is_some_and(|op| match op.code() {
+            OpCode::CPUI_INT_MULT => constant(fd, op.get_in(1)).is_some() || constant(fd, op.get_in(0)).is_some(),
+            code => matches!(
+                code,
+                OpCode::CPUI_INT_SUB
+                    | OpCode::CPUI_INT_2COMP
+                    | OpCode::CPUI_INT_EQUAL
+                    | OpCode::CPUI_INT_NOTEQUAL
+                    | OpCode::CPUI_INT_LESS
+                    | OpCode::CPUI_INT_LESSEQUAL
+            ),
+        })
+    };
+    fd.kuna_dropped_frame_args.contains(&offset)
+        || bases
+            .iter()
+            .filter(|b| b.offset == offset)
+            .any(|b| b.indexed || uses(fd, b.vn).any(|id| id != fill && !arithmetic(id)))
 }
 
 /// The start of the buffer `fill` finishes: constant writes run from it to the
@@ -242,14 +275,17 @@ fn end_of(h: &RangeHint) -> intb {
 }
 
 /// Can `h`, which overlaps the buffer `[start, hi)`, be a part of it?  A slot
-/// wider than a byte the function reads or writes on its own inside the filled
-/// bytes is another variable, and so is a range that leaves the buffer.
+/// the function reads or writes on its own inside the filled bytes, even a
+/// single byte, is a sign of a second object the fill clears (unoptimized code
+/// keeps such an array and reads it in place), and a range that leaves the
+/// buffer is another variable.
 fn is_part(h: &RangeHint, start: intb, fill: Written, hi: intb) -> bool {
-    let is_slot = h.range_type == RangeType::Fixed && h.size != 1;
+    let is_fill = h.sstart == fill.lo && end_of(h) == fill.hi;
+    let is_slot = h.range_type == RangeType::Fixed && !is_fill;
     !h.is_type_lock()
         && start <= h.sstart
         && end_of(h) <= hi
-        && !(is_slot && h.sstart > fill.lo && h.sstart < fill.hi)
+        && !(is_slot && h.sstart >= fill.lo && h.sstart < fill.hi)
 }
 
 /// The bytes the initializer step `write` leaves in the frame.
@@ -360,15 +396,14 @@ pub(super) fn coalesce(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace
     let other_use = |b: &Base, known: &[OpId]| b.indexed || uses(fd, b.vn).any(|op| !known.contains(&op));
     for fill in fills(fd, &bases, &signed) {
         // An inlined `strlen` subtracts the address of the second byte.
-        if !starts_inside(fd, fill) && bases.iter().any(|b| b.offset == fill.lo && other_use(b, &[fill.op])) {
+        let inside = starts_inside(fd, &bases, fill);
+        if !inside && bases.iter().any(|b| b.offset == fill.lo && other_use(b, &[fill.op])) {
             continue;
         }
         let writes = constant_writes(fd, space, fill.op, &signed);
         let Some((start, through)) = start_of(fd, &bases, &writes, fill) else { continue };
         let hi = end_of_tail(fd, space, fill, &signed);
-        let inside = starts_inside(fd, fill);
-        let taken = |held: intb| start < held && held < hi && !(inside && held == fill.lo);
-        if fd.kuna_dropped_frame_args.iter().any(|&held| taken(held)) {
+        if fd.kuna_dropped_frame_args.iter().any(|&held| start < held && held < hi) {
             continue;
         }
         if bases.iter().any(|b| b.offset > start && b.offset < hi && b.offset != fill.lo && other_use(b, &through)) {

@@ -22,9 +22,12 @@ fn only_pieces_of_the_initializer_are_parts_of_the_buffer() {
     assert!(part(&hint(-263, 4, RangeType::Open, 63)));
     assert!(part(&hint(-7, 2, RangeType::Fixed, -1)));
     assert!(part(&hint(-5, 1, RangeType::Fixed, -1)));
-    // `s[9]` is a byte of the string; a word there is a variable of its own.
-    assert!(part(&hint(-255, 1, RangeType::Fixed, -1)));
+    // A byte or a word read in place inside the filled bytes is a second
+    // array's, which unoptimized code keeps; the fill's own range is not.
+    assert!(!part(&hint(-255, 1, RangeType::Fixed, -1)));
     assert!(!part(&hint(-255, 4, RangeType::Fixed, -1)));
+    assert!(!part(&hint(-263, 1, RangeType::Fixed, -1)));
+    assert!(part(&hint(-263, 256, RangeType::Fixed, -1)));
     // Ranges that start before the buffer or leave it.
     assert!(!part(&hint(-268, 8, RangeType::Fixed, -1)));
     assert!(!part(&hint(-8, 8, RangeType::Fixed, -1)));
