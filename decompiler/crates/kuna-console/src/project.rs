@@ -2026,7 +2026,10 @@ impl GlobalLayout {
 /// * otherwise the one type the direct accesses agree on, where a named
 ///   object a function uses only in ways any integer of its width serves
 ///   takes the integer type the other functions' accesses agree on;
-/// * otherwise, with direct accesses at two types, nothing, and a comment says so;
+/// * otherwise, with direct accesses at two types, nothing, and a comment says so,
+///   unless the batch declared the global once first ([`crate::kuna_globaltypes`]),
+///   which leaves one direct type; a global it declared by its bytes keeps a
+///   comment naming the types its accesses read ([`crate::kuna_globaltypes::note`]);
 /// * a name only read and written directly whose bytes another global's
 ///   overlap gets nothing, and a comment: two declarations would make one
 ///   storage two objects, so a store through one would never reach the other;
@@ -2118,7 +2121,9 @@ fn global_declarations(results: &[FuncResult], names: &GlobalAliasNames, header:
         }
         let others: Vec<String> =
             decls.iter().filter(|(g, _)| g.declaration != chosen).map(|(g, _)| quote(&g.declaration)).collect();
-        if others.is_empty() {
+        if let Some(note) = direct.iter().find_map(|g| crate::kuna_globaltypes::note(g)) {
+            let _ = writeln!(out, "extern {chosen}; /* {} */", quote(&note));
+        } else if others.is_empty() {
             let _ = writeln!(out, "extern {chosen};");
         } else {
             let _ = writeln!(out, "extern {chosen}; /* also used as: {} */", others.join(", "));
@@ -2504,6 +2509,7 @@ mod tests {
             aggregate: false,
             elem: false,
             integer: true,
+            read_as: Vec::new(),
         };
         result.globals = vec![object("counter", 0x5000), object("counter", 0x5000)];
         assert_eq!(global_declarations(std::slice::from_ref(&result)), "extern unsigned int counter;\n");
@@ -2537,6 +2543,7 @@ mod tests {
             aggregate: false,
             elem: false,
             integer,
+            read_as: Vec::new(),
         };
         let mut agnostic = streamed("void bump(void)", "int");
         agnostic.globals = vec![named("unsigned long count", true, true)];
@@ -2566,6 +2573,7 @@ mod tests {
             aggregate: false,
             elem: false,
             integer: ty != "float",
+            read_as: Vec::new(),
         };
         result.globals = vec![direct("unsigned int")];
         assert_eq!(global_declarations(std::slice::from_ref(&result)), "extern unsigned int dat_5000;\n");
@@ -2578,8 +2586,10 @@ mod tests {
     }
 
     /// `mode` is a `short` to `quarter` and an `unsigned short` to `scaled` and
-    /// `set_mode`: the header declares it `unsigned short`, and `quarter` reads
-    /// the same bytes as a `short`. Its pointer-argument sites move with the text.
+    /// `set_mode`: the header declares its two bytes, `quarter` reads them as a
+    /// `short`, and `scaled` and `set_mode` as an `unsigned short`, a pair that
+    /// needs no `-fno-strict-aliasing`. Its pointer-argument sites move with the
+    /// text.
     #[test]
     fn a_global_read_at_two_types_is_declared_once_and_cast_where_it_differs() {
         use kuna_decomp::kuna_pointerargs::{Call, Kind, Name, Position, Record, Site};
@@ -2593,6 +2603,7 @@ mod tests {
             aggregate: false,
             elem: false,
             integer: true,
+            read_as: Vec::new(),
         };
         let at = |line, column, ty: &str| Name {
             text: "mode".into(),
@@ -2626,7 +2637,7 @@ mod tests {
         );
         let scaled = function(0x2000, "unsigned int scaled(void)\n{\n  return mode >> 2;\n}", "unsigned short", vec![at(3, 9, "unsigned short")], vec![]);
         let set = function(0x3000, "void set_mode(unsigned short a0)\n{\n  mode = a0;\n}", "unsigned short", vec![at(3, 2, "unsigned short")], vec![]);
-        let mut results = vec![quarter, scaled.clone(), set.clone()];
+        let mut results = vec![quarter, scaled, set];
         crate::kuna_globaltypes::reconcile(&mut results);
         assert_eq!(
             results[0].code.as_deref(),
@@ -2635,17 +2646,34 @@ mod tests {
         let record = results[0].pointerargs.as_ref().unwrap();
         assert_eq!((record.calls[0].position.column, record.calls[0].expression.as_str()), (7, "(*(short *)&mode)"));
         assert_eq!((record.calls[1].position.column, record.calls[1].expression.as_str()), (25, "&v1"));
-        assert_eq!(results[1].code, scaled.code);
-        assert_eq!(results[2].code, set.code);
-        assert!(results.iter().all(|r| r.globals == vec![global("unsigned short")]));
-        assert_eq!(global_declarations(&results), "extern unsigned short mode;\n");
+        assert_eq!(
+            results[1].code.as_deref(),
+            Some("unsigned int scaled(void)\n{\n  return (*(unsigned short *)&mode) >> 2;\n}")
+        );
+        assert_eq!(
+            results[2].code.as_deref(),
+            Some("void set_mode(unsigned short a0)\n{\n  (*(unsigned short *)&mode) = a0;\n}")
+        );
+        let bytes = super::GlobalInfo {
+            declaration: "undefined2 mode".into(),
+            read_as: vec!["short mode".into(), "unsigned short mode".into()],
+            ..global("unsigned short")
+        };
+        assert!(results.iter().all(|r| r.globals == vec![bytes.clone()]));
+        assert_eq!(
+            global_declarations(&results),
+            "extern undefined2 mode; /* mode is read at two types (short, unsigned short): declared by its 2 bytes, \
+             each access cast to the type it reads */\n"
+        );
         let once = results.clone();
         crate::kuna_globaltypes::reconcile(&mut results);
         assert!(results.iter().zip(&once).all(|(a, b)| a.code == b.code), "a second pass changes nothing");
     }
 
-    /// A global is left undeclared, and no text changes, when a function uses
-    /// it at two types or a recorded site no longer spells its name.
+    /// A global is left undeclared, and no text changes, when its functions use
+    /// it at two widths, a function has no record of its access, or a recorded
+    /// site no longer spells its name, has no type it may take, or was not
+    /// resolved to it.
     #[test]
     fn a_global_that_cannot_be_cast_everywhere_is_left_undeclared() {
         use kuna_decomp::kuna_pointerargs::{Name, Position, Record};
@@ -2659,6 +2687,7 @@ mod tests {
             aggregate: false,
             elem: false,
             integer: true,
+            read_as: Vec::new(),
         };
         let function = |code: &str, types: &[&str], column| {
             let mut r = streamed("void f(void);", "long");
@@ -2702,18 +2731,16 @@ mod tests {
             r
         };
         for results in [
-            vec![function("x = mode;", &["short", "unsigned short"], 4), function("y = mode;", &["unsigned short"], 4)],
             vec![function("x = mode;", &["short"], 3), function("y = mode;", &["unsigned short"], 4), function("z = mode;", &["unsigned short"], 4)],
             vec![wide, function("y = mode;", &["unsigned short"], 4), function("z = mode;", &["unsigned short"], 4)],
-            // Equal widths C does not let alias, and a pointer with an integer.
-            vec![function("x = mode;", &["float"], 4), function("y = mode;", &["unsigned int"], 4), function("z = mode;", &["unsigned int"], 4)],
-            vec![function("x = mode;", &["long"], 4), function("y = mode;", &["long long"], 4), function("z = mode;", &["long long"], 4)],
-            vec![function("x = mode;", &["char *"], 4), function("y = mode;", &["unsigned long"], 4), function("z = mode;", &["unsigned long"], 4)],
             // A function that already has the chosen type but no record of its access.
             vec![function("x = mode;", &["short"], 4), function("y = mode;", &["unsigned short"], 4), unrecorded("z = mode;", "unsigned short")],
-            // A site with no emitted type, and one emitted at a type the summary does not hold.
+            // A typed function's site with no emitted type, and a site emitted at a
+            // type no function's facts hold.
             vec![function("x = mode;", &["short"], 4), function("y = mode;", &["unsigned short"], 4), untyped("z = mode;", "short")],
             vec![function("x = mode;", &["short"], 4), function("y = mode;", &["unsigned short"], 4), retyped("z = mode;", "short", "int")],
+            vec![function("x = mode;", &["float"], 4), function("y = mode;", &["unsigned int"], 4), untyped("z = mode;", "unsigned int")],
+            vec![function("x = mode;", &["float"], 4), function("y = mode;", &["unsigned int"], 4), retyped("z = mode;", "unsigned int", "int")],
             // A token spelled like the global that the render did not resolve to it.
             vec![function("x = mode;", &["short"], 4), function("y = mode;", &["unsigned short"], 4), shadowed("z = mode;", "unsigned short")],
         ] {
@@ -2722,6 +2749,242 @@ mod tests {
             assert!(after.iter().zip(&results).all(|(a, b)| a.code == b.code && a.globals == b.globals));
             assert!(global_declarations(&after).contains("read at two types"));
         }
+    }
+
+    /// `name` declared at `ty`, a type spelled without a name: `float`,
+    /// `char *` or `int (*)(int)`.
+    fn declare(ty: &str, name: &str) -> String {
+        match ty.split_once("(*)") {
+            Some((head, tail)) => format!("{head}(*{name}){tail}"),
+            None if ty.ends_with('*') => format!("{ty}{name}"),
+            None => format!("{ty} {name}"),
+        }
+    }
+
+    /// What the two-type pass may change in each result: its text and globals.
+    fn texts_and_globals(results: &[FuncResult]) -> Vec<(Option<String>, Vec<super::GlobalInfo>)> {
+        results.iter().map(|r| (r.code.clone(), r.globals.clone())).collect()
+    }
+
+    /// A result of `code` whose `globals` hold `name` at each of `facts`
+    /// (`(type, unknown)`), the global being `size` bytes at `0x5000`, and
+    /// whose record holds a token of it at each `(line, column, type)`.
+    fn global_user(
+        name: &str,
+        size: i64,
+        code: &str,
+        facts: &[(&str, bool)],
+        tokens: &[(usize, usize, Option<&str>)],
+    ) -> FuncResult {
+        use kuna_decomp::kuna_pointerargs::{Name, Position, Record};
+        let mut r = streamed("void f(void);", "long");
+        r.code = Some(code.into());
+        r.globals = facts
+            .iter()
+            .map(|&(ty, unknown)| super::GlobalInfo {
+                address: 0x5000,
+                name: name.into(),
+                declaration: declare(ty, name),
+                size,
+                unknown,
+                direct: true,
+                aggregate: false,
+                elem: false,
+                integer: !ty.contains('*') && !ty.contains('(') && !ty.contains("float") && !ty.contains("double"),
+                read_as: Vec::new(),
+            })
+            .collect();
+        let names = tokens
+            .iter()
+            .map(|&(line, column, ty)| Name {
+                text: name.into(),
+                position: Position { line, column },
+                storage: Some(0x5000),
+                declaration: ty.map(|ty| declare(ty, name)),
+            })
+            .collect();
+        r.pointerargs = Some(Record { entry: ("ram".into(), 0x1000), parameters: vec![], calls: vec![], names });
+        r
+    }
+
+    /// libtiff's `Fltsize` kind: `level` is a `float` to `doubled` and the
+    /// `unsigned int` of its bits to `bits` and `set_bits`, a pair C does not
+    /// let alias. It is declared by its four bytes; every access reads or
+    /// writes them at the type it printed, `set_bits` storing through its cast,
+    /// and the header's comment says which types and that rebuilding needs
+    /// `-fno-strict-aliasing`.
+    #[test]
+    fn a_global_read_as_a_float_and_as_its_bits_is_declared_by_its_bytes() {
+        let float = Some("float");
+        let bits = Some("unsigned int");
+        let mut results = vec![
+            global_user("level", 4, "float doubled(void)\n{\n  return level + level;\n}", &[("float", false)], &[(3, 9, float), (3, 17, float)]),
+            global_user("level", 4, "unsigned long bits(void)\n{\n  return (unsigned long)level / 3;\n}", &[("unsigned int", false)], &[(3, 24, bits)]),
+            global_user("level", 4, "void set_bits(unsigned int a0)\n{\n  level = a0;\n}", &[("unsigned int", false)], &[(3, 2, bits)]),
+        ];
+        crate::kuna_globaltypes::reconcile(&mut results);
+        let code: Vec<&str> = results.iter().map(|r| r.code.as_deref().unwrap_or_default()).collect();
+        assert_eq!(
+            code,
+            [
+                "float doubled(void)\n{\n  return (*(float *)&level) + (*(float *)&level);\n}",
+                "unsigned long bits(void)\n{\n  return (unsigned long)(*(unsigned int *)&level) / 3;\n}",
+                "void set_bits(unsigned int a0)\n{\n  (*(unsigned int *)&level) = a0;\n}",
+            ]
+        );
+        for result in &results {
+            let [global] = result.globals.as_slice() else { panic!("{:?}", result.globals) };
+            assert_eq!(global.declaration, "undefined4 level");
+            assert_eq!(global.read_as, ["float level", "unsigned int level"]);
+        }
+        assert_eq!(
+            global_declarations(&results),
+            "extern undefined4 level; /* level is read at two types (float, unsigned int): declared by its 4 bytes, \
+             each access cast to the type it reads; rebuilding needs -fno-strict-aliasing */\n"
+        );
+        let once = texts_and_globals(&results);
+        crate::kuna_globaltypes::reconcile(&mut results);
+        assert_eq!(texts_and_globals(&results), once, "a second pass changes nothing");
+    }
+
+    /// `handler` is a function pointer to `fire`, which calls through it, and
+    /// an integer to `set_handler`, which stores one, `armed`, which compares
+    /// it with zero, and `tag`, which shifts it. It is declared by its eight
+    /// bytes: the call goes through the slot read as the pointer, the store
+    /// writes the slot as the integer, and `armed`'s compare, which any integer
+    /// of the width serves, keeps its text.
+    #[test]
+    fn a_function_pointer_slot_read_as_an_integer_is_declared_by_its_bytes() {
+        let pointer = Some("int (*)(int)");
+        let integer = Some("unsigned long");
+        let mut results = vec![
+            global_user(
+                "handler",
+                8,
+                "int fire(int a0)\n{\n  int v1; // eax\n  \n  v1 = (*handler)(a0 + 1);\n  return v1 * 3;\n}",
+                &[("int (*)(int)", false)],
+                &[(5, 9, pointer)],
+            ),
+            global_user("handler", 8, "void set_handler(unsigned long a0)\n{\n  handler = a0;\n}", &[("unsigned long", false)], &[(3, 2, integer)]),
+            global_user("handler", 8, "bool armed(void)\n{\n  return handler != 0;\n}", &[("unsigned long", true)], &[(3, 9, None)]),
+            global_user("handler", 8, "unsigned long tag(void)\n{\n  return handler >> 4;\n}", &[("unsigned long", false)], &[(3, 9, integer)]),
+        ];
+        let armed = results[2].code.clone();
+        crate::kuna_globaltypes::reconcile(&mut results);
+        assert_eq!(
+            results[0].code.as_deref(),
+            Some("int fire(int a0)\n{\n  int v1; // eax\n  \n  v1 = (*(*(int (*(*))(int))&handler))(a0 + 1);\n  return v1 * 3;\n}")
+        );
+        assert_eq!(results[1].code.as_deref(), Some("void set_handler(unsigned long a0)\n{\n  (*(unsigned long *)&handler) = a0;\n}"));
+        assert_eq!(results[2].code, armed);
+        assert_eq!(results[3].code.as_deref(), Some("unsigned long tag(void)\n{\n  return (*(unsigned long *)&handler) >> 4;\n}"));
+        assert_eq!(
+            global_declarations(&results),
+            "extern undefined8 handler; /* handler is read at two types (int (*)(int), unsigned long): declared by its 8 bytes, \
+             each access cast to the type it reads; rebuilding needs -fno-strict-aliasing */\n"
+        );
+    }
+
+    /// One function that writes `level` as an `unsigned int` and reads it as a
+    /// `float` is cast at each access, as two functions would be: each cast is
+    /// the type its own token was recorded at. A function that reads `mode` as
+    /// `short` and as `unsigned short` gets its two bytes, and no flag, since
+    /// either type may access them.
+    #[test]
+    fn a_function_that_reads_a_global_at_two_types_is_cast_at_each() {
+        let mut results = vec![global_user(
+            "level",
+            4,
+            "float store_then_double(unsigned int a0)\n{\n  level = a0;\n  sink();\n  return level + level;\n}",
+            &[("unsigned int", false), ("float", false)],
+            &[(3, 2, Some("unsigned int")), (5, 9, Some("float")), (5, 17, Some("float"))],
+        )];
+        crate::kuna_globaltypes::reconcile(&mut results);
+        assert_eq!(
+            results[0].code.as_deref(),
+            Some("float store_then_double(unsigned int a0)\n{\n  (*(unsigned int *)&level) = a0;\n  sink();\n  return (*(float *)&level) + (*(float *)&level);\n}")
+        );
+        assert!(global_declarations(&results).starts_with("extern undefined4 level; /* level is read at two types (float, unsigned int)"));
+        let mut results = vec![global_user(
+            "mode",
+            2,
+            "int quarter(void)\n{\n  return mode / 4 + (mode >> 2);\n}",
+            &[("short", false), ("unsigned short", false)],
+            &[(3, 9, Some("short")), (3, 21, Some("unsigned short"))],
+        )];
+        crate::kuna_globaltypes::reconcile(&mut results);
+        assert_eq!(
+            results[0].code.as_deref(),
+            Some("int quarter(void)\n{\n  return (*(short *)&mode) / 4 + ((*(unsigned short *)&mode) >> 2);\n}")
+        );
+        assert_eq!(
+            global_declarations(&results),
+            "extern undefined2 mode; /* mode is read at two types (short, unsigned short): declared by its 2 bytes, \
+             each access cast to the type it reads */\n"
+        );
+    }
+
+    /// Every pair of one width takes the bytes. The comment asks for
+    /// `-fno-strict-aliasing` where C does not let a type read them, and not
+    /// for a signed and an unsigned variant of the bytes' own integer.
+    #[test]
+    fn every_pair_takes_the_bytes_and_the_flag_is_the_globals_own() {
+        for (types, declaration, flag) in [
+            (["short", "unsigned short", "unsigned short"], "undefined2 mode", false),
+            (["int", "unsigned int", "unsigned int"], "undefined4 mode", false),
+            (["long long", "unsigned long long", "long long"], "undefined8 mode", false),
+            (["long", "unsigned long", "unsigned long"], "undefined8 mode", true),
+            (["float", "unsigned int", "unsigned int"], "undefined4 mode", true),
+            (["int", "unsigned int", "float"], "undefined4 mode", true),
+            (["long", "long long", "long long"], "undefined8 mode", true),
+            (["char *", "unsigned long", "unsigned long"], "undefined8 mode", true),
+            (["double", "unsigned long", "long"], "undefined8 mode", true),
+        ] {
+            let size = match &declaration[..10] {
+                "undefined8" => 8,
+                "undefined2" => 2,
+                _ => 4,
+            };
+            let mut results: Vec<FuncResult> = types
+                .iter()
+                .map(|&ty| global_user("mode", size, "x = mode;", &[(ty, false)], &[(1, 4, Some(ty))]))
+                .collect();
+            crate::kuna_globaltypes::reconcile(&mut results);
+            let header = global_declarations(&results);
+            assert!(header.starts_with(&format!("extern {declaration}; /* mode is read at ")), "{types:?}: {header}");
+            assert_eq!(header.contains("-fno-strict-aliasing"), flag, "{types:?}: {header}");
+            for (result, ty) in results.iter().zip(types) {
+                let pointer = if ty.ends_with('*') { format!("{ty}*") } else { format!("{ty} *") };
+                assert_eq!(result.code.as_deref(), Some(format!("x = (*({pointer})&mode);").as_str()), "{types:?}");
+            }
+        }
+    }
+
+    /// A global of a width no integer has is declared as an array of its bytes,
+    /// `undefined1 big[16]`, which only a cast access can read; so a function
+    /// whose read any integer would serve, and which has no type of its own to
+    /// cast to, leaves it undeclared.
+    #[test]
+    fn a_global_of_another_width_is_declared_as_an_array_of_its_bytes() {
+        let wide = |code: &str, ty: &str| global_user("big", 16, code, &[(ty, false)], &[(1, 4, Some(ty))]);
+        let mut results = vec![wide("x = big;", "long double"), wide("y = big;", "unsigned __int128")];
+        crate::kuna_globaltypes::reconcile(&mut results);
+        assert_eq!(results[0].code.as_deref(), Some("x = (*(long double *)&big);"));
+        assert_eq!(results[1].code.as_deref(), Some("y = (*(unsigned __int128 *)&big);"));
+        assert_eq!(
+            global_declarations(&results),
+            "extern undefined1 big[16]; /* big is read at two types (long double, unsigned __int128): declared by its 16 bytes, \
+             each access cast to the type it reads; rebuilding needs -fno-strict-aliasing */\n"
+        );
+        let mut results = vec![
+            wide("x = big;", "long double"),
+            wide("y = big;", "unsigned __int128"),
+            global_user("big", 16, "z = big;", &[("unsigned __int128", true)], &[(1, 4, None)]),
+        ];
+        let before = texts_and_globals(&results);
+        crate::kuna_globaltypes::reconcile(&mut results);
+        assert_eq!(texts_and_globals(&results), before);
+        assert!(global_declarations(&results).contains("big is read at two types, so it is not declared"));
     }
 
     /// `dat_5000` read as `long` and `unsigned long` would be cast, but a direct
@@ -2740,6 +3003,7 @@ mod tests {
             aggregate: false,
             elem: false,
             integer: true,
+            read_as: Vec::new(),
         };
         let function = |ty: &str, extra: Option<super::GlobalInfo>| {
             let mut r = streamed("void f(void);", "long");
@@ -2786,6 +3050,7 @@ mod tests {
             aggregate: false,
             elem: false,
             integer: true,
+            read_as: Vec::new(),
         };
         let function = |pair: &str, with: Vec<super::GlobalInfo>| {
             let mut r = streamed("void f(void);", "long");
@@ -2811,8 +3076,9 @@ mod tests {
         let mut after = results.clone();
         crate::kuna_globaltypes::reconcile(&mut after);
         assert_eq!(after[0].code.as_deref(), Some("x = (*(short *)&dat_5004);"));
+        assert_eq!(after[1].code.as_deref(), Some("x = (*(unsigned short *)&dat_5004);"));
         let header = global_declarations(&after);
-        assert!(header.contains("extern unsigned short dat_5004;"), "{header}");
+        assert!(header.contains("extern undefined2 dat_5004; /* dat_5004 is read at two types"), "{header}");
         assert!(header.contains("extern int dat_5000;"), "{header}");
         assert!(!header.contains("overlapped"), "{header}");
         let results = vec![
@@ -2824,12 +3090,14 @@ mod tests {
         crate::kuna_globaltypes::reconcile(&mut after);
         assert!(after.iter().zip(&results).all(|(a, b)| a.code == b.code && a.globals == b.globals));
         let header = global_declarations(&after);
-        assert!(!header.contains("extern unsigned short dat_5004;"), "{header}");
+        assert!(!header.contains("extern undefined2 dat_5004;"), "{header}");
         assert!(header.contains("dat_5004"), "{header}");
     }
 
+    /// The pairs C11 6.5p7 lets access each other share a rank, which the
+    /// bytes' comment reads to leave out `-fno-strict-aliasing`.
     #[test]
-    fn a_global_read_as_signed_and_unsigned_of_one_rank_is_the_only_pair_reconciled() {
+    fn a_signed_and_an_unsigned_variant_of_one_rank_share_it() {
         for (a, b, ok) in [
             ("short", "unsigned short", true),
             ("int", "unsigned int", true),
@@ -2865,6 +3133,7 @@ mod tests {
                 aggregate: false,
                 elem: false,
                 integer: true,
+                read_as: Vec::new(),
             }];
             let names = vec![Name {
                 text: "mode".into(),
@@ -2898,6 +3167,7 @@ mod tests {
             aggregate: false,
             elem: false,
             integer: true,
+            read_as: Vec::new(),
         };
         let mut result = streamed("void sample(void)", "int");
         result.globals = vec![global(0x5000, "unsigned int", 4, true), global(0x5004, "unsigned int", 4, true)];
@@ -2920,6 +3190,7 @@ mod tests {
         let string = |name: &str, address, size| super::GlobalInfo {
             address, name: name.into(), declaration: format!("char {name}[{size}]"), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         };
         let mut result = streamed("void sample(void)", "int");
         result.globals = vec![string("whole", 0x5000, 16), string("part", 0x5004, 8)];
@@ -2935,6 +3206,7 @@ mod tests {
         let string = |name: &str, address, size| super::GlobalInfo {
             address, name: name.into(), declaration: format!("char {name}[{size}]"), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         };
         let mut result = streamed("void sample(void)", "int");
         result.globals = vec![string("whole", 0x5000, 16), string("part", 0x5004, 8)];
@@ -2956,6 +3228,7 @@ mod tests {
         let string = |name: &str, address, size| super::GlobalInfo {
             address, name: name.into(), declaration: format!("char {name}[{size}]"), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         };
         let mut result = streamed("char *sample(void)", "int");
         result.globals = vec![string("whole", 0x5000, 16), string("part", 0x5004, 8)];
@@ -3025,6 +3298,7 @@ mod tests {
         let string = |name: &str, address, size| super::GlobalInfo {
             address, name: name.into(), declaration: format!("char {name}[{size}]"), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         };
         let mut result = streamed("void sample(void)", "int");
         result.globals = vec![string("whole", 0x5000, 16), string("part", 0x5004, 8)];
@@ -3072,6 +3346,7 @@ mod tests {
         result.globals = vec![super::GlobalInfo {
             address: 0x5000, name: "masks".into(), declaration: "undefined9 masks".into(), size: 9,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         }];
         result.code = Some("void sample(undefined10 a0) { undefined8 v1; undefined12 v2; xundefined7 v3; }".into());
         let header = super::build_header("sample", prelude, "", std::slice::from_ref(&result)).unwrap();
@@ -3148,6 +3423,7 @@ mod tests {
         let global = |address| super::GlobalInfo {
             address, name: "undefined9".into(), declaration: "int undefined9".into(), size: 4,
             unknown: false, direct: true, aggregate: false, elem: false, integer: true,
+            read_as: Vec::new(),
         };
         result.globals = vec![global(0x5000), global(0x6000)];
         let header = super::build_header("sample", "", types, std::slice::from_ref(&result)).unwrap();
@@ -3163,6 +3439,7 @@ mod tests {
         let global = |address, name: &str, declaration: &str, size| super::GlobalInfo {
             address, name: name.into(), declaration: declaration.into(), size,
             unknown: false, direct: true, aggregate: false, elem: false, integer: true,
+            read_as: Vec::new(),
         };
         let mut user = streamed("void use(void);", "int");
         user.code = Some("void use(void) { consume(undefined9); if (undefined9 != 0) {} }".into());
@@ -3189,6 +3466,7 @@ mod tests {
         let global = |address, name: &str, declaration: &str| super::GlobalInfo {
             address, name: name.into(), declaration: declaration.into(), size: 9,
             unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         };
         let mut result = streamed("void sample(void);", "int");
         result.globals = vec![
@@ -3206,6 +3484,7 @@ mod tests {
         super::GlobalInfo {
             address, name: name.into(), declaration: declaration.into(), size: 4,
             unknown: false, direct, aggregate: false, elem: false, integer: direct,
+            read_as: Vec::new(),
         }
     }
 
@@ -3352,6 +3631,7 @@ mod tests {
         first.globals.push(super::GlobalInfo {
             address: 0x5000, name: "linked".into(), declaration: "int linked".into(),
             size: 4, unknown: false, direct: false, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         });
         assert_eq!(conflicts("", &[first]), 1);
     }
@@ -3483,6 +3763,7 @@ mod tests {
         result.globals.push(super::GlobalInfo {
             address: 0x5000, name: "environ".into(), declaration: "char **environ".into(),
             size: 8, unknown: false, direct: true, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         });
         let header = super::build_header("fresh", "", "", &[result]).unwrap();
         let block = "\n/* the imports the code calls with no known prototype */\n\
@@ -3534,6 +3815,7 @@ mod tests {
         data_collision.globals.push(super::GlobalInfo {
             address: 0x5000, name: "producer".into(), declaration: "int producer".into(),
             size: 4, unknown: false, direct: false, aggregate: false, elem: false, integer: false,
+            read_as: Vec::new(),
         });
         assert!(super::build_header("fresh", "", "", &[data_collision]).is_err());
         for change in 0..3 {
@@ -3906,6 +4188,7 @@ mod tests {
                         aggregate: true,
                         elem: false,
                         integer: false,
+                        read_as: Vec::new(),
                     });
                 }
                 results.push(r);
