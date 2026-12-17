@@ -1803,7 +1803,14 @@ pub fn build_header_with_names(
         .map(name_of)
         .collect();
     let mut calls: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    // (kuna `wintypes constants`) The SDK names the bodies print for constants,
+    // which the functions' declarations carry as `#define NAME VALUE`.
+    let mut constants: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for declaration in results.iter().flat_map(|r| &r.call_declarations) {
+        if let Some((name, value)) = declaration.strip_prefix("#define ").and_then(|d| d.split_once(' ')) {
+            constants.entry(name).or_default().insert(value);
+            continue;
+        }
         if kuna_decomp::kuna_unitcalls::is_helper(declaration) { continue; }
         let name = name_of(declaration);
         if !own.contains(&name) {
@@ -1879,6 +1886,17 @@ pub fn build_header_with_names(
         out.push_str("\n/* C name conflicts: the generated C does not compile until these are renamed */\n");
         for conflict in conflicts {
             let _ = writeln!(out, "/* {conflict} */");
+        }
+    }
+    if !constants.is_empty() {
+        out.push_str("\n/* the Windows SDK's names for constants the code uses */\n");
+    }
+    for (name, values) in &constants {
+        let value = values.iter().next().copied().unwrap_or_default();
+        if values.len() > 1 || shadowed.contains(*name) || own.contains(*name) || calls.contains_key(*name) {
+            let _ = writeln!(out, "/* {name} is not defined: {} */", values.iter().copied().collect::<Vec<_>>().join(" or "));
+        } else {
+            let _ = writeln!(out, "#ifndef {name}\n#define {name} {value}\n#endif");
         }
     }
     if !globals.is_empty() {

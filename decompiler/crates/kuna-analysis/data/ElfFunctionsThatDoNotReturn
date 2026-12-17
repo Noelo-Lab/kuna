@@ -4,9 +4,10 @@
 # Vendored verbatim from Ghidra Ghidra/Features/Base/data/ElfFunctionsThatDoNotReturn
 # (the data backing NoReturnFunctionAnalyzer, "Non-Returning Functions - Known").
 # See decompiler/crates/kuna-analysis/src/s1_loader/noreturn.rs.
+#
+# (kuna divergence) `cexit` and `c_exit` are left out: Microsoft's `_cexit` and
+# `_c_exit` run the exit-time cleanup and return to their caller.
 exit
-cexit
-c_exit
 abort
 reboot
 longjmp

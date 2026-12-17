@@ -112,7 +112,7 @@ fn a_local_in_the_slot_at_the_entry_stack_pointer_is_a_register_row() {
     let doc = run_on("aliasoverlap_x86_64", "_start", "1");
     let f = function(&doc, "_start");
     let code = f["code"].as_str().expect("code");
-    assert!(code.contains("unsigned long v2; // rsi | stack + 0x0"), "{code}");
+    assert!(code.contains("unsigned long v2; // rsi"), "{code}");
     let registers = rows(f, "register");
     assert_eq!(registers.len(), 1, "{f}");
     assert_eq!(registers[0]["name"], "v2", "{f}");

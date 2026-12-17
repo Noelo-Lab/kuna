@@ -3135,6 +3135,14 @@ impl Database {
             .min_by_key(|&(_, scope)| scope)
     }
 
+    /// The entry address of the FunctionSymbol `sid`, `None` for another symbol.
+    pub fn function_entry_address(&self, sid: SymbolId) -> Option<Address> {
+        let symbol = &self.symbols[sid];
+        matches!(symbol.kind, SymbolKind::Function { .. })
+            .then(|| symbol.mapentry.first())?
+            .map(|&entry| self.entry(symbol.scope, entry).get_addr().clone())
+    }
+
     /// (kuna `outline report`) How many function map points were ever added: a
     /// cheap stamp that changes whenever a function entry is added.
     pub fn function_map_points(&self) -> usize {
