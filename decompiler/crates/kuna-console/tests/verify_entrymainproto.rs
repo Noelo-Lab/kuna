@@ -1,31 +1,25 @@
-//! End-to-end gate for the PE CRT entry-function prototype: the function the PE
-//! C-runtime startup calls with argc/argv/envp gets the prototype that call site
-//! establishes (P1 program prep).
+//! End-to-end gate for the declarations of a PE program's entry functions: a
+//! function the image names `main`, `wmain`, `WinMain` or `DllMain` takes the
+//! declaration the C runtime or Windows calls it with (P1 program prep).
 //!
-//! Fixture: `crtmain_x86_64.exe`, the reduced form of the shape
-//! crackmes.one/65acadf3eef082e477ff5ede presents (`crtmain_x86_64.py` carries
-//! the byte-by-byte layout). Its startup fetches the three arguments through the
-//! named UCRT accessors and calls `main`; its `main` ignores them, which is
-//! exactly why body-driven parameter recovery has nothing to find: `main` reads
-//! none of `rcx`/`rdx`/`r8`, so it was declared to take nothing while the
-//! startup three lines up passes three arguments. The call site names the
-//! slots, so `main` declares `argc`, `argv` and `envp` at the widths the caller
-//! establishes. `pemain` names the same callee `main`, and the prototype is
-//! parked by address, so the two compose.
-//!
-//! The last test is the reason the address rides out with the prototype. The
-//! prototype is parked by NAME, so with only the always-on oracles running (no
-//! Listing, no `fast_funcdisc`) this fixture's `main` would not be a registered
-//! function at all and the park would be a silent no-op. The other tests run
-//! with `fast_funcdisc` on.
+//! `crtmain_x86_64.exe` is the reduced form of the startup
+//! crackmes.one/65acadf3eef082e477ff5ede presents (`crtmain_x86_64.py` carries the
+//! byte-by-byte layout): it fetches the three arguments through the named UCRT
+//! accessors and calls `main`, which ignores them, so reading `main`'s body alone
+//! finds no parameter. `userentry_pe_x86_64.exe` and `userentry_pe_i386.exe` name
+//! their entry functions in the COFF symbol table. The output shapes are pinned by
+//! `tests/stages/kuna-entrymainproto.xml`; these tests cover where the declaration
+//! must NOT be applied.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kuna_console::engine::{bootstrap_from_object, ConsoleProgram};
 use kuna_console::ifacedecomp::{
     execute, register_decomp_commands, IfaceDecompData, DECOMPILE_MODULE,
 };
 use kuna_console::ifaceterm::ConsoleCommands;
+
+use crate::common::scratch_file;
 
 /// The entry function the CRT startup calls, under the name the fixture mints
 /// for it before `pemain` renames it.
@@ -35,9 +29,15 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
 }
 
+fn fixture(name: &str) -> PathBuf {
+    repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(name)
+}
+
 fn bootstrap(fast_funcdisc: bool) -> ConsoleProgram {
-    let bin =
-        repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/crtmain_x86_64.exe");
+    load(&fixture("crtmain_x86_64.exe"), fast_funcdisc)
+}
+
+fn load(bin: &Path, fast_funcdisc: bool) -> ConsoleProgram {
     let specs = repo_root().join("specs");
     let spec_roots = vec![specs.to_str().unwrap().to_string()];
     let mut prog = bootstrap_from_object(bin.to_str().unwrap(), "", &spec_roots)
@@ -49,9 +49,35 @@ fn bootstrap(fast_funcdisc: bool) -> ConsoleProgram {
     prog
 }
 
+/// The fixture `name` after `patch`, which is also told where the PE header is.
+fn load_patched(name: &str, patch: impl FnOnce(&mut [u8], usize)) -> ConsoleProgram {
+    let mut bytes = std::fs::read(fixture(name)).expect("read fixture");
+    let pe = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+    patch(&mut bytes, pe);
+    let bin = scratch_file("userentry", "exe");
+    std::fs::write(&bin, bytes).expect("write patched fixture");
+    let prog = load(&bin, true);
+    std::fs::remove_file(&bin).expect("remove patched fixture");
+    prog
+}
+
+/// Give the COFF symbol named `from`, padded to eight bytes or in the string
+/// table, the name `to`.
+fn rename<const N: usize>(image: &mut [u8], from: &[u8; N], to: &[u8; N]) {
+    let at = image.windows(N).rposition(|w| w == from).expect("the symbol");
+    image[at..at + N].copy_from_slice(to);
+}
+
 fn decompile(prog: ConsoleProgram, name: &str) -> String {
-    let cmds: Vec<String> = [format!("load function {name}"), "decompile".into(), "print C".into()]
-        .into_iter()
+    decompile_with(prog, name, &[])
+}
+
+/// The console transcript of decompiling `name` after running `setup`.
+fn decompile_with(prog: ConsoleProgram, name: &str, setup: &[&str]) -> String {
+    let cmds: Vec<String> = setup
+        .iter()
+        .map(|c| c.to_string())
+        .chain([format!("load function {name}"), "decompile".into(), "print C".into()])
         .collect();
     let count = cmds.len();
     let mut status = ConsoleCommands::into_status(cmds);
@@ -67,58 +93,101 @@ fn decompile(prog: ConsoleProgram, name: &str) -> String {
     status.optr.clone()
 }
 
-/// The three slots the CRT establishes are declared, named after the accessor
-/// that produced each and typed at the width of that slot, on the callee
-/// `pemain` renamed `main`.
+/// `main` as the C runtime calls it, in the console's spelling.
+const MAIN_DECL: &str = "main(int4 argc,char **argv,char **envp)";
+
 #[test]
-fn entry_function_declares_the_crt_arguments() {
+fn a_main_the_startup_names_takes_the_declaration() {
     let prog = bootstrap(true);
     assert!(prog.lookup_symbol(MAIN).is_none(), "pemain renames the callee");
     let body = decompile(prog, "main");
-    assert!(
-        !body.contains("main(void)"),
-        "the entry function must not be declared to take nothing; got:\n{body}"
-    );
-    // Names, not spellings: the printed type words depend on the `ctypes` policy
-    // (`uint4` in the console, `unsigned int` under the CLI default), while the
-    // slot names are what this pass actually asserts.
-    for want in ["main(", "argc", "argv", "envp"] {
-        assert!(body.contains(want), "{want} missing; got:\n{body}");
-    }
-    assert!(
-        body.find("argc") < body.find("argv") && body.find("argv") < body.find("envp"),
-        "the slots must be emitted in ABI order; got:\n{body}"
-    );
+    assert!(body.contains(MAIN_DECL), "got:\n{body}");
 }
 
-/// The guard: a callee that already carries a name keeps its own signature. The
-/// CRT accessors are named imports reached by the same scan, and none of them is
-/// retyped or dropped.
+/// With only the always-on oracles running, nothing but `pemain` finds this
+/// fixture's `main`, and the declaration still needs a function to land on.
 #[test]
-fn named_functions_keep_their_own_signatures() {
-    let prog = bootstrap(true);
-    let named: Vec<String> = prog
-        .function_entries_canonical()
-        .into_iter()
-        .filter(|e| !e.name.starts_with("sub_") && e.name != "main")
-        .map(|e| e.name)
-        .collect();
-    assert!(!named.is_empty(), "the fixture must carry named import functions");
-    for name in &named {
-        assert!(prog.lookup_symbol(name).is_some(), "{name} must keep its own symbol");
-    }
+fn the_declaration_lands_with_no_recursive_discovery() {
+    let body = decompile(bootstrap(false), "main");
+    assert!(body.contains(MAIN_DECL), "got:\n{body}");
 }
 
-/// The address rides out with the prototype: with only the always-on oracles
-/// running, this fixture's `main` is found by nothing else, and a prototype
-/// parked by name on a function that does not exist would be a silent no-op.
+/// `AddressOfEntryPoint` at `main` is a program linked without the runtime: the
+/// loader calls it, with no `argc`.
 #[test]
-fn the_entry_function_is_registered_even_with_no_recursive_discovery() {
-    let prog = bootstrap(false);
-    assert!(
-        prog.lookup_symbol("main").is_some(),
-        "the CRT call target must be registered so the by-name prototype park lands"
-    );
+fn the_function_the_loader_calls_is_not_declared() {
+    let prog = load_patched("userentry_pe_x86_64.exe", |b, pe| {
+        b[pe + 0x28..pe + 0x2c].copy_from_slice(&0x1070u32.to_le_bytes());
+    });
     let body = decompile(prog, "main");
-    assert!(body.contains("argc"), "and it must carry the recovered slots; got:\n{body}");
+    assert!(body.contains("main(void)"), "got:\n{body}");
+}
+
+/// A DLL that exports or keeps a `main` is not called by a runtime.
+#[test]
+fn a_library_does_not_take_a_program_declaration() {
+    let prog = load_patched("userentry_pe_x86_64.exe", |b, pe| b[pe + 0x17] |= 0x20);
+    let body = decompile(prog, "main");
+    assert!(body.contains("main(void)"), "got:\n{body}");
+}
+
+/// The one entry Windows documents for a library.
+#[test]
+fn a_library_declares_its_dllmain() {
+    let prog = load_patched("userentry_pe_x86_64.exe", |b, pe| {
+        b[pe + 0x17] |= 0x20;
+        rename(b, b"WinMain\0", b"DllMain\0");
+    });
+    let body = decompile(prog, "DllMain");
+    let decl = "int4 DllMain(void *hinstDLL,uint4 fdwReason,void *lpvReserved)";
+    assert!(body.contains(decl), "got:\n{body}");
+}
+
+/// A driver's subsystem has no C runtime startup.
+#[test]
+fn a_native_image_does_not_take_the_declaration() {
+    let prog = load_patched("userentry_pe_x86_64.exe", |b, pe| b[pe + 0x5c] = 1);
+    let body = decompile(prog, "main");
+    assert!(body.contains("main(void)"), "got:\n{body}");
+}
+
+/// Two functions called `main` leave no telling which one the runtime calls.
+#[test]
+fn a_name_two_functions_carry_is_not_declared() {
+    let prog = load_patched("userentry_pe_x86_64.exe", |b, _| {
+        rename(b, b"wmain\0\0\0", b"main\0\0\0\0");
+    });
+    let body = decompile(prog, "sub_140001070");
+    assert!(!body.contains("argv"), "got:\n{body}");
+}
+
+/// Free Pascal gives the program body two names, and its runtime calls it with no
+/// argument.
+#[test]
+fn a_pascal_program_body_is_not_declared() {
+    let prog = load_patched("userentry_pe_x86_64.exe", |b, _| {
+        rename(b, b"___tls_end__", b"PASCALMAIN\0\0");
+    });
+    let body = decompile(prog, "main");
+    assert!(body.contains("main(void)"), "got:\n{body}");
+}
+
+/// A declaration the user gives replaces the platform's.
+#[test]
+fn a_user_declaration_replaces_it() {
+    let prog = load(&fixture("userentry_pe_x86_64.exe"), true);
+    let body = decompile_with(prog, "main", &["parse line extern int4 main(int8 key);"]);
+    assert!(body.contains("main(int8 key)"), "got:\n{body}");
+}
+
+/// A prototype another source parks is evidence about the body's calls; only the
+/// platform's own declaration is not.
+#[test]
+fn another_prototype_is_not_marked_as_the_platforms() {
+    let mut prog = load(&fixture("userentry_pe_x86_64.exe"), true);
+    let main = prog.lookup_symbol("main").expect("the fixture names main");
+    assert!(prog.arch().is_stated_entry(&main));
+    let pieces = prog.arch().symboltab.function_proto_pieces_across_scopes(&main).expect("declared").clone();
+    prog.arch_mut().set_function_prototype_pieces_at(&main, pieces);
+    assert!(!prog.arch().is_stated_entry(&main));
 }

@@ -846,6 +846,9 @@ pub struct Funcdata {
     /// (kuna `elfmain`) The C runtime's `main` declaration this function's inputs
     /// take, when it is an executable's own `main`. See [`crate::kuna_elfmaindecl`].
     kuna_elfmain: Option<std::rc::Rc<crate::kuna_elfmaindecl::Runtime>>,
+    /// (kuna `entrymainproto`) This function's locked prototype states what the
+    /// platform passes it, not what its body reads.
+    pub(crate) kuna_stated_entry: bool,
     pub(crate) kuna_go_receiver: Option<crate::kuna_gopointermethod::Receiver>,
     go_string_input: Option<Box<crate::kuna_gostringinput::GoStringInput>>,
     /// (kuna `swiftcall`) Names and types for the inputs this function's
@@ -1167,6 +1170,7 @@ impl Funcdata {
             kuna_structflow_unions: None,
             kuna_callerargs: None,
             kuna_elfmain: None,
+            kuna_stated_entry: false,
             kuna_go_receiver: None,
             go_string_input: None,
             kuna_input_hints: None,
