@@ -1,6 +1,6 @@
-//! The Windows API table's two files and their line format.
+//! The Windows API table's three files and their line format.
 //!
-//! `data/win32api/functions.z` and `types.z` are written by
+//! `data/win32api/functions.z`, `types.z` and `enums.z` are written by
 //! `scripts/win32api/gen.py`, whose header says what they are derived from.
 //! Each is a deflated index of the deflated blocks behind it, which hold lines
 //! sorted by name. A lookup inflates the block its name is in, once:
@@ -26,6 +26,15 @@
 //! `=<type>` for a name that is spelled as another type on that target,
 //! `f<function>` for a pointer to a function, and `s<size>,<align>;` or
 //! `u<size>,<align>;` with `<type><member>@<offset>,...` for a struct or union.
+//!
+//! The lines of `enums.z` say which values the SDK names in a slot, under three
+//! prefixes. `f.NAME` is a function's `<result>,<parameter>,...` and
+//! `r.NAME` a record's `<offset>:<set>,...`, each naming the value set the
+//! metadata ties to that slot, or nothing. `e.NAME` is the set itself, on
+//! every target: `<kind><size>;<name>=<hex>,...` in value order, where `kind`
+//! is `e` for an enumeration, `f` for flags, `c` for a typedef's constants
+//! (`FALSE`) and `h` for a handle's (`HKEY_CURRENT_USER`); `size` is the bytes
+//! of the value or `p` for a pointer's, whose values are signed (`-7fffffff`).
 
 use std::sync::OnceLock;
 
@@ -62,6 +71,12 @@ pub(super) fn functions() -> &'static Table {
 pub(super) fn types() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
     TABLE.get_or_init(|| Table::open(include_bytes!("../../../../data/win32api/types.z")))
+}
+
+/// The value sets of slots, indexed on the first call.
+pub(super) fn enums() -> &'static Table {
+    static TABLE: OnceLock<Table> = OnceLock::new();
+    TABLE.get_or_init(|| Table::open(include_bytes!("../../../../data/win32api/enums.z")))
 }
 
 /// The text `data` starts with, and how many bytes of `data` hold it.

@@ -66,10 +66,10 @@ c3
   <com>print C</com>
   <com>quit</com>
 </script>
-<stringmatch name="SLOTDEINDIRECT #1: x86-64 VirtualProtect through RBX takes its declaration" min="2" max="2">VirtualProtect\(a0,0x1000,(4|flOldProtect),&amp;flOldProtect\);</stringmatch>
+<stringmatch name="SLOTDEINDIRECT #1: x86-64 VirtualProtect through RBX takes its declaration" min="2" max="2">VirtualProtect\(a0,0x1000,(PAGE_READWRITE|flOldProtect),&amp;flOldProtect\);</stringmatch>
 <stringmatch name="SLOTDEINDIRECT #2: x86-64 WriteFile through RBX keeps its stack argument" min="2" max="2">WriteFile\(a0,a1,a2,&amp;NumberOfBytesWritten,NULL\);</stringmatch>
 <stringmatch name="SLOTDEINDIRECT #3: an undeclared import through RBX keeps its recovered argument" min="1" max="1">Note\(a0\);</stringmatch>
-<stringmatch name="SLOTDEINDIRECT #4: i386 VirtualProtect through ESI takes its declaration" min="2" max="2">VirtualProtect\((a0|lpAddress),0x2000,(0x40|flOldProtect),&amp;flOldProtect\);</stringmatch>
+<stringmatch name="SLOTDEINDIRECT #4: i386 VirtualProtect through ESI takes its declaration" min="2" max="2">VirtualProtect\((a0|lpAddress),0x2000,(PAGE_EXECUTE_READWRITE|flOldProtect),&amp;flOldProtect\);</stringmatch>
 <stringmatch name="SLOTDEINDIRECT #5: i386 CloseHandle through EDI takes its HANDLE parameter" min="1" max="1">CloseHandle\(\(HANDLE\)\*v2\+\+\);</stringmatch>
 <stringmatch name="SLOTDEINDIRECT #6: i386 __cdecl free through ESI takes one argument per call" min="1" max="1">^void sub_401070\(void \*a0,void \*a1\)$</stringmatch>
 <stringmatch name="SLOTDEINDIRECT #7: the second free reads the second parameter" min="1" max="1">free\(a1\);</stringmatch>

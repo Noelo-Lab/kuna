@@ -106,6 +106,27 @@ pub fn declared_prototype(
     Sdk::for_archid(archid, types, word_size)?.declare(name)
 }
 
+/// (kuna `wintypes constants`) The line of `enums.z` named `key` (`f.OpenProcess`,
+/// `e.HKEY`) for an image of the language `archid` whose pointers are `ptr`
+/// bytes: what the printer reads to name a constant in a declared import's slot.
+pub fn constants_line(key: &str, archid: &str, ptr: int4) -> Option<&'static str> {
+    table::enums().find(key, target(archid, ptr)?)
+}
+
+/// The table's target bit of an image of the language `archid`, if a Windows one.
+fn target(archid: &str, ptr: int4) -> Option<u8> {
+    if !archid.ends_with(":windows") {
+        return None;
+    }
+    Some(match (archid.split(':').next()?, ptr) {
+        ("x86", 4) => table::X86,
+        ("x86", 8) => table::X64,
+        ("AARCH64", 8) => table::ARM64,
+        (_, 4) => table::NARROW,
+        _ => return None,
+    })
+}
+
 /// Spell the declaration of a Windows image's function in the SDK's types:
 /// `names` has one for the result and then for each parameter, or "" for one that
 /// keeps the type it has, as does one the image's own types refuse.
@@ -148,17 +169,8 @@ impl<'a> Sdk<'a> {
 
     /// The table for an image loaded under the language `archid`, if a Windows one.
     fn for_archid(archid: &str, types: &'a dyn TypeFactory, word_size: uint4) -> Option<Self> {
-        use object::Architecture as A;
-        if !archid.ends_with(":windows") {
-            return None;
-        }
-        let machine = match (archid.split(':').next()?, types.get_size_of_pointer()) {
-            ("x86", 4) => A::I386,
-            ("x86", _) => A::X86_64,
-            ("AARCH64", _) => A::Aarch64,
-            _ => A::Arm,
-        };
-        Self::for_machine(machine, types, word_size)
+        let ptr = types.get_size_of_pointer();
+        Some(Sdk { types, target: target(archid, ptr)?, ptr, word_size, built: HashMap::new(), open: HashMap::new() })
     }
 
     fn for_machine(machine: object::Architecture, types: &'a dyn TypeFactory, word_size: uint4) -> Option<Self> {
