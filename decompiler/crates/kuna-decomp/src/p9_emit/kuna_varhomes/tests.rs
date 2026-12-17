@@ -105,6 +105,16 @@ fn equal_counts_go_to_the_first_written() {
 }
 
 #[test]
+fn the_register_a_value_arrived_in_loses_a_tie() {
+    let places = || {
+        let arrived = Place { first: AT_ENTRY, ..place(Kind::Register, ARGUMENT, 4, 2, false, 0) };
+        vec![arrived, place(Kind::Register, RESULT, 4, 2, true, 0x10)]
+    };
+    assert_eq!(home(places()), Some(RESULT));
+    assert_eq!(home(places().into_iter().take(1).collect()), Some(ARGUMENT));
+}
+
+#[test]
 fn a_global_is_the_home_of_nothing_else() {
     let global = || place(Kind::Origin, 0x4000, 9, 1, false, 0x8);
     assert_eq!(home(vec![global(), place(Kind::Register, RESULT, 0, 1, false, 0x10)]), Some(RESULT));

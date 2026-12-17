@@ -55,8 +55,10 @@ impl OptionVarHomes {
 }
 
 /// An instruction that writes or reads a location: its space and offset,
-/// `(-1, 0)` for what wrote a value held at entry.
+/// [`AT_ENTRY`] for what wrote a value held at entry.
 type WriteSite = (int4, u64);
+
+const AT_ENTRY: WriteSite = (-1, 0);
 
 /// The machine reads of one written range.
 #[derive(Debug)]
@@ -100,7 +102,7 @@ impl HomeReads {
 fn site_of(pc: Option<&Address>) -> Option<WriteSite> {
     match pc {
         Some(pc) => Some((pc.get_space()?.get_index(), pc.get_offset())),
-        None => Some((-1, 0)),
+        None => Some(AT_ENTRY),
     }
 }
 
@@ -222,6 +224,12 @@ struct Place {
 }
 
 impl Place {
+    /// The order that settles a tie: the locations the function writes, the
+    /// first written first, then those it was entered with.
+    fn seniority(&self) -> Reverse<(bool, WriteSite)> {
+        Reverse((self.first == AT_ENTRY, self.first))
+    }
+
     /// Count the accesses to `piece`, which lies inside this location, here.
     fn absorb(&mut self, piece: Place) {
         self.reads += piece.reads;
@@ -379,9 +387,9 @@ fn fold_join_pieces(arch: &Architecture, found: &mut BTreeMap<(int4, u64), Place
 /// reads back (a pushed argument) is not a home, and a global or the stack
 /// pointer is one only when the value has no other location.  Between registers
 /// read equally often the call-preserved one is the home, then the one written
-/// first.
+/// first, and last the one the caller passed the value in.
 fn choose(places: Vec<Place>, preserved: impl Fn(&Place) -> bool) -> Option<Place> {
-    let rank = |place: &Place| (place.reads, place.carried, Reverse(place.first));
+    let rank = |place: &Place| (place.reads, place.carried, place.seniority());
     let (mut registers, mut slots, mut origins) = (Vec::new(), Vec::new(), Vec::new());
     for place in places {
         match place.kind {
@@ -395,7 +403,7 @@ fn choose(places: Vec<Place>, preserved: impl Fn(&Place) -> bool) -> Option<Plac
             .reads
             .cmp(&best.reads)
             .then_with(|| preserved(&place).cmp(&preserved(&best)))
-            .then_with(|| best.first.cmp(&place.first));
+            .then_with(|| place.seniority().cmp(&best.seniority()));
         if order == Ordering::Greater { place } else { best }
     });
     let slot = slots.into_iter().max_by_key(rank);
