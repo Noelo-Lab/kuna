@@ -955,7 +955,7 @@ impl Funcdata {
                 continue;
             }
             let offset = v.get_offset();
-            let vtype = Rc::clone(v.get_type());
+            let vtype = self.frame_slot_type(vn, Rc::clone(v.get_type()), types);
             if !v.is_written() {
                 if self.is_read_active(vn) {
                     state.add_fixed_type_pub(offset, vtype, 0, types);
@@ -1069,6 +1069,41 @@ impl Funcdata {
                 }
             }
         }
+    }
+
+    /// (kuna `entrymainproto`) The type of the frame Varnode `vn` as evidence about
+    /// its slot. A pointer parameter of an entry the runtime declares says nothing
+    /// about the object it is copied into, and a `void *hInstance` among the fields
+    /// of a structure would end the run of slots they form.
+    fn frame_slot_type(
+        &self,
+        vn: VarnodeId,
+        vtype: Rc<crate::dtype::Datatype>,
+        types: &dyn TypeFactory,
+    ) -> Rc<crate::dtype::Datatype> {
+        const MAX_COPIES: usize = 8;
+        if !self.kuna_stated_entry || vtype.get_metatype() != type_metatype::TYPE_PTR {
+            return vtype;
+        }
+        let mut source = vn;
+        for _ in 0..MAX_COPIES {
+            let Some(def) = self.vbank().get(source).and_then(|v| v.get_def()).and_then(|op| self.obank().get(op))
+            else {
+                break;
+            };
+            let from = match def.code() {
+                OpCode::CPUI_COPY | OpCode::CPUI_INDIRECT => def.get_in(0),
+                _ => None,
+            };
+            let Some(from) = from else { return vtype };
+            source = from;
+        }
+        let declared = source != vn
+            && self.vbank().get(source).is_some_and(|v| v.is_input() && v.is_type_lock());
+        if !declared {
+            return vtype;
+        }
+        types.get_base(vtype.get_size(), type_metatype::TYPE_UNKNOWN).unwrap_or(vtype)
     }
 
     /// (kuna `libctypes`) Where `op` sits: its basic block's index and its

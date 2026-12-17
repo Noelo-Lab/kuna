@@ -727,3 +727,15 @@ fn inspect_reports_the_frame_pointer_and_the_stack_pointer() {
     assert_eq!(frame_of("sample_aarch64.o", "_start"), (reg("x29", -0x10), reg("sp", -0x30), sp.clone()));
     assert_eq!(frame_of("sample_aarch64.o", "sum_to"), (Value::Null, reg("sp", -0x20), sp));
 }
+
+/// `stack_homes` keeps the slots a local only passes through, which its
+/// declaration's comment does not name: `score`'s `v2` lives in `stack - 0x10`
+/// and starts as the argument the prologue saved to `stack - 0x20`.
+#[test]
+fn inspect_lists_the_stack_locations_the_comments_leave_out() {
+    let inspected = run_on("long.elf", "inspect", &["score"], &[]).expect("inspect score");
+    let f = &inspected["function"];
+    let code = f["code"].as_str().expect("code");
+    assert!(code.contains("char *v2; // stack - 0x10\n"), "{code}");
+    assert_eq!(f["stack_homes"], serde_json::json!([{"name": "v1", "offsets": [-20]}, {"name": "v2", "offsets": [-32, -16]}]));
+}

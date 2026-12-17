@@ -99,6 +99,11 @@ kuna_options! { self, p1;
         self.print_mut().options.compact_c = mode;
         Ok(msg)
     },
+    "varhomes" => {
+        let (homes, msg) = crate::kuna_varhomes::OptionVarHomes.apply(p1)?;
+        self.print_mut().options.var_homes = homes;
+        Ok(msg)
+    },
     "partialaccess" => {
         let value = on_or_off(p1)?;
         self.print_mut().options.partial_access = value;

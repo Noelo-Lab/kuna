@@ -173,8 +173,13 @@ pub(super) fn inherit_prototypes(
             continue;
         };
         pieces.name = symboltab.symbol(sid).get_name().to_string();
+        // The declaration is laid out under the target's convention.
         let model = prog.arch().declared_model_at(&target, symboltab.symbol(target_sid).get_name()).cloned();
-        prog.arch_mut().symboltab.set_function_proto_pieces(sid, pieces);
+        if prog.arch().is_stated_entry(&target) {
+            prog.arch_mut().set_stated_entry_prototype_at(&addr, pieces);
+        } else {
+            prog.arch_mut().symboltab.set_function_proto_pieces(sid, pieces);
+        }
         if let Some(model) = model {
             prog.arch_mut().set_function_prototype_model_at(&addr, model);
         }

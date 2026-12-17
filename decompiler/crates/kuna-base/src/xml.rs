@@ -1788,9 +1788,9 @@ mod tests {
         // constant in EAX selects and takes the ABI registers as its arguments
         // (option off = two `(*(code *)swi(0x80))()` indirect calls with every
         // argument dead-coded away)
-        // and kuna-entrymainproto / the PE CRT startup's argc/argv/envp call site
-        // types the entry function it calls (wiring-only on the XML path -- the
-        // analyzer tier is real-object only)
+        // and kuna-entrymainproto / a PE's main, wmain and WinMain take the declaration
+        // the C runtime calls them with, and a register main leaves alone is not an
+        // argument of its first call
         // and kuna-switchselector / a lowered-switch cascade whose selector the
         // install cannot re-read is declined, so the compiler's if/else-if chain
         // over the real parameter survives (option off = `switch(0)`, every case
@@ -2532,7 +2532,8 @@ mod tests {
         // and kuna-crtnames / a PE's static C runtime functions are named (option crtnames)
         // and kuna-sehentry / a frame size loaded back past a call of unknown pop resolves the stack pointer
         // and kuna-crtbehave / a PE's string and memory routines are named by what they do (option crtnames)
-        assert_eq!(count, 1164, "corpus file count drifted");
+        // and kuna-varhomes / a local's comment names the one location it lives in (option varhomes)
+        assert_eq!(count, 1166, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

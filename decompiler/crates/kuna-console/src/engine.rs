@@ -7793,6 +7793,11 @@ fn commit_analysis_output(
         );
     }
 
+    // 9a. (kuna `entrymainproto`) The declarations of a PE's `main` and `WinMain`,
+    //     on whatever function carries the name now. A prototype any stream above
+    //     parked there (DWARF, a decorated name) is kept.
+    crate::kuna_userentries::commit(prog, code_space, out.user_entries);
+
     // 10. (kuna `thunknames`) A renamed jump thunk takes its target's prototype,
     //     after every prototype stream above has parked its own.
     kuna_thunknames::inherit_prototypes(prog, code_space, &jump_thunks, &renamed_thunks);
