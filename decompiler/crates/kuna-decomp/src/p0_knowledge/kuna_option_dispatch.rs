@@ -1199,6 +1199,7 @@ kuna_options! { self, p1;
     "tailcallentry" => {
         on_off!(analysis_tailcallentry, "Tail-call function-entry recovery Listing consumer")
     },
+    "sizedend" => on_off!(analysis_sizedend, "The entry after a sized function symbol, a Listing consumer"),
     "calltable" => on_off!(analysis_calltable, "Call-table recovery and the call-table vs switch vote"),
     "stubbinds" => on_off!(analysis_stubbinds, "Stripped Mach-O stubs named from their slot's chained bind"),
     "thunknames" => on_off!(analysis_thunknames, "Placeholder jump thunks named j_<target>"),
