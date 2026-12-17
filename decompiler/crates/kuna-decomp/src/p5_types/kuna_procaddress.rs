@@ -26,7 +26,6 @@
 //!   or of `NULL`, the image itself.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use kuna_base::address::Address;
@@ -38,6 +37,7 @@ use crate::dtype::{Datatype, TypeFactory};
 use crate::fspec::{Containment, FuncCallSpecs, FuncProto, PrototypePieces, EXTRAPOP_UNKNOWN};
 use crate::funcdata::Funcdata;
 use crate::funcdata_varnode::op_iop_decode;
+use crate::kuna_fasthash::{FxHashMap, FxHashSet};
 
 /// The table's declaration of the API `name` for an image of the language
 /// `archid`, and whether it is `__cdecl`.
@@ -54,12 +54,12 @@ pub struct SdkApi {
     pub archid: String,
     pub word_size: uint4,
     /// The pointer type built for each name, `None` for one the table refuses.
-    built: RefCell<HashMap<String, Option<Rc<Datatype>>>>,
+    built: RefCell<FxHashMap<String, Option<Rc<Datatype>>>>,
     /// The (space, offset) of each callee declared as the table's
     /// `GetProcAddress`.
     resolvers: OnceCell<Vec<(int4, u64)>>,
     /// The answers of [`Exports`], by name and library.
-    exported: RefCell<HashMap<(String, String), Option<bool>>>,
+    exported: RefCell<FxHashMap<(String, String), Option<bool>>>,
 }
 
 impl SdkApi {
@@ -69,9 +69,9 @@ impl SdkApi {
             exports,
             archid,
             word_size,
-            built: RefCell::new(HashMap::new()),
+            built: RefCell::new(FxHashMap::default()),
             resolvers: OnceCell::new(),
-            exported: RefCell::new(HashMap::new()),
+            exported: RefCell::new(FxHashMap::default()),
         }
     }
 
@@ -120,7 +120,7 @@ impl SdkApi {
 /// The names a `GetProcAddress` result may take, interned for the naming pass.
 fn intern(name: &str) -> &'static str {
     thread_local! {
-        static NAMES: RefCell<HashSet<&'static str>> = RefCell::new(HashSet::new());
+        static NAMES: RefCell<FxHashSet<&'static str>> = RefCell::new(FxHashSet::default());
     }
     NAMES.with(|names| {
         if let Some(&held) = names.borrow().get(name) {
@@ -208,8 +208,9 @@ const REACH: usize = 1024;
 
 /// Where the result of `op` goes; `None` past [`REACH`] values.
 fn reach(fd: &Funcdata, op: OpId) -> Option<Reach> {
-    let mut out = Reach { values: Vec::new(), stored: Vec::new(), global: false };
-    let mut seen = HashSet::new();
+    // Most results reach a few dozen values: size for that once.
+    let mut out = Reach { values: Vec::with_capacity(64), stored: Vec::new(), global: false };
+    let mut seen = FxHashSet::with_capacity_and_hasher(64, Default::default());
     let mut work = results(fd, op);
     while let Some(vn) = work.pop() {
         if !seen.insert(vn) {
@@ -284,7 +285,7 @@ fn source(fd: &Funcdata, vn: VarnodeId) -> Option<OpId> {
 /// and without a directory; `""` for `GetModuleHandle(NULL)`, the image.
 fn libraries(fd: &Funcdata, vn: VarnodeId) -> Vec<String> {
     let mut found = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = FxHashSet::default();
     let mut work = vec![vn];
     while let Some(vn) = work.pop() {
         if seen.len() >= REACH || !seen.insert(vn) {
@@ -388,7 +389,7 @@ pub fn output_type(fd: &Funcdata, op: OpId) -> Option<Rc<Datatype>> {
 /// the result of a `GetProcAddress` [`requested`] for that one name.
 fn target(fd: &Funcdata, vn: VarnodeId) -> Option<&'static str> {
     let mut name = None;
-    let mut seen = HashSet::new();
+    let mut seen = FxHashSet::default();
     let mut work = vec![vn];
     while let Some(vn) = work.pop() {
         if !seen.insert(vn) {
