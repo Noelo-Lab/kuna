@@ -138,7 +138,8 @@ impl AnalysisPass for FormatStringStaticPass {
         // The same layout decision `LibcTypesPass` makes, so an override's fixed
         // parameters carry the very `FILE *` the callee's parked prototype does.
         let layout = crate::protos::effective_libctypes_layout(ctx.file);
-        let imports = crate::protos::resolved_import_addrs(ctx.file, ctx.bytes);
+        let mut imports = crate::protos::resolved_import_addrs(ctx.file, ctx.bytes);
+        imports.extend(listing.library_names().iter().map(|(addr, name)| (name.clone(), *addr)));
         let dbg = trace_enabled();
 
         // One lift per instruction address, shared by every call site whose

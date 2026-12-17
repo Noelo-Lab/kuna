@@ -76,6 +76,8 @@
     option-off session ends by turning the option on and decompiling call_ret2
     (0x4011f0), a second caller of the get_sp reader, whose callee was already
     walked with the option off: it keeps both too.
+    crtnames is off for stdcallpop_pe_i386.exe, whose strlen would otherwise take
+    its argument from its name.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -132,6 +134,7 @@ c3
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/stdcallpop_pe_i386.exe</com>
+  <com>option crtnames off</com>
   <com>option calleeargs off</com>
   <com>read symbols</com>
   <com>function bounds 0x40264d as nmsg</com>
@@ -140,6 +143,7 @@ c3
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/stdcallpop_pe_i386.exe</com>
+  <com>option crtnames off</com>
   <com>read symbols</com>
   <com>function bounds 0x40264d as nmsg</com>
   <com>load function nmsg</com>
@@ -162,6 +166,7 @@ c3
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file decompiler/crates/kuna-analysis/tests/fixtures/stdcallpop_pe_i386.exe</com>
+  <com>option crtnames off</com>
   <com>read symbols</com>
   <com>function bounds 0x4027a0 as isctype</com>
   <com>load function isctype</com>
