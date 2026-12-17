@@ -2532,7 +2532,9 @@ mod tests {
         // and kuna-crtnames / a PE's static C runtime functions are named (option crtnames)
         // and kuna-sehentry / a frame size loaded back past a call of unknown pop resolves the stack pointer
         // and kuna-varhomes / a local's comment names the one location it lives in (option varhomes)
-        assert_eq!(count, 1165, "corpus file count drifted");
+        // and kuna-stringcalls / the string routines MSVC inlines print as calls (option stringcalls)
+        // and kuna-divnarrow / a division at the width of its operands, not of the divide instruction
+        assert_eq!(count, 1166, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

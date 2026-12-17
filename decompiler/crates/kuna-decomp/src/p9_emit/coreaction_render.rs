@@ -1188,7 +1188,8 @@ fn is_pointer(
                 }
             }
             OpCode::CPUI_CALLOTHER => {
-                if !glb.rep_string || crate::kuna_repstring::input_type(data, op, slot).is_none() {
+                let string = crate::kuna_strloop::input_type(data, op, slot).is_some();
+                if !string && (!glb.rep_string || crate::kuna_repstring::input_type(data, op, slot).is_none()) {
                     return None;
                 }
             }
