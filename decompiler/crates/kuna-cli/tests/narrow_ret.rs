@@ -51,7 +51,7 @@ fn a_call_result_takes_the_width_its_callee_returns() {
     let on = decompile("narrowret_thumb_O2.o", "on");
     let off = decompile("narrowret_thumb_O2.o", "off");
     for (text, byte, flag) in [
-        (&on, "unsigned char v1; // r0", "bool v1; // r0"),
+        (&on, "unsigned char v1; // r5", "bool v1; // r6"),
         (&off, "unsigned int v1; // r5", "unsigned int v1; // r6"),
     ] {
         assert!(text.contains(&format!("int larger_byte(unsigned short a0)\n{{\n  {byte}\n")), "{text}");

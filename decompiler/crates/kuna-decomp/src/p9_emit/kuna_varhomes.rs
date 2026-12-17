@@ -54,16 +54,17 @@ impl OptionVarHomes {
     }
 }
 
-/// The instruction that wrote a location: its space and offset, `(-1, 0)` for a
-/// value held at entry.
+/// An instruction that writes or reads a location: its space and offset,
+/// `(-1, 0)` for what wrote a value held at entry.
 type WriteSite = (int4, u64);
 
 /// The machine reads of one written range.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct Write {
     offset: u64,
     size: int4,
-    reads: u32,
+    /// The instructions that read it.
+    readers: Vec<WriteSite>,
     /// Is the value the one a call, a store or a path merge left in place?
     carried: bool,
 }
@@ -84,16 +85,15 @@ impl HomeReads {
         self.counted.clear();
     }
 
-    /// The reads of `size` bytes at `offset` as `site` wrote them, whole or
-    /// inside a wider write (`r14d` in the `r14` a 32-bit move clears).
-    fn find(&self, site: WriteSite, space: int4, offset: u64, size: int4) -> (u32, bool) {
+    /// The writes `site` made that hold the `size` bytes at `offset`, whole or
+    /// inside a wider one (`r14d` in the `r14` a 32-bit move clears).
+    fn find(&self, site: WriteSite, space: int4, offset: u64, size: int4) -> impl Iterator<Item = &Write> {
         let end = offset as u128 + size as u128;
         self.writes
             .get(&(site, space))
             .into_iter()
             .flatten()
-            .filter(|w| w.offset <= offset && end <= w.offset as u128 + w.size as u128)
-            .fold((0, false), |(reads, carried), w| (reads + w.reads, carried | w.carried))
+            .filter(move |w| w.offset <= offset && end <= w.offset as u128 + w.size as u128)
     }
 }
 
@@ -170,20 +170,20 @@ fn count_read(fd: &mut Funcdata, op: OpId, vn: VarnodeId) {
     let Some(site) = site_of(def.map(|def| def.get_addr())) else { return };
     let (space, offset, size) = (value.get_space().get_index(), value.get_offset(), value.get_size());
     let carried = def.is_some_and(|def| marker(def.code()));
-    let read = u32::from(uses_value(fd, op, vn));
+    let read = uses_value(fd, op, vn).then_some(reader);
     let writes = fd.kuna_home_reads.writes.entry((site, space)).or_default();
     match writes.iter_mut().find(|w| w.offset == offset && w.size == size) {
         Some(write) => {
-            write.reads += read;
+            write.readers.extend(read);
             write.carried |= carried;
         }
-        None => writes.push(Write { offset, size, reads: read, carried }),
+        None => writes.push(Write { offset, size, readers: read.into_iter().collect(), carried }),
     }
 }
 
-/// The instructions that still read `vn` itself.
-fn direct_reads(fd: &Funcdata, vn: VarnodeId) -> u32 {
-    let Some(value) = fd.vbank().get(vn) else { return 0 };
+/// The instructions that still name `vn`, less those counted already.
+fn direct_readers(fd: &Funcdata, vn: VarnodeId) -> Vec<WriteSite> {
+    let Some(value) = fd.vbank().get(vn) else { return Vec::new() };
     let mut readers: Vec<WriteSite> = value
         .descend_iter()
         .filter(|&op| uses_value(fd, op, vn))
@@ -193,7 +193,7 @@ fn direct_reads(fd: &Funcdata, vn: VarnodeId) -> u32 {
         .collect();
     readers.sort_unstable();
     readers.dedup();
-    readers.len() as u32
+    readers
 }
 
 /// How a location holds a variable's value.
@@ -262,19 +262,19 @@ fn places(
     inputs: bool,
 ) -> (Vec<Place>, Option<StorageComment>) {
     let mut found: BTreeMap<(int4, u64), Place> = BTreeMap::new();
-    let mut counted = FxHashSet::default();
+    let mut seen = FxHashSet::default();
+    let mut counted: FxHashSet<WriteSite> = FxHashSet::default();
+    let mut direct = Vec::new();
     let mut fallback = None;
     for &high in highs {
         let first = walk_homes(fd, high, inputs, &mut |address, size, origin| {
-            let (site, marked, mut reads) = match origin {
+            let (site, marked, instance) = match origin {
                 HomeOrigin::Symbol => return,
                 HomeOrigin::Instance(vn) => {
-                    let Some(value) = fd.vbank().get(vn) else { return };
-                    let def = value.get_def().and_then(|def| fd.obank().get(def));
-                    let marked = def.is_some_and(|def| marker(def.code()));
-                    (site_of(def.map(|def| def.get_addr())), marked, direct_reads(fd, vn))
+                    let def = fd.vbank().get(vn).and_then(|value| value.get_def()).and_then(|def| fd.obank().get(def));
+                    (site_of(def.map(|def| def.get_addr())), def.is_some_and(|def| marker(def.code())), Some(vn))
                 }
-                HomeOrigin::Source(source) => (site_of(source.write_address.as_ref()), false, 0),
+                HomeOrigin::Source(source) => (site_of(source.write_address.as_ref()), false, None),
             };
             let (Some(space), Some(site)) = (address.get_space(), site) else { return };
             let key = (space.get_index(), address.get_offset());
@@ -293,19 +293,31 @@ fn places(
                     })
                 }
             };
-            if counted.insert((site, key, size)) {
-                let (propagated, left) = fd.kuna_home_reads.find(site, key.0, key.1, size);
-                reads += propagated;
-                let carried = marked || left;
+            if seen.insert((site, key, size)) {
+                let mut carried = marked;
+                for write in fd.kuna_home_reads.find(site, key.0, key.1, size) {
+                    place.reads += write.readers.len() as u32;
+                    carried |= write.carried;
+                    counted.extend(&write.readers);
+                }
                 place.writes += u32::from(!carried);
                 place.carried |= carried;
             }
+            if let Some(vn) = instance {
+                direct.extend(direct_readers(fd, vn).into_iter().map(|reader| (key, reader)));
+            }
             place.first = place.first.min(site);
             place.size = place.size.max(size);
-            place.reads += reads;
         });
         if let Some(Some(first)) = first {
             fallback.get_or_insert(temporary(first));
+        }
+    }
+    // An instruction counted for the location it read may name the value itself
+    // after a later rewrite.
+    for (key, reader) in direct {
+        if let Some(place) = found.get_mut(&key).filter(|_| !counted.contains(&reader)) {
+            place.reads += 1;
         }
     }
     fold_join_pieces(arch, &mut found);

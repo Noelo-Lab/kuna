@@ -125,10 +125,9 @@ fn a_byte_of_a_register_is_counted_for_the_register() {
 #[test]
 fn a_read_of_the_wide_register_counts_for_the_half_the_move_wrote() {
     let site = (0, 0x1000);
-    let write = |offset, size, reads| Write { offset, size, reads, carried: false };
+    let write = |offset, size, reads| Write { offset, size, readers: vec![(0, 0x2000); reads], carried: false };
     let mut reads = HomeReads::default();
     reads.writes.insert((site, 1), vec![write(0xb0, 4, 1), write(0xb0, 8, 2), write(0xb8, 4, 7)]);
-    assert_eq!(reads.find(site, 1, 0xb0, 4), (3, false));
-    assert_eq!(reads.find(site, 1, 0xb0, 8), (2, false));
-    assert_eq!(reads.find((0, 0x1004), 1, 0xb0, 4), (0, false));
+    let count = |site, size| reads.find(site, 1, 0xb0, size).map(|write| write.readers.len()).sum::<usize>();
+    assert_eq!((count(site, 4), count(site, 8), count((0, 0x1004), 4)), (3, 2, 0));
 }

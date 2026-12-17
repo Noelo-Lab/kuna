@@ -120,7 +120,10 @@ fn the_default_names_the_home_a_value_is_read_from() {
         assert!(declarations.iter().any(|line| line.ends_with(expected)), "{function}:\n{output}");
         assert!(!declarations.iter().any(|line| line.contains(" | ")), "{function}:\n{output}");
         let code = |text: &str| -> Vec<String> {
-            text.lines().map(|line| line.split("; // ").next().unwrap_or("").to_string()).collect()
+            text.lines()
+                .skip_while(|line| *line != "{")
+                .map(|line| line.split("; // ").next().unwrap_or("").to_string())
+                .collect()
         };
         assert_eq!(code(&output), code(&listed), "{function}");
     }
