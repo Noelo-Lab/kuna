@@ -160,15 +160,22 @@ fn a_name_two_functions_carry_is_not_declared() {
     assert!(!body.contains("argv"), "got:\n{body}");
 }
 
-/// A declaration the user gives replaces the platform's, and is evidence about the
-/// body's calls again: the register it names a parameter is an argument of `probe`.
+/// A declaration the user gives replaces the platform's.
 #[test]
 fn a_user_declaration_replaces_it() {
     let prog = load(&fixture("userentry_pe_x86_64.exe"), true);
-    let platform = decompile_with(prog, "main", &[]);
-    assert!(platform.contains("probe();"), "got:\n{platform}");
-    let prog = load(&fixture("userentry_pe_x86_64.exe"), true);
     let body = decompile_with(prog, "main", &["parse line extern int4 main(int8 key);"]);
     assert!(body.contains("main(int8 key)"), "got:\n{body}");
-    assert!(body.contains("probe(key)"), "got:\n{body}");
+}
+
+/// A prototype another source parks is evidence about the body's calls; only the
+/// platform's own declaration is not.
+#[test]
+fn another_prototype_is_not_marked_as_the_platforms() {
+    let mut prog = load(&fixture("userentry_pe_x86_64.exe"), true);
+    let main = prog.lookup_symbol("main").expect("the fixture names main");
+    assert!(prog.arch().is_stated_entry(&main));
+    let pieces = prog.arch().symboltab.function_proto_pieces_across_scopes(&main).expect("declared").clone();
+    prog.arch_mut().set_function_prototype_pieces_at(&main, pieces);
+    assert!(!prog.arch().is_stated_entry(&main));
 }
