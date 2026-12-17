@@ -7580,7 +7580,10 @@ every other binary's pass list is byte-identical to before the pass existed):
   libraries implement as `memmove`; `_alloca_probe` and `_chkstk`; `_malloc_base` and
   `malloc`; a `long` function that is its `int` twin) has one name. Each candidate
   carries its length, its database flags, the specific hashes it was seen with, and the
-  full hashes of the functions it calls and is called by.
+  full hashes of the functions it calls and is called by. A named candidate alone under
+  its hash, unrestricted and at the threshold on its length, keeps neither specific
+  hashes nor relations: they cannot change its outcome. The generator records its
+  inputs and their digests in the `README.md` beside the table.
   **Score.** The fingerprint is FID's, over the body Ghidra would give the function
   (`extent.rs (ExtentBound::Entries)`): it ends at any other function's entry, and code
   a conditional branch reaches past one, such as an exception funclet, is still its own.
