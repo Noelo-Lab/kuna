@@ -1329,6 +1329,28 @@ fn builtin(data: &Funcdata, op_id: OpId) -> Option<u32> {
         .then_some(id)
 }
 
+/// Is `op_id` a fill builtin?
+pub(crate) fn is_fill(data: &Funcdata, op_id: OpId) -> bool {
+    matches!(
+        builtin(data, op_id),
+        Some(BUILTIN_MEMSET | BUILTIN_MEMSET16 | BUILTIN_MEMSET32 | BUILTIN_MEMSET64)
+    )
+}
+
+/// The fixed address a copy builtin reads from: a constant, or the
+/// `PTRSUB(#0,#address)` the type pass makes of one.
+pub(crate) fn fixed_source(data: &Funcdata, op_id: OpId) -> Option<u64> {
+    if builtin(data, op_id) != Some(BUILTIN_MEMCPY) {
+        return None;
+    }
+    let source = copied(data, op(data, op_id)?.get_in(2)?);
+    constant(data, source).or_else(|| {
+        let address = op(data, data.vbank().get(source)?.get_def()?)?;
+        let based_at_zero = address.code() == CPUI_PTRSUB && constant(data, address.get_in(0)?) == Some(0);
+        based_at_zero.then(|| constant(data, address.get_in(1)?)).flatten()
+    })
+}
+
 /// The type of a pointer operand of a copy, fill or compare builtin: `void *`,
 /// a pointer to the element of a `builtin_memset16`/`32`/`64`, or `char *` for
 /// a compare, whose constant operand is then printed as the string it is.
