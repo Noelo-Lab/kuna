@@ -2393,6 +2393,22 @@ impl ArchContext {
             && addr.get_space().is_some_and(|s| self.stated_entries.contains(&(s.get_index(), addr.get_offset())))
     }
 
+    /// (kuna `wintypes`) The table name and parameter count of the library
+    /// declaration parked on the callee at `addr`, without copying it.
+    pub fn callee_library_declaration(&self, addr: &Address) -> Option<(&str, usize)> {
+        if self.remote_scope.is_some() {
+            return None;
+        }
+        let space_index = addr.get_space()?.get_index();
+        let offset = addr.get_offset();
+        self.callee_protos
+            .iter()
+            .find(|(si, off, _)| *si == space_index && *off == offset)
+            .map(|(_, _, pieces)| pieces)
+            .filter(|pieces| pieces.kuna_library_table && !pieces.name.is_empty())
+            .map(|pieces| (pieces.name.as_str(), pieces.intypes.len()))
+    }
+
     /// (kuna `libcnames`) The library names the prototype parked on the
     /// callee at `addr` carries, without copying the prototype.
     pub fn callee_library_names(&self, addr: &Address) -> Option<&'static crate::kuna_libcnames::LibraryNames> {

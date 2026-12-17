@@ -3692,3 +3692,15 @@ instruction (`0x100012b0`). A copy that handles overlap (`0x10001210`), one that
 forwards (`0x10001240`) and a `strnlen` whose VEX path is chosen by the variable that
 the code after a `cpuid` writes (`0x100012e0`) are routines. Built from the `.s` file
 with clang and lld-link (recipe in its header). Used by `tests/stages/kuna-crtbehave.xml`.
+
+## winconstants_i386, winconstants_x86_64, winconstants_ambiguous_i386
+
+`winconstants_i386.exe` (3072 bytes, SHA-256
+`b74298335edf74ec5e87a1a43720a6e22a5703cd3dc67816282e24f94f9812e6`) and `winconstants_x86_64.exe` (3584 bytes, SHA-256
+`0cff1762419faa5b85b21f3faf3e323ab7f6b7fec1ee0ebc8db6ff960467404d`) are built from `winconstants.c`, and
+`winconstants_ambiguous_i386.exe` (2560 bytes, SHA-256
+`964c7bfb1a80b5fbe51782aa48a5bc4460a3a943f85807e3c1cc72819dd34394`) from `winconstants_ambiguous.c`, the
+same way as `wintypes` above (each header comment gives the commands). Every constant is a number in a
+slot the Windows metadata ties to a set of values; in the second source, a value the metadata names twice
+or with a member of another set. No symbols. Used by `tests/stages/kuna-winconstants.xml` and
+`kuna-cli/tests/windows_types.rs`.

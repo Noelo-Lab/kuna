@@ -63,8 +63,9 @@ pub struct LoadOptions {
     pub symbolnamechars: NameChars,
     /// `libctypes`: the named libc aggregate types.
     pub libctypes: LibcTypesLayout,
-    /// `wintypes`: the Windows API prototypes, typedefs and records.
-    pub wintypes: bool,
+    /// `wintypes`: the Windows API prototypes, typedefs and records, and the
+    /// names of their constants.
+    pub wintypes: crate::kuna_wintypes::Mode,
     /// `calltargettype`: give DWARF function pointers their prototypes.
     pub calltargettype: bool,
     /// `macho-arm64e`: select the Apple-Silicon spec for an arm64e Mach-O.
@@ -109,7 +110,7 @@ impl Default for LoadOptions {
             goabi: true,
             symbolnamechars: NameChars::default(),
             libctypes: LibcTypesLayout::Glibc,
-            wintypes: true,
+            wintypes: crate::kuna_wintypes::Mode::Constants,
             calltargettype: true,
             macho_arm64e: true,
             sourcelang: None,
@@ -404,8 +405,9 @@ pub mod env {
         }
     }
 
-    pub fn wintypes() -> bool {
-        env_toggle(crate::kuna_wintypes::WINTYPES_ENV, true)
+    pub fn wintypes() -> crate::kuna_wintypes::Mode {
+        std::env::var(crate::kuna_wintypes::WINTYPES_ENV)
+            .map_or(crate::kuna_wintypes::Mode::Constants, |v| crate::kuna_wintypes::from_env_value(&v))
     }
 
     pub fn calltargettype() -> bool {
@@ -555,7 +557,7 @@ mod tests {
             kernelcache_boot: KernelcacheBoot::Off,
             symbolnamechars: NameChars::Ident,
             libctypes: LibcTypesLayout::Glibc,
-            wintypes: false,
+            wintypes: crate::kuna_wintypes::Mode::Off,
             calltargettype: false,
             macho_arm64e: false,
             sourcelang: Some(SourceLang::Rust),

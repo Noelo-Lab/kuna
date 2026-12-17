@@ -2535,13 +2535,14 @@ mod tests {
         // and kuna-divnarrow / a division at the width of its operands, not of the divide instruction
         // and kuna-splitinit, -regs / a string buffer and the zero fill behind its text are one array (option arraysize)
         // and kuna-splitinit-apart / a text and a zeroed array behind it that is passed, stored or read in place stay two
+        // and kuna-winconstants / a Windows API call's constants print as the SDK's names (option wintypes constants)
         // and kuna-crtnames / a PE's static C runtime functions are named (option crtnames)
         // and kuna-sehentry / a frame size loaded back past a call of unknown pop resolves the stack pointer
         // and kuna-cexitreturns / a call to _cexit returns to its caller
         // and kuna-crtbehave / a PE's string and memory routines are named by what they do (option crtnames)
         // and kuna-popmix / an undeclared C runtime import pops nothing, and a pointer difference is no stack address
         // and kuna-popmix-gcc / a C runtime import's bound pop does not move a declared pop's error
-        assert_eq!(count, 1174, "corpus file count drifted");
+        assert_eq!(count, 1175, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

@@ -19,6 +19,7 @@ enum Encoding {
     SymbolNameChars,
     Trimmed,
     LibcTypes,
+    WinTypes,
     Kernelcache,
     SourceLang,
     Ppc32Pic,
@@ -35,7 +36,7 @@ fn binding(name: &str) -> Option<(&'static str, Encoding)> {
         "goabi" => (kuna_goabi::GOABI_ENV, DefaultOn),
         "symbolnamechars" => (kuna_symbolnamechars::SYMBOLNAMECHARS_ENV, SymbolNameChars),
         "libctypes" => (kuna_libctypes::LIBCTYPES_ENV, LibcTypes),
-        "wintypes" => (kuna_wintypes::WINTYPES_ENV, DefaultOn),
+        "wintypes" => (kuna_wintypes::WINTYPES_ENV, WinTypes),
         "calltargettype" => (kuna_calltargettype::CALLTARGETTYPE_ENV, DefaultOn),
         "macho-arm64e" => (kuna_macho_arm64e::MACHO_ARM64E_ENV, DefaultOn),
         "sourcelang" => (kuna_sourcelang::SOURCELANG_ENV, SourceLang),
@@ -62,6 +63,7 @@ impl Encoding {
                 .as_str()
                 .into(),
             Self::Trimmed => value.trim().into(),
+            Self::WinTypes => kuna_wintypes::from_env_value(value).as_str().into(),
             Self::Kernelcache => {
                 kuna_kernelcache::KernelcacheChoice::parse(value).unwrap_or_default().as_str().into()
             }

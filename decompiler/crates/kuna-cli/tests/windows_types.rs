@@ -2,9 +2,10 @@
 //! parameters, and the records and typedefs they mention reach the locals, the
 //! signatures and the exported header.
 //!
-//! Fixtures: `kuna-analysis/tests/fixtures/wintypes_{i386,x86_64}.exe`
-//! (source beside them). The printed C is pinned by
-//! `tests/stages/kuna-wintypes.xml`; here are the surfaces that print it.
+//! Fixtures: `kuna-analysis/tests/fixtures/wintypes_{i386,x86_64}.exe` and
+//! `winconstants_{i386,x86_64}.exe` (sources beside them). The printed C is
+//! pinned by `tests/stages/kuna-wintypes.xml` and `kuna-winconstants.xml`;
+//! here are the surfaces that print it.
 
 use std::process::Command;
 
@@ -109,4 +110,40 @@ fn off_is_the_hand_written_table() {
 fn an_elf_is_left_alone() {
     let on = decompile("libcnames_x86_64", "copy_file", &[]);
     assert_eq!(on, decompile("libcnames_x86_64", "copy_file", &["--option", "wintypes", "off"]));
+}
+
+/// (`wintypes constants`) A constant in a slot the metadata ties to a set of
+/// values prints by the SDK's name, under `sdk` as the number, the same in a
+/// worker, and an exported project defines each name it prints.
+#[test]
+fn constants_print_as_the_sdk_names() {
+    let named = decompile("winconstants_i386.exe", "0x401000", &[]);
+    assert!(named.contains("OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,FALSE,a0);"), "{named}");
+    let numbers = decompile("winconstants_i386.exe", "0x401000", &["--option", "wintypes", "sdk"]);
+    assert!(numbers.contains("OpenProcess(0x410,0,a0);"), "{numbers}");
+    let binary = common::fixture("winconstants_x86_64.exe");
+    let all = |jobs: &str| {
+        let (text, stderr, code) = common::run_kuna(&["decompile-all", &binary, "--jobs", jobs, "--option", "protoorder", "off"]);
+        assert_eq!(code, 0, "{stderr}");
+        text
+    };
+    let serial = all("1");
+    assert!(serial.contains("RegOpenKeyExA(HKEY_CURRENT_USER,"), "{serial}");
+    assert_eq!(serial, all("4"), "a worker names the same constants");
+    let out = common::scratch_file("winconstants-project", "dir");
+    let (_, stderr, code) = common::run_kuna(&["decompile-project", &binary, "-o", out.to_str().expect("utf-8 path")]);
+    assert_eq!(code, 0, "{stderr}");
+    let header = std::fs::read_to_string(out.join("winconstants_x86_64.exe.h")).expect("the header");
+    for define in [
+        "#ifndef HKEY_CURRENT_USER\n#define HKEY_CURRENT_USER ((HKEY)0xffffffff80000001)\n#endif",
+        "#define PROCESS_QUERY_INFORMATION 0x400\n",
+        "#define FALSE 0\n",
+        "#define MEM_COMMIT 0x1000\n",
+    ] {
+        assert!(header.contains(define), "{define}: {header}");
+    }
+    let mut gcc = Command::new("gcc");
+    gcc.args(["-fsyntax-only", "-w", "-Wno-error=int-conversion"]).arg(out.join("winconstants_x86_64.exe.c"));
+    process::optional_output(&mut gcc);
+    std::fs::remove_dir_all(&out).ok();
 }

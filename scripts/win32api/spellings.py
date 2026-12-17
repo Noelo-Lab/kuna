@@ -47,6 +47,30 @@ def _name(spelled: str) -> str | None:
     return s if re.fullmatch(r"\w+", s) else None
 
 
+def names(include: str) -> dict[str, set[str]]:
+    """The macros and enumerators the headers under `include` define, by name only, from the files
+    [`read`] would take names from, each with the names its definitions are spelled with
+    (`MB_ICONERROR` with `MB_ICONHAND`; `__MINGW_NAME_AW(SHCNF_PATH)` stands for `SHCNF_PATHA` and
+    `SHCNF_PATHW`)."""
+    out: dict[str, set[str]] = {}
+    declared: dict[str, bool] = {}
+    for root, _, files in os.walk(include):
+        for name in files:
+            path = os.path.join(root, name)
+            if not name.endswith(".h") or not _declared(path, declared):
+                continue
+            with open(path, encoding="latin-1") as f:
+                text = f.read()
+            for macro, call, body in re.findall(r"^\s*#\s*define\s+(\w+)(\(?)[ \t]*(.*)", text, re.M):
+                spelled = out.setdefault(macro, set())
+                if not call:
+                    body = re.sub(r"__MINGW_NAME_AW\((\w+)\)", r"\1A \1W", body.split("/*")[0].split("//")[0])
+                    spelled.update(re.findall(r"[A-Za-z_]\w*", body))
+            for enumerator in re.findall(r"^\s*(\w+)\s*(?:=[^=]|,|$)", text, re.M):
+                out.setdefault(enumerator, set())
+    return out
+
+
 def read(include: str, clang: str = "clang", target: str = "x86_64-w64-mingw32") -> tuple[dict, dict]:
     """({function: [result, parameter, ...]}, {record: {field: name}}); `*NAME` is a function pointer typedef."""
     with tempfile.TemporaryDirectory() as tmp:
