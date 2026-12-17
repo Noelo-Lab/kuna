@@ -2534,7 +2534,9 @@ mod tests {
         // and kuna-varhomes / a local's comment names the one location it lives in (option varhomes)
         // and kuna-stringcalls / the string routines MSVC inlines print as calls (option stringcalls)
         // and kuna-divnarrow / a division at the width of its operands, not of the divide instruction
-        assert_eq!(count, 1166, "corpus file count drifted");
+        // and kuna-splitinit, -regs / a string buffer and the zero fill behind its text are one array (option arraysize)
+        // and kuna-splitinit-apart / a text and a zeroed array behind it that is passed, stored or read in place stay two
+        assert_eq!(count, 1169, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
