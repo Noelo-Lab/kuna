@@ -184,6 +184,13 @@ fn names_from<Pe: ImageNtHeaders>(pe: &PeFile<Pe>, wanted: &dyn Fn(&[u8]) -> boo
     names
 }
 
+/// Is `dll`, in any case, a Microsoft C or C++ runtime: one
+/// [`c_runtime_import_names`] reads, or a `msvcp*` C++ library?
+pub(crate) fn is_microsoft_runtime(dll: &[u8]) -> bool {
+    let dll = dll.to_ascii_lowercase();
+    is_c_runtime_dll(&dll) || dll.starts_with(b"msvcp")
+}
+
 fn is_c_runtime_dll(dll: &[u8]) -> bool {
     dll.starts_with(b"msvcr")
         || dll.starts_with(b"ucrtbase")

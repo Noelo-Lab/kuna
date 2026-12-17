@@ -4718,6 +4718,35 @@ moves.
   `[esp+k]` in a GCC fixed frame by 4. Only where the default model's `extrapop`
   is unknown and the spec registers a `__cdecl` model of its own, so x86-64 and
   every ELF are untouched.
+
+  A C runtime import that no table declares has no prototype to carry that
+  model: the call kept the default's unknown pop, and the stack solver guessed
+  it from the pushes in front of the call. Beside a declared `__stdcall` import
+  the guesses credited msvcr80's `srand` with the argument pushed for it, and
+  every later stack offset in the function was 4 bytes high. On an i386 PE,
+  `LibProtoPass` therefore also binds the spec's `__cdecl` model by address to
+  each import from a Microsoft C or C++ runtime DLL (the list above and
+  `msvcp*`) that the pass does not declare itself (a declaration takes
+  `__cdecl` by name, as above), at its address-table slot and at any thunk
+  that jumps through it
+  (`decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_crtcdecl.rs
+  (bind)`), so the call's arguments are recovered under that model and its pop
+  is exact. The exceptions are what the runtimes export under another
+  convention, as the mingw-w64 import libraries decorate them
+  (`_CxxThrowException@8`, `@_malloc_crt@4`), the compiler's 64-bit arithmetic
+  helpers (`_alldiv` and its kin pop their operands), the stack-moving helpers
+  the compiler spec replaces by name (`_chkstk`, `_EH_prolog`), the helpers
+  that take their operand in a register (`_ftol`, the `libm_sse2` family),
+  whose callers push nothing, so the guess is exact already, a mangled C++
+  name, which its demangled declaration covers, and an x87 intrinsic. A call
+  through a register loaded from the slot (`mov ebx,[rand]; call ebx`) is
+  resolved only after the calls took their models; `ActionDeindirect` then
+  gives it the bound model's pop
+  (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_slotdeindirect.rs
+  (bound_pop)`) and keeps its model, so the function does not restart. In a
+  function that keeps a declared pop its callee's own code contradicts, the
+  bound pop goes back to the guess (Chapter 04, `settle_declared_pops`).
+  `tests/stages/kuna-popmix.xml`.
 - **(kuna) Declared names** (`declaredlibcproto`,
   `decompiler/crates/kuna-analysis/src/analyzers/protos/mod.rs (declared_libc_prototype)`,
   consulted from `decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::declare_function)`):

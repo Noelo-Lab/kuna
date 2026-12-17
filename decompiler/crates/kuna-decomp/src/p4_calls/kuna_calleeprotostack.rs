@@ -185,6 +185,14 @@ pub fn every_pop_exact(data: &crate::funcdata::Funcdata) -> bool {
 /// at fixed offsets, so one corrected pop among them moves where a guessed
 /// call's arguments are read, and an undeclared callee loses the one its
 /// neighbour's slot now shares.
+///
+/// Where it gives them back, a C runtime import that takes its pop only from
+/// the `__cdecl` the analysis tier bound it to goes back to the guess too
+/// ([`bound_runtime_pop`]): the guess at such an import is what absorbed a
+/// given-back pop's error before that binding. A MinGW `mbrtowc` declared
+/// under `__stdcall` is credited with popping its arguments, and with
+/// `localeconv`'s pop exact on the same path, every slot after the join
+/// moves.
 pub fn settle_declared_pops(data: &mut crate::funcdata::Funcdata) {
     let taken: Vec<(int4, int4)> =
         (0..data.num_calls()).filter_map(|i| evidence_replaced(data, i).map(|declared| (i, declared))).collect();
@@ -199,6 +207,21 @@ pub fn settle_declared_pops(data: &mut crate::funcdata::Funcdata) {
     for (i, declared) in taken {
         data.get_call_specs_mut(i).proto_mut().set_extra_pop(declared);
     }
+    for i in 0..data.num_calls() {
+        if bound_runtime_pop(data, i) {
+            data.get_call_specs_mut(i).proto_mut().set_extra_pop(EXTRAPOP_UNKNOWN);
+        }
+    }
+}
+
+/// Does call spec `i` take its pop only from the `__cdecl` the analysis tier
+/// bound an undeclared C runtime import to
+/// ([`crate::Architecture::loader_proto_models`])?
+fn bound_runtime_pop(data: &crate::funcdata::Funcdata, i: int4) -> bool {
+    let fc = data.get_call_specs(i);
+    !fc.proto().is_input_locked()
+        && fc.get_extra_pop() != EXTRAPOP_UNKNOWN
+        && data.get_arch().bound_proto_model(fc.get_entry_address()).is_some_and(|m| m.get_name() == "__cdecl")
 }
 
 /// Will call spec `i`, through a register its own block loads from an
