@@ -5,7 +5,9 @@
 //! read and may not write. The caller can ask for another value of every variable of
 //! the image, so that what the routine does does not rest on one. A run stops at
 //! anything that would leave that model: a call, a user-defined or float operation,
-//! an access to an unmapped byte, or more work than its budget.
+//! an access to an unmapped byte, or more work than its budget. Every instruction
+//! costs at least one operation, and the routine as a whole has an [`ALLOWANCE`] and
+//! at most [`MAX_CODE`] instructions, so no input keeps the machine long.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -29,6 +31,8 @@ pub(super) enum Stop {
     /// An operation the machine does not model.
     Unmodelled,
     Budget,
+    /// A return with the caller's stack pointer or a saved register changed.
+    Frame,
 }
 
 /// Mapped runs of writable bytes, each with nothing mapped around it.
@@ -56,7 +60,7 @@ impl Memory {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Place {
     Constant(u64),
     /// An offset into [`Machine::registers`], past the registers for a temporary.
@@ -139,6 +143,10 @@ struct Insn {
     /// What the instruction reads and writes, where it only computes registers from
     /// registers: it runs once for each value of what it reads.
     pure: Option<Summary>,
+    /// The other place a conditional jump goes, and which of its two ways runs took:
+    /// 1 on to `next`, 2 to the target.
+    jump: Option<u64>,
+    ways: Cell<u8>,
 }
 
 /// The registers an instruction reads before it writes them, and those it writes.
@@ -186,6 +194,10 @@ impl Summary {
 /// kept for one routine.
 const RECALLED: usize = 8;
 const RECALLS: usize = 1 << 16;
+/// P-code operations all runs of one routine may take, and the most instructions they
+/// may come to: four times the body a candidate may have.
+pub(super) const ALLOWANCE: u64 = 64_000_000;
+const MAX_CODE: usize = 4096;
 
 /// The x86 register space, and the room after it for one instruction's temporaries.
 const REGISTERS: usize = 0x4000;
@@ -235,6 +247,8 @@ impl PcodeEmit for Emit {
 pub(super) struct Image {
     /// The ranges the program may write.
     pub(super) variables: Vec<(u64, u64)>,
+    /// The ranges of its code.
+    pub(super) exec: Vec<(u64, u64)>,
     /// The `/GS` cookie, the one variable whose value is the program's business.
     pub(super) cookie: Option<u64>,
     /// `__security_check_cookie`, the one function a run enters.
@@ -257,6 +271,8 @@ pub(super) struct Machine<'a> {
     pub(super) assumed: Option<(Rc<[u64]>, u64)>,
     /// Whether a run read a variable of the image.
     readers: RefCell<BTreeSet<u64>>,
+    /// The variables of the image the runs read, by address.
+    read: RefCell<BTreeSet<u64>>,
     /// The instruction being run.
     at: u64,
     code: HashMap<u64, Option<Rc<Insn>>, BuildHasherDefault<Spread>>,
@@ -275,6 +291,8 @@ pub(super) struct Machine<'a> {
     recalled: HashMap<Box<[u8]>, Box<[u8]>, BuildHasherDefault<Spread>>,
     key: Vec<u8>,
     pub(super) memory: Memory,
+    /// What is left of the routine's [`ALLOWANCE`].
+    allowance: u64,
 }
 
 impl<'a> Machine<'a> {
@@ -295,6 +313,7 @@ impl<'a> Machine<'a> {
             pshuflw: operations.iter().position(|name| name == "pshuflw").map(|at| at as u64),
             assumed: None,
             readers: RefCell::default(),
+            read: RefCell::default(),
             at: 0,
             code: HashMap::default(),
             translated: HashMap::default(),
@@ -310,6 +329,7 @@ impl<'a> Machine<'a> {
                 .map(|flag| flag.offset as usize)
                 .collect(),
             memory: Memory::default(),
+            allowance: ALLOWANCE,
         }
     }
 
@@ -324,28 +344,177 @@ impl<'a> Machine<'a> {
         self.beyond.clear();
         self.assumed = None;
         self.readers.get_mut().clear();
+        self.read.get_mut().clear();
+        self.allowance = ALLOWANCE;
     }
 
-    /// Run from `entry` until control reaches `until`. `budget` is in p-code operations.
-    pub(super) fn run(&mut self, entry: u64, until: u64, mut budget: u32) -> Result<(), Stop> {
+    /// Run from `entry` until control reaches `until`. `budget` is in p-code operations,
+    /// and comes out of the routine's allowance.
+    pub(super) fn run(&mut self, entry: u64, until: u64, budget: u32) -> Result<(), Stop> {
+        let given = budget.min(u32::try_from(self.allowance).unwrap_or(u32::MAX));
+        let mut budget = given;
+        let ran = self.walk(entry, until, &mut budget);
+        self.allowance -= u64::from(given - budget);
+        ran
+    }
+
+    fn walk(&mut self, entry: u64, until: u64, budget: &mut u32) -> Result<(), Stop> {
         let mut pc = entry;
         while pc != until {
             self.at = pc;
-            let stepped = self.decode(pc).ok_or(Stop::Unmodelled).and_then(|insn| match &insn.pure {
-                Some(summary) if budget as usize >= insn.ops.len() => self.recall(pc, &insn, summary, &mut budget),
-                _ => self.step(&insn, &mut budget),
-            });
+            let insn = match self.decode(pc) {
+                Ok(insn) => insn,
+                Err(stop) => {
+                    if stop == Stop::Unmodelled {
+                        self.beyond.insert(pc);
+                    }
+                    return Err(stop);
+                }
+            };
+            if insn.ops.is_empty() {
+                *budget = budget.checked_sub(1).ok_or(Stop::Budget)?;
+            }
+            let stepped = match &insn.pure {
+                Some(summary) if *budget as usize >= insn.ops.len() => self.recall(pc, &insn, summary, budget),
+                _ => self.step(&insn, budget),
+            };
             if stepped == Err(Stop::Unmodelled) {
                 self.beyond.insert(pc);
             }
-            pc = stepped?;
+            let next = stepped?;
+            if insn.jump.is_some() {
+                insn.ways.set(insn.ways.get() | if next == insn.next { 1 } else { 2 });
+            }
+            pc = next;
         }
         Ok(())
+    }
+
+    /// Whether the instruction a run stopped at is of a vector extension newer than SSE3:
+    /// one with a VEX or EVEX prefix, or of the `0F 38` and `0F 3A` opcode maps.
+    pub(super) fn stopped_at_vector(&self) -> bool {
+        let mut code = [0; 16];
+        if self.image.fill_span(&mut code, self.at) != 0 {
+            return false;
+        }
+        let legacy = |b: &u8| matches!(b, 0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 | 0x66 | 0x67 | 0xf2 | 0xf3);
+        let at = code.iter().take(4).take_while(|b| legacy(b)).count();
+        // Outside 64-bit mode these bytes are LES, LDS and BOUND unless the next names registers.
+        if matches!(code[at], 0xc4 | 0xc5 | 0x62) {
+            return self.pointer == 8 || code[at + 1] >= 0xc0;
+        }
+        let at = at + usize::from(self.pointer == 8 && code[at] & 0xf0 == 0x40);
+        matches!(code[at..at + 2], [0x0f, 0x38 | 0x3a])
+    }
+
+    /// Whether the instructions run so far may count in 16 bits, which wraps at 65,536:
+    /// they step a word by a constant, or widen the word of a register they step or a
+    /// word of the frame.
+    pub(super) fn computes_words(&self) -> bool {
+        let register = |operand: Option<Operand>| match operand {
+            Some(Operand { place: Place::Register(at), size }) if at < REGISTERS => Some((at, size)),
+            _ => None,
+        };
+        let frame: Vec<usize> = ["ESP", "EBP", "RSP", "RBP"]
+            .iter()
+            .filter_map(|name| Some(self.translate.get_register_data(name).ok()?.offset as usize))
+            .collect();
+        let ops = || self.code.values().flatten().flat_map(|insn| &insn.ops);
+        let stepped: Vec<(usize, usize)> = ops().filter(|op| steps(op)).filter_map(|op| register(op.out)).collect();
+        if stepped.iter().any(|&(_, size)| size == 2) {
+            return true;
+        }
+        let widened = ops().filter(|op| matches!(op.code, CPUI_INT_ZEXT | CPUI_INT_SEXT)).filter_map(|op| register(op.ins[0]));
+        if widened.filter(|&(_, size)| size == 2).any(|(word, _)| stepped.iter().any(|&(at, _)| at == word)) {
+            return true;
+        }
+        self.code.values().flatten().any(|insn| {
+            // The addresses the instruction computes from the stack or the frame pointer,
+            // and the words it loads from them.
+            let (mut in_frame, mut loaded) = (Vec::new(), Vec::new());
+            insn.ops.iter().any(|op| match op.code {
+                CPUI_INT_ADD | CPUI_INT_SUB => {
+                    if register(op.ins[0]).is_some_and(|(at, _)| frame.contains(&at)) {
+                        in_frame.extend(op.out.map(|out| out.place));
+                    }
+                    false
+                }
+                CPUI_LOAD => {
+                    if op.ins[0].is_some_and(|at| in_frame.contains(&at.place)) {
+                        loaded.extend(op.out.filter(|out| out.size == 2).map(|out| out.place));
+                    }
+                    false
+                }
+                CPUI_INT_ZEXT | CPUI_INT_SEXT => op.ins[0].is_some_and(|word| loaded.contains(&word.place)),
+                _ => false,
+            })
+        })
+    }
+
+    /// The constants the instructions run so far set a register to, add to one or
+    /// compare with: not the masks of logical operations, nor where in memory one reads
+    /// or writes.
+    pub(super) fn constants(&self) -> impl Iterator<Item = u64> + '_ {
+        self.code.values().flatten().flat_map(|insn| {
+            // The sums the instruction reads or writes memory at, or adds to again.
+            let addresses: Vec<Place> = insn
+                .ops
+                .iter()
+                .flat_map(|op| match op.code {
+                    CPUI_LOAD | CPUI_STORE => [op.ins[0], None],
+                    CPUI_INT_ADD => [op.ins[0], op.ins[1]],
+                    _ => [None, None],
+                })
+                .flatten()
+                .map(|operand| operand.place)
+                .collect();
+            let counts = insn.ops.iter().filter(move |op| match op.code {
+                CPUI_INT_ADD | CPUI_INT_SUB => op.out.is_some_and(|out| match out.place {
+                    Place::Register(at) => at < REGISTERS || !addresses.contains(&out.place),
+                    _ => false,
+                }),
+                code => matches!(
+                    code,
+                    CPUI_COPY
+                        | CPUI_INT_EQUAL
+                        | CPUI_INT_NOTEQUAL
+                        | CPUI_INT_LESS
+                        | CPUI_INT_LESSEQUAL
+                        | CPUI_INT_SLESS
+                        | CPUI_INT_SLESSEQUAL
+                        | CPUI_INT_CARRY
+                        | CPUI_INT_SCARRY
+                        | CPUI_INT_SBORROW
+                ),
+            });
+            counts.flat_map(|op| op.ins).filter_map(|operand| match operand?.place {
+                Place::Constant(value) => Some(value),
+                _ => None,
+            })
+        })
+    }
+
+    /// The places that conditional jumps the runs went through never went on to, each
+    /// with the jump.
+    pub(super) fn one_way(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        let jumps = self.code.iter().filter(|(pc, _)| !self.beyond.contains(pc));
+        jumps.filter_map(|(&pc, insn)| Some((pc, insn.as_ref()?))).flat_map(|(pc, insn)| {
+            let ways = insn.ways.get();
+            let target = insn.jump.filter(|_| ways & 2 == 0);
+            let next = insn.jump.and((ways & 1 == 0).then_some(insn.next));
+            target.into_iter().chain(next).map(move |to| (pc, to))
+        })
     }
 
     /// How many instructions the runs came to.
     pub(super) fn ran(&self) -> usize {
         self.code.len()
+    }
+
+    /// How far the runs came: the instructions, and the ways out of each conditional jump.
+    pub(super) fn reach(&self) -> usize {
+        let ways = self.code.values().flatten().map(|insn| insn.ways.get().count_ones() as usize);
+        self.code.len() + ways.sum::<usize>()
     }
 
     /// Whether a run came to the instruction at `pc`.
@@ -363,9 +532,36 @@ impl<'a> Machine<'a> {
         !self.readers.borrow().is_empty()
     }
 
+    /// Whether every variable the runs read lies in one of `areas`.
+    pub(super) fn read_only(&self, areas: &[(u64, u64)]) -> bool {
+        self.read.borrow().iter().all(|at| areas.iter().any(|&(lo, hi)| (lo..hi).contains(at)))
+    }
+
+    /// The memory that the instructions from `pc` on, in the order of their bytes, write
+    /// at a fixed address, up to a return or `count` instructions.
+    pub(super) fn stores_after(&self, mut pc: u64, count: usize) -> Vec<(u64, u64)> {
+        let mut stores = Vec::new();
+        for _ in 0..count {
+            let Some(insn) = self.translate_at(pc) else { break };
+            for op in &insn.ops {
+                let at = match (op.code, op.ins[0], op.out) {
+                    (CPUI_STORE, Some(Operand { place: Place::Constant(at), .. }), _) => op.ins[1].map(|value| (at, value.size)),
+                    (_, _, Some(Operand { place: Place::Memory(at), size })) => Some((at, size)),
+                    _ => None,
+                };
+                stores.extend(at.map(|(at, size)| (at, at.saturating_add(size as u64))));
+            }
+            if insn.ops.iter().any(|op| op.code == CPUI_RETURN) {
+                break;
+            }
+            pc = insn.next;
+        }
+        stores
+    }
+
     /// The constants that the instructions which read a variable, and the two after each,
     /// compare with or mask by.
-    pub(super) fn compared(&self) -> BTreeSet<u64> {
+    pub(super) fn compared_near(&self) -> BTreeSet<u64> {
         // As translated: a compare may set only flags nothing reads.
         let after = |pc: &u64| self.translated.get(pc).cloned().flatten();
         let mut near = Vec::new();
@@ -389,9 +585,43 @@ impl<'a> Machine<'a> {
             .collect()
     }
 
-    fn decode(&mut self, pc: u64) -> Option<Rc<Insn>> {
+    /// The constants that any of the routine's instructions compare with or mask by, and
+    /// those that make an unsigned or a signed order the other way: a compiler loads a
+    /// variable once and may compare it anywhere.
+    pub(super) fn compared(&self) -> BTreeSet<u64> {
+        // As translated: a compare may set only flags nothing reads.
+        let ops = self.translated.values().flatten().flat_map(|insn| &insn.ops);
+        let mut values = BTreeSet::new();
+        for op in ops {
+            let constants = op.ins.iter().flatten().filter_map(|operand| match operand.place {
+                Place::Constant(value) => Some((value & narrow_mask(operand.size), operand.size)),
+                _ => None,
+            });
+            for (value, size) in constants {
+                match op.code {
+                    CPUI_INT_EQUAL | CPUI_INT_NOTEQUAL | CPUI_INT_AND => {
+                        values.insert(value);
+                    }
+                    CPUI_INT_LESS | CPUI_INT_LESSEQUAL | CPUI_INT_SLESS | CPUI_INT_SLESSEQUAL => {
+                        values.extend([value, value.wrapping_add(1) & narrow_mask(size)]);
+                    }
+                    // An addition of the negated constant compares as the subtraction would.
+                    CPUI_INT_CARRY => {
+                        values.extend([value, value.wrapping_neg() & narrow_mask(size)]);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        values
+    }
+
+    fn decode(&mut self, pc: u64) -> Result<Rc<Insn>, Stop> {
         if let Some(insn) = self.code.get(&pc) {
-            return insn.clone();
+            return insn.clone().ok_or(Stop::Unmodelled);
+        }
+        if self.code.len() >= MAX_CODE {
+            return Err(Stop::Budget);
         }
         let insn = self.translated(pc).map(|insn| {
             // A branch within the instruction counts its ops.
@@ -400,7 +630,7 @@ impl<'a> Machine<'a> {
                     && matches!(op.ins[0], Some(Operand { place: Place::Constant(_), .. }))
             };
             if insn.ops.iter().any(internal) {
-                return insn;
+                return Rc::new(Insn { next: insn.next, ops: insn.ops.clone(), pure: None, jump: jump(pc, &insn), ways: Cell::default() });
             }
             let mut live: Vec<bool> = (0..insn.ops.len())
                 .map(|index| {
@@ -424,10 +654,10 @@ impl<'a> Machine<'a> {
             }
             let ops: Vec<Op> = insn.ops.iter().zip(live).filter(|(_, live)| *live).map(|(op, _)| *op).collect();
             let pure = Summary::of(&ops);
-            Rc::new(Insn { next: insn.next, ops, pure })
+            Rc::new(Insn { next: insn.next, ops, pure, jump: jump(pc, &insn), ways: Cell::default() })
         });
         self.code.insert(pc, insn.clone());
-        insn
+        insn.ok_or(Stop::Unmodelled)
     }
 
     fn translated(&mut self, pc: u64) -> Option<Rc<Insn>> {
@@ -521,7 +751,7 @@ impl<'a> Machine<'a> {
                 Some(Op::new(*code, if let Some(out) = out { Some(out?) } else { None }, ins))
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(Insn { next: pc.wrapping_add(len as u64), ops, pure: None })
+        Some(Insn { next: pc.wrapping_add(len as u64), ops, pure: None, jump: None, ways: Cell::default() })
     }
 
     /// [`Self::step`] for an instruction with a [`Summary`]: what it wrote, if it has run
@@ -775,6 +1005,7 @@ impl<'a> Machine<'a> {
                 None if self.known.cookie == Some(addr) => {}
                 None if self.known.variables.iter().any(|&(lo, hi)| (lo..hi).contains(&addr)) => {
                     self.readers.borrow_mut().insert(self.at);
+                    self.read.borrow_mut().insert(addr);
                     if let Some((values, seed)) = &self.assumed {
                         let value = values[((addr ^ seed).wrapping_mul(MIX) >> 32) as usize % values.len()];
                         into.iter_mut().zip(value.to_le_bytes().into_iter().cycle()).for_each(|(to, from)| *to = from);
@@ -891,6 +1122,20 @@ fn pure(op: &Op) -> bool {
                 | CPUI_POPCOUNT
                 | CPUI_LZCOUNT
         )
+}
+
+/// Whether `op` adds a constant to a value or takes one from it.
+fn steps(op: &Op) -> bool {
+    matches!(op.code, CPUI_INT_ADD | CPUI_INT_SUB) && matches!(op.ins[1], Some(Operand { place: Place::Constant(_), .. }))
+}
+
+/// The target of the conditional jump `insn` at `pc` is, other than the instruction
+/// itself and the next one (a repeated string instruction, a conditional move).
+fn jump(pc: u64, insn: &Insn) -> Option<u64> {
+    insn.ops.iter().find_map(|op| match (op.code, op.ins[0]) {
+        (CPUI_CBRANCH, Some(Operand { place: Place::Memory(to), .. })) if to != pc && to != insn.next => Some(to),
+        _ => None,
+    })
 }
 
 /// Where one instruction's temporaries go. They carry nothing to the next one.
@@ -1215,6 +1460,176 @@ mod tests {
             }
         }
         assert!(checked > 90_000, "{checked}");
+    }
+
+    /// Code at [`CODE`], which the decoder and the machine read alike.
+    #[derive(Clone, Debug)]
+    struct Code(Vec<u8>);
+
+    const CODE: u64 = 0x40_1000;
+    /// Where a run ends.
+    const DONE: u64 = 0x50_0000;
+
+    impl Code {
+        fn byte(&self, at: u64) -> Option<u8> {
+            self.0.get(usize::try_from(at.checked_sub(CODE)?).ok()?).copied()
+        }
+
+        /// `nops` one-byte no-ops and a jump to [`DONE`].
+        fn slide(nops: usize) -> Self {
+            let mut bytes = vec![0x90; nops];
+            let next = CODE + nops as u64 + 5;
+            bytes.push(0xe9);
+            bytes.extend_from_slice(&(DONE.wrapping_sub(next) as u32).to_le_bytes());
+            Code(bytes)
+        }
+    }
+
+    impl kuna_sleigh::loadimage::LoadImage for Code {
+        fn get_file_name(&self) -> &str {
+            "code"
+        }
+        fn get_arch_type(&self) -> Vec<u8> {
+            Vec::new()
+        }
+        fn adjust_vma(&mut self, _: i64) {}
+        fn load_fill(&mut self, out: &mut [u8], addr: &Address) -> kuna_base::error::KunaResult<()> {
+            for (n, byte) in out.iter_mut().enumerate() {
+                *byte = self.byte(addr.get_offset() + n as u64).unwrap_or(0);
+            }
+            Ok(())
+        }
+    }
+
+    impl ImageBytes for Code {
+        fn fill_span(&self, dst: &mut [u8], start: u64) -> usize {
+            if self.byte(start).is_none() {
+                return dst.len();
+            }
+            for (n, byte) in dst.iter_mut().enumerate() {
+                *byte = self.byte(start + n as u64).unwrap_or(0);
+            }
+            0
+        }
+        fn mapped_covers(&self, lo: u64, hi: u64) -> bool {
+            (lo..hi).all(|at| self.byte(at).is_some())
+        }
+    }
+
+    /// The 32-bit x86 decoder over `code`.
+    fn x86(code: &Code) -> (Sleigh, Rc<AddrSpace>) {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../specs/Ghidra/Processors");
+        let sla = std::fs::read(root.join("x86/data/languages/x86.sla")).expect("the tests need built specs");
+        let mut engine =
+            Sleigh::new(Box::new(code.clone()), Box::new(kuna_sleigh::globalcontext::ContextInternal::new()));
+        engine.initialize_from_sla(&sla).unwrap();
+        for (name, value) in [("addrsize", 1), ("opsize", 1)] {
+            engine.set_context_default(name, value);
+        }
+        let space = Rc::clone(engine.base().manager().get_space_by_name("ram").unwrap());
+        (engine, space)
+    }
+
+    #[test]
+    fn an_instruction_without_operations_costs_one() {
+        let code = Code::slide(100);
+        let (engine, space) = x86(&code);
+        let known = Image::default();
+        let mut machine = Machine::new(&engine, &space, &code, &known);
+        assert_eq!(machine.run(CODE, DONE, 101), Ok(()));
+        assert_eq!(machine.run(CODE, DONE, 100), Err(Stop::Budget), "100 no-ops and a jump took 100 operations");
+    }
+
+    #[test]
+    fn a_routine_comes_to_a_bounded_number_of_instructions() {
+        let code = Code::slide(MAX_CODE + 10);
+        let (engine, space) = x86(&code);
+        let known = Image::default();
+        let mut machine = Machine::new(&engine, &space, &code, &known);
+        assert_eq!(machine.run(CODE, DONE, u32::MAX), Err(Stop::Budget));
+        assert_eq!(machine.ran(), MAX_CODE);
+    }
+
+    #[test]
+    fn all_runs_of_a_routine_share_its_allowance() {
+        // jmp $
+        let code = Code(vec![0xeb, 0xfe]);
+        let (engine, space) = x86(&code);
+        let known = Image::default();
+        let mut machine = Machine::new(&engine, &space, &code, &known);
+        machine.allowance = 1000;
+        assert_eq!(machine.run(CODE, DONE, 600), Err(Stop::Budget));
+        assert_eq!(machine.allowance, 400);
+        assert_eq!(machine.run(CODE, DONE, 600), Err(Stop::Budget));
+        assert_eq!(machine.allowance, 0);
+        machine.forget();
+        assert_eq!(machine.allowance, ALLOWANCE);
+    }
+
+    #[test]
+    fn what_follows_a_cpuid_stores_and_what_a_run_reads_are_known() {
+        // cpuid; mov [CODE + 0x40], eax; ret; mov [CODE + 0x44], eax
+        let mut bytes = vec![0x0f, 0xa2, 0xa3];
+        bytes.extend_from_slice(&(CODE as u32 + 0x40).to_le_bytes());
+        bytes.extend_from_slice(&[0xc3, 0xa3]);
+        bytes.extend_from_slice(&(CODE as u32 + 0x44).to_le_bytes());
+        // At 0x20: mov eax, [CODE + 0x40]; jmp DONE
+        bytes.resize(0x20, 0xcc);
+        bytes.push(0xa1);
+        bytes.extend_from_slice(&(CODE as u32 + 0x40).to_le_bytes());
+        bytes.push(0xe9);
+        bytes.extend_from_slice(&(DONE.wrapping_sub(CODE + 0x2a) as u32).to_le_bytes());
+        bytes.resize(0x48, 0);
+        let code = Code(bytes);
+        let (engine, space) = x86(&code);
+        let known = Image { variables: vec![(CODE + 0x40, CODE + 0x48)], ..Image::default() };
+        let mut machine = Machine::new(&engine, &space, &code, &known);
+        let isa = (CODE + 0x40, CODE + 0x44);
+        assert_eq!(machine.stores_after(CODE, 8), [isa], "up to the return");
+        assert!(machine.read_only(&[]), "nothing read yet");
+        assert_eq!(machine.run(CODE + 0x20, DONE, 100), Ok(()));
+        assert!(machine.read_only(&[isa]));
+        assert!(!machine.read_only(&[(CODE + 0x44, CODE + 0x48)]));
+    }
+
+    #[test]
+    fn a_conditional_jump_counts_the_ways_it_went() {
+        // test ecx,ecx; jz +5; jmp DONE; jmp DONE
+        let mut bytes = vec![0x85, 0xc9, 0x74, 0x05];
+        for next in [CODE + 9, CODE + 14] {
+            bytes.push(0xe9);
+            bytes.extend_from_slice(&(DONE.wrapping_sub(next) as u32).to_le_bytes());
+        }
+        let code = Code(bytes);
+        let (engine, space) = x86(&code);
+        let known = Image::default();
+        let mut machine = Machine::new(&engine, &space, &code, &known);
+        let ecx = machine.place("ECX").unwrap();
+        assert_eq!(machine.run(CODE, DONE, 100), Ok(()));
+        assert_eq!(machine.one_way().collect::<Vec<_>>(), [(CODE + 2, CODE + 4)], "ECX 0 jumps");
+        assert_eq!(machine.reach(), 3 + 1);
+        machine.register(ecx).copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(machine.run(CODE, DONE, 100), Ok(()));
+        assert_eq!(machine.one_way().count(), 0, "ECX 1 goes on");
+        assert_eq!(machine.ran(), 4);
+        assert_eq!(machine.reach(), 4 + 2, "four instructions and both ways of the jump");
+    }
+
+    #[test]
+    fn only_a_newer_vector_instruction_is_passed_over() {
+        let stop = |bytes: &[u8]| {
+            let code = Code(bytes.to_vec());
+            let (engine, space) = x86(&code);
+            let known = Image::default();
+            let mut machine = Machine::new(&engine, &space, &code, &known);
+            (machine.run(CODE, DONE, 100), machine.stopped_at_vector())
+        };
+        // pcmpistri xmm0, xmm1, 0x40 (SSE4.2), and vpxor ymm0, ymm0, ymm0 (AVX2)
+        assert_eq!(stop(&[0x66, 0x0f, 0x3a, 0x63, 0xc1, 0x40]), (Err(Stop::Unmodelled), true));
+        assert_eq!(stop(&[0xc5, 0xfd, 0xef, 0xc0]), (Err(Stop::Unmodelled), true));
+        // fld1, and cpuid
+        assert_eq!(stop(&[0xd9, 0xe8]), (Err(Stop::Unmodelled), false));
+        assert_eq!(stop(&[0x0f, 0xa2]), (Err(Stop::Unmodelled), false));
     }
 
     #[test]

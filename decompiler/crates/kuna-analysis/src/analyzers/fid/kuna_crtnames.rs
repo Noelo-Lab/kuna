@@ -234,6 +234,7 @@ pub fn run(
         let named = |name: &str| crt_names.iter().find(|(_, given)| given == name).map(|(at, _)| *at);
         let known = Image {
             variables: writable_sections(bytes),
+            exec: exec.to_vec(),
             cookie: kuna_cookiecheck::security_cookie(bytes),
             cookie_check: named("__security_check_cookie"),
             checks: ["__security_check_cookie", "__report_rangecheckfailure"].into_iter().filter_map(named).collect(),

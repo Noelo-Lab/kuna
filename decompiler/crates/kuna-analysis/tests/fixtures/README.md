@@ -3618,3 +3618,19 @@ with four functions that differ from one of them in one way and a thunk
 variable, a `memmove`@`0x140001180`, and a near miss (`0x1400011b0`). Built from the
 `.s` files with clang and lld-link (recipe in their headers). Used by
 `tests/stages/kuna-crtbehave.xml`.
+
+### `crtbehave_near_pe_i386.exe` — functions that are almost a string routine
+
+`crtbehave_near_pe_i386.exe` (3,072 bytes, PE32/i386 at 0x10000000, SHA-256
+`7f786c159c238f31b9549cd09cb3ac03f8b8cc55c5e675c00074016b2b643eb6`) is clean-room and imports
+nothing. Each of seven functions does what a C routine does on short calls and differs on
+others: a `strcpy` that stops after 0x1fff bytes (`0x10001040`), a `strlen` that
+counts in 16 bits (`0x10001080`), a `memset` that changes its byte by a variable it
+compares without a branch (`0x100010a0`), a `strcmp` that folds case by a variable
+(`0x10001100`), a `wcscmp` that folds the Latin-1 capitals (`0x10001140`), a
+`wcscpy` whose other path, chosen by a variable, runs an x87 instruction
+(`0x100011c0`) and a `wcslen` whose other path, chosen by a variable, starts with a VEX
+instruction (`0x100012b0`). A copy that handles overlap (`0x10001210`), one that copies
+forwards (`0x10001240`) and a `strnlen` whose VEX path is chosen by the variable that
+the code after a `cpuid` writes (`0x100012e0`) are routines. Built from the `.s` file
+with clang and lld-link (recipe in its header). Used by `tests/stages/kuna-crtbehave.xml`.
