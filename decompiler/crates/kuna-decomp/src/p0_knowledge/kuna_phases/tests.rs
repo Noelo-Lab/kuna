@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_289() {
-    assert_eq!(kuna_num_settables(), 289);
-    assert_eq!(SETTABLE_TABLE.len(), 289);
+fn settable_count_is_290() {
+    assert_eq!(kuna_num_settables(), 290);
+    assert_eq!(SETTABLE_TABLE.len(), 290);
 }
 
 #[test]
-fn tier_counts_are_55_core_165_transform_69_analysis() {
+fn tier_counts_are_56_core_165_transform_69_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_55_core_165_transform_69_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (55, 165, 69));
+    assert_eq!((core, transform, analysis), (56, 165, 69));
 }
 
 #[test]
@@ -715,6 +715,9 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `compactc` is a PrintC option too:
                             // `PrintC::options.compact_c`.
                             | "compactc"
+                            // (kuna) `varhomes` likewise (`primary|all`):
+                            // `PrintC::options.var_homes`.
+                            | "varhomes"
                             | "mixedtailret"
                             | "calloverlap"
                             | "indexaliasguard"
@@ -1287,7 +1290,7 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `framelesshome`; its P3 row sits after `headsink`.
     // +1 for `retarms`; its P8 row sits after `errtail`.
     // +1 for `exitthread`; its P8 row sits after `exitjoin`.
-    assert_eq!(json.matches("},\n").count(), 288);
+    assert_eq!(json.matches("},\n").count(), 289);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

@@ -1189,3 +1189,5 @@ mod deadtail_round_trip;
 mod memstated_round_trip;
 #[path = "guardwin_round_trip.rs"]
 mod guardwin_round_trip;
+#[path = "varhomes_cli.rs"]
+mod varhomes_cli;

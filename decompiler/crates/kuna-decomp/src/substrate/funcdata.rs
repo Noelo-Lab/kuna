@@ -437,6 +437,8 @@ pub struct Funcdata {
     kuna_call_transport_projections: crate::kuna_fasthash::FxHashMap<VarnodeId, int4>,
     kuna_denied_storage_writes: crate::kuna_fasthash::FxHashMap<(int4, u64, int4), Vec<(u64, int4)>>,
     kuna_meaningful_storage_writes: crate::kuna_fasthash::FxHashMap<(int4, u64, int4), Vec<(u64, int4)>>,
+    /// Machine reads counted per storage write ([`crate::kuna_varhomes`]).
+    pub(crate) kuna_home_reads: crate::kuna_varhomes::HomeReads,
     /// Container of PcodeOp objects for \b this function (C++ `obank`)
     obank: PcodeOpBank,
     /// Unstructured basic blocks (C++ `bblocks`)
@@ -1068,6 +1070,7 @@ impl Funcdata {
             kuna_call_transport_projections: Default::default(),
             kuna_denied_storage_writes: Default::default(),
             kuna_meaningful_storage_writes: Default::default(),
+            kuna_home_reads: Default::default(),
             obank: PcodeOpBank::new(),
             bblocks,
             store_paths: Default::default(),
@@ -5314,6 +5317,7 @@ impl Funcdata {
         self.kuna_call_transport_projections.clear();
         self.kuna_denied_storage_writes.clear();
         self.kuna_meaningful_storage_writes.clear();
+        self.kuna_home_reads.clear();
         self.kuna_call_target_types.clear();
         // clearCallSpecs() (funcdata.cc:104): drop the call-spec list so a restart
         // (which re-follows flow and rebuilds qlst) does not keep stale ops.

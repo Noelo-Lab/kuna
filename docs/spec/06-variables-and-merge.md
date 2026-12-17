@@ -1389,7 +1389,8 @@ next decompile the isolation kept that one definition out of the merge, so a
 variable kuna had merged from several registers came back split, the rest of it
 under a new `vN`; the merge around it could change; and the lock fixed the
 representative's type in place of the declared one. In the
-`kuna-analysis/tests/fixtures/stablenames_x86_64` fixture, `name v5 hash` turned
+`kuna-analysis/tests/fixtures/stablenames_x86_64` fixture (locations as
+`option varhomes all` lists them), `name v5 hash` turned
 `long v5; // r9 | rax | rdi | rsi` into `unsigned long hash; // r9 | rdi | rsi`
 plus a new `unsigned long v14; // rax`. A `name` that
 states no type is now carried as a name, not as a Symbol: the batch still maps
@@ -1824,9 +1825,9 @@ section,
 printed name a parameter or frame row already carries and every one that is
 stack storage. That is a HighVariable bound to a stack Symbol, with only the
 address constants of a frame object, or with a stack instance inside a
-reported frame row; and a declaration whose storage
-comment lists only stack homes (`kuna_varsources.rs (high_homes)`, over the
-declared high and every high declared through it), such as a temporary the
+reported frame row; and a declaration whose storage locations, all those
+`option varhomes all` lists, are stack homes (`kuna_varsources.rs (high_homes)`,
+over the declared high and every high declared through it), such as a temporary the
 printer declares as the copy of a frame slot (`unsigned long *v3; // stack -
 0x18` beside the frame row `local_18`). A declaration whose storage merges a
 register with a stack piece no frame row covers (a callee-saved spill, the
@@ -1879,17 +1880,17 @@ filler row (the third section) is a slot an
 earlier restructure pass recovered and the final one no longer binds to a
 stack Symbol, so it is spelled by width: `local_c undefined4`. At -O0 the value
 in such a slot is usually a printed local that merged a register with its
-spill, declared `char *v1; // r0 | stack - 0xc`. The filler row keeps its frame name, offset and size and takes the
+spill, `char *v1; // r0 | stack - 0xc` under `option varhomes all`. The filler row keeps its frame name, offset and size and takes the
 type the C declares there, from
 `decompiler/crates/kuna-decomp/src/p6_variables/kuna_slotreport.rs
 (covering_type)`. The candidates are the printer's declarations for the
 function (the same `DeclaredLocal` list and naming check `reglocals` uses)
 whose declared type is as wide as the slot and one of whose storage homes
-starts at the slot's offset with that width. The homes are exactly those the
-declaration's storage comment lists (`kuna_varsources.rs (high_homes)`, through
+starts at the slot's offset with that width. The homes are exactly those
+`option varhomes all` lists (`kuna_varsources.rs (high_homes)`, through
 `high_stack_homes`, which keeps each stack home's width), over the declared
-high and every high declared through it, so a row never takes a type for
-storage the C does not show the local in; `DeclaredSlots` indexes them once per
+high and every high declared through it, whatever the storage comment prints:
+a slot a local only spills to is still that local's storage; `DeclaredSlots` indexes them once per
 function. One candidate types the slot. Several type it only when they all
 spell the same type, which is one source value the recovery split into
 several declarations (`int v1; // eax | stack - 0x38` beside `int v2; // eax |
