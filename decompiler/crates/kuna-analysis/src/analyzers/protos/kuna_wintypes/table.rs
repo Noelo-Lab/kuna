@@ -20,9 +20,10 @@
 //!   `n` and `m` the signed and unsigned integers as wide as a pointer;
 //! * `NAME;` a line of the type file.
 //!
-//! A function body is `[!][~]<result>,<type><name>,...`: `!` for `__cdecl`, `~`
-//! for a variable argument list, and a `-` before the name of a parameter the
-//! function only writes through. A type body is `t<type>` for a typedef,
+//! A function body is `[!][~]<result>,<type><name>,...@<library>.<library>...`:
+//! `!` for `__cdecl`, `~` for a variable argument list, a `-` before the name
+//! of a parameter the function only writes through, and after the `@` the
+//! libraries that export it, as indexes into the index's list. A type body is `t<type>` for a typedef,
 //! `=<type>` for a name that is spelled as another type on that target,
 //! `f<function>` for a pointer to a function, and `s<size>,<align>;` or
 //! `u<size>,<align>;` with `<type><member>@<offset>,...` for a struct or union.
@@ -147,6 +148,16 @@ pub(super) fn covers(dll: &str) -> bool {
     functions().libraries.split(' ').any(|m| m == stem)
 }
 
+/// The libraries that export the function of the line `body`: none for a
+/// line the table adds to the metadata's.
+pub(super) fn exporters(body: &str) -> impl Iterator<Item = &'static str> + '_ {
+    let listed: Vec<&'static str> = functions().libraries.split(' ').collect();
+    body.split_once('@')
+        .into_iter()
+        .flat_map(|(_, list)| list.split('.'))
+        .filter_map(move |i| listed.get(i.parse::<usize>().ok()?).copied())
+}
+
 /// One type, as written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Type<'a> {
@@ -198,6 +209,7 @@ pub(super) struct Signature<'a> {
 }
 
 pub(super) fn parse_signature(body: &str) -> Option<Signature<'_>> {
+    let body = body.split_once('@').map_or(body, |(signature, _)| signature);
     let (cdecl, body) = body.strip_prefix('!').map_or((false, body), |b| (true, b));
     let (variadic, body) = body.strip_prefix('~').map_or((false, body), |b| (true, b));
     let mut parts = body.split(',');

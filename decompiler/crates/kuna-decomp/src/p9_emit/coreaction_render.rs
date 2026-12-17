@@ -1443,18 +1443,39 @@ impl Action for ActionDeindirect {
                     .map(|target| target.get_type_read_facing(op))
                     .filter(|ty| ty.get_metatype() == type_metatype::TYPE_PTR)
                     .and_then(|ty| ty.get_ptr_to());
+                // (kuna `wintypes`) Not an API's declaration that only memory
+                // gave the pointer (`kuna_procaddress::typed_by_memory`).
+                let code = code.filter(|c| {
+                    let target = data.obank().get(op).and_then(|o| o.get_in(0));
+                    !target.is_some_and(|t| crate::kuna_procaddress::typed_by_memory(data, t, c))
+                });
                 let proto = code
                     .as_ref()
                     .and_then(|ty| ty.get_code_prototype().cloned())
                     .and_then(|proto| crate::kuna_typedcallabi::admit(data, proto));
                 if let Some(proto) = proto {
                     let proto = crate::p4_calls::kuna_jnigetenv::specialized(data, op, &proto).unwrap_or(proto);
+                    // (kuna `wintypes`) A pointer `GetProcAddress` returned
+                    // for an API pops what the API's parameters take.
+                    let purged = code.as_ref().and_then(|c| crate::kuna_procaddress::with_purge(data, c, &proto));
+                    let proto = purged.clone().unwrap_or(proto);
                     let pending = data.has_restart_pending();
                     let mut fc = data.replace_call_specs(i);
                     let mut recovered = crate::fspec::FuncProto::new();
                     recovered.copy(fc.proto());
+                    // The stack was laid out before the purge was known: redo
+                    // it where the stack solver read another one off the code.
+                    let misread = purged.as_ref().is_some_and(|p| {
+                        let read = fc.get_effective_extra_pop();
+                        fc.get_extra_pop() == crate::fspec::EXTRAPOP_UNKNOWN
+                            && read != crate::fspec::EXTRAPOP_UNKNOWN
+                            && read != p.get_extra_pop()
+                    });
                     let mut restartlog = crate::kuna_restartlog::RestartLog::new();
                     let result = fc.force_set(data, &proto, &mut restartlog);
+                    if misread {
+                        data.set_restart_pending(true);
+                    }
                     // (kuna `valuewitness`) A value witness slot learned this
                     // late, when the call's inputs no longer fit it, keeps the
                     // inputs already recovered rather than restart the function.

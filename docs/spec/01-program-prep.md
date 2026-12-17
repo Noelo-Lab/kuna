@@ -4691,6 +4691,12 @@ moves.
   first, the SDK's for the rest, and a result after the kind of handle it is
   (`hWnd`, `hKey`).
 
+  *Pointers `GetProcAddress` returns.* `functions.z` also records which libraries
+  export each function, so a call `GetProcAddress(h,"Name")` of a name the table
+  declares returns a pointer to that declaration, named after the API, where
+  nothing says the module is another (chapter 05, *A pointer `GetProcAddress`
+  returns for an API points to its declaration*).
+
   Off a PE the pass reads nothing and every output is unchanged. `option wintypes
   off` restores the hand table alone, and `sdk` keeps the declarations but prints
   the constants of their slots as numbers (chapter 09, *The SDK's names for

@@ -4185,6 +4185,72 @@ to 64 bytes keeps the buffer's type. An address that a positive offset moves
 within or past an object keeps the object's type, as before. `option
 framepointee off` restores upstream's propagation exactly.
 
+### A pointer `GetProcAddress` returns for an API points to its declaration (`kuna_procaddress.rs`)
+
+The SDK declares `GetProcAddress` to return `FARPROC`, which the table spells
+`void *`, so the variable a program keeps the result in is a pointer to a
+function of no stated parameters, and so is every call made through it. On
+x86 the arguments pushed for such a call stay behind as stores to locals, and
+the bytes the callee pops are a guess: where the stack solver guesses wrong,
+every later stack read moves (`(*v1)(a0,0x1000,&v3); v4 = a0 >> 2;` reads the
+argument it pushed, not the count `EnumProcesses` wrote), and an `EBP` frame
+keeps the return addresses its calls pushed (`v37 = (HANDLE)0x401902`).
+
+Under `wintypes` (`sdk` or `constants`, chapter 01), on a PE whose import of
+`GetProcAddress` the table declares, a call `GetProcAddress(h,"Name")` whose
+name is a literal the table declares returns a pointer to that declaration,
+laid out under its convention (`__stdcall`, or `__cdecl` where the SDK says
+so): `call_output_type_local` (`coreaction_infertypes.rs`) asks
+`decompiler/crates/kuna-decomp/src/p5_types/kuna_procaddress.rs (output_type)`.
+The name may be a constant or the address of a global the printer spells as
+one, and must lie in read-only memory. The type is declined, and the result
+stays `FARPROC`,
+- where the name is not a literal: an ordinal, a string the caller passes, a
+  name in writable memory, which the program may rewrite before the call (the
+  printer spells it `s_403000`, not as a string);
+- where a value or a frame location the result reaches through copies, casts
+  and joins (at most 1,024 values) also holds the result of a `GetProcAddress`
+  for another name
+  (`p = GetProcAddress(h,"lstrlenA"); if (!p) p = GetProcAddress(h,"lstrlenW");`).
+  The function's return value counts as one location, so a function that
+  returns one of two names' results returns `FARPROC`;
+- where it reaches a global, which other functions read with their own type;
+- where arithmetic is done on it (`(char *)p + 5` calls past the API's first
+  instruction); a call through the result itself is still declared;
+- where the handle is the result of `LoadLibrary`/`GetModuleHandle` of a
+  literal library that does not export the name as the metadata says
+  (`functions.z` records the libraries that export each function, and counts
+  `kernel32`, `kernelbase`, `ntdll` and the API sets as one, and `ws2_32` and
+  `wsock32`), of a library the table does not cover (a path with spaces
+  included), or of `NULL`, the program itself. A handle of any other origin is
+  taken to be the system library's.
+
+A call through the pointer takes the declaration before its arguments are
+decided: `ActionActiveParam` first asks `kuna_procaddress.rs (declare_early)`,
+which follows the call's target back through copies, casts, joins and
+`INDIRECT`s to the value a `GetProcAddress` call creates in its return
+register (the call's output is recovered only later) and, where every path
+ends at a call for one API the rules above admit, forces the declaration on
+the call while its trials are open, so its stack arguments transfer. Type
+recovery starts only after the trials close, so `ActionDeindirect`, which
+gives the same declaration from the pointer's type, finds no stack
+placeholder left, cannot add the arguments and restarts the function; it
+still does that for a target the walk does not follow (a pointer that may
+also hold a fallback address). It does not where no value the target may
+hold is such a result and one is read from memory
+(`kuna_procaddress.rs (typed_by_memory)`): a frame slot's type then types
+the reads of a table of two names' results at a computed index, and the
+call keeps the inputs it has. On x86 the `__stdcall` model leaves the pop
+unknown, so `kuna_procaddress.rs (with_purge)` resolves it from the parameter
+list first; where the stack solver had read another pop off the code at that
+call, the function restarts so the stack is laid out with the API's. Where
+the solver read none, it keeps its layout: a restart would re-type other
+indirect calls of the function. The library naming pass
+(`kuna_libcnames.rs`, chapter 06) names the local after the API
+(`EnumProcesses`), a frame slot whose first read precedes the call included,
+with `_2` where the name is taken, under the same rules as the type
+(`kuna_procaddress.rs (typed)`). `tests/stages/kuna-procaddress.xml`.
+
 ## 5.3 Ranges & consume bits
 
 The rest of the S5 fact fabric (the framing derives from the study in

@@ -646,6 +646,10 @@ pub struct Architecture {
     /// the values of a declared import's slots: set by the load that declared
     /// one ([`crate::kuna_winconstants`]).
     pub sdk_constants: Option<crate::kuna_winconstants::Lookup>,
+    /// (kuna `wintypes`) Where a decompile reads the table's declaration of
+    /// the API a `GetProcAddress` names, and which libraries export it: set
+    /// with [`Self::sdk_constants`] ([`crate::kuna_procaddress`]).
+    pub sdk_prototype: Option<(crate::kuna_procaddress::Prototype, crate::kuna_procaddress::Exports)>,
     /// (kuna `wintypes constants`) Print those names; `option wintypes sdk`
     /// keeps the numbers.
     pub wintypes_constants: bool,
@@ -2861,6 +2865,7 @@ impl Architecture {
             field_type: false, // (kuna) option fieldtype; reset_defaults sets the shipped default
             image_sdk_types: false,
             sdk_constants: None,
+            sdk_prototype: None,
             wintypes_constants: false,
             image_windows_user: false, // (kuna) a load-time fact; set by the console's `load file`
             image_rich_header: false, // (kuna) likewise
@@ -4300,6 +4305,9 @@ impl Architecture {
         ctx.section_table = self.section_table; // (kuna) ptrfromuse
         ctx.libctypes = self.analysis_libctypes; // (kuna) libctypes (kuna_libcfit)
         ctx.sdk_types = self.image_sdk_types; // (kuna) wintypes (kuna_libcfit)
+        ctx.sdk_api = self.sdk_prototype.filter(|_| self.analysis_wintypes).map(|(prototype, exports)| {
+            Rc::new(crate::kuna_procaddress::SdkApi::new(prototype, exports, self.archid.clone(), self.data_org().1))
+        });
         ctx.recover_lowered_switch = self.recover_lowered_switch; // loweredswitch
         ctx.nul_terminator = self.nul_terminator; // nulterminator
         ctx.end_ptr_bound = self.end_ptr_bound; // endptrbound
