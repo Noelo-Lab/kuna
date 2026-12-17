@@ -107,6 +107,9 @@ fn fits_by(
 /// block's ops.
 pub(crate) type At = (u32, u32);
 
+/// The nodes one node's value flows into, mostly one or two.
+pub(crate) type Users = smallvec::SmallVec<[u32; 4]>;
+
 /// What the calls and the function's own ops say about the frame, gathered
 /// once per layout for [`release_shared`]. Offsets are signed frame offsets.
 #[derive(Default)]
@@ -147,7 +150,7 @@ pub(crate) struct Evidence {
     pub nodes: Vec<Node>,
     /// The nodes whose value each node's value flows into (a call's effect or
     /// a join).
-    pub users: Vec<Vec<u32>>,
+    pub users: Vec<Users>,
     /// The function's own reads of frame values: (node, the reading op).
     pub reads: Vec<(u32, At)>,
 }

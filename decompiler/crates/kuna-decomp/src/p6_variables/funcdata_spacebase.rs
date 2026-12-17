@@ -1116,6 +1116,12 @@ impl Funcdata {
         let in_frame = |v: VarnodeId| {
             self.vbank().get(v).and_then(|x| x.get_addr().get_space().map(|s| s.get_index())) == Some(space.get_index())
         };
+        let fills = if self.get_arch().sdk_types { crate::kuna_repstring::frame_fills(self) } else { Vec::new() };
+        let filled = |op: OpId, v: &crate::varnode::Varnode| {
+            fills.iter().any(|&(fill, frame)| {
+                fill == op && crate::kuna_repstring::covers(self, frame, v.get_offset(), v.get_size())
+            })
+        };
         let mut nodes = Vec::with_capacity(live.len());
         let mut extra = Vec::new();
         let mut reads = Vec::new();
@@ -1141,9 +1147,7 @@ impl Funcdata {
                         };
                         match call {
                             // A fill or a copy into the frame writes it itself.
-                            Some(c) if self.get_arch().sdk_types && crate::kuna_repstring::fills_frame(self, c, v.get_offset(), v.get_size()) => {
-                                Def::Write(self.libc_op_at(c), false, Vec::new())
-                            }
+                            Some(c) if filled(c, v) => Def::Write(self.libc_op_at(c), false, Vec::new()),
                             // A store folded into the call's effect.
                             Some(c) if self.writes_the_frame(d, space) => Def::Write(self.libc_op_at(c), true, updated(o)),
                             Some(c) => match node(o.get_in(0)) {

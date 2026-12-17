@@ -1164,7 +1164,7 @@ pub(crate) fn writes_frame(data: &Funcdata, op_id: OpId, at: u64, size: i32) -> 
 pub(crate) fn access_through(data: &Funcdata, op_id: OpId, v: VarnodeId) -> Option<(bool, i32)> {
     let p = op(data, op_id)?;
     let width = match p.code() {
-        CPUI_CALL => fill_call(data, op_id).map(|_| 1)?,
+        CPUI_CALL => fill_call(data, data.get_call_specs(data.get_call_specs_index(op_id)?)).map(|_| 1)?,
         _ => match builtin(data, op_id)? {
             BUILTIN_MEMSET16 => 2,
             BUILTIN_MEMSET32 => 4,
@@ -1178,22 +1178,29 @@ pub(crate) fn access_through(data: &Funcdata, op_id: OpId, v: VarnodeId) -> Opti
     (stores != (p.get_in(2) == Some(v))).then_some((stores, bytes))
 }
 
-/// Does the op `op_id`, as [`access_through`] describes it, write any of the
-/// `size` stack bytes at `at`?
-pub(crate) fn fills_frame(data: &Funcdata, op_id: OpId, at: u64, size: i32) -> bool {
-    let call = op(data, op_id).is_some_and(|p| p.code() == CPUI_CALL);
-    let frame = if call { fill_call(data, op_id) } else { frame_of(data, op_id).map(|(frame, _)| frame) };
-    let Some((frame, stack)) = frame.zip(data.get_arch().manage().get_stack_space()) else { return false };
+/// The ops that fill or copy to a constant range of the frame, as
+/// [`access_through`] describes them, and that range.
+pub(crate) fn frame_fills(data: &Funcdata) -> Vec<(OpId, Frame)> {
+    let builtins = data.obank().iter_code(CPUI_CALLOTHER);
+    data.call_specs()
+        .iter()
+        .filter_map(|spec| Some((spec.get_op(), fill_call(data, spec)?)))
+        .chain(builtins.filter_map(|b| Some((b, frame_of(data, b)?.0))))
+        .collect()
+}
+
+/// Do the bytes of `frame` and the `size` stack bytes at `at` overlap?
+pub(crate) fn covers(data: &Funcdata, frame: Frame, at: u64, size: i32) -> bool {
+    let Some(stack) = data.get_arch().manage().get_stack_space() else { return false };
     overlaps(at, size as u64, frame, calc_mask(stack.get_addr_size() as i32))
 }
 
 /// The frame bytes a call of `memset` with a constant length fills.
-fn fill_call(data: &Funcdata, op_id: OpId) -> Option<Frame> {
-    let callee = data.get_call_specs(data.get_call_specs_index(op_id)?).get_name();
-    if callee.trim_start_matches('_') != "memset" {
+fn fill_call(data: &Funcdata, call: &crate::fspec::FuncCallSpecs) -> Option<Frame> {
+    if call.get_name().trim_start_matches('_') != "memset" {
         return None;
     }
-    let p = op(data, op_id)?;
+    let p = op(data, call.get_op())?;
     Some(Frame { lo: frame_offset(data, p.get_in(1)?)?, bytes: copied_constant(data, p.get_in(3)?)? })
 }
 

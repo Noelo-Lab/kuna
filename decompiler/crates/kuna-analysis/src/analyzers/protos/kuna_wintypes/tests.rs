@@ -21,11 +21,11 @@ const X86: object::Architecture = object::Architecture::I386;
 const X64: object::Architecture = object::Architecture::X86_64;
 
 #[test]
-fn both_streams_are_sorted_and_every_line_parses() {
+fn both_files_are_sorted_and_every_line_parses() {
     for (table, function) in [(table::functions(), true), (table::types(), false)] {
         let mut last = "";
         let mut lines = 0;
-        for (name, body) in table.lines().filter(|(name, _)| !name.is_empty()) {
+        for (name, body) in table.lines() {
             assert!(last <= name, "{last} before {name}");
             last = name;
             lines += 1;
@@ -43,12 +43,12 @@ fn both_streams_are_sorted_and_every_line_parses() {
 #[test]
 fn a_name_is_found_by_itself_and_no_neighbour() {
     let functions = table::functions();
-    for (name, _) in functions.lines().filter(|(n, _)| !n.is_empty()) {
+    for (name, _) in functions.lines() {
         let found = [1, 2, 4, 8].into_iter().any(|t| functions.find(name, t).is_some());
         assert!(found, "{name}");
     }
     for name in ["", "CreateFile", "CreateFileAA", "zzzz", "A"] {
-        assert!(functions.find(name, table::X64).is_none() || name.is_empty(), "{name}");
+        assert!(functions.find(name, table::X64).is_none(), "{name}");
     }
 }
 
@@ -158,7 +158,7 @@ fn every_function_builds_for_every_target() {
     for (machine, ptr) in [(X86, 4), (X64, 8), (object::Architecture::Aarch64, 8)] {
         let types = factory(ptr);
         let mut sdk = sdk(&types, machine);
-        for (name, body) in table::functions().lines().filter(|(n, _)| !n.is_empty()) {
+        for (name, body) in table::functions().lines() {
             if u8::from_str_radix(&body[..1], 16).unwrap() & sdk.target != 0 {
                 assert!(sdk.declare(name).is_some(), "{name}");
             }

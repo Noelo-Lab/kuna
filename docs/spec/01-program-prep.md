@@ -4649,11 +4649,12 @@ moves.
   bytes an x86 callee pops or that it is `__cdecl` (`wsprintfA`), its open
   argument tail, the SDK's typedef names and its records.
 
-  *The table.* `decompiler/crates/kuna-analysis/data/win32api` holds two deflate
-  streams of sorted text lines, `functions.z` (13,000 exports of 95 libraries) and
-  `types.z` (4,600 types), 370 KB together, unpacked on first use: a run that meets
-  no PE import of a covered library never unpacks them. `scripts/win32api/gen.py` writes them from two
-  sources. The Windows metadata in the `windows-bindgen` 0.66.0 crate (MIT or
+  *The table.* `decompiler/crates/kuna-analysis/data/win32api` holds two files of
+  sorted text lines, `functions.z` (13,000 exports of 95 libraries) and `types.z`
+  (4,600 types), 500 KB together. Each is a deflated index of deflated 4 KB blocks, and
+  a lookup inflates the one its name is in, so a run that meets no PE import of a
+  covered library inflates nothing and a small program a few blocks.
+  `scripts/win32api/gen.py` writes them from two sources. The Windows metadata in the `windows-bindgen` 0.66.0 crate (MIT or
   Apache-2.0, read as ECMA-335 tables by `winmd.py`) gives every function, record,
   callback and the library that exports it. It spells parameters in its own reduced
   vocabulary, so the typedef names (`LPCSTR`, `LPARAM`, `SIZE_T`) come from the

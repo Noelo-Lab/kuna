@@ -779,7 +779,7 @@ fn a_hand_off_or_escape_on_no_path_through_the_call_gives_the_slot_back() {
 
 /// The frame values of one slot, with their users as `set_libc_flow` links them.
 fn with_nodes(mut seen: Evidence, nodes: Vec<(i64, i64, Def)>, reads: Vec<(u32, At)>) -> Evidence {
-    let mut users = vec![Vec::new(); nodes.len()];
+    let mut users = vec![Users::new(); nodes.len()];
     for (i, (_, _, def)) in nodes.iter().enumerate() {
         let from = match def {
             Def::Call(_, Some(b)) | Def::Store(Some(b)) => vec![*b],

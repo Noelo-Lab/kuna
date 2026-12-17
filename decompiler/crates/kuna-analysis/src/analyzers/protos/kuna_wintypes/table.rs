@@ -1,8 +1,9 @@
-//! The Windows API table's two deflate streams and their line format.
+//! The Windows API table's two files and their line format.
 //!
 //! `data/win32api/functions.z` and `types.z` are written by
 //! `scripts/win32api/gen.py`, whose header says what they are derived from.
-//! Each inflates, the first time it is asked, to lines sorted by name:
+//! Each is a deflated index of the deflated blocks behind it, which hold lines
+//! sorted by name. A lookup inflates the block its name is in, once:
 //!
 //! ```text
 //! NAME=<targets><body>
@@ -10,14 +11,14 @@
 //!
 //! `targets` is one hexadecimal digit of [`X86`], [`X64`], [`ARM64`] and
 //! [`NARROW`] bits. A name whose layout or signature differs between them has a
-//! line for each. The function stream's first line has an empty name and lists
-//! the libraries whose exports it holds. A type is written
+//! line for each. The function index's first line has an empty name and lists
+//! the libraries whose exports the file holds. A type is written
 //!
 //! * `*T` a pointer, `[n]T` an array;
 //! * `.x` a primitive: `v` void, `c` char, `w` wchar_t, `h` `s` `t` `i` `j`
 //!   `x` `y` the integers u8, i16, u16, i32, u32, i64, u64, `f` `d` the floats,
 //!   `n` and `m` the signed and unsigned integers as wide as a pointer;
-//! * `NAME;` a line of the type stream.
+//! * `NAME;` a line of the type file.
 //!
 //! A function body is `[!][~]<result>,<type><name>,...`: `!` for `__cdecl`, `~`
 //! for a variable argument list, and a `-` before the name of a parameter the
@@ -37,60 +38,82 @@ pub(super) const ARM64: u8 = 4;
 /// Any other 32-bit target.
 pub(super) const NARROW: u8 = 8;
 
-/// One inflated stream.
+/// One file.
 pub(super) struct Table {
-    text: String,
+    /// The libraries it covers, separated by spaces.
+    libraries: String,
+    blocks: Vec<Block>,
 }
 
-/// The exports, inflated on the first call.
+/// A run of whole lines. The lines of one name are in one block.
+struct Block {
+    first: String,
+    data: &'static [u8],
+    text: OnceLock<String>,
+}
+
+/// The exports, indexed on the first call.
 pub(super) fn functions() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
-    TABLE.get_or_init(|| Table::inflate(include_bytes!("../../../../data/win32api/functions.z")))
+    TABLE.get_or_init(|| Table::open(include_bytes!("../../../../data/win32api/functions.z")))
 }
 
-/// The types the exports mention, inflated on the first call.
+/// The types the exports mention, indexed on the first call.
 pub(super) fn types() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
-    TABLE.get_or_init(|| Table::inflate(include_bytes!("../../../../data/win32api/types.z")))
+    TABLE.get_or_init(|| Table::open(include_bytes!("../../../../data/win32api/types.z")))
+}
+
+/// The text `data` starts with, and how many bytes of `data` hold it.
+fn inflate(data: &[u8]) -> (String, usize) {
+    use std::io::Read;
+    let mut text = String::with_capacity(data.len() * 5);
+    let mut from = flate2::bufread::ZlibDecoder::new(data);
+    let read = from.read_to_string(&mut text);
+    debug_assert!(read.is_ok(), "the checked-in table does not inflate");
+    (text, from.total_in() as usize)
 }
 
 impl Table {
-    fn inflate(data: &[u8]) -> Table {
-        use std::io::Read;
-        let mut text = String::new();
-        let read = flate2::read::ZlibDecoder::new(data).read_to_string(&mut text);
-        debug_assert!(read.is_ok(), "the checked-in table does not inflate");
-        Table { text }
+    fn open(file: &'static [u8]) -> Table {
+        let (index, used) = inflate(file);
+        let mut rest = file.get(used..).unwrap_or(&[]);
+        let mut table = Table { libraries: String::new(), blocks: Vec::new() };
+        for line in index.lines() {
+            if let Some(libraries) = line.strip_prefix('=') {
+                table.libraries = libraries.to_string();
+                continue;
+            }
+            let block = line.split_once(' ').and_then(|(size, first)| Some((size.parse().ok()?, first)));
+            let Some((data, first)) = block.and_then(|(size, first)| Some((rest.get(..size)?, first))) else { break };
+            rest = &rest[data.len()..];
+            table.blocks.push(Block { first: first.to_string(), data, text: OnceLock::new() });
+        }
+        table
     }
 
     /// The body of `name` on `target`.
     pub(super) fn find(&self, name: &str, target: u8) -> Option<&str> {
-        let bytes = self.text.as_bytes();
-        let line_at = |at: usize| {
-            let start = bytes[..at].iter().rposition(|&b| b == b'\n').map_or(0, |n| n + 1);
-            let end = bytes[at..].iter().position(|&b| b == b'\n').map_or(bytes.len(), |n| at + n);
-            (start, end)
-        };
-        // The first line whose name is not below the one asked for.
-        let (mut lo, mut hi) = (0, bytes.len());
-        while lo < hi {
-            let (start, end) = line_at(lo + (hi - lo) / 2);
-            if split(&self.text[start..end]).0.as_bytes() < name.as_bytes() {
-                lo = end + 1;
-            } else {
-                hi = start;
-            }
-        }
-        self.text.get(lo..)?.lines().map(split).take_while(|(n, _)| *n == name).find_map(|(_, body)| {
-            let targets = u8::from_str_radix(body.get(..1)?, 16).ok()?;
-            if targets & target != 0 { body.get(1..) } else { None }
-        })
+        let after = self.blocks.partition_point(|b| b.first.as_str() <= name);
+        let block = self.blocks.get(after.checked_sub(1)?)?;
+        block.text().lines().map(split).skip_while(|(n, _)| *n < name).take_while(|(n, _)| *n == name).find_map(
+            |(_, body)| {
+                let targets = u8::from_str_radix(body.get(..1)?, 16).ok()?;
+                if targets & target != 0 { body.get(1..) } else { None }
+            },
+        )
     }
 
     /// Every line's name and body, the targets digit included.
     #[cfg(test)]
     pub(super) fn lines(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.text.lines().map(split)
+        self.blocks.iter().flat_map(|b| b.text().lines()).map(split)
+    }
+}
+
+impl Block {
+    fn text(&self) -> &str {
+        self.text.get_or_init(|| inflate(self.data).0)
     }
 }
 
@@ -98,7 +121,7 @@ fn split(line: &str) -> (&str, &str) {
     line.split_once('=').unwrap_or((line, ""))
 }
 
-/// Is `dll` (a file name, in any case) a library the function stream covers?
+/// Is `dll` (a file name, in any case) a library the function file covers?
 /// An API set forwards to one that is, except the C runtime's.
 pub(super) fn covers(dll: &str) -> bool {
     let dll = dll.to_ascii_lowercase();
@@ -106,7 +129,7 @@ pub(super) fn covers(dll: &str) -> bool {
     if stem.starts_with("api-ms-win-") || stem.starts_with("ext-ms-") {
         return !stem.starts_with("api-ms-win-crt-");
     }
-    functions().text.lines().next().is_some_and(|l| split(l).1.split(' ').any(|m| m == stem))
+    functions().libraries.split(' ').any(|m| m == stem)
 }
 
 /// One type, as written.
@@ -177,7 +200,7 @@ pub(super) fn parse_signature(body: &str) -> Option<Signature<'_>> {
 /// A member of a record: its type, name and offset.
 pub(super) type Member<'a> = (&'a str, &'a str, i32);
 
-/// What a line of the type stream defines.
+/// What a line of the type file defines.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Definition<'a> {
     Typedef(&'a str),

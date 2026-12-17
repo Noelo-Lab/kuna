@@ -16,10 +16,9 @@ import re
 import subprocess
 import sys
 import tempfile
-import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from gen import OUT, X64, X86  # noqa: E402
+from gen import OUT, X64, X86, unpack  # noqa: E402
 from spellings import HEADERS  # noqa: E402
 
 GREW = "the metadata is of a later SDK, whose record ends in more members"
@@ -40,7 +39,7 @@ KNOWN: dict[str, str] = {
 
 def records(table: str, arch: int):
     with open(os.path.join(table, "types.z"), "rb") as f:
-        text = zlib.decompress(f.read()).decode("ascii")
+        text = unpack(f.read())
     for line in text.splitlines():
         name, body = line.split("=", 1)
         if int(body[0], 16) & arch and body[1] in "su" and "_u" not in name:

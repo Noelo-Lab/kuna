@@ -21,7 +21,8 @@ fn decompile(fixture: &str, function: &str, extra: &[&str]) -> String {
 }
 
 /// The text surface, `--json` and a whole-binary run, in one process or in
-/// four, print a function the same way.
+/// four, print a function the same way. The callee-first order is off, since
+/// only a run in one process has it.
 #[test]
 fn every_surface_prints_the_same_types() {
     let binary = common::fixture("wintypes_i386.exe");
@@ -39,7 +40,7 @@ fn every_surface_prints_the_same_types() {
         .unwrap_or_else(|| panic!("{function}"));
     assert_eq!(record["type"], "OSVERSIONINFOA");
     let all = |jobs: &str| {
-        let (text, stderr, code) = common::run_kuna(&["decompile-all", &binary, "--jobs", jobs]);
+        let (text, stderr, code) = common::run_kuna(&["decompile-all", &binary, "--jobs", jobs, "--option", "protoorder", "off"]);
         assert_eq!(code, 0, "{stderr}");
         text
     };

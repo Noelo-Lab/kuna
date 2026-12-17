@@ -9,8 +9,9 @@ its readme licenses, like the rest of that repository, "via MIT or Apache-2.0". 
 `include` directory of mingw-w64 13.0.0, read with clang for the typedef names alone
 (`spellings.py`). `--text` also writes the table before compression, to read or diff.
 
-The output is one deflate stream per table, `functions.z` and `types.z`: lines sorted by name, read
-by `kuna_wintypes/table.rs`, which documents the line format.
+The output is one file per table, `functions.z` and `types.z`: lines sorted by name in deflated blocks
+of about BLOCK bytes, after a deflated index of their first names. `kuna_wintypes/table.rs` reads them
+and documents the line format.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from winmd import Winmd  # noqa: E402
 
 CRATE_SHA256 = "81b7ec123a4eadd44d1f44f76804316b477b2537abed9a2ab950b3c54afa1fcf"
 OUT = "decompiler/crates/kuna-analysis/data/win32api"
+BLOCK = 4096  # a lookup inflates the block its name is in
 
 # The libraries whose exports are tabled, in the order a name two of them export is taken from.
 MODULES = """
@@ -537,7 +539,7 @@ def main() -> int:
     texts = {"functions": f"={' '.join(sorted(re.sub(r'[.].*', '', m) for m in MODULES))}\n" + lines(funcs), "types": lines(types)}
     os.makedirs(args.out, exist_ok=True)
     for name, text in texts.items():
-        data = zlib.compress(text.encode("ascii"), 9)
+        data = pack(text)
         with open(os.path.join(args.out, f"{name}.z"), "wb") as f:
             f.write(data)
         print(f"{name}: {text.count(chr(10))} lines, {len(text)} bytes, {len(data)} compressed")
@@ -546,6 +548,38 @@ def main() -> int:
             f.write(texts["functions"] + "\n" + texts["types"])
     print(f"dropped {len(dropped)}:", *(f"{n} ({why})" for n, why in dropped[:40]), sep="\n  ")
     return 0
+
+
+
+def pack(text: str) -> bytes:
+    """The table file of `text`: a deflated index, then each deflated block of whole lines. The index
+    holds the text's first line where it names no entry, then `<compressed size> <first name>` for each
+    block. The lines of one name are in one block."""
+    head, lines = [], text.splitlines()
+    if lines[0].startswith("="):
+        head, lines = [lines[0]], lines[1:]
+    blocks, size = [[]], 0
+    for line in lines:
+        name = line.split("=", 1)[0]
+        if size >= BLOCK and name != blocks[-1][-1].split("=", 1)[0]:
+            blocks.append([])
+            size = 0
+        blocks[-1].append(line)
+        size += len(line) + 1
+    packed = [zlib.compress("".join(f"{line}\n" for line in b).encode("ascii"), 9) for b in blocks]
+    index = head + [f"{len(p)} {b[0].split('=', 1)[0]}" for p, b in zip(packed, blocks)]
+    return zlib.compress("".join(f"{line}\n" for line in index).encode("ascii"), 9) + b"".join(packed)
+
+
+def unpack(data: bytes) -> str:
+    """The text [`pack`] wrote to `data`."""
+    out = []
+    while data:
+        stream = zlib.decompressobj()
+        out.append(stream.decompress(data).decode("ascii"))
+        data = stream.unused_data
+    head = [line + "\n" for line in out[0].splitlines() if line.startswith("=")]
+    return "".join(head + out[1:])
 
 
 if __name__ == "__main__":

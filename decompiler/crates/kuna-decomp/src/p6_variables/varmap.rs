@@ -3446,7 +3446,7 @@ impl MapState {
         carried: Vec<(u32, u32, u32)>,
     ) {
         use crate::p6_variables::kuna_libcslot::{Def, Node};
-        let mut users: Vec<Vec<u32>> = vec![Vec::new(); nodes.len()];
+        let mut users = vec![super::kuna_libcslot::Users::new(); nodes.len()];
         let mut out = Vec::with_capacity(nodes.len());
         for (i, (st, size, def)) in nodes.into_iter().enumerate() {
             let from: &[u32] = match &def {
