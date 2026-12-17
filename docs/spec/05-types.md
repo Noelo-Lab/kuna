@@ -1984,8 +1984,12 @@ before. Those figures predate the parameters, globals, record fields, DWARF
 types and casts at the call above. With them, on the -O2 decbench gzip, dash,
 diff and bash under `decompile-project --mode aggressive` and gcc 11, compared
 with the build before them, the `called object is not a function` errors fall
-from 63 to 0, and the casts of `decompile-all` from 17,288 to 16,687 (38 added,
+from 63 to 0, and the casts of `decompile-all`, counted while a call through a
+synthesized record's field still printed bare, from 17,288 to 16,687 (38 added,
 636 removed, most by the record identity; casts on a call's target 28 to 44).
+Every such call is cast now: on libz, libpng16 and libtiff (amd64 and arm64)
+under `decompile-all --json --option structdefs on`, the casts on a call's
+target go from 124 to 256, the 132 calls through a field that printed bare.
 One statement gains an error: in bash's `rl_bind_key` a register variable that
 also holds a keymap entry's function is now typed as that function pointer and
 indexed. The cost is gcc's incompatible-pointer-type warnings, 247 to 312: a

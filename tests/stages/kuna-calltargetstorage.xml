@@ -24,10 +24,10 @@
     Every pass runs with structsynth param, which mints struct_0 for viafield's
     record, and structdefs on, which prints it above the body.
 
-    Pass 1 (ctypes on, option calltargettype off, the shipped catalog default)
-    is the bug: the parameter and the record's two fields are void *, so each
+    Pass 1 (ctypes on, option calltargettype off) is the bug the option
+    fixes: the parameter and the record's two fields are void *, so each
     call is a call of a void * that no C compiler accepts (asserts 1, 5, 8,
-    9). Pass 2 (calltargettype on, what the aggressive preset selects)
+    9). Pass 2 (calltargettype on, the shipped catalog default)
     declares the parameter with the type its call states (assert 2) and calls
     it bare (assert 3). The global gets the type in the function too; nothing
     in the body prints it, and no cast is added at its call (assert 4). The
