@@ -7659,6 +7659,66 @@ every other binary's pass list is byte-identical to before the pass existed):
   where they do not. The jump's target is `__report_gsfailure`. An x86 image with no
   load configuration needs the handler to open as a CRT's does ([chapter
   04](04-calls-and-prototypes.md), `cookie_check_report`).
+  **Routines known by what they do** (value `on`; `table` leaves them out). A string or
+  memory routine of a toolset newer than the databases, or one whose jump table keeps it
+  from a fingerprint, is named by its behaviour
+  (`decompiler/crates/kuna-analysis/src/analyzers/fid/kuna_crtbehave.rs (identify)`).
+  `ROUTINES` specifies 33 of them: the `str` and `wcs` functions that need no locale,
+  `memcpy`, `memmove`, `memset`, `memcmp` and `memchr`. A candidate has no name, calls
+  nothing but the cookie check, and goes backwards, repeats a string instruction or
+  jumps through a table and is no thunk. `kuna_pcodevm.rs (Machine)` interprets its
+  p-code on fixed calls (`vectors`) over a few mapped pages with nothing mapped around
+  them: 480 that set strings, counts and characters against each other and against a
+  page end, 16 with every byte value, and six with strings of 4,200 characters, which a
+  copy or a scan that stops at a count does not finish. It is a routine if on every
+  call C defines for that routine it returns what the routine returns (the sign, for a
+  comparison), leaves the same bytes in both argument areas, writes nowhere else but
+  its stack, and keeps the stack pointer and the saved registers. It has the name if it
+  is one routine only. Registers and arguments the routine does not take hold changing
+  values. The image's own bytes may be read and not written. A name that survives a
+  comparison is tried on 508 more calls (`pair_vectors`) whose first units differ in
+  bit 5 only, as a letter and its other case do, for every byte and in wide strings
+  every Latin-1 unit, so a compare that folds case or maps a code page fails. A copy
+  that is both `memcpy` and `memmove` is tried on 64 overlapping copies either way
+  (`overlap_vectors`): one that is right on them all is `memmove`, which is what it
+  does, and one that is not is `memcpy`. Then:
+  - A function that read a writable section is run again with other values in all of
+    its variables but the cookie, since the runtime picks its vector loops by a processor
+    flag there: eight fixed ones and every constant any instruction run compares with
+    or masks by, with the one past it for an order and its negative for a carry. Each
+    is tried alone on every eleventh call, or every thirty-third for a constant that
+    no instruction near a read of a variable takes. One under which a run comes to an
+    instruction no run had is tried on more calls: every call for a comparison, which
+    may then fold case, and otherwise those between and the ones with every byte. A
+    call, a fault or another result under one refuses the function. Only a vector
+    instruction of a newer processor (a VEX or EVEX prefix, or the `0f 38` and `0f 3a`
+    maps), which the machine does not model, is passed over, and only when every
+    variable the function read is one that the code after a `cpuid` instruction writes,
+    where the runtime keeps what the processor supports (`processor_variables`). A run
+    stopped there counts for nothing.
+  - Every instruction that follows one a run went through must have run, past the
+    failing half of the `/GS` check and a call of `__report_rangecheckfailure`; code no
+    call reached does what nothing showed. Until it has, the function is run on more
+    calls (`more_vectors`): the long ones under each value of its variables, then every
+    alignment of two areas, overlaps either way (where C leaves a copy undefined, so any
+    result is taken), counts that stop inside an unbroken string, and every length up to
+    40 with the first difference at every place, with its variables mixed: the eight
+    fixed values and the constants of the instruction that read a variable and the two
+    after it. A round of 640 that takes no new instruction or way ends it.
+  - A function that may count in 16 bits (it steps a word by a constant, or widens the
+    word of a register it steps or a word of its frame) is run on three calls with
+    strings of 65,792 characters, more than it can count. One with a jump that no call
+    took one way, which sets a register to, adds or compares with a constant between
+    4,200 and that, gets strings 256 characters longer than the constant, which a copy
+    that stops at a buffer's size does not finish.
+  - A null pointer must fault, as in the library.
+  The first call may take 40,000 p-code operations, and a later one as many more for
+  each call before it, up to 20,000,000. Every instruction takes at least one, and all
+  runs of a function together take at most 64,000,000 and decode at most 4,096
+  instructions, so a slide of no-operations or a loop that decodes new code stops. A
+  return with the caller's stack pointer or a saved register changed stops the run. A
+  name the table gave is not given again, and functions of different code that are the
+  same routine get none, since one of them is the program's own.
   **Where it runs.** Over the function inventory, before the Listing consumers read it,
   so the no-return, format-string and entry passes see `exit`, `printf` and `_chkstk` as
   they would see an import. A function strictly inside a `.pdata` body is not an entry.

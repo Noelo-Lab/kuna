@@ -1981,6 +1981,23 @@ way keeps its `sub_` name (#4). On x64 the probe call goes (#6). A probe call of
 computed size, through a jump thunk, stays and prints the size (#8), so the call
 after it has its arguments (#9). Main has no such option and fails all but #1.
 
+`kuna-crtbehave.xml` checks the value `on` of `crtnames` on two more clean-room PE
+files, whose string and memory routines are of their own writing, so no fingerprint
+knows them. With `table` they are `sub_`s (#1). By default `memcpy`, `strcpy` and
+`strcmp` have their names and prototypes in the i386 file (#2 to #4) and `memset`,
+`strcspn`, `memmove` and `strchr` in the x64 one (#10 to #13). Functions that differ
+in one way (a null check, the end returned, a key that is 0 in the file, letter case, a
+factor that is 1 in the file) keep their `sub_` names (#5 to #8, #14). A third file
+holds functions that are a routine on short calls only: a copy that stops at a
+buffer's size, a count in 16 bits, a byte changed by a variable compared four
+instructions after it is read, case folded by a variable, the Latin-1 capitals folded
+and an x87 path chosen by a variable. Each keeps its `sub_` name (#15 to #20). Of its two
+copies the one that handles overlap is `memmove` and the other `memcpy` (#21, #22);
+`table` names neither (#23). A `wcslen` whose other path, chosen by a variable,
+starts with a VEX instruction keeps its `sub_` (#24); a `strnlen` whose VEX path is
+chosen by a variable written after `cpuid` is `strnlen` (#25), and a `sub_` with
+`table` (#26).
+
 `kuna-sehentry.xml` checks an x86 program entry that calls an init function and
 then opens an `_SEH_prolog4` frame. The frame's size is loaded back from the
 stack behind a call whose pop is unknown, so the stack-pointer pass repaired it

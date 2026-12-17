@@ -2191,6 +2191,9 @@ pub struct Architecture {
     /// (kuna `crtnames`) Name the statically linked Visual C++ runtime of a PE
     /// image from the built-in fingerprint table. Default-on.
     pub analysis_crtnames: bool,
+    /// (kuna `crtnames on`) Name the string and memory routines the table misses by
+    /// running them on test vectors. Default-on.
+    pub analysis_crtbehave: bool,
     /// (kuna) Name library functions from FLIRT `.sig` files listed in `KUNA_FLIRT_SIGS` (`flirt`). Default off.
     pub analysis_flirt: bool,
     /// (kuna) Gate the MSVC RTTI / vftable recovery pass (`rtti`); default **off**.
@@ -3179,6 +3182,7 @@ impl Architecture {
             analysis_fid: false,
             analysis_fid_strict: false,
             analysis_crtnames: false,
+            analysis_crtbehave: false,
             analysis_flirt: false,
             analysis_rtti: false,
             analysis_vftableshape: false,
@@ -3617,6 +3621,7 @@ impl Architecture {
         self.analysis_fid = false; // FID fingerprint matcher consumer default-off
         self.analysis_fid_strict = false;
         self.analysis_crtnames = true; // (kuna) static C runtime names, PE-only
+        self.analysis_crtbehave = true;
         self.analysis_flirt = false;
         self.analysis_jniregister = true;
         self.analysis_jnicalls = false;
