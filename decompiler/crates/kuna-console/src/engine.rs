@@ -33,6 +33,7 @@
 mod lazy_inventory;
 mod kuna_thunknames;
 mod kuna_signature_names;
+mod kuna_crtnames;
 mod kuna_interiorflow;
 mod kuna_boundaries;
 
@@ -3170,9 +3171,10 @@ impl ConsoleProgram {
     ///
     /// A silent no-op when neither table knows the name, or when the declaration
     /// named an entry that already carries a locked prototype from a stronger
-    /// source.
-    fn seed_declared_libc_prototype(&mut self, name: &str, addr: &Address) {
-        if self.mips_library_vetoes.contains(&addr.get_offset()) { return; }
+    /// source. Returns whether the libc table seeded a signature; the SDK table's
+    /// (`wintypes`) sets its own calling convention and returns `false`.
+    fn seed_declared_libc_prototype(&mut self, name: &str, addr: &Address) -> bool {
+        if self.mips_library_vetoes.contains(&addr.get_offset()) { return false; }
         let (_addr_size, word_size) = self.arch().data_org();
         // The layout is the load-time pass's decision, not a fresh one: only an
         // image whose own target gate passed may be handed the glibc field
@@ -3192,16 +3194,18 @@ impl ConsoleProgram {
         let pieces = pieces.filter(|p| whole || !kuna_decomp::kuna_typedcallabi::declares_a_float(p));
         if let Some(pieces) = pieces {
             self.arch_mut().set_function_prototype_pieces_at(addr, pieces);
-            return;
+            return true;
         }
         if !self.arch().analysis_wintypes {
-            return;
+            return false;
         }
+        // (kuna `wintypes`) The SDK's declaration, with its own calling
+        // convention: not a libc signature, so the caller keeps its model.
         let arch = self.arch();
         let Some((pieces, cdecl)) =
             kuna_analysis::protos::kuna_wintypes::declared_prototype(name, &arch.archid, arch.types(), word_size)
         else {
-            return;
+            return false;
         };
         let model = if cdecl { arch.get_model("__cdecl").cloned() } else { None };
         let arch = self.arch_mut();
@@ -3212,6 +3216,7 @@ impl ConsoleProgram {
         if let Some(model) = model {
             arch.set_function_prototype_model_at(addr, model);
         }
+        false
     }
 
     /// (kuna) Build the `map addr`-shaped stack-symbol specs for the DWARF stack
@@ -3836,7 +3841,15 @@ impl ConsoleProgram {
                             self.arch(),
                         ));
                     }
-                    if merged.fid_names.iter().any(|m| m.by_signature) {
+                    // (kuna `crtnames`) Without a Listing the load-time entries are
+                    // the functions there are.
+                    if !want_listing && !want_fast_funcdisc && self.arch().analysis_crtnames {
+                        let entries = merged.entries.iter().copied()
+                            .chain(self.function_entries().map(|(_, addr)| addr.get_offset()))
+                            .collect();
+                        merged.merge(kuna_analysis::passes::run_crt_names(&bytes, self.arch(), entries));
+                    }
+                    if !merged.crt_names.is_empty() || merged.fid_names.iter().any(|m| m.by_signature) {
                         zero_size_data_names =
                             kuna_analysis::flirt::kuna_elf_data_names::zero_size_data_names(&bytes);
                     }
@@ -3991,6 +4004,16 @@ fn suppress_pdb_interior_entries(
         no_return,
         decode,
     );
+}
+
+/// The model of a C runtime function where the image's default convention leaves
+/// the cleanup to each callee (`x86win.cspec`'s `__stdcall`): `__cdecl`.
+fn c_runtime_model(arch: &Architecture) -> Option<Rc<kuna_decomp::fspec::ProtoModel>> {
+    use kuna_decomp::fspec::EXTRAPOP_UNKNOWN;
+    arch.default_fp().filter(|m| m.get_extra_pop() == EXTRAPOP_UNKNOWN)?;
+    arch.get_model("__cdecl")
+        .filter(|m| m.get_alias_parent().is_none() && m.get_extra_pop() != EXTRAPOP_UNKNOWN)
+        .cloned()
 }
 
 /// Tag the function `sid` with the cspec or kuna call-fixup whose `<target>`
@@ -4151,6 +4174,7 @@ fn analysis_pass_enabled(arch: &Architecture, pass_id: &str) -> bool {
         "rtti" => arch.analysis_rtti,
         // (kuna) MSVC vftables by shape: a PE-only Listing consumer, default-off.
         "vftableshape" => arch.analysis_vftableshape,
+        "crtnames" => arch.analysis_crtnames,
         // (kuna, NOVEL) Itanium (GCC/Clang) RTTI + vtable recovery — the class
         // names, typeinfo/vtable labels and per-slot virtual-method names are
         // computed at LOAD but COMMITTED only when this gate is on. Default-OFF
@@ -7108,6 +7132,9 @@ fn commit_analysis_output(
         }
     }
 
+    // (kuna `crtnames`) The static C runtime, after a name any other source gives.
+    kuna_crtnames::commit(prog, code_space, &out.crt_names, &signature_names)?;
+
     // 3''. Lowest-priority names (`cvftrace`), after every other name source:
     //      only an existing placeholder is renamed, and never to a name that any
     //      function, data symbol or registered alias already uses.
@@ -7509,17 +7536,7 @@ fn commit_analysis_output(
     //     convention leaves the cleanup to each callee (`x86win.cspec`'s
     //     `__stdcall`), so its signature must not be read as bytes it pops.
     //     An x87 math intrinsic (`_CIsin`) keeps the x87 model bound in 7a.
-    let default_pop_unknown = prog
-        .arch()
-        .default_fp()
-        .is_some_and(|m| m.get_extra_pop() == kuna_decomp::fspec::EXTRAPOP_UNKNOWN);
-    let cdecl = prog
-        .arch()
-        .get_model("__cdecl")
-        .filter(|m| m.get_alias_parent().is_none())
-        .filter(|m| m.get_extra_pop() != kuna_decomp::fspec::EXTRAPOP_UNKNOWN)
-        .cloned();
-    if let (true, Some(cdecl)) = (default_pop_unknown, cdecl) {
+    if let Some(cdecl) = c_runtime_model(prog.arch()) {
         for name in &out.c_runtime_imports {
             if kuna_decomp::kuna_x87intrinsic::is_intrinsic(name) {
                 continue;

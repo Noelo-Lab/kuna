@@ -1971,6 +1971,46 @@ into `buf[1]` in `f` and `h`, so the C assigned `buf[1]` above the loop or call
 that overwrites it; testing the merge's STOREs alone then printed `g`'s store
 after its loop.
 
+`kuna-crtnames.xml` checks option `crtnames` on two clean-room PE files, i386
+and x64, whose runtime helpers have no symbols. With the option off the i386
+function calls the stack probe and the cookie check by address and its call to
+`Fill` prints without arguments (#1, #3). On, both calls go, `Fill` has its
+three (#2), and the function returns its value past the check (#7). The check
+itself has its name (#5), and a function that compares another global the same
+way keeps its `sub_` name (#4). On x64 the probe call goes (#6). A probe call of a
+computed size, through a jump thunk, stays and prints the size (#8), so the call
+after it has its arguments (#9). Main has no such option and fails all but #1.
+
+`kuna-crtbehave.xml` checks the value `on` of `crtnames` on two more clean-room PE
+files, whose string and memory routines are of their own writing, so no fingerprint
+knows them. With `table` they are `sub_`s (#1). By default `memcpy`, `strcpy` and
+`strcmp` have their names and prototypes in the i386 file (#2 to #4) and `memset`,
+`strcspn`, `memmove` and `strchr` in the x64 one (#10 to #13). Functions that differ
+in one way (a null check, the end returned, a key that is 0 in the file, letter case, a
+factor that is 1 in the file) keep their `sub_` names (#5 to #8, #14). A third file
+holds functions that are a routine on short calls only: a copy that stops at a
+buffer's size, a count in 16 bits, a byte changed by a variable compared four
+instructions after it is read, case folded by a variable, the Latin-1 capitals folded
+and an x87 path chosen by a variable. Each keeps its `sub_` name (#15 to #20). Of its two
+copies the one that handles overlap is `memmove` and the other `memcpy` (#21, #22);
+`table` names neither (#23). A `wcslen` whose other path, chosen by a variable,
+starts with a VEX instruction keeps its `sub_` (#24); a `strnlen` whose VEX path is
+chosen by a variable written after `cpuid` is `strnlen` (#25), and a `sub_` with
+`table` (#26).
+
+`kuna-sehentry.xml` checks an x86 program entry that calls an init function and
+then opens an `_SEH_prolog4` frame. The frame's size is loaded back from the
+stack behind a call whose pop is unknown, so the stack-pointer pass repaired it
+only before it could be seen. Main leaves every later push a store through the
+stack pointer and the calls without arguments, and fails all three. A second
+function opens an `_EH_prolog3` frame of size 0, after which the stack pointer the
+first call gets is a temporary the solve did not take for one.
+
+`kuna-cexitreturns.xml` checks that a call to `_cexit`, the C runtime's
+exit-time cleanup, returns: the function keeps its `return 7` after it (#1, #2).
+A call to `exit` still ends its caller (#3). Main took `_cexit` for no-return
+from Ghidra's ELF list and fails #1 and #2.
+
 `kuna-wintypes.xml` checks calls into Windows libraries on i386 and x86-64. Under
 `off` `GetVersionExA` is handed an array and `CreateProcessA` untyped storage. By
 default the first fills an `OSVERSIONINFOA` whose members `is_nt` tests, and

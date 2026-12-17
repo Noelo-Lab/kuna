@@ -2167,6 +2167,9 @@ pub struct Architecture {
     /// with a nonzero status never returns, so without the prune the flow-follower walks
     /// past the call into the next function and absorbs it. Sorted/deduped.
     pub error_noreturn_callsites: Vec<u64>,
+    /// (kuna `crtnames`) Entries of the x86 stack probes the fingerprint table
+    /// named, which take their size in EAX. See [`crate::kuna_stackprobecall`].
+    pub kuna_stack_probes: std::collections::BTreeSet<u64>,
     /// (kuna #1288) The MS-DOS exit interrupts (`INT 20h`, `INT 27h`, `INT 21h`
     /// with AH 00h/31h/4Ch) of a real-mode raw or MZ load, sorted. The raw
     /// discovery finds them (`kuna_analysis::listing::kuna_dosexit`); flow ends
@@ -2189,6 +2192,12 @@ pub struct Architecture {
     pub analysis_fid: bool,
     /// Require matching specific hash and instruction count for FID renames.
     pub analysis_fid_strict: bool,
+    /// (kuna `crtnames`) Name the statically linked Visual C++ runtime of a PE
+    /// image from the built-in fingerprint table. Default-on.
+    pub analysis_crtnames: bool,
+    /// (kuna `crtnames on`) Name the string and memory routines the table misses by
+    /// running them on test vectors. Default-on.
+    pub analysis_crtbehave: bool,
     /// (kuna) Name library functions from FLIRT `.sig` files listed in `KUNA_FLIRT_SIGS` (`flirt`). Default off.
     pub analysis_flirt: bool,
     /// (kuna) Gate the MSVC RTTI / vftable recovery pass (`rtti`); default **off**.
@@ -3172,10 +3181,13 @@ impl Architecture {
             analysis_noreturn_propagate: false,
             analysis_noreturn_reach: false,
             error_noreturn_callsites: Vec::new(),
+            kuna_stack_probes: std::collections::BTreeSet::new(),
             dos_exit_sites: Vec::new(),
             kernel_bug_sites: Vec::new(),
             analysis_fid: false,
             analysis_fid_strict: false,
+            analysis_crtnames: false,
+            analysis_crtbehave: false,
             analysis_flirt: false,
             analysis_rtti: false,
             analysis_vftableshape: false,
@@ -3613,6 +3625,8 @@ impl Architecture {
         self.analysis_noreturn_reach = true; // (kuna) DIV-19 default-on: REMOVES CODE (CFG-reachability no-return, Ghidra's FindNoReturnFunctionsAnalyzer.targetOnlyCallsNoReturn — mid-body no-return calls, dead returns, switch-of-no-return). Sub-rule of noreturn_propagate, gated on the Listing (default-off), so every parity gate is byte-identical (real-ELF Listing path only); restore with `option noreturn_reach off`
         self.analysis_fid = false; // FID fingerprint matcher consumer default-off
         self.analysis_fid_strict = false;
+        self.analysis_crtnames = true; // (kuna) static C runtime names, PE-only
+        self.analysis_crtbehave = true;
         self.analysis_flirt = false;
         self.analysis_jniregister = true;
         self.analysis_jnicalls = false;

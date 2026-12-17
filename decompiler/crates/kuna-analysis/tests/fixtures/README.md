@@ -3628,6 +3628,22 @@ whose slots are adjustor thunks). Used by `tests/stages/kuna-vftableshape.xml`.
 `own` member to `owner_name`, and `parent_key` passes the node's `parent` member to `node_key`. Used by
 `kuna-cli/tests/structmerge_flow.rs`.
 
+### `crtnames_pe_i386.exe`, `crtnames_pe_x64.exe` — a static runtime with no symbols
+
+`crtnames_pe_i386.exe` (2,560 bytes, PE32/i386, SHA-256
+`30291541b31b601dba02ca087d544f09a6dbf8f8ef4eef209b0b93386758b568`) and
+`crtnames_pe_x64.exe` (3,072 bytes, PE32+/x86-64, SHA-256
+`316fe19054e5e1ca9ae75b5e1bf8bf7ab67911e67a3818fc2bfa48a3684ec029`) are clean-room. Each
+has one function with an 8 KB buffer (`work`@`0x401000`, `0x140001000`) that calls `Fill`
+(from `fill.dll`) between the stack probe (`0x401050`, `0x140001060`) and the cookie check
+(`0x401080`, `0x1400010b0`), written with the instructions of the Visual C++ runtime's.
+The check jumps to a handler that calls `TerminateProcess` (`0x401090`, `0x1400010d0`), and
+the load configuration names the cookie. In the i386 file `watch`@`0x4010b0` has the
+check's instructions on another global, and `scratch`@`0x4010e0` calls the probe with
+a size it computes, through a jump at `0x401110`. Built from the `.s` files with clang 21,
+llvm-dlltool import libraries and lld-link (recipe in their headers). Used by
+`tests/stages/kuna-crtnames.xml`.
+
 ## wintypes_i386, wintypes_x86_64
 
 `wintypes_i386.exe` (4096 bytes, SHA-256
@@ -3643,3 +3659,46 @@ symbols. Used by `tests/stages/kuna-wintypes.xml` and `kuna-cli/tests/windows_ty
 `d99e12b9f098c7ecb392d43e03f7096f961c0c8ebae2368290521dc036cdaca2`) is built from `wintypes_rects.c` the same
 way: four `RECT`s that `GetWindowRect` fills through a pointer a loop advances. No symbols. Used by
 `tests/stages/kuna-wintypes.xml`.
+
+### `crtbehave_pe_i386.exe`, `crtbehave_pe_x64.exe` — routines known only by what they do
+
+`crtbehave_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256
+`d04d9a0ea95a189e3f3b5d2121bc78c2d7f2e06686608f3e9da02ed0638d2487`) and
+`crtbehave_pe_x64.exe` (3,072 bytes, PE32+/x86-64, SHA-256
+`daf45f4aa35ad2c106bcf17294e007597290e0233c818a2914796c8d0bb1f8fe`) are clean-room and
+import nothing. Their string and memory routines were written for them: in the i386 file
+a `strcpy`@`0x401040`, a `strcmp`@`0x4010c0` and a `memcpy`@`0x4010e0` with a jump table,
+with four functions that differ from one of them in one way and a thunk
+(`0x401140`–`0x4011e0`); in the x64 file an SSE2 `strchr`@`0x140001050`, a
+`strcspn`@`0x1400010c0` with a `/GS` cookie, a `memset`@`0x140001150` that reads a mode
+variable, a `memmove`@`0x140001180`, and a near miss (`0x1400011b0`). Built from the
+`.s` files with clang and lld-link (recipe in their headers). Used by
+`tests/stages/kuna-crtbehave.xml`.
+
+### `crtbehave_near_pe_i386.exe` — functions that are almost a string routine
+
+`crtbehave_near_pe_i386.exe` (3,072 bytes, PE32/i386 at 0x10000000, SHA-256
+`7f786c159c238f31b9549cd09cb3ac03f8b8cc55c5e675c00074016b2b643eb6`) is clean-room and imports
+nothing. Each of seven functions does what a C routine does on short calls and differs on
+others: a `strcpy` that stops after 0x1fff bytes (`0x10001040`), a `strlen` that
+counts in 16 bits (`0x10001080`), a `memset` that changes its byte by a variable it
+compares without a branch (`0x100010a0`), a `strcmp` that folds case by a variable
+(`0x10001100`), a `wcscmp` that folds the Latin-1 capitals (`0x10001140`), a
+`wcscpy` whose other path, chosen by a variable, runs an x87 instruction
+(`0x100011c0`) and a `wcslen` whose other path, chosen by a variable, starts with a VEX
+instruction (`0x100012b0`). A copy that handles overlap (`0x10001210`), one that copies
+forwards (`0x10001240`) and a `strnlen` whose VEX path is chosen by the variable that
+the code after a `cpuid` writes (`0x100012e0`) are routines. Built from the `.s` file
+with clang and lld-link (recipe in its header). Used by `tests/stages/kuna-crtbehave.xml`.
+
+## winconstants_i386, winconstants_x86_64, winconstants_ambiguous_i386
+
+`winconstants_i386.exe` (3072 bytes, SHA-256
+`b74298335edf74ec5e87a1a43720a6e22a5703cd3dc67816282e24f94f9812e6`) and `winconstants_x86_64.exe` (3584 bytes, SHA-256
+`0cff1762419faa5b85b21f3faf3e323ab7f6b7fec1ee0ebc8db6ff960467404d`) are built from `winconstants.c`, and
+`winconstants_ambiguous_i386.exe` (2560 bytes, SHA-256
+`964c7bfb1a80b5fbe51782aa48a5bc4460a3a943f85807e3c1cc72819dd34394`) from `winconstants_ambiguous.c`, the
+same way as `wintypes` above (each header comment gives the commands). Every constant is a number in a
+slot the Windows metadata ties to a set of values; in the second source, a value the metadata names twice
+or with a member of another set. No symbols. Used by `tests/stages/kuna-winconstants.xml` and
+`kuna-cli/tests/windows_types.rs`.

@@ -5035,7 +5035,18 @@ generator keeps only names the mingw-w64 headers define, so a name the metadata
 coins (`FILE_SHARE_NONE`, `PROCESS_SYNCHRONIZE`) is never printed; one name per
 value, and none where two families of flags share bits
 (`FILE_ATTRIBUTE_READONLY` and `PIPE_ACCESS_INBOUND`), nor for a flag holding
-those bits.
+those bits. Of flags of one family, names of one value that the headers do not
+define as one another mean different things in different calls (`WS_GROUP` for
+a dialog's control and `WS_MINIMIZEBOX` for a window, the states
+`DrawFrameControl` reads per kind of control): that value is named by none of
+them, nor by a flag spelled as a number that holds it, nor is that set's zero
+named unless its names are aliases (`WS_OVERLAPPED`). Of aliases the name the
+others are defined as is kept (`WS_OVERLAPPEDWINDOW`, not `WS_TILEDWINDOW`).
+Members no tied call takes are left out: the metadata's `WS_ACTIVECAPTION` is a
+window's state, not a style, whose low 16 bits are the control's own
+(`BS_DEFPUSHBUTTON`), and `ChangeMenu`'s operations share bits with the menu
+flags (`MF_DEFAULT`, not `MF_REMOVE`). An `NTSTATUS` of zero is
+`STATUS_SUCCESS`, not `STATUS_WAIT_0`.
 
 A constant is named only where its slot is tied: an argument of a call to an
 import the load declared from the table, when the declaration has the table's
@@ -5044,8 +5055,8 @@ directly or through one cast; and a value stored to, compared with or masked
 with (`&`) a whole member of a table record, in a local record or through a
 pointer to one (`mbi.State == MEM_COMMIT`). A value is named by the member it
 equals, or, for a flags enum, by the OR of the largest members inside it when
-they are disjoint and cover every bit, highest first (`MB_YESNO |
-MB_ICONQUESTION` is `0x24`; `0x7` of the same set stays a number). A comparison
+they are disjoint and cover every bit, highest first (`MB_ICONQUESTION |
+MB_YESNO` is `0x24`; `0x7` of the same set stays a number). A comparison
 takes an exact name only. The printer records each name it prints
 (`printc.rs (unit_constants)`), the export carries them with the call
 declarations as `#define NAME VALUE`, and the project header defines each one

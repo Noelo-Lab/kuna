@@ -1160,6 +1160,18 @@ kuna_options! { self, p1;
     },
     "flirt" => on_off!(analysis_flirt, "FLIRT signature matcher Listing consumer"),
     "rtti" => on_off!(analysis_rtti, "MSVC RTTI / vftable class-name recovery pass"),
+    "crtnames" => {
+        let (enabled, by_behaviour) = match p1 {
+            "off" => (false, false),
+            "" | "on" => (true, true),
+            "table" => (true, false),
+            _ => return Err(KunaError::parse("crtnames expects on, table, or off")),
+        };
+        self.analysis_crtnames = enabled;
+        self.analysis_crtbehave = by_behaviour;
+        let state = if by_behaviour { "on" } else if enabled { "table" } else { "off" };
+        Ok(format!("Statically linked C runtime naming set to {state}"))
+    },
     "vftableshape" => on_off!(analysis_vftableshape, "MSVC vftable recovery by shape (no RTTI)"),
     "jnicalls" => on_off!(analysis_jnicalls, "Android native-to-Java call recovery"),
     "ndkbinder" => on_off!(analysis_ndkbinder, "Android NDK Binder service recovery"),
