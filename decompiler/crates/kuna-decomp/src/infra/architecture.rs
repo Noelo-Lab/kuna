@@ -1088,6 +1088,9 @@ pub struct Architecture {
     /// (kuna) `repstring frame`: also collapse a copy or fill of a constant
     /// count into the function's own frame.
     pub rep_string_frame: bool,
+    /// (kuna `stringcalls`) When an inlined string or memory routine prints as
+    /// the library call.  See [`crate::p3_dataflow::kuna_stringcalls`].
+    pub string_calls: crate::kuna_stringcalls::StringCalls,
     /// (kuna) Region-based (Phoenix/SAILR) structurer: structure the CFG by
     /// walking the [`KunaRegionIdentifier`](crate::p7_regions::kuna_regionid)
     /// region tree and matching Phoenix acyclic schemas instead of running
@@ -2924,6 +2927,7 @@ impl Architecture {
             stdio_macro: false, // (kuna) option stdiomacro; reset_defaults sets the shipped default
             rep_string: false, // (kuna) option repstring; reset_defaults sets the shipped default
             rep_string_frame: false, // (kuna) option repstring frame; reset_defaults sets the shipped default
+            string_calls: crate::kuna_stringcalls::StringCalls::Off, // (kuna) option stringcalls; reset_defaults sets the shipped default
             region_structure: true,
             guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode::Off, // (kuna) option guardarm; reset_defaults sets the shipped default
             loop_continue: true,
@@ -3403,6 +3407,7 @@ impl Architecture {
         self.strlen_scan = true; // (kuna) option strlenscan default-on: an inline repnz scasb length prints as strlen; byte-identical on gcc 11 decbench output, 0/675 datatest assertions
         self.rep_string = true; // (kuna) option repstring default-on: an x86 rep movs/stos/cmpsb loop prints as a copy, fill or compare builtin; inert off x86, 0/675 datatest assertions
         self.rep_string_frame = true; // (kuna) option repstring default `frame`: a constant-count copy or fill into the function's own frame is a builtin too
+        self.string_calls = crate::kuna_stringcalls::StringCalls::Auto; // (kuna) option stringcalls default `auto`: the Windows compiler models only; byte-identical on every other target
         self.cortexmpriv = true; // (kuna) DIV-99: default-ON; the fixup is registered only on a language that declares the user-op (ARM), so inert elsewhere; "the core is privileged" is a modelling judgement, so `off` audits unprivileged Thread-mode code
         self.byte_store_width = true; // (kuna) option bytestorewidth: default on
         self.bool_branch_keep = true; // (kuna) option boolbranch default tree (as return): a 0/1 select under a branch instruction keeps its if; conditional execution still folds
@@ -4255,6 +4260,8 @@ impl Architecture {
         ctx.stdio_macro = self.stdio_macro; // stdiomacro
         ctx.rep_string = self.rep_string; // repstring
         ctx.rep_string_frame = self.rep_string_frame; // repstring frame
+        ctx.string_calls_exact = crate::kuna_fastfailnoreturn::archid_is_windows(&self.archid); // stringcalls
+        ctx.string_calls = self.string_calls.fires(ctx.string_calls_exact); // stringcalls
         ctx.region_structure = self.region_structure; // regionstructure
         ctx.guard_arm = self.guard_arm; // guardarm
         ctx.loop_continue = self.loop_continue;
@@ -5427,7 +5434,8 @@ impl Architecture {
             BUILTIN_MEMSET16, BUILTIN_MEMSET32, BUILTIN_MEMSET64,
             BUILTIN_GETCHAR_UNLOCKED, BUILTIN_GETC_UNLOCKED, BUILTIN_PUTCHAR_UNLOCKED, BUILTIN_PUTC_UNLOCKED,
             BUILTIN_STRINGDATA, BUILTIN_STRLEN, BUILTIN_STRNCPY, BUILTIN_SYSCALL_ERROR,
-            BUILTIN_VA_START, BUILTIN_VOLATILE_READ, BUILTIN_VOLATILE_WRITE, BUILTIN_WCSNCPY,
+            BUILTIN_STRCAT, BUILTIN_STRCMP, BUILTIN_STRCPY, BUILTIN_VA_START, BUILTIN_VOLATILE_READ, BUILTIN_VOLATILE_WRITE,
+            BUILTIN_WCSCPY, BUILTIN_WCSLEN, BUILTIN_WCSNCPY,
         };
         // Split the &mut userops borrow from the &self type-factory read by
         // building a small adapter over the (already-populated) factory.
@@ -5468,6 +5476,10 @@ impl Architecture {
             // (kuna repstring) the fills and the compare a repeated string
             // instruction prints as.
             for id in [BUILTIN_MEMSET16, BUILTIN_MEMSET32, BUILTIN_MEMSET64, BUILTIN_MEMCMP] {
+                userops.register_builtin(id, &adapter)?;
+            }
+            // (kuna stringcalls) the calls an inlined string loop stands for.
+            for id in [BUILTIN_STRCMP, BUILTIN_STRCPY, BUILTIN_STRCAT, BUILTIN_WCSLEN, BUILTIN_WCSCPY] {
                 userops.register_builtin(id, &adapter)?;
             }
             // (kuna stdiomacro) glibc's inline stdio fast paths.

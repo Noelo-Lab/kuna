@@ -31,7 +31,9 @@
 //! * `B` returns to `H` exactly when the byte it read is not zero, checked for
 //!   all 256 byte values, which also proves the byte searched for is zero;
 //! * nothing reads the count after the loop except through a bitwise NOT, the
-//!   first step of every length computation built on it.
+//!   first step of every length computation built on it. (Under the option
+//!   `stringcalls` any read will do: `strlen(s) == 4` folds to a test of the
+//!   count itself.)
 //!
 //! The count starts at all ones and loses one per byte, so it reaches zero only
 //! after the whole address space has been read: the exit on a zero count is never
@@ -228,70 +230,55 @@ pub(crate) fn eval(data: &Funcdata, v: VarnodeId, env: &[(VarnodeId, u64)], regi
         let a = o.get_in(i)?;
         Some((eval(data, a, env, region, depth + 1)?, size(data, a)?))
     };
+    let first = arg(0)?;
+    compute(o.code(), width, first, if o.num_input() > 1 { arg(1)? } else { (0, 1) })
+}
+
+/// The `width`-byte result of a pure op on its one or two operands, each given
+/// with its width in bytes; `None` for an op that is not computed here.
+pub(crate) fn compute(code: OpCode, width: i32, (a, wa): (u64, i32), (b, wb): (u64, i32)) -> Option<u64> {
     let sext = |x: u64, w: i32| -> i64 {
         let s = 64 - 8 * w.min(8) as u32;
         ((x << s) as i64) >> s
     };
-    let m = mask(width);
-    let r = match o.code() {
-        CPUI_COPY => arg(0)?.0,
-        CPUI_INT_ZEXT => arg(0)?.0,
-        CPUI_INT_SEXT => {
-            let (x, w) = arg(0)?;
-            sext(x, w) as u64
+    let r = match code {
+        CPUI_COPY | CPUI_INT_ZEXT => a,
+        CPUI_INT_SEXT => sext(a, wa) as u64,
+        CPUI_INT_NEGATE => !a,
+        CPUI_INT_2COMP => a.wrapping_neg(),
+        CPUI_BOOL_NEGATE => (a == 0) as u64,
+        CPUI_POPCOUNT => a.count_ones() as u64,
+        CPUI_SUBPIECE if b >= 8 => 0,
+        CPUI_SUBPIECE => a >> (8 * b),
+        CPUI_INT_ADD => a.wrapping_add(b),
+        CPUI_INT_SUB => a.wrapping_sub(b),
+        CPUI_INT_MULT => a.wrapping_mul(b),
+        CPUI_INT_AND | CPUI_BOOL_AND => a & b,
+        CPUI_INT_OR | CPUI_BOOL_OR => a | b,
+        CPUI_INT_XOR | CPUI_BOOL_XOR => a ^ b,
+        CPUI_INT_LEFT | CPUI_INT_RIGHT if b >= 64 => 0,
+        CPUI_INT_LEFT => a << b,
+        CPUI_INT_RIGHT => a >> b,
+        CPUI_INT_SRIGHT => (sext(a, wa) >> b.min(63)) as u64,
+        CPUI_INT_EQUAL => (a == b) as u64,
+        CPUI_INT_NOTEQUAL => (a != b) as u64,
+        CPUI_INT_LESS => (a < b) as u64,
+        CPUI_INT_LESSEQUAL => (a <= b) as u64,
+        CPUI_INT_SLESS => (sext(a, wa) < sext(b, wa)) as u64,
+        CPUI_INT_SLESSEQUAL => (sext(a, wa) <= sext(b, wa)) as u64,
+        CPUI_INT_CARRY => (a.wrapping_add(b) & mask(wa) < a) as u64,
+        CPUI_INT_SCARRY => {
+            let s = sext(a, wa).wrapping_add(sext(b, wa));
+            (sext(s as u64 & mask(wa), wa) != s) as u64
         }
-        CPUI_INT_NEGATE => !arg(0)?.0,
-        CPUI_INT_2COMP => arg(0)?.0.wrapping_neg(),
-        CPUI_BOOL_NEGATE => (arg(0)?.0 == 0) as u64,
-        CPUI_POPCOUNT => arg(0)?.0.count_ones() as u64,
-        CPUI_SUBPIECE => {
-            let (x, _) = arg(0)?;
-            let k = constant(data, o.get_in(1)?)?;
-            if k >= 8 {
-                0
-            } else {
-                x >> (8 * k)
-            }
+        CPUI_INT_SBORROW => {
+            let s = sext(a, wa).wrapping_sub(sext(b, wa));
+            (sext(s as u64 & mask(wa), wa) != s) as u64
         }
-        code => {
-            let ((a, wa), (b, _)) = (arg(0)?, arg(1)?);
-            match code {
-                CPUI_INT_ADD => a.wrapping_add(b),
-                CPUI_INT_SUB => a.wrapping_sub(b),
-                CPUI_INT_MULT => a.wrapping_mul(b),
-                CPUI_INT_AND | CPUI_BOOL_AND => a & b,
-                CPUI_INT_OR | CPUI_BOOL_OR => a | b,
-                CPUI_INT_XOR | CPUI_BOOL_XOR => a ^ b,
-                CPUI_INT_LEFT => a.checked_shl(b as u32).unwrap_or(0),
-                CPUI_INT_RIGHT => a.checked_shr(b as u32).unwrap_or(0),
-                CPUI_INT_SRIGHT => (sext(a, wa) >> b.min(63)) as u64,
-                CPUI_INT_EQUAL => (a == b) as u64,
-                CPUI_INT_NOTEQUAL => (a != b) as u64,
-                CPUI_INT_LESS => (a < b) as u64,
-                CPUI_INT_LESSEQUAL => (a <= b) as u64,
-                CPUI_INT_SLESS => (sext(a, wa) < sext(b, wa)) as u64,
-                CPUI_INT_SLESSEQUAL => (sext(a, wa) <= sext(b, wa)) as u64,
-                CPUI_INT_CARRY => (a.wrapping_add(b) & mask(wa) < a) as u64,
-                CPUI_INT_SCARRY => {
-                    let s = sext(a, wa).wrapping_add(sext(b, wa));
-                    (sext(s as u64 & mask(wa), wa) != s) as u64
-                }
-                CPUI_INT_SBORROW => {
-                    let s = sext(a, wa).wrapping_sub(sext(b, wa));
-                    (sext(s as u64 & mask(wa), wa) != s) as u64
-                }
-                CPUI_PIECE => {
-                    let lo = size(data, o.get_in(1)?)?;
-                    if lo >= 8 {
-                        return None;
-                    }
-                    (a << (8 * lo)) | b
-                }
-                _ => return None,
-            }
-        }
+        CPUI_PIECE if wb < 8 => (a << (8 * wb)) | b,
+        _ => return None,
     };
-    Some(r & m)
+    Some(r & mask(width))
 }
 
 /// `inc` is `v + step` (INT_ADD with either operand order, or a byte PTRADD).
@@ -459,7 +446,8 @@ fn match_scan(data: &Funcdata, head: BlockId) -> Option<Scan> {
             }
             if out == count || out == count_next {
                 let merged = up.get_out()?;
-                if data.vbank().get(merged)?.descend_iter().any(|r| op(data, r).is_none_or(|q| q.code() != CPUI_INT_NEGATE)) {
+                let negated = |r: OpId| op(data, r).is_some_and(|q| q.code() == CPUI_INT_NEGATE);
+                if !data.get_arch().string_calls && !data.vbank().get(merged)?.descend_iter().all(negated) {
                     return None;
                 }
                 for k in 0..up.num_input() {

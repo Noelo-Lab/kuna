@@ -1273,6 +1273,12 @@ pub struct ArchContext {
     pub rep_string: bool,
     /// (kuna) `repstring frame` — also one into the function's own frame.
     pub rep_string_frame: bool,
+    /// (kuna) `stringcalls` — print an inlined string or memory routine as the
+    /// library call, resolved against the compiler model.
+    pub string_calls: bool,
+    /// (kuna) `stringcalls` — the C runtime is Microsoft's, whose `strcmp`
+    /// returns exactly -1, 0 or 1.
+    pub string_calls_exact: bool,
     /// (kuna) region-based (Phoenix/SAILR) structurer: structure the CFG by
     /// walking the [`KunaRegionIdentifier`](crate::p7_regions::kuna_regionid)
     /// region tree and matching Phoenix acyclic schemas instead of running
@@ -2052,6 +2058,8 @@ impl ArchContext {
             stdio_macro: false, // stdiomacro (live value copied from the Architecture)
             rep_string: false, // repstring (live value copied from the Architecture)
             rep_string_frame: false, // repstring frame (live value copied from the Architecture)
+            string_calls: false, // stringcalls (live value copied from the Architecture)
+            string_calls_exact: false,
             region_structure: false,     // regionstructure (opt-in default-off)
             guard_arm: crate::p8_structure::kuna_ifnoexit::GuardArmMode::Off, // guardarm
             loop_continue: true,
