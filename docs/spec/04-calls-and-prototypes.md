@@ -5773,17 +5773,25 @@ declaration, which `ActionDeindirect` gives it later, states its pop
 (register_slot)`). Without it lua's -O0 `os_setlocale` gave
 `luaL_optlstring` its declared 20-byte pop back, while the slots `setlocale`
 reads had been judged under the returns' pops, and the call read
-`luaL_checkoption`'s `2` as its `locale`. Where the declared pops go back, a
-C runtime import that takes its pop only from the `__cdecl` the analysis tier
-bound it to (Chapter 01) goes back to the guess with them
-(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleeprotostack.rs
+`luaL_checkoption`'s `2` as its `locale`. Wherever a declared pop that its
+callee's code contradicts stays, given back here or kept by its named
+convention (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleeprotostack.rs
+(keeps_contradicted_pop)`), a C runtime import that takes its pop only from
+the `__cdecl` the analysis tier bound it to (Chapter 01) goes back to the
+guess (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleeprotostack.rs
 (bound_runtime_pop)`): before that binding, the guess at the import is what
-absorbed a given-back pop's error. In a MinGW `printf` helper that calls
+absorbed the declared pop's error. In a MinGW `printf` helper that calls
 `localeconv` and the image's own `mbrtowc`, declared under `__stdcall` and so
 credited with popping its 16 bytes of arguments, an exact `localeconv` pop on
 the same path moved every slot after the join by 16 bytes, and the count
 `mbrtowc` returns was stored to the wrong field of the format state
-(`tests/stages/kuna-popmix-gcc.xml`).
+(`tests/stages/kuna-popmix-gcc.xml`). A call through a register loaded from
+the import's slot takes the bound pop only when `ActionDeindirect` resolves
+it, after this pass; in such a function it keeps the guess there too
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_slotdeindirect.rs
+(bound_pop)`). Before, gcc -O0's `mov eax,[__imp_localeconv]; call eax` in the
+same helper took the exact pop the direct call had given back, and the buffer
+`puts` prints was read 16 bytes high (`tests/stages/kuna-popmix-near.xml`).
 
 With every pop right, a GCC frame's outgoing slots line up from one call to
 the next, and two readings of a variadic call depend on that. A stack slot

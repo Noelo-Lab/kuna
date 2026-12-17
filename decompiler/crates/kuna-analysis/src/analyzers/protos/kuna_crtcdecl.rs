@@ -15,12 +15,14 @@
 //!
 //! The exceptions are what the runtime exports under another convention, as
 //! the mingw-w64 import libraries decorate them (`_CxxThrowException@8`,
-//! `@_malloc_crt@4`), the compiler's 64-bit arithmetic helpers, which pop
-//! their operands (`ret 16`), the helpers that move the caller's stack, which
-//! the compiler spec replaces by name, and the helpers that take their operand
-//! in a register (`_ftol` in `ST0`, `__libm_sse2_sin` in `XMM0`). A caller
-//! pushes nothing for those, so the guess is already exact. A mangled C++ name
-//! is left to its demangled declaration and an x87 intrinsic to its own model.
+//! `@_malloc_crt@4`) or the export table itself does (`___fls_getvalue@4`),
+//! an import by ordinal, which names no export, the compiler's 64-bit
+//! arithmetic helpers, which pop their operands (`ret 16`), the helpers that
+//! move the caller's stack, which the compiler spec replaces by name, and the
+//! helpers that take their operand in a register (`_ftol` in `ST0`,
+//! `__libm_sse2_sin` in `XMM0`). A caller pushes nothing for those, so the
+//! guess is already exact. A mangled C++ name is left to its demangled
+//! declaration and an x87 intrinsic to its own model.
 
 use object::Object;
 
@@ -75,6 +77,7 @@ const NOT_CDECL: &[&str] = &[
     "_ftol",
     "_ftol2",
     "_ftol2_sse",
+    "_ftol2_sse_excpt",
 ];
 
 /// Bind `__cdecl` to each of `imports` (name and address) that an i386 PE
@@ -94,12 +97,25 @@ pub(super) fn bind(ctx: &AnalysisCtx, imports: &[(String, u64)], out: &mut Analy
     }
 }
 
-/// Is runtime export `name` `__cdecl`?
+/// Is runtime export `name` `__cdecl`? Not when the export table itself
+/// spells it decorated (`___fls_getvalue@4` in `msvcr80.dll` and
+/// `msvcr90.dll` pops its argument), nor when the image imports it by ordinal
+/// (`msvcp60_Ordinal_100`, a `__thiscall` member), which names no export.
 fn is_cdecl(name: &str) -> bool {
     !name.starts_with('?')
+        && !name.contains('@')
+        && !is_ordinal_name(name)
         && !NOT_CDECL.contains(&name)
         && !name.trim_start_matches('_').starts_with("libm_sse2_")
         && !kuna_decomp::kuna_x87intrinsic::is_intrinsic(name)
+}
+
+/// Is `name` the `<DLL-stem>_Ordinal_<n>` the loader synthesizes for an import
+/// by ordinal ([`crate::loader::pe_iat`])?
+fn is_ordinal_name(name: &str) -> bool {
+    name.rsplit_once("_Ordinal_").is_some_and(|(stem, n)| {
+        !stem.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 #[cfg(test)]
@@ -120,6 +136,11 @@ mod tests {
             "__libm_sse2_sin",
             "_libm_sse2_pow_precise",
             "?terminate@@YAXXZ",
+            "___fls_getvalue@4",
+            "___fls_setvalue@8",
+            "_ftol2_sse_excpt",
+            "msvcp60_Ordinal_100",
+            "MSVCRT_Ordinal_7",
             "_CIsin",
         ] {
             assert!(!is_cdecl(name), "{name}");

@@ -4736,7 +4736,10 @@ moves.
   (bind)`), so the call's arguments are recovered under that model and its pop
   is exact. The exceptions are what the runtimes export under another
   convention, as the mingw-w64 import libraries decorate them
-  (`_CxxThrowException@8`, `@_malloc_crt@4`), the compiler's 64-bit arithmetic
+  (`_CxxThrowException@8`, `@_malloc_crt@4`) or the export table itself does
+  (msvcr90's `___fls_getvalue@4` pops its argument), an import by ordinal,
+  which names no export (`msvcp60_Ordinal_100` is a `__thiscall` member), the
+  compiler's 64-bit arithmetic
   helpers (`_alldiv` and its kin pop their operands), the stack-moving helpers
   the compiler spec replaces by name (`_chkstk`, `_EH_prolog`), the helpers
   that take their operand in a register (`_ftol`, the `libm_sse2` family),
@@ -4748,8 +4751,9 @@ moves.
   (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_slotdeindirect.rs
   (bound_pop)`) and keeps its model, so the function does not restart. In a
   function that keeps a declared pop its callee's own code contradicts, the
-  bound pop goes back to the guess (Chapter 04, `settle_declared_pops`).
-  `tests/stages/kuna-popmix.xml`.
+  bound pop goes back to the guess, at a direct call and at a register call
+  alike (Chapter 04, `settle_declared_pops`). `tests/stages/kuna-popmix.xml`,
+  `tests/stages/kuna-popmix-near.xml`.
 - **(kuna) Declared names** (`declaredlibcproto`,
   `decompiler/crates/kuna-analysis/src/analyzers/protos/mod.rs (declared_libc_prototype)`,
   consulted from `decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::declare_function)`):

@@ -332,8 +332,14 @@ pub fn declared(data: &Funcdata, i: int4, slot: &Address, name: &str) -> Option<
 /// after the calls took their models. Only the pop changes, so the call keeps
 /// its model and resolving it does not restart the function; the stack solve
 /// that follows reads the pop as exact rather than guessing it off the pushes.
+/// In a function that keeps a declared pop its callee's code contradicts, the
+/// pop stays a guess, as a direct call's does there
+/// ([`crate::p4_calls::kuna_calleeprotostack::settle_declared_pops`]).
 pub fn bound_pop(data: &Funcdata, slot: &Address, proto: &FuncProto) -> Option<Rc<FuncProto>> {
-    if proto.is_input_locked() || proto.get_extra_pop() != crate::fspec::EXTRAPOP_UNKNOWN {
+    if proto.is_input_locked()
+        || proto.get_extra_pop() != crate::fspec::EXTRAPOP_UNKNOWN
+        || crate::p4_calls::kuna_calleeprotostack::keeps_contradicted_pop(data)
+    {
         return None;
     }
     let model = data.get_arch().bound_proto_model(slot).filter(|m| m.get_name() == "__cdecl")?;
