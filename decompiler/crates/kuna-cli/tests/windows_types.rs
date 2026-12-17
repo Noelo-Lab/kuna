@@ -60,8 +60,9 @@ fn a_record_is_defined_after_the_typedefs_it_uses() {
 }
 
 /// The project export defines every type it names, in an order C accepts: the
-/// callback `WNDPROC` after the handles it takes and before the record that
-/// holds it, and declares the imports as the SDK does. The one mix of integer
+/// `wchar_t` of the wide strings, the callback `WNDPROC` after the handles it
+/// takes and before the record that holds it, and declares the imports as the
+/// SDK does. The one mix of integer
 /// and pointer left is the address of a record handed to a function of the
 /// program whose own recovery reads an integer, which gcc 14 makes an error.
 #[test]
@@ -76,6 +77,7 @@ fn the_exported_project_compiles() {
     assert_eq!(code, 0, "{stderr}");
     let header = std::fs::read_to_string(out.join("wintypes_x86_64.exe.h")).expect("the header");
     let at = |needle: &str| header.find(needle).unwrap_or_else(|| panic!("{needle}: {header}"));
+    at("typedef unsigned short wchar_t;");
     let callback = at("typedef LRESULT (*WNDPROC)(HWND,UINT,WPARAM,LPARAM);");
     assert!(at("typedef long long LPARAM;") < callback && callback < at("    WNDPROC lpfnWndProc;"));
     for import in [

@@ -2367,7 +2367,9 @@ program uses as one number stays that number, and the call casts its address.
 **One object, not a few (`kuna_arraysize::single`).** An open range runs to the next
 hint, so a `RECT` with twelve spare bytes behind it was `RECT [2]`. Where the range's
 type is a Windows record or typedef, no index, stated count or access reaches past the
-first element, and the gap holds fewer than five, the object is one element; and the
+first element, no loop advances its address (`for (p = rcs; ..; p++) GetWindowRect(*h++,
+p)` keeps the gap; `gather` traces where a Windows object's address goes even where no
+call states a count), and the gap holds fewer than five, the object is one element; and the
 zero stored at an address the function takes too (`DWORD64 base = 0, frame = 0;`) is
 not the first object's next element (`varmap.rs windows_object_apart`). A
 `DWORD [1024]` buffer, whose gap holds many, stays an array. Byte and character

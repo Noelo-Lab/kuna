@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7499,
-    7499
+    7500,
+    7500
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -4429,6 +4429,7 @@
     "data:WINTYPES #21: and its members are named",
     "data:WINTYPES #22: an address sits on an integer register of a CONTEXT",
     "data:WINTYPES #23: and on a 64-bit one",
+    "data:WINTYPES #24: four RECTs a loop fills through a pointer stay four",
     "data:WINTYPES #2: off, CreateProcessA is handed untyped storage",
     "data:WINTYPES #3: the version record, on i386 and x86-64",
     "data:WINTYPES #4: two members of it are tested",

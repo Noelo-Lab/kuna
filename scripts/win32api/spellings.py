@@ -3,8 +3,9 @@
 The metadata reduces `DWORD`, `UINT`, `ULONG` and `COLORREF` to one 32-bit unsigned type. The
 mingw-w64 headers declare the same functions and records with the typedef the SDK uses, so this
 module reads them with `clang -ast-dump=json` and returns, per function and per record, the typedef
-name each slot was declared with. Only a name is taken, and only from a header that carries the
-project's own public-domain notice: files under the LGPL and files generated from IDL are skipped.
+name each slot was declared with. Only a name is taken. Files under the LGPL and files generated
+from IDL are skipped; the rest carry the project's public-domain notice or refer to its ZPL 2.1
+`DISCLAIMER` (see `NOTICE`).
 """
 
 from __future__ import annotations

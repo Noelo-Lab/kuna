@@ -3596,3 +3596,10 @@ SHA-256 `ea561543faa7e805733449f69dd694e12947fa8492986a54a53f38c21aec1ef8`) are 
 whose header comment gives the commands (Ubuntu clang 14.0.0, `llvm-dlltool` 14, the Rust toolchain's
 LLD). The source declares the Windows functions it imports itself, so no SDK is needed. Neither image has
 symbols. Used by `tests/stages/kuna-wintypes.xml` and `kuna-cli/tests/windows_types.rs`.
+
+## wintypes_rects_x86_64
+
+`wintypes_rects_x86_64.exe` (2560 bytes, SHA-256
+`d99e12b9f098c7ecb392d43e03f7096f961c0c8ebae2368290521dc036cdaca2`) is built from `wintypes_rects.c` the same
+way: four `RECT`s that `GetWindowRect` fills through a pointer a loop advances. No symbols. Used by
+`tests/stages/kuna-wintypes.xml`.
