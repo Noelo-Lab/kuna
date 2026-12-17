@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_291() {
-    assert_eq!(kuna_num_settables(), 291);
-    assert_eq!(SETTABLE_TABLE.len(), 291);
+fn settable_count_is_292() {
+    assert_eq!(kuna_num_settables(), 292);
+    assert_eq!(SETTABLE_TABLE.len(), 292);
 }
 
 #[test]
-fn tier_counts_are_56_core_166_transform_69_analysis() {
+fn tier_counts_are_56_core_166_transform_70_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_56_core_166_transform_69_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (56, 166, 69));
+    assert_eq!((core, transform, analysis), (56, 166, 70));
 }
 
 #[test]
@@ -307,6 +307,9 @@ fn option_values_live_value_present_for_78() {
         // every `option` command), so no codegen live reader. Default-ON
         // (`opaque`).
         "libctypes",
+        // (kuna) The Windows API declarations and types -- a load-time gate read
+        // through the `KUNA_WINTYPES` env bridge, like `libctypes`. Default-on.
+        "wintypes",
         // (kuna) The libgcc `__divdi3` contract -- an analysis-pass gate read
         // console-side via kuna_live_value, like `libcsigs`. Default-off.
         "libgccsigs",
@@ -622,9 +625,9 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `callbacktype` is an enum field the same
                             // way; its live value is `Architecture::callbacktype`.
                             | "callbacktype"
-                            // (kuna `calleereginputs`) four-valued
-                            // (`off|on|custom|usercall`), so its live value is
-                            // read console-side from its three engine flags,
+                            // (kuna `calleereginputs`) five-valued
+                            // (`auto|off|on|custom|usercall`), so its live value
+                            // is read console-side from its four engine flags,
                             // not a single codegen `live_field`.
                             | "calleereginputs"
                             // (kuna `castwiden`) takes a MODE
@@ -1295,7 +1298,7 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `exitthread`; its P8 row sits after `exitjoin`.
     // +1 for `stringcalls`; its P3 row sits after `repstring`.
     // +1 for `crtnames`; its P1 row sits after `fid`.
-    assert_eq!(json.matches("},\n").count(), 290);
+    assert_eq!(json.matches("},\n").count(), 291);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

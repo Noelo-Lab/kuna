@@ -232,10 +232,13 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
         // (kuna `callbacktype`) A mode over an enum field like its two
         // neighbours, so it reports its own token rather than a `live_field`.
         "callbacktype" => conf.callbacktype.as_str(),
-        // (kuna `calleereginputs`) Four-valued (off|on|custom|usercall),
-        // reported from its three engine flags.
+        // (kuna `calleereginputs`) Five-valued (auto|off|on|custom|usercall),
+        // reported from its four engine flags. `auto` stays `auto` after a run
+        // resolves it.
         "calleereginputs" => {
-            if conf.callee_reginputs_usercall {
+            if conf.callee_reginputs_auto {
+                "auto"
+            } else if conf.callee_reginputs_usercall {
                 "usercall"
             } else if conf.callee_reginputs_custom {
                 "custom"
@@ -327,6 +330,7 @@ pub fn kuna_live_value(conf: &Architecture, option: &str) -> Option<Cow<'static,
             (true, false) => "opaque",
             (true, true) => "glibc",
         },
+        "wintypes" => if conf.analysis_wintypes { "sdk" } else { "off" },
         "strings" => on_off(conf.analysis_strings),
         "blobs" => on_off(conf.analysis_blobs),
         "widestrings" => on_off(conf.analysis_widestrings),

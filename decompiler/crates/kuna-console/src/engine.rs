@@ -3171,7 +3171,8 @@ impl ConsoleProgram {
     ///
     /// A silent no-op when neither table knows the name, or when the declaration
     /// named an entry that already carries a locked prototype from a stronger
-    /// source. Returns whether a signature was seeded.
+    /// source. Returns whether the libc table seeded a signature; the SDK table's
+    /// (`wintypes`) sets its own calling convention and returns `false`.
     fn seed_declared_libc_prototype(&mut self, name: &str, addr: &Address) -> bool {
         if self.mips_library_vetoes.contains(&addr.get_offset()) { return false; }
         let (_addr_size, word_size) = self.arch().data_org();
@@ -3191,9 +3192,29 @@ impl ConsoleProgram {
         };
         let whole = kuna_decomp::kuna_typedcallabi::returns_doubles_whole(self.arch());
         let pieces = pieces.filter(|p| whole || !kuna_decomp::kuna_typedcallabi::declares_a_float(p));
-        let Some(pieces) = pieces else { return false };
-        self.arch_mut().set_function_prototype_pieces_at(addr, pieces);
-        true
+        if let Some(pieces) = pieces {
+            self.arch_mut().set_function_prototype_pieces_at(addr, pieces);
+            return true;
+        }
+        if !self.arch().analysis_wintypes {
+            return false;
+        }
+        // (kuna `wintypes`) The SDK's declaration, with its own calling
+        // convention: not a libc signature, so the caller keeps its model.
+        let arch = self.arch();
+        let Some((pieces, cdecl)) =
+            kuna_analysis::protos::kuna_wintypes::declared_prototype(name, &arch.archid, arch.types(), word_size)
+        else {
+            return false;
+        };
+        let model = if cdecl { arch.get_model("__cdecl").cloned() } else { None };
+        let arch = self.arch_mut();
+        arch.image_sdk_types = true;
+        arch.set_function_prototype_pieces_at(addr, pieces);
+        if let Some(model) = model {
+            arch.set_function_prototype_model_at(addr, model);
+        }
+        false
     }
 
     /// (kuna) Build the `map addr`-shaped stack-symbol specs for the DWARF stack
@@ -6215,6 +6236,9 @@ pub(crate) fn bootstrap_object(
     // auto` acts only when it is.
     sleigh.base_mut().unwrap().image_windows_user =
         kuna_analysis::loader::format::pe::is_windows_user_mode_image(&bytes);
+    // (kuna `calleereginputs`) And whether Microsoft's linker wrote the image:
+    // `option calleereginputs auto` recovers MSVC's register arguments only then.
+    sleigh.base_mut().unwrap().image_rich_header = kuna_analysis::sourcelang::has_rich_header(&bytes);
     // (kuna `syscallregs`) And whether this is a program for an operating
     // system's user space, whose system calls return a result: `option
     // syscallregs auto` acts only when it is.
@@ -6610,6 +6634,7 @@ fn commit_analysis_output(
     //     `load file` of a foreign-arch image clears what the first established.
     prog.libctypes_glibc = out.libctypes_glibc;
     prog.libctypes_refused = out.libctypes_refused;
+    prog.arch_mut().image_sdk_types = out.sdk_types;
 
     // 0c. (kuna `objc`) The Objective-C reference slots the `objc` pass
     //     reported constant: painted `Varnode::readonly` like 1b below AND added to

@@ -1275,6 +1275,52 @@ pub(crate) fn frame_start(data: &Funcdata, op_id: OpId) -> Option<u64> {
     frame_base(data, op(data, op_id)?.get_in(1)?)
 }
 
+/// The bytes the op `op_id` reads or writes through its operand `v`, and
+/// whether it writes them, where it is a builtin fill or copy, or a call of
+/// `memset`, of a constant length.
+pub(crate) fn access_through(data: &Funcdata, op_id: OpId, v: VarnodeId) -> Option<(bool, i32)> {
+    let p = op(data, op_id)?;
+    let width = match p.code() {
+        CPUI_CALL => fill_call(data, data.get_call_specs(data.get_call_specs_index(op_id)?)).map(|_| 1)?,
+        _ => match builtin(data, op_id)? {
+            BUILTIN_MEMSET16 => 2,
+            BUILTIN_MEMSET32 => 4,
+            BUILTIN_MEMSET64 => 8,
+            BUILTIN_MEMCPY | BUILTIN_MEMSET => 1,
+            _ => return None,
+        },
+    };
+    let bytes = copied_constant(data, p.get_in(3)?)?.checked_mul(width).and_then(|n| i32::try_from(n).ok())?;
+    let stores = p.get_in(1) == Some(v);
+    (stores != (p.get_in(2) == Some(v))).then_some((stores, bytes))
+}
+
+/// The ops that fill or copy to a constant range of the frame, as
+/// [`access_through`] describes them, and that range.
+pub(crate) fn frame_fills(data: &Funcdata) -> Vec<(OpId, Frame)> {
+    let builtins = data.obank().iter_code(CPUI_CALLOTHER);
+    data.call_specs()
+        .iter()
+        .filter_map(|spec| Some((spec.get_op(), fill_call(data, spec)?)))
+        .chain(builtins.filter_map(|b| Some((b, frame_of(data, b)?.0))))
+        .collect()
+}
+
+/// Do the bytes of `frame` and the `size` stack bytes at `at` overlap?
+pub(crate) fn covers(data: &Funcdata, frame: Frame, at: u64, size: i32) -> bool {
+    let Some(stack) = data.get_arch().manage().get_stack_space() else { return false };
+    overlaps(at, size as u64, frame, calc_mask(stack.get_addr_size() as i32))
+}
+
+/// The frame bytes a call of `memset` with a constant length fills.
+fn fill_call(data: &Funcdata, call: &crate::fspec::FuncCallSpecs) -> Option<Frame> {
+    if call.get_name().trim_start_matches('_') != "memset" {
+        return None;
+    }
+    let p = op(data, call.get_op())?;
+    Some(Frame { lo: frame_offset(data, p.get_in(1)?)?, bytes: copied_constant(data, p.get_in(3)?)? })
+}
+
 /// The builtin a CALLOTHER names, when it is one this pass places.
 fn builtin(data: &Funcdata, op_id: OpId) -> Option<u32> {
     let id = constant(data, op(data, op_id)?.get_in(0)?)? as u32;

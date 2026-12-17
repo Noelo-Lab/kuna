@@ -9,13 +9,14 @@
 use std::rc::Rc;
 
 use kuna_analysis::pass::UserEntryDecl;
+use kuna_analysis::protos::kuna_wintypes;
 use kuna_base::address::Address;
 use kuna_base::space::AddrSpace;
 
 use crate::engine::ConsoleProgram;
 
 pub(crate) fn commit(prog: &mut ConsoleProgram, code_space: &Rc<AddrSpace>, decls: Vec<UserEntryDecl>) {
-    for UserEntryDecl { spellings, image_entry, model, mut pieces } in decls {
+    for UserEntryDecl { spellings, image_entry, model, mut pieces, sdk_names } in decls {
         let Some((at, name)) = only_function(prog, &spellings) else { continue };
         if at.get_offset() == image_entry
             || at.get_space().map(|s| s.get_index()) != Some(code_space.get_index())
@@ -30,6 +31,10 @@ pub(crate) fn commit(prog: &mut ConsoleProgram, code_space: &Rc<AddrSpace>, decl
             prog.arch_mut().set_function_prototype_model_at(&at, model);
         }
         pieces.name = name;
+        if !sdk_names.is_empty() {
+            let arch = prog.arch();
+            kuna_wintypes::respell(&mut pieces, sdk_names, &arch.archid, arch.types(), arch.data_org().1);
+        }
         prog.arch_mut().set_stated_entry_prototype_at(&at, pieces);
     }
 }

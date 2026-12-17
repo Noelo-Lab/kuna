@@ -31,7 +31,7 @@
     "stdout_matches": [
       "SysFreeString\\(SysAllocString\\(",
       "socket\\(2,1,6\\)",
-      "WSAStartup\\(0x202,0\\)",
+      "WSAStartup\\(0x202,NULL\\)",
       "MYLIB_Ordinal_7\\(\\)",
       "OLEAUT32_Ordinal_9999\\(\\)"
     ],

@@ -103,10 +103,22 @@ use crate::dtype::{type_metatype, Datatype, TypeFactory};
 use crate::funcdata::Funcdata;
 use kuna_base::types::int4;
 
+/// Is a table whose records these rules hold to their use in force: the libc
+/// one, or the Windows API's?
+pub(crate) fn in_force(data: &Funcdata) -> bool {
+    data.get_arch().libctypes || data.get_arch().sdk_types
+}
+
+/// Is `t` a record under a name `libctypes` owns, or one the Windows API table
+/// laid out?
+pub(crate) fn tabled(t: &Datatype) -> bool {
+    t.kuna_is_sdk_record() || crate::kuna_libctypes::AGGREGATE_NAMES.contains(&t.get_name())
+}
+
 /// Does the value call `op` reads in `slot` get used outside the libc
 /// aggregate `ct` points at?
 pub(crate) fn overruns(data: &Funcdata, op: OpId, slot: int4, ct: &Datatype) -> bool {
-    if !data.get_arch().libctypes {
+    if !in_force(data) {
         return false;
     }
     let Some(size) = libc_pointee_size(ct, data.get_arch().types()) else { return false };
@@ -138,11 +150,11 @@ fn asked_record(ct: &Datatype, types: Option<&dyn TypeFactory>) -> Option<Rc<Dat
 /// Is `record` a libc record with members that the table laid out, or one
 /// under a name the tables gained with their layouts?
 fn asked(record: &Datatype, types: Option<&dyn TypeFactory>) -> bool {
-    let name = record.get_name();
     record.get_metatype() == type_metatype::TYPE_STRUCT
         && record.num_depend() > 0
-        && crate::kuna_libctypes::AGGREGATE_NAMES.contains(&name)
-        && (types.is_some_and(|t| laid_out(record, t)) || !crate::kuna_libctypes::NAMED_BEFORE_LAYOUTS.contains(&name))
+        && tabled(record)
+        && (types.is_some_and(|t| laid_out(record, t))
+            || !crate::kuna_libctypes::NAMED_BEFORE_LAYOUTS.contains(&record.get_name()))
 }
 
 /// Should the spacebase reference leave unpieced the `size` bytes `at` into
@@ -150,7 +162,24 @@ fn asked(record: &Datatype, types: Option<&dyn TypeFactory>) -> bool {
 /// element question [`reaches_across_elements`] asks of an access, asked of a
 /// frame Varnode: an 8-byte word at `sysname[0x30]` is another object's.
 pub(crate) fn refuses_piece(data: &Funcdata, record: &Rc<Datatype>, at: i64, size: i64) -> bool {
-    data.get_arch().libctypes && asked(record, data.get_arch().types()) && spans_elements(record, at, size)
+    in_force(data)
+        && asked(record, data.get_arch().types())
+        && (spans_elements(record, at, size) || (record.kuna_is_sdk_record() && is_a_word_of_bytes(record, at, size)))
+}
+
+/// Are the `size` bytes `at` into `record` one integer written over an array of
+/// bytes? A port a `sockaddr_in` takes at `sa_data` is no string, and a value
+/// typed as two characters is stored as two.
+fn is_a_word_of_bytes(record: &Rc<Datatype>, mut at: i64, size: i64) -> bool {
+    let mut cur = Rc::clone(record);
+    while matches!(cur.get_metatype(), type_metatype::TYPE_STRUCT | type_metatype::TYPE_ARRAY) {
+        let Ok((Some(next), rest)) = cur.get_sub_type(at) else { return false };
+        if cur.get_metatype() == type_metatype::TYPE_ARRAY && next.get_size() == 1 {
+            return matches!(size, 2 | 4 | 8);
+        }
+        (cur, at) = (next, rest);
+    }
+    false
 }
 
 fn across_elements(accesses: &[crate::kuna_protoorder::Access], record: &Rc<Datatype>) -> bool {
@@ -201,7 +230,7 @@ pub(crate) fn starts_a_field(record: &Rc<Datatype>, mut at: i64) -> bool {
 /// Should type propagation refuse to carry `ct` onto `vn`? The same question
 /// [`overruns`] asks at a call, asked of the Varnode the type would land on.
 pub(crate) fn refuses(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bool {
-    if !data.get_arch().libctypes {
+    if !in_force(data) {
         return false;
     }
     if is_pointer_pair(ct) {
@@ -209,7 +238,10 @@ pub(crate) fn refuses(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bool {
     }
     let types = data.get_arch().types();
     if types.is_some_and(|t| record_value(ct, t)) {
-        return holds_a_scalar(data, vn);
+        // A record a register holds whole (`FILETIME`) is one number where its
+        // bits are worked on too.
+        let whole = ct.kuna_is_sdk_record() && data.vbank().get(vn).is_some_and(|v| v.get_size() == ct.get_size());
+        return holds_a_scalar(data, vn, whole);
     }
     let size = libc_pointee_size(ct, types);
     let asked = asked_record(ct, types);
@@ -243,10 +275,12 @@ fn record_value(ct: &Datatype, types: &dyn TypeFactory) -> bool {
 /// Does `vn`'s value, followed through copies, phis and indirect effects in both
 /// directions, come from or go into arithmetic, a comparison, a float operation
 /// or an address? A record is copied whole and read member by member, so such a
-/// value is a scalar that shares the record's frame slot. A walk that runs out of
-/// budget proves nothing.
-fn holds_a_scalar(data: &Funcdata, vn: VarnodeId) -> bool {
+/// value is a scalar that shares the record's frame slot. With `bits`, an
+/// operation on its bits says so too. A walk that runs out of budget proves
+/// nothing.
+fn holds_a_scalar(data: &Funcdata, vn: VarnodeId, bits: bool) -> bool {
     use kuna_num::opcodes::OpCode;
+    let scalar = |code| scalar(code) || (bits && bitwise(code));
     let mut seen: crate::kuna_fasthash::FxHashSet<VarnodeId> = Default::default();
     let mut work = vec![vn];
     while let Some(v) = work.pop() {
@@ -277,6 +311,11 @@ fn holds_a_scalar(data: &Funcdata, vn: VarnodeId) -> bool {
         }
     }
     false
+}
+
+fn bitwise(code: kuna_num::opcodes::OpCode) -> bool {
+    use kuna_num::opcodes::OpCode::*;
+    matches!(code, CPUI_INT_XOR | CPUI_INT_AND | CPUI_INT_OR | CPUI_INT_LEFT | CPUI_INT_RIGHT | CPUI_INT_SRIGHT)
 }
 
 /// The operations no record value takes part in whole.
@@ -407,14 +446,14 @@ pub(crate) fn member_width_at(record: &Rc<Datatype>, mut at: i64) -> Option<i64>
     }
 }
 
-/// Is `t` a libc record whose members `libctypes glibc` installed from its own
-/// table? A record of the same name that the image's DWARF or the program
+/// Is `t` a record whose members `libctypes glibc` or the Windows API table
+/// installed? A record of the same name that the image's DWARF or the program
 /// defined is not: the rules that ask this leave such a record as it was.
 pub(crate) fn laid_out(t: &Datatype, types: &dyn TypeFactory) -> bool {
     t.get_metatype() == type_metatype::TYPE_STRUCT
         && t.num_depend() > 0
-        && crate::kuna_libctypes::AGGREGATE_NAMES.contains(&t.get_name())
-        && types.kuna_libc_layout(t.get_name())
+        && (t.kuna_is_sdk_record()
+            || (crate::kuna_libctypes::AGGREGATE_NAMES.contains(&t.get_name()) && types.kuna_libc_layout(t.get_name())))
 }
 
 /// Is a read of `size` bytes `at` bytes into `record`, a record the table laid
@@ -423,7 +462,7 @@ pub(crate) fn laid_out(t: &Datatype, types: &dyn TypeFactory) -> bool {
 /// prints `*(unsigned char *)&a0->_flags & 0x20`; the fieldless `FILE` of
 /// `opaque` split no member, so the vote for `FILE *` held there too.
 pub(crate) fn tests_a_member(data: &Funcdata, record: &Rc<Datatype>, mut at: i64, size: int4) -> bool {
-    let Some(types) = data.get_arch().types().filter(|_| data.get_arch().libctypes) else { return false };
+    let Some(types) = data.get_arch().types().filter(|_| in_force(data)) else { return false };
     if !laid_out(record, types) {
         return false;
     }
@@ -531,9 +570,7 @@ fn libc_pointee_size(ct: &Datatype, types: Option<&dyn TypeFactory>) -> Option<i
         return None;
     }
     let pointee = ct.get_ptr_to()?;
-    if pointee.get_metatype() != type_metatype::TYPE_STRUCT
-        || !crate::kuna_libctypes::AGGREGATE_NAMES.contains(&pointee.get_name())
-    {
+    if pointee.get_metatype() != type_metatype::TYPE_STRUCT || !tabled(&pointee) {
         return None;
     }
     let tables = incomplete(&pointee)

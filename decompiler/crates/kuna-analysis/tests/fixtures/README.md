@@ -2541,7 +2541,47 @@ hands its EAX on to `eaxarg`. `slot`@`0x401040` pushes EAX only to reserve a loc
 keeps ECX only in the slot its `push ecx` reserves, clears that slot's top byte
 and hands its address to `setbyte`@`0x401180`; `stackarg`@`0x401190` tests EDX and
 pushes ECX for `cdeclsum`@`0x4011b0`. The `.data` string
-`Acmecor` is a slot a test overwrites with a vendor name. Used by
+`Acmecor` is a slot a test overwrites with a vendor name.
+`calleeregrich_pe_i386.exe` (2,048 bytes, SHA-256
+`0dbc3ecd9385f04eaf1119787607141cc6f298ceadd0e1b66883974a8e468367`) is the same
+source built with `-DRICH`, which puts a Rich header (a made-up `@comp.id` and
+key) between the DOS and PE headers, so it stands for an image Microsoft's linker
+wrote. Both used by `kuna-cli/tests/calleereginputs_custom.rs` (#2122).
+
+### Register arguments that would cost a call or a prototype one of its own
+
+`calleeregloss_pe_i386.exe` (2,048 bytes, PE32/i386, SHA-256
+`2e1c996bcd21ba4b70bf50315f49d949f8405f43234f30d513ecb7ad18f2a4a8`) is clean-room
+(`nasm -f bin -DRICH -I . -o calleeregloss_pe_i386.exe calleeregloss_pe_i386.asm`,
+NASM 2.15.05, with a Rich header): `guessed`@`0x401050` pushes a string for the first
+of two calls to `take`@`0x401020` (`ret 4`), calls through a global whose pop nothing
+states, reloads `[esp+4]` and loads EDI through it for `ediarg`@`0x401030`. The stack
+solver guesses that `take` pops nothing, which puts the reload on the string's slot.
+`fine`@`0x4010a0` sets EDI for `plain`@`0x401040` with a `mov`. `probed`@`0x4010c0`
+reads ECX and EDX after it calls `probe`@`0x401100`, which takes EAX bytes off its
+caller's stack and keeps both; `relayed`@`0x401120` does too, but only hands ECX on to
+`reader`@`0x401150`. Used by `kuna-cli/tests/calleereginputs_custom.rs`
+(#2122).
+
+`calleeregkeep_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256
+`453e82b9e4f21c4a14769e1828e2b08b9ba79fbe388ecac23170bdf82c4245c5`) is clean-room
+(`nasm -f bin -DRICH -I . -o calleeregkeep_pe_i386.exe calleeregkeep_pe_i386.asm`,
+NASM 2.15.05, with a Rich header). `message`@`0x401050` takes ESI and ECX and pushes
+ECX for an import below a `sub esp,40h`; `guts`@`0x401080` takes ECX and EDX and stores
+EDX into a structure it hands to a callback. `guess_stub`@`0x401110`,
+`guess_ptr`@`0x401170` and `guess_wide`@`0x4011d0` have the shape of `guessed` above,
+with the string pushed for an import's `jmp [iat]` stub (`0x4010e0`), for a pointer, and
+for a callee that pops two arguments and reads one (`0x4010f0`). `keeps`@`0x401220` holds
+a pointer in EDX across a call to `mix`@`0x401240`, which takes EAX and EBX and writes
+EBX unsaved. `trap`@`0x401250` takes EDI and ends one path in an `int3`, and
+`init`@`0x401290` takes ESI and passes three arguments to `report`@`0x4012c0`, which
+reads four: `on` prints the slot their `push ecx` reserves there. `rest`@`0x4012e0`
+calls both, then `nonzero`@`0x401380`, a bool function padded with `add eax,0` and
+`nop dword [eax+eax+0]`; `byval`@`0x4013e0`, which builds a by-value argument in the
+slot its framed `push ecx` reserves; and `tagged`@`0x401420`, which passes that slot
+to `pick`, which pops it but does not read it. None of the three reads a register,
+while `relay`@`0x401440` and `relay2`@`0x401450` push ECX below their frame for a
+callee that reads it, or that pops nothing and may be variadic. Used by
 `kuna-cli/tests/calleereginputs_custom.rs` (#2122).
 
 ### Calls through the vtable of the object in ECX
@@ -3603,6 +3643,22 @@ check's instructions on another global, and `scratch`@`0x4010e0` calls the probe
 a size it computes, through a jump at `0x401110`. Built from the `.s` files with clang 21,
 llvm-dlltool import libraries and lld-link (recipe in their headers). Used by
 `tests/stages/kuna-crtnames.xml`.
+
+## wintypes_i386, wintypes_x86_64
+
+`wintypes_i386.exe` (4096 bytes, SHA-256
+`ab19af9bf1fd489ec8cf80f74881b5dac7a6ba7f79c6a7640d6d909991cfd18e`) and `wintypes_x86_64.exe` (5120 bytes,
+SHA-256 `ea561543faa7e805733449f69dd694e12947fa8492986a54a53f38c21aec1ef8`) are built from `wintypes.c`,
+whose header comment gives the commands (Ubuntu clang 14.0.0, `llvm-dlltool` 14, the Rust toolchain's
+LLD). The source declares the Windows functions it imports itself, so no SDK is needed. Neither image has
+symbols. Used by `tests/stages/kuna-wintypes.xml` and `kuna-cli/tests/windows_types.rs`.
+
+## wintypes_rects_x86_64
+
+`wintypes_rects_x86_64.exe` (2560 bytes, SHA-256
+`d99e12b9f098c7ecb392d43e03f7096f961c0c8ebae2368290521dc036cdaca2`) is built from `wintypes_rects.c` the same
+way: four `RECT`s that `GetWindowRect` fills through a pointer a loop advances. No symbols. Used by
+`tests/stages/kuna-wintypes.xml`.
 
 ### `crtbehave_pe_i386.exe`, `crtbehave_pe_x64.exe` — routines known only by what they do
 

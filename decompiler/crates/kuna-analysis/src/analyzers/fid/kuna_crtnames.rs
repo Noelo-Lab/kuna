@@ -632,4 +632,19 @@ mod tests {
         }
         assert!(Table::load(&X86[..X86.len() / 2]).is_none() && Table::load(b"KCR1").is_none());
     }
+
+    #[test]
+    fn a_name_its_length_alone_gives_carries_no_other_evidence() {
+        for file in [X86, X64] {
+            let table = Table::load(file).expect("a shipped table loads");
+            for bucket in table.buckets.windows(2) {
+                let [candidate] = &table.candidates[bucket[0] as usize..bucket[1] as usize] else { continue };
+                let units = u32::from(candidate.units).max(if candidate.flags & AUTO_PASS != 0 { AUTO_PASS_UNITS } else { 0 });
+                let restricted = candidate.flags & (AUTO_FAIL | FORCE_SPECIFIC | FORCE_RELATION) != 0;
+                if candidate.name != UNNAMED && !restricted && 100 * units >= THRESHOLD {
+                    assert!(candidate.specifics.is_empty() && candidate.callees.is_empty() && candidate.callers.is_empty());
+                }
+            }
+        }
+    }
 }
