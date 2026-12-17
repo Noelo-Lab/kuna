@@ -2304,6 +2304,10 @@ that machinery.
   system without a consistent solution, a merge's two paths disagree, and which
   one the solve takes depends on its order, which the form changes. A function
   defers only when every such stated pop is the one its callee's returns prove.
+  A function that keeps the `INT_ADD` still collects a pointer difference
+  after the call against the stack pointer at its last push, and the
+  local-alias boundary does not take that for an address
+  (`kuna_directalias.rs (frame_address)`, under `ActionActiveParam` below).
 - **`ActionFuncLink`** (`coreaction_protos.rs (ActionFuncLink)`) arms each
   call site. Unlocked or varargs prototype → input recovery on
   (`init_active_input`). Locked prototype → one pre-marked trial per declared
@@ -2480,7 +2484,21 @@ classified:
   scored. A pointer that is also the base of a further offset
   (`mov [esp],a; mov [esp+4],b`) is not direct, and a later store that
   overlaps an earlier call's slot still aliases it, so those shapes keep the
-  upstream verdict.
+  upstream verdict. A gathered value that is no frame address reaches no byte
+  (`kuna_directalias.rs (frame_address)`): a sum from which the stack-pointer
+  input cancels out, counted through copies, sums, differences and products by
+  a constant, and the stack pointer itself where every use either adds to it,
+  which the gather follows, or subtracts it. A value the sum reads through any
+  other operation counts as no stack pointer, since the gather already took a
+  stack pointer that entered that operation as an address. Term collection
+  writes an inline `strlen`'s `end - (start + 1)` as `end + sp * -1 - c`;
+  upstream takes `sp` as a pointer for the `INT_MULT`, and the character read at
+  `sp' + (end + sp * -1 - c)` as one at `sp'`'s offset less `c`. Where `sp` was
+  the stack pointer at the push before a declared import whose pop is an
+  `INT_ADD` (`kuna_declaredpop`, above), both fell on the outgoing argument
+  slots, and the argument an earlier call had pushed at that depth was refused
+  (`GetTickCount(); srand();` for `srand(GetTickCount())`,
+  `tests/stages/kuna-popmix.xml`).
 - (kuna `calleeargs`, default on) **Callee stack-argument extent.** On
   x86-32 under a model that leaves extrapop unknown (`x86win.cspec`), a direct
   call whose callee's own code can be read takes its stack arguments from what
@@ -5755,7 +5773,25 @@ declaration, which `ActionDeindirect` gives it later, states its pop
 (register_slot)`). Without it lua's -O0 `os_setlocale` gave
 `luaL_optlstring` its declared 20-byte pop back, while the slots `setlocale`
 reads had been judged under the returns' pops, and the call read
-`luaL_checkoption`'s `2` as its `locale`.
+`luaL_checkoption`'s `2` as its `locale`. Wherever a declared pop that its
+callee's code contradicts stays, given back here or kept by its named
+convention (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleeprotostack.rs
+(keeps_contradicted_pop)`), a C runtime import that takes its pop only from
+the `__cdecl` the analysis tier bound it to (Chapter 01) goes back to the
+guess (`decompiler/crates/kuna-decomp/src/p4_calls/kuna_calleeprotostack.rs
+(bound_runtime_pop)`): before that binding, the guess at the import is what
+absorbed the declared pop's error. In a MinGW `printf` helper that calls
+`localeconv` and the image's own `mbrtowc`, declared under `__stdcall` and so
+credited with popping its 16 bytes of arguments, an exact `localeconv` pop on
+the same path moved every slot after the join by 16 bytes, and the count
+`mbrtowc` returns was stored to the wrong field of the format state
+(`tests/stages/kuna-popmix-gcc.xml`). A call through a register loaded from
+the import's slot takes the bound pop only when `ActionDeindirect` resolves
+it, after this pass; in such a function it keeps the guess there too
+(`decompiler/crates/kuna-decomp/src/p4_calls/kuna_slotdeindirect.rs
+(bound_pop)`). Before, gcc -O0's `mov eax,[__imp_localeconv]; call eax` in the
+same helper took the exact pop the direct call had given back, and the buffer
+`puts` prints was read 16 bytes high (`tests/stages/kuna-popmix-near.xml`).
 
 With every pop right, a GCC frame's outgoing slots line up from one call to
 the next, and two readings of a variadic call depend on that. A stack slot
