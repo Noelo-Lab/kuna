@@ -31,15 +31,24 @@ live under `integrations/`. [Managed engines](../decompiler/managed/README.md)
 ## Build and test
 
 In the main checkout, `make` builds release binaries and processor specs. For Cargo
-commands, work in `decompiler/`. Run all five gates locally before each commit.
+commands, work in `decompiler/`. Run the gates locally before each commit.
 
 | Gate | Expected result |
 |---|---|
 | `make test` | `tests/datatests/` matches `docs/baseline.json` (675/675) |
 | `make test-stages` | `tests/stages/` matches `docs/baseline-stages.json` |
-| `make test-jvm` | Every pinned JVM corpus output matches |
 | `make rust-test` | Workspace tests and generated option catalogs pass |
 | `make check-spec` | Chapter anchors, source paths and phase ownership resolve |
+| `make test-jvm` | Every pinned JVM corpus output matches (Java section changes only) |
+
+Run the JVM tests only when a change touches the Java section: `decompiler/managed/`,
+`kuna-cli`'s `src/managed.rs`, `src/managed/` and `tests/jvm_cli.rs`, `tests/cli/jvm-*`,
+`docs/options-jvm.md`, or the workspace `Cargo.toml` and `Cargo.lock`.
+`scripts/jvm_scope.py` holds this list and compares your tree with its merge base on
+`origin/main`. Without such a change, `make test-jvm` does nothing, and `make rust-test`,
+`make lint` and `make test-cli` leave out the JVM crates and cases. CI applies the same
+rule to each PR and push, and the nightly runs everything. Pass `JVM=1` to force the JVM
+tests or `JVM=0` to skip them.
 
 CI also runs `make test-tools`, `make lint` and `kuna catalog --check`. Use temporary
 state directories for Python tooling tests. For same-repo PRs, the `full-ci` label
