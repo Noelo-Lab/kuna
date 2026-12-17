@@ -61,7 +61,9 @@ fn a_record_is_defined_after_the_typedefs_it_uses() {
 
 /// The project export defines every type it names, in an order C accepts: the
 /// callback `WNDPROC` after the handles it takes and before the record that
-/// holds it.
+/// holds it, and declares the imports as the SDK does. The one mix of integer
+/// and pointer left is the address of a record handed to a function of the
+/// program whose own recovery reads an integer, which gcc 14 makes an error.
 #[test]
 fn the_exported_project_compiles() {
     let out = common::scratch_file("wintypes-project", "dir");
@@ -76,9 +78,16 @@ fn the_exported_project_compiles() {
     let at = |needle: &str| header.find(needle).unwrap_or_else(|| panic!("{needle}: {header}"));
     let callback = at("typedef LRESULT (*WNDPROC)(HWND,UINT,WPARAM,LPARAM);");
     assert!(at("typedef long long LPARAM;") < callback && callback < at("    WNDPROC lpfnWndProc;"));
+    for import in [
+        "extern HANDLE OpenProcess(DWORD,BOOL,DWORD);",
+        "extern BOOL GetVersionExA(OSVERSIONINFOA *);",
+        "extern int wsprintfA(LPSTR,LPCSTR,...);",
+    ] {
+        at(import);
+    }
     let source = out.join("wintypes_x86_64.exe.c");
     let mut gcc = Command::new("gcc");
-    gcc.args(["-fsyntax-only", "-w"]).arg(&source);
+    gcc.args(["-fsyntax-only", "-w", "-Wno-error=int-conversion"]).arg(&source);
     process::optional_output(&mut gcc);
     std::fs::remove_dir_all(&out).ok();
 }

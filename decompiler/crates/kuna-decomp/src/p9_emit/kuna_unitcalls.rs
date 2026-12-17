@@ -28,7 +28,9 @@
 //! (`__libc_start_main(main)`). [`crate::kuna_callprototypes::declarations`]
 //! records each such call in a [`Calls`] of its own, and declares it as
 //! `extern T name(KUNA_ANY_ARGS);`, at the type of the call's output, spelled
-//! as the float of its width where that output is a float.
+//! as the float of its width where that output is a float. On a PE an import
+//! with a declared prototype is declared with it (`wintypes`,
+//! [`crate::kuna_callprototypes::declared_import`]).
 //!
 //! The header writes the imports in a block of their own ([`header_block`]),
 //! one per name across every function at the widest type a call has, and the
