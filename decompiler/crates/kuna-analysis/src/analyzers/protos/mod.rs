@@ -40,6 +40,7 @@ use kuna_decomp::fspec::PrototypePieces;
 
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase};
 
+mod kuna_crtsigs;
 pub mod kuna_libgcc;
 mod kuna_libcnames;
 pub mod kuna_libcsigs;
@@ -389,6 +390,7 @@ pub(crate) fn variadic_format_prototype(
         None => LIBC
             .iter()
             .chain(kuna_libcsigs::LIBC_EXT.iter())
+            .chain(kuna_crtsigs::CRT.iter())
             .find(|(n, _)| *n == name)
             .map(|(_, sig)| sig)?,
     };
@@ -501,6 +503,7 @@ pub fn declared_libc_prototype(
     let sig = LIBC
         .iter()
         .chain(kuna_libcsigs::LIBC_EXT.iter())
+        .chain(kuna_crtsigs::CRT.iter())
         .find(|(n, _)| *n == name)
         .map(|(_, sig)| sig)?;
     build_pieces(name, sig, types, word_size, layout).ok()

@@ -19,6 +19,17 @@ Ghidra/Features/BSim/data/lshweights_32.xml, lshweights_64.xml,
 lshweights_64_32.xml, lshweights_cpool.xml, and lshweights_nosize.xml.
 Source: https://github.com/NationalSecurityAgency/ghidra/tree/Ghidra_12.1.2_build/Ghidra/Features/BSim/data
 
+The C runtime fingerprint tables in
+decompiler/crates/kuna-analysis/data/crtnames/ are distilled by
+scripts/gen_crtnames.py from the vs*_x86.fidbf and vs*_x64.fidbf FunctionID
+databases of the Ghidra 12.1.2 release (Ghidra/Features/FunctionID/data/),
+under the Apache License, Version 2.0. The tables are modified: they keep the
+C runtime's functions under their C names and the other functions' hashes
+without names, in a format of kuna's own. The inputs and their SHA-256
+digests are listed in decompiler/crates/kuna-analysis/data/crtnames/README.md.
+Source: https://github.com/NationalSecurityAgency/ghidra/releases/tag/Ghidra_12.1.2_build
+(the databases are kept upstream in https://github.com/NationalSecurityAgency/ghidra-data/tree/master/FunctionID)
+
 The following attribution is reproduced from Ghidra's NOTICE file:
 
     Ghidra

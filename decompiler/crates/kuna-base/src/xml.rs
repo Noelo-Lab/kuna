@@ -2536,7 +2536,10 @@ mod tests {
         // and kuna-splitinit, -regs / a string buffer and the zero fill behind its text are one array (option arraysize)
         // and kuna-splitinit-apart / a text and a zeroed array behind it that is passed, stored or read in place stay two
         // and kuna-winconstants / a Windows API call's constants print as the SDK's names (option wintypes constants)
-        assert_eq!(count, 1169, "corpus file count drifted");
+        // and kuna-crtnames / a PE's static C runtime functions are named (option crtnames)
+        // and kuna-sehentry / a frame size loaded back past a call of unknown pop resolves the stack pointer
+        // and kuna-cexitreturns / a call to _cexit returns to its caller
+        assert_eq!(count, 1172, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

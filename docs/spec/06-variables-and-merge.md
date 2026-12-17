@@ -4135,7 +4135,18 @@ every spacebase reference — one variable per reference — whose solution
 rewrites the INDIRECT survivors into explicit `INT_ADD SP, #c`; an
 underdetermined call contributes the guessed equation `extrapop = 4`). Once the
 solve succeeds the action latches (`analysis_finished`) until the next restart
-resets it. (kuna) In ghidra mode a call whose pop only the host stated
+resets it. (kuna) A clog is traced from the entry stack pointer, so one behind a
+call of unknown pop is not repairable until the solve has settled that call: an
+x86 entry point calls `__security_init_cookie` and then opens an `_SEH_prolog4`
+frame, whose size is loaded back from the stack. Upstream's latch leaves the
+stack pointer unknown from there on. Where a solve that rewrote something leaves
+such a load (`coreaction_stackptr.rs (clog_remains)`), kuna runs the repair and
+the solve once more. (kuna) A variable's input may also be a temporary that holds
+another variable plus a constant (`coreaction_stackptr.rs
+(StackSolver::variable)`). Term collection splits off such a temporary while the
+amount is still a load, and an `_EH_prolog3` frame of size 0 leaves it as the stack
+pointer. Upstream counts the variable as having no equation and solves nothing
+behind it. (kuna) In ghidra mode a call whose pop only the host stated
 (`kuna_hostpop`, chapter [04](04-calls-and-prototypes.md)) contributes that pop
 as a guess, or the pop a fixed-frame caller re-reserves right after it
 (`kuna_calleepopframe`) where the two differ; these go before every other guess,
