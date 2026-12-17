@@ -10418,9 +10418,12 @@ function, and the table's last word, `0x0040xxxx`, ends in `00`, which decodes a
 `add r/m8, r8` and takes the next function's `55 8b` as its operand. A one-byte
 `nop` and the `lea` and `mov` self-moves (MSVC's `npad`, which also aligns jump
 tables) are skipped without counting; any other instruction stops the decode. The
-padding ends where the assemblers align a function, on a 16-byte boundary, or it
-was a pattern in data: a case address whose low byte is `cc` reads as `int3`, and
-`0x00401f0f` as `nop dword [eax+0]`. And the decode stops at any byte decoded code
+padding ends where GCC, Clang and MSVC align an x86 function, on a 16-byte
+boundary, or it was a pattern in data: a case address whose low byte is `cc` reads
+as `int3`, and `0x00401f0f` as `nop dword [eax+0]`. The boundary is 16 on every
+target, so where functions are aligned less (GCC aligns ARM and Thumb functions to
+4 bytes) the decode stops after padding unless the next function starts
+16-aligned. And the decode stops at any byte decoded code
 reads or forms as a value (the reference walk's `Read` and `Data` rows), so the
 words of a jump table the Listing read, whose base the dispatch names, are never
 taken for padding or code. The refusal claims no body. The decode refuses only while it has

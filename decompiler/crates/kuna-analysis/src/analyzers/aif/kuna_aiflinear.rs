@@ -43,12 +43,13 @@
 //! has passed padding that aligns code. A one-byte `nop` and the `lea` and
 //! `mov` self-moves (MSVC's `npad`) also align jump tables, so they are skipped
 //! without counting; any other instruction stops the decode until the next
-//! boundary. The padding ends where the assemblers align a function, on a
-//! 16-byte boundary: a table word can hold an `int3` (a case address whose low
-//! byte is `cc`) or a `nop` encoding (`0f 1f 40 00`), and the code after it is
-//! then not aligned. And the decode stops at any byte decoded code reads or
-//! forms as a value ([`Listing::names_data_in`]), so the words of a jump table
-//! the Listing read are never taken for padding or code.
+//! boundary. The padding ends where GCC, Clang and MSVC align an x86 function,
+//! on a 16-byte boundary ([`CODE_ALIGN`], on every target): a table word can
+//! hold an `int3` (a case address whose low byte is `cc`) or a `nop` encoding
+//! (`0f 1f 40 00`), and the code after it is then not aligned. And the decode
+//! stops at any byte decoded code reads or forms as a value
+//! ([`Listing::names_data_in`]), so the words of a jump table the Listing read
+//! are never taken for padding or code.
 //!
 //! The decode only refuses while it has evidence. It stops, refusing nothing until
 //! the next boundary, at an undecodable byte, at zero fill (which no code is, and
@@ -77,8 +78,11 @@ use super::kuna_aifnoppad::{is_padding, is_zero_fill};
 use super::kuna_aifpoolslide::LiteralWords;
 use super::{GapDecoder, ProbedInsn};
 
-/// Where the assemblers align a function: the code after padding that aligns
-/// code starts on such a boundary, or the padding was a pattern in data.
+/// Where GCC, Clang and MSVC align an x86 function: the code after padding that
+/// aligns code starts on such a boundary, or the padding was a pattern in data.
+/// It holds on every target, so where functions are aligned less (GCC aligns ARM
+/// and Thumb functions to 4 bytes) the decode stops after padding unless the next
+/// function happens to start 16-aligned: it refuses less there, never more.
 const CODE_ALIGN: u64 = 16;
 
 /// The linear decode of the current hole from its last known boundary.
