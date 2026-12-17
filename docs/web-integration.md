@@ -217,7 +217,8 @@ Compact JSON, every address a number plus an `_hex` twin:
                   file_offset, lines}],
    instructions_truncated,
    frame:{frame_pointer: null | {register, offset}, stack_pointer: null | {register, offset},
-          base: "frame_pointer" | "stack_pointer" | null}},
+          base: "frame_pointer" | "stack_pointer" | null},
+   stack_homes:[{name, offsets}]},
  assertions:[…]}
 ```
 
@@ -279,6 +280,12 @@ function's instructions read, because clang's ARM and AArch64 frames keep a fram
 but reach most locals through `sp`; `null` when neither is known. After `PUSH RBP; MOV
 RBP,RSP; SUB RSP,0x50` it is `{frame_pointer:{register:"rbp", offset:-8},
 stack_pointer:{register:"rsp", offset:-88}, base:"frame_pointer"}`.
+
+`stack_homes` lists every stack location of each local the code declares that has one,
+under the name the code prints, as offsets from the stack pointer at entry: the locations
+`option varhomes all` would list. A declaration's comment names only the one location the
+variable lives in, so the slot an unoptimized prologue saves an argument to is here and
+not there.
 
 `read <0xADDR> <LEN>` returns `{binary, address, address_hex, size, bytes, file_offset,
 assertions}`: up to 64 KiB, stopping where the mapped run holding the address ends (the
@@ -864,8 +871,8 @@ code shows, one box per row: the return address, the registers the prologue push
 past instructions that leave RSP alone and past a shrink-wrapped early-exit test, down
 to the stack pointer `inspect`'s `frame` gives; a push below it is an argument and a push
 of a scratch register only padding), the stack canary (the slot the prologue stores
-`FS:[0x28]`/`GS:[0x14]` in), each local at the stack locations its declaration's comment
-gives (the object's box starts where the engine places that variable, and locations
+`FS:[0x28]`/`GS:[0x14]` in), each local at the stack locations `inspect`'s `stack_homes` gives it, the slots
+it only passes through included (the object's box starts where the engine places that variable, and locations
 inside it, a struct's fields or an array's elements, are part of it; any other location is
 a box no bigger than the engine's slot there), and each parameter the engine keeps
 on the stack (an argument passed there, or the copy an unoptimized prologue saves, when the
@@ -1261,7 +1268,7 @@ skips it as too costly):
    `.data`/`.bss` boundary, every no-op fill) and **`test/decompile-learn.mjs`** (a note
    for every fixture mnemonic, idioms, the `sum_to` frame and its rows, the overflow
    callout, calls and callers in words, the glossary). They read contract fixtures generated from the native CLI
-   by `test/make-inspect-fixtures.mjs` (`test/fixtures/inspect-{main,sum_to,add}.json`,
+   by `test/make-inspect-fixtures.mjs` (`test/fixtures/inspect-{main,sum_to,add,score}.json`,
    `list-sample.json`). **`test/decompile-strings.mjs`** (build-free) covers the
    Strings list: groups, one-line text, users with their pointers, escaping, search and
    the row cap. **`test/decompile-data.mjs`** (build-free) covers the Data tab's rows on

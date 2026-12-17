@@ -3378,7 +3378,9 @@ over the declared high and the highs declared through it):
    store, and no call-preserved register is read more often. A register a call
    clobbers is only passed through when a slot keeps the value across the call.
    A slot that is only a call's stack argument never wins. Between registers read
-   equally often the call-preserved one wins, then the one written first.
+   equally often the call-preserved one wins, then the one written first, and last
+   the one the function was entered with: an argument copied to another register
+   lives in the copy.
 3. Else the same choice among the inputs of the copies and merges that define
    it. A global the value was loaded from, or the stack pointer, is named only
    when nothing else is left, and `tmp` when no location is.
@@ -3399,7 +3401,9 @@ every member's machine storage and the storage retained when simplification
 removed an equivalent copy. Distinct homes print once, in sorted order, separated
 by ` | `: `// eax | ebx`. The home `primary` names without a Symbol is always one
 of them. The `variables` rows of `--json` are matched to frame slots through this
-list under both values (chapter 06). A register pair holding one split value keeps its
+list under both values (chapter 06). The browser's `inspect` document lists each local's frame
+slots from it as `stack_homes` (`decompiler/crates/kuna-decomp/src/p6_variables/kuna_reglocals.rs (stack_homes)`),
+since its Stack view draws the slots a value only passes through too. A register pair holding one split value keeps its
 ordered `rdx:rax` spelling. A mapped object's address reference uses its Symbol
 storage rather than the constant offset operand. `tmp` is used only when no
 machine home survives. The declaration's storage diagnostics do not change
