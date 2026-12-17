@@ -18,6 +18,10 @@ pub(crate) const MAX_RECORDS: usize = 1 << 22;
 #[derive(Debug, Default)]
 pub(crate) struct Mem<'a> {
     spans: Vec<(u64, &'a [u8])>,
+    /// For each `i`, the span of `spans[..=i]` that ends last: the longest tail
+    /// at an address is that span's, so [`Mem::tail`] is one binary search however
+    /// many sections the image declares.
+    furthest: Vec<usize>,
     /// Records read so far ([`MAX_RECORDS`]).
     spent: Cell<usize>,
 }
@@ -47,7 +51,16 @@ impl<'a> Mem<'a> {
 
     pub(crate) fn from_spans(mut spans: Vec<(u64, &'a [u8])>) -> Self {
         spans.sort_by_key(|&(at, _)| at);
-        Mem { spans, spent: Cell::new(0) }
+        let mut furthest = Vec::with_capacity(spans.len());
+        let mut best: Option<(u128, usize)> = None;
+        for (i, &(at, data)) in spans.iter().enumerate() {
+            let end = u128::from(at) + data.len() as u128;
+            if best.is_none_or(|(last, _)| end >= last) {
+                best = Some((end, i));
+            }
+            furthest.push(best.map_or(i, |(_, span)| span));
+        }
+        Mem { spans, furthest, spent: Cell::new(0) }
     }
 
     /// Count `records` more records read; false once the image has given more
@@ -68,13 +81,9 @@ impl<'a> Mem<'a> {
     /// tail when spans overlap).
     pub(crate) fn tail(&self, vma: u64) -> Option<&'a [u8]> {
         let upto = self.spans.partition_point(|&(at, _)| at <= vma);
-        self.spans[..upto]
-            .iter()
-            .filter_map(|&(at, data)| {
-                let off = usize::try_from(vma - at).ok()?;
-                data.get(off..).filter(|rest| !rest.is_empty())
-            })
-            .max_by_key(|rest| rest.len())
+        let (at, data) = self.spans[*self.furthest.get(upto.checked_sub(1)?)?];
+        let off = usize::try_from(vma - at).ok()?;
+        data.get(off..).filter(|rest| !rest.is_empty())
     }
 
     /// Exactly `len` bytes at `vma`, from one span.
@@ -118,5 +127,24 @@ fn elf_segments<'a, Elf: FileHeader>(
                 spans.push((header.p_vaddr(endian).into(), data));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The longest tail among the spans holding an address, overlapping ones
+    /// included (a guard for the binary search; the scan it replaces gave the same).
+    #[test]
+    fn a_tail_is_the_longest_among_overlapping_spans() {
+        let (a, b, c) = ([1u8; 0x40], [2u8; 0x10], [3u8; 0x80]);
+        let mem = Mem::from_spans(vec![(0x2000, &c[..]), (0x1010, &b[..]), (0x1000, &a[..])]);
+        let tail = |vma| mem.tail(vma).map(|rest| (rest.len(), rest[0]));
+        assert_eq!(tail(0x1018), Some((0x28, 1)));
+        assert_eq!(tail(0x103f), Some((1, 1)));
+        assert_eq!(tail(0x1040), None);
+        assert_eq!(tail(0x0fff), None);
+        assert_eq!(tail(0x2010), Some((0x70, 3)));
     }
 }

@@ -87,11 +87,22 @@ fn typed<Pe: ImageNtHeaders>(pe: &PeFile<Pe>, bytes: &[u8], mem: &Mem, names: &N
     }
 }
 
+/// Whether the image base leaves room above it for every address this module
+/// forms: the base plus a 32-bit RVA plus a record's small offsets. A PE32+
+/// `ImageBase` is a 64-bit field of the analysed input, and a crafted one near
+/// the top of the address space would overflow those additions.
+fn room_above(base: u64) -> bool {
+    base.checked_add(1 << 33).is_some()
+}
+
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
 }
 
 pub(super) fn x64(data: &[u8], base: u64, mem: &Mem, names: &Names, regions: &mut Vec<Region>) -> Outcome {
+    if !room_above(base) {
+        return Outcome::Incomplete(MALFORMED);
+    }
     for record in data.chunks_exact(12) {
         let (begin, end, info) = (u32_at(record, 0), u32_at(record, 4), u32_at(record, 8));
         if begin == 0 && end == 0 {
@@ -137,6 +148,9 @@ fn x64_cover(base: u64, mut info: u32, range: (u64, u64), mem: &Mem, names: &Nam
 }
 
 pub(super) fn arm(data: &[u8], base: u64, thumb: bool, mem: &Mem, names: &Names, regions: &mut Vec<Region>) -> Outcome {
+    if !room_above(base) {
+        return Outcome::Incomplete(MALFORMED);
+    }
     let unit: u64 = if thumb { 2 } else { 4 };
     let ptr = if thumb { 4 } else { 8 };
     for record in data.chunks_exact(8) {
@@ -303,6 +317,21 @@ mod tests {
         info.extend_from_slice(&0x2000u32.to_le_bytes());
         info.extend_from_slice(data);
         info
+    }
+
+    /// A crafted `ImageBase` with no room above it for the RVAs is refused, not
+    /// added: `base + begin` would overflow (0x1000 past 0xffff_ffff_ffff_f000).
+    #[test]
+    fn an_image_base_at_the_top_of_the_address_space_is_refused() {
+        let mut pdata = Vec::new();
+        for v in [0x1000u32, 0x1100, 0x3000] {
+            pdata.extend_from_slice(&v.to_le_bytes());
+        }
+        let (mem, names) = (Mem::default(), Names::empty());
+        let mut regions = Vec::new();
+        assert_eq!(x64(&pdata, 0xffff_ffff_ffff_f000, &mem, &names, &mut regions), Outcome::Incomplete(MALFORMED));
+        assert_eq!(arm(&pdata[..8], 0xffff_ffff_ffff_f000, false, &mem, &names, &mut regions), Outcome::Incomplete(MALFORMED));
+        assert!(regions.is_empty());
     }
 
     fn run(info: &[u8], extra: &[(u64, &[u8])], handler: &str) -> Vec<Region> {

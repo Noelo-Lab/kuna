@@ -152,6 +152,12 @@ pub(super) fn call_sites_counted(
     little: bool,
     charge: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<Site>, &'static str> {
+    // Every site lies in `[start, start + len)`. A function placed past the top
+    // of the address space (`__unwind_info` adds its offsets to a 64-bit base
+    // the image declares, wrapping) has no address for its sites.
+    if start.checked_add(len).is_none() {
+        return Err(OUTSIDE);
+    }
     let mut c = Cursor { data, pos: 0, base: lsda, ptr, little };
     let lp_enc = c.byte().ok_or(UNDECODED)?;
     let lp_start = if lp_enc == DW_EH_PE_OMIT { start } else { c.pointer(lp_enc).ok_or(UNDECODED)? };
@@ -226,6 +232,14 @@ mod tests {
     fn a_call_site_past_its_function_is_refused() {
         let lsda = [0xff, 0xff, 0x01, 0x04, 0x30, 0x20, 0x10, 0x00];
         assert_eq!(call_sites(&lsda, 0x9000, (0x1000, 0x40), 8, true), Err(OUTSIDE));
+    }
+
+    /// A function that runs past the top of the address space is refused
+    /// before any site address is formed: `start + site_start` would overflow.
+    #[test]
+    fn a_function_past_the_top_of_the_address_space_is_refused() {
+        let lsda = [0xff, 0xff, 0x01, 0x04, 0x20, 0x08, 0x01, 0x00];
+        assert_eq!(call_sites(&lsda, 0x9000, (u64::MAX - 0xf, 0x40), 8, true), Err(OUTSIDE));
     }
 
     #[test]
