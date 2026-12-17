@@ -226,7 +226,8 @@ struct Place {
     /// The first instruction that writes it.
     first: WriteSite,
     /// Another variable's storage, which the value is only copied from: an input
-    /// of a copy or merge that belongs to a different, printed variable.
+    /// of a copy or merge that belongs to a different, printed variable that
+    /// does not copy the value back there.
     foreign: bool,
 }
 
@@ -276,6 +277,7 @@ fn places(
     let mut counted: FxHashSet<WriteSite> = FxHashSet::default();
     let mut direct = Vec::new();
     let mut fallback = None;
+    let mut copied_back = FxHashMap::default();
     for &high in highs {
         let first = walk_homes(fd, high, inputs, &mut |address, size, origin| {
             let (site, marked, instance) = match origin {
@@ -287,7 +289,14 @@ fn places(
                 HomeOrigin::Source(source) => (site_of(source.write_address.as_ref()), false, None),
             };
             let foreign = instance.and_then(|vn| fd.vbank().get(vn)).is_some_and(|value| {
-                !value.is_implied() && value.get_high().is_some_and(|high| !highs.contains(&high))
+                !value.is_implied()
+                    && value.get_high().is_some_and(|high| {
+                        !highs.contains(&high)
+                            && !copied_back
+                                .entry(high)
+                                .or_insert_with(|| copies_of(fd, high, highs))
+                                .contains(&(value.get_space().get_index(), value.get_offset()))
+                    })
             });
             let (Some(space), Some(site)) = (address.get_space(), site) else { return };
             let key = (space.get_index(), address.get_offset());
@@ -338,6 +347,26 @@ fn places(
     }
     fold_join_pieces(arch, &mut found);
     (absorb_pieces(found), fallback)
+}
+
+/// The locations `other` fills with a copy of a value of `highs` (`v2 = v1;`),
+/// which then keep both variables.
+fn copies_of(fd: &Funcdata, other: HighVariableId, highs: &[HighVariableId]) -> FxHashSet<(int4, u64)> {
+    let Some(other) = fd.high_bank().get(other) else { return FxHashSet::default() };
+    (0..other.num_instances())
+        .filter_map(|i| fd.vbank().get(other.get_instance(i)))
+        .filter(|value| {
+            value.get_def().and_then(|def| fd.obank().get(def)).is_some_and(|def| {
+                def.code() == OpCode::CPUI_COPY
+                    && def
+                        .get_in(0)
+                        .and_then(|input| fd.vbank().get(input))
+                        .and_then(|input| input.get_high())
+                        .is_some_and(|high| highs.contains(&high))
+            })
+        })
+        .map(|value| (value.get_space().get_index(), value.get_offset()))
+        .collect()
 }
 
 /// Fold each location lying inside a wider one (`ah` in `eax`) into it.

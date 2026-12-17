@@ -3387,7 +3387,11 @@ over the declared high and the highs declared through it):
    the choice is among those, so a copy of a buffer's byte kept at `[ebp-5]` is
    named `stack - 0x9`, not the buffer's slot, and a copied argument kept in
    `esi` is named `esi`. A slot only pushed for a call does not hold the copy
-   (`tests/stages/kuna-varhomes-copy.xml`).
+   (`tests/stages/kuna-varhomes-copy.xml`). A location the other variable
+   fills with a copy of this one (`v1 = v4; ... v4 = v1;`) keeps both, so a
+   value split in two around a loop is named for the slot both live in, not
+   for a register that holds it only before and after the loop
+   (`decompiler/crates/kuna-cli/tests/varhomes_copied_back.rs`).
    A global the value was loaded from, or the stack pointer, is named only
    when nothing else is left, and `tmp` when no location is.
 
