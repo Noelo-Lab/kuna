@@ -1418,7 +1418,9 @@ impl Action for ActionDeindirect {
                     declared.copy(data.get_call_specs(i).proto());
                     std::rc::Rc::new(declared)
                 } else if v.is_persist() && v.is_external_ref() && !proto.is_input_locked() {
-                    crate::p4_calls::kuna_slotdeindirect::declared(data, i, &entry, &name).unwrap_or(proto)
+                    crate::p4_calls::kuna_slotdeindirect::declared(data, i, &entry, &name)
+                        .or_else(|| crate::p4_calls::kuna_slotdeindirect::bound_pop(data, &entry, &proto))
+                        .unwrap_or(proto)
                 } else {
                     proto
                 };
