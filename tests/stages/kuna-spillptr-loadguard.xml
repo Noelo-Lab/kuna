@@ -56,6 +56,7 @@ ffffff3b851cffffff7ca1488b8548ffffffc9c3
 <symbol space="ram" offset="0x101173" name="vsum"/>
 </binaryimage>
 <script>
+  <com>option varhomes all</com>
   <com>lo fu f_spill</com>
   <com>decompile</com>
   <com>print C</com>
