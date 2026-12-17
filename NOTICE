@@ -217,5 +217,6 @@ MIT or the Apache License, Version 2.0. The MIT License applies here:
 
 The typedef names in that table (DWORD, LPCSTR, WPARAM) are those the headers
 of mingw-w64 13.0.0 (https://www.mingw-w64.org) declare each function and
-structure with. Those headers carry no copyright and are placed in the public
+structure with, and the table keeps a constant's name only where those headers
+define it. Those headers carry no copyright and are placed in the public
 domain; a header under any other notice is not read.

@@ -3206,6 +3206,7 @@ impl ConsoleProgram {
         let model = if cdecl { arch.get_model("__cdecl").cloned() } else { None };
         let arch = self.arch_mut();
         arch.image_sdk_types = true;
+        arch.sdk_constants = Some(kuna_analysis::protos::kuna_wintypes::constants_line);
         arch.set_function_prototype_pieces_at(addr, pieces);
         if let Some(model) = model {
             arch.set_function_prototype_model_at(addr, model);
@@ -6608,6 +6609,9 @@ fn commit_analysis_output(
     prog.libctypes_glibc = out.libctypes_glibc;
     prog.libctypes_refused = out.libctypes_refused;
     prog.arch_mut().image_sdk_types = out.sdk_types;
+    prog.arch_mut().sdk_constants = out.sdk_types.then_some(kuna_analysis::protos::kuna_wintypes::constants_line as _);
+    prog.arch_mut().wintypes_constants =
+        kuna_decomp::kuna_wintypes::wintypes_mode() == kuna_decomp::kuna_wintypes::Mode::Constants;
 
     // 0c. (kuna `objc`) The Objective-C reference slots the `objc` pass
     //     reported constant: painted `Varnode::readonly` like 1b below AND added to

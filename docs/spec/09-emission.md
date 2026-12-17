@@ -5016,6 +5016,42 @@ prototype (`extern HANDLE OpenProcess(DWORD,BOOL,DWORD);` rather than
 `kuna_structdefs.rs (referenced_call_types)` adds the types it names to the
 header.
 
+**The SDK's names for constants (`wintypes constants`).** Under the default
+value of `wintypes`, a constant in a slot the Windows metadata ties to a set of
+values prints by the SDK's name for it:
+`OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,FALSE,pid)` rather
+than `OpenProcess(0x410,0,pid)`, `GetLastError() == ERROR_ALREADY_EXISTS`,
+`RegOpenKeyExA(HKEY_CURRENT_USER,...)` rather than `(HKEY)0x80000001`
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_winconstants.rs (name)`). The
+metadata ties a parameter, result or record member to an enum by declaring it
+as one or associating it with one, and the constants it types with a typedef
+name the values of `BOOL` parameters (`FALSE`, `TRUE`), of `HKEY` parameters,
+and of `HANDLE`, `SOCKET` and `NTSTATUS` results (`INVALID_HANDLE_VALUE`); a
+handle's zero stays `NULL`. `enums.z` (chapter 01) holds, for each declared
+function and table record, the set each slot takes, and each set's names. The
+generator keeps only names the mingw-w64 headers define, so a name the metadata
+coins (`FILE_SHARE_NONE`, `PROCESS_SYNCHRONIZE`) is never printed; one name per
+value, and none where two families of flags share bits
+(`FILE_ATTRIBUTE_READONLY` and `PIPE_ACCESS_INBOUND`), nor for a flag holding
+those bits.
+
+A constant is named only where its slot is tied: an argument of a call to an
+import the load declared from the table, when the declaration has the table's
+parameter count; a value compared `==` or `!=` with such a call's result, read
+directly or through one cast; and a value stored to, compared with or masked
+with (`&`) a whole member of a table record, in a local record or through a
+pointer to one (`mbi.State == MEM_COMMIT`). A value is named by the member it
+equals, or, for a flags enum, by the OR of the largest members inside it when
+they are disjoint and cover every bit, highest first (`MB_YESNO |
+MB_ICONQUESTION` is `0x24`; `0x7` of the same set stays a number). A comparison
+takes an exact name only. The printer records each name it prints
+(`printc.rs (unit_constants)`), the export carries them with the call
+declarations as `#define NAME VALUE`, and the project header defines each one
+under `#ifndef`, a handle's as its cast (`((HKEY)0x80000001)`), after the types.
+`option wintypes sdk` prints the numbers. Only a load that declared an import
+from the table sets the printer's lookup, so an ELF, a Mach-O and a PE without
+such an import print as before. `tests/stages/kuna-winconstants.xml`.
+
 **A data import read through its GOT slot is declared.** With `importdata` on,
 a read through an import's GOT slot prints as the import itself
 (`return stream != 0;`, `v25 = (void *)stderr;`), the way an arm64 program

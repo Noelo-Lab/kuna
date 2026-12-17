@@ -633,6 +633,13 @@ pub struct Architecture {
     /// (kuna `wintypes`) Did the load build types from the Windows API table?
     /// A fact: the rules that hold a tabled record to its uses ask it.
     pub image_sdk_types: bool,
+    /// (kuna `wintypes constants`) Where the printer reads the SDK's names for
+    /// the values of a declared import's slots: set by the load that declared
+    /// one ([`crate::kuna_winconstants`]).
+    pub sdk_constants: Option<crate::kuna_winconstants::Lookup>,
+    /// (kuna `wintypes constants`) Print those names; `option wintypes sdk`
+    /// keeps the numbers.
+    pub wintypes_constants: bool,
     /// (kuna) Did the loader identify the image as a program for an operating
     /// system's user space (an ELF with a program interpreter, a dynamic section
     /// naming a shared object, an ABI-tag note, or a Linux/BSD `EI_OSABI`)?  A
@@ -1809,7 +1816,7 @@ pub struct Architecture {
     /// against glibc.
     pub analysis_libctypes_glibc: bool,
     /// (kuna) Gate the Windows API prototypes, typedefs and records on a PE
-    /// image (`wintypes`); default `sdk`. Catalog-visible twin of the load-time
+    /// image (`wintypes`); default `constants`. Catalog-visible twin of the load-time
     /// [`crate::kuna_wintypes`] setting.
     pub analysis_wintypes: bool,
     /// (kuna) Gate the string-literal pass (`strings`); default on.
@@ -2830,6 +2837,8 @@ impl Architecture {
             struct_headless: crate::kuna_structheadless::StructHeadlessMode::Off, // (kuna) option structheadless; reset_defaults sets the shipped default
             field_type: false, // (kuna) option fieldtype; reset_defaults sets the shipped default
             image_sdk_types: false,
+            sdk_constants: None,
+            wintypes_constants: false,
             image_windows_user: false, // (kuna) a load-time fact; set by the console's `load file`
             chkstk_darwin: false, // (kuna) option chkstkdarwin; reset_defaults sets the shipped default
             type_vote: false, // (kuna) option typevote; reset_defaults sets the shipped default
@@ -3504,6 +3513,7 @@ impl Architecture {
         self.analysis_libctypes = true;
         self.analysis_libctypes_glibc = true;
         self.analysis_wintypes = true;
+        self.wintypes_constants = true;
         // (kuna) DIV-141 built-in Win32 API signature table -- default-ON.
         // (kuna) DIV-139 declared-name libc prototype lookup -- default-ON.
         self.analysis_strings = true;

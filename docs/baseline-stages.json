@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7499,
-    7499
+    7512,
+    7512
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -4414,6 +4414,19 @@
     "data:WHILELO: scalar comparison remains live in the control",
     "data:WHILELO: the halfword predicate from zero reaches its store",
     "data:WHILELO: unused byte counts are discarded",
+    "data:WINCONSTANTS #10: two members compared",
+    "data:WINCONSTANTS #11: a member stored",
+    "data:WINCONSTANTS #12: a predefined key and an access right",
+    "data:WINCONSTANTS #13: a value type",
+    "data:WINCONSTANTS #1: sdk, the numbers",
+    "data:WINCONSTANTS #2: sdk, an error code",
+    "data:WINCONSTANTS #3: sdk, a predefined key is a cast",
+    "data:WINCONSTANTS #4: two flags and a BOOL",
+    "data:WINCONSTANTS #5: a style of two fields, and the result",
+    "data:WINCONSTANTS #6: a value no OR of members covers stays a number",
+    "data:WINCONSTANTS #7: a BOOL, and an error code",
+    "data:WINCONSTANTS #8: GetLastError's result",
+    "data:WINCONSTANTS #9: an access mask has no set; the other slots do",
     "data:WINTYPES #10: a __cdecl variadic import keeps its arguments",
     "data:WINTYPES #11: both records are passed by address",
     "data:WINTYPES #12: the handle the call filled is read by name",

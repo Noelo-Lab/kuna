@@ -46,6 +46,23 @@ def _name(spelled: str) -> str | None:
     return s if re.fullmatch(r"\w+", s) else None
 
 
+def names(include: str) -> set[str]:
+    """The macros and enumerators the headers under `include` define, by name only, from the files
+    [`read`] would take names from."""
+    out: set[str] = set()
+    declared: dict[str, bool] = {}
+    for root, _, files in os.walk(include):
+        for name in files:
+            path = os.path.join(root, name)
+            if not name.endswith(".h") or not _declared(path, declared):
+                continue
+            with open(path, encoding="latin-1") as f:
+                text = f.read()
+            out.update(re.findall(r"^\s*#\s*define\s+(\w+)", text, re.M))
+            out.update(re.findall(r"^\s*(\w+)\s*(?:=[^=]|,|$)", text, re.M))
+    return out
+
+
 def read(include: str, clang: str = "clang", target: str = "x86_64-w64-mingw32") -> tuple[dict, dict]:
     """({function: [result, parameter, ...]}, {record: {field: name}}); `*NAME` is a function pointer typedef."""
     with tempfile.TemporaryDirectory() as tmp:

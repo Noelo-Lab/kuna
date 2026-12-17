@@ -4641,7 +4641,7 @@ moves.
   both. PE/COFF only; a same-named definition/export is never retyped because this
   pass emits no global by-name prototype.
 
-- **(kuna) The Windows API as the SDK declares it** (`wintypes`, default `sdk`,
+- **(kuna) The Windows API as the SDK declares it** (`wintypes`, default `constants`,
   `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_wintypes.rs (WinTypesPass)`):
   the hand table above states 147 exports, so on x86 every other API call lost its
   arguments (`GetVersionExA()`), and the ones it does state take `void *` and
@@ -4650,9 +4650,10 @@ moves.
   bytes an x86 callee pops or that it is `__cdecl` (`wsprintfA`), its open
   argument tail, the SDK's typedef names and its records.
 
-  *The table.* `decompiler/crates/kuna-analysis/data/win32api` holds two files of
-  sorted text lines, `functions.z` (13,000 exports of 95 libraries) and `types.z`
-  (4,600 types), 500 KB together. Each is a deflated index of deflated 4 KB blocks, and
+  *The table.* `decompiler/crates/kuna-analysis/data/win32api` holds three files of
+  sorted text lines, `functions.z` (13,000 exports of 95 libraries), `types.z`
+  (4,600 types) and `enums.z` (the value sets chapter 09 names constants from),
+  690 KB together. Each is a deflated index of deflated 4 KB blocks, and
   a lookup inflates the one its name is in, so a run that meets no PE import of a
   covered library inflates nothing and a small program a few blocks.
   `scripts/win32api/gen.py` writes them from two sources. The Windows metadata in the `windows-bindgen` 0.66.0 crate (MIT or
@@ -4691,7 +4692,9 @@ moves.
   (`hWnd`, `hKey`).
 
   Off a PE the pass reads nothing and every output is unchanged. `option wintypes
-  off` restores the hand table alone. `tests/stages/kuna-wintypes.xml`.
+  off` restores the hand table alone, and `sdk` keeps the declarations but prints
+  the constants of their slots as numbers (chapter 09, *The SDK's names for
+  constants*). `tests/stages/kuna-wintypes.xml`.
 
   The libc tables meet the same `__stdcall` default on an i386 PE and need the
   opposite answer: every export of a Microsoft C runtime DLL is `__cdecl`, so the

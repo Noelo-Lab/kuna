@@ -1725,6 +1725,9 @@ pub struct PrintC {
     /// The registers this function's C names as variables. See
     /// [`crate::kuna_unitregisters`].
     unit_registers: crate::kuna_unitregisters::Registers,
+    /// (kuna `wintypes constants`) The SDK names the function's C printed for
+    /// constants, with their values. See [`crate::kuna_winconstants`].
+    unit_constants: std::collections::BTreeMap<&'static str, String>,
     /// Per-body spelling of a goto-target leaf whose address label another
     /// printed label already uses (see [`assign_label_names`](PrintC::assign_label_names)).
     label_names: std::collections::BTreeMap<BlockId, String>,
@@ -1826,6 +1829,7 @@ impl PrintC {
             unit_calls: crate::kuna_unitcalls::Calls::default(),
             import_data_names: std::collections::BTreeMap::new(),
             unit_registers: crate::kuna_unitregisters::Registers::default(),
+            unit_constants: std::collections::BTreeMap::new(),
             label_names: std::collections::BTreeMap::new(),
             range_entry: None,
             range_chain_head: None,
@@ -2996,6 +3000,7 @@ impl PrintC {
         self.unit_calls = crate::kuna_unitcalls::Calls::default();
         self.import_data_names.clear();
         self.unit_registers = crate::kuna_unitregisters::Registers::default();
+        self.unit_constants.clear();
         self.globalref = crate::kuna_globalref::plan(
             fd,
             arch,
@@ -12629,6 +12634,27 @@ impl PrintC {
             // by `push_float` (the decimal literal), every other metatype reaches
             // `push_integer` with `ct->getDisplayFormat()` as its `displayFormat`.
             let ct = fd.vn_type_read_facing(vn, op);
+            // (kuna `wintypes constants`) The SDK's name for a value in a slot
+            // the Windows metadata ties to a set of them.
+            if self.out_lang == crate::kuna_lang::OutLang::C && arch.sdk_constants.is_some() && !v.is_synthetic_literal() {
+                if let Some(named) = crate::kuna_winconstants::name(fd, arch, vn, op, off, sz, &ct) {
+                    for _ in 1..named.names.len() {
+                        self.push_op(&tokens::BITWISE_OR, Some(op_key(op)));
+                    }
+                    for (name, value) in named.names.into_iter().zip(named.values) {
+                        self.push_atom(&Atom::with_value(
+                            name.to_string(),
+                            TagType::VarToken,
+                            crate::printlanguage::SyntaxHighlight::const_color,
+                            op_key(op),
+                            vn_key(vn),
+                            off,
+                        ));
+                        self.unit_constants.insert(name, value);
+                    }
+                    return;
+                }
+            }
             if (self.out_lang == crate::kuna_lang::OutLang::Go && ct.get_metatype() == type_metatype::TYPE_BOOL)
                 || (self.out_lang == crate::kuna_lang::OutLang::Rust && self.rust_boolean_constant(fd, arch, vn, op))
             {
@@ -13355,6 +13381,12 @@ impl PrintC {
     }
 
     /// The registers the last function printed names as variables.
+    /// (kuna `wintypes constants`) The `#define` of each SDK name the last
+    /// function printed for a constant (`#define FALSE 0`).
+    pub fn unit_constants(&self) -> impl Iterator<Item = String> + '_ {
+        self.unit_constants.iter().map(|(name, value)| format!("#define {name} {value}"))
+    }
+
     pub fn unit_registers(&self) -> &crate::kuna_unitregisters::Registers {
         &self.unit_registers
     }

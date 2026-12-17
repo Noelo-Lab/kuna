@@ -1,0 +1,125 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    kuna `wintypes constants`: a constant in a slot the Windows metadata ties
+    to a set of values prints by the Windows SDK's name for it.
+
+    Stage / sub-stage: P9 emission (the printer names the constant), over the
+    P1 "external-refinement" declarations of `wintypes`.  The value sets are
+    enums.z, generated from Microsoft's Windows metadata by
+    scripts/win32api/gen.py; the printer reads them through
+    kuna-decomp p9_emit/kuna_winconstants.rs.
+
+    The fixtures are
+    decompiler/crates/kuna-analysis/tests/fixtures/winconstants_{i386,x86_64}.exe
+    (clang 14 -O2 for i686-pc-windows-msvc and x86_64-pc-windows-msvc,
+    lld-link; source and recipe in winconstants.c), which spell every
+    constant as a number.
+
+    Pass 1 (i386) sets `sdk`, which prints the numbers.  Pass 2 is the
+    shipped default, `constants`, and pass 3 the same on x86-64.  `peek` ORs
+    two access rights and hands OpenProcess a BOOL.  `ask` hands MessageBoxA a
+    style of two fields and compares its result; its second style, 7, is no
+    OR of the style's members and stays a number.  `single` compares
+    GetLastError() with an error code.  `size_of` hands CreateFileA a share
+    mode, a disposition and an attribute; its access mask has no set.
+    `committed` compares two members of the MEMORY_BASIC_INFORMATION
+    VirtualQuery filled, `window` stores a class style, `autorun` opens a
+    predefined key and writes a value type.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>option wintypes sdk</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/winconstants_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401030</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401070</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010f0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401120</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4011a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option wintypes constants</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/winconstants_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401030</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401070</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010f0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x401120</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4011a0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/winconstants_x86_64.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x140001000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x140001040</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x140001090</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1400010c0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x140001130</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x140001170</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x1400011d0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="WINCONSTANTS #1: sdk, the numbers" min="1" max="1">^  hProcess = OpenProcess\(0x410,0,a0\);$</stringmatch>
+<stringmatch name="WINCONSTANTS #2: sdk, an error code" min="1" max="1">^  return GetLastError\(\) == 0xb7;$</stringmatch>
+<stringmatch name="WINCONSTANTS #3: sdk, a predefined key is a cast" min="1" max="1">RegOpenKeyExA\(\(HKEY\)0x80000001,"Software\\\\x",0,2,&amp;hkResult\);$</stringmatch>
+<stringmatch name="WINCONSTANTS #4: two flags and a BOOL" min="2" max="2">^  hProcess = OpenProcess\(PROCESS_QUERY_INFORMATION \| PROCESS_VM_READ,FALSE,a0\);$</stringmatch>
+<stringmatch name="WINCONSTANTS #5: a style of two fields, and the result" min="2" max="2">^  if \(MessageBoxA\(NULL,a0,"\?",MB_ICONQUESTION \| MB_YESNO\) == IDYES\)$</stringmatch>
+<stringmatch name="WINCONSTANTS #6: a value no OR of members covers stays a number" min="3" max="3">^  return MessageBoxA\(NULL,a0,"!",7\);$</stringmatch>
+<stringmatch name="WINCONSTANTS #7: a BOOL, and an error code" min="2" max="2">^  CreateMutexA\(NULL,TRUE,"fixture"\);$</stringmatch>
+<stringmatch name="WINCONSTANTS #8: GetLastError's result" min="2" max="2">^  return GetLastError\(\) == ERROR_ALREADY_EXISTS;$</stringmatch>
+<stringmatch name="WINCONSTANTS #9: an access mask has no set; the other slots do" min="2" max="2">^  hFile = CreateFileA\(a0,0x80000000,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL\);$</stringmatch>
+<stringmatch name="WINCONSTANTS #10: two members compared" min="2" max="2">^  return Buffer\.Protect != PAGE_NOACCESS &amp;&amp; Buffer\.State == MEM_COMMIT;$</stringmatch>
+<stringmatch name="WINCONSTANTS #11: a member stored" min="2" max="2">^  v1\.style = CS_HREDRAW \| CS_VREDRAW;$</stringmatch>
+<stringmatch name="WINCONSTANTS #12: a predefined key and an access right" min="2" max="2">RegOpenKeyExA\(HKEY_CURRENT_USER,"Software\\\\x",0,KEY_SET_VALUE,&amp;hkResult\);$</stringmatch>
+<stringmatch name="WINCONSTANTS #13: a value type" min="2" max="2">RegSetValueExA\(hkResult,"x",0,REG_SZ,a0,</stringmatch>
+</decompilertest>
