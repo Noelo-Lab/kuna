@@ -1334,19 +1334,22 @@ pub(crate) fn frame_strings(data: &Funcdata) -> Vec<(u64, i32)> {
 /// in the frame join its array. The layout joins no two integer types, so a
 /// `short` beside a `wchar_t` would stay a variable of its own: each one that
 /// follows the start of an array of two-byte characters without a gap is given
-/// no type, and so is an address taken among them (`&text[1]`), which would
-/// start an array of bytes. The array reaches as far as they do.
+/// no type. The array of a string a call is given reaches as far as they do, or
+/// to the next address taken. The address of its second character, where the
+/// compiler starts to count its length, is no start of an array of bytes.
 pub(crate) fn join_wide(data: &Funcdata, state: &mut crate::varmap::MapState) {
     use crate::varmap::RangeType;
     let Some(element) = data.get_arch().types().and_then(|t| t.get_base(2, type_metatype::TYPE_UNKNOWN).ok()) else { return };
     let integer = |t: &Datatype| t.get_size() == 2 && matches!(t.get_metatype(), type_metatype::TYPE_INT | type_metatype::TYPE_UINT);
     let hints = state.hints_mut();
-    let mut starts: Vec<u64> = frame_strings(data).into_iter().filter(|s| s.1 == 2).map(|s| s.0).collect();
-    starts.extend(hints.iter().filter(|h| h.range_type == RangeType::Open && integer(&h.type_) && h.type_.is_char_print()).map(|h| h.start));
-    for start in starts {
+    let mut starts: Vec<(u64, bool)> = frame_strings(data).into_iter().filter(|s| s.1 == 2).map(|s| (s.0, true)).collect();
+    let wide = |h: &&crate::varmap::RangeHint| h.range_type == RangeType::Open && integer(&h.type_) && h.type_.is_char_print();
+    starts.extend(hints.iter().filter(wide).map(|h| (h.start, false)));
+    for (start, string) in starts {
         let follows = |i: &i32| {
-            let at = start.wrapping_add(2 * *i as u64);
-            hints.iter().any(|h| h.start == at && h.size == 2 && h.range_type == RangeType::Fixed && !h.is_type_lock())
+            let here = || hints.iter().filter(|h| h.start == start.wrapping_add(2 * *i as u64));
+            here().any(|h| h.size == 2 && h.range_type == RangeType::Fixed && !h.is_type_lock())
+                && !(string && *i > 1 && here().any(|h| h.range_type == RangeType::Open))
         };
         let last = (1..i32::MAX).take_while(follows).count() as i32;
         for hint in hints.iter_mut().filter(|h| !h.is_type_lock()) {
@@ -1355,8 +1358,8 @@ pub(crate) fn join_wide(data: &Funcdata, state: &mut crate::varmap::MapState) {
                 continue;
             }
             match hint.range_type {
-                RangeType::Open if ahead == 0 && hint.size == 2 => hint.highind = hint.highind.max(last),
-                RangeType::Open if ahead > 0 && hint.size == 1 && hint.type_.get_metatype() == type_metatype::TYPE_UNKNOWN => {
+                RangeType::Open if string && ahead == 0 && hint.size == 2 => hint.highind = hint.highind.max(last),
+                RangeType::Open if string && ahead == 2 && hint.size == 1 && hint.type_.get_metatype() == type_metatype::TYPE_UNKNOWN => {
                     hint.type_ = Rc::clone(&element);
                     hint.size = 2;
                     hint.highind = hint.highind.div_euclid(2);

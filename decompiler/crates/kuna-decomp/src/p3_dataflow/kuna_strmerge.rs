@@ -20,8 +20,9 @@
 //! * **Halves.** Two copies (or two fills with one byte) in one run of blocks
 //!   with no branch between them are one when the second starts, at both ends,
 //!   where the first stops, the lengths are `m & ~3` and `m & 3` of one `m`
-//!   (constants too: fills of 32 and 140 bytes are two fields), the whole does not overlap its source where the halves do
-//!   not, and no op between them reads or writes memory a pointer can reach.
+//!   (constants too: fills of 32 and 140 bytes are two fields), the whole does
+//!   not overlap its source where the halves do not, and no op between them reads
+//!   or writes memory a pointer can reach.
 //! * **Strings.** A copy of `m = strlen(s) + 1` bytes from `s` is `strcpy(d, s)`
 //!   when nothing between the `strlen` and the copy writes memory: the only zero
 //!   among the bytes copied is the last. When its destination is `t + strlen(t)`,
