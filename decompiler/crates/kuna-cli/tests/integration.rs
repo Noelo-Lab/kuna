@@ -195,6 +195,8 @@ mod selectarith_round_trip;
 mod strlenscan_round_trip;
 #[path = "repstring_round_trip.rs"]
 mod repstring_round_trip;
+#[path = "stringcalls_round_trip.rs"]
+mod stringcalls_round_trip;
 #[path = "exitjoin_round_trip.rs"]
 mod exitjoin_round_trip;
 #[path = "exitthread_round_trip.rs"]
