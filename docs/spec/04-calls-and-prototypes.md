@@ -6098,6 +6098,45 @@ reserve it, which is what the machine code passes.
 Inert while `cppsig` is off, and a class passed by value to a callee-pops convention
 is still refused there (its pop would depend on the missing size).
 
+### (kuna) A program's call of its own entry function (`kuna_statedcall.rs`)
+
+A PE's `main`, `wmain`, `WinMain` and `DllMain` are declared with what the C runtime
+or Windows passes them (`entrymainproto`, chapter 1), and the function is marked as a
+*stated entry* (`Architecture::set_stated_entry_prototype_at`, read through
+`ArchContext::is_stated_entry`). The startup's call sets every declared argument. A
+program that calls `main` to start over sets none: `std::cout << "Try again\n";
+main();`. Seeded with the locked declaration, as any declared callee is, that call took
+whatever its argument registers or stack slots held, and on i386 those are the slots of
+the call before, which then printed without its own arguments:
+`std::operator<<(); _main((int)v1,(char **)v2,v3);`.
+
+`ActionDefaultParams` therefore asks `kuna_statedcall::at_call` about each call of a
+stated entry. The whole declaration stays where the caller passes every parameter:
+
+- a register parameter is written on every path from the call before, or from the
+  function's entry, to this one (a bounded backward walk of the raw p-code);
+- a stack parameter is written for this call and no earlier one
+  (`kuna_slotargs::set_for_call`): after the call before, or, ahead of it, by a push, as
+  `push 10; push eax; push 0; push 0; call [GetModuleHandleA]; push eax; call _WinMain`
+  does, with one slot at least written after it;
+- a jump thunk, whose first instruction is the call, hands on its own arguments.
+
+Any other call keeps the declared result and convention, and its arguments are recovered
+as for a callee with no declaration.
+
+Two more seams read the mark. A wrapper that ends in a jump to `main` returns its result
+(`returns_result`): upstream takes no return value straight from a call, and
+`passthrough`, which takes one from a callee recovered in the run, leaves a declared
+callee out. It is taken where every live RETURN hands back the result of a call that
+took the whole declaration, in the declared storage, and nothing else reads it. The
+`main()` of a program that starts over says nothing about its caller, which is `void` as
+often. And in the entry function itself, the `PIECE` of a declared 32-bit argument under
+the rest of its register, which nothing writes, is a zero-extension of the argument
+(`above_argument`, in `RulePiece2Zext`), since the runtime fills `ecx` with a 32-bit
+load: `say(argc,argv)`, not `say(CONCAT44(v1,argc),argv)`. It waits until every call's
+arguments are settled, because a trial reads an extension as a value computed for the
+call.
+
 ### (kuna) A call's own return-address push (`kuna_callpush.rs`)
 
 An x86 `call` lifts as three p-code ops at one instruction address: the stack

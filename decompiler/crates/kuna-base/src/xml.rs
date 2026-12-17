@@ -1788,9 +1788,9 @@ mod tests {
         // constant in EAX selects and takes the ABI registers as its arguments
         // (option off = two `(*(code *)swi(0x80))()` indirect calls with every
         // argument dead-coded away)
-        // and kuna-entrymainproto / the PE CRT startup's argc/argv/envp call site
-        // types the entry function it calls (wiring-only on the XML path -- the
-        // analyzer tier is real-object only)
+        // and kuna-entrymainproto / a PE's main, wmain and WinMain take the declaration
+        // the C runtime calls them with, and a register main leaves alone is not an
+        // argument of its first call
         // and kuna-switchselector / a lowered-switch cascade whose selector the
         // install cannot re-read is declined, so the compiler's if/else-if chain
         // over the real parameter survives (option off = `switch(0)`, every case

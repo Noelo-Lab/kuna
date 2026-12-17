@@ -1,10 +1,7 @@
 # Kuna
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./integrations/web/assets/img/kuna-mark.svg">
-    <img src="./integrations/web/assets/img/kuna-mark.svg" width="240" alt="Kuna Logo">
-  </picture>
+  <img src="./assets/kuna-readme.svg" width="240" alt="Kuna Logo">
 </p>
 
 Kuna is an agent-optimized decompiler built to explore the scientific limits of agentic development and use.
