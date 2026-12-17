@@ -61,10 +61,11 @@ fn load_patched(name: &str, patch: impl FnOnce(&mut [u8], usize)) -> ConsoleProg
     prog
 }
 
-/// Give the COFF symbol whose eight-byte name is `from` the name `to`.
-fn rename(image: &mut [u8], from: &[u8; 8], to: &[u8; 8]) {
-    let at = image.windows(8).rposition(|w| w == from).expect("the symbol");
-    image[at..at + 8].copy_from_slice(to);
+/// Give the COFF symbol named `from`, padded to eight bytes or in the string
+/// table, the name `to`.
+fn rename<const N: usize>(image: &mut [u8], from: &[u8; N], to: &[u8; N]) {
+    let at = image.windows(N).rposition(|w| w == from).expect("the symbol");
+    image[at..at + N].copy_from_slice(to);
 }
 
 fn decompile(prog: ConsoleProgram, name: &str) -> String {
@@ -158,6 +159,17 @@ fn a_name_two_functions_carry_is_not_declared() {
     });
     let body = decompile(prog, "sub_140001070");
     assert!(!body.contains("argv"), "got:\n{body}");
+}
+
+/// Free Pascal gives the program body two names, and its runtime calls it with no
+/// argument.
+#[test]
+fn a_pascal_program_body_is_not_declared() {
+    let prog = load_patched("userentry_pe_x86_64.exe", |b, _| {
+        rename(b, b"___tls_end__", b"PASCALMAIN\0\0");
+    });
+    let body = decompile(prog, "main");
+    assert!(body.contains("main(void)"), "got:\n{body}");
 }
 
 /// A declaration the user gives replaces the platform's.

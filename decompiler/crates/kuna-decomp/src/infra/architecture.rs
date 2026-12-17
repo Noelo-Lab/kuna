@@ -2060,7 +2060,7 @@ pub struct Architecture {
     /// (kuna `entrymainproto`) The functions whose parked prototype states what
     /// the platform passes, not what the body reads
     /// ([`Self::set_stated_entry_prototype_at`]), by `(space, offset)`.
-    stated_entries: std::collections::BTreeSet<(int4, uintb)>,
+    stated_entries: Rc<std::collections::BTreeSet<(int4, uintb)>>,
     /// (kuna `formatstring`) The call points, among the prototype overrides of
     /// the drive in progress, whose override a resolved format string produced.
     /// Set by the console's decompile step around each drive; the flow build
@@ -3115,7 +3115,7 @@ impl Architecture {
             format_call_overrides: std::collections::BTreeMap::new(),
             format_stack_args: std::rc::Rc::new(std::collections::BTreeMap::new()),
             elfmain_main_decl: None,
-            stated_entries: std::collections::BTreeSet::new(),
+            stated_entries: Rc::default(),
             format_override_callpoints: std::collections::BTreeSet::new(),
             kuna_callee_overrides: std::collections::BTreeMap::new(),
             stated_jump_targets: Default::default(),
@@ -3929,7 +3929,7 @@ impl Architecture {
     ) {
         if let Ok(sid) = self.query_global_function(name) {
             if let Some(key) = self.symboltab.function_entry_address(sid).as_ref().and_then(entry_key) {
-                self.stated_entries.remove(&key);
+                Rc::make_mut(&mut self.stated_entries).remove(&key);
             }
             self.symboltab.set_function_proto_pieces(sid, pieces);
         }
@@ -3953,7 +3953,7 @@ impl Architecture {
     ) {
         if let Some((sid, _)) = self.symboltab.find_function_across_scopes(addr) {
             if let Some(key) = entry_key(addr) {
-                self.stated_entries.remove(&key);
+                Rc::make_mut(&mut self.stated_entries).remove(&key);
             }
             self.symboltab.set_function_proto_pieces(sid, pieces);
         }
@@ -3966,7 +3966,7 @@ impl Architecture {
     /// register in receives it ([`Self::is_stated_entry`]).
     pub fn set_stated_entry_prototype_at(&mut self, addr: &Address, pieces: crate::fspec::PrototypePieces) {
         self.set_function_prototype_pieces_at(addr, pieces);
-        self.stated_entries.extend(entry_key(addr));
+        Rc::make_mut(&mut self.stated_entries).extend(entry_key(addr));
     }
 
     /// Is the prototype parked at `addr` one the platform states, not one a
@@ -4510,6 +4510,7 @@ impl Architecture {
                     .collect()
             };
         ctx.bound_proto_models = Rc::clone(&self.loader_proto_models);
+        ctx.stated_entries = Rc::clone(&self.stated_entries);
         ctx.swift_abi = self.loader_swift_abi.clone();
         ctx.swift_enum_cases = Rc::clone(&self.loader_swift_enum_cases);
         ctx.virtual_this = crate::p4_calls::kuna_calleereginputs::virtual_this(self);

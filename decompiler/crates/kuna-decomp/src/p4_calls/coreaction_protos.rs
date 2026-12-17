@@ -586,8 +586,12 @@ impl Action for ActionDefaultParams {
                     // (Phase 3); a storage assignment that fails falls back to
                     // the default-model recovery for this call site.
                     callee_pieces.and_then(|pieces| {
-                        let fp = crate::p4_calls::kuna_slotdeindirect::seed(data, i, &pieces, callee_model)?;
+                        let seed = |pieces: &_, model| crate::p4_calls::kuna_slotdeindirect::seed(data, i, pieces, model);
+                        let mut fp = seed(&pieces, callee_model.clone())?;
                         let op = data.get_call_specs(i).get_op();
+                        if has_funcdata && arch.is_stated_entry(data.get_call_specs(i).get_entry_address()) {
+                            fp = crate::p4_calls::kuna_statedcall::at_call(data, i, &pieces, fp, |p| seed(p, callee_model))?;
+                        }
                         (!own_slot || crate::p4_calls::kuna_slotargs::backed(data, op, &fp)).then(|| Rc::new(fp))
                     })
                 };
@@ -1900,6 +1904,7 @@ impl Action for ActionReturnRecovery {
                 };
                 if crate::p4_calls::kuna_passthrough::returns_tail_result(data, vn, &taddr, tsize)
                     || crate::p4_calls::kuna_cachereturn::returns_cached(data, &return_ops, slot, &taddr, tsize)
+                    || crate::p4_calls::kuna_statedcall::returns_result(data, &return_ops, slot, &taddr, tsize)
                 {
                     active.get_trial_mut(i).mark_active();
                     self.base.count += 1;

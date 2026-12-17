@@ -34,6 +34,8 @@
 //!   nor the console one (a driver, an EFI image);
 //! - in a DLL, everything but `DllMain`: no runtime calls a library's `main`;
 //! - a name the image imports, which is another image's function;
+//! - `main` beside Free Pascal's `PASCALMAIN`, which names the same program body:
+//!   its runtime calls that with no argument;
 //! - at the commit: a name two functions carry, the function at
 //!   `AddressOfEntryPoint` (the loader passes that one no `argc`), and a function
 //!   another source declares (DWARF, a decorated name).
@@ -42,7 +44,7 @@ use kuna_decomp::dtype::{type_metatype, Datatype};
 use kuna_decomp::fspec::PrototypePieces;
 use object::read::pe::{ImageNtHeaders, ImageOptionalHeader, PeFile};
 use object::read::Object;
-use object::{pe, FileKind, LittleEndian as LE};
+use object::{pe, FileKind, LittleEndian as LE, ObjectSymbol};
 use std::rc::Rc;
 
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase, UserEntryDecl};
@@ -118,11 +120,14 @@ fn user_entries(ctx: &AnalysisCtx) -> Vec<UserEntryDecl> {
     ];
     let i386 = ctx.file.architecture() == object::Architecture::I386;
     let imports = ctx.file.imports().unwrap_or_default();
+    let pascal = ctx.file.symbols().any(|s| matches!(s.name_bytes(), Ok(b"PASCALMAIN" | b"_PASCALMAIN")));
     decls
         .iter()
         // A program links a library's `DllMain` too, from a static runtime.
         .filter(|(k, name, _)| {
-            (kind == Kind::Program || *k == kind) && !imports.iter().any(|i| i.name() == name.as_bytes())
+            (kind == Kind::Program || *k == kind)
+                && !(pascal && *name == "main")
+                && !imports.iter().any(|i| i.name() == name.as_bytes())
         })
         .map(|(_, name, params)| UserEntryDecl {
             spellings: if i386 { vec![name.to_string(), format!("_{name}")] } else { vec![name.to_string()] },

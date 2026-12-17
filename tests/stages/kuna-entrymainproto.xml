@@ -28,6 +28,18 @@
 
     Pass 3 is the dynamic UCRT startup (`crtmain_x86_64.exe`), whose `main` is
     named from the call the startup makes.
+
+    Passes 4 and 5 are programs that call their own `main` again
+    (`entrycalls_pe_i386.exe`, `entrycalls_pe_x86_64.exe`). A call that sets no
+    argument prints none: the three slots above `_retry`'s call of `_main` are the
+    arguments of `_say`, which came out `_say();` ahead of
+    `_main((int4)argc,argv,envp)`. `_start` and `restart` do pass three. `restart`
+    ends in a jump to `main` and returns its result. `wmain` passes the whole of
+    the register argc came in to `say`, as `argc`, not `CONCAT44(v2,argc)`.
+
+    `_thunks` in pass 4 calls a `__stdcall` and a `__fastcall` function through
+    jump thunks, which take the convention with the declaration: under
+    `__stdcall` alone `j_mix` took its arguments from the wrong slots.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">
 c3
@@ -65,11 +77,33 @@ c3
   <com>load function main</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/entrycalls_pe_i386.exe</com>
+  <com>mode fast</com>
+  <com>read symbols</com>
+  <com>load function _start</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function _retry</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function _thunks</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/entrycalls_pe_x86_64.exe</com>
+  <com>read symbols</com>
+  <com>load function restart</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function wmain</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="KUNA-ENTRYMAINPROTO #1: main takes the runtime's declaration, by symbol and by startup call" min="2" max="2">int4 main\(int4 argc,char \*\*argv,char \*\*envp\)</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #2: a register main leaves alone is not an argument of its first call" min="1" max="1">  probe\(\);</stringmatch>
-<stringmatch name="KUNA-ENTRYMAINPROTO #3: wmain takes wide strings" min="1" max="1">int4 wmain\(int4 argc,wchar2 \*\*argv,wchar2 \*\*envp\)</stringmatch>
+<stringmatch name="KUNA-ENTRYMAINPROTO #3: wmain takes wide strings" min="2" max="2">int4 wmain\(int4 argc,wchar2 \*\*argv,wchar2 \*\*envp\)</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #4: a callee that reads the registers still gets them" min="1" max="1">count\(argc,argv\)</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #5: WinMain takes the four Windows passes, in both images" min="2" max="2">int4 _?WinMain\(void \*hInstance,void \*hPrevInstance,char \*lpCmdLine,int4 nShowCmd\)</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #6: a handle stored in a record leaves the record whole" min="1" max="1">v\d+\[3\] = hInstance;
@@ -77,4 +111,13 @@ bump\(v\d+\);</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #7: an i386 symbol's _main takes the same declaration" min="1" max="1">int4 _main\(int4 argc,char \*\*argv,char \*\*envp\)</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #8: argv is a vector of strings" min="1" max="1">return \*argv\[1\];</stringmatch>
 <stringmatch name="KUNA-ENTRYMAINPROTO #9: the i386 caller cleans _main's arguments and pushes WinMain's" min="1" max="1">_WinMain\(dat_402004,NULL,\(char \*\)dat_402004,10\)</stringmatch>
+<stringmatch name="KUNA-ENTRYMAINPROTO #10: the startup's call of _main passes the declared three, one pushed ahead of another call" min="1" max="1">  envp = dat_402004;
+  dat_402008 = _main\(dat_402000,\(char \*\*\)_fetch\(\),envp\);</stringmatch>
+<stringmatch name="KUNA-ENTRYMAINPROTO #11: a program's own call of _main takes nothing from the call before" min="1" max="1">  _say\(s_40200c,0x402008,9\);
+  dat_402008 = _main\(\);</stringmatch>
+<stringmatch name="KUNA-ENTRYMAINPROTO #12: a thunk takes its target's convention with the declaration" min="1" max="1">  v1 = j_half\(1,2,3\);
+  dat_402008 = j_mix\(v1,4,5,6\);</stringmatch>
+<stringmatch name="KUNA-ENTRYMAINPROTO #13: a function that jumps to main returns its result" min="1" max="1">  v1 = main\(dat_140002000,dat_140002008,\(char \*\*\)fetch\(\)\); // tail-call
+  return v1;</stringmatch>
+<stringmatch name="KUNA-ENTRYMAINPROTO #14: the register argc arrives in, passed on whole, is argc" min="1" max="1">v1 = say\(argc,argv\);</stringmatch>
 </decompilertest>

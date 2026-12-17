@@ -8643,7 +8643,9 @@ declaration is dropped where two functions carry the name, where the function is
 calls with no `argc`), and where another stream declared the function (DWARF, a
 decorated name); a declaration the user gives replaces it. The pass emits nothing for
 an image whose subsystem is neither the GUI nor the console one, nothing but `DllMain`
-for a DLL, and nothing for a name the image imports. On i386 the default convention
+for a DLL, nothing for a name the image imports, and no `main` beside Free Pascal's
+`PASCALMAIN`, a second name of the program body, which that runtime calls with no
+argument. On i386 the default convention
 is `__stdcall`, under which three declared stack arguments are twelve bytes the
 function pops, so `main` and `wmain` are declared `__cdecl`; a jump thunk that takes a
 function's declaration (`thunknames`, §1.3) takes its convention with it.
@@ -8670,6 +8672,10 @@ copies such a pointer into takes no type from it
 (`decompiler/crates/kuna-decomp/src/p6_variables/funcdata_spacebase.rs (frame_slot_type)`):
 `hInstance` is stored among the fields of a `WNDCLASS`, and a `void *` there would end
 the array those fields form part way through.
+
+The runtime is not the only caller: a program that starts over calls `main()` itself,
+and passes it nothing. §4.4 (`kuna_statedcall.rs`) decides which calls take the
+declared arguments. A jump thunk to a marked function is marked too.
 
 (kuna) **The PE user entry** (`pemain`, always on;
 `decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_pemain.rs`). A PE's
