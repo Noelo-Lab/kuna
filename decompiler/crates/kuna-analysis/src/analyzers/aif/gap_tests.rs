@@ -1055,3 +1055,24 @@ fn linear_decode_stops_at_a_table_decoded_code_names() {
     chain.restart_at_hole(BASE + 0xc);
     assert!(!chain.splits(&mut decoder, &listing, None, BASE + 0x14));
 }
+
+/// A literal pool is data, and the code resumes right after it: the pool's end
+/// is a boundary the decode restarts at, with no padding in between.
+#[test]
+fn linear_decode_restarts_at_a_literal_pool_end() {
+    let mut bytes = vec![0; 8];
+    bytes.extend([0x41, 0x57, 0x66, 0x0f, 0xef, 0xc0, 0xb8, 0x26, 0, 0, 0, 0x41, 0x56, 0x41, 0x55, 0xc3]);
+    let end = BASE + bytes.len() as u64;
+    let (engine, space) = x86_64(bytes.clone());
+    let (arch_engine, arch_space) = x86_64(bytes);
+    let arch = kuna_decomp::architecture::Architecture::new("x86:LE:64:default:gcc", arch_engine);
+    let mode = super::kuna_poolentry::DecodeMode { arch: &arch, code_space: arch_space };
+    let words = super::kuna_aifpoolslide::LiteralWords::with_words(mode, [BASE, BASE + 4]);
+    let listing = Listing::from_model_for_test(Vec::new(), Vec::new(), Vec::new(), vec![(BASE, end)]);
+    let mut decoder = GapDecoder::new(&engine, space, listing.exec_ranges());
+    let mut chain = kuna_aiflinear::LinearDecode::default();
+    chain.restart_at_hole(BASE);
+    // The code after the two pool words opens like `pthread_create`: `push r14`
+    // at +8+0xb, whose second byte opens `push rsi; push r13`.
+    assert!(chain.splits(&mut decoder, &listing, Some(&words), BASE + 8 + 0xc));
+}

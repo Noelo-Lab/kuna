@@ -167,7 +167,12 @@ impl LinearDecode {
                 self.after_flow_end = true;
             }
             if let Some(end) = literals.and_then(|words| words.run_end(next)) {
+                // A literal pool is data and the code resumes after it: its end
+                // is a known boundary, with no padding needed.
                 self.next = Some(end);
+                self.after_flow_end = false;
+                self.in_padding = false;
+                self.flow_end = None;
                 continue;
             }
             let Some(insn) = decoder.probe(next) else {
