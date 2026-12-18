@@ -1464,18 +1464,21 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   resolver does not run by default, so `pltstub_bindnow_aarch64.so`'s
   `export_it` hands `printf` registers past `w1` that nothing proves it
   leaves unread, and its stub is refused until `formatstring full` closes
-  the call. The walk ends each path at a call, and GCC keeps a value in a
-  call-clobbered register across a call to a local function whose clobbers
-  it knows (`-fipa-ra`), so after a call that returns the register must come
-  back holding something else or not be read as handed
-  (`kuna_gottailcall.rs (back_from_the_call)`): the call goes through a thunk
-  the dynamic linker resolves, or the callee writes the register on every
-  path, or the destination's decompile reads no value of it that it did not
-  write (no incoming Varnode, no call output or killed value that anything
-  reads). `pltstub_ipra_x86_64.so`'s `fb` reads its `double` in XMM0 after
-  `barrier` returns and printed `double fb_plt(unsigned long a0)`; its stub
-  is refused, while `fx` and `fz`, which read nothing past their lists after
-  `helper`, still print. No stack slot from the first argument up may be an
+  the call. GCC keeps a value in a call-clobbered register across a call to
+  a local function whose clobbers it knows (`-fipa-ra`), so the walk this
+  proof reads is carried past every call that returns
+  (`kuna_calleedeadarg.rs (probe_through_calls)`): after the call the path
+  goes on with what the callee writes on every path, and only a call to a
+  thunk the dynamic linker resolves ends it. A register still holding the
+  caller's value after a call meets every later read, call, tail jump or
+  system call under the same rules. `pltstub_ipra_x86_64.so`'s `fb` reads
+  its `double` in XMM0 after `barrier` returns and printed `double
+  fb_plt(unsigned long a0)`, and `pltstub_later_x86_64.so`'s `l3` keeps it
+  across the call and jumps to `use@plt`, and printed `long l3_plt(unsigned
+  long a0)`; both are refused, as are the other hand-offs of that fixture
+  (a later call, a jump to a local function, `syscall`) and their AArch64
+  build, while `fx` and `fz`, which hand nothing on after `helper`, still
+  print. No stack slot from the first argument up may be an
   input, and a tail call, which hands the stack on as it came in, must leave
   for a callee proven to read no stack argument, by a locked fixed prototype
   or its own statement (`kuna_gottailcall.rs

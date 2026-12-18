@@ -293,20 +293,44 @@ fn a_bound_stub_of_an_export_that_hands_a_register_past_its_list_on_is_refused()
 /// GCC keeps an argument in a call-clobbered register across a call to a local function whose
 /// clobbers it knows (`-fipa-ra`), while the entry walk ends each path at a call. `fb` reads its
 /// `double` in XMM0 after `barrier` returns, and its stub printed `double fb_plt(unsigned long a0)`;
-/// it is now refused, and so is `fd`'s, which keeps `c` across the call. `fx` and `fz` call `helper`,
+/// it is now refused, and so is `fd`'s, which reads `c` in RDX after it. `fx` and `fz` call `helper`,
 /// which leaves registers alone, but read nothing past their lists after it, so their stubs print.
 #[test]
 fn a_bound_stub_of_an_export_that_reads_a_register_after_a_call_is_refused() {
     let out = decompile_all("pltstub_ipra_x86_64.so", &[]);
-    for (name, stub) in [("fb", "0x440"), ("fd", "0x430")] {
+    for (name, stub) in [("fb", "0x480"), ("fd", "0x470")] {
         assert_eq!(
             refusal(&out, name, stub),
             format!("gottailcall: the PLT stub of {name} is not decompiled: its export's recovered parameter list is not proven complete"),
             "{out}"
         );
     }
-    assert!(function(&out, "fz", "0x450").starts_with("long fz_plt(long a0,long a1,long a2)\n"), "{out}");
-    assert!(function(&out, "fx", "0x460").starts_with("double fx_plt(double a0,long a1)\n"), "{out}");
+    assert!(function(&out, "fz", "0x490").starts_with("long fz_plt(long a0,long a1,long a2)\n"), "{out}");
+    assert!(function(&out, "fx", "0x4a0").starts_with("double fx_plt(double a0,long a1)\n"), "{out}");
+}
+
+/// GCC keeps an argument in a call-clobbered register across a call to a local function whose
+/// clobbers it knows, and then hands it on, unread, so the walk follows the register past every call
+/// that returns. `l1` and `l3` keep `x` across the call and jump to `use@plt`, `l2` jumps to the local
+/// `suse`, `l4` calls `use@plt`, and `sy` hands `b` to the kernel. Each stub printed a list without
+/// it (`long l3_plt(unsigned long a0)`), and each is refused now, on x86-64 and on AArch64; `use`'s
+/// own stub, which takes only `x`, prints.
+#[test]
+fn a_bound_stub_of_an_export_that_hands_a_register_on_after_a_call_is_refused() {
+    for (lib, stubs, used) in [
+        ("pltstub_later_x86_64.so", [("l1", "0x480"), ("l2", "0x460"), ("l3", "0x470"), ("l4", "0x450"), ("sy", "0x490")], "0x440"),
+        ("pltstub_later_aarch64.so", [("l1", "0x450"), ("l2", "0x430"), ("l3", "0x440"), ("l4", "0x420"), ("sy", "0x460")], "0x410"),
+    ] {
+        let out = decompile_all(lib, &[]);
+        for (name, stub) in stubs {
+            assert_eq!(
+                refusal(&out, name, stub),
+                format!("gottailcall: the PLT stub of {name} is not decompiled: its export's recovered parameter list is not proven complete"),
+                "{lib}: {out}"
+            );
+        }
+        assert!(function(&out, "use", used).starts_with("long use_plt(double a0)\n"), "{lib}: {out}");
+    }
 }
 
 /// A sibling call hands the stack on as it came in: `fs` jumps to `g@plt`, and `g` reads `s` from the
