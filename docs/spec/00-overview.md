@@ -4696,7 +4696,16 @@ request: `decompiler/crates/kuna-decomp/src/infra/kuna_forgetdecompiles.rs
 several functions one after another, each as the first after the load, and keeps
 what each one minted, hides the earlier ones' structures instead
 (`decompiler/crates/kuna-decomp/src/p5_types/kuna_structsynth/ledger.rs
-(hide_minted)`).
+(hide_minted)`). The lowered-switch cascades a decompile found go too
+(`KunaLoweredSwitchStore::clear`, through the table the action database holds):
+the table lets a later decompile of the same function apply a cascade from its
+first pass, without the restart that found it. So does the decode context a
+decompile painted: an ARM decompile keeps the instruction-set mode it decoded an
+address in (`decompile_drive.rs (preserve_arm_decode_mode)`), which every later
+decode there reads, so `kuna_before_decompiles` copies the context database and
+the translator's cache of it
+(`decompiler/crates/kuna-sleigh/src/kuna_contextscope.rs (ContextSnapshot)`), and
+the forget puts the copy back.
 
 ## 0.8 One flow follow per decompile
 

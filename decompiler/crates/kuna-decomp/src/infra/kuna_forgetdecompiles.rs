@@ -6,8 +6,12 @@
 //! whole-binary run fills its ledgers (`calleevote`, `callbacktype`,
 //! `structmerge flow`, `narrowargs callers`, `voidret`, `gottailcall`); the
 //! per-image caches keep what a callee's body was found to do; the float scan
-//! keeps its answer; the drives publish their warnings; and `structsynth` mints
-//! its `struct_N` names program-wide. So one function decided twice in one
+//! keeps its answer; the drives publish their warnings; the lowered-switch
+//! table keeps each cascade a restart found, for the function's next decompile
+//! to apply from its first pass; `structsynth` mints its `struct_N` names
+//! program-wide; and an ARM decompile paints into the decode context the
+//! instruction-set mode it decoded an address in, which every later decode
+//! there reads (`preserve_arm_decode_mode`). So one function decided twice in one
 //! process can be answered two ways, depending on what was decided between the
 //! two: a function that passes its argument to a callee untouched takes the
 //! callee's parameter type once a decompile has stated the callee's prototype,
@@ -28,8 +32,9 @@
 //! the type factory or the image, which neither call touches, and a
 //! function-scoped one (a comment, a variable's name or type) is seeded again
 //! at each decompile of its function. Only a comment stated straight into the
-//! comment database after the snapshot is forgotten with it, so a host that
-//! states one takes the snapshot again.
+//! comment database, or a context value painted straight into the decode
+//! context, after the snapshot is forgotten with it, so a host that states one
+//! takes the snapshot again.
 //!
 //! [`forget_minted`]: crate::kuna_structsynth::shard::forget_minted
 //! [`hide_minted`]: crate::kuna_structsynth::ledger::hide_minted
@@ -39,12 +44,16 @@ use std::rc::Rc;
 use crate::architecture::{Architecture, CommentDatabase};
 
 /// What [`Architecture::kuna_forget_decompiles`] puts back that a load may
-/// state: the comments, and the float scan's answer. Every other table it
-/// forgets is empty until a decompile fills it.
+/// state: the comments, the float scan's answer, and the decode context (the
+/// context values and boundaries the load painted, and the translator's cache
+/// of them; `None` for a translator that is not SLEIGH's, which keeps none in
+/// this process). Every other table it forgets is empty until a decompile
+/// fills it.
 #[derive(Clone)]
 pub struct KunaBeforeDecompiles {
     commentdb: CommentDatabase,
     float_globals: Option<Rc<crate::kuna_floatglobals::FloatGlobals>>,
+    context: Option<kuna_sleigh::kuna_contextscope::ContextSnapshot>,
 }
 
 impl Architecture {
@@ -54,6 +63,10 @@ impl Architecture {
         KunaBeforeDecompiles {
             commentdb: self.commentdb.clone(),
             float_globals: self.kuna_float_globals.clone(),
+            context: self
+                .translate()
+                .as_sleigh()
+                .map(kuna_sleigh::sleigh::Sleigh::kuna_context_snapshot),
         }
     }
 
@@ -61,7 +74,8 @@ impl Architecture {
     /// decompiles after them, so the next one decides its function as the
     /// first decompile after `before` would: the statements a callee's
     /// recovery made for its callers, the whole-binary run's ledgers, the
-    /// per-image caches, the float scan's answer and the warnings the drives
+    /// per-image caches, the lowered-switch cascades, the float scan's answer,
+    /// the decode modes the decompiles painted and the warnings the drives
     /// published. A cache is read again on its next use. The comments are the
     /// snapshot's: a comment directive's comment is seeded again when its
     /// function is decompiled, and a warning is published again by the drive
@@ -95,9 +109,17 @@ impl Architecture {
         self.kuna_callee_forward_cache.clear();
         self.kuna_callee_reginputs.borrow_mut().clear();
         *self.kuna_callee_purge.borrow_mut() = Default::default();
+        // The lowered-switch cascades a decompile found, which a later decompile
+        // of the same function would apply from its first pass on.
+        self.allacts.kuna_lowered_switch.borrow_mut().clear();
         // What the load may state.
         self.kuna_float_globals = before.float_globals.clone();
         self.commentdb = before.commentdb.clone();
+        // The decode context, which an ARM decompile paints with the mode it
+        // decoded an address in (`preserve_arm_decode_mode`).
+        if let (Some(context), Some(sleigh)) = (&before.context, self.translate().as_sleigh()) {
+            sleigh.kuna_restore_context(context);
+        }
     }
 }
 
@@ -105,9 +127,11 @@ impl Architecture {
 mod tests {
     use kuna_base::address::Address;
     use kuna_base::error::{KunaError, KunaResult};
+    use kuna_base::space::{addrspace_flags, spacetype, AddrSpace};
     use kuna_sleigh::globalcontext::ContextInternal;
     use kuna_sleigh::loadimage::LoadImage;
     use kuna_sleigh::sleigh::Sleigh;
+    use kuna_sleigh::translate::Translate;
 
     use super::*;
 
@@ -161,5 +185,64 @@ mod tests {
         assert!(arch.kuna_custom_reg_reads.is_empty());
         assert!(arch.kuna_callee_reginputs.borrow().is_empty());
         assert!(arch.kuna_float_globals.is_none());
+    }
+
+    fn sleigh(arch: &Architecture) -> &Sleigh {
+        arch.translate().as_sleigh().expect("the test's translator is SLEIGH's")
+    }
+
+    /// The `TMode` value the decode context holds at `at`.
+    fn mode(arch: &Architecture, at: &Address) -> u32 {
+        sleigh(arch)
+            .with_context_db_mut(|db| db.get_variable_value(b"TMode", at).expect("TMode is registered"))
+    }
+
+    /// The context words the decode context holds at `at`.
+    fn words(arch: &Architecture, at: &Address) -> Vec<u32> {
+        sleigh(arch).with_context_db_mut(|db| db.get_context(at).to_vec())
+    }
+
+    /// The decode context is the load's again: the modes a decompile painted
+    /// after the snapshot, over the load's own paint and past it, are gone, and
+    /// a decode at either address reads the context it read before them.
+    #[test]
+    fn forgetting_puts_back_the_decode_modes_the_load_painted() {
+        let mut arch = Architecture::new(
+            "test:LE:32",
+            Sleigh::new(Box::new(NoImage), Box::new(ContextInternal::new())),
+        );
+        let ram = Rc::new(AddrSpace::new(
+            spacetype::IPTR_PROCESSOR, "ram", false, 4, 1, 1, addrspace_flags::hasphysical, 1, 1,
+        ));
+        let at = |offset| Address::new(Rc::clone(&ram), offset);
+        // The load registers the mode and paints Thumb over 0x100..0x200.
+        sleigh(&arch).with_context_db_mut(|db| {
+            db.register_variable(b"TMode", 0, 0).expect("a new variable");
+            db.set_variable_region(b"TMode", &at(0x100), &at(0x200), 1).expect("TMode is registered");
+        });
+        let loaded = (words(&arch, &at(0x120)), words(&arch, &at(0x420)));
+        let before = arch.kuna_before_decompiles();
+
+        // A decompile decodes 0x100..0x140 as ARM and 0x400..0x500 as Thumb,
+        // and keeps both modes for the decodes after it.
+        sleigh(&arch).with_context_db_mut(|db| {
+            db.set_variable_region(b"TMode", &at(0x100), &at(0x140), 0).expect("TMode is registered");
+            db.set_variable_region(b"TMode", &at(0x400), &at(0x500), 1).expect("TMode is registered");
+        });
+        assert_eq!((mode(&arch, &at(0x120)), mode(&arch, &at(0x420))), (0, 1));
+        assert!(!sleigh(&arch).matches_decode_context(&at(0x120), &loaded.0));
+        assert!(!sleigh(&arch).matches_decode_context(&at(0x420), &loaded.1));
+
+        arch.kuna_forget_decompiles(&before);
+        assert_eq!((mode(&arch, &at(0x120)), mode(&arch, &at(0x420))), (1, 0));
+        assert!(sleigh(&arch).matches_decode_context(&at(0x120), &loaded.0));
+        assert!(sleigh(&arch).matches_decode_context(&at(0x420), &loaded.1));
+
+        // The snapshot stays: a second request's paint is forgotten the same way.
+        sleigh(&arch).with_context_db_mut(|db| {
+            db.set_variable_region(b"TMode", &at(0x400), &at(0x500), 1).expect("TMode is registered");
+        });
+        arch.kuna_forget_decompiles(&before);
+        assert_eq!(mode(&arch, &at(0x420)), 0);
     }
 }
