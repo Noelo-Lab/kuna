@@ -168,6 +168,46 @@ fn a_dll_callee_with_another_stack_release_is_refused() {
     assert_unnamed(&prog);
 }
 
+/// `crt_init` with a `lock cmpxchg`, whose p-code branches inside the
+/// instruction, and then a call: past that instruction it is not a routine that
+/// calls nothing, so it is not run in place (it calls itself here, which ran in
+/// place without end), and `DllMain` is still found.
+#[test]
+fn a_routine_that_calls_past_an_internal_branch_is_not_run_in_place() {
+    let prog = load_patched(DLL, |b, _| {
+        let mut from = vec![0x83, 0x7c, 0x24, 0x08, 0x01, 0x75, 0x06, 0xff, 0x05, 0x00, 0x30, 0x40, 0x00];
+        from.extend([0xb8, 0x01, 0, 0, 0, 0xc2, 0x0c, 0x00]);
+        from.extend([0xcc; 11]);
+        let mut to = vec![0x83, 0x7c, 0x24, 0x08, 0x01, 0x75, 0x0d]; // cmp [esp+8],1; jne .done
+        to.extend([0x31, 0xc0]); // xor eax,eax
+        to.extend([0xf0, 0x0f, 0xb1, 0x4c, 0x24, 0x04]); // lock cmpxchg [esp+4],ecx
+        to.extend([0xe8, 0xec, 0xff, 0xff, 0xff]); // call crt_init
+        to.extend([0xb8, 0x01, 0, 0, 0, 0xc2, 0x0c, 0x00]); // .done: mov eax,1; ret 0xc
+        to.extend([0xcc; 4]);
+        replace(b, &from, &to, false);
+    });
+    let at = prog.lookup_symbol("DllMain").expect("DllMain is named");
+    assert_eq!(at.get_offset(), 0x4010e0);
+}
+
+/// A return past a `lock cmpxchg` releases nothing: `WinMain`'s returns disagree.
+#[test]
+fn a_stack_release_past_an_internal_branch_is_refused() {
+    let prog = load_patched(GUI, |b, _| {
+        // pop ebp; ret 0x10 -> jmp short to the padding after do_exit
+        replace(b, &[0x5d, 0xc2, 0x10, 0x00], &[0xeb, 0xc8, 0xcc, 0xcc], false);
+        let exit = [0xff, 0x74, 0x24, 0x04, 0xff, 0x15, 0x5c, 0x20, 0x40, 0x00, 0xc3];
+        let mut from = exit.to_vec();
+        from.extend([0xcc; 14]);
+        let mut to = exit.to_vec();
+        to.extend([0x5d, 0x85, 0xc0, 0x75, 0x03]); // pop ebp; test eax,eax; jnz +3
+        to.extend([0xc2, 0x10, 0x00]); // ret 0x10
+        to.extend([0xf0, 0x0f, 0xb1, 0x0c, 0x24, 0xc3]); // lock cmpxchg [esp],ecx; ret
+        replace(b, &from, &to, false);
+    });
+    assert_unnamed(&prog);
+}
+
 /// Without the runtime's hook nothing says the entry point is the runtime's.
 #[test]
 fn a_dll_entry_without_the_hook_is_refused() {

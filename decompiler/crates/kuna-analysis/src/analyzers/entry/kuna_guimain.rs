@@ -17,11 +17,12 @@
 //! may hold ([`Atom`]) is carried through it to a fixed point, joining at every
 //! merge. A claim needs every one of:
 //!
-//! - **`WinMain`** (a GUI-subsystem program, not a DLL): a direct call whose first
-//!   argument is only what `GetModuleHandleA`/`W` returned for a null name, whose
-//!   second is only null, whose fourth is `STARTUPINFO.wShowWindow` as
-//!   `GetStartupInfoA`/`W` filled it (or that or `SW_SHOWDEFAULT`), and whose
-//!   result a later call takes as its first argument (`exit`). The image imports
+//! - **`WinMain`** (a GUI-subsystem program, not a DLL): the one image function
+//!   that the calls whose first argument is only what `GetModuleHandleA`/`W`
+//!   returned for a null name, whose second is only null and whose fourth is
+//!   `STARTUPINFO.wShowWindow` as `GetStartupInfoA`/`W` filled it (or that or
+//!   `SW_SHOWDEFAULT`) reach directly, whose result a later call takes as its first
+//!   argument (an image function, or an import spelled `exit`). The image imports
 //!   one family of command-line routines, `_acmdln`/`GetCommandLineA` for `WinMain`
 //!   or `_wcmdln`/`GetCommandLineW` for `wWinMain`; both or neither refuses.
 //! - **`DllMain`** (a DLL): in the entry point's code, or in the one function it
@@ -37,8 +38,8 @@
 //! routine that calls nothing (`_SEH_prolog`, `_chkstk`) runs in place; another
 //! image function releases what its returns state; after any other call the stack
 //! pointer is counted from a fresh base, lined up with the other side at the next
-//! merge. Anything it cannot follow is unknown, and an unknown argument refuses the
-//! claim.
+//! merge. An instruction that branches inside itself falls through. Anything it
+//! cannot follow is unknown, and an unknown argument refuses the claim.
 //!
 //! The refusals of `pemain` apply as well: a callee outside every executable
 //! section or at an import, a callee that carries a function symbol (COFF symbol,
@@ -578,6 +579,9 @@ struct Code<'a> {
     decoded: std::cell::RefCell<HashMap<u64, Option<Rc<Insn>>>>,
     purges: std::cell::RefCell<HashMap<u64, Option<u64>>>,
     leaves: std::cell::RefCell<HashMap<u64, bool>>,
+    /// Set while a leaf routine runs in place: it calls nothing, so nothing
+    /// under it runs in place again.
+    inlining: std::cell::Cell<bool>,
 }
 
 impl<'a> Code<'a> {
@@ -628,6 +632,7 @@ impl<'a> Code<'a> {
             decoded: Default::default(),
             purges: Default::default(),
             leaves: Default::default(),
+            inlining: Default::default(),
         })
     }
 
@@ -710,6 +715,25 @@ impl<'a> Code<'a> {
 
     fn space_of(vn: &VarnodeData) -> Option<&Rc<AddrSpace>> {
         vn.space.as_ref()
+    }
+
+    /// The code address a branch or call varnode names.
+    fn ram_target(&self, vn: &VarnodeData) -> Option<u64> {
+        let space = vn.space.as_ref()?;
+        (space.get_type() == spacetype::IPTR_PROCESSOR && space.get_index() != self.register_space)
+            .then_some(vn.offset)
+    }
+
+    /// Whether the instruction at `at` branches inside itself (a `rep` prefix,
+    /// `cmpxchg`'s p-code): every reader takes it as falling through to the next
+    /// instruction, so the leaf test, the purge reader and the walk see one graph.
+    fn internal(&self, at: u64, insn: &Insn) -> bool {
+        insn.ops.iter().any(|(opc, _, ins)| {
+            matches!(opc, OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH)
+                && ins
+                    .first()
+                    .is_some_and(|d| Self::is_const(d) || self.ram_target(d) == Some(at))
+        })
     }
 
     fn is_const(vn: &VarnodeData) -> bool {
@@ -1098,6 +1122,19 @@ impl Code<'_> {
                 leaf = false;
                 break;
             };
+            if self.internal(at, &insn) {
+                if insn.ops.iter().any(|(opc, _, _)| {
+                    matches!(
+                        opc,
+                        OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_BRANCHIND
+                    )
+                }) {
+                    leaf = false;
+                    break;
+                }
+                work.push(at + insn.len);
+                continue;
+            }
             let mut falls = true;
             for (opc, _, ins) in &insn.ops {
                 match opc {
@@ -1143,8 +1180,12 @@ impl Code<'_> {
         next: u64,
         entry_epoch: u64,
     ) -> Option<State> {
-        let walk = self.walk(target, st.clone(), entry_epoch)?;
-        let (mut exit, to) = walk.exit?;
+        if self.inlining.replace(true) {
+            return None;
+        }
+        let walk = self.walk(target, st.clone(), entry_epoch);
+        self.inlining.set(false);
+        let (mut exit, to) = walk?.exit?;
         if to.only() != Some(Atom::Const(next)) {
             return None;
         }
@@ -1166,22 +1207,11 @@ impl Code<'_> {
     ) -> Vec<(u64, State)> {
         use OpCode::*;
         let next = at + insn.len;
-        let ram_target = |vn: &VarnodeData| -> Option<u64> {
-            let space = vn.space.as_ref()?;
-            (space.get_type() == spacetype::IPTR_PROCESSOR
-                && space.get_index() != self.register_space)
-                .then_some(vn.offset)
-        };
+        let ram_target = |vn: &VarnodeData| self.ram_target(vn);
         let mut out = Vec::new();
         // A branch inside the instruction (a `rep` prefix, a p-code loop) is not
         // followed: what it writes is unknown.
-        let internal = insn.ops.iter().any(|(opc, _, ins)| {
-            matches!(opc, CPUI_BRANCH | CPUI_CBRANCH)
-                && ins
-                    .first()
-                    .is_some_and(|d| Self::is_const(d) || ram_target(d) == Some(at))
-        });
-        if internal {
+        if self.internal(at, insn) {
             for (opc, outvar, _) in &insn.ops {
                 if let Some(o) = outvar {
                     self.write(&mut st, o, Val::unknown());
@@ -1403,29 +1433,19 @@ impl Code<'_> {
     /// `WinMain(GetModuleHandle(NULL), NULL, line, show)` in the entry point's code.
     fn win_main(&self, entry: u64) -> Option<u64> {
         let walk = self.walk(entry, self.entry_state(entry, false), entry)?;
-        let show = |v: &Val| {
-            v.has(Atom::ShowWindow)
-                && v.0
-                    .iter()
-                    .all(|a| matches!(a, Atom::ShowWindow | Atom::Const(SHOW_DEFAULT)))
-        };
-        let hits = walk.calls.iter().filter_map(|call| {
-            let Callee::Local(target) = call.callee else {
-                return None;
-            };
-            let [h, prev, _, cmd_show] = &call.args;
-            let exits = walk
-                .calls
-                .iter()
-                .any(|later| later.site != call.site && later.args[0].has(Atom::Ret(call.site)));
-            (h.only() == Some(Atom::Module)
-                && prev.only() == Some(Atom::Const(0))
-                && show(cmd_show)
-                && exits)
-                .then_some(target)
-        });
-        let target = unique(hits)?;
+        let target = pick_win_main(&walk, |callee| self.takes_exit_status(callee))?;
         (self.purge(target)? == 0x10).then_some(target)
+    }
+
+    /// Whether a call to `callee` may be the runtime's `exit`: an image function
+    /// (the static runtime's), or an import spelled as one.
+    fn takes_exit_status(&self, callee: Callee) -> bool {
+        match callee {
+            Callee::Import(slot) => self
+                .import_name(slot)
+                .is_some_and(|n| n.trim_start_matches('_') == "exit" || n == "ExitProcess"),
+            _ => true,
+        }
     }
 
     /// `DllMain(hinstDLL, fdwReason, lpvReserved)` in the entry point's code, or in
@@ -1493,6 +1513,10 @@ impl Code<'_> {
             let Some(insn) = self.decode(at) else {
                 continue;
             };
+            if self.internal(at, &insn) {
+                work.push(at + insn.len);
+                continue;
+            }
             let mut falls = true;
             for (opc, _, ins) in &insn.ops {
                 match opc {
@@ -1548,8 +1572,39 @@ fn forwards(walk: &Walk) -> impl Iterator<Item = u64> + '_ {
     })
 }
 
+/// The one function the calls passing `WinMain`'s arguments reach: only the
+/// module handle, only null, any command line, and `wShowWindow` or that or
+/// `SW_SHOWDEFAULT`. Its result is the first argument of another call that may be
+/// `exit`. A second function, or an indirect call, given those arguments refuses.
+fn pick_win_main(walk: &Walk, exit: impl Fn(Callee) -> bool) -> Option<u64> {
+    let show = |v: &Val| {
+        v.has(Atom::ShowWindow)
+            && v.0
+                .iter()
+                .all(|a| matches!(a, Atom::ShowWindow | Atom::Const(SHOW_DEFAULT)))
+    };
+    let shaped: Vec<&CallSite> = walk
+        .calls
+        .iter()
+        .filter(|call| {
+            let [h, prev, _, cmd_show] = &call.args;
+            h.only() == Some(Atom::Module) && prev.only() == Some(Atom::Const(0)) && show(cmd_show)
+        })
+        .collect();
+    let target = unique(shaped.iter().map(|call| match call.callee {
+        Callee::Local(target) => Some(target),
+        _ => None,
+    }))??;
+    let exits = shaped.iter().any(|call| {
+        walk.calls.iter().any(|later| {
+            later.site != call.site && later.args[0].has(Atom::Ret(call.site)) && exit(later.callee)
+        })
+    });
+    exits.then_some(target)
+}
+
 /// Exactly one distinct value across `hits`, else `None`.
-fn unique(mut hits: impl Iterator<Item = u64>) -> Option<u64> {
+fn unique<T: PartialEq + Copy>(mut hits: impl Iterator<Item = T>) -> Option<T> {
     let first = hits.next()?;
     hits.all(|h| h == first).then_some(first)
 }
@@ -1568,6 +1623,90 @@ mod tests {
         assert_eq!(st.frame.get(&(1, 8)), Some(&(4, Val::one(Atom::Const(7)))));
         st.kill_frame(1, 8, 12);
         assert!(st.frame.is_empty());
+    }
+
+    fn call(site: u64, callee: Callee, args: [Atom; 4]) -> CallSite {
+        CallSite {
+            site,
+            callee,
+            args: args.map(Val::one),
+        }
+    }
+
+    /// `WinMain`'s arguments: the module handle, null, a command line, the show state.
+    fn shaped(site: u64, target: u64) -> CallSite {
+        let line = Atom::Ret(0x10);
+        call(
+            site,
+            Callee::Local(target),
+            [Atom::Module, Atom::Const(0), line, Atom::ShowWindow],
+        )
+    }
+
+    fn status(site: u64, callee: Callee, of: u64) -> CallSite {
+        call(
+            site,
+            callee,
+            [Atom::Ret(of), Atom::Unknown, Atom::Unknown, Atom::Unknown],
+        )
+    }
+
+    const EXIT: Callee = Callee::Import(0x2000);
+    const LOG: Callee = Callee::Import(0x2004);
+
+    fn pick(calls: Vec<CallSite>) -> Option<u64> {
+        let walk = Walk {
+            calls,
+            ..Walk::default()
+        };
+        pick_win_main(&walk, |callee| callee != LOG)
+    }
+
+    #[test]
+    fn the_call_whose_result_is_the_exit_status_is_winmain() {
+        assert_eq!(
+            pick(vec![shaped(1, 0x500), status(2, EXIT, 1)]),
+            Some(0x500)
+        );
+        assert_eq!(
+            pick(vec![shaped(1, 0x500), status(2, Callee::Local(0x600), 1)]),
+            Some(0x500)
+        );
+    }
+
+    /// Two functions take `WinMain`'s arguments: the one whose result reaches a
+    /// call is not more likely `WinMain` than the one whose result goes through
+    /// memory first.
+    #[test]
+    fn a_second_function_with_the_arguments_refuses() {
+        assert_eq!(
+            pick(vec![shaped(1, 0x500), status(2, EXIT, 1), shaped(3, 0x700)]),
+            None
+        );
+        assert_eq!(
+            pick(vec![shaped(1, 0x500), shaped(3, 0x500), status(4, EXIT, 3)]),
+            Some(0x500)
+        );
+        let indirect = call(
+            3,
+            Callee::Unknown,
+            [
+                Atom::Module,
+                Atom::Const(0),
+                Atom::Unknown,
+                Atom::ShowWindow,
+            ],
+        );
+        assert_eq!(
+            pick(vec![shaped(1, 0x500), status(2, EXIT, 1), indirect]),
+            None
+        );
+    }
+
+    /// An import that takes the result is the exit routine, not one that logs it.
+    #[test]
+    fn a_result_another_import_takes_is_not_the_exit_status() {
+        assert_eq!(pick(vec![shaped(1, 0x500), status(2, LOG, 1)]), None);
     }
 
     #[test]

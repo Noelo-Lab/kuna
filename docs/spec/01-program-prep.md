@@ -8914,16 +8914,20 @@ match: the GUI startup is
 and a DLL's entry point hands its three arguments to the runtime's `_pRawDllMain`
 hook, to its initializer and to `DllMain`, and returns what `DllMain` returns. The
 pass runs at the commit, where the decoder is available, on i386 PE images (the
-x86-64 runtimes pass `&__ImageBase` instead). From the entry point it carries what each register and frame slot may hold
+x86-64 runtimes pass `&__ImageBase` instead). From the entry point it carries what
+each register and frame slot may hold
 (a constant, a frame address, a call's result, what `GetModuleHandleA`/`W` returned
 for a null name, the `wShowWindow` field `GetStartupInfoA`/`W` filled, the entry's
 own arguments, a word read from data) to a fixed point, joining at every merge, and
 claims:
 
 - `WinMain`, in a GUI-subsystem program that imports `GetModuleHandleA`/`W` and
-  `GetStartupInfoA`/`W`: the one direct call into the image whose first argument is
-  only that module handle, whose second is only null, whose fourth is `wShowWindow`
-  or `SW_SHOWDEFAULT`, and whose result a later call takes as its first argument.
+  `GetStartupInfoA`/`W`: the image function that every call whose first argument is
+  only that module handle, whose second is only null and whose fourth is
+  `wShowWindow` or `SW_SHOWDEFAULT` reaches directly; a second function, or an
+  indirect call, given those arguments refuses. Its result must be the first
+  argument of a later call to an image function or to an import spelled `exit`
+  (with any leading underscores) or `ExitProcess`.
   It is `wWinMain` where the image imports only the wide command-line routines
   (`_wcmdln`, `GetCommandLineW`) and `WinMain` where it imports only the narrow
   ones; both kinds or neither refuses.
@@ -8940,10 +8944,14 @@ one stack depth. A short image routine that calls nothing (`_SEH_prolog`,
 `_chkstk`) runs in place, since it sets the caller's frame pointer or moves its
 stack pointer; another image function releases what its returns state; after any
 other call the stack pointer is counted from that call, and the next merge lines
-the two counts up. A comparison of constants decides its branch (`_chkstk`'s
-one-page test). Anything else is unknown, and an unknown argument refuses the
-claim. `WinMain(&__ImageBase, ...)` is not read here. The refusals of `pemain`
-apply, and a name the user gives the function replaces this one.
+the two counts up. A routine run in place runs nothing else in place. An
+instruction that branches inside itself (a `rep` prefix, `cmpxchg`) falls through
+to the next instruction in the walk, in the test for a routine that calls nothing
+and in the reading of a callee's returns alike. A comparison of constants decides
+its branch (`_chkstk`'s one-page test). Anything else is unknown, and an unknown
+argument refuses the claim. `WinMain(&__ImageBase, ...)` is not read here. The
+refusals of `pemain` apply, and a name the user gives the function replaces this
+one.
 
 (kuna) **The PE user entry** (`pemain`, always on;
 `decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_pemain.rs`). A PE's
