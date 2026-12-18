@@ -224,6 +224,8 @@ struct DieSnap {
     name: String,
     linkage_name: String,
     has_linkage_name: bool,
+    /// `DW_AT_name` as `.debug_str` spells it, before [`die_name`] escapes it.
+    source_name: String,
     /// The linkage name is the pre-DWARF-4 `DW_AT_MIPS_linkage_name`, which
     /// only MIPS import declarations read.
     legacy_linkage_name: bool,
@@ -317,6 +319,16 @@ struct DieSnap {
 }
 
 impl DieSnap {
+    /// How the image spells this DIE's name: its linkage name where it states
+    /// one, else its `DW_AT_name`.
+    fn spelling(&self) -> &str {
+        if self.has_linkage_name && !self.linkage_name.is_empty() {
+            &self.linkage_name
+        } else {
+            &self.source_name
+        }
+    }
+
     /// An empty snapshot for the given tag/depth (gimli's `DwTag` has no
     /// `Default`, so we cannot derive it).
     fn new(tag: gimli::DwTag, depth: isize) -> Self {
@@ -325,6 +337,7 @@ impl DieSnap {
             name: String::new(),
             linkage_name: String::new(),
             has_linkage_name: false,
+            source_name: String::new(),
             legacy_linkage_name: false,
             verbatim_subprogram_name: false,
             file_scope_c_name: false,
@@ -466,6 +479,7 @@ fn snapshot_unit_with_go(
             if let Ok(s) = dwarf.attr_string(unit, val) {
                 if let Ok(s) = std::str::from_utf8(s.slice()) {
                     snap.name = die_name(s, depth, escape_names);
+                    snap.source_name = s.to_string();
                     snap.verbatim_subprogram_name = snap.tag == gimli::DW_TAG_subprogram && snap.name == s;
                     snap.file_scope_c_name = snap.verbatim_subprogram_name && c_unit && depth == 1;
                 }
@@ -1327,10 +1341,12 @@ impl DwarfPass {
                                     .map(|resolved| resolved.name)
                                     .unwrap_or_else(|| snap.name.clone())
                             };
+                            let origin = crate::kuna_namesource::NameOrigin::spelled(crate::kuna_namesource::NameSource::DebugInfo, &name, snap.spelling());
                             out.symbols.push(SymFact {
                                 addr: low_pc,
                                 name,
                                 kind: SymKind::Function,
+                                origin,
                             });
                             // subtask 2: typed signature. A prototype that can't be
                             // fully typed is skipped (never fails the analysis).
@@ -1368,6 +1384,7 @@ impl DwarfPass {
                                 addr: low_pc,
                                 name: res.name.clone(),
                                 kind: SymKind::Function,
+                                origin: crate::kuna_namesource::NameOrigin::spelled(crate::kuna_namesource::NameSource::DebugInfo, &res.name, &res.spelling),
                             });
                         }
                         if let Some(pieces) =
@@ -1419,6 +1436,7 @@ impl DwarfPass {
                                 addr,
                                 name: snap.name.clone(),
                                 size,
+                                origin: crate::kuna_namesource::NameOrigin::spelled(crate::kuna_namesource::NameSource::DebugInfo, &snap.name, snap.spelling()),
                             });
                         }
                     }

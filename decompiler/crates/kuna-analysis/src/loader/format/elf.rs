@@ -53,7 +53,7 @@ pub struct ElfFormat;
 
 impl From<crate::loader::elf_plt::PltSym> for ImportSym {
     fn from(stub: crate::loader::elf_plt::PltSym) -> Self {
-        Self { addr: stub.addr, name: stub.name, kind: super::ImportSymKind::Import }
+        Self { addr: stub.addr, name: stub.name, kind: super::ImportSymKind::Import, raw: None, source: stub.source }
     }
 }
 

@@ -18,6 +18,9 @@ pub struct NativeMethod {
     /// Entry including the ELF ARM/Thumb selector bit.
     pub raw_entry: u64,
     pub name: String,
+    /// What states the name: the symbol table for an exported `Java_` symbol,
+    /// the analysis for a name composed from a `RegisterNatives` table.
+    pub source: crate::kuna_namesource::NameSource,
     pub declaration: Option<String>,
     pub return_known: bool,
 }
@@ -273,6 +276,7 @@ fn exported(addr: u64, name: &str) -> Option<NativeMethod> {
                 addr,
                 raw_entry: addr,
                 name: name.into(),
+                source: crate::kuna_namesource::NameSource::SymbolTable,
                 declaration: Some(declaration(name, &params, "void")),
                 return_known: false,
             });
@@ -445,6 +449,7 @@ fn bind_methods(
                 addr,
                 raw_entry: addr,
                 name,
+                source: crate::kuna_namesource::NameSource::Composed,
                 declaration: decl,
                 return_known: true,
             },

@@ -57,6 +57,9 @@ pub(crate) struct PltSym {
     pub name: Vec<u8>,
     /// The GOT slot the stub jumps through, when it was decoded from the stub.
     pub slot: Option<u64>,
+    /// (kuna) What states `name`: the symbol table, or the loader for an IFUNC
+    /// stub's `ifunc_<resolver>`, which it composes and no symbol names.
+    pub source: crate::kuna_namesource::NameSource,
 }
 
 /// Resolve PLT-stub call targets to their imported function names.
@@ -354,7 +357,12 @@ fn decode_x86_64_ifunc_stubs(
                 if !named.contains_key(&got) && named_got.insert(got) {
                     let stub =
                         vma + x86_stub_start(data, i, &[0xF3, 0x0F, 0x1E, 0xFA]) as u64;
-                    out.push(PltSym { addr: stub, name: format!("ifunc_{resolver:x}").into_bytes(), slot: None });
+                    out.push(PltSym {
+                        addr: stub,
+                        name: format!("ifunc_{resolver:x}").into_bytes(),
+                        slot: None,
+                        source: crate::kuna_namesource::NameSource::Composed,
+                    });
                 }
             }
             i += 6;
@@ -431,7 +439,12 @@ fn record(
 ) {
     if let Some(name) = map.get(&got) {
         if named_got.insert(got) {
-            out.push(PltSym { addr: stub, name: name.clone(), slot: Some(got) });
+            out.push(PltSym {
+                addr: stub,
+                name: name.clone(),
+                slot: Some(got),
+                source: crate::kuna_namesource::NameSource::SymbolTable,
+            });
         }
     }
 }
@@ -872,7 +885,12 @@ fn decode_ppc64_stubs<'n>(vma: u64, data: &[u8], little: bool, toc_base: Option<
         match super::kuna_ppc64_stubs::stub_at(word, vma, off, toc_base).and_then(|(slot, len, inner)| Some((slot, len, inner, name(slot)?))) {
             Some((slot, len, inner, import)) => {
                 for entry in [off].into_iter().chain(inner.then_some(off + 4)) {
-                    out.push(PltSym { addr: vma.wrapping_add(entry as u64), name: import.to_vec(), slot: Some(slot) });
+                    out.push(PltSym {
+                        addr: vma.wrapping_add(entry as u64),
+                        name: import.to_vec(),
+                        slot: Some(slot),
+                        source: crate::kuna_namesource::NameSource::SymbolTable,
+                    });
                 }
                 off += len;
             }
@@ -970,10 +988,26 @@ fn resolve_mips_imports(file: &object::File) -> Vec<PltSym> {
         // import's `refAddr`); this is the indirect call target the decompiler
         // resolves after $gp recovery.  Skip a 0 slot (unresolvable).
         if ext.stub_addr != 0 {
-            out.push(PltSym { addr: ext.stub_addr, name: ext.name, slot: None });
+            out.push(PltSym {
+                addr: ext.stub_addr,
+                name: ext.name,
+                slot: None,
+                source: crate::kuna_namesource::NameSource::SymbolTable,
+            });
         }
     }
     out
+}
+
+/// (kuna) `(slot, import)` for each MIPS global GOT entry of an undefined
+/// function: the word the dynamic linker fills with the import's address,
+/// which a `.MIPS.stubs` entry named by [`resolve_mips_imports`] stands in for
+/// until then. Empty off MIPS.
+pub(crate) fn mips_import_slots(file: &object::File) -> Vec<(u64, Vec<u8>)> {
+    if !super::kuna_mipsabi::is_mips(file.architecture()) {
+        return Vec::new();
+    }
+    mips_external_got_entries(file).into_iter().map(|ext| (ext.slot_addr, ext.name)).collect()
 }
 
 /// The libraries glibc itself provides, whose `GLIBC_*` versions name glibc's
@@ -1588,6 +1622,7 @@ mod tests {
         // The recorded address backs up over the `endbr64` to the stub entry.
         assert_eq!(out[0].addr, vma);
         assert_eq!(out[0].name, b"ifunc_15c80".to_vec());
+        assert_eq!(out[0].source, crate::kuna_namesource::NameSource::Composed, "no symbol names it");
 
         // A GOT slot the symbol-keyed pass already named is NOT re-named as ifunc.
         let mut named2: HashMap<u64, Vec<u8>> = HashMap::new();

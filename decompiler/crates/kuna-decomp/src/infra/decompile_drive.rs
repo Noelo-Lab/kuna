@@ -2487,8 +2487,9 @@ fn decompile_func_full_with_objects_inner(
     let staged_proto_model = arch.kuna_pending_proto_model.take();
     let prior_names = arch.kuna_prior_names.clone();
     let record_names = arch.kuna_record_names;
-    // (kuna `elfmain`) The C runtime's declaration for this function when it is
-    // an executable's own symbol-named `main` that no other stream declares.
+    // (kuna `elfmain`, `machomain`) The C runtime's declaration for this function
+    // when it is an executable's own `main` (symbol-named, or the Mach-O
+    // `LC_MAIN` convention's) that no other stream declares.
     let elfmain_rt = match &arch.elfmain_main_decl {
         Some((at, pieces))
             if pending_proto.is_none()

@@ -128,6 +128,55 @@ the order is load-bearing:
    iteration skips the tombstones and reports exactly the sequence a
    retain-and-append would, so the indexing is invisible to every consumer above.
 
+   Each record also keeps where its name came from
+   (`decompiler/crates/kuna-analysis/src/kuna_namesource.rs (NameOrigin)`): the
+   source that states it (the symbol table, an ordinal table, debug information,
+   runtime metadata, a signature match, a known body, a name the analysis composes,
+   the Mach-O `LC_MAIN` convention, a placeholder, or a caller's declaration) and
+   that source's own spelling where
+   the registered name is not it (demangled, sanitized, a Mach-O name without its
+   `_`). Registration takes it as an argument; a name enters the stream without one
+   only where the engine cannot state it: a name `declare_function` or
+   `ensure_function_symbol` keeps that no record sources, or an inventory entry
+   `seed_function_inventory` is given none for. The spelling alone proves nothing,
+   since a binary may carry a symbol named
+   `sub_<addr>`. Registering a name again at the same address keeps the record's
+   origin and binding. `ConsoleProgram::function_symbol_records`,
+   `data_symbol_records` and `import_slot_records` list the records with the
+   loader's own (each data symbol's spelling, stated size and binding; each import
+   slot's import and the binding of the undefined symbol it imports), and
+   `FunctionEntry::import` names the import a loader-bound stub forwards to. An
+   ELF symbol's binding is its `st_info`'s: `STB_LOCAL`, `STB_GLOBAL` and
+   `STB_WEAK` read as those, and any other (`STB_GNU_UNIQUE`) as `unknown`
+   (`decompiler/crates/kuna-analysis/src/kuna_namesource.rs (symbol_binding)`).
+   A PE's named data export that no data symbol spells has a data record with
+   no size and no binding, which the export table states neither of, and nothing
+   installs it
+   (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (pe_data_exports)`).
+   A Mach-O symbol pointer whose import is a data object is no stub and no
+   function entry, but its slot record names the import; and a stripped Mach-O
+   stub whose indirect-symbol entry `strip` overwrote states the import its
+   slot's chained bind names, as that slot's record does
+   (`decompiler/crates/kuna-analysis/src/loader/kuna_stubbinds.rs (stub_binds)`). The
+   function and data records hold one record per spelling at an address, where
+   the stream and the installed globals hold at most one name: identical-code folding
+   puts one generic function's instances at one entry under spellings the loader
+   names alike (Rust's `RawVec<T,A>::grow_one` instances differ only in their
+   hash), and a symbol table can give one data object several names (glibc's
+   `environ`, `__environ` and `_environ`). The loader keeps each further
+   spelling in a list only the records read
+   (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (distinct_alias_spellings)`),
+   where `loader_alias` marks it. `loader_alias` states where the name stands in
+   the table, not what uses it: a function lookup reads one alias per name, and a
+   data lookup still resolves a later name another source gives the address too,
+   such as each data name a Mach-O or PE image exports. A
+   stub's import and its slot record's import name are the same string, the name
+   kuna installs (`printf` for a Mach-O `_printf`, an ELF name without its
+   `@VERSION`), so a stub joins its slot by it; the slot record's `NameOrigin`
+   keeps the import table's own spelling (`_printf`), which `raw_name` gives.
+   `ConsoleProgram::segment_records` lists the loader's segments with the read,
+   write and execute their format states (§1.2 of `01-program-prep.md`).
+
 Two pass families cannot run at load at all and are deferred *into* the commit:
 the Listing walk and its consumers (the call-graph no-return fixpoint, §1.6–§1.7;
 `decompiler/crates/kuna-analysis/src/passes.rs (run_listing_consumers)`) and the
@@ -391,7 +440,18 @@ Four front-ends drive one engine assembly:
   (`decompiler/crates/kuna-console/src/engine.rs (ConsoleProgram::function_entries)`)
   holds one record per NAME (§0.1), so without it a whole-binary run reports — and
   decompiles — the same function once per name it carries. Each record keeps the
-  most informative name and carries the rest as aliases, ranked by
+  most informative name and carries the rest as aliases. A caller's declaration
+  comes first. After it, any name but a generated placeholder comes before one. A
+  placeholder is known by its recorded source, or by its spelling (`sub_`, `func_`,
+  `FUN_`, `LAB_`) only where no record sources the name, so a binary's own
+  `sub_total` is a stated name
+  (`decompiler/crates/kuna-console/src/engine.rs (sort_entry_names)`). Then a name
+  some source states (a symbol, an export, debug information such as Go's
+  `pclntab`, runtime metadata, a signature or a known body), or one whose source is
+  not recorded, comes before one the analysis makes up (composed, or the Mach-O
+  `LC_MAIN` convention), whatever the two are spelled
+  (`decompiler/crates/kuna-console/src/engine.rs (made_up_name)`). Names of equal
+  standing are ranked by
   `decompiler/crates/kuna-console/src/engine.rs (entry_name_rank)`: a real symbol
   outranks a synthesized dynamic-table name (`_INIT_<i>` / `_FINI_<i>` /
   `_DT_INIT` / `_DT_FINI`,
@@ -2543,9 +2603,11 @@ an agent could still get a body out of. An image that declares an **entry point
 inside one of its sections** carries code whatever its flags claim, so it is a
 failure instead, and the message names the address and the section it landed in
 and points at `--define-function`, which is the command that recovers the run.
-Landing inside a section is the whole test: a PE with no `AddressOfEntryPoint` is
-reported as entering at its bare image base, which no section covers, so the
-resource-only case keeps its honest empty answer.
+Landing inside a section is the whole test: a PE with no `AddressOfEntryPoint`
+states no entry point
+(`decompiler/crates/kuna-analysis/src/analyzers/entry/mod.rs (image_entry_vma)`), so the
+resource-only case keeps its honest empty answer, and a Mach-O `LC_MAIN` entry is
+tested at its address (`__TEXT` plus `entryoff`), not at the bare `entryoff`.
 
 Two surfaces reach it. The console command is `function bounds <start> [<end>]
 [as <name>]`

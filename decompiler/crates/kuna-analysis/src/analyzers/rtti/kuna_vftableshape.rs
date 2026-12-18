@@ -45,6 +45,7 @@ use object::{BinaryFormat, SectionFlags};
 use super::kuna_itaniumctors::{earliest_entry, hex_literals, Stored, Walker};
 use super::vftable::TextRanges;
 use crate::sourcelang::{detect_compiler_pe, has_rich_header, Compiler};
+use crate::kuna_namesource::{NameOrigin, NameSource};
 use crate::listing::Listing;
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase, SymFact, SymKind};
 
@@ -461,16 +462,20 @@ fn slot_name(base: u64, off: u64) -> String {
 }
 
 fn emit(table: &Table, ptr: u64, out: &mut AnalysisOutput) {
+    // Labels this pass composes from the table's shape.
+    let composed = || NameOrigin::new(NameSource::Composed);
     out.symbols.push(SymFact {
         addr: table.base,
         name: table_name(table.base),
         kind: SymKind::Data,
+        origin: composed(),
     });
     for i in 1..table.slots.len() as u64 {
         out.symbols.push(SymFact {
             addr: table.base + i * ptr,
             name: slot_name(table.base, i * ptr),
             kind: SymKind::Data,
+            origin: composed(),
         });
     }
     out.readonly
