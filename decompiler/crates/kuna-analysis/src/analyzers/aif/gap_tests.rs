@@ -1021,13 +1021,8 @@ fn linear_decode_at_a_hole_refuses_only_after_padding_that_aligns_code() {
     // A one-byte `nop` alone is no evidence: MSVC's `npad 1` aligns jump tables.
     chain.restart_at_hole(BASE + 1 + 0x1e);
     assert!(!chain.splits(&mut decoder, &listing, None, BASE + 1 + 0x2b));
-    // After a return, the decode waits for padding again.
-    let mut ret = vec![0xc3];
-    ret.extend(pthread_create_hole());
-    let end = BASE + ret.len() as u64;
-    let (engine, space) = x86_64(ret);
-    let listing = Listing::from_model_for_test(Vec::new(), Vec::new(), Vec::new(), vec![(BASE, end)]);
-    let mut decoder = GapDecoder::new(&engine, space, listing.exec_ranges());
+    // From the `ret` itself, known code, the decode waits for padding again past
+    // it, and the same `nopw` run is that padding.
     chain.restart(BASE);
     assert!(chain.splits(&mut decoder, &listing, None, BASE + 1 + 0x2b));
 }
