@@ -380,6 +380,29 @@ fn a_write_reaches_a_hand_off_only_past_no_call_taking_the_record() {
 }
 
 #[test]
+fn a_hand_off_to_the_call_that_takes_the_record_is_the_record() {
+    let f = factory();
+    let unknown = base(&f, 1, type_metatype::TYPE_UNKNOWN);
+    let st = stat(&f);
+    // The function clears the members, then one call takes the slot both as
+    // the record and as a `void *`: `VirtualQuery(&mbi, &mbi, sizeof mbi)`.
+    let cleared = |handoff: At| Evidence {
+        claims: vec![(-0xd8, Rc::clone(&st), false, (0, 6))],
+        handoffs: vec![(-0xd8, handoff, true)],
+        writes: vec![(-0xd8, -0xd0, (0, 1)), (-0xd0, -0xc8, (0, 2))],
+        pred: vec![vec![]],
+        ..Default::default()
+    };
+    let mut same = vec![hint(-0xd8, &st, RangeType::Open)];
+    release_shared(&mut same, &cleared((0, 6)), &mut Vec::new(), &unknown, &f);
+    assert_eq!(same[0].type_.num_depend(), 5, "the call's other parameter is handed the record it takes");
+
+    let mut before = vec![hint(-0xd8, &st, RangeType::Open)];
+    release_shared(&mut before, &cleared((0, 4)), &mut Vec::new(), &unknown, &f);
+    assert!(released(&before[0], 32), "a call before it is handed what the writes built");
+}
+
+#[test]
 fn a_byte_pointer_on_a_string_or_struct_member_is_that_member() {
     let f = factory();
     let unknown = base(&f, 1, type_metatype::TYPE_UNKNOWN);
