@@ -598,6 +598,9 @@ pins now hold the Phase-3 level.
       `FUN_`/`DAT_`/`LAB_` fallback naming (DIV-77); `setOptions` decodes and applies
       for real with per-element skip-unknown (DIV-76). `calltargettype` is held
       off: Java decodes its anonymous function-pointer types as `undefined1`.
+      `stackguard` and `msvcstackguard` are held off too, because the Listing
+      shows the canary check's `__stack_chk_fail` / `__security_check_cookie`
+      call and a decompile without it reads as a lost call.
       Ghidra loads the image itself, so the preset skips the file-loader
       overrides for `macho-arm64e` and `ppc32picimports`.
 
