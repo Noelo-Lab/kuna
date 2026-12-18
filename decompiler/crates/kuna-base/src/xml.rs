@@ -2548,7 +2548,9 @@ mod tests {
         // and kuna-arraysize-fill / a fill or copy longer than the local at its start makes the local that long (option arraysize)
         // and kuna-arraysize-fill-x64 / an index past a clear joins the buffer, an object with a clear of its own stays apart
         // and kuna-varhomes-copy / a copy's comment names where the copy is kept, not the variable it copies
-        assert_eq!(count, 1181, "corpus file count drifted");
+        // and kuna-noreturnloop / an endless loop does not return, nor does a call to one (noreturn_propagate)
+        // and kuna-noreturnpads / a landing pad that returns keeps its function returning (noreturn_propagate)
+        assert_eq!(count, 1183, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

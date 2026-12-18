@@ -13294,7 +13294,14 @@ the path from the conditional check to `runtime.gopanic`.
 DIV-22 as in Ghidra): a callee is concluded no-return when at least **3** of its
 call sites (`EVIDENCE_THRESHOLD`) show no valid fall-through, plus a bounded
 fixpoint promotion for a caller whose body contains a terminal call to an
-already-concluded callee and no RETURN anywhere. The threshold buys robustness to
+already-concluded callee and no RETURN anywhere. (kuna) The reachability walk
+below, from the entry and the landing pads, checks each conclusion: a promotion
+stands only when no path returns, which also rejects a branch that leaves the body
+for code that may return; and the evidence alone concludes a callee only when no
+exception can resume it inside its body (*Exception resumption points* below), else
+the walk must prove it or the callee is refused. Neither rule concludes the Go
+scheduler's `runtime.mcall`, which resumes its caller (as the propagation skips
+it). The threshold buys robustness to
 disassembly noise at the price of blindness to rarely-called functions; and the
 predicate has a structural blind spot: a no-return call followed by alignment **NOP
 padding** reads as a valid fall-through and contributes no evidence at all.
@@ -13421,13 +13428,37 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   `targetOnlyCallsNoReturn` rule of Ghidra's discovered analyzer,
   `function_reaches_only_noreturn`): the tail rule is a subset — it cannot conclude
   a wrapper whose no-return call is mid-body with a dead tail after it (openssh
-  `sshpkt_fatal`), whose RETURN is present but unreachable, or that routes through
-  a switch whose every arm is no-return (`sshpkt_vfatal`). The generalization walks
-  the instruction-level reachable graph from entry, treating a transfer to a
-  terminal callee as ending its path, and concludes no-return iff no RETURN is
-  reachable and at least one path ends at such a transfer. Every uncertainty — a
-  reachable RETURN, an unresolved indirect jump, an escape to a possibly-returning
-  neighbour, a call with no modelled fall-through — answers "returns". Only a plain
+  `sshpkt_fatal`), or whose RETURN is present but unreachable. The generalization walks
+  the instruction-level reachable graph from the entry and from every point an
+  exception resumes the function at, treating a transfer to a terminal callee as
+  ending its path, and concludes no-return iff no RETURN is reachable. Every
+  uncertainty — a reachable RETURN, an unresolved indirect jump, an escape to a
+  possibly-returning neighbour, a call with no modelled fall-through — answers
+  "returns". (kuna) A function none of whose paths ends at such a transfer is an
+  endless loop, and does not return either: musl's `_Exit` is `exit_group`, then
+  `exit` in a `for (;;)`, and its stripped static callers — `exit` and every
+  function ending in `call exit` — used to run past the call into alignment
+  padding and the next function with a funcboundflow warning. The walk proves the
+  loop closed: no edge or conditional tail call leaves it, no unresolved indirect
+  jump sits in it, and no landing pad of it may return. A branch to itself with no
+  fall-through, SLEIGH's spelling of x86 `HLT` (`goto inst_start`), waits for an
+  interrupt, which ends the wait, so the walk goes on at the next instruction: a
+  kernel's `hlt; ret` idle returns, and a `jmp .` reads as returning too. The
+  Listing stops at the wait, so where the next instruction is not decoded the
+  function is refused ("the code after its branch to itself (a hlt wait or a
+  jmp . loop) is not decoded"): musl's `abort`, a `for (;;) hlt;` stub and a
+  `for (;;);` loop keep the default, with the reason in their C. An x86 `UD2`
+  stays an unresolved transfer, so it answers
+  "returns". (kuna) A computed jump's cases are what the Listing read from its
+  table, and nothing tells the walk the table is complete: a table without a range
+  check is read until a word that is not code, so a case that returns can be
+  missing, and a path that ends at a no-return transfer elsewhere (a cleanup pad
+  that resumes unwinding, a case that jumps to an inferred endless loop) proves
+  nothing about it. So a walk that passes a computed jump never concludes: it goes
+  on, so a reachable RETURN still answers "returns", and is refused otherwise ("a
+  computed jump's recovered cases may not be all its targets"). A switch whose
+  every recovered arm is no-return (openssh `sshpkt_vfatal`) is refused with it.
+  Only a plain
   call (no branch, no predicate) to terminal callees ends a path; a jump follows
   each static target, any of which may end at a terminal entry, and an instruction
   that also models a return, as a SPARC call does, counts as a reachable RETURN.
@@ -13441,6 +13472,68 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   exit interrupts (§1.6, *A DOS program exit ends the flow*) rather than the
   Known list; an exit site is a terminal call site to both rules, the way a
   qualifying `error(nonzero,…)` call is.
+
+**(kuna) Exception resumption points**
+(`decompiler/crates/kuna-analysis/src/analyzers/noreturn_propagate/kuna_resume.rs`).
+A function that calls `__cxa_throw` on every path can still return: when the call
+sits in a `try` block, the unwinder resumes the function at its landing pad, and the
+`catch` code there returns normally. No branch reaches the pad, only the unwinder,
+so a walk from the entry alone states that `int caught(int x) { try { throw x; }
+catch (int v) { return v + 1; } }` never returns, and every caller then loses its
+code after the call. So no rule above states that a function does not return unless
+it has walked, as further roots, every point the image's exception tables say an
+exception resumes the function at, or has proven the function has none. Otherwise
+the function keeps the default (its calls return), the refusal and its reason are
+recorded (`AnalysisOutput::noreturn_refusals`, dropped at the commit for a function
+another rule concluded), and its C opens with `noreturn: assumed to return because
+<reason>`. The tail rule cannot walk a pad past the instruction it checks last, so
+a pad outside that range sends the function to the reachability walk. The points
+come from the tables the image's own unwinder reads:
+
+- `.eh_frame` (ELF, Mach-O `__eh_frame`, MinGW PE): each FDE's LSDA call-site
+  table in `.gcc_except_table` names a landing pad per call-site range, and a
+  call-site record with pad 0 resumes nowhere. A function no FDE covers cannot be
+  unwound into, so it has none. On 32-bit ARM ELF the EHABI `.ARM.exidx` entry
+  answers instead: `EXIDX_CANTUNWIND` and a compact entry with no exception
+  descriptors have none, a generic entry carries an LSDA after its unwind
+  opcodes, and compact descriptors are refused.
+- Mach-O `__unwind_info`: an entry whose encoding has `UNWIND_HAS_LSDA` finds its
+  LSDA through the section's LSDA index, and a DWARF-mode entry names its FDE.
+- PE `.pdata` (x64, ARM64, ARMNT): unwind data with no exception handler has none.
+  A `__C_specific_handler` scope with a jump target is an `__except` block that
+  resumes at that target. A `__CxxFrameHandler3`/`4` or `__GSHandlerCheck_EH*`
+  function whose `FuncInfo` holds no try block (FH3 `nTryBlocks` 0, an FH4 header
+  without a try-block map) has none; a try block is refused, because its catch
+  funclet computes the continuation.
+- 32-bit x86 PE: a function that writes `fs:[0]`, or calls the `_SEH_prolog` or
+  `_EH_prolog` helper (by name, or the one function that stores `fs:[0]` and
+  returns), registers a frame-based handler and is refused.
+- Go: a function whose `_func.deferreturn` is nonzero resumes at that offset when
+  a deferred call recovers a panic; the point adds to the unwind tables'. An
+  unreadable `pclntab` refuses every function.
+
+What does not decode refuses the functions it covers: an LSDA or unwind record that
+does not parse, a handler kuna does not know, an image that unwinds with
+setjmp/longjmp frames (`_Unwind_SjLj_Register`), and a relocatable object whose
+tables are not relocated. A landing pad the Listing has not decoded — the unwinder
+alone enters it, so it is code only where a call's fall-through runs into it —
+refuses too: a pad after a call, `__cxa_throw` included, is decoded as the call's
+fall-through, so such a pad follows a jump or a return, like the catch block after
+an endless loop, and `eh_frame_full` (§1.5) is the option that decodes pads, as
+functions. So does an ELF image whose `.eh_frame` kuna cannot find: without a
+section table only `PT_GNU_EH_FRAME` points at it, and `gcc -static` links without
+one. Tables that put one address in more than 8 ranges refuse every function (no
+image measured nests deeper than 1), as do an `.ARM.exidx` or `__unwind_info`
+table out of order, an `__unwind_info` page its index names twice, and pages
+whose entry arrays leave the section or together hold more rows than the section
+has 4-byte words (distinct page headers can name one array): the unwinder searches
+them as they lie. So do tables that give more than 2^22 call-site and
+scope records, each charged before it is decoded and every time it is read, a
+table that fails to parse included: once the budget is spent, the tables read
+before the limit stand beside tables that were not read, so no region of the
+image is trusted. The last `.ARM.exidx` entry runs to the top of the 32-bit
+address space, across every executable section after it, as it does for libgcc
+and libunwind.
 
 Finally, (angr) **flow-time extern matching** closes the case no address-keyed fact
 can reach: in an ET_REL `.o`, a libc no-return is a UND symbol with no address and

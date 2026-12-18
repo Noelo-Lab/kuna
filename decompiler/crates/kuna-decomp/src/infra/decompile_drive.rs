@@ -1284,6 +1284,10 @@ fn generate_flow_once(
     for line in recovered.iter().flat_map(|body| &body.header) {
         fd.warning_header(line);
     }
+    // (kuna `noreturn_propagate`) A no-return rule refused this function.
+    if let Some(reason) = arch.noreturn_refusals.get(&fd.get_address().get_offset()) {
+        fd.warning_header(&format!("noreturn: assumed to return because {reason}"));
+    }
     let mut flow = FlowInfo::new(fd, &env);
     flow.set_lr_branches(lr_branches);
     if let Some((baddr, eaddr)) = range {

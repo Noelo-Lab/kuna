@@ -747,6 +747,52 @@ pub(crate) fn function_entries(file: &object::File) -> Vec<u64> {
     entries
 }
 
+/// Every function of the table as `(entry, end, resume)`: the extent the
+/// functab gives it and, when it defers a call, where its frame resumes once a
+/// deferred call recovers a panic, `_func.deferreturn` (an offset from the
+/// entry; 0 when the function defers nothing). The field follows `entry`,
+/// `nameoff` and `args` in every layout since go1.12; before that the slot held
+/// the legacy frame size (go1.2 to go1.10, unused from go1.6) or the `funcID`
+/// (go1.11), either of which can only add a root, and those versions resume
+/// after `deferproc`'s call, on the normal flow. `None` when there is no table
+/// or a record does not read, so no function's recovery point is known.
+pub(crate) fn recovery_points(file: &object::File) -> Option<Vec<(u64, u64, Option<u64>)>> {
+    let img = ImageBytes::new(file);
+    let (h, _) = recover_go_header(file, &img)?;
+    let text_end = functab_end(&img, &h)?;
+    if !(1..=2_000_000).contains(&h.nfunc) {
+        return None;
+    }
+    let (entry_w, stride, field) = if h.ver.is_118plus() {
+        (4usize, 8usize, 12u64)
+    } else {
+        let ps = h.ptr_size as usize;
+        (ps, 2 * ps, ps as u64 + 8)
+    };
+    let mut rows: Vec<(u64, u32)> = Vec::with_capacity(h.nfunc as usize);
+    for i in 0..h.nfunc as usize {
+        let ent = img.read(h.functab_vma.checked_add((i * stride) as u64)?, stride)?;
+        let (pc, funcoff) = if h.ver.is_118plus() {
+            let entryoff = rd_u32(ent, h.end);
+            if entryoff == u32::MAX {
+                continue;
+            }
+            (h.text_start.wrapping_add(u64::from(entryoff)), u64::from(rd_u32(&ent[entry_w..], h.end)))
+        } else {
+            (rd_ptr(ent, h.ptr_size, h.end), rd_ptr(&ent[entry_w..], h.ptr_size, h.end))
+        };
+        let record = h.funcdata_base.checked_add(funcoff)?.checked_add(field)?;
+        rows.push((pc, rd_u32(img.read(record, 4)?, h.end)));
+    }
+    rows.sort_unstable_by_key(|&(pc, _)| pc);
+    let mut out = Vec::with_capacity(rows.len());
+    for (i, &(pc, defer)) in rows.iter().enumerate() {
+        let end = rows.get(i + 1).map_or(text_end, |&(next, _)| next).max(pc);
+        out.push((pc, end, (defer != 0).then(|| pc.wrapping_add(u64::from(defer)))));
+    }
+    Some(out)
+}
+
 /// Go pclntab function-name recovery pass. Gated on the source language being Go
 /// (registered only for `Compiler::Go` in `passes_for`); a strict no-op on every
 /// other binary. Emits a [`SymFact`] `{ kind: Function }` per recovered function,
