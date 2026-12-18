@@ -2037,6 +2037,16 @@ one path and a string on the other. The string path reads it a byte at a time, s
 never a byte of the `_ptr` member (#12 to #14, #19 under `opaque`). An image built
 against the Universal CRT prints as under `off` (#16 to #18).
 
+`kuna-sdkrecord.xml` checks two Windows records on the stack. In an i386 directory
+walk (assembly), `FindFirstFileA` or `FindNextFileA` fills one `WIN32_FIND_DATAA`
+on each turn of a loop, the function reads `cFileName` and `dwFileAttributes` and
+hands the record to a helper: it prints as one record read by member (#1 to #8),
+though the merge copies the members it reads where the two calls join. On x86-64
+a `MEMORY_BASIC_INFORMATION` cleared member by member goes to
+`VirtualQuery(&r,&r,sizeof r)` and prints as one record with no cast (#9 to #12).
+Main printed `char FindFileData [320]` read through casts and eight scalars, and fails
+all but #2.
+
 `kuna-popmix.xml` checks a clean-room i386 PE whose `msvcr80.dll` imports no
 table declares. Each pops nothing, so `srand` keeps `GetTickCount()`'s result
 (#1, #2) and no slot after the call is read 4 bytes high (#3 to #5). Main guessed
