@@ -1788,9 +1788,9 @@ mod tests {
         // constant in EAX selects and takes the ABI registers as its arguments
         // (option off = two `(*(code *)swi(0x80))()` indirect calls with every
         // argument dead-coded away)
-        // and kuna-entrymainproto / the PE CRT startup's argc/argv/envp call site
-        // types the entry function it calls (wiring-only on the XML path -- the
-        // analyzer tier is real-object only)
+        // and kuna-entrymainproto / a PE's main, wmain and WinMain take the declaration
+        // the C runtime calls them with, and a register main leaves alone is not an
+        // argument of its first call
         // and kuna-switchselector / a lowered-switch cascade whose selector the
         // install cannot re-read is declined, so the compiler's if/else-if chain
         // over the real parameter survives (option off = `switch(0)`, every case
@@ -2529,7 +2529,26 @@ mod tests {
         // and kuna-retbranch / an unoptimized branch whose two edges reach one exit keeps its if (option retbranch)
         // and kuna-guardwin / a slot past four elements read after an unbounded indexed frame store reads the array
         // and kuna-statedwrite / a slot inside the bytes a call states it writes past the gap is the buffer's
-        assert_eq!(count, 1161, "corpus file count drifted");
+        // and kuna-wintypes / Windows library calls carry the SDK's parameters, typedef names and structures (option wintypes)
+        // and kuna-varhomes / a local's comment names the one location it lives in (option varhomes)
+        // and kuna-stringcalls / the string routines MSVC inlines print as calls (option stringcalls)
+        // and kuna-divnarrow / a division at the width of its operands, not of the divide instruction
+        // and kuna-splitinit, -regs / a string buffer and the zero fill behind its text are one array (option arraysize)
+        // and kuna-splitinit-apart / a text and a zeroed array behind it that is passed, stored or read in place stay two
+        // and kuna-winconstants / a Windows API call's constants print as the SDK's names (option wintypes constants)
+        // and kuna-crtnames / a PE's static C runtime functions are named (option crtnames)
+        // and kuna-sehentry / a frame size loaded back past a call of unknown pop resolves the stack pointer
+        // and kuna-cexitreturns / a call to _cexit returns to its caller
+        // and kuna-crtbehave / a PE's string and memory routines are named by what they do (option crtnames)
+        // and kuna-procaddress / GetProcAddress of an API's name returns a pointer to the API (option wintypes)
+        // and kuna-popmix / an undeclared C runtime import pops nothing, and a pointer difference is no stack address
+        // and kuna-popmix-gcc / a C runtime import's bound pop does not move a declared pop's error
+        // and kuna-popmix-near / a register call keeps the guess beside such a pop, a decorated or ordinal export is not __cdecl
+        // and kuna-arrayextent-long / a table of 270 pointers walked to its null entry is one array (option arrayextent)
+        // and kuna-arraysize-fill / a fill or copy longer than the local at its start makes the local that long (option arraysize)
+        // and kuna-arraysize-fill-x64 / an index past a clear joins the buffer, an object with a clear of its own stays apart
+        // and kuna-varhomes-copy / a copy's comment names where the copy is kept, not the variable it copies
+        assert_eq!(count, 1181, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

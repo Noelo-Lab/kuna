@@ -25,11 +25,12 @@ pub enum NameSource {
     /// A language runtime's metadata in the image: Objective-C classes,
     /// protocols and methods, Swift type descriptors, and Go's itabs.
     RuntimeMetadata,
-    /// A signature database matched the function's bytes: FID, FLIRT or a Rust
-    /// profile.
+    /// A signature database matched the function's bytes: FID, FLIRT, a Rust
+    /// profile, or the C runtime fingerprint table (`crtnames`).
     Signature,
     /// The function's body identifies a known routine: the x87 and MSVC `ftol`
-    /// helpers, and Swift's runtime helpers.
+    /// helpers, Swift's runtime helpers, and the C runtime functions `crtbehave`
+    /// names from what they do.
     KnownBody,
     /// A name the analysis composes from what it found rather than reads: `main`
     /// found from the start code, `_INIT_<n>`, an RTTI or Itanium constructor

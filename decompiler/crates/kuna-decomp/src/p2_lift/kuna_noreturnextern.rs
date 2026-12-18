@@ -60,8 +60,6 @@ pub const ELEM_NORETURNEXTERN: ElementId = ElementId::new("noreturn_extern", 410
 /// substring/fuzzy match), bounding the matched surface to this closed set.
 const ELF_NORETURN_NAMES: &[&str] = &[
     "exit",
-    "cexit",
-    "c_exit",
     "abort",
     "reboot",
     "longjmp",
@@ -153,6 +151,7 @@ mod tests {
         assert!(!matches_noreturn_extern_name("puts"));
         assert!(!matches_noreturn_extern_name("read"));
         assert!(!matches_noreturn_extern_name("printf"));
+        assert!(!matches_noreturn_extern_name("_cexit"));
         assert!(!matches_noreturn_extern_name("xexit")); // not a prefix/substring match
         assert!(!matches_noreturn_extern_name("exit_handler"));
         assert!(!matches_noreturn_extern_name(""));

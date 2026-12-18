@@ -1342,6 +1342,7 @@ writeup, not here.
 | `kuna-pushimmediateret.xml` | RE-friction duplicate needs `entry-point-push-return` + `push-immediate-ret-transfer` | S2 flow classification (a proven one-store `push immediate; ret` becomes a terminal branch; no target function is synthesized) | always on (P2 `flow-classification`, `kuna_pushimmediateret.rs`) |
 | `kuna-subcommuteshift.xml` | RE-friction need `cancelling-byte-arithmetic-splits` | S3 simplification quiescence (exact modulo-256 multiply/shift cancellation) | always on |
 | `kuna-wideslice.xml` | clang x86-64 `-O3` byte-sum regression | P3 SSA reduction (push demanded slices through 9..15-byte `PIECE`, byte shifts, and bitwise operations; the artificial aggregates heritage and the rule pool leave behind, without recognizing the source algorithm) | always on |
+| `kuna-divnarrow.xml` | hand-written x86-64 `div`/`idiv` functions | P3 rule pool (a 16- or 8-byte division whose operands fit half the width divides at that half; `INT_MIN / -1`, a real 16-byte dividend and a long division step keep theirs) | always on |
 | `kuna-devectorize.xml` | clang x86-64 `-O3` byte-sum regression (follow-up to `kuna-wideslice.xml`) | P3 SSA reduction (a proven vectorized integer reduction: guard, stride loop with one accumulator per lane, fold and scalar remainder loop, re-rolled into its scalar loop by removing the guard's vector edge) | `option devectorize on\|off` |
 | `kuna-devectorize-effects.xml` | hand-written x86-64 byte sums whose exits disagree on a global store | P3 SSA reduction (`devectorize` refuses a reduction whose arm, remainder loop or exits write global storage) | `option devectorize off\|on` |
 | `re-checker-stack-aggregate.xml` | RE-friction need `checker-uses-stack-aggregate` | P9 declaration emission (constant address-reference highs are not whole storage representatives) | default correctness fix (no option) |
@@ -1411,10 +1412,15 @@ writeup, not here.
 | `kuna-arm-register-shift.xml` | kuna [GH-849](https://github.com/Noelo-Lab/kuna/issues/849) (a variable ARM LSL can emit undefined C shifts for low-eight-bit counts 32 through 255) | P9 C emission, a guarded `CPUI_INT_LEFT` with unsigned shiftee, restricted to repeatable ARM operands; option `armshiftguard` (its counts are unbounded and no 64-bit shift's complement) | default: the plain shift and an in-place `<<=`; `needed`: preserves `count & 0xff`, checks `< 32`, emits an unsigned shift plus zero fallback, and avoids compound assignment when the guard applies |
 | `kuna-arm-register-shift-signed.xml` | kuna [GH-849](https://github.com/Noelo-Lab/kuna/issues/849) follow-up (the shift's unsigned C repair must retain the signed value consumed by ARM signed compare and ASR) | P9 C emission, signed true/false conditional arms around the guarded unsigned LSL | default (unguarded) and `armshiftguard needed` (guarded): output retains signed comparison and arithmetic shift behavior |
 | `kuna-call-array-extent.xml` | Synthetic call-escaped frame storage | P6 stack-frame-layout | `option callarrayextent on\|off` |
+| `kuna-arrayextent-long.xml` | gcc -m32 -O0 table of 270 string pointers a loop walks to its null entry | P6 stack-frame-layout (an indexed array grows over every following write-only slot, not 256 at most) | `option arrayextent off\|on` |
 | `kuna-arraysize.xml` | decbench type_match census: stack buffers declared with the alignment padding below the next object | P6 stack-frame-layout (an escaped buffer ends at the byte count its library call states) | `option arraysize off\|on\|calls` |
+| `kuna-arraysize-fill.xml` | A `memset` or `memcpy` longer than the local at its start: `char root[260]` cleared whole printed as `char v1; char v2 [259];` with `memset(&v1,0,0x104)`, a record cleared before its fields are set printed each field as a local assigned once and never read, a byte read at a buffer's start hid it from the bytes a call writes there, and a clear of a packet's first 8 bytes, or of a table a loop reads from its second element, must not end the buffer the loop reads (authored C, gcc 11 -m32 -O0 and -O1) | P6 stack-frame-layout (`ScopeLocal::restructure`, `kuna_arraysize.rs` `exact_end`) | `option arraysize on\|off` |
+| `kuna-arraysize-fill-x64.xml` | A loop over a hash context's block that indexes one element past it, with the digest behind the context: the context and digest must stay two objects, each with its own clear, and a clear of a context's first 0x50 bytes must not end the context a loop indexes (authored C, clang 14 -O2) | P6 stack-frame-layout (an index the count joined reaches past the count, a hint with an exact count of its own starts another object) | `option arraysize` (on) |
+| `kuna-splitinit.xml`, `kuna-splitinit-regs.xml`, `kuna-splitinit-apart.xml` | gcc string initializers (-m32, and x86-64 with two buffers passed in registers) and hand-written `rep stosd` forms; gcc -Os char arrays packed at odd addresses and an -O0 array read in place | P6 stack-frame-layout (a string buffer its initializer writes as text, a zero fill and a tail is one array; a second array behind a text stays apart) | `option arraysize off\|on` |
 | `kuna-narrowret.xml`, `kuna-narrowret-x86.xml` | decbench type_match census: a local holding a call result declared `unsigned int`/`unsigned long` beside a callee the listing declares `unsigned char`/`bool`/`unsigned int` (authored C, clang Thumb-2 and gcc x86-64 -O2) | P4 output-prototype (a call reads the narrow value its callee states, `decompile-all` only) | `option narrowret on\|off`; negative controls, both passes alike; positive witnesses in `tests/cli/narrowret-*.json` and `kuna-cli/tests/narrow_ret.rs` |
 | `kuna-stackstruct.xml` | A local record read through `read(fd,&h,8)` printed its byte and short fields as `v1._4_2_`, which is not C, and no record type was declared (authored C, gcc/clang -O0/-O2) | P6 stack-frame-layout + P9 pointer-notation | `option stackstruct on\|off`, `option partialaccess on\|off` |
 | `kuna-declorder.xml` | A function with ten or more locals declared them in string order, `v1, v10, v11, v2, ...` (authored C, gcc -O0) | P9 naming-policy, local declaration order | `option declorder natural\|name` |
+| `kuna-stringcalls.xml` | MSVC expands `strlen`, `strcmp`, `strcpy` and `strcat` inline, which printed as byte loops, `-(unsigned int)v3 \| 1` and `builtin_memcpy(a0,(void *)0x401200,0xc)`; a string moved inside its own buffer, a masked index, two copies that would overlap as one, two fills side by side and the body of `strlen` stay as they are (hand-written i386 in the compiler's instruction shapes, nasm) | P3 simplification-quiescence, inlined string routines | `option stringcalls off\|auto\|on` |
 | `kuna-strlenscan.xml` | gcc 9 expands `strlen` inline as `repnz scasb`, which printed as a do/while over the string and `~count - 1` (authored C, Ubuntu 20.04 gcc 9.4 -O1) | P3 simplification-quiescence, inline string length | `option strlenscan on\|off` |
 | `kuna-opaquepredicate.xml` | a branch on a comparison that is constant for every input (`x * (x + 1) & 1`, `x * x & 3`, `(x \| y) - (x & y) != (x ^ y)`) kept its dead arm (authored C, clang -O0) | P3 simplification-quiescence, constant comparisons | `option opaquepredicate on\|off` |
 | `kuna-rettriangle.xml` | `returndup` split the shared return after a one-block `if`, printing `if (c) f(); return 0;` as `if (!c) return 0; f(); return 0;` (authored C, gcc -O0, stack-protected) | P8 goto-quality, return duplication | `option rettriangle on\|off` |
@@ -1967,3 +1973,73 @@ prints on the binary's side of that loop or call. Main merged the register
 into `buf[1]` in `f` and `h`, so the C assigned `buf[1]` above the loop or call
 that overwrites it; testing the merge's STOREs alone then printed `g`'s store
 after its loop.
+
+`kuna-crtnames.xml` checks option `crtnames` on two clean-room PE files, i386
+and x64, whose runtime helpers have no symbols. With the option off the i386
+function calls the stack probe and the cookie check by address and its call to
+`Fill` prints without arguments (#1, #3). On, both calls go, `Fill` has its
+three (#2), and the function returns its value past the check (#7). The check
+itself has its name (#5), and a function that compares another global the same
+way keeps its `sub_` name (#4). On x64 the probe call goes (#6). A probe call of a
+computed size, through a jump thunk, stays and prints the size (#8), so the call
+after it has its arguments (#9). Main has no such option and fails all but #1.
+
+`kuna-crtbehave.xml` checks the value `on` of `crtnames` on two more clean-room PE
+files, whose string and memory routines are of their own writing, so no fingerprint
+knows them. With `table` they are `sub_`s (#1). By default `memcpy`, `strcpy` and
+`strcmp` have their names and prototypes in the i386 file (#2 to #4) and `memset`,
+`strcspn`, `memmove` and `strchr` in the x64 one (#10 to #13). Functions that differ
+in one way (a null check, the end returned, a key that is 0 in the file, letter case, a
+factor that is 1 in the file) keep their `sub_` names (#5 to #8, #14). A third file
+holds functions that are a routine on short calls only: a copy that stops at a
+buffer's size, a count in 16 bits, a byte changed by a variable compared four
+instructions after it is read, case folded by a variable, the Latin-1 capitals folded
+and an x87 path chosen by a variable. Each keeps its `sub_` name (#15 to #20). Of its two
+copies the one that handles overlap is `memmove` and the other `memcpy` (#21, #22);
+`table` names neither (#23). A `wcslen` whose other path, chosen by a variable,
+starts with a VEX instruction keeps its `sub_` (#24); a `strnlen` whose VEX path is
+chosen by a variable written after `cpuid` is `strnlen` (#25), and a `sub_` with
+`table` (#26).
+
+`kuna-sehentry.xml` checks an x86 program entry that calls an init function and
+then opens an `_SEH_prolog4` frame. The frame's size is loaded back from the
+stack behind a call whose pop is unknown, so the stack-pointer pass repaired it
+only before it could be seen. Main leaves every later push a store through the
+stack pointer and the calls without arguments, and fails all three. A second
+function opens an `_EH_prolog3` frame of size 0, after which the stack pointer the
+first call gets is a temporary the solve did not take for one.
+
+`kuna-cexitreturns.xml` checks that a call to `_cexit`, the C runtime's
+exit-time cleanup, returns: the function keeps its `return 7` after it (#1, #2).
+A call to `exit` still ends its caller (#3). Main took `_cexit` for no-return
+from Ghidra's ELF list and fails #1 and #2.
+
+`kuna-wintypes.xml` checks calls into Windows libraries on i386 and x86-64. Under
+`off` `GetVersionExA` is handed an array and `CreateProcessA` untyped storage. By
+default the first fills an `OSVERSIONINFOA` whose members `is_nt` tests, and
+`launch` clears a `STARTUPINFOA` member by member and waits on a
+`PROCESS_INFORMATION`'s handle. `total` keeps its `DWORD` array, `window` its
+`WNDCLASSEXA` although later stores replace some of the zeros it begins with, and
+`seed` reads a `FILETIME` by its halves on i386 and as one number on x86-64.
+`report` fills an `EXCEPTION_RECORD` and a `CONTEXT` whose addresses an
+`EXCEPTION_POINTERS` carries to the call.
+
+`kuna-popmix.xml` checks a clean-room i386 PE whose `msvcr80.dll` imports no
+table declares. Each pops nothing, so `srand` keeps `GetTickCount()`'s result
+(#1, #2) and no slot after the call is read 4 bytes high (#3 to #5). Main guessed
+those pops and fails #1 to #4. `kuna-popmix-gcc.xml` checks a GCC frame whose
+image function, declared as `mbrtowc`, keeps a 20-byte pop its plain `ret`
+contradicts: `localeconv`'s pop goes back to the guess there, and the buffer `puts`
+prints stays at `stack - 0x1c` (#2, #3). `kuna-popmix-near.xml` checks the same
+frame calling `localeconv` through a register loaded from its slot (#1 to #3),
+and ESP frames calling `msvcr90.dll`'s decorated `___fls_getvalue@4` and a
+`__thiscall` member `msvcp60.dll` exports by ordinal, which pop their argument
+(#4 to #7).
+
+`kuna-varhomes-copy.xml` checks the storage comment of a variable that copies
+another one. In `drives` (gcc -O0 i386) the copy of a buffer's first byte is
+kept in `[ebp-0xd]` and named `stack - 0x11` (#1); main named the buffer's slot,
+`stack - 0x115`, the copy is made from and fails #1 and #2. In `pushed`
+(hand-written i386) the copy's only own location is the argument pushed for a
+call, so it keeps the slot of the variable it copies, `stack - 0x8` (#6).
+`option varhomes all` lists every location for both (#4, #7).

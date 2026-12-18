@@ -31,6 +31,26 @@ pub enum Phase {
     P2,
 }
 
+/// The declaration of a program's user entry, applied to the one function the
+/// image has under one of `spellings`, unless another source declares it.
+#[derive(Clone, Debug)]
+pub struct UserEntryDecl {
+    /// The names the function can carry: the C one, and on i386 the assembler's
+    /// spelling of it (`_main`).
+    pub spellings: Vec<String>,
+    /// `AddressOfEntryPoint`. The loader calls what is there, not the C runtime,
+    /// so a function at that address does not take this declaration.
+    pub image_entry: u64,
+    /// The convention the declaration names, where the image's default is not it.
+    pub model: Option<&'static str>,
+    pub pieces: kuna_decomp::fspec::PrototypePieces,
+    /// The SDK's names for the types of `pieces`
+    /// ([`crate::protos::kuna_wintypes::respell`]), empty with `wintypes off`. The
+    /// commit builds them, and only where it applies the declaration: a project's
+    /// header defines every type an image has.
+    pub sdk_names: &'static [&'static str],
+}
+
 /// What kind of symbol a [`SymFact`] names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SymKind {
@@ -641,6 +661,11 @@ pub struct AnalysisOutput {
     /// analysis recovers (`kuna_decomp::kuna_elfmaindecl`). The full
     /// three-parameter pieces, named argc/argv/envp.
     pub main_decl_at: Vec<(u64, kuna_decomp::fspec::PrototypePieces)>,
+    /// The declarations Windows and its C runtimes state for a program's own
+    /// entry functions (`main`, `WinMain`, ...), by name: what finds the
+    /// function is whichever source names it. See
+    /// [`crate::entry::kuna_entrymainproto`].
+    pub user_entries: Vec<UserEntryDecl>,
     /// The names a PE imports from a C runtime DLL, plus the Itanium allocation
     /// operators the image names, whose functions are `__cdecl` whatever the
     /// image's default convention is. The commit boundary declares the
@@ -720,6 +745,14 @@ pub struct AnalysisOutput {
     /// only when no function, data symbol or alias anywhere already uses it. No
     /// function is created. Produced only by [`crate::kuna_cvftrace::CvfTracePass`].
     pub fallback_names: Vec<FidMatch>,
+    /// (kuna `crtnames`) Statically linked C runtime functions by entry VMA,
+    /// committed after `fid_names` under the same placeholder test, with the
+    /// prototype, call-fixup and no-return flag the name stands for.
+    pub crt_names: Vec<(u64, String)>,
+    /// (kuna) The entries of [`Self::crt_names`] that `crtbehave` named from
+    /// what the body does (`NameSource::KnownBody`), sorted; the rest the
+    /// FunctionID fingerprint table named (`NameSource::Signature`).
+    pub crt_known_bodies: Vec<u64>,
     /// (kuna `cppproto`) The DWARF recoveries that only the C++ arm of the DWARF
     /// pass produces, held APART from the streams above so the commit boundary
     /// merges them in its own order. See [`CppDwarfFacts`].
@@ -794,6 +827,8 @@ pub struct AnalysisOutput {
     /// Carried for the same late consumer as [`Self::libctypes_glibc`], which
     /// must then answer from the width-stable `void *` tables too.
     pub libctypes_refused: bool,
+    /// (kuna `wintypes`) The load built types from the Windows API table.
+    pub sdk_types: bool,
     /// (kuna `armframes`) What whole-image frame recovery decided, for a
     /// `--jobs` worker to replay.
     pub arm_frames: Option<crate::aif::kuna_framereplay::ArmFrameReplay>,
@@ -908,6 +943,7 @@ impl AnalysisOutput {
         self.prototypes_at.iter_mut().for_each(|(_, p)| fix_proto(p));
         self.arm_float_prototypes.iter_mut().for_each(|(_, p)| fix_proto(p));
         self.main_decl_at.iter_mut().for_each(|(_, p)| fix_proto(p));
+        self.user_entries.iter_mut().for_each(|e| fix_proto(&mut e.pieces));
         self.cpp_dwarf.symbols.iter_mut().for_each(fix_fact);
         self.cpp_dwarf.locals.iter_mut().for_each(|l| fix(&mut l.name));
         self.cpp_dwarf.prototypes.iter_mut().for_each(|(_, p)| fix_proto(p));
@@ -1043,6 +1079,7 @@ impl AnalysisOutput {
         self.prototypes_at.extend(other.prototypes_at);
         self.arm_float_prototypes.extend(other.arm_float_prototypes);
         self.main_decl_at.extend(other.main_decl_at);
+        self.user_entries.extend(other.user_entries);
         self.c_runtime_imports.extend(other.c_runtime_imports);
         self.context_paints.extend(other.context_paints);
         self.inventory_context_paints.extend(other.inventory_context_paints);
@@ -1058,6 +1095,9 @@ impl AnalysisOutput {
         self.interior_entries.extend(other.interior_entries);
         self.fid_databases.extend(other.fid_databases);
         self.fallback_names.extend(other.fallback_names);
+        self.crt_names.extend(other.crt_names);
+        self.crt_known_bodies.extend(other.crt_known_bodies);
+        self.crt_known_bodies.sort_unstable();
         self.cpp_dwarf.symbols.extend(other.cpp_dwarf.symbols);
         self.cpp_dwarf.locals.extend(other.cpp_dwarf.locals);
         self.cpp_dwarf.prototypes.extend(other.cpp_dwarf.prototypes);
@@ -1071,6 +1111,7 @@ impl AnalysisOutput {
         self.format_sites.extend(other.format_sites);
         self.libctypes_glibc |= other.libctypes_glibc;
         self.libctypes_refused |= other.libctypes_refused;
+        self.sdk_types |= other.sdk_types;
         if other.arm_frames.is_some() {
             self.arm_frames = other.arm_frames;
         }

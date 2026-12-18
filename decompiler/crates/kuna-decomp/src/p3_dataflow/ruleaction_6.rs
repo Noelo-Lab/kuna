@@ -721,10 +721,10 @@ impl Rule for RuleAddUnsigned {
         }
         // Only change integer forms
         let dt = data.vn_type_read_facing(constvn, op);
-        if dt.get_metatype() != type_metatype::TYPE_UINT {
-            return 0;
-        }
-        if dt.is_char_print() {
+        // (kuna stringcalls) `c - 0x30U`, not `c + L'\xffd0'`: a string call gives
+        // its characters the type `wchar_t`, and so the addend.
+        let wide = data.get_arch().string_calls && dt.is_char_print() && dt.get_size() == 2;
+        if !wide && (dt.get_metatype() != type_metatype::TYPE_UINT || dt.is_char_print()) {
             return 0;
         }
         // 1/4 less than full bitsize

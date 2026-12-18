@@ -47,12 +47,18 @@ pub mod hash;
 pub mod kuna_fidapply;
 pub mod schema;
 pub mod skipper;
+mod kuna_cookiecheck;
+mod kuna_crtbehave;
+mod kuna_insnmemo;
+mod kuna_pcodevm;
+pub mod kuna_crtnames;
 mod kuna_fidstrict;
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use kuna_base::address::Address;
+use kuna_sleigh::loadimage::ImageBytes;
 use kuna_decomp::architecture::Architecture;
 
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, FidMatch, Phase};
@@ -202,22 +208,47 @@ fn fingerprint(
     }
     let end = listing.next_function_after(entry).map(|f| f.entry);
     let switches = std::cell::OnceCell::new();
-    let extent = extent::decode_extent(arch, translate, entry, end, coverage, space, &switches)?;
-    if extent.len() < hash::SHORT_HASH_CODE_UNIT_LENGTH as usize {
+    let extent = extent::decode_extent(
+        arch, translate, &mut |vma| extent::Step::decode(translate, vma, space), entry,
+        extent::ExtentBound::Next(end), coverage,
+        &|vma| listing.function_at(vma).is_some(), space, &switches,
+    )?;
+    if extent.insns.len() < hash::SHORT_HASH_CODE_UNIT_LENGTH as usize {
         return Err("too_short");
     }
-    let mut fps: Vec<InsnFingerprint> = Vec::with_capacity(extent.len());
-    for insn in &extent {
+    let loaded = arch.translate().loader_rc().borrow().shared_bytes();
+    let mut fps: Vec<InsnFingerprint> = Vec::with_capacity(extent.insns.len());
+    for insn in &extent.insns {
         let addr = Address::new(Rc::clone(space), insn.addr);
         let mask = translate.instruction_mask(&addr).map_err(|_| "mask_failed")?;
-        fps.push(build::fingerprint_from_mask(insn.addr, insn.len, insn.is_call, mask));
+        let mut fingerprint = build::fingerprint_from_mask(insn.addr, insn.len, insn.is_call, mask);
+        mark_addresses(&mut fingerprint, loaded.as_deref(), space.get_addr_size());
+        fps.push(fingerprint);
     }
-    let skippers: Vec<Box<dyn InstructionSkipper>> = if arch.archid.starts_with("x86:") {
+    FidHasher::new(skippers(arch)).hash(&fps, &NoRelocations).ok_or("too_short")
+}
+
+/// The instructions of `arch` that count for nothing: x86 padding.
+fn skippers(arch: &Architecture) -> Vec<Box<dyn InstructionSkipper>> {
+    if arch.archid.starts_with("x86:") {
         vec![Box::new(X86InstructionSkipper)]
     } else {
         vec![]
-    };
-    FidHasher::new(skippers).hash(&fps, &NoRelocations).ok_or("too_short")
+    }
+}
+
+/// Mark each constant operand that is an address of the loaded image. A library
+/// object carries a relocation there, so the value is left out of its hash, as
+/// Ghidra leaves out an operand with a memory reference.
+pub(crate) fn mark_addresses(fingerprint: &mut InsnFingerprint, loaded: Option<&dyn ImageBytes>, pointer: u32) {
+    let Some(loaded) = loaded else { return };
+    let unused = 64u32.saturating_sub(pointer.saturating_mul(8));
+    for object in fingerprint.operands.iter_mut().flat_map(|operand| operand.objects.iter_mut()) {
+        if let hash::OpObject::Scalar { signed, whole_operand: true, is_address } = object {
+            let value = ((*signed as u64) << unused) >> unused;
+            *is_address |= value.checked_add(1).is_some_and(|end| loaded.mapped_covers(value, end));
+        }
+    }
 }
 
 /// The native full-hash bucket must collapse to one distinct name.

@@ -1,0 +1,145 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:gcc">
+<!--
+    A local table of string pointers that a loop walks to its null entry is one
+    array however long it is.  The layout pass starts the indexed base with
+    four elements and `arrayextent on` lets it take each following write-only
+    slot of the element width; it used to stop 256 slots on, so a table of 270
+    pointers printed as 260 elements and ten scalars the loop still reached
+    through its subscript.  Stage: P6 stack-frame-layout
+    (kuna_arrayextent.rs extend_unbounded), option arrayextent off|bound|on.
+
+    gcc 11 -m32 -O0 -fno-stack-protector -fno-pic -mno-sse
+    -fcf-protection=none, linked with .text at 0x401000 and .rodata at
+    0x402000, which holds the eight names "ant", "bee", ... "hen" the script
+    maps as char arrays, the way an analysed image types its strings:
+
+        int use(const char *s) { return *s; }      (-O1)
+        int walk(void) {
+          const char *t[270];
+          int i, n = 0;
+          t[0] = "ant"; t[1] = "bee"; ... t[268] = "eel";   (names[i % 8])
+          t[269] = 0;
+          for (i = 0; t[i]; i++) n += use(t[i]);
+          return n;
+        }
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">
+5589e581ec48040000c745f000000000c785b8fbffff00204000c785bcfbffff
+04204000c785c0fbffff08204000c785c4fbffff0c204000c785c8fbffff1020
+4000c785ccfbffff14204000c785d0fbffff18204000c785d4fbffff1c204000
+c785d8fbffff00204000c785dcfbffff04204000c785e0fbffff08204000c785
+e4fbffff0c204000c785e8fbffff10204000c785ecfbffff14204000c785f0fb
+ffff18204000c785f4fbffff1c204000c785f8fbffff00204000c785fcfbffff
+04204000c78500fcffff08204000c78504fcffff0c204000c78508fcffff1020
+4000c7850cfcffff14204000c78510fcffff18204000c78514fcffff1c204000
+c78518fcffff00204000c7851cfcffff04204000c78520fcffff08204000c785
+24fcffff0c204000c78528fcffff10204000c7852cfcffff14204000c78530fc
+ffff18204000c78534fcffff1c204000c78538fcffff00204000c7853cfcffff
+04204000c78540fcffff08204000c78544fcffff0c204000c78548fcffff1020
+4000c7854cfcffff14204000c78550fcffff18204000c78554fcffff1c204000
+c78558fcffff00204000c7855cfcffff04204000c78560fcffff08204000c785
+64fcffff0c204000c78568fcffff10204000c7856cfcffff14204000c78570fc
+ffff18204000c78574fcffff1c204000c78578fcffff00204000c7857cfcffff
+04204000c78580fcffff08204000c78584fcffff0c204000c78588fcffff1020
+4000c7858cfcffff14204000c78590fcffff18204000c78594fcffff1c204000
+c78598fcffff00204000c7859cfcffff04204000c785a0fcffff08204000c785
+a4fcffff0c204000c785a8fcffff10204000c785acfcffff14204000c785b0fc
+ffff18204000c785b4fcffff1c204000c785b8fcffff00204000c785bcfcffff
+04204000c785c0fcffff08204000c785c4fcffff0c204000c785c8fcffff1020
+4000c785ccfcffff14204000c785d0fcffff18204000c785d4fcffff1c204000
+c785d8fcffff00204000c785dcfcffff04204000c785e0fcffff08204000c785
+e4fcffff0c204000c785e8fcffff10204000c785ecfcffff14204000c785f0fc
+ffff18204000c785f4fcffff1c204000c785f8fcffff00204000c785fcfcffff
+04204000c78500fdffff08204000c78504fdffff0c204000c78508fdffff1020
+4000c7850cfdffff14204000c78510fdffff18204000c78514fdffff1c204000
+c78518fdffff00204000c7851cfdffff04204000c78520fdffff08204000c785
+24fdffff0c204000c78528fdffff10204000c7852cfdffff14204000c78530fd
+ffff18204000c78534fdffff1c204000c78538fdffff00204000c7853cfdffff
+04204000c78540fdffff08204000c78544fdffff0c204000c78548fdffff1020
+4000c7854cfdffff14204000c78550fdffff18204000c78554fdffff1c204000
+c78558fdffff00204000c7855cfdffff04204000c78560fdffff08204000c785
+64fdffff0c204000c78568fdffff10204000c7856cfdffff14204000c78570fd
+ffff18204000c78574fdffff1c204000c78578fdffff00204000c7857cfdffff
+04204000c78580fdffff08204000c78584fdffff0c204000c78588fdffff1020
+4000c7858cfdffff14204000c78590fdffff18204000c78594fdffff1c204000
+c78598fdffff00204000c7859cfdffff04204000c785a0fdffff08204000c785
+a4fdffff0c204000c785a8fdffff10204000c785acfdffff14204000c785b0fd
+ffff18204000c785b4fdffff1c204000c785b8fdffff00204000c785bcfdffff
+04204000c785c0fdffff08204000c785c4fdffff0c204000c785c8fdffff1020
+4000c785ccfdffff14204000c785d0fdffff18204000c785d4fdffff1c204000
+c785d8fdffff00204000c785dcfdffff04204000c785e0fdffff08204000c785
+e4fdffff0c204000c785e8fdffff10204000c785ecfdffff14204000c785f0fd
+ffff18204000c785f4fdffff1c204000c785f8fdffff00204000c785fcfdffff
+04204000c78500feffff08204000c78504feffff0c204000c78508feffff1020
+4000c7850cfeffff14204000c78510feffff18204000c78514feffff1c204000
+c78518feffff00204000c7851cfeffff04204000c78520feffff08204000c785
+24feffff0c204000c78528feffff10204000c7852cfeffff14204000c78530fe
+ffff18204000c78534feffff1c204000c78538feffff00204000c7853cfeffff
+04204000c78540feffff08204000c78544feffff0c204000c78548feffff1020
+4000c7854cfeffff14204000c78550feffff18204000c78554feffff1c204000
+c78558feffff00204000c7855cfeffff04204000c78560feffff08204000c785
+64feffff0c204000c78568feffff10204000c7856cfeffff14204000c78570fe
+ffff18204000c78574feffff1c204000c78578feffff00204000c7857cfeffff
+04204000c78580feffff08204000c78584feffff0c204000c78588feffff1020
+4000c7858cfeffff14204000c78590feffff18204000c78594feffff1c204000
+c78598feffff00204000c7859cfeffff04204000c785a0feffff08204000c785
+a4feffff0c204000c785a8feffff10204000c785acfeffff14204000c785b0fe
+ffff18204000c785b4feffff1c204000c785b8feffff00204000c785bcfeffff
+04204000c785c0feffff08204000c785c4feffff0c204000c785c8feffff1020
+4000c785ccfeffff14204000c785d0feffff18204000c785d4feffff1c204000
+c785d8feffff00204000c785dcfeffff04204000c785e0feffff08204000c785
+e4feffff0c204000c785e8feffff10204000c785ecfeffff14204000c785f0fe
+ffff18204000c785f4feffff1c204000c785f8feffff00204000c785fcfeffff
+04204000c78500ffffff08204000c78504ffffff0c204000c78508ffffff1020
+4000c7850cffffff14204000c78510ffffff18204000c78514ffffff1c204000
+c78518ffffff00204000c7851cffffff04204000c78520ffffff08204000c785
+24ffffff0c204000c78528ffffff10204000c7852cffffff14204000c78530ff
+ffff18204000c78534ffffff1c204000c78538ffffff00204000c7853cffffff
+04204000c78540ffffff08204000c78544ffffff0c204000c78548ffffff1020
+4000c7854cffffff14204000c78550ffffff18204000c78554ffffff1c204000
+c78558ffffff00204000c7855cffffff04204000c78560ffffff08204000c785
+64ffffff0c204000c78568ffffff10204000c7856cffffff14204000c78570ff
+ffff18204000c78574ffffff1c204000c78578ffffff00204000c7857cffffff
+04204000c7458008204000c745840c204000c7458810204000c7458c14204000
+c7459018204000c745941c204000c7459800204000c7459c04204000c745a008
+204000c745a40c204000c745a810204000c745ac14204000c745b018204000c7
+45b41c204000c745b800204000c745bc04204000c745c008204000c745c40c20
+4000c745c810204000c745cc14204000c745d018204000c745d41c204000c745
+d800204000c745dc04204000c745e008204000c745e40c204000c745e8102040
+00c745ec00000000c745f400000000eb1d8b45f48b8485b8fbffff83ec0c50e8
+1d00000083c4100145f08345f4018b45f48b8485b8fbffff85c075d58b45f0c9
+c38b4424040fbe00c3
+</bytechunk>
+<bytechunk space="ram" offset="0x402000" readonly="true">
+616e74006265650063617400646f670065656c00666f7800676e750068656e00
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="walk"/>
+<symbol space="ram" offset="0x401a81" name="use"/>
+</binaryimage>
+<script>
+  <com>map addr r0x402000 char ant[4]</com>
+  <com>map addr r0x402004 char bee[4]</com>
+  <com>map addr r0x402008 char cat[4]</com>
+  <com>map addr r0x40200c char dog[4]</com>
+  <com>map addr r0x402010 char eel[4]</com>
+  <com>map addr r0x402014 char fox[4]</com>
+  <com>map addr r0x402018 char gnu[4]</com>
+  <com>map addr r0x40201c char hen[4]</com>
+  <com>option arrayextent off</com>
+  <com>lo fu walk</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option arrayextent on</com>
+  <com>lo fu walk</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="arrayextent-long #1: on, the table is one array up to its null entry" min="1" max="1">char \*v2 \[270\];</stringmatch>
+<stringmatch name="arrayextent-long #2: the null entry is its last element" min="1" max="1">v2\[0x10d\] = NULL;</stringmatch>
+<stringmatch name="arrayextent-long #3: the loop subscripts the declared array" min="1" max="1">for \(v4 = 0; v2\[v4\]; v4 = v4 \+ 1\)</stringmatch>
+<stringmatch name="arrayextent-long #4: the counter and the sum behind it stay apart" min="1" max="1">int4 v3; // stack - 0x14</stringmatch>
+<stringmatch name="arrayextent-long #5: no array stops 256 slots past its first four" min="0" max="0">\[260\]</stringmatch>
+<stringmatch name="arrayextent-long #6: off is upstream, four elements and a scalar per later entry" min="1" max="1">char \*v2 \[4\];</stringmatch>
+<stringmatch name="arrayextent-long #7: every later entry but the null one is a scalar only when off" min="265" max="265">char \*v[0-9]+; // stack</stringmatch>
+</decompilertest>
