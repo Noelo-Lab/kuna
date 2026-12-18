@@ -981,7 +981,14 @@ four-byte read of a pointer member (`(int)(f->_ptr - f->_base)` compiled to two
 way, the call's vote declines to `void *` like any other overrun
 (`reads_bytes_of`, from `overruns`), so the scanf helper keeps
 `unsigned char *stream` and casts only the stream call, and `__pformat` keeps its
-`void *` destination. A Windows API record and a record of an older libc name
+`void *` destination. For a record that holds no array, the vote, and type
+propagation onto the pointer (`refuses`), also decline where the same value goes
+through copies to another call's declared string parameter (`named_elsewhere`).
+A file BIO's control call takes one `void *` that is a stream for one command,
+the address to write the stream to for another and a file name for a third
+(`_fileno(ptr)`, `*(FILE **)ptr = fp`, `fopen(ptr, mode)`); the `FILE *` vote
+printed the second as `ptr->_ptr = (char *)fp`, and now each call casts the
+pointer. A Windows API record and a record of an older libc name
 that the image's DWARF defines keep the upstream rules.
 
 (kuna) **A variadic argument in a floating-point register.** The variadic part

@@ -3745,3 +3745,12 @@ itself, so no SDK or runtime header is used. A file's byte count through `fopen`
 a helper that reads `_flag`, `_ptr` and `_base` as the runtime's flush does; and a reader whose one pointer
 is a stream or a string. No symbols. Used by `tests/stages/kuna-fileptr.xml` and the `msvcrt` unit tests of
 `libctypes`.
+
+## fileptr_ctrl_i386, fileptr_ctrl_x86_64
+
+`fileptr_ctrl_i386.exe` (2560 bytes, SHA-256
+`eb67200a97bc397960a375013d7be2785117f0af81ebd02e2d5b9dc7f360ed11`) and `fileptr_ctrl_x86_64.exe` (2560 bytes,
+SHA-256 `8ffcd18e2b9919d9a9b6dd8f4715a8ee241d5654e2f91c06109673e3638a22e9`) are built from `fileptr_ctrl.c`
+with the tools and `msvcrt.dll` import libraries of `fileptr.c` (the header comment gives the commands). A
+stream object's control call takes one `void *` that is a stream (`_fileno`), the address the caller wants the
+stream written to, or a file name (`fopen`), by command. No symbols. Used by `tests/stages/kuna-fileptr.xml`.

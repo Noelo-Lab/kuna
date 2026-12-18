@@ -2035,7 +2035,11 @@ stay reads of those members (#8 to #11). `next` uses one pointer as a stream on
 one path and a string on the other. The string path reads it a byte at a time, so
 `fgetc`'s vote declines and the pointer stays a `char *` with a cast at the call,
 never a byte of the `_ptr` member (#12 to #14, #19 under `opaque`). An image built
-against the Universal CRT prints as under `off` (#16 to #18).
+against the Universal CRT prints as under `off` (#16 to #18). A control call whose
+one `void *` is a stream, the address to write the stream to, or a file name
+(`fileptr_ctrl.c`) hands it to `_fileno` and `fopen`, which disagree, so both calls
+cast it and the stream written back is a store through the pointer, never `_ptr`
+(#20 to #24).
 
 `kuna-sdkrecord.xml` checks two Windows records on the stack. In an i386 directory
 walk (assembly), `FindFirstFileA` or `FindNextFileA` fills one `WIN32_FIND_DATAA`

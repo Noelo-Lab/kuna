@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7683,
-    7683
+    7688,
+    7688
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1257,6 +1257,11 @@
     "data:FILEPTR #18: and its string reader reads as before",
     "data:FILEPTR #19: opaque, the byte read stays on the pointer",
     "data:FILEPTR #1: off, stderr is an address 0x40 past the table",
+    "data:FILEPTR #20: a control argument that is also a file name reaches the stream call by a cast",
+    "data:FILEPTR #21: and the file name reaches fopen by a cast",
+    "data:FILEPTR #22: its stream written back is no _ptr member",
+    "data:FILEPTR #23: the stream is written where the caller asks",
+    "data:FILEPTR #24: on x64 through a FILE **",
     "data:FILEPTR #2: off, the helper takes an int array",
     "data:FILEPTR #3: off, and reads words at offsets",
     "data:FILEPTR #4: stderr is element 2 of the runtime's table",

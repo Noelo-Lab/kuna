@@ -6,10 +6,11 @@
 //! the Visual C++ runtimes up to 2013 (`msvcrNN.dll`) export their stream
 //! table, `_iob`, as an array of `struct _iobuf`: a pointer, an `int`, a
 //! pointer, four `int`s and a pointer, 32 bytes on x86 and 48 on x64 (the
-//! mingw-w64 `stdio.h`, public domain). `__iob_func()` returns its first
-//! element, so `&__iob_func()[2]` is `stderr`, and a program built against
-//! them steps the table by that width and reads the members by name (mingw's
-//! own flush tests `_flag` and writes `_ptr - _base` bytes).
+//! `stdio.h` of mingw-w64 13.0.0, public domain; see `NOTICE`).
+//! `__iob_func()` returns its first element, so `&__iob_func()[2]` is
+//! `stderr`, and a program built against them steps the table by that width
+//! and reads the members by name (mingw's own flush tests `_flag` and writes
+//! `_ptr - _base` bytes).
 //!
 //! So on such an image, and only there, the stream slots name `FILE`: slot by
 //! slot over the signature the shipped tables already give the import (their

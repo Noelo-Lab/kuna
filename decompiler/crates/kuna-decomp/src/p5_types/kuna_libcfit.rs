@@ -103,7 +103,8 @@
 //! `(long long)&stream->_ptr + 1` ([`splits_a_pointer`]). Both keep the byte
 //! access on the pointer itself, for a record the table laid out or one under a
 //! name it gained. Where the call's own argument is read that way, the vote
-//! declines too ([`reads_bytes_of`]).
+//! declines too ([`reads_bytes_of`]), and so it does where the argument also
+//! goes to another call's declared string parameter ([`named_elsewhere`]).
 
 use std::rc::Rc;
 
@@ -133,7 +134,7 @@ pub(crate) fn overruns(data: &Funcdata, op: OpId, slot: int4, ct: &Datatype) -> 
         return false;
     }
     let Some(vn) = data.obank().get(op).and_then(|o| o.get_in(slot)) else { return false };
-    if reads_bytes_of(data, vn, ct) {
+    if reads_bytes_of(data, vn, ct) || named_elsewhere(data, Some(op), vn, ct) {
         return true;
     }
     let Some(size) = libc_pointee_size(ct, data.get_arch().types()) else { return false };
@@ -159,6 +160,68 @@ fn reads_bytes_of(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bool {
         1 => a.size == 1 && holds_no_array(&record),
         _ => false,
     })
+}
+
+/// Does the value call `op` hands a record slot also go, through copies, to
+/// another call's declared string parameter? A file BIO's control call takes
+/// one `void *` that is a stream for one command, the address to write the
+/// stream to for another and a file name for a third (`_fileno(ptr)`,
+/// `*(FILE **)ptr = fp`, `fopen(ptr, mode)`). Two declarations disagree about
+/// the pointer, and the record's vote declines, for a record that holds no
+/// array (as [`reads_bytes_of`] asks of an unknown byte index). [`refuses`]
+/// asks it too, with no call of its own, of a record that would reach the
+/// pointer through a store into a member that holds the stream.
+fn named_elsewhere(data: &Funcdata, op: Option<OpId>, vn: VarnodeId, ct: &Datatype) -> bool {
+    use kuna_num::opcodes::OpCode;
+    let Some(record) = ct.get_ptr_to().filter(|r| r.get_metatype() == type_metatype::TYPE_STRUCT) else {
+        return false;
+    };
+    if !member_record(data, &record) || !holds_no_array(&record) {
+        return false;
+    }
+    let mut root = vn;
+    for _ in 0..16 {
+        let def = data.vbank().get(root).and_then(|n| n.get_def()).and_then(|d| data.obank().get(d));
+        match def {
+            Some(d) if matches!(d.code(), OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INDIRECT) => match d.get_in(0) {
+                Some(up) => root = up,
+                None => break,
+            },
+            _ => break,
+        }
+    }
+    let mut seen: crate::kuna_fasthash::FxHashSet<VarnodeId> = Default::default();
+    let mut work = vec![root];
+    while let Some(v) = work.pop() {
+        if !seen.insert(v) || seen.len() > 64 {
+            continue;
+        }
+        let Some(node) = data.vbank().get(v) else { continue };
+        for r in node.descend_iter() {
+            let Some(d) = data.obank().get(r) else { continue };
+            match d.code() {
+                OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_MULTIEQUAL => work.extend(d.get_out()),
+                OpCode::CPUI_INDIRECT if d.get_in(0) == Some(v) => work.extend(d.get_out()),
+                OpCode::CPUI_CALL | OpCode::CPUI_CALLIND if Some(r) != op => {
+                    let Some(fc) = data.get_call_specs_index(r).map(|i| data.get_call_specs(i)) else { continue };
+                    let named = (1..d.num_input()).filter(|&i| d.get_in(i) == Some(v)).any(|i| {
+                        fc.proto().get_param(i - 1).is_some_and(|p| {
+                            p.is_type_locked()
+                                && p.get_type().is_some_and(|t| {
+                                    t.get_metatype() == type_metatype::TYPE_PTR
+                                        && t.get_ptr_to().is_some_and(|e| e.is_char_print())
+                                })
+                        })
+                    });
+                    if named {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 /// Does a constant-offset access through `vn` start inside an array member of
@@ -282,6 +345,9 @@ pub(crate) fn refuses(data: &Funcdata, vn: VarnodeId, ct: &Datatype) -> bool {
     let asked = asked_record(ct, types);
     if size.is_none() && asked.is_none() {
         return false;
+    }
+    if asked.is_some() && named_elsewhere(data, None, vn, ct) {
+        return true;
     }
     if size.is_some_and(|size| outgrows_frame(data, vn, size)) {
         return true;

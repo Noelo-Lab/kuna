@@ -33,6 +33,12 @@
     `start` passes the second element of the table (#15).
     Passes 2 and 6 load the Universal CRT image, whose `FILE` is one pointer
     wide; it is left out, so the default prints what `off` prints (#16-#18).
+    Passes 7 and 8 load `fileptr_ctrl_i386.exe` and `fileptr_ctrl_x86_64.exe`:
+    a control call whose one `void *` argument is a stream, the address to
+    write the stream to, or a file name, by command. `_fileno` and `fopen`
+    disagree about the pointer, so the stream call's vote declines: both
+    calls cast it (#20, #21), and the stream written back is a store through
+    the pointer, never the record's `_ptr` member (#22-#24).
     The script ends on the default (pass 6): the gate is a process environment
     variable, and the corpus runs in one process.
 -->
@@ -129,6 +135,18 @@ c3
   <com>load addr 0x140001080</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fileptr_ctrl_i386.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/fileptr_ctrl_x86_64.exe</com>
+  <com>read symbols</com>
+  <com>load addr 0x140001000</com>
+  <com>decompile</com>
+  <com>print C</com>
 </script>
 <stringmatch name="FILEPTR #1: off, stderr is an address 0x40 past the table" min="1" max="1">^  fprintf\(\(void \*\)\(__iob_func\(\) \+ 0x40\),"%s: %d\\n",v1,v2\);$</stringmatch>
 <stringmatch name="FILEPTR #2: off, the helper takes an int array" min="1" max="1">^int4 sub_401090\(int4 \*a0\) // early-return x3$</stringmatch>
@@ -149,4 +167,9 @@ c3
 <stringmatch name="FILEPTR #17: and its stream accessor is not named" min="2" max="2">^  fputs\("done\\n",\(void \*\)__acrt_iob_func\(1\)\);$</stringmatch>
 <stringmatch name="FILEPTR #18: and its string reader reads as before" min="2" max="2">^  if \(\*a0-&gt;field_0x0\)$</stringmatch>
 <stringmatch name="FILEPTR #19: opaque, the byte read stays on the pointer" min="1" max="1">^  if \(\*\(char \*\)stream\)$</stringmatch>
+<stringmatch name="FILEPTR #20: a control argument that is also a file name reaches the stream call by a cast" min="2" max="2">^      c = _fileno\(\(FILE \*\)a2\);$</stringmatch>
+<stringmatch name="FILEPTR #21: and the file name reaches fopen by a cast" min="2" max="2">^      fp = fopen\(\(char \*\)a2,"rb"\);$</stringmatch>
+<stringmatch name="FILEPTR #22: its stream written back is no _ptr member" min="0" max="0">a2-&gt;_ptr</stringmatch>
+<stringmatch name="FILEPTR #23: the stream is written where the caller asks" min="1" max="1">^        \*a2 = a0\[2\];$</stringmatch>
+<stringmatch name="FILEPTR #24: on x64 through a FILE **" min="1" max="1">^        \*a2 = a0-&gt;field_0x8;$</stringmatch>
 </decompilertest>
