@@ -1672,6 +1672,39 @@ output language without implicit integer conversions (Rust). The ported
 whose functions print the same values with the option off and on, under gcc and
 clang.
 
+**Signed bytes where plain `char` is unsigned (kuna `signedchar`).** The core
+type `char` is a signed one-byte integer, as upstream's compiler specs declare
+it, so a byte the binary loads with `ldrsb`, widens with `sxtb` or compares
+signed is typed `char` and prints as plain `char`. Plain `char` is unsigned under
+the C ABI of AArch64 and 32-bit ARM (AAPCS), PowerPC (System V and EABI) and
+RISC-V, so the C rebuilt for the binary's own platform reads a different value:
+`h = (h ^ *p) * 0x100000001b3` zero-extends the byte the binary sign-extends,
+and `'\0' <= (char)b` holds for every byte. The target is decided once per
+function (`decompiler/crates/kuna-decomp/src/p9_emit/kuna_signedchar.rs
+(plain_char_unsigned)`): the compiler spec's `<char_type signed="false"/>`,
+read with its `<data_organization>` (`decompiler/crates/kuna-decomp/src/infra/architecture.rs
+(Architecture::cspec_char_unsigned)`; upstream's spelling, which Hexagon's
+uses), marks any target; otherwise an
+AArch64, ARM, PowerPC or RISC-V language does, unless the image is an Apple
+container, the language is `AppleSilicon`, or the compiler id is `windows` or
+`macosx`, where those ABIs keep plain `char` signed. With the option `signedchar`
+on (the default; `off` restores upstream's spelling), C output with casts on such
+a target prints each read whose value depends on a `char` value's sign as a read
+of the core signed byte that is not `char` (`int1`, `signed char` under `ctypes`).
+The reads are the input of INT_SEXT, whether the extension prints as a cast or is
+hidden by integer promotion, either operand of INT_SLESS, INT_SLESSEQUAL, INT_SDIV
+or INT_SREM, the value INT_SRIGHT shifts, and the input of FLOAT_INT2FLOAT
+(`kuna_signedchar.rs (reads_signed)`), at a read-facing type that is `char`
+through typedefs (`kuna_signedchar.rs (is_plain_char)`). The printer asks from
+`printc.rs (PrintC::push_vn_ir)` and spells the read in one of three ways
+(`printc.rs (PrintC::push_signed_char_read)`): a cast to `char` prints as a cast
+to the signed byte, a constant with the top bit set as the negative value it has
+(`'\x9b'` becomes `-0x65`), and anything else wrapped in a cast to the signed
+byte. Declarations, equality tests, stores and byte arithmetic, which C computes
+the same under either signedness, keep plain `char`, so text still reads as text.
+The IR is not changed. Pinned by `tests/stages/kuna-signedchar.xml`, whose Apple
+build of the same functions prints as with the option off.
+
 **Casts the conditional performs (kuna `castternary`).** `iteregion` prints an
 assignment diamond as `dest = c ? a : b;`, and each arm keeps the cast the IR
 put on it: a table-driven decoder reads `v2 = (s[i] != '=') ? (int)*(char *)(t +

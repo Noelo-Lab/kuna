@@ -2070,3 +2070,15 @@ kept in `[ebp-0xd]` and named `stack - 0x11` (#1); main named the buffer's slot,
 (hand-written i386) the copy's only own location is the argument pushed for a
 call, so it keeps the slot of the variable it copies, `stack - 0x8` (#6).
 `option varhomes all` lists every location for both (#4, #7).
+
+`kuna-signedchar.xml` checks option `signedchar` (default `on`) on the same functions
+built for AArch64 Android, whose plain `char` is unsigned, and for Apple arm64, whose
+plain `char` is signed. Off, the Android build reads each byte the binary sign-extends,
+compares signed or shifts arithmetically as plain `char`, which its own ABI
+zero-extends (#1, #8). By default each such read is a read of kuna's signed byte,
+`int1` (#2, #4 to #7, #10), `signed char` under `ctypes` (#3), and a constant with the
+top bit set prints as its negative value (#7). Bytes compared only for equality keep
+plain `char` (#9), and the Apple build prints as it does with the option off (#1, #8,
+#9, #10). The test's own image is a Hexagon byte load, a target only its compiler
+spec's `<char_type signed="false"/>` marks: it returns plain `char` off and the signed
+byte by default (#11).
