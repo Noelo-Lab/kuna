@@ -54,7 +54,8 @@ pub struct FlowGraph {
     /// Every instruction the flow decoded, as `(address, length in bytes)`, in
     /// address order.
     pub instructions: Vec<(u64, u32)>,
-    /// The basic blocks, in address order; the first starts at the entry.
+    /// The basic blocks, in address order. One starts at the entry; code the
+    /// flow reached below the entry, such as a `.cold` part, comes before it.
     pub blocks: Vec<FlowBlock>,
 }
 
@@ -155,10 +156,19 @@ pub fn capture(fd: &Funcdata, visited: &VisitedMap) -> Option<FlowGraph> {
     let same_space = |addr: &kuna_base::address::Address| {
         addr.get_space().is_some_and(|at| std::rc::Rc::ptr_eq(at, space))
     };
+    // A dispatch that can also return to its caller has a synthetic RETURN one
+    // byte past the jump as its table's last address
+    // (`FlowInfo::kuna_return_stub`). No instruction is decoded there: its
+    // RETURN is the dispatch's own exit, which `owner` gives the jump.
+    let stubs: BTreeSet<u64> = (0..fd.num_jump_tables())
+        .filter_map(|i| fd.get_jump_table(i).kuna_return_default())
+        .filter(|addr| same_space(addr))
+        .map(|addr| addr.get_offset())
+        .collect();
     let mut steps = BTreeMap::new();
     let mut halts = BTreeSet::new();
     for (addr, stat) in visited {
-        if !same_space(addr) {
+        if !same_space(addr) || stubs.contains(&addr.get_offset()) {
             continue;
         }
         let Some(len) = u32::try_from(stat.size).ok().filter(|&len| len > 0) else {
@@ -210,7 +220,7 @@ pub fn capture(fd: &Funcdata, visited: &VisitedMap) -> Option<FlowGraph> {
                     let table = fd.get_jump_table(i as kuna_base::types::int4);
                     (0..table.num_entries())
                         .map(|k| table.get_address_by_index(k))
-                        .filter(|addr| same_space(addr))
+                        .filter(|addr| same_space(addr) && !stubs.contains(&addr.get_offset()))
                         .map(|addr| addr.get_offset())
                         .collect()
                 }),
@@ -358,7 +368,16 @@ fn project(raw: &Raw) -> Option<FlowGraph> {
             // A branch within the instruction's own p-code.
             return Some(());
         }
-        if !to.start || to.at != landing {
+        // Flow cuts a fall-through at the next function's entry with a
+        // no-return halt at the instruction that reached it, not marked an
+        // instruction start (`kuna funcboundflow`). After padding that
+        // instruction is a no-op: the edge goes to the no-ops, and the halt
+        // gives the last of them its exit.
+        let planted = !to.start
+            && to.code == Code::Return
+            && to.halt != 0
+            && raw.steps.get(&landing).is_some_and(|step| !step.pcode);
+        if !planted && (!to.start || to.at != landing) {
             return None;
         }
         let target = if landing == from { from } else { intended };
@@ -453,7 +472,9 @@ fn project(raw: &Raw) -> Option<FlowGraph> {
         }
         let next = at.wrapping_add(u64::from(step.len));
         let out = outs.get_mut(&at)?;
-        if raw.steps.contains_key(&next) {
+        if out.exit.is_some() {
+            // A halt flow planted at this no-op ends it.
+        } else if raw.steps.contains_key(&next) {
             out.succ.entry(next).or_default().insert(Origin::Fall);
         } else if raw.halts.contains(&next) {
             out.exit(Exit::Undecoded);

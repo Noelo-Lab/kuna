@@ -648,9 +648,14 @@ instruction. An edge is named only where the p-code proves its kind: `True` and
 a recovered jump table, `Unconditional` for an instruction's one way out. A
 block's exit says how control can leave the function there: a return, a halt (a
 call that does not return, or the edge of a function the flow stopped at), a
-decode that failed, or a computed jump with no recovered table. A flow the
-projection cannot read as instructions, such as a branch into the middle of
-another instruction's p-code, keeps no graph rather than a partial one. Nothing
+decode that failed, or a computed jump with no recovered table. Where
+`funcboundflow` cuts a fall-through at the next function's entry after padding,
+the halt it plants on the last no-op, which starts no instruction, ends that
+no-op as the block's exit. A dispatch that can return to its caller has a
+synthetic return one byte past its jump, where no instruction is decoded: it is
+the jump's own exit, not a step. A flow the projection cannot read as
+instructions, such as a branch into the middle of another instruction's p-code,
+keeps no graph rather than a partial one. Nothing
 prints the graph. A decompile reports it as `FuncResult::flow` in the target's
 address units (`kuna_coverage.rs (output_flow)`), across the `--jobs` wire and
 the result store as the ranges go, and keeps it when only the C failed to render.
