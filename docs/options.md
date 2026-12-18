@@ -700,6 +700,10 @@ Three tiers:
 | every function of an MS-DOS executable declares an unsigned short local commented // ds | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | the same DOS global gets no shared name across functions | [`mzdgroup`](#mzdgroup----on--off-default-on) |
 | a near string pointer in a DOS program resolves to a low address instead of its data segment | [`mzdgroup`](#mzdgroup----on--off-default-on) |
+| a stack array is declared smaller than the loop that walks it, and the C reads past its end | [`countedwalk`](#countedwalk----on--off-default-on) |
+| a 64-byte stack block prints as an array of 8 ints plus eight int scalars | [`countedwalk`](#countedwalk----on--off-default-on) |
+| `&((unsigned char *)vN)[i]` indexes a stack array beyond its declared size | [`countedwalk`](#countedwalk----on--off-default-on) |
+| a byte loop over a stack buffer recompiles to code that reads the following locals | [`countedwalk`](#countedwalk----on--off-default-on) |
 | a Windows API call on x86 has no arguments, like GetVersionExA() or RegOpenKeyExA() | [`wintypes`](#wintypes----off--sdk--constants-default-constants) |
 | handles are declared void * or unsigned int instead of HANDLE, HMODULE or HWND | [`wintypes`](#wintypes----off--sdk--constants-default-constants) |
 | a DWORD or BOOL variable prints as unsigned int or int | [`wintypes`](#wintypes----off--sdk--constants-default-constants) |
@@ -2547,6 +2551,14 @@ Program-prep enablement: what is discovered, decoded, and named before any funct
 - **When to flip:** Leave on: an MS-DOS program compiled by Turbo C, Microsoft C, MASM or a similar toolchain (anything that sets DS to its data segment at startup and keeps it there) prints its globals as named `dat_` globals at their linear address. Turn off for a program whose functions run with different data segments in DS (hand-written assembly that switches DS between segments around its calls, interrupt handlers entered with the interrupted program's DS), where a function entered with another DS would name the wrong bytes; off prints each near access as the raw DS offset.
 - **Where / provenance:** P1/environment-binding · kuna · analysis-enablement · kuna-1288-mzdgroup
 - **Example:** `kuna decompile-all dazzle.exe --option mzdgroup off`
+
+### `countedwalk` -- on | off, default `on`
+
+- **Symptoms:** a stack array is declared smaller than the loop that walks it, and the C reads past its end; a 64-byte stack block prints as an array of 8 ints plus eight int scalars; `&((unsigned char *)vN)[i]` indexes a stack array beyond its declared size; a byte loop over a stack buffer recompiles to code that reads the following locals.
+- **What it does:** Give an indexed stack base that starts a pointer walk a counter ends room for every element the walk may touch, instead of upstream's four. The base's every use is the entry input of a loop-header MULTIEQUAL whose back edges add one positive constant step; the entry pointer adds no value to the base's offset with a negative sign, so the walk starts at or above it, and every use of the walking pointer is a dereference at a constant offset at or above it, a step, the phi or a comparison. A counter in the same header adds one constant delta on every back edge, delta divides the step, and a loop block that dominates every back edge leaves the loop exactly when the counter, or the value its back edges carry, equals a loop-invariant value. The walk's end, the entry pointer plus step times (end - count) / delta plus the widest dereference, is the stack pointer plus a linear sum of leaf values in which a value added to both the pointer and the count cancels ((buf + i) + (len - i)); each remaining leaf is bounded by a constant, a mask (x & m is at most m and at most x) or the value-set analysis upstream runs for load guards, which applies the branch conditions (len < 64 ? len : 64). The base's open range then reaches that bound (a bound past 64 KiB is none), no further than the next pointer base above it. A walk any step of this does not prove leaves the base as before, such as glibc's _dl_runtime_profile copying framesize bytes to below its register block.
+- **When to flip:** On by default. With it OFF, `ldrb w13, [x11], #1 ... subs x8, x8, #1; b.ne` over a 64-byte stack block declares `int v46 [8]` plus eight scalars for the block's other half, and the printed tail loop reads past the array (`&((unsigned char *)v46)[v62]` up to 63). Flip OFF to see upstream's four-element layout, for a bisect or an ablation.
+- **Where / provenance:** P6/stack-frame-layout · kuna · correctness-fix · kuna-countedwalk
+- **Example:** `option countedwalk off`
 
 ### `wintypes` -- off | sdk | constants, default `constants`
 

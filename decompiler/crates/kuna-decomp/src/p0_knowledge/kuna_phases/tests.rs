@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_292() {
-    assert_eq!(kuna_num_settables(), 292);
-    assert_eq!(SETTABLE_TABLE.len(), 292);
+fn settable_count_is_293() {
+    assert_eq!(kuna_num_settables(), 293);
+    assert_eq!(SETTABLE_TABLE.len(), 293);
 }
 
 #[test]
-fn tier_counts_are_56_core_166_transform_70_analysis() {
+fn tier_counts_are_56_core_166_transform_71_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_56_core_166_transform_70_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (56, 166, 70));
+    assert_eq!((core, transform, analysis), (56, 166, 71));
 }
 
 #[test]
@@ -1012,7 +1012,8 @@ fn option_values_live_value_present_for_78() {
     // +1 for `flaghoist` (live_field = flag_hoist).
     // +1 for `tailjoin` (live_field = tail_join).
     // +1 for `retbranch` (live_field = ret_branch).
-    assert_eq!(with_live, 109);
+    // +1 for `countedwalk` (live_field = counted_walk).
+    assert_eq!(with_live, 110);
 }
 
 #[test]
@@ -1298,7 +1299,7 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `exitthread`; its P8 row sits after `exitjoin`.
     // +1 for `stringcalls`; its P3 row sits after `repstring`.
     // +1 for `crtnames`; its P1 row sits after `fid`.
-    assert_eq!(json.matches("},\n").count(), 291);
+    assert_eq!(json.matches("},\n").count(), 292);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }
