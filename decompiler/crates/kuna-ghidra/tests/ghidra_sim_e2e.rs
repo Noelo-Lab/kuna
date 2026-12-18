@@ -521,7 +521,8 @@ const PIN_FAILLOG_RESOLVABLE: [usize; 3] = [0, 0, 0];
 // facts, like for like, and the band keeps its measured width.  It runs with
 // `libcnames off` for the same reason: those names come from kuna's own libc
 // tables, which a wire session never consults (Ghidra's archives name a
-// callee's parameters itself).
+// callee's parameters itself). And with `stackguard off`, which Ghidra mode
+// holds (sub_3320's canary check stays in both arms).
 const PIN_FAILLOG_DIFF_FLOOR: [f64; 3] = [0.02, 0.04, 0.06];
 const PIN_FAILLOG_DIFF_CEILING: [f64; 3] = [0.09, 0.12, 0.15];
 // Normalized non-empty line count of the flattened markup C, per target: the
@@ -575,7 +576,10 @@ const PIN_FAILLOG_DIFF_CEILING: [f64; 3] = [0.09, 0.12, 0.15];
 // sub_3320 34 -> 33: the 32-byte `struct faillog` that `fread`, `fwrite` and
 // `__explicit_bzero_chk` state is one buffer, so the `short` field the
 // function compares and sets is read through it instead of a local of its own.
-const PIN_FAILLOG_C_LINES: [usize; 3] = [305, 33, 101];
+// sub_3320 33 -> 40 with `stackguard` held off in Ghidra mode: the canary load,
+// its declarations and the `__stack_chk_fail()` check print, and the early
+// returns now join the check's epilogue through two labels.
+const PIN_FAILLOG_C_LINES: [usize; 3] = [305, 40, 101];
 // Tokens Java's `getC()` cleaner REWRITES (`IllegalCharCppTransformer`).
 // Phase 3 measured 57/10/24 (whole rendered declarators like
 // `"unsigned long *"` as single `<type>` tokens, received by scripts/exports
@@ -667,8 +671,9 @@ const PIN_FAILLOG_DECODED_INSTS: usize = 1049;
 // is one query. A target that is not an entry is never decoded.
 const PIN_FAILLOG_GETMAPPED_TOTAL: u64 = 1530;
 
-/// The CLI arm of the differential runs `formatstring off` and `libcnames off`,
-/// like for like with the wire session (see `PIN_FAILLOG_DIFF_FLOOR`).
+/// The CLI arm of the differential runs `formatstring off`, `libcnames off` and
+/// `stackguard off`, like for like with the wire session (see
+/// `PIN_FAILLOG_DIFF_FLOOR`).
 #[test]
 fn ghidra_sim_faillog_pins() {
     let binary = repo_root().join("tests/bug-repro/faillog");
@@ -715,6 +720,11 @@ fn ghidra_sim_faillog_pins() {
         .arch_mut()
         .set_kuna_option("libcnames", "off")
         .unwrap_or_else(|e| panic!("libcnames off: {}", e.explain()));
+    oracle
+        .prog
+        .arch_mut()
+        .set_kuna_option("stackguard", "off")
+        .unwrap_or_else(|e| panic!("stackguard off: {}", e.explain()));
     let mut ratios = Vec::new();
     for (i, parsed) in docs.iter().enumerate() {
         let cli_c = decompile_cli(&mut oracle.prog, &parsed.name.clone(), &addrs[i]);
@@ -755,6 +765,12 @@ fn ghidra_sim_faillog_pins() {
     eprintln!("ghidra_sim faillog measurements:\n{summary}");
 
     // ---- the pins ----
+    // Ghidra mode keeps the canary check the Listing shows beside the C.
+    assert!(
+        docs[1].c_text.contains("__stack_chk_fail("),
+        "sub_3320 lost its __stack_chk_fail call in Ghidra mode:\n{}",
+        docs[1].c_text
+    );
     for (i, t) in FAILLOG_TARGETS.iter().enumerate() {
         assert_eq!(
             reg_counts[i], PIN_FAILLOG_REGISTER_LEAKS[i],
