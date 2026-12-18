@@ -335,6 +335,45 @@ impl ShardHook {
         !self.record.requests.is_empty()
     }
 
+    /// Where the function under way stands, for [`MintMark`].
+    fn mark(&self) -> HookMark {
+        HookMark {
+            requests: self.record.requests.len(),
+            answers: self.record.answers.len(),
+            off_script: self.record.off_script,
+            answered: self.answered.len(),
+            queue: match &self.mode {
+                Mode::Force(queue) => Some(queue.clone()),
+                Mode::Record(_) => None,
+            },
+        }
+    }
+
+    /// Put the function under way back to `mark`, after [`discard_since`]
+    /// destroyed the structures its discarded drive minted: the drive's
+    /// lookups leave the record, as its structures left the factory, so the
+    /// parent replays only the drive that replaced it, as one process decides
+    /// it. A forcing hook takes back the answers the discarded drive was given,
+    /// for the replacing drive's lookups; a recording hook forgets which lookup
+    /// minted each name `types` no longer holds, so a name minted again records
+    /// the lookup that minted it again.
+    fn roll_back(&mut self, mark: &HookMark, types: &dyn TypeFactory) {
+        self.record.requests.truncate(mark.requests);
+        self.record.answers.truncate(mark.answers);
+        self.record.off_script = mark.off_script;
+        self.answered.truncate(mark.answered);
+        match &mut self.mode {
+            Mode::Force(queue) => {
+                if let Some(at_mark) = &mark.queue {
+                    queue.clone_from(at_mark);
+                }
+            }
+            Mode::Record(minted) => {
+                minted.retain(|name, _| types.find_by_name(name).ok().flatten().is_some());
+            }
+        }
+    }
+
     /// Remember what a recording worker's own ledger answered `request` with,
     /// and, the first time a name comes back, that `request` minted it.
     fn own_answer(&mut self, answer: Option<&Datatype>, request: SynthRequest) {
@@ -692,6 +731,66 @@ pub fn rename_identifiers_with(
     }
     out.push_str(&text[last..]);
     Some(out)
+}
+
+/// The structures minted before a drive, the callee statements made before
+/// it, and where a `--jobs` worker's hook stood, which [`discard_since`] puts
+/// the factory and the hook back to.
+#[derive(Clone, Debug)]
+pub struct MintMark {
+    held: Vec<String>,
+    stated: usize,
+    hook: Option<HookMark>,
+}
+
+/// Where a [`ShardHook`] stood at a [`MintMark`]: the length of the function's
+/// record and of its repeated lookups, and a forcing hook's queue.
+#[derive(Clone, Debug)]
+struct HookMark {
+    requests: usize,
+    answers: usize,
+    off_script: bool,
+    answered: usize,
+    queue: Option<VecDeque<Option<String>>>,
+}
+
+impl MintMark {
+    /// The factory, the statements and the hook of `arch` as they stand now.
+    pub fn take(arch: &crate::architecture::Architecture) -> MintMark {
+        MintMark {
+            held: held_names(arch.types()),
+            stated: arch.kuna_protoorder_types.len(),
+            hook: arch.struct_synth_shard.as_ref().map(|hook| hook.borrow().mark()),
+        }
+    }
+}
+
+/// Destroy the structures minted since `mark`, so that a drive that replaces
+/// a discarded one (a re-flow after a restart, a redo, a redo that is dropped)
+/// mints its own as the discarded one did, under the same names, and never
+/// answers a lookup with a structure only the discarded drive measured.
+///
+/// Nothing is destroyed when a callee statement was made since `mark` (a
+/// callee contract stated during the discarded drive), because the statement
+/// may name a structure that drive minted and outlives it. `false` then, or
+/// when the factory refused, so the caller knows the discarded mints stay.
+///
+/// A `--jobs` worker's hook goes back to the mark with the factory
+/// ([`ShardHook`]), and stays as it is when the structures stay.
+pub fn discard_since(arch: &crate::architecture::Architecture, mark: &MintMark) -> bool {
+    discard_held(arch.types_impl(), mark, arch.kuna_protoorder_types.len(), arch.struct_synth_shard.as_ref())
+}
+
+/// [`discard_since`] on a factory and a hook, with the number of callee
+/// statements made by now.
+fn discard_held(types: &TypeFactoryImpl, mark: &MintMark, stated: usize, hook: Option<&ShardHandle>) -> bool {
+    if stated != mark.stated || forget_minted(types, &mark.held).is_err() {
+        return false;
+    }
+    if let (Some(hook), Some(at)) = (hook, &mark.hook) {
+        hook.borrow_mut().roll_back(at, types);
+    }
+    true
 }
 
 /// The `struct_<n>` names `types` holds now.
