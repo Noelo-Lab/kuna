@@ -17,6 +17,7 @@ pub mod dtype;
 pub mod context;
 pub mod expression;
 pub mod transform;
+pub mod eval; // (kuna) bounded semantic evaluation substrate (from feat/constdecode-pcode-fold)
 pub mod addtreestate;
 pub(crate) mod kuna_checkedarena;
 pub(crate) mod kuna_spaceprops;

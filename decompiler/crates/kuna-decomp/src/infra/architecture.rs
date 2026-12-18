@@ -2516,6 +2516,10 @@ pub struct Architecture {
     /// the frontend did not supply it (then a name-only `unknown` default is
     /// seeded, as before).
     cspec_xml: Option<Vec<u8>>,
+    /// Register name from the cspec `<stackpointer register="..."/>`, resolved
+    /// during [`Architecture::decode_stack_pointer`]. Drives generic stack
+    /// seeding for the bounded concrete evaluator (no per-arch table).
+    stack_pointer_reg: Option<String>,
     /// The resolved `.ldefs` compiler tag, including any catalog fallback.
     compiler_spec_id: Option<String>,
     /// Raw processor-spec (`.pspec`) XML content, set by the frontend before
@@ -3251,6 +3255,7 @@ impl Architecture {
             evalfp_current_spec: None,
             default_return_addr: None,
             cspec_xml: None,
+            stack_pointer_reg: None,
             compiler_spec_id: None,
             pspec_xml: None,
             aarch64_userop_lib: false,
@@ -4775,6 +4780,7 @@ impl Architecture {
         // reversejustify.  Defaults: stackGrowth=true (negative), reversejustify
         // false.
         let register_name = attr_str(&sp, "register").unwrap_or_default();
+        self.stack_pointer_reg = Some(register_name.clone());
         // C++ `stackGrowth = decoder.readString() == "negative"`.
         let stack_growth =
             attr_str(&sp, "growth").map(|g| g == "negative").unwrap_or(true);
@@ -5793,6 +5799,16 @@ impl Architecture {
         nm: &[u8],
     ) -> KunaResult<kuna_num::pcoderaw::VarnodeData> {
         self.translate.get_register_varnode(nm)
+    }
+
+    /// Location of the cspec-declared stack pointer register as
+    /// `(register-space index, byte offset, size in bytes)`, for architecture
+    /// neutral machine-state seeding. `None` when the cspec declares none.
+    pub fn stack_pointer_location(&self) -> Option<(u32, u64, u32)> {
+        let name = self.stack_pointer_reg.as_deref()?;
+        let vd = self.get_register_varnode(name.as_bytes()).ok()?;
+        let space = vd.space.as_ref()?;
+        Some((space.get_index() as u32, vd.offset, vd.size))
     }
 
     /// The data-organization the C-declaration grammar consults (C++
