@@ -2281,6 +2281,16 @@ pub struct Architecture {
     /// (`--option listing on` builds it); a no-op when the Listing is absent, so
     /// every parity gate is byte-identical.
     pub analysis_tailcallentry: bool,
+    /// (kuna) Gate the entry after a sized function symbol (`sizedend`); default
+    /// **on**. The Listing walk follows the fall-through of a call it does not know
+    /// to be no-return, so a function that ends in such a call runs on into the
+    /// code after it, and a function there that nothing calls directly is absorbed.
+    /// This reads the completed walk and starts a function at the first instruction
+    /// past a sized symbol's `st_value + st_size` and its padding, unless the
+    /// symbol's own flow says the size is short or the code there runs back into
+    /// it. Additive: it emits entries and never rebuilds the Listing. Reads the
+    /// Listing; a no-op when the Listing is absent.
+    pub analysis_sizedend: bool,
     /// (kuna) Call tables, the call-table vs switch vote and the switch-case
     /// entries it drops (`calltable`). Default on; reads the Listing.
     pub analysis_calltable: bool,
@@ -3200,6 +3210,7 @@ impl Architecture {
             analysis_aif: crate::kuna_aif::AifMode::Off,
             analysis_aifpoolslide: true,
             analysis_tailcallentry: false,
+            analysis_sizedend: false,
             analysis_calltable: false,
             analysis_stubbinds: false,
             analysis_thunknames: false,
@@ -3642,6 +3653,7 @@ impl Architecture {
         // (kuna, GH-299) AIF literal-pool slide -- default-ON; inert without `aif`.
         self.analysis_aifpoolslide = true;
         self.analysis_tailcallentry = true; // tail-call function-entry recovery (ARM-only, needs listing)
+        self.analysis_sizedend = true; // the entry after a sized function symbol (needs listing)
         self.analysis_calltable = true; // call tables and the call-table vs switch vote (needs listing)
         self.analysis_thunknames = true; // (kuna) placeholder jump thunks named j_<target>
         self.analysis_stubbinds = true; // (kuna) stripped Mach-O stubs named from their slot's chained bind (Mach-O-only pass)

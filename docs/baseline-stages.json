@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7694,
-    7694
+    7700,
+    7700
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3830,6 +3830,12 @@
     "data:SIGNEDREAD #6: the unsigned compare keeps its unsigned operand",
     "data:SIGNEDREAD-A64 #1: the word index sign-extends sig - 1",
     "data:SIGNEDREAD-A64 #2: no zero extension of sig - 1",
+    "data:SIZEDEND #1: off: ends_in_call runs on into the loop after it",
+    "data:SIZEDEND #2: off: padded runs on into the shift after it",
+    "data:SIZEDEND #3: ends_in_call and padded stop at their call",
+    "data:SIZEDEND #4: short_size keeps the code its branch lands in",
+    "data:SIZEDEND #5: runs_back keeps the code that branches back into it",
+    "data:SIZEDEND #6: falls_in keeps the code it runs on into",
     "data:SLOTDEINDIRECT #1: x86-64 VirtualProtect through RBX takes its declaration",
     "data:SLOTDEINDIRECT #2: x86-64 WriteFile through RBX keeps its stack argument",
     "data:SLOTDEINDIRECT #3: an undeclared import through RBX keeps its recovered argument",

@@ -884,6 +884,11 @@ Three tiers:
 | a shared ISR handler is swallowed by the two-instruction stub that branches to it | [`tailcallentry`](#tailcallentry----on--off-default-on) |
 | function entry missing where the previous function ends in an unconditional branch | [`tailcallentry`](#tailcallentry----on--off-default-on) |
 | kuna emits one oversized function where the ground truth has two | [`tailcallentry`](#tailcallentry----on--off-default-on) |
+| an exported function's size in kuna functions is larger than its ELF st_size | [`sizedend`](#sizedend----on--off-default-on) |
+| a function's C runs on after a call into the body of the function after it | [`sizedend`](#sizedend----on--off-default-on) |
+| a static function reached only through a pointer produces no decompiled output | [`sizedend`](#sizedend----on--off-default-on) |
+| decompile 0xADDR --addr reports an address interior to the exported function before it | [`sizedend`](#sizedend----on--off-default-on) |
+| a RegisterNatives or callback pointer names an address kuna lists as no function | [`sizedend`](#sizedend----on--off-default-on) |
 | a function reached only through a table of function pointers is missing | [`calltable`](#calltable----on--off-default-on) |
 | kuna xrefs shows no caller for a function called through ops[i](x) | [`calltable`](#calltable----on--off-default-on) |
 | a switch case that opens with push rbp is listed as a function | [`calltable`](#calltable----on--off-default-on) |
@@ -2891,6 +2896,14 @@ Program-prep enablement: what is discovered, decoded, and named before any funct
 - **When to flip:** On by default, with `listing` (which `kuna decompile`, `decompile-all` and `functions` inject on non-x86-64 and the `aggressive` preset supplies): on stripped ARM firmware a routine reached only by a tail `B` -- a shared ISR stub's handler, a `pop {r4,lr} ; b helper` tail call, a jump-thunk target -- becomes a function of its own instead of being absorbed into an earlier function and producing no output. Measured on 96 Cortex-M images: +561 ground-truth functions, 94.6% of the new entries are real function starts, zero real bodies split, zero entries lost. Inert on every non-ARM image and without `listing`. Flip off to leave the walk's absorption in place.
 - **Where / provenance:** P1/code-data-partition · kuna · analysis-enablement · kuna-analysis-tailcallentry
 - **Example:** `option listing on --option tailcallentry on`
+
+### `sizedend` -- on | off, default `on`
+
+- **Symptoms:** an exported function's size in kuna functions is larger than its ELF st_size; a function's C runs on after a call into the body of the function after it; a static function reached only through a pointer produces no decompiled output; decompile 0xADDR --addr reports an address interior to the exported function before it; a RegisterNatives or callback pointer names an address kuna lists as no function.
+- **What it does:** Start a function where a sized function symbol ends and the Listing walk ran on into code no symbol names. The walk follows the fall-through of every call it does not know to be no-return, so a function whose last instruction calls a no-return routine kuna has not concluded (a wrapper around __throw_length_error, a [[noreturn]] helper of the same image) runs on into whatever the linker placed after it. When that is a function nothing calls directly, such as a static routine reached only through a pointer a RegisterNatives table stores, it never becomes an entry: it prints no C, its neighbour's extent runs over it, and the neighbour's C carries its body after the call. The symbol's st_size states where the neighbour ends, and an exported function keeps it in .dynsym in a stripped image. Past padding and zero fill from st_value+st_size, the first instruction the walk decoded becomes an entry unless it is already an entry or inside a sized symbol, the symbol's last instruction falls through into its end other than as a call, a branch of the symbol lands in the padding or inside the code that follows other than at its first instruction (a size that is short), or the flow from it reaches back into the symbol (an out-of-line block). Emits entries only and never rebuilds the Listing, so no entry another oracle found can be lost; funcboundflow then stops the neighbour's flow there. Requires the Listing (option listing on): a no-op when the Listing is absent, so every parity gate is byte-identical.
+- **When to flip:** On by default, with `listing` (which `kuna decompile`, `decompile-all` and `functions` inject on non-x86-64, and the decompiling surfaces on x86-64): a stripped shared object whose exported function ends in a call to an unproven no-return wrapper no longer swallows the static function after it. That function gets its own entry and C, the export's `size` stops at its st_size, and the export's C stops at the call. Flip off to leave the walk's absorption in place.
+- **Where / provenance:** P1/code-data-partition · kuna · correctness-fix · kuna-analysis-sizedend
+- **Example:** `option listing on --option sizedend off`
 
 ### `calltable` -- on | off, default `on`
 

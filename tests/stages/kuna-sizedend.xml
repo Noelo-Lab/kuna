@@ -1,0 +1,76 @@
+<decompilertest>
+<binaryimage arch="AARCH64:LE:64:v8A:default">
+<!--
+    kuna testcase: a function starts where a sized function symbol ends and the
+    walk ran on into code no symbol names (option sizedend, default on).
+
+    Stage:      P1 code-data-partition
+                (`kuna-analysis/src/listing/kuna_sizedend.rs`).
+
+    sizedend_aarch64.so (source and recipe in sizedend_aarch64.s beside it) is a
+    stripped AArch64 shared object: only .dynsym, whose exported functions are
+    sized. ends_in_call and padded end in `bl fail`, which nothing proves
+    no-return, and a function nothing calls directly follows each (after two
+    nops for padded). With the option off the walk runs on into them, so
+    ends_in_call prints the loop after it (#1) and padded the shift after it
+    (#2). By default each stops at its call, where the function after it
+    begins (#3).
+
+    The near misses keep the code after their stated end as their own under
+    both values: short_size's cbz lands inside it (#4), the code after runs_back
+    branches back into it (#5), and falls_in's last instruction runs on past its
+    end (#6).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/sizedend_aarch64.so</com>
+  <com>option listing on</com>
+  <com>option sizedend off</com>
+  <com>read symbols</com>
+  <com>load function ends_in_call</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function padded</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function short_size</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function runs_back</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function falls_in</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/sizedend_aarch64.so</com>
+  <com>option listing on</com>
+  <com>read symbols</com>
+  <com>load function ends_in_call</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function padded</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function short_size</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function runs_back</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function falls_in</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="SIZEDEND #1: off: ends_in_call runs on into the loop after it" min="1" max="1">  v1 = fail\(\);</stringmatch>
+<stringmatch name="SIZEDEND #2: off: padded runs on into the shift after it" min="1" max="1">return fail\(\) &lt;&lt; 2;</stringmatch>
+<stringmatch name="SIZEDEND #3: ends_in_call and padded stop at their call" min="2" max="2">  fail\(\); // warn: funcboundflow: fall-through reached the next function entry</stringmatch>
+<stringmatch name="SIZEDEND #4: short_size keeps the code its branch lands in" min="2" max="2">  return 7;</stringmatch>
+<stringmatch name="SIZEDEND #5: runs_back keeps the code that branches back into it" min="2" max="2">  return 3;</stringmatch>
+<stringmatch name="SIZEDEND #6: falls_in keeps the code it runs on into" min="2" max="2">  return a0 \+ 0xb;</stringmatch>
+</decompilertest>
