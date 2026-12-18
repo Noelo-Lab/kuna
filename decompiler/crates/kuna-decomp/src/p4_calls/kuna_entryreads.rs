@@ -57,10 +57,14 @@ impl EntryReads {
 const DEMAND_BUDGET: u32 = 64;
 
 /// Does a range of `ranges` overlap `[addr, addr + size)`?
+/// The ranges are compared in their space's own arithmetic
+/// (`AddrSpace::ranges_overlap`): a constant's range holds no byte, and one at
+/// the top of a 64-bit space does not pass `u64::MAX`.
 pub fn overlaps(ranges: &[(Address, int4)], addr: &Address, size: int4) -> bool {
-    let (space, off) = (addr.get_space().map(|s| s.get_index()), addr.get_offset());
+    let Some(space) = addr.get_space() else { return false };
     ranges.iter().any(|(a, s)| {
-        a.get_space().map(|x| x.get_index()) == space && a.get_offset() < off + size as u64 && off < a.get_offset() + *s as u64
+        a.get_space().is_some_and(|x| x.get_index() == space.get_index())
+            && space.ranges_overlap(a.get_offset(), (*s).max(0) as u64, addr.get_offset(), size.max(0) as u64)
     })
 }
 

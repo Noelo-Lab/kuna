@@ -320,8 +320,11 @@ fn callee_returns_cover(data: &Funcdata, entry: &Address, regs: &[&(Address, int
 /// paths the bounded decode covered?
 fn writes(w: &crate::kuna_rustabi::CalleeReturnWrites, addr: &Address, size: int4) -> bool {
     let Some(sp) = addr.get_space() else { return false };
-    let (start, end) = (addr.get_offset(), addr.get_offset() + size as u64);
-    w.written_ranges().iter().any(|&(idx, off, sz)| idx == sp.get_index() && off < end && start < off + sz as u64)
+    // In the space's own arithmetic, after the space check: a range at the top
+    // of a 64-bit space does not pass `u64::MAX`.
+    w.written_ranges().iter().any(|&(idx, off, sz)| {
+        idx == sp.get_index() && sp.ranges_overlap(addr.get_offset(), size.max(0) as u64, off, sz.max(0) as u64)
+    })
 }
 
 /// Does the function itself read any orphan? Search all roots breadth
@@ -362,6 +365,27 @@ mod tests {
     use crate::context::ArchContext;
     use kuna_base::space::{addrspace_flags, AddrSpace, AddrSpaceManager, ConstantSpace, UniqueSpace};
     use std::rc::Rc;
+
+    /// A callee's write at the top of a 64-bit stack (the slot at -8) is
+    /// compared in the space's arithmetic, without passing `u64::MAX`.
+    #[test]
+    fn a_write_at_the_top_of_a_stack_is_found() {
+        let stack = Rc::new(AddrSpace::new(
+            kuna_base::space::spacetype::IPTR_SPACEBASE,
+            "stack",
+            false,
+            8,
+            1,
+            5,
+            0,
+            0,
+            0,
+        ));
+        let top = 8u64.wrapping_neg();
+        let w = crate::kuna_rustabi::CalleeReturnWrites::from_parts(vec![(5, top, 8)], Vec::new(), true);
+        assert!(writes(&w, &Address::new(Rc::clone(&stack), top + 4), 4));
+        assert!(!writes(&w, &Address::new(stack, 0), 8));
+    }
 
     fn fixture() -> Funcdata {
         let mut m = AddrSpaceManager::new();

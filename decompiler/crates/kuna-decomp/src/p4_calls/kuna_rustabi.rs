@@ -423,14 +423,15 @@ impl CalleeReturnWrites {
             return false;
         }
         let Some(sp) = addr.get_space() else { return false };
-        let (idx, off, end) = (sp.get_index(), addr.get_offset(), addr.get_offset() + size as u64);
+        let (idx, off) = (sp.get_index(), addr.get_offset());
         if self.store_spaces.contains(&idx) {
             return false;
         }
-        !self
-            .writes
-            .iter()
-            .any(|&(widx, woff, wsz)| widx == idx && woff < end && off < woff + wsz as u64)
+        // In the space's own arithmetic: a range at the top of a 64-bit space
+        // (a stack slot at -8) does not pass `u64::MAX`.
+        !self.writes.iter().any(|&(widx, woff, wsz)| {
+            widx == idx && sp.ranges_overlap(off, size.max(0) as u64, woff, wsz.max(0) as u64)
+        })
     }
 
     /// [`Self::proves_untouched`] for a call whose convention is `model`.

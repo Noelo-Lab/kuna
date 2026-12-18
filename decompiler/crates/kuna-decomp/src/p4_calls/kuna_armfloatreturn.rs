@@ -855,15 +855,20 @@ pub fn forwarded_vfp_return(data: &Funcdata, addr: &Address, size: i32) -> bool 
     let vfp = data.get_func_proto().model().output().get_entry().iter().any(|e| {
         e.get_type() == type_class::TYPECLASS_FLOAT && e.justified_contain(addr, size) >= 0
     });
-    let space = addr.get_space().map(|s| s.get_index());
-    let end = addr.get_offset() + size.max(0) as u64;
+    let Some(space) = addr.get_space() else { return false };
+    // In the space's own arithmetic, after the space check: a range at the top
+    // of a 64-bit space does not pass `u64::MAX`.
     let claims: Vec<_> = data
         .kuna_passthrough_claims()
         .iter()
         .filter(|c| {
-            c.addr.get_space().map(|s| s.get_index()) == space
-                && c.addr.get_offset() < end
-                && addr.get_offset() < c.addr.get_offset() + c.size.max(0) as u64
+            c.addr.get_space().is_some_and(|s| s.get_index() == space.get_index())
+                && space.ranges_overlap(
+                    addr.get_offset(),
+                    size.max(0) as u64,
+                    c.addr.get_offset(),
+                    c.size.max(0) as u64,
+                )
         })
         .collect();
     vfp && !claims.is_empty() && claims.iter().all(|c| c.ret_owners.is_empty())

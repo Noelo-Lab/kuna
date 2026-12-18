@@ -192,15 +192,20 @@ pub(crate) fn narrow_input_to(data: &mut Funcdata, vn: VarnodeId, w: int4, ext: 
 
 /// Does an input other than `vn` overlap `addr:size`?
 fn overlaps_another_input(data: &Funcdata, vn: VarnodeId, addr: &Address, size: int4) -> bool {
-    let space = addr.get_space().map(|s| s.get_index());
-    let (lo, hi) = (addr.get_offset(), addr.get_offset() + size as u64);
+    let Some(space) = addr.get_space() else { return false };
+    // In the space's own arithmetic, after the space check: a range at the top
+    // of a 64-bit space does not pass `u64::MAX`.
     data.vbank().iter_def_flag(crate::varnode::varnode_flags::input).any(|other| {
         other != vn
             && data.vbank().get(other).is_some_and(|o| {
                 let a = o.get_addr();
-                a.get_space().map(|s| s.get_index()) == space
-                    && a.get_offset() < hi
-                    && lo < a.get_offset() + o.get_size() as u64
+                a.get_space().is_some_and(|s| s.get_index() == space.get_index())
+                    && space.ranges_overlap(
+                        addr.get_offset(),
+                        size.max(0) as u64,
+                        a.get_offset(),
+                        o.get_size().max(0) as u64,
+                    )
             })
     })
 }

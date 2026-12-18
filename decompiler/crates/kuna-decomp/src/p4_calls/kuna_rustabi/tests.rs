@@ -757,3 +757,25 @@ fn memory_probe_distinguishes_return_fetches_observers_and_stack_pivots() {
     pivot.dump(&at,OpCode::CPUI_INT_ADD,Some(&sp),&[sp.clone(),value(8)]);
     assert!(pivot.changes_stack_outside_return(std::slice::from_ref(&sp)));
 }
+
+/// A write at the top of a 64-bit stack (the slot at -8) is compared in the
+/// space's arithmetic, without passing `u64::MAX`: the slot's half is touched,
+/// and the 8 bytes from 0 are not.
+#[test]
+fn a_write_at_the_top_of_a_stack_is_placed() {
+    let stack = Rc::new(kuna_base::space::AddrSpace::new(
+        kuna_base::space::spacetype::IPTR_SPACEBASE,
+        "stack",
+        false,
+        8,
+        1,
+        5,
+        0,
+        0,
+        0,
+    ));
+    let top = 8u64.wrapping_neg();
+    let walk = CalleeReturnWrites::from_parts(vec![(5, top, 8)], Vec::new(), true);
+    assert!(!walk.proves_untouched(&Address::new(Rc::clone(&stack), top + 4), 4));
+    assert!(walk.proves_untouched(&Address::new(stack, 0), 8));
+}
