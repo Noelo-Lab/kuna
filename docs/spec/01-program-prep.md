@@ -8935,6 +8935,55 @@ The runtime is not the only caller: a program that starts over calls `main()` it
 and passes it nothing. §4.4 (`kuna_statedcall.rs`) decides which calls take the
 declared arguments. A jump thunk to a marked function is marked too.
 
+(kuna) **`WinMain` and `DllMain` from the arguments the startup passes** (`pemain`,
+decoded half, always on;
+`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_guimain.rs (gui_main)`).
+The MSVC runtimes from before `__ImageBase`, and the compilers that copy their
+startup, leave nothing in the image for the byte shapes of `pemain` (below) to
+match: the GUI startup is
+`exit(WinMain(GetModuleHandleA(NULL), NULL, line, si.dwFlags & STARTF_USESHOWWINDOW ? si.wShowWindow : SW_SHOWDEFAULT))`,
+and a DLL's entry point hands its three arguments to the runtime's `_pRawDllMain`
+hook, to its initializer and to `DllMain`, and returns what `DllMain` returns. The
+pass runs at the commit, where the decoder is available, on i386 PE images (the
+x86-64 runtimes pass `&__ImageBase` instead). From the entry point it carries what
+each register and frame slot may hold
+(a constant, a frame address, a call's result, what `GetModuleHandleA`/`W` returned
+for a null name, the `wShowWindow` field `GetStartupInfoA`/`W` filled, the entry's
+own arguments, a word read from data) to a fixed point, joining at every merge, and
+claims:
+
+- `WinMain`, in a GUI-subsystem program that imports `GetModuleHandleA`/`W` and
+  `GetStartupInfoA`/`W`: the image function that every call whose first argument is
+  only that module handle, whose second is only null and whose fourth is
+  `wShowWindow` or `SW_SHOWDEFAULT` reaches directly; a second function, or an
+  indirect call, given those arguments refuses. Its result must be the first
+  argument of a later call to an image function or to an import spelled `exit`
+  (with any leading underscores) or `ExitProcess`.
+  It is `wWinMain` where the image imports only the wide command-line routines
+  (`_wcmdln`, `GetCommandLineW`) and `WinMain` where it imports only the narrow
+  ones; both kinds or neither refuses.
+- `DllMain`, in a DLL: in the entry point's code, or in the one image function the
+  entry hands its three arguments to, an indirect call through a data word with
+  those arguments, at least two image functions called with exactly them, and
+  exactly one of those whose result the code may return.
+
+Every return of the callee must release the 16 (`WinMain`) or 12 (`DllMain`)
+bytes of its `__stdcall` arguments. The walk assumes what compiled code
+does: a callee keeps the callee-saved registers and writes its caller's frame only
+through an address it is passed and in its own argument slots, and two paths meet at
+one stack depth. A short image routine that calls nothing (`_SEH_prolog`,
+`_chkstk`) runs in place, since it sets the caller's frame pointer or moves its
+stack pointer; another image function releases what its returns state; after any
+other call the stack pointer is counted from that call, and the next merge lines
+the two counts up. A routine run in place runs nothing else in place. An
+instruction that branches inside itself (a `rep` prefix, `cmpxchg`) falls through
+to the next instruction in the walk, in the test for a routine that calls nothing
+and in the reading of a callee's returns alike. A comparison of constants decides
+its branch (`_chkstk`'s one-page test). Anything else is unknown, and an unknown
+argument refuses the claim. `WinMain(&__ImageBase, ...)` is not read here. The
+refusals of `pemain` apply, and a name the user gives the function replaces this
+one.
+
 (kuna) **The PE user entry** (`pemain`, always on;
 `decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_pemain.rs`). A PE's
 `AddressOfEntryPoint` is the C runtime's startup, not the program, so on a stripped
