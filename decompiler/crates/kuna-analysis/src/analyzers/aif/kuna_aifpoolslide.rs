@@ -79,6 +79,12 @@ impl<'a> LiteralWords<'a> {
         out
     }
 
+    /// The literal words `words`, as if loads had named them.
+    #[cfg(test)]
+    pub(super) fn with_words(mode: DecodeMode<'a>, words: impl IntoIterator<Item = u64>) -> Self {
+        LiteralWords { mode, words: words.into_iter().collect(), data_pointers: BTreeSet::new() }
+    }
+
     /// Add the words the speculative body `body` loads.
     pub(super) fn add_body(&mut self, listing: &Listing, decoder: &GapDecoder, body: &BTreeSet<u64>) {
         self.add_instructions(listing, decoder, body.iter().copied());

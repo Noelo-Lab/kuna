@@ -1487,6 +1487,7 @@ fn descend(
                         fingerprint_contexts.as_ref(),
                         frame_partition.as_ref(),
                         Some(&crate::aif::kuna_aifbracket::BracketEvidence::from_view(view, exec, ptr_width)),
+                        st.refs.iter().filter(|r| matches!(r.kind, XrefKind::Data | XrefKind::Read)).map(|r| r.to).collect(),
                     );
                     if let Some(file) = view.object().filter(|_| !interior_walks) {
                         crate::entry::drop_inside_sized_bodies(file, &mut found);
@@ -2294,11 +2295,15 @@ fn gap_entries(
     contexts: Option<&super::kuna_fingerprintcontext::FingerprintContexts>,
     frame: Option<&super::Listing>,
     bracket: Option<&crate::aif::kuna_aifbracket::BracketEvidence>,
+    named: BTreeSet<u64>,
 ) -> Vec<u64> {
     if funcs.len() < AIF_MIN_FUNCTIONS || partition.is_empty() {
         return Vec::new();
     }
     let mut listing = partition_listing(partition, funcs, coverage);
+    // (kuna `aiflinear`) The words decoded code reads or forms as a value are
+    // data, a switch's table among them: the linear decode stops at one.
+    listing.set_named_data(named);
     let _probe = crate::aif::arm_gap_probe_scope(translate);
     render_fingerprints(&mut listing, funcs, arch, translate, code_space, partition, contexts);
     let poolslide = (arch.analysis_aifpoolslide && crate::loadimage_object::is_arm32_language(&arch.archid))
