@@ -1545,10 +1545,15 @@ impl Funcdata {
             super::kuna_wrappedstackaggregate::map(self, space, offset, index.is_some(), ct.as_ref());
             // If there is an index Varnode, assume at least the 4 values [0,3].
             let mut min_items = if index.is_some() { 3 } else { -1 };
-            if index.is_some() && extent >= super::kuna_arrayextent::LEVEL_BOUND {
+            if index.is_some() {
                 let elem = ct.as_ref().map(|c| c.get_align_size()).filter(|&s| s > 0).unwrap_or(1);
                 let next = super::kuna_arrayextent::next_base(space, &base_offsets, offset);
-                match super::kuna_arrayextent::bounded_items(self, space, base, offset, next, elem) {
+                let items = (extent >= super::kuna_arrayextent::LEVEL_BOUND)
+                    .then(|| super::kuna_arrayextent::bounded_items(self, space, base, offset, next, elem))
+                    .flatten()
+                    // (kuna `countedwalk`) A base that starts a pointer walk a counter ends.
+                    .or_else(|| super::kuna_countedwalk::walk_items(self, space, base, offset, next, elem));
+                match items {
                     Some(items) => min_items = min_items.max(items - 1),
                     None if extent >= super::kuna_arrayextent::LEVEL_ON => {
                         unbounded.push(super::kuna_arrayextent::OpenBase { start: offset, elem });

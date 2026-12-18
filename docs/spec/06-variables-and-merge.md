@@ -2667,6 +2667,54 @@ about the source type, and no callee or import name is used
 (`kuna_callarrayextent.rs (coalesce_delay_slot_init)`). Other targets, and
 SPARC32 pairs whose second store is outside the delay slot, keep the split.
 
+**A counted pointer walk's extent (kuna `countedwalk`, default `on`).** An
+indexed base that starts a pointer walk has no index for `arrayextent` to
+bound: its one use is the entry input of a loop `MULTIEQUAL`, which the alias
+checker treats as an escape, so the base keeps the [0,3] floor and the slots
+the walk reads past it split into scalars. ChaCha20 built for AArch64 walks
+its 64-byte keystream block with `ldrb w13, [x11], #1` from `sp + 0x40` plus a
+masked start, counted down from `min(len, 64)` by `subs x8, x8, #1; b.ne`:
+upstream declares `int4 [8]` for the block, eight `int4` scalars for its other
+half, and a byte loop that subscripts past the array.
+`decompiler/crates/kuna-decomp/src/p6_variables/kuna_countedwalk.rs
+(walk_items)`, called from `funcdata_spacebase.rs (Funcdata::gather_open)`
+where `bounded_items` finds no bound, proves the walk's reach:
+
+- The pointer is a `MULTIEQUAL` in a loop header; the base arrives on an entry
+  edge and every back edge carries the pointer plus one positive constant
+  `step`. The entry pointer adds no value to the base's constant offset with a
+  negative sign, so the walk cannot start below it. Every use of the pointer
+  is a dereference at a constant offset at or above it, an additive step
+  towards one, the phi or a comparison (`kuna_countedwalk.rs (deref_extent)`).
+- A counter in the same header adds one constant `delta` on every back edge,
+  `delta` divides `step`, and a loop block that dominates every back edge
+  leaves the loop exactly when the counter, or the value its back edges carry,
+  equals a loop-invariant value (`kuna_countedwalk.rs (counter)`). The walk
+  then takes `(end - count) / delta` steps, assuming it ends by its count
+  rather than wrapping.
+- The walk's last byte is the entry pointer plus `step` times the steps plus
+  the widest dereference (one step less when the exit tests the stepped
+  counter). The entry pointer, the counter's entry value on the same edge and
+  the end value are linear forms over leaf values
+  (`kuna_countedwalk.rs (linear)`), so a leaf added to both the pointer and the
+  count cancels: `(sp + 0x40 + i) + (n - i)` is `sp + 0x40 + n`.
+- Each remaining leaf is bounded from above by a constant, by a mask (`x & m`
+  is at most `m` and at most `x`), or by the value-set analysis upstream runs
+  for load guards (`rangeutil.rs (ValueSetSolver)`), whose branch constraints
+  give `n = max(min(len, 64), 1)` the range `[1, 64]`; a leaf subtracted
+  contributes its lower bound (`kuna_countedwalk.rs (upper, lower)`).
+
+The base's open hint then reaches the bound, no further than the next pointer
+base above it, as `bounded_items` reaches a known-bits bound; a bound past 64
+KiB is no bound, before that stop applies (glibc's `_dl_runtime_profile_avx`
+copies `framesize` bytes to below its register block with such a walk). The reach is
+index evidence only: `RangeHint::attempt_join` joins the following hints of
+the array's element width, so the ChaCha20 block becomes `int4 [16]` and the
+stores to its second half print as elements, but a hint of another width (a
+16-byte vector store split into 8-byte halves past a byte array) still ends
+the array. A base with any other use, a walk with no such counter, or a leaf
+with no bound keeps upstream's floor.
+
 **Terminator absorption** (`option nulterminator`, **opt-in, default off**). An
 open hint that `attempt_join` cannot extend ends where the next hint starts, so
 `strncpy(buf, s, sizeof(buf) - 1); buf[sizeof(buf) - 1] = 0;` splits into `char
