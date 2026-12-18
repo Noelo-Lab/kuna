@@ -99,10 +99,7 @@ pub(super) fn slots(file: &object::File<'_>) -> (bool, BTreeMap<u64, Vec<u8>>) {
 /// Resolve global PIC stub identities under the compiler and ABI assumptions
 /// documented for `ppc32picimports abi`. This is not the caller-local `on` mode.
 pub fn resolve_with_pic_abi(file: &object::File<'_>) -> Vec<super::format::ImportSym> {
-    resolve_impl(file, true).into_iter().map(|s| super::format::ImportSym {
-        addr: s.addr, name: s.name, kind: super::format::ImportSymKind::Import, raw: None,
-        source: crate::kuna_namesource::NameSource::SymbolTable,
-    }).collect()
+    resolve_impl(file, true).into_iter().map(Into::into).collect()
 }
 
 pub(super) fn resolve(file: &object::File<'_>) -> Vec<PltSym> {

@@ -145,7 +145,19 @@ the order is load-bearing:
    `data_symbol_records` and `import_slot_records` list the records with the
    loader's own (each data symbol's spelling, stated size and binding; each import
    slot's import and the binding of the undefined symbol it imports), and
-   `FunctionEntry::import` names the import a loader-bound stub forwards to. The
+   `FunctionEntry::import` names the import a loader-bound stub forwards to. An
+   ELF symbol's binding is its `st_info`'s: `STB_LOCAL`, `STB_GLOBAL` and
+   `STB_WEAK` read as those, and any other (`STB_GNU_UNIQUE`) as `unknown`
+   (`decompiler/crates/kuna-analysis/src/kuna_namesource.rs (symbol_binding)`).
+   A PE's named data export that no data symbol spells has a data record with
+   no size and no binding, which the export table states neither of, and nothing
+   installs it
+   (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (pe_data_exports)`).
+   A Mach-O symbol pointer whose import is a data object is no stub and no
+   function entry, but its slot record names the import; and a stripped Mach-O
+   stub whose indirect-symbol entry `strip` overwrote states the import its
+   slot's chained bind names, as that slot's record does
+   (`decompiler/crates/kuna-analysis/src/loader/kuna_stubbinds.rs (stub_binds)`). The
    function and data records hold one record per spelling at an address, where
    the stream and the installed globals hold at most one name: identical-code folding
    puts one generic function's instances at one entry under spellings the loader
@@ -157,7 +169,7 @@ the order is load-bearing:
    where `loader_alias` marks it. `loader_alias` states where the name stands in
    the table, not what uses it: a function lookup reads one alias per name, and a
    data lookup still resolves a later name another source gives the address too,
-   such as each data name a Mach-O image exports. A
+   such as each data name a Mach-O or PE image exports. A
    stub's import and its slot record's import name are the same string, the name
    kuna installs (`printf` for a Mach-O `_printf`, an ELF name without its
    `@VERSION`), so a stub joins its slot by it; the slot record's `NameOrigin`

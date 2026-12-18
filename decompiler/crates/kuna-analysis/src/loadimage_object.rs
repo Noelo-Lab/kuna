@@ -869,6 +869,10 @@ pub struct ObjectLoadImage {
     datasym_spellings: Vec<DataSym>,
     /// A PE or Mach-O image's data exports as `(vma, name)`; see [`ObjectLoadImage::data_exports`].
     data_exports: Vec<(u64, String)>,
+    /// A PE image's named data exports that no data symbol spells at their
+    /// address, each with whether an earlier name already names it; see
+    /// [`ObjectLoadImage::data_export_records`]. Only the records read this list.
+    datasym_exports: Vec<(DataSym, bool)>,
     /// (kuna `globalref`) Sorted, merged `[start, stop]` ranges of the sections
     /// the program's own data objects live in; see
     /// [`crate::loader::kuna_globalref`].
@@ -984,6 +988,33 @@ fn collect_data_sym<'a>(
     } else {
         further.push(symbol);
     }
+}
+
+/// A PE image's named data exports as data symbols, where no symbol of
+/// `primary` or `further` spells one at its address: a PE's COFF symbols state
+/// no size, so the loader reads no data symbol from them, and the export table
+/// is what names its exported data. Each has no size and no binding, which the
+/// table states neither of, and is flagged when a data symbol or an earlier
+/// export already names its address. Empty for a non-PE image.
+fn pe_data_exports(file: &object::File, primary: &[DataSym], further: &[DataSym], mode: NameChars) -> Vec<(DataSym, bool)> {
+    let mut known: std::collections::BTreeSet<(u64, Vec<u8>)> =
+        primary.iter().chain(further).map(|s| (s.addr, s.spelling.clone())).collect();
+    let mut held: std::collections::BTreeSet<u64> = primary.iter().map(|s| s.addr).collect();
+    let mut out = Vec::new();
+    for (addr, spelling) in crate::loader::pe_iat::data_exports(file) {
+        if !known.insert((addr, spelling.clone())) {
+            continue;
+        }
+        let (name, raw) = data_names(spelling.clone(), mode);
+        if name.is_empty() {
+            continue;
+        }
+        let later = !held.insert(addr);
+        let symbol =
+            DataSym { addr, name, size: 0, raw, spelling, source: NameSource::SymbolTable, binding: None, size_stated: false };
+        out.push((symbol, later));
+    }
+    out
 }
 
 /// The symbols of `further` whose `(addr, spelling)` neither `primary` nor an
@@ -1656,6 +1687,16 @@ impl ObjectLoadImage {
                 aliases.push(stated(&p, 0));
             }
         }
+        // A Mach-O symbol pointer whose import is a data object stays out of the
+        // import stream (`machodataslots`), so it is no stub and no function
+        // entry; its import still names the slot's record, with its spelling.
+        if is_macho {
+            named_imports.extend(
+                crate::loader::macho_stubs::resolve_macho_data_import_slot_spellings(&file, bytes)
+                    .into_iter()
+                    .map(|(addr, name, raw)| (addr, name, Some(raw), NameSource::SymbolTable)),
+            );
+        }
 
         // 3. `.dynsym` defined functions (stripped-but-dynamic fallback): a
         //    dynamic binary stripped of `.symtab` still exports its defined
@@ -1730,7 +1771,7 @@ impl ObjectLoadImage {
         let in_data = |addr: u64| {
             sections.iter().any(|s| s.flags & section_flags::CODE == 0 && addr.wrapping_sub(s.vma) < s.size)
         };
-        let (import_stubs, import_slot_names) = import_bindings(
+        let (mut import_stubs, mut import_slot_names) = import_bindings(
             named_imports,
             elf_stub_slots,
             &import_slots,
@@ -1740,6 +1781,30 @@ impl ObjectLoadImage {
             if file.is_64() { 8 } else { 4 },
             &undefined_bindings(&file),
         );
+        // A stripped Mach-O stub whose indirect-symbol entry `strip` overwrote is
+        // named from its slot's chained bind (`stubbinds`): the stub and the slot
+        // it jumps through state the bind's import together, with the binding
+        // the chained import states.
+        if is_macho {
+            for bind in crate::loader::kuna_stubbinds::stub_binds(&file, bytes) {
+                let spelling = bind.spelling.into_bytes();
+                let import = spelling.strip_prefix(b"_").unwrap_or(&spelling).to_vec();
+                import_stubs.push((bind.stub, import.clone()));
+                if import_slot_names.iter().all(|slot| slot.addr != bind.slot) {
+                    import_slot_names.push(NamedSlot {
+                        addr: bind.slot,
+                        width: 8,
+                        name: import,
+                        raw: Some(spelling),
+                        source: NameSource::SymbolTable,
+                        binding: Some(if bind.weak { "weak" } else { "global" }),
+                    });
+                }
+            }
+            import_stubs.sort_unstable();
+            import_stubs.dedup_by_key(|stub| stub.0);
+            import_slot_names.sort_by_key(|slot| slot.addr);
+        }
 
         // (kuna `dynrelocs`) A linked image's `PT_LOAD` bytes are the LINKER's,
         // not the run-time loader's: every slot a dynamic relocation fills reads
@@ -1781,6 +1846,7 @@ impl ObjectLoadImage {
             segment_info,
             executable_segments,
             inaccessible_segments,
+            datasym_exports: pe_data_exports(&file, &datasyms, &further_data, namechars),
             datasym_spellings: distinct_data_spellings(&datasyms, further_data),
             datasyms: distinct_data_names(datasyms, &[&funcsyms, &funcsym_aliases]),
             funcsyms,
@@ -1999,6 +2065,7 @@ impl ObjectLoadImage {
             segment_info: Vec::new(),
             executable_segments: Vec::new(),
             inaccessible_segments: Vec::new(),
+            datasym_exports: pe_data_exports(file, &datasyms, &further_data, namechars),
             datasym_spellings: distinct_data_spellings(&datasyms, further_data),
             datasyms: distinct_data_names(datasyms, &[&funcsyms, &funcsym_aliases]),
             funcsyms,
@@ -2321,6 +2388,17 @@ impl ObjectLoadImage {
     /// each one a Mach-O image exports ([`Self::data_exports`]).
     pub fn data_symbol_spelling_records(&self) -> Vec<LoaderSymbol> {
         self.datasym_spellings.iter().map(DataSym::record).collect()
+    }
+
+    /// (kuna) Each named PE data export that no data symbol spells at its
+    /// address, with whether a data symbol or an earlier export already names
+    /// that address: the export table's name and spelling, what states it (the
+    /// symbol table, which covers the export table), and no size or binding,
+    /// which the table states neither of. A DLL with no COFF symbol table names
+    /// its exported data only here. The engine installs none of them; a lookup
+    /// resolves each ([`Self::data_exports`]).
+    pub fn data_export_records(&self) -> Vec<(LoaderSymbol, bool)> {
+        self.datasym_exports.iter().map(|(sym, later)| (sym.record(), *later)).collect()
     }
 
     /// (kuna) Each import stub the loader binds, as `(entry, import)`: an ELF
@@ -2655,7 +2733,7 @@ impl LoadImage for ObjectLoadImage {
         for slot in &mut self.import_slot_names {
             slot.addr = slot.addr.wadd(badjust);
         }
-        for sym in self.datasyms.iter_mut().chain(&mut self.datasym_spellings) {
+        for sym in self.datasyms.iter_mut().chain(&mut self.datasym_spellings).chain(self.datasym_exports.iter_mut().map(|(sym, _)| sym)) {
             sym.addr = sym.addr.wadd(badjust);
         }
         for (part, parent) in &mut self.func_split_parts {

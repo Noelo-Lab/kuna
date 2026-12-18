@@ -18,7 +18,9 @@
 //! Swift and Itanium names demangled, as the indirect-symbol walk's names are.
 //! A stub the walk already named, a stub that does not decode, and a slot with
 //! no bind or a bind with an addend are left alone. Inert on any image with no
-//! chained fixups.
+//! chained fixups. The loader reads the same binds ([`stub_binds`]) for its stub
+//! and slot records, so the stub's `FunctionEntry::import` and its slot's record
+//! name the import alike.
 
 use std::collections::HashSet;
 
@@ -43,18 +45,33 @@ impl AnalysisPass for StubBindsPass {
 
     fn run(&self, ctx: &AnalysisCtx) -> AnalysisOutput {
         let mut out = AnalysisOutput::default();
-        for (addr, (name, spelling)) in stub_binds(ctx.file, ctx.bytes) {
-            let origin = crate::kuna_namesource::NameOrigin::spelled(crate::kuna_namesource::NameSource::SymbolTable, &name, spelling);
-            out.symbols.push(SymFact { addr, name, kind: SymKind::Function, origin });
+        for bind in stub_binds(ctx.file, ctx.bytes) {
+            let origin = crate::kuna_namesource::NameOrigin::spelled(crate::kuna_namesource::NameSource::SymbolTable, &bind.name, bind.spelling);
+            out.symbols.push(SymFact { addr: bind.stub, name: bind.name, kind: SymKind::Function, origin });
         }
         out
     }
 }
 
-/// `(stub, name)` for every `S_SYMBOL_STUBS` entry the indirect-symbol walk
-/// left unnamed whose slot carries an addend-free chained bind, sorted by stub.
-/// The chains are walked only when the walk left some stub unnamed.
-pub(crate) fn stub_binds(file: &object::File, bytes: &[u8]) -> Vec<(u64, (String, String))> {
+/// One stub named from its slot's chained bind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StubBind {
+    /// The stub's entry.
+    pub stub: u64,
+    /// The pointer slot it jumps through, which the bind fills.
+    pub slot: u64,
+    /// The import's name, one leading `_` stripped and demangled.
+    pub name: String,
+    /// The bind's own spelling of the import (`___chkstk_darwin`).
+    pub spelling: String,
+    /// Whether the chained import is a weak import.
+    pub weak: bool,
+}
+
+/// Every `S_SYMBOL_STUBS` entry the indirect-symbol walk left unnamed whose
+/// slot carries an addend-free chained bind, sorted by stub. The chains are
+/// walked only when the walk left some stub unnamed.
+pub(crate) fn stub_binds(file: &object::File, bytes: &[u8]) -> Vec<StubBind> {
     let object::File::MachO64(macho) = file else { return Vec::new() };
     let decode: fn(&[u8], u64) -> Option<u64> = match file.architecture() {
         object::Architecture::Aarch64 => a64_stub_slot,
@@ -84,11 +101,15 @@ pub(crate) fn stub_binds(file: &object::File, bytes: &[u8]) -> Vec<(u64, (String
         return Vec::new();
     }
     let fixups = resolve_chained_fixups(file, bytes);
-    let mut out: Vec<(u64, (String, String))> = unnamed
+    let mut out: Vec<StubBind> = unnamed
         .into_iter()
-        .filter_map(|(addr, stub)| Some((addr, decode(stub, addr).and_then(|slot| bind_name(&fixups, slot))?)))
+        .filter_map(|(stub, code)| {
+            let slot = decode(code, stub)?;
+            let (name, spelling, weak) = bind_name(&fixups, slot)?;
+            Some(StubBind { stub, slot, name, spelling, weak })
+        })
         .collect();
-    out.sort_unstable();
+    out.sort_unstable_by_key(|bind| bind.stub);
     out
 }
 
@@ -118,17 +139,17 @@ fn stub_sections<'data, 'file>(
     })
 }
 
-/// The import name of the addend-free bind on `slot`, demangled.
-/// The name the bind at `slot` states, as the loader spells an import, with the
-/// bind's own spelling.
-fn bind_name(fixups: &ChainedFixups, slot: u64) -> Option<(String, String)> {
+/// The name the addend-free bind at `slot` states, as the loader spells an
+/// import and demangled, with the bind's own spelling and whether it is a weak
+/// import.
+fn bind_name(fixups: &ChainedFixups, slot: u64) -> Option<(String, String, bool)> {
     let bind = fixups.bind_at(slot).filter(|bind| bind.addend == 0)?;
     let spelling = std::str::from_utf8(&bind.name).ok()?;
     let name = spelling.strip_prefix('_').unwrap_or(spelling);
     if name.is_empty() {
         return None;
     }
-    Some((crate::demangle::demangle_name(name).unwrap_or_else(|| name.to_string()), spelling.to_string()))
+    Some((crate::demangle::demangle_name(name).unwrap_or_else(|| name.to_string()), spelling.to_string(), bind.weak))
 }
 
 /// The slot an arm64 stub at `pc` jumps through: fold `adrp`, `add` and the
@@ -190,7 +211,13 @@ mod tests {
         let file = object::File::parse(bytes.as_slice()).expect("parse Mach-O");
         assert_eq!(
             stub_binds(&file, &bytes),
-            vec![(0x100000520, ("__chkstk_darwin".to_string(), "___chkstk_darwin".to_string()))]
+            vec![StubBind {
+                stub: 0x100000520,
+                slot: 0x100004000,
+                name: "__chkstk_darwin".to_string(),
+                spelling: "___chkstk_darwin".to_string(),
+                weak: false,
+            }]
         );
     }
 

@@ -86,12 +86,22 @@ pub(crate) fn resolve_macho_import_slots(
 }
 
 /// Resolve the symbol-pointer slots whose import is a data object (`(slot VA,
-/// raw import name)`), which [`resolve_macho_imports`] leaves out: see
-/// [`super::kuna_machodataslots`].
+/// import name)`, the name without its leading `_`), which
+/// [`resolve_macho_imports`] leaves out: see [`super::kuna_machodataslots`].
 pub(crate) fn resolve_macho_data_import_slots(
     file: &object::File,
     bytes: &[u8],
 ) -> Vec<(u64, Vec<u8>)> {
+    resolve_macho_indirect_symbols(file, bytes).data_slots.into_iter().map(|(addr, name, _)| (addr, name)).collect()
+}
+
+/// [`resolve_macho_data_import_slots`] with each import's own spelling, as
+/// `(slot VA, import name, spelling)` (`OBJC_CLASS_$_NSObject`,
+/// `_OBJC_CLASS_$_NSObject`), for the slot records.
+pub(crate) fn resolve_macho_data_import_slot_spellings(
+    file: &object::File,
+    bytes: &[u8],
+) -> Vec<(u64, Vec<u8>, Vec<u8>)> {
     resolve_macho_indirect_symbols(file, bytes).data_slots
 }
 
@@ -99,7 +109,7 @@ pub(crate) fn resolve_macho_data_import_slots(
 struct MachOIndirectSymbols {
     imports: Vec<ImportSym>,
     import_slots: Vec<(u64, u64)>,
-    data_slots: Vec<(u64, Vec<u8>)>,
+    data_slots: Vec<(u64, Vec<u8>, Vec<u8>)>,
 }
 
 fn resolve_macho_indirect_symbols(
@@ -283,7 +293,7 @@ where
                     out.import_slots.push((addr, last_open));
                 }
                 if super::kuna_machodataslots::is_data_import(raw_name) {
-                    out.data_slots.push((addr, name));
+                    out.data_slots.push((addr, name, raw_name.to_vec()));
                     continue;
                 }
             }

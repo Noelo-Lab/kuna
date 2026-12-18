@@ -508,3 +508,96 @@ fn a_later_data_name_is_marked_though_a_macho_export_resolves_it() {
         assert!(marked_exports > 0, "{fixture} exports a later name at an address it shares: {shared:?}");
     }
 }
+
+/// A DLL with no COFF symbol table names its exported data only in its export
+/// table: each named data export has a record, with no size and no binding,
+/// which the table states neither of. `pe_dataexport_x86_64.dll` exports
+/// `exported_counter` a second time as `counter_alias`, and the later name in
+/// the table's order is marked. A lookup resolves every one.
+#[test]
+fn a_pe_data_export_has_a_record() {
+    use object::{Object, ObjectSection};
+    let fixture = "pe_dataexport_x86_64.dll";
+    let path = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(fixture);
+    let bytes = std::fs::read(path).unwrap();
+    let file = object::File::parse(&*bytes).unwrap();
+    assert_eq!(file.symbols().count(), 0, "no COFF symbol table");
+    let code: Vec<(u64, u64)> = file
+        .sections()
+        .filter(|s| s.kind() == object::SectionKind::Text)
+        .map(|s| (s.address(), s.size()))
+        .collect();
+    let exports: Vec<(u64, String)> = file
+        .exports()
+        .unwrap()
+        .into_iter()
+        .filter(|e| !code.iter().any(|&(lo, size)| e.address() >= lo && e.address() - lo < size))
+        .map(|e| (e.address(), String::from_utf8(e.name().to_vec()).unwrap()))
+        .collect();
+    assert_eq!(exports.len(), 3, "{exports:?}");
+    let prog = load(fixture);
+    let records = prog.data_symbol_records();
+    let mut named = std::collections::BTreeSet::new();
+    for (addr, spelling) in &exports {
+        let with: Vec<_> = records.iter().filter(|r| r.addr == *addr && r.raw_name() == spelling).collect();
+        assert_eq!(with.len(), 1, "{spelling} at {addr:#x}: {with:?}");
+        assert_eq!(with[0].size, None, "{spelling}");
+        assert_eq!(with[0].binding, None, "{spelling}");
+        assert_eq!(with[0].origin.source, NameSource::SymbolTable, "{spelling}");
+        assert_eq!(with[0].loader_alias, !named.insert(*addr), "{spelling}: marked after the table's first name at {addr:#x}");
+        assert_eq!(prog.lookup_data_alias(spelling), Some(*addr), "{spelling}");
+    }
+    assert!(named.len() < exports.len(), "one address has two names");
+}
+
+/// An ELF symbol's binding is its own `st_info`'s: a `STB_GNU_UNIQUE` object
+/// reads `unknown`, not `global`, in a relocatable object and in a linked
+/// shared object alike (`gnu_unique_x86_64.o`, `.so`, from `gnu_unique.s`).
+#[test]
+fn an_elf_binding_the_records_cannot_state_is_unknown() {
+    use object::{Object, ObjectSymbol};
+    for fixture in ["gnu_unique_x86_64.o", "gnu_unique_x86_64.so"] {
+        let path = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(fixture);
+        let bytes = std::fs::read(path).unwrap();
+        let file = object::File::parse(&*bytes).unwrap();
+        let expected: Vec<(String, &str)> = file
+            .symbols()
+            .filter(|s| s.kind() == object::SymbolKind::Data && !s.is_undefined())
+            .map(|s| {
+                let object::SymbolFlags::Elf { st_info, .. } = s.flags() else { panic!("an ELF symbol") };
+                let binding = match st_info >> 4 {
+                    object::elf::STB_LOCAL => "local",
+                    object::elf::STB_GLOBAL => "global",
+                    object::elf::STB_WEAK => "weak",
+                    _ => "unknown",
+                };
+                (s.name().unwrap().to_string(), binding)
+            })
+            .collect();
+        assert!(expected.iter().any(|(_, b)| *b == "unknown"), "{fixture} has a STB_GNU_UNIQUE object");
+        assert!(expected.iter().any(|(_, b)| *b == "global"), "{fixture} has a STB_GLOBAL object");
+        let prog = load(fixture);
+        let records = prog.data_symbol_records();
+        for (name, binding) in &expected {
+            let record = records.iter().find(|r| r.raw_name() == name).unwrap_or_else(|| panic!("{fixture}: {name}"));
+            assert_eq!(record.binding.as_deref(), Some(*binding), "{fixture}: {name}");
+        }
+    }
+}
+
+/// `strip` overwrote the stub's and the slot's indirect-symbol entries of
+/// `macho_stubs_stripped_arm64` with `INDIRECT_SYMBOL_LOCAL | ABS`, and the
+/// slot's chained bind still names the import (`dyld_info -fixups`: the
+/// `__got` slot at 0x100004000 binds `libSystem/___chkstk_darwin`). The stub's
+/// entry and the slot's record state that import alike, so they join by name.
+#[test]
+fn a_chained_bind_names_a_stripped_stubs_import_and_its_slot() {
+    let prog = load("macho_stubs_stripped_arm64");
+    assert_eq!(entry(&prog, 0x100000520).import.as_deref(), Some("__chkstk_darwin"));
+    let slot = prog.import_slot_records().iter().find(|s| s.addr == 0x100004000).expect("the slot's record");
+    let (name, origin) = slot.import.as_ref().expect("the slot's import");
+    assert_eq!(name, "__chkstk_darwin");
+    assert_eq!(origin.raw_name(name), "___chkstk_darwin");
+    assert_eq!(origin.source, NameSource::SymbolTable);
+    assert_eq!(slot.binding, Some("global"), "the chained import is not a weak import");
+}

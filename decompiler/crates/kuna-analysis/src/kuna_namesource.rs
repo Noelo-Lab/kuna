@@ -109,12 +109,23 @@ pub fn full_name(raw: &str) -> String {
 }
 
 /// The binding an object file's symbol table states for `sym`: `weak`,
-/// `local` or `global`, else `unknown`. An undefined Mach-O symbol is `weak`
-/// only with `N_WEAK_REF` (0x40), the import that may be missing. Its 0x80 is
-/// `N_REF_TO_WEAK`, a strong reference to a weak definition, and not the
-/// `N_WEAK_DEF` it is on a definition (`mach-o/nlist.h`); `object`'s
+/// `local` or `global`, else `unknown`. An ELF symbol's is its `st_info`
+/// binding: `STB_LOCAL`, `STB_GLOBAL` and `STB_WEAK` read as those, and any
+/// other (`STB_GNU_UNIQUE`, the OS and processor ranges) as `unknown`, since
+/// `object`'s `is_global` is only "not local". An undefined Mach-O symbol is
+/// `weak` only with `N_WEAK_REF` (0x40), the import that may be missing. Its
+/// 0x80 is `N_REF_TO_WEAK`, a strong reference to a weak definition, and not
+/// the `N_WEAK_DEF` it is on a definition (`mach-o/nlist.h`); `object`'s
 /// `is_weak` tests both bits.
 pub fn symbol_binding<'data, S: object::ObjectSymbol<'data>>(sym: &S) -> &'static str {
+    if let object::SymbolFlags::Elf { st_info, .. } = sym.flags() {
+        return match st_info >> 4 {
+            object::elf::STB_LOCAL => "local",
+            object::elf::STB_GLOBAL => "global",
+            object::elf::STB_WEAK => "weak",
+            _ => "unknown",
+        };
+    }
     let weak = match sym.flags() {
         object::SymbolFlags::MachO { n_desc } if sym.is_undefined() => n_desc & object::macho::N_WEAK_REF != 0,
         _ => sym.is_weak(),

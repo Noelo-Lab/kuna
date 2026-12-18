@@ -8991,7 +8991,9 @@ those two linkers (tool `LD`, 3, or `LLD`, 4, in `mach-o/loader.h`). It refuses 
 image that lists any other tool, lists none (Go's linker writes `LC_BUILD_VERSION`
 with no tools), or has no `LC_BUILD_VERSION` (one built for macOS 10.13 or earlier
 records `LC_VERSION_MIN_MACOSX`, which names no tool). It also refuses one that carries a Go
-section (`__gopclntab`, `__go_buildinfo`) whatever linked it. The name's source
+section (`__gopclntab`, `__go_buildinfo`) whatever linked it, and one whose load
+commands do not all read, or whose `LC_BUILD_VERSION` counts more tool records
+than it holds: only a scan that finishes can license the name. The name's source
 is its own, `NameSource::LcMainConvention`, not a composed name. The limit: the
 image does not record `-e`, so an entry linked with `-e _other` is named `main` all
 the same (`tests/fixtures/macho-lc-main/c-x86_64-entry-other-stripped`). The name
@@ -9002,15 +9004,25 @@ symbol win, and the canonical inventory reports a name any source states before
 this one (§0.1). It is spelled `main`, not `_main`: the underscore is the Mach-O
 assembler's C-symbol decoration, and the C name is what was asked for.
 
-The prototype rides the same fact, for the reason `entrymainproto` exists — body-driven
-recovery has nothing to find in a `main` that ignores its arguments — but it is
-spelled with two parameters on purpose. Where the pass names the entry at all,
-the linker's default made it the C `main` (with the `-e` limit above), so the
-spelling is `int main(int argc, char **argv)`, which also lets a
-string literal render through `argv[i]`. `envp` is deliberately
-not declared — `dyld` does pass it and a fourth `apple` pointer, but the extra
-unused slots cost more noise than they buy, and a `main` that really reads `envp`
-still shows the third argument register in its body.
+The declaration rides the same fact, but as a convention, not a fact about the
+function: with the `-e` limit above the entry may be any function. So the pass
+hands `int main(int argc, char **argv)` over by the entry's address through
+`AnalysisOutput::main_decl_at`, the seam `elfmain` uses for a symbol-named
+`main` (§1.5 below), and locks no input, where `entrymainproto` applies a PE
+`main`'s declaration locked because a source names that function. The drive
+locks only the `int` return, and a parameter the function's own analysis
+recovers takes `argc` or `argv`, with its type, only where the inputs the body
+reads are exactly the first runtime arguments
+(`decompiler/crates/kuna-decomp/src/p1_partition/kuna_elfmaindecl.rs`). A `main`
+that reads only `argc` declares `int main(int argc)`, and the `-e _other` image's
+entry, `other(int argc)`, declares the same with no input locked
+(`decompiler/crates/kuna-console/tests/verify_machomain.rs
+(the_convention_locks_no_input)`). Where the pass names the entry at all, the
+linker's default made it the C `main` (with the `-e` limit), so the runtime's
+`int` and `char **` are the honest types for what the body reads, which also
+lets a string literal render through `argv[i]`. `envp` is deliberately not
+declared: `dyld` does pass it and a fourth `apple` pointer, but a `main` that
+really reads `envp` still shows the third argument register in its body.
 
 The refusals are what keep the claim honest. The pass refuses anything that is
 not an `MH_EXECUTE` Mach-O, an image with no `LC_MAIN` (an `LC_UNIXTHREAD`-only
@@ -9018,8 +9030,8 @@ image's entry is the crt's `start`, not `main`), an entry outside every
 executable section, an entry a symbol, stub or export already names (a named
 entry has a better name coming from whatever named it, and the Mach-O import
 resolver registers the export trie, which `llvm-strip` keeps), an image that
-already defines a symbol spelled `main`, which would make the by-name prototype
-park ambiguous, and every image the linker rule above refuses
+already defines a symbol spelled `main`, which would give two functions one
+name, and every image the linker rule above refuses
 (`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_machomain.rs
 (entry_main_vma)`, the linker rule last). A sweep of the 23 Mach-O images of the
 RE corpus predates the linker rule. Then the pass fired on 8 and declined 15: 12

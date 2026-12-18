@@ -879,25 +879,29 @@ pub struct FunctionSymbolRecord {
 pub struct DataSymbolRecord {
     pub addr: u64,
     pub name: String,
-    /// The byte size its source states; `None` where it states none.
+    /// The byte size its source states; `None` where it states none (a Mach-O
+    /// `nlist`, a PE export).
     pub size: Option<u64>,
-    /// What states the name: the symbol table or debug information for the
-    /// binary's own data symbols, the analysis for a label it composes.
+    /// What states the name: the symbol table (a PE's export table among its
+    /// tables) or debug information for the binary's own data symbols, the
+    /// analysis for a label it composes.
     pub origin: NameOrigin,
-    /// The binding the symbol table states; `None` where none is read.
+    /// The binding the symbol table states; `None` where none is read (a PE
+    /// export states none).
     pub binding: Option<String>,
     /// Whether the symbol table gives the name at the address after another:
     /// the loader takes the first name it reads there, in table order, as the
     /// object's data symbol, and each later one is marked (glibc names one
-    /// object `_environ`, `__environ` and `environ`). The flag states where the
-    /// name stands in the table, not what uses it. From the table, the engine
-    /// installs at most the first name (spelled as the `symbolnamechars` mode
-    /// asks), and only where nothing holds the address already, such as a
-    /// function, a debug-information global or a detected string; it installs
-    /// no later one. A lookup ([`ConsoleProgram::lookup_data_alias`]) still
-    /// resolves a later name that another source gives the address too: each
-    /// data name a Mach-O image exports, and a name an analysis gives the
-    /// object.
+    /// object `_environ`, `__environ` and `environ`). A PE's data export is
+    /// marked where a data symbol or an earlier export names its address. The
+    /// flag states where the name stands in the table, not what uses it. From
+    /// the table, the engine installs at most the first name (spelled as the
+    /// `symbolnamechars` mode asks, and never a PE export), and only where
+    /// nothing holds the address already, such as a function, a
+    /// debug-information global or a detected string; it installs no later
+    /// one. A lookup ([`ConsoleProgram::lookup_data_alias`]) still resolves a
+    /// later name that another source gives the address too: each data name a
+    /// Mach-O or PE image exports, and a name an analysis gives the object.
     pub loader_alias: bool,
 }
 
@@ -946,6 +950,7 @@ struct LoaderRecords {
     aliases: Vec<kuna_analysis::loadimage_object::LoaderSymbol>,
     data: Vec<kuna_analysis::loadimage_object::LoaderSymbol>,
     data_spellings: Vec<kuna_analysis::loadimage_object::LoaderSymbol>,
+    data_exports: Vec<(kuna_analysis::loadimage_object::LoaderSymbol, bool)>,
     import_slots: Vec<kuna_analysis::loadimage_object::ImportSlotRecord>,
     segments: Vec<kuna_analysis::loadimage_object::SegmentRecord>,
 }
@@ -2583,8 +2588,10 @@ impl ConsoleProgram {
     }
 
     /// (kuna) Every name of every named data object: the loader's data
-    /// symbols, named as the loader names them, and each data name the
-    /// analysis installed from a name fact (debug information, runtime
+    /// symbols, named as the loader names them, each named PE data export no
+    /// data symbol spells (with no size and no binding, which the export table
+    /// states neither of; the engine installs none of them), and each data
+    /// name the analysis installed from a name fact (debug information, runtime
     /// metadata, or a label it composes), each with what states it. One record
     /// per spelling at an address, each with its own size and binding. From
     /// the symbol table the engine installs at most one name per address, the
@@ -2603,6 +2610,7 @@ impl ConsoleProgram {
         };
         let mut out: Vec<DataSymbolRecord> = self.loader_records.data.iter().map(|s| loader(s, false))
             .chain(self.loader_records.data_spellings.iter().map(|s| loader(s, true)))
+            .chain(self.loader_records.data_exports.iter().map(|(s, later)| loader(s, *later)))
             .collect();
         let analysis: Vec<DataSymbolRecord> = {
             let mut stated: std::collections::BTreeSet<(u64, &str)> =
@@ -6438,6 +6446,7 @@ pub(crate) fn bootstrap_object(
         aliases: loader.func_symbol_spelling_records(),
         data: loader.data_symbol_records(),
         data_spellings: loader.data_symbol_spelling_records(),
+        data_exports: loader.data_export_records(),
         import_slots: loader.import_slot_records(),
         segments: loader.segment_records(),
     };

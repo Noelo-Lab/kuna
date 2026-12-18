@@ -654,12 +654,13 @@ pub struct AnalysisOutput {
     /// load. The commit stashes them on the architecture
     /// (`Architecture::arm_float_library_prototypes`).
     pub arm_float_prototypes: Vec<(Option<u64>, kuna_decomp::fspec::PrototypePieces)>,
-    /// The C runtime declaration `elfmain` has for an executable's own
-    /// symbol-named `main`, keyed by entry address (an ARM Thumb symbol's mode
-    /// bit cleared). The commit keeps it OFF the symbol; the drive applies it
-    /// inside `main`'s own analysis, naming and typing only the parameters that
-    /// analysis recovers (`kuna_decomp::kuna_elfmaindecl`). The full
-    /// three-parameter pieces, named argc/argv/envp.
+    /// The C runtime declaration for an executable's own `main`, keyed by entry
+    /// address (an ARM Thumb symbol's mode bit cleared): `elfmain`'s for a
+    /// symbol-named `main` (argc/argv/envp), and `machomain`'s for the Mach-O
+    /// `LC_MAIN` convention's (argc/argv). The commit keeps it OFF the symbol;
+    /// the drive applies it inside `main`'s own analysis, naming and typing only
+    /// the parameters that analysis recovers and locking no input
+    /// (`kuna_decomp::kuna_elfmaindecl`).
     pub main_decl_at: Vec<(u64, kuna_decomp::fspec::PrototypePieces)>,
     /// The declarations Windows and its C runtimes state for a program's own
     /// entry functions (`main`, `WinMain`, ...), by name: what finds the

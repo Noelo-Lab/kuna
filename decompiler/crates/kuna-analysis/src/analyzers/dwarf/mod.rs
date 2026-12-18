@@ -1384,7 +1384,7 @@ impl DwarfPass {
                                 addr: low_pc,
                                 name: res.name.clone(),
                                 kind: SymKind::Function,
-                                origin: crate::kuna_namesource::NameOrigin::spelled(crate::kuna_namesource::NameSource::DebugInfo, &res.name, snap.spelling()),
+                                origin: crate::kuna_namesource::NameOrigin::spelled(crate::kuna_namesource::NameSource::DebugInfo, &res.name, &res.spelling),
                             });
                         }
                         if let Some(pieces) =

@@ -1,5 +1,6 @@
-//! (kuna) `machomain` — name the Mach-O `LC_MAIN` entry routine `main` and give
-//! it the conventional `int main(int, char **)` prototype (P1 program prep).
+//! (kuna) `machomain` — name the Mach-O `LC_MAIN` entry routine `main` and
+//! declare the C runtime's `int main(int, char **)` as far as its body reads
+//! the arguments (P1 program prep).
 //!
 //! On a stripped Mach-O executable every function comes out `sub_<addr>`, and
 //! the one an agent needs first — the program's entry — is indistinguishable
@@ -26,22 +27,35 @@
 //! runtime's `_rt0_arm64_darwin`, not at `main`, so a Go image is refused on
 //! that and, should another linker have linked it, on its Go sections. The
 //! image does not record `-e`, so an entry linked with `-e` is named `main` all
-//! the same: that is this pass's limit.
+//! the same: that is this pass's limit. The scan must finish: a load command
+//! that does not read, or an `LC_BUILD_VERSION` whose tool list runs past it,
+//! leaves the entry unnamed, since a tool a later command states is unknown.
 //!
 //! Two things are applied together, because they come from the same fact:
 //!
 //! - the **name** `main`, through the `entry_names` overlay the commit boundary
 //!   already consults for the ELF `_INIT_<i>`/`_DT_INIT` names, with its own
 //!   source, [`NameSource::LcMainConvention`];
-//! - the **prototype** `int main(int argc, char **argv)`, parked by that name.
+//! - the **declaration** `int main(int argc, char **argv)`, by the entry's
+//!   address through `AnalysisOutput::main_decl_at`, which `elfmain` uses for
+//!   a symbol-named `main` too. It is a convention, not a fact about this
+//!   function, so it locks no input: the drive locks only the `int` return, and
+//!   a parameter the function's own analysis recovers takes `argc` or `argv`,
+//!   with its type, only where the inputs the body reads are exactly the first
+//!   runtime arguments ([`kuna_decomp::kuna_elfmaindecl`]). The `-e _other`
+//!   image's entry, `other(int argc)`, is declared `int main(int argc)`.
 //!
-//! The prototype is the Mach-O analog of what [`super::kuna_entrymainproto`]
-//! states on a PE, and it exists for the same reason: kuna reads a callee's
-//! parameters out of the callee's OWN body, so a `main` that ignores its
-//! arguments never reads `rdi`/`rsi` and is declared `void(void)`. The `LC_MAIN`
-//! entry of an image these linkers built with their default is the POSIX
-//! `main`, so the `int` / `char **` spelling is the honest one and lets a string
-//! literal render through `argv[i]`.
+//! The declaration is the Mach-O analog of what [`super::kuna_entrymainproto`]
+//! states on a PE, applied differently on purpose. A PE's `main` is a function
+//! a source names, so that pass's declaration is locked; the `LC_MAIN` entry is
+//! `main` only by the linker's default, so this one locks no input. kuna reads a
+//! callee's parameters out of the callee's OWN body, so a `main` that ignores
+//! its arguments declares none, and the declaration adds none: a declared
+//! parameter would be a locked input the analysis hands to the next call though
+//! the body never reads it. The `LC_MAIN` entry of an image these linkers built
+//! with their default is the POSIX `main`, so the runtime's `int` / `char **`
+//! are the honest types for what the body reads, and let a string literal
+//! render through `argv[i]`.
 //!
 //! `envp` is deliberately NOT declared. `dyld` does pass it (and a fourth
 //! `apple` pointer), but a three- or four-parameter `main` is unconventional
@@ -61,8 +75,8 @@
 //!   non-stripped Mach-O names it `_main` from its own `.symtab` and that name
 //!   wins, exactly as the commit boundary's idempotent
 //!   `find_function_across_scopes` probe arranges;
-//! - an image that already defines a symbol spelled `main`, so the by-name
-//!   prototype park can never land on a different function;
+//! - an image that already defines a symbol spelled `main`, so two functions
+//!   are never named alike;
 //! - an image whose `LC_BUILD_VERSION` lists neither `LD` nor `LLD`, or lists
 //!   no tool at all (Go's linker), and an image with no `LC_BUILD_VERSION`
 //!   (one built for macOS 10.13 or earlier records `LC_VERSION_MIN_MACOSX`,
@@ -91,7 +105,7 @@ const TOOL_LLD: u32 = 4;
 /// its build information.
 const GO_SECTIONS: [&str; 2] = ["__gopclntab", "__go_buildinfo"];
 
-/// (kuna) The Mach-O `LC_MAIN` entry naming + prototype pass (`machomain`).
+/// (kuna) The Mach-O `LC_MAIN` entry naming + declaration pass (`machomain`).
 pub struct MachoMainPass;
 
 impl AnalysisPass for MachoMainPass {
@@ -116,7 +130,7 @@ impl AnalysisPass for MachoMainPass {
         out.entry_names.push((vma, MAIN.to_string()));
         out.entry_name_sources.push((vma, MAIN.to_string(), NameSource::LcMainConvention));
         if let Some(pieces) = main_prototype(ctx) {
-            out.prototypes.push(pieces);
+            out.main_decl_at.push((vma, pieces));
         }
         out
     }
@@ -133,9 +147,8 @@ fn entry_main_vma(file: &object::File, bytes: &[u8]) -> Option<u64> {
     if !in_executable_section(&executable_sections(file), vma) {
         return None;
     }
-    // A named entry has a better name coming from whatever named it, and an image
-    // that already spells a symbol `main` would make the by-name prototype park
-    // ambiguous.
+    // A named entry has a better name coming from whatever named it, and in an
+    // image that already spells a symbol `main` a second `main` would be ambiguous.
     if existing_function_addrs(file, bytes).binary_search(&vma).is_ok() {
         return None;
     }
@@ -143,11 +156,11 @@ fn entry_main_vma(file: &object::File, bytes: &[u8]) -> Option<u64> {
         return None;
     }
     // The entry is `main` only by the linker's default entry symbol, which the
-    // image states only by naming the linker.
-    let linkers = build_versions(file);
-    let named_linker = linkers.iter().any(|tools| {
-        tools.as_ref().is_some_and(|tools| tools.iter().any(|&tool| tool == object::macho::TOOL_LD || tool == TOOL_LLD))
-    });
+    // image states only by naming the linker, in a scan that finished.
+    let linkers = build_versions(file)?;
+    let named_linker = linkers
+        .iter()
+        .any(|tools| tools.iter().any(|&tool| tool == object::macho::TOOL_LD || tool == TOOL_LLD));
     if !named_linker || go_marker(file, &linkers) {
         return None;
     }
@@ -155,61 +168,53 @@ fn entry_main_vma(file: &object::File, bytes: &[u8]) -> Option<u64> {
 }
 
 /// The tools each `LC_BUILD_VERSION` of a thin Mach-O lists, one entry per
-/// command: `None` for a command whose tool list runs past it. Empty off
-/// Mach-O and for an image with no such command.
-fn build_versions(file: &object::File) -> Vec<Option<Vec<u32>>> {
+/// command, read as `object`'s [`object::macho::BuildToolVersion`] records.
+/// `None` when the scan does not finish: a load command that does not read,
+/// or an `LC_BUILD_VERSION` whose tool list runs past it. Empty off Mach-O and
+/// for an image with no such command.
+fn build_versions(file: &object::File) -> Option<Vec<Vec<u32>>> {
     match file {
         object::File::MachO32(macho) => build_versions_of(macho),
         object::File::MachO64(macho) => build_versions_of(macho),
-        _ => Vec::new(),
+        _ => Some(Vec::new()),
     }
 }
 
-fn build_versions_of<'data, Mach, R>(macho: &object::read::macho::MachOFile<'data, Mach, R>) -> Vec<Option<Vec<u32>>>
+fn build_versions_of<'data, Mach, R>(macho: &object::read::macho::MachOFile<'data, Mach, R>) -> Option<Vec<Vec<u32>>>
 where
     Mach: object::read::macho::MachHeader,
     R: object::ReadRef<'data>,
 {
-    use object::Endian;
     let endian = macho.endian();
-    let Ok(mut commands) = macho.macho_load_commands() else {
-        return Vec::new();
-    };
+    let mut commands = macho.macho_load_commands().ok()?;
     let mut out = Vec::new();
-    while let Ok(Some(command)) = commands.next() {
+    while let Some(command) = commands.next().ok()? {
         if command.cmd() != object::macho::LC_BUILD_VERSION {
             continue;
         }
-        let Ok(version) = command.data::<object::macho::BuildVersionCommand<Mach::Endian>>() else {
-            out.push(None);
-            continue;
-        };
-        // `ntools` (tool, version) word pairs follow the fixed part.
-        let head = std::mem::size_of::<object::macho::BuildVersionCommand<Mach::Endian>>();
-        let count = version.ntools.get(endian) as usize;
-        let tools = command
-            .raw_data()
-            .get(head..)
-            .and_then(|rest| rest.get(..count.checked_mul(8)?))
-            .map(|rest| {
-                rest.chunks_exact(8)
-                    .map(|pair| endian.read_u32([pair[0], pair[1], pair[2], pair[3]]))
-                    .collect()
-            });
-        out.push(tools);
+        let version = command.data::<object::macho::BuildVersionCommand<Mach::Endian>>().ok()?;
+        // `ntools` tool records follow the fixed part.
+        let rest = command.raw_data().get(std::mem::size_of::<object::macho::BuildVersionCommand<Mach::Endian>>()..)?;
+        let (tools, _) = object::pod::slice_from_bytes::<object::macho::BuildToolVersion<Mach::Endian>>(
+            rest,
+            version.ntools.get(endian) as usize,
+        )
+        .ok()?;
+        out.push(tools.iter().map(|tool| tool.tool.get(endian)).collect());
     }
-    out
+    Some(out)
 }
 
 /// Whether the image carries a Go marker: an `LC_BUILD_VERSION` that lists no
 /// tool (Go's linker writes it so), or a section only Go writes.
-fn go_marker(file: &object::File, linkers: &[Option<Vec<u32>>]) -> bool {
+fn go_marker(file: &object::File, linkers: &[Vec<u32>]) -> bool {
     use object::read::ObjectSection;
-    linkers.iter().any(|tools| tools.as_ref().is_some_and(Vec::is_empty))
+    linkers.iter().any(Vec::is_empty)
         || file.sections().any(|section| section.name().is_ok_and(|name| GO_SECTIONS.contains(&name)))
 }
 
-/// `int main(int argc, char **argv)` — the declaration `LC_MAIN` licenses.
+/// `int main(int argc, char **argv)`: the C runtime's declaration, which names
+/// and types only what the entry's body reads.
 fn main_prototype(ctx: &AnalysisCtx) -> Option<PrototypePieces> {
     let (_addr_size, word_size) = ctx.arch.data_org();
     let types = ctx.arch.types();
@@ -323,6 +328,31 @@ mod tests {
         let mut bytes = lc_main_fixture("c-x86_64-stripped");
         bytes[tool - 4..tool].copy_from_slice(&0u32.to_le_bytes());
         assert_eq!(claim_bytes("no tools", &bytes), None);
+    }
+
+    /// Only a scan that finishes licenses the name: the Apple-linked image is
+    /// refused when its last load command, after its `LC_BUILD_VERSION`, does
+    /// not read (its size set to 0), though `LC_MAIN` still states the entry,
+    /// and when its `LC_BUILD_VERSION` counts more tool records than it holds.
+    #[test]
+    fn refuses_an_unfinished_linker_scan() {
+        let name = "c-x86_64-stripped";
+        let bytes = lc_main_fixture(name);
+        let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        let tool = first_tool_offset(&bytes);
+        let mut last = 32;
+        for _ in 1..word(&bytes, 16) {
+            last += word(&bytes, last + 4) as usize;
+        }
+        assert!(last > tool, "the last load command follows LC_BUILD_VERSION");
+        let mut broken = bytes.clone();
+        broken[last + 4..last + 8].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(super::super::macho_entry::macho_main_entry_vma(&broken), Some(0x100000350), "LC_MAIN still reads");
+        assert_eq!(claim_bytes("a command that does not read", &broken), None);
+        let mut overlong = bytes.clone();
+        overlong[tool - 4..tool].copy_from_slice(&64u32.to_le_bytes());
+        assert_eq!(claim_bytes("a tool count past the command", &overlong), None);
+        assert_eq!(claim_bytes(name, &bytes), Some(0x100000350), "the image itself is claimed");
     }
 
     /// A Go section refuses the image whatever linked it: the Apple-linked

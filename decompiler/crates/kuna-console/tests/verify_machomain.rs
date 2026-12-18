@@ -1,5 +1,6 @@
-//! End-to-end gate for the Mach-O `LC_MAIN` entry routine: it is named `main`
-//! and declared `int main(int argc, char **argv)` (P1 program prep).
+//! End-to-end gate for the Mach-O `LC_MAIN` entry routine: it is named `main`,
+//! and the C runtime's `int main(int argc, char **argv)` names and types only
+//! the parameters its body reads, locking no input (P1 program prep).
 //!
 //! Fixtures: `macho_stripped_main` and the image it is derived from,
 //! `macho_imports`. They are the same 16688-byte executable, differing only in
@@ -72,8 +73,9 @@ fn decompile(prog: ConsoleProgram, name: &str) -> String {
     status.optr.clone()
 }
 
-/// The load command's own claim is applied — the name and the conventional
-/// two-parameter declaration.
+/// The load command's own claim is applied: the name, and the runtime's names
+/// for what the body reads. This `main` reads `argc` and never `argv`, so it
+/// declares `argc` alone.
 #[test]
 fn the_lc_main_entry_is_named_main() {
     let prog = bootstrap("macho_stripped_main");
@@ -89,17 +91,14 @@ fn the_lc_main_entry_is_named_main() {
     // Names, not spellings: the printed type words depend on the `ctypes` policy
     // (`int4` in the console, `int` under the CLI default), while the slot names
     // and their order are what this pass actually asserts.
-    for want in ["main", "argc", "argv"] {
+    for want in ["main", "argc"] {
         assert!(body.contains(want), "the {want} slot must be declared; got:\n{body}");
     }
+    assert!(!body.contains("argv"), "the convention adds no parameter the body does not read; got:\n{body}");
     assert!(
         !body.contains("a0"),
-        "and the anonymous slot the body recovered must have been replaced, not \
+        "and the anonymous slot the body recovered must have been named, not \
          duplicated; got:\n{body}"
-    );
-    assert!(
-        body.find("argc") < body.find("argv"),
-        "the slots must be emitted in ABI order; got:\n{body}"
     );
 }
 
@@ -152,6 +151,23 @@ fn an_entry_linked_with_e_is_main_all_the_same() {
     let prog = bootstrap_lc_main("c-x86_64-entry-other-stripped");
     assert_eq!(named(&entry_at(&prog, 0x100000340)), ("main", Some(NameSource::LcMainConvention)));
     assert_eq!(entry_at(&prog, 0x100000350).name, "sub_100000350");
+}
+
+/// The convention names the `-e _other` image's entry `main`, but it is
+/// `other(int argc)`: the runtime's two inputs are not locked on it, so the
+/// decompile reports no input lock and declares the one parameter the body
+/// reads.
+#[test]
+fn the_convention_locks_no_input() {
+    let mut prog = bootstrap_lc_main("c-x86_64-entry-other-stripped");
+    let entry = entry_at(&prog, 0x100000340);
+    let result = kuna_console::project::decompile_targets(&mut prog, vec![entry], false, true, false);
+    let [result] = &result[..] else { panic!("one result") };
+    assert_eq!(result.error, None);
+    assert_eq!(result.input_locked, Some(false));
+    let proto = result.proto.as_deref().expect("a prototype");
+    assert!(proto.contains("main(") && proto.contains("argc"), "{proto}");
+    assert!(!proto.contains(','), "one parameter: {proto}");
 }
 
 /// Go's darwin/arm64 `LC_MAIN` entry is the runtime's `_rt0_arm64_darwin`,
