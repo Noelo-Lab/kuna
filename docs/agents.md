@@ -66,7 +66,9 @@ triggers the workspace suite in CI.
   for process-global mutations or a test that relaunches itself by name.
   Run one module with `cargo test -p PKG --test integration x::`.
 - Processor specs are required. An absent optional external toolchain can skip its
-  test. A build failure with an installed toolchain fails the test. On Windows,
+  test, and so can one too old for the test or unable to build for its target. The
+  test prints why. Any other build failure with an installed toolchain fails the test.
+  CI sets `KUNA_REQUIRE_GO`, so a Go test that checks it cannot skip there. On Windows,
   Linux round trips run in WSL (`KUNA_TEST_WSL_DISTRO` selects the distro). Keep
   run-only Linux executables there with the `.exe` suffix. Omit that suffix on
   Linux binaries kuna reads. See `decompiler/crates/kuna-cli/tests/common/linux_host.rs`.
