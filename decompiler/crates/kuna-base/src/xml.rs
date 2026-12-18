@@ -2545,9 +2545,11 @@ mod tests {
         // and kuna-popmix-gcc / a C runtime import's bound pop does not move a declared pop's error
         // and kuna-popmix-near / a register call keeps the guess beside such a pop, a decorated or ordinal export is not __cdecl
         // and kuna-arrayextent-long / a table of 270 pointers walked to its null entry is one array (option arrayextent)
+        // and kuna-arraysize-fill / a fill or copy longer than the local at its start makes the local that long (option arraysize)
+        // and kuna-arraysize-fill-x64 / an index past a clear joins the buffer, an object with a clear of its own stays apart
         // and kuna-varhomes-copy / a copy's comment names where the copy is kept, not the variable it copies
         // and kuna-guimain / WinMain and DllMain named from the arguments an old MSVC startup passes them
-        assert_eq!(count, 1180, "corpus file count drifted");
+        assert_eq!(count, 1182, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

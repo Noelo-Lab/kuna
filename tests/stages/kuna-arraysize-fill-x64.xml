@@ -1,0 +1,154 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    arraysize: an index the stated count joined reaches past the count into
+    the same array, and a hint at which a call states an exact length of
+    its own starts another object.  Stage / sub-stage: P6 stack-frame
+    layout (ScopeLocal::restructure, past_count, keep_index),
+    kuna_arraysize.rs (starts_exact), option arraysize on.
+
+    clang 14 -O2 -fno-builtin -fno-stack-protector -fno-pic, linked at
+    0x401000; hinit, hupd, hfinal, use and memset are stubs:
+
+        struct hctx { unsigned long long st[8], cnt[2]; unsigned char blk[128]; };
+        int seed1(int n) {
+          struct hctx c; unsigned char dg[64]; int i;
+          hinit(&c);
+          for (i = 0; i < n; i++) c.blk[i] = (unsigned char)i;
+          hfinal(dg, &c);
+          hupd(&c, dg, 64);
+          use(dg);
+          memset(&c, 0, sizeof c);
+          memset(dg, 0, sizeof dg);
+          return n;
+        }
+        int seed2(int n) {
+          struct hctx c; unsigned long long dg[8]; int i;
+          memset(&c, 0, sizeof c);
+          c.cnt[0] = 5;
+          for (i = 0; i < n; i++) c.blk[i + 1] = (unsigned char)i;
+          hfinal((unsigned char *)dg, &c);
+          use(dg);
+          memset(dg, 0, sizeof dg);
+          return n;
+        }
+        int seed3(int n) {
+          struct hctx c; unsigned long long dg[8]; int i;
+          memset(&c, 0, 0x50);
+          for (i = 0; i < n; i++) c.st[i] = i;
+          hfinal((unsigned char *)dg, &c);
+          use(dg);
+          memset(dg, 0, sizeof dg);
+          use(&c);
+          return n;
+        }
+
+    The vectorized loops over the context's block index one element past
+    it, but the digest behind the context has a clear of its own, so it
+    stays a second object (#1 to #4).  seed3 clears only the first 0x50
+    bytes of the context and indexes st past them: the clear does not end
+    the context there (#5).
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">
+554156534881ec100100004189fe4889e7e8ca0500004585f60f8e7e01000044
+89f04183fe20730731c9e96101000089c183e1e0488d79e04889fe48c1ee0548
+83c60189f283e2034883ff60730f660f6f05aa0f000031ffe9df0000004883e6
+fc660f6f05970f000031ff66440f6f059c0f000066440f6f0da30f000066440f
+6f15aa0f0000660f6f25b20f0000660f6f2dba0f0000660f6f35c20f0000660f
+6f3dca0f0000660f6f0dd20f00006690660f6fd066410ffcd0f30f7f443c50f3
+0f7f543c60660f6fd066410ffcd1660f6fd866410ffcdaf30f7f543c70f30f7f
+9c3c80000000660f6fd0660ffcd4660f6fd8660ffcddf30f7f943c90000000f3
+0f7f9c3ca0000000660f6fd0660ffcd6660f6fd8660ffcdff30f7f943cb00000
+00f30f7f9c3cc00000004883ef80660fefc14883c6fc0f8574ffffff4885d274
+3f488d343c4883c66048c1e20531ff660f6f0db90e0000660f6f15c10e000090
+660f6fd8660ffcd9f30f7f443ef0f30f7f1c3e660ffcc24883c7204839fa75e0
+4839c17418662e0f1f84000000000090884c0c504883c1014839c875f3488d9c
+24d00000004889e54889df4889eee84d040000ba400000004889ef4889dee82d
+0400004889dfe845040000bad00000004889ef31f6e846040000ba4000000048
+89df31f6e8370400004489f04881c4100100005b415e5dc30f1f840000000000
+55534881ec1801000089fd4889e7bad000000031f6e80604000048c744244005
+00000085ed0f8e8501000089e883fd20730731c9e96701000089c183e1e0488d
+71e04889f748c1ef054883c70189fa83e2034883fe60730f660f6f05a00d0000
+31f6e9e50000004883e7fc660f6f058d0d000031f666440f6f05920d00006644
+0f6f0d990d000066440f6f15a00d0000660f6f25a80d0000660f6f2db00d0000
+660f6f35b80d0000660f6f3dc00d0000660f6f0dc80d00000f1f840000000000
+660f6fd066410ffcd0f30f7f443451f30f7f543461660f6fd066410ffcd1660f
+6fd866410ffcdaf30f7f543471f30f7f9c3481000000660f6fd0660ffcd4660f
+6fd8660ffcddf30f7f943491000000f30f7f9c34a1000000660f6fd0660ffcd6
+660f6fd8660ffcdff30f7f9434b1000000f30f7f9c34c10000004883ee80660f
+efc14883c7fc0f8574ffffff4885d27448660f6f0db70c0000660f6f15bf0c00
+00662e0f1f8400000000000f1f440000660f6fd8660ffcd94889f74883cf01f3
+0f7f443c50f30f7f5c3c604883c620660ffcc24883c2ff75d74839c174126690
+884c0c51488d51014889d14839d075f0488d9c24d00000004889e64889dfe83d
+0200004889dfe845020000ba400000004889df31f6e84602000089e84881c418
+0100005b5dc3662e0f1f840000000000554156534881ec100100004189fe4889
+e7ba5000000031f6e8130200004585f60f8e770100004489f04183fe04730731
+c9e95a01000089c183e1fc488d79fc4889fe48c1ee024883c60189f283e20348
+83ff0c730f660f6f05430c000031ffe9d40000004883e6fc660f6f05300c0000
+31ff66440f6f05350c000066440f6f0d3c0c000066440f6f15430c0000660f6f
+254b0c0000660f6f2d530c0000660f6f355b0c0000660f6f3d630c0000660f6f
+0d6b0c0000662e0f1f84000000000090660f6fd066410fd4d0f30f7f04fcf30f
+7f54fc10660f6fd066410fd4d1660f6fd866410fd4daf30f7f54fc20f30f7f5c
+fc30660f6fd0660fd4d4660f6fd8660fd4ddf30f7f54fc40f30f7f5cfc50660f
+6fd0660fd4d6660f6fd8660fd4dff30f7f54fc60f30f7f5cfc704883c710660f
+d4c14883c6fc75884885d27443488d34fc4883c61048c1e20531ff660f6f0d5d
+0b0000660f6f15650b00000f1f440000660f6fd8660fd4d9f30f7f443ef0f30f
+7f1c3e660fd4c24883c7204839fa75e04839c17418662e0f1f84000000000090
+48890ccc4883c1014839c875f3488d9c24d00000004889e54889df4889eee85d
+0000004889dfe865000000ba400000004889df31f6e8660000004889efe84e00
+00004489f04881c4100100005b415e5dc3662e0f1f8400000000000f1f440000
+c3662e0f1f8400000000000f1f440000c3662e0f1f8400000000000f1f440000
+c3662e0f1f8400000000000f1f440000c3662e0f1f8400000000000f1f440000
+4889f84885d20f84810100004883fa08730b4989c14889d7e956010000440fb6
+c64883fa20730731c9e9120100004889d14883e1e066410f6ec0660f60c0f20f
+70c000660f70c000488d79e04989fa49c1ea054983c2014589d14183e1074881
+ffe0000000730731ffe99a0000004983e2f831ff662e0f1f8400000000006690
+f30f7f0438f30f7f443810f30f7f443820f30f7f443830f30f7f443840f30f7f
+443850f30f7f443860f30f7f443870f30f7f843880000000f30f7f8438900000
+00f30f7f8438a0000000f30f7f8438b0000000f30f7f8438c0000000f30f7f84
+38d0000000f30f7f8438e0000000f30f7f8438f00000004881c7000100004983
+c2f80f8578ffffff4d85c974294c8d14074983c21049c1e10531ff0f1f440000
+f3410f7f443af0f3410f7f043a4883c7204939f975ea4839d17452f6c218744e
+4989d24983e2f84e8d0c1089d783e70766410f6ec0660f60c0f20f70c0006690
+660fd604084883c1084939ca75f24939d2741a31c9662e0f1f84000000000090
+418834094883c1014839cf75f3c383e21f4801c14989c9e979feffff0f1f4000
+31c0c3
+</bytechunk>
+<bytechunk space="ram" offset="0x402000" readonly="true">
+000102030405060708090a0b0c0d0e0f10101010101010101010101010101010
+2020202020202020202020202020202030303030303030303030303030303030
+4040404040404040404040404040404050505050505050505050505050505050
+6060606060606060606060606060606070707070707070707070707070707070
+8080808080808080808080808080808000000000000000000100000000000000
+0200000000000000020000000000000004000000000000000400000000000000
+0600000000000000060000000000000008000000000000000800000000000000
+0a000000000000000a000000000000000c000000000000000c00000000000000
+0e000000000000000e0000000000000010000000000000001000000000000000
+</bytechunk>
+<symbol space="ram" offset="0x401000" name="seed1"/>
+<symbol space="ram" offset="0x401200" name="seed2"/>
+<symbol space="ram" offset="0x4013f0" name="seed3"/>
+<symbol space="ram" offset="0x4015e0" name="hinit"/>
+<symbol space="ram" offset="0x4015f0" name="hupd"/>
+<symbol space="ram" offset="0x401600" name="hfinal"/>
+<symbol space="ram" offset="0x401610" name="use"/>
+<symbol space="ram" offset="0x401620" name="memset"/>
+</binaryimage>
+<script>
+  <com>parse line extern void *memset(void *d, int4 c, uint8 n);</com>
+  <com>lo fu seed1</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu seed2</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu seed3</com>
+  <com>decompile</com>
+  <com>print C</com>
+</script>
+<stringmatch name="arraysize fill x64 #1: the context the loop indexes is its own 208 bytes" min="1" max="1">^  char v7 \[208\]; // stack - 0x128$</stringmatch>
+<stringmatch name="arraysize fill x64 #2: the digest behind it is a second object" min="2" max="2">^  char v8 \[64\]; // stack - 0x58$</stringmatch>
+<stringmatch name="arraysize fill x64 #3: a context cleared whole ends at its clear" min="1" max="1">^  char v5 \[208\]; // stack - 0x128$</stringmatch>
+<stringmatch name="arraysize fill x64 #4: the digest is passed as its own object" min="1" max="1">^  hfinal\(v6,v5\);$</stringmatch>
+<stringmatch name="arraysize fill x64 #5: a clear of the first 0x50 bytes does not end the context the loop indexes" min="1" max="1">^  uint8 v7 \[26\]; // stack - 0x128$</stringmatch>
+</decompilertest>
