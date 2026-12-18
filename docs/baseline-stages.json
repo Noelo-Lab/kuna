@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7652,
-    7652
+    7664,
+    7664
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3717,6 +3717,18 @@
     "data:SDIVPOW2 THUMB #1: an it lt; addlt before asrs prints as the division",
     "data:SDIVPOW2 THUMB #2: an add taken out of line by blt prints as the division",
     "data:SDIVPOW2 THUMB #3: neither keeps a branch",
+    "data:SDKRECORD #10: cleared by member",
+    "data:SDKRECORD #11: the call takes it twice without a cast",
+    "data:SDKRECORD #12: the member the function returns is read by name",
+    "data:SDKRECORD #1: the find record is one record",
+    "data:SDKRECORD #2: no piece of it is a local of its own",
+    "data:SDKRECORD #3: both calls take its address",
+    "data:SDKRECORD #4: the first one too",
+    "data:SDKRECORD #5: the name is read by member",
+    "data:SDKRECORD #6: and appended whole",
+    "data:SDKRECORD #7: the attributes are tested by member",
+    "data:SDKRECORD #8: the helper is handed the record",
+    "data:SDKRECORD #9: the region record is one record",
     "data:SEHENTRY #1: take3 has its three arguments",
     "data:SEHENTRY #2: take1 has its argument in both",
     "data:SEHENTRY #3: no push prints as a store through the stack pointer",

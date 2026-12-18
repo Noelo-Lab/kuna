@@ -971,7 +971,9 @@ impl Funcdata {
                 state.add_fixed_type_pub(offset, vtype, 0, types);
                 continue;
             };
-            if state.libc_records.is_some() && self.writes_the_frame(op, space) {
+            // The merge's copy of a slot's own value back into it writes nothing.
+            let copied_back = || def.code() == OpCode::CPUI_COPY && !self.libc_copied_back(op, space).is_empty();
+            if state.libc_records.is_some() && self.writes_the_frame(op, space) && !copied_back() {
                 state.add_libc_write(offset, v.get_size(), self.libc_op_at(op));
             }
             match def.code() {
@@ -1195,6 +1197,26 @@ impl Funcdata {
                                     && o.get_in(0).is_some_and(|i| self.libc_copied_from(i, v, space).is_empty()) =>
                                 {
                                     Def::Write(self.libc_op_at(c), true, updated(o))
+                                }
+                                // The slot's own value, which the merge copied
+                                // out before the call and back in its effect.
+                                None if !o.is_indirect_creation() => {
+                                    let back: Vec<u32> = o
+                                        .get_in(0)
+                                        .map(|i| self.libc_copied_from(i, v, space))
+                                        .unwrap_or_default()
+                                        .into_iter()
+                                        .filter_map(|x| node(Some(x)))
+                                        .collect();
+                                    let before = match back.len() {
+                                        0 => None,
+                                        1 => Some(back[0]),
+                                        _ => {
+                                            extra.push((v.get_offset(), v.get_size(), Def::Join(back)));
+                                            Some((live.len() + extra.len() - 1) as u32)
+                                        }
+                                    };
+                                    Def::Call(self.libc_op_at(c), before)
                                 }
                                 before => Def::Call(self.libc_op_at(c), before),
                             },

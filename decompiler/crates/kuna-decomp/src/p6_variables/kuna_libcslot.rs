@@ -268,12 +268,16 @@ pub(crate) fn release_shared(
             let program = |p: &Datatype| {
                 p.get_metatype() == type_metatype::TYPE_STRUCT && !is_libc_name(p) && p.get_name() != rec.get_name()
             };
+            // A call that takes the record by its name takes it whole, so its
+            // other parameters that point inside it (`VirtualQuery(&mbi,&mbi,
+            // sizeof mbi)`) are handed the record too.
             let mut handoffs = seen
                 .handoffs
                 .iter()
                 .filter(|&&(at, _, bytes)| inside(at) && !member(at, bytes))
                 .map(|x| x.1)
-                .chain(claims.iter().filter(|(at, p, _, _)| inside(*at) && program(p)).map(|c| c.3));
+                .chain(claims.iter().filter(|(at, p, _, _)| inside(*at) && program(p)).map(|c| c.3))
+                .filter(|to| !stops.contains(to));
             handoffs.any(|to| reached(&seen.pred, to, &writes, &stops))
         };
         // The record keeps the slot only on evidence that ties it to a call
