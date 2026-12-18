@@ -500,7 +500,9 @@ fn a_jump_the_image_binds_hands_the_register_on_to_its_definition() {
     let bound = |at: &Address| (*at == stub).then(|| def.clone());
     let jumps = CalleeEntryDead::from_parts(3, Vec::new(), Vec::new(), true).with_jump_cut(stub.clone(), Vec::new());
     assert_eq!(jumps.never_takes_but_handed(&rsi, 8), None, "an indirect jump names nothing by itself");
-    assert_eq!(jumps.never_takes_but_handed_bound(&rsi, 8, &bound), Some(vec![def.clone()]));
+    assert_eq!(jumps.never_takes_but_handed_bound(&rsi, 8, &bound), Some(vec![(def.clone(), false)]));
+    let calls = CalleeEntryDead::from_parts(3, Vec::new(), Vec::new(), true).with_handed(def.clone(), Vec::new());
+    assert_eq!(calls.never_takes_but_handed_bound(&rsi, 8, &bound), Some(vec![(def.clone(), true)]), "a call returns");
     let elsewhere = CalleeEntryDead::from_parts(3, Vec::new(), Vec::new(), true)
         .with_jump_cut(Address::new(Rc::clone(&ram), 0x2000), Vec::new());
     assert_eq!(elsewhere.never_takes_but_handed_bound(&rsi, 8, &bound), None, "a jump bound nowhere refuses");

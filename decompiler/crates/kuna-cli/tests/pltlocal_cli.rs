@@ -290,6 +290,38 @@ fn a_bound_stub_of_an_export_that_hands_a_register_past_its_list_on_is_refused()
     );
 }
 
+/// GCC keeps an argument in a call-clobbered register across a call to a local function whose
+/// clobbers it knows (`-fipa-ra`), while the entry walk ends each path at a call. `fb` reads its
+/// `double` in XMM0 after `barrier` returns, and its stub printed `double fb_plt(unsigned long a0)`;
+/// it is now refused, and so is `fd`'s, which keeps `c` across the call. `fx` and `fz` call `helper`,
+/// which leaves registers alone, but read nothing past their lists after it, so their stubs print.
+#[test]
+fn a_bound_stub_of_an_export_that_reads_a_register_after_a_call_is_refused() {
+    let out = decompile_all("pltstub_ipra_x86_64.so", &[]);
+    for (name, stub) in [("fb", "0x440"), ("fd", "0x430")] {
+        assert_eq!(
+            refusal(&out, name, stub),
+            format!("gottailcall: the PLT stub of {name} is not decompiled: its export's recovered parameter list is not proven complete"),
+            "{out}"
+        );
+    }
+    assert!(function(&out, "fz", "0x450").starts_with("long fz_plt(long a0,long a1,long a2)\n"), "{out}");
+    assert!(function(&out, "fx", "0x460").starts_with("double fx_plt(double a0,long a1)\n"), "{out}");
+}
+
+/// A sibling call hands the stack on as it came in: `fs` jumps to `g@plt`, and `g` reads `s` from the
+/// stack, which `fs`'s own body never reads. `fs`'s stub printed `long fs_plt(unsigned long a0)`; it is
+/// now refused, as nothing proves `g` reads no stack argument.
+#[test]
+fn a_bound_stub_of_an_export_that_hands_its_stack_on_by_a_tail_call_is_refused() {
+    let out = decompile_all("pltstub_sibstack_x86_64.so", &[]);
+    assert_eq!(
+        refusal(&out, "fs", "0x340"),
+        "gottailcall: the PLT stub of fs is not decompiled: its export's recovered parameter list is not proven complete",
+        "{out}"
+    );
+}
+
 /// Under `formatstring full` the stub's export is decompiled with the format loop wherever it is
 /// decompiled: `show`'s `printf` format is found only in its own drive's constants, which make its
 /// argument the `%s` string. Its stub decompiled alone states `show` through a nested decompile,

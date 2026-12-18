@@ -385,8 +385,15 @@ fn reads_stack_arguments(data: &Funcdata, stack: Option<&StackArguments>) -> boo
 ///   Any other callee refuses: an import with no such prototype (an open
 ///   `printf` the load-time resolver did not close, as on AArch64 by
 ///   default), a body the walk cannot read.
+/// * After a call that returns, the register comes back holding something else
+///   or is not read as handed ([`back_from_the_call`]): the walk ends each path
+///   at a call, and GCC keeps a value in a call-clobbered register across a
+///   call to a local function whose clobbers it knows (`-fipa-ra`).
 /// * No stack slot from the first stack argument up is read: `data` has no
-///   incoming Varnode there (a list `arity_sound` accepts is all registers).
+///   incoming Varnode there (a list `arity_sound` accepts is all registers),
+///   and each tail call leaves for a callee proven to read none
+///   ([`tail_calls_read_no_stack_argument`]), since a tail call hands the
+///   stack on as it came in.
 ///
 /// [`CalleeEntryDead::never_takes_but_handed`]: crate::kuna_calleedeadarg::CalleeEntryDead::never_takes_but_handed
 /// [`CalleeEntryDead::never_takes_but_handed_bound`]: crate::kuna_calleedeadarg::CalleeEntryDead::never_takes_but_handed_bound
@@ -405,6 +412,39 @@ pub(crate) fn takes_nothing_else(
         .filter(|(a, s)| !crate::kuna_entryreads::overlaps(inputs, a, *s))
         .all(|(a, s)| never_taken(arch, &stubs, Some(data), &walk, a, *s, 0, &mut vec![entry.clone()]))
         && !reads_stack_arguments(data, stack.as_ref())
+        && tail_calls_read_no_stack_argument(arch, data)
+}
+
+/// Does every tail call of `data` (a call at the address of a return) leave
+/// for a callee proven to read no stack argument? A tail call hands on the
+/// stack as it came in, so the callee's stack arguments are the function's
+/// own: `fs(long a, struct big s) { sink = a; return g(s); }` jumps to `g`,
+/// which reads `s` from `[RSP+8]` up, and `fs`'s own body reads no stack slot.
+/// A callee proves it by a locked fixed prototype at the call with no stack
+/// parameter, or by its own statement (`takes_nothing_else`, `takes_nothing`).
+fn tail_calls_read_no_stack_argument(arch: &Architecture, data: &Funcdata) -> bool {
+    use kuna_base::space::spacetype;
+    let returns: Vec<Address> = data
+        .obank()
+        .iter_all()
+        .filter_map(|(_, op)| data.obank().get(op).filter(|o| o.code() == OpCode::CPUI_RETURN).map(|o| o.get_addr().clone()))
+        .collect();
+    (0..data.num_calls()).map(|i| data.get_call_specs(i)).all(|fc| {
+        let tail = data.obank().get(fc.get_op()).is_some_and(|o| returns.contains(o.get_addr()));
+        if !tail {
+            return true;
+        }
+        let proto = fc.proto();
+        let declared = proto.is_input_locked()
+            && !proto.is_dotdotdot()
+            && (0..proto.num_params()).filter_map(|j| proto.get_param(j)).all(|p| {
+                p.get_address().get_space().is_some_and(|sp| sp.get_type() != spacetype::IPTR_SPACEBASE)
+            });
+        declared
+            || crate::p4_calls::kuna_protoorder::stated_key(fc.get_entry_address())
+                .and_then(|k| arch.kuna_protoorder_types.get(&k))
+                .is_some_and(|s| s.takes_nothing_else || s.takes_nothing)
+    })
 }
 
 /// Where the indirect jump at `at` leaves for, when it is the jump of a thunk
@@ -480,10 +520,15 @@ fn never_taken(
     if !handed.is_empty() && depth >= MAX_TREE_DEPTH {
         return false;
     }
-    handed.iter().all(|handed| {
+    handed.iter().all(|(handed, returns)| {
         // A call to a stub the image binds is a call to its definition, as
         // `kuna_pltlocal` builds it.
         let target = &bound_or_self(stubs, handed);
+        // The walk ends a path at a call, so after one that returns the body
+        // may read the register again ([`back_from_the_call`]).
+        if *returns && !back_from_the_call(arch, data, handed, target, reg, size) {
+            return false;
+        }
         if data.is_some_and(|d| declared_without(d, target, reg, size)) || declared_fixed_without(arch, target, reg, size) {
             return true;
         }
@@ -495,6 +540,75 @@ fn never_taken(
             .filter(|w| w.answers())
             .is_some_and(|w| never_taken(arch, stubs, None, &w, reg, size, depth + 1, seen))
     })
+}
+
+/// After a call to `called` (resolved to `target`) that returns, can the body
+/// whose decompile is `data` not read `[reg, reg+size)` as the value it was
+/// handed? The walk ends each path at a call, so it does not see a read after
+/// one. GCC keeps a value in a call-clobbered register across a call whose
+/// clobbers it knows (`-fipa-ra`): `fb(long a, double x) { sink = a;
+/// barrier(); return x * 2.0; }` reads `x` in XMM0 after `barrier` returns.
+/// The register comes back holding something else, or is never read again:
+/// * the call goes through a thunk the dynamic linker resolves (a PLT stub,
+///   bound or an import's), so no compiler could keep a value across it;
+/// * or the callee writes the register on every path before it returns;
+/// * or the body's decompile reads no value of the register it did not write
+///   itself: no incoming Varnode there, no value a call leaves in it (a call's
+///   output or the value a call kills it with) that anything reads. A body
+///   with no decompile here (a callee's callee) proves nothing.
+fn back_from_the_call(
+    arch: &mut Architecture,
+    data: Option<&Funcdata>,
+    called: &Address,
+    target: &Address,
+    reg: &Address,
+    size: int4,
+) -> bool {
+    let thunk = arch.kuna_is_import_slot(called) || entry_walk(arch, called).is_some_and(|w| w.only_jumps());
+    if thunk {
+        return true;
+    }
+    let writes =
+        entry_walk(arch, target).is_some_and(|w| w.answers() && w.walked_every_path() && w.proves_dead_firmly(reg, size));
+    writes || data.is_some_and(|d| !reads_register_from_outside(d, reg, size))
+}
+
+/// Does the decompile `data` read a value of `[reg, reg+size)` it did not write
+/// itself: an incoming Varnode there, or a value there that a call left (its
+/// result, as such or copied, cast or extended out of the call's own output,
+/// or the value a call kills the register with) that something reads? A body
+/// that reads `x` in XMM0 after a call to a function that leaves XMM0 alone
+/// prints it as that call's result: `v1 = (double)barrier();`.
+fn reads_register_from_outside(data: &Funcdata, reg: &Address, size: int4) -> bool {
+    let overlaps = |at: &Address, n: int4| crate::kuna_entryreads::overlaps(&[(at.clone(), n)], reg, size);
+    let incoming = data
+        .vbank()
+        .iter_def_flag(crate::varnode::varnode_flags::input)
+        .any(|v| data.vbank().get(v).is_some_and(|vn| overlaps(vn.get_addr(), vn.get_size())));
+    incoming
+        || data.obank().iter_all().any(|(_, op)| {
+            let Some(out) = data.obank().get(op).filter(|o| !o.is_dead()).and_then(|o| o.get_out()) else { return false };
+            data.vbank()
+                .get(out)
+                .is_some_and(|vn| overlaps(vn.get_addr(), vn.get_size()) && !vn.has_no_descend())
+                && left_by_a_call(data, out, 4)
+        })
+}
+
+/// Is the value of `vn` one a call left: the output of a call, an indirect
+/// creation, or one of those carried by a copy, a cast, an extension or a
+/// truncation, at most `depth` steps back? A conversion is the body's own
+/// value.
+fn left_by_a_call(data: &Funcdata, vn: crate::context::VarnodeId, depth: u32) -> bool {
+    let Some(op) = data.vbank().get(vn).and_then(|v| v.get_def()).and_then(|d| data.obank().get(d)) else { return false };
+    match op.code() {
+        OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => true,
+        OpCode::CPUI_INDIRECT => op.is_indirect_creation(),
+        OpCode::CPUI_COPY | OpCode::CPUI_CAST | OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT | OpCode::CPUI_SUBPIECE => {
+            depth > 0 && op.get_in(0).is_some_and(|input| left_by_a_call(data, input, depth - 1))
+        }
+        _ => false,
+    }
 }
 
 /// `off` in `space` as a signed offset from its base: a stack slot below the

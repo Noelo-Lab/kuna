@@ -640,19 +640,22 @@ impl CalleeEntryDead {
     /// returned, and the range is taken only where one of their bodies takes
     /// it. `None` where this body itself may take it.
     pub fn never_takes_but_handed(&self, addr: &Address, size: int4) -> Option<Vec<Address>> {
-        self.never_takes_but_handed_bound(addr, size, &|_| None)
+        let handed = self.never_takes_but_handed_bound(addr, size, &|_| None)?;
+        Some(handed.into_iter().map(|(target, _)| target).collect())
     }
 
     /// [`Self::never_takes_but_handed`], where an indirect jump `bound` names a
     /// destination for hands the range on to it as a direct call does: a PLT
     /// stub's jump, which the image binds to the stub's definition, reached by
-    /// a call or a tail jump to the stub.
+    /// a call or a tail jump to the stub. Each target comes with whether a path
+    /// reaches it by a call that returns to this body (`true`), after which the
+    /// body may read the range again, or only by a jump (`false`).
     pub fn never_takes_but_handed_bound(
         &self,
         addr: &Address,
         size: int4,
         bound: &dyn Fn(&Address) -> Option<Address>,
-    ) -> Option<Vec<Address>> {
+    ) -> Option<Vec<(Address, bool)>> {
         let sp = addr.get_space()?;
         let (idx, off) = (self.reg_idx, addr.get_offset());
         let end = off.wrapping_add(size.max(0) as u64);
@@ -672,7 +675,7 @@ impl CalleeEntryDead {
         off: u64,
         end: u64,
         bound: &dyn Fn(&Address) -> Option<Address>,
-        handed: &mut Vec<Address>,
+        handed: &mut Vec<(Address, bool)>,
     ) -> bool {
         let overlaps = |reads: &[(int4, u64, int4)]| {
             reads
@@ -694,13 +697,13 @@ impl CalleeEntryDead {
             }
             let jump = self.jump_cuts.iter().find(|(j, _)| *j == i).map(|(_, at)| at);
             let Some(target) = jump.and_then(bound) else { return false };
-            if !handed.contains(&target) {
-                handed.push(target);
+            if !handed.contains(&(target.clone(), false)) {
+                handed.push((target, false));
             }
         }
         for (target, c) in &self.named_cuts {
-            if !written(c) && !handed.contains(target) {
-                handed.push(target.clone());
+            if !written(c) && !handed.contains(&(target.clone(), true)) {
+                handed.push((target.clone(), true));
             }
         }
         self.skipped.as_deref().map_or(true, |s| s.takes_none_but_handed(idx, off, end, bound, handed))
@@ -1696,6 +1699,7 @@ fn probe_walk<T: kuna_sleigh::translate::Translate + ?Sized>(
         res.cuts.clear();
         res.opaque_cuts.clear();
         res.jumps = 0;
+        res.jump_cuts.clear();
         res.named_cuts.clear();
         res.stack_arg_cuts.clear();
         res.returning_opaque = 0;

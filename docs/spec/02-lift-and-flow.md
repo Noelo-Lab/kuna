@@ -1464,8 +1464,24 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   resolver does not run by default, so `pltstub_bindnow_aarch64.so`'s
   `export_it` hands `printf` registers past `w1` that nothing proves it
   leaves unread, and its stub is refused until `formatstring full` closes
-  the call. No stack slot from the first argument up may be an
-  input. `mix`'s stub is refused, where it printed `int mix_plt(int a0)`, and
+  the call. The walk ends each path at a call, and GCC keeps a value in a
+  call-clobbered register across a call to a local function whose clobbers
+  it knows (`-fipa-ra`), so after a call that returns the register must come
+  back holding something else or not be read as handed
+  (`kuna_gottailcall.rs (back_from_the_call)`): the call goes through a thunk
+  the dynamic linker resolves, or the callee writes the register on every
+  path, or the destination's decompile reads no value of it that it did not
+  write (no incoming Varnode, no call output or killed value that anything
+  reads). `pltstub_ipra_x86_64.so`'s `fb` reads its `double` in XMM0 after
+  `barrier` returns and printed `double fb_plt(unsigned long a0)`; its stub
+  is refused, while `fx` and `fz`, which read nothing past their lists after
+  `helper`, still print. No stack slot from the first argument up may be an
+  input, and a tail call, which hands the stack on as it came in, must leave
+  for a callee proven to read no stack argument, by a locked fixed prototype
+  or its own statement (`kuna_gottailcall.rs
+  (tail_calls_read_no_stack_argument)`): `pltstub_sibstack_x86_64.so`'s `fs`
+  jumps to `g`, which reads `fs`'s stack argument, and printed `long
+  fs_plt(unsigned long a0)`; it is refused. `mix`'s stub is refused, where it printed `int mix_plt(int a0)`, and
   so are `return_hint_caller_x86_64.so`'s stubs of `alloc_node` and
   `alloc_sub`, which hand theirs to `get_mem`, an import no table states.
   An empty list is no such claim, since a body that
