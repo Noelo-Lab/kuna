@@ -2031,7 +2031,8 @@ hands the record to a helper: it prints as one record read by member (#1 to #8),
 though the merge copies the members it reads where the two calls join. On x86-64
 a `MEMORY_BASIC_INFORMATION` cleared member by member goes to
 `VirtualQuery(&r,&r,sizeof r)` and prints as one record with no cast (#9 to #12).
-Main printed `DWORD FindFileData [11]` and eight scalars, and fails all twelve.
+Main printed `char FindFileData [320]` read through casts and eight scalars, and fails
+all but #2.
 
 `kuna-popmix.xml` checks a clean-room i386 PE whose `msvcr80.dll` imports no
 table declares. Each pops nothing, so `srand` keeps `GetTickCount()`'s result
