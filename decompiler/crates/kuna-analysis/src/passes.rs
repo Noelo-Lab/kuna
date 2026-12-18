@@ -632,6 +632,9 @@ fn listing_seeds_for_language(
 /// entries land in the merge order does not change what is installed.
 fn deferred_entry_passes() -> Vec<Box<dyn AnalysisPass>> {
     vec![
+        // (kuna `pemain`) `WinMain`/`wWinMain`/`DllMain` read off the arguments the
+        // entry point's startup passes them; decodes, so it waits for the image.
+        Box::new(crate::entry::kuna_guimain::GuiMainPass),
         Box::new(crate::entry::FuncStartPatternPass),
         Box::new(crate::entry::kuna_coldentry::ColdEntryPass),
     ]

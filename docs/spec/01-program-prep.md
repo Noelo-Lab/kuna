@@ -4149,7 +4149,8 @@ moves.
   module-name calls return have none. The two tables are disjoint, so a name
   reaches only its own table's prototype.
 - **(kuna) Named libc aggregate types** (`libctypes`, values `off|opaque|glibc`,
-  default glibc; x86-64 ELF against glibc only, inert on every other target,
+  default glibc; x86-64 ELF against glibc, plus the stream record of a PE that
+  takes its stdio from `msvcrt.dll`, inert on every other target,
   `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes.rs (LibcTypesPass)`,
   layouts in
   `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/glibc.rs`):
@@ -4282,11 +4283,41 @@ moves.
   (target_takes_the_widths)`). i386, ARM, AArch64 (whose `stat` is 128 bytes and
   `pthread_mutex_t` 48), MIPS, PE and Mach-O get no named slot, no stream symbol
   and no shell — the shipped `void *` tables, byte for byte what `libctypes off`
-  gives. `formatstring static` reads the same decision
+  gives — save the one PE record described next. `formatstring static` reads the same decision
   (`effective_libctypes_layout`), and the declared-name path below is handed it as
   a fact about the image. Scaling the table per architecture would need a
   measured width for every row on every ABI, and is not attempted.
   `tests/stages/kuna-libctypes.xml` pass 14 is the i386 witness.
+
+  *One record on a PE: the `msvcrt.dll` stream.* A PE's C runtime publishes the
+  width of one record itself. `msvcrt.dll` and the Visual C++ runtimes up to
+  2013 (`msvcrNN.dll`) export their stream table as an array of
+  `struct _iobuf` — `_ptr`, `_cnt`, `_base`, `_flag`, `_file`, `_charbuf`,
+  `_bufsiz`, `_tmpfname`, 32 bytes on x86 and 48 on x64 (the mingw-w64
+  `stdio.h`, public domain) — and `__iob_func()` returns its first element, so a
+  program steps the table by that width (`&__iob_func()[2]` is `stderr`) and
+  mingw's own flush and seek helpers read the members. A PE that imports a
+  stream function from such a runtime and nothing from the Universal CRT has its
+  stream slots named `FILE *`
+  (`decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/msvcrt.rs (seed)`):
+  the slots of the signature the shipped tables already give each import, whose
+  `long` and `size_t` spellings are kept, plus `fgetc`, `freopen`, `rewind`,
+  `setbuf` and `vfprintf`, which only the named table declared. Nothing else of
+  the named table applies there. Under `glibc` the record carries the eight
+  members and under `opaque` it is a sized, incomplete shell. A `FILE`, or a
+  `struct _iobuf`, that the image's debug info already holds at that width is
+  used as it is; a different type under either name declines. `formatstring
+  static` builds its call-site overrides from the same prototypes
+  (`pe_stream_prototype`). Two cases are left out. The Universal CRT
+  (`ucrtbase.dll`, `api-ms-win-crt-*`) declares `FILE` as one pointer,
+  `struct _iobuf { void *_Placeholder; }`, and a record as wide as a pointer is
+  typed onto plain words a program moves (a C++ string's two words printed as
+  `FILE n_7 [2]`), so an image that imports from it gets nothing. A statically
+  linked runtime imports no stream function and gets nothing either.
+  `tests/stages/kuna-fileptr.xml` pins both runtimes: on the legacy one,
+  `fprintf((void *)(__iob_func() + 0x40),...)` becomes
+  `fprintf(&__iob_func()[2],...)` and a helper's `a0[3] & 3` becomes
+  `a0->_flag & 3U`; the Universal CRT build prints as before.
 
   Growth is also why a named vote is held to what the caller does with the
   pointer. A libc aggregate is often the first member of a larger object, whose
@@ -8921,6 +8952,55 @@ the array those fields form part way through.
 The runtime is not the only caller: a program that starts over calls `main()` itself,
 and passes it nothing. §4.4 (`kuna_statedcall.rs`) decides which calls take the
 declared arguments. A jump thunk to a marked function is marked too.
+
+(kuna) **`WinMain` and `DllMain` from the arguments the startup passes** (`pemain`,
+decoded half, always on;
+`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_guimain.rs (gui_main)`).
+The MSVC runtimes from before `__ImageBase`, and the compilers that copy their
+startup, leave nothing in the image for the byte shapes of `pemain` (below) to
+match: the GUI startup is
+`exit(WinMain(GetModuleHandleA(NULL), NULL, line, si.dwFlags & STARTF_USESHOWWINDOW ? si.wShowWindow : SW_SHOWDEFAULT))`,
+and a DLL's entry point hands its three arguments to the runtime's `_pRawDllMain`
+hook, to its initializer and to `DllMain`, and returns what `DllMain` returns. The
+pass runs at the commit, where the decoder is available, on i386 PE images (the
+x86-64 runtimes pass `&__ImageBase` instead). From the entry point it carries what
+each register and frame slot may hold
+(a constant, a frame address, a call's result, what `GetModuleHandleA`/`W` returned
+for a null name, the `wShowWindow` field `GetStartupInfoA`/`W` filled, the entry's
+own arguments, a word read from data) to a fixed point, joining at every merge, and
+claims:
+
+- `WinMain`, in a GUI-subsystem program that imports `GetModuleHandleA`/`W` and
+  `GetStartupInfoA`/`W`: the image function that every call whose first argument is
+  only that module handle, whose second is only null and whose fourth is
+  `wShowWindow` or `SW_SHOWDEFAULT` reaches directly; a second function, or an
+  indirect call, given those arguments refuses. Its result must be the first
+  argument of a later call to an image function or to an import spelled `exit`
+  (with any leading underscores) or `ExitProcess`.
+  It is `wWinMain` where the image imports only the wide command-line routines
+  (`_wcmdln`, `GetCommandLineW`) and `WinMain` where it imports only the narrow
+  ones; both kinds or neither refuses.
+- `DllMain`, in a DLL: in the entry point's code, or in the one image function the
+  entry hands its three arguments to, an indirect call through a data word with
+  those arguments, at least two image functions called with exactly them, and
+  exactly one of those whose result the code may return.
+
+Every return of the callee must release the 16 (`WinMain`) or 12 (`DllMain`)
+bytes of its `__stdcall` arguments. The walk assumes what compiled code
+does: a callee keeps the callee-saved registers and writes its caller's frame only
+through an address it is passed and in its own argument slots, and two paths meet at
+one stack depth. A short image routine that calls nothing (`_SEH_prolog`,
+`_chkstk`) runs in place, since it sets the caller's frame pointer or moves its
+stack pointer; another image function releases what its returns state; after any
+other call the stack pointer is counted from that call, and the next merge lines
+the two counts up. A routine run in place runs nothing else in place. An
+instruction that branches inside itself (a `rep` prefix, `cmpxchg`) falls through
+to the next instruction in the walk, in the test for a routine that calls nothing
+and in the reading of a callee's returns alike. A comparison of constants decides
+its branch (`_chkstk`'s one-page test). Anything else is unknown, and an unknown
+argument refuses the claim. `WinMain(&__ImageBase, ...)` is not read here. The
+refusals of `pemain` apply, and a name the user gives the function replaces this
+one.
 
 (kuna) **The PE user entry** (`pemain`, always on;
 `decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_pemain.rs`). A PE's

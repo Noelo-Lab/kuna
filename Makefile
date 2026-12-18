@@ -16,6 +16,12 @@ PYTHON  ?= python3
 # Where `test-ghidra` tees its output for the two false-green canaries below
 # (inside target/, which is gitignored, so a failed run leaves no repo litter).
 GHIDRA_SIM_LOG := $(ENGINE)/target/ghidra-sim.log
+# The JVM tests run only when a change touches the Java section (scripts/jvm_scope.py):
+# test-jvm, the JVM crates and jvm_cli in rust-test, the JVM crates in lint and the JVM
+# cases in test-cli. JVM=1 runs them and JVM=0 skips them.
+JVM ?= auto
+JVM_ON = $(PYTHON) $(ROOT)/scripts/jvm_scope.py --jvm "$(JVM)"
+JVM_CRATES := kuna-jvm kuna-dex kuna-managed
 
 .PHONY: all binaries specs test test-stages test-jvm test-cli test-tools test-ghidra rust rust-test lint clean check-spec version observatory coverage
 
@@ -56,7 +62,9 @@ test-stages: $(BINDIR)/kuna
 
 # The JVM engine's regression corpus (decompiler/managed/kuna-jvm/corpus/README.md): every case must print its
 # pinned text. Needs no SLEIGH specs and no JDK (the corpus pins its own options).
-test-jvm: $(BINDIR)/kuna
+test-jvm:
+	@[ "$$($(JVM_ON))" = 1 ] || exit 0; \
+	set -ex; test -x $(BINDIR)/kuna || $(MAKE) $(BINDIR)/kuna; \
 	cd $(ROOT) && $(BINDIR)/kuna test --jvm
 
 $(BINDIR)/kuna:
@@ -90,7 +98,7 @@ check-spec:
 # inert -- a regression would be found a round later by a tester instead of a minute later
 # here. Every case is `in-repo` targeted, so this needs no dataset. An empty corpus passes.
 test-cli:
-	PYTHONPATH=$(ROOT) python3 -m scripts.repipe.clitests
+	PYTHONPATH=$(ROOT) python3 -m scripts.repipe.clitests $$([ "$$($(JVM_ON))" = 1 ] || echo --skip-jvm)
 
 test-tools:
 	$(PYTHON) $(ROOT)/scripts/check_test_layout.py
@@ -117,14 +125,18 @@ coverage:
 
 # The Rust workspace's own unit/integration tests (the ported TEST() suites, the
 # golden differential vectors, the SLEIGH-compiler .sla content-parity tests, ...).
+# Without the JVM tests it leaves out the JVM crates and kuna-cli's jvm_cli module.
 rust-test:
 	$(PYTHON) $(ROOT)/scripts/check_test_layout.py
-	cd $(ENGINE) && cargo test --workspace --no-fail-fast
+	cd $(ENGINE) && if [ "$$($(JVM_ON))" = 1 ]; then \
+	  cargo test --workspace --no-fail-fast; else \
+	  cargo test --workspace $(JVM_CRATES:%=--exclude %) --no-fail-fast -- --skip jvm_cli::; fi
 
 # One invocation: a crate an earlier `--no-deps` run checked only as a dependency
 # is fresh to a later run, which then passes without linting it.
 lint:
-	cd $(ENGINE) && cargo clippy --release -p kuna-cli -p kuna-base -p kuna-num -p kuna-jvm -p kuna-managed --no-deps -- -D warnings
+	cd $(ENGINE) && cargo clippy --release -p kuna-cli -p kuna-base -p kuna-num \
+	  $$([ "$$($(JVM_ON))" = 1 ] && echo -p kuna-jvm -p kuna-managed) --no-deps -- -D warnings
 
 clean:
 	cd $(ENGINE) && cargo clean
