@@ -1,7 +1,7 @@
 //! Unit tests for the `msvcrt.dll`-line `FILE`.
 
 use super::super::tests::ENV_LOCK;
-use super::super::LIBC_NAMED;
+use super::super::{LIBC_EXT_NAMED, LIBC_NAMED};
 use super::*;
 use kuna_decomp::dtype::TypeFactoryImpl;
 use kuna_decomp::kuna_libctypes::{set_libctypes_env_layout, LibcTypesLayout, LIBCTYPES_ENV};
@@ -32,7 +32,7 @@ fn the_stream_only_rows_restate_the_named_rows() {
         _ => std::mem::discriminant(pe) == std::mem::discriminant(named),
     };
     for (name, sig) in STREAM_ONLY {
-        let (_, named) = LIBC_NAMED.iter().find(|(n, _)| n == name).expect("a named row");
+        let (_, named) = LIBC_NAMED.iter().chain(LIBC_EXT_NAMED).find(|(n, _)| n == name).expect("a named row");
         assert_eq!(sig.params.len(), named.params.len(), "{name}: arity");
         assert_eq!(sig.vararg, named.vararg, "{name}: varargs");
         assert!(same(&sig.ret, &named.ret), "{name}: return");
