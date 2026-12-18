@@ -13,6 +13,8 @@ else names the entry.
 | `go-amd64-stripped` | 1185520 | `dab15188651cef25774504c0ad114c8bd82394514366611789c30ac721071148` |
 | `c-x86_64-stripped` | 4208 | `0448853a9d65334ca8dceecb4f3a73e99bcce278959d9f6ae033267cf0c9519b` |
 | `c-x86_64-entry-other-stripped` | 4208 | `9f704e9946e886246bb3998afd02e1767bcc352f0c1621185bbcfbc2a2ebc005` |
+| `c-x86_64-envp-stripped` | 12536 | `0feb78a2a92ff794d0aa3a9c51292720616a1f389459fc96161808a4e7635ac1` |
+| `c-arm64-envp-stripped` | 49960 | `1dcf301bad3cfe965b06f332917b34f602003669c37205603c6969ea42ee7588` |
 
 ## Go: `tiny.go`, go1.26.0, internal linking
 
@@ -50,5 +52,20 @@ only `__mh_execute_header`.
 - **`c-x86_64-entry-other-stripped`:** linked with `-e _other`, so `LC_MAIN` is `other`, at
   `0x100000340`. The image does not record `-e`, so `machomain` still names that entry `main`.
   This is the pass's documented limit.
+
+## C: `envp.c`, the same toolchain
+
+```
+clang -arch x86_64 -mmacosx-version-min=11.0 -O1 -o c-x86_64-envp-stripped envp.c
+strip c-x86_64-envp-stripped
+clang -arch arm64 -mmacosx-version-min=11.0 -O1 -o c-arm64-envp-stripped envp.c
+strip c-arm64-envp-stripped
+```
+
+`main` reads all three of the C runtime's arguments, `argc`, `argv` and `envp`, so the
+convention's declaration names all three. `LC_BUILD_VERSION` lists tool `LD` (3).
+
+- **`c-x86_64-envp-stripped`:** `LC_MAIN` is `main`, at `0x100000560`.
+- **`c-arm64-envp-stripped`:** `LC_MAIN` is `main`, at `0x100000568`.
 
 Every build above is reproducible: a second build gives the same SHA-256.

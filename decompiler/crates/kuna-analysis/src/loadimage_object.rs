@@ -2416,8 +2416,11 @@ impl ObjectLoadImage {
             .collect()
     }
 
-    /// (kuna) Each import slot: every [`Self::import_slot_ranges`] range and
-    /// every ELF PLT slot an import's relocation fills, with the import the
+    /// (kuna) Each import slot: every [`Self::import_slot_ranges`] range, and
+    /// each slot outside them the loader names an import for: an ELF slot an
+    /// import's relocation fills, a MIPS global GOT entry of an undefined
+    /// function, and a stripped Mach-O stub's slot, whose indirect-symbol entry
+    /// `strip` overwrote, named from its chained bind. Each with the import the
     /// loader names it for. Ascending by address.
     pub fn import_slot_records(&self) -> Vec<ImportSlotRecord> {
         let by_addr: HashMap<u64, &NamedSlot> = self.import_slot_names.iter().map(|s| (s.addr, s)).collect();

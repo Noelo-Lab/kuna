@@ -9006,13 +9006,13 @@ assembler's C-symbol decoration, and the C name is what was asked for.
 
 The declaration rides the same fact, but as a convention, not a fact about the
 function: with the `-e` limit above the entry may be any function. So the pass
-hands `int main(int argc, char **argv)` over by the entry's address through
+hands `int main(int argc, char **argv, char **envp)` over by the entry's address through
 `AnalysisOutput::main_decl_at`, the seam `elfmain` uses for a symbol-named
 `main` (§1.5 below), and locks no input, where `entrymainproto` applies a PE
 `main`'s declaration locked because a source names that function. The drive
 locks only the `int` return, and a parameter the function's own analysis
-recovers takes `argc` or `argv`, with its type, only where the inputs the body
-reads are exactly the first runtime arguments
+recovers takes `argc`, `argv` or `envp`, with its type, only where the inputs
+the body reads are exactly the first runtime arguments
 (`decompiler/crates/kuna-decomp/src/p1_partition/kuna_elfmaindecl.rs`). A `main`
 that reads only `argc` declares `int main(int argc)`, and the `-e _other` image's
 entry, `other(int argc)`, declares the same with no input locked
@@ -9020,9 +9020,10 @@ entry, `other(int argc)`, declares the same with no input locked
 (the_convention_locks_no_input)`). Where the pass names the entry at all, the
 linker's default made it the C `main` (with the `-e` limit), so the runtime's
 `int` and `char **` are the honest types for what the body reads, which also
-lets a string literal render through `argv[i]`. `envp` is deliberately not
-declared: `dyld` does pass it and a fourth `apple` pointer, but a `main` that
-really reads `envp` still shows the third argument register in its body.
+lets a string literal render through `argv[i]`. `envp` is declared as `elfmain`
+declares it: `dyld` passes it and a fourth `apple` pointer, and a `main` that
+ignores `envp` declares no third parameter, while one that reads it keeps the
+names of all three.
 
 The refusals are what keep the claim honest. The pass refuses anything that is
 not an `MH_EXECUTE` Mach-O, an image with no `LC_MAIN` (an `LC_UNIXTHREAD`-only

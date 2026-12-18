@@ -170,6 +170,32 @@ fn the_convention_locks_no_input() {
     assert!(!proto.contains(','), "one parameter: {proto}");
 }
 
+/// A `main` that reads all three of the runtime's arguments (`envp.c`, built
+/// for x86-64 and arm64, stripped) declares all three, named and typed, with
+/// no input locked. Declared with two, its body read one runtime argument too
+/// many, and it printed `int main(int a0,long a1,char **a2)` (`unsigned long`
+/// on arm64).
+#[test]
+fn a_main_that_reads_envp_declares_it() {
+    for (fixture, vma) in [("c-x86_64-envp-stripped", 0x100000560), ("c-arm64-envp-stripped", 0x100000568)] {
+        let mut prog = bootstrap_lc_main(fixture);
+        let entry = entry_at(&prog, vma);
+        assert_eq!(named(&entry), ("main", Some(NameSource::LcMainConvention)), "{fixture}");
+        let result = kuna_console::project::decompile_targets(&mut prog, vec![entry], false, true, false);
+        let [result] = &result[..] else { panic!("{fixture}: one result") };
+        assert_eq!(result.error, None, "{fixture}");
+        assert_eq!(result.input_locked, Some(false), "{fixture}");
+        let proto = result.proto.as_deref().expect("a prototype");
+        assert!(proto.contains("main(") && !proto.contains("unsigned long main("), "{fixture}: {proto}");
+        for name in ["argc", "argv", "envp"] {
+            assert!(proto.contains(name), "{fixture}: {name} in {proto}");
+        }
+        for anonymous in ["a0", "a1", "a2"] {
+            assert!(!proto.contains(anonymous), "{fixture}: {anonymous} in {proto}");
+        }
+    }
+}
+
 /// Go's darwin/arm64 `LC_MAIN` entry is the runtime's `_rt0_arm64_darwin`,
 /// which `pclntab` names. Stripped, that is its only name, and before the
 /// linker rule the made-up `main` displaced it. Unstripped, the symbol

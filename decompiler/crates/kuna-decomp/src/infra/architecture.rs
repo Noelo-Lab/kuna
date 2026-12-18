@@ -2087,8 +2087,8 @@ pub struct Architecture {
     pub format_stack_args: std::rc::Rc<std::collections::BTreeMap<u64, usize>>,
     /// (kuna `elfmain`, `machomain`) The C runtime's `main` declaration for an
     /// executable's own `main`, with its entry: `int main(int argc, char
-    /// **argv, char **envp)` for a symbol-named one, and `int main(int argc,
-    /// char **argv)` for the Mach-O `LC_MAIN` convention's.
+    /// **argv, char **envp)` for a symbol-named one and for the Mach-O
+    /// `LC_MAIN` convention's.
     /// Not parked on the symbol: the drive locks only its `int` return and names
     /// and types the parameters `main`'s own analysis recovers
     /// ([`crate::kuna_elfmaindecl`]).

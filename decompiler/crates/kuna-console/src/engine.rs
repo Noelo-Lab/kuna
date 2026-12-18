@@ -7869,8 +7869,8 @@ fn commit_analysis_output(
     //     typed claim on the address is kept.
     crate::kuna_blobdata::commit(prog, code_space, &out.blobs, &mut data_names, num_spaces)?;
 
-    // 4b. The C runtime declaration `elfmain` has for an executable's own
-    //     `main`. Not parked on the symbol: the drive locks only its `int`
+    // 4b. The C runtime declaration `elfmain` or `machomain` has for an
+    //     executable's own `main`. Not parked on the symbol: the drive locks only its `int`
     //     return and names and types the parameters `main`'s own analysis
     //     recovers (`kuna_decomp::kuna_elfmaindecl`). Any prototype another
     //     stream parks on `main` (DWARF) wins outright.
