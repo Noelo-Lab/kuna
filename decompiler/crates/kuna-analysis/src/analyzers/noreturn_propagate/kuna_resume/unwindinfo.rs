@@ -251,6 +251,39 @@ pub(super) fn table(entries: &[(u32, u32)], lsdas: &[(u32, u32)], end: u32) -> V
     buf
 }
 
+/// An `__unwind_info` whose four page headers name one entry array of 64
+/// equal rows: the reader refuses it before it appends the rows.
+#[cfg(test)]
+pub(super) fn shared_entry_arrays() -> Vec<u8> {
+    let (pages, rows) = (4u32, 64u16);
+    let header_len = 28u32;
+    let index_off = header_len;
+    let page_off = index_off + 12 * (pages + 1);
+    let array_off = page_off + 8 * pages;
+    let mut buf = Vec::new();
+    for v in [UNWIND_SECTION_VERSION, header_len, 0, header_len, 0, index_off, pages + 1] {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    for i in 0..pages {
+        for v in [0x1000, page_off + 8 * i, page_off] {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    for v in [0x1040, 0, page_off] {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    for i in 0..pages {
+        buf.extend_from_slice(&REGULAR.to_le_bytes());
+        buf.extend_from_slice(&((array_off - (page_off + 8 * i)) as u16).to_le_bytes());
+        buf.extend_from_slice(&rows.to_le_bytes());
+    }
+    for _ in 0..rows {
+        buf.extend_from_slice(&0x1000u32.to_le_bytes());
+        buf.extend_from_slice(&0x0200_0000u32.to_le_bytes());
+    }
+    buf
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::Site;
@@ -284,33 +317,7 @@ mod tests {
     /// sort and dedup to one entry if they are ever appended.
     #[test]
     fn pages_that_share_an_entry_array_are_refused() {
-        let (pages, rows) = (4u32, 64u16);
-        let header_len = 28u32;
-        let index_off = header_len;
-        let page_off = index_off + 12 * (pages + 1);
-        let array_off = page_off + 8 * pages;
-        let mut buf = Vec::new();
-        for v in [UNWIND_SECTION_VERSION, header_len, 0, header_len, 0, index_off, pages + 1] {
-            buf.extend_from_slice(&v.to_le_bytes());
-        }
-        for i in 0..pages {
-            for v in [0x1000, page_off + 8 * i, page_off] {
-                buf.extend_from_slice(&v.to_le_bytes());
-            }
-        }
-        for v in [0x1040, 0, page_off] {
-            buf.extend_from_slice(&v.to_le_bytes());
-        }
-        for i in 0..pages {
-            buf.extend_from_slice(&REGULAR.to_le_bytes());
-            buf.extend_from_slice(&((array_off - (page_off + 8 * i)) as u16).to_le_bytes());
-            buf.extend_from_slice(&rows.to_le_bytes());
-        }
-        for _ in 0..rows {
-            buf.extend_from_slice(&0x1000u32.to_le_bytes());
-            buf.extend_from_slice(&0x0200_0000u32.to_le_bytes());
-        }
-        assert_eq!(entries(&buf, 0), Err(MALFORMED));
+        assert_eq!(entries(&shared_entry_arrays(), 0), Err(MALFORMED));
     }
 
     /// libunwind binary-searches the index and each page as they lie.

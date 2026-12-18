@@ -396,42 +396,42 @@ fn build(ctx: &AnalysisCtx, listing: &Listing) -> Resumption {
     let names = Names::new(ctx, listing);
     let little = file.is_little_endian();
     let ptr = if file.is_64() { 8 } else { 4 };
-    let mut regions = Vec::new();
-    let mut uncovered: Option<&'static str> = None;
-    let mut everywhere: Option<&'static str> = None;
+    let mut tables = Tables::default();
     let mut seh = None;
 
     if SJLJ.iter().any(|name| names.has(name)) {
-        everywhere = Some("the image unwinds with setjmp/longjmp frames, which kuna does not decode");
+        tables.refuse("the image unwinds with setjmp/longjmp frames, which kuna does not decode");
     }
     let relocatable = matches!(file.kind(), object::ObjectKind::Relocatable);
     if relocatable && file.sections().any(|s| s.name().is_ok_and(holds_unrelocated_tables)) {
-        everywhere = everywhere.or(Some("the object's exception tables are not relocated"));
+        tables.refuse("the object's exception tables are not relocated");
     }
 
-    let (frame, eh_uncovered) = eh_frame(file, &mem, ptr, little, &mut regions);
-    uncovered = uncovered.or(eh_uncovered);
+    let (frame, eh_uncovered) = eh_frame(file, &mem, ptr, little, &mut tables.regions);
+    tables.uncovered = tables.uncovered.or(eh_uncovered);
+    // A platform table the reader rejects is the table the unwinder reads, so
+    // its rejection refuses every address, one an FDE covers included.
     match file.format() {
         object::BinaryFormat::Elf if file.architecture() == object::Architecture::Arm => {
-            if let Err(reason) = exidx::read(file, &mem, &mut regions) {
-                uncovered = uncovered.or(Some(reason));
+            if let Err(reason) = exidx::read(file, &mem, &mut tables.regions) {
+                tables.refuse(reason);
             }
         }
         object::BinaryFormat::MachO => {
-            if let Err(reason) = unwindinfo::read(file, &mem, frame.as_ref(), ptr, little, &mut regions) {
-                uncovered = uncovered.or(Some(reason));
+            if let Err(reason) = unwindinfo::read(file, &mem, frame.as_ref(), ptr, little, &mut tables.regions) {
+                tables.refuse(reason);
             }
         }
         object::BinaryFormat::Pe | object::BinaryFormat::Coff => {
-            match pdata::read(file, ctx.bytes, &mem, &names, &mut regions) {
+            match pdata::read(file, ctx.bytes, &mem, &names, &mut tables.regions) {
                 pdata::Outcome::Read => {}
-                pdata::Outcome::Incomplete(reason) => uncovered = uncovered.or(Some(reason)),
+                pdata::Outcome::Incomplete(reason) => tables.refuse(reason),
                 pdata::Outcome::FrameBased => {
                     seh = Some(x86seh::Frames::new(listing, &names));
                 }
                 pdata::Outcome::Undecoded => {
                     if PE_HANDLERS.iter().any(|name| names.has(name)) {
-                        everywhere = everywhere.or(Some(pdata::UNDECODED));
+                        tables.refuse(pdata::UNDECODED);
                     }
                 }
             }
@@ -441,34 +441,53 @@ fn build(ctx: &AnalysisCtx, listing: &Listing) -> Resumption {
 
     // Go's recovery points come from its own table and add to whatever the unwind
     // tables say: Go code has no FDE, so its coverage is the unwind tables' too.
-    let mut extra = Vec::new();
     if crate::sourcelang::detect_compiler(file, ctx.bytes) == crate::sourcelang::Compiler::Go {
         match crate::pclntab::recovery_points(file) {
-            Some(rows) => extra.extend(rows.into_iter().filter_map(|(start, end, at)| Some(Site { start, end, at: at? }))),
-            None => everywhere = everywhere.or(Some("its Go recovery points (_func.deferreturn) are not read")),
+            Some(rows) => {
+                tables.extra.extend(rows.into_iter().filter_map(|(start, end, at)| Some(Site { start, end, at: at? })))
+            }
+            None => tables.refuse("its Go recovery points (_func.deferreturn) are not read"),
         }
     }
 
-    let mut resumption = assemble(regions, extra, uncovered, everywhere, &mem);
+    let mut resumption = tables.finish(&mem);
     resumption.seh = seh;
     resumption
 }
 
-/// The resumption points of `regions` and `extra`, and the image-wide refusal:
-/// `everywhere`, or the record budget's once the tables spent it. Past the
-/// budget a table that was read whole still stands beside the ones that were
-/// not read, so no region of the image is trusted.
-fn assemble(
+/// What the image's readers gave, before it is indexed.
+#[derive(Debug, Default)]
+struct Tables {
     regions: Vec<Region>,
     extra: Vec<Site>,
+    /// The refusal for an address no region covers.
     uncovered: Option<&'static str>,
+    /// The refusal for every address of the image.
     everywhere: Option<&'static str>,
-    mem: &Mem,
-) -> Resumption {
-    let everywhere = everywhere.or(mem.exhausted().then_some(TOO_MANY));
-    let mut resumption = Resumption::from_regions(regions, extra, uncovered);
-    resumption.everywhere = resumption.everywhere.or(everywhere);
-    resumption
+}
+
+impl Tables {
+    /// Refuse every address of the image, covered by a region or not: a table
+    /// the unwinder reads was rejected, or the image unwinds in a way kuna does
+    /// not decode.
+    fn refuse(&mut self, reason: &'static str) {
+        self.everywhere = self.everywhere.or(Some(reason));
+    }
+
+    /// The resumption points, and the image-wide refusal: a refusal of the
+    /// readers', or the record budget's once the tables spent it. Past the budget
+    /// a table that was read whole still stands beside the ones that were not
+    /// read, so no region of the image is trusted. A refused image answers every
+    /// lookup before any index is read, so none is built.
+    fn finish(self, mem: &Mem) -> Resumption {
+        let everywhere = self.everywhere.or(mem.exhausted().then_some(TOO_MANY));
+        if everywhere.is_some() {
+            let mut resumption = Resumption::from_regions(Vec::new(), Vec::new(), self.uncovered);
+            resumption.everywhere = everywhere;
+            return resumption;
+        }
+        Resumption::from_regions(self.regions, self.extra, self.uncovered)
+    }
 }
 
 /// Read `.eh_frame` into `regions`, with the refusal for an address no FDE

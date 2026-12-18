@@ -218,10 +218,37 @@ fn a_spent_record_budget_refuses_the_whole_image() {
     };
     let mem = mem::Mem::from_spans(vec![(0x9000, &lsda[..])]);
     let regions = read(&mem);
-    assert_eq!(points(&assemble(regions, vec![], None, None, &mem), 0x1004, 5), Ok(vec![0x1020]));
+    assert_eq!(points(&Tables { regions, ..Tables::default() }.finish(&mem), 0x1004, 5), Ok(vec![0x1020]));
     // The same table, read before the records of later tables spend the budget.
     let mem = mem::Mem::from_spans(vec![(0x9000, &lsda[..])]);
     let regions = read(&mem);
     assert!(!mem.spend(mem::MAX_RECORDS));
-    assert_eq!(points(&assemble(regions, vec![], None, None, &mem), 0x1004, 5), Err(TOO_MANY));
+    assert_eq!(points(&Tables { regions, ..Tables::default() }.finish(&mem), 0x1004, 5), Err(TOO_MANY));
+}
+
+/// A compact-unwind table its reader rejects is the table the unwinder reads,
+/// so no address of the image is known, one an FDE without an LSDA covers
+/// included: that FDE's "no landing pad" is not the answer. Four page headers
+/// that name one entry array is such a table.
+#[test]
+fn a_rejected_unwind_table_refuses_an_address_an_fde_covers() {
+    let mem = mem::Mem::default();
+    let fde = || vec![Region { start: 0x1000, end: 0x1040, cover: Cover::Never }];
+    assert_eq!(points(&Tables { regions: fde(), ..Tables::default() }.finish(&mem), 0x1008, 5), Ok(vec![]));
+    let rejected = unwindinfo::entries(&unwindinfo::shared_entry_arrays(), 0).unwrap_err();
+    let mut tables = Tables { regions: fde(), ..Tables::default() };
+    tables.refuse(rejected);
+    assert_eq!(points(&tables.finish(&mem), 0x1008, 5), Err(rejected));
+}
+
+/// The LSDA reader charges a record before it decodes it: with the budget spent,
+/// a table whose first record is malformed answers `TOO_MANY`, not the
+/// `UNDECODED` its decode would give.
+#[test]
+fn a_record_is_charged_before_it_is_decoded() {
+    // A valid header (lpStart and types omitted, uleb128 call sites, 3 bytes of
+    // table), then a record cut short: its last uleb128 never ends.
+    let lsda = [0xff, 0xff, 0x01, 0x03, 0x00, 0x01, 0x80];
+    assert_eq!(lsda::call_sites(&lsda, 0x9000, (0x1000, 0x40), 8, true), Err(lsda::UNDECODED));
+    assert_eq!(lsda::call_sites_counted(&lsda, 0x9000, (0x1000, 0x40), 8, true, &mut || false), Err(TOO_MANY));
 }

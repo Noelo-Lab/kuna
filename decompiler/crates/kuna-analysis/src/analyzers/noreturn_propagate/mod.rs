@@ -167,7 +167,7 @@ impl AnalysisPass for NoReturnPropagatePass {
         let excluded = inference_exclusions(ctx.file, &imports);
         // (kuna, ghidra port) The CFG-reachability rule (Ghidra's
         // `targetOnlyCallsNoReturn`) generalizes the tail-call rule to mid-body
-        // no-return calls, dead returns, and switch-of-no-return. Its own flag
+        // no-return calls and dead returns. Its own flag
         // (`--option noreturn_reach`, default-on, DIV-19); Listing-gated like the rest,
         // so every parity gate stays byte-identical.
         let reach = ctx.arch.analysis_noreturn_reach;
@@ -727,14 +727,13 @@ fn calls_only_noreturn(insn: &Insn, terminal: &BTreeSet<u64>) -> bool {
 /// The strict rule requires the **last real instruction** to be a terminal
 /// call/jump, no `RETURN` anywhere, and no computed jump. That is a subset: it
 /// cannot conclude a wrapper whose no-return call is **mid-body** (with a dead
-/// tail after it), whose `RETURN` is present-but-**unreachable**, or that routes
-/// through a **switch** (indirect jump) whose every arm is no-return. Ghidra
-/// concludes all three by walking the CFG: a call to an already-no-return callee
+/// tail after it), or whose `RETURN` is present-but-**unreachable**. Ghidra
+/// concludes both by walking the CFG: a call to an already-no-return callee
 /// ends that path (its fall-through is dead), and the function is no-return iff
 /// **no `RETURN` is reachable**. Iterated to a call-graph fixpoint by
-/// [`propagate_noreturn`], this converts e.g. openssh `sshpkt_vfatal` (a switch
-/// whose arms all `call` the log-die) → then `sshpkt_fatal` (whose *first* stmt is
-/// `call sshpkt_vfatal`, the write/return tail dead).
+/// [`propagate_noreturn`]. Ghidra also concludes through a **switch** whose every
+/// recovered arm is no-return (openssh `sshpkt_vfatal`); kuna refuses there,
+/// since a table read without a range check can miss the arm that returns.
 ///
 /// The walk starts at the entry and at every point an exception can resume the
 /// function at ([`Resumption`]): a `catch` block returns normally after a throw
@@ -1745,8 +1744,8 @@ mod tests {
 
     /// `for (;;) switch (op) { case 0: ...; case 1: ...; }`: a computed jump whose
     /// recovered cases all lead back into the loop proves nothing, since a table
-    /// read without a range check can miss the case that returns. With a path that
-    /// ends at a no-return call it concludes, as before loops counted.
+    /// read without a range check can miss the case that returns. A path that ends
+    /// at a no-return call refuses too.
     #[test]
     fn a_loop_only_a_computed_jump_closes_refuses() {
         let dispatch = |addr| rinsn(addr, None, vec![0x100, 0x102], false, true, false, true, true, false);

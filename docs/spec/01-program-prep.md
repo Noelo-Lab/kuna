@@ -13527,7 +13527,10 @@ image measured nests deeper than 1), as do an `.ARM.exidx` or `__unwind_info`
 table out of order, an `__unwind_info` page its index names twice, and pages
 whose entry arrays leave the section or together hold more rows than the section
 has 4-byte words (distinct page headers can name one array): the unwinder searches
-them as they lie. So do tables that give more than 2^22 call-site and
+them as they lie. Any platform table its reader rejects (`.ARM.exidx`,
+`__unwind_info`, `.pdata`) refuses every function, an address an FDE covers
+included: the unwinder reads the rejected table, so an FDE's answer is not the
+unwinder's, and no index is built for a refused image. So do tables that give more than 2^22 call-site and
 scope records, each charged before it is decoded and every time it is read, a
 table that fails to parse included: once the budget is spent, the tables read
 before the limit stand beside tables that were not read, so no region of the
