@@ -273,10 +273,12 @@ fn argument_registers(data: &Funcdata, fc: &crate::fspec::FuncCallSpecs) -> Vec<
 /// Does `[addr, addr+size)` lie inside one of `regs`? A floating-point or
 /// vector register is none of them, and the callee was not asked about it.
 fn held_by(regs: &[(Address, int4)], addr: &Address, size: int4) -> bool {
-    let Some(idx) = addr.get_space().map(|s| s.get_index()) else { return false };
-    let (off, end) = (addr.get_offset(), addr.get_offset() + size.max(0) as u64);
+    let Some(space) = addr.get_space() else { return false };
+    // In the space's own arithmetic: a constant's range holds no byte, and one
+    // at the top of a 64-bit space does not pass `u64::MAX`.
     regs.iter().any(|(r, rsize)| {
-        r.get_space().map(|s| s.get_index()) == Some(idx) && r.get_offset() <= off && end <= r.get_offset() + (*rsize).max(0) as u64
+        r.get_space().is_some_and(|s| s.get_index() == space.get_index())
+            && space.range_contains(r.get_offset(), (*rsize).max(0) as u64, addr.get_offset(), size.max(0) as u64)
     })
 }
 

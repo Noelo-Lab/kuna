@@ -464,3 +464,22 @@ fn a_host_flush_drops_the_walks_and_keeps_the_decoded_instructions() {
     assert!(cache.whole.is_empty() && cache.cut.is_empty(), "a walk read names a flush may have changed");
     assert_eq!(cache.decoded.len(), 1);
 }
+
+/// Only a varnode of the registers' space overlaps a register. A constant's
+/// offset is its value: an 8-byte -1, whose offset plus its size passes
+/// `u64::MAX`, overlaps nothing (a debug build overflowed on one). In the
+/// registers' space a varnode holds its bytes in the space's arithmetic: AX's
+/// two bytes are EAX's first two, a 4-byte varnode across two registers
+/// overlaps both, and one at the space's highest offset wraps to its first.
+#[test]
+fn only_a_register_space_varnode_overlaps_a_register() {
+    let f = fx();
+    let partial = |v: VarnodeData| f.regs.partial(&v).collect::<Vec<_>>();
+    assert_eq!(partial(vn(&f.cst, u64::MAX, 8)), Vec::<usize>::new());
+    assert_eq!(partial(vn(&f.cst, 0, 4)), Vec::<usize>::new());
+    assert_eq!(partial(vn(&f.reg, 0, 2)), [0]);
+    assert_eq!(partial(vn(&f.reg, 2, 4)), [0, 1]);
+    assert_eq!(partial(vn(&f.reg, f.reg.get_highest(), 2)), [0]);
+    assert_eq!(partial(vn(&f.reg, 0x20, 4)), Vec::<usize>::new());
+    assert_eq!(partial(f.r(1)), Vec::<usize>::new(), "a register is not part of itself");
+}

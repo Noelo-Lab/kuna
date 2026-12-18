@@ -1067,11 +1067,20 @@ impl Regs {
         self.offs.iter().position(|&o| o == v.offset)
     }
 
-    /// The general registers `v` overlaps without being one of them.
+    /// The general registers `v` overlaps without being one of them. Only a
+    /// varnode of the registers' space can overlap one: any other's offset
+    /// places it elsewhere, or, in the constant space, is its value, so an
+    /// 8-byte constant of -1 overlaps nothing though its offset plus its size
+    /// passes `u64::MAX`. There the ranges are taken in the space's own
+    /// arithmetic (`AddrSpace::ranges_overlap`), each register's 4 bytes from
+    /// its own offset.
     fn partial(&self, v: &VarnodeData) -> impl Iterator<Item = usize> + '_ {
-        let hit = Self::space_of(v) == Some(self.space) && self.exact(v).is_none();
-        let (lo, hi) = (v.offset, v.offset + v.size as u64);
-        self.offs.iter().enumerate().filter(move |(_, &o)| hit && lo < o + 4 && o < hi).map(|(i, _)| i)
+        let space = v.space.clone().filter(|_| Self::space_of(v) == Some(self.space) && self.exact(v).is_none());
+        let (lo, size) = (v.offset, u64::from(v.size));
+        self.offs
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, &o)| space.as_ref()?.ranges_overlap(lo, size, o, 4).then_some(i))
     }
 }
 
