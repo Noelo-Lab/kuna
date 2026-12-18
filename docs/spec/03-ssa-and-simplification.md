@@ -2519,6 +2519,23 @@ function hands back (`mov eax,edi; rol ax,8; ret` keeps edi's high word), and a
 copied pair, such as a big-endian `r3:r4` a function keeps across another
 call, is concatenated while its output is still being recovered.
 
+`RuleAndDistribute` (`decompiler/crates/kuna-decomp/src/p3_dataflow/ruleaction_1.rs`)
+applies the distributive law to an `INT_AND` with an `INT_OR` input:
+`(a | b) & c` becomes `(a & c) | (b & c)`, via two new `INT_AND` ops with fresh
+unique outputs and the original op rewritten to the `INT_OR`. The guards are
+the upstream ones (both OR inputs and the shared operand heritage-known, a
+non-zero/non-full NZ mask, and the constant-operand triviality checks); the
+rewrite body was previously a W3 `newUniqueOut` stub that returned 0 and now
+runs. Completing it closes the PPC32 computed-LR case the pre-pass proves
+internally but does not rewrite: `(a0 | 3) & 3` distributes to `(a0 & 3) | 3`,
+which `RuleOrCollapse` folds to 3, so the computed transfer specializes to
+`return 7` rather than remaining a single-case switch with no fall-through
+return; `ppc32_computed_lr` compiles the emitted C with
+`-Werror=return-type`. A distribution that only regrouped a frame rounding
+(`(x | 0x40) & 0xfffffffffffffe40` to `(x & mask) | 0x40`, equal because
+`0x40` is a subset of the mask) keeps the value and the frame reference; the
+`kuna-stackalignbuf` `part_test` pin records that distributed form.
+
 `RuleAndMask` and `RuleHighOrderAnd` drop an `INT_AND` whose mask clears
 only bits its input already has clear, and fold `(V + c) & mask` into
 `V + (c & mask)` when `V` is aligned; the OR rules fold `(V + c) | k` into an
