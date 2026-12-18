@@ -292,6 +292,8 @@ jobs:
         env:
           # The workspace suite already runs the cross-ISA integration tests.
           KUNA_REQUIRE_STACKALLOC_ISA: "1"
+          # The runner's Go is current, so a Go test that would skip fails instead.
+          KUNA_REQUIRE_GO: "1"
         run: |
           df -h .
           make rust-test
