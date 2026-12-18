@@ -102,9 +102,6 @@ pub struct FuncResult {
     /// with the declaration the project header gives each. Never serialized
     /// into `decompile-all --json`; the `decompile-project` header declares them.
     pub globals: Vec<GlobalInfo>,
-    /// (kuna `calltargettype`) The calls through fields of synthesized records,
-    /// which the project header declares where they all agree.
-    pub field_calls: Vec<kuna_decomp::kuna_calltargettype::FieldDecl>,
     pub line_mappings: Vec<LineMapping>,
     /// (kuna, issue #197) Every OTHER name this entry carries — a generic
     /// `sub_<addr>` placeholder, an ELF weak/strong twin, a PE
@@ -715,7 +712,6 @@ pub fn decompile_pulled(
                 android_calls: None,
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
-                field_calls: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
                 object_location,
@@ -759,7 +755,6 @@ pub fn decompile_pulled(
                 android_calls: None,
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
-                field_calls: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
                 object_location,
@@ -791,7 +786,6 @@ pub fn decompile_pulled(
                 android_calls: None,
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
-                field_calls: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
                 object_location,
@@ -1062,7 +1056,6 @@ pub fn decompile_pulled(
                         prog.arch().print().unit_registers().declarations()
                     } else { Vec::new() };
                     let callwide_prototypes = calls.callwide_prototypes;
-                    let field_calls = kuna_decomp::kuna_calltargettype::field_declarations(prog.arch(), &fd);
                     let mut variables =
                         if no_vars { Vec::new() } else { extract_variables(prog.arch(), &fd) };
                     // (kuna `structdefs`) The layout side of the same function:
@@ -1112,7 +1105,7 @@ pub fn decompile_pulled(
                     if budget.spent_in("extracting variables") {
                         return Err(budget.error().map(|e| e.explain().to_string()).unwrap_or_default());
                     }
-                    Ok::<_, String>((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects))
+                    Ok::<_, String>((code, variables, types, (globals, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects))
                 })).unwrap_or_else(|_| {
                     Err(budget.error().map_or_else(
                         || "panic while rendering C / extracting variables".to_string(),
@@ -1124,7 +1117,7 @@ pub fn decompile_pulled(
                 fd.set_display_name(&original_display);
                 let ranges = crate::kuna_coverage::output_ranges(prog, &fd);
                 match rendered {
-                    Ok((code, variables, types, (globals, field_calls, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects)) => {
+                    Ok((code, variables, types, (globals, call_declarations, callwide_prototypes, registers), proto, line_mappings, callee_hints, detail, (pointerargs, warnings, stdarg), stack_objects)) => {
                     crate::assertions::verify_printed(prog, &fd, &code, &replayed);
                     if replay {
                         crate::assertions::verify_formats(prog, &fd, &name, single_target);
@@ -1154,7 +1147,6 @@ pub fn decompile_pulled(
                         stack_objects,
                         types,
                         globals,
-                        field_calls,
                         line_mappings,
                         aliases,
                         object_location,
@@ -1184,7 +1176,6 @@ pub fn decompile_pulled(
                         android_calls: None,
                         stack_objects: Vec::new(),
                         globals: Vec::new(),
-                        field_calls: Vec::new(),
                         line_mappings: Vec::new(),
                         aliases,
                         object_location,
@@ -1215,7 +1206,6 @@ pub fn decompile_pulled(
                 android_calls: None,
                 stack_objects: Vec::new(),
                 globals: Vec::new(),
-                field_calls: Vec::new(),
                 line_mappings: Vec::new(),
                 aliases,
                 object_location,
@@ -1762,7 +1752,7 @@ pub fn build_header_with_names(
     names: &GlobalAliasNames,
 ) -> Result<String, String> {
     let guard = sanitize_guard(file_name);
-    let types = &declare_called_fields(&prune_unreferenced_synth_types(types, results), results);
+    let types = &prune_unreferenced_synth_types(types, results);
     validate_callwide_header(prelude, types, results.iter())?;
     let globals = global_declarations(results, names, &[prelude, types]);
     let declared: BTreeSet<String> = typedef_names(prelude).into_iter().chain(typedef_names(types)).collect();
@@ -2123,48 +2113,6 @@ fn global_declarations(results: &[FuncResult], names: &GlobalAliasNames, header:
         } else {
             let _ = writeln!(out, "extern {chosen}; /* also used as: {} */", others.join(", "));
         }
-    }
-    out
-}
-
-/// (kuna `calltargettype`) Declare each called field of a synthesized record
-/// with the function-pointer type every call through it agrees on.
-///
-/// A record `structsynth` minted is shared by every function that names it, so
-/// one function's calls cannot declare its fields; the export can, once every
-/// function has said what it calls each field as. A field the calls disagree
-/// about, or that some function's calls disagree about, keeps its type.
-fn declare_called_fields(types: &str, results: &[FuncResult]) -> String {
-    let mut agreed: BTreeMap<(&str, &str), Option<&str>> = BTreeMap::new();
-    for call in results.iter().flat_map(|r| r.field_calls.iter()) {
-        let entry = agreed.entry((call.record.as_str(), call.field.as_str())).or_insert(call.declaration.as_deref());
-        if *entry != call.declaration.as_deref() {
-            *entry = None;
-        }
-    }
-    if agreed.values().all(Option::is_none) {
-        return types.to_string();
-    }
-    let mut out = String::with_capacity(types.len());
-    let mut record: Option<&str> = None;
-    for line in types.split_inclusive('\n') {
-        if let Some(name) = line.strip_prefix("struct ").and_then(|l| l.strip_suffix(" {\n")) {
-            record = Some(name);
-        } else if line.starts_with("};") {
-            record = None;
-        } else if let Some(rec) = record {
-            let member = line.trim_end().strip_suffix(';').map(|d| {
-                let start = d.rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).map_or(0, |i| i + 1);
-                &d[start..]
-            });
-            if let Some(Some(declaration)) = member.and_then(|m| agreed.get(&(rec, m))) {
-                out.push_str("    ");
-                out.push_str(declaration);
-                out.push_str(";\n");
-                continue;
-            }
-        }
-        out.push_str(line);
     }
     out
 }
@@ -3620,7 +3568,6 @@ mod tests {
             android_calls: None,
             stack_objects: Vec::new(),
             globals: vec![],
-            field_calls: Vec::new(),
             line_mappings: vec![],
             aliases: vec![],
             object_location: None,

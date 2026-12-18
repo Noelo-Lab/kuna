@@ -14,7 +14,7 @@ use kuna_decomp::kuna_structsynth::shard::FunctionRecord;
 use super::TargetSpec;
 
 const SPEC_MAGIC: &[u8; 12] = b"KUNAJOBSPEC3";
-pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES19";
+pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES20";
 
 /// Result-stream frame kinds.  The envelope is what lets a truncated tail be
 /// dropped rather than guessed.
@@ -366,20 +366,6 @@ pub(crate) fn encode_result(r: &FuncResult) -> Vec<u8> {
                 | u8::from(g.integer) << 4,
         );
     }
-    // (kuna `calltargettype`) The calls through synthesized fields, for the
-    // project header the parent writes.
-    put_u32(&mut body, r.field_calls.len() as u32);
-    for f in &r.field_calls {
-        put_str(&mut body, &f.record);
-        put_str(&mut body, &f.field);
-        match &f.declaration {
-            Some(d) => {
-                body.push(1);
-                put_str(&mut body, d);
-            }
-            None => body.push(0),
-        }
-    }
     put_u64s(&mut body, &r.callee_hints);
     put_u32(&mut body, r.ranges.len() as u32);
     for &(start, end) in &r.ranges {
@@ -568,18 +554,6 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
             integer: bits & 16 != 0,
         });
     }
-    let nf = r.u32()? as usize;
-    let mut field_calls = r.sized(nf);
-    for _ in 0..nf {
-        let record = r.string()?;
-        let field = r.string()?;
-        let declaration = match r.u8()? {
-            0 => None,
-            1 => Some(r.string()?),
-            _ => return None,
-        };
-        field_calls.push(kuna_decomp::kuna_calltargettype::FieldDecl { record, field, declaration });
-    }
     let callee_hints = r.u64s()?;
     let nr = r.u32()? as usize;
     let mut ranges = r.sized(nr);
@@ -650,7 +624,6 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
         stack_objects,
         types,
         globals,
-        field_calls,
         line_mappings,
         aliases,
         object_location,

@@ -3336,7 +3336,10 @@ impl PrintC {
     /// renderer `kuna decompile-project` builds its `.h` type block with, so a
     /// preamble line and a header line for one type are one line.  A project
     /// export's bodies therefore suppress it (they include that header);
-    /// see [`crate::kuna_structdefs`].
+    /// see [`crate::kuna_structdefs`].  Each record prints as the factory holds
+    /// it, the definition the JSON `types` array lists: what this function's
+    /// own calls through a field state is cast at those calls, never declared
+    /// here (`kuna_calltargettype`).
     ///
     /// Emitted as whole lines rather than tokens: a type definition has no
     /// `Varnode`/`PcodeOp` to bind markup to, so there is nothing for the
@@ -3359,7 +3362,6 @@ impl PrintC {
         if types.is_empty() {
             return;
         }
-        let types = crate::kuna_calltargettype::with_declared_fields(types, fd);
         let text = render_type_definitions(&types, self.rt_ctx.clone());
         for line in text.trim_end_matches('\n').split('\n') {
             self.emit.tag_line();

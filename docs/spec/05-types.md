@@ -1915,23 +1915,35 @@ does not hold. What receives the type then depends on the target:
   `(**(void (**)(void))&tbl[i])()`,
   `(*((void (**)(unsigned long,long))a0)[9])(...)`.
 - A target read from a record field prints as the member access `o->fn`, whose
-  C type is the field's whatever the value read is typed, so the field itself
-  has to have the type. A record `structsynth` minted is shared by every
-  function that took a pointer to it and never changes once minted, so no one
-  function can declare its field. Each call through such a field is recorded on
-  the `Funcdata` instead (`declare_field`, `FieldCall`), with the call's type,
-  or with none when the function's calls through the field disagree, and the
-  project export carries the records with each function's result
-  (`field_declarations`, `FuncResult::field_calls`, through a `--jobs` worker's
-  result frame and its structure renaming). The header then declares each field
-  every record agrees on with that type
-  (`decompiler/crates/kuna-console/src/project.rs (declare_called_fields)`):
-  `void (*field_0x10)(void);` where it printed `void *field_0x10;`, while the
-  body still reads `(*a0->field_0x10)();`. The decision depends on no function's
-  order, so a `--jobs` export writes the same header as a serial one. The
-  `structdefs` preamble declares the fields the function's own calls agree on
-  (`with_declared_fields`). A field the calls disagree about keeps `void *`, and
-  the field of a declared record keeps the type the declaration gives it.
+  C type is the field's whatever the value read is typed, so it is not retyped:
+  each call is cast to its own type at the call,
+  `(*(void (*)(void))a0->field_0x10)();`
+  (`decompiler/crates/kuna-decomp/src/p5_types/kuna_calltargettype.rs
+  (bare_call)`), and no answer declares the field from its calls. A record
+  `structsynth` minted is one type, shared by every function that took a
+  pointer to it, and nothing proves one type for its called field: a call
+  through a copy of the field's value (`v = o->f; v(x)`) types the local, not
+  the field, so it states nothing about the field; a function that failed to
+  decompile states none of its calls; and a record that stands for a library's
+  type can be called through by code outside the binary. So every answer that
+  prints the record -- the `structdefs` preamble, the JSON `types` array, a
+  selection's header (`--addr`, `--functions`, a server's `unit`) and the whole
+  program's header -- prints it as the factory holds it, `void *field_0x10;`,
+  and one process defines each record once whatever was asked before. The
+  field of a declared record keeps the type the declaration gives it, and its
+  calls are cast the same way.
+
+  Before, the preamble declared the fields the function's own calls agreed on,
+  a selection's header the fields its functions' calls agreed on, and the whole
+  program's header the fields every printed call agreed on, so one record
+  printed two ways in one process: libtiff's `TIFFFlushData` declared its
+  record's field 0x388 `unsigned long (*)(void)` and `TIFFFlush`, which calls it
+  through no field, `void *`. Over one server's per-function units of the
+  real-corpus images, 55 of 1,206 records printed two definitions, in 206 of
+  5,120 units. The JSON `types` array printed `void *` beside a preamble that
+  declared the field, and a whole-program header whose functions disagreed kept
+  `void *` while their bodies called the field bare: a call of a `void *`,
+  which no C compiler accepts.
 
 In C output, a target that keeps a pointer C cannot call -- its calls disagree,
 it meets a different function-pointer type, it is also used as data, or it is
@@ -1987,8 +1999,12 @@ before. Those figures predate the parameters, globals, record fields, DWARF
 types and casts at the call above. With them, on the -O2 decbench gzip, dash,
 diff and bash under `decompile-project --mode aggressive` and gcc 11, compared
 with the build before them, the `called object is not a function` errors fall
-from 63 to 0, and the casts of `decompile-all` from 17,288 to 16,687 (38 added,
+from 63 to 0, and the casts of `decompile-all`, counted while a call through a
+synthesized record's field still printed bare, from 17,288 to 16,687 (38 added,
 636 removed, most by the record identity; casts on a call's target 28 to 44).
+Every such call is cast now: on libz, libpng16 and libtiff (amd64 and arm64)
+under `decompile-all --json --option structdefs on`, the casts on a call's
+target go from 124 to 256, the 132 calls through a field that printed bare.
 One statement gains an error: in bash's `rl_bind_key` a register variable that
 also holds a keymap entry's function is now typed as that function pointer and
 indexed. The cost is gcc's incompatible-pointer-type warnings, 247 to 312: a
@@ -1999,8 +2015,9 @@ by default. Exercised by `tests/stages/kuna-calltargettype.xml` (gcc -O1 and cla
 callback, a local called with two arities, a local that receives a function's
 address, a local handed to `qsort`, a float held in `xmm0` as an integer, and a
 `ctypes off` pass), by `kuna-calltargetstorage.xml` (a parameter, a global,
-the fields of a synthesized record declared from their calls, a declared
-`code *` field cast at its call, and a Rust pass), and by `kuna-calltargettype-a64.xml` and
+a synthesized record's field cast at its call, the local another field is
+read into typed with its call's `int` result, a declared `code *` field cast
+at its call, and a Rust pass), and by `kuna-calltargettype-a64.xml` and
 `kuna-calltargettype-armhf.xml` (a float call typed `float (*)(float)` in `s0`,
 an integer call, and a float held in `s0` as an integer, on AArch64 and ARMv7
 hard-float).
