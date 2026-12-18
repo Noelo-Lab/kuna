@@ -1,0 +1,46 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A zeroed int array next to a kept stack canary was cut to four elements.
+
+    Stage: P6 stack-frame-layout (store reach).  P0 assertion: none, a
+    correctness fix; option stackguard off keeps the canary check.
+
+    gcc 11 -O0 -fstack-protector-all zeroes int seen[10] with five qword
+    stores and indexes it with a digit.  With the canary check kept, a guard
+    INDIRECT of the indexed store keeps the canary slot past the array, and
+    kuna_storereach.rs (widen_open_hints) dropped the two qword constants
+    inside the first four elements.  Upstream's restructure absorbs those
+    constants into the open hint, which lets it reach the constant slots after
+    them, so the array printed as int v3 [4] plus three unsigned long scalars.
+
+    Source (gcc -O0 -fstack-protector-all -fno-pie -no-pie -nostdlib -static):
+      void __stack_chk_fail(void) { for (;;) ; }
+      int has_dup(const char *s, unsigned short n)
+      {
+          int seen[10] = {0};
+          for (unsigned short i = 0; i < n; i++) {
+              if (seen[s[i] - '0'])
+                  return 1;
+              seen[s[i] - '0'] = 1;
+          }
+          return 0;
+      }
+      void _start(void) { has_dup("12", 2); for (;;) ; }
+-->
+<bytechunk space="ram" offset="0x401000" readonly="true">f30f1efa554889e564488b042528000000488945f831c0ebfef30f1efa554889e54883ec5048897db889f0668945b464488b042528000000488945f831c048c745d00000000048c745d80000000048c745e00000000048c745e80000000048c745f00000000066c745ce0000eb4e0fb755ce488b45b84801d00fb6000fbec083e83048988b4485d085c07407b801000000eb380fb755ce488b45b84801d00fb6000fbec083e8304898c74485d0010000000fb745ce83c001668945ce0fb745ce663b45b472a8b800000000488b55f864482b1425280000007405e821ffffffc9c3f30f1efa554889e54883ec1064488b042528000000488945f831c0be02000000bf00204000e80effffffebfe</bytechunk>
+<bytechunk space="ram" offset="0x402000" readonly="true">313200</bytechunk>
+<symbol space="ram" offset="0x401000" name="__stack_chk_fail"/>
+<symbol space="ram" offset="0x401019" name="has_dup"/>
+</binaryimage>
+<script>
+<com>parse line extern int has_dup(char *s,unsigned short n);</com>
+<com>parse line extern void __stack_chk_fail(void);</com>
+<com>load function has_dup</com><com>decompile</com><com>print C</com>
+<com>option stackguard off</com>
+<com>load function has_dup</com><com>decompile</com><com>print C</com>
+</script>
+<stringmatch name="STORE REACH CONSTANTS #1: the zeroed array is one int [10] with and without the canary check" min="2" max="2">int4 v[0-9]+ \[10\]; // stack - 0x38</stringmatch>
+<stringmatch name="STORE REACH CONSTANTS #2: no slot of the array is a scalar of its own" min="0" max="0">// stack - 0x(30|28|20|18)$</stringmatch>
+<stringmatch name="STORE REACH CONSTANTS #3: the kept canary check calls __stack_chk_fail" min="1" max="1">__stack_chk_fail\(\);</stringmatch>
+</decompilertest>

@@ -65,7 +65,7 @@ use kuna_num::opcodes::OpCode;
 use crate::context::{BlockId, OpId, VarnodeId};
 use crate::dtype::{type_metatype, Datatype, TypeFactory};
 use crate::funcdata::Funcdata;
-use crate::varmap::{MapState, RangeHint, RangeType};
+use crate::varmap::{MapState, RangeHint, RangeType, COPY_CONSTANT};
 
 /// Widest bounded reach, in bytes; a wider index is unbounded.
 const MAX_REACH: intb = 0x100;
@@ -271,7 +271,9 @@ fn locked_byte_ranges(fd: &Funcdata, space: &Rc<AddrSpace>) -> BTreeMap<OpId, (i
 /// guarded slot past them would be a separate local the store never writes.
 /// The unlocked integer hints of another width inside the widened array go,
 /// so a narrower read of an element (`(int)b[6]`) is a piece of the array, not
-/// a local of its own; hints of the element's width join the array.
+/// a local of its own; hints of the element's width join the array. A dropped
+/// constant store is absorbed into the open hint first (`RangeHint::absorb`),
+/// so a zeroed array runs on over the constant slots after it as upstream's.
 fn widen_open_hints(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>, sb: VarnodeId) {
     let bits = space.get_addr_size() as int4 * 8 - 1;
     for store in fd.indexed_guard_stores() {
@@ -323,7 +325,7 @@ fn widen_open_hints(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>, 
         if kept_end <= lo {
             continue;
         }
-        state.hints_mut().retain(|h| {
+        let keep = |h: &RangeHint| {
             h.range_type != RangeType::Fixed
                 || h.size == width
                 || h.sstart < lo
@@ -333,7 +335,23 @@ fn widen_open_hints(fd: &Funcdata, state: &mut MapState, space: &Rc<AddrSpace>, 
                     h.type_.get_metatype(),
                     type_metatype::TYPE_INT | type_metatype::TYPE_UINT | type_metatype::TYPE_UNKNOWN
                 )
-        });
+        };
+        let constants: Vec<RangeHint> = state
+            .hints_mut()
+            .iter()
+            .filter(|h| !keep(h) && h.flags & COPY_CONSTANT != 0)
+            .cloned()
+            .collect();
+        if let Some(open) = state.hints_mut().iter_mut().find(|h| {
+            h.range_type == RangeType::Open && h.sstart == lo && h.size == width && h.highind >= 0
+        }) {
+            // A dropped constant store still grows the array as upstream's
+            // restructure would, so it can absorb the constant slots after it.
+            for c in &constants {
+                open.absorb(c);
+            }
+        }
+        state.hints_mut().retain(keep);
     }
 }
 
