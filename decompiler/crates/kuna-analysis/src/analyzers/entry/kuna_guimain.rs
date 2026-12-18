@@ -302,7 +302,7 @@ impl Val {
 }
 
 fn mask(value: u64, size: u32) -> u64 {
-    if size >= 8 {
+    if size == 0 || size >= 8 {
         value
     } else {
         value & ((1u64 << (size * 8)) - 1)
@@ -310,7 +310,7 @@ fn mask(value: u64, size: u32) -> u64 {
 }
 
 fn sext(value: u64, size: u32) -> i64 {
-    if size >= 8 {
+    if size == 0 || size >= 8 {
         value as i64
     } else {
         let shift = 64 - size * 8;
@@ -480,6 +480,11 @@ impl State {
 
     /// Forget the frame words in `[from, to)` of `epoch`.
     fn kill_frame(&mut self, epoch: u64, from: i64, to: i64) {
+        // Code that pops past its return address can put a call's argument slots
+        // above the walked function's own: there is nothing below them to forget.
+        if from >= to {
+            return;
+        }
         self.touch_startup(epoch, from, to);
         let doomed: Vec<(u64, i64)> = self
             .frame
@@ -1547,4 +1552,29 @@ fn forwards(walk: &Walk) -> impl Iterator<Item = u64> + '_ {
 fn unique(mut hits: impl Iterator<Item = u64>) -> Option<u64> {
     let first = hits.next()?;
     hits.all(|h| h == first).then_some(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An empty range of frame words forgets nothing, and does not panic.
+    #[test]
+    fn an_empty_frame_range_is_not_forgotten() {
+        let mut st = State::default();
+        st.frame.insert((1, 8), (4, Val::one(Atom::Const(7))));
+        st.kill_frame(1, 100, 0);
+        st.kill_frame(1, 8, 8);
+        assert_eq!(st.frame.get(&(1, 8)), Some(&(4, Val::one(Atom::Const(7)))));
+        st.kill_frame(1, 8, 12);
+        assert!(st.frame.is_empty());
+    }
+
+    #[test]
+    fn widths_outside_one_to_eight_bytes_keep_the_value() {
+        assert_eq!(mask(0x1234, 0), 0x1234);
+        assert_eq!(sext(0x80, 0), 0x80);
+        assert_eq!(sext(0x80, 1), -0x80);
+        assert_eq!(mask(0x1_0000_00ff, 4), 0xff);
+    }
 }
