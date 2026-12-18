@@ -959,6 +959,31 @@ no option, and it applies only to the
 names `libctypes` can mint, so a laid-out record and a structure kuna
 synthesizes still name the field at an offset that falls in a gap.
 
+(kuna) **A byte path through a libc record pointer names no member.** A pointer
+can be a libc record on one path and a byte buffer on another. mingw's
+`__pformat` keeps one `void *dest` that is a `FILE *` or a `char` buffer, and its
+scanf helper one that is a `FILE *` or a string; once a stream call typed it
+`FILE *`, the byte path descended into the record's first member.
+`AddTreeState::calc_subtype` turned an unknown byte index into a `PTRSUB` to
+`_ptr`, `((char *)&a1->field_0x0->_ptr)[a1->field_0x24]`, `RuleStructOffset0`
+turned a one-byte load into `*(unsigned char *)&stream->_ptr`, and a step of one
+byte printed `(long long)&stream->_ptr + 1`. For a record the table laid out, or
+one under a name it gained (`_iobuf`, an image's own Microsoft `FILE`), three
+rules in `decompiler/crates/kuna-decomp/src/p5_types/kuna_libcfit.rs` keep the
+byte path on the pointer. An unknown index into a record that holds no array
+leaves the addition alone (`indexes_no_member`); a record with an array keeps
+the upstream snap to it, so `&entry->d_name[len - 5]` is unchanged. Neither an
+address inside a pointer member nor a load or store of fewer than four of its
+bytes at its start is moved onto it (`splits_a_pointer`); a narrow read of an
+integer member (the `_flags` test of an inlined `ferror_unlocked`) and a
+four-byte read of a pointer member (`(int)(f->_ptr - f->_base)` compiled to two
+`int` loads) are unchanged. And where the value a call reads is itself read that
+way, the call's vote declines to `void *` like any other overrun
+(`reads_bytes_of`, from `overruns`), so the scanf helper keeps
+`unsigned char *stream` and casts only the stream call, and `__pformat` keeps its
+`void *` destination. A Windows API record and a record of an older libc name
+that the image's DWARF defines keep the upstream rules.
+
 (kuna) **A variadic argument in a floating-point register.** The variadic part
 of a declared prototype has no parameter, so `get_input_local` has no type to
 offer for its arguments, and a value with no other evidence kept an integer

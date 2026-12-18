@@ -2024,6 +2024,19 @@ default the first fills an `OSVERSIONINFOA` whose members `is_nt` tests, and
 `report` fills an `EXCEPTION_RECORD` and a `CONTEXT` whose addresses an
 `EXCEPTION_POINTERS` carries to the call.
 
+`kuna-fileptr.xml` checks option `libctypes` on PEs that take their streams
+from `msvcrt.dll`, built from `fileptr.c` for i386 and x86-64. Under `off`
+`fprintf` writes to `(void *)(__iob_func() + 0x40)` and a flush-style helper
+takes an `int4 *` and reads words at offsets (#1 to #3). Under `opaque` the
+streams are elements of the runtime's table, `&__iob_func()[2]`, and the helper
+takes a `FILE *` with no members (#4 to #7). By default it reads `_flag`, `_ptr`
+and `_base` by name, and the x86-64 build's four-byte reads of the two pointers
+stay reads of those members (#8 to #11). `next` uses one pointer as a stream on
+one path and a string on the other. The string path reads it a byte at a time, so
+`fgetc`'s vote declines and the pointer stays a `char *` with a cast at the call,
+never a byte of the `_ptr` member (#12 to #14, #19 under `opaque`). An image built
+against the Universal CRT prints as under `off` (#16 to #18).
+
 `kuna-popmix.xml` checks a clean-room i386 PE whose `msvcr80.dll` imports no
 table declares. Each pops nothing, so `srand` keeps `GetTickCount()`'s result
 (#1, #2) and no slot after the call is read 4 bytes high (#3 to #5). Main guessed

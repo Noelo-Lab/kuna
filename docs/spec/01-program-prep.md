@@ -4131,7 +4131,8 @@ moves.
   module-name calls return have none. The two tables are disjoint, so a name
   reaches only its own table's prototype.
 - **(kuna) Named libc aggregate types** (`libctypes`, values `off|opaque|glibc`,
-  default glibc; x86-64 ELF against glibc only, inert on every other target,
+  default glibc; x86-64 ELF against glibc, plus the stream record of a PE that
+  takes its stdio from `msvcrt.dll`, inert on every other target,
   `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes.rs (LibcTypesPass)`,
   layouts in
   `decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/glibc.rs`):
@@ -4264,11 +4265,41 @@ moves.
   (target_takes_the_widths)`). i386, ARM, AArch64 (whose `stat` is 128 bytes and
   `pthread_mutex_t` 48), MIPS, PE and Mach-O get no named slot, no stream symbol
   and no shell — the shipped `void *` tables, byte for byte what `libctypes off`
-  gives. `formatstring static` reads the same decision
+  gives — save the one PE record described next. `formatstring static` reads the same decision
   (`effective_libctypes_layout`), and the declared-name path below is handed it as
   a fact about the image. Scaling the table per architecture would need a
   measured width for every row on every ABI, and is not attempted.
   `tests/stages/kuna-libctypes.xml` pass 14 is the i386 witness.
+
+  *One record on a PE: the `msvcrt.dll` stream.* A PE's C runtime publishes the
+  width of one record itself. `msvcrt.dll` and the Visual C++ runtimes up to
+  2013 (`msvcrNN.dll`) export their stream table as an array of
+  `struct _iobuf` — `_ptr`, `_cnt`, `_base`, `_flag`, `_file`, `_charbuf`,
+  `_bufsiz`, `_tmpfname`, 32 bytes on x86 and 48 on x64 (the mingw-w64
+  `stdio.h`, public domain) — and `__iob_func()` returns its first element, so a
+  program steps the table by that width (`&__iob_func()[2]` is `stderr`) and
+  mingw's own flush and seek helpers read the members. A PE that imports a
+  stream function from such a runtime and nothing from the Universal CRT has its
+  stream slots named `FILE *`
+  (`decompiler/crates/kuna-analysis/src/analyzers/protos/kuna_libctypes/msvcrt.rs (seed)`):
+  the slots of the signature the shipped tables already give each import, whose
+  `long` and `size_t` spellings are kept, plus `fgetc`, `freopen`, `rewind`,
+  `setbuf` and `vfprintf`, which only the named table declared. Nothing else of
+  the named table applies there. Under `glibc` the record carries the eight
+  members and under `opaque` it is a sized, incomplete shell. A `FILE`, or a
+  `struct _iobuf`, that the image's debug info already holds at that width is
+  used as it is; a different type under either name declines. `formatstring
+  static` builds its call-site overrides from the same prototypes
+  (`pe_stream_prototype`). Two cases are left out. The Universal CRT
+  (`ucrtbase.dll`, `api-ms-win-crt-*`) declares `FILE` as one pointer,
+  `struct _iobuf { void *_Placeholder; }`, and a record as wide as a pointer is
+  typed onto plain words a program moves (a C++ string's two words printed as
+  `FILE n_7 [2]`), so an image that imports from it gets nothing. A statically
+  linked runtime imports no stream function and gets nothing either.
+  `tests/stages/kuna-fileptr.xml` pins both runtimes: on the legacy one,
+  `fprintf((void *)(__iob_func() + 0x40),...)` becomes
+  `fprintf(&__iob_func()[2],...)` and a helper's `a0[3] & 3` becomes
+  `a0->_flag & 3U`; the Universal CRT build prints as before.
 
   Growth is also why a named vote is held to what the caller does with the
   pointer. A libc aggregate is often the first member of a larger object, whose

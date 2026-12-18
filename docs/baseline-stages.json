@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7652,
-    7652
+    7671,
+    7671
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -1246,6 +1246,25 @@
     "data:FCVTROUND #8: fcvtns rounds ties to even",
     "data:FCVTROUND #9: fcvtms of a double into a 64-bit register",
     "data:FCVTROUND control: table_lerp keeps its declared prototype",
+    "data:FILEPTR #10: four bytes of a pointer member stay on the member",
+    "data:FILEPTR #11: fopen returns a FILE *",
+    "data:FILEPTR #12: the string path reads bytes through a char pointer",
+    "data:FILEPTR #13: and the stream call takes it by a cast",
+    "data:FILEPTR #14: no byte of the _ptr member",
+    "data:FILEPTR #15: the table is stepped by its own width",
+    "data:FILEPTR #16: the Universal CRT's fopen result stays void *",
+    "data:FILEPTR #17: and its stream accessor is not named",
+    "data:FILEPTR #18: and its string reader reads as before",
+    "data:FILEPTR #19: opaque, the byte read stays on the pointer",
+    "data:FILEPTR #1: off, stderr is an address 0x40 past the table",
+    "data:FILEPTR #2: off, the helper takes an int array",
+    "data:FILEPTR #3: off, and reads words at offsets",
+    "data:FILEPTR #4: stderr is element 2 of the runtime's table",
+    "data:FILEPTR #5: stdout is element 1, on x86 and x64",
+    "data:FILEPTR #6: the helper takes a FILE *",
+    "data:FILEPTR #7: opaque, a sized record with no members",
+    "data:FILEPTR #8: the runtime's members",
+    "data:FILEPTR #9: the flag tests read _flag, on x86 and x64",
     "data:FLAGWIDTH #1: default keeps count_runs' int flag in eax",
     "data:FLAGWIDTH #2: default keeps join_words' int flag in eax",
     "data:FLAGWIDTH #3: gcc's _Bool (test al,al) is a bool under both values, as join_words' flag is under off",

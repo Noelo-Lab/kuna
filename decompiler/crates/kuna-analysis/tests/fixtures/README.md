@@ -3718,3 +3718,18 @@ name, and calls through them; in the second source, results whose pointer is not
 declaration (a writable name the program rewrites, a library path with spaces, an address past the API's
 start, one function returning two names' results, two names' results in a table read at a computed index).
 No symbols. Used by `tests/stages/kuna-procaddress.xml`.
+
+## fileptr_i386, fileptr_x86_64, fileptr_ucrt_x86_64
+
+`fileptr_i386.exe` (2560 bytes, SHA-256
+`67bbe46b0851eed260a5d26bdcc8012d85e97ed37dafb0649397881e4948ef9b`), `fileptr_x86_64.exe` (3072 bytes, SHA-256
+`28de54c2574d26e3c6f2b5fd56c133d44252f3868cf8db93d8201c211e3e6477`) and `fileptr_ucrt_x86_64.exe` (3072 bytes,
+SHA-256 `dcbb9252af282aadd7513ab851eebb3e56ca4fbea7c945213f85ee3753a83cda`) are built from `fileptr.c` with clang
+14, llvm-dlltool 14 and lld-link (the header comment gives the commands), the first two against import
+libraries made from `msvcrt_streams.def` (`msvcrt.dll`), the third with `-DUCRT` against one made from
+`ucrt_streams.def` (`api-ms-win-crt-stdio-l1-1-0.dll`). The source declares the stream record and functions
+itself, so no SDK or runtime header is used. A file's byte count through `fopen`, `fgetc` and `fclose`;
+`fprintf` and `fputs` to `stderr` and `stdout` taken from `__iob_func()` (`__acrt_iob_func` in the third);
+a helper that reads `_flag`, `_ptr` and `_base` as the runtime's flush does; and a reader whose one pointer
+is a stream or a string. No symbols. Used by `tests/stages/kuna-fileptr.xml` and the `msvcrt` unit tests of
+`libctypes`.
