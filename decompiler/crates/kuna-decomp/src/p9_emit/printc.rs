@@ -1337,7 +1337,29 @@ macro_rules! pe_forward {
     };
 }
 
+/// (kuna `syntaxtree`) Forward one writing [`Emit`] call, and tell
+/// [`crate::kuna_syntaxtree`] what it wrote while a render is kept.
+macro_rules! pe_written {
+    ($self:ident, $how:expr, $hl:expr, $opref:expr, $call:expr) => {{
+        let at = $self.syntax_text().map(str::len);
+        let out = $call;
+        if let (Some(at), Some(text)) = (at, $self.syntax_text()) {
+            crate::kuna_syntaxtree::wrote(text, at, $how, $hl, $opref);
+        }
+        out
+    }};
+}
+
 impl PrintEmit {
+    /// (kuna `syntaxtree`) The plain text written so far, while
+    /// [`crate::kuna_syntaxtree`] keeps this render; a kept render is always a
+    /// plain one.
+    fn syntax_text(&self) -> Option<&str> {
+        match self {
+            PrintEmit::NoMarkup(e) if crate::kuna_syntaxtree::active() => Some(e.output()),
+            _ => None,
+        }
+    }
     /// The plain-text sink, directly or under the line-breaking printer.
     fn plain_mut(&mut self) -> Option<&mut EmitNoMarkup> {
         match self {
@@ -1437,40 +1459,98 @@ impl Emit for PrintEmit {
     fn end_document(&mut self, id: int4) { pe_forward!(self.end_document(id)) }
     fn begin_function(&mut self) -> int4 {
         self.state_mut().dangling_label = false;
+        crate::kuna_syntaxtree::open(crate::kuna_syntaxtree::Group::Function, None);
         pe_forward!(self.begin_function())
     }
-    fn end_function(&mut self, id: int4) { pe_forward!(self.end_function(id)) }
-    fn begin_block(&mut self, blockref: int4) -> int4 { pe_forward!(self.begin_block(blockref)) }
-    fn end_block(&mut self, id: int4) { pe_forward!(self.end_block(id)) }
+    fn end_function(&mut self, id: int4) {
+        pe_forward!(self.end_function(id));
+        crate::kuna_syntaxtree::close(crate::kuna_syntaxtree::Group::Function);
+    }
+    fn begin_block(&mut self, blockref: int4) -> int4 {
+        crate::kuna_syntaxtree::open(crate::kuna_syntaxtree::Group::Block, None);
+        pe_forward!(self.begin_block(blockref))
+    }
+    fn end_block(&mut self, id: int4) {
+        pe_forward!(self.end_block(id));
+        crate::kuna_syntaxtree::close(crate::kuna_syntaxtree::Group::Block);
+    }
 
-    fn tag_line(&mut self) { pe_forward!(self.tag_line()) }
-    fn tag_line_indent(&mut self, indent: int4) { pe_forward!(self.tag_line_indent(indent)) }
+    fn tag_line(&mut self) { pe_written!(self, crate::kuna_syntaxtree::Write::Line, None, None, pe_forward!(self.tag_line())) }
+    fn tag_line_indent(&mut self, indent: int4) {
+        pe_written!(self, crate::kuna_syntaxtree::Write::Line, None, None, pe_forward!(self.tag_line_indent(indent)))
+    }
 
-    fn begin_return_type(&mut self, markup: &MarkupRef) -> int4 { pe_forward!(self.begin_return_type(markup)) }
-    fn end_return_type(&mut self, id: int4) { pe_forward!(self.end_return_type(id)) }
-    fn begin_var_decl(&mut self, markup: &MarkupRef) -> int4 { pe_forward!(self.begin_var_decl(markup)) }
-    fn end_var_decl(&mut self, id: int4) { pe_forward!(self.end_var_decl(id)) }
+    fn begin_return_type(&mut self, markup: &MarkupRef) -> int4 {
+        crate::kuna_syntaxtree::open(crate::kuna_syntaxtree::Group::ReturnType, markup.opref);
+        pe_forward!(self.begin_return_type(markup))
+    }
+    fn end_return_type(&mut self, id: int4) {
+        pe_forward!(self.end_return_type(id));
+        crate::kuna_syntaxtree::close(crate::kuna_syntaxtree::Group::ReturnType);
+    }
+    fn begin_var_decl(&mut self, markup: &MarkupRef) -> int4 {
+        crate::kuna_syntaxtree::open(crate::kuna_syntaxtree::Group::Declaration, markup.opref);
+        pe_forward!(self.begin_var_decl(markup))
+    }
+    fn end_var_decl(&mut self, id: int4) {
+        pe_forward!(self.end_var_decl(id));
+        crate::kuna_syntaxtree::close(crate::kuna_syntaxtree::Group::Declaration);
+    }
     fn begin_statement(&mut self, markup: &MarkupRef) -> int4 {
         self.state_mut().dangling_label = false;
+        crate::kuna_syntaxtree::open(crate::kuna_syntaxtree::Group::Statement, markup.opref);
         pe_forward!(self.begin_statement(markup))
     }
-    fn end_statement(&mut self, id: int4) { pe_forward!(self.end_statement(id)) }
-    fn begin_func_proto(&mut self) -> int4 { pe_forward!(self.begin_func_proto()) }
-    fn end_func_proto(&mut self, id: int4) { pe_forward!(self.end_func_proto(id)) }
+    fn end_statement(&mut self, id: int4) {
+        pe_forward!(self.end_statement(id));
+        crate::kuna_syntaxtree::close(crate::kuna_syntaxtree::Group::Statement);
+    }
+    fn begin_func_proto(&mut self) -> int4 {
+        crate::kuna_syntaxtree::open(crate::kuna_syntaxtree::Group::Prototype, None);
+        pe_forward!(self.begin_func_proto())
+    }
+    fn end_func_proto(&mut self, id: int4) {
+        pe_forward!(self.end_func_proto(id));
+        crate::kuna_syntaxtree::close(crate::kuna_syntaxtree::Group::Prototype);
+    }
 
-    fn tag_variable(&mut self, name: &str, hl: SyntaxHighlight, markup: &MarkupRef) { pe_forward!(self.tag_variable(name, hl, markup)) }
-    fn tag_op(&mut self, name: &str, hl: SyntaxHighlight, markup: &MarkupRef) { pe_forward!(self.tag_op(name, hl, markup)) }
-    fn tag_func_name(&mut self, name: &str, hl: SyntaxHighlight, markup: &MarkupRef) { pe_forward!(self.tag_func_name(name, hl, markup)) }
-    fn tag_type(&mut self, name: &str, hl: SyntaxHighlight, markup: &MarkupRef) { pe_forward!(self.tag_type(name, hl, markup)) }
-    fn tag_field(&mut self, name: &str, hl: SyntaxHighlight, off: int4, markup: &MarkupRef) { pe_forward!(self.tag_field(name, hl, off, markup)) }
-    fn tag_bit_field(&mut self, name: &str, hl: SyntaxHighlight, id: int4, markup: &MarkupRef) { pe_forward!(self.tag_bit_field(name, hl, id, markup)) }
-    fn tag_comment(&mut self, name: &str, hl: SyntaxHighlight, spc: &std::rc::Rc<AddrSpace>, off: uintb) { pe_forward!(self.tag_comment(name, hl, spc, off)) }
-    fn tag_label(&mut self, name: &str, hl: SyntaxHighlight, spc: &std::rc::Rc<AddrSpace>, off: uintb) { pe_forward!(self.tag_label(name, hl, spc, off)) }
-    fn tag_case_label(&mut self, name: &str, hl: SyntaxHighlight, markup: &MarkupRef, value: uintb) { pe_forward!(self.tag_case_label(name, hl, markup, value)) }
-    fn print(&mut self, data: &str, hl: SyntaxHighlight) { pe_forward!(self.print(data, hl)) }
+    fn tag_variable(&mut self, name: &str, hl: SyntaxHighlight, markup: &MarkupRef) {
+        pe_written!(self, crate::kuna_syntaxtree::Write::Variable, Some(hl), markup.opref, pe_forward!(self.tag_variable(name, hl, markup)))
+    }
+    fn tag_op(&mut self, name: &str, hl: SyntaxHighlight, markup: &MarkupRef) {
+        pe_written!(self, crate::kuna_syntaxtree::Write::Operator, Some(hl), markup.opref, pe_forward!(self.tag_op(name, hl, markup)))
+    }
+    fn tag_func_name(&mut self, name: &str, hl: SyntaxHighlight, markup: &MarkupRef) {
+        pe_written!(self, crate::kuna_syntaxtree::Write::FunctionName, Some(hl), markup.opref, pe_forward!(self.tag_func_name(name, hl, markup)))
+    }
+    fn tag_type(&mut self, name: &str, hl: SyntaxHighlight, markup: &MarkupRef) {
+        pe_written!(self, crate::kuna_syntaxtree::Write::Type, Some(hl), markup.opref, pe_forward!(self.tag_type(name, hl, markup)))
+    }
+    fn tag_field(&mut self, name: &str, hl: SyntaxHighlight, off: int4, markup: &MarkupRef) {
+        pe_written!(self, crate::kuna_syntaxtree::Write::Field, Some(hl), markup.opref, pe_forward!(self.tag_field(name, hl, off, markup)))
+    }
+    fn tag_bit_field(&mut self, name: &str, hl: SyntaxHighlight, id: int4, markup: &MarkupRef) {
+        pe_written!(self, crate::kuna_syntaxtree::Write::Field, Some(hl), markup.opref, pe_forward!(self.tag_bit_field(name, hl, id, markup)))
+    }
+    fn tag_comment(&mut self, name: &str, hl: SyntaxHighlight, spc: &std::rc::Rc<AddrSpace>, off: uintb) {
+        pe_written!(self, crate::kuna_syntaxtree::Write::Comment, Some(hl), None, pe_forward!(self.tag_comment(name, hl, spc, off)))
+    }
+    fn tag_label(&mut self, name: &str, hl: SyntaxHighlight, spc: &std::rc::Rc<AddrSpace>, off: uintb) {
+        pe_written!(self, crate::kuna_syntaxtree::Write::Label, Some(hl), None, pe_forward!(self.tag_label(name, hl, spc, off)))
+    }
+    fn tag_case_label(&mut self, name: &str, hl: SyntaxHighlight, markup: &MarkupRef, value: uintb) {
+        pe_written!(self, crate::kuna_syntaxtree::Write::CaseLabel, Some(hl), markup.opref, pe_forward!(self.tag_case_label(name, hl, markup, value)))
+    }
+    fn print(&mut self, data: &str, hl: SyntaxHighlight) {
+        pe_written!(self, crate::kuna_syntaxtree::Write::Text, Some(hl), None, pe_forward!(self.print(data, hl)))
+    }
 
-    fn open_paren(&mut self, paren: &str, id: int4) -> int4 { pe_forward!(self.open_paren(paren, id)) }
-    fn close_paren(&mut self, paren: &str, id: int4) { pe_forward!(self.close_paren(paren, id)) }
+    fn open_paren(&mut self, paren: &str, id: int4) -> int4 {
+        pe_written!(self, crate::kuna_syntaxtree::Write::Paren, None, None, pe_forward!(self.open_paren(paren, id)))
+    }
+    fn close_paren(&mut self, paren: &str, id: int4) {
+        pe_written!(self, crate::kuna_syntaxtree::Write::Paren, None, None, pe_forward!(self.close_paren(paren, id)))
+    }
     fn open_group(&mut self) -> int4 { pe_forward!(self.open_group()) }
     fn close_group(&mut self, id: int4) { pe_forward!(self.close_group(id)) }
     fn clear(&mut self) { pe_forward!(self.clear()) }
@@ -1490,24 +1570,26 @@ impl Emit for PrintEmit {
     fn get_paren_level(&self) -> int4 { pe_forward!(self.get_paren_level()) }
     fn get_indent_increment(&self) -> int4 { pe_forward!(self.get_indent_increment()) }
     fn set_indent_increment(&mut self, val: int4) { pe_forward!(self.set_indent_increment(val)) }
-    fn spaces(&mut self, num: int4, bump: int4) { pe_forward!(self.spaces(num, bump)) }
+    fn spaces(&mut self, num: int4, bump: int4) {
+        pe_written!(self, crate::kuna_syntaxtree::Write::Other, None, None, pe_forward!(self.spaces(num, bump)))
+    }
     fn open_brace_indent(&mut self, brace: &str, style: EmitBraceStyle) -> int4 {
         self.state_mut().dangling_label = false;
-        pe_forward!(self.open_brace_indent(brace, style))
+        pe_written!(self, crate::kuna_syntaxtree::Write::Brace, None, None, pe_forward!(self.open_brace_indent(brace, style)))
     }
     fn open_brace(&mut self, brace: &str, style: EmitBraceStyle) {
         self.state_mut().dangling_label = false;
-        pe_forward!(self.open_brace(brace, style))
+        pe_written!(self, crate::kuna_syntaxtree::Write::Brace, None, None, pe_forward!(self.open_brace(brace, style)))
     }
     fn close_brace_indent(&mut self, brace: &str, id: int4) {
         self.settle_dangling_label();
-        pe_forward!(self.close_brace_indent(brace, id))
+        pe_written!(self, crate::kuna_syntaxtree::Write::Brace, None, None, pe_forward!(self.close_brace_indent(brace, id)))
     }
     fn set_pending_brace(&mut self, style: EmitBraceStyle) { pe_forward!(self.set_pending_brace(style)) }
     fn has_pending_brace(&self) -> bool { pe_forward!(self.has_pending_brace()) }
     fn cancel_pending_brace(&mut self) { pe_forward!(self.cancel_pending_brace()) }
     fn pending_brace_indent_id(&self) -> int4 { pe_forward!(self.pending_brace_indent_id()) }
-    fn emit_pending(&mut self) { pe_forward!(self.emit_pending()) }
+    fn emit_pending(&mut self) { pe_written!(self, crate::kuna_syntaxtree::Write::Line, None, None, pe_forward!(self.emit_pending())) }
 }
 
 // ===========================================================================
@@ -2183,6 +2265,7 @@ impl PrintC {
     /// state, leaving the modstack/scope to the [`PrintContext`].
     pub fn clear_rpn(&mut self) {
         self.revpol.clear();
+        crate::kuna_syntaxtree::cleared();
         self.nodepend.clear();
         self.pending = 0;
     }
@@ -2196,6 +2279,7 @@ impl PrintC {
     /// markup render's back-end to plain text, the state every document starts
     /// from.
     pub fn clear(&mut self) {
+        crate::kuna_syntaxtree::abandon();
         if self.emit.emits_markup() {
             self.set_markup(false);
         }
@@ -2235,6 +2319,9 @@ impl PrintC {
         if self.pending < self.nodepend.len() {
             self.recurse(); // Pending varnode pushes before op
         }
+        // (kuna `syntaxtree`) The operator's node, and who owns each write below.
+        let node = crate::kuna_syntaxtree::operator(tok, op);
+        let owner = crate::kuna_syntaxtree::own(node);
         let paren;
         let id;
         if self.revpol.is_empty() {
@@ -2246,7 +2333,9 @@ impl PrintC {
             };
         } else {
             let back = self.revpol.last().unwrap().clone();
+            crate::kuna_syntaxtree::own(crate::kuna_syntaxtree::top());
             self.emit_op(&back);
+            crate::kuna_syntaxtree::own(node);
             // Reflect any id2 mutation emit_op performed back onto the stack.
             *self.revpol.last_mut().unwrap() = back;
             paren = self.parentheses_top(tok);
@@ -2256,7 +2345,9 @@ impl PrintC {
                 id = self.emit.open_group();
             }
         }
+        crate::kuna_syntaxtree::own(owner);
         self.revpol.push(ReversePolish { tok, visited: 0, paren, op, id, id2: 0 });
+        crate::kuna_syntaxtree::pushed(node);
     }
 
     /// Whether no operator is waiting for operands: the next push starts an
@@ -2275,6 +2366,9 @@ impl PrintC {
         if self.pending < self.nodepend.len() {
             self.recurse();
         }
+        // (kuna `syntaxtree`) The leaf's node, and who owns each write below.
+        let node = crate::kuna_syntaxtree::leaf(atom);
+        let saved = crate::kuna_syntaxtree::own(node);
         if self.revpol.is_empty() {
             if self.chain_slot.take().is_some_and(|slot| slot.clause) {
                 let id = self.emit.open_paren(crate::printlanguage::OPEN_PAREN, 0);
@@ -2285,8 +2379,10 @@ impl PrintC {
             }
         } else {
             let back = self.revpol.last().unwrap().clone();
+            crate::kuna_syntaxtree::own(crate::kuna_syntaxtree::top());
             self.emit_op(&back);
             *self.revpol.last_mut().unwrap() = back;
+            crate::kuna_syntaxtree::own(node);
             self.emit_atom(atom, owner);
             loop {
                 {
@@ -2297,6 +2393,7 @@ impl PrintC {
                     }
                 }
                 let entry = self.revpol.last().unwrap().clone();
+                crate::kuna_syntaxtree::own(crate::kuna_syntaxtree::top());
                 self.emit_op(&entry);
                 if entry.paren {
                     self.emit.close_paren(crate::printlanguage::CLOSE_PAREN, entry.id);
@@ -2304,11 +2401,13 @@ impl PrintC {
                     self.emit.close_group(entry.id);
                 }
                 self.revpol.pop();
+                crate::kuna_syntaxtree::popped();
                 if self.revpol.is_empty() {
                     break;
                 }
             }
         }
+        crate::kuna_syntaxtree::own(saved);
     }
 
     /// C++ `PrintLanguage::pushVn` (printlanguage.cc:197).  Queue an implied
@@ -2425,6 +2524,7 @@ impl PrintC {
     pub(crate) fn op_markup(&self, fd: &Funcdata, op: OpId) -> MarkupRef {
         if !self.emit.emits_markup()
             && !self.emit.captures_plain_statement_provenance()
+            && !crate::kuna_syntaxtree::active()
         {
             return MarkupRef::none();
         }
@@ -2941,6 +3041,10 @@ impl PrintC {
     /// differs.
     fn emit_function_document(&mut self, fd: &Funcdata, arch: &Architecture) {
         self.emit.set_output_stream();
+        crate::kuna_syntaxtree::begin(
+            fd.get_address().get_offset(),
+            matches!(self.emit, PrintEmit::NoMarkup(_)) && self.out_lang == crate::kuna_lang::OutLang::C,
+        );
         self.local_name_overrides.clear();
         self.indirect_input_aliases.clear();
         self.signature_param_names.clear();
@@ -3115,6 +3219,7 @@ impl PrintC {
         self.emit.tag_line();
         self.emit.end_function(id1);
         self.emit.flush().expect("PrintC::docFunction: emit flush");
+        crate::kuna_syntaxtree::finish(fd, self.emit.output_str());
         self.named_globals.finish_function();
         // (kuna) Retire the scoped fd pointer (see the field doc): it is valid
         // only for this call's dynamic extent.
@@ -3635,6 +3740,18 @@ impl PrintC {
                         }
                         if !back.is_empty() {
                             self.emit.print(&back, SyntaxHighlight::NoColor);
+                        }
+                        // (kuna `syntaxtree`) The parameter, at its own storage.
+                        if !name.is_empty() && crate::kuna_syntaxtree::active() {
+                            crate::kuna_syntaxtree::declare(crate::kuna_syntaxtree::Declared {
+                                name: name.to_string(),
+                                type_text: format!("{front}{back}"),
+                                size: u32::try_from(ty.get_size()).ok(),
+                                param: u32::try_from(i).ok(),
+                                homes: crate::kuna_syntaxtree::home(fd, arch, &param.get_address(), param.get_size())
+                                    .into_iter()
+                                    .collect(),
+                            });
                         }
                     }
                     None => {
@@ -4157,6 +4274,24 @@ impl PrintC {
             }
             if array_count.is_none() {
                 self.cast_implied.record_local(*high, name, format!("{decl_type}{decl_back}"));
+            }
+            // (kuna `syntaxtree`) The local, with every home its storage note
+            // lists, the highs that print as it included.
+            if crate::kuna_syntaxtree::active() {
+                let mut highs = vec![*high];
+                highs.extend(
+                    self.local_name_aliases.iter().filter(|(_, owner)| **owner == *high).map(|(alias, _)| *alias),
+                );
+                crate::kuna_syntaxtree::declare(crate::kuna_syntaxtree::Declared {
+                    name: name.clone(),
+                    type_text: match &array_count {
+                        Some((_, count)) => format!("{decl_type} [{count}]{decl_back}"),
+                        None => format!("{decl_type}{decl_back}"),
+                    },
+                    size: declared.as_ref().and_then(|ty| u32::try_from(ty.get_size()).ok()),
+                    param: None,
+                    homes: crate::kuna_syntaxtree::homes(fd, arch, &highs),
+                });
             }
             self.declared_local_index.entry(*high).or_insert(self.declared_locals.len());
             self.declared_locals.push(DeclaredLocal {
@@ -7284,6 +7419,13 @@ impl PrintC {
     /// C++ `PrintC::emitExpression` (printc.cc:2544): if the op has an output,
     /// open an assignment to it, then push the op's expression and recurse.
     pub(crate) fn emit_expression_ir(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) {
+        // (kuna `syntaxtree`) Bracket the expression printed for `op`.
+        crate::kuna_syntaxtree::open_expression(op_key(op));
+        self.emit_expression_ir_for(fd, arch, op);
+        crate::kuna_syntaxtree::close(crate::kuna_syntaxtree::Group::Expression);
+    }
+
+    fn emit_expression_ir_for(&mut self, fd: &Funcdata, arch: &Architecture, op: OpId) {
         if self.rt_ctx.go_pair_types.is_some() && self.emit_go_pair_assignment(fd, arch, op) { return; }
         if self.out_lang == crate::kuna_lang::OutLang::C && crate::kuna_varargsave::is_va_start(fd, op) {
             self.push_va_start_ir(fd, arch, op);
@@ -12808,6 +12950,7 @@ impl PrintC {
                     self.context.set_mod(modifiers::FORCE_HEX);
                 }
                 self.push_constant_ir_fmt_sign(off, sz, op, display_format::NONE, false);
+                crate::kuna_syntaxtree::last_constant_is_pointer(); // (kuna `syntaxtree`)
                 self.context.pop_mod();
                 if !self.options.nocasts {
                     self.push_cast_close(&ct);
@@ -14026,6 +14169,11 @@ impl PrintC {
             // vartoken` (the tag pushVnExplicit threaded into pushConstant); for
             // a non-casetoken tag the 6-arg ctor stores the Varnode (not val).
             for name in &rep.match_name {
+                // (kuna `syntaxtree`) Each name of several, or one under `~` or
+                // `>>`, names the constant without having its value.
+                if rep.match_name.len() > 1 || rep.complement || rep.shift_amount != 0 {
+                    crate::kuna_syntaxtree::opaque(name, op_key(op));
+                }
                 self.push_atom(&Atom::with_value(
                     name.clone(),
                     TagType::VarToken,
@@ -14103,6 +14251,7 @@ impl PrintC {
         size_suffix: &str,
     ) {
         let tok = self.integer_token(val, sz, display_fmt_in, sign, force_unsigned, force_sized, size_suffix);
+        crate::kuna_syntaxtree::constant(&tok, op_key(op), val, sz, false); // (kuna `syntaxtree`)
         self.push_atom(&Atom::with_op(
             tok,
             TagType::Syntax,
@@ -14368,6 +14517,7 @@ impl PrintC {
                 }
             }
         };
+        crate::kuna_syntaxtree::constant(&tok, op_key(op), val, sz, true); // (kuna `syntaxtree`)
         self.push_atom(&Atom::with_op(
             tok,
             TagType::Syntax,
@@ -15074,7 +15224,7 @@ pub fn global_data_name(arch: &Architecture, addr: u64) -> String {
 /// (kuna) One member declaration `<front><name><back>` via the C-declarator
 /// builder [`declarator_parts`] — the same front/name spacing rule the emit
 /// loop uses (`a `*` front glues to the identifier with no space).
-fn field_decl_text(
+pub(crate) fn field_decl_text(
     ct: &std::rc::Rc<crate::dtype::Datatype>,
     name: &str,
     rt: RealTypeCtx,
@@ -16106,7 +16256,7 @@ fn opcode_print_name(opc: OpCode) -> String {
 /// forward placeholder) to the [`prettyprint`](crate::prettyprint) enum the
 /// [`Emit`] driver consumes.  Both carry the same 11 discriminants in the same
 /// order (printlanguage.hh / prettyprint.hh "must match ClangToken").
-fn to_emit_hl(hl: crate::printlanguage::SyntaxHighlight) -> SyntaxHighlight {
+pub(crate) fn to_emit_hl(hl: crate::printlanguage::SyntaxHighlight) -> SyntaxHighlight {
     use crate::printlanguage::SyntaxHighlight as Pl;
     match hl {
         Pl::keyword_color => SyntaxHighlight::KeywordColor,
