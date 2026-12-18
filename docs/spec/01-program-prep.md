@@ -795,7 +795,12 @@ splitter reads it. `ident` additionally reduces each `::` component to
 `[A-Za-z0-9_]` through the same routine the Itanium RTTI recovery uses for a
 class name (`kuna_symbolnamechars (sanitize_ident_chain)`, called unconditionally
 by `kuna_itaniumrtti (sanitize_class_name)`), which is what a reader who intends
-to *compile* the export wants; it is not the default because the most common
+to *compile* the export wants. A symbol name that is already a `::` chain of
+identifiers is left as it is (`kuna_symbolnamechars (is_ident_chain)`), and a
+reduced one keeps its leading `_` run: the reduction collapses `_` runs and trims
+each component's edges, which put libtiff's static `_TIFFVSetField` under its
+export's name `TIFFVSetField`, and zlib's `gzgetc_` under `gzgetc`, two
+definitions with one name. It is not the default because the most common
 name in the wild that is not valid C is gcc's clone suffix
 (`err_fatal.constprop.0`, `main.part.1`, `add_fdes.cold`), which appears on most
 `-O2` binaries and which `safe` is a measured no-op on. `off` restores the
