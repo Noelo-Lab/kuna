@@ -3665,6 +3665,18 @@ symbols. Used by `tests/stages/kuna-wintypes.xml` and `kuna-cli/tests/windows_ty
 way: four `RECT`s that `GetWindowRect` fills through a pointer a loop advances. No symbols. Used by
 `tests/stages/kuna-wintypes.xml`.
 
+## sdkrecord_find_i386, sdkrecord_mbi_x86_64
+
+`sdkrecord_find_i386.exe` (3584 bytes, SHA-256
+`944c0abbb8375919f24404216f6ba6fa74edb18cc724a0512850061c0b7614b8`) is assembled from
+`sdkrecord_find_i386.s`, a directory walk laid out as an unoptimizing compiler lays it out, around one
+`WIN32_FIND_DATAA` that `FindFirstFileA` or `FindNextFileA` fills on each turn of the loop.
+`sdkrecord_mbi_x86_64.exe` (2560 bytes, SHA-256
+`9bc1853a2e84c98c13faa520eb6d60485bfd34b9ec9ffa0b9ef38da263bfc673`) is built from `sdkrecord_mbi.c` at
+`-O0`: a `MEMORY_BASIC_INFORMATION` cleared member by member and handed to `VirtualQuery` as the address
+and as the record. Each header comment gives the commands (Ubuntu clang 14.0.0, `llvm-dlltool` 14, the
+Rust toolchain's LLD); no SDK header is needed. No symbols. Used by `tests/stages/kuna-sdkrecord.xml`.
+
 ### `crtbehave_pe_i386.exe`, `crtbehave_pe_x64.exe` — routines known only by what they do
 
 `crtbehave_pe_i386.exe` (3,072 bytes, PE32/i386, SHA-256
