@@ -63,6 +63,8 @@ mod archive_members_cli;
 
 #[path = "assert_callee.rs"]
 mod assert_callee;
+#[path = "varhomes_copied_back.rs"]
+mod varhomes_copied_back;
 #[path = "assert_named_data.rs"]
 mod assert_named_data;
 #[path = "stated_jump_targets.rs"]
