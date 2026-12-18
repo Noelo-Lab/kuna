@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7628,
-    7628
+    7632,
+    7632
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -651,6 +651,7 @@
     "data:CALLTARGETSTORAGE #14: on casts the call through the field to its type",
     "data:CALLTARGETSTORAGE #15: on gives the local the field is read into the call's type, its int result included",
     "data:CALLTARGETSTORAGE #16: the declared record's call stores its result too",
+    "data:CALLTARGETSTORAGE #17: off reads add into a void * local",
     "data:CALLTARGETSTORAGE #1: off declares the parameter void *",
     "data:CALLTARGETSTORAGE #2: on declares the parameter with its call's type",
     "data:CALLTARGETSTORAGE #3: the parameter is called bare in every pass",
