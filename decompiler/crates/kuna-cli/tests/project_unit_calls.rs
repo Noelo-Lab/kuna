@@ -384,6 +384,48 @@ fn a_plt_header_takes_any_arguments() {
     }
 }
 
+/// An import's stub that kuna cannot follow takes any arguments on every
+/// architecture, whatever its code's shape, as on x86-64 and AArch64. The image
+/// links it as a stub: the loader names it for an import, it lies in an
+/// import-stub section, or its jump reads a slot the dynamic linker fills. The
+/// cases are ARM32's PLT entry (`armlibcmain_got_le32`'s `__libc_start_main`),
+/// RISC-V's (`plt_riscv64`'s), PowerPC64's call stub and its lazy-binding
+/// resolver (`plt_ppc64le`'s `__libc_start_main` and `sub_9b8`, its
+/// `__glink_PLTresolve`), and a Mach-O arm64 stub
+/// (`macho_stubs_stripped_arm64`'s `__chkstk_darwin`). A stub whose prototype
+/// kuna's libc tables declare keeps it: `__stack_chk_fail` and `abort` take
+/// nothing.
+#[test]
+fn an_import_stub_kuna_cannot_follow_takes_any_arguments_on_every_architecture() {
+    let specs = common::repo_root().join("specs");
+    let mut outputs = std::collections::BTreeMap::new();
+    for (fixture, function, address, open) in [
+        ("armlibcmain_got_le32", "__libc_start_main", "0x103d8", true),
+        ("armlibcmain_got_le32", "__stack_chk_fail", "0x103f0", false),
+        ("armlibcmain_got_le32", "abort", "0x10414", false),
+        ("plt_riscv64", "__libc_start_main", "0x5d0", true),
+        ("plt_ppc64le", "__libc_start_main", "0x620", true),
+        ("plt_ppc64le", "sub_9b8", "0x9b8", true),
+        ("macho_stubs_stripped_arm64", "__chkstk_darwin", "0x100000520", true),
+    ] {
+        let all: &String = outputs.entry(fixture).or_insert_with(|| {
+            let (all, stderr, code) = common::run_kuna(&[
+                "decompile-all",
+                &common::fixture(fixture),
+                "--sleighpath",
+                specs.to_str().unwrap(),
+            ]);
+            assert_eq!(code, 0, "kuna decompile-all {fixture}: {stderr}");
+            all
+        });
+        let header = format!("// Function: {function} @ {address}\n");
+        let at = all.find(&header).unwrap_or_else(|| panic!("{fixture} has no {header:?}:\n{all}")) + header.len();
+        let definition = all[at..].lines().next().unwrap_or_default();
+        let wanted = if open { format!("{function}(KUNA_ANY_ARGS)") } else { format!("{function}(void)") };
+        assert!(definition.ends_with(&wanted), "{fixture} {function}: {definition}");
+    }
+}
+
 /// Can `cc` at `standard` define a function as taking `(KUNA_ANY_ARGS)` and
 /// then call it with arguments? gcc before 13 cannot at `-std=c2x`: it rejects
 /// `f(...)` and reads the definition `f()` as taking nothing.

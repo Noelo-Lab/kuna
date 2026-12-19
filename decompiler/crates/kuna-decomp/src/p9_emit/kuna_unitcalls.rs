@@ -259,6 +259,47 @@ pub fn stub_forwards_unknown(arch: &Architecture, data: &Funcdata) -> bool {
             .any(|c| &c.func_addr == data.get_address() && c.text.ends_with(UNPROVEN_TAIL_CALL))
 }
 
+/// Does the decompile `data` do nothing but jump where kuna could not follow:
+/// its one call is the jump the flow treated as a call through a slot (a call
+/// whose jump table failed), and it stores nothing to memory? Whatever its
+/// code's shape, such a function hands its caller's arguments on as they came:
+/// a PLT entry or header on any architecture (ARM's `add ip, pc; ldr pc`,
+/// RISC-V's `auipc t3; ld t3; jalr t1, t3`, a PowerPC64 call stub or its
+/// `__glink_PLTresolve`), a Mach-O or IFUNC stub, or a thunk through a pointer
+/// kuna cannot read. A register written to compute the target, or a save to
+/// the stack frame, is no store to memory; a user-defined operation (a trap, an
+/// undefined instruction) is more than the jump.
+pub fn only_forwards(data: &Funcdata) -> bool {
+    let obank = data.obank();
+    let live = |id: OpId| obank.get(id).is_some_and(|op| !op.is_dead());
+    let mut calls = (0..data.num_calls()).map(|i| data.get_call_specs(i)).filter(|call| live(call.get_op()));
+    calls.next().is_some_and(|call| call.is_bad_jump_table())
+        && calls.next().is_none()
+        && !obank.iter_code(OpCode::CPUI_STORE).any(live)
+        && !obank.iter_code(OpCode::CPUI_CALLOTHER).any(live)
+}
+
+/// The address of the slot the jump of `data` that kuna could not follow reads
+/// its target from, where that address is fixed: the target is the word at a
+/// constant address of the data space, read directly or through a LOAD of a
+/// constant pointer. `None` where the slot is reached through a register (a
+/// TOC or GOT base) or the target is computed.
+pub fn forwarded_slot(arch: &Architecture, data: &Funcdata) -> Option<u64> {
+    let ram = arch.manage().get_default_data_space()?;
+    let call = (0..data.num_calls()).map(|i| data.get_call_specs(i)).find(|call| call.is_bad_jump_table())?;
+    let op = data.obank().get(call.get_op()).filter(|op| !op.is_dead())?;
+    let target = data.vbank().get(op.get_in(0)?)?;
+    match target.get_def().and_then(|def| data.obank().get(def)) {
+        None => (!target.is_constant() && target.get_space().get_index() == ram.get_index())
+            .then(|| target.get_offset()),
+        Some(load) if load.code() == OpCode::CPUI_LOAD => {
+            let pointer = data.vbank().get(load.get_in(1)?)?;
+            pointer.is_constant().then(|| pointer.get_offset())
+        }
+        Some(_) => None,
+    }
+}
+
 /// Where `code`'s definition line starts with `declarator`: at the start of a
 /// line, followed by the end of the line or a trailing comment.
 fn definition_line(code: &str, declarator: &str) -> Option<usize> {

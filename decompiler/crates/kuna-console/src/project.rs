@@ -1027,11 +1027,14 @@ pub fn decompile_pulled(
                 // one whose jump kuna could not follow, and that it recovered no
                 // parameters for, as taking any, the export's and `decompile-all`'s
                 // alike (`unknown_stub_params`, below). A stub whose jump kuna resolved
-                // keeps the prototype it proved (`stub_forwards_unknown`).
+                // keeps the prototype it proved (`stub_forwards_unknown`). A stub is
+                // one by its shape (`is_jump_stub`), or on any architecture a function
+                // the image links as a stub that does nothing but that jump
+                // (`is_forwarding_stub`).
                 let any_args_stub = prog.arch().print().out_lang() == kuna_decomp::kuna_lang::OutLang::C
                     && !fd.get_func_proto().is_input_locked()
-                    && is_jump_stub(prog, byte_address)
-                    && kuna_decomp::kuna_unitcalls::stub_forwards_unknown(prog.arch(), &fd);
+                    && kuna_decomp::kuna_unitcalls::stub_forwards_unknown(prog.arch(), &fd)
+                    && (is_jump_stub(prog, byte_address) || is_forwarding_stub(prog, &fd, byte_address));
                 prog.arch_mut().print_mut().set_record_pointer_arguments(want_pointer_arguments);
                 let line_size = prog.arch_mut().print_mut().suspend_line_size();
                 let budget = kuna_decomp::decompile_drive::RenderBudget::enter(prog.arch(), &fd);
@@ -1421,14 +1424,58 @@ pub fn sanitize_guard(file_name: &str) -> String {
 /// taking any ([`kuna_decomp::kuna_unitcalls::stub_forwards_unknown`]): this is
 /// the shape alone. An ELF PLT header, the lazy-binding trampoline, is one too
 /// ([`is_x86_plt_header`]), and on an AArch64 image so is code shaped as a PLT
-/// entry or header ([`is_aarch64_plt_entry`]). A Mach-O arm64 stub (`adrp; ldr
-/// x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`) is not, and a direct
-/// `jmp` to a decompiled function keeps the parameters recovered for it.
+/// entry or header ([`is_aarch64_plt_entry`]). On other architectures, and for
+/// other shapes (a Mach-O arm64 stub, `adrp; ldr x16; br x16`, or an ARM PLT
+/// stub, `add; add; ldr pc`), the render asks the decompile instead
+/// ([`kuna_decomp::kuna_unitcalls::only_forwards`]). A direct `jmp` to a
+/// decompiled function keeps the parameters recovered for it.
 fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
     prog.lone_jump_target(vma) == Some(None)
         || (starts_with_endbr(prog, vma) && prog.lone_jump_target(vma + 4) == Some(None))
         || is_x86_plt_header(prog, vma)
         || (prog.arch().archid.starts_with("AARCH64:") && is_aarch64_plt_entry(prog, vma))
+}
+
+/// A stub on any architecture, whatever its code's shape: the decompile `fd`
+/// does nothing but a jump kuna could not follow
+/// ([`kuna_decomp::kuna_unitcalls::only_forwards`]), and the image links the
+/// function as a stub. It is an ELF PLT entry the loader named for an import
+/// (`ObjectLoadImage::is_elf_import_entry`: an ARM, RISC-V or PowerPC PLT or call
+/// stub), it lies in an import-stub section (ELF `.plt`, `.plt.got`, `.plt.sec`,
+/// `.iplt` or `.MIPS.stubs`; Mach-O `__stubs`, `__auth_stubs` or
+/// `__stub_helper`, as [`crate::classify`] names them), or its jump reads a slot
+/// of a section the dynamic linker fills (`.got`, `.got.plt`, PowerPC64's
+/// `.plt`, Mach-O `__got` and the symbol pointers), as a PLT header or
+/// PowerPC64's `__glink_PLTresolve` does. Each hands its caller's arguments on.
+/// A thunk through a pointer in the program's own data, or a function that only
+/// ends in such a jump, is not one. An entry the image binds to its own export
+/// (`kuna_pltlocal`) is left out, as on AArch64 ([`is_aarch64_plt_entry`]).
+fn is_forwarding_stub(prog: &ConsoleProgram, fd: &Funcdata, vma: u64) -> bool {
+    const SLOT_SECTIONS: &[&str] =
+        &[".got", ".got.plt", ".plt", "__got", "__auth_got", "__la_symbol_ptr", "__nl_symbol_ptr"];
+    if !kuna_decomp::kuna_unitcalls::only_forwards(fd)
+        || kuna_decomp::kuna_pltlocal::target_of(&prog.arch().plt_local, vma).is_some()
+    {
+        return false;
+    }
+    let loader = prog.arch().translate().loader_rc();
+    let is_import_entry = prog.arch().manage().get_default_code_space().is_some_and(|space| {
+        loader.borrow().is_elf_import_entry(&Address::new(std::rc::Rc::clone(space), vma))
+    });
+    if is_import_entry {
+        return true;
+    }
+    let sections = loader.borrow().kuna_section_names();
+    let section_of = |at: u64| {
+        sections.iter().find(|(start, size, _)| at >= *start && at - *start < *size).map(|(_, _, name)| name.as_str())
+    };
+    let stub_section = section_of(vma).is_some_and(|name| {
+        crate::classify::ELF_STUB_SECTIONS.contains(&name) || crate::classify::MACHO_STUB_SECTIONS.contains(&name)
+    });
+    stub_section
+        || kuna_decomp::kuna_unitcalls::forwarded_slot(prog.arch(), fd)
+            .and_then(section_of)
+            .is_some_and(|name| SLOT_SECTIONS.contains(&name))
 }
 
 /// Does the code at `vma` start with `endbr64` or `endbr32`?

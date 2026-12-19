@@ -5186,12 +5186,24 @@ instructions that jumps through a pointer kuna cannot read forwards what its
 caller passed, whether or not the loader named it for an import. An entry the
 image binds to its own export (`kuna_pltlocal`) is not taken by the shape:
 what it forwards is its export's, which gottailcall's bound tail call settles
-(`kuna_gottailcall`). A call that passes such an
+(`kuna_gottailcall`). On every architecture, whatever its code's shape, a
+function is a stub too where its decompile does nothing but a jump kuna could
+not follow (`kuna_unitcalls.rs (only_forwards)`: its one call is that jump, and
+it stores nothing to memory and runs no user-defined operation) and the image
+links it as a stub (`project.rs (is_forwarding_stub)`): the loader named it for
+an import (`ObjectLoadImage::is_elf_import_entry`), it lies in an import-stub
+section (ELF `.plt`, `.plt.got`, `.plt.sec`, `.iplt` or `.MIPS.stubs`; Mach-O
+`__stubs`, `__auth_stubs` or `__stub_helper`), or its jump reads a fixed slot of
+a section the dynamic linker fills (`.got`, `.got.plt`, PowerPC64's `.plt`,
+Mach-O `__got` and the symbol pointers; `kuna_unitcalls.rs (forwarded_slot)`).
+That takes an ARM32, RISC-V or PowerPC PLT or call stub, PowerPC64's
+`__glink_PLTresolve`, a Mach-O arm64 or IFUNC stub and Mach-O's
+`dyld_stub_binder` helper, and leaves a thunk through a pointer in the
+program's own data, and an entry bound to its own export, as they are. A call that passes such an
 import its arguments compiles. A stub kuna recovered parameters for keeps
 them, and so does one whose input list is locked, as a library declaration's
 `void abort(void)` is: its callers pass what it says. A direct `jmp` to a
-decompiled function is not a stub, and neither is a Mach-O arm64 stub
-(`adrp; ldr x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`). gcc before
+decompiled function is not a stub. gcc before
 13 at `-std=c2x` has no spelling for such a definition: it rejects `f(...)` and
 reads the definition `f()` as taking nothing, so there a call with arguments
 that follows the stub's definition still fails. Function bodies and every
