@@ -81,7 +81,9 @@
 //!   a byte not in that set is a **read-before-write** and vetoes those bytes for
 //!   the whole callee.
 //! * Every path ENDS somewhere — at a `RETURN`, at a nested
-//!   `CALL`/`CALLIND`/`CALLOTHER`, at an unresolved `BRANCHIND`, at a `LOAD`/
+//!   `CALL`/`CALLIND`, at a `CALLOTHER` with no output or a system call's (one
+//!   that only computes a value, such as AArch64's fixed-point `scvtf`, is read
+//!   through), at an unresolved `BRANCHIND`, at a `LOAD`/
 //!   `STORE` naming the register space (an indexed register file), or at an
 //!   undecodable instruction — and the register must already be WRITTEN when it
 //!   does (a `CALLOTHER` with no output that a direct `CALL` handed a stack
@@ -2016,6 +2018,16 @@ fn step_instruction(
                     && !op.ins.first().is_some_and(|v| traps.contains(&(v.offset as uint4)))
                     && emit.ops[k + 1..].iter().any(|o| o.opc == OpCode::CPUI_CALL)
                     && first.is_some_and(|f| f.from_registers && stored.passes_stack_argument(f)) => {}
+            // A user op that computes a value runs no other code: AArch64's
+            // fixed-point `scvtf s1, s1, #8` is `CALLOTHER 0xcc` with an output.
+            // Its operands were read above, its output is written below, and the
+            // path goes on, where libtiff `TIFFCIELab16ToXYZ` stores through
+            // the `x4` and `x6` it was handed. A user op with no output may do
+            // anything (a barrier, a cache operation, a mode switch), and a
+            // system call's kernel reads registers no operand names: both still
+            // end the path.
+            OpCode::CPUI_CALLOTHER
+                if op.out.is_some() && !op.ins.first().is_some_and(|v| traps.contains(&(v.offset as uint4))) => {}
             OpCode::CPUI_CALLIND | OpCode::CPUI_CALLOTHER | OpCode::CPUI_BRANCHIND => {
                 pushed.flush(res);
                 if op.opc == OpCode::CPUI_CALLOTHER

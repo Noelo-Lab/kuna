@@ -1,0 +1,37 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_xr_aarch64.so",
+    "binary_sha256": "5e7dabbb1c4854efb9f38d6e085e1dfda5e8b4bd8ae95ba5db1c650468a532ce",
+    "binary_size": 1960,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/callargs_xr_aarch64.so",
+    "selector": "use_big",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "big_make\\(v1,a0\\);",
+      "big_make\\(\\); // tail-call, warn: argument in x0 not printed: big_make's recovered parameters take x8 in front of it"
+    ],
+    "stdout_absent": []
+  },
+  "notes": "big_make writes its result through x8, the hidden-return entry it states first, and use_big sets x8 to its buffer: the call binds it there. The PLT stub cannot take x8 as a parameter of its own, so its tail call refuses the x0 behind it.",
+  "probe_id": "p-75e5f033ac5d"
+}

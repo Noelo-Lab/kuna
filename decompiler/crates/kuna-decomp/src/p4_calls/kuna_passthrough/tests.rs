@@ -525,6 +525,17 @@ fn a_leading_run_of_the_stated_list_is_already_bound() {
 }
 
 #[test]
+fn a_big_endian_parameter_inside_its_register_binds_to_the_call_trial() {
+    let sp = reg_space();
+    // PowerPC64 ELFv1: `int audit_export(int)` states its `int` at r3 + 4, the
+    // low half of the big-endian r3 at 0x18, and the call's trial is all of r3.
+    let rank = |a: &Address| (0x18..0x20).contains(&a.get_offset()).then_some(0);
+    let got = positional_plan(&regs(&sp, &[0x18]), &regs(&sp, &[0x1c]), &[], false, rank, |_| true, |_| false);
+    assert_eq!(got.picks, vec![Pick::Have(0)], "audit_export(a0), not audit_export() with a warning");
+    assert!(got.refused.is_empty());
+}
+
+#[test]
 fn an_insertion_the_model_would_place_elsewhere_is_not_made() {
     let got = plan(&[RDX], &[XMM0, RDX], &[XMM0], false);
     assert!(got.picks.is_empty(), "Windows x64: with xmm0 in front, the model puts the pointer elsewhere");

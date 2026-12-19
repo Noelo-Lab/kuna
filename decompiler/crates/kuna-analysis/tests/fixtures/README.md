@@ -3436,6 +3436,36 @@ stack pointer. Used by `tests/cli/varargsave-gives-an-unfoldable-prologue-its-na
 `tests/cli/varargsave-folds-a-va-list-copied-through-q-registers.json` and
 `tests/cli/varargsave-folds-a-clang-frame-at-the-save-area.json`.
 
+
+### `passthrough_storeonly_x86_64.so`, `passthrough_storeonly_aarch64.so` — an argument the callee only stores
+
+`passthrough_storeonly_<arch>.s` assembled and linked by zig 0.16.0 (`zig cc -target
+<arch>-linux-gnu -shared -nostdlib -s -Wl,--build-id=none`), 2136 and 2792 bytes, SHA-256
+`f095865b8adbafb3530474c9b4a31278c975eb3c063499e89b2624ae24543392` and
+`24062029bf9b93d0f7f38feb1a26f7619a62b6b5e7e17f02c2b97cbbe2f9946b`: libtiff
+`TIFFWriteDirectoryTagData`'s shape. `put` takes eight arguments (nine on AArch64), the last on the
+stack, uses `r8` (`x4`) only by storing its low half into the record `rdx` (`x2`) points at, and is
+longer than the bounded entry walk reads; `put_empty` hands its first three on untouched and passes
+constants after them. Used by `tests/cli/passthrough-keeps-an-argument-its-callee-only-stores.json`
+and its `-aarch64` twin.
+
+### `passthrough_userop_x86_64.so`, `passthrough_userop_aarch64.so` — callees read past a user op
+
+`passthrough_userop_<arch>.s` built as `passthrough_storeonly`, 2080 and 2296 bytes, SHA-256
+`e15a95fe2c83b98647c9fb1c5a5911e43024c6fb89f2fa62e1088d76f9783b71` and
+`f35d3f9933b7298362390c4083c713fbc584a2acda29a2692b8328ed54134352`: `lab16` stores through registers
+its wrapper `lab` hands on untouched, after a user op with an output (AArch64 `scvtf s1,s1,#8`,
+x86-64 `crc32l`), as libtiff `TIFFCIELab16ToXYZ` does; `fenced` (AArch64 `dmb ish`) and `trapped`
+(`svc #0`, `syscall`) read `x2` (`rdx`) only past a user op the entry walk still stops at. Used by
+`tests/cli/passthrough-reads-a-callee-past-a-user-op-that-computes-a-value.json` and its
+`-aarch64` twin.
+
+### `callargs_xr_aarch64.so` — the indirect result register `x8`
+
+`callargs_xr_aarch64.s` built as `passthrough_storeonly`, 1960 bytes, SHA-256
+`5e7dabbb1c4854efb9f38d6e085e1dfda5e8b4bd8ae95ba5db1c650468a532ce`: `big_make` writes its result
+through `x8`, which `use_big` sets to its buffer before the call. Used by
+`tests/cli/passthrough-binds-x8-where-the-callee-writes-its-result-through-it-aarch64.json`.
 ### `fwdbyte_a64.so`, `fwdbyte_a64be.so`, `fwdbyte_arm.so`, `fwdbyte_ppc.so`, `fwdbyte_ppc64le.so` — an argument forwarded to a call whose one-byte result is returned
 
 All five are `fwdbyte.c` built by Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:

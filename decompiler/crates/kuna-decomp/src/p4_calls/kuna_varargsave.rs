@@ -917,7 +917,6 @@ fn prologue_blocks(fd: &Funcdata, guard: BlockId) -> Vec<BlockId> {
 
 /// Does the body read the save area at `area`, whose saved slots are
 /// `saved`, itself?  See the module notes for what counts.
-///
 fn body_reads_save_area(
     fd: &Funcdata,
     fr: &Frame,

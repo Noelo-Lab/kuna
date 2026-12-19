@@ -194,6 +194,12 @@ pub struct Funcdata {
     /// of a register-save prologue that matched but was not folded: the function
     /// is variadic, and the registers it saves from these on are no parameters.
     pub(crate) kuna_vararg_named: Option<(u32, u32)>,
+    /// (kuna `passthrough`) Each argument a call's binding refused, as the CALL
+    /// op and the argument's storage: one no slot of the callee's stated list
+    /// binds truthfully, which the C names in a warning at the call
+    /// (`p4_calls/kuna_passthrough.rs`, `warn_refused`). A host that reads the
+    /// analysed function learns from it that the call's list is incomplete.
+    kuna_refused_args: Vec<(crate::context::OpId, Address, int4, String)>,
     /// (kuna) The argument registers the first heritage saw spilled to their
     /// Windows x64 home slots (`p4_calls/kuna_homespill.rs`).
     pub(crate) kuna_home_spills: Vec<(Address, int4)>,
@@ -1006,6 +1012,7 @@ impl Funcdata {
             kuna_flag_tests: Box::default(),
             kuna_vararg_save: false,
             kuna_vararg_named: None,
+            kuna_refused_args: Vec::new(),
             kuna_home_spills: Vec::new(),
             kuna_dropped_frame_args: Vec::new(),
             kuna_locked_call_writes: Vec::new(),
@@ -1551,7 +1558,7 @@ impl Funcdata {
         entry: &Address,
     ) -> Option<&crate::kuna_rustabi::CalleeReturnWrites> {
         let sp = entry.get_space()?;
-        self.kuna_callee_ret_writes.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
+        self.kuna_callee_ret_writes.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
     }
 
     /// (kuna `callkeep`) Record the union of the writes of `entry`'s body and of
@@ -1572,7 +1579,7 @@ impl Funcdata {
         entry: &Address,
     ) -> Option<&crate::kuna_rustabi::CalleeReturnWrites> {
         let sp = entry.get_space()?;
-        self.kuna_callee_tree_writes.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
+        self.kuna_callee_tree_writes.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
     }
 
     /// (kuna `argkeep`) Record the call-tree union read for one callee and
@@ -1668,7 +1675,7 @@ impl Funcdata {
         entry: &Address,
     ) -> Option<&crate::kuna_calleedeadarg::CalleeEntryDead> {
         let sp = entry.get_space()?;
-        self.kuna_callee_entry_dead.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
+        self.kuna_callee_entry_dead.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
     }
 
     /// (kuna `calleefilledarg`) The same probe, shared, for a `ParamActive` to
@@ -1722,7 +1729,7 @@ impl Funcdata {
         entry: &Address,
     ) -> Option<&crate::kuna_calleedeadarg::CalleeEntryDead> {
         let sp = entry.get_space()?;
-        self.kuna_callee_entry_through.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
+        self.kuna_callee_entry_through.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
     }
 
     /// (kuna `argclobber`) Record what a caller's value in a register can reach
@@ -1744,7 +1751,7 @@ impl Funcdata {
         entry: &Address,
     ) -> Option<&crate::kuna_calleedeadarg::ForwardTransfer> {
         let sp = entry.get_space()?;
-        self.kuna_callee_forward.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
+        self.kuna_callee_forward.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
     }
 
     /// (kuna callee-contract) Arm or disarm the P4 trial-storage bootstrap for
@@ -1771,6 +1778,21 @@ impl Funcdata {
         std::mem::take(&mut self.kuna_callee_split_calls)
     }
 
+    /// (kuna `passthrough`) Record that the call `op` refused its argument in
+    /// `[addr, addr+size)`, which the processor spec names `name` when it is a
+    /// register.
+    pub fn kuna_note_refused_argument(&mut self, op: crate::context::OpId, addr: Address, size: int4, name: String) {
+        if !self.kuna_refused_args.iter().any(|(o, a, s, _)| *o == op && *a == addr && *s == size) {
+            self.kuna_refused_args.push((op, addr, size, name));
+        }
+    }
+
+    /// (kuna `passthrough`) Every argument a call's binding refused, in the
+    /// order refused ([`Self::kuna_note_refused_argument`]).
+    pub fn kuna_refused_arguments(&self) -> &[(crate::context::OpId, Address, int4, String)] {
+        &self.kuna_refused_args
+    }
+
     /// (kuna `protoorder types`) Record the named parameters' storage of the
     /// variadic callee entered at `entry`.
     pub fn kuna_set_protoorder_variadic(
@@ -1787,7 +1809,7 @@ impl Funcdata {
     /// callee entered at `entry` recovered, when it was decompiled first.
     pub fn kuna_protoorder_variadic(&self, entry: &Address) -> Option<&crate::kuna_protoorder::NamedParams> {
         let sp = entry.get_space()?;
-        self.kuna_protoorder_variadic.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
+        self.kuna_protoorder_variadic.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
     }
 
     /// (kuna `protoorder types`) Record the types a callee's own recovery stated
@@ -2217,7 +2239,7 @@ impl Funcdata {
             return None;
         }
         let sp = entry.get_space()?;
-        self.kuna_elemptr_stated.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
+        self.kuna_elemptr_stated.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
     }
 
     /// (kuna `elemptr`) What this function's last type pass said about `obj`.
@@ -2304,7 +2326,7 @@ impl Funcdata {
             return None;
         }
         let sp = entry.get_space()?;
-        self.kuna_protoorder_types.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
+        self.kuna_protoorder_types.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
     }
 
     /// (kuna `passthrough`) Record the return value the returned callee `key`
@@ -2327,7 +2349,7 @@ impl Funcdata {
             return None;
         }
         let sp = entry.get_space()?;
-        self.kuna_returned_outputs.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
+        self.kuna_returned_outputs.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
     }
 
     /// (kuna `passthrough`) Record the register ranges claimed at `ActionFuncLink`.
@@ -5264,6 +5286,7 @@ impl Funcdata {
         *self.kuna_flag_tests = Default::default();
         self.kuna_vararg_save = false;
         self.kuna_vararg_named = None;
+        self.kuna_refused_args.clear();
         self.kuna_home_spills.clear();
         self.kuna_dropped_frame_args.clear();
         self.kuna_locked_call_writes.clear();

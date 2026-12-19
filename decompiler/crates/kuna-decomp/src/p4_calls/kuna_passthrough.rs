@@ -2557,7 +2557,9 @@ fn extend_one(data: &mut Funcdata, p: &PendingPassThrough) -> bool {
                 .iter()
                 .enumerate()
                 .filter(|(k, (a, _, _))| {
-                    stated.contains(a) && !have.contains(a) && !plan.picks.contains(&Pick::Offered(*k))
+                    stated.iter().any(|s| same_slot(proto, s, a))
+                        && !have.iter().any(|h| same_slot(proto, h, a))
+                        && !plan.picks.contains(&Pick::Offered(*k))
                 })
                 .map(|(_, (a, w, _))| (a.clone(), *w))
                 .collect();
@@ -2746,6 +2748,14 @@ fn callee_never_reads(data: &Funcdata, entry: &Address, addr: &Address, size: in
     data.kuna_callee_entry_dead(entry).is_some_and(|d| d.answers() && d.never_takes(addr, size))
 }
 
+/// Are `a` and `b` one slot of `proto`'s input list: the same address, or in
+/// the same input entry? A big-endian model states a narrower parameter at the
+/// high end of its register (PowerPC64 `int` at `r3 + 4`), where the call's
+/// trial starts at the register itself.
+fn same_slot(proto: &crate::fspec::FuncProto, a: &Address, b: &Address) -> bool {
+    a == b || model_rank(proto, a).is_some_and(|r| model_rank(proto, b) == Some(r))
+}
+
 /// The index of the first entry of `proto`'s input list holding `addr`: the
 /// order the convention fills, which is the order a call's arguments print in.
 fn model_rank(proto: &crate::fspec::FuncProto, addr: &Address) -> Option<usize> {
@@ -2762,13 +2772,18 @@ fn warn_refused(data: &mut Funcdata, idx: int4, stated: &[Address], refused: &[(
     if refused.is_empty() {
         return;
     }
-    let (at, callee, have) = {
+    let (at, callee, gap, stated_slot) = {
         let fc = data.get_call_specs(idx);
         let at = data.obank().get(fc.get_op()).map(|o| o.get_addr().clone());
         let have: Vec<Address> = fc.final_input_storage().iter().map(|(a, _)| a.clone()).collect();
-        (at, fc.get_name().to_string(), have)
+        let proto = fc.proto();
+        let gap = stated.iter().find(|s| !have.iter().any(|h| same_slot(proto, h, s))).cloned();
+        let stated_slot: Vec<bool> =
+            refused.iter().map(|(a, _)| stated.iter().any(|s| same_slot(proto, s, a))).collect();
+        (at, fc.get_name().to_string(), gap, stated_slot)
     };
     let Some(at) = at else { return };
+    let op = data.get_call_specs(idx).get_op();
     use crate::database::DatabaseArch;
     let name = |a: &Address, size: int4| -> String {
         a.get_space()
@@ -2776,12 +2791,13 @@ fn warn_refused(data: &mut Funcdata, idx: int4, stated: &[Address], refused: &[(
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("{:#x}", a.get_offset()))
     };
-    let gap = stated.iter().find(|s| !have.contains(s)).map(|s| name(s, 8));
+    let gap = gap.map(|s| name(&s, 8));
     let texts: Vec<String> = refused
         .iter()
-        .map(|(a, size)| {
+        .zip(stated_slot)
+        .map(|((a, size), in_stated)| {
             let reg = name(a, *size);
-            match (&gap, stated.contains(a)) {
+            match (&gap, in_stated) {
                 (Some(gap), true) => format!(
                     "argument in {reg} not printed: {callee}'s recovered parameters take {gap} in front of it, which this call does not pass"
                 ),
@@ -2789,8 +2805,12 @@ fn warn_refused(data: &mut Funcdata, idx: int4, stated: &[Address], refused: &[(
             }
         })
         .collect();
+    let names: Vec<String> = refused.iter().map(|(a, size)| name(a, *size)).collect();
     for text in texts {
         data.warning(&text, &at);
+    }
+    for ((a, size), reg) in refused.iter().zip(names) {
+        data.kuna_note_refused_argument(op, a.clone(), *size, reg);
     }
 }
 
@@ -2875,14 +2895,18 @@ pub fn positional_plan(
     let mut picks = Vec::new();
     let mut taken = vec![false; have.len()];
     let mut complete = true;
+    // One input entry is one slot: a big-endian model states a narrower
+    // parameter at the high end of its register (PowerPC64 `int` at `r3 + 4`),
+    // where the call's trial starts at the register itself.
+    let same = |a: &Address, b: &Address| a == b || rank(a).is_some_and(|r| rank(b) == Some(r));
     for (k, addr) in stated.iter().enumerate() {
-        if let Some(h) = have.iter().position(|a| a == addr) {
+        if let Some(h) = have.iter().position(|a| same(a, addr)) {
             taken[h] = true;
             kept.push(k);
             picks.push(Pick::Have(h));
             continue;
         }
-        if let Some(pos) = offered.iter().position(|a| a == addr) {
+        if let Some(pos) = offered.iter().position(|a| same(a, addr)) {
             kept.push(k);
             if taken.iter().all(|&t| t) || placed(&kept) {
                 picks.push(Pick::Offered(pos));

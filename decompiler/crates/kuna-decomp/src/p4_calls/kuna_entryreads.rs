@@ -6,8 +6,9 @@
 //! that reaches something -- followed through copies, merges and low pieces, and
 //! as wide as the low bytes that result needs (`lea 0x19(%rdx),%ecx` feeding a
 //! byte store reads one byte). It is not read as a call's argument, across a
-//! call's side effect, as the value a store spills (a variadic's register-save
-//! prologue, an alignment push), as the preserved high part of a partial write,
+//! call's side effect, as the value a store spills into the function's own
+//! frame (a variadic's register-save prologue, an alignment push), as the
+//! preserved high part of a partial write,
 //! or by an op whose result does not depend on it (`xor %esi,%esi`, `sbb
 //! %ecx,%ecx`, `and $0`). A register handed untouched to a parameter a declared
 //! prototype names is *declared*; one handed untouched to a direct call is
@@ -91,6 +92,7 @@ pub fn capture(data: &mut Funcdata) {
         return;
     }
     let mut out = EntryReads::default();
+    let sp = data.get_arch().manage().get_stack_space().cloned().and_then(|stack| data.find_spacebase_input(&stack));
     let inputs: Vec<VarnodeId> = data.vbank().iter_def_flag(crate::varnode::varnode_flags::input).collect();
     for vn in inputs {
         if !is_register(data, vn) {
@@ -128,7 +130,7 @@ pub fn capture(data: &mut Funcdata) {
                         }
                     }
                     OpCode::CPUI_INDIRECT | OpCode::CPUI_RETURN => false,
-                    OpCode::CPUI_STORE => o.get_in(2) != Some(id),
+                    OpCode::CPUI_STORE => o.get_in(2) != Some(id) || !o.get_in(1).is_some_and(|a| in_own_frame(data, a, sp)),
                     OpCode::CPUI_COPY | OpCode::CPUI_MULTIEQUAL => {
                         follow = true;
                         false
@@ -173,6 +175,46 @@ pub fn capture(data: &mut Funcdata) {
         }
     }
     data.kuna_set_entry_reads(out);
+}
+
+/// Is `addr` in the function's own stack frame: the incoming stack pointer `sp`,
+/// or it moved by constants (`push`, `stp x1, x2, [sp, #16]`, a frame pointer
+/// copied from it)? A store there spills a value; a store anywhere else (a
+/// field of a record the caller passed: libtiff `TIFFWriteDirectoryTagData`
+/// stores its `datatype` into `dir[m].tdir_type` and reads it nowhere else)
+/// consumes it.
+fn in_own_frame(data: &Funcdata, addr: VarnodeId, sp: Option<VarnodeId>) -> bool {
+    let Some(sp) = sp else { return false };
+    let mut cur = addr;
+    for _ in 0..16 {
+        if cur == sp {
+            return true;
+        }
+        let Some(o) = data.vbank().get(cur).and_then(|v| v.get_def()).and_then(|d| data.obank().get(d)) else {
+            return false;
+        };
+        let constant = |k: int4| o.get_in(k).and_then(|c| data.vbank().get(c)).is_some_and(|c| c.is_constant());
+        cur = match o.code() {
+            OpCode::CPUI_COPY => match o.get_in(0) {
+                Some(v) => v,
+                None => return false,
+            },
+            OpCode::CPUI_INT_ADD | OpCode::CPUI_PTRSUB | OpCode::CPUI_PTRADD if constant(1) => match o.get_in(0) {
+                Some(v) => v,
+                None => return false,
+            },
+            OpCode::CPUI_INT_ADD if constant(0) => match o.get_in(1) {
+                Some(v) => v,
+                None => return false,
+            },
+            OpCode::CPUI_INT_SUB if constant(1) => match o.get_in(0) {
+                Some(v) => v,
+                None => return false,
+            },
+            _ => return false,
+        };
+    }
+    false
 }
 
 /// The incoming register a `PIECE` puts back together from the pieces heritage

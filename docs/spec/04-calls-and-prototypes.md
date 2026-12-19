@@ -3075,10 +3075,16 @@ classified:
   whether the callee **overwrites** those bytes on every path before ever
   reading them. Each path carries the register bytes already written on it; a
   read of a byte not in that set vetoes the range for the whole callee. Every
-  path *ends* somewhere — at a `RETURN`, at a nested call, at an unresolved
-  `BRANCHIND`, at a `LOAD`/`STORE` naming the register space, or at an
-  undecodable instruction — and the range must already be written when it does,
-  because past that point the walk is not reading the code that runs. That is
+  path *ends* somewhere — at a `RETURN`, at a nested call, at a `CALLOTHER` with
+  no output or a system call's, at an unresolved `BRANCHIND`, at a
+  `LOAD`/`STORE` naming the register space, or at an undecodable instruction —
+  and the range must already be written when it does, because past that point
+  the walk is not reading the code that runs. A `CALLOTHER` that computes a
+  value runs no other code, so the walk reads through it: AArch64's fixed-point
+  `scvtf s1, s1, #8` is one, and libtiff `TIFFCIELab16ToXYZ` stores through the
+  `x4` and `x6` it is handed only after it, so its wrapper `TIFFCIELabToXYZ`
+  handed on `x5` alone and the call refused it (`kuna_calleedeadarg.rs`,
+  `step_instruction`). That is
   what lets a body which overwrites `x0` and *then* calls `printf` still prove
   `x0` dead, while a body whose first act is a call proves nothing. A walk that
   records *no* terminator at all proves nothing either, and that case has to be
@@ -8534,11 +8540,16 @@ registers the body takes, from their input Varnodes' readers. A register is
 followed through copies, phis and low `SUBPIECE`s; as wide as the low bytes that
 result needs (`lea 0x19(%rdx),%ecx` feeding a byte store reads four bytes, the
 32-bit result, not `rdx`); and not as a call's argument, across a call's side
-effect (an `INDIRECT`), as a stored value (a register-save prologue, an
-alignment push), as the preserved high part of a partial write (`PIECE`), or in
-an op whose result does not depend on it (`xor %esi,%esi`, `sbb %ecx,%ecx`'s
-compares, `and $0`, `or $-1`, matched through the separate pieces heritage gives
-two reads of one register). A register handed untouched to a named parameter
+effect (an `INDIRECT`), as a value stored into the function's own frame (a
+register-save prologue, an alignment push: an address the incoming stack pointer
+gives, moved by constants), as the preserved high part of a partial write
+(`PIECE`), or in an op whose result does not depend on it (`xor %esi,%esi`, `sbb
+%ecx,%ecx`'s compares, `and $0`, `or $-1`, matched through the separate pieces
+heritage gives two reads of one register). A store anywhere else consumes the
+value: libtiff `TIFFWriteDirectoryTagData` uses its `datatype` only by storing
+it into `dir[m].tdir_type`, and with that store left out its statement named a
+register its body did not take, so `TIFFWriteDirectoryTagLongLong8Array`'s call
+passed none of its eight arguments (`kuna_entryreads.rs (in_own_frame)`). A register handed untouched to a named parameter
 of a declared prototype (an import's library signature) is taken there; one
 handed untouched to a direct call is taken if that callee takes it. With each
 callee's types `protoorder` states what the body reads and the part it reads
@@ -8831,12 +8842,16 @@ own scoring left that trial inactive.
 
 **Every call binds to its callee's statement.** The same positional plan is
 applied, last in `ActionActiveParam::apply`, to every unlocked, non-variadic,
-direct call whose callee states a list in registers or stack slots, whether or
-not the pass captured anything for it (`kuna_passthrough.rs
-(bind_to_statement)`). An argument no slot binds truthfully is refused, and a
-warning at the call names it: `argument in d0 not printed: sub_10748's
-recovered parameters do not take it`, or `... take XMM0_Qa in front of it,
-which this call does not pass`. A list with a parameter joined from several
+direct call whose arguments are all registers and whose callee states a list
+in registers or stack slots, whether or not the pass captured anything for it
+(`kuna_passthrough.rs (bind_to_statement)`). It is part of `passthrough`: with
+the option off, a call's list stays as upstream's scoring left it. An argument
+no slot binds truthfully is refused, and a warning at the call names it:
+`argument in d0 not printed: sub_10748's recovered parameters do not take it`,
+or `... take XMM0_Qa in front of it, which this call does not pass`. Each
+refused argument is also recorded with its CALL
+(`Funcdata::kuna_refused_arguments`), so a host that reads the analysed
+function knows the call's list is incomplete. A list with a parameter joined from several
 registers is left alone, since position says nothing about its pieces. A
 callee whose recovered prototype is variadic states no types, but files its
 named parameters' storage (`kuna_protoorder.rs (state_variadic)`): a call's
