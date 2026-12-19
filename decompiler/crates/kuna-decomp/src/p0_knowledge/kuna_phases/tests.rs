@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_292() {
-    assert_eq!(kuna_num_settables(), 292);
-    assert_eq!(SETTABLE_TABLE.len(), 292);
+fn settable_count_is_293() {
+    assert_eq!(kuna_num_settables(), 293);
+    assert_eq!(SETTABLE_TABLE.len(), 293);
 }
 
 #[test]
-fn tier_counts_are_56_core_166_transform_70_analysis() {
+fn tier_counts_are_56_core_166_transform_71_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_56_core_166_transform_70_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (56, 166, 70));
+    assert_eq!((core, transform, analysis), (56, 166, 71));
 }
 
 #[test]
@@ -333,6 +333,9 @@ fn option_values_live_value_present_for_78() {
         // (kuna) The 4-byte width of the string-literal markup -- read at the
         // commit boundary like `widestrings`. Default-off (aggressive on).
         "widestrings32",
+        // (kuna) The log-level prefix of a kernel module's message literals --
+        // read by the string-literal pass. Default-on, kernel modules only.
+        "kernlog",
         "entry_disc",
         // (kuna) `.eh_frame` LSDA landing-pad discovery sub-feature of entry_disc
         // (GccExceptionAnalyzer), default-off; analysis-tier, no codegen live reader.
@@ -1298,7 +1301,7 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `exitthread`; its P8 row sits after `exitjoin`.
     // +1 for `stringcalls`; its P3 row sits after `repstring`.
     // +1 for `crtnames`; its P1 row sits after `fid`.
-    assert_eq!(json.matches("},\n").count(), 291);
+    assert_eq!(json.matches("},\n").count(), 292);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

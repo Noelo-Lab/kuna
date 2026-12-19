@@ -3296,6 +3296,18 @@ slot and a read by an operator C does not apply to a pointer (a mask, a shift, a
 multiply or a division: `dat_<slot> | 1`, never `&<import> | 1`); an addition stays
 `&<import> + 8`. Exercised by `tests/stages/kuna-importslotvalues.xml` for ELF.
 
+(kuna `kernlog`, default on) The log-level prefix of a Linux kernel message
+literal prints as its macro
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_kernlog.rs (level_macro)`).
+Escaped as bytes, `"\x01" "4" "%s: up\n"` is `"\x014%s: up\n"`, which a C compiler
+reads as the single character 0x14 followed by `%s`: the hex escape swallows the
+level. `printCharacterConstant` instead emits `KERN_WARNING "%s: up\n"`, the
+macro of `include/linux/kern_levels.h` followed by the rest of the literal, and
+the macro alone when nothing follows the prefix (`KERN_CONT`). Only a literal at
+an address the analysis tier reported (`Architecture::kernlog_literals`, chapter
+01, `kernlog`) is respelled, so every other image prints as before. Exercised by
+`tests/stages/kuna-kernlog.xml`.
+
 (kuna `cstringconst`, default on) A pointer-wide constant inside a string-literal
 section prints as the literal there, whatever type it reaches the printer with
 (`decompiler/crates/kuna-decomp/src/p9_emit/kuna_cstringconst.rs`). `pushConstant`

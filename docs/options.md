@@ -746,6 +746,10 @@ Three tiers:
 | a wide literal renders as its first character in a narrow string | [`widestrings32`](#widestrings32----on--off-default-off) |
 | L"..." appears only where a libc wide-string prototype types the argument | [`widestrings32`](#widestrings32----on--off-default-off) |
 | a wide default such as s = L"(NULL)" renders as s = &dat_2038 | [`widestrings32`](#widestrings32----on--off-default-off) |
+| printk(0x401748,...) prints its format string as an integer in a kernel module | [`kernlog`](#kernlog----on--off-default-on) |
+| a kernel log message is missing from the decompiled C while kuna strings lists its text | [`kernlog`](#kernlog----on--off-default-on) |
+| a string literal starts with \x01 followed by a digit | [`kernlog`](#kernlog----on--off-default-on) |
+| kuna strings reports a kernel message one byte after the address the code loads | [`kernlog`](#kernlog----on--off-default-on) |
 | a stripped binary yields almost no functions (symbol stream only) | [`entry_disc`](#entry_disc----on--off-default-on) |
 | functions discovered via e_entry/init_array/.eh_frame/prologues missing from the list | [`entry_disc`](#entry_disc----on--off-default-on) |
 | c++ catch/cleanup landing pads missing from a stripped binary's function list | [`eh_frame_full`](#eh_frame_full----on--off-default-off) |
@@ -2603,6 +2607,14 @@ Program-prep enablement: what is discovered, decoded, and named before any funct
 - **When to flip:** Off by default; the aggressive preset (the auto mode below 500 KiB) turns it on. A wide literal passed to the image's own function prints as its address (lenw(&dat_2004)) or as its first character, while a libc callee with a wchar_t prototype already shows L"...". Flip ON to see those literals (on a large image it adds operand_refs' linear decode). Flip OFF when a stripped image's int table of character codes prints as a wide literal: one that ends at its zero, the rows of a 2-D code table, adjacent code tables, a code table followed by a string (a char name[8] field), or a fixed-size code table padded with zeros (int t[8] = {97,98,99,100,101}), where code reading past the first zero reads zeros in the binary but past the literal in the printed C.
 - **Where / provenance:** P1/code-data-partition · kuna · analysis-enablement · GH-845
 - **Example:** `option widestrings32 on`
+
+### `kernlog` -- on | off, default `on`
+
+- **Symptoms:** printk(0x401748,...) prints its format string as an integer in a kernel module; a kernel log message is missing from the decompiled C while kuna strings lists its text; a string literal starts with \x01 followed by a digit; kuna strings reports a kernel message one byte after the address the code loads.
+- **What it does:** In a Linux kernel module (an image with a .modinfo section), read a message literal from its log-level prefix: the 0x01 KERN_SOH byte and the level character that open "\0014%s: up\n" belong to the literal, so a typelocked char[N] is planted at the 0x01 and the printer spells the prefix as its macro, printk(KERN_WARNING "%s: up\n",name). The 1-byte matcher rejects 0x01 and reports the run one byte late, at the level character, an address nothing refers to; the call's argument then covers no string and prints as an integer. A prefix is 0x01 that opens a literal (the first byte of its section or the byte after a NUL), a level character 0-7, c or d, and a NUL-terminated run of string characters. Every other image is untouched.
+- **When to flip:** On by default, in Linux kernel modules only. Flip OFF to see the argument as the address it is, printk(0x401748,name), or when a module's data holds 0x01 bytes that are not message prefixes.
+- **Where / provenance:** P1/code-data-partition · kuna · analysis-enablement · kuna-kernlog
+- **Example:** `option kernlog off`
 
 ### `entry_disc` -- on | off, default `on`
 

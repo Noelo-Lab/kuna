@@ -1846,6 +1846,10 @@ pub struct Architecture {
     /// pass (`widestrings32`); default off, on in the aggressive preset. Off
     /// drops the `wchar4[N]` facts at the commit.
     pub analysis_widestrings32: bool,
+    /// (kuna) Gate the log-level reading of a Linux kernel module's message
+    /// literals (`kernlog`); default on. Off leaves each literal starting one
+    /// byte late, at its level character.
+    pub analysis_kernlog: bool,
     /// (kuna) Gate the entry-discovery pass (`entry_disc`); default on.
     pub analysis_entry_disc: bool,
     /// (kuna) Gate the `.eh_frame` LSDA landing-pad discovery sub-feature of the
@@ -2180,6 +2184,11 @@ pub struct Architecture {
     /// (`kuna_analysis::kernelbug`); flow renders each trap as `BUG()` or
     /// `__WARN(file,line)` ([`crate::kuna_kernelbug`]). Empty on every other image.
     pub kernel_bug_sites: Vec<crate::kuna_kernelbug::KernelBugSite>,
+    /// (kuna `kernlog`) The sorted addresses of a Linux kernel module's
+    /// level-prefixed message literals (`kuna_analysis::strings::kuna_kernlog`);
+    /// the printer spells each prefix as its `KERN_*` macro. Empty on every
+    /// other image and with the option off.
+    pub kernlog_literals: Vec<u64>,
     /// (kuna) Gate the FID fingerprint matcher (`fid`), a Listing/xref consumer;
     /// default **off**. The kuna analog of Ghidra's FID identification analyzer:
     /// over the built Listing it fingerprints each function with the byte-exact
@@ -3136,6 +3145,7 @@ impl Architecture {
             analysis_strings: false,
             analysis_widestrings: false,
             analysis_widestrings32: false,
+            analysis_kernlog: false,
             analysis_entry_disc: false,
             analysis_eh_frame_full: false,
             analysis_unwindstarts: false,
@@ -3184,6 +3194,7 @@ impl Architecture {
             kuna_stack_probes: std::collections::BTreeSet::new(),
             dos_exit_sites: Vec::new(),
             kernel_bug_sites: Vec::new(),
+            kernlog_literals: Vec::new(),
             analysis_fid: false,
             analysis_fid_strict: false,
             analysis_crtnames: false,
@@ -3552,6 +3563,7 @@ impl Architecture {
         // (kuna) DIV-139 declared-name libc prototype lookup -- default-ON.
         self.analysis_strings = true;
         self.analysis_widestrings32 = false;
+        self.analysis_kernlog = true;
         self.analysis_widestrings = true; // (kuna) DIV-110: the StringsAnalyzer `allCharWidths` 2-byte width default-ON (a wide literal was read as its own first character)
         self.analysis_entry_disc = true;
         // (kuna) Unmapped-CALL-target entry suppression -- default-ON (it only ever

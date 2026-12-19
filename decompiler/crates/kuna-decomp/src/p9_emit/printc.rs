@@ -14503,11 +14503,21 @@ impl PrintC {
         if self.out_lang != crate::kuna_lang::OutLang::Go && char_type.get_size() > 1 && !char_type.is_opaque_string() {
             s.push('L');
         }
+        // (kuna kernlog) a kernel message's `\x01` + level prefix is its macro.
+        let level = crate::kuna_kernlog::level_macro(arch, addr, &buffer);
+        if let Some(level) = level {
+            s.push_str(level);
+            *chars_emitted += 2;
+            if buffer.get(2).map_or(true, |&b| b == 0) {
+                return true;
+            }
+            s.push(' ');
+        }
         s.push('"');
         // escapeCharacterData(s, buffer, len, 1, glb->translate->isBigEndian()):
         // the buffer is already UTF-8 (charsize 1); walk codepoints and re-escape.
         let bigend = arch.translate().is_big_endian();
-        let mut i: int4 = 0;
+        let mut i: int4 = if level.is_some() { 2 } else { 0 };
         let count = buffer.len() as int4;
         while i < count {
             let mut skip: int4 = 1;

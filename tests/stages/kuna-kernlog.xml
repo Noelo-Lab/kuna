@@ -1,0 +1,47 @@
+<decompilertest>
+<binaryimage arch="ARM:LE:32:v7">
+<!--
+    A Linux kernel message literal opens with KERN_SOH (0x01) and a level
+    character: printk(KERN_WARNING "%s: up\n", ...) holds 01 34 25 73 3a ...
+    The 1-byte string matcher rejects 0x01 and reports the run one byte late,
+    at the level character, which nothing refers to. The call's argument, the
+    address of the 0x01, then covers no string and prints as an integer.
+
+    The kernlog option (stage P1, code/data partition) reads the literal from
+    its prefix in an image with a .modinfo section, and the printer spells the
+    prefix as its macro.
+
+    Pass 1 (option kernlog off): the two prefixed formats print as addresses
+    (#1, #2).
+    Pass 2 (default): KERN_WARNING with its text (#3) and KERN_CONT alone (#4).
+    Both passes: a format with no prefix is a literal either way (#5), and
+    0x01 before a character that is no level stays an address (#6).
+
+    Source: decompiler/crates/kuna-analysis/tests/fixtures/kernlog_module.s
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">1eff2fe1</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/kernlog_module.o</com>
+  <com>option kernlog off</com>
+  <com>read symbols</com>
+  <com>lo fu log_up</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/kernlog_module.o</com>
+  <com>read symbols</com>
+  <com>lo fu log_up</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KERNLOG #1: off, the KERN_WARNING format is an address" min="1" max="1">printk\(0x400040,"log_up"\);</stringmatch>
+<stringmatch name="KERNLOG #2: off, the KERN_CONT format is an address" min="1" max="1">printk\(0x400051\);</stringmatch>
+<stringmatch name="KERNLOG #3: the level prints as its macro before the text" min="1" max="1">printk\(KERN_WARNING "%s: up\\n","log_up"\);</stringmatch>
+<stringmatch name="KERNLOG #4: a prefix with no text is the macro alone" min="1" max="1">printk\(KERN_CONT\);</stringmatch>
+<stringmatch name="KERNLOG #5: a format with no prefix is a literal in both passes" min="2" max="2">printk\("plain message\\n"\);</stringmatch>
+<stringmatch name="KERNLOG #6: 0x01 before a non-level character stays an address" min="2" max="2">printk\(0x400063\);</stringmatch>
+</decompilertest>

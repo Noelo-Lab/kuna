@@ -6981,6 +6981,7 @@ fn commit_analysis_output(
         prog.arch_mut().kernel_bug_sites = sites;
     }
 
+
     // (kuna `poolextents`) Park the ARM32 literal-pool extents the Listing's
     // trusted instructions prove. Empty without the Listing; `funcboundflow`
     // gates their use at flow time.
@@ -7194,6 +7195,17 @@ fn commit_analysis_output(
     let wide = if prog.arch().analysis_widestrings { out.wide_strings.as_slice() } else { &[] };
     let wide32 =
         if prog.arch().analysis_widestrings32 { out.wide_strings32.as_slice() } else { &[] };
+    //    (kuna `kernlog`) A kernel module's level-prefixed literals go before the
+    //    1-byte facts, whose run starts one byte inside each; the addresses are
+    //    parked for the printer, which spells the prefix as its macro.
+    let kernlog =
+        if prog.arch().analysis_kernlog { out.kernlog_strings.as_slice() } else { &[] };
+    if !kernlog.is_empty() {
+        let mut literals: Vec<u64> = kernlog.iter().map(|fact| fact.addr).collect();
+        literals.sort_unstable();
+        literals.dedup();
+        prog.arch_mut().kernlog_literals = literals;
+    }
     //    The shared `len / char_size` element count stays exact for both: a
     //    terminated fact's len includes its NUL slot, a bounded fact's len IS
     //    the element count (char_size 1, no terminator byte to add).
@@ -7203,6 +7215,7 @@ fn commit_analysis_output(
         .map(|f| (f, 1u32))
         .chain(wide32.iter().map(|f| (f, 4u32)))
         .chain(wide.iter().map(|f| (f, 2u32)))
+        .chain(kernlog.iter().map(|f| (f, 1u32)))
         .chain(out.strings.iter().map(|f| (f, 1u32)))
     {
         if blob_extents.contains(fact.addr) {

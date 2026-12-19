@@ -537,6 +537,10 @@ pub struct AnalysisOutput {
     /// `WARN`/`BUG` trap. Parked on the architecture for the flow
     /// (`kuna_decomp::kuna_kernelbug`); empty on every other image.
     pub kernel_bugs: Vec<kuna_decomp::kuna_kernelbug::KernelBugSite>,
+    /// (kuna `kernlog`) A Linux kernel module's level-prefixed message literals,
+    /// each starting at its `KERN_SOH` byte. Planted ahead of `strings` at the
+    /// commit, under the option's gate; empty on every other image.
+    pub kernlog_strings: Vec<StringFact>,
     /// (kuna `poolextents`) The ARM32 literal pools the Listing's trusted
     /// instructions prove, as sorted, disjoint `[lo, hi)` word runs; the flow
     /// walk's `funcboundflow` bound ends a call's fall-through at one. Empty
@@ -1024,6 +1028,7 @@ impl AnalysisOutput {
         self.no_fallthru_calls.extend(other.no_fallthru_calls);
         self.call_returns.extend(other.call_returns);
         self.kernel_bugs.extend(other.kernel_bugs);
+        self.kernlog_strings.extend(other.kernlog_strings);
         self.arm_pool_extents.extend(other.arm_pool_extents);
         self.readonly.extend(other.readonly);
         self.const_ranges.extend(other.const_ranges);

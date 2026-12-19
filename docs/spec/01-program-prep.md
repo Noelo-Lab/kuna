@@ -3697,6 +3697,22 @@ The always-on core, in pass order (`passes.rs (passes_for)`):
   so the call prints `&panic_loc_tiny_rs_15_9`. The file name is also a
   bounded string fact of exact length. Pinned by
   `tests/stages/kuna-panicloc.xml`.
+- **Kernel message literals** (`kernlog`, default on, Linux kernel modules
+  only; `decompiler/crates/kuna-analysis/src/analyzers/strings/kuna_kernlog.rs
+  (kernlog_strings)`): `printk(KERN_WARNING "%s: up\n", ...)` compiles to one
+  literal that opens with `KERN_SOH` (0x01) and a level character. The 1-byte
+  recognizer rejects 0x01, so the run is reported one byte late, at the level
+  character, an address nothing refers to; the call's argument covers no string
+  and printed as an integer, `printk(0x401748,name)`. In an image with a
+  `.modinfo` section, 0x01 that opens a literal (the first byte of its section or
+  the byte after a NUL), followed by a level character (`0`-`7`, `c`, `d`) and a
+  NUL-terminated run of string characters, is one literal starting at the 0x01.
+  The facts travel beside the 1-byte ones (`AnalysisOutput::kernlog_strings`)
+  and the commit plants them first under the option's gate, so the 1-byte run
+  inside each finds its address occupied; their addresses are parked on the
+  `Architecture` (`kernlog_literals`) for the printer (chapter 09, `kernlog`).
+  Off, and on every image without `.modinfo`, the markup is the 1-byte pass's.
+  Exercised by `tests/stages/kuna-kernlog.xml`.
 - **Wide strings** (`widestrings`, the `StringsAnalyzer` `allCharWidths` arm,
   `decompiler/crates/kuna-analysis/src/analyzers/strings/kuna_widestrings.rs
   (scan_wide_strings)`): the same matcher over 2-byte little-endian code units —
