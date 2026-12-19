@@ -217,6 +217,9 @@ pub struct Funcdata {
     /// (kuna `retbranch`) Addresses of the CBRANCHes whose target is the next
     /// instruction, recorded after the flow (`p3_dataflow/kuna_retbranch.rs`).
     pub(crate) kuna_skip_branches: std::collections::BTreeSet<u64>,
+    /// (kuna `flowgraph`) The instruction-level control-flow graph of the flow
+    /// ([`crate::kuna_flowgraph::capture`]).
+    pub(crate) kuna_flow_graph: Option<std::sync::Arc<crate::kuna_flowgraph::FlowGraph>>,
     /// (kuna) Whether the function's code is unoptimized, decided once after
     /// the first heritage pass, or kept before it from the pass a re-rolled
     /// switch rewrote (`p3_dataflow/kuna_unoptimized.rs`).
@@ -1005,6 +1008,7 @@ impl Funcdata {
             kuna_frame_inherited: false,
             kuna_flow_ranges: Vec::new(),
             kuna_skip_branches: std::collections::BTreeSet::new(),
+            kuna_flow_graph: None,
             kuna_unoptimized: None,
             kuna_latch_joins: 0,
             kuna_test_joins: 0,
@@ -4542,6 +4546,14 @@ impl Funcdata {
         &self.kuna_flow_ranges
     }
 
+    /// (kuna `flowgraph`) The instruction-level control-flow graph of the flow
+    /// that built this function's IR, in engine byte offsets, or `None` before
+    /// the flow runs and for a flow that cannot be read as instructions
+    /// ([`crate::kuna_flowgraph`]).
+    pub fn flow_graph(&self) -> Option<&std::sync::Arc<crate::kuna_flowgraph::FlowGraph>> {
+        self.kuna_flow_graph.as_ref()
+    }
+
     /// Get the basic blocks container (C++ `getBasicBlocks`).
     pub fn bblocks_ref(&self) -> &BlockGraph {
         &self.bblocks
@@ -5241,6 +5253,7 @@ impl Funcdata {
         self.kuna_frame_inherited = false;
         self.kuna_flow_ranges.clear();
         self.kuna_skip_branches.clear();
+        self.kuna_flow_graph = None;
         self.kuna_unoptimized = None;
         self.kuna_frame_pointer = false;
         self.kuna_o0returns = None;

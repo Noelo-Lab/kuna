@@ -607,6 +607,9 @@ mod verify_immutable_got;
 #[path = "export_unit_calls.rs"]
 mod export_unit_calls;
 
+#[path = "export_flow_graph.rs"]
+mod export_flow_graph;
+
 #[path = "verify_xref_rebuild.rs"]
 mod verify_xref_rebuild;
 

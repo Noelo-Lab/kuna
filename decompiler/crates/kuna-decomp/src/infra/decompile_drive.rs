@@ -1346,6 +1346,8 @@ fn generate_flow_once(
     let mut data = flow.data;
     data.kuna_flow_ranges = crate::flow::decoded_ranges(&data, &target_snapshot);
     crate::p3_dataflow::kuna_retbranch::record(&mut data, &target_snapshot);
+    data.kuna_flow_graph =
+        crate::kuna_flowgraph::capture(&data, &target_snapshot).map(std::sync::Arc::new);
     data.switch_over_jump_tables(|fd, addr| {
         crate::flow::target_in(fd, &target_snapshot, addr)
     })?;
