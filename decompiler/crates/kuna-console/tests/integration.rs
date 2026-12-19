@@ -615,3 +615,6 @@ mod verify_xref_walkmode;
 
 #[path = "verify_arm_movw_movt.rs"]
 mod verify_arm_movw_movt;
+
+#[path = "verify_seededentry.rs"]
+mod verify_seededentry;

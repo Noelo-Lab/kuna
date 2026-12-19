@@ -2632,7 +2632,8 @@ keeping its size when its start carries an ARM Thumb state bit (a symbol table's
 check runs before the load, on the addresses as written, so a Thumb range whose odd
 end abuts an even ARM start is refused), and the
 commit drops every discovered entry strictly inside one, beside the `fdeinterior` /
-`pdatainterior` rejection, so such a start never gets a symbol. After the commit
+`pdatainterior` rejection (and filters raw-discovered callees the same way before
+they enter `symboltab`), so such a start never gets a symbol. After the commit
 each range is declared as `--define-function` declares it, and a sweep
 (`ConsoleProgram::apply_exact_boundaries`) removes from the inventory every other
 entry inside a range, such as a symbol-table name, while its symbol stays to name

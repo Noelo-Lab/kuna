@@ -899,6 +899,19 @@ pub fn run_listing_consumers_replaying_observed(
         let go = crate::pclntab::function_entries(&file);
         seeds.retain(|seed| go.binary_search(seed).is_err());
     }
+    if !arch.kuna_seeded_entries.is_empty() {
+        let execs = crate::entry::executable_sections(&file);
+        let seeded: Vec<u64> = arch
+            .kuna_seeded_entries
+            .iter()
+            .copied()
+            .filter(|&vma| crate::entry::in_executable_section(&execs, vma))
+            .collect();
+        vouched.extend(seeded.iter().copied());
+        seeds.extend(seeded);
+        seeds.sort_unstable();
+        seeds.dedup();
+    }
     let bracket_evidence = std::cell::OnceCell::new();
     let bracket = |exec: &[(u64, u64)]| {
         Some(bracket_evidence.get_or_init(|| crate::aif::kuna_aifbracket::BracketEvidence::from_object(&file, exec)))

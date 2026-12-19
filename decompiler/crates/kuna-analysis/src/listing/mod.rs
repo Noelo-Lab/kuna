@@ -83,6 +83,7 @@ pub mod walk;
 // the same decode this tier performs, not a pass; nothing commits its output.
 pub mod xrefs;
 
+pub use kuna_entrythumbflow::{EntryContextFlow, context_runs, entry_context_flow};
 pub use kuna_pdecode::WalkPlan;
 
 use std::collections::{BTreeMap, BTreeSet};

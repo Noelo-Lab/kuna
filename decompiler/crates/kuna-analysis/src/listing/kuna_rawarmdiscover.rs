@@ -22,12 +22,15 @@ use smallvec::SmallVec;
 use super::classify::{Classified, absolute_branch_target, classify};
 use super::decode::decode_ops;
 use super::kuna_armwalkmode::{ModeField, RETURN_SEARCH_LIMIT, ReturnSearch, return_evidence};
-use super::kuna_rawdiscover::{RawDiscovery, measure_declared_roots, sweep_call_targets};
+use super::kuna_rawdiscover::{
+    RawDiscovery, RawSeedContext, measure_declared_roots, sweep_call_targets,
+};
 use super::model::RawOp;
 use super::walk::in_exec;
 use super::{Listing, ListingDetail, kuna_callerreads, kuna_rawextent};
 use crate::pass::ContextPaint;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn discover(
     arch: &Architecture,
     translate: &dyn Translate,
@@ -36,13 +39,36 @@ pub(super) fn discover(
     seeds: &[u64],
     assertion_roots: &mut BTreeSet<u64>,
     declared: &[u64],
+    seeded: &RawSeedContext<'_>,
 ) -> Option<RawDiscovery> {
     if !arch.input_arm_isa_override || !crate::loadimage_object::is_arm32_language(&arch.archid) {
         return None;
     }
     let field = ModeField::from_arch(arch)?;
-    let hint = field.get(arch, space, seeds[0]);
+    let hint = seeded
+        .input_context_value("TMode")
+        .map(|mode| u32::from(mode != 0))
+        .unwrap_or_else(|| field.get(arch, space, seeds[0]));
+    let tmode_seed_modes: Vec<(u64, u32)> = seeded
+        .seed_contexts
+        .iter()
+        .filter(|&&(var, _, _)| var == "TMode")
+        .map(|&(_, vma, value)| (vma, value))
+        .collect();
+    let tmode_seed_paints: Vec<ContextPaint> = seeded
+        .context_paints
+        .iter()
+        .filter(|(var, _, _, _)| var == "TMode")
+        .map(|&(_, addr, end, value)| ContextPaint { addr, end: Some(end), var: "TMode", value })
+        .collect();
     let scratch = translate.context_scope()?;
+    for (var, start, end, value) in seeded.context_paints {
+        let begin = Address::new(Rc::clone(space), *start);
+        let end_addr = Address::new(Rc::clone(space), *end);
+        let _ = arch.with_context_db_mut(|db| {
+            db.set_variable_region(var.as_bytes(), &begin, &end_addr, *value)
+        });
+    }
     let mut changed_context = false;
     let mut entries = sweep_call_targets(translate, space, ranges, None, || {
         if !changed_context {
@@ -74,7 +100,7 @@ pub(super) fn discover(
         walk.visited_functions.clear();
         let coverage = proof_coverage(ranges);
         let mut proof = Proof::default();
-        walk.enqueue_roots(seeds);
+        walk.enqueue_roots_with_modes(seeds, &tmode_seed_modes);
         walk.functions.sort_unstable_by_key(|item| item.location.addr);
         walk.run(&coverage, Some(&mut proof), &mut changed_context);
         entries.extend(walk.visited_functions.iter().map(|item| item.location.addr));
@@ -89,8 +115,16 @@ pub(super) fn discover(
             starts.dedup();
             Cow::Owned(starts)
         };
-        mode_paints = proof.mode_paints(&coverage, hint, &starts);
-        let alternate = alternate_spans(&mode_paints, hint);
+        let mut seed_alt = alternate_spans(&tmode_seed_paints, hint);
+        if !seed_alt.is_empty() {
+            merge_spans(&mut seed_alt);
+        }
+        mode_paints = proof.mode_paints(&coverage, hint, &starts, &seed_alt);
+        let mut alternate = alternate_spans(&mode_paints, hint);
+        if !seed_alt.is_empty() {
+            alternate.extend(seed_alt);
+            merge_spans(&mut alternate);
+        }
         push_entry_stops(&starts, &alternate, &coverage, hint, &mut mode_paints);
         // Only measurement reads a mode the candidate walk's calls committed
         // at an entry, and only where the proof is silent and they agree.
@@ -113,8 +147,8 @@ pub(super) fn discover(
     entries.sort_unstable();
     entries.dedup();
     let (flow_ends, call_returns, listing) = listing_evidence(
-        arch, translate, space, ranges, &entries, &mode_paints, &entry_modes, hint,
-        std::mem::take(assertion_roots),
+        arch, translate, space, ranges, &entries, &mode_paints, &entry_modes, seeded.context_paints,
+        hint, std::mem::take(assertion_roots),
     );
     Some(RawDiscovery {
         entries,
@@ -142,6 +176,7 @@ fn listing_evidence(
     entries: &[u64],
     mode_paints: &[ContextPaint],
     entry_modes: &[ContextPaint],
+    seed_paints: &[(String, u64, u64, u32)],
     hint: u32,
     assertion_roots: BTreeSet<u64>,
 ) -> (Option<BTreeMap<u64, u64>>, RawThumbCallReturns, Option<Listing>) {
@@ -156,13 +191,25 @@ fn listing_evidence(
             None => db.set_variable(paint.var.as_bytes(), &begin, paint.value),
         });
     }
+    for (var, start, end, value) in seed_paints {
+        let begin = Address::new(Rc::clone(space), *start);
+        let end_addr = Address::new(Rc::clone(space), *end);
+        let _ = arch.with_context_db_mut(|db| {
+            db.set_variable_region(var.as_bytes(), &begin, &end_addr, *value)
+        });
+    }
     if scope.protect_variable(b"TMode").is_err() {
         return (None, Default::default(), None);
     }
     let listing = Listing::build_raw(arch, translate, space, ranges, entries, ListingDetail::PARTITION_ONLY);
     let ends = kuna_rawextent::measure_arm(arch, translate, space, &listing, entries, None);
     let mut flow_ends = (!ends.is_empty()).then_some(ends);
-    let call_returns = if hint == 1 { kuna_callerreads::raw_call_returns(&listing) } else { Default::default() };
+    let call_returns =
+        if hint == 1 || seed_paints.iter().any(|(var, _, _, value)| var == "TMode" && *value == 1) {
+            kuna_callerreads::raw_call_returns(&listing)
+        } else {
+            Default::default()
+        };
     let mut partition = Some(listing);
     measure_declared_roots(
         arch, translate, space, ranges, &mut partition, entries, entries, assertion_roots, &mut flow_ends,
@@ -188,6 +235,16 @@ impl Walk<'_> {
     fn enqueue_roots(&mut self, roots: &[u64]) {
         self.functions.extend(roots.iter().map(|&addr| Item {
             location: ModeAddress { addr, mode: self.hint }, called: false,
+        }));
+    }
+
+    fn enqueue_roots_with_modes(&mut self, roots: &[u64], seed_modes: &[(u64, u32)]) {
+        self.functions.extend(roots.iter().map(|&addr| {
+            let mode = seed_modes
+                .iter()
+                .find(|&&(vma, _)| vma == addr)
+                .map_or(self.hint, |&(_, mode)| u32::from(mode != 0));
+            Item { location: ModeAddress { addr, mode }, called: false }
         }));
     }
 
@@ -256,7 +313,9 @@ impl Walk<'_> {
                             mode
                         };
                         let location = ModeAddress { addr: target, mode: target_mode };
-                        self.functions.push(Item { location, called: proof.is_some() });
+                        let called = proof.is_some()
+                            && (item.called || mode == self.hint || target_mode != mode);
+                        self.functions.push(Item { location, called });
                         callee.get_or_insert(location);
                     }
                 }
@@ -396,7 +455,13 @@ impl Proof {
     /// A seed's initial hint is weaker than a direct call's mode. When two
     /// call-backed instruction spans overlap, retain the hint there rather
     /// than treating the opposite-mode decode as the only one with evidence.
-    fn mode_paints(self, coverage: &[(u64, u64)], hint: u32, entries: &[u64]) -> Vec<ContextPaint> {
+    fn mode_paints(
+        self,
+        coverage: &[(u64, u64)],
+        hint: u32,
+        entries: &[u64],
+        seed_alt: &[(u64, u64)],
+    ) -> Vec<ContextPaint> {
         if !self.has_alternate {
             return Vec::new();
         }
@@ -426,7 +491,7 @@ impl Proof {
         let mut paints = Vec::new();
         for (addr, end) in alternate {
             paints.push(ContextPaint { addr, end: Some(end), var: "TMode", value: hint ^ 1 });
-            if in_exec(coverage, end) {
+            if in_exec(coverage, end) && !painted(seed_alt, end) {
                 paints.push(ContextPaint { addr: end, end: Some(end + 1), var: "TMode", value: hint });
             }
         }
