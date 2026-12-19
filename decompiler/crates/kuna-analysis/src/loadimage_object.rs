@@ -496,6 +496,9 @@ pub struct ElfFunctionProvenance {
     pub imports: HashSet<u64>,
     /// Defined functions visible to callers outside the linked image.
     exports: HashSet<u64>,
+    /// The part of [`Self::exports`] a shared library exports with default
+    /// visibility, which another object can interpose ([`elf_shared_library`]).
+    interposable: HashSet<u64>,
     bound_import_stubs: HashSet<u64>,
     bound_import_slots: HashSet<u64>,
     /// Import stubs whose GOT destinations do not identify a single function.
@@ -1118,6 +1121,7 @@ impl ObjectLoadImage {
         elf_functions.ambiguous_mips_stubs = crate::loader::kuna_mipsabi::ambiguous_imports(&file).destinations;
         let mut split_candidates: Vec<(u64, Vec<u8>)> = Vec::new();
         let is_elf = file.format() == object::BinaryFormat::Elf;
+        let library = is_elf && elf_shared_library(&file);
         let is_macho = file.format() == object::BinaryFormat::MachO;
         // The data half of the same two symbol tables (`STT_OBJECT`), collected in
         // the same walks and deduped on its own address set.  See [`DataSym`].
@@ -1311,6 +1315,9 @@ impl ObjectLoadImage {
             if let object::SymbolFlags::Elf { st_info, st_other } = sym.flags() {
                 if crate::loader::elf_plt::undefined::exported_function(st_info, st_other) {
                     elf_functions.exports.insert(code);
+                    if library && st_other & 3 == object::elf::STV_DEFAULT {
+                        elf_functions.interposable.insert(code);
+                    }
                 }
             }
             let name = demangle_funcsym_name(name, namechars);
@@ -1925,6 +1932,10 @@ impl ObjectLoadImage {
 impl LoadImage for ObjectLoadImage {
     fn is_elf_exported_function(&self, entry: &Address) -> bool {
         self.in_code_space(entry) && self.elf_functions.exports.contains(&entry.get_offset())
+    }
+
+    fn is_interposable_function(&self, entry: &Address) -> bool {
+        self.in_code_space(entry) && self.elf_functions.interposable.contains(&entry.get_offset())
     }
 
     fn is_elf_import_entry(&self, entry: &Address) -> bool {
@@ -2662,6 +2673,32 @@ pub fn coff_language_ids() -> Vec<(String, Option<String>)> {
             (Architecture::Arm, &["LE"]),
         ],
     )
+}
+
+/// (kuna `passthrough`) Is `file` a shared library: an ELF `ET_DYN` image with no
+/// `PT_INTERP` and no `DF_1_PIE`? A position-independent executable is `ET_DYN`
+/// too, but the dynamic linker looks a symbol up in the executable first, so no
+/// other object interposes its functions.
+fn elf_shared_library(file: &object::File) -> bool {
+    fn interp<'data, Elf, R>(elf: &object::read::elf::ElfFile<'data, Elf, R>) -> bool
+    where
+        Elf: object::read::elf::FileHeader,
+        R: object::ReadRef<'data>,
+    {
+        use object::read::elf::ProgramHeader;
+        let endian = elf.endian();
+        elf.elf_program_headers().iter().any(|ph| ph.p_type(endian) == object::elf::PT_INTERP)
+    }
+    let has_interp = match file {
+        object::File::Elf32(elf) => interp(elf),
+        object::File::Elf64(elf) => interp(elf),
+        _ => return false,
+    };
+    file.kind() == object::ObjectKind::Dynamic
+        && !has_interp
+        && !crate::loader::kuna_dynrelocs::dynamic_entries(file)
+            .iter()
+            .any(|&(tag, val)| tag == 0x6fff_fffb && val & 0x0800_0000 != 0)
 }
 
 #[cfg(test)]

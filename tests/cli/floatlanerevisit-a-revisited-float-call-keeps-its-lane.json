@@ -1,6 +1,6 @@
 {
   "schema": "re-probe/1",
-  "probe_id": "p-308ffe3ef3d9",
+  "probe_id": "p-0a0ab682509f",
   "kind": "cli",
   "cmd": [
     "{{KUNA}}",
@@ -30,12 +30,12 @@
     "stdout_matches": [
       "^float ca\\(float a0\\)$",
       "^float ce\\(float a0\\)$",
-      "^    (\\*\\(unsigned int \\*\\))?v[0-9]+ = \\(\\(union \\{ float from; unsigned int to; \\}\\)\\{ \\.from = ca\\(\\) \\}\\)\\.to;$",
+      "^    (\\*\\(unsigned int \\*\\))?v[0-9]+ = \\(\\(union \\{ float from; unsigned int to; \\}\\)\\{ \\.from = ca\\(v[0-9]+\\) \\}\\)\\.to;$",
       "^    (\\*\\(unsigned int \\*\\))?v[0-9]+ = \\(\\(union \\{ float from; unsigned int to; \\}\\)\\{ \\.from = ce\\(v[0-9]+\\) \\}\\)\\.to;$"
     ],
     "stdout_absent": [
       "^    v[0-9]+ = c[ae]\\(\\);$"
     ]
   },
-  "notes": "decompile-all states ca and ce returning float first. In main a later call's argument read of XMM0_Qa revisits each call's 4-byte result, and the call keeps that creation through the revisit, so the result stays a float in the low four bytes of xmm0. ce also gets its float, which its statement registers inside the whole xmm0. Before: ca(); and ce(); with their results dropped."
+  "notes": "decompile-all states ca and ce returning float first. In main a later call's argument read of XMM0_Qa revisits each call's 4-byte result, and the call keeps that creation through the revisit, so the result stays a float in the low four bytes of xmm0. ca and ce also get their float x, which their statements take in xmm0. Before: ca(); and ce(); with their results dropped."
 }

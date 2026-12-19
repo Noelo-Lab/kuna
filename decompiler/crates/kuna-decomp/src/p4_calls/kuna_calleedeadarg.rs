@@ -1735,10 +1735,7 @@ fn walk<T: kuna_sleigh::translate::Translate + ?Sized>(
         }
         let skip = if follow { Some(&mut found) } else { None };
         let paths = (frame.pushed, frame.stored);
-        match step_instruction(
-            res, &emit, frame.written, paths, &frame.at, len, skip, traps, stack_args, first,
-            raw_caller.is_some(),
-        ) {
+        match step_instruction(res, &emit, frame.written, paths, &frame.at, len, skip, traps, stack_args, first) {
             Some(next) => todo.extend(next),
             None => break,
         }
@@ -1881,7 +1878,6 @@ fn step_instruction(
     traps: &[uint4],
     stack_args: &std::collections::BTreeMap<u64, usize>,
     first: Option<&FirstStackArg>,
-    raw_caller: bool,
 ) -> Option<Vec<Frame>> {
     let incoming = written.clone();
     let mut cur = written;
@@ -2075,9 +2071,11 @@ fn step_instruction(
                     Some(sp) if sp.get_type() == spacetype::IPTR_CONSTANT => {}
                     Some(sp) => {
                         targets.push(Address::new(Rc::clone(sp), op.ins[0].offset));
-                        if skip.is_some() || raw_caller {
-                            before.push(cur.clone());
-                        }
+                        // The path that takes the branch has run only the ops
+                        // before it: x86 `cmovnz %rsi,%rdi` is `CBRANCH
+                        // inst_next` and then the write of `rdi`, so on the
+                        // branch `rdi` still holds the caller's value.
+                        before.push(cur.clone());
                         if op.opc == OpCode::CPUI_BRANCH {
                             ends_flow = true;
                         }
@@ -2113,13 +2111,15 @@ fn step_instruction(
             }
         }
     }
-    // On a raw Thumb IT skip, the writes after the branch never ran.
+    // A branch target starts from what was written when the branch was taken,
+    // not from the writes after it in the same instruction (a raw Thumb IT
+    // skip, x86 `cmov`, an ARM predicated instruction): those never ran there.
     let mut before = before.into_iter();
     let mut next: Vec<Frame> = targets
         .into_iter()
         .map(|t| Frame {
             at: t,
-            written: if raw_caller { before.next().unwrap() } else { cur.clone() },
+            written: before.next().unwrap_or_else(|| cur.clone()),
             pushed: pushed.clone(),
             stored: stored.clone(),
         })
@@ -2413,6 +2413,20 @@ pub fn trial_is_dead_in_callee(
 ) -> bool {
     let entry = data.get_call_specs(call_idx).get_entry_address();
     if entry.is_invalid() {
+        return false;
+    }
+    // A register the callee's own recovered list names is a slot of it, and a
+    // call binds its arguments by slot: leaving this one out refuses every
+    // argument behind it. libtiff arm64 `_TIFFfreeExt(tif, p)` never reads
+    // `tif`, and gcc passes the NULL its caller means there in the `x0` a
+    // failed `_TIFFreallocExt` left it in.
+    if data.kuna_protoorder_types(entry).is_some_and(|s| {
+        s.inputs.iter().any(|(a, n, _)| {
+            a.get_space().zip(trial_addr.get_space()).is_some_and(|(x, y)| x.get_index() == y.get_index())
+                && a.get_offset() < trial_addr.get_offset().wrapping_add(trial_size as u64)
+                && trial_addr.get_offset() < a.get_offset().wrapping_add(*n as u64)
+        })
+    }) {
         return false;
     }
     let call = data.get_call_specs(call_idx);

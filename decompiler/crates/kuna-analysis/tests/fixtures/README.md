@@ -3436,7 +3436,6 @@ stack pointer. Used by `tests/cli/varargsave-gives-an-unfoldable-prologue-its-na
 `tests/cli/varargsave-folds-a-va-list-copied-through-q-registers.json` and
 `tests/cli/varargsave-folds-a-clang-frame-at-the-save-area.json`.
 
-
 ### `passthrough_storeonly_x86_64.so`, `passthrough_storeonly_aarch64.so` — an argument the callee only stores
 
 `passthrough_storeonly_<arch>.s` assembled and linked by zig 0.16.0 (`zig cc -target
@@ -3466,6 +3465,75 @@ x86-64 `crc32l`), as libtiff `TIFFCIELab16ToXYZ` does; `fenced` (AArch64 `dmb is
 `5e7dabbb1c4854efb9f38d6e085e1dfda5e8b4bd8ae95ba5db1c650468a532ce`: `big_make` writes its result
 through `x8`, which `use_big` sets to its buffer before the call. Used by
 `tests/cli/passthrough-binds-x8-where-the-callee-writes-its-result-through-it-aarch64.json`.
+
+### `callargs_cmov_x86_64.so`, `callargs_predicated_arm.so`, `callargs_csel_aarch64.so` — callees that select their pointer in one instruction
+
+`callargs_cmov_x86_64.s`, `callargs_predicated_arm.s` and `callargs_csel_aarch64.s` built as
+`passthrough_storeonly` (the ARM one `-target arm-linux-gnueabihf -mcpu=cortex_a7`), 1832, 1488 and
+1856 bytes, SHA-256 `a0a94c17f384fa56cd59822dd05f166c21b5710b7d897e8b809bdf9be31140d9`,
+`e2e787bbab442c2706303432491bdd547da5f19a672bd488e1da3bd9f40e9e6d` and
+`dd5545497c633f049a5d9e548e15516f6c93166cb5872b2903fe57ef45e5b90d`: a use-after-free test's
+`free_one_of`, `if (c) p = q;` before reading `p` and handing it on. gcc's `cmovne %rsi,%rdi`
+(x86-64), A32 `movne r0, r1` and a Thumb `it ne; movne r0, r1` lift to `CBRANCH inst_next` and then
+the write, so on the path that takes the branch the register still holds the caller's value, which
+the callee then reads. Each caller passes the results of two earlier calls and its own `c`.
+AArch64's `csel` branches inside the instruction and is the guard: it already kept all three. Used by
+`tests/cli/calleedeadarg-keeps-a-register-a-conditional-move-leaves-unwritten.json` and its `-arm`
+and `-aarch64` twins.
+
+### `callargs_unreadfirst_aarch64.so` — a callee that never reads its first parameter
+
+`callargs_unreadfirst_aarch64.s` built as `passthrough_storeonly`, 1688 bytes, SHA-256
+`8883b17200763f852b7a427585c448f6445a767bf827eff986d5cfca0764a257`: libtiff's
+`_TIFFfreeExt(tif, p)`, `mov x0, x1; b release`, which never reads `tif`. `grow` passes NULL there
+and leaves it in the `x0` a failed `realloc_ext` returned. `free_ext`'s own recovered list names
+`x0`, so the call keeps it in front of `p`. Used by
+`tests/cli/calleedeadarg-keeps-a-register-its-callee-states-but-never-reads-aarch64.json`.
+
+### `callargs_x8leftover_aarch64.so` — a value left in `x8` at a call whose callee returns nothing through it
+
+`callargs_x8leftover_aarch64.s` built as `passthrough_storeonly`, 1704 bytes, SHA-256
+`3b353dc1325d3723e5d41d0ecb4cee2bcb4bcb1f51b7cee7b5b668d4b8246fc0`: musl's `static_init_tls`
+reaches `__copy_tls` with the mmap syscall number still in `x8`. `copy_out` (`__copy_tls`) hands that
+`x8` untouched to `cp` (`memcpy`), which writes `x8` before reading it, so `leftover`'s first call
+passes only the pointer. `hand_off` jumps through a pointer the entry walk cannot follow with `x8`
+untouched, so its call refuses `x8` with a warning. Used by
+`tests/cli/passthrough-drops-an-x8-its-callee-hands-only-to-calls-that-never-read-it-aarch64.json`.
+
+### `callargs_interpose_x86_64.so`, `callargs_interpose_aarch64.so` — an unread argument at calls another object can interpose
+
+`callargs_interpose_<arch>.s` built as `passthrough_storeonly`, 2416 and 2448 bytes, SHA-256
+`f7fc69956e091a4d7be2aab137f970e2359d148320587f73d5b6ccea489c5374` and
+`8bdc81f5cc6cf59237a6454f8fcece4dbdff0c2fb6aaa71129f405beb8918cc8`: `sum_pub` and `sum_prot` are one
+body that never reads the third argument register. `sum_pub` is a default-visibility export,
+`sum_prot` a protected one. `via_plt` reaches `sum_pub` through its PLT stub, `via_got` and
+`call_got` through its GOT slot (`jmp`/`call *sum_pub@GOTPCREL(%rip)`; AArch64 `adrp; ldr; br`/`blr
+x16`), and those keep the `5` they pass there: another object's `sum_pub` may read it. `direct`
+branches to `sum_prot`, and `via_alias` straight to `sum_pub` through the local alias gcc's
+`-fno-semantic-interposition` emits, so both run the body kuna reads, and the `5` is dropped. Used
+by `tests/cli/passthrough-keeps-an-unread-argument-where-another-object-can-interpose.json` and its
+`-aarch64` twin.
+
+### `callargs_vecpiece_x86_64.so` — a `double` handed on as the low half of whole `xmm` registers
+
+`callargs_vecpiece_x86_64.s` built as `passthrough_storeonly`, 1560 bytes, SHA-256
+`5a70c5e83552536c96805f12b86fb3e737703ed3846d16b8e239765a95091e26`: libtiff `DoubleToRational`'s
+shape. `ratio` copies its incoming `double` aside with `movapd %xmm0,%xmm7`, compares it against
+`pxor %xmm0,%xmm0`, and hands it back with `movapd %xmm7,%xmm0` before calling `gcd(x, 0, 1)`.
+`pxor` reads all of `xmm0`, so the slot `gcd` states reaches the call as the low half of a `PIECE`
+of copies of the incoming register. Used by
+`tests/cli/passthrough-forwards-a-double-held-in-the-low-half-of-a-vector-register.json`.
+
+### `callargs_floatpast_x86_64.so` — a `double` written into `xmm0` for a callee that leaves `xmm0` alone
+
+`callargs_floatpast_x86_64.s` built as `passthrough_storeonly`, 1640 bytes, SHA-256
+`41bfd93ab614710f9da231d92c00ca39ad04ced50654070087200d3431badeb1`: jansson `pack`'s shape.
+`load_all` loads each `double`'s bits into `rbp`, calls `mk` with `xmm0` zeroed, then `movq
+%rbp,%xmm0` for `setv(obj, v)`. `setv` stores the `double` and never writes `xmm0`, so the value
+lives on past the call into the loop's merge, and the call is not its one use. `setv`'s statement
+names `xmm0` and its body reads it, so the call passes both. Used by
+`tests/cli/passthrough-takes-a-stated-float-slot-whose-value-outlives-the-call.json`.
+
 ### `fwdbyte_a64.so`, `fwdbyte_a64be.so`, `fwdbyte_arm.so`, `fwdbyte_ppc.so`, `fwdbyte_ppc64le.so` — an argument forwarded to a call whose one-byte result is returned
 
 All five are `fwdbyte.c` built by Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:

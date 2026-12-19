@@ -1424,49 +1424,94 @@ fn claim_untouched_registers_mode(data: &mut Funcdata, pass: ClaimPass) {
 /// carries back past the call. Followed through MULTIEQUAL, COPY and
 /// non-creating INDIRECT, every source must be that one incoming Varnode, and
 /// each INDIRECT must guard a direct call whose decoded callee body is proven
-/// never to write the register ([`call_leaves_alone`]): the convention lets any
-/// other call clobber it, and a register that survives only on paper is no
-/// argument.
+/// never to write the register it carries ([`call_leaves_alone`]): the
+/// convention lets any other call clobber it, and a register that survives only
+/// on paper is no argument.
+///
+/// The slot may sit inside a wider value, followed by its bytes: x86-64
+/// `movapd %xmm0,%xmm7` at entry and `movapd %xmm7,%xmm0` before the call copy
+/// the incoming `double` as the low half of whole `xmm` registers, which
+/// heritage joins with a `PIECE` because `pxor %xmm0,%xmm0` reads all of
+/// `xmm0` (libtiff `DoubleToRational`'s first call to
+/// `ToRationalEuclideanGCD`). A `SUBPIECE` takes the slot from a wider value
+/// and a `PIECE` from the half that holds all of it; the incoming register it
+/// reaches must hold the slot's bytes at `addr`.
 pub fn forwarded_own_input(data: &Funcdata, vn: VarnodeId, addr: &Address, size: int4) -> bool {
-    let mut todo = vec![vn];
-    let mut seen = vec![vn];
+    // (Varnode, offset of the slot's first byte from the Varnode's address).
+    let mut todo = vec![(vn, 0u64)];
+    let mut seen = vec![(vn, 0u64)];
     let mut found = false;
-    while let Some(cur) = todo.pop() {
+    let width = size.max(0) as u64;
+    while let Some((cur, pos)) = todo.pop() {
         let Some(v) = data.vbank().get(cur) else { return false };
-        if v.get_size() != size {
+        let vsize = v.get_size().max(0) as u64;
+        if size <= 0 || pos.checked_add(width).is_none_or(|end| end > vsize) {
             return false;
         }
         if v.is_input() {
-            if v.get_addr() != addr {
+            if v.get_space().get_index() != addr.get_space().map_or(-1, |s| s.get_index())
+                || v.get_offset().checked_add(pos) != Some(addr.get_offset())
+            {
                 return false;
             }
             found = true;
             continue;
         }
         // (kuna `gostringargs`) a word of the function's own joined string input
-        if let Some((word, _)) = crate::p3_dataflow::kuna_gostringpiece::own_string_word(data, cur) {
-            if word != *addr {
-                return false;
+        if pos == 0 && vsize == width {
+            if let Some((word, _)) = crate::p3_dataflow::kuna_gostringpiece::own_string_word(data, cur) {
+                if word != *addr {
+                    return false;
+                }
+                found = true;
+                continue;
             }
-            found = true;
-            continue;
         }
         let Some(op) = v.get_def().and_then(|d| data.obank().get(d)) else { return false };
-        let ins: Vec<VarnodeId> = match op.code() {
-            OpCode::CPUI_MULTIEQUAL => (0..op.num_input()).filter_map(|i| op.get_in(i)).collect(),
-            OpCode::CPUI_COPY => op.get_in(0).into_iter().collect(),
-            OpCode::CPUI_INDIRECT if !op.is_indirect_creation() && call_leaves_alone(data, op, addr, size) => {
-                op.get_in(0).into_iter().collect()
+        let big = v.get_addr().is_big_endian();
+        let size_of = |id: VarnodeId| data.vbank().get(id).map(|x| x.get_size().max(0) as u64);
+        let next: Vec<(VarnodeId, u64)> = match op.code() {
+            OpCode::CPUI_MULTIEQUAL => (0..op.num_input()).filter_map(|i| op.get_in(i)).map(|i| (i, pos)).collect(),
+            OpCode::CPUI_COPY => op.get_in(0).into_iter().map(|i| (i, pos)).collect(),
+            OpCode::CPUI_INDIRECT
+                if !op.is_indirect_creation()
+                    && call_leaves_alone(data, op, &(v.get_addr() + pos as i64), size) =>
+            {
+                op.get_in(0).into_iter().map(|i| (i, pos)).collect()
+            }
+            OpCode::CPUI_SUBPIECE => {
+                let (Some(whole), Some(k)) = (op.get_in(0), op.get_in(1).and_then(|c| data.vbank().get(c))) else {
+                    return false;
+                };
+                let Some(wsize) = size_of(whole) else { return false };
+                if !k.is_constant() || k.get_offset().checked_add(vsize).is_none_or(|e| e > wsize) {
+                    return false;
+                }
+                let at = if big { wsize - vsize - k.get_offset() } else { k.get_offset() };
+                vec![(whole, at + pos)]
+            }
+            OpCode::CPUI_PIECE => {
+                let (Some(hi), Some(lo)) = (op.get_in(0), op.get_in(1)) else { return false };
+                let (Some(hsize), Some(lsize)) = (size_of(hi), size_of(lo)) else { return false };
+                // The half at the lower address: `lo` on a little-endian file.
+                let (first, fsize, second) = if big { (hi, hsize, lo) } else { (lo, lsize, hi) };
+                if pos + width <= fsize {
+                    vec![(first, pos)]
+                } else if pos >= fsize {
+                    vec![(second, pos - fsize)]
+                } else {
+                    return false;
+                }
             }
             _ => return false,
         };
-        for next in ins {
-            if !seen.contains(&next) {
+        for n in next {
+            if !seen.contains(&n) {
                 if seen.len() >= 64 {
                     return false;
                 }
-                seen.push(next);
-                todo.push(next);
+                seen.push(n);
+                todo.push(n);
             }
         }
     }
@@ -2550,7 +2595,7 @@ fn extend_one(data: &mut Funcdata, p: &PendingPassThrough) -> bool {
                 false,
                 |a| model_rank(proto, a),
                 |kept| placed_as_stated(data, proto, &types.inputs, kept),
-                |h| callee_never_reads(data, &entry, &current[h].0, current[h].1),
+                |h| callee_never_reads(data, data.get_call_specs(idx), &current[h].0, current[h].1),
             );
             unplaced = p
                 .candidates
@@ -2691,7 +2736,7 @@ pub fn bind_to_statement(data: &mut Funcdata) -> int4 {
                 false,
                 |a| model_rank(proto, a),
                 |kept| placed_as_stated(data, proto, &types.inputs, kept),
-                |h| callee_never_reads(data, &entry, &current[h].0, current[h].1),
+                |h| callee_never_reads(data, data.get_call_specs(idx), &current[h].0, current[h].1),
             );
             (stated, plan)
         } else if let Some(named) = data.kuna_protoorder_variadic(&entry) {
@@ -2741,11 +2786,103 @@ fn binds_by_storage(inputs: &[(Address, int4, std::rc::Rc<crate::dtype::Datatype
     inputs.iter().all(|(a, _, _)| a.get_space().is_some_and(|s| s.get_type() != spacetype::IPTR_JOIN))
 }
 
-/// Does the callee entered at `entry` provably never read `[addr, addr+size)`:
-/// its complete entry walk sees every path write it first or return with it
-/// untouched?
-fn callee_never_reads(data: &Funcdata, entry: &Address, addr: &Address, size: int4) -> bool {
-    data.kuna_callee_entry_dead(entry).is_some_and(|d| d.answers() && d.never_takes(addr, size))
+/// Is trial `i` of the call `idx` a float argument slot that the callee's
+/// `protoorder` statement names and its body reads, in a register that holds a
+/// realistic value at the call ([`stated_width`],
+/// [`crate::kuna_entryreads::callee_takes`])?
+///
+/// Trial scoring takes such a register as an argument only where the call is
+/// the value's one use (`onlyOpUse`). A float slot is its own resource
+/// section, so a float trial scored inactive is never brought in by the
+/// integer arguments after it, and the stated list then binds those to the
+/// slot in front of them. jansson `pack` loads a `double` into `rbp`, calls
+/// `json_real`, then `movq %rbp,%xmm0` for `json_real_set(json, value)`; the
+/// callee leaves `xmm0` alone, so the value merges on past the call into the
+/// loop and the scoring left `xmm0` out, refusing the `json_t *`. The callee's
+/// body reads the register at its entry, so whatever the register holds there
+/// is its argument, whatever else the value does: gcc's IPA-RA also sets `d0`
+/// before calls it knows leave it alone (`i_mixed(g_buf, 1, 1.0, 2)`), and the
+/// call passes the `d0` it reaches with, unknown as it is.
+pub(crate) fn stated_float_taken(data: &Funcdata, idx: int4, i: int4) -> bool {
+    if !data.get_arch().pass_through {
+        return false;
+    }
+    let fc = data.get_call_specs(idx);
+    let t = fc.active_input().get_trial(i);
+    let (addr, size) = (t.get_address(), t.get_size());
+    let entry = fc.get_entry_address();
+    !entry.is_invalid()
+        && fc.proto().has_model()
+        && fc.proto().model().input().get_entry().iter().any(|e| {
+            e.get_type() == crate::dtype::type_class::TYPECLASS_FLOAT && e.justified_contain(addr, size) == 0
+        })
+        && stated_width(data, fc, addr, size).is_some()
+        && crate::kuna_entryreads::callee_takes(data, entry, addr, size, false)
+}
+
+/// Can the body a call reaches be another object's at run time? It can where
+/// the call goes through the dynamic linker: it was built past a PLT stub, or
+/// it is an indirect transfer the decompile turned direct (a GOT slot's `call
+/// *f@GOTPCREL(%rip)`, AArch64's `adrp; ldr; blr`), to a shared library's
+/// function exported with default visibility
+/// ([`kuna_sleigh::loadimage::LoadImage::is_interposable_function`]).
+///
+/// A direct branch's target is fixed when the image is linked, and a linker
+/// branches straight to a symbol another object can interpose only through a
+/// PLT entry: a direct branch to the definition (`-Bsymbolic-functions`, as
+/// Ubuntu links libjansson; gcc's `-fno-semantic-interposition` alias; a
+/// protected or hidden symbol) always runs that body.
+pub(crate) fn interposable(data: &Funcdata, call: &FuncCallSpecs) -> bool {
+    if call.plt_stub().is_some() {
+        return true;
+    }
+    call.through_slot()
+        && data.get_arch().loader.as_ref().is_some_and(|l| {
+            l.try_borrow().is_ok_and(|l| l.is_interposable_function(call.get_entry_address()))
+        })
+}
+
+/// Does the callee of `call` provably never read `[addr, addr+size)`: its
+/// complete entry walk sees every path write it first or return with it
+/// untouched, or hand it unwritten only to direct calls that do not read it
+/// either?
+///
+/// The walk ends each path at the body's first call, and a register still
+/// unwritten there is handed to that call's target: musl's `__copy_tls` reaches
+/// `memcpy` with the caller's `x8`, and its `vsnprintf` reaches `vfprintf` so.
+/// What a target does with it is asked of the target's body in turn, through
+/// its own calls, by the forward summary `argclobber` reads
+/// ([`crate::kuna_calleedeadarg::ForwardTransfer::transfer_free`]): a bounded
+/// walk over bodies in which a recursive component, an import, an indirect
+/// transfer or a body the run did not decompile is a hole. A target with a
+/// source declaration answers by its declaration, and the callee's own
+/// recovered list then names what that hands on, so it must name none of it.
+///
+/// Only for the body that runs: a shared library's function exported with
+/// default visibility is the body a call through the dynamic linker reaches
+/// only until another object interposes the symbol, and the body that wins
+/// then may read the register, so nothing is proven there. That covers a call
+/// built past its PLT stub, and one through its GOT slot (`-fno-plt`'s `call
+/// *f@GOTPCREL(%rip)`, AArch64's `adrp; ldr; blr`); a direct branch to the
+/// definition runs it ([`interposable`]).
+pub(crate) fn callee_never_reads(data: &Funcdata, call: &FuncCallSpecs, addr: &Address, size: int4) -> bool {
+    let entry = call.get_entry_address();
+    if interposable(data, call) {
+        return false;
+    }
+    let Some(dead) = data.kuna_callee_entry_dead(entry).filter(|d| d.answers()) else { return false };
+    if dead.never_takes(addr, size) {
+        return true;
+    }
+    let names = |s: &crate::kuna_protoorder::RecoveredTypes| {
+        let named: Vec<(Address, int4)> = s.inputs.iter().map(|(a, n, _)| (a.clone(), *n)).collect();
+        crate::kuna_entryreads::overlaps(&named, addr, size)
+            || crate::kuna_entryreads::overlaps(&s.reads, addr, size)
+            || crate::kuna_entryreads::overlaps(&s.passes, addr, size)
+    };
+    dead.never_takes_but_handed(addr, size).is_some()
+        && data.kuna_callee_forward(entry).is_some_and(|f| f.transfer_free(addr, size))
+        && data.kuna_protoorder_types(entry).is_some_and(|s| !names(s))
 }
 
 /// Are `a` and `b` one slot of `proto`'s input list: the same address, or in
@@ -2777,7 +2914,17 @@ fn warn_refused(data: &mut Funcdata, idx: int4, stated: &[Address], refused: &[(
         let at = data.obank().get(fc.get_op()).map(|o| o.get_addr().clone());
         let have: Vec<Address> = fc.final_input_storage().iter().map(|(a, _)| a.clone()).collect();
         let proto = fc.proto();
-        let gap = stated.iter().find(|s| !have.iter().any(|h| same_slot(proto, h, s))).cloned();
+        // The gap is named at a word, or at its input entry's own size where a
+        // word names no register: ARM's 4-byte `r0`.
+        let entry_size = |s: &Address| {
+            proto.has_model().then(|| proto.model().input_opt()).flatten().and_then(|l| {
+                l.get_entry().iter().find(|e| e.intersects(s, 1)).map(|e| e.get_size())
+            })
+        };
+        let gap = stated
+            .iter()
+            .find(|s| !have.iter().any(|h| same_slot(proto, h, s)))
+            .map(|s| (s.clone(), entry_size(s)));
         let stated_slot: Vec<bool> =
             refused.iter().map(|(a, _)| stated.iter().any(|s| same_slot(proto, s, a))).collect();
         (at, fc.get_name().to_string(), gap, stated_slot)
@@ -2791,7 +2938,13 @@ fn warn_refused(data: &mut Funcdata, idx: int4, stated: &[Address], refused: &[(
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("{:#x}", a.get_offset()))
     };
-    let gap = gap.map(|s| name(&s, 8));
+    let gap = gap.map(|(s, size)| {
+        let word = name(&s, 8);
+        match size {
+            Some(size) if size != 8 && word.starts_with("0x") => name(&s, size),
+            _ => word,
+        }
+    });
     let texts: Vec<String> = refused
         .iter()
         .zip(stated_slot)

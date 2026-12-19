@@ -2153,6 +2153,9 @@ fn state_recovered_types(
     };
     arch.kuna_protoorder_types
         .insert(key, Rc::new(RecoveredTypes { inputs, arity_sound, output, result, vararg_tail, reads, passes, priors, made }));
+    // (kuna `passthrough`) A fixed list is no variadic one an earlier
+    // decompile of the function filed.
+    arch.kuna_protoorder_variadic.remove(&key);
     Ok(Recovered { pieces, trimmed: 0 })
 }
 
@@ -2168,6 +2171,9 @@ pub type NamedParams = Vec<(Address, int4, Rc<Datatype>)>;
 /// register or stack slot is not filed.
 fn state_variadic(arch: &mut Architecture, entry: &Address, proto: &FuncProto) {
     let Some(key) = stated_key(entry) else { return };
+    // What an earlier decompile filed describes a body the run no longer
+    // prints, whether or not this list can be filed.
+    arch.kuna_protoorder_variadic.remove(&key);
     let mut named = Vec::new();
     for i in 0..proto.num_params() {
         let Some(param) = proto.get_param(i) else { return };

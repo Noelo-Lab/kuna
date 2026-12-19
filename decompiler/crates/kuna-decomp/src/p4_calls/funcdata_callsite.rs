@@ -366,6 +366,11 @@ pub fn check_input_trial_use(
                     {
                         data.get_call_specs_mut(idx).get_active_input().mark_needs_final_check();
                     }
+                } else if crate::p4_calls::kuna_passthrough::stated_float_taken(data, idx, i) {
+                    // (kuna `passthrough`) A float slot the callee states and
+                    // its body reads holds the argument whatever else the value
+                    // does past the call; see the function.
+                    data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).mark_active();
                 } else if !crate::p4_calls::kuna_varargformat::activate_trial(
                     data, idx, i, &format_arguments,
                 ) {

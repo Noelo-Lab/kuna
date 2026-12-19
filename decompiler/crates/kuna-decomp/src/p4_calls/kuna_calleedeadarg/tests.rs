@@ -471,3 +471,72 @@ fn a_store_in_the_first_stack_slot_is_a_stack_argument() {
     assert!(!at_call(vec![sub_rsp(8), mov64(vd(&reg, 0x38, 8))], ByteSet::new()), "mov %rdi,(%rsp) through a temporary");
     assert!(!at_call(Vec::new(), ByteSet::new()), "nothing stored");
 }
+
+/// A branch inside an instruction skips the writes after it: x86 `cmovnz
+/// %rsi,%rdi` is `CBRANCH inst_next` and then the write of `rdi`, so the path
+/// that takes the branch reaches the next instruction with the caller's `rdi`
+/// unwritten, and a read of it there is a read of the caller's value. Before,
+/// the branch target was handed the registers written after the branch too,
+/// which proved the `rdi` of gcc -O2's `free_one_of(p, q, c)` (`if (c)
+/// p = q; ... free(p)`) dead and took its first argument from the call.
+#[test]
+fn a_branch_target_starts_from_the_registers_written_before_the_branch() {
+    let reg = Rc::new(kuna_base::space::AddrSpace::new(
+        spacetype::IPTR_PROCESSOR,
+        "register",
+        false,
+        8,
+        1,
+        3,
+        kuna_base::space::addrspace_flags::hasphysical,
+        1,
+        1,
+    ));
+    let ram = Rc::new(kuna_base::space::AddrSpace::new(
+        spacetype::IPTR_PROCESSOR,
+        "ram",
+        false,
+        8,
+        1,
+        4,
+        kuna_base::space::addrspace_flags::hasphysical,
+        1,
+        1,
+    ));
+    let unique = Rc::new(kuna_base::space::AddrSpace::new(
+        spacetype::IPTR_INTERNAL,
+        "unique",
+        false,
+        8,
+        1,
+        5,
+        0,
+        1,
+        1,
+    ));
+    let r = |off: u64, sz: u32| VarnodeData { space: Some(Rc::clone(&reg)), offset: off, size: sz };
+    let u = |off: u64, sz: u32| VarnodeData { space: Some(Rc::clone(&unique)), offset: off, size: sz };
+    let (zf, rsi, rdi) = (r(0x206, 1), r(0x30, 8), r(0x38, 8));
+    let at = Address::new(Rc::clone(&ram), 0x401292);
+    let next = VarnodeData { space: Some(Rc::clone(&ram)), offset: 0x401296, size: 8 };
+    // CMOVNZ RDI,RSI
+    let emit = EntryEmit {
+        ops: vec![
+            RawOp { opc: OpCode::CPUI_BOOL_NEGATE, out: Some(u(0x28a00, 1)), ins: vec![zf] },
+            RawOp { opc: OpCode::CPUI_COPY, out: Some(u(0x80500, 8)), ins: vec![rsi] },
+            RawOp { opc: OpCode::CPUI_BOOL_NEGATE, out: Some(u(0x80600, 1)), ins: vec![u(0x28a00, 1)] },
+            RawOp { opc: OpCode::CPUI_CBRANCH, out: None, ins: vec![next, u(0x80600, 1)] },
+            RawOp { opc: OpCode::CPUI_COPY, out: Some(rdi.clone()), ins: vec![u(0x80500, 8)] },
+        ],
+        internal_flow: false,
+    };
+    let mut res = CalleeEntryDead { reg_idx: 3, ..CalleeEntryDead::default() };
+    let paths = (Pushed::default(), Stored::default());
+    let next = step_instruction(&mut res, &emit, ByteSet::new(), paths, &at, 4, None, &[], &Default::default(), None)
+        .expect("the walk goes on");
+    let written = |f: &Frame| (0x38..0x40).all(|b| f.written.contains(&(3, b)));
+    assert_eq!(next.len(), 2, "the branch target and the fall-through");
+    assert!(!written(&next[0]), "the taken branch skipped the write of rdi");
+    assert!(written(&next[1]), "the fall-through wrote rdi");
+    assert!((0x38..0x40).all(|b| res.cond_written.contains(&(3, b))), "rdi is written only on one path");
+}
