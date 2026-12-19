@@ -1024,11 +1024,14 @@ pub fn decompile_pulled(
                 }
                 let emitted_name = fd.get_display_name().to_string();
                 // A jump stub forwards whatever its caller passes, so a C render states
-                // one kuna recovered no parameters for as taking any, the export's and
-                // `decompile-all`'s alike (`unknown_stub_params`, below).
+                // one whose jump kuna could not follow, and that it recovered no
+                // parameters for, as taking any, the export's and `decompile-all`'s
+                // alike (`unknown_stub_params`, below). A stub whose jump kuna resolved
+                // keeps the prototype it proved (`stub_forwards_unknown`).
                 let any_args_stub = prog.arch().print().out_lang() == kuna_decomp::kuna_lang::OutLang::C
                     && !fd.get_func_proto().is_input_locked()
-                    && is_jump_stub(prog, byte_address);
+                    && is_jump_stub(prog, byte_address)
+                    && kuna_decomp::kuna_unitcalls::stub_forwards_unknown(prog.arch(), &fd);
                 prog.arch_mut().print_mut().set_record_pointer_arguments(want_pointer_arguments);
                 let line_size = prog.arch_mut().print_mut().suspend_line_size();
                 let budget = kuna_decomp::decompile_drive::RenderBudget::enter(prog.arch(), &fd);
@@ -1413,8 +1416,10 @@ pub fn sanitize_guard(file_name: &str) -> String {
 /// Is the function at `vma` a jump stub: one indirect jump, such as an x86 PLT
 /// stub's `jmp [GOT]` or a PE or Mach-O import thunk, perhaps after `endbr64` or
 /// `endbr32` (a CET `.plt.sec` stub; GNU ld's `bnd jmp` decodes as one jump)? A
-/// stub forwards whatever its caller passes, so in an export one kuna recovered
-/// no parameters for takes any. On an AArch64 image an ELF PLT entry the loader
+/// stub forwards whatever its caller passes, so a C render states one whose
+/// jump kuna could not follow, and that it recovered no parameters for, as
+/// taking any ([`kuna_decomp::kuna_unitcalls::stub_forwards_unknown`]): this is
+/// the shape alone. On an AArch64 image an ELF PLT entry the loader
 /// named for an import is one too ([`is_aarch64_plt_entry`]). A Mach-O arm64
 /// stub (`adrp; ldr x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`) is
 /// not, and a direct `jmp` to a decompiled function keeps the parameters

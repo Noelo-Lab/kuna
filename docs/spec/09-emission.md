@@ -5145,11 +5145,20 @@ strfry(void)` did not compile, and `(void)` states that the stub takes no
 arguments, which kuna has not shown. In every C render
 `decompiler/crates/kuna-console/src/project.rs (decompile_pulled)` serves (a
 `decompile-project` export, `decompile-all`, `decompile --json` and
-`decompile-graph`), a jump stub that kuna recovered no parameters for takes the
-parameter list `(KUNA_ANY_ARGS)` in place of `(void)`, in its prototype and its
-definition line alike, or in neither (`kuna_unitcalls.rs (unknown_stub_params)`),
-so the function a render prints and the prototype an export declares for it
-agree. The render captures the stub's prototype for that even where its caller
+`decompile-graph`), a jump stub whose jump kuna could not follow, and that it
+recovered no parameters for, takes the parameter list `(KUNA_ANY_ARGS)` in place
+of `(void)`, in its prototype and its definition line alike, or in neither
+(`kuna_unitcalls.rs (unknown_stub_params)`), so the function a render prints and
+the prototype an export declares for it agree. kuna could not follow the jump
+where the flow treated it as a call through the slot (`Treating indirect jump as
+call`), as at an import's PLT stub, or where the stub took a tail call to the
+export its image binds it to whose arguments nothing proved (gottailcall's note
+at the call; `kuna_unitcalls.rs (stub_forwards_unknown)`). A stub whose jump kuna
+resolved keeps the prototype kuna proved: the flow followed a one-destination
+table into the destination's body, or gottailcall took a tail call to a function
+a callee-first run filed as taking and returning nothing, or whose statement it
+checked, as `void tick(void)` tail-calls `bump` through its GOT slot in an
+`-fno-plt` build. The render captures the stub's prototype for that even where its caller
 asks for none, and keeps it only where the caller asked. A token map
 (`--tokens`) follows the edit (`inspect.rs (FuncDetail::follow_stub_params)`):
 the `void` token reads `KUNA_ANY_ARGS`, as punctuation with no type or

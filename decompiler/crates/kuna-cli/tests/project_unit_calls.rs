@@ -427,6 +427,40 @@ fn decompile_all_states_a_jump_stub_as_the_export_does() {
     }
 }
 
+/// A jump stub whose jump kuna resolved keeps the prototype kuna proved, in
+/// every render. `gottailcall_x86_64.so`'s `tick` jumps through `bump`'s GOT
+/// slot (`-fno-plt`), and `bump` takes and returns nothing: decompile-all and
+/// the export take the jump as a tail call once `bump` is filed, and
+/// `decompile --json`, which decompiles `tick` alone, follows the jump into
+/// `bump`'s body. Each states `void tick(void)`, where the stub rule printed
+/// `(KUNA_ANY_ARGS)`, arguments kuna proved absent. A PLT stub whose tail call to
+/// its export nothing proved still takes any: `pltstub_void_x86_64.so`'s
+/// `tick_plt`.
+#[test]
+fn a_jump_stub_whose_jump_kuna_resolved_keeps_the_prototype_kuna_proved() {
+    let specs = common::repo_root().join("specs");
+    let sleighpath = specs.to_str().unwrap();
+    let fixture = "gottailcall_x86_64.so";
+    let (all, stderr, code) = common::run_kuna(&["decompile-all", &common::fixture(fixture), "--sleighpath", sleighpath]);
+    assert_eq!(code, 0, "kuna decompile-all {fixture}: {stderr}");
+    assert!(all.contains("// Function: tick @ 0x1120\nvoid tick(void)\n{\n  bump(); // tail-call\n}\n"), "{all}");
+    let dir = export(fixture);
+    let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+    let body = std::fs::read_to_string(dir.join(format!("{fixture}.c"))).unwrap();
+    assert!(header.lines().any(|line| line == "void tick(void);"), "{header}");
+    assert!(body.contains("\nvoid tick(void)\n{\n  bump(); // tail-call\n}\n"), "{body}");
+    let (stdout, stderr, code) =
+        common::run_kuna(&["decompile", &common::fixture(fixture), "tick", "--json", "--sleighpath", sleighpath]);
+    assert_eq!(code, 0, "kuna decompile {fixture} tick: {stderr}");
+    let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let alone = document["functions"][0]["code"].as_str().unwrap_or_else(|| panic!("no code for tick:\n{stdout}"));
+    assert_eq!(alone, "void tick(void)\n{\n  ticks += 1;\n}", "{stdout}");
+    let fixture = "pltstub_void_x86_64.so";
+    let (all, stderr, code) = common::run_kuna(&["decompile-all", &common::fixture(fixture), "--sleighpath", sleighpath]);
+    assert_eq!(code, 0, "kuna decompile-all {fixture}: {stderr}");
+    assert!(all.contains("// Function: tick @ 0x13f0\nvoid tick_plt(KUNA_ANY_ARGS)\n"), "{all}");
+}
+
 /// A call through an import's GOT slot prints as a call by the import's name,
 /// so an export declares an import no prototype table lists as taking any
 /// arguments, at the type of its call's output, whether or not the including
