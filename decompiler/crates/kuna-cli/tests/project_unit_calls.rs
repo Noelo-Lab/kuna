@@ -329,23 +329,101 @@ fn an_aarch64_plt_stub_of(fixture: &str) {
     }
 }
 
-/// The same four instructions are no stub where no import is bound to them:
+/// The same four instructions are a stub where no import is bound to them:
 /// `plt_shaped_aarch64`'s `plt_shaped` is `adrp x16; ldr x17, [x16, #off]; add
 /// x16, x16, #off; br x17` through a pointer in `.data`, in a static program, so
-/// the loader names it for no import. The export keeps its `(void)`: the shape
-/// alone, without the loader's import identity, opens nothing.
+/// the loader names it for no import. kuna cannot read where the pointer goes,
+/// so it does not follow the jump, and the function forwards what its caller
+/// passed (`main` passes it 5): the export and decompile-all both state it as
+/// taking any arguments, not the `(void)` nothing proved, as x86's one indirect
+/// jump through memory is.
 #[test]
-fn an_aarch64_function_shaped_like_a_plt_entry_but_bound_to_no_import_keeps_void() {
+fn an_aarch64_function_shaped_like_a_plt_entry_but_bound_to_no_import_takes_any_arguments() {
     let fixture = "plt_shaped_aarch64";
     let dir = export(fixture);
     let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
     let body = std::fs::read_to_string(dir.join(format!("{fixture}.c"))).unwrap();
-    assert!(header.lines().any(|line| line.ends_with(" plt_shaped(void);")), "{header}");
+    assert!(header.lines().any(|line| line.ends_with(" plt_shaped(KUNA_ANY_ARGS);")), "{header}");
     assert!(
-        body.lines().any(|line| line.ends_with(" plt_shaped(void)")),
-        "{fixture} does not define plt_shaped(void):\n{body}"
+        body.lines().any(|line| line.ends_with(" plt_shaped(KUNA_ANY_ARGS)")),
+        "{fixture} does not define plt_shaped(KUNA_ANY_ARGS):\n{body}"
     );
-    assert!(!header.contains("plt_shaped(KUNA_ANY_ARGS)") && !body.contains("plt_shaped(KUNA_ANY_ARGS)"), "{header}\n{body}");
+    assert!(!header.contains("plt_shaped(void)") && !body.contains("plt_shaped(void)"), "{header}\n{body}");
+    let specs = common::repo_root().join("specs");
+    let (all, stderr, code) =
+        common::run_kuna(&["decompile-all", &common::fixture(fixture), "--sleighpath", specs.to_str().unwrap()]);
+    assert_eq!(code, 0, "kuna decompile-all {fixture}: {stderr}");
+    assert!(all.contains("\nvoid plt_shaped(KUNA_ANY_ARGS)\n"), "{all}");
+}
+
+/// A PLT header, the lazy-binding trampoline at the start of `.plt`, is entered
+/// from a lazily bound stub with the stub's caller's arguments still in
+/// registers, and the dynamic linker's resolver hands them on. kuna cannot
+/// follow its jump through `GOT+16`, so it takes any arguments, not `(void)`.
+/// On x86-64 it is `push [GOT+8]; jmp [GOT+16]`: `gottailcall_x86_64.so`'s
+/// `sub_1020`, which decompile-all finds. On AArch64 it is `stp x16, x30, [sp,
+/// #-16]!` before an entry's four instructions: `plt_import_aarch64`'s `.plt` at
+/// 0x4002c0, decompiled as asked from its first instruction and from its second.
+#[test]
+fn a_plt_header_takes_any_arguments() {
+    let specs = common::repo_root().join("specs");
+    let sleighpath = specs.to_str().unwrap();
+    let fixture = "gottailcall_x86_64.so";
+    let (all, stderr, code) = common::run_kuna(&["decompile-all", &common::fixture(fixture), "--sleighpath", sleighpath]);
+    assert_eq!(code, 0, "kuna decompile-all {fixture}: {stderr}");
+    assert!(all.contains("// Function: sub_1020 @ 0x1020\nvoid sub_1020(KUNA_ANY_ARGS)\n"), "{all}");
+    let fixture = common::fixture("plt_import_aarch64");
+    for address in ["0x4002c0", "0x4002c4"] {
+        let (stdout, stderr, code) =
+            common::run_kuna(&["decompile", &fixture, address, "--json", "--sleighpath", sleighpath]);
+        assert_eq!(code, 0, "kuna decompile {address}: {stderr}");
+        let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let text = document["functions"][0]["code"].as_str().unwrap_or_else(|| panic!("{address}: {stdout}"));
+        let open = format!("void sub_{}(KUNA_ANY_ARGS)\n", &address[2..]);
+        assert!(text.starts_with(&open), "{address}:\n{text}");
+    }
+}
+
+/// An import's stub that kuna cannot follow takes any arguments on every
+/// architecture, whatever its code's shape, as on x86-64 and AArch64. The image
+/// links it as a stub: the loader names it for an import, it lies in an
+/// import-stub section, or its jump reads a slot the dynamic linker fills. The
+/// cases are ARM32's PLT entry (`armlibcmain_got_le32`'s `__libc_start_main`),
+/// RISC-V's (`plt_riscv64`'s), PowerPC64's call stub and its lazy-binding
+/// resolver (`plt_ppc64le`'s `__libc_start_main` and `sub_9b8`, its
+/// `__glink_PLTresolve`), and a Mach-O arm64 stub
+/// (`macho_stubs_stripped_arm64`'s `__chkstk_darwin`). A stub whose prototype
+/// kuna's libc tables declare keeps it: `__stack_chk_fail` and `abort` take
+/// nothing.
+#[test]
+fn an_import_stub_kuna_cannot_follow_takes_any_arguments_on_every_architecture() {
+    let specs = common::repo_root().join("specs");
+    let mut outputs = std::collections::BTreeMap::new();
+    for (fixture, function, address, open) in [
+        ("armlibcmain_got_le32", "__libc_start_main", "0x103d8", true),
+        ("armlibcmain_got_le32", "__stack_chk_fail", "0x103f0", false),
+        ("armlibcmain_got_le32", "abort", "0x10414", false),
+        ("plt_riscv64", "__libc_start_main", "0x5d0", true),
+        ("plt_ppc64le", "__libc_start_main", "0x620", true),
+        ("plt_ppc64le", "sub_9b8", "0x9b8", true),
+        ("macho_stubs_stripped_arm64", "__chkstk_darwin", "0x100000520", true),
+    ] {
+        let all: &String = outputs.entry(fixture).or_insert_with(|| {
+            let (all, stderr, code) = common::run_kuna(&[
+                "decompile-all",
+                &common::fixture(fixture),
+                "--sleighpath",
+                specs.to_str().unwrap(),
+            ]);
+            assert_eq!(code, 0, "kuna decompile-all {fixture}: {stderr}");
+            all
+        });
+        let header = format!("// Function: {function} @ {address}\n");
+        let at = all.find(&header).unwrap_or_else(|| panic!("{fixture} has no {header:?}:\n{all}")) + header.len();
+        let definition = all[at..].lines().next().unwrap_or_default();
+        let wanted = if open { format!("{function}(KUNA_ANY_ARGS)") } else { format!("{function}(void)") };
+        assert!(definition.ends_with(&wanted), "{fixture} {function}: {definition}");
+    }
 }
 
 /// Can `cc` at `standard` define a function as taking `(KUNA_ANY_ARGS)` and
@@ -374,6 +452,93 @@ fn a_jump_stub_with_a_declared_prototype_keeps_it() {
     assert!(header.lines().any(|line| line == "void abort(void);"), "{fixture}'s header:\n{header}");
     assert!(body.lines().any(|line| line == "void abort(void)"), "{fixture}:\n{body}");
     assert!(!header.contains("abort(KUNA_ANY_ARGS)") && !body.contains("abort(KUNA_ANY_ARGS)"));
+}
+
+/// `decompile-all` (so `decompile --json` too, which emits the same document)
+/// states a jump stub as the export does: its definition line is the export's
+/// prototype without the `;`. A stub kuna recovered no parameters for takes
+/// `(KUNA_ANY_ARGS)` there, as in the export, not a `(void)` that says it takes
+/// nothing, and the token map (`--tokens`) reads the macro as punctuation with
+/// no type, on x86-64 and on AArch64 (`plt_import_aarch64`'s PLT entry for
+/// `strfry`, an import no declaration types); `abort`, whose prototype a library
+/// declaration gave, keeps `(void)` in both.
+#[test]
+fn decompile_all_states_a_jump_stub_as_the_export_does() {
+    let specs = common::repo_root().join("specs");
+    for (fixture, stub, open) in [
+        ("plt_import_x86_64", "strfry", true),
+        ("jump_stubs_x86_64", "plain_stub", true),
+        ("plt_import_aarch64", "strfry", true),
+        ("noreturn_propagate_x86_64", "abort", false),
+    ] {
+        let dir = export(fixture);
+        let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+        let prototypes = &header[header.find("/* function prototypes */").expect("a prototype block")..];
+        let declared = prototypes
+            .lines()
+            .find(|line| line.ends_with(';') && (line.contains(&format!(" {stub}(")) || line.contains(&format!("*{stub}("))))
+            .unwrap_or_else(|| panic!("{fixture}'s header declares no {stub}:\n{header}"));
+        assert_eq!(declared.ends_with(&format!("{stub}(KUNA_ANY_ARGS);")), open, "{fixture}: {declared}");
+        let (stdout, stderr, code) = common::run_kuna(&[
+            "decompile-all",
+            &common::fixture(fixture),
+            "--functions",
+            stub,
+            "--json",
+            "--tokens",
+            "--sleighpath",
+            specs.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 0, "kuna decompile-all {fixture}: {stderr}");
+        let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let record = &document["functions"][0];
+        let text = record["code"].as_str().unwrap_or_else(|| panic!("{fixture}: no code for {stub}:\n{stdout}"));
+        let lines: Vec<&str> = text.lines().collect();
+        let definition = lines.windows(2).find(|pair| pair[1] == "{").map(|pair| pair[0]);
+        assert_eq!(definition, Some(declared.trim_end_matches(';')), "{fixture}:\n{text}");
+        assert!(record["tokens_error"].is_null(), "{fixture}: {}", record["tokens_error"]);
+        let tokens = record["tokens"].as_array().unwrap();
+        let macro_token = tokens.iter().find(|token| token["text"] == "KUNA_ANY_ARGS");
+        assert_eq!(macro_token.is_some(), open, "{fixture}: {tokens:?}");
+        if let Some(token) = macro_token {
+            assert_eq!(token["kind"], "punctuation", "{token}");
+            assert!(token.get("type").is_none() && token.get("decl").is_none(), "{token}");
+        }
+    }
+}
+
+/// A jump stub whose jump kuna resolved keeps the prototype kuna proved, in
+/// every render. `gottailcall_x86_64.so`'s `tick` jumps through `bump`'s GOT
+/// slot (`-fno-plt`), and `bump` takes and returns nothing: decompile-all and
+/// the export take the jump as a tail call once `bump` is filed, and
+/// `decompile --json`, which decompiles `tick` alone, follows the jump into
+/// `bump`'s body. Each states `void tick(void)`, where the stub rule printed
+/// `(KUNA_ANY_ARGS)`, arguments kuna proved absent. A PLT stub whose tail call to
+/// its export nothing proved still takes any: `pltstub_void_x86_64.so`'s
+/// `tick_plt`.
+#[test]
+fn a_jump_stub_whose_jump_kuna_resolved_keeps_the_prototype_kuna_proved() {
+    let specs = common::repo_root().join("specs");
+    let sleighpath = specs.to_str().unwrap();
+    let fixture = "gottailcall_x86_64.so";
+    let (all, stderr, code) = common::run_kuna(&["decompile-all", &common::fixture(fixture), "--sleighpath", sleighpath]);
+    assert_eq!(code, 0, "kuna decompile-all {fixture}: {stderr}");
+    assert!(all.contains("// Function: tick @ 0x1120\nvoid tick(void)\n{\n  bump(); // tail-call\n}\n"), "{all}");
+    let dir = export(fixture);
+    let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+    let body = std::fs::read_to_string(dir.join(format!("{fixture}.c"))).unwrap();
+    assert!(header.lines().any(|line| line == "void tick(void);"), "{header}");
+    assert!(body.contains("\nvoid tick(void)\n{\n  bump(); // tail-call\n}\n"), "{body}");
+    let (stdout, stderr, code) =
+        common::run_kuna(&["decompile", &common::fixture(fixture), "tick", "--json", "--sleighpath", sleighpath]);
+    assert_eq!(code, 0, "kuna decompile {fixture} tick: {stderr}");
+    let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let alone = document["functions"][0]["code"].as_str().unwrap_or_else(|| panic!("no code for tick:\n{stdout}"));
+    assert_eq!(alone, "void tick(void)\n{\n  ticks += 1;\n}", "{stdout}");
+    let fixture = "pltstub_void_x86_64.so";
+    let (all, stderr, code) = common::run_kuna(&["decompile-all", &common::fixture(fixture), "--sleighpath", sleighpath]);
+    assert_eq!(code, 0, "kuna decompile-all {fixture}: {stderr}");
+    assert!(all.contains("// Function: tick @ 0x13f0\nvoid tick_plt(KUNA_ANY_ARGS)\n"), "{all}");
 }
 
 /// A call through an import's GOT slot prints as a call by the import's name,

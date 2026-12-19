@@ -5137,42 +5137,84 @@ These names are left out:
   target, a type, a global);
 - a C keyword or a name that is not a C identifier.
 
-**A jump stub takes any arguments in an export.** kuna decompiles an import's
+**A jump stub takes any arguments.** kuna decompiles an import's
 PLT stub as a function of the program, and its body only jumps through the
 import's GOT slot, so kuna recovers `(void)` for it. Its callers pass the
 import's arguments, so `main`'s `strfry(&v1)` against `unsigned long
-strfry(void)` did not compile. In a `decompile-project` export with C output,
-`decompiler/crates/kuna-console/src/project.rs (decompile_pulled)` gives a jump
-stub that kuna recovered no parameters for the parameter list `(KUNA_ANY_ARGS)`
-in place of `(void)`, in its prototype and its definition line alike, or in
-neither (`kuna_unitcalls.rs (unknown_stub_params)`). A jump stub
+strfry(void)` did not compile, and `(void)` states that the stub takes no
+arguments, which kuna has not shown. In every C render
+`decompiler/crates/kuna-console/src/project.rs (decompile_pulled)` serves (a
+`decompile-project` export, `decompile-all`, `decompile --json` and
+`decompile-graph`), a jump stub whose jump kuna could not follow, and that it
+recovered no parameters for, takes the parameter list `(KUNA_ANY_ARGS)` in place
+of `(void)`, in its prototype and its definition line alike, or in neither
+(`kuna_unitcalls.rs (unknown_stub_params)`), so the function a render prints and
+the prototype an export declares for it agree. The recompile prelude defines
+`KUNA_ANY_ARGS` (above), and only a header carries the prelude: a project
+export's, and a unit's. The plain text of `decompile-all`, like its
+`undefinedN` types and helper calls, names the macro without defining it, so
+that text alone is not C a compiler takes; what compiles is the export or the
+unit, with its header. kuna could not follow the jump
+where the flow treated it as a call through the slot (`Treating indirect jump as
+call`), as at an import's PLT stub, or where the stub took a tail call to the
+export its image binds it to whose arguments nothing proved (gottailcall's note
+at the call; `kuna_unitcalls.rs (stub_forwards_unknown)`). A stub whose jump kuna
+resolved keeps the prototype kuna proved: the flow followed a one-destination
+table into the destination's body, or gottailcall took a tail call to a function
+a callee-first run filed as taking and returning nothing, or whose statement it
+checked, as `void tick(void)` tail-calls `bump` through its GOT slot in an
+`-fno-plt` build. The render captures the stub's prototype for that even where its caller
+asks for none, and keeps it only where the caller asked. A token map
+(`--tokens`) follows the edit (`inspect.rs (FuncDetail::follow_stub_params)`):
+the `void` token reads `KUNA_ANY_ARGS`, as punctuation with no type or
+declaration role, and the tokens after it on the line move right. A jump stub
 (`project.rs (is_jump_stub)`) is one indirect jump, perhaps after `endbr64` or
 `endbr32`: an x86 PLT stub, a CET `.plt.sec` stub (GNU ld's `bnd jmp` decodes as
-one jump), or a PE or Mach-O import thunk. On an AArch64 image it is also a PLT
-entry the loader named for an import (`ObjectLoadImage::is_elf_import_entry`)
-that has the shape GNU ld and lld write (`project.rs (is_aarch64_plt_entry)`):
-`adrp x16; ldr x17, [x16, #off]; add x16, x16, #off; br x17`, after a `bti c`
-in a BTI entry, with `autia1716` or `autib1716` before the branch in a PAC
-entry, or `braa x17, x16` as the branch in lld's PAuth ABI entry. The
-shape is the loader crate's
-(`elf_plt.rs (aarch64_plt_forwards)`, which starts from the same
-`bti c; adrp; ldr` rule that names the entry), and the export only asks it,
-so the linker's instruction layout stays in one crate. It matches by encoding
-and compares no immediate, so it proves the shape and does not prove the
-`ldr` and `add` offsets agree. The shape alone is not enough: a function with
-the same four instructions that the loader did not name for an import keeps
-`(void)`. A call that passes such an
+one jump), or a PE or Mach-O import thunk. An ELF PLT header, the lazy-binding
+trampoline at the start of `.plt`, is one too: a lazily bound stub jumps to it
+with its caller's arguments still in registers, and the dynamic linker's
+resolver hands them on. On x86 it is `push [GOT+8]` (`ff 35`, or `ff b3` from
+`%ebx` in i386 position-independent code), perhaps after `endbr64` or
+`endbr32`, then one indirect jump (`project.rs (is_x86_plt_header)`). On an
+AArch64 image a stub is code that has the shape GNU ld and lld write for a PLT
+entry (`project.rs (is_aarch64_plt_entry)`): `adrp x16; ldr x17, [x16, #off];
+add x16, x16, #off; br x17`, after a `bti c` in a BTI entry, with `autia1716`
+or `autib1716` before the branch in a PAC entry, or `braa x17, x16` as the
+branch in lld's PAuth ABI entry, and the header is that shape after `stp x16,
+x30, [sp, #-16]!`. The shape is the loader crate's (`elf_plt.rs
+(aarch64_plt_forwards)`, which starts from the same `bti c; adrp; ldr` rule
+that names the entry), and the export only asks it, so the linker's instruction
+layout stays in one crate. It matches by encoding and compares no immediate, so
+it proves the shape and does not prove the `ldr` and `add` offsets agree. The
+shape is enough, as x86's one indirect jump is: a function with the same four
+instructions that jumps through a pointer kuna cannot read forwards what its
+caller passed, whether or not the loader named it for an import. An entry the
+image binds to its own export (`kuna_pltlocal`) is not taken by the shape:
+what it forwards is its export's, which gottailcall's bound tail call settles
+(`kuna_gottailcall`). On every architecture, whatever its code's shape, a
+function is a stub too where its decompile does nothing but a jump kuna could
+not follow (`kuna_unitcalls.rs (only_forwards)`: its one call is that jump, and
+it stores nothing to memory and runs no user-defined operation) and the image
+links it as a stub (`project.rs (is_forwarding_stub)`): the loader named it for
+an import (`ObjectLoadImage::is_elf_import_entry`), it lies in an import-stub
+section (ELF `.plt`, `.plt.got`, `.plt.sec`, `.iplt` or `.MIPS.stubs`; Mach-O
+`__stubs`, `__auth_stubs` or `__stub_helper`), or its jump reads a fixed slot of
+a section the dynamic linker fills (`.got`, `.got.plt`, PowerPC64's `.plt`,
+Mach-O `__got` and the symbol pointers; `kuna_unitcalls.rs (forwarded_slot)`).
+That takes an ARM32, RISC-V or PowerPC PLT or call stub, PowerPC64's
+`__glink_PLTresolve`, a Mach-O arm64 or IFUNC stub and Mach-O's
+`dyld_stub_binder` helper, and leaves a thunk through a pointer in the
+program's own data, and an entry bound to its own export, as they are. A call that passes such an
 import its arguments compiles. A stub kuna recovered parameters for keeps
 them, and so does one whose input list is locked, as a library declaration's
 `void abort(void)` is: its callers pass what it says. A direct `jmp` to a
-decompiled function is not a stub, and neither is a Mach-O arm64 stub
-(`adrp; ldr x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`). gcc before
+decompiled function is not a stub. gcc before
 13 at `-std=c2x` has no spelling for such a definition: it rejects `f(...)` and
 reads the definition `f()` as taking nothing, so there a call with arguments
-that follows the stub's definition still fails. The open parameter list is
-written only in C project exports. Function bodies and every other prototype
-do not change with it, and neither does the output of `kuna decompile` and
-`decompile-all`, with one exception that sits in the loader, not the export:
+that follows the stub's definition still fails. Function bodies and every
+other prototype do not change with it. `kuna decompile` without `--json` prints
+through the console's `print C`, which this rule does not reach, so that text
+still states `(void)`. One more change sits in the loader, not the render:
 the loader names a BTI PLT entry at its opening `bti c`, where callers branch,
 and not at the `adrp` after it (`elf_plt.rs (decode_aarch64)`). Every command
 that loads an ELF sees that name and address, so `kuna decompile` and
