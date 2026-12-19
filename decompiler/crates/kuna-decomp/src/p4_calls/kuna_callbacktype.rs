@@ -392,7 +392,7 @@ pub struct CallerFacts {
 }
 
 /// The whole-binary run's record of callback arguments.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Ledger {
     /// The driver is recording the decompiles it runs.
     pub recording: bool,

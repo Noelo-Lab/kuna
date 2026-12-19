@@ -2167,6 +2167,26 @@ pub fn state(arch: &mut crate::architecture::Architecture, entry: &Address, data
     }
 }
 
+/// What the function keyed `k` stated for its callers ([`state`]) in `ledger`,
+/// a copy a round took (`kuna_protoorder::Statements`).
+pub(crate) fn statement_in(ledger: &Ledger, k: (int4, uintb)) -> Option<Rc<Stated>> {
+    ledger.stated.get(&k).cloned()
+}
+
+/// Put back `stated`, what the function keyed `k` stated for its callers, as
+/// [`state`] does: for a round that restores a body after other decompiles ran
+/// (`kuna_protoorder::Statements::restore_own`), and for tests.
+pub(crate) fn restore(arch: &mut crate::architecture::Architecture, k: (int4, uintb), stated: Option<Rc<Stated>>) {
+    match stated {
+        Some(s) => {
+            arch.kuna_elemptr.stated.insert(k, s);
+        }
+        None => {
+            arch.kuna_elemptr.stated.remove(&k);
+        }
+    }
+}
+
 /// (printer) Does the constant `vn` reach, through copies, a pointer this rule
 /// gave its type?  A `char *` constant then prints as its address: the reader
 /// indexes the bytes and may read past a zero byte a literal would end at.
@@ -2544,7 +2564,7 @@ impl GlobalVerdict {
 /// reads it through its address another way prints its own cast, and compiles
 /// against any declaration).  The functions that typed an object another
 /// function disagrees about are decompiled again with it blocked.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Ledger {
     /// A batch is running and recording.
     pub recording: bool,

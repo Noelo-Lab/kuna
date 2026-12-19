@@ -267,6 +267,17 @@ impl CommentDatabase {
 // Architecture
 // ---------------------------------------------------------------------------
 
+/// (kuna `formatstring static`) The console's audit of a drive that installed a
+/// function's parked format sites: the call points whose override the drive
+/// contradicts ([`Architecture::format_site_audit`]).
+pub type FormatSiteAudit = fn(&Architecture, &Funcdata, &[crate::kuna_formatstring::ParkedFormatSite]) -> Vec<u64>;
+
+/// (kuna `formatstring full`) The console's format loop over a finished drive:
+/// the call-site overrides the drive's own constants give, which the console's
+/// decompile step installs before it drives the function again
+/// ([`Architecture::format_site_discovery`]).
+pub type FormatSiteDiscovery = fn(&Architecture, &Funcdata) -> Vec<(Address, crate::fspec::PrototypePieces)>;
+
 /// \brief Manager for all the major decompiler subsystems (C++ `class
 /// Architecture : public AddrSpaceManager`, `architecture.hh:165`).
 ///
@@ -2101,6 +2112,21 @@ pub struct Architecture {
     /// installs those overrides with an open tail
     /// ([`crate::p4_calls::kuna_formattail`]).
     pub format_override_callpoints: std::collections::BTreeSet<u64>,
+    /// (kuna `formatstring static`) The console's audit of a drive that installed
+    /// a function's [`Self::format_call_overrides`]: the call points whose
+    /// override the drive contradicts, which the console's decompile step
+    /// withdraws before it drives the function again. Set by that step around
+    /// each drive, as [`Self::format_override_callpoints`] is; a nested callee
+    /// drive (`decompile_drive.rs (recover_isolated_callee)`) installs a callee's
+    /// sites only when it can audit them the same way.
+    pub format_site_audit: Option<FormatSiteAudit>,
+    /// (kuna `formatstring full`) The console's format loop: the overrides a
+    /// finished drive's own constants give at its format calls, which the
+    /// console's decompile step installs before it drives the function again.
+    /// Set by that step around each drive when the loop runs; a nested callee
+    /// drive (`decompile_drive.rs (recover_isolated_callee)`) runs it the same
+    /// way, so the callee's statement holds what its own decompile prints.
+    pub format_site_discovery: Option<FormatSiteDiscovery>,
     /// (kuna `--assert callee`) Caller-stated destinations of indirect calls:
     /// function entry -> call site -> callee entry
     /// ([`crate::p2_lift::kuna_calleeoverride`]).
@@ -3169,6 +3195,8 @@ impl Architecture {
             elfmain_main_decl: None,
             stated_entries: Rc::default(),
             format_override_callpoints: std::collections::BTreeSet::new(),
+            format_site_audit: None,
+            format_site_discovery: None,
             kuna_callee_overrides: std::collections::BTreeMap::new(),
             stated_jump_targets: Default::default(),
             runtime_code_relocation: true,

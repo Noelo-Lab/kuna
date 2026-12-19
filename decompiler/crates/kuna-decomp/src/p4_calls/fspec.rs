@@ -7219,6 +7219,11 @@ pub struct FuncCallSpecs {
     /// (kuna `pltlocal`) The PLT stub a call through it was built past, at the
     /// definition the stub is bound to. See [`crate::p4_calls::kuna_pltlocal`].
     plt_stub: Option<Address>,
+    /// (kuna `gottailcall`) This is a PLT stub's own jump to the export the
+    /// image binds the stub to, taken as a tail call: `ActionDefaultParams`
+    /// gives it the export's whole prototype or refuses the function
+    /// (`kuna_gottailcall::bound_tail_pieces`).
+    bound_tail: bool,
     /// (kuna) The model the direct callee's register inputs select. See
     /// [`crate::p4_calls::kuna_calleereginputs`].
     callee_reg_model: Option<Rc<ProtoModel>>,
@@ -7294,6 +7299,7 @@ impl FuncCallSpecs {
             format_arity: None,              // (kuna) formatstring
             jump_target_storage: None,       // (kuna) tailcalljump
             plt_stub: None,                  // (kuna) pltlocal
+            bound_tail: false,               // (kuna) gottailcall
             callee_reg_model: None,
             callee_arg_registers: 0,
             callee_purge: None,
@@ -7339,6 +7345,7 @@ impl FuncCallSpecs {
         res.format_arity = self.format_arity;
         res.jump_target_storage = self.jump_target_storage.clone();
         res.plt_stub = self.plt_stub.clone();
+        res.bound_tail = self.bound_tail;
         res.callee_reg_model = self.callee_reg_model.clone();
         res.callee_arg_registers = self.callee_arg_registers;
         res.callee_purge = self.callee_purge;
@@ -7862,6 +7869,18 @@ impl FuncCallSpecs {
     /// (kuna) Record [`Self::register_call_backing`].
     pub fn set_register_call_backing(&mut self, backing: crate::p4_calls::kuna_slotargs::Backing) {
         self.register_call_backing = Some(Box::new(backing));
+    }
+
+    /// (kuna `gottailcall`) Mark this call as a PLT stub's own tail call to
+    /// the export the image binds the stub to.
+    pub fn set_bound_tail(&mut self) {
+        self.bound_tail = true;
+    }
+
+    /// (kuna `gottailcall`) Is this a PLT stub's own tail call to the export
+    /// the image binds the stub to?
+    pub fn is_bound_tail(&self) -> bool {
+        self.bound_tail
     }
 
     /// (kuna `tailcalljump`) Record the register that carried this tail call's

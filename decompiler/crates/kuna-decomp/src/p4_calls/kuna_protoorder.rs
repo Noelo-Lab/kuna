@@ -152,6 +152,18 @@ pub struct RecoveredTypes {
     /// only when `option passthrough` is on, the one reader that moves arity on
     /// a stated list ([`crate::p4_calls::kuna_passthrough`]); `false` otherwise.
     pub arity_sound: bool,
+    /// (`gottailcall`) The list is empty and the callee's own decompile proves
+    /// it takes no argument at all (`kuna_gottailcall::takes_nothing`):
+    /// the one empty list a bound PLT stub takes as its export's whole list.
+    /// [`Self::arity_sound`] stays `false` for it, so no other reader moves.
+    /// Computed only when `option passthrough` is on; `false` otherwise.
+    pub takes_nothing: bool,
+    /// (`gottailcall`) [`Self::arity_sound`], and the callee's own decompile
+    /// proves it takes no argument past [`Self::inputs`], in either register
+    /// file or on the stack (`kuna_gottailcall::takes_nothing_else`): the one
+    /// list a bound PLT stub takes as its export's whole list. Computed only
+    /// when `option passthrough` is on; `false` otherwise.
+    pub takes_nothing_else: bool,
     /// The recovered return value -- storage, size and type -- when it is not
     /// `void`. Recorded when `option passthrough` is on for tail-call recovery
     /// and narrow scalar call-result emission; `None` otherwise.
@@ -1906,9 +1918,17 @@ pub fn park_recovered(
     if arch.symboltab.function_proto_pieces_across_scopes(entry).is_some() {
         return Err(Decline::Declared);
     }
-    let (mut pieces, mut storage) = recovered_pieces(proto, name)?;
+    let (mut pieces, mut storage) = match recovered_pieces(proto, name) {
+        Ok(found) => found,
+        Err(why) => return Err(declined(arch, entry, mode, why)),
+    };
     if mode.states_types_only() {
         let arity_sound = arch.pass_through && arity_claim_sound(arch, entry, &pieces, &storage);
+        let takes_nothing =
+            arch.pass_through && storage.is_empty() && crate::kuna_gottailcall::takes_nothing(arch, entry, data, proto);
+        let takes_nothing_else = arity_sound
+            && !storage.is_empty()
+            && crate::kuna_gottailcall::takes_nothing_else(arch, entry, data, proto, &storage);
         let output = if arch.pass_through { recovered_output(proto, data) } else { None };
         let result = if arch.pass_through { recovered_result(proto) } else { None };
         let vararg_tail = if arch.pass_through {
@@ -1933,8 +1953,9 @@ pub fn park_recovered(
                 data.vbank().find_input(*size, addr).is_some_and(|vn| crate::kuna_ptrptr::introduced(data, vn, ct))
             })
             .collect();
-        let stated = Stated { priors, made, arity_sound, output, result, vararg_tail, reads, passes };
-        return state_recovered_types(arch, entry, pieces, storage, stated);
+        let stated =
+            Stated { priors, made, arity_sound, takes_nothing, takes_nothing_else, output, result, vararg_tail, reads, passes };
+        return state_recovered_types(arch, entry, pieces, storage, stated).map_err(|why| declined(arch, entry, mode, why));
     }
     let mut trimmed = 0usize;
     if let Some(facts) = entry_facts(arch, entry) {
@@ -2052,6 +2073,8 @@ struct Stated {
     priors: Vec<(Address, int4, Rc<Datatype>)>,
     made: Vec<bool>,
     arity_sound: bool,
+    takes_nothing: bool,
+    takes_nothing_else: bool,
     output: Option<(Address, int4, Rc<Datatype>)>,
     result: Option<(Address, int4)>,
     vararg_tail: Vec<Address>,
@@ -2110,7 +2133,9 @@ fn recovered_output(
 ///
 /// A function with no parameters states only its return value, and only where
 /// `passthrough` recorded one: an empty list is no arity claim (`arity_sound`
-/// is false), so it reaches nothing but the tail-call arm that reads `output`.
+/// is false), so it reaches nothing but the tail-call arm that reads `output`,
+/// and, where its body proves it takes nothing (`takes_nothing`), a bound PLT
+/// stub that takes it as its export's whole list.
 ///
 /// It is also why this mode is cheap.  The locking mode parks through
 /// `set_function_proto_pieces`, which bumps `Database::kuna_generation` and so
@@ -2123,7 +2148,8 @@ fn state_recovered_types(
     storage: Vec<(Address, int4)>,
     stated: Stated,
 ) -> Result<Recovered, Decline> {
-    let Stated { priors, made, arity_sound, output, result, vararg_tail, reads, passes } = stated;
+    let Stated { priors, made, arity_sound, takes_nothing, takes_nothing_else, output, result, vararg_tail, reads, passes } =
+        stated;
     let inputs: Vec<(Address, int4, Rc<Datatype>)> = storage
         .iter()
         .zip(pieces.intypes.iter())
@@ -2137,7 +2163,22 @@ fn state_recovered_types(
         return Err(Decline::InvalidStorage);
     };
     arch.kuna_protoorder_types
-        .insert(key, Rc::new(RecoveredTypes { inputs, arity_sound, output, result, vararg_tail, reads, passes, priors, made }));
+        .insert(
+            key,
+            Rc::new(RecoveredTypes {
+                inputs,
+                arity_sound,
+                takes_nothing,
+                takes_nothing_else: takes_nothing_else && arity_sound,
+                output,
+                result,
+                vararg_tail,
+                reads,
+                passes,
+                priors,
+                made,
+            }),
+        );
     Ok(Recovered { pieces, trimmed: 0 })
 }
 
@@ -2145,6 +2186,243 @@ fn state_recovered_types(
 /// `Architecture::kuna_protoorder_types`.
 pub fn stated_key(entry: &Address) -> Option<(int4, uintb)> {
     Some((entry.get_space()?.get_index(), entry.get_offset()))
+}
+
+/// What the function filed under `k` has stated ([`park_recovered`]), for
+/// [`restore`].
+pub fn statement(arch: &Architecture, k: (int4, uintb)) -> Option<Rc<RecoveredTypes>> {
+    arch.kuna_protoorder_types.get(&k).cloned()
+}
+
+/// Put back `stated`, what the function filed under `k` had stated before a
+/// decompile the run then discarded ([`Statements::restore`]).
+pub fn restore(arch: &mut Architecture, k: (int4, uintb), stated: Option<Rc<RecoveredTypes>>) {
+    match stated {
+        Some(s) => {
+            arch.kuna_protoorder_types.insert(k, s);
+        }
+        None => {
+            arch.kuna_protoorder_types.remove(&k);
+        }
+    }
+}
+
+/// Everything a decompile of one function leaves for the decompiles and the
+/// rounds after it. Its statements, each under the key [`stated_key`] gives:
+/// its recovered prototype ([`park_recovered`]), what it returns
+/// (`kuna_callrettype`) and the narrow value it returns zero-extended
+/// (`kuna_narrowret`). And whole, since a decompile writes them under other
+/// functions' keys too: `kuna_voidret`'s ledger (whether it returns a value
+/// and in what storage, each parameter's class, a float return's bits and
+/// sources, and the reads of its callees' returns it made as a caller),
+/// `kuna_callrettype`'s refusals of its callees' statements, `kuna_elemptr`'s
+/// ledger (its indexed buffers and what it said of each global),
+/// `kuna_gottailcall`'s (whether a tail call to it loses nothing, and the
+/// stubs waiting on it), and the records a round collects from every
+/// decompile: `kuna_calleevote`'s call sites, `kuna_callerargs`',
+/// `kuna_structflow`'s summaries, `kuna_callbacktype`'s facts and
+/// `kuna_calleereginputs`' custom-register reads and calls. These are every
+/// table on [`Architecture`] a decompile writes that something after it reads,
+/// all but the caches of what the image's own bytes say and the type factory:
+/// a record `structsynth` mints during a redo the round drops
+/// (`kuna_structsynth::ledger::lookup_or_mint`) stays, for a later decompile to
+/// reuse and for the `structsynth` sweep's `superseded_names` to read. A minted
+/// record is a type the kept results and other functions' statements can
+/// already name, so it cannot be taken out here: that needs the factory to
+/// undo what a dropped drive minted, a change of its own.
+///
+/// The callee-first run decompiles a function again in several rounds, and each
+/// round drops a redo by its own rule: one that moved the arity or the narrow
+/// return, or one whose C failed after its statements were written (a render
+/// past its budget, or a panic). The dropped redo has written them all, and a
+/// caller decompiled after it, a round's vote, or a bound PLT stub that takes
+/// the statement as its export's prototype
+/// (`kuna_gottailcall::bound_tail_pieces`), would read a body the run does not
+/// print. So every redo takes them first ([`Statements::of`]) and the round puts
+/// them back where it drops it ([`Statements::restore`]). A round keeps or drops
+/// each redo before it starts the next decompile, so only that redo ran between
+/// the two: putting the whole tables back undoes exactly what it wrote, and each
+/// table then holds what the decompiles the run keeps wrote.
+pub struct Statements {
+    key: Option<(int4, uintb)>,
+    parked: Option<Rc<RecoveredTypes>>,
+    returned: Option<Rc<crate::kuna_callrettype::StatedReturn>>,
+    narrow: Option<Rc<crate::kuna_narrowret::NarrowReturn>>,
+    refused: std::collections::HashSet<crate::kuna_callrettype::Refusal>,
+    voidret: crate::kuna_voidret::Ledger,
+    elemptr: crate::kuna_elemptr::Ledger,
+    gottailcall: crate::kuna_gottailcall::Ledger,
+    calleevote: crate::kuna_calleevote::Ledger,
+    callerargs: crate::kuna_callerargs::Ledger,
+    structflow: crate::kuna_structflow::Ledger,
+    callbacktype: crate::kuna_callbacktype::Ledger,
+    custom_reads: std::collections::HashMap<uintb, u8>,
+    custom_calls: std::collections::HashMap<uintb, std::collections::BTreeSet<(uintb, uintb)>>,
+}
+
+/// What a function had stated before a redo, for a round that compares the
+/// redo's statement with it ([`Statements::said`]).
+#[derive(Clone)]
+pub struct Said {
+    returned: Option<Rc<crate::kuna_callrettype::StatedReturn>>,
+    narrow: Option<Rc<crate::kuna_narrowret::NarrowReturn>>,
+    returns: Option<crate::kuna_voidret::Returns>,
+    storage: Option<(Address, int4)>,
+}
+
+impl Said {
+    /// What it stated it returns (`kuna_callrettype`).
+    pub fn returned(&self) -> Option<&crate::kuna_callrettype::StatedReturn> {
+        self.returned.as_deref()
+    }
+
+    /// The narrow value it stated it returns (`kuna_narrowret`).
+    pub fn narrow(&self) -> Option<&crate::kuna_narrowret::NarrowReturn> {
+        self.narrow.as_deref()
+    }
+
+    /// Whether it was recovered to return a value (`kuna_voidret`).
+    pub fn returns(&self) -> Option<crate::kuna_voidret::Returns> {
+        self.returns
+    }
+
+    /// The storage it returned a value in (`kuna_voidret`).
+    pub fn return_storage(&self) -> Option<(Address, int4)> {
+        self.storage.clone()
+    }
+}
+
+impl Statements {
+    /// What the function entered at `entry`, and every decompile before it,
+    /// has left so far.
+    pub fn of(arch: &Architecture, entry: &Address) -> Statements {
+        let key = stated_key(entry);
+        Statements {
+            key,
+            parked: key.and_then(|k| statement(arch, k)),
+            returned: key.and_then(|k| crate::kuna_callrettype::statement(arch, k)),
+            narrow: key.and_then(|k| crate::kuna_narrowret::statement(arch, k)),
+            refused: arch.kuna_callret_refused.clone(),
+            voidret: arch.kuna_voidret.clone(),
+            elemptr: arch.kuna_elemptr.clone(),
+            gottailcall: arch.kuna_gottailcall.clone(),
+            calleevote: arch.kuna_calleevote.clone(),
+            callerargs: arch.kuna_callerargs.clone(),
+            structflow: arch.kuna_structflow.clone(),
+            callbacktype: arch.kuna_callbacktype.clone(),
+            custom_reads: arch.kuna_custom_reg_reads.clone(),
+            custom_calls: arch.kuna_custom_reg_calls.clone(),
+        }
+    }
+
+    /// Put every table back as [`Statements::of`] read it. A forced decompile
+    /// that displaced the function's return is over either way, so it is no
+    /// longer displacing and its return is settled again
+    /// (`kuna_voidret::restore`).
+    pub fn restore(self, arch: &mut Architecture) {
+        arch.kuna_callret_refused = self.refused;
+        arch.kuna_voidret = self.voidret;
+        arch.kuna_elemptr = self.elemptr;
+        arch.kuna_gottailcall = self.gottailcall;
+        arch.kuna_calleevote = self.calleevote;
+        arch.kuna_callerargs = self.callerargs;
+        arch.kuna_structflow = self.structflow;
+        arch.kuna_callbacktype = self.callbacktype;
+        arch.kuna_custom_reg_reads = self.custom_reads;
+        arch.kuna_custom_reg_calls = self.custom_calls;
+        let Some(k) = self.key else { return };
+        restore(arch, k, self.parked);
+        crate::kuna_callrettype::restore(arch, k, self.returned);
+        crate::kuna_narrowret::restore(arch, k, self.narrow);
+        let (returns, storage) = (crate::kuna_voidret::returns(arch, k), crate::kuna_voidret::return_storage(arch, k));
+        crate::kuna_voidret::restore(arch, k, returns, storage);
+    }
+
+    /// Put back the function's own rows, for a round that restores its body
+    /// after other decompiles ran, so the whole tables cannot go back without
+    /// undoing those: its prototype, return and narrow return, `voidret`'s
+    /// return, storage, parameter classes and float return, `elemptr`'s element
+    /// pointers and `gottailcall`'s filing. The reads it made as a caller and
+    /// the records a round collects stay as the later decompiles left them
+    /// (`calleereginputs usercall`'s round, the one that does this).
+    pub fn restore_own(&self, arch: &mut Architecture) {
+        let Some(k) = self.key else { return };
+        restore(arch, k, self.parked.clone());
+        crate::kuna_callrettype::restore(arch, k, self.returned.clone());
+        crate::kuna_narrowret::restore(arch, k, self.narrow.clone());
+        let v = &self.voidret;
+        crate::kuna_voidret::restore(arch, k, v.returns.get(&k).copied(), v.storage.get(&k).cloned());
+        let ledger = &mut arch.kuna_voidret;
+        match v.params.get(&k) {
+            Some(p) => {
+                ledger.params.insert(k, p.clone());
+            }
+            None => {
+                ledger.params.remove(&k);
+            }
+        }
+        match v.float_sources.get(&k) {
+            Some(f) => {
+                ledger.float_sources.insert(k, f.clone());
+            }
+            None => {
+                ledger.float_sources.remove(&k);
+            }
+        }
+        for (set, was) in [(&mut ledger.float_bits, v.float_bits.contains(&k)), (&mut ledger.own_float, v.own_float.contains(&k))] {
+            if was {
+                set.insert(k);
+            } else {
+                set.remove(&k);
+            }
+        }
+        crate::kuna_elemptr::restore(arch, k, crate::kuna_elemptr::statement_in(&self.elemptr, k));
+        match self.gottailcall.callable.get(&k) {
+            Some(c) => {
+                arch.kuna_gottailcall.callable.insert(k, *c);
+            }
+            None => {
+                arch.kuna_gottailcall.callable.remove(&k);
+            }
+        }
+    }
+
+    /// What the function had stated about what it returns, for a round that
+    /// compares a redo's statement with it.
+    pub fn said(&self) -> Said {
+        let k = self.key;
+        Said {
+            returned: self.returned.clone(),
+            narrow: self.narrow.clone(),
+            returns: k.and_then(|k| self.voidret.returns.get(&k).copied()),
+            storage: k.and_then(|k| self.voidret.storage.get(&k).cloned()),
+        }
+    }
+
+    /// The narrow value it stated it returns (`kuna_narrowret`).
+    pub fn narrow(&self) -> Option<&crate::kuna_narrowret::NarrowReturn> {
+        self.narrow.as_deref()
+    }
+}
+
+/// `why`, after taking the function at `entry`'s statement off the table
+/// where `mode` states types: a decompile whose recovery is declined states
+/// nothing, and the statement an earlier decompile of the function parked
+/// describes a body the run no longer prints. A redo that recovers
+/// `void f(void)`, or a `...`, where an earlier decompile stated `int f(int)`
+/// would otherwise leave the callers decompiled after it reading `int f(int)`,
+/// and a bound PLT stub printing it as its export's prototype
+/// (`kuna_gottailcall::bound_tail_pieces`). A declared prototype
+/// ([`Decline::Declared`]) is declined before this, and its entry is left as
+/// it is: the declaration outranks it. `lock` parks on the function's symbol,
+/// which a later park finds declared, so nothing is taken off there.
+fn declined(arch: &mut Architecture, entry: &Address, mode: ProtoOrderMode, why: Decline) -> Decline {
+    if mode.states_types_only() {
+        if let Some(key) = stated_key(entry) {
+            arch.kuna_protoorder_types.remove(&key);
+        }
+    }
+    why
 }
 
 /// Forget every statement with a parameter type that names one of `names`,
@@ -2191,6 +2469,10 @@ pub(crate) fn names_type(ct: &Rc<Datatype>, names: &[String]) -> bool {
 /// statement is what an earlier decompile of this same function said, and a
 /// redo exists because that answer changed.
 pub fn seed_protoorder_types(arch: &Architecture, data: &mut crate::substrate::funcdata::Funcdata) {
+    // (kuna `gottailcall`) A PLT stub's own tail call takes its export's
+    // statement whole or refuses the stub; mark it here, where the binding is
+    // still in view, before `ActionDefaultParams` reads it.
+    crate::kuna_gottailcall::mark_bound_tail(arch, data);
     if arch.kuna_protoorder_types.is_empty() {
         return;
     }
