@@ -519,3 +519,116 @@ fn a_self_pointing_request_is_not_portable() {
     assert_eq!(selfish.own[0].claim.as_ref().map(|k| k.ty.as_str()), Some(ledger::SELF_KEY));
     assert!(!selfish.defines_same(&selfish.clone()));
 }
+
+/// A drive that replaces a discarded one starts from the structures the
+/// discarded one found: what it minted goes, so the next mint takes the same
+/// name, and a drive that minted nothing new keeps what was held. Nothing goes
+/// when a callee statement was made since the mark, which may name one.
+#[test]
+fn a_discarded_drives_structures_go_unless_a_callee_statement_was_made_since() {
+    let f = factory();
+    let off = crate::kuna_structmerge::StructMergeMode::Off;
+    let held = ledger::lookup_or_mint(&f, fields(&f, &[(0, Ty::CharPtr), (8, Ty::Long)]), 16, &[], &[], off).unwrap();
+    assert_eq!(held.get_name(), "struct_0");
+    let mark = MintMark { held: held_names(&f), stated: 0, hook: None };
+
+    let discarded = ledger::lookup_or_mint(&f, fields(&f, &[(0, Ty::Long), (8, Ty::Long), (0x10, Ty::Long)]), 24, &[], &[], off).unwrap();
+    assert_eq!(discarded.get_name(), "struct_1");
+    assert!(discard_held(&f, &mark, 0, &[], None));
+    assert_eq!(held_names(&f), ["struct_0"], "the discarded drive's structure is gone, the held one stays");
+    let again = ledger::lookup_or_mint(&f, fields(&f, &[(0, Ty::Uint), (8, Ty::Long)]), 16, &[], &[], off).unwrap();
+    assert_eq!(again.get_name(), "struct_1", "the replacing drive mints under the discarded name");
+
+    assert!(!discard_held(&f, &mark, 1, &[], None), "a statement made since the mark keeps every structure");
+    assert_eq!(held_names(&f), ["struct_0", "struct_1"]);
+}
+
+/// A recovered return, or a statement that replaced an earlier one, holds a
+/// type and leaves the number of statements as it was. Where that type is
+/// built on a structure minted since the mark, nothing goes: a later drive
+/// reads the type, and the structure must still be there. A type built on a
+/// structure held at the mark lets the discard go on.
+#[test]
+fn a_discarded_drives_structures_stay_while_a_held_type_names_one() {
+    let f = factory();
+    let off = crate::kuna_structmerge::StructMergeMode::Off;
+    let held = ledger::lookup_or_mint(&f, fields(&f, &[(0, Ty::CharPtr), (8, Ty::Long)]), 16, &[], &[], off).unwrap();
+    let mark = MintMark { held: held_names(&f), stated: 0, hook: None };
+    let minted = ledger::lookup_or_mint(&f, fields(&f, &[(0, Ty::Long), (8, Ty::Long), (0x10, Ty::Long)]), 24, &[], &[], off).unwrap();
+    assert_eq!(minted.get_name(), "struct_1");
+    let returned = f.get_type_pointer(8, Rc::clone(&minted), 1).unwrap();
+    assert!(!discard_held(&f, &mark, 0, &[&returned], None), "a held pointer to struct_1 keeps it");
+    assert_eq!(held_names(&f), ["struct_0", "struct_1"]);
+    let older = f.get_type_pointer(8, Rc::clone(&held), 1).unwrap();
+    assert!(discard_held(&f, &mark, 0, &[&older], None), "a pointer to struct_0, held at the mark, lets struct_1 go");
+    assert_eq!(held_names(&f), ["struct_0"]);
+}
+
+/// A `--jobs` worker's record keeps no lookup of a discarded drive, as the
+/// factory keeps none of its structures, so the parent replays the function as
+/// one process decides it: the name the discarded drive minted is minted again
+/// by the replacing drive's lookup, and records that lookup as its recipe.
+#[test]
+fn a_recording_hook_drops_a_discarded_drives_lookups() {
+    let f = factory();
+    let off = crate::kuna_structmerge::StructMergeMode::Off;
+    let hook = ShardHook::recording(at_load());
+    hook.borrow_mut().begin(&[]);
+    let kept = fields(&f, &[(0, Ty::CharPtr), (8, Ty::Long)]);
+    assert_eq!(lookup(&hook, &f, kept.clone(), 16, &[], &[]).unwrap().get_name(), "struct_0");
+    let mark = MintMark { held: held_names(&f), stated: 0, hook: Some(hook.borrow().mark()) };
+
+    let discarded = fields(&f, &[(0, Ty::Long), (8, Ty::Long), (0x10, Ty::Long)]);
+    assert_eq!(lookup(&hook, &f, discarded, 24, &[], &[]).unwrap().get_name(), "struct_1");
+    assert!(discard_held(&f, &mark, 0, &[], Some(&hook)));
+    let again = fields(&f, &[(0, Ty::Uint), (8, Ty::Long)]);
+    assert_eq!(lookup(&hook, &f, again.clone(), 16, &[], &[]).unwrap().get_name(), "struct_1");
+
+    let record = hook.borrow_mut().take();
+    assert_eq!(record.requests, vec![req(&kept, 16, &[]), req(&again, 16, &[])]);
+    assert_eq!(
+        record.answers,
+        vec![
+            Some(("struct_0".to_string(), Some(req(&kept, 16, &[])))),
+            Some(("struct_1".to_string(), Some(req(&again, 16, &[])))),
+        ],
+        "struct_1's recipe is the lookup that minted it again"
+    );
+
+    // When the structures stay, so does the record.
+    hook.borrow_mut().begin(&[]);
+    let mark = MintMark { held: held_names(&f), stated: 0, hook: Some(hook.borrow().mark()) };
+    let stays = fields(&f, &[(0, Ty::Long), (8, Ty::Uint)]);
+    assert_eq!(ledger::lookup_or_mint(&f, stays.clone(), 16, &[], &[], off).map(|t| t.get_name().to_string()), Some("struct_2".into()));
+    assert!(lookup(&hook, &f, stays.clone(), 16, &[], &[]).is_some());
+    assert!(!discard_held(&f, &mark, 1, &[], Some(&hook)));
+    assert_eq!(hook.borrow_mut().take().requests, vec![req(&stays, 16, &[])]);
+}
+
+/// A forced worker's discarded drive hands back the answers it was given, so
+/// the replacing drive's lookups take them in order and the run stays on its
+/// script.
+#[test]
+fn a_forcing_hook_takes_back_a_discarded_drives_answers() {
+    let f = factory();
+    let off = crate::kuna_structmerge::StructMergeMode::Off;
+    let first = fields(&f, &[(0, Ty::CharPtr), (8, Ty::Long)]);
+    let second = fields(&f, &[(0, Ty::Long), (8, Ty::Long), (0x10, Ty::Long)]);
+    let a = ledger::lookup_or_mint(&f, first.clone(), 16, &[], &[], off).unwrap();
+    let b = ledger::lookup_or_mint(&f, second.clone(), 24, &[], &[], off).unwrap();
+    let hook = ShardHook::forcing(at_load());
+    hook.borrow_mut().begin(&[Some(a.get_name().to_string()), Some(b.get_name().to_string())]);
+    let mark = MintMark { held: held_names(&f), stated: 0, hook: Some(hook.borrow().mark()) };
+
+    // The discarded drive asks the first lookup twice and takes one answer.
+    assert!(lookup(&hook, &f, first.clone(), 16, &[], &[]).is_some_and(|t| Rc::ptr_eq(&t, &a)));
+    assert!(lookup(&hook, &f, first.clone(), 16, &[], &[]).is_some_and(|t| Rc::ptr_eq(&t, &a)));
+    assert!(discard_held(&f, &mark, 0, &[], Some(&hook)));
+    assert_eq!(held_names(&f), ["struct_0", "struct_1"], "a forced worker mints nothing, so nothing goes");
+
+    assert!(lookup(&hook, &f, first.clone(), 16, &[], &[]).is_some_and(|t| Rc::ptr_eq(&t, &a)));
+    assert!(lookup(&hook, &f, second.clone(), 24, &[], &[]).is_some_and(|t| Rc::ptr_eq(&t, &b)));
+    let record = hook.borrow_mut().take();
+    assert!(!record.off_script, "every answer was taken, by the replacing drive");
+    assert_eq!(record.requests, vec![req(&first, 16, &[]), req(&second, 24, &[])]);
+}

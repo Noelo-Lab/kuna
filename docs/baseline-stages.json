@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7694,
-    7694
+    7697,
+    7697
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -3606,6 +3606,9 @@
     "data:Rejected destinations print no case",
     "data:Rejected jumps keep their unresolved flow",
     "data:Replaced writable slot keeps its caller's return",
+    "data:Restart mints #1: the restarted decompile and the one after it type the parameter with struct_0",
+    "data:Restart mints #2: the discarded pass's structure is gone",
+    "data:Restart mints #3: both decompiles print the predictor switch the restart recovered",
     "data:Rust Boolean conversion keeps its byte comparison",
     "data:Rust LLVM name recovery preserves all authored bodies",
     "data:Rust LLVM recognition preserves existing uppercase hash treatment",
