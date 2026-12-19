@@ -4705,7 +4705,10 @@ address in (`decompile_drive.rs (preserve_arm_decode_mode)`), which every later
 decode there reads, so `kuna_before_decompiles` copies the context database and
 the translator's cache of it
 (`decompiler/crates/kuna-sleigh/src/kuna_contextscope.rs (ContextSnapshot)`), and
-the forget puts the copy back.
+the forget puts the copy back. A MIPS image's unaligned load/store pairs, which
+the first flow after the load paints into the context once
+(`kuna_mipsunaligned (paint)`), go with it, and the forget lets the next flow
+paint them again.
 
 ## 0.8 One flow follow per decompile
 

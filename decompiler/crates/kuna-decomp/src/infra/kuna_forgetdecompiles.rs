@@ -11,7 +11,9 @@
 //! to apply from its first pass; `structsynth` mints its `struct_N` names
 //! program-wide; and an ARM decompile paints into the decode context the
 //! instruction-set mode it decoded an address in, which every later decode
-//! there reads (`preserve_arm_decode_mode`). So one function decided twice in one
+//! there reads (`preserve_arm_decode_mode`), and a MIPS image's first flow
+//! paints its unaligned pairs into the context once (`kuna_mipsunaligned`).
+//! So one function decided twice in one
 //! process can be answered two ways, depending on what was decided between the
 //! two: a function that passes its argument to a callee untouched takes the
 //! callee's parameter type once a decompile has stated the callee's prototype,
@@ -120,6 +122,11 @@ impl Architecture {
         if let (Some(context), Some(sleigh)) = (&before.context, self.translate().as_sleigh()) {
             sleigh.kuna_restore_context(context);
         }
+        // The unaligned pairs a MIPS image's first flow paints into the decode
+        // context, once (`kuna_mipsunaligned::paint`), went with the context:
+        // the next flow paints them again from the pairs it already found, as
+        // the first decompile after the load does.
+        self.kuna_mips_pairs_painted = false;
     }
 }
 
@@ -244,5 +251,33 @@ mod tests {
         });
         arch.kuna_forget_decompiles(&before);
         assert_eq!(mode(&arch, &at(0x420)), 0);
+    }
+
+    /// A MIPS image's unaligned pairs are painted into the decode context at
+    /// the first flow after the load. The forget puts back the load's context,
+    /// so the next request's flow paints them again and decodes each pair as
+    /// the one access the first request decoded.
+    #[test]
+    fn forgetting_lets_the_next_flow_paint_the_mips_pairs_again() {
+        let ram = Rc::new(AddrSpace::new(
+            spacetype::IPTR_PROCESSOR, "ram", true, 4, 1, 2, addrspace_flags::hasphysical, 1, 1,
+        ));
+        let mut translator = Sleigh::new(Box::new(NoImage), Box::new(ContextInternal::new()));
+        translator.base_mut().insert_space(Rc::clone(&ram)).expect("a new space");
+        translator.base_mut().set_default_code_space(2).expect("ram is the code space");
+        let mut arch = Architecture::new("MIPS:BE:32:default", translator);
+        sleigh(&arch).with_context_db_mut(|db| db.register_variable(b"PAIR_INSTRUCTION_FLAG", 0, 0)).expect("a new variable");
+        arch.litpool_const = Rc::new(vec![(0, 0)]);
+        arch.kuna_mips_pairs = Some(Rc::new(vec![0x100, 0x104]));
+        let lwl = Address::new(Rc::clone(&ram), 0x100);
+        let pair = |arch: &Architecture| {
+            sleigh(arch).with_context_db_mut(|db| db.get_variable_value(b"PAIR_INSTRUCTION_FLAG", &lwl).expect("registered"))
+        };
+        let before = arch.kuna_before_decompiles();
+        crate::kuna_mipsunaligned::paint(&mut arch);
+        assert_eq!(pair(&arch), 1, "the first request's flow paints the pair");
+        arch.kuna_forget_decompiles(&before);
+        crate::kuna_mipsunaligned::paint(&mut arch);
+        assert_eq!(pair(&arch), 1, "and so does the next request's");
     }
 }
