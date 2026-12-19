@@ -60,11 +60,26 @@
 //! reading is what makes swaps and rotations work. Different-width register
 //! locals may share physical storage when unique definition witnesses select
 //! separate highs. Required merges and isolation use those exact identities.
+//!
+//! # A key names a variable without its printed name
+//!
+//! A printed name follows the output, so a fact recorded against one analysis
+//! cannot name a local by it in another. `name` and `type` therefore also take
+//! a [`VariableKey`]: where the function keeps the variable and the lowest
+//! address of an instruction that defines it (`docs/cli.md`, "A key names a local").
+//! A key is resolved against the variables of the decompile the batch is
+//! applied to, and binds only when exactly one matches; none or several is a
+//! rejection, never a first match. A key after a directive that can split or
+//! merge variables (a `type` that changes a variable's width or kind, or an
+//! `isolate` of a printed local) is rejected: which variable it names is known
+//! only in the next decompile.
 
+use std::fmt;
 use std::rc::Rc;
 
 use kuna_base::address::Address;
 use kuna_base::space::spacetype::{IPTR_CONSTANT, IPTR_INTERNAL, IPTR_JOIN, IPTR_SPACEBASE};
+use kuna_base::space::AddrSpace;
 use kuna_base::types::int4;
 use kuna_decomp::architecture::Architecture;
 use kuna_decomp::context::{HighVariableId, VarnodeId};
@@ -72,6 +87,7 @@ use kuna_decomp::database::{symbol_category, SymbolId};
 use kuna_decomp::dtype::Datatype;
 use kuna_decomp::funcdata::{DirectiveSymbol, Funcdata};
 use kuna_decomp::varnode::varnode_flags;
+use kuna_num::opcodes::OpCode;
 
 /// The storage a printed local occupies, in the shape `Scope::addSymbol` takes.
 pub struct PrintedLocal {
@@ -433,15 +449,34 @@ pub fn apply_local(
     maxduplicates: u32,
     arch: Option<&Architecture>,
 ) -> Result<Option<SymbolId>, String> {
+    let key = VariableKey::parse(name).transpose()?;
+    if let Some(key) = &key {
+        // A key names a variable of the decompile the batch is applied to. A
+        // directive that can split or merge variables changes which variable
+        // that is only in the next decompile, so a key after it is not looked
+        // up in a decompile that no longer holds.
+        if let Some(earlier) = fd.kuna_directive_symbols().iter().find(|d| d.retyped && d.unit_type.is_none()) {
+            return Err(format!(
+                "{key} is not looked up after a directive that can split or merge variables: an \
+                 earlier directive gave `{}` another width or kind, or isolated it",
+                earlier.printed
+            ));
+        }
+    }
     if newname != name {
         check_local_name(fd, newname)?;
     }
-    let number = library_number(fd, name);
-    let name = number.as_deref().unwrap_or(name);
-    if kuna_decomp::kuna_stackobjectasserts::apply(fd, name, newname, retype.clone())? {
-        return Ok(None);
-    }
-    let (target, name) = resolve_target(fd, name, retype.is_none().then_some(newname), maxduplicates, arch)?;
+    let (target, name) = match &key {
+        Some(key) => resolve_key(fd, key, maxduplicates, arch)?,
+        None => {
+            let number = library_number(fd, name);
+            let name = number.as_deref().unwrap_or(name);
+            if kuna_decomp::kuna_stackobjectasserts::apply(fd, name, newname, retype.clone())? {
+                return Ok(None);
+            }
+            resolve_target(fd, name, retype.is_none().then_some(newname), maxduplicates, arch)?
+        }
+    };
     let name = name.as_str();
     let sym = match target {
         LocalTarget::Printed(target) => {
@@ -818,4 +853,402 @@ fn bind_printed_local(
         scope.set_attribute(sym, varnode_flags::namelock);
     }
     Ok(sym)
+}
+
+/// A variable named by where the function keeps it and the lowest address of
+/// an instruction that defines it: the operand `name` and `type` take in place
+/// of a printed name (`docs/cli.md`, "A key names a local").
+///
+/// `%<register>@<definition>` names a variable in exactly that register, never
+/// a wider or narrower one; `stack<+|->0x<offset>@<definition>` one whose first
+/// byte is at that offset from the stack pointer's value at the function's
+/// entry. The definition is `0x<address>`, the lowest address of an
+/// instruction that writes the variable in that storage, or `none` when none
+/// does. A phi node and a call's possible write (`MULTIEQUAL`, `INDIRECT`) are
+/// no instruction writing it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariableKey {
+    pub storage: KeyStorage,
+    pub defined_at: Option<u64>,
+}
+
+/// Where a [`VariableKey`]'s variable is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyStorage {
+    /// A register, by the name the processor specification gives it, or by
+    /// that name in the other case when only one register answers to it.
+    Register(String),
+    /// A stack slot, by its offset from the stack pointer at entry.
+    Stack(i64),
+}
+
+impl fmt::Display for VariableKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.storage {
+            KeyStorage::Register(register) => write!(f, "register {register}"),
+            KeyStorage::Stack(offset) if *offset < 0 => {
+                write!(f, "the stack slot at -{:#x}", offset.unsigned_abs())
+            }
+            KeyStorage::Stack(offset) => write!(f, "the stack slot at {offset:#x}"),
+        }?;
+        match self.defined_at {
+            Some(address) => write!(f, " first defined at {address:#x}"),
+            None => f.write_str(" that no instruction defines"),
+        }
+    }
+}
+
+impl VariableKey {
+    const FORMS: &'static str = "a key is %<register>@<definition> or \
+        stack<+|->0x<offset>@<definition>, where the definition is 0x<address> or none";
+
+    /// The key `text` spells, or `None` when `text` is no key: a key starts
+    /// with `%`, `stack+` or `stack-`, which no C identifier does.
+    pub fn parse(text: &str) -> Option<Result<Self, String>> {
+        let register = text.strip_prefix('%');
+        if register.is_none() && !text.starts_with("stack+") && !text.starts_with("stack-") {
+            return None;
+        }
+        let bad = |why: &str| format!("`{text}` is not a variable key: {why}; {}", Self::FORMS);
+        let Some((storage, definition)) = text.rsplit_once('@') else {
+            return Some(Err(bad("it has no @<definition>")));
+        };
+        let defined_at = match definition {
+            "none" => None,
+            _ => match hex(definition) {
+                Some(address) => Some(address),
+                None => return Some(Err(bad("its definition is neither 0x<address> nor none"))),
+            },
+        };
+        let storage = match register {
+            Some(_) => {
+                let name = &storage[1..];
+                if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                    return Some(Err(bad("its register is not a register name")));
+                }
+                KeyStorage::Register(name.to_string())
+            }
+            None => {
+                let (negative, digits) = match storage.strip_prefix("stack-") {
+                    Some(digits) => (true, digits),
+                    None => (false, &storage["stack+".len()..]),
+                };
+                let magnitude = hex(digits).ok_or_else(|| bad("its offset is not 0x<offset>"));
+                let offset = magnitude.and_then(|magnitude| {
+                    let offset = if negative {
+                        0i64.checked_sub_unsigned(magnitude)
+                    } else {
+                        i64::try_from(magnitude).ok()
+                    };
+                    offset.ok_or_else(|| bad("its offset does not fit in 64 bits"))
+                });
+                match offset {
+                    Ok(offset) => KeyStorage::Stack(offset),
+                    Err(error) => return Some(Err(error)),
+                }
+            }
+        };
+        Some(Ok(Self { storage, defined_at }))
+    }
+}
+
+/// `0x` and lowercase or uppercase hexadecimal digits.
+fn hex(text: &str) -> Option<u64> {
+    let digits = text.strip_prefix("0x")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u64::from_str_radix(digits, 16).ok()
+}
+
+/// One variable a [`VariableKey`] can name: a Symbol, which the naming pass
+/// linked its highs to, or a printed local no Symbol backs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keyed {
+    Symbol(SymbolId),
+    High(HighVariableId),
+}
+
+/// The storage a key's variable must occupy.
+struct KeyPlace {
+    space: Rc<AddrSpace>,
+    offset: u64,
+    /// The register's width; `None` for a stack slot, which a key names by its
+    /// first byte alone.
+    size: Option<int4>,
+}
+
+impl KeyPlace {
+    fn of(fd: &Funcdata, key: &VariableKey, arch: Option<&Architecture>) -> Result<Self, String> {
+        match &key.storage {
+            KeyStorage::Register(name) => {
+                let arch = arch.ok_or_else(|| {
+                    format!("{key} names a register, which needs the program's processor specification")
+                })?;
+                let lookup = arch.translate();
+                let found = match lookup.probe_register(name) {
+                    Some(found) => vec![found],
+                    None => {
+                        let mut found = Vec::new();
+                        for other in [name.to_ascii_uppercase(), name.to_ascii_lowercase()] {
+                            if &other == name {
+                                continue;
+                            }
+                            if let Some(storage) = lookup.probe_register(&other) {
+                                if !found.contains(&storage) {
+                                    found.push(storage);
+                                }
+                            }
+                        }
+                        found
+                    }
+                };
+                let [storage] = &found[..] else {
+                    return Err(format!(
+                        "The processor specification has {} register named {name} in any case",
+                        if found.is_empty() { "no" } else { "more than one" }
+                    ));
+                };
+                let space = storage
+                    .space
+                    .clone()
+                    .ok_or_else(|| format!("The processor specification gives register {name} no space"))?;
+                let size = int4::try_from(storage.size)
+                    .map_err(|_| format!("Register {name} is wider than any variable"))?;
+                Ok(Self { space, offset: storage.offset, size: Some(size) })
+            }
+            KeyStorage::Stack(offset) => {
+                let space = fd
+                    .get_scope_local()
+                    .map(|scope| Rc::clone(scope.get_space_id()))
+                    .filter(|space| space.get_type() == IPTR_SPACEBASE)
+                    .ok_or_else(|| format!("{key} names a stack slot, and the function has no stack frame"))?;
+                let offset = space.wrap_offset(*offset as u64); // cast: two's complement, wrapped to the space
+                Ok(Self { space, offset, size: None })
+            }
+        }
+    }
+
+    fn holds(&self, at: &Address, size: int4) -> bool {
+        at.get_space().is_some_and(|space| space.get_index() == self.space.get_index())
+            && at.get_offset() == self.offset
+            && self.size.is_none_or(|width| width == size)
+    }
+
+    /// Does `size` bytes at `at` lie in the `extent` bytes from the key's place?
+    fn within(&self, at: &Address, size: int4, extent: u64) -> bool {
+        at.get_space().is_some_and(|space| space.get_index() == self.space.get_index())
+            && self
+                .space
+                .wrap_offset(at.get_offset().wrapping_sub(self.offset))
+                .checked_add(size.max(0) as u64) // cast: a non-negative size
+                .is_some_and(|end| end <= extent)
+    }
+}
+
+/// The lowest address of an operation in `defs` that writes a variable: not
+/// a phi node, and not a call's possible write.
+fn first_definition(fd: &Funcdata, defs: impl Iterator<Item = kuna_decomp::context::OpId>) -> Option<u64> {
+    defs.filter_map(|op| fd.obank().get(op))
+        .filter(|op| !matches!(op.code(), OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT))
+        .map(|op| op.get_addr().get_offset())
+        .min()
+}
+
+/// The local `key` names, with the name the pass printed for it, which the
+/// directive is recorded under so that the batch's later directives read it
+/// as they read any other ([`resolve_local`]).
+fn resolve_key(
+    fd: &mut Funcdata,
+    key: &VariableKey,
+    maxduplicates: u32,
+    arch: Option<&Architecture>,
+) -> Result<(LocalTarget, String), String> {
+    // A definition is the byte address an instruction has, which is the
+    // address kuna prints only where code is addressed in bytes.
+    if let Some(words) = fd.get_address().get_space().map(|space| space.get_word_size()).filter(|&size| size != 1) {
+        return Err(format!(
+            "{key} names its definition by a byte address, and this function's code is addressed in words of {words} bytes"
+        ));
+    }
+    let place = KeyPlace::of(fd, key, arch)?;
+    if place.size.is_none() {
+        let object = kuna_decomp::kuna_stackobjects::objects(fd).iter().find(|object| {
+            object.address.get_space().is_some_and(|space| space.get_index() == place.space.get_index())
+                && place.space.wrap_offset(place.offset.wrapping_sub(object.address.get_offset()))
+                    < object.size.max(0) as u64 // cast: a non-negative object size
+        });
+        if let Some(object) = object {
+            return Err(format!(
+                "{key} lies in the stack object {}, which a variable key does not name",
+                object.name
+            ));
+        }
+    }
+    // Each variable with storage at the key's place, and the first
+    // definition written there: in the register, or in the stack bytes from
+    // the key's offset to the end of the widest instance that starts there.
+    // A write the variable's other storage takes is not one, as a copy kept
+    // in another register or slot is another variable to the key.
+    let mut found: Vec<(Keyed, Option<u64>)> = Vec::new();
+    let add = |found: &mut Vec<(Keyed, Option<u64>)>, keyed: Keyed, first: Option<u64>| {
+        match found.iter_mut().find(|(other, _)| *other == keyed) {
+            Some((_, at)) => *at = [*at, first].into_iter().flatten().min(),
+            None => found.push((keyed, first)),
+        }
+    };
+    let highs: Vec<HighVariableId> = fd
+        .high_bank()
+        .iter()
+        .filter(|(_, h)| h.kuna_symbol_offset() < 0 && !h.kuna_global())
+        .map(|(id, _)| id)
+        .collect();
+    for id in highs {
+        let Some(h) = fd.high_bank().get(id) else { continue };
+        let instances: Vec<_> = (0..h.num_instances())
+            .filter_map(|i| fd.vbank().get(h.get_instance(i)))
+            .filter(|v| !v.is_constant())
+            .collect();
+        let first_byte: Vec<_> = instances.iter().filter(|v| place.holds(v.get_addr(), v.get_size())).collect();
+        if first_byte.is_empty() {
+            continue;
+        }
+        let here: Vec<_> = match place.size {
+            Some(_) => first_byte,
+            None => {
+                let extent = first_byte.iter().map(|v| v.get_size().max(0) as u64).max().unwrap_or(0); // cast: a non-negative size
+                instances.iter().filter(|v| place.within(v.get_addr(), v.get_size(), extent)).collect()
+            }
+        };
+        let keyed = h.kuna_link_symbol().map_or(Keyed::High(id), Keyed::Symbol);
+        let defs: Vec<_> = here.iter().filter(|v| v.is_written()).filter_map(|v| v.get_def()).collect();
+        let first = first_definition(fd, defs.into_iter());
+        add(&mut found, keyed, first);
+    }
+    // A stack Symbol with no high at its first byte: a local reached through
+    // its address, defined by the writes its highs take inside it.
+    if place.size.is_none() {
+        let symbols: Vec<(SymbolId, int4)> = fd
+            .get_scope_local()
+            .map(|lm| {
+                lm.named_symbol_storage()
+                    .into_iter()
+                    .filter(|(_, at, size, _)| place.holds(at, *size))
+                    .map(|(sym, _, size, _)| (sym, size))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (sym, size) in symbols {
+            if found.iter().any(|(keyed, _)| *keyed == Keyed::Symbol(sym)) {
+                continue;
+            }
+            let extent = size.max(0) as u64; // cast: a non-negative size
+            let defs: Vec<_> = fd
+                .high_bank()
+                .iter()
+                .filter(|(_, h)| h.kuna_link_symbol() == Some(sym))
+                .flat_map(|(_, h)| (0..h.num_instances()).map(move |i| h.get_instance(i)))
+                .filter_map(|vn| fd.vbank().get(vn))
+                .filter(|v| v.is_written() && place.within(v.get_addr(), v.get_size(), extent))
+                .filter_map(|v| v.get_def())
+                .collect();
+            let first = first_definition(fd, defs.into_iter());
+            add(&mut found, Keyed::Symbol(sym), first);
+        }
+    }
+    let matching: Vec<Keyed> =
+        found.into_iter().filter(|(_, first)| *first == key.defined_at).map(|(keyed, _)| keyed).collect();
+    let keyed = match matching[..] {
+        [keyed] => keyed,
+        [] => return Err(format!("No variable is {key}")),
+        _ => return Err(format!("More than one variable is {key} ({})", matching.len())),
+    };
+    match keyed {
+        Keyed::Symbol(sym) => {
+            let name = fd
+                .get_scope_local()
+                .and_then(|lm| lm.database().try_symbol(sym).map(|symbol| symbol.name.clone()))
+                .ok_or_else(|| format!("No symbol for {key}"))?;
+            Ok((LocalTarget::Symbol(sym), name))
+        }
+        Keyed::High(high) => {
+            let name = fd
+                .high_bank()
+                .get(high)
+                .and_then(|h| kuna_decomp::kuna_libcnames::shown_number(fd, high).or(h.kuna_name()))
+                .map(str::to_string)
+                .ok_or_else(|| format!("{key} is printed inside an expression, not as a variable"))?;
+            // An earlier directive in the batch bound it: the batch's Symbol
+            // is the variable now.
+            if let Some(bound) = fd
+                .kuna_directive_symbols()
+                .iter()
+                .find(|d| d.bound.as_ref().is_some_and(|(_, _, h)| *h == high))
+            {
+                return Ok((LocalTarget::Symbol(bound.symbol), bound.printed.clone()));
+            }
+            match printed_local(fd, high, &name, maxduplicates)? {
+                Some(target) => Ok((LocalTarget::Printed(target), name)),
+                None => Err(format!("A Symbol the analysis did not link to {name} owns the storage of {key}")),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::{KeyStorage, VariableKey};
+
+    fn parse(text: &str) -> Option<Result<VariableKey, String>> {
+        VariableKey::parse(text)
+    }
+
+    #[test]
+    fn a_key_is_a_register_or_a_stack_offset_and_the_first_definition() {
+        assert_eq!(
+            parse("%edi@0x1141"),
+            Some(Ok(VariableKey { storage: KeyStorage::Register("edi".into()), defined_at: Some(0x1141) }))
+        );
+        assert_eq!(
+            parse("stack-0x18@none"),
+            Some(Ok(VariableKey { storage: KeyStorage::Stack(-0x18), defined_at: None }))
+        );
+        assert_eq!(
+            parse("stack+0x8@0x401000"),
+            Some(Ok(VariableKey { storage: KeyStorage::Stack(8), defined_at: Some(0x40_1000) }))
+        );
+        assert_eq!(
+            parse("stack-0x8000000000000000@none"),
+            Some(Ok(VariableKey { storage: KeyStorage::Stack(i64::MIN), defined_at: None }))
+        );
+        assert_eq!(
+            VariableKey { storage: KeyStorage::Stack(-0x18), defined_at: Some(0x1141) }.to_string(),
+            "the stack slot at -0x18 first defined at 0x1141"
+        );
+        assert_eq!(
+            VariableKey { storage: KeyStorage::Register("edi".into()), defined_at: None }.to_string(),
+            "register edi that no instruction defines"
+        );
+    }
+
+    #[test]
+    fn a_name_is_no_key_and_a_malformed_key_is_refused() {
+        for name in ["v1", "stack", "stack_0x18", "local_18", "edi"] {
+            assert_eq!(parse(name), None, "{name}");
+        }
+        for bad in [
+            "%edi",
+            "%@0x10",
+            "%e-di@0x10",
+            "%edi@1141",
+            "%edi@0x",
+            "%edi@None",
+            "stack-18@none",
+            "stack+0x@none",
+            "stack-0x8000000000000001@none",
+            "stack+0x8000000000000000@none",
+        ] {
+            assert!(matches!(parse(bad), Some(Err(_))), "{bad}");
+        }
+    }
 }
