@@ -3383,6 +3383,59 @@ Used by `tests/stages/kuna-passthrough-narrowret.xml`,
 `tests/cli/forwarded-argument-beside-a-double-survives-a-claimed-result.json` and
 `tests/cli/forwarded-argument-survives-beside-a-widened-path.json`.
 
+### `passthrough_regfiles_x86_64.so`, `passthrough_regfiles_aarch64.so` — arguments bound across register files
+
+Both are `passthrough_regfiles.c` built by zig 0.16.0 (`zig cc -target <arch>-linux-gnu.2.38 -O2
+-fPIC -shared -fno-sanitize=undefined -Wl,-z,now -Wl,-S`): `passthrough_regfiles_x86_64.so`
+(3752 bytes, SHA-256 `e85ed3bc42a1dc50eff7df252f1f86a154cf31b1b254bd0be73e6f19e91aceff`) and
+`passthrough_regfiles_aarch64.so` (3584 bytes, SHA-256
+`d73b3fa9be5420e5386875d3f71aeed56ed0ca3e8de02e245d8c93bacf702f1e`). Each `call_*` export calls a hidden
+`noinline` callee: `call_scale` hands its own `double` on and loads an `int`, `call_halve` hands its
+`int` on and loads a `double`, `call_put` is `call_scale` as a tail jump, `call_mix` hands its `int`
+on and loads a `double` for a callee that passes its `double` unread to the undefined `ext_scale`;
+`call_lerp`, `call_both` and `call_fwd` are the controls. Used by
+`tests/cli/passthrough-binds-arguments-across-register-files.json` and its `-aarch64` twin.
+
+### `passthrough_slotwrite_x86_64.so` — a float argument slot inside a whole written `xmm0`
+
+`passthrough_slotwrite_x86_64.s` assembled and linked by zig 0.16.0 (`zig cc -target
+x86_64-linux-gnu.2.38 -shared -nostdlib -Wl,-S -Wl,-z,now`), 1816 bytes, SHA-256
+`064625dc50b315e921f94917745a1684c3f639c8e865545a01c9caf8b3de239c`: gcc -O2 shapes that write all of
+`xmm0` before a call reads its `XMM0_Qa` slot (`pxor` in front of `cvtss2sd` and `cvtsi2sdl`, `movq
+%rax,%xmm0`, `movapd %xmm1,%xmm0`), each calling a local `ly(double,int)`. Used by
+`tests/cli/passthrough-takes-a-float-slot-in-a-written-register.json`.
+
+### `passthrough_floattail_x86_64.so` — a `double` a callee hands to a variadic tail
+
+`passthrough_floattail.c` built as `passthrough_regfiles`, 2672 bytes, SHA-256
+`f32cc1df6b9ac1bc1182f6b864115ad70af839a12f75b8a7d7fa0ec99ba2b463`: the hidden `dtostr` hands its
+`double` to `snprintf`'s tail with `mov $1,%eax`, and `dump` hands its own `double` on untouched.
+Used by `tests/cli/passthrough-takes-a-double-a-callee-hands-to-a-variadic-tail.json`.
+
+### `passthrough_handedresult_x86_64.so`, `passthrough_handedresult_aarch64.so` — a call result handed straight on
+
+`passthrough_handedresult.c` built as `passthrough_regfiles`: `passthrough_handedresult_x86_64.so`
+(2808 bytes, SHA-256 `c7e9bc8b5bf77b651a4c2d93120582556919a5fa0bda0d4ee88105eeeb257cac`) and
+`passthrough_handedresult_aarch64.so` (2856 bytes, SHA-256
+`5e18d85297c5ddb6e5a32a5f1ea2a1e28b7882d60a70de36bcbb08a5e69a5de7`): `get_fixed` tail-calls the hidden
+`fixed(void *,double,const char *)` with `strtod`'s result still in `xmm0`/`d0`. Used by
+`tests/cli/passthrough-passes-a-call-result-handed-straight-on.json` and its `-aarch64` twin.
+
+### `varargsave_leftover_x86_64.so`, `varargsave_vacopy_aarch64.so`, `varargsave_clangframe_x86_64.so` — register-save prologues
+
+`varargsave_leftover_x86_64.s` (gcc -O2's shape of libtiff `TIFFErrorExtR`: three named parameters,
+`rcx` left holding the save area at a handler call) assembled as `passthrough_slotwrite`, 2440
+bytes, SHA-256 `6ea1e8d939379d7927561adee1e28b5e77c7ef39915e2c3174561639440f44d9`.
+`varargsave_vacopy_aarch64.s` (gcc's shape of jansson's AArch64 `error_set`: the `va_list` copied
+through `q0` and `q1` for `vsnprintf`) assembled by zig 0.16.0 (`zig cc -target
+aarch64-linux-gnu.2.38 -shared -Wl,-S -Wl,-z,now`), 2624 bytes, SHA-256
+`01f182bb5fe8d05b3809f6d14c3021f64a375ace5ecd3239fe69423c2b063d1e`. `varargsave_clangframe.c` built as
+`passthrough_regfiles` for x86-64, 2752 bytes, SHA-256
+`012d01f4bb76451eae44fc1d7e65965bbd9332bb2089ef147e445096b9e3a7a2`: clang's save area starts at the
+stack pointer. Used by `tests/cli/varargsave-gives-an-unfoldable-prologue-its-named-parameters.json`,
+`tests/cli/varargsave-folds-a-va-list-copied-through-q-registers.json` and
+`tests/cli/varargsave-folds-a-clang-frame-at-the-save-area.json`.
+
 ### `fwdbyte_a64.so`, `fwdbyte_a64be.so`, `fwdbyte_arm.so`, `fwdbyte_ppc.so`, `fwdbyte_ppc64le.so` — an argument forwarded to a call whose one-byte result is returned
 
 All five are `fwdbyte.c` built by Ubuntu GCC 15.2.0 with GNU ld 2.46, not stripped:

@@ -1,0 +1,51 @@
+{
+  "schema": "re-probe/1",
+  "kind": "cli",
+  "cmd": [
+    "{{KUNA}}",
+    "decompile-all",
+    "{{BIN}}"
+  ],
+  "cwd": "{{WORK}}",
+  "env": {
+    "SLEIGHHOME": "{{SPECS}}"
+  },
+  "stdin": null,
+  "timeout_s": 120,
+  "repeat": 1,
+  "target": {
+    "binary_rel": "decompiler/crates/kuna-analysis/tests/fixtures/passthrough_regfiles_aarch64.so",
+    "binary_sha256": "d73b3fa9be5420e5386875d3f71aeed56ed0ca3e8de02e245d8c93bacf702f1e",
+    "binary_size": 3584,
+    "binary_source": "in-repo",
+    "in_repo_path": "decompiler/crates/kuna-analysis/tests/fixtures/passthrough_regfiles_aarch64.so",
+    "selector": "call_scale",
+    "selector_kind": "name"
+  },
+  "expect": {
+    "exit_code": {
+      "eq": 0
+    },
+    "stdout_matches": [
+      "double call_scale\\(double a0\\)",
+      "return sub_106bc\\(a0,7\\) \\+ 1\\.0;",
+      "int call_halve\\(int a0\\)",
+      "return sub_106e8\\(9\\.0,a0\\) \\+ 2;",
+      "void call_put\\(double a0\\)",
+      "sub_10734\\(a0,3\\); // tail-call",
+      "int call_mix\\(int a0\\)",
+      "return sub_10748\\(a0\\) \\+ 1; // warn: argument in d0 not printed: sub_10748's recovered parameters do not take it",
+      "v1 = sub_1078c\\(a0,4\\.0,3\\);",
+      "return sub_107bc\\(a0,a1\\) \\* 3\\.0;",
+      "return sub_107e8\\(4,0x28\\) << 1;"
+    ],
+    "stdout_absent": [
+      "sub_106bc\\(7\\)",
+      "sub_106e8\\(9\\.0\\)",
+      "sub_10734\\(3\\)",
+      "sub_10748\\(0x4004000000000000\\)"
+    ]
+  },
+  "notes": "The AAPCS64 twin of passthrough-binds-arguments-across-register-files. call_halve and call_mix also need the SysV vector-count test to take only a general register: fmov d0 zeroes the rest of z0, and that write read as the count, so the calls were taken to be variadic and passed nothing they forward.",
+  "probe_id": "p-00522f035cd8"
+}

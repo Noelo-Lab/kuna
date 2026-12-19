@@ -1,7 +1,7 @@
 //! Unit tests for the `passthrough` option surface and the decisions the module
 //! makes without a function in front of it: which ranges a claim covers
 //! ([`overlaps_claim`]), which forwarded registers extend a
-//! settled argument list ([`extension`], [`extension_past_gaps`]), and the width a callee's body says it
+//! settled argument list ([`extension`], [`positional_plan`]), and the width a callee's body says it
 //! consumes ([`crate::p4_calls::kuna_calleedeadarg::CalleeEntryDead::live_input_width`]).
 //! The end-to-end behaviour is
 //! `tests/cli/passthrough-gives-a-forwarding-function-its-parameter.json` and
@@ -434,56 +434,103 @@ fn a_list_that_already_covers_or_contradicts_the_stated_one_is_left_alone() {
 const XMM0: u64 = 0x1200;
 const XMM1: u64 = 0x1220;
 
-fn file(k: &[u64], stated: &[u64]) -> Vec<Option<crate::dtype::type_class>> {
-    use crate::dtype::type_class::{TYPECLASS_FLOAT, TYPECLASS_GENERAL};
-    stated.iter().map(|o| Some(if k.contains(o) { TYPECLASS_FLOAT } else { TYPECLASS_GENERAL })).collect()
+/// The SysV x86-64 input list's fill order: the eight float registers, then
+/// the six core ones.
+fn rank(a: &Address) -> Option<usize> {
+    [XMM0, XMM1, 0, 0, 0, 0, 0, 0, RDI, RSI, RDX].iter().position(|&o| o != 0 && o == a.get_offset())
+}
+
+fn plan(have: &[u64], stated: &[u64], offered: &[u64], placed: bool) -> Plan {
+    let sp = reg_space();
+    positional_plan(&regs(&sp, have), &regs(&sp, stated), &regs(&sp, offered), false, rank, |_| placed, |_| false)
 }
 
 #[test]
-fn an_unforwarded_float_register_does_not_stop_the_core_registers() {
+fn a_variadic_callees_named_parameters_go_first_and_the_rest_follow() {
     let sp = reg_space();
-    let offs = [XMM0, RDI, RSI];
-    let files = file(&[XMM0, XMM1], &offs);
-    let got = extension_past_gaps(&[], &regs(&sp, &offs), &regs(&sp, &[RDI, RSI]), |k| files[k], |_| true);
-    assert_eq!(got, vec![0, 1], "movq %xmm0,%rax in the callee: rdi and rsi are still where they were");
-    let offs = [XMM0, XMM1, RDI];
-    let files = file(&[XMM0, XMM1], &offs);
-    let got = extension_past_gaps(&[], &regs(&sp, &offs), &regs(&sp, &[XMM1, RDI]), |k| files[k], |_| true);
-    assert_eq!(got, vec![1], "xmm1 without xmm0 sits in the wrong register; rdi does not");
+    let got = positional_plan(&regs(&sp, &[XMM0, RDI, RSI]), &regs(&sp, &[RDI, RSI]), &[], true, rank, |_| true, |_| false);
+    assert_eq!(got.picks, vec![Pick::Have(1), Pick::Have(2), Pick::Have(0)], "err(tif,fmt,x): x follows the named ones");
+    assert!(got.refused.is_empty());
+    let got = positional_plan(&regs(&sp, &[XMM0, RDI]), &regs(&sp, &[RDI, RSI]), &[], true, rank, |_| true, |_| false);
+    assert_eq!(got.picks, vec![Pick::Have(1)], "a named rsi the call does not pass ends the list");
+    assert_eq!(got.refused, vec![0]);
 }
 
 #[test]
-fn a_gap_still_stops_its_own_register_file() {
-    let sp = reg_space();
-    let offs = [XMM0, RDI, RSI, RDX];
-    let files = file(&[XMM0], &offs);
-    let got = extension_past_gaps(&[], &regs(&sp, &offs), &regs(&sp, &[RDI, RDX]), |k| files[k], |_| true);
-    assert_eq!(got, vec![0], "rsi is not forwarded: stop before rdx");
+fn a_forwarded_float_goes_in_front_of_the_core_register_the_call_loads() {
+    let got = plan(&[RDI], &[XMM0, RDI], &[XMM0], true);
+    assert_eq!(got.picks, vec![Pick::Offered(0), Pick::Have(0)], "scale(x, 7): the 7 left first binds to the double");
+    assert!(got.refused.is_empty());
 }
 
 #[test]
-fn a_register_the_model_would_place_elsewhere_is_not_taken() {
-    let sp = reg_space();
-    let offs = [XMM0, RDX];
-    let files = file(&[XMM0], &offs);
-    let got = extension_past_gaps(&[], &regs(&sp, &offs), &regs(&sp, &[RDX]), |k| files[k], |_| false);
-    assert!(got.is_empty(), "Windows x64: without xmm0 the pointer would arrive in rcx");
-    let got = extension_past_gaps(&[], &regs(&sp, &offs), &regs(&sp, &[RDX]), |k| files[k], |kept| kept != [1]);
-    assert!(got.is_empty());
+fn a_stated_register_the_call_does_not_pass_ends_the_list() {
+    let got = plan(&[RDI, RSI], &[XMM0, RDI, RSI], &[], true);
+    assert!(got.picks.is_empty());
+    assert_eq!(got.refused, vec![0, 1], "movq %xmm0,%rax in the callee: rdi and rsi would bind to a0 and a1");
+    let got = plan(&[XMM1, RDI], &[XMM0, XMM1, RDI], &[], true);
+    assert_eq!(got.refused, vec![0, 1], "xmm1 without xmm0 binds to the first double");
 }
 
 #[test]
-fn a_settled_list_is_extended_past_a_float_gap_only_in_order() {
+fn a_settled_list_is_bound_along_the_stated_order() {
+    use Pick::{Have, Offered};
+    let got = plan(&[RDI], &[XMM0, RDI, RSI], &[XMM0, RSI], true);
+    assert_eq!(got.picks, vec![Offered(0), Have(0), Offered(1)], "xmm0 in front of the settled rdi, rsi after it");
+    let got = plan(&[RSI], &[RDI, RSI], &[RDI], true);
+    assert_eq!(got.picks, vec![Offered(0), Have(0)], "the forwarded rdi goes in front of a settled rsi");
+    let got = plan(&[RDI], &[XMM0, RDI, RSI], &[RSI], true);
+    assert!(got.picks.is_empty() && got.refused == [0], "no xmm0: rdi would bind to the double, rsi to the int");
+}
+
+#[test]
+fn an_argument_the_callee_does_not_state_in_front_of_one_it_does_is_refused() {
+    let got = plan(&[XMM0], &[RDI], &[RDI], true);
+    assert_eq!(got.picks, vec![Pick::Offered(0)]);
+    assert_eq!(got.refused, vec![0], "mix(a, 2.5) against int mix(int a0): 2.5 would bind to a0");
+}
+
+#[test]
+fn an_argument_past_the_whole_stated_list_follows_it() {
+    let got = plan(&[XMM0, RDI], &[XMM0], &[], true);
+    assert_eq!(got.picks, vec![Pick::Have(0), Pick::Have(1)], "the stated double binds; the int is past every parameter");
+    assert!(got.refused.is_empty());
+}
+
+#[test]
+fn an_argument_past_the_whole_list_the_callee_never_reads_is_dropped() {
     let sp = reg_space();
-    let offs = [XMM0, RDI, RSI];
-    let files = file(&[XMM0], &offs);
-    let stated = regs(&sp, &offs);
-    let got = extension_past_gaps(&regs(&sp, &[RDI]), &stated, &regs(&sp, &[RSI]), |k| files[k], |_| true);
-    assert_eq!(got, vec![0], "the caller's own rdi, then the forwarded rsi");
-    let got = extension_past_gaps(&regs(&sp, &[RSI]), &stated, &regs(&sp, &[RDI]), |k| files[k], |_| true);
-    assert!(got.is_empty(), "rdi cannot follow a settled rsi");
-    let got = extension_past_gaps(&regs(&sp, &[RDI]), &stated, &regs(&sp, &[XMM0, RSI]), |k| files[k], |_| true);
-    assert_eq!(got, vec![1], "xmm0 cannot follow a settled rdi; rsi still can");
+    let got = positional_plan(&regs(&sp, &[XMM0, RDI, RSI]), &regs(&sp, &[XMM0]), &[], false, rank, |_| true, |h| h > 0);
+    assert_eq!(got.picks, vec![Pick::Have(0)], "fscale(float): the rdi and esi gcc set for the next call are no arguments");
+    assert_eq!(got.dropped, vec![1, 2]);
+    assert!(got.refused.is_empty());
+}
+
+#[test]
+fn an_unread_argument_a_kept_one_follows_holds_its_slot() {
+    let sp = reg_space();
+    let got = positional_plan(&regs(&sp, &[RDI, RSI, RDX]), &[], &[], false, rank, |_| true, |h| h == 0);
+    assert_eq!(got.picks, vec![Pick::Have(0), Pick::Have(1), Pick::Have(2)], "count(seed, 2, id) never reads seed: count(2, id) binds 2 to it");
+    assert!(got.dropped.is_empty() && got.refused.is_empty());
+    let got = positional_plan(&regs(&sp, &[RDI, RSI, RDX]), &[], &[], false, rank, |_| true, |h| h != 1);
+    assert_eq!(got.picks, vec![Pick::Have(0), Pick::Have(1)], "only the trailing unread rdx goes");
+    assert_eq!(got.dropped, vec![2]);
+}
+
+#[test]
+fn a_leading_run_of_the_stated_list_is_already_bound() {
+    let got = plan(&[RDI], &[RDI, RSI], &[], true);
+    assert_eq!(got.picks, vec![Pick::Have(0)]);
+    assert!(got.refused.is_empty());
+}
+
+#[test]
+fn an_insertion_the_model_would_place_elsewhere_is_not_made() {
+    let got = plan(&[RDX], &[XMM0, RDX], &[XMM0], false);
+    assert!(got.picks.is_empty(), "Windows x64: with xmm0 in front, the model puts the pointer elsewhere");
+    assert_eq!(got.refused, vec![0], "and without it rdx binds to the double");
+    let got = plan(&[], &[XMM0, RDX], &[XMM0, RDX], false);
+    assert_eq!(got.picks, vec![Pick::Offered(0), Pick::Offered(1)], "no argument of the call's own moves");
 }
 
 #[test]

@@ -3523,7 +3523,16 @@ classified:
   `r0` or `traj` in `r1`. A variadic callee is left alone: one that reads the model's last
   float argument register (a register-save prologue saves `xmm0`-`xmm7`) or that
   reads, on entry, a general register that carries the return value and no
-  argument (SysV `test %al,%al` on the vector-register count). Two other gates
+  argument (SysV `test %al,%al` on the vector-register count). A callee that
+  states its list answers for its float slots by that statement, and where the
+  caller wrote the slot inside a wider register, which heritage then guards as
+  that register, the statement registers the slot's trial itself
+  (`kuna_calleefloatreads.rs (stated_slot_width)`): gcc's `pxor %xmm0,%xmm0`
+  in front of `cvtss2sd 4(%rdi),%xmm0`, `movapd %xmm7,%xmm0` and `movq
+  %rax,%xmm0` all write the whole `xmm0`, and libtiff `L16fromY` printed
+  `LogL16fromY(em)` against `int LogL16fromY(double a0,int a1)`, the `em`
+  bound to the `double`; libpng's `png_set_cHRM` passed none of its eight
+  doubles to `png_fixed`. Two other gates
   take the same evidence. The ARM hard-float model refuses a `d`-register call
   trial without a callee contract (`kuna_armfloatreturn.rs (call_input_allowed)`),
   and a body that reads the whole `d` register is one, so `twocalls` passes the
@@ -8345,7 +8354,7 @@ at a direct, unlocked, non-variadic CALL is an argument when all of these hold:
   callee decompiled first) has a parameter starting at `R`;
 - that list is one `lock` would accept as an **arity claim**, or every register
   it names in `R`'s register file is one the callee's body takes (*What a body
-  takes*, below; *A gap stops its own register file* says what a file is)
+  takes*, below; *Arguments bind by position* says what a file is)
   (`RecoveredTypes::arity_sound`, computed only while the option is on): every
   parameter is in a register, the callee's body does not read the register its
   next parameter would arrive in (a variadic's register-save prologue does,
@@ -8393,7 +8402,19 @@ at a direct, unlocked, non-variadic CALL is an argument when all of these hold:
   argument but the return value, written and not read again between the call and
   the call or block start before it, is SysV's vector-register count (`xor
   %eax,%eax`), and a variadic callee may state an optional tail register it saves
-  (gnulib `open_safer(char const *,int,...)` saves only `rdx`);
+  (gnulib `open_safer(char const *,int,...)` saves only `rdx`). The count is an
+  integer, so only a register of a general output entry is taken for it
+  (`kuna_passthrough.rs (vector_count_register)`): an AArch64 `fmov d0,#9.0`
+  also zeroes the rest of the SVE register `z0` eight bytes at a time, and the
+  last of those writes, a piece of a float return register no parameter holds,
+  read as the count, so every call after a `double` the caller loads was taken
+  to be variadic and passed nothing it forwards (an x87 `fadd` that leaves
+  `ST0` for the call did the same on 32-bit x86). Nor is a piece of an
+  argument register the count: where a call's trial reads all of AArch64 `x0`
+  and the tail claim the `w0` inside it, heritage joins the halves with a
+  `PIECE` that reads the upper four bytes, and the function was taken to test
+  the count (`fwdwidth_a64`'s `keep`, which then passed `setk(v * 2.0)`
+  without the `base` it hands on);
 - the calling function is not variadic itself: its entry block does not read that
   return-only register before writing it or calling anything (`test %al,%al`). Its
   own recovery would read every register its prologue saves, and one argument
@@ -8418,7 +8439,12 @@ at a direct, unlocked, non-variadic CALL is an argument when all of these hold:
   recovered with a third parameter because the call to the variadic `sshfatal`
   is set up with `push %rdx; …; xor %eax,%eax`, and that push is gcc's
   stack-alignment filler; gnulib `open_safer` reads `rdx` only to pass it to
-  `open`'s `mode`;
+  `open`'s `mode`. A float register is never such a parameter: a caller passes
+  a float in a variadic tail only where it states so (SysV counts the vector
+  registers it fills in `al`), and no compiler pads a variadic call with one.
+  jansson `jsonp_dtostr(buf,size,value,prec)` hands `value` to
+  `snprintf(buf,size,"%.17g",value)` with `mov $1,%eax`, and taking that `xmm0`
+  for a tail value bound the buffer to the `double` at every call;
 - where the function touches the register nowhere, so that this pass has to
   claim it into existence (*The claim*, below), the claim does not fill a
   **hole** (`no_hole_before`). Parameters are positional: a claim at the third
@@ -8428,7 +8454,11 @@ at a direct, unlocked, non-variadic CALL is an argument when all of these hold:
   WRITES before reading. Otherwise the register becomes a parameter nothing
   sets: the `protoorder` fixture's `overrec` sets `rsi` to 16 and forwards
   `rdx`, and rendered `void overrec(unsigned long *a0,unsigned long a1,long a2)`
-  with `a1` in no statement, against the call site `overrec(v1)`;
+  with `a1` in no statement, against the call site `overrec(v1)`. The function's
+  own list is positional within one register file, so only the earlier stated
+  registers of the claimed register's file count: a `double` the function loads
+  into `xmm0` for the call is no hole in front of the `edi` it hands on
+  (`halve(a, 9.0)`);
 - the value at the call is the function's own input Varnode for exactly the
   trial's storage, or that input put back together from the pieces heritage
   split it into around a narrower read of the same register (`reassembled`,
@@ -8744,39 +8774,74 @@ argument, never an argument on its own), and the pass acts twice outside it:
   stand on the function's own input Varnode for exactly the trial's storage and
   satisfy the evidence, and keeps those Varnodes;
 - at the end of `ActionActiveParam::apply`, after `calleearityfwd`,
-  `calleearitylive` and `calleearitybody`, each such call's final list is
-  extended with the registers its callee's stated list names next, in order,
-  stopping at the first one the function does not forward. The final list must
-  be a leading run of the stated one, and a list holding a stack argument is
-  left alone.
+  `calleearitylive` and `calleearitybody`, each such call's final list is bound
+  to its callee's stated list by position (*Arguments bind by position*,
+  below): the stated registers in the stated order, each the call's own
+  argument or one the function forwards, up to the first that is neither. A
+  list holding a stack argument is left alone.
 
-**A gap stops its own register file.** Parameters are positional within one
-register file, not across files the convention fills independently
-(`kuna_passthrough.rs (extension_past_gaps)`). AAPCS-VFP, AAPCS64 and SysV
-x86-64 allocate float and core argument registers apart, so a stated `d0` or
-`xmm0` parameter the call does not get -- typically one the callee recovered
-as an integer, which the evidence above declines to forward because a
-float-register parameter of integer type is no claim about its kind -- leaves
-every core register after it where it was. Stopping at that first stated
-register dropped every forwarded argument behind it: Debian 12 armhf
-libasan's `__interceptor_modf` is `b __interceptor_modf.part.0`, and with the
+**Arguments bind by position.** An argument binds to the parameter at its
+position in the call's list: in the C, in a unit's declaration of the callee and
+in the facts' argument index alike (`kuna_passthrough.rs (positional_plan)`).
+AAPCS-VFP, AAPCS64 and SysV x86-64 allocate float and core argument registers
+apart, but the list prints the float registers first, so a call that loses a
+float the callee states moves every core argument into a float slot, and one
+that keeps a float the callee does not state moves them the other way. A
+wrapper that hands its own `double` on in `xmm0` and loads an `int` into `edi`
+(`double call_scale(double x) { return scale(x, 7) + 1.0; }`) printed
+`scale(7)` against `double scale(double a0,int a1)`, the `7` bound to the
+`double`; `int call_mix(int a) { return mix(a, 2.5) + 1; }` printed
+`mix(dat_2f8)` against `int mix(int a0)`, whose `double` goes unread to an
+import, the `2.5` bound to the `int`. So a forwarded register goes where the
+stated list has it, in front of the call's own arguments too, and a stated
+register the call neither passes nor forwards ends the list: an argument past
+it would bind to the parameter in front of its own. Of the call's own
+arguments the stated list does not name, one the model's fill order puts after
+every argument kept, once the whole stated list is kept, follows it; the
+others, and every argument past the end of the kept run, are refused, except
+that one past the whole stated list the callee's entry walk proves it never
+reads is dropped without a word: it is no argument (gcc's IPA-RA sets `rdi`
+and `esi` for the next call before calling `fscale(float)`, which never reads
+them). Only a trailing run of them is dropped, since dropping one moves every
+argument after it a slot forward: `count(seed, kind, id)` never reads `seed`,
+and `count(2, id)` would bind the `2` to it. A forwarded register past a stated
+register the call neither passes nor forwards is refused at the call with a
+warning, as the call's own arguments are (`kuna-passthrough-filegap.xml`). An insertion in front of the call's own arguments moves them, so it is made only
+where the model assigns the kept list (the settled list included) to exactly
+its stated storage at the callee's stated types. Where a float slot also
+consumes a core one, the register sits elsewhere once a gap is removed, and the
+insertion is not made: Windows x64 groups `xmm0` with `rcx`, and MIPS o32 rules
+make a leading float consume `a0`/`a1`. A register file is the type class of
+the model input entries the register overlaps, with grouped entries one file,
+as upstream's resource sections count them.
+
+This reverses an earlier rule that let a gap stop only its own file. Debian 12
+armhf libasan's `__interceptor_modf` is `b __interceptor_modf.part.0`, the
 callee recovered as `double part.0(unsigned long long a0,unsigned int a1)`
-(`a0` in `d0`) the wrapper printed `void modf(void)` and the call
-`__interceptor_modf.part.0()`, where `--option protoorder off` kept `r0`.
-gcc -O2 x86-64 `f(double x,int *p)` that moves `x` with `movq %xmm0,%rax` is
-recovered `(unsigned long a0,unsigned int *a1)`, and its tail-calling wrapper
-printed `f()` the same way. A register file is the type class of the model
-input entries the register overlaps, with grouped entries one file, as
-upstream's resource sections count them. So a stated register the call does
-not get stops the extension for the later stated registers of its own file
-only. A register of another file is taken only while the model assigns the
-list kept so far (the settled list included) to exactly its stated storage at
-the callee's stated types. Where a float slot also consumes a core one, the
-register sits elsewhere once the gap is removed, and the extension does not
-take it: Windows x64 groups `xmm0` with `rcx`, and MIPS o32 rules make a
-leading float consume `a0`/`a1`. The pass still never forwards the declined
-float register itself, so the wrapper prints `modf(unsigned int a0)` with
-`__interceptor_modf.part.0(a0)`, as with the option off.
+(`a0` in `d0`), and the pass declines to forward `d0` because a float-register
+parameter of integer type is no claim about its kind. Kept past that gap, the
+wrapper printed `__interceptor_modf.part.0(a0)`, the wrapper's `r0` bound to
+the callee's `d0` parameter; now the call passes nothing it cannot bind.
+
+A register the function forwards includes the result of an earlier call handed
+on in the storage it came back in, with no move between (`kuna_passthrough.rs
+(handed_call_result)`): libpng `png_get_sCAL_fixed` calls `strtod` and passes its
+`double` in `xmm0` straight to `png_fixed(png_ptr,fp,text)`, and the caller's
+own scoring left that trial inactive.
+
+**Every call binds to its callee's statement.** The same positional plan is
+applied, last in `ActionActiveParam::apply`, to every unlocked, non-variadic,
+direct call whose callee states a list in registers or stack slots, whether or
+not the pass captured anything for it (`kuna_passthrough.rs
+(bind_to_statement)`). An argument no slot binds truthfully is refused, and a
+warning at the call names it: `argument in d0 not printed: sub_10748's
+recovered parameters do not take it`, or `... take XMM0_Qa in front of it,
+which this call does not pass`. A list with a parameter joined from several
+registers is left alone, since position says nothing about its pieces. A
+callee whose recovered prototype is variadic states no types, but files its
+named parameters' storage (`kuna_protoorder.rs (state_variadic)`): a call's
+arguments in them go first, in their order, and every other argument follows
+as a variadic one, a `double` in `xmm0` too.
 
 **A forwarded register fills its slot.** A register trial the scoring leaves
 inactive because it stands on the function's own value -- its input Varnode, or
@@ -10095,8 +10160,11 @@ that hands its `va_list` to a callee (`vfprintf(f, fmt, ap)`), and
 `body_reads_save_area` refuses it otherwise: a load from a saved slot (gcc folds
 a `va_arg` whose offset it knows into `mov 0x28(%rsp),%eax`); a pointer into a
 saved slot, or `R` itself, loaded through, passed to a call or returned, or
-turned into another 64-bit value (`carries_pointer`; a flag, a comparison or
-the `eax` half `xor %eax,%eax` reads is none of these), except `R` stored as a
+turned into another 64-bit value (`carries_pointer`; a flag, a comparison,
+the `eax` half `xor %eax,%eax` reads, or a mask by a constant below `0x10000`
+is none of these: clang's frame puts the save area at the stack pointer itself,
+and the parity flag of `sub $0xd0,%rsp`, `popcount(rsp & 0xff)`, is no use of
+the area), except `R` stored as a
 value into a frame slot, the `va_list`'s `reg_save_area` field (a `va_arg` loop
 that keeps `R` in a register and adds `gp_offset` to it is refused); a load
 from a `va_list` whose `reg_save_area` field holds `R` (an unoptimized
@@ -10112,9 +10180,27 @@ parameters, and `ActionInputPrototype` gives the recovered prototype its `...`
 (mark_variadic)`); a prototype with no named parameter prints `(...)`. The
 `va_list` field initialisations stay as assignments (`v1 = 8; v3 = 0x30;
 v4 = __builtin_dwarf_cfa(); v5 = v2;`), and `va_arg` in a function's own body
-is not recognised. `protoorder` still declines a variadic recovered prototype
-(`Decline::Variadic`), so callers recover their own arguments to such a
-function. `tests/stages/kuna-varargsave.xml` checks two folded functions, the two refused
+is not recognised. `protoorder` still declines to state the types of a
+variadic recovered prototype (`Decline::Variadic`), but files its named
+parameters' storage, and a call binds its first arguments to them (*Every call
+binds to its callee's statement*, under `passthrough`).
+
+**A prologue that matches but cannot be folded** still makes the function
+variadic (`kuna_varargsave.rs (mark_unnamed)`): the saves stay in the body,
+reading the registers past the named ones as unnamed inputs (`in_XMM0_Qa`),
+and the recovered prototype is the named parameters and `...`, never the eight
+`xmm` registers first. The compiler starts each save area at the first unnamed
+register of its file, so the registers below it are named, and they stay
+parameters whether or not the body reads them (`mark_named`): an `-O0`
+`first0(int n, ...)` that never reads `n` keeps it. A file with no save area
+proves nothing (gcc saves none of a file `va_arg` never reads there), and none
+of its registers is made a parameter. libtiff `TIFFErrorExtR(tif,module,fmt,...)` builds the
+save area's address in `rcx` for its `va_list`, leaves it there at its error
+handler's call, and no callee read can prove the handler ignores `rcx`; it
+printed fourteen parameters, the `xmm` registers first, and each of its 417
+calls bound `tif` to a `double`. The same holds for an AArch64 prologue whose
+fold is refused for the body's reads (`find_aapcs64`), unless the prototype is
+locked or a `<stdarg.h>` name refuses it. `tests/stages/kuna-varargsave.xml` checks two folded functions, the two refused
 shapes and the option off. Windows x64 and every other target are untouched.
 
 On AArch64 (`kuna_varargsave.rs (fold_aapcs64)`, an `AARCH64:`
@@ -10140,7 +10226,10 @@ outside the areas, the `va_list` field it fills (an inline `va_arg` adds
 `__gr_offs` to `__gr_top` and loads through the sum). A pointer into the middle
 of a saved slot is refused wherever it is stored, because the reload of the
 slot it was spilled to is not followed. A load of such a field is a raw top:
-it may be stored again or returned, and a call that takes it needs the proof
+it may be stored again or returned, it does not reach past a call whose model
+does not keep its register (`ends_at_a_call`: jansson's `error_set` copies its
+`va_list` through `q0` and `q1` for `vsnprintf`, and the `q0` after that call
+is not the copied word), and a call that takes it needs the proof
 below, stored or not, so a `va_arg` that reloads `__gr_top` (at `-O0`, or after
 passing `ap` to a call) is refused. A call that takes a `va_list` and another
 frame address may write that address (a `va_copy` done by a helper), so the

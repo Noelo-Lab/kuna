@@ -190,6 +190,10 @@ pub struct Funcdata {
     /// (kuna `varargsave`) Set when the first heritage pass folded this
     /// function's variadic register-save prologue (`p4_calls/kuna_varargsave.rs`).
     pub(crate) kuna_vararg_save: bool,
+    /// (kuna `varargsave`) The first unnamed general and vector argument register
+    /// of a register-save prologue that matched but was not folded: the function
+    /// is variadic, and the registers it saves from these on are no parameters.
+    pub(crate) kuna_vararg_named: Option<(u32, u32)>,
     /// (kuna) The argument registers the first heritage saw spilled to their
     /// Windows x64 home slots (`p4_calls/kuna_homespill.rs`).
     pub(crate) kuna_home_spills: Vec<(Address, int4)>,
@@ -727,6 +731,11 @@ pub struct Funcdata {
         (int4, kuna_base::types::uintb),
         std::rc::Rc<crate::kuna_protoorder::RecoveredTypes>,
     >,
+    /// (kuna `protoorder types`) The named parameters' storage of each variadic
+    /// callee this function calls, copied off the `Architecture` with
+    /// `kuna_protoorder_types`.
+    kuna_protoorder_variadic:
+        std::collections::HashMap<(int4, kuna_base::types::uintb), std::rc::Rc<crate::kuna_protoorder::NamedParams>>,
     /// (kuna `passthrough`) The return value of each returned callee a
     /// single-function drive stated, copied off the `Architecture`.
     kuna_returned_outputs: crate::p4_calls::kuna_passthrough::ReturnedOutputs,
@@ -996,6 +1005,7 @@ impl Funcdata {
             kuna_stack_alloc_notes: Vec::new(),
             kuna_flag_tests: Box::default(),
             kuna_vararg_save: false,
+            kuna_vararg_named: None,
             kuna_home_spills: Vec::new(),
             kuna_dropped_frame_args: Vec::new(),
             kuna_locked_call_writes: Vec::new(),
@@ -1138,6 +1148,7 @@ impl Funcdata {
             kuna_callee_entry_through: std::collections::HashMap::new(),
             kuna_callee_forward: std::collections::HashMap::new(),
             kuna_protoorder_types: std::collections::HashMap::new(),
+            kuna_protoorder_variadic: std::collections::HashMap::new(),
             kuna_returned_outputs: std::collections::HashMap::new(),
             kuna_callee_contract_armed: false,
             kuna_callee_split_calls: Vec::new(),
@@ -1540,7 +1551,7 @@ impl Funcdata {
         entry: &Address,
     ) -> Option<&crate::kuna_rustabi::CalleeReturnWrites> {
         let sp = entry.get_space()?;
-        self.kuna_callee_ret_writes.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
+        self.kuna_callee_ret_writes.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
     }
 
     /// (kuna `callkeep`) Record the union of the writes of `entry`'s body and of
@@ -1561,7 +1572,7 @@ impl Funcdata {
         entry: &Address,
     ) -> Option<&crate::kuna_rustabi::CalleeReturnWrites> {
         let sp = entry.get_space()?;
-        self.kuna_callee_tree_writes.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
+        self.kuna_callee_tree_writes.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
     }
 
     /// (kuna `argkeep`) Record the call-tree union read for one callee and
@@ -1657,7 +1668,7 @@ impl Funcdata {
         entry: &Address,
     ) -> Option<&crate::kuna_calleedeadarg::CalleeEntryDead> {
         let sp = entry.get_space()?;
-        self.kuna_callee_entry_dead.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
+        self.kuna_callee_entry_dead.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
     }
 
     /// (kuna `calleefilledarg`) The same probe, shared, for a `ParamActive` to
@@ -1711,7 +1722,7 @@ impl Funcdata {
         entry: &Address,
     ) -> Option<&crate::kuna_calleedeadarg::CalleeEntryDead> {
         let sp = entry.get_space()?;
-        self.kuna_callee_entry_through.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
+        self.kuna_callee_entry_through.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
     }
 
     /// (kuna `argclobber`) Record what a caller's value in a register can reach
@@ -1733,7 +1744,7 @@ impl Funcdata {
         entry: &Address,
     ) -> Option<&crate::kuna_calleedeadarg::ForwardTransfer> {
         let sp = entry.get_space()?;
-        self.kuna_callee_forward.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
+        self.kuna_callee_forward.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
     }
 
     /// (kuna callee-contract) Arm or disarm the P4 trial-storage bootstrap for
@@ -1758,6 +1769,25 @@ impl Funcdata {
     /// request).
     pub fn kuna_take_callee_split_calls(&mut self) -> Vec<Address> {
         std::mem::take(&mut self.kuna_callee_split_calls)
+    }
+
+    /// (kuna `protoorder types`) Record the named parameters' storage of the
+    /// variadic callee entered at `entry`.
+    pub fn kuna_set_protoorder_variadic(
+        &mut self,
+        entry: &Address,
+        named: std::rc::Rc<crate::kuna_protoorder::NamedParams>,
+    ) {
+        if let Some(sp) = entry.get_space() {
+            self.kuna_protoorder_variadic.insert((sp.get_index(), entry.get_offset()), named);
+        }
+    }
+
+    /// (kuna `protoorder types`) The named parameters' storage the variadic
+    /// callee entered at `entry` recovered, when it was decompiled first.
+    pub fn kuna_protoorder_variadic(&self, entry: &Address) -> Option<&crate::kuna_protoorder::NamedParams> {
+        let sp = entry.get_space()?;
+        self.kuna_protoorder_variadic.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
     }
 
     /// (kuna `protoorder types`) Record the types a callee's own recovery stated
@@ -2187,7 +2217,7 @@ impl Funcdata {
             return None;
         }
         let sp = entry.get_space()?;
-        self.kuna_elemptr_stated.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
+        self.kuna_elemptr_stated.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
     }
 
     /// (kuna `elemptr`) What this function's last type pass said about `obj`.
@@ -2274,7 +2304,7 @@ impl Funcdata {
             return None;
         }
         let sp = entry.get_space()?;
-        self.kuna_protoorder_types.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
+        self.kuna_protoorder_types.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
     }
 
     /// (kuna `passthrough`) Record the return value the returned callee `key`
@@ -2297,7 +2327,7 @@ impl Funcdata {
             return None;
         }
         let sp = entry.get_space()?;
-        self.kuna_returned_outputs.get(&(sp.get_index(), entry.get_offset())).map(|r| r.as_ref())
+        self.kuna_returned_outputs.get(&(sp.get_index(), entry.get_offset())).map(|r| &**r)
     }
 
     /// (kuna `passthrough`) Record the register ranges claimed at `ActionFuncLink`.
@@ -5233,6 +5263,7 @@ impl Funcdata {
         self.kuna_stack_alloc_notes.clear();
         *self.kuna_flag_tests = Default::default();
         self.kuna_vararg_save = false;
+        self.kuna_vararg_named = None;
         self.kuna_home_spills.clear();
         self.kuna_dropped_frame_args.clear();
         self.kuna_locked_call_writes.clear();
