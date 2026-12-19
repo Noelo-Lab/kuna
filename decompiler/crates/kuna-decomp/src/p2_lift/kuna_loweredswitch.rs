@@ -265,6 +265,12 @@ impl KunaLoweredSwitchStore {
     pub fn set_records(&mut self, fd: &Funcdata, recs: Vec<KunaLoweredSwitchRecord>) {
         self.table.insert(key_for_func(fd), recs);
     }
+
+    /// (kuna) Forget every record, so each function's next decompile finds its
+    /// cascade as its first one did ([`crate::architecture::Architecture::kuna_forget_decompiles`]).
+    pub fn clear(&mut self) {
+        self.table.clear();
+    }
 }
 
 /// A shared handle to the sticky lowered-switch side table.
