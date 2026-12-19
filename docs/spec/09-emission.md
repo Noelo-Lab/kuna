@@ -5149,7 +5149,12 @@ arguments, which kuna has not shown. In every C render
 recovered no parameters for, takes the parameter list `(KUNA_ANY_ARGS)` in place
 of `(void)`, in its prototype and its definition line alike, or in neither
 (`kuna_unitcalls.rs (unknown_stub_params)`), so the function a render prints and
-the prototype an export declares for it agree. kuna could not follow the jump
+the prototype an export declares for it agree. The recompile prelude defines
+`KUNA_ANY_ARGS` (above), and only a header carries the prelude: a project
+export's, and a unit's. The plain text of `decompile-all`, like its
+`undefinedN` types and helper calls, names the macro without defining it, so
+that text alone is not C a compiler takes; what compiles is the export or the
+unit, with its header. kuna could not follow the jump
 where the flow treated it as a call through the slot (`Treating indirect jump as
 call`), as at an import's PLT stub, or where the stub took a tail call to the
 export its image binds it to whose arguments nothing proved (gottailcall's note
