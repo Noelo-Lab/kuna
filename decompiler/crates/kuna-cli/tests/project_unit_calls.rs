@@ -329,23 +329,59 @@ fn an_aarch64_plt_stub_of(fixture: &str) {
     }
 }
 
-/// The same four instructions are no stub where no import is bound to them:
+/// The same four instructions are a stub where no import is bound to them:
 /// `plt_shaped_aarch64`'s `plt_shaped` is `adrp x16; ldr x17, [x16, #off]; add
 /// x16, x16, #off; br x17` through a pointer in `.data`, in a static program, so
-/// the loader names it for no import. The export keeps its `(void)`: the shape
-/// alone, without the loader's import identity, opens nothing.
+/// the loader names it for no import. kuna cannot read where the pointer goes,
+/// so it does not follow the jump, and the function forwards what its caller
+/// passed (`main` passes it 5): the export and decompile-all both state it as
+/// taking any arguments, not the `(void)` nothing proved, as x86's one indirect
+/// jump through memory is.
 #[test]
-fn an_aarch64_function_shaped_like_a_plt_entry_but_bound_to_no_import_keeps_void() {
+fn an_aarch64_function_shaped_like_a_plt_entry_but_bound_to_no_import_takes_any_arguments() {
     let fixture = "plt_shaped_aarch64";
     let dir = export(fixture);
     let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
     let body = std::fs::read_to_string(dir.join(format!("{fixture}.c"))).unwrap();
-    assert!(header.lines().any(|line| line.ends_with(" plt_shaped(void);")), "{header}");
+    assert!(header.lines().any(|line| line.ends_with(" plt_shaped(KUNA_ANY_ARGS);")), "{header}");
     assert!(
-        body.lines().any(|line| line.ends_with(" plt_shaped(void)")),
-        "{fixture} does not define plt_shaped(void):\n{body}"
+        body.lines().any(|line| line.ends_with(" plt_shaped(KUNA_ANY_ARGS)")),
+        "{fixture} does not define plt_shaped(KUNA_ANY_ARGS):\n{body}"
     );
-    assert!(!header.contains("plt_shaped(KUNA_ANY_ARGS)") && !body.contains("plt_shaped(KUNA_ANY_ARGS)"), "{header}\n{body}");
+    assert!(!header.contains("plt_shaped(void)") && !body.contains("plt_shaped(void)"), "{header}\n{body}");
+    let specs = common::repo_root().join("specs");
+    let (all, stderr, code) =
+        common::run_kuna(&["decompile-all", &common::fixture(fixture), "--sleighpath", specs.to_str().unwrap()]);
+    assert_eq!(code, 0, "kuna decompile-all {fixture}: {stderr}");
+    assert!(all.contains("\nvoid plt_shaped(KUNA_ANY_ARGS)\n"), "{all}");
+}
+
+/// A PLT header, the lazy-binding trampoline at the start of `.plt`, is entered
+/// from a lazily bound stub with the stub's caller's arguments still in
+/// registers, and the dynamic linker's resolver hands them on. kuna cannot
+/// follow its jump through `GOT+16`, so it takes any arguments, not `(void)`.
+/// On x86-64 it is `push [GOT+8]; jmp [GOT+16]`: `gottailcall_x86_64.so`'s
+/// `sub_1020`, which decompile-all finds. On AArch64 it is `stp x16, x30, [sp,
+/// #-16]!` before an entry's four instructions: `plt_import_aarch64`'s `.plt` at
+/// 0x4002c0, decompiled as asked from its first instruction and from its second.
+#[test]
+fn a_plt_header_takes_any_arguments() {
+    let specs = common::repo_root().join("specs");
+    let sleighpath = specs.to_str().unwrap();
+    let fixture = "gottailcall_x86_64.so";
+    let (all, stderr, code) = common::run_kuna(&["decompile-all", &common::fixture(fixture), "--sleighpath", sleighpath]);
+    assert_eq!(code, 0, "kuna decompile-all {fixture}: {stderr}");
+    assert!(all.contains("// Function: sub_1020 @ 0x1020\nvoid sub_1020(KUNA_ANY_ARGS)\n"), "{all}");
+    let fixture = common::fixture("plt_import_aarch64");
+    for address in ["0x4002c0", "0x4002c4"] {
+        let (stdout, stderr, code) =
+            common::run_kuna(&["decompile", &fixture, address, "--json", "--sleighpath", sleighpath]);
+        assert_eq!(code, 0, "kuna decompile {address}: {stderr}");
+        let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let text = document["functions"][0]["code"].as_str().unwrap_or_else(|| panic!("{address}: {stdout}"));
+        let open = format!("void sub_{}(KUNA_ANY_ARGS)\n", &address[2..]);
+        assert!(text.starts_with(&open), "{address}:\n{text}");
+    }
 }
 
 /// Can `cc` at `standard` define a function as taking `(KUNA_ANY_ARGS)` and

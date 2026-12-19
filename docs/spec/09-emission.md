@@ -5165,20 +5165,28 @@ the `void` token reads `KUNA_ANY_ARGS`, as punctuation with no type or
 declaration role, and the tokens after it on the line move right. A jump stub
 (`project.rs (is_jump_stub)`) is one indirect jump, perhaps after `endbr64` or
 `endbr32`: an x86 PLT stub, a CET `.plt.sec` stub (GNU ld's `bnd jmp` decodes as
-one jump), or a PE or Mach-O import thunk. On an AArch64 image it is also a PLT
-entry the loader named for an import (`ObjectLoadImage::is_elf_import_entry`)
-that has the shape GNU ld and lld write (`project.rs (is_aarch64_plt_entry)`):
-`adrp x16; ldr x17, [x16, #off]; add x16, x16, #off; br x17`, after a `bti c`
-in a BTI entry, with `autia1716` or `autib1716` before the branch in a PAC
-entry, or `braa x17, x16` as the branch in lld's PAuth ABI entry. The
-shape is the loader crate's
-(`elf_plt.rs (aarch64_plt_forwards)`, which starts from the same
-`bti c; adrp; ldr` rule that names the entry), and the export only asks it,
-so the linker's instruction layout stays in one crate. It matches by encoding
-and compares no immediate, so it proves the shape and does not prove the
-`ldr` and `add` offsets agree. The shape alone is not enough: a function with
-the same four instructions that the loader did not name for an import keeps
-`(void)`. A call that passes such an
+one jump), or a PE or Mach-O import thunk. An ELF PLT header, the lazy-binding
+trampoline at the start of `.plt`, is one too: a lazily bound stub jumps to it
+with its caller's arguments still in registers, and the dynamic linker's
+resolver hands them on. On x86 it is `push [GOT+8]` (`ff 35`, or `ff b3` from
+`%ebx` in i386 position-independent code), perhaps after `endbr64` or
+`endbr32`, then one indirect jump (`project.rs (is_x86_plt_header)`). On an
+AArch64 image a stub is code that has the shape GNU ld and lld write for a PLT
+entry (`project.rs (is_aarch64_plt_entry)`): `adrp x16; ldr x17, [x16, #off];
+add x16, x16, #off; br x17`, after a `bti c` in a BTI entry, with `autia1716`
+or `autib1716` before the branch in a PAC entry, or `braa x17, x16` as the
+branch in lld's PAuth ABI entry, and the header is that shape after `stp x16,
+x30, [sp, #-16]!`. The shape is the loader crate's (`elf_plt.rs
+(aarch64_plt_forwards)`, which starts from the same `bti c; adrp; ldr` rule
+that names the entry), and the export only asks it, so the linker's instruction
+layout stays in one crate. It matches by encoding and compares no immediate, so
+it proves the shape and does not prove the `ldr` and `add` offsets agree. The
+shape is enough, as x86's one indirect jump is: a function with the same four
+instructions that jumps through a pointer kuna cannot read forwards what its
+caller passed, whether or not the loader named it for an import. An entry the
+image binds to its own export (`kuna_pltlocal`) is not taken by the shape:
+what it forwards is its export's, which gottailcall's bound tail call settles
+(`kuna_gottailcall`). A call that passes such an
 import its arguments compiles. A stub kuna recovered parameters for keeps
 them, and so does one whose input list is locked, as a library declaration's
 `void abort(void)` is: its callers pass what it says. A direct `jmp` to a

@@ -1419,36 +1419,63 @@ pub fn sanitize_guard(file_name: &str) -> String {
 /// stub forwards whatever its caller passes, so a C render states one whose
 /// jump kuna could not follow, and that it recovered no parameters for, as
 /// taking any ([`kuna_decomp::kuna_unitcalls::stub_forwards_unknown`]): this is
-/// the shape alone. On an AArch64 image an ELF PLT entry the loader
-/// named for an import is one too ([`is_aarch64_plt_entry`]). A Mach-O arm64
-/// stub (`adrp; ldr x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`) is
-/// not, and a direct `jmp` to a decompiled function keeps the parameters
-/// recovered for it.
+/// the shape alone. An ELF PLT header, the lazy-binding trampoline, is one too
+/// ([`is_x86_plt_header`]), and on an AArch64 image so is code shaped as a PLT
+/// entry or header ([`is_aarch64_plt_entry`]). A Mach-O arm64 stub (`adrp; ldr
+/// x16; br x16`) or an ARM PLT stub (`add; add; ldr pc`) is not, and a direct
+/// `jmp` to a decompiled function keeps the parameters recovered for it.
 fn is_jump_stub(prog: &ConsoleProgram, vma: u64) -> bool {
     prog.lone_jump_target(vma) == Some(None)
-        || (prog
-            .read_bytes(vma, 4)
-            .is_some_and(|b| matches!(b.as_slice(), [0xf3, 0x0f, 0x1e, 0xfa | 0xfb]))
-            && prog.lone_jump_target(vma + 4) == Some(None))
+        || (starts_with_endbr(prog, vma) && prog.lone_jump_target(vma + 4) == Some(None))
+        || is_x86_plt_header(prog, vma)
         || (prog.arch().archid.starts_with("AARCH64:") && is_aarch64_plt_entry(prog, vma))
 }
 
-/// An AArch64 PLT entry the loader named for an import, forwarding through its
-/// GOT slot. The loader says which entries are imports; the loader crate says
-/// whether the code is a stub that loads its own slot and branches through it
-/// ([`aarch64_plt_forwards`]), so the linker's instruction layout stays there.
-/// Both are required: the shape alone proves no import, and an import's entry of
-/// another shape keeps the parameters recovered for it. AArch64 instructions are
-/// little-endian in either data order.
+/// Does the code at `vma` start with `endbr64` or `endbr32`?
+fn starts_with_endbr(prog: &ConsoleProgram, vma: u64) -> bool {
+    prog.read_bytes(vma, 4)
+        .is_some_and(|b| matches!(b.as_slice(), [0xf3, 0x0f, 0x1e, 0xfa | 0xfb]))
+}
+
+/// An x86 ELF PLT header, the lazy-binding trampoline at the start of `.plt`:
+/// `push [GOT+8]` (`ff 35`, or `ff b3` from `%ebx` in i386 position-independent
+/// code), perhaps after `endbr64` or `endbr32`, then one indirect jump through
+/// `GOT+16`. A lazily bound stub jumps to it with its caller's arguments still
+/// in registers, and the dynamic linker's resolver hands them on, so it takes
+/// whatever its caller passed.
+fn is_x86_plt_header(prog: &ConsoleProgram, vma: u64) -> bool {
+    if !prog.arch().archid.starts_with("x86:") {
+        return false;
+    }
+    let at = if starts_with_endbr(prog, vma) { vma + 4 } else { vma };
+    prog.read_bytes(at, 2).is_some_and(|b| matches!(b.as_slice(), [0xff, 0x35 | 0xb3]))
+        && prog.lone_jump_target(at + 6) == Some(None)
+}
+
+/// AArch64 code shaped as a PLT entry, which loads a GOT slot and branches
+/// through it as GNU ld and lld write it ([`aarch64_plt_forwards`], so the
+/// linker's instruction layout stays in the loader crate), or as a PLT header,
+/// the lazy-binding trampoline, which first pushes `x16` and `x30` (`stp x16,
+/// x30, [sp, #-16]!`, perhaps after `bti c`) and is entered with its caller's
+/// arguments still in registers. The shape is enough, as x86's one indirect jump
+/// is: an import's entry, a function of that shape that jumps through a pointer
+/// kuna cannot read (`plt_shaped_aarch64`), and the header all forward what
+/// their caller passed. An entry the image binds to its own export
+/// (`kuna_pltlocal`) is not taken by the shape: what it forwards is its
+/// export's, which gottailcall's bound tail call settles (`kuna_gottailcall`).
+/// AArch64 instructions are little-endian in either data order.
 fn is_aarch64_plt_entry(prog: &ConsoleProgram, vma: u64) -> bool {
-    let is_import_entry = prog.arch().manage().get_default_code_space().is_some_and(|space| {
-        let entry = Address::new(std::rc::Rc::clone(space), vma);
-        prog.arch().translate().loader_rc().borrow().is_elf_import_entry(&entry)
-    });
-    is_import_entry
-        && aarch64_plt_forwards(vma, |at| {
-            prog.read_bytes(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        })
+    const BTI_C: u32 = 0xd503_245f;
+    const STP_X16_X30_PUSH: u32 = 0xa9bf_7bf0;
+    let word = |at: u64| prog.read_bytes(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let mut at = vma;
+    if word(at) == Some(BTI_C) && word(at + 4) == Some(STP_X16_X30_PUSH) {
+        at += 4;
+    }
+    if word(at) == Some(STP_X16_X30_PUSH) {
+        at += 4;
+    }
+    aarch64_plt_forwards(at, word) && kuna_decomp::kuna_pltlocal::target_of(&prog.arch().plt_local, vma).is_none()
 }
 
 /// (kuna) Every name the type block introduces as a TYPEDEF name.
