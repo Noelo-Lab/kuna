@@ -30,7 +30,9 @@
 //! SysV vector-register count in `al` first ([`tests_vector_count`]), is left
 //! alone. So are a locked or variadic prototype, an import, a body the decode
 //! could not finish, and a callee's `protoorder` statement where the statement
-//! is what passes its float arguments ([`statement_passes_floats`]).
+//! is what passes its float arguments ([`statement_passes_floats`]); where the
+//! caller wrote the slot inside a wider register, the statement registers the
+//! slot's trial itself ([`stated_slot_width`]).
 
 use kuna_base::address::Address;
 use kuna_base::types::int4;
@@ -112,11 +114,11 @@ fn next_slot_only_stored(probe: &CalleeEntryDead, entries: &[ParamEntry], addr: 
 
 /// The argument a call takes from the heritaged range `[addr, addr+size)` that
 /// holds exactly one model input slot, a float slot at its low end the callee
-/// reads ([`read_width`]): the slot's address and as many bytes as the callee
-/// reads, at least the slot's smallest width. x86-64 `XMM0_Qa` is the one slot
-/// inside `xmm0`, and `movss %xmm0,g` reads four bytes of it; a range holding
-/// two slots (ARM `s0` and `s1` inside `d0` on the base model) is not one
-/// argument's storage.
+/// reads ([`read_width`]) or states a parameter in ([`stated_slot_width`]): the
+/// slot's address and as many bytes as the callee reads, at least the slot's
+/// smallest width. x86-64 `XMM0_Qa` is the one slot inside `xmm0`, and `movss
+/// %xmm0,g` reads four bytes of it; a range holding two slots (ARM `s0` and
+/// `s1` inside `d0` on the base model) is not one argument's storage.
 pub fn contained_read(data: &Funcdata, call: &FuncCallSpecs, addr: &Address, size: int4) -> Option<(Address, int4)> {
     if !call.proto().has_model() {
         return None;
@@ -127,8 +129,32 @@ pub fn contained_read(data: &Funcdata, call: &FuncCallSpecs, addr: &Address, siz
         return None;
     }
     let at = Address::new(std::rc::Rc::clone(slot.get_space()), slot.get_base());
-    let width = read_width(data, call, &at, slot.get_size())?.max(slot.get_min_size());
+    let width = read_width(data, call, &at, slot.get_size())
+        .or_else(|| stated_slot_width(data, call, &at, slot.get_size()))?
+        .max(slot.get_min_size());
     Some((at, width))
+}
+
+/// How many bytes of the model float slot `[at, at+size)` the callee of `call`
+/// states a parameter in, when its `protoorder` statement is what passes its
+/// float arguments ([`statement_passes_floats`]), which [`read_width`] then
+/// leaves to it.
+///
+/// A slot the caller writes inside a wider register is heritaged as that
+/// register: gcc's `pxor %xmm0,%xmm0` in front of `cvtss2sd 4(%rdi),%xmm0`
+/// (which breaks the dependency on the old `xmm0`) and `movapd %xmm7,%xmm0`
+/// both write all of `xmm0`, an AArch64 `mov v0.16b,v1.16b` all of `q0`, and
+/// the call reads the `XMM0_Qa` or `d0` slot inside it. Only a trial for that
+/// slot makes the value an argument, and the statement registered none: libtiff
+/// `L16fromY` printed `LogL16fromY(em)` against `int LogL16fromY(double a0,int
+/// a1)`, the `em` bound to the `double`. The width is the stated parameter's,
+/// within the slot.
+fn stated_slot_width(data: &Funcdata, call: &FuncCallSpecs, at: &Address, size: int4) -> Option<int4> {
+    if call.is_input_locked() || call.is_dotdotdot() || !statement_passes_floats(data) {
+        return None;
+    }
+    let stated = data.kuna_protoorder_types(call.get_entry_address())?;
+    stated.inputs.iter().find(|(a, _, _)| a == at).map(|(_, s, _)| (*s).min(size))
 }
 
 /// Does the callee read, on entry, a general-purpose register that carries the

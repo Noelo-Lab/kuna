@@ -323,10 +323,17 @@ pub(crate) fn stated_type_at(data: &Funcdata, op: OpId, slot: int4) -> Option<Rc
 }
 
 fn stated_argument_type<'a>(data: &'a Funcdata, fc: &FuncCallSpecs, slot: int4) -> Option<&'a Rc<Datatype>> {
-    let stated = data.kuna_protoorder_types(fc.get_entry_address())?;
     let index = (slot - 1) as usize;
     let (addr, size) = fc.final_input_storage().get(index)?;
-    stated.param_type_at(index, addr, *size)
+    match data.kuna_protoorder_types(fc.get_entry_address()) {
+        Some(stated) => stated.param_type_at(index, addr, *size),
+        // A variadic callee's named parameters, at the same position and storage.
+        None => data
+            .kuna_protoorder_variadic(fc.get_entry_address())?
+            .get(index)
+            .filter(|(a, s, _)| a == addr && s == size)
+            .map(|(_, _, ct)| ct),
+    }
 }
 
 /// Is `vn` computed from the stack pointer -- the address of something in the
@@ -1906,7 +1913,15 @@ pub fn park_recovered(
     if arch.symboltab.function_proto_pieces_across_scopes(entry).is_some() {
         return Err(Decline::Declared);
     }
-    let (mut pieces, mut storage) = recovered_pieces(proto, name)?;
+    let (mut pieces, mut storage) = match recovered_pieces(proto, name) {
+        Err(Decline::Variadic) => {
+            if mode.states_types_only() {
+                state_variadic(arch, entry, proto);
+            }
+            return Err(Decline::Variadic);
+        }
+        other => other?,
+    };
     if mode.states_types_only() {
         let arity_sound = arch.pass_through && arity_claim_sound(arch, entry, &pieces, &storage);
         let output = if arch.pass_through { recovered_output(proto, data) } else { None };
@@ -2141,6 +2156,30 @@ fn state_recovered_types(
     Ok(Recovered { pieces, trimmed: 0 })
 }
 
+/// The named parameters of a variadic callee's recovered prototype: storage, size
+/// and type, in order ([`state_variadic`]).
+pub type NamedParams = Vec<(Address, int4, Rc<Datatype>)>;
+
+/// File the named parameters' storage of the variadic prototype `proto` under
+/// `entry`: a variadic callee states no types (its list is open), but a call to
+/// it binds its first arguments to the named parameters by position, and
+/// [`crate::p4_calls::kuna_passthrough::bind_to_statement`] puts them there, in
+/// front of the variadic ones. A list holding a parameter that is not one whole
+/// register or stack slot is not filed.
+fn state_variadic(arch: &mut Architecture, entry: &Address, proto: &FuncProto) {
+    let Some(key) = stated_key(entry) else { return };
+    let mut named = Vec::new();
+    for i in 0..proto.num_params() {
+        let Some(param) = proto.get_param(i) else { return };
+        if param.is_hidden_return() || param.is_indirect_storage() || param.is_this_pointer() {
+            return;
+        }
+        let Some(ct) = param.get_type() else { return };
+        named.push((param.get_address(), param.get_size(), Rc::clone(ct)));
+    }
+    arch.kuna_protoorder_variadic.insert(key, Rc::new(named));
+}
+
 /// The key a function's statement is filed under in
 /// `Architecture::kuna_protoorder_types`.
 pub fn stated_key(entry: &Address) -> Option<(int4, uintb)> {
@@ -2191,7 +2230,7 @@ pub(crate) fn names_type(ct: &Rc<Datatype>, names: &[String]) -> bool {
 /// statement is what an earlier decompile of this same function said, and a
 /// redo exists because that answer changed.
 pub fn seed_protoorder_types(arch: &Architecture, data: &mut crate::substrate::funcdata::Funcdata) {
-    if arch.kuna_protoorder_types.is_empty() {
+    if arch.kuna_protoorder_types.is_empty() && arch.kuna_protoorder_variadic.is_empty() {
         return;
     }
     let own = stated_key(data.get_address());
@@ -2210,6 +2249,9 @@ pub fn seed_protoorder_types(arch: &Architecture, data: &mut crate::substrate::f
         }
         if let Some(stated) = arch.kuna_protoorder_types.get(&key) {
             data.kuna_set_protoorder_types(&e, Rc::clone(stated));
+        }
+        if let Some(named) = arch.kuna_protoorder_variadic.get(&key) {
+            data.kuna_set_protoorder_variadic(&e, Rc::clone(named));
         }
     }
 }
