@@ -381,14 +381,16 @@ fn a_jump_stub_with_a_declared_prototype_keeps_it() {
 /// prototype without the `;`. A stub kuna recovered no parameters for takes
 /// `(KUNA_ANY_ARGS)` there, as in the export, not a `(void)` that says it takes
 /// nothing, and the token map (`--tokens`) reads the macro as punctuation with
-/// no type; `abort`, whose prototype a library declaration gave, keeps `(void)`
-/// in both.
+/// no type, on x86-64 and on AArch64 (`plt_import_aarch64`'s PLT entry for
+/// `strfry`, an import no declaration types); `abort`, whose prototype a library
+/// declaration gave, keeps `(void)` in both.
 #[test]
 fn decompile_all_states_a_jump_stub_as_the_export_does() {
     let specs = common::repo_root().join("specs");
     for (fixture, stub, open) in [
         ("plt_import_x86_64", "strfry", true),
         ("jump_stubs_x86_64", "plain_stub", true),
+        ("plt_import_aarch64", "strfry", true),
         ("noreturn_propagate_x86_64", "abort", false),
     ] {
         let dir = export(fixture);
