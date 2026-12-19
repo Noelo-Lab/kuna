@@ -534,13 +534,34 @@ fn a_discarded_drives_structures_go_unless_a_callee_statement_was_made_since() {
 
     let discarded = ledger::lookup_or_mint(&f, fields(&f, &[(0, Ty::Long), (8, Ty::Long), (0x10, Ty::Long)]), 24, &[], &[], off).unwrap();
     assert_eq!(discarded.get_name(), "struct_1");
-    assert!(discard_held(&f, &mark, 0, None));
+    assert!(discard_held(&f, &mark, 0, &[], None));
     assert_eq!(held_names(&f), ["struct_0"], "the discarded drive's structure is gone, the held one stays");
     let again = ledger::lookup_or_mint(&f, fields(&f, &[(0, Ty::Uint), (8, Ty::Long)]), 16, &[], &[], off).unwrap();
     assert_eq!(again.get_name(), "struct_1", "the replacing drive mints under the discarded name");
 
-    assert!(!discard_held(&f, &mark, 1, None), "a statement made since the mark keeps every structure");
+    assert!(!discard_held(&f, &mark, 1, &[], None), "a statement made since the mark keeps every structure");
     assert_eq!(held_names(&f), ["struct_0", "struct_1"]);
+}
+
+/// A recovered return, or a statement that replaced an earlier one, holds a
+/// type and leaves the number of statements as it was. Where that type is
+/// built on a structure minted since the mark, nothing goes: a later drive
+/// reads the type, and the structure must still be there. A type built on a
+/// structure held at the mark lets the discard go on.
+#[test]
+fn a_discarded_drives_structures_stay_while_a_held_type_names_one() {
+    let f = factory();
+    let off = crate::kuna_structmerge::StructMergeMode::Off;
+    let held = ledger::lookup_or_mint(&f, fields(&f, &[(0, Ty::CharPtr), (8, Ty::Long)]), 16, &[], &[], off).unwrap();
+    let mark = MintMark { held: held_names(&f), stated: 0, hook: None };
+    let minted = ledger::lookup_or_mint(&f, fields(&f, &[(0, Ty::Long), (8, Ty::Long), (0x10, Ty::Long)]), 24, &[], &[], off).unwrap();
+    assert_eq!(minted.get_name(), "struct_1");
+    let returned = f.get_type_pointer(8, Rc::clone(&minted), 1).unwrap();
+    assert!(!discard_held(&f, &mark, 0, &[&returned], None), "a held pointer to struct_1 keeps it");
+    assert_eq!(held_names(&f), ["struct_0", "struct_1"]);
+    let older = f.get_type_pointer(8, Rc::clone(&held), 1).unwrap();
+    assert!(discard_held(&f, &mark, 0, &[&older], None), "a pointer to struct_0, held at the mark, lets struct_1 go");
+    assert_eq!(held_names(&f), ["struct_0"]);
 }
 
 /// A `--jobs` worker's record keeps no lookup of a discarded drive, as the
@@ -559,7 +580,7 @@ fn a_recording_hook_drops_a_discarded_drives_lookups() {
 
     let discarded = fields(&f, &[(0, Ty::Long), (8, Ty::Long), (0x10, Ty::Long)]);
     assert_eq!(lookup(&hook, &f, discarded, 24, &[], &[]).unwrap().get_name(), "struct_1");
-    assert!(discard_held(&f, &mark, 0, Some(&hook)));
+    assert!(discard_held(&f, &mark, 0, &[], Some(&hook)));
     let again = fields(&f, &[(0, Ty::Uint), (8, Ty::Long)]);
     assert_eq!(lookup(&hook, &f, again.clone(), 16, &[], &[]).unwrap().get_name(), "struct_1");
 
@@ -580,7 +601,7 @@ fn a_recording_hook_drops_a_discarded_drives_lookups() {
     let stays = fields(&f, &[(0, Ty::Long), (8, Ty::Uint)]);
     assert_eq!(ledger::lookup_or_mint(&f, stays.clone(), 16, &[], &[], off).map(|t| t.get_name().to_string()), Some("struct_2".into()));
     assert!(lookup(&hook, &f, stays.clone(), 16, &[], &[]).is_some());
-    assert!(!discard_held(&f, &mark, 1, Some(&hook)));
+    assert!(!discard_held(&f, &mark, 1, &[], Some(&hook)));
     assert_eq!(hook.borrow_mut().take().requests, vec![req(&stays, 16, &[])]);
 }
 
@@ -602,7 +623,7 @@ fn a_forcing_hook_takes_back_a_discarded_drives_answers() {
     // The discarded drive asks the first lookup twice and takes one answer.
     assert!(lookup(&hook, &f, first.clone(), 16, &[], &[]).is_some_and(|t| Rc::ptr_eq(&t, &a)));
     assert!(lookup(&hook, &f, first.clone(), 16, &[], &[]).is_some_and(|t| Rc::ptr_eq(&t, &a)));
-    assert!(discard_held(&f, &mark, 0, Some(&hook)));
+    assert!(discard_held(&f, &mark, 0, &[], Some(&hook)));
     assert_eq!(held_names(&f), ["struct_0", "struct_1"], "a forced worker mints nothing, so nothing goes");
 
     assert!(lookup(&hook, &f, first.clone(), 16, &[], &[]).is_some_and(|t| Rc::ptr_eq(&t, &a)));

@@ -4696,7 +4696,11 @@ where the same function decompiled with no restart typed it `struct_0 *`
 none of its structures either, and the kept drive, whose structures went before
 the redo, is driven again in its place. A callee statement made during the
 replaced drive (a callee contract) may name one of its structures, so then
-nothing is destroyed.
+nothing is destroyed. Nor is anything destroyed while a type that a callee statement
+or a recovered return (`kuna_returned_outputs`) holds is built on a structure
+minted since the replaced drive began: a statement that replaced another for
+the same callee leaves the number of statements as it was, and a recovered
+return is no statement, yet a later drive reads both.
 A `--jobs` worker's hook goes back with the factory: the replaced
 drive's lookups leave its record, a forcing hook takes back the answers it gave
 them, and a recording hook forgets the lookups that minted the destroyed names

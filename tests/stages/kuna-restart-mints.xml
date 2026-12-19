@@ -71,4 +71,5 @@ e0fffff000400d913f0000eb21f8ff54400200b000a047f90100009021401491
 </script>
 <stringmatch name="Restart mints #1: the restarted decompile and the one after it type the parameter with struct_0" min="2" max="2">PredictorSetupEncode\(struct_0 \*a0\)</stringmatch>
 <stringmatch name="Restart mints #2: the discarded pass's structure is gone" min="0" max="0">struct_1</stringmatch>
+<stringmatch name="Restart mints #3: both decompiles print the predictor switch the restart recovered" min="2" max="2">switch\(a0->field_0x74\)</stringmatch>
 </decompilertest>

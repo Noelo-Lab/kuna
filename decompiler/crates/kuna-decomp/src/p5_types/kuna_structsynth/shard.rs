@@ -772,19 +772,43 @@ impl MintMark {
 ///
 /// Nothing is destroyed when a callee statement was made since `mark` (a
 /// callee contract stated during the discarded drive), because the statement
-/// may name a structure that drive minted and outlives it. `false` then, or
-/// when the factory refused, so the caller knows the discarded mints stay.
+/// may name a structure that drive minted and outlives it. Nothing is destroyed
+/// either when a type a statement or a recovered return holds now names a
+/// structure minted since `mark`: a statement that replaced an earlier one for
+/// the same callee leaves their number as it was, and a recovered return
+/// (`kuna_returned_outputs`) is no statement, yet a later drive reads both.
+/// `false` then, or when the factory refused, so the caller knows the
+/// discarded mints stay.
 ///
 /// A `--jobs` worker's hook goes back to the mark with the factory
 /// ([`ShardHook`]), and stays as it is when the structures stay.
 pub fn discard_since(arch: &crate::architecture::Architecture, mark: &MintMark) -> bool {
-    discard_held(arch.types_impl(), mark, arch.kuna_protoorder_types.len(), arch.struct_synth_shard.as_ref())
+    let stated = arch.kuna_protoorder_types.values().flat_map(|statement| {
+        statement.inputs.iter().map(|(_, _, ct)| ct).chain(statement.output.iter().map(|(_, _, ct)| ct))
+    });
+    let returned = arch.kuna_returned_outputs.values().map(|output| &output.2);
+    let held: Vec<&Rc<Datatype>> = stated.chain(returned).collect();
+    discard_held(arch.types_impl(), mark, arch.kuna_protoorder_types.len(), &held, arch.struct_synth_shard.as_ref())
 }
 
 /// [`discard_since`] on a factory and a hook, with the number of callee
-/// statements made by now.
-fn discard_held(types: &TypeFactoryImpl, mark: &MintMark, stated: usize, hook: Option<&ShardHandle>) -> bool {
-    if stated != mark.stated || forget_minted(types, &mark.held).is_err() {
+/// statements made by now and the types the statements and recovered returns
+/// hold.
+fn discard_held(
+    types: &TypeFactoryImpl,
+    mark: &MintMark,
+    stated: usize,
+    held: &[&Rc<Datatype>],
+    hook: Option<&ShardHandle>,
+) -> bool {
+    if stated != mark.stated {
+        return false;
+    }
+    let minted: Vec<String> = held_names(types).into_iter().filter(|name| !mark.held.contains(name)).collect();
+    if !minted.is_empty() && held.iter().any(|ct| builds_on(ct, &minted, 0)) {
+        return false;
+    }
+    if forget_minted(types, &mark.held).is_err() {
         return false;
     }
     if let (Some(hook), Some(at)) = (hook, &mark.hook) {
@@ -838,6 +862,28 @@ pub fn forget_minted(types: &TypeFactoryImpl, held: &[String]) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+/// Is `ct` a minted structure named one of `names`, or built on one?
+fn builds_on(ct: &Rc<Datatype>, names: &[String], depth: u32) -> bool {
+    if ledger::minted_number(ct).is_some() && names.iter().any(|name| name == ct.get_name()) {
+        return true;
+    }
+    if depth > MAX_RECIPE_DEPTH * 4 {
+        return false;
+    }
+    let parts: Vec<Rc<Datatype>> = match &ct.kind {
+        DatatypeKind::Pointer { .. } => ct.get_ptr_to().into_iter().collect(),
+        DatatypeKind::PointerRel { parent, .. } => {
+            ct.get_ptr_to().into_iter().chain(std::iter::once(Rc::clone(parent))).collect()
+        }
+        DatatypeKind::Array { arrayof, .. } => vec![Rc::clone(arrayof)],
+        DatatypeKind::PartialStruct { container, .. } | DatatypeKind::PartialUnion { container, .. } => {
+            vec![Rc::clone(container)]
+        }
+        _ => ct.get_typedef().map(|t| vec![Rc::clone(t)]).unwrap_or_default(),
+    };
+    parts.iter().any(|part| builds_on(part, names, depth + 1))
 }
 
 /// Is `ct` a minted structure of `seen`, or built on one?
