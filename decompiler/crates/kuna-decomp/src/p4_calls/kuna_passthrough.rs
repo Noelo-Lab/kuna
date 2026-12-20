@@ -1470,13 +1470,16 @@ pub fn forwarded_own_input(data: &Funcdata, vn: VarnodeId, addr: &Address, size:
         let Some(op) = v.get_def().and_then(|d| data.obank().get(d)) else { return false };
         let big = v.get_addr().is_big_endian();
         let size_of = |id: VarnodeId| data.vbank().get(id).map(|x| x.get_size().max(0) as u64);
+        // An INDIRECT is asked about the register it carries, which a copy may
+        // have changed (`movapd %xmm0,%xmm7`). One on other storage, a stack
+        // slot a spill holds, is asked about the slot's own register, as it
+        // always was: the callee summary answers for registers, and a stack
+        // offset near the top of the space is no range it can measure.
+        let carried = if is_register(v.get_addr()) { v.get_addr() + pos as i64 } else { addr.clone() };
         let next: Vec<(VarnodeId, u64)> = match op.code() {
             OpCode::CPUI_MULTIEQUAL => (0..op.num_input()).filter_map(|i| op.get_in(i)).map(|i| (i, pos)).collect(),
             OpCode::CPUI_COPY => op.get_in(0).into_iter().map(|i| (i, pos)).collect(),
-            OpCode::CPUI_INDIRECT
-                if !op.is_indirect_creation()
-                    && call_leaves_alone(data, op, &(v.get_addr() + pos as i64), size) =>
-            {
+            OpCode::CPUI_INDIRECT if !op.is_indirect_creation() && call_leaves_alone(data, op, &carried, size) => {
                 op.get_in(0).into_iter().map(|i| (i, pos)).collect()
             }
             OpCode::CPUI_SUBPIECE => {
