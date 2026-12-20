@@ -3421,6 +3421,18 @@ Used by `tests/cli/passthrough-takes-a-double-a-callee-hands-to-a-variadic-tail.
 `fixed(void *,double,const char *)` with `strtod`'s result still in `xmm0`/`d0`. Used by
 `tests/cli/passthrough-passes-a-call-result-handed-straight-on.json` and its `-aarch64` twin.
 
+### `passthrough_stackargs_x86_64.so`, `passthrough_stackargs_aarch64.so` — calls with stack arguments bound to their slots
+
+`passthrough_stackargs.c` built as `passthrough_regfiles`: `passthrough_stackargs_x86_64.so` (2968
+bytes, SHA-256 `92213d0128307ec5524c2ca6d35d4633e7ee9d41278cbd31f5b60c7be56aa963`) and
+`passthrough_stackargs_aarch64.so` (2896 bytes, SHA-256
+`a1df6152dce24119e5c616d3956c714ae1f319b59e6483a916332abe38f497c4`). Each hidden callee takes nine
+integers, so every call passes stack arguments behind its registers: `call_sc9` hands its own
+`double` on and loads the integers, `call_mix9` hands its first integer on and loads a `double` for
+a callee that passes it unread to the undefined `ext_scale`, and `call_mix9b` loads every argument
+itself. Used by `tests/cli/passthrough-binds-a-call-with-stack-arguments.json`, its `-aarch64`
+twin and `tests/cli/passthrough-off-leaves-a-call-with-stack-arguments-as-scored.json`.
+
 ### `varargsave_leftover_x86_64.so`, `varargsave_vacopy_aarch64.so`, `varargsave_clangframe_x86_64.so` — register-save prologues
 
 `varargsave_leftover_x86_64.s` (gcc -O2's shape of libtiff `TIFFErrorExtR`: three named parameters,
@@ -3433,8 +3445,17 @@ aarch64-linux-gnu.2.38 -shared -Wl,-S -Wl,-z,now`), 2624 bytes, SHA-256
 `passthrough_regfiles` for x86-64, 2752 bytes, SHA-256
 `012d01f4bb76451eae44fc1d7e65965bbd9332bb2089ef147e445096b9e3a7a2`: clang's save area starts at the
 stack pointer. Used by `tests/cli/varargsave-gives-an-unfoldable-prologue-its-named-parameters.json`,
-`tests/cli/varargsave-folds-a-va-list-copied-through-q-registers.json` and
+`tests/cli/varargsave-keeps-the-saves-of-a-va-list-copied-through-q-registers.json` and
 `tests/cli/varargsave-folds-a-clang-frame-at-the-save-area.json`.
+
+### `varargsave_vrtop_aarch64.so` — a top a later call reads past `vsnprintf`
+
+`varargsave_vrtop_aarch64.s` assembled as `varargsave_vacopy_aarch64`, 2448 bytes, SHA-256
+`f9d393865c4bb318e600f50bf884aa6e7584af353039213019c325e2721a2498`: `err_peek` is `err_set` from
+`varargsave_vacopy_aarch64.s` with a call to the hidden `peek_vr` after `vsnprintf`, which takes the
+`q1` the model does not say `vsnprintf` kills, reads its low half (`__vr_top`) and loads the `q7`
+save slot below it. Used by
+`tests/cli/varargsave-keeps-the-saves-a-later-call-reads-through-q1-aarch64.json`.
 
 ### `passthrough_storeonly_x86_64.so`, `passthrough_storeonly_aarch64.so` — an argument the callee only stores
 

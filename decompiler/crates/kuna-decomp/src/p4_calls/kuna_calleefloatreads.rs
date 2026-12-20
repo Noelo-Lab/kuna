@@ -141,14 +141,9 @@ pub fn contained_read(data: &Funcdata, call: &FuncCallSpecs, addr: &Address, siz
 /// leaves to it.
 ///
 /// A slot the caller writes inside a wider register is heritaged as that
-/// register: gcc's `pxor %xmm0,%xmm0` in front of `cvtss2sd 4(%rdi),%xmm0`
-/// (which breaks the dependency on the old `xmm0`) and `movapd %xmm7,%xmm0`
-/// both write all of `xmm0`, an AArch64 `mov v0.16b,v1.16b` all of `q0`, and
-/// the call reads the `XMM0_Qa` or `d0` slot inside it. Only a trial for that
-/// slot makes the value an argument, and the statement registered none: libtiff
-/// `L16fromY` printed `LogL16fromY(em)` against `int LogL16fromY(double a0,int
-/// a1)`, the `em` bound to the `double`. The width is the stated parameter's,
-/// within the slot.
+/// register, and the call reads the slot inside it. Only a trial for that slot
+/// makes the value an argument, and the statement registered none. The width
+/// is the stated parameter's, within the slot.
 fn stated_slot_width(data: &Funcdata, call: &FuncCallSpecs, at: &Address, size: int4) -> Option<int4> {
     if call.is_input_locked() || call.is_dotdotdot() || !statement_passes_floats(data) {
         return None;

@@ -2574,32 +2574,30 @@ fn extend_one(data: &mut Funcdata, p: &PendingPassThrough) -> bool {
         Some(o) if !o.is_dead() && o.code() == OpCode::CPUI_CALL => o.num_input(),
         _ => return false,
     };
-    if nin != current.len() as int4 + 1 || current.iter().any(|(a, _)| !is_register(a)) {
+    if nin != current.len() as int4 + 1 {
         return false;
     }
+    let stacked = current.iter().any(|(a, _)| !is_register(a));
     let proto = data.get_call_specs(idx).proto();
     let from_body = body_registers(data, proto, &entry, p.op).is_some();
     let Some(stated) = stated_registers(data, proto, &entry, p.op) else { return false };
     let have: Vec<Address> = current.iter().map(|(a, _)| a.clone()).collect();
     let offered: Vec<Address> = p.candidates.iter().map(|(a, _, _)| a.clone()).collect();
-    let mut plan = Plan { picks: (0..have.len()).map(Pick::Have).collect(), refused: Vec::new(), dropped: Vec::new() };
-    plan.picks.extend(extension(&have, &stated, &offered).into_iter().map(Pick::Offered));
     let positional = !from_body && entry != *data.get_address();
+    let types = positional.then(|| data.kuna_protoorder_types(&entry).filter(|t| binds_by_storage(&t.inputs))).flatten();
+    // A list extended along the callee's body reads names registers only, and
+    // is extended past the call's own registers: a stack argument there would
+    // end up in front of them.
+    if stacked && types.is_none() {
+        return false;
+    }
     // A forwarded register the callee states that the bound list cannot place:
     // past a stated register the call neither passes nor forwards, it would bind
     // to the parameter in front of its own, so it is refused with a warning.
     let mut unplaced: Vec<(Address, int4)> = Vec::new();
-    if positional {
-        if let Some(types) = data.kuna_protoorder_types(&entry).filter(|t| binds_by_storage(&t.inputs)) {
-            plan = positional_plan(
-                &have,
-                &stated,
-                &offered,
-                false,
-                |a| model_rank(proto, a),
-                |kept| placed_as_stated(data, proto, &types.inputs, kept),
-                |h| callee_never_reads(data, data.get_call_specs(idx), &current[h].0, current[h].1),
-            );
+    let plan = match types {
+        Some(types) => {
+            let Some(plan) = fixed_plan(data, idx, &current, &types.inputs, &offered) else { return false };
             unplaced = p
                 .candidates
                 .iter()
@@ -2611,8 +2609,14 @@ fn extend_one(data: &mut Funcdata, p: &PendingPassThrough) -> bool {
                 })
                 .map(|(_, (a, w, _))| (a.clone(), *w))
                 .collect();
+            plan
         }
-    }
+        None => {
+            let mut picks: Vec<Pick> = (0..have.len()).map(Pick::Have).collect();
+            picks.extend(extension(&have, &stated, &offered).into_iter().map(Pick::Offered));
+            Plan { picks, refused: Vec::new(), dropped: Vec::new() }
+        }
+    };
     let added = plan.picks.iter().filter(|k| matches!(k, Pick::Offered(_))).count();
     if (added == 0 && plan.refused.is_empty() && plan.dropped.is_empty() && unplaced.is_empty())
         || (from_body && (p.body_blocked || have.len() + added != stated.len()))
@@ -2664,7 +2668,7 @@ fn extend_one(data: &mut Funcdata, p: &PendingPassThrough) -> bool {
         newparam.push(arg);
         storage.push((addr, width));
     }
-    if data.op_set_all_input(p.op, &newparam).is_err() {
+    if !rebind(data, idx, &old, &newparam) {
         return false;
     }
     data.get_call_specs_mut(idx).set_final_input_storage(storage);
@@ -2689,7 +2693,7 @@ fn extend_one(data: &mut Funcdata, p: &PendingPassThrough) -> bool {
 /// argument that would still bind to another parameter's slot -- one past a
 /// stated register the call does not pass, or one the callee does not state
 /// in front of one it does -- is refused and named in a warning at the call,
-/// since nothing places it truthfully. Returns how many calls changed.
+/// since nothing places it truthfully.
 ///
 /// A callee whose recovered prototype is variadic states only its named
 /// parameters' storage ([`crate::kuna_protoorder::park_recovered`]): the call's
@@ -2697,13 +2701,14 @@ fn extend_one(data: &mut Funcdata, p: &PendingPassThrough) -> bool {
 /// variadic ones (`err(tif,module,fmt,x)` passes `x` in `xmm0`, which the
 /// call's own list puts first).
 ///
-/// Only an unlocked direct call whose arguments are all registers is bound: a
-/// locked or variadic call's list is its declaration, a call through a pointer
-/// or to the function itself states no list here, and a stack argument's slot
-/// is laid out by the caller's frame. A list that is a leading run of the
+/// Only an unlocked direct call whose arguments are registers, or registers
+/// followed by stack slots, is bound: a locked or variadic call's list is its
+/// declaration, and a call through a pointer or to the function itself states
+/// no list here. A stack argument binds to the stated parameter in its
+/// position, which must be the same stack slot ([`bound_plan`]), and one that
+/// would bind to another parameter is refused like a register. A list that is a leading run of the
 /// stated one, or the stated one followed by more, is already bound.
-pub fn bind_to_statement(data: &mut Funcdata) -> int4 {
-    let mut changed = 0;
+pub fn bind_to_statement(data: &mut Funcdata) {
     for idx in 0..data.num_calls() {
         let (op, entry, current) = {
             let fc = data.get_call_specs(idx);
@@ -2714,7 +2719,6 @@ pub fn bind_to_statement(data: &mut Funcdata) -> int4 {
             || fc.is_input_locked()
             || fc.is_dotdotdot()
             || entry == *data.get_address()
-            || current.iter().any(|(a, _)| !is_register(a))
         {
             continue;
         }
@@ -2725,33 +2729,24 @@ pub fn bind_to_statement(data: &mut Funcdata) -> int4 {
         if nin != current.len() as int4 + 1 {
             continue;
         }
-        let have: Vec<Address> = current.iter().map(|(a, _)| a.clone()).collect();
         let proto = fc.proto();
         let (stated, plan) = if let Some(types) = data.kuna_protoorder_types(&entry) {
             if !binds_by_storage(&types.inputs) {
                 continue;
             }
             let stated: Vec<Address> = types.inputs.iter().map(|(a, _, _)| a.clone()).collect();
-            let plan = positional_plan(
-                &have,
-                &stated,
-                &[],
-                false,
-                |a| model_rank(proto, a),
-                |kept| placed_as_stated(data, proto, &types.inputs, kept),
-                |h| callee_never_reads(data, data.get_call_specs(idx), &current[h].0, current[h].1),
-            );
-            (stated, plan)
+            (stated, fixed_plan(data, idx, &current, &types.inputs, &[]))
         } else if let Some(named) = data.kuna_protoorder_variadic(&entry) {
             if named.iter().any(|(a, _, _)| a.get_space().is_none_or(|s| s.get_type() == spacetype::IPTR_JOIN)) {
                 continue;
             }
             let stated: Vec<Address> = named.iter().map(|(a, _, _)| a.clone()).collect();
-            let plan = positional_plan(&have, &stated, &[], true, |a| model_rank(proto, a), |_| true, |_| false);
-            (stated, plan)
+            let sized: Vec<(Address, int4)> = named.iter().map(|(a, n, _)| (a.clone(), *n)).collect();
+            (stated, bound_plan(&current, &sized, &[], true, |a| model_rank(proto, a), |_| true, |_| false))
         } else {
             continue;
         };
+        let Some(plan) = plan else { continue };
         let unchanged = plan.refused.is_empty()
             && plan.dropped.is_empty()
             && plan.picks.iter().enumerate().all(|(i, p)| *p == Pick::Have(i));
@@ -2770,15 +2765,146 @@ pub fn bind_to_statement(data: &mut Funcdata) -> int4 {
                 storage.push(current[h].clone());
             }
         }
-        if data.op_set_all_input(op, &newparam).is_err() {
+        if !rebind(data, idx, &old, &newparam) {
             continue;
         }
         data.get_call_specs_mut(idx).set_final_input_storage(storage);
         let refused: Vec<(Address, int4)> = plan.refused.iter().map(|&h| current[h].clone()).collect();
         warn_refused(data, idx, &stated, &refused);
-        changed += 1;
     }
-    changed
+}
+
+/// The plan every call to a callee with a fixed stated list `inputs` is bound
+/// by, whichever path binds it ([`extend_one`] with the forwarded registers
+/// `offered`, [`bind_to_statement`] with none): [`bound_plan`] in the model's
+/// fill order, an insertion only where the model places the kept list as
+/// stated ([`placed_as_stated`]), and a trailing argument dropped only where the
+/// callee provably never reads it ([`callee_never_reads`]).
+fn fixed_plan(
+    data: &Funcdata,
+    idx: int4,
+    current: &[(Address, int4)],
+    inputs: &[(Address, int4, std::rc::Rc<crate::dtype::Datatype>)],
+    offered: &[Address],
+) -> Option<Plan> {
+    let fc = data.get_call_specs(idx);
+    let proto = fc.proto();
+    let stated: Vec<(Address, int4)> = inputs.iter().map(|(a, n, _)| (a.clone(), *n)).collect();
+    bound_plan(
+        current,
+        &stated,
+        offered,
+        false,
+        |a| model_rank(proto, a),
+        |kept| placed_as_stated(data, proto, inputs, kept),
+        |h| callee_never_reads(data, fc, &current[h].0, current[h].1),
+    )
+}
+
+/// [`positional_plan`] for a settled list `current` that may end in stack
+/// arguments; `None` for any other storage, which position says nothing about.
+///
+/// The registers are planned against the stated list's leading registers. A
+/// stack argument binds to the stated parameter at its position, so each is
+/// kept only where every stated register is kept and the stated parameter in
+/// its position is the same stack slot, or where it is past the whole stated
+/// list; from the first that is not, it and every stack argument after it are
+/// refused. A register past the stated registers is refused where a stated
+/// stack parameter follows them, since it would bind to that one. Nothing is
+/// dropped from such a list.
+fn bound_plan(
+    current: &[(Address, int4)],
+    stated: &[(Address, int4)],
+    offered: &[Address],
+    open: bool,
+    rank: impl Fn(&Address) -> Option<usize>,
+    placed: impl Fn(&[usize]) -> bool,
+    unread: impl Fn(usize) -> bool,
+) -> Option<Plan> {
+    let have: Vec<Address> = current.iter().map(|(a, _)| a.clone()).collect();
+    let regs = have.iter().take_while(|a| is_register(a)).count();
+    if regs == have.len() {
+        let stated: Vec<Address> = stated.iter().map(|(a, _)| a.clone()).collect();
+        return Some(positional_plan(&have, &stated, offered, open, rank, placed, unread));
+    }
+    if !have[regs..].iter().all(is_stack) {
+        return None;
+    }
+    let lead = stated.iter().take_while(|(a, _)| is_register(a)).count();
+    let stated_regs: Vec<Address> = stated[..lead].iter().map(|(a, _)| a.clone()).collect();
+    let plan = positional_plan(&have[..regs], &stated_regs, offered, open, rank, placed, |_| false);
+    Some(place_stack_tail(plan, current, regs, &stated[lead..], lead))
+}
+
+/// Append the stack arguments `current[regs..]` to `plan`, the plan of the
+/// registers in front of them against the stated list's `lead` leading
+/// registers, which `tail`, the rest of the stated list, follows (see
+/// [`bound_plan`]).
+fn place_stack_tail(mut plan: Plan, current: &[(Address, int4)], regs: usize, tail: &[(Address, int4)], lead: usize) -> Plan {
+    let complete = plan.picks.len() >= lead;
+    if complete && !tail.is_empty() {
+        for pick in plan.picks.split_off(lead) {
+            if let Pick::Have(h) = pick {
+                plan.refused.push(h);
+            }
+        }
+    }
+    let mut bound = complete;
+    for (k, (addr, size)) in current.iter().enumerate().skip(regs) {
+        bound = bound
+            && match tail.get(k - regs) {
+                Some((s, n)) => same_stack_slot(addr, *size, s, *n),
+                None => true,
+            };
+        if bound {
+            plan.picks.push(Pick::Have(k));
+        } else {
+            plan.refused.push(k);
+        }
+    }
+    plan.refused.sort_unstable();
+    plan
+}
+
+/// Are `[a, a+n)` and `[b, b+m)` the same stack slot: both in the stack space,
+/// overlapping? A callee states a narrower parameter in a call's wider slot
+/// (libtiff `TIFFWriteDirectoryTagData`'s `uint32` at `stack:8`, which its
+/// callers pass as eight bytes).
+fn same_stack_slot(a: &Address, n: int4, b: &Address, m: int4) -> bool {
+    let index = |x: &Address| x.get_space().filter(|s| s.get_type() == spacetype::IPTR_SPACEBASE).map(|s| s.get_index());
+    index(a).is_some()
+        && index(a) == index(b)
+        && a.get_offset() < b.get_offset().saturating_add(m.max(0) as u64)
+        && b.get_offset() < a.get_offset().saturating_add(n.max(0) as u64)
+}
+
+/// Is `addr` in the stack space?
+fn is_stack(addr: &Address) -> bool {
+    addr.get_space().is_some_and(|s| s.get_type() == spacetype::IPTR_SPACEBASE)
+}
+
+/// Replace the inputs `old` of call `idx`'s op with `inputs`, all or nothing:
+/// where relinking fails part way, the op gets `old` back and a warning at the
+/// call says its arguments were left unbound. The binding's decisions are
+/// made before any input changes, so no valid list reaches the failure.
+fn rebind(data: &mut Funcdata, idx: int4, old: &[VarnodeId], inputs: &[VarnodeId]) -> bool {
+    let op = data.get_call_specs(idx).get_op();
+    let Err(why) = set_inputs_or_restore(data, op, old, inputs) else { return true };
+    let callee = data.get_call_specs(idx).get_name().to_string();
+    if let Some(at) = data.obank().get(op).map(|o| o.get_addr().clone()) {
+        data.warning(&format!("arguments not bound to {callee}'s recovered parameters: {why}"), &at);
+    }
+    false
+}
+
+/// [`Funcdata::op_set_all_input`] that puts the op's inputs `old` back when it
+/// fails part way, as the error.
+fn set_inputs_or_restore(data: &mut Funcdata, op: OpId, old: &[VarnodeId], inputs: &[VarnodeId]) -> Result<(), String> {
+    let Err(e) = data.op_set_all_input(op, inputs) else { return Ok(()) };
+    match data.op_set_all_input(op, old) {
+        Ok(()) => Err(e.to_string()),
+        Err(again) => Err(format!("{e}, and its old inputs did not relink either: {again}")),
+    }
 }
 
 /// Is every parameter of a stated list in one register or one stack slot, so a
@@ -2891,9 +3017,10 @@ pub(crate) fn callee_never_reads(data: &Funcdata, call: &FuncCallSpecs, addr: &A
 /// Are `a` and `b` one slot of `proto`'s input list: the same address, or in
 /// the same input entry? A big-endian model states a narrower parameter at the
 /// high end of its register (PowerPC64 `int` at `r3 + 4`), where the call's
-/// trial starts at the register itself.
+/// trial starts at the register itself. One input entry holds every stack
+/// slot, so a stack slot is only the same address.
 fn same_slot(proto: &crate::fspec::FuncProto, a: &Address, b: &Address) -> bool {
-    a == b || model_rank(proto, a).is_some_and(|r| model_rank(proto, b) == Some(r))
+    a == b || (!is_stack(a) && !is_stack(b) && model_rank(proto, a).is_some_and(|r| model_rank(proto, b) == Some(r)))
 }
 
 /// The index of the first entry of `proto`'s input list holding `addr`: the
@@ -2936,6 +3063,9 @@ fn warn_refused(data: &mut Funcdata, idx: int4, stated: &[Address], refused: &[(
     let op = data.get_call_specs(idx).get_op();
     use crate::database::DatabaseArch;
     let name = |a: &Address, size: int4| -> String {
+        if is_stack(a) {
+            return format!("stack slot {:#x}", a.get_offset());
+        }
         a.get_space()
             .map(|sp| data.get_arch().translate().get_register_name(sp, a.get_offset(), size))
             .filter(|n| !n.is_empty())

@@ -73,7 +73,9 @@
     and the kept stores read the unnamed registers as locals. They printed the
     saved registers as parameters, up to a7, or a15 behind the eight vector
     registers, and every call bound its arguments to those slots. That none is
-    folded shows in #15, which counts the four functions that print va_start.
+    folded shows in #15, which counts the four functions that print va_start,
+    and in #15b, which counts every va_start the fold prints, whatever its last
+    argument, so a control that gained one ending in a0 fails it.
     #4 (firstd) saves no general register, as gcc leaves out a save area
     va_arg never reads, so no prologue matches, and it prints without `...`.
     #8 proves the bug with the option off (eight parameters).
@@ -127,8 +129,12 @@
     pointer plus a register there (#25), and readindexed (chunk at 0x101400, the
     code of readat24 with a load of ap+24+index through a register in place of
     the load at ap+24) reads an address the walk cannot resolve there (#24b). ninth names nine double parameters and
-    an int, so __stack is the entry stack pointer plus 8 and the prototype would
-    not account for the named stack argument (#26). store99 overwrites the saved
+    an int, so __stack is the entry stack pointer plus 8: the ninth double is
+    a named argument on the stack. It is not folded, and its __stack store
+    stays (#26). Its named list is not all of it either, since the eight
+    doubles in front of the stack argument are in d0-d7, which the prologue
+    does not save and the body never reads: the refusal says so (#26b), and
+    the function files no named list for its callers to bind to. store99 overwrites the saved
     x2 slot at the entry stack pointer minus 48 with 99 after a call (#27).
     rawtop3 reloads __gr_top, stores the value into a volatile and passes the
     same register to peek, which reads below it (#28). A function named
@@ -438,6 +444,7 @@ e69f05ade20f0da9e2430091e4170ea9e61f0fa91ffbff97fd7bd0a8c0035fd6
 </script>
 <stringmatch name="varargsave-a64 #1: report is variadic after its two named parameters" min="1" max="1">report\([^,()]*a0,[^,()]*a1,\.\.\.\)</stringmatch>
 <stringmatch name="varargsave-a64 #15: report, scaled, tagged and twosink start their va_list with va_start after their last named parameter, no other function does" min="4" max="4">va_start\(\*\(va_list \*\)[^,]+,a1\);</stringmatch>
+<stringmatch name="varargsave-a64 #15b: no refused control prints a va_start, whatever it names as the last parameter" min="4" max="4">va_start\(\*\(va_list \*\)</stringmatch>
 <stringmatch name="varargsave-a64 #2: scaled keeps its named double, the vector save starts at q1" min="1" max="1">scaled\(float8 a0,[^,()]*a1,\.\.\.\)</stringmatch>
 <stringmatch name="varargsave-a64 #3: report and scaled pass their named parameters and their 32-byte va_list copy on" min="2" max="2">vsink\([^,]*a0,a1,v[0-9]+\);</stringmatch>
 <stringmatch name="varargsave-a64 #3b: with the option off report passes the address of its hand-built va_list (and so do the four refused controls that call vsink with their first two parameters: overlapwrite, unresolvedwrite, store99 and va_start)" min="5" max="5">vsink\([^,]*a0,a1,&amp;v[0-9]+\);</stringmatch>
@@ -477,7 +484,8 @@ v3 = sink2\([^,]*,a1,v2\);</stringmatch>
 <stringmatch name="varargsave-a64 #24: readat24 reads the list's word at ap+24 between its field stores and is not folded" min="1" max="1">readat24\([^.()]*a0,[^.()]*a1,\.\.\.\)</stringmatch>
 <stringmatch name="varargsave-a64 #24b: readindexed reads ap+24+index, an address the frame walk cannot resolve, between its field stores and is not folded" min="1" max="1">readindexed\([^.()]*a0,[^.()]*a1,\.\.\.\)</stringmatch>
 <stringmatch name="varargsave-a64 #25: unresolvedwrite stores through the stack pointer plus a register between its field stores and is not folded" min="1" max="1">unresolvedwrite\([^.()]*a0,[^.()]*a1,\.\.\.\)</stringmatch>
-<stringmatch name="varargsave-a64 #26: ninth's __stack is above the entry stack pointer (a named stack argument) and it is not folded" min="1" max="1">ninth\([^.()]*a0,\.\.\.\)</stringmatch>
+<stringmatch name="varargsave-a64 #26: ninth's __stack is above the entry stack pointer (a named stack argument), it is not folded and its __stack store stays" min="1" max="1">= &amp;Stack0000000000000008;</stringmatch>
+<stringmatch name="varargsave-a64 #26b: the refusal says ninth's named parameters are not all of them" min="1" max="1">Did not fold the va_start register saves: a named argument is on the stack \(__stack is the entry stack pointer plus 0x8\), so the named parameters printed are not all of them</stringmatch>
 <stringmatch name="varargsave-a64 #27: store99 overwrites its saved x2 slot with a constant and is not folded" min="1" max="1">store99\([^.()]*a0,[^.()]*a1,\.\.\.\)</stringmatch>
 <stringmatch name="varargsave-a64 #28: rawtop3 passes a reloaded, also stored __gr_top to a helper that reads below it and is not folded" min="1" max="1">rawtop3\([^.()]*a0,\.\.\.\)</stringmatch>
 <stringmatch name="varargsave-a64 #29: a function named va_start is not folded, since the export would include stdarg.h beside it" min="1" max="1">va_start\([^.)]*a7\)</stringmatch>

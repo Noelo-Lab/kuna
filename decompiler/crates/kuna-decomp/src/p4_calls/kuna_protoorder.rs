@@ -1916,7 +1916,7 @@ pub fn park_recovered(
     let (mut pieces, mut storage) = match recovered_pieces(proto, name) {
         Err(Decline::Variadic) => {
             if mode.states_types_only() {
-                state_variadic(arch, entry, proto);
+                state_variadic(arch, entry, data, proto);
             }
             return Err(Decline::Variadic);
         }
@@ -2169,11 +2169,17 @@ pub type NamedParams = Vec<(Address, int4, Rc<Datatype>)>;
 /// [`crate::p4_calls::kuna_passthrough::bind_to_statement`] puts them there, in
 /// front of the variadic ones. A list holding a parameter that is not one whole
 /// register or stack slot is not filed.
-fn state_variadic(arch: &mut Architecture, entry: &Address, proto: &FuncProto) {
+fn state_variadic(arch: &mut Architecture, entry: &Address, data: &crate::funcdata::Funcdata, proto: &FuncProto) {
     let Some(key) = stated_key(entry) else { return };
     // What an earlier decompile filed describes a body the run no longer
     // prints, whether or not this list can be filed.
     arch.kuna_protoorder_variadic.remove(&key);
+    // A named list the function shows is not the whole one (a named argument
+    // on the stack) states nothing: a call's arguments past it would follow
+    // it as variadic ones.
+    if data.kuna_vararg_incomplete {
+        return;
+    }
     let mut named = Vec::new();
     for i in 0..proto.num_params() {
         let Some(param) = proto.get_param(i) else { return };

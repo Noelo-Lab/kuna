@@ -194,6 +194,10 @@ pub struct Funcdata {
     /// of a register-save prologue that matched but was not folded: the function
     /// is variadic, and the registers it saves from these on are no parameters.
     pub(crate) kuna_vararg_named: Option<(u32, u32)>,
+    /// (kuna `varargsave`) Set with `kuna_vararg_named` where a named argument
+    /// lies on the stack: the named list is then not the whole one, and the
+    /// function files no list for its callers.
+    pub(crate) kuna_vararg_incomplete: bool,
     /// (kuna `passthrough`) Each argument a call's binding refused, as the CALL
     /// op and the argument's storage: one no slot of the callee's stated list
     /// binds truthfully, which the C names in a warning at the call
@@ -1012,6 +1016,7 @@ impl Funcdata {
             kuna_flag_tests: Box::default(),
             kuna_vararg_save: false,
             kuna_vararg_named: None,
+            kuna_vararg_incomplete: false,
             kuna_refused_args: Vec::new(),
             kuna_home_spills: Vec::new(),
             kuna_dropped_frame_args: Vec::new(),
@@ -5286,6 +5291,7 @@ impl Funcdata {
         *self.kuna_flag_tests = Default::default();
         self.kuna_vararg_save = false;
         self.kuna_vararg_named = None;
+        self.kuna_vararg_incomplete = false;
         self.kuna_refused_args.clear();
         self.kuna_home_spills.clear();
         self.kuna_dropped_frame_args.clear();

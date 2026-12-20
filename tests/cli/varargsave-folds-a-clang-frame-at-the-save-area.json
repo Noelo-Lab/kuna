@@ -30,9 +30,12 @@
       "void errone\\(unsigned long a0,unsigned long a1,\\.\\.\\.\\)"
     ],
     "stdout_absent": [
-      "errone\\(unsigned long a0,unsigned long a1,unsigned long a2"
+      "errone\\(unsigned long a0,unsigned long a1,unsigned long a2",
+      "// al\\b",
+      "xmm[0-7]_qa",
+      "if \\(v[0-9]+\\) \\{"
     ]
   },
-  "notes": "clang puts the register save area at the stack pointer itself, and the parity flag of sub $0xd0,%rsp (popcount of rsp & 0xff) counted as the area handed on, so the prologue was not folded and errone took fourteen parameters.",
-  "probe_id": "p-7112ee85114e"
+  "notes": "clang puts the register save area at the stack pointer itself, and the parity flag of sub $0xd0,%rsp (popcount of rsp & 0xff) counted as the area handed on, so errone took fourteen parameters. Folded, the al guard and the xmm saves are gone; a refusal keeps both, as dsum in kuna-varargsave.xml does.",
+  "probe_id": "p-aae628371b03"
 }

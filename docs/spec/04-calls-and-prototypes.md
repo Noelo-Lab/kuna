@@ -8915,9 +8915,11 @@ own scoring left that trial inactive.
 
 **Every call binds to its callee's statement.** The same positional plan is
 applied, last in `ActionActiveParam::apply`, to every unlocked, non-variadic,
-direct call whose arguments are all registers and whose callee states a list
-in registers or stack slots, whether or not the pass captured anything for it
-(`kuna_passthrough.rs (bind_to_statement)`). It is part of `passthrough`: with
+direct call whose arguments are registers, or registers followed by stack
+slots, and whose callee states a list in registers or stack slots, whether or
+not the pass captured anything for it (`kuna_passthrough.rs
+(bind_to_statement)`), under the one policy the extension above binds by
+(`fixed_plan`). It is part of `passthrough`: with
 the option off, a call's list stays as upstream's scoring left it. An argument
 no slot binds truthfully is refused, and a warning at the call names it:
 `argument in d0 not printed: sub_10748's recovered parameters do not take it`,
@@ -8926,6 +8928,23 @@ refused argument is also recorded with its CALL
 (`Funcdata::kuna_refused_arguments`), so a host that reads the analysed
 function knows the call's list is incomplete. A list with a parameter joined from several
 registers is left alone, since position says nothing about its pieces. A
+stack argument binds to the stated parameter at its position too
+(`bound_plan`): the registers in front of it are planned as above against the
+stated list's registers, and a stack argument is kept where every stated
+register is kept and the stated parameter at its position is the same stack
+slot (a callee may state a narrower parameter in the slot, as libtiff's
+`TIFFWriteDirectoryTagData` states a `uint32` at `stack:8`), or where it is
+past the whole stated list. From the first stack argument that is not, it and
+every one after it are refused and named (`argument in stack slot 0x8 not
+printed: ...`), and a register past the stated registers is refused where a
+stated stack parameter follows them, since it would bind to that one. Nothing
+is dropped from such a list. Both paths skipped a call with a stack argument
+before, so a missing leading float still moved every integer argument behind
+it: `call_sc9(x)` hands its `double` on and loads nine integers, the last ones
+on the stack, and printed `sc9(1,2,3,4,5,6,7,8,9)`, the `1` bound to the
+`double` (fixture `passthrough_stackargs_<arch>`). A rewrite whose inputs do not
+relink puts the call's old inputs back and says so in a warning at the call
+(`rebind`). A
 callee whose recovered prototype is variadic states no types, but files its
 named parameters' storage (`kuna_protoorder.rs (state_variadic)`): a call's
 arguments in them go first, in their order, and every other argument follows
@@ -10288,7 +10307,17 @@ handler's call, and no callee read can prove the handler ignores `rcx`; it
 printed fourteen parameters, the `xmm` registers first, and each of its 417
 calls bound `tif` to a `double`. The same holds for an AArch64 prologue whose
 fold is refused for the body's reads (`find_aapcs64`), unless the prototype is
-locked or a `<stdarg.h>` name refuses it. `tests/stages/kuna-varargsave.xml` checks two folded functions, the two refused
+locked or a `<stdarg.h>` name refuses it. Where its `va_list` initialisation
+stores `__stack` above the entry stack pointer, beside a `__gr_top` that is the
+entry stack pointer (`named_stack_bytes`), a named argument is on the stack,
+and the named list is not all of it: gcc's `ninth(double, ..., double, int n,
+...)` passes eight doubles in `d0`-`d7`, which no save area shows and its body
+never reads, and the ninth on the stack, so its prototype prints `n` and
+`...` only. The refusal says so in a warning (`a named argument is on the
+stack (__stack is the entry stack pointer plus 0x8), so the named parameters
+printed are not all of them`), and the function files no named list for its
+callers (`kuna_protoorder.rs (state_variadic)`), since a call's doubles would
+follow `n` as variadic ones. `tests/stages/kuna-varargsave.xml` checks two folded functions, the two refused
 shapes and the option off. Windows x64 and every other target are untouched.
 
 On AArch64 (`kuna_varargsave.rs (fold_aapcs64)`, an `AARCH64:`
@@ -10314,10 +10343,16 @@ outside the areas, the `va_list` field it fills (an inline `va_arg` adds
 `__gr_offs` to `__gr_top` and loads through the sum). A pointer into the middle
 of a saved slot is refused wherever it is stored, because the reload of the
 slot it was spilled to is not followed. A load of such a field is a raw top:
-it may be stored again or returned, it does not reach past a call whose model
-does not keep its register (`ends_at_a_call`: jansson's `error_set` copies its
-`va_list` through `q0` and `q1` for `vsnprintf`, and the `q0` after that call
-is not the copied word), and a call that takes it needs the proof
+it may be stored again or returned, it is followed past a call's INDIRECT
+whatever the call's effect, since heritage gives a register the model says
+the call kills an INDIRECT creation that reads nothing, so an INDIRECT that
+reads the value is an effect nobody stated and the value may reach a later
+reader (jansson's `error_set` copies its `va_list` through `q0` and `q1` for
+`vsnprintf`, whose model kills `q0` but not `q1`, and the `q1` past the call
+reaches the next call's trial, so its fold is refused, fixture
+`varargsave_vacopy_aarch64`; `varargsave_vrtop_aarch64` hands that `q1` to a
+helper that loads the `q7` save slot below `__vr_top`, which a fold would
+have deleted), and a call that takes it needs the proof
 below, stored or not, so a `va_arg` that reloads `__gr_top` (at `-O0`, or after
 passing `ap` to a call) is refused. A call that takes a `va_list` and another
 frame address may write that address (a `va_copy` done by a helper), so the
