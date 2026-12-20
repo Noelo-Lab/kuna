@@ -31,9 +31,10 @@
       "  hand_off\\(a0\\); // warn: argument in x8 not printed: hand_off's recovered parameters do not take it"
     ],
     "stdout_absent": [
-      "copy_out\\(a0->"
+      "copy_out\\(a0->",
+      "argument in x8 not printed: copy_out"
     ]
   },
   "notes": "copy_out (musl's __copy_tls) hands the x8 its caller left to cp (memcpy), which writes x8 before reading it, so leftover's first call passes only the pointer. hand_off jumps through a pointer with x8 untouched, which proves nothing: its call refuses x8 with a warning.",
-  "probe_id": "p-ebcfc721ac6a"
+  "probe_id": "p-2183d53f710a"
 }
