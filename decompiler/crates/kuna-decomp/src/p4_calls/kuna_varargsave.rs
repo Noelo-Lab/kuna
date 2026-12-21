@@ -213,19 +213,58 @@ pub(crate) fn fold(fd: &mut Funcdata) -> bool {
 }
 
 /// A System V prologue whose `va_list` initialisation puts named arguments on
-/// the stack ([`sysv_named_stack_bytes`]): they follow every named register the
-/// prologue shows, so the named list printed is not the whole one. gcc's
-/// `f7(long a, ..., long f, long g, ...)` passes `g` on the stack, and a call's
-/// `double` printed in `g`'s place, bound to it. The function says so, and its
-/// callers refuse every argument past its named registers
-/// ([`crate::kuna_protoorder::NamedParams`]).
+/// the stack ([`sysv_named_stack_bytes`]): [`judge_named_stack`] says, once the
+/// prototype is recovered, whether the named list holds them.
 fn note_sysv_named_stack(fd: &mut Funcdata, stack: Option<i64>) {
-    let Some(bytes) = stack else { return };
+    fd.kuna_vararg_named_stack = stack;
+}
+
+/// Named arguments on the stack ([`sysv_named_stack_bytes`],
+/// [`named_stack_bytes`]) follow every named register, so the named list is the
+/// whole one only where the recovered prototype's stack parameters cover every
+/// one of their bytes and each register file is whole ([`unproven_files`]).
+/// gcc's `f7(long a, ..., long f, long g, ...)` passes `g` on the stack: where
+/// its body never reads `g` it prints `a0`-`a5` and `...`, and a call's `double`
+/// printed in `g`'s place, bound to it; where the body reads `g` it prints `a6`
+/// at `stack:8` too, the whole named list, and a call binds `g` to it. An
+/// incomplete list says so, and its callers refuse every argument past it
+/// ([`crate::kuna_protoorder::NamedParams`]).
+fn judge_named_stack(fd: &mut Funcdata) {
+    let Some(bytes) = fd.kuna_vararg_named_stack.take() else { return };
+    let aapcs = fd.get_arch().vararg_save_aapcs64;
+    // AArch64's first stack argument is at the entry stack pointer, System V's
+    // past the return address.
+    let start: u64 = if aapcs { 0 } else { 8 };
+    let end = start.saturating_add(bytes.max(0) as u64);
+    let whole = {
+        let proto = fd.get_func_proto();
+        let mut slots: Vec<(u64, u64)> = (0..proto.num_params())
+            .filter_map(|i| proto.get_param(i))
+            .filter(|p| p.get_address().get_space().is_some_and(|s| s.get_type() == spacetype::IPTR_SPACEBASE))
+            .map(|p| (p.get_address().get_offset(), p.get_size().max(0) as u64))
+            .collect();
+        slots.sort_unstable();
+        let mut covered = start;
+        for (off, size) in slots {
+            if off <= covered {
+                covered = covered.max(off.saturating_add(size));
+            }
+        }
+        covered >= end && unproven_files(fd, proto) == (false, false)
+    };
+    if whole {
+        return;
+    }
     fd.kuna_vararg_incomplete = true;
-    fd.warning_header(&format!(
-        "A named argument is on the stack (overflow_arg_area is the entry stack pointer plus {:#x}), so the named parameters printed are not all of them",
-        bytes.saturating_add(8)
-    ));
+    fd.warning_header(&if aapcs {
+        format!(
+            "Did not fold the va_start register saves: a named argument is on the stack (__stack is the entry stack pointer plus {bytes:#x}), so the named parameters printed are not all of them"
+        )
+    } else {
+        format!(
+            "A named argument is on the stack (overflow_arg_area is the entry stack pointer plus {end:#x}), so the named parameters printed are not all of them"
+        )
+    });
 }
 
 /// Mark inactive the trial of each call input in `leftovers`: a register the
@@ -254,15 +293,10 @@ fn fold_aapcs64(fd: &mut Funcdata) -> bool {
                 fd.kuna_vararg_named = Some((gp, vectors));
                 fd.kuna_vararg_layout = Some((gp, vectors));
                 // The registers below the saves are named, but a named argument
-                // on the stack follows parameters the prologue does not show
-                // (the vector registers in front of it, unless the body reads
-                // them), so the list is not stated as the whole one.
-                if let Some(bytes) = stack {
-                    fd.kuna_vararg_incomplete = true;
-                    fd.warning_header(&format!(
-                        "Did not fold the va_start register saves: a named argument is on the stack (__stack is the entry stack pointer plus {bytes:#x}), so the named parameters printed are not all of them"
-                    ));
-                }
+                // on the stack follows parameters the prologue may not show (the
+                // vector registers in front of it, unless the body reads them):
+                // [`judge_named_stack`] says whether the list holds them.
+                fd.kuna_vararg_named_stack = stack;
             }
             return false;
         }
@@ -574,6 +608,7 @@ pub(crate) fn mark_variadic(fd: &mut Funcdata) {
     if (fd.kuna_vararg_save || fd.kuna_vararg_named.is_some()) && !fd.get_func_proto().is_input_locked() {
         fd.get_func_proto_mut().set_dotdotdot(true);
     }
+    judge_named_stack(fd);
 }
 
 /// Keep the registers a matched register-save prologue saves past the named
@@ -632,6 +667,17 @@ pub(crate) fn unproven_files(fd: &Funcdata, proto: &crate::fspec::FuncProto) -> 
         (k < regs.len() && regs[..k].iter().all(|n| takes(n))) || regs.iter().all(|n| takes(n))
     };
     (!whole(gp, gps), !whole(vectors, vrs))
+}
+
+/// How many general and how many vector registers hold named parameters, as
+/// a matched prologue proves it: the registers below the first one each save
+/// area stores (`kuna_vararg_layout`). `None` for a file with no save area,
+/// which proves nothing (gcc saves none of a file `va_arg` never reads), and for
+/// both where no prologue matched.
+pub(crate) fn named_counts(fd: &Funcdata) -> (Option<u32>, Option<u32>) {
+    let Some((gp, vectors)) = fd.kuna_vararg_layout else { return (None, None) };
+    let (gps, vrs) = arg_registers(fd);
+    (((gp as usize) < gps.len()).then_some(gp), ((vectors as usize) < vrs.len()).then_some(vectors))
 }
 
 /// The general and the vector argument registers, in order, of the convention

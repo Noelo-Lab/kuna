@@ -2668,7 +2668,7 @@ fn extend_one(data: &mut Funcdata, p: &PendingPassThrough) -> bool {
         newparam.push(arg);
         storage.push((addr, width));
     }
-    if !rebind(data, idx, &old, &newparam) {
+    if !rebind(data, idx, &old, &newparam, &current) {
         return false;
     }
     data.get_call_specs_mut(idx).set_final_input_storage(storage);
@@ -2771,7 +2771,7 @@ pub fn bind_to_statement(data: &mut Funcdata) {
                 storage.push(current[h].clone());
             }
         }
-        if !rebind(data, idx, &old, &newparam) {
+        if !rebind(data, idx, &old, &newparam, &current) {
             continue;
         }
         data.get_call_specs_mut(idx).set_final_input_storage(storage);
@@ -2780,14 +2780,36 @@ pub fn bind_to_statement(data: &mut Funcdata) {
     }
 }
 
-/// Refuse every argument `plan` puts past a variadic callee's named list where
-/// one of them may be a named parameter the list lacks, in front of one it
-/// holds ([`crate::kuna_protoorder::NamedParams`]): a named argument lies on the
-/// stack, past every register, where an argument behind the list would take
-/// its place; or the call passes an argument in a register file the list may
-/// lack a named register of, ranked in front of the list's last parameter,
-/// where it would belong. Past a whole list, or ranked after all of it, the
-/// arguments hold their places whether named or variadic. Says whether it
+/// Keep the arguments `plan` puts past a variadic callee's named list only
+/// where each one's place is proven, else refuse every one of them
+/// ([`crate::kuna_protoorder::NamedParams`]). The named parameters print first,
+/// in storage order, and the variadic ones after them; within one register
+/// file the named registers come first, and the prologue proves how many of a
+/// file's registers are named where that file has a save area. An argument past
+/// the list holds its place unless:
+/// - a named argument lies on the stack, past every register, where an
+///   argument behind the list would take its place;
+/// - the call passes fewer registers of a file than the prologue proves named
+///   there: a named argument the call does not pass goes in front of every
+///   variadic one (`vfd(1.0, 5, 2.5)` loses the `5` its callee never reads, and
+///   the `2.5` printed in its place);
+/// - it is, or may be, a named parameter the list lacks (one the prologue
+///   proves named, or any argument of a file it proves nothing about), ranked
+///   in front of the list's last parameter or printed behind an argument of the
+///   other register file, in front of which a named one belongs (jansson's
+///   `jsonp_error_set` prints `(...)`, and a call's `double` printed in front of
+///   its six named integers; `vfd(double d, int n, ...)` prints `(double
+///   a0,...)`, and `vfd(1.0, 5, 2.5)` printed its `2.5` in `n`'s place);
+/// - the call passes no argument in a register of its file ranked below it, or
+///   in a stack slot below it ([`lost_below`]): the call lost an argument there;
+/// - an argument in front of it was refused already, so it would take that one's
+///   place.
+///
+/// Where a file's save area is absent, the prologue proves nothing about it,
+/// and the list stands for that file as a fixed list stands for its callee: an
+/// argument of the file holds its place where nothing in the call contradicts
+/// it, named or variadic (`v_sum(3, a, a + 1, a + 2)` on AArch64, whose body
+/// reads no float `va_arg`, so gcc saves no vector register). Says whether it
 /// refused them.
 fn close_variadic_tail(
     mut plan: Plan,
@@ -2795,37 +2817,126 @@ fn close_variadic_tail(
     current: &[(Address, int4)],
     named: &crate::kuna_protoorder::NamedParams,
 ) -> (Plan, bool) {
-    use crate::dtype::type_class::{TYPECLASS_FLOAT, TYPECLASS_VECTOR};
     let lead = named.params.len();
     if plan.picks.len() <= lead {
         return (plan, false);
     }
-    let last = named.params.iter().filter_map(|(a, _, _)| model_rank(proto, a)).max();
-    let misplaced = |h: usize| {
-        let (a, n) = &current[h];
-        if is_stack(a) {
-            return false;
-        }
-        let unproven = match register_file(proto, a, *n) {
-            Some(TYPECLASS_FLOAT | TYPECLASS_VECTOR) => named.unproven_vector,
-            Some(_) => named.unproven_general,
-            None => true,
-        };
-        unproven
-            && match (model_rank(proto, a), last) {
-                (Some(r), Some(l)) => r < l,
-                (_, None) => false,
-                (None, Some(_)) => true,
-            }
-    };
     let extras: Vec<usize> = plan.picks[lead..].iter().filter_map(|p| if let Pick::Have(h) = *p { Some(h) } else { None }).collect();
-    if !named.stack_named && !extras.iter().any(|&h| misplaced(h)) {
+    let kept: Vec<(Address, int4)> =
+        plan.picks.iter().filter_map(|p| if let Pick::Have(h) = *p { Some(current[h].clone()) } else { None }).collect();
+    let file = |h: usize| vector_file(proto, &current[h].0, current[h].1);
+    let last = named.params.iter().filter_map(|(a, _, _)| model_rank(proto, a)).max();
+    let (general, vector) = (file_registers(proto, false), file_registers(proto, true));
+    let count = |v: bool| if v { named.named_vector } else { named.named_general };
+    let registers = |v: bool| if v { &vector } else { &general };
+    // How many of a file's registers, in order from its first, the call passes.
+    let passed = |v: bool| registers(v).iter().take_while(|e| kept.iter().any(|(k, n)| e.intersects(k, *n))).count();
+    let missing = |v: bool| count(v).is_some_and(|k| passed(v) < k as usize);
+    let possibly_named = |h: usize| match file(h) {
+        None => named.stack_named,
+        Some(v) => {
+            let index = registers(v).iter().position(|e| e.intersects(&current[h].0, 1));
+            match (count(v), index) {
+                (Some(k), Some(i)) => i < k as usize,
+                _ => true,
+            }
+        }
+    };
+    let misplaced = |i: usize| {
+        let h = extras[i];
+        let (a, _) = &current[h];
+        let in_front = match (model_rank(proto, a), last) {
+            (Some(r), Some(l)) => r < l,
+            (_, None) => false,
+            (None, Some(_)) => true,
+        };
+        lost_below(proto, &kept, a)
+            || (possibly_named(h) && (in_front || extras[..i].iter().any(|&g| file(g) != file(h))))
+    };
+    let proven = plan.refused.is_empty()
+        && !named.stack_named
+        && !missing(false)
+        && !missing(true)
+        && !(0..extras.len()).any(misplaced);
+    if proven {
         return (plan, false);
     }
     plan.picks.truncate(lead);
     plan.refused.extend(extras);
     plan.refused.sort_unstable();
+    plan.refused.dedup();
     (plan, true)
+}
+
+/// The argument registers of one file of `proto`'s model, in the order the
+/// convention fills them: the float and vector file for `vector`, else the
+/// general one.
+fn file_registers(proto: &crate::fspec::FuncProto, vector: bool) -> Vec<&crate::fspec::ParamEntry> {
+    use crate::dtype::type_class::{TYPECLASS_FLOAT, TYPECLASS_GENERAL, TYPECLASS_PTR, TYPECLASS_VECTOR};
+    let Some(entries) = proto.has_model().then(|| proto.model().input_opt()).flatten().map(|l| l.get_entry()) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter(|e| e.get_space().get_type() == spacetype::IPTR_PROCESSOR && !e.is_grouped())
+        .filter(|e| match e.get_type() {
+            TYPECLASS_FLOAT | TYPECLASS_VECTOR => vector,
+            TYPECLASS_GENERAL | TYPECLASS_PTR => !vector,
+            _ => false,
+        })
+        .collect()
+}
+
+/// The register file of the argument `[a, a+size)`: `Some(true)` for the float
+/// and vector one, `Some(false)` for the general one, `None` for a stack slot.
+fn vector_file(proto: &crate::fspec::FuncProto, a: &Address, size: int4) -> Option<bool> {
+    use crate::dtype::type_class::{TYPECLASS_FLOAT, TYPECLASS_VECTOR};
+    (!is_stack(a)).then(|| matches!(register_file(proto, a, size), Some(TYPECLASS_FLOAT | TYPECLASS_VECTOR)))
+}
+
+/// Does a call that passes `kept` lose an argument below `a`: a register of
+/// `proto`'s model ranked below `a`'s in its file, or, for a stack slot, a slot
+/// from the model's first stack argument up to `a`, that no argument of `kept`
+/// passes? Arguments of one file are assigned in order, so the call passed one
+/// there that its list does not hold.
+fn lost_below(proto: &crate::fspec::FuncProto, kept: &[(Address, int4)], a: &Address) -> bool {
+    use crate::dtype::type_class::{TYPECLASS_FLOAT, TYPECLASS_GENERAL, TYPECLASS_PTR, TYPECLASS_VECTOR};
+    let Some(entries) = proto.has_model().then(|| proto.model().input_opt()).flatten().map(|l| l.get_entry()) else {
+        return true;
+    };
+    if is_stack(a) {
+        let Some(base) = entries.iter().find(|e| e.get_space().get_type() == spacetype::IPTR_SPACEBASE).map(|e| e.get_base()) else {
+            return true;
+        };
+        let mut slots: Vec<(u64, u64)> = kept
+            .iter()
+            .filter(|(k, _)| is_stack(k) && k.get_offset() <= a.get_offset())
+            .map(|(k, n)| (k.get_offset(), (*n).max(1) as u64))
+            .collect();
+        slots.sort_unstable();
+        let mut next = base;
+        for (off, size) in slots {
+            // Each stack argument starts at the next eight-byte boundary.
+            if off > next.saturating_add(7) / 8 * 8 {
+                return true;
+            }
+            next = next.max(off.saturating_add(size));
+        }
+        return false;
+    }
+    let Some(rank) = entries.iter().position(|e| e.intersects(a, 1)) else { return true };
+    let group = |t| match t {
+        TYPECLASS_FLOAT | TYPECLASS_VECTOR => Some(true),
+        TYPECLASS_GENERAL | TYPECLASS_PTR => Some(false),
+        _ => None,
+    };
+    let Some(mine) = group(entries[rank].get_type()) else { return false };
+    entries[..rank].iter().any(|e| {
+        e.get_space().get_type() == spacetype::IPTR_PROCESSOR
+            && !e.is_grouped()
+            && group(e.get_type()) == Some(mine)
+            && !kept.iter().any(|(k, n)| e.intersects(k, *n))
+    })
 }
 
 /// The plan every call to a callee with a fixed stated list `inputs` is bound
@@ -2937,18 +3048,53 @@ fn is_stack(addr: &Address) -> bool {
     addr.get_space().is_some_and(|s| s.get_type() == spacetype::IPTR_SPACEBASE)
 }
 
-/// Replace the inputs `old` of call `idx`'s op with `inputs`, all or nothing:
-/// where relinking fails part way, the op gets `old` back and a warning at the
-/// call says its arguments were left unbound. The binding's decisions are
-/// made before any input changes, so no valid list reaches the failure.
-fn rebind(data: &mut Funcdata, idx: int4, old: &[VarnodeId], inputs: &[VarnodeId]) -> bool {
+/// Replace the inputs `old` of call `idx`'s op, whose storage is `current`,
+/// with `inputs`, all or nothing ([`rebind_op`]). Both binding paths rewrite a
+/// call through it.
+fn rebind(data: &mut Funcdata, idx: int4, old: &[VarnodeId], inputs: &[VarnodeId], current: &[(Address, int4)]) -> bool {
     let op = data.get_call_specs(idx).get_op();
-    let Err(why) = set_inputs_or_restore(data, op, old, inputs) else { return true };
     let callee = data.get_call_specs(idx).get_name().to_string();
+    rebind_op(data, op, &callee, old, inputs, current)
+}
+
+/// [`rebind`] for the call op `op` to `callee`. Where relinking fails part way,
+/// the op gets `old` back, a warning at the call says its arguments are not
+/// bound, and the call is recorded with every old input refused
+/// ([`Funcdata::kuna_note_unbound_call`]): the binding found that list wrong,
+/// so a host takes none of the op's inputs as bound. The binding's decisions
+/// are made before any input changes, so no valid list reaches the failure.
+fn rebind_op(
+    data: &mut Funcdata,
+    op: OpId,
+    callee: &str,
+    old: &[VarnodeId],
+    inputs: &[VarnodeId],
+    current: &[(Address, int4)],
+) -> bool {
+    let Err(why) = set_inputs_or_restore(data, op, old, inputs) else { return true };
     if let Some(at) = data.obank().get(op).map(|o| o.get_addr().clone()) {
         data.warning(&format!("arguments not bound to {callee}'s recovered parameters: {why}"), &at);
     }
+    data.kuna_note_unbound_call(op);
+    data.kuna_note_bound_arguments(op, 0);
+    for (a, size) in current {
+        let name = storage_name(data, a, *size);
+        data.kuna_note_refused_argument(op, a.clone(), *size, name);
+    }
     false
+}
+
+/// The name a warning gives the argument storage `[a, a+size)`: a stack slot by
+/// its offset, a register by the processor spec's name, else its offset.
+fn storage_name(data: &Funcdata, a: &Address, size: int4) -> String {
+    use crate::database::DatabaseArch;
+    if is_stack(a) {
+        return format!("stack slot {:#x}", a.get_offset());
+    }
+    a.get_space()
+        .map(|sp| data.get_arch().translate().get_register_name(sp, a.get_offset(), size))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| format!("{:#x}", a.get_offset()))
 }
 
 /// [`Funcdata::op_set_all_input`] that puts the op's inputs `old` back when it
@@ -3115,16 +3261,7 @@ fn warn_refused(data: &mut Funcdata, idx: int4, stated: &[Address], refused: &[(
     };
     let Some(at) = at else { return };
     let op = data.get_call_specs(idx).get_op();
-    use crate::database::DatabaseArch;
-    let name = |a: &Address, size: int4| -> String {
-        if is_stack(a) {
-            return format!("stack slot {:#x}", a.get_offset());
-        }
-        a.get_space()
-            .map(|sp| data.get_arch().translate().get_register_name(sp, a.get_offset(), size))
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| format!("{:#x}", a.get_offset()))
-    };
+    let name = |a: &Address, size: int4| storage_name(data, a, size);
     let gap = gap.map(|(s, size)| {
         let word = name(&s, 8);
         match size {
@@ -3155,6 +3292,10 @@ fn warn_refused(data: &mut Funcdata, idx: int4, stated: &[Address], refused: &[(
     for ((a, size), reg) in refused.iter().zip(names) {
         data.kuna_note_refused_argument(op, a.clone(), *size, reg);
     }
+    // The applied plan's list, every argument of which is at its true place.
+    let bound = data.get_call_specs(idx).final_input_storage().len();
+    debug_assert_eq!(data.obank().get(op).map(|o| o.num_input() as usize), Some(bound + 1));
+    data.kuna_note_bound_arguments(op, bound as u32);
 }
 
 /// Which of `offered` extend the argument list `have` along the callee's stated

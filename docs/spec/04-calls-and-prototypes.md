@@ -10331,22 +10331,42 @@ lack a named register there (`kuna_varargsave.rs (unproven_files)`: the file's
 named registers are the ones below the first its save area stores, and the
 file is whole where the prototype takes each of them, or every register of the
 file; a file with no save area proves nothing). A call binds its first
-arguments to the list and the rest follow as variadic ones only where none of
-the rest can be a named parameter the list lacks, in front of one it holds
-(`kuna_passthrough.rs (close_variadic_tail)`): with a named argument on the
-stack, every argument behind the list would take its place, and an argument in
-a file the list may lack a register of, ranked in front of the list's last
-parameter, would belong in front of it. Otherwise every argument past the list
-is refused and named at the call (`argument in XMM0_Qa not printed: sub_12b0's
-recovered named parameters are not all of them, so nothing places it`), and
-listed among the call's incomplete arguments. `f7(q, 2, 3, 4, 5, 6, 7, 2.5, 9L)`
-printed `f7(a0,2,3,4,5,6,dat_400120,7,9)`, the `2.5` in `g`'s place; it prints
-`f7(a0,2,3,4,5,6)` and refuses the rest. `ninth`'s callers refuse every
-argument past `n` the same way. Arguments ranked after the whole list hold
-their places whether named or variadic, so a list a file may lack registers of
-still binds a call whose other arguments all follow it: jansson's
-`jsonp_error_set` takes its six integers in the general registers and prints
-`(...)`. `tests/stages/kuna-varargsave.xml` checks two folded functions, the two refused
+arguments to the list, and the rest follow as variadic ones, only where each
+one's place is proven (`kuna_passthrough.rs (close_variadic_tail)`). The named
+parameters print first, in storage order, and the variadic ones after them,
+and within one register file the named registers come first, so an argument
+past the list holds its place unless a named argument lies on the stack (every
+argument behind the list would take its place); or the call passes fewer
+registers of a file than the prologue proves named there (a named argument it
+does not pass goes in front of every variadic one); or it is, or may be, a
+named parameter the list lacks (one the prologue proves named, or any argument
+of a file the prologue proves nothing about) and it is ranked in front of the
+list's last parameter, or prints behind an argument of the other file, in front
+of which a named one belongs; or the call passes no argument in a lower
+register of its file, or a lower stack slot (`lost_below`: the call lost an
+argument there); or an argument in front of it was refused. For a file with no
+save area the list stands as a fixed list stands for its callee: an argument of
+that file holds its place where nothing in the call contradicts it, named or
+variadic (`v_sum(3, a, a + 1, a + 2)` on AArch64, whose body reads no float
+`va_arg`, binds).
+Otherwise every argument past the list is refused and named at the call
+(`argument in XMM0_Qa not printed: sub_12b0's recovered named parameters are
+not all of them, so nothing places it`), and listed among the call's
+incomplete arguments. `f7(q, 2, 3, 4, 5, 6, 7, 2.5, 9L)` printed
+`f7(a0,2,3,4,5,6,dat_400120,7,9)`, the `2.5` in `g`'s place; it prints
+`f7(a0,2,3,4,5,6)` and refuses the rest. jansson's `jsonp_error_set` prints
+`(...)`: a call that passes its six named integers in the general registers
+binds them, since they hold their places named or variadic, while one that
+also passes a `double` refuses every argument (fixture `varargsave_gap_x86_64`'s
+`eset`). `vfd(double d, int n, ...)`, whose body never reads `n`, prints
+`(double a0,...)`, and `vfd(1.0, 5, 2.5)` printed `2.5` in `n`'s place; it
+refuses the `5` and the `2.5`, or, where the dead-argument veto already
+dropped the `5` its callee never reads, the `2.5`, since the prologue proves
+one general register named. `ninth`'s callers refuse every argument past
+`n`. Where the body reads the named stack argument, the prototype holds it,
+the named list is whole, and no warning is given (`judge_named_stack`, run
+once the prototype is recovered): `f7` that reads `g` prints `a6` at
+`stack:8`, and a call binds `7` to it. `tests/stages/kuna-varargsave.xml` checks two folded functions, the two refused
 shapes and the option off. Windows x64 and every other target are untouched.
 
 On AArch64 (`kuna_varargsave.rs (fold_aapcs64)`, an `AARCH64:`

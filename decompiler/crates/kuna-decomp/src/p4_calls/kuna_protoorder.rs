@@ -2167,12 +2167,13 @@ fn state_recovered_types(
 pub struct NamedParams {
     /// Each named parameter's storage, size and type.
     pub params: Vec<(Address, int4, Rc<Datatype>)>,
-    /// The list may lack a named parameter in a general register: the
-    /// prologue does not show where that file's named registers end, or the
-    /// list does not take each of them.
-    pub unproven_general: bool,
+    /// How many general registers hold named parameters, as the function's
+    /// register-save prologue proves it; `None` where it proves nothing (that
+    /// file has no save area). The list may lack some of them, which its body
+    /// never reads.
+    pub named_general: Option<u32>,
     /// The same for the float and vector registers.
-    pub unproven_vector: bool,
+    pub named_vector: Option<u32>,
     /// A named argument lies on the stack, which the list does not hold.
     pub stack_named: bool,
 }
@@ -2181,10 +2182,10 @@ pub struct NamedParams {
 /// `entry`: a variadic callee states no types (its list is open), but a call to
 /// it binds its first arguments to the named parameters by position, and
 /// [`crate::p4_calls::kuna_passthrough::bind_to_statement`] puts them there, in
-/// front of the variadic ones. Where the list may not be the whole named one (a
-/// named argument on the stack, or a register file the prologue proves nothing
-/// about), the statement says so, and a call's arguments it cannot place are
-/// refused rather than bound as variadic ones. A list holding a parameter that
+/// front of the variadic ones. The statement also says what the prologue proves
+/// about the whole named list (a named argument on the stack, and how many
+/// registers of each file are named), so a call refuses the arguments it cannot
+/// place rather than binding them as variadic ones. A list holding a parameter that
 /// is not one whole register or stack slot is not filed.
 fn state_variadic(arch: &mut Architecture, entry: &Address, data: &crate::funcdata::Funcdata, proto: &FuncProto) {
     let Some(key) = stated_key(entry) else { return };
@@ -2200,8 +2201,8 @@ fn state_variadic(arch: &mut Architecture, entry: &Address, data: &crate::funcda
         let Some(ct) = param.get_type() else { return };
         named.push((param.get_address(), param.get_size(), Rc::clone(ct)));
     }
-    let (unproven_general, unproven_vector) = crate::kuna_varargsave::unproven_files(data, proto);
-    let stated = NamedParams { params: named, unproven_general, unproven_vector, stack_named: data.kuna_vararg_incomplete };
+    let (named_general, named_vector) = crate::kuna_varargsave::named_counts(data);
+    let stated = NamedParams { params: named, named_general, named_vector, stack_named: data.kuna_vararg_incomplete };
     arch.kuna_protoorder_variadic.insert(key, Rc::new(stated));
 }
 

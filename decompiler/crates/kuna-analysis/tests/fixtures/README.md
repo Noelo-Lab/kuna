@@ -3467,6 +3467,21 @@ x86_64-linux-gnu.2.38 -shared -Wl,-S -Wl,-z,now`), 2288 bytes, SHA-256
 3, 4, 5, 6, 7, 2.5, 9L)`, and `call7i`, as `f7(q, 2, 3, 4, 5, 6, 7, 9L)`. Used by
 `tests/cli/varargsave-refuses-the-arguments-past-a-named-list-with-a-stack-argument.json`.
 
+`varargsave_namedstackread_x86_64.s` is the same with `f7` reading `g` (`addq 224(%rsp), %rdi`),
+assembled the same way, 2304 bytes, SHA-256 `762bd5edbec389fe9c88e7bcf77097d1f165620a2dff2745ace9b681c5a01e30`: the
+recovered prototype holds `g` at `stack:8`. Used by
+`tests/cli/varargsave-binds-a-named-stack-argument-the-body-reads.json`.
+
+### `varargsave_gap_x86_64.so` — variadic functions whose named list may lack named parameters
+
+`varargsave_gap.c` built as `passthrough_regfiles`, 3904 bytes, SHA-256
+`04b5ec7b469fbf790ed30c7b5875f1c4e17dfdf55b76090028e25ece81a85b08`: the hidden `eset(e, line, col, pos, code, msg, ...)` hands its six
+named integers on unread and prints `(...)`; `vfd(double d, int n, ...)` never reads `n` and prints
+`(double a0,...)`; `logw(lvl, fmt, ...)` hands both named registers on. `calle_d` calls
+`eset(e, 1, 2, 3, 4, "%f", 2.5)`, `calle_i` `eset(e, 1, 2, 3, 4, "%d", 7L)`, `callb` `vfd(1.0, 5,
+2.5)`, `callb_i` `vfd(1.0, 5, 9L)`, and `calla_d` and `calla_i` call `logw`. Used by
+`tests/cli/varargsave-refuses-a-variadic-tail-an-incomplete-named-list-cannot-place.json`.
+
 ### `passthrough_storeonly_x86_64.so`, `passthrough_storeonly_aarch64.so` — an argument the callee only stores
 
 `passthrough_storeonly_<arch>.s` assembled and linked by zig 0.16.0 (`zig cc -target

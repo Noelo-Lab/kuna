@@ -675,3 +675,45 @@ fn a_failed_relink_puts_the_old_inputs_back() {
     assert_eq!(data.vbank().get(rdi).unwrap().descend_iter().filter(|&d| d == call).count(), 1);
     assert_eq!(data.vbank().get(rsi).unwrap().descend_iter().filter(|&d| d == call).count(), 0);
 }
+
+#[test]
+fn a_call_whose_inputs_do_not_relink_is_listed_with_every_input_refused_and_none_bound() {
+    use crate::context::TypeOp;
+
+    let reg = reg_space();
+    let mut data = empty_function();
+    let root = data.bblocks_ref().root.unwrap();
+    let block = data.bblocks_mut().new_block_basic(root);
+    let pc = data.get_address().clone();
+    let call = data.new_op(3, pc.clone());
+    data.op_set_opcode(call, TypeOp::new(OpCode::CPUI_CALL, 0, "call".to_string()));
+    let target = data.new_constant(8, 0x2000);
+    data.op_set_input(call, target, 0).unwrap();
+    let (rdi_at, rdx_at) = (Address::new(Rc::clone(&reg), RDI), Address::new(Rc::clone(&reg), RDX));
+    let rdi = data.new_varnode(8, &rdi_at, None);
+    let rdx = data.new_varnode(8, &rdx_at, None);
+    data.op_set_input(call, rdi, 1).unwrap();
+    data.op_set_input(call, rdx, 2).unwrap();
+    data.op_insert(call, block, None);
+    // The plan would pass rsi in rdx's place; rsi is free and read elsewhere,
+    // so the relink fails part way.
+    let rsi = data.new_varnode(8, &Address::new(Rc::clone(&reg), RSI), None);
+    let other = data.new_op(1, pc);
+    data.op_set_opcode(other, TypeOp::new(OpCode::CPUI_COPY, 0, "copy".to_string()));
+    data.op_set_input(other, rsi, 0).unwrap();
+
+    let current = vec![(rdi_at.clone(), 8), (rdx_at.clone(), 8)];
+    assert!(!rebind_op(&mut data, call, "callee", &[target, rdi, rdx], &[target, rdi, rsi], &current));
+    let o = data.obank().get(call).unwrap();
+    assert_eq!((o.num_input(), o.get_in(1), o.get_in(2)), (3, Some(rdi), Some(rdx)), "the old inputs are back");
+    assert_eq!(data.kuna_unbound_calls(), &[call]);
+    assert_eq!(data.kuna_bound_arguments(call), Some(0), "no input is bound");
+    let refused: Vec<(Address, int4)> =
+        data.kuna_refused_arguments().iter().filter(|r| r.0 == call).map(|r| (r.1.clone(), r.2)).collect();
+    assert_eq!(refused, current, "every old input is refused");
+    let warned = data.drain_pending_comments();
+    assert!(
+        warned.iter().any(|(_, _, text)| text.contains("arguments not bound to callee's recovered parameters")),
+        "{warned:?}"
+    );
+}

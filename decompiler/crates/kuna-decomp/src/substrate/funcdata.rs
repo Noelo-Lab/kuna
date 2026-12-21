@@ -194,10 +194,16 @@ pub struct Funcdata {
     /// of a register-save prologue that matched but was not folded: the function
     /// is variadic, and the registers it saves from these on are no parameters.
     pub(crate) kuna_vararg_named: Option<(u32, u32)>,
-    /// (kuna `varargsave`) Set with `kuna_vararg_named` where a named argument
-    /// lies on the stack: the named list is then not the whole one, and the
-    /// function files no list for its callers.
+    /// (kuna `varargsave`) Set where a matched prologue's `va_list` puts a named
+    /// argument on the stack that the recovered prototype does not hold: the
+    /// named list is then not the whole one, and the list the function files
+    /// for its callers says so (`NamedParams::stack_named`), so they refuse
+    /// every argument past it.
     pub(crate) kuna_vararg_incomplete: bool,
+    /// (kuna `varargsave`) The bytes of named arguments on the stack that a
+    /// matched prologue's `va_list` states, until the recovered prototype shows
+    /// whether it holds them (`kuna_varargsave::mark_variadic`).
+    pub(crate) kuna_vararg_named_stack: Option<i64>,
     /// (kuna `varargsave`) The first unnamed general and vector argument register
     /// of any matched register-save prologue, folded or not, from which a
     /// variadic function's statement says what its named list proves.
@@ -208,6 +214,15 @@ pub struct Funcdata {
     /// (`p4_calls/kuna_passthrough.rs`, `warn_refused`). A host that reads the
     /// analysed function learns from it that the call's list is incomplete.
     kuna_refused_args: Vec<(crate::context::OpId, Address, int4, String)>,
+    /// (kuna `passthrough`) Each CALL op whose binding could not rewrite its
+    /// inputs: the op keeps its old inputs, which the binding found are not
+    /// bound to their slots, and every one of them is in `kuna_refused_args`.
+    kuna_unbound_calls: Vec<crate::context::OpId>,
+    /// (kuna `passthrough`) For each CALL op the binding refused an argument of,
+    /// how many of its inputs after the target are bound at their true places:
+    /// all of them once the refused ones are removed, none where the binding
+    /// could not rewrite the inputs.
+    kuna_bound_arguments: Vec<(crate::context::OpId, u32)>,
     /// (kuna) The argument registers the first heritage saw spilled to their
     /// Windows x64 home slots (`p4_calls/kuna_homespill.rs`).
     pub(crate) kuna_home_spills: Vec<(Address, int4)>,
@@ -1021,8 +1036,11 @@ impl Funcdata {
             kuna_vararg_save: false,
             kuna_vararg_named: None,
             kuna_vararg_incomplete: false,
+            kuna_vararg_named_stack: None,
             kuna_vararg_layout: None,
             kuna_refused_args: Vec::new(),
+            kuna_unbound_calls: Vec::new(),
+            kuna_bound_arguments: Vec::new(),
             kuna_home_spills: Vec::new(),
             kuna_dropped_frame_args: Vec::new(),
             kuna_locked_call_writes: Vec::new(),
@@ -1795,6 +1813,37 @@ impl Funcdata {
         if !self.kuna_refused_args.iter().any(|(o, a, s, _)| *o == op && *a == addr && *s == size) {
             self.kuna_refused_args.push((op, addr, size, name));
         }
+    }
+
+    /// (kuna `passthrough`) Record that the call `op` keeps inputs its binding
+    /// could not rewrite; each one is noted as refused too
+    /// ([`Self::kuna_note_refused_argument`]).
+    pub fn kuna_note_unbound_call(&mut self, op: crate::context::OpId) {
+        if !self.kuna_unbound_calls.contains(&op) {
+            self.kuna_unbound_calls.push(op);
+        }
+    }
+
+    /// (kuna `passthrough`) Record that `bound` of the inputs after the target
+    /// of the call `op`, whose binding refused an argument, are at their true
+    /// places, replacing an earlier count.
+    pub fn kuna_note_bound_arguments(&mut self, op: crate::context::OpId, bound: u32) {
+        match self.kuna_bound_arguments.iter_mut().find(|(o, _)| *o == op) {
+            Some(entry) => entry.1 = bound,
+            None => self.kuna_bound_arguments.push((op, bound)),
+        }
+    }
+
+    /// (kuna `passthrough`) How many inputs after the target of the call `op`
+    /// its binding left at their true places ([`Self::kuna_note_bound_arguments`]).
+    pub fn kuna_bound_arguments(&self, op: crate::context::OpId) -> Option<u32> {
+        self.kuna_bound_arguments.iter().find(|(o, _)| *o == op).map(|(_, n)| *n)
+    }
+
+    /// (kuna `passthrough`) Every call that keeps inputs its binding could not
+    /// rewrite ([`Self::kuna_note_unbound_call`]).
+    pub fn kuna_unbound_calls(&self) -> &[crate::context::OpId] {
+        &self.kuna_unbound_calls
     }
 
     /// (kuna `passthrough`) Every argument a call's binding refused, in the
@@ -5297,8 +5346,11 @@ impl Funcdata {
         self.kuna_vararg_save = false;
         self.kuna_vararg_named = None;
         self.kuna_vararg_incomplete = false;
+        self.kuna_vararg_named_stack = None;
         self.kuna_vararg_layout = None;
         self.kuna_refused_args.clear();
+        self.kuna_unbound_calls.clear();
+        self.kuna_bound_arguments.clear();
         self.kuna_home_spills.clear();
         self.kuna_dropped_frame_args.clear();
         self.kuna_locked_call_writes.clear();
