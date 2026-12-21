@@ -10360,9 +10360,9 @@ binds them, since they hold their places named or variadic, while one that
 also passes a `double` refuses every argument (fixture `varargsave_gap_x86_64`'s
 `eset`). `vfd(double d, int n, ...)`, whose body never reads `n`, prints
 `(double a0,...)`, and `vfd(1.0, 5, 2.5)` printed `2.5` in `n`'s place; it
-refuses the `5` and the `2.5`, or, where the dead-argument veto already
-dropped the `5` its callee never reads, the `2.5`, since the prologue proves
-one general register named. `ninth`'s callers refuse every argument past
+refuses the `5` and the `2.5`; clang does not even set the `5` its callee
+never reads, and the call refuses the `2.5`, since the prologue proves one
+general register named and the call passes none. `ninth`'s callers refuse every argument past
 `n`. Where the body reads the named stack argument, the prototype holds it,
 the named list is whole, and no warning is given (`judge_named_stack`, run
 once the prototype is recovered): `f7` that reads `g` prints `a6` at
