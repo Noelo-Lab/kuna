@@ -330,6 +330,7 @@ fn stated_argument_type<'a>(data: &'a Funcdata, fc: &FuncCallSpecs, slot: int4) 
         // A variadic callee's named parameters, at the same position and storage.
         None => data
             .kuna_protoorder_variadic(fc.get_entry_address())?
+            .params
             .get(index)
             .filter(|(a, s, _)| a == addr && s == size)
             .map(|(_, _, ct)| ct),
@@ -2160,26 +2161,36 @@ fn state_recovered_types(
 }
 
 /// The named parameters of a variadic callee's recovered prototype: storage, size
-/// and type, in order ([`state_variadic`]).
-pub type NamedParams = Vec<(Address, int4, Rc<Datatype>)>;
+/// and type, in order, and what its register-save prologue leaves unproven about
+/// them ([`state_variadic`]).
+#[derive(Debug, Clone)]
+pub struct NamedParams {
+    /// Each named parameter's storage, size and type.
+    pub params: Vec<(Address, int4, Rc<Datatype>)>,
+    /// The list may lack a named parameter in a general register: the
+    /// prologue does not show where that file's named registers end, or the
+    /// list does not take each of them.
+    pub unproven_general: bool,
+    /// The same for the float and vector registers.
+    pub unproven_vector: bool,
+    /// A named argument lies on the stack, which the list does not hold.
+    pub stack_named: bool,
+}
 
 /// File the named parameters' storage of the variadic prototype `proto` under
 /// `entry`: a variadic callee states no types (its list is open), but a call to
 /// it binds its first arguments to the named parameters by position, and
 /// [`crate::p4_calls::kuna_passthrough::bind_to_statement`] puts them there, in
-/// front of the variadic ones. A list holding a parameter that is not one whole
-/// register or stack slot is not filed.
+/// front of the variadic ones. Where the list may not be the whole named one (a
+/// named argument on the stack, or a register file the prologue proves nothing
+/// about), the statement says so, and a call's arguments it cannot place are
+/// refused rather than bound as variadic ones. A list holding a parameter that
+/// is not one whole register or stack slot is not filed.
 fn state_variadic(arch: &mut Architecture, entry: &Address, data: &crate::funcdata::Funcdata, proto: &FuncProto) {
     let Some(key) = stated_key(entry) else { return };
     // What an earlier decompile filed describes a body the run no longer
     // prints, whether or not this list can be filed.
     arch.kuna_protoorder_variadic.remove(&key);
-    // A named list the function shows is not the whole one (a named argument
-    // on the stack) states nothing: a call's arguments past it would follow
-    // it as variadic ones.
-    if data.kuna_vararg_incomplete {
-        return;
-    }
     let mut named = Vec::new();
     for i in 0..proto.num_params() {
         let Some(param) = proto.get_param(i) else { return };
@@ -2189,7 +2200,9 @@ fn state_variadic(arch: &mut Architecture, entry: &Address, data: &crate::funcda
         let Some(ct) = param.get_type() else { return };
         named.push((param.get_address(), param.get_size(), Rc::clone(ct)));
     }
-    arch.kuna_protoorder_variadic.insert(key, Rc::new(named));
+    let (unproven_general, unproven_vector) = crate::kuna_varargsave::unproven_files(data, proto);
+    let stated = NamedParams { params: named, unproven_general, unproven_vector, stack_named: data.kuna_vararg_incomplete };
+    arch.kuna_protoorder_variadic.insert(key, Rc::new(stated));
 }
 
 /// The key a function's statement is filed under in

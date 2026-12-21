@@ -134,7 +134,7 @@
     stays (#26). Its named list is not all of it either, since the eight
     doubles in front of the stack argument are in d0-d7, which the prologue
     does not save and the body never reads: the refusal says so (#26b), and
-    the function files no named list for its callers to bind to. store99 overwrites the saved
+    its callers refuse every argument past n. store99 overwrites the saved
     x2 slot at the entry stack pointer minus 48 with 99 after a call (#27).
     rawtop3 reloads __gr_top, stores the value into a volatile and passes the
     same register to peek, which reads below it (#28). A function named

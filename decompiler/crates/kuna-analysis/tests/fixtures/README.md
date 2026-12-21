@@ -3457,6 +3457,16 @@ stack pointer. Used by `tests/cli/varargsave-gives-an-unfoldable-prologue-its-na
 save slot below it. Used by
 `tests/cli/varargsave-keeps-the-saves-a-later-call-reads-through-q1-aarch64.json`.
 
+### `varargsave_namedstack_x86_64.so` — a System V variadic function with a named argument on the stack
+
+`varargsave_namedstack_x86_64.s` assembled as `varargsave_vacopy_aarch64` for x86-64 (`zig cc -target
+x86_64-linux-gnu.2.38 -shared -Wl,-S -Wl,-z,now`), 2288 bytes, SHA-256
+`25ed47c77e39fbe2c8a76ae0d4c7fd49b3d2a9d8b8d86657beeb58ec59a74828`: gcc -O2's shape of the hidden
+`f7(long a, ..., long f, long g, ...)`, whose seventh named integer `g` is on the stack
+(`overflow_arg_area` is the entry stack pointer plus 16), and of `call7`, which calls it as `f7(q, 2,
+3, 4, 5, 6, 7, 2.5, 9L)`, and `call7i`, as `f7(q, 2, 3, 4, 5, 6, 7, 9L)`. Used by
+`tests/cli/varargsave-refuses-the-arguments-past-a-named-list-with-a-stack-argument.json`.
+
 ### `passthrough_storeonly_x86_64.so`, `passthrough_storeonly_aarch64.so` — an argument the callee only stores
 
 `passthrough_storeonly_<arch>.s` assembled and linked by zig 0.16.0 (`zig cc -target

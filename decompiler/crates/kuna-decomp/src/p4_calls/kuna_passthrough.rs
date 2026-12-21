@@ -2672,7 +2672,7 @@ fn extend_one(data: &mut Funcdata, p: &PendingPassThrough) -> bool {
         return false;
     }
     data.get_call_specs_mut(idx).set_final_input_storage(storage);
-    warn_refused(data, idx, &stated, &refused);
+    warn_refused(data, idx, &stated, &refused, false);
     true
 }
 
@@ -2730,19 +2730,25 @@ pub fn bind_to_statement(data: &mut Funcdata) {
             continue;
         }
         let proto = fc.proto();
-        let (stated, plan) = if let Some(types) = data.kuna_protoorder_types(&entry) {
+        let (stated, plan, closed) = if let Some(types) = data.kuna_protoorder_types(&entry) {
             if !binds_by_storage(&types.inputs) {
                 continue;
             }
             let stated: Vec<Address> = types.inputs.iter().map(|(a, _, _)| a.clone()).collect();
-            (stated, fixed_plan(data, idx, &current, &types.inputs, &[]))
+            (stated, fixed_plan(data, idx, &current, &types.inputs, &[]), false)
         } else if let Some(named) = data.kuna_protoorder_variadic(&entry) {
-            if named.iter().any(|(a, _, _)| a.get_space().is_none_or(|s| s.get_type() == spacetype::IPTR_JOIN)) {
+            if named.params.iter().any(|(a, _, _)| a.get_space().is_none_or(|s| s.get_type() == spacetype::IPTR_JOIN)) {
                 continue;
             }
-            let stated: Vec<Address> = named.iter().map(|(a, _, _)| a.clone()).collect();
-            let sized: Vec<(Address, int4)> = named.iter().map(|(a, n, _)| (a.clone(), *n)).collect();
-            (stated, bound_plan(&current, &sized, &[], true, |a| model_rank(proto, a), |_| true, |_| false))
+            let stated: Vec<Address> = named.params.iter().map(|(a, _, _)| a.clone()).collect();
+            let sized: Vec<(Address, int4)> = named.params.iter().map(|(a, n, _)| (a.clone(), *n)).collect();
+            match bound_plan(&current, &sized, &[], true, |a| model_rank(proto, a), |_| true, |_| false) {
+                Some(plan) => {
+                    let (plan, closed) = close_variadic_tail(plan, proto, &current, named);
+                    (stated, Some(plan), closed)
+                }
+                None => continue,
+            }
         } else {
             continue;
         };
@@ -2770,8 +2776,56 @@ pub fn bind_to_statement(data: &mut Funcdata) {
         }
         data.get_call_specs_mut(idx).set_final_input_storage(storage);
         let refused: Vec<(Address, int4)> = plan.refused.iter().map(|&h| current[h].clone()).collect();
-        warn_refused(data, idx, &stated, &refused);
+        warn_refused(data, idx, &stated, &refused, closed);
     }
+}
+
+/// Refuse every argument `plan` puts past a variadic callee's named list where
+/// one of them may be a named parameter the list lacks, in front of one it
+/// holds ([`crate::kuna_protoorder::NamedParams`]): a named argument lies on the
+/// stack, past every register, where an argument behind the list would take
+/// its place; or the call passes an argument in a register file the list may
+/// lack a named register of, ranked in front of the list's last parameter,
+/// where it would belong. Past a whole list, or ranked after all of it, the
+/// arguments hold their places whether named or variadic. Says whether it
+/// refused them.
+fn close_variadic_tail(
+    mut plan: Plan,
+    proto: &crate::fspec::FuncProto,
+    current: &[(Address, int4)],
+    named: &crate::kuna_protoorder::NamedParams,
+) -> (Plan, bool) {
+    use crate::dtype::type_class::{TYPECLASS_FLOAT, TYPECLASS_VECTOR};
+    let lead = named.params.len();
+    if plan.picks.len() <= lead {
+        return (plan, false);
+    }
+    let last = named.params.iter().filter_map(|(a, _, _)| model_rank(proto, a)).max();
+    let misplaced = |h: usize| {
+        let (a, n) = &current[h];
+        if is_stack(a) {
+            return false;
+        }
+        let unproven = match register_file(proto, a, *n) {
+            Some(TYPECLASS_FLOAT | TYPECLASS_VECTOR) => named.unproven_vector,
+            Some(_) => named.unproven_general,
+            None => true,
+        };
+        unproven
+            && match (model_rank(proto, a), last) {
+                (Some(r), Some(l)) => r < l,
+                (_, None) => false,
+                (None, Some(_)) => true,
+            }
+    };
+    let extras: Vec<usize> = plan.picks[lead..].iter().filter_map(|p| if let Pick::Have(h) = *p { Some(h) } else { None }).collect();
+    if !named.stack_named && !extras.iter().any(|&h| misplaced(h)) {
+        return (plan, false);
+    }
+    plan.picks.truncate(lead);
+    plan.refused.extend(extras);
+    plan.refused.sort_unstable();
+    (plan, true)
 }
 
 /// The plan every call to a callee with a fixed stated list `inputs` is bound
@@ -3035,7 +3089,7 @@ fn model_rank(proto: &crate::fspec::FuncProto, addr: &Address) -> Option<usize> 
 /// Name each argument [`positional_plan`] refused at the call `idx` in a
 /// warning there: one the callee's stated list does not take, or one past the
 /// first stated register the call does not pass.
-fn warn_refused(data: &mut Funcdata, idx: int4, stated: &[Address], refused: &[(Address, int4)]) {
+fn warn_refused(data: &mut Funcdata, idx: int4, stated: &[Address], refused: &[(Address, int4)], unplaced_tail: bool) {
     if refused.is_empty() {
         return;
     }
@@ -3086,6 +3140,9 @@ fn warn_refused(data: &mut Funcdata, idx: int4, stated: &[Address], refused: &[(
             match (&gap, in_stated) {
                 (Some(gap), true) => format!(
                     "argument in {reg} not printed: {callee}'s recovered parameters take {gap} in front of it, which this call does not pass"
+                ),
+                _ if unplaced_tail => format!(
+                    "argument in {reg} not printed: {callee}'s recovered named parameters are not all of them, so nothing places it"
                 ),
                 _ => format!("argument in {reg} not printed: {callee}'s recovered parameters do not take it"),
             }

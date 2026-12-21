@@ -10315,9 +10315,38 @@ and the named list is not all of it: gcc's `ninth(double, ..., double, int n,
 never reads, and the ninth on the stack, so its prototype prints `n` and
 `...` only. The refusal says so in a warning (`a named argument is on the
 stack (__stack is the entry stack pointer plus 0x8), so the named parameters
-printed are not all of them`), and the function files no named list for its
-callers (`kuna_protoorder.rs (state_variadic)`), since a call's doubles would
-follow `n` as variadic ones. `tests/stages/kuna-varargsave.xml` checks two folded functions, the two refused
+printed are not all of them`). A System V prologue, folded or not, shows the
+same in `overflow_arg_area`, the entry stack pointer plus 8 plus the named
+stack arguments' bytes, beside a `reg_save_area` that is the save area
+(`sysv_named_stack_bytes`): gcc's `f7(long a, ..., long f, long g, ...)` passes
+`g` on the stack and prints `a0`-`a5` and `...` with the warning `A named
+argument is on the stack (overflow_arg_area is the entry stack pointer plus
+0x10), so the named parameters printed are not all of them` (fixture
+`varargsave_namedstack_x86_64`).
+
+The named list a variadic function files for its callers
+(`kuna_protoorder.rs (state_variadic)`) says what it proves: whether a named
+argument lies on the stack, and, for each register file, whether the list may
+lack a named register there (`kuna_varargsave.rs (unproven_files)`: the file's
+named registers are the ones below the first its save area stores, and the
+file is whole where the prototype takes each of them, or every register of the
+file; a file with no save area proves nothing). A call binds its first
+arguments to the list and the rest follow as variadic ones only where none of
+the rest can be a named parameter the list lacks, in front of one it holds
+(`kuna_passthrough.rs (close_variadic_tail)`): with a named argument on the
+stack, every argument behind the list would take its place, and an argument in
+a file the list may lack a register of, ranked in front of the list's last
+parameter, would belong in front of it. Otherwise every argument past the list
+is refused and named at the call (`argument in XMM0_Qa not printed: sub_12b0's
+recovered named parameters are not all of them, so nothing places it`), and
+listed among the call's incomplete arguments. `f7(q, 2, 3, 4, 5, 6, 7, 2.5, 9L)`
+printed `f7(a0,2,3,4,5,6,dat_400120,7,9)`, the `2.5` in `g`'s place; it prints
+`f7(a0,2,3,4,5,6)` and refuses the rest. `ninth`'s callers refuse every
+argument past `n` the same way. Arguments ranked after the whole list hold
+their places whether named or variadic, so a list a file may lack registers of
+still binds a call whose other arguments all follow it: jansson's
+`jsonp_error_set` takes its six integers in the general registers and prints
+`(...)`. `tests/stages/kuna-varargsave.xml` checks two folded functions, the two refused
 shapes and the option off. Windows x64 and every other target are untouched.
 
 On AArch64 (`kuna_varargsave.rs (fold_aapcs64)`, an `AARCH64:`

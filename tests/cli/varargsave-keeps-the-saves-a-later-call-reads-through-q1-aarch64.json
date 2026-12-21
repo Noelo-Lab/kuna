@@ -29,12 +29,12 @@
     "stdout_matches": [
       "void err_peek\\(long a0,unsigned long a1,char \\*a2,\\.\\.\\.\\)",
       "// stack - 0x8\\b",
-      "err_record\\(a0,s,sub_103a0\\(\\)\\);"
+      "// d7\\b"
     ],
     "stdout_absent": [
       "va_start\\("
     ]
   },
-  "notes": "peek_vr takes the q1 left past vsnprintf, whose model does not kill it, and loads the q7 save slot below __vr_top. The fold stopped at that INDIRECT, so err_peek printed va_start with its saves deleted; the value is now followed to peek_vr's call and the fold is refused.",
-  "probe_id": "p-d1acf758a13c"
+  "notes": "peek_vr takes the q1 left past vsnprintf, whose model does not kill it, and loads the q7 save slot below __vr_top. The fold stopped at that INDIRECT, so err_peek printed va_start with its saves deleted; the value is now followed to peek_vr's call and the fold is refused, so the x7 and q7 saves stay.",
+  "probe_id": "p-7fd175d993f5"
 }
