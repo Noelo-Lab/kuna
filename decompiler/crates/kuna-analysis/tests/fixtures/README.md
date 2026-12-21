@@ -3471,6 +3471,10 @@ x86_64-linux-gnu.2.38 -shared -Wl,-S -Wl,-z,now`), 2288 bytes, SHA-256
 assembled the same way, 2304 bytes, SHA-256 `762bd5edbec389fe9c88e7bcf77097d1f165620a2dff2745ace9b681c5a01e30`: the
 recovered prototype holds `g` at `stack:8`. Used by
 `tests/cli/varargsave-binds-a-named-stack-argument-the-body-reads.json`.
+`varargsave_namedstackint_x86_64.s` is that with `g` an `int`, read with `movslq` and stored by the
+calls as four bytes, assembled the same way, 2304 bytes, SHA-256
+`3aafb857d90f15dedcd74f11a99b37e5b4ce6d8c8a8bb92232667f06e6c29e85`: the four bytes at `stack:8` take the whole
+eight-byte slot. Used by `tests/cli/varargsave-binds-a-narrow-named-stack-argument-in-its-whole-slot.json`.
 
 ### `varargsave_gap_x86_64.so` — variadic functions whose named list may lack named parameters
 

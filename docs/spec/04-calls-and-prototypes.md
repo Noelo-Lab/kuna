@@ -10365,8 +10365,10 @@ never reads, and the call refuses the `2.5`, since the prologue proves one
 general register named and the call passes none. `ninth`'s callers refuse every argument past
 `n`. Where the body reads the named stack argument, the prototype holds it,
 the named list is whole, and no warning is given (`judge_named_stack`, run
-once the prototype is recovered): `f7` that reads `g` prints `a6` at
-`stack:8`, and a call binds `7` to it. `tests/stages/kuna-varargsave.xml` checks two folded functions, the two refused
+once the prototype is recovered, each stack parameter taking its whole
+eight-byte slot, System V's eightbyte and AAPCS64's rounded stack argument):
+`f7` that reads `g` prints `a6` at `stack:8`, and a call binds `7` to it, and
+so does one whose `g` is an `int`. `tests/stages/kuna-varargsave.xml` checks two folded functions, the two refused
 shapes and the option off. Windows x64 and every other target are untouched.
 
 On AArch64 (`kuna_varargsave.rs (fold_aapcs64)`, an `AARCH64:`

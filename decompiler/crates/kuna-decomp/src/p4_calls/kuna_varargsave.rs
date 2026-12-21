@@ -247,7 +247,10 @@ fn judge_named_stack(fd: &mut Funcdata) {
         let mut covered = start;
         for (off, size) in slots {
             if off <= covered {
-                covered = covered.max(off.saturating_add(size));
+                // A stack argument takes a whole eight-byte slot whatever its
+                // size (System V's eightbytes, AAPCS64's NSAA rounded up to 8),
+                // so an `int g` at `stack:8` holds the slot up to 16.
+                covered = covered.max(off.saturating_add(size).saturating_add(7) / 8 * 8);
             }
         }
         covered >= end && unproven_files(fd, proto) == (false, false)
