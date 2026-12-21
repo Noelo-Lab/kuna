@@ -8893,6 +8893,32 @@ This is the claim a declared callee already gets whenever the caller names the
 return register; its cost is a void wrapper that tail-calls a value-returning
 function, which is handed that value.
 
+A parameter whose storage is locked is not an op of the function touching the
+register (`kuna_passthrough.rs (touched_by_code)`). `ActionPrototypeTypes`
+builds each one as an input Varnode on its storage before the body is linked to
+it and, where the model assumes an extension, an `INT_ZEXT` or `INT_SEXT` at the
+entry that fills the register from it (`extendInput`). On AArch64, ARM and
+PowerPC the first argument register is also the return register, so both sat on
+the register the claim tests and the claim refused: with `map param` locks, or
+in the replay a `type aN T` or `name aN` assertion runs with every parameter
+carried as locked storage, `unsigned enabled(struct node *base, unsigned id) {
+return flag_of(base, 1, id); }` (`mov w2,w1; mov w1,#1; b flag_of`) printed
+`void enabled(node *a0,unsigned int a1)` with the call's result dropped, so
+retyping or renaming a parameter changed the return type. A locked input no op
+reads but its extension, and an extension output no op reads, now count as the
+function's input (`locked_parameter`). The same Varnodes do not make the range
+one the body touches when the claim asks whether it is made for the result
+alone (`touched_past_parameters`, `result_alone`): otherwise the producing call
+got no read of the whole register, so an 8-byte `x0` forwarded around a 4-byte
+result printed `flag_of((unsigned int)a0,1,id)`, and a big-endian one-byte
+result lost its trial and the function returned an unset local. A body that
+writes the register still refuses the claim: `return flag_of(base + 1, 1, id)`
+(`add x0,x0,#0x18`) stays `void` with and without the locks, though its source
+returns a value. Stage test `tests/stages/kuna-passthrough-lockedparam.xml`.
+On x86-64 `rax` is no argument register and never refused; `xmm0`, like
+AArch64 `d0`, carries the first `double` argument and the `double` result, and
+refused as `x0` did.
+
 Under `narrowret` the callees' statements may differ in width at the same
 register on a little-endian image: a callee whose own calls now read a narrow
 result can be recovered returning `eax` where its sibling still returns `rax`
@@ -9019,11 +9045,9 @@ return at the whole register. Pinned by
 of half the register, by `tests/stages/kuna-passthrough-byteret.xml` on
 AArch64 in both byte orders, ARM and PPC32 for one byte, and by
 `tests/cli/forwarded-parameter-keeps-an-eight-byte-register-behind-a-two-byte-result.json`
-on PowerPC64 for one and two bytes of eight. Once a type is asserted for the
-widened parameter, its locked
-input counts as a touch of the return register and the tail-call result is no
-longer claimed, so the function prints `void` and the bare call, as it already
-did around an 8-byte callee.
+on PowerPC64 for one and two bytes of eight. A type asserted for the widened
+parameter locks it into the register, and the result is claimed there as
+before (*The tail call's result*, a locked parameter).
 
 A callee with **no parameters** states its return the same way: `protoorder`
 records the return value of a function whose list is empty, where it used to

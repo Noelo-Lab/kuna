@@ -1079,21 +1079,59 @@ pub(crate) fn untouched_register(data: &Funcdata, addr: &Address, size: int4) ->
 
 /// Does any Varnode of the function share a byte with `[addr, addr+size)`?
 pub(crate) fn touched(data: &Funcdata, addr: &Address, size: int4) -> bool {
-    touched_by(data, addr, size, false)
+    register_touch(data, addr, size, |_| true)
 }
 
-/// [`touched`], with the two sides of an injected no-op ([`is_injected_noop`])
-/// not counted.
-fn touched_by(data: &Funcdata, addr: &Address, size: int4, past_noops: bool) -> bool {
+/// [`touched`], a locked parameter no op reads yet ([`locked_parameter`]) not
+/// counted: a result claimed in its register is still claimed alone
+/// ([`result_alone`]), as it is where the parameters are recovered.
+fn touched_past_parameters(data: &Funcdata, addr: &Address, size: int4) -> bool {
+    register_touch(data, addr, size, |v| !locked_parameter(data, v))
+}
+
+/// [`touched`] by the function's own code: the two sides of an injected no-op
+/// ([`is_injected_noop`]) are not counted, and nor is a parameter whose storage
+/// is locked ([`locked_parameter`]), which is in the register before any op of
+/// the function.
+fn touched_by_code(data: &Funcdata, addr: &Address, size: int4) -> bool {
     register_touch(data, addr, size, |v| {
-        !past_noops
-            || match v.get_def() {
+        !locked_parameter(data, v)
+            && match v.get_def() {
                 Some(def) => !is_injected_noop(data, def),
                 None => {
                     v.descend_iter().next().is_none()
                         || v.descend_iter().any(|op| !is_injected_noop(data, op))
                 }
             }
+    })
+}
+
+/// Is `v` a locked parameter of the function as `ActionPrototypeTypes` builds
+/// it, with no op of the body reading it: the locked input Varnode, or the
+/// register its assumed extension fills from it ([`extends_locked_input`])?
+///
+/// A `map param` storage lock, and the parameters a `type` or `name` assertion
+/// carries into its replay, are built so before the body is linked to them.
+fn locked_parameter(data: &Funcdata, v: &Varnode) -> bool {
+    let unread = |v: &Varnode| v.descend_iter().next().is_none();
+    match v.get_def() {
+        Some(def) => unread(v) && extends_locked_input(data, def),
+        None => {
+            v.is_locked_input()
+                && v.descend_iter().all(|op| {
+                    extends_locked_input(data, op)
+                        && data.obank().get(op).and_then(|o| o.get_out()).and_then(|out| data.vbank().get(out)).is_some_and(unread)
+                })
+        }
+    }
+}
+
+/// Is `op` the extension of a locked input into its register (C++
+/// `ActionPrototypeTypes::extendInput`)?
+fn extends_locked_input(data: &Funcdata, op: OpId) -> bool {
+    data.obank().get(op).is_some_and(|o| {
+        matches!(o.code(), OpCode::CPUI_INT_ZEXT | OpCode::CPUI_INT_SEXT)
+            && o.get_in(0).and_then(|v| data.vbank().get(v)).is_some_and(|v| v.is_locked_input())
     })
 }
 
@@ -1255,7 +1293,10 @@ fn claim_untouched_registers_mode(data: &mut Funcdata, pass: ClaimPass) {
         None
     } else {
         stated_tail_return(data).map(|(pieces, producers, beside_own)| {
-            let pieces = pieces.into_iter().map(|(a, s)| (touched(data, &a, s), a, s)).collect();
+            let pieces = pieces
+                .into_iter()
+                .map(|(a, s)| ((touched(data, &a, s), touched_past_parameters(data, &a, s)), a, s))
+                .collect();
             (pieces, producers, beside_own)
         })
     };
@@ -1705,8 +1746,9 @@ fn preceding_call(data: &Funcdata, ret: OpId, stops: impl Fn(&crate::op::PcodeOp
 /// the same for every such call, and those calls.
 ///
 /// Asked before any argument is claimed, so "untouched" means untouched by the
-/// function's own code. `None` unless the function's own output is recovered
-/// (not locked), every live RETURN is reached from a direct call with nothing
+/// function's own code ([`touched_by_code`]): a parameter locked into the
+/// register is the function's input, not its code. `None` unless the
+/// function's own output is recovered (not locked), every live RETURN is reached from a direct call with nothing
 /// between ([`touched_after`]), every one of those callees states a non-`void`
 /// return in the same storage (under `narrowret`, on a little-endian image, at
 /// the same register, the widest taken when it is at least four bytes and every
@@ -1793,7 +1835,7 @@ fn stated_tail_return(data: &Funcdata) -> Option<(Vec<(Address, int4)>, Vec<OpId
     let mixed = !own.is_empty();
     let free = |(a, s): &(Address, int4)| {
         proto.characterize_as_output(a, *s) != crate::fspec::Containment::NoContainment
-            && (mixed || !touched_by(data, a, *s, true) || return_only(proto, a, *s))
+            && (mixed || !touched_by_code(data, a, *s) || return_only(proto, a, *s))
     };
     if !pieces.iter().all(free) || paths.iter().any(|&(call, ret)| touched_after(data, call, ret, &pieces)) {
         return None;
@@ -1893,7 +1935,7 @@ fn claim_tail_return(
     data: &mut Funcdata,
     claims: &mut Vec<PassThroughClaim>,
     first: &[OpId],
-    ret: (Vec<(bool, Address, int4)>, Vec<OpId>, bool),
+    ret: (Vec<((bool, bool), Address, int4)>, Vec<OpId>, bool),
 ) {
     let (pieces, producers, beside_own) = ret;
     let rets: Vec<OpId> = data
@@ -1905,9 +1947,9 @@ fn claim_tail_return(
     if nins.len() != rets.len() || nins.iter().any(|&n| n != nins[0]) {
         return;
     }
-    for (k, (body_touches, addr, size)) in pieces.into_iter().enumerate() {
+    for (k, ((body_touches, past_parameters), addr, size)) in pieces.into_iter().enumerate() {
         let slot = nins[0] + k as int4;
-        let whole = whole_register(data, claims, first, &producers, (body_touches, beside_own), &addr, size);
+        let whole = whole_register(data, claims, first, &producers, (past_parameters, beside_own), &addr, size);
         for &r in &rets {
             let vn = data.new_varnode(size, &addr, None);
             if data.op_insert_input(r, vn, slot).is_err() {

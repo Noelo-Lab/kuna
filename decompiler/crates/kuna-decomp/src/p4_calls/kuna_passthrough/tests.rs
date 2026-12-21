@@ -500,3 +500,95 @@ fn a_register_the_body_only_stores_in_a_pair_ends_its_run() {
     assert_eq!(taken_run(&dead, None, &x, false), x[..1].to_vec());
     assert!(dead.reads_low_byte(&x[1].0, 8, false, true), "a pair is still a read to every other reader");
 }
+
+/// An input Varnode of `size` bytes at `RAX`, locked as `ActionPrototypeTypes`
+/// locks a parameter when `locked`.
+fn input_at_rax(data: &mut Funcdata, size: int4, locked: bool) -> VarnodeId {
+    let vn = data.new_varnode(size, &Address::new(reg_space(), RAX), None);
+    let vn = data.set_input_varnode(vn).unwrap();
+    if locked {
+        data.vbank_mut().get_mut(vn).unwrap().set_locked_input();
+    }
+    vn
+}
+
+/// `<opc> src` into `size` bytes at `off`, in a block of its own.
+fn unary(data: &mut Funcdata, opc: OpCode, src: VarnodeId, off: u64, size: int4) -> VarnodeId {
+    use crate::context::TypeOp;
+
+    let root = data.bblocks_ref().root.unwrap();
+    let block = data.bblocks_mut().new_block_basic(root);
+    let pc = data.get_address().clone();
+    let op = data.new_op(1, pc);
+    data.op_set_opcode(op, TypeOp::new(opc, 0, "unary".to_string()));
+    data.op_set_input(op, src, 0).unwrap();
+    let out = data.new_varnode_out(size, &Address::new(reg_space(), off), op).unwrap();
+    data.op_insert(op, block, None);
+    out
+}
+
+/// [`touched_by_code`] at `RAX`, which [`touched_past_parameters`] must agree
+/// with where no injected no-op is involved.
+fn code_touches_rax(data: &Funcdata) -> bool {
+    let rax = Address::new(reg_space(), RAX);
+    let code = touched_by_code(data, &rax, 8);
+    assert!(touched(data, &rax, 8), "every case has a Varnode on the register");
+    assert_eq!(touched_past_parameters(data, &rax, 8), code);
+    code
+}
+
+#[test]
+fn a_locked_parameter_nothing_reads_is_not_the_functions_code() {
+    let mut data = empty_function();
+    input_at_rax(&mut data, 8, true);
+    assert!(!code_touches_rax(&data));
+
+    let mut data = empty_function();
+    input_at_rax(&mut data, 8, false);
+    assert!(code_touches_rax(&data), "an unread input nobody locked is still a touch");
+}
+
+#[test]
+fn the_extension_of_a_locked_parameter_is_not_the_functions_code() {
+    for opc in [OpCode::CPUI_INT_ZEXT, OpCode::CPUI_INT_SEXT] {
+        let mut data = empty_function();
+        let narrow = input_at_rax(&mut data, 4, true);
+        unary(&mut data, opc, narrow, RAX, 8);
+        assert!(!code_touches_rax(&data));
+    }
+}
+
+#[test]
+fn a_locked_parameter_the_body_reads_is_touched() {
+    let mut data = empty_function();
+    let whole = input_at_rax(&mut data, 8, true);
+    unary(&mut data, OpCode::CPUI_COPY, whole, RDI, 8);
+    assert!(code_touches_rax(&data), "the body copies the parameter");
+
+    let mut data = empty_function();
+    let narrow = input_at_rax(&mut data, 4, true);
+    let wide = unary(&mut data, OpCode::CPUI_INT_ZEXT, narrow, RAX, 8);
+    unary(&mut data, OpCode::CPUI_COPY, wide, RDI, 8);
+    assert!(code_touches_rax(&data), "the body reads the extended register");
+
+    let mut data = empty_function();
+    let narrow = input_at_rax(&mut data, 4, true);
+    unary(&mut data, OpCode::CPUI_INT_ZEXT, narrow, RAX, 8);
+    unary(&mut data, OpCode::CPUI_COPY, narrow, RDI, 4);
+    assert!(code_touches_rax(&data), "the body reads the parameter beside its extension");
+}
+
+#[test]
+fn an_extension_of_anything_but_a_locked_parameter_is_touched() {
+    let mut data = empty_function();
+    let narrow = input_at_rax(&mut data, 4, false);
+    unary(&mut data, OpCode::CPUI_INT_ZEXT, narrow, RAX, 8);
+    assert!(code_touches_rax(&data), "the same op from an input nobody locked");
+
+    let mut data = empty_function();
+    let vn = data.new_varnode(8, &Address::new(reg_space(), RDI), None);
+    let other = data.set_input_varnode(vn).unwrap();
+    data.vbank_mut().get_mut(other).unwrap().set_locked_input();
+    unary(&mut data, OpCode::CPUI_COPY, other, RAX, 8);
+    assert!(code_touches_rax(&data), "a copy of a parameter locked elsewhere writes the register");
+}
