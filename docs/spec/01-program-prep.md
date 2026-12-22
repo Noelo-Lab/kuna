@@ -9353,7 +9353,14 @@ pointer that does not validate stays as it is and the executable-section check d
 it. On PowerPC64 an array element is the value its dynamic relocation leaves, an
 `R_PPC64_RELATIVE` addend at kuna's zero load bias, and not the word stored in the
 file, which a linker may leave zero or stale; an element that any other relocation
-writes is left out.
+writes is left out. (kuna) On x86-64, AArch64, RISC-V and PowerPC32 an element with one
+relative relocation that states its addend is that addend
+(`decompiler/crates/kuna-analysis/src/analyzers/entry/kuna_arrayrelocs.rs (relocated)`):
+LLD leaves the stored word zero, as GNU ld does on PowerPC32 and RISC-V, and the
+element used to be dropped as a null pointer, so the constructors and destructors
+of such an image were neither seeded nor named. Every other element keeps its
+stored word: one with no relocation, one a symbolic relocation fills, and one on
+ARM or i386, whose relocations leave the addend in the word.
 
 **Address tables** (`addrtable`,
 `decompiler/crates/kuna-analysis/src/analyzers/addrtable/mod.rs (AddrTablePass)`)
