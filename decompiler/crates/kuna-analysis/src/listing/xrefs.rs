@@ -1064,6 +1064,8 @@ fn descend(
     // (kuna) `regoffset`: the register hard-wired to zero, where the machine has one.
     let zero = ["zero", "g0"].iter().find_map(|name| translate.get_register_data(name).ok());
     let displacements = super::kuna_regoffset::has_displacements_only(view);
+    // (kuna) `regoffset`: x86's FPU instruction pointer, which every x87 instruction sets to its own address.
+    let records = translate.get_register_data("FPUInstructionPointer").ok();
     let named_set = std::cell::OnceCell::new();
     let named = |at: u64| pool.as_ref().is_some_and(|p| named_set.get_or_init(|| p.code_named_in(view)).contains(&at));
     // (kuna `switchextent`) A dispatch's function spans the seeds around it;
@@ -1813,7 +1815,7 @@ fn descend(
             } else {
                 let fall_through = vma.wrapping_add(len as u64);
                 let delayed = || has_delay_slot(translate, vma, &code_space, len);
-                let site = super::kuna_regoffset::Site { vma, zeros: zero.as_slice(), displacements };
+                let site = super::kuna_regoffset::Site { vma, zeros: zero.as_slice(), displacements, records: records.as_slice() };
                 data_refs(cap.ops(), data_space.as_ref(), &mapped, fall_through, pool.as_ref(), &formed, &delayed, &site)
             };
             if let Some((slot, _)) = proven_call {
@@ -3654,7 +3656,7 @@ mod tests {
         let reg = Rc::new(AddrSpace::new_for_decode(spacetype::IPTR_PROCESSOR));
         let x30 = VarnodeData { space: Some(Rc::clone(&reg)), offset: 0xf0, size: 8 };
         let x0 = VarnodeData { space: Some(Rc::clone(&reg)), offset: 0, size: 8 };
-        let here = Site { vma: 0x1100, zeros: &[], displacements: false };
+        let here = Site { vma: 0x1100, zeros: &[], displacements: false, records: &[] };
         let refs = |ops: &[FullOp], site: &Site| data_refs(ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false, site);
         let bl = [
             op(OpCode::CPUI_INT_ADD, Some(x30), vec![vn(&cst, 0x1100), vn(&cst, 4)]),
