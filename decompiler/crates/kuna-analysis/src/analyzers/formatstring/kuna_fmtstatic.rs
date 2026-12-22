@@ -175,6 +175,10 @@ impl AnalysisPass for FormatStringStaticPass {
             else {
                 continue;
             };
+            // A PE's stream slot is its runtime's `FILE *`, as parked.
+            let callee = crate::protos::pe_stream_prototype(ctx.file, ctx.bytes, name, types, word_size)
+                .filter(|p| p.intypes.len() == callee.intypes.len())
+                .unwrap_or(callee);
             if dbg {
                 eprintln!("fmtstatic: callee {name} @ {addr:#x}, format at parameter {slot}");
             }

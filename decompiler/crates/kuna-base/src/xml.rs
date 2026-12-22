@@ -2551,7 +2551,9 @@ mod tests {
         // and kuna-sdkrecord / a Windows record keeps its slot through the merge's copies and a call taking it twice
         // and kuna-noreturnloop / an endless loop does not return, nor does a call to one (noreturn_propagate)
         // and kuna-noreturnpads / a landing pad that returns keeps its function returning (noreturn_propagate)
-        assert_eq!(count, 1184, "corpus file count drifted");
+        // and kuna-fileptr / a PE's msvcrt.dll stream slots are FILE * with that runtime's members (option libctypes)
+        // and kuna-guimain / WinMain and DllMain named from the arguments an old MSVC startup passes them
+        assert_eq!(count, 1186, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
