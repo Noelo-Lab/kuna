@@ -82,6 +82,7 @@ use super::classify::{absolute_branch_target, classify};
 use super::context::ContextPainter;
 use super::kuna_pcform::{Formed, PcForm};
 use super::kuna_picbase::{self, Ctx as PicCtx, PicBase};
+use super::kuna_ppc64toc;
 use super::kuna_picpool::{self, GotImage, Insn, PicPool};
 use super::kuna_pltstub::PltStubs;
 use super::kuna_ppcgotbase;
@@ -1041,6 +1042,10 @@ fn descend(
         None
     };
     let mut pc_thunks = std::collections::HashMap::new();
+    // (kuna) `ppc64toc`: the TOC pointer of a PowerPC64 image with one TOC base.
+    let toc = (ptr_width == 8 && !mapped.is_empty())
+        .then(|| kuna_ppc64toc::detect(view.object()?, arch, translate))
+        .flatten();
 
     // (kuna) `poolref`: the read-only half of the image, so a read of a literal
     // pool word can be followed to what it points at. `None` (an image with no
@@ -1122,6 +1127,8 @@ fn descend(
         kuna_ppcgotbase::Machine::new(arch.manage().get_space_by_name("register").cloned(), translate.get_register_data("r30").ok(), data_space.as_ref(), &preserved, pool, got.as_ref(), &mapped, extents)
     });
     let mut gotbase = kuna_ppcgotbase::GotBase::default();
+    // (kuna) `ppc64toc`: the rows of the bodies read so far, filed after the walk.
+    let mut toc_rows = kuna_ppc64toc::Pending::default();
     // (kuna) `picpool`: odd composed addresses held for the Thumb-bit decision.
     let mut thumb_refs: Vec<(u64, u64, XrefKind, String)> = Vec::new();
     // (kuna) `switchtable`: the dispatches whose read stopped for want of a
@@ -1409,6 +1416,7 @@ fn descend(
                         }).collect();
                         st = State::new(&seed_set, measure || preserve_bodies);
                         gotbase.reset();
+                        toc_rows.reset();
                         waiting.clear();
                         call_sites.clear();
                         halted.clear();
@@ -1623,6 +1631,10 @@ fn descend(
         // body before any of it can be attributed (`kuna_picbase::scope`), and
         // buffering it costs nothing on the overwhelmingly common `None` path.
         let mut body: Vec<kuna_picbase::BaseCandidate> = Vec::new();
+        // (kuna) `ppc64toc`: this body's instructions and the addresses its
+        // branches go to, read once it drains.
+        let mut toc_body: Vec<kuna_ppc64toc::Insn> = Vec::new();
+        let mut toc_joins: Vec<u64> = Vec::new();
         // (kuna) `picpool`: the pool words this body is carrying towards the
         // `add` that turns each into an address. Per function, because the values
         // it tracks are live only inside one straight-line run.
@@ -1682,6 +1694,10 @@ fn descend(
                     let text = if read.cases.is_empty() { String::new() } else { assembly(translate, vma, &code_space) };
                     st.take_switch(vma, function, &read.cases, read.stated, max_entries, &text);
                     picpool.cases(vma, &read.cases);
+                    if toc.is_some() {
+                        toc_joins.extend(&read.cases);
+                        toc_rows.cases(vma, &read.cases);
+                    }
                     if got_machine.is_some() {
                         gotbase.cases(vma, &read.cases);
                     }
@@ -2060,6 +2076,10 @@ fn descend(
                     } else if !unbounded {
                         st.take_switch(vma, function, &cases, stated, max_entries, &text);
                         picpool.cases(vma, &cases);
+                        if toc.is_some() {
+                            toc_joins.extend(&cases);
+                            toc_rows.cases(vma, &cases);
+                        }
                         if got_machine.is_some() {
                             gotbase.cases(vma, &cases);
                         }
@@ -2105,6 +2125,19 @@ fn descend(
 
             for &(to, kind) in &drefs {
                 st.file(vma, to, kind, &text);
+            }
+            // (kuna) `ppc64toc`: what the TOC pass reads of this instruction.
+            if let Some(toc) = &toc {
+                // A conditional return (`beqlr`) is a branch to its own end.
+                let end = vma.wrapping_add(u64::from(len));
+                let flow = kuna_ppc64toc::Flow {
+                    end,
+                    call: c.flow.is_call,
+                    falls: c.fall_through.is_some() || c.branches().contains(&end),
+                    branches: !c.branches().is_empty(),
+                };
+                toc_body.push(kuna_ppc64toc::summarize(toc, vma, flow, &c.flows, cap.ops()));
+                toc_joins.extend(c.branches().iter().filter(|&&to| to != end));
             }
             // Both halves the deferred base-relative pass needs are pure
             // functions of this instruction's ops, so they are computed here
@@ -2152,6 +2185,14 @@ fn descend(
             }
         }
 
+        // (kuna) `ppc64toc`: the references this body forms through the TOC
+        // pointer, held until the walk ends.
+        if let Some(toc) = &toc {
+            toc_body.sort_by_key(|i| i.vma);
+            toc_joins.sort_unstable();
+            toc_rows.body(toc, &toc_body, &toc_joins, &mapped);
+        }
+
         // (kuna) `picbase`: the references this body forms THROUGH the base
         // register, filed only where the body cannot have changed it.
         if let Some((ctx, base)) = &picbase {
@@ -2196,6 +2237,10 @@ fn descend(
         for (vma, to, kind) in gotbase.finish(m, &st.funcs) {
             st.file(vma, to, kind, &assembly(translate, vma, &code_space));
         }
+    }
+    // (kuna) `ppc64toc`: rendered here, since few instructions form a row.
+    for (vma, to, kind) in toc_rows.finish(&st.funcs) {
+        st.file(vma, to, kind, &assembly(translate, vma, &code_space));
     }
     let superseded: HashSet<(u64, u64)> = st.carry.superseded(&st.funcs).into_iter().collect();
     st.unfile_data(&superseded);

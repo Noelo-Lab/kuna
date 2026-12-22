@@ -91,6 +91,14 @@ pub(super) fn stub_at(word: impl Fn(usize) -> Option<u32>, vma: u64, off: usize,
     (word(at)? == MTCTR_R12 && word(at + 4)? == BCTR).then_some((slot, at + 8 - off, saves && toc.is_none()))
 }
 
+/// [`single_toc`], declined as well when an ELFv1 function descriptor states
+/// another TOC base: GNU ld marks a multi-TOC image only under ELFv2.
+pub(crate) fn uniform_toc(file: &object::File) -> Option<u64> {
+    let toc = single_toc(file)?;
+    let stated = super::elfv1::Descriptors::read_every(file, &[]);
+    stated.0.iter().all(|d| d.toc.is_none_or(|other| other == toc)).then_some(toc)
+}
+
 /// An r2-relative load identifies a slot only if the linker permits using one
 /// TOC for the image. Read the loader's PT_DYNAMIC table up to its terminator.
 pub(super) fn single_toc(file: &object::File) -> Option<u64> {

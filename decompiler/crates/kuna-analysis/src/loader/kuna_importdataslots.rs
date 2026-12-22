@@ -6,18 +6,20 @@
 //! is named when `importdata` paints it ([`super::kuna_elfgotimports`]), on the
 //! machines `dynrelocs` knows. [`slots`] reads the same identity from the
 //! dynamic symbol and its relocation whatever is painted, on x86, ARM,
-//! AArch64, PowerPC32 and RISC-V: a `GLOB_DAT` word, or on the machines whose
-//! relocations state their addend (PowerPC32, RISC-V, x86-64, AArch64) an
+//! AArch64, PowerPC and RISC-V: a `GLOB_DAT` word, or on the machines whose
+//! relocations state their addend (PowerPC, RISC-V, x86-64, AArch64) an
 //! absolute-address word with no addend in a `.got*` section. PowerPC `-fPIC`
-//! keeps `R_PPC_ADDR32` words in `.got2`, and a RISC-V GOT entry is an
-//! `R_RISCV_64`.
+//! keeps `R_PPC_ADDR32` words in `.got2`, a RISC-V GOT entry is an
+//! `R_RISCV_64`, and a PowerPC64 TOC entry is an `R_PPC64_ADDR64` word in
+//! `.got`, or in `.toc` where the linker keeps that section apart; it is read
+//! only in an image with one TOC base, where the walk files the loads of it.
 //!
 //! The name must select one import. A symbol typed as a function, one the
 //! image calls through a `JUMP_SLOT` and a thread-local one are not data
 //! imports, and a name two undefined symbols carry (one per symbol version)
 //! selects neither. A symbol with no type and no `JUMP_SLOT`, as in a library
 //! linked without its dependencies, is taken for data. MIPS, whose global GOT
-//! entries carry no relocation, and PowerPC64 are not read.
+//! entries carry no relocation, is not read.
 //!
 //! A slot is storage for the import's address, not the import: a reference to
 //! it is a read of the pointer.
@@ -39,6 +41,9 @@ fn word_types(file: &object::File) -> Option<(Option<u32>, Option<u32>, u32)> {
         Architecture::I386 => (Some(elf::R_386_GLOB_DAT), None, elf::R_386_JMP_SLOT),
         Architecture::Arm => (Some(elf::R_ARM_GLOB_DAT), None, elf::R_ARM_JUMP_SLOT),
         Architecture::PowerPc => (Some(elf::R_PPC_GLOB_DAT), Some(elf::R_PPC_ADDR32), elf::R_PPC_JMP_SLOT),
+        Architecture::PowerPc64 => {
+            (Some(elf::R_PPC64_GLOB_DAT), Some(elf::R_PPC64_ADDR64), elf::R_PPC64_JMP_SLOT)
+        }
         Architecture::Riscv64 => (None, Some(elf::R_RISCV_64), elf::R_RISCV_JUMP_SLOT),
         Architecture::Riscv32 => (None, Some(elf::R_RISCV_32), elf::R_RISCV_JUMP_SLOT),
         _ => return None,
@@ -65,9 +70,15 @@ pub fn slots(file: &object::File, name: &str) -> Vec<u64> {
     if matches!(import.kind(), SymbolKind::Tls | SymbolKind::Text) {
         return Vec::new();
     }
+    let toc = file.architecture() == Architecture::PowerPc64;
+    if toc && super::kuna_ppc64_stubs::uniform_toc(file).is_none() {
+        return Vec::new();
+    }
     let in_got = |at: u64| {
         file.sections().any(|s| {
-            at >= s.address() && at - s.address() < s.size() && s.name_bytes().is_ok_and(|n| n.starts_with(b".got"))
+            at >= s.address()
+                && at - s.address() < s.size()
+                && s.name_bytes().is_ok_and(|n| n.starts_with(b".got") || toc && n == b".toc")
         })
     };
     let mut slots = Vec::new();
@@ -106,6 +117,9 @@ mod tests {
         assert_eq!(of("gotslot_ppc_gcc_bigpic.so", "shared_count"), [0x1f50]);
         assert_eq!(of("gotslot_arm_clang.so", "shared_count"), [0x20470]);
         assert_eq!(of("gotslot_riscv64_gcc.so", "shared_count"), [0x1fd8]);
+        assert_eq!(of("gotslot_ppc64_gcc.so", "shared_count"), [0x1f08]);
+        assert_eq!(of("gotslot_ppc64le_gcc.so", "shared_count"), [0x1f08]);
+        assert_eq!(of("gotslot_ppc64le_clang.so", "shared_count"), [0x20710]);
         assert_eq!(of("elf_gotdata_x86_64.so", "imported_counter"), [0x2680]);
         assert_eq!(of("elf_gotdata_aarch64.so", "stdout"), [0x205d0]);
     }
@@ -119,7 +133,9 @@ mod tests {
     /// name have no import slot.
     #[test]
     fn only_a_data_slot_of_an_undefined_symbol_counts() {
-        for fixture in ["gotslot_ppc_gcc_smallpic.so", "gotslot_riscv64_gcc.so", "gotslot_arm_clang.so"] {
+        for fixture in
+            ["gotslot_ppc_gcc_smallpic.so", "gotslot_riscv64_gcc.so", "gotslot_arm_clang.so", "gotslot_ppc64_gcc.so"]
+        {
             assert_eq!(of(fixture, "own_count"), [] as [u64; 0], "{fixture}");
             assert_eq!(of(fixture, "shared_step"), [] as [u64; 0], "{fixture}");
             assert_eq!(of(fixture, "absent"), [] as [u64; 0], "{fixture}");
