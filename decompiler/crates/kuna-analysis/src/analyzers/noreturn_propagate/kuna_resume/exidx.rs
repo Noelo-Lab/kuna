@@ -29,25 +29,31 @@ pub(super) const MALFORMED: &str = "its .ARM.exidx entry does not parse";
 const DESCRIPTORS: &str = "its EHABI compact entry carries descriptors, which kuna does not decode";
 const PERSONALITY: &str = "its EHABI compact entry names a personality routine kuna does not decode";
 
-/// The address a prel31 word at `at` points to.
+/// The address a prel31 word at `at` points to, in the 32-bit address space:
+/// libgcc's `selfrel_offset31` adds the offset in `_uw`, so the sum wraps.
 fn prel31(word: u32, at: u64) -> u64 {
     let offset = i64::from(((word << 1) as i32) >> 1);
-    at.wrapping_add(offset as u64)
+    at.wrapping_add(offset as u64) & 0xffff_ffff
 }
 
-/// The `.ARM.exidx` table: its address and bytes.
-fn table<'a>(file: &'a object::File<'a>, mem: &Mem<'a>) -> Option<(u64, &'a [u8])> {
+/// The `.ARM.exidx` table: its address and bytes. `Ok(None)` when the image
+/// names none; `Err` when it names one whose bytes kuna cannot read, since the
+/// unwinder finds the table through `PT_ARM_EXIDX`, not the section header.
+fn table<'a>(file: &'a object::File<'a>, mem: &Mem<'a>) -> Result<Option<(u64, &'a [u8])>, &'static str> {
     if let Some(section) = file.section_by_name(".ARM.exidx") {
         if section.address() != 0 {
-            return Some((section.address(), section.data().ok()?));
+            let data = section.data().map_err(|_| MALFORMED)?;
+            return Ok(Some((section.address(), data)));
         }
     }
-    let (at, size) = match file {
+    let segment = match file {
         object::File::Elf32(elf) => segment(elf),
         object::File::Elf64(elf) => segment(elf),
         _ => None,
-    }?;
-    Some((at, mem.read(at, usize::try_from(size).ok()?)?))
+    };
+    let Some((at, size)) = segment else { return Ok(None) };
+    let data = usize::try_from(size).ok().and_then(|size| mem.read(at, size)).ok_or(MALFORMED)?;
+    Ok(Some((at, data)))
 }
 
 fn segment<'a, Elf: FileHeader>(elf: &object::read::elf::ElfFile<'a, Elf, &'a [u8]>) -> Option<(u64, u64)> {
@@ -91,7 +97,7 @@ pub(super) fn cover(mem: &Mem, word: u32, at: u64, (start, end): (u64, u64), lit
 
 /// Read the image's `.ARM.exidx` into `regions`.
 pub(super) fn read(file: &object::File, mem: &Mem, regions: &mut Vec<Region>) -> Result<(), &'static str> {
-    let Some((base, data)) = table(file, mem) else { return Ok(()) };
+    let Some((base, data)) = table(file, mem)? else { return Ok(()) };
     entries(base, data, file.is_little_endian(), mem, regions)
 }
 
@@ -169,6 +175,40 @@ mod tests {
         assert_eq!(spans, vec![(0x8000, 0x8040), (0x8040, 1 << 32)]);
         let last = regions.last().unwrap();
         assert!((last.start..last.end).contains(&0x2_0000));
+    }
+
+    /// A table the image names but whose bytes lie outside the file is refused,
+    /// not read as absent: the unwinder finds it through `PT_ARM_EXIDX`, not the
+    /// section header (glibc's `_dl_find_object`, libunwind's phdr callback).
+    #[test]
+    fn a_table_whose_bytes_cannot_be_read_is_refused() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/armlibcmain_got_le32");
+        let mut bytes = std::fs::read(&path).unwrap();
+        let file = object::File::parse(&bytes[..]).unwrap();
+        assert_eq!(read(&file, &Mem::new(&file), &mut Vec::new()), Ok(()));
+        let index = file.section_by_name(".ARM.exidx").unwrap().index().0;
+        // ELF32: e_shoff at 0x20, 40-byte section headers, sh_offset at +0x10.
+        let at = u32::from_le_bytes(bytes[0x20..0x24].try_into().unwrap()) as usize + 40 * index + 0x10;
+        bytes[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let file = object::File::parse(&bytes[..]).unwrap();
+        assert_eq!(read(&file, &Mem::new(&file), &mut Vec::new()), Err(MALFORMED));
+    }
+
+    /// A table high in the address space names code low in it: the unwinder
+    /// adds a prel31 offset in 32 bits, so the sum wraps.
+    #[test]
+    fn a_prel31_offset_wraps_at_the_top_of_the_address_space() {
+        let base = 0xf000_0100u64;
+        let mut data = Vec::new();
+        for (i, function) in [0x8000u64, 0x8040].into_iter().enumerate() {
+            let at = base + 8 * i as u64;
+            data.extend_from_slice(&((function.wrapping_sub(at) as u32) & 0x7fff_ffff).to_le_bytes());
+            data.extend_from_slice(&EXIDX_CANTUNWIND.to_le_bytes());
+        }
+        let mut regions = Vec::new();
+        entries(base, &data, true, &Mem::default(), &mut regions).unwrap();
+        let spans: Vec<(u64, u64)> = regions.iter().map(|region| (region.start, region.end)).collect();
+        assert_eq!(spans, vec![(0x8000, 0x8040), (0x8040, 1 << 32)]);
     }
 
     #[test]

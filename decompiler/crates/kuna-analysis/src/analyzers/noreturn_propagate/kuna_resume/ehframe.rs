@@ -20,6 +20,9 @@ pub(super) const INCOMPLETE: &str = "an .eh_frame record does not parse, so the 
 /// The refusal for an ELF image whose `.eh_frame` kuna cannot find.
 pub(super) const UNLOCATED: &str = "it has no section table and no readable PT_GNU_EH_FRAME, so kuna cannot find its .eh_frame";
 
+/// The refusal for an `.eh_frame` section whose bytes kuna cannot read.
+pub(super) const UNREADABLE: &str = "it names an .eh_frame (a section or PT_GNU_EH_FRAME) whose bytes kuna cannot read, so its FDEs are unknown";
+
 const PT_GNU_EH_FRAME: u32 = 0x6474_e550;
 
 type Slice<'a> = gimli::EndianSlice<'a, gimli::RunTimeEndian>;
@@ -153,6 +156,21 @@ pub(super) fn lsda_cover(mem: &Mem, at: u64, (start, len): (u64, u64), ptr: usiz
 /// unnamed.
 pub(super) fn unlocated(file: &object::File) -> bool {
     file.format() == object::BinaryFormat::Elf && !file.sections().any(|section| section.address() != 0)
+}
+
+/// Does the image name an `.eh_frame` that kuna cannot read, where
+/// [`EhFrame::find`] found none? A section whose bytes lie outside the file, or a
+/// `PT_GNU_EH_FRAME` whose header or table does not read: the unwinder finds
+/// the table through `PT_GNU_EH_FRAME` or its registration, not the section
+/// header, so the FDEs may be there.
+pub(super) fn unreadable(file: &object::File) -> bool {
+    let section = file.section_by_name(".eh_frame").is_some_and(|section| section.address() != 0 && section.data().is_err());
+    let header = match file {
+        object::File::Elf32(elf) => segment(elf, PT_GNU_EH_FRAME).is_some(),
+        object::File::Elf64(elf) => segment(elf, PT_GNU_EH_FRAME).is_some(),
+        _ => false,
+    };
+    section || header
 }
 
 /// `.eh_frame`'s address as `PT_GNU_EH_FRAME`'s `.eh_frame_hdr` names it.

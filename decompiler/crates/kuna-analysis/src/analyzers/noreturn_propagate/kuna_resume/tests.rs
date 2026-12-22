@@ -205,6 +205,54 @@ fn an_elf_whose_eh_frame_cannot_be_located_is_refused() {
     assert_eq!(points(&resumption, 0x4010b1, 5), Err(ehframe::UNLOCATED));
 }
 
+/// The landing-pad fixture with `.eh_frame`'s section address cleared, so
+/// only `PT_GNU_EH_FRAME` names the table, and the `.eh_frame_hdr` it points at
+/// made unreadable (version 2): the image names a table kuna cannot read, which
+/// refuses, not "no FDE".
+#[test]
+fn an_eh_frame_header_that_does_not_read_is_refused() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/noreturn_landingpad_x86_64");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let (frame_index, hdr_offset) = {
+        let file = object::File::parse(&bytes[..]).unwrap();
+        let hdr = file.section_by_name(".eh_frame_hdr").unwrap();
+        (file.section_by_name(".eh_frame").unwrap().index().0, hdr.file_range().unwrap().0 as usize)
+    };
+    // ELF64: e_shoff at 0x28, 64-byte section headers, sh_addr at +0x10.
+    let at = u64::from_le_bytes(bytes[0x28..0x30].try_into().unwrap()) as usize + 64 * frame_index + 0x10;
+    bytes[at..at + 8].fill(0);
+    bytes[hdr_offset] = 2;
+    let file = object::File::parse(&bytes[..]).unwrap();
+    let mem = mem::Mem::new(&file);
+    let mut regions = Vec::new();
+    let (frame, uncovered) = eh_frame(&file, &mem, 8, true, &mut regions);
+    assert!(frame.is_none());
+    assert_eq!(uncovered, Some(ehframe::UNREADABLE));
+    assert_eq!(points(&Resumption::from_regions(regions, vec![], uncovered), 0x4010b1, 5), Err(ehframe::UNREADABLE));
+}
+
+/// The landing-pad fixture with its `.eh_frame` section header pointing past
+/// the end of the file: `PT_GNU_EH_FRAME` still names the FDEs the unwinder
+/// reads, so a section kuna cannot read is a refusal, not "no FDE".
+#[test]
+fn an_eh_frame_section_whose_bytes_cannot_be_read_is_refused() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/noreturn_landingpad_x86_64");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let index = object::File::parse(&bytes[..]).unwrap().section_by_name(".eh_frame").unwrap().index().0;
+    // ELF64: e_shoff at 0x28, 64-byte section headers, sh_offset at +0x18.
+    let at = u64::from_le_bytes(bytes[0x28..0x30].try_into().unwrap()) as usize + 64 * index + 0x18;
+    bytes[at..at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+    let file = object::File::parse(&bytes[..]).unwrap();
+    let mem = mem::Mem::new(&file);
+    let mut regions = Vec::new();
+    let (frame, uncovered) = eh_frame(&file, &mem, 8, true, &mut regions);
+    assert!(frame.is_none());
+    assert_eq!(uncovered, Some(ehframe::UNREADABLE));
+    // `caught`'s call at 0x4010b1 resumes at 0x4010b6 when the section is read.
+    let resumption = Resumption::from_regions(regions, vec![], uncovered);
+    assert_eq!(points(&resumption, 0x4010b1, 5), Err(ehframe::UNREADABLE));
+}
+
 /// Once the tables have spent the record budget the whole image is refused: a
 /// table read whole before the limit stands beside tables that were not read,
 /// so its sites are not trusted either.
@@ -251,4 +299,26 @@ fn a_record_is_charged_before_it_is_decoded() {
     let lsda = [0xff, 0xff, 0x01, 0x03, 0x00, 0x01, 0x80];
     assert_eq!(lsda::call_sites(&lsda, 0x9000, (0x1000, 0x40), 8, true), Err(lsda::UNDECODED));
     assert_eq!(lsda::call_sites_counted(&lsda, 0x9000, (0x1000, 0x40), 8, true, &mut || false), Err(TOO_MANY));
+}
+
+/// `build()`'s routing, on a real image: the first `.pdata` record of
+/// `msvc_rtti_x64.exe` made to end where it begins does not parse, and that
+/// rejection refuses an address an FDE region covers.
+#[test]
+fn a_rejected_pdata_refuses_an_address_an_fde_covers() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/msvc_rtti_x64.exe");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = {
+        let file = object::File::parse(&bytes[..]).unwrap();
+        let object::File::Pe64(pe) = &file else { panic!("a PE32+ image") };
+        let dir = pe.data_directories().get(object::pe::IMAGE_DIRECTORY_ENTRY_EXCEPTION).unwrap();
+        dir.file_range(&pe.section_table()).unwrap().0 as usize
+    };
+    bytes.copy_within(at..at + 4, at + 4);
+    let file = object::File::parse(&bytes[..]).unwrap();
+    let mem = mem::Mem::new(&file);
+    let fde = Region { start: 0x1_4000_1000, end: 0x1_4000_1040, cover: Cover::Never };
+    let mut tables = Tables { regions: vec![fde], ..Tables::default() };
+    assert!(!platform(&file, &bytes, &mem, &Names::empty(), None, (8, true), &mut tables));
+    assert!(points(&tables.finish(&mem), 0x1_4000_1008, 5).is_err());
 }

@@ -13622,7 +13622,12 @@ fall-through, so such a pad follows a jump or a return, like the catch block aft
 an endless loop, and `eh_frame_full` (§1.5) is the option that decodes pads, as
 functions. So does an ELF image whose `.eh_frame` kuna cannot find: without a
 section table only `PT_GNU_EH_FRAME` points at it, and `gcc -static` links without
-one. Tables that put one address in more than 8 ranges refuse every function (no
+one. An `.eh_frame` the image names but kuna cannot read refuses the same way (a
+section whose bytes lie outside the file, a `PT_GNU_EH_FRAME` whose header or table
+does not read), and an `.ARM.exidx` table whose bytes kuna cannot read is a
+rejected table (below): the unwinder finds neither through the section headers. A
+table the image names is never read as absent. Tables
+that put one address in more than 8 ranges refuse every function (no
 image measured nests deeper than 1), as do an `.ARM.exidx` or `__unwind_info`
 table out of order, an `__unwind_info` page its index names twice, and pages
 whose entry arrays leave the section or together hold more rows than the section

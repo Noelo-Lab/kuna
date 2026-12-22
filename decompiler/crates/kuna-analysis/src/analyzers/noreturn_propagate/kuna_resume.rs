@@ -397,7 +397,6 @@ fn build(ctx: &AnalysisCtx, listing: &Listing) -> Resumption {
     let little = file.is_little_endian();
     let ptr = if file.is_64() { 8 } else { 4 };
     let mut tables = Tables::default();
-    let mut seh = None;
 
     if SJLJ.iter().any(|name| names.has(name)) {
         tables.refuse("the image unwinds with setjmp/longjmp frames, which kuna does not decode");
@@ -409,35 +408,8 @@ fn build(ctx: &AnalysisCtx, listing: &Listing) -> Resumption {
 
     let (frame, eh_uncovered) = eh_frame(file, &mem, ptr, little, &mut tables.regions);
     tables.uncovered = tables.uncovered.or(eh_uncovered);
-    // A platform table the reader rejects is the table the unwinder reads, so
-    // its rejection refuses every address, one an FDE covers included.
-    match file.format() {
-        object::BinaryFormat::Elf if file.architecture() == object::Architecture::Arm => {
-            if let Err(reason) = exidx::read(file, &mem, &mut tables.regions) {
-                tables.refuse(reason);
-            }
-        }
-        object::BinaryFormat::MachO => {
-            if let Err(reason) = unwindinfo::read(file, &mem, frame.as_ref(), ptr, little, &mut tables.regions) {
-                tables.refuse(reason);
-            }
-        }
-        object::BinaryFormat::Pe | object::BinaryFormat::Coff => {
-            match pdata::read(file, ctx.bytes, &mem, &names, &mut tables.regions) {
-                pdata::Outcome::Read => {}
-                pdata::Outcome::Incomplete(reason) => tables.refuse(reason),
-                pdata::Outcome::FrameBased => {
-                    seh = Some(x86seh::Frames::new(listing, &names));
-                }
-                pdata::Outcome::Undecoded => {
-                    if PE_HANDLERS.iter().any(|name| names.has(name)) {
-                        tables.refuse(pdata::UNDECODED);
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
+    let frame_based = platform(file, ctx.bytes, &mem, &names, frame.as_ref(), (ptr, little), &mut tables);
+    let seh = frame_based.then(|| x86seh::Frames::new(listing, &names));
 
     // Go's recovery points come from its own table and add to whatever the unwind
     // tables say: Go code has no FDE, so its coverage is the unwind tables' too.
@@ -453,6 +425,45 @@ fn build(ctx: &AnalysisCtx, listing: &Listing) -> Resumption {
     let mut resumption = tables.finish(&mem);
     resumption.seh = seh;
     resumption
+}
+
+/// Read the image's platform table into `tables`. A table the reader rejects is
+/// the table the unwinder reads, so its rejection refuses every address, one an
+/// FDE covers included. True for a 32-bit x86 PE, whose handlers are registered
+/// in frames.
+fn platform(
+    file: &object::File,
+    bytes: &[u8],
+    mem: &Mem,
+    names: &Names,
+    frame: Option<&ehframe::EhFrame>,
+    (ptr, little): (usize, bool),
+    tables: &mut Tables,
+) -> bool {
+    match file.format() {
+        object::BinaryFormat::Elf if file.architecture() == object::Architecture::Arm => {
+            if let Err(reason) = exidx::read(file, mem, &mut tables.regions) {
+                tables.refuse(reason);
+            }
+        }
+        object::BinaryFormat::MachO => {
+            if let Err(reason) = unwindinfo::read(file, mem, frame, ptr, little, &mut tables.regions) {
+                tables.refuse(reason);
+            }
+        }
+        object::BinaryFormat::Pe | object::BinaryFormat::Coff => match pdata::read(file, bytes, mem, names, &mut tables.regions) {
+            pdata::Outcome::Read => {}
+            pdata::Outcome::Incomplete(reason) => tables.refuse(reason),
+            pdata::Outcome::FrameBased => return true,
+            pdata::Outcome::Undecoded => {
+                if PE_HANDLERS.iter().any(|name| names.has(name)) {
+                    tables.refuse(pdata::UNDECODED);
+                }
+            }
+        },
+        _ => {}
+    }
+    false
 }
 
 /// What the image's readers gave, before it is indexed.
@@ -493,8 +504,8 @@ impl Tables {
 /// Read `.eh_frame` into `regions`, with the refusal for an address no FDE
 /// covers: none when the table was read whole, or the image has no `.eh_frame`;
 /// a refusal when a record does not parse, or when an ELF image's `.eh_frame`
-/// cannot be located (no section table and no `PT_GNU_EH_FRAME`), since then
-/// its FDEs may be there unnamed.
+/// cannot be located (no section table and no `PT_GNU_EH_FRAME`) or its section's
+/// bytes cannot be read, since then its FDEs may be there unnamed.
 fn eh_frame<'a>(
     file: &'a object::File<'a>,
     mem: &Mem<'a>,
@@ -507,6 +518,7 @@ fn eh_frame<'a>(
         Some(frame) if !frame.regions(mem, ptr, little, regions) => Some(ehframe::INCOMPLETE),
         Some(_) => None,
         None if ehframe::unlocated(file) => Some(ehframe::UNLOCATED),
+        None if ehframe::unreadable(file) => Some(ehframe::UNREADABLE),
         None => None,
     };
     (frame, uncovered)
