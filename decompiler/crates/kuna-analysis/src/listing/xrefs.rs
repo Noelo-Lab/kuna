@@ -1063,7 +1063,7 @@ fn descend(
     let preserved = kuna_switchtable::preserved_registers(arch);
     // (kuna) `regoffset`: the register hard-wired to zero, where the machine has one.
     let zero = ["zero", "g0"].iter().find_map(|name| translate.get_register_data(name).ok());
-    let displacements = super::kuna_regoffset::has_displacements_only(view);
+    let displacements = super::kuna_regoffset::has_displacements_only(view, arch.analysis_regoffset_all);
     // (kuna) `regoffset`: x86's FPU instruction pointer, which every x87 instruction sets to its own address.
     let records = translate.get_register_data("FPUInstructionPointer").ok();
     let named_set = std::cell::OnceCell::new();

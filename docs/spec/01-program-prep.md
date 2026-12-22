@@ -12378,7 +12378,8 @@ the same spread an A/A run shows. Recomputing the forms costs 6 to 24 ns per
 decoded instruction, 0.1–0.4% of the walk over the x86-64, AArch64 and ARM C
 libraries and bash. Emitted C is unchanged.
 
-(kuna) **Register offsets** (always on). The constant scan asks only whether a
+(kuna) **Register offsets** (always on; option `regoffset` widens the second
+rule, below). The constant scan asks only whether a
 constant is large enough and lands in a mapped section, not what the instruction
 does with it, so it filed two kinds of offset as addresses
 (`decompiler/crates/kuna-analysis/src/listing/kuna_regoffset.rs`). PowerPC
@@ -12440,6 +12441,32 @@ instructions on eight images. The CLI probes
 `tests/cli/xrefs-*-is-no-*reference.json` fail without the rule; the stage case
 `kuna-regoffset.xml` pins the decompiled fixture, since no console command
 prints a reference row.
+
+(kuna) **`regoffset`** (`pic` by default, `all`) chooses the images the second
+rule covers (`decompiler/crates/kuna-analysis/src/listing/kuna_regoffset.rs (has_displacements_only)`).
+`pic` is the rule as stated. `all` extends it to every ELF image of the same
+machines, so `lhz r3,0x3268(r3)` in an executable linked at fixed addresses
+files no row either. The index is shared, so the commands that consult it
+(`strings`, `crypto`, `blobs`, the call graph) see the same rows go. `all` is
+an estimate, which is why it is not the default: `lis r9,0; lhz
+r3,0x3268(r9)`, a low table indexed through a register and an address formed
+by adding a shifted immediate to a register (`addis r3,r3,0xc000` in a kernel
+linked at 0xc0000000) all lose their rows with it, because one instruction
+does not show that the register holds zero or an index. A constant moved whole
+or added to the zero register stays a reference under both values. The two
+values answer alike unless a displacement or a shifted immediate lands in a
+mapped section. Over the 145 fixed-address executables and 205 relocatable
+objects of those machines in the corpus above and the in-tree fixtures, 1,952
+sampled `--from` queries answer the same 1,847 rows under both values; the
+images the option is for are kernels, boot code and firmware linked at or near
+zero, of which that corpus has none. The probes
+`tests/cli/xrefs-regoffset-all-*.json` show the row going, the zero-base
+control staying and the zero-high-half pair lost; `kuna-regoffset.xml` pins
+the default and that the other value is taken, since no console command
+prints a reference row. On an ARM executable linked
+at fixed addresses the whole-image walk executes 366,405,203 instructions
+before the option existed, 366,443,585 under `pic` and 366,419,932 under
+`all`: within 0.011% either way.
 
 (kuna) **PLT stubs** (always on). A GNU ld A32 PLT entry builds its GOT slot's address in
 `ip` and jumps through it: `add ip,pc,#0,12` (SLEIGH renders it `adr r12,...`),

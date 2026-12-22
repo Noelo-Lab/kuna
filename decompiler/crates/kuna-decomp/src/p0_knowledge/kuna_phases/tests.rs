@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_292() {
-    assert_eq!(kuna_num_settables(), 292);
-    assert_eq!(SETTABLE_TABLE.len(), 292);
+fn settable_count_is_293() {
+    assert_eq!(kuna_num_settables(), 293);
+    assert_eq!(SETTABLE_TABLE.len(), 293);
 }
 
 #[test]
-fn tier_counts_are_56_core_166_transform_70_analysis() {
+fn tier_counts_are_56_core_166_transform_71_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_56_core_166_transform_70_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (56, 166, 70));
+    assert_eq!((core, transform, analysis), (56, 166, 71));
 }
 
 #[test]
@@ -412,6 +412,9 @@ fn option_values_live_value_present_for_78() {
         // (kuna) Call tables: an analysis-pass gate read console-side, like
         // `tailcallentry` above. Default-on.
         "calltable",
+        // (kuna) The images whose register displacements the reference walk
+        // reads as offsets: valued `pic|all`, read console-side.
+        "regoffset",
         // (kuna) Stripped Mach-O stub naming: an analysis-pass gate read
         // console-side, like `calltable` above. Default-on.
         "stubbinds",
@@ -1269,6 +1272,7 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `opaquepredicate`; its P3 row sits after `globalarrayanchor`.
     // +1 for `calltable`; its P1 row sits after `tailcallentry`.
     // +1 for `stubbinds`; its P1 row sits after `calltable`.
+    // +1 for `regoffset`; its P1 row sits between them.
     // +1 for `thunknames`; its P1 row sits after `stubbinds`.
     // +1 for `cstringconst`; its P9 row sits after `globalref`.
     // +1 for `switchextent`; its P2 row sits after `switchmodbound`.
@@ -1298,7 +1302,7 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `exitthread`; its P8 row sits after `exitjoin`.
     // +1 for `stringcalls`; its P3 row sits after `repstring`.
     // +1 for `crtnames`; its P1 row sits after `fid`.
-    assert_eq!(json.matches("},\n").count(), 291);
+    assert_eq!(json.matches("},\n").count(), 292);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }
