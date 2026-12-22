@@ -1061,6 +1061,9 @@ fn descend(
         n => n as usize,
     };
     let preserved = kuna_switchtable::preserved_registers(arch);
+    // (kuna) `regoffset`: the register hard-wired to zero, where the machine has one.
+    let zero = ["zero", "g0"].iter().find_map(|name| translate.get_register_data(name).ok());
+    let displacements = super::kuna_regoffset::has_displacements_only(view);
     let named_set = std::cell::OnceCell::new();
     let named = |at: u64| pool.as_ref().is_some_and(|p| named_set.get_or_init(|| p.code_named_in(view)).contains(&at));
     // (kuna `switchextent`) A dispatch's function spans the seeds around it;
@@ -1810,7 +1813,8 @@ fn descend(
             } else {
                 let fall_through = vma.wrapping_add(len as u64);
                 let delayed = || has_delay_slot(translate, vma, &code_space, len);
-                data_refs(cap.ops(), data_space.as_ref(), &mapped, fall_through, pool.as_ref(), &formed, &delayed)
+                let site = super::kuna_regoffset::Site { vma, zeros: zero.as_slice(), displacements };
+                data_refs(cap.ops(), data_space.as_ref(), &mapped, fall_through, pool.as_ref(), &formed, &delayed, &site)
             };
             if let Some((slot, _)) = proven_call {
                 super::kuna_gotcall::resolved_slot_reads(&mut drefs, slot);
@@ -2980,6 +2984,7 @@ fn assembly(translate: &dyn Translate, vma: u64, code_space: &Rc<AddrSpace>) -> 
 /// A constant below the `checkOperands` floor is still an address where the
 /// instruction computed it from its own address: `formed`, the values
 /// [`super::kuna_pcform`] recomputes from the encoding (`adr`, `lea [rip]`).
+#[allow(clippy::too_many_arguments)]
 fn data_refs(
     ops: &[FullOp],
     data_space: Option<&Rc<AddrSpace>>,
@@ -2988,6 +2993,7 @@ fn data_refs(
     pool: Option<&PoolImage>,
     formed: &Formed,
     delayed: &dyn Fn() -> bool,
+    site: &super::kuna_regoffset::Site,
 ) -> Vec<(u64, XrefKind)> {
     let mut out = Vec::new();
     let linked = links(ops);
@@ -3065,6 +3071,14 @@ fn data_refs(
             if kind == XrefKind::Data
                 && value == fall_through
                 && is_return_address(op, i, linked, &never_taken)
+            {
+                continue;
+            }
+            // (kuna) `regoffset`: a displacement from a register or from the PC.
+            // See [`super::kuna_regoffset`].
+            if kind == XrefKind::Data
+                && !formed.contains(value)
+                && super::kuna_regoffset::is_offset(ops, value, site)
             {
                 continue;
             }
@@ -3350,7 +3364,7 @@ mod tests {
     /// Run [`data_refs`] with `ram` as the default data space and a fall-through
     /// no op under test materializes.
     fn refs(ram: &Rc<AddrSpace>, ops: &[FullOp]) -> Vec<(u64, XrefKind)> {
-        data_refs(ops, Some(ram), &MAPPED, 0, None, &Formed::default(), &|| false)
+        data_refs(ops, Some(ram), &MAPPED, 0, None, &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none())
     }
 
     /// The shape a constant-address memory operand actually lifts to: a direct
@@ -3372,11 +3386,11 @@ mod tests {
         let (ram, cst) = spaces();
         let low = [(0x300, 0x2000)];
         let copy = [op(OpCode::CPUI_COPY, None, vec![vn(&cst, 0x378)])];
-        let formed = data_refs(&copy, Some(&ram), &low, 0x3a4, None, &Formed::one(0x378), &|| false);
+        let formed = data_refs(&copy, Some(&ram), &low, 0x3a4, None, &Formed::one(0x378), &|| false, &super::super::kuna_regoffset::Site::none());
         assert_eq!(formed, vec![(0x378, XrefKind::Data)]);
-        assert!(data_refs(&copy, Some(&ram), &low, 0x3a4, None, &Formed::default(), &|| false).is_empty());
+        assert!(data_refs(&copy, Some(&ram), &low, 0x3a4, None, &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none()).is_empty());
         let unmapped = [op(OpCode::CPUI_COPY, None, vec![vn(&cst, 0x200)])];
-        assert!(data_refs(&unmapped, Some(&ram), &low, 0x3a4, None, &Formed::one(0x200), &|| false).is_empty());
+        assert!(data_refs(&unmapped, Some(&ram), &low, 0x3a4, None, &Formed::one(0x200), &|| false, &super::super::kuna_regoffset::Site::none()).is_empty());
     }
 
     /// A branch/call target is also a data-space varnode, and it is already
@@ -3558,15 +3572,15 @@ mod tests {
         ];
         for (what, ops) in &links {
             let decoded = || panic!("{what}: a link needs no second decode");
-            assert!(data_refs(ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &decoded).is_empty(), "{what}");
+            assert!(data_refs(ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &decoded, &super::super::kuna_regoffset::Site::none()).is_empty(), "{what}");
         }
         let nal = [op(OpCode::CPUI_COPY, Some(r(0x7c)), vec![fall()])];
-        assert!(data_refs(&nal, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true).is_empty());
+        assert!(data_refs(&nal, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true, &super::super::kuna_regoffset::Site::none()).is_empty());
         let nal_movz = [
             op(OpCode::CPUI_COPY, Some(r(0x7c)), vec![fall()]),
             op(OpCode::CPUI_CBRANCH, None, vec![vn(&cst, 2), r(0x200)]),
         ];
-        assert!(data_refs(&nal_movz, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true).is_empty());
+        assert!(data_refs(&nal_movz, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true, &super::super::kuna_regoffset::Site::none()).is_empty());
     }
 
     /// A delay slot behind a branch is an ordinary instruction: SuperH `rts;
@@ -3583,7 +3597,7 @@ mod tests {
         ] {
             let ops = [mova.clone(), flow];
             assert_eq!(
-                data_refs(&ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true),
+                data_refs(&ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| true, &super::super::kuna_regoffset::Site::none()),
                 vec![(0x1104, XrefKind::Data)],
                 "{what}"
             );
@@ -3621,7 +3635,7 @@ mod tests {
         ];
         for (what, ops) in &formed {
             assert_eq!(
-                data_refs(ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false),
+                data_refs(ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none()),
                 vec![(0x1104, XrefKind::Data)],
                 "{what}"
             );
@@ -3630,26 +3644,31 @@ mod tests {
 
     /// An AArch64 `bl`/`blr` lifts its link value as `x30 = inst_start + 4`: the
     /// sum is the fall-through, so neither constant is the instruction
-    /// referencing itself. A real self-reference (`adr x0,.`), a PC-relative sum
-    /// that is not the fall-through, and the same sum outside a call (Thumb-2's
-    /// `pc` read) are reported as before.
+    /// referencing itself. A real self-reference (`adr x0,.`) is reported. The
+    /// instruction's own address in a sum is the PC wherever the instruction
+    /// is known (`regoffset`), and was a self-reference without that.
     #[test]
     fn an_aarch64_link_value_is_never_a_data_reference() {
+        use super::super::kuna_regoffset::Site;
         let (ram, cst) = spaces();
         let reg = Rc::new(AddrSpace::new_for_decode(spacetype::IPTR_PROCESSOR));
         let x30 = VarnodeData { space: Some(Rc::clone(&reg)), offset: 0xf0, size: 8 };
         let x0 = VarnodeData { space: Some(Rc::clone(&reg)), offset: 0, size: 8 };
+        let here = Site { vma: 0x1100, zeros: &[], displacements: false };
+        let refs = |ops: &[FullOp], site: &Site| data_refs(ops, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false, site);
         let bl = [
             op(OpCode::CPUI_INT_ADD, Some(x30), vec![vn(&cst, 0x1100), vn(&cst, 4)]),
             op(OpCode::CPUI_CALL, None, vec![vn(&ram, 0x1180)]),
         ];
-        assert!(data_refs(&bl, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false).is_empty());
+        assert!(refs(&bl, &Site::none()).is_empty());
         let adr = [op(OpCode::CPUI_COPY, Some(x0.clone()), vec![vn(&cst, 0x1100)])];
-        assert_eq!(data_refs(&adr, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false), vec![(0x1100, XrefKind::Data)]);
+        assert_eq!(refs(&adr, &here), vec![(0x1100, XrefKind::Data)]);
         let add_pc = [op(OpCode::CPUI_INT_ADD, Some(x0.clone()), vec![vn(&cst, 0x1100), vn(&cst, 0x10)])];
-        assert_eq!(data_refs(&add_pc, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false), vec![(0x1100, XrefKind::Data)]);
         let pc_read = [op(OpCode::CPUI_INT_ADD, Some(x0), vec![vn(&cst, 0x1100), vn(&cst, 4)])];
-        assert_eq!(data_refs(&pc_read, Some(&ram), &MAPPED, 0x1104, None, &Formed::default(), &|| false), vec![(0x1100, XrefKind::Data)]);
+        for ops in [&add_pc, &pc_read] {
+            assert!(refs(ops, &here).is_empty());
+            assert_eq!(refs(ops, &Site::none()), vec![(0x1100, XrefKind::Data)]);
+        }
     }
 
     /// (kuna) `poolref`: a pointer-sized read of a read-only word files the
@@ -3668,7 +3687,7 @@ mod tests {
             vec![vn(&cst, 0x1b), vn(&ram, 0x1000)],
         );
         assert_eq!(
-            data_refs(&[load], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false),
+            data_refs(&[load], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none()),
             vec![(0x1000, XrefKind::Read), (0x4000, XrefKind::Data), (0x4020, XrefKind::Write)]
         );
     }
@@ -3688,7 +3707,7 @@ mod tests {
             vec![vn(&cst, 0x1b), vn(&ram, 0x1000)],
         );
         assert_eq!(
-            data_refs(&[load], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false),
+            data_refs(&[load], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none()),
             vec![(0x1000, XrefKind::Read), (0x4020, XrefKind::Write)]
         );
     }
@@ -3703,7 +3722,7 @@ mod tests {
         src.size = 4;
         let copy = op(OpCode::CPUI_COPY, None, vec![src]);
         assert_eq!(
-            data_refs(&[copy], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false),
+            data_refs(&[copy], Some(&ram), &MAPPED, 0, Some(&pool), &Formed::default(), &|| false, &super::super::kuna_regoffset::Site::none()),
             vec![(0x1008, XrefKind::Read), (0x4010, XrefKind::Data)]
         );
     }

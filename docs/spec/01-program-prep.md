@@ -12365,6 +12365,61 @@ the same spread an A/A run shows. Recomputing the forms costs 6 to 24 ns per
 decoded instruction, 0.1–0.4% of the walk over the x86-64, AArch64 and ARM C
 libraries and bash. Emitted C is unchanged.
 
+(kuna) **Register offsets** (always on). The constant scan asks only whether a
+constant is large enough and lands in a mapped section, not what the instruction
+does with it, so it filed two kinds of offset as addresses
+(`decompiler/crates/kuna-analysis/src/listing/kuna_regoffset.rs`). PowerPC
+`lhz r3,0x3268(r3)` lifts to `u = r3 + 0x3268; r3 = *u`: a field 0x3268 bytes
+into whatever `r3` points at, filed as a reference to the address 0x3268 in an
+image that maps it (a shared object is linked at 0). A32 `ldr r0,[pc,r0]` and
+`add r0,pc,r0` lift the PC as `inst_start + 8`, and the instruction's own
+address was filed as a reference from the instruction to itself; a RISC-V
+`auipc` did the same. A constant is now an offset, and files no `Data` row,
+when every use the instruction makes of it is one of these:
+
+- it is the instruction's own address, or the value beside it, in an `INT_ADD`
+  with another value the instruction knows. Register pair carrying and PIC pool
+  composition file the address the sum goes on to form. An instruction that
+  transfers control and copies its own address into a register leaves a link
+  value (SPARC `call`), as one that copies its fall-through does;
+- it is added to, or subtracted from, a value the instruction does not know (a
+  register it did not set, a loaded word), and the sum is kept: read through,
+  or left in a register. This applies only where the constant cannot be an
+  address: in a position-independent ELF image (`ET_DYN`), whose code forms no
+  address from a link-time number, on the machines whose instructions are no
+  wider than their addresses (ARM, AArch64, PowerPC, MIPS, RISC-V, SPARC and
+  LoongArch). x86's `mov eax,[ebx*4+0x804a000]`, m68k's `jmp tbl(pc,d0.w)` and
+  a 16-bit machine's `mov tbl(r5),r6` carry a table's address beside an index
+  and keep their rows; so does x86-64's `[rdi+0x3268]`. So does every
+  fixed-address image: in firmware linked at 0, `lwz r3,0x3268(r4)` may index
+  a table at 0x3268, and `lis r9,0; lhz r3,0x3268(r9)` is how a linker spells
+  a symbol below 32 KiB, which one instruction does not tell from a field. A
+  shared object whose code the loader relocates (a dynamic relocation inside
+  an executable section, `DT_TEXTREL`) was not built position-independent and
+  keeps its rows too.
+
+The flag ops beside the sum (`INT_CARRY`, `INT_SCARRY`, `INT_SBORROW` and the
+unsigned comparison that is a subtraction's borrow) and arithmetic on the
+constant alone (A32's carry out of a rotated immediate) are part of the same
+use, and a copy of the constant into a temporary is followed (Thumb-2
+`add.w r0,r0,#0x3000`). Any other use keeps the row: a constant moved whole
+into a register (`li r3,0x3268`), combined bitwise, or only compared (`cmp`
+and `cmn` keep no sum). A value PC-relative forms recomputed from the encoding
+is never withheld, and nor is one added to a zero: PowerPC `lhz r3,0x3268(0)`
+lifts to `0 + 0x3268`, MIPS `lhu v0,0x3268(zero)` and SPARC's `g0` read the
+register hard-wired to zero, and an instruction's own address plus zero
+(RISC-V `auipc a0,0`, lifted as `(0 << 12) + pc`) is that address. A sum
+that only an operation of the processor's own takes (`pref`, `prfm`), or that
+is masked before the read (an unpaired MIPS `lwl`), is not followed and keeps
+its row, as does an own address stored for an exception (`udf`, x87 `fabs`). Over 213 ARM, AArch64, PowerPC and
+x86-64 system libraries and 102 BusyBox builds the rule withholds
+235,392 rows, 156,167 of them an instruction naming itself; no function
+inventory changes, and the walk executes between 1.0% fewer and 0.1% more
+instructions on eight images. The CLI probes
+`tests/cli/xrefs-*-is-no-*reference.json` fail without the rule; the stage case
+`kuna-regoffset.xml` pins the decompiled fixture, since no console command
+prints a reference row.
+
 (kuna) **PLT stubs** (always on). A GNU ld A32 PLT entry builds its GOT slot's address in
 `ip` and jumps through it: `add ip,pc,#0,12` (SLEIGH renders it `adr r12,...`),
 `add ip,ip,#N,20` (one more add with `--long-plt`), then `ldr pc,[ip,#M]!`. The

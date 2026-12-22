@@ -1,0 +1,49 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna issue testcase: a constant an instruction adds to a register is not
+    filed as a data reference to the absolute address of the same number in
+    the cross-reference index of a position-independent image; the same
+    constant added to a zero is.
+
+    Issue:      kuna-analysis-regoffset - `kuna xrefs` from
+                `lhz r3,0x3268(r3)` answered a reference to 0x3268 wherever
+                the image maps that address, and an ARM instruction that reads
+                `pc` answered a reference to itself.
+    Stage:      P1 code/data partition - the on-demand cross-reference query
+                (`listing/xrefs.rs`, `listing/kuna_regoffset.rs`).
+
+    The Listing tier and the xref query are built only on the real-object
+    bootstrap path, never on the console decompile path (docs/spec/
+    01-program-prep.md section 1.6), and no console command prints an xref
+    row, so a stage test cannot assert the row itself and this case passes
+    with or without the rule. It pins the reading the rule brings the query
+    into line with: the rendered C of `field` reads through its parameter and
+    that of `absolute` reads the global at 0x3268. The regression proof is the
+    CLI probes `tests/cli/xrefs-register-displacement-is-no-reference.json`
+    and its siblings, over the `regoffset_ppc32.so` fixture this case loads.
+
+    The XML wrapper only supplies the harness architecture; the pass clears it
+    and loads the real PPC32 shared object (assembled from
+    decompiler/crates/kuna-analysis/tests/fixtures/regoffset_ppc32.s).
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/regoffset_ppc32.so</com>
+  <com>read symbols</com>
+  <com>load function field</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function absolute</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="KUNA-REGOFFSET #1: field reads 0x3268 bytes into its parameter" min="1" max="1">\*\(uint2 \*\)\(\w+ \+ 0x3268\)</stringmatch>
+<stringmatch name="KUNA-REGOFFSET #2: absolute reads the global at 0x3268" min="1" max="1">^  return \w*3268;$</stringmatch>
+</decompilertest>

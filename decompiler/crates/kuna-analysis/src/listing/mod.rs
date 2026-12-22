@@ -62,6 +62,7 @@ mod kuna_ppcgotbase;
 pub(crate) mod kuna_poolref;
 mod kuna_gotcall;
 mod kuna_regcarry;
+mod kuna_regoffset;
 mod kuna_ppclocalentry;
 mod kuna_pltstub;
 mod kuna_a64switch;
