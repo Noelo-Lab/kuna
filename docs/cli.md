@@ -3385,8 +3385,12 @@ The two directions and the per-row `kind` mirror the DecLib CLI's
 The target is a **symbol name or an address** (`0x`-prefixed, or bare hex). A name
 is always resolved as a symbol first, so a function really called `abc` is not
 silently read as `0xabc`. Function names, the `s_<addr>` string symbols the
-`strings` pass installs, and named data globals all resolve — which is what makes
-the string-to-its-users hop work: `kuna xrefs ./a.out --to s_400915`. A function
+`strings` pass installs, named data globals and imported data symbols all resolve — which is what makes
+the string-to-its-users hop work: `kuna xrefs ./a.out --to s_400915`. An imported
+data symbol (`--to stdout`) resolves to the slot holding its address, so its rows
+are reads of that pointer, and `--to` answers for every slot one is kept in
+(ELF on x86, ARM, AArch64, PowerPC32 and RISC-V; MIPS and PowerPC64 reads of
+such a slot are not listed yet, so there the name is refused). A function
 name that identifies several *distinct* entries — two same-named locals in a
 relocatable object — is reported as ambiguous with every candidate, never answered
 for whichever one the symbol table holds first. A name that identifies several
@@ -3454,6 +3458,15 @@ it. `target.aliases` lists the other members (empty for everything that is not a
 import, which is nearly everything), and every row still carries the real
 `to_address` it landed on, so an agent can see whether a call site went through
 the veneer or straight through the slot.
+
+A data import kept in several slots is the one other class: `--to stdout`
+answers for every slot holding `stdout`'s address, `target.aliases` lists the
+other slots under the import's name, and the text header says so.
+
+```
+# 4 references to shared_count @ 0x1f4c
+# same import at 0x1f58 - another slot holding its address
+```
 
 Because the name is on both addresses, `--to VirtualProtect` is a selector that
 matches two entries. It is still answered: the candidates are settled against the
