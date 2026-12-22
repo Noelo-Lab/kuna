@@ -1,7 +1,7 @@
 {
   "data_footer": [
-    7709,
-    7709
+    7717,
+    7717
   ],
   "passing": [
     "data:64-bit logical shift retains unsigned destination",
@@ -6799,6 +6799,14 @@
     "data:retbranch #1: by default the branch keeps its if",
     "data:retbranch #2: off, the call prints as a statement",
     "data:retbranch #3: the call prints once per pass",
+    "data:retpoline #1: use_store goes on after a thunk that overwrites its return address",
+    "data:retpoline #2: use_drop goes on after a thunk that returns through the word above",
+    "data:retpoline #3: use_jump goes on after a thunk that drops its return address and jumps",
+    "data:retpoline #4: use_mixed goes on after a retpoline beside a path that never returns",
+    "data:retpoline #5: use_spin_helper ends at its call, whose callee loops after an ordinary call",
+    "data:retpoline #6: use_spin_pc ends at its call, whose callee loops after a PC read",
+    "data:retpoline #7: nothing after either is printed",
+    "data:retpoline #8: no flow runs past a call into the next function",
     "data:retshape arms #1: default, the measured arm returns its call",
     "data:retshape arms #2: default, the error arm returns -1",
     "data:retshape arms #3: the one-armed update keeps one return",

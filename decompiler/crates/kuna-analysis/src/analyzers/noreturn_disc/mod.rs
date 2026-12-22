@@ -82,7 +82,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::listing::{Listing, RefKind};
-use crate::noreturn_propagate::{proven_no_return, tracing, Resumption, Verdict};
+use crate::noreturn_propagate::{proven_no_return, tracing, Resumption, ReturnSites, Verdict};
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, NoReturnFact, NoReturnRefusal, Phase};
 
 pub mod kuna_discstrict;
@@ -125,7 +125,7 @@ impl AnalysisPass for NoReturnDiscoveredPass {
         if tracing() {
             eprintln!("noreturn-tables disc {}", resume.describe());
         }
-        let (facts, refusals) = discover_noreturn(listing, &excluded, &resume);
+        let (facts, refusals) = discover_noreturn(listing, &excluded, &resume, &ReturnSites::of_image(ctx));
         out.noreturn.extend(facts);
         out.noreturn_refusals.extend(refusals);
         out
@@ -253,6 +253,7 @@ fn discover_noreturn(
     listing: &Listing,
     excluded: &BTreeSet<u64>,
     resume: &Resumption,
+    returns: &ReturnSites,
 ) -> (Vec<NoReturnFact>, Vec<NoReturnRefusal>) {
     let mut discovered: BTreeMap<u64, NoReturnFact> = BTreeMap::new();
     let mut refused: BTreeMap<u64, &'static str> = BTreeMap::new();
@@ -294,14 +295,14 @@ fn discover_noreturn(
                 match resume.any_in(listing, entry, next) {
                     None => (Verdict::NoReturn, "evidence"),
                     // The walk may still prove what the evidence alone cannot.
-                    Some(reason) => match proven_no_return(listing, entry, &terminal, resume) {
+                    Some(reason) => match proven_no_return(listing, entry, &terminal, resume, returns) {
                         Verdict::NoReturn => (Verdict::NoReturn, "evidence+walk"),
                         _ => (Verdict::Refused(reason), "evidence"),
                     },
                 }
             } else if last_act_is_terminal_call(listing, entry, &terminal) {
                 // Rule 2, checked by the walk.
-                (proven_no_return(listing, entry, &terminal, resume), "promotion")
+                (proven_no_return(listing, entry, &terminal, resume, returns), "promotion")
             } else {
                 (Verdict::MayReturn, "")
             };

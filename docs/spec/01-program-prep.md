@@ -13547,6 +13547,26 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   an unconditional transfer, skipping the returning fall-through arm and marking
   the whole `quotearg_*` family no-return; a conditional jump now walks both arms,
   the returning shape IDA Pro and Ghidra both produce.
+- **(kuna) A callee that does not come back**
+  (`decompiler/crates/kuna-analysis/src/analyzers/noreturn_propagate/kuna_returnsite.rs`).
+  Both rules above, and the walk that checks the discovered rules, follow a call to
+  its fall-through. A retpoline's callee never goes there: `call 2f; 1: pause; lfence;
+  jmp 1b; 2: mov %r11,(%rsp); ret` replaces the return address its call pushed, so the
+  loop at 1 is run only by the processor's speculation, and the thunk returns when its
+  target does. Reading the loop as the only way on stated every retpoline no-return,
+  and every caller lost its code after the call. So where a rule went past a call, it
+  concludes only if the callee is not seen to leave: the callee's p-code is
+  interpreted from its entry to its first transfer of control (at most 16
+  instructions), with the return address the call pushed in its stack word. A transfer
+  after that word was dropped or replaced leaves: a `RETURN` to the target written
+  over it, or through the word above it (`lea 8(%rsp),%rsp; ret`), or a jump (`add
+  $8,%rsp; jmp *%r11`). A callee with a frame, one that reads its return address (a PC
+  thunk), one that pops it and jumps back through it, one that jumps by `push %reg;
+  ret`, and an import stub's jump all come back, and so does a call to the next
+  instruction (`call 1f; 1: pop %ebx`). Whether a call pushes its return address is
+  read from the call instruction's own p-code, so a link-register call is not looked
+  at. A callee that replaces its return address after its first transfer, or through a
+  pointer the scan cannot place on the stack, is still assumed to come back.
 - **(kuna) DOS exits** (#1288; `propagate_exits`): on a real-mode raw or MZ
   image the fixpoint runs over the raw discovery's Listing seeded from the DOS
   exit interrupts (§1.6, *A DOS program exit ends the flow*) rather than the

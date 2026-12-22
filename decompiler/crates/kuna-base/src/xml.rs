@@ -2553,7 +2553,8 @@ mod tests {
         // and kuna-noreturnpads / a landing pad that returns keeps its function returning (noreturn_propagate)
         // and kuna-fileptr / a PE's msvcrt.dll stream slots are FILE * with that runtime's members (option libctypes)
         // and kuna-guimain / WinMain and DllMain named from the arguments an old MSVC startup passes them
-        assert_eq!(count, 1186, "corpus file count drifted");
+        // and kuna-retpoline / a loop after a call that does not come back proves nothing (noreturn_propagate)
+        assert_eq!(count, 1187, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors
