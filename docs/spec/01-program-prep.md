@@ -13556,17 +13556,27 @@ Two rules fold into the same fixpoint, both Ghidra-derived:
   target does. Reading the loop as the only way on stated every retpoline no-return,
   and every caller lost its code after the call. So where a rule went past a call, it
   concludes only if the callee is not seen to leave: the callee's p-code is
-  interpreted from its entry to its first transfer of control (at most 16
-  instructions), with the return address the call pushed in its stack word. A transfer
-  after that word was dropped or replaced leaves: a `RETURN` to the target written
-  over it, or through the word above it (`lea 8(%rsp),%rsp; ret`), or a jump (`add
-  $8,%rsp; jmp *%r11`). A callee with a frame, one that reads its return address (a PC
-  thunk), one that pops it and jumps back through it, one that jumps by `push %reg;
-  ret`, and an import stub's jump all come back, and so does a call to the next
-  instruction (`call 1f; 1: pop %ebx`). Whether a call pushes its return address is
-  read from the call instruction's own p-code, so a link-register call is not looked
-  at. A callee that replaces its return address after its first transfer, or through a
-  pointer the scan cannot place on the stack, is still assumed to come back.
+  interpreted from its entry (at most 16 instructions), with the return address the
+  call pushed, as a number, in its stack word. A `RETURN` or a jump to that number
+  comes back, whether the callee read it from the word, carried it in a register,
+  wrote the same value over it (`orl $0,(%esp)`) or names the instruction after the
+  call; one to another number computed from it leaves (`addl $5,(%esp); ret`). Any
+  other transfer leaves only once the address is out of reach, in no register and in
+  no stack word at or above the stack pointer: a `RETURN` to the target written over
+  it, or through the word above it (`lea 8(%rsp),%rsp; ret`), or a jump (`add
+  $8,%rsp; jmp *%r11`). A direct branch with the address out of reach is followed.
+  While the address is in reach the code transferred to may still go back, so a
+  callee with a frame, one that pops the address and branches before it jumps back,
+  one that jumps by `push %reg; ret`, and an import stub's jump all come back; a value
+  the scan cannot name (part of the address, or an undescribed operation's result)
+  counts as in reach. A call to the next instruction (`call 1f; 1: pop %ebx`) comes
+  back too. Whether a call pushes its return address is read from the call
+  instruction's own p-code, for a direct call and for one through a pointer the
+  Listing resolved, so a link-register call is not looked at, and the answer is kept
+  per call and callee. A callee that replaces its return address after a transfer with
+  the address in reach, or through a pointer the scan cannot place on the stack, is
+  still assumed to come back. `KUNA_NORETURN_TRACE` prints each callee that leaves,
+  and each instruction the scan could not decode with the reason.
 - **(kuna) DOS exits** (#1288; `propagate_exits`): on a real-mode raw or MZ
   image the fixpoint runs over the raw discovery's Listing seeded from the DOS
   exit interrupts (§1.6, *A DOS program exit ends the flow*) rather than the

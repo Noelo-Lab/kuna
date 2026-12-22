@@ -16,9 +16,11 @@
     returns. Each has a caller that stores a number after the call (#1 to #4).
 
     The controls loop after a call that does come back, so they do not return,
-    and their callers end at the call (#5 to #8): spin_after_helper calls an
-    ordinary helper with a frame, and spin_after_pc calls a function that reads
-    its return address.
+    and their callers end at the call (#5 to #10): spin_after_helper calls an
+    ordinary helper with a frame, spin_after_pc a function that reads its return
+    address, spin_after_rewrite one that writes the same value over it, and
+    spin_after_carry one that pops it, branches, and jumps back through the
+    register either way.
 -->
 <bytechunk space="ram" offset="0x100000" readonly="true">c3</bytechunk>
 <symbol space="ram" offset="0x100000" name="harness_stub"/>
@@ -46,6 +48,12 @@
   <com>lo fu use_spin_pc</com>
   <com>decompile</com>
   <com>print C</com>
+  <com>lo fu use_spin_rewrite</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu use_spin_carry</com>
+  <com>decompile</com>
+  <com>print C</com>
   <com>quit</com>
 </script>
 <stringmatch name="retpoline #1: use_store goes on after a thunk that overwrites its return address" min="1" max="1">^  seen = (11|0xb);$</stringmatch>
@@ -56,6 +64,10 @@
 ^\}$</stringmatch>
 <stringmatch name="retpoline #6: use_spin_pc ends at its call, whose callee loops after a PC read" min="1" max="1">^  spin_after_pc\(.*\); // no-return$
 ^\}$</stringmatch>
-<stringmatch name="retpoline #7: nothing after either is printed" min="0" max="0">seen = (15|0xf|16|0x10);</stringmatch>
+<stringmatch name="retpoline #7: nothing after those calls is printed" min="0" max="0">seen = (15|0xf|16|0x10|17|0x11|18|0x12);</stringmatch>
 <stringmatch name="retpoline #8: no flow runs past a call into the next function" min="0" max="0">funcboundflow</stringmatch>
+<stringmatch name="retpoline #9: use_spin_rewrite ends at its call, whose callee loops after a call that rewrites the same return address" min="1" max="1">^  spin_after_rewrite\(.*\); // no-return$
+^\}$</stringmatch>
+<stringmatch name="retpoline #10: use_spin_carry ends at its call, whose callee loops after a call that jumps back through a register" min="1" max="1">^  spin_after_carry\(.*\); // no-return$
+^\}$</stringmatch>
 </decompilertest>

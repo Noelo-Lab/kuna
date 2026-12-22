@@ -792,9 +792,11 @@ fn function_reaches_only_noreturn(
     reaches_only_noreturn_walk(&body, entry, next, terminal, slot_sites, error_recog, resume, returns)
 }
 
-/// The reach walk as a proof for a rule outside this pass (`noreturn_disc`
-/// checks each conclusion of its own rules with it): no import slot sites, no
-/// `error(status)` recognizer.
+/// The reach walk as a proof for a rule outside this pass: no import slot sites,
+/// no `error(status)` recognizer. `noreturn_disc` checks its promotions with it,
+/// and its call-site evidence only for a body an exception can resume. Evidence
+/// about any other body stands on its callers alone: neither this walk nor
+/// [`ReturnSites`] looks at it.
 pub(crate) fn proven_no_return(
     listing: &Listing,
     entry: u64,
@@ -1445,7 +1447,7 @@ mod tests {
 
     /// Build an `Insn` with explicit flow shape for the reachability walk tests.
     #[allow(clippy::too_many_arguments)]
-    fn rinsn(
+    pub(super) fn rinsn(
         addr: u64,
         fall_through: Option<u64>,
         flows: Vec<u64>,
@@ -1835,7 +1837,7 @@ mod tests {
         let trap = [call(0x100, THUNK), straight(0x101), jump(0x102, 0x101)];
         assert!(walk(&trap), "a callee that comes back leaves the loop as the only way on");
         let none = Resumption::none();
-        let leaving = ReturnSites::leaving(&[THUNK]);
+        let leaving = ReturnSites::leaving(&[(0x100, THUNK), (0x101, THUNK)]);
         assert_eq!(walk_past(&trap, &none, &leaving), Verdict::MayReturn);
 
         let mut test = rinsn(0x100, Some(0x101), vec![0x110], false, true, false, false, false, true);
@@ -1843,7 +1845,7 @@ mod tests {
         let mixed = [test, call(0x101, THUNK), straight(0x102), jump(0x103, 0x102), call(0x110, ABORT)];
         assert_eq!(walk_past(&mixed, &none, &leaving), Verdict::MayReturn);
         // Only the callee that leaves is one: the same body around another callee.
-        assert_eq!(walk_past(&mixed, &none, &ReturnSites::leaving(&[0x400])), Verdict::NoReturn);
+        assert_eq!(walk_past(&mixed, &none, &ReturnSites::leaving(&[(0x101, 0x400)])), Verdict::NoReturn);
     }
 
     /// `call 1f; 1: pop %ebx` drops its return address, but control goes on there.
@@ -1851,7 +1853,7 @@ mod tests {
     fn a_call_to_the_next_instruction_goes_on_there() {
         let pc = rinsn(0x100, Some(0x101), vec![0x101], true, false, false, false, false, true);
         let body = [pc, straight(0x101), jump(0x102, 0x101)];
-        assert_eq!(walk_past(&body, &Resumption::none(), &ReturnSites::leaving(&[0x101])), Verdict::NoReturn);
+        assert_eq!(walk_past(&body, &Resumption::none(), &ReturnSites::leaving(&[(0x100, 0x101)])), Verdict::NoReturn);
     }
 
     /// An unresolved indirect jump in the loop: x86 `UD2` lifts to one.
