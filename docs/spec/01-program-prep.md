@@ -847,7 +847,9 @@ entry with a non-zero `st_size`, deduplicated by address, `.symtab` before
 `.dynsym`. Zero-size entries are dropped because the linker's section-boundary
 markers (`__bss_start`, `_edata`, `_end`) are exactly the sizeless ones, and a
 sizeless symbol would plant a name on the first byte of whatever object follows
-it. Each surviving entry becomes a named `undefined<size>` global — the same
+it; the data records still list each of them that names a mapped address in a
+data section, as a data marker (`00-overview.md`, `loadimage_object.rs
+(data_markers)`), and nothing installs one. Each surviving entry becomes a named `undefined<size>` global — the same
 shape §1.4's DWARF data globals use, and for the same reason: a size-1 entry does
 not contain a 4- or 8-byte access, so the printer's covering-symbol query would
 miss and fall back to `dat_<addr>`. The behavior matches IDA Pro and Ghidra,

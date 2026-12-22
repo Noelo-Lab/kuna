@@ -873,6 +873,11 @@ pub struct ObjectLoadImage {
     /// address, each with whether an earlier name already names it; see
     /// [`ObjectLoadImage::data_export_records`]. Only the records read this list.
     datasym_exports: Vec<(DataSym, bool)>,
+    /// An ELF image's data markers ([`data_markers`]), each with whether a
+    /// data symbol or an earlier marker already names its address; see
+    /// [`ObjectLoadImage::data_marker_records`]. Only the records read this
+    /// list.
+    datasym_markers: Vec<(DataSym, bool)>,
     /// (kuna `globalref`) Sorted, merged `[start, stop]` ranges of the sections
     /// the program's own data objects live in; see
     /// [`crate::loader::kuna_globalref`].
@@ -960,6 +965,7 @@ pub struct ObjectLoadImage {
 /// `SymbolEntry` against, and the linker's section-boundary markers
 /// (`__bss_start`, `_edata`, `_end`) are exactly the zero-size entries that would
 /// otherwise plant a spurious name on the first byte of an unrelated object.
+/// [`data_markers`] lists those for the records, and installs none.
 ///
 /// A symbol at an address an earlier one holds goes to `further` instead, a
 /// list only the records read ([`distinct_data_spellings`]): glibc names one
@@ -1025,6 +1031,221 @@ fn distinct_data_spellings(primary: &[DataSym], further: Vec<DataSym>) -> Vec<Da
     let mut known: std::collections::BTreeSet<(u64, Vec<u8>)> =
         primary.iter().map(|s| (s.addr, s.spelling.clone())).collect();
     further.into_iter().filter(|s| known.insert((s.addr, s.spelling.clone()))).collect()
+}
+
+/// (kuna) An ELF image's data markers: each symbol its tables define in an
+/// allocated section that holds no code and is not thread-local, at an
+/// address a load segment maps,
+/// that has no type (`STT_NOTYPE`: `_DYNAMIC`, `__GNU_EH_FRAME_HDR`,
+/// `data_start`, `_edata`) or is a data object of no size (`STT_OBJECT` with
+/// `st_size` 0: `__dso_handle`, `_GLOBAL_OFFSET_TABLE_`), as Binary Ninja lists
+/// each as data. [`collect_data_sym`] installs none of them: a marker has no
+/// extent, and one may sit on the first byte of an unrelated object (`_end`).
+/// In table order (`.symtab`, then `.dynsym`), once per address and spelling,
+/// none whose spelling a data symbol already has at its address, each with the
+/// size its table states and its binding, and with whether a data symbol or an
+/// earlier marker already names its address. None is a mapping symbol of
+/// 32-bit ARM or AArch64 ([`is_mapping_symbol`]), which marks a run as code or
+/// data and names nothing, nor a thread-local, section, file, common or
+/// undefined symbol. An absolute symbol states a value, not a place, and the
+/// value may be a constant that only equals an address (`__foo_size`), so none
+/// is a marker unless the file itself states that place for its name
+/// ([`StatedPlaces::confirm`]): GNU ld writes `_DYNAMIC` and
+/// `_GLOBAL_OFFSET_TABLE_` as absolute on AArch64 (`gotimports_a64.so`), as
+/// this tree's 32-bit ARM, MIPS and RISC-V images hold them too, where an
+/// x86-64 build defines them in `.dynamic` and `.got.plt`, and an older GNU
+/// ld writes `_edata` and `__bss_start` so (`fauxware`), where a current one
+/// defines them in `.data` and `.bss`. Empty for any
+/// other format: a Mach-O `nlist` states
+/// neither a type nor a size, and the loader reads each of its data symbols
+/// already ([`crate::loader::macho_stubs::data_symbols`]); a COFF symbol states
+/// no size, so the loader reads no data symbol from it, and a PE image's export
+/// table names its data ([`pe_data_exports`]).
+fn data_markers(file: &object::File, primary: &[DataSym], further: &[DataSym], mode: NameChars) -> Vec<(DataSym, bool)> {
+    if file.format() != object::BinaryFormat::Elf {
+        return Vec::new();
+    }
+    let arm = matches!(file.architecture(), Architecture::Arm | Architecture::Aarch64 | Architecture::Aarch64_Ilp32);
+    let mapped = Spans::new(file.segments().map(|segment| (segment.address(), segment.size())).collect());
+    let mut known: std::collections::BTreeSet<(u64, Vec<u8>)> =
+        primary.iter().chain(further).map(|s| (s.addr, s.spelling.clone())).collect();
+    let mut held: std::collections::BTreeSet<u64> = primary.iter().map(|s| s.addr).collect();
+    let places = stated_places(file);
+    let mut out = Vec::new();
+    for sym in file.symbols().chain(file.dynamic_symbols()) {
+        let object::SymbolFlags::Elf { st_info, .. } = sym.flags() else { continue };
+        let marker = match st_info & 0xf {
+            object::elf::STT_NOTYPE => true,
+            object::elf::STT_OBJECT => sym.size() == 0,
+            _ => false,
+        };
+        if !marker || sym.is_undefined() {
+            continue;
+        }
+        let Ok(bytes) = sym.name_bytes() else { continue };
+        let spelling = crate::loader::elf_plt::strip_version(bytes);
+        let addr = sym.address();
+        let placed = match sym.section() {
+            // Allocated, no code, and not thread-local: a `.tbss` address is
+            // another section's.
+            object::SymbolSection::Section(index) => match file.section_by_index(index).map(|section| section.flags()) {
+                Ok(object::SectionFlags::Elf { sh_flags }) => {
+                    sh_flags & u64::from(object::elf::SHF_ALLOC) != 0
+                        && sh_flags & u64::from(object::elf::SHF_EXECINSTR | object::elf::SHF_TLS) == 0
+                }
+                _ => false,
+            },
+            object::SymbolSection::Absolute => places.confirm(&spelling, addr),
+            _ => false,
+        };
+        if !placed || !mapped.contains(addr) {
+            continue;
+        }
+        if arm && is_mapping_symbol(bytes) {
+            continue;
+        }
+        let Some((name, raw)) = data_symbol_names(&sym, mode) else { continue };
+        if !known.insert((addr, spelling.clone())) {
+            continue;
+        }
+        let binding = Some(crate::kuna_namesource::symbol_binding(&sym));
+        let later = !held.insert(addr);
+        let symbol =
+            DataSym { addr, name, size: sym.size(), raw, spelling, source: NameSource::SymbolTable, binding, size_stated: true };
+        out.push((symbol, later));
+    }
+    out
+}
+
+/// (kuna) Where an ELF image's headers state its dynamic table, its global
+/// offset table, its zeroed data and the end of its initialised data, which
+/// confirms an absolute `_DYNAMIC`, `_GLOBAL_OFFSET_TABLE_`, `__bss_start` or
+/// `_edata` as a place in the image ([`data_markers`]).
+#[derive(Default)]
+struct StatedPlaces {
+    /// Each `PT_DYNAMIC` segment's address and each `SHT_DYNAMIC` section's.
+    dynamic: std::collections::BTreeSet<u64>,
+    /// The sections named `.got` or `.got.plt`.
+    got: Spans,
+    /// Each `DT_PLTGOT` value of the first of those dynamic tables: a file has
+    /// one, which both headers name, and reading every header's would cost
+    /// headers times entries on a file that points them all at one table.
+    pltgot: std::collections::BTreeSet<u64>,
+    /// The address of each allocated `SHT_NOBITS` section that is not
+    /// thread-local.
+    bss: std::collections::BTreeSet<u64>,
+    /// Where the file bytes of each writable `PT_LOAD` end.
+    data_end: std::collections::BTreeSet<u64>,
+}
+
+/// Address ranges, joined where they overlap, for a lookup that does not grow
+/// with their number: a file sets both its headers and its symbols.
+#[derive(Default)]
+struct Spans(Vec<(u64, u64)>);
+
+impl Spans {
+    /// The addresses of `ranges`, each `(start, size)`, kept as
+    /// `(first, last)` in order.
+    fn new(ranges: Vec<(u64, u64)>) -> Spans {
+        let mut spans: Vec<(u64, u64)> =
+            ranges.into_iter().filter(|r| r.1 > 0).map(|(start, size)| (start, start.saturating_add(size - 1))).collect();
+        spans.sort_unstable();
+        spans.dedup_by(|next, kept| {
+            let joined = next.0 <= kept.1;
+            if joined {
+                kept.1 = kept.1.max(next.1);
+            }
+            joined
+        });
+        Spans(spans)
+    }
+
+    fn contains(&self, addr: u64) -> bool {
+        let below = self.0.partition_point(|&(first, _)| first <= addr);
+        below.checked_sub(1).is_some_and(|i| addr <= self.0[i].1)
+    }
+}
+
+impl StatedPlaces {
+    /// Whether the image states `value` as the place its absolute symbol
+    /// spelled `spelling` names: `_DYNAMIC` at a dynamic table's address,
+    /// `_GLOBAL_OFFSET_TABLE_` inside `.got` or `.got.plt` or at `DT_PLTGOT`,
+    /// `__bss_start` at a zeroed section's address, and `_edata` where a
+    /// writable load segment's file bytes end. No other name, nor any of these
+    /// at another value.
+    fn confirm(&self, spelling: &[u8], value: u64) -> bool {
+        match spelling {
+            b"_DYNAMIC" => self.dynamic.contains(&value),
+            b"_GLOBAL_OFFSET_TABLE_" => self.pltgot.contains(&value) || self.got.contains(value),
+            b"__bss_start" => self.bss.contains(&value),
+            b"_edata" => self.data_end.contains(&value),
+            _ => false,
+        }
+    }
+}
+
+/// `file`'s [`StatedPlaces`]; none for a format other than ELF.
+fn stated_places(file: &object::File) -> StatedPlaces {
+    match file {
+        object::File::Elf32(elf) => stated_places_of(elf),
+        object::File::Elf64(elf) => stated_places_of(elf),
+        _ => StatedPlaces::default(),
+    }
+}
+
+fn stated_places_of<'data, Elf, R>(elf: &object::read::elf::ElfFile<'data, Elf, R>) -> StatedPlaces
+where
+    Elf: object::read::elf::FileHeader,
+    R: object::ReadRef<'data>,
+{
+    use object::read::elf::{Dyn, ProgramHeader, SectionHeader};
+    let endian = elf.endian();
+    let mut places = StatedPlaces::default();
+    let mut table: Option<&[Elf::Dyn]> = None;
+    let mut got = Vec::new();
+    for header in elf.elf_program_headers() {
+        if let Ok(Some(entries)) = header.dynamic(endian, elf.data()) {
+            table.get_or_insert(entries);
+            places.dynamic.insert(header.p_vaddr(endian).into());
+        }
+        if header.p_type(endian) == object::elf::PT_LOAD && header.p_flags(endian) & object::elf::PF_W != 0 {
+            let start: u64 = header.p_vaddr(endian).into();
+            places.data_end.extend(start.checked_add(header.p_filesz(endian).into()));
+        }
+    }
+    let sections = elf.elf_section_table();
+    for section in sections.iter() {
+        if let Ok(Some((entries, _))) = section.dynamic(endian, elf.data()) {
+            table.get_or_insert(entries);
+            places.dynamic.insert(section.sh_addr(endian).into());
+        }
+        if matches!(sections.section_name(endian, section), Ok(b".got" | b".got.plt")) {
+            got.push((section.sh_addr(endian).into(), section.sh_size(endian).into()));
+        }
+        let flags: u64 = section.sh_flags(endian).into();
+        if section.sh_type(endian) == object::elf::SHT_NOBITS
+            && flags & u64::from(object::elf::SHF_ALLOC) != 0
+            && flags & u64::from(object::elf::SHF_TLS) == 0
+        {
+            places.bss.insert(section.sh_addr(endian).into());
+        }
+    }
+    places.got = Spans::new(got);
+    places.pltgot = table
+        .unwrap_or_default()
+        .iter()
+        .take_while(|entry| entry.tag(endian) != object::elf::DT_NULL)
+        .filter(|entry| entry.tag(endian) == object::elf::DT_PLTGOT)
+        .map(|entry| entry.val(endian))
+        .collect();
+    places
+}
+
+/// Whether `name` is a mapping symbol of 32-bit ARM or AArch64: `$a`, `$t`,
+/// `$d` or `$x` (and `$b` and `$f`, which Binary Ninja's ELF view reads as
+/// such too), alone or before a `.`.
+fn is_mapping_symbol(name: &[u8]) -> bool {
+    matches!(name, [b'$', b'a' | b't' | b'd' | b'x' | b'b' | b'f', rest @ ..] if rest.first().is_none_or(|&c| c == b'.'))
 }
 
 fn data_symbol_name<'a>(sym: &impl object::ObjectSymbol<'a>, mode: NameChars) -> Option<Vec<u8>> {
@@ -1847,6 +2068,7 @@ impl ObjectLoadImage {
             executable_segments,
             inaccessible_segments,
             datasym_exports: pe_data_exports(&file, &datasyms, &further_data, namechars),
+            datasym_markers: data_markers(&file, &datasyms, &further_data, namechars),
             datasym_spellings: distinct_data_spellings(&datasyms, further_data),
             datasyms: distinct_data_names(datasyms, &[&funcsyms, &funcsym_aliases]),
             funcsyms,
@@ -2066,6 +2288,9 @@ impl ObjectLoadImage {
             executable_segments: Vec::new(),
             inaccessible_segments: Vec::new(),
             datasym_exports: pe_data_exports(file, &datasyms, &further_data, namechars),
+            // A relocatable object's symbols name offsets in sections the
+            // loader places itself; it lists no marker.
+            datasym_markers: Vec::new(),
             datasym_spellings: distinct_data_spellings(&datasyms, further_data),
             datasyms: distinct_data_names(datasyms, &[&funcsyms, &funcsym_aliases]),
             funcsyms,
@@ -2399,6 +2624,19 @@ impl ObjectLoadImage {
     /// resolves each ([`Self::data_exports`]).
     pub fn data_export_records(&self) -> Vec<(LoaderSymbol, bool)> {
         self.datasym_exports.iter().map(|(sym, later)| (sym.record(), *later)).collect()
+    }
+
+    /// (kuna) Each data marker of an ELF image ([`data_markers`]): a symbol of
+    /// no type, or a data object of no size, that the table defines in a
+    /// section holding no code, or as absolute where the file states its place
+    /// (`_DYNAMIC` and `_GLOBAL_OFFSET_TABLE_` on AArch64), with the size the
+    /// table states (0 where it
+    /// states none) and its binding, and with whether a data symbol or an
+    /// earlier marker already names its address (`_end` on the first byte of
+    /// another object). The engine installs none of them and looks none up;
+    /// only the records read this list.
+    pub fn data_marker_records(&self) -> Vec<(LoaderSymbol, bool)> {
+        self.datasym_markers.iter().map(|(sym, later)| (sym.record(), *later)).collect()
     }
 
     /// (kuna) Each import stub the loader binds, as `(entry, import)`: an ELF
@@ -2736,7 +2974,13 @@ impl LoadImage for ObjectLoadImage {
         for slot in &mut self.import_slot_names {
             slot.addr = slot.addr.wadd(badjust);
         }
-        for sym in self.datasyms.iter_mut().chain(&mut self.datasym_spellings).chain(self.datasym_exports.iter_mut().map(|(sym, _)| sym)) {
+        for sym in self
+            .datasyms
+            .iter_mut()
+            .chain(&mut self.datasym_spellings)
+            .chain(self.datasym_exports.iter_mut().map(|(sym, _)| sym))
+            .chain(self.datasym_markers.iter_mut().map(|(sym, _)| sym))
+        {
             sym.addr = sym.addr.wadd(badjust);
         }
         for (part, parent) in &mut self.func_split_parts {
@@ -4933,6 +5177,453 @@ mod tests {
         assert_eq!(syms.len(), 4, "exactly the four copy-reloc externs: {syms:?}");
         assert!(syms.iter().all(|(_, n, _)| !n.contains('@')), "no @VERSION in names");
         assert!(syms.iter().all(|(_, _, s)| *s > 0), "no zero-size entries");
+    }
+
+    /// One symbol of [`marker_image`]: its name, `st_info`, section index,
+    /// value and size.
+    type MarkerSym<'a> = (&'a str, u8, u16, u64, u64);
+
+    /// `st_info` for `binding` and `kind`.
+    fn st_info(binding: u8, kind: u8) -> u8 {
+        (binding << 4) | kind
+    }
+
+    fn push_name(table: &mut Vec<u8>, text: &str) -> u32 {
+        let at = u32::try_from(table.len()).unwrap();
+        table.extend_from_slice(text.as_bytes());
+        table.push(0);
+        at
+    }
+
+    /// A linked little-endian ELF64 executable for `machine` whose one
+    /// `PT_LOAD` maps `.text` (section 1, `AX`, 0x400100..0x400110), `.data`
+    /// (2, `WA`, ..0x400130) and `.tdata` (3, `WAT`, ..0x400138), and nothing
+    /// from 0x400138 on, with `symbols` in `.symtab` after its null symbol.
+    /// Hand-assembled, so the test needs no toolchain.
+    fn marker_image(machine: u16, symbols: &[MarkerSym<'_>]) -> Vec<u8> {
+        marker_image_with(machine, symbols, None)
+    }
+
+    /// Where [`marker_image_with`] places its dynamic table: 0x20 bytes, of
+    /// `DT_PLTGOT` ([`TABLE_PLTGOT`]) and `DT_NULL`, with the GOT section's
+    /// 0x10 bytes after them.
+    const TABLE: u64 = 0x40_1138;
+    /// The GOT section's address in [`marker_image_with`].
+    const TABLE_GOT: u64 = TABLE + 0x20;
+    /// `DT_PLTGOT` in [`marker_image_with`]: the GOT section's second word.
+    const TABLE_PLTGOT: u64 = TABLE_GOT + 8;
+
+    /// [`marker_image`], and with `got` named a second `PT_LOAD` (0x401138..
+    /// 0x401168) that maps a dynamic table (section 7, `SHT_DYNAMIC`, at
+    /// [`TABLE`]), which a `PT_DYNAMIC` names too, and a GOT section named
+    /// `got` (8, at [`TABLE_GOT`]).
+    fn marker_image_with(machine: u16, symbols: &[MarkerSym<'_>], got: Option<&str>) -> Vec<u8> {
+        const BASE: u64 = 0x40_0100;
+        const BODY_AT: u64 = 0x100;
+        const BODY: u64 = 0x38;
+        // The dynamic table and the GOT, at the same offset in the page as in
+        // the file.
+        let tables: u64 = if got.is_some() { 0x30 } else { 0 };
+        let mut shstr = vec![0u8];
+        let mut names: Vec<u32> = [".text", ".data", ".tdata", ".shstrtab", ".symtab", ".strtab"]
+            .iter()
+            .map(|name| push_name(&mut shstr, name))
+            .collect();
+        if let Some(got) = got {
+            names.push(push_name(&mut shstr, ".dynamic"));
+            names.push(push_name(&mut shstr, got));
+        }
+        let mut strtab = vec![0u8];
+        let mut symtab = vec![0u8; 24];
+        for &(name, info, shndx, value, size) in symbols {
+            symtab.extend_from_slice(&push_name(&mut strtab, name).to_le_bytes());
+            symtab.push(info);
+            symtab.push(0);
+            symtab.extend_from_slice(&shndx.to_le_bytes());
+            symtab.extend_from_slice(&value.to_le_bytes());
+            symtab.extend_from_slice(&size.to_le_bytes());
+        }
+        let first_global = 1 + symbols.iter().take_while(|s| s.1 >> 4 == object::elf::STB_LOCAL).count();
+        let shstr_at = BODY_AT + BODY + tables;
+        let symtab_at = (shstr_at + shstr.len() as u64).next_multiple_of(8);
+        let strtab_at = symtab_at + symtab.len() as u64;
+        let sh_at = (strtab_at + strtab.len() as u64).next_multiple_of(8);
+
+        let mut out = Vec::new();
+        out.extend_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0]);
+        out.extend_from_slice(&[0; 8]);
+        out.extend_from_slice(&object::elf::ET_EXEC.to_le_bytes());
+        out.extend_from_slice(&machine.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&BASE.to_le_bytes()); // e_entry
+        out.extend_from_slice(&64u64.to_le_bytes()); // e_phoff
+        out.extend_from_slice(&sh_at.to_le_bytes()); // e_shoff
+        out.extend_from_slice(&0u32.to_le_bytes()); // e_flags
+        let (phnum, shnum) = if got.is_some() { (3u16, 9u16) } else { (1, 7) };
+        for half in [64u16, 56, phnum, 64, shnum, 4] {
+            // e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx
+            out.extend_from_slice(&half.to_le_bytes());
+        }
+        let mut segments = vec![(object::elf::PT_LOAD, object::elf::PF_R | object::elf::PF_W | object::elf::PF_X, BODY_AT, BASE, BODY)];
+        if got.is_some() {
+            let rw = object::elf::PF_R | object::elf::PF_W;
+            segments.push((object::elf::PT_LOAD, rw, BODY_AT + BODY, TABLE, tables));
+            segments.push((object::elf::PT_DYNAMIC, rw, BODY_AT + BODY, TABLE, 0x20));
+        }
+        for (kind, flags, offset, vaddr, size) in segments {
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(&flags.to_le_bytes());
+            let align = if kind == object::elf::PT_LOAD { 0x1000 } else { 8 };
+            for word in [offset, vaddr, vaddr, size, size, align] {
+                // p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_align
+                out.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+        out.resize(BODY_AT as usize, 0);
+        out.resize((BODY_AT + BODY) as usize, 0);
+        if got.is_some() {
+            for word in [object::elf::DT_PLTGOT.unsigned_abs(), TABLE_PLTGOT, object::elf::DT_NULL.unsigned_abs(), 0] {
+                out.extend_from_slice(&word.to_le_bytes());
+            }
+            out.resize((BODY_AT + BODY + tables) as usize, 0);
+        }
+        out.extend_from_slice(&shstr);
+        out.resize(symtab_at as usize, 0);
+        out.extend_from_slice(&symtab);
+        out.extend_from_slice(&strtab);
+        out.resize(sh_at as usize, 0);
+        let alloc = u64::from(object::elf::SHF_ALLOC);
+        let mut headers: Vec<(u32, u32, u64, u64, u64, u64, u32, u32, u64, u64)> = vec![
+            (0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            (names[0], object::elf::SHT_PROGBITS, alloc | u64::from(object::elf::SHF_EXECINSTR), BASE, BODY_AT, 0x10, 0, 0, 16, 0),
+            (names[1], object::elf::SHT_PROGBITS, alloc | u64::from(object::elf::SHF_WRITE), BASE + 0x10, BODY_AT + 0x10, 0x20, 0, 0, 8, 0),
+            (
+                names[2],
+                object::elf::SHT_PROGBITS,
+                alloc | u64::from(object::elf::SHF_WRITE | object::elf::SHF_TLS),
+                BASE + 0x30,
+                BODY_AT + 0x30,
+                8,
+                0,
+                0,
+                8,
+                0,
+            ),
+            (names[3], object::elf::SHT_STRTAB, 0, 0, shstr_at, shstr.len() as u64, 0, 0, 1, 0),
+            (names[4], object::elf::SHT_SYMTAB, 0, 0, symtab_at, symtab.len() as u64, 6, first_global as u32, 8, 24),
+            (names[5], object::elf::SHT_STRTAB, 0, 0, strtab_at, strtab.len() as u64, 0, 0, 1, 0),
+        ];
+        if got.is_some() {
+            let rw = alloc | u64::from(object::elf::SHF_WRITE);
+            let table_at = BODY_AT + BODY;
+            headers.push((names[6], object::elf::SHT_DYNAMIC, rw, TABLE, table_at, 0x20, 6, 0, 8, 16));
+            headers.push((names[7], object::elf::SHT_PROGBITS, rw, TABLE_GOT, table_at + 0x20, 0x10, 0, 0, 8, 8));
+        }
+        for (name, kind, flags, addr, offset, size, link, info, align, entsize) in headers {
+            out.extend_from_slice(&name.to_le_bytes());
+            out.extend_from_slice(&kind.to_le_bytes());
+            for word in [flags, addr, offset, size] {
+                out.extend_from_slice(&word.to_le_bytes());
+            }
+            out.extend_from_slice(&link.to_le_bytes());
+            out.extend_from_slice(&info.to_le_bytes());
+            out.extend_from_slice(&align.to_le_bytes());
+            out.extend_from_slice(&entsize.to_le_bytes());
+        }
+        out
+    }
+
+    /// The data markers of the image `marker_image` builds for `machine` and
+    /// `symbols`, as `(address, table spelling, size, binding, later)`, with
+    /// the image's installed data symbols and the names its data records list.
+    #[allow(clippy::type_complexity)]
+    fn markers_of(
+        machine: u16,
+        symbols: &[MarkerSym<'_>],
+    ) -> (Vec<(u64, String, u64, Option<&'static str>, bool)>, Vec<(u64, String, u64)>, Vec<String>) {
+        let bytes = marker_image(machine, symbols);
+        let img = ObjectLoadImage::from_bytes("markers", &bytes).expect("load the image");
+        let records = img.data_symbol_records().into_iter().map(|record| record.name).collect();
+        (marker_rows(&img), img.data_symbols(), records)
+    }
+
+    /// `img`'s data markers, as `(address, table spelling, size, binding,
+    /// later)`.
+    fn marker_rows(img: &ObjectLoadImage) -> Vec<(u64, String, u64, Option<&'static str>, bool)> {
+        img.data_marker_records()
+            .into_iter()
+            .map(|(record, later)| {
+                assert_eq!(record.origin.source, NameSource::SymbolTable, "{record:?}");
+                (record.addr, record.origin.raw_name(&record.name).to_owned(), record.size, record.binding, later)
+            })
+            .collect()
+    }
+
+    /// The data markers of [`marker_image_with`]'s image with a GOT section
+    /// named `got`.
+    fn table_markers_of(got: &str, symbols: &[MarkerSym<'_>]) -> Vec<(u64, String, u64, Option<&'static str>, bool)> {
+        let bytes = marker_image_with(object::elf::EM_AARCH64, symbols, Some(got));
+        let img = ObjectLoadImage::from_bytes("tables", &bytes).expect("load the image");
+        marker_rows(&img)
+    }
+
+    /// (kuna) GNU ld writes `_DYNAMIC` and `_GLOBAL_OFFSET_TABLE_` as
+    /// absolute data objects of no size on AArch64 (`gotimports_a64.so`,
+    /// binutils 2.40). The file states both places: `_DYNAMIC` is the
+    /// `PT_DYNAMIC` and `.dynamic` address 0x1ed0, and
+    /// `_GLOBAL_OFFSET_TABLE_` is `.got`'s first byte, 0x1fc0. So both are
+    /// data markers, as on x86-64, where ld writes them in those sections.
+    #[test]
+    fn an_aarch64_images_absolute_table_symbols_are_markers() {
+        let path = format!("{}/tests/fixtures/gotimports_a64.so", env!("CARGO_MANIFEST_DIR"));
+        let bytes = std::fs::read(&path).expect("fixture");
+        let img = ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image");
+        assert_eq!(
+            marker_rows(&img),
+            [
+                (0x1ed0, "_DYNAMIC".to_owned(), 0, Some("local"), false),
+                (0x1fc0, "_GLOBAL_OFFSET_TABLE_".to_owned(), 0, Some("local"), false),
+            ]
+        );
+    }
+
+    /// (kuna) An absolute `_DYNAMIC` is a marker only at a dynamic table's
+    /// address, and an absolute `_GLOBAL_OFFSET_TABLE_` only inside `.got`
+    /// or `.got.plt`: the first image places both. In the second, `_DYNAMIC`
+    /// inside the table but not at it, `_GLOBAL_OFFSET_TABLE_` in `.data`, and
+    /// an absolute constant that equals the GOT's address (`__got_start`)
+    /// are none, mapped as each is.
+    #[test]
+    fn an_absolute_table_symbol_elsewhere_is_no_marker() {
+        use object::elf::{SHN_ABS, STB_GLOBAL, STB_LOCAL, STT_NOTYPE, STT_OBJECT};
+        let placed = table_markers_of(
+            ".got",
+            &[
+                ("_DYNAMIC", st_info(STB_LOCAL, STT_OBJECT), SHN_ABS, TABLE, 0),
+                ("_GLOBAL_OFFSET_TABLE_", st_info(STB_LOCAL, STT_OBJECT), SHN_ABS, TABLE_GOT, 0),
+            ],
+        );
+        assert_eq!(
+            placed,
+            [
+                (TABLE, "_DYNAMIC".to_owned(), 0, Some("local"), false),
+                (TABLE_GOT, "_GLOBAL_OFFSET_TABLE_".to_owned(), 0, Some("local"), false),
+            ]
+        );
+        let elsewhere = table_markers_of(
+            ".got",
+            &[
+                ("_DYNAMIC", st_info(STB_LOCAL, STT_OBJECT), SHN_ABS, TABLE + 0x10, 0),
+                ("_GLOBAL_OFFSET_TABLE_", st_info(STB_LOCAL, STT_OBJECT), SHN_ABS, 0x40_0118, 0),
+                ("__got_start", st_info(STB_GLOBAL, STT_NOTYPE), SHN_ABS, TABLE_GOT, 0),
+            ],
+        );
+        assert!(elsewhere.is_empty(), "{elsewhere:?}");
+    }
+
+    /// (kuna) An older GNU ld (`fauxware`, GCC 4.6.3) writes `_edata` and
+    /// `__bss_start` as absolute symbols of no type. The headers state both
+    /// places, 0x601050: the writable segment's file bytes end there
+    /// (0x600e28 + 0x228), and `.bss` starts there. So both are data markers,
+    /// as in a current build, each a later name of `completed.6531`, the byte
+    /// there, and `_end`, past the segment, is none.
+    #[test]
+    fn an_old_linkers_absolute_section_markers_are_markers() {
+        let path = format!("{}/tests/fixtures/fauxware", env!("CARGO_MANIFEST_DIR"));
+        let bytes = std::fs::read(&path).expect("fixture");
+        let img = ObjectLoadImage::from_bytes(&path, &bytes).expect("load the image");
+        let rows = marker_rows(&img);
+        let at_end: Vec<_> = rows.iter().filter(|row| row.0 >= 0x60_1050).cloned().collect();
+        assert_eq!(
+            at_end,
+            [
+                (0x60_1050, "_edata".to_owned(), 0, Some("global"), true),
+                (0x60_1050, "__bss_start".to_owned(), 0, Some("global"), true),
+            ],
+            "{rows:x?}"
+        );
+    }
+
+    /// (kuna) An absolute `_edata` or `__bss_start` at a mapped address that
+    /// neither a writable segment's file bytes end at nor a zeroed section
+    /// starts at is a number, not a place: no marker. Here each names
+    /// `.data`'s second word, and `_edata` the end of the first segment's
+    /// bytes, which no segment maps.
+    #[test]
+    fn an_absolute_section_marker_elsewhere_is_no_marker() {
+        use object::elf::{EM_X86_64, SHN_ABS, STB_GLOBAL, STT_NOTYPE};
+        let global = st_info(STB_GLOBAL, STT_NOTYPE);
+        let (markers, _, _) = markers_of(
+            EM_X86_64,
+            &[
+                ("_edata", global, SHN_ABS, 0x40_0118, 0),
+                ("__bss_start", global, SHN_ABS, 0x40_0118, 0),
+                ("_edata", global, SHN_ABS, 0x40_0138, 0),
+            ],
+        );
+        assert!(markers.is_empty(), "{markers:x?}");
+    }
+
+    /// (kuna) A file has one dynamic table, which its `PT_DYNAMIC` and its
+    /// `SHT_DYNAMIC` header both name. Where the section names another, only
+    /// the segment's `DT_PLTGOT` places `_GLOBAL_OFFSET_TABLE_`: reading each
+    /// header's table would let a small file of many headers over one long
+    /// table use memory without bound.
+    #[test]
+    fn only_the_first_dynamic_table_states_the_got() {
+        use object::elf::{EM_AARCH64, SHN_ABS, STB_LOCAL, STT_OBJECT};
+        let local = st_info(STB_LOCAL, STT_OBJECT);
+        let symbols = [
+            ("_GLOBAL_OFFSET_TABLE_", local, SHN_ABS, TABLE_PLTGOT, 0),
+            ("_GLOBAL_OFFSET_TABLE_", local, SHN_ABS, TABLE_GOT, 0),
+        ];
+        let mut bytes = marker_image_with(EM_AARCH64, &symbols, Some("gotdata"));
+        // A second table past the image's end, whose `DT_PLTGOT` is the GOT
+        // section's first byte, named by section 7's `sh_offset`.
+        let second = bytes.len().next_multiple_of(8);
+        bytes.resize(second, 0);
+        for word in [object::elf::DT_PLTGOT.unsigned_abs(), TABLE_GOT, object::elf::DT_NULL.unsigned_abs(), 0] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        let sections = u64::from_le_bytes(bytes[0x28..0x30].try_into().unwrap()) as usize;
+        let offset = sections + 7 * 64 + 0x18;
+        bytes[offset..offset + 8].copy_from_slice(&(second as u64).to_le_bytes());
+        let img = ObjectLoadImage::from_bytes("two tables", &bytes).expect("load the image");
+        assert_eq!(
+            marker_rows(&img),
+            [(TABLE_PLTGOT, "_GLOBAL_OFFSET_TABLE_".to_owned(), 0, Some("local"), false)]
+        );
+    }
+
+    /// (kuna) Address ranges joined for a lookup hold exactly the addresses
+    /// their ranges do: overlapping, nested, touching, apart and empty ones,
+    /// and one that runs to the end of the address space.
+    #[test]
+    fn joined_ranges_hold_the_addresses_their_ranges_do() {
+        let ranges = vec![(0x40, 0x10), (0x10, 0x20), (0x18, 4), (0x28, 0x10), (0x50, 8), (0x70, 0), (u64::MAX - 1, 9)];
+        let spans = Spans::new(ranges.clone());
+        for addr in (0..0x90).chain([u64::MAX - 2, u64::MAX - 1, u64::MAX]) {
+            let held = ranges.iter().any(|&(start, size)| addr >= start && addr - start < size);
+            assert_eq!(spans.contains(addr), held, "{addr:#x}");
+        }
+        assert!(!Spans::default().contains(0));
+    }
+
+    /// (kuna) Where no section is named `.got` or `.got.plt`, `DT_PLTGOT`
+    /// alone places an absolute `_GLOBAL_OFFSET_TABLE_`, and only at its value.
+    #[test]
+    fn dt_pltgot_places_an_absolute_global_offset_table() {
+        use object::elf::{SHN_ABS, STB_LOCAL, STT_OBJECT};
+        let at = |value: u64| {
+            table_markers_of("gotdata", &[("_GLOBAL_OFFSET_TABLE_", st_info(STB_LOCAL, STT_OBJECT), SHN_ABS, value, 0)])
+        };
+        assert_eq!(at(TABLE_PLTGOT), [(TABLE_PLTGOT, "_GLOBAL_OFFSET_TABLE_".to_owned(), 0, Some("local"), false)]);
+        assert!(at(TABLE_GOT).is_empty(), "the section's first byte is no GOT's here");
+    }
+
+    /// (kuna) A data object of no size in a data section (`__dso_handle`)
+    /// is a data marker: its record states no size and its binding, and the
+    /// loader installs it nowhere, as it installs a sized object
+    /// (`collect_data_sym`).
+    #[test]
+    fn a_data_object_of_no_size_is_a_marker_the_loader_does_not_install() {
+        use object::elf::{EM_X86_64, STB_GLOBAL, STB_LOCAL, STT_OBJECT};
+        let (markers, installed, records) = markers_of(
+            EM_X86_64,
+            &[
+                ("__dso_handle", st_info(STB_LOCAL, STT_OBJECT), 2, 0x40_0118, 0),
+                ("counter", st_info(STB_GLOBAL, STT_OBJECT), 2, 0x40_0110, 4),
+            ],
+        );
+        assert_eq!(markers, [(0x40_0118, "__dso_handle".to_owned(), 0, Some("local"), false)]);
+        assert_eq!(installed, [(0x40_0110, "counter".to_owned(), 4)]);
+        assert_eq!(records, ["counter"], "the data symbol records list only what the loader installs");
+    }
+
+    /// (kuna) A symbol of no type in a data section at a mapped address is a
+    /// data marker (`_DYNAMIC`, `data_start`), with the size its table states,
+    /// and a later one at an address an earlier marker names is marked
+    /// (`__data_start`). A symbol of no type in code, in a thread-local
+    /// section, past the load segment (`_end`), absolute or undefined is none,
+    /// nor is a thread-local, section or file symbol.
+    #[test]
+    fn a_symbol_of_no_type_in_a_data_section_is_a_marker() {
+        use object::elf::{
+            EM_X86_64, SHN_ABS, SHN_UNDEF, STB_GLOBAL, STB_LOCAL, STB_WEAK, STT_FILE, STT_NOTYPE, STT_SECTION,
+            STT_TLS,
+        };
+        let (markers, installed, records) = markers_of(
+            EM_X86_64,
+            &[
+                ("marker.c", st_info(STB_LOCAL, STT_FILE), SHN_ABS, 0, 0),
+                ("data_section", st_info(STB_LOCAL, STT_SECTION), 2, 0x40_0110, 0),
+                ("_DYNAMIC", st_info(STB_LOCAL, STT_NOTYPE), 2, 0x40_0120, 0),
+                ("data_start", st_info(STB_WEAK, STT_NOTYPE), 2, 0x40_0128, 0),
+                ("__data_start", st_info(STB_GLOBAL, STT_NOTYPE), 2, 0x40_0128, 0),
+                ("sized_label", st_info(STB_GLOBAL, STT_NOTYPE), 2, 0x40_012c, 4),
+                ("in_code", st_info(STB_GLOBAL, STT_NOTYPE), 1, 0x40_0104, 0),
+                ("tls_object", st_info(STB_GLOBAL, STT_TLS), 3, 0, 8),
+                ("in_tdata", st_info(STB_GLOBAL, STT_NOTYPE), 3, 0x40_0130, 0),
+                ("absolute", st_info(STB_GLOBAL, STT_NOTYPE), SHN_ABS, 0x40_0118, 0),
+                ("undefined", st_info(STB_GLOBAL, STT_NOTYPE), SHN_UNDEF, 0, 0),
+                ("_end", st_info(STB_GLOBAL, STT_NOTYPE), 2, 0x40_0138, 0),
+            ],
+        );
+        assert_eq!(
+            markers,
+            [
+                (0x40_0120, "_DYNAMIC".to_owned(), 0, Some("local"), false),
+                (0x40_0128, "data_start".to_owned(), 0, Some("weak"), false),
+                (0x40_0128, "__data_start".to_owned(), 0, Some("global"), true),
+                (0x40_012c, "sized_label".to_owned(), 4, Some("global"), false),
+            ]
+        );
+        assert!(installed.is_empty(), "{installed:?}");
+        assert!(records.is_empty(), "{records:?}");
+    }
+
+    /// (kuna) A mapping symbol of AArch64 or 32-bit ARM marks a run as code
+    /// or data and names nothing, so it is no data marker (`$d`, `$d.1`,
+    /// `$x`), where a symbol that only opens with `$` is one.
+    #[test]
+    fn a_mapping_symbol_is_no_marker() {
+        use object::elf::{EM_AARCH64, STB_GLOBAL, STB_LOCAL, STT_NOTYPE};
+        let (markers, _, _) = markers_of(
+            EM_AARCH64,
+            &[
+                ("$d", st_info(STB_LOCAL, STT_NOTYPE), 2, 0x40_0110, 0),
+                ("$d.1", st_info(STB_LOCAL, STT_NOTYPE), 2, 0x40_0118, 0),
+                ("$x", st_info(STB_LOCAL, STT_NOTYPE), 2, 0x40_0120, 0),
+                ("$data", st_info(STB_GLOBAL, STT_NOTYPE), 2, 0x40_0128, 0),
+            ],
+        );
+        assert_eq!(markers, [(0x40_0128, "$data".to_owned(), 0, Some("global"), false)]);
+    }
+
+    /// (kuna) `_end` on the first byte of another object, here before it in
+    /// the table: the object keeps its address as the installed data symbol,
+    /// and the marker is marked, so it names the address only in the
+    /// records. A marker no other symbol shares (`_edata`) is not.
+    #[test]
+    fn end_on_another_objects_first_byte_is_a_later_marker() {
+        use object::elf::{EM_X86_64, STB_GLOBAL, STT_NOTYPE, STT_OBJECT};
+        let (markers, installed, records) = markers_of(
+            EM_X86_64,
+            &[
+                ("_end", st_info(STB_GLOBAL, STT_NOTYPE), 2, 0x40_0120, 0),
+                ("buffer", st_info(STB_GLOBAL, STT_OBJECT), 2, 0x40_0120, 8),
+                ("_edata", st_info(STB_GLOBAL, STT_NOTYPE), 2, 0x40_0128, 0),
+            ],
+        );
+        assert_eq!(installed, [(0x40_0120, "buffer".to_owned(), 8)]);
+        assert_eq!(records, ["buffer"]);
+        assert_eq!(
+            markers,
+            [
+                (0x40_0120, "_end".to_owned(), 0, Some("global"), true),
+                (0x40_0128, "_edata".to_owned(), 0, Some("global"), false),
+            ]
+        );
     }
 
     #[test]

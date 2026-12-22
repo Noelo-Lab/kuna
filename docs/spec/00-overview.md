@@ -153,6 +153,35 @@ the order is load-bearing:
    no size and no binding, which the export table states neither of, and nothing
    installs it
    (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (pe_data_exports)`).
+   An ELF image's data markers have data records too, and nothing installs or
+   looks up any of them
+   (`decompiler/crates/kuna-analysis/src/loadimage_object.rs (data_markers)`): each
+   symbol its tables define in an allocated section that holds no code and is
+   not thread-local, at an address a load segment maps, that has no type (`STT_NOTYPE`: `_DYNAMIC`,
+   `_edata`, `data_start`) or is a data object of no size (`STT_OBJECT` with
+   `st_size` 0: `__dso_handle`, `_GLOBAL_OFFSET_TABLE_`), each with the size its
+   table states (none for `st_size` 0) and its binding, in table order, once per
+   spelling at an address. A mapping symbol of 32-bit ARM or AArch64 (`$d`, `$x`)
+   is none, nor is a thread-local, section, file or common symbol. An absolute
+   symbol states a number, which may be a constant that only equals an address
+   (`__foo_size`), so one is a marker only where the file states the place its
+   name stands for: `_DYNAMIC` at a `PT_DYNAMIC` segment's or an `SHT_DYNAMIC`
+   section's address, and `_GLOBAL_OFFSET_TABLE_` inside a section named `.got`
+   or `.got.plt`, or at the dynamic table's `DT_PLTGOT`, as GNU ld writes both
+   absolute on AArch64 where an x86-64 build defines them in sections; and
+   `__bss_start` at the address of an allocated `SHT_NOBITS` section that is not
+   thread-local, and `_edata` where a writable load segment's file bytes end, as
+   an older GNU ld writes both absolute (`fauxware`). The dynamic table is the
+   first a `PT_DYNAMIC`, or else an `SHT_DYNAMIC`, header names. The
+   loader installs no data symbol of no size, since a marker such as `_end` may
+   sit on the first byte of an unrelated object, and `loader_alias` marks a marker
+   where a data symbol, a debug-information global or an earlier marker names its
+   address. A Mach-O image has none: an `nlist` states neither a type nor a size,
+   and the loader reads each of its data symbols already, with no size
+   (`decompiler/crates/kuna-analysis/src/loader/macho_stubs.rs (data_symbols)`).
+   Nor does a COFF or PE image: a COFF symbol states no size, so the loader reads
+   no data symbol from one, and a PE image's export table names its data. Nor
+   does an ELF relocatable object, whose sections the loader places itself.
    A Mach-O symbol pointer whose import is a data object is no stub and no
    function entry, but its slot record names the import; and a stripped Mach-O
    stub whose indirect-symbol entry `strip` overwrote states the import its

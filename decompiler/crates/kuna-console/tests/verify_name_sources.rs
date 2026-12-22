@@ -550,6 +550,72 @@ fn a_pe_data_export_has_a_record() {
     assert!(named.len() < exports.len(), "one address has two names");
 }
 
+/// An ELF image's data marker has a data record and no name: `ld.lld`
+/// defines `_DYNAMIC` in `gnu_unique_x86_64.so` as a local symbol of no type
+/// at `.dynamic`, and its record states no size, the binding `local` and no
+/// mark, at the address the image's data symbols move to. Nothing installs
+/// it, and no lookup resolves it.
+#[test]
+fn an_elf_data_marker_has_a_record_and_no_name() {
+    use object::{Object, ObjectSymbol};
+    let fixture = "gnu_unique_x86_64.so";
+    let path = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures").join(fixture);
+    let bytes = std::fs::read(path).unwrap();
+    let file = object::File::parse(&*bytes).unwrap();
+    let at = |name: &str| {
+        let symbol = file.symbols().find(|s| s.name().is_ok_and(|n| n == name)).unwrap_or_else(|| panic!("{name} in .symtab"));
+        (symbol.address(), symbol.kind())
+    };
+    let (dynamic, kind) = at("_DYNAMIC");
+    assert_eq!(kind, object::SymbolKind::Unknown, "_DYNAMIC has no type");
+    let (counter, _) = at("plain_counter");
+    let prog = load(fixture);
+    let records = prog.data_symbol_records();
+    let plain = records.iter().find(|r| r.raw_name() == "plain_counter").expect("plain_counter");
+    let moved = plain.addr.wrapping_sub(counter);
+    let marker: Vec<_> = records.iter().filter(|r| r.raw_name() == "_DYNAMIC").collect();
+    assert_eq!(marker.len(), 1, "{marker:?}");
+    assert_eq!(marker[0].addr, dynamic.wrapping_add(moved), "{marker:?}");
+    assert_eq!(marker[0].size, None);
+    assert_eq!(marker[0].binding.as_deref(), Some("local"));
+    assert_eq!(marker[0].origin.source, NameSource::SymbolTable);
+    assert!(!marker[0].loader_alias, "nothing else names .dynamic");
+    assert_eq!(prog.lookup_data_alias("_DYNAMIC"), None);
+    assert!(prog.global_data_symbols().iter().all(|(name, ..)| name != "_DYNAMIC"), "installed nowhere");
+}
+
+/// A variable only debug information names keeps its address ahead of a data
+/// marker: `strippedlocals_x86_64` is linked with `ld -x`, which drops the
+/// local `counter` and `total` from `.symtab` and keeps their DWARF, and the
+/// linker's `__bss_start` and `_edata` sit on the first byte of one of them.
+/// The variable's record is unmarked, both markers' are marked, so a store
+/// that keeps one name per address keeps the variable's.
+#[test]
+fn a_variable_only_debug_information_names_keeps_its_address_ahead_of_a_marker() {
+    let prog = load("strippedlocals_x86_64");
+    let records = prog.data_symbol_records();
+    let at = |name: &str| {
+        let named: Vec<_> = records.iter().filter(|r| r.raw_name() == name).collect();
+        assert_eq!(named.len(), 1, "{name}: {records:?}");
+        named[0]
+    };
+    let bss = at("__bss_start");
+    let described: Vec<_> = records
+        .iter()
+        .filter(|r| r.addr == bss.addr && r.origin.source == NameSource::DebugInfo)
+        .collect();
+    assert_eq!(described.len(), 1, "{records:?}");
+    assert!(matches!(described[0].raw_name(), "counter" | "total"), "{described:?}");
+    assert_eq!(described[0].size, Some(4));
+    assert!(!described[0].loader_alias, "{described:?}");
+    for marker in [bss, at("_edata")] {
+        assert_eq!(marker.addr, described[0].addr);
+        assert_eq!(marker.size, None);
+        assert_eq!(marker.origin.source, NameSource::SymbolTable);
+        assert!(marker.loader_alias, "{marker:?}");
+    }
+}
+
 /// An ELF symbol's binding is its own `st_info`'s: a `STB_GNU_UNIQUE` object
 /// reads `unknown`, not `global`, in a relocatable object and in a linked
 /// shared object alike (`gnu_unique_x86_64.o`, `.so`, from `gnu_unique.s`).

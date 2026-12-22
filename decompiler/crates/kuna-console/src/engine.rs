@@ -880,7 +880,7 @@ pub struct DataSymbolRecord {
     pub addr: u64,
     pub name: String,
     /// The byte size its source states; `None` where it states none (a Mach-O
-    /// `nlist`, a PE export).
+    /// `nlist`, a PE export, an ELF symbol whose `st_size` is 0).
     pub size: Option<u64>,
     /// What states the name: the symbol table (a PE's export table among its
     /// tables) or debug information for the binary's own data symbols, the
@@ -893,10 +893,14 @@ pub struct DataSymbolRecord {
     /// the loader takes the first name it reads there, in table order, as the
     /// object's data symbol, and each later one is marked (glibc names one
     /// object `_environ`, `__environ` and `environ`). A PE's data export is
-    /// marked where a data symbol or an earlier export names its address. The
-    /// flag states where the name stands in the table, not what uses it. From
+    /// marked where a data symbol or an earlier export names its address, and
+    /// an ELF data marker (`_DYNAMIC`, `_edata`, `__dso_handle`) where a data
+    /// symbol, a debug-information global or an earlier marker names its
+    /// address (`_end` on the first byte of another object). The flag states
+    /// where the name stands among the address's names, not what uses it. From
     /// the table, the engine installs at most the first name (spelled as the
-    /// `symbolnamechars` mode asks, and never a PE export), and only where
+    /// `symbolnamechars` mode asks, and never a PE export or an ELF data
+    /// marker), and only where
     /// nothing holds the address already, such as a function, a
     /// debug-information global or a detected string; it installs no later
     /// one. A lookup ([`ConsoleProgram::lookup_data_alias`]) still resolves a
@@ -951,6 +955,7 @@ struct LoaderRecords {
     data: Vec<kuna_analysis::loadimage_object::LoaderSymbol>,
     data_spellings: Vec<kuna_analysis::loadimage_object::LoaderSymbol>,
     data_exports: Vec<(kuna_analysis::loadimage_object::LoaderSymbol, bool)>,
+    data_markers: Vec<(kuna_analysis::loadimage_object::LoaderSymbol, bool)>,
     import_slots: Vec<kuna_analysis::loadimage_object::ImportSlotRecord>,
     segments: Vec<kuna_analysis::loadimage_object::SegmentRecord>,
 }
@@ -2590,7 +2595,10 @@ impl ConsoleProgram {
     /// (kuna) Every name of every named data object: the loader's data
     /// symbols, named as the loader names them, each named PE data export no
     /// data symbol spells (with no size and no binding, which the export table
-    /// states neither of; the engine installs none of them), and each data
+    /// states neither of; the engine installs none of them), each data marker
+    /// of an ELF image (a symbol of no type, or a data object of no size, in a
+    /// section that holds no code, with the size the table states, if any; the
+    /// engine installs none of them either), and each data
     /// name the analysis installed from a name fact (debug information, runtime
     /// metadata, or a label it composes), each with what states it. One record
     /// per spelling at an address, each with its own size and binding. From
@@ -2608,9 +2616,16 @@ impl ConsoleProgram {
             binding: s.binding.map(str::to_string),
             loader_alias,
         };
+        // Debug information describes the object at its address, so a marker
+        // there is a later name, or, spelled alike, that object's own.
+        let described: std::collections::BTreeMap<u64, &str> =
+            self.analysis_data_names.iter().filter(|r| r.size.is_some()).map(|r| (r.addr, r.name.as_str())).collect();
+        let markers = self.loader_records.data_markers.iter()
+            .filter(|(s, _)| described.get(&s.addr) != Some(&s.name.as_str()));
         let mut out: Vec<DataSymbolRecord> = self.loader_records.data.iter().map(|s| loader(s, false))
             .chain(self.loader_records.data_spellings.iter().map(|s| loader(s, true)))
             .chain(self.loader_records.data_exports.iter().map(|(s, later)| loader(s, *later)))
+            .chain(markers.map(|(s, later)| loader(s, *later || described.contains_key(&s.addr))))
             .collect();
         let analysis: Vec<DataSymbolRecord> = {
             let mut stated: std::collections::BTreeSet<(u64, &str)> =
@@ -6447,6 +6462,7 @@ pub(crate) fn bootstrap_object(
         data: loader.data_symbol_records(),
         data_spellings: loader.data_symbol_spelling_records(),
         data_exports: loader.data_export_records(),
+        data_markers: loader.data_marker_records(),
         import_slots: loader.import_slot_records(),
         segments: loader.segment_records(),
     };
