@@ -8919,6 +8919,22 @@ On x86-64 `rax` is no argument register and never refused; `xmm0`, like
 AArch64 `d0`, carries the first `double` argument and the `double` result, and
 refused as `x0` did.
 
+A register a locked parameter lies inside carries that argument
+(`kuna_passthrough.rs (holds_locked_parameter)`). The pass asks which registers
+hold a return value and no argument (`return_only`): a read of one at the
+function's entry is a variadic prologue's test of the vector-register count
+(`test %al,%al`) and holds the function variadic, with nothing claimed; the
+same question relaxes the claim above for a register the body writes before
+the call, and decides whether a caller set a call up as variadic. A locked
+prototype answers "no argument" for any range that is not exactly inside one
+of its parameters, and PPC32 `r4` is the second register of a returned pair.
+So `unsigned char mixed_b(unsigned char seed, unsigned id) { return
+mix_b(seed, 1, id); }` (`mr r5,r4; li r4,1; b mix_b`), whose second parameter
+an assertion replay locks as a `char` in the low byte of `r4`, was held
+variadic for reading all of `r4`, and printed `void mixed_b(char a0,char a1)`.
+A range that contains a locked parameter's storage is now never return-only.
+Assert #10 of the stage test above.
+
 Under `narrowret` the callees' statements may differ in width at the same
 register on a little-endian image: a callee whose own calls now read a narrow
 result can be recovered returning `eax` where its sibling still returns `rax`

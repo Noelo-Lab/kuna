@@ -567,10 +567,27 @@ fn stated_registers(data: &Funcdata, proto: &crate::fspec::FuncProto, entry: &Ad
 
 /// Does `[addr, addr+size)` hold nothing a call takes but something it gives
 /// back -- the return register on a convention that passes no argument in it?
+///
+/// A register a locked parameter lies inside carries that argument
+/// ([`holds_locked_parameter`]).
 fn return_only(proto: &crate::fspec::FuncProto, addr: &Address, size: int4) -> bool {
     is_register(addr)
         && proto.characterize_as_output(addr, size) != crate::fspec::Containment::NoContainment
         && !proto.possible_input_param(addr, size)
+        && !holds_locked_parameter(proto, addr, size)
+}
+
+/// Does `[addr, addr+size)` contain the storage of a parameter `proto` locks?
+///
+/// `possible_input_param` asks a locked prototype whether the range lies
+/// inside a parameter. A parameter narrower than its register is the other
+/// way round: PPC32 `mr r5,r4` reads all of `r4` to forward a `char` locked
+/// into its low byte, and `r4` is also the second register of a returned pair.
+fn holds_locked_parameter(proto: &crate::fspec::FuncProto, addr: &Address, size: int4) -> bool {
+    proto.has_store()
+        && (0..proto.num_params()).filter_map(|i| proto.get_param(i)).any(|param| {
+            param.is_type_locked() && addr.justified_contain(size, &param.get_address(), param.get_size(), false) >= 0
+        })
 }
 
 /// Did the caller set call spec `idx` up as a variadic call?
