@@ -3483,11 +3483,15 @@ relocation's symbol is defined in the image at the body's address). The callers
 through the stub are then the export's callers, and `target.aliases` lists the
 stub and its GOT slot. The join is the relocation, never the shared name. On ARM,
 AArch64, PowerPC32 (absolute stubs and the executable BSS PLT) and PowerPC64 ELFv1
-the stub is recognized by its instruction shape and the slot it loads. Thumb
-interworking prefixes, `--long-plt` and PAC (`autia1716`) entries and PowerPC32
-secure-PLT PIC stubs are not joined; query the stub's address for those. An
-**address** still answers for that address alone: `--to <body>` stays at the direct
-references, and `--to <stub>` lists only its slot as an alias.
+the stub is recognized by its instruction shape and the slot it loads. On ARM
+the four-byte Thumb entry GNU ld puts in front of a stub (`bx pc; b .`, the
+target of a Thumb caller's tail call) belongs to the stub: it is listed as
+`the other entry of its PLT stub`, for an import and for an export, and a query
+for either entry's address answers for both. `--long-plt` and PAC
+(`autia1716`) entries and PowerPC32 secure-PLT PIC stubs are not joined; query
+the stub's address for those. An **address** otherwise answers for that address
+alone: `--to <body>` stays at the direct references, and `--to <stub>` lists its
+slot as an alias, or on ARM its Thumb entry if it has one.
 
 ```
 # 3 references to bump @ 0x1120
