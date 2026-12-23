@@ -156,6 +156,12 @@ impl FlowEnvironment for ArchFlowEnv {
                     .map(|end| Address::new(Rc::clone(addr.get_space().unwrap()), end))
                     .unwrap_or_default();
                 let _ = db.set_variable_region(b"TMode", addr, &end, mode.value >> mode.mask.trailing_zeros());
+                // No function starts inside an IT block. The state is there when
+                // another function's flow ran on into the literal pool before
+                // this one, and a word of it decoded as `it`.
+                if entry {
+                    let _ = db.set_variable_region(b"condit", addr, &end, 0);
+                }
             }
         });
     }

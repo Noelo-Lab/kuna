@@ -3421,6 +3421,10 @@ name first, then its aliases, each with any `@VERSION` suffix stripped,
 demangled and sanitized as an A32 function's name is. A call to the Thumb
 `_ZN5basic4tickEi` prints `basic::tick`, and a call to the GNU ld `.symtab`
 name `_ZN3lib5shiftEii@V1` prints the name the A32 build prints.
+Where flow sets `TMode` at a function's entry it also clears `condit`, the Thumb IT
+state (`decompiler/crates/kuna-decomp/src/infra/decompile_drive.rs`). Flow that runs on
+into a literal pool can decode a word there as `it`, which commits its condition to the
+next address, and no function starts inside an IT block.
 (kuna) Those are point paints: each fills up to the next address where the mode was
 set, and so does the `TMode=1` a `blx` commits for its target. In an image with
 function symbols but no mapping symbols nothing set the mode again at an A32
