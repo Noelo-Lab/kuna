@@ -56,6 +56,7 @@ pub mod kuna_calleepopframe;
 pub mod kuna_cookiescramble;
 pub mod kuna_nulterminator;
 pub mod kuna_endptrbound;
+pub(crate) mod kuna_counterbound;
 pub(crate) mod kuna_storereach;
 pub mod kuna_arrayextent;
 pub mod kuna_arraysize;
@@ -73,4 +74,5 @@ pub mod kuna_loadorder;
 pub(crate) mod kuna_wrappedstackaggregate;
 
 pub(crate) mod kuna_callarrayextent;
+pub(crate) mod kuna_splitinit;
 pub(crate) mod kuna_stackstruct;

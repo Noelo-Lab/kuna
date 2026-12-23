@@ -149,3 +149,63 @@ fn a_structure_rename_rebases_recorded_pointer_arguments() {
     assert_eq!(record.calls[0].actual, "struct_100 *");
     assert_eq!(record.parameters[0].as_ref().unwrap().spelling, "struct_100 *");
 }
+
+/// (`--tokens`) A renamed structure is renamed in the token map too, inside
+/// the token that spells it, and the tokens after it on its line move with
+/// the wider name, so a `--jobs` record keeps the map a serial run gives it.
+#[test]
+fn a_structure_rename_carries_the_token_map() {
+    use kuna_console::inspect::{FuncDetail, GlobalRef};
+    use kuna_decomp::kuna_srcmap::{verify, CodeToken};
+    use kuna_decomp::prettyprint::{SyntaxHighlight as C, TokenKind as K};
+    let token = |line, col, kind, color, text: &str, type_text: Option<&str>| CodeToken {
+        line, col, len: text.encode_utf16().count(), kind, color, text: text.into(),
+        address: None, callee: None, var: None, decl: None, type_text: type_text.map(Into::into),
+    };
+    let mut r = sample_result();
+    r.code = Some("void f(struct_3 *a0) // é struct_3\n{\n  a0->x_é = (struct_3 *)0;\n}".into());
+    let tokens = vec![
+        token(1, 0, K::Type, C::TypeColor, "void", Some("void")),
+        token(1, 5, K::FuncName, C::FuncnameColor, "f", None),
+        token(1, 6, K::Syntax, C::NoColor, "(", None),
+        token(1, 7, K::Type, C::TypeColor, "struct_3 *", Some("struct_3 *")),
+        token(1, 17, K::Variable, C::ParamColor, "a0", Some("struct_3 *")),
+        token(1, 19, K::Syntax, C::NoColor, ")", None),
+        token(1, 21, K::Comment, C::CommentColor, "// é struct_3", None),
+        token(2, 0, K::Syntax, C::NoColor, "{", None),
+        token(3, 2, K::Variable, C::ParamColor, "a0", Some("struct_3 *")),
+        token(3, 4, K::Op, C::NoColor, "->", None),
+        token(3, 6, K::Field, C::NoColor, "x_é", Some("struct_3")),
+        token(3, 10, K::Op, C::NoColor, "=", None),
+        token(3, 12, K::Syntax, C::NoColor, "(", None),
+        token(3, 13, K::Type, C::TypeColor, "struct_3 *", Some("struct_3 *")),
+        token(3, 23, K::Syntax, C::NoColor, ")", None),
+        token(3, 24, K::Value, C::ConstColor, "0", None),
+        token(3, 25, K::Syntax, C::NoColor, ";", None),
+        token(4, 0, K::Syntax, C::NoColor, "}", None),
+    ];
+    verify(&tokens, r.code.as_deref().unwrap()).unwrap();
+    let globals = vec![GlobalRef { name: "g".into(), address: 0x4000, size: 8, type_name: "struct_3 *".into() }];
+    r.detail = Some(Box::new(FuncDetail { token_globals: vec![None; tokens.len()], tokens, globals, ..Default::default() }));
+    let own = [Some(("struct_3".into(), Some(request(4))))];
+    let serial = [Some(("struct_100".into(), Some(request(4))))];
+    let renamed = super::rename_result(&r, Some(&own), &serial, &[]).unwrap();
+    let code = renamed.code.as_deref().unwrap();
+    assert_eq!(code, "void f(struct_100 *a0) // é struct_100\n{\n  a0->x_é = (struct_100 *)0;\n}");
+    let detail = renamed.detail.as_deref().unwrap();
+    assert_eq!(detail.tokens_error, None);
+    verify(&detail.tokens, code).unwrap();
+    assert_eq!(detail.tokens.len(), 18);
+    assert_eq!((detail.tokens[3].text.as_str(), detail.tokens[4].col), ("struct_100 *", 19));
+    assert_eq!(detail.tokens[6].text, "// é struct_100");
+    assert_eq!(detail.tokens[10].type_text.as_deref(), Some("struct_100"));
+    assert_eq!(detail.globals[0].type_name, "struct_100 *");
+
+    // A map that does not hold the renamed name is withdrawn, never shipped.
+    let mut stale = r.clone();
+    stale.detail.as_mut().unwrap().tokens.retain(|t| t.text != "struct_3 *" || t.line != 3);
+    let renamed = super::rename_result(&stale, Some(&own), &serial, &[]).unwrap();
+    let detail = renamed.detail.as_deref().unwrap();
+    assert!(detail.tokens.is_empty(), "{:?}", detail.tokens);
+    assert!(detail.tokens_error.as_deref().is_some_and(|e| e.contains("structure renaming")), "{:?}", detail.tokens_error);
+}

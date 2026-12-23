@@ -14,8 +14,10 @@ pub(crate) mod kuna_deadcascade;
 pub(crate) mod kuna_prunedssa;
 mod kuna_bytestorewidth;
 pub mod kuna_boolbranch;
+pub mod kuna_retbranch;
 pub(crate) mod kuna_renamereads;
 pub mod subflow;
+pub(crate) mod kuna_lowbit;
 mod kuna_constantbytes;
 pub(crate) mod kuna_signmask; // (kuna) a float sign or magnitude mask in read-only memory is its constant
 pub mod condexe;
@@ -76,8 +78,13 @@ pub(crate) mod kuna_smodpow2;
 pub mod kuna_opaquepredicate;
 pub mod kuna_cancelbytearithmetic;
 pub mod kuna_wideslice;
+pub(crate) mod kuna_divnarrow;
 pub mod kuna_devectorize;
+pub(crate) mod kuna_strbase;
+pub mod kuna_stringcalls;
 pub mod kuna_strlenscan;
+pub mod kuna_strloop;
+pub mod kuna_strmerge;
 pub mod kuna_repstring;
 pub mod kuna_stdiomacro;
 pub mod kuna_narrowload; // (kuna) a narrow LOAD keeps its own width

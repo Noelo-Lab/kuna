@@ -416,6 +416,7 @@ impl Action for ActionHeritage {
         // while the stack is not yet heritaged (`kuna_varargsave.rs`).
         crate::kuna_varargsave::fold(data);
         crate::kuna_homespill::record(data);
+        crate::kuna_lockedcallargs::record(data);
         // (kuna) Repair any synthetic lowered-switch BRANCHIND whose input
         // heritage normalized away (see `kuna_repair_lowered_switch_inputs`).
         // A no-op unless a lowered-switch was installed this function, so it
@@ -962,6 +963,11 @@ impl Action for ActionRedundBranch {
             // branch decision is redundant: sever the duplicate edge (and drop the
             // now-decisionless CBRANCH).  C++ does NOT reset the scan here (unlike
             // the splice path), it just continues with `++i`.
+            if crate::p3_dataflow::kuna_retbranch::split(data, bb, data.get_arch().ret_branch) {
+                self.base.count += 1;
+                i += 1;
+                continue;
+            }
             self.base.count += data.remove_branch(bb, 1).map(|_| 1).unwrap_or(0);
             i += 1;
         }

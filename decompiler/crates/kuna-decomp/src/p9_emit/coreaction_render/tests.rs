@@ -209,6 +209,7 @@ fn clone_filtered_preserves_parameterization() {
         base: ActionBase::new(0, "stackptrflow", "g"),
         stackspace: Some(Rc::clone(&ram)),
         analysis_finished: true, // already finished on the source
+        solved_again: false,
     };
     let list = ActionGroupList::from_names(["g"]);
     let cl = sp.clone_filtered(&list).expect("present");
@@ -235,6 +236,7 @@ fn stackptrflow_no_stack_latches_finished() {
         base: ActionBase::new(0, "stackptrflow", "g"),
         stackspace: None,
         analysis_finished: false,
+        solved_again: false,
     };
     // No stack space => analysis_finished set, no change.
     assert_eq!(sp.apply(&mut fd, &mut ctx), 0);
@@ -261,6 +263,7 @@ fn stackptrflow_with_stack_runs_and_latches() {
         base: ActionBase::new(0, "stackptrflow", "g"),
         stackspace: Some(ram),
         analysis_finished: false,
+        solved_again: false,
     };
     assert_eq!(sp.apply(&mut fd, &mut ctx), 0);
     assert!(
@@ -311,6 +314,53 @@ fn directwrite_stores_propagate_indirect() {
     assert!(!no.propagate_indirect);
 }
 
+fn write_op(fd: &mut Funcdata, code: OpCode, off: u64, input: VarnodeId) -> (OpId, VarnodeId) {
+    let op = fd.new_op(if code == OpCode::CPUI_COPY { 1 } else { 2 }, Address::new(ram_space(fd), off));
+    fd.op_set_opcode_code(op, code);
+    fd.op_set_input(op, input, 0).unwrap();
+    let out = fd.new_unique_out(4, op).unwrap();
+    (op, out)
+}
+
+#[test]
+fn directwrite_resets_flags_and_stops_at_a_local_indirect() {
+    let mut fd = build_fd();
+    let src = fd.new_constant(4, 7);
+    let (_, source) = write_op(&mut fd, OpCode::CPUI_COPY, 0x1000, src);
+    let (guard, guarded) = write_op(&mut fd, OpCode::CPUI_INDIRECT, 0x1004, source);
+    let side = fd.new_constant(4, 0);
+    fd.op_set_input(guard, side, 1).unwrap();
+    let (_, copy) = write_op(&mut fd, OpCode::CPUI_COPY, 0x1008, guarded);
+    let (_, stack) = write_op(&mut fd, OpCode::CPUI_COPY, 0x100c, copy);
+    fd.vbank_mut().get_mut(stack).unwrap().set_stack_store();
+    let (_, leaf) = write_op(&mut fd, OpCode::CPUI_COPY, 0x1010, stack);
+
+    // The guard changes storage. The stack-store COPY two steps later
+    // starts a fresh direct write even when the guard stops propagation.
+    for prop in [true, false, false, true] {
+        assert_eq!(directwrite_apply(&mut fd, prop), 0);
+        for id in [source, guarded, stack, leaf] {
+            assert!(fd.vbank().get(id).unwrap().is_direct_write());
+        }
+        assert_eq!(fd.vbank().get(copy).unwrap().is_direct_write(), prop);
+    }
+}
+
+#[test]
+fn directwrite_handles_duplicate_reads_and_a_phi_cycle() {
+    let mut fd = build_fd();
+    let src = fd.new_constant(4, 7);
+    let (phi, value) = write_op(&mut fd, OpCode::CPUI_MULTIEQUAL, 0x1000, src);
+    let (piece, joined) = write_op(&mut fd, OpCode::CPUI_PIECE, 0x1004, value);
+    fd.op_set_input(piece, value, 1).unwrap();
+    fd.op_set_input(phi, joined, 1).unwrap();
+    let (_, out) = write_op(&mut fd, OpCode::CPUI_COPY, 0x1008, joined);
+    assert_eq!(directwrite_apply(&mut fd, false), 0);
+    for id in [value, joined, out] {
+        assert!(fd.vbank().get(id).unwrap().is_direct_write());
+    }
+}
+
 // -----------------------------------------------------------------------------
 // 4. Seam contract — every seamed apply reports no change
 // -----------------------------------------------------------------------------
@@ -347,6 +397,36 @@ fn fd_with_a_dead_copy() -> Funcdata {
     fd.new_unique_out(4, copy).unwrap();
     fd.op_heritage().unwrap();
     fd
+}
+
+#[test]
+fn deadcode_seeds_survive_between_unread_assignments() {
+    let mut fd = build_fd();
+    let root = fd.bblocks_ref().root.unwrap();
+    let bl = fd.bblocks_mut().new_block_basic(root);
+    let copies = [0x1020, 0x1010, 0x1040, 0x1030, 0x1050].map(|off| {
+        let input = fd.new_constant(4, off);
+        let (op, out) = write_op(&mut fd, OpCode::CPUI_COPY, off, input);
+        fd.op_insert(op, bl, None);
+        (op, out)
+    });
+    fd.op_heritage().unwrap();
+    fd.vbank_mut().get_mut(copies[0].1).unwrap().set_addr_force();
+    fd.vbank_mut().get_mut(copies[1].1).unwrap().set_auto_live_hold();
+    let forced = fd.vbank_mut().get_mut(copies[3].1).unwrap();
+    forced.set_direct_write();
+    forced.set_addr_force();
+
+    deadcode_apply(&mut fd);
+    assert_eq!(fd.obank().iter_alive().collect::<Vec<_>>(), [copies[1].0, copies[3].0]);
+    for i in [1, 3] {
+        let v = fd.vbank_mut().get_mut(copies[i].1).unwrap();
+        assert_eq!(v.get_consume(), 0xffff_ffff);
+        v.clear_auto_live_hold();
+        v.clear_addr_force();
+    }
+    deadcode_apply(&mut fd);
+    assert_eq!(fd.obank().num_alive(), 0);
 }
 
 /// The sweep that destroys dead operations reads the per-function deadline:

@@ -42,6 +42,8 @@ c366662e0f1f8400000000000f1f400085f67e1c8d46ff488d44c7080f1f400048c7070700000048
 <symbol space="ram" offset="0x1000c0" name="visit"/>
 </binaryimage>
 <script>
+  <!-- kuna: forstep default wide; this test pins the loop as the binary steps it -->
+  <com>option forstep mid</com>
   <com>parse line extern void release(int8 *p);</com>
   <com>parse line extern void fill(int8 *a,int4 n);</com>
   <com>parse line extern void fillu(int8 *a,uint4 n);</com>

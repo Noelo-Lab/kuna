@@ -25,7 +25,11 @@
 //! * every pointer value passed unchanged to a direct call (`parameter ->
 //!   argument`, or any other value of the function: a call's result, a loaded
 //!   field, a phi), with the synthesized record that value has, if any;
-//! * every field loaded from a parameter at a constant offset and passed on;
+//! * every pointer kept in a member at a constant offset: loaded from it and
+//!   passed on, stored or returned (back to the value it was loaded from), or
+//!   stored to it;
+//! * every member whose loaded pointer is indexed by a value that is not a
+//!   constant;
 //! * what each `RETURN` returns, in the same terms.
 //!
 //! # The merge
@@ -55,6 +59,35 @@
 //! ledger's own (two and four), because the evidence is identity rather than
 //! shape, but it bounds what one wrong edge can do to a reader.
 //!
+//! # Members
+//!
+//! A pointer kept in a member is evidence of the same kind: every load of one
+//! member of one object yields the same pointee. Each class keeps, per member
+//! offset, the values its members were seen to hold. The classes themselves
+//! are the ones the calls built; a member never joins two of them, so it only
+//! adds pointer members to the unions those calls decided. A member's pointees
+//! must lie in one class a parameter belongs to, and the record of any other
+//! pointee must agree with that class; otherwise, or where some function
+//! indexes the loaded pointer (an array base, not one record), the member is
+//! left alone. Unions are minted pointee first. A member whose pointee class
+//! has a record -- the union every parameter of that class takes, or the one
+//! record of a class with one parameter record -- is typed as a pointer to it
+//! where the readers left that offset a pointer-width word typed no more
+//! strongly than an opaque pointer, or left it unclaimed with no claim over its
+//! bytes, or typed it as a pointer to a record of that same class, which the
+//! merge renamed (the readers that wrote the old name take the union as if they
+//! had written the new one). A member whose pointee is its own class is the
+//! union's self pointer, unless every claim of the class is such a link: that
+//! is the link block of a larger object (an intrusive list node), and a pointer
+//! to a record of the block's size would retype every node put on the list. A
+//! class no parameter belongs to has no record to point at: a value's record is
+//! read off its variable, which may hold other values too. A member typed over
+//! bytes no reader claimed is one more claim against the cap, and it is dropped
+//! where it would put the union out of a reader's reach. Such a member must lie
+//! within the largest record of its class: a pointer stored past every record
+//! may be a member of the next element of an array of them (`t[1].parent = t`),
+//! not one of this record.
+//!
 //! The convergence sweep then decompiles again every function naming a record
 //! that was merged away, callees first. A redone parameter whose own measured
 //! layout the union contains, field for field, and whose unclaimed bytes the
@@ -69,8 +102,9 @@
 //! # Limits
 //!
 //! Only a pointer passed unchanged (offset 0) joins: `&p->member` handed to a
-//! callee is a record inside a record, and a returned pointer is not followed.
-//! The summaries record both for the parts that will. Only parameters are
+//! callee is a record inside a record, which is not followed, and neither is a
+//! returned pointer. A member is typed only with a record a parameter holds,
+//! so a pointer only locals and globals carry stays a word. Only parameters are
 //! retyped: a local that holds a call's result keeps the record the ledger gives
 //! it. The sweep is one pass with the batch's line budget, so a function the
 //! budget does not reach keeps the record it had, which still exists. Like the
@@ -86,7 +120,7 @@ use kuna_base::types::{int4, intb, uint4, uintb};
 use kuna_num::opcodes::OpCode;
 
 use crate::context::VarnodeId;
-use crate::dtype::{type_metatype, Datatype};
+use crate::dtype::{type_metatype, Datatype, TypeFactory};
 use crate::funcdata::Funcdata;
 use crate::infra::architecture::Architecture;
 use crate::p5_types::kuna_structsynth::ledger::{self, FieldKey, Layout, Member};
@@ -126,17 +160,17 @@ pub struct Flow {
     pub at: uintb,
 }
 
-/// A field loaded from a parameter at a constant offset and passed to a call.
+/// A pointer kept in a member of another value: loaded from it or stored to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FieldFlow {
-    /// The parameter the field was loaded from.
-    pub param: usize,
-    /// The field's offset.
+pub struct MemberFlow {
+    /// The value whose member holds the pointer.
+    pub base: Source,
+    /// The member's offset.
     pub offset: intb,
-    /// The callee.
-    pub callee: Key,
-    /// The argument slot it lands in.
-    pub arg: usize,
+    /// The pointer loaded from or stored to the member.
+    pub value: Source,
+    /// Stored rather than loaded.
+    pub stored: bool,
 }
 
 /// One parameter: where it is stored and the synthesized record it points at.
@@ -156,8 +190,12 @@ pub struct Summary {
     pub calls: Vec<Flow>,
     /// The synthesized record of each non-parameter value in [`Summary::calls`].
     pub values: BTreeMap<uint4, Rc<Datatype>>,
-    /// Every field loaded from a parameter and passed on.
-    pub fields: Vec<FieldFlow>,
+    /// Every pointer passed on, stored or returned that was loaded from a
+    /// member, and every pointer stored to a member.
+    pub members: Vec<MemberFlow>,
+    /// Every member whose loaded pointer is indexed: the base of an array, not
+    /// a pointer to one record.
+    pub indexed: Vec<(Source, intb)>,
     /// What each `RETURN` returns.
     pub returns: Vec<Source>,
 }
@@ -208,18 +246,18 @@ fn copy_root(fd: &Funcdata, mut vn: VarnodeId) -> VarnodeId {
     vn
 }
 
-/// The `(parameter input, offset)` an address peels to through `COPY`, `CAST`
-/// and constant pointer arithmetic.
-fn peel_field(fd: &Funcdata, mut vn: VarnodeId) -> Option<(VarnodeId, intb)> {
+/// The value an address is computed from and its constant offset, through
+/// `COPY`, `CAST`, a non-creating `INDIRECT` and constant pointer arithmetic.
+fn peel_base(fd: &Funcdata, mut vn: VarnodeId) -> Option<(VarnodeId, intb)> {
     let mut off: intb = 0;
     for _ in 0..MAX_COPIES {
         let v = fd.vbank().get(vn)?;
-        if v.is_input() {
-            return Some((vn, off));
-        }
-        let op = fd.obank().get(v.get_def()?)?;
+        let Some(op) = v.get_def().and_then(|d| fd.obank().get(d)) else { return Some((vn, off)) };
         match op.code() {
             OpCode::CPUI_COPY | OpCode::CPUI_CAST => vn = op.get_in(0)?,
+            OpCode::CPUI_INDIRECT if !op.is_indirect_creation() && !v.is_addr_tied() && !v.is_persist() => {
+                vn = op.get_in(0)?
+            }
             OpCode::CPUI_INT_ADD | OpCode::CPUI_PTRSUB => {
                 let c = fd.vbank().get(op.get_in(1)?)?;
                 if !c.is_constant() {
@@ -229,10 +267,62 @@ fn peel_field(fd: &Funcdata, mut vn: VarnodeId) -> Option<(VarnodeId, intb)> {
                 off = off.wrapping_add(((c.get_offset() << bits) as intb) >> bits);
                 vn = op.get_in(0)?;
             }
-            _ => return None,
+            OpCode::CPUI_PTRADD => {
+                let (i, e) = (fd.vbank().get(op.get_in(1)?)?, fd.vbank().get(op.get_in(2)?)?);
+                if !i.is_constant() || !e.is_constant() {
+                    return None;
+                }
+                let bits = 64 - 8 * i.get_size().clamp(1, 8) as u32;
+                let index = ((i.get_offset() << bits) as intb) >> bits;
+                off = off.wrapping_add(index.wrapping_mul(e.get_offset() as intb));
+                vn = op.get_in(0)?;
+            }
+            _ => return Some((vn, off)),
         }
     }
     None
+}
+
+/// Does `vn` hold a pointer, as its high or its own type says?
+fn is_pointer(fd: &mut Funcdata, vn: VarnodeId) -> bool {
+    fd.high_get_type(vn)
+        .or_else(|| fd.vbank().get(vn).map(|v| Rc::clone(v.get_type())))
+        .is_some_and(|t| t.get_metatype() == type_metatype::TYPE_PTR)
+}
+
+/// Is `vn`, or a copy of it, added to a value that is not a constant: an array
+/// base indexed, rather than a pointer to one record?
+fn indexed_use(fd: &Funcdata, vn: VarnodeId, depth: usize) -> bool {
+    if depth > MAX_COPIES {
+        return false;
+    }
+    let Some(v) = fd.vbank().get(vn) else { return false };
+    v.descend_iter().collect::<Vec<_>>().into_iter().any(|u| {
+        let Some(op) = fd.obank().get(u) else { return false };
+        match op.code() {
+            OpCode::CPUI_COPY | OpCode::CPUI_CAST => op.get_out().is_some_and(|o| indexed_use(fd, o, depth + 1)),
+            OpCode::CPUI_INT_ADD | OpCode::CPUI_INT_SUB | OpCode::CPUI_PTRADD | OpCode::CPUI_PTRSUB => {
+                let other = if op.code() == OpCode::CPUI_PTRADD || op.get_in(0) == Some(vn) {
+                    op.get_in(1)
+                } else {
+                    op.get_in(0)
+                };
+                !other.and_then(|o| fd.vbank().get(o)).is_some_and(|o| o.is_constant())
+            }
+            _ => false,
+        }
+    })
+}
+
+/// The member a loaded value came from: `(base, offset)` of the `LOAD` that
+/// defines `root`, when its address peels to a value a summary names.
+fn loaded_from(fd: &Funcdata, params: &[Param], root: VarnodeId) -> Option<(Source, intb)> {
+    let load = fd.vbank().get(root)?.get_def().and_then(|d| fd.obank().get(d))?;
+    if load.code() != OpCode::CPUI_LOAD {
+        return None;
+    }
+    let (base, offset) = peel_base(fd, load.get_in(1)?)?;
+    Some((source_of(fd, params, base)?, offset))
 }
 
 /// How a summary names `root`, or `None` for a value that is not one object
@@ -288,37 +378,71 @@ pub fn record(arch: &mut Architecture, entry: &Address, fd: &mut Funcdata) {
         let ins: Vec<Option<VarnodeId>> = (1..o.num_input()).map(|s| o.get_in(s)).collect();
         for (arg, vn) in ins.into_iter().enumerate() {
             let Some(vn) = vn else { continue };
-            let ptr = fd
-                .high_get_type(vn)
-                .or_else(|| fd.vbank().get(vn).map(|v| Rc::clone(v.get_type())))
-                .is_some_and(|t| t.get_metatype() == type_metatype::TYPE_PTR);
-            if !ptr {
+            if !is_pointer(fd, vn) {
                 continue;
             }
             let root = copy_root(fd, vn);
             let Some(from) = source_of(fd, &summary.params, root) else { continue };
-            if let Source::Value(id) = from {
-                if let Some(rec) = fd.high_get_type(root).and_then(|t| synthesized_record(&t)) {
-                    summary.values.insert(id, rec);
-                }
-                let loaded = fd.vbank().get(root).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d));
-                if let Some(load) = loaded.filter(|l| l.code() == OpCode::CPUI_LOAD) {
-                    if let Some((base, offset)) = load.get_in(1).and_then(|a| peel_field(fd, a)) {
-                        if let Some(Source::Param(param)) = source_of(fd, &summary.params, base) {
-                            summary.fields.push(FieldFlow { param, offset, callee, arg });
-                        }
-                    }
-                }
-            }
+            note_value(fd, &mut summary, from, root);
             summary.calls.push(Flow { from, callee, arg, at });
         }
     }
     for r in crate::kuna_structsynth::returned_values(fd) {
-        if let Some(src) = source_of(fd, &summary.params, copy_root(fd, r)) {
+        let root = copy_root(fd, r);
+        if let Some(src) = source_of(fd, &summary.params, root) {
+            note_value(fd, &mut summary, src, root);
             summary.returns.push(src);
         }
     }
+    let stores: Vec<_> = fd.obank().iter_code(OpCode::CPUI_STORE).collect();
+    for id in stores {
+        let Some(op) = fd.obank().get(id).filter(|o| !o.is_dead()) else { continue };
+        let (Some(addr), Some(val)) = (op.get_in(1), op.get_in(2)) else { continue };
+        let root = copy_root(fd, val);
+        if !is_pointer(fd, val) && !is_pointer(fd, root) {
+            continue;
+        }
+        let Some(value) = source_of(fd, &summary.params, root) else { continue };
+        let Some((b, offset)) = peel_base(fd, addr) else { continue };
+        let Some(base) = source_of(fd, &summary.params, b) else { continue };
+        note_value(fd, &mut summary, value, root);
+        note_value(fd, &mut summary, base, b);
+        summary.members.push(MemberFlow { base, offset, value, stored: true });
+    }
+    let loads: Vec<_> = fd.obank().iter_code(OpCode::CPUI_LOAD).collect();
+    for id in loads {
+        let Some(op) = fd.obank().get(id).filter(|o| !o.is_dead()) else { continue };
+        let (Some(addr), Some(out)) = (op.get_in(1), op.get_out()) else { continue };
+        if !indexed_use(fd, out, 0) {
+            continue;
+        }
+        let Some((b, offset)) = peel_base(fd, addr) else { continue };
+        if let Some(base) = source_of(fd, &summary.params, b) {
+            summary.indexed.push((base, offset));
+        }
+    }
     arch.kuna_structflow.summaries.insert(me, summary);
+}
+
+/// File what the summary needs about a value it names: the synthesized record
+/// a non-parameter value has, and the member it was loaded from, transitively.
+fn note_value(fd: &mut Funcdata, summary: &mut Summary, src: Source, root: VarnodeId) {
+    let mut at = (src, root);
+    for _ in 0..MAX_COPIES {
+        let (src, root) = at;
+        let Source::Value(id) = src else { return };
+        if let Some(rec) = fd.high_get_type(root).and_then(|t| synthesized_record(&t)) {
+            summary.values.entry(id).or_insert(rec);
+        }
+        if summary.members.iter().any(|m| !m.stored && m.value == src) {
+            return;
+        }
+        let Some((base, offset)) = loaded_from(fd, &summary.params, root) else { return };
+        summary.members.push(MemberFlow { base, offset, value: src, stored: false });
+        let Some(load) = fd.vbank().get(root).and_then(|v| v.get_def()).and_then(|d| fd.obank().get(d)) else { return };
+        let Some((b, _)) = load.get_in(1).and_then(|a| peel_base(fd, a)) else { return };
+        at = (base, b);
+    }
 }
 
 /// A node of the merge: one value of one function.
@@ -379,6 +503,21 @@ fn covers(union: &Layout, own: &Layout) -> bool {
         && own.fields.iter().all(|w| union.fields.iter().any(|u| u.offset == w.offset && stronger(u, w) == Some(true)))
 }
 
+/// Does the reader of `own` take a union laid out as `union`: does the union
+/// cover its claims within the growth cap? A claim `renames` holds is read as
+/// the union spells that offset.
+fn takes(union: &Layout, size: int4, own: &Datatype, renames: &BTreeMap<int4, FieldKey>) -> bool {
+    let Some(mut own) = ledger::layout_of(own) else { return false };
+    for k in own.fields.iter_mut() {
+        if renames.get(&k.offset) == Some(k) {
+            if let Some(now) = union.fields.iter().find(|u| u.offset == k.offset) {
+                *k = now.clone();
+            }
+        }
+    }
+    covers(union, &own) && capped(union, size, &own)
+}
+
 /// One class of the merge: the records its members carry, and their union.
 #[derive(Clone, Default)]
 struct Class {
@@ -386,13 +525,18 @@ struct Class {
     /// union retypes.
     params: BTreeMap<String, Rc<Datatype>>,
     /// Every record in the class, a parameter's or another value's.
-    records: BTreeSet<String>,
+    records: BTreeMap<String, Rc<Datatype>>,
     /// The union's claims, by offset, as the ledger spells them and as typed.
     claims: BTreeMap<int4, (FieldKey, Rc<Datatype>)>,
     /// Offsets of claims that point at their own record.
     selfs: BTreeSet<int4>,
     /// The largest member's size.
     size: int4,
+    /// The values a pointer member at each offset holds: the nodes of its
+    /// pointees.
+    members: BTreeMap<int4, Vec<Node>>,
+    /// Offsets whose loaded pointer is indexed; such a member is never typed.
+    indexed: BTreeSet<int4>,
 }
 
 impl Class {
@@ -409,7 +553,7 @@ impl Class {
         }
         c.selfs = selfs.into_iter().collect();
         c.size = size;
-        c.records.insert(rec.get_name().to_string());
+        c.records.insert(rec.get_name().to_string(), Rc::clone(rec));
         if param {
             c.params.insert(rec.get_name().to_string(), Rc::clone(rec));
         }
@@ -435,8 +579,14 @@ impl Class {
             }
         }
         out.selfs.extend(other.selfs.iter().copied());
+        out.indexed.extend(other.indexed.iter().copied());
+        for (off, kids) in &other.members {
+            out.members.entry(*off).or_default().extend(kids.iter().copied());
+        }
         out.size = self.size.max(other.size);
-        out.records.extend(other.records.iter().cloned());
+        for (name, rec) in &other.records {
+            out.records.entry(name.clone()).or_insert_with(|| Rc::clone(rec));
+        }
         for (name, rec) in &other.params {
             out.params.entry(name.clone()).or_insert_with(|| Rc::clone(rec));
         }
@@ -498,6 +648,338 @@ impl Classes {
         self.class.insert(keep, joined);
         true
     }
+
+    /// Mark the member at `off` of `n`'s class as holding an array.
+    fn mark_indexed(&mut self, n: Node, off: int4) {
+        let r = self.find(n);
+        if let Some(c) = self.class.get_mut(&r) {
+            c.indexed.insert(off);
+        }
+    }
+
+    /// Note that the member at `off` of `parent`'s class holds `child`.
+    fn link(&mut self, parent: Node, off: int4, child: Node) {
+        let r = self.find(parent);
+        if let Some(c) = self.class.get_mut(&r) {
+            c.members.entry(off).or_default().push(child);
+        }
+    }
+
+    /// The class the member at `off` of the class rooted at `root` points
+    /// into: the one class a parameter belongs to among its pointees, when the
+    /// records of every other pointee agree with it. `Err` where two pointees
+    /// disagree, `Ok(None)` where no pointee is a parameter's.
+    fn pointee(&mut self, root: Node, off: int4) -> Result<Option<Node>, ()> {
+        let kids = self.class.get(&root).and_then(|c| c.members.get(&off)).cloned().unwrap_or_default();
+        let roots: BTreeSet<Node> = kids.into_iter().map(|k| self.find(k)).collect();
+        let mut held: Option<Node> = None;
+        for &r in &roots {
+            if self.class.get(&r).is_some_and(|c| !c.params.is_empty()) {
+                if held.is_some_and(|h| h != r) {
+                    return Err(());
+                }
+                held = Some(r);
+            }
+        }
+        let Some(p) = held else { return Ok(None) };
+        let pc = &self.class[&p];
+        for r in &roots {
+            if let Some(c) = self.class.get(r).filter(|c| !c.records.is_empty() && *r != p) {
+                if pc.join(c).is_none() {
+                    return Err(());
+                }
+            }
+        }
+        Ok(Some(p))
+    }
+}
+
+/// The record a summary says `src` carries.
+fn record_of(summary: &Summary, src: Source) -> Option<&Rc<Datatype>> {
+    match src {
+        Source::Param(j) => summary.params.get(j).and_then(|p| p.record.as_ref()),
+        Source::Value(id) => summary.values.get(&id),
+    }
+}
+
+/// Mints each class's union, pointees first, and decides which parameter records
+/// take it.
+struct Minter<'a> {
+    classes: &'a mut Classes,
+    types: &'a dyn TypeFactory,
+    ptr_size: int4,
+    trace: bool,
+    /// Class root -> the record every parameter of the class holds, if any.
+    done: BTreeMap<Node, Option<Rc<Datatype>>>,
+    /// Classes being resolved: a member pointing back at one is not typed.
+    open: BTreeSet<Node>,
+    /// Class root -> its union and the names of the records that take it.
+    taken: BTreeMap<Node, (Rc<Datatype>, BTreeSet<String>)>,
+    /// How many members were typed as pointers to a record.
+    typed: usize,
+}
+
+impl Minter<'_> {
+    /// The record every parameter of the class rooted at `root` holds once the
+    /// merge is applied: its union when all of them take it, the record of a
+    /// class with one parameter record that keeps it, else `None`. A class no
+    /// parameter belongs to has none: a value's record is read off its
+    /// variable, which may hold other values too.
+    fn resolve(&mut self, root: Node) -> Option<Rc<Datatype>> {
+        if let Some(t) = self.done.get(&root) {
+            return t.clone();
+        }
+        let class = self.classes.class.get(&root)?.clone();
+        if !self.open.insert(root) {
+            return None;
+        }
+        let mut claims = class.claims.clone();
+        let mut selfs = class.selfs.clone();
+        let mut typed: Vec<(int4, bool)> = Vec::new();
+        let mut renames: BTreeMap<int4, FieldKey> = BTreeMap::new();
+        // A record whose every claim is a link back into its own class is the
+        // link block of a larger object, an intrusive list node: its links
+        // point at the block, not at a record of that block's size.
+        let mut pointees: BTreeMap<int4, Node> = BTreeMap::new();
+        for &off in class.members.keys() {
+            let why = match self.classes.pointee(root, off) {
+                _ if class.indexed.contains(&off) || off < 0 => "indexed",
+                Err(()) => "mixed",
+                Ok(None) => "pointee has no record",
+                Ok(Some(p)) => {
+                    pointees.insert(off, p);
+                    continue;
+                }
+            };
+            if self.trace {
+                eprintln!("structflow-member: {:#x} {:?} +{off:#x}: {why}", root.0 .1, root.1);
+            }
+        }
+        let links_only = !class.claims.is_empty() && class.claims.keys().all(|o| pointees.get(o) == Some(&root));
+        for (&off, &pointee) in &pointees {
+            if pointee == root && links_only {
+                if self.trace {
+                    eprintln!("structflow-member: {:#x} {:?} +{off:#x}: links only", root.0 .1, root.1);
+                }
+                continue;
+            }
+            // Bytes past every record of the class may be a member of the next
+            // element of an array of it (`p[1].m`), not one of this record.
+            if !claims.contains_key(&off) && off.saturating_add(self.ptr_size) > class.size {
+                if self.trace {
+                    eprintln!(
+                        "structflow-member: {:#x} {:?} +{off:#x}: past the records ({:#x} bytes)",
+                        root.0 .1, root.1, class.size
+                    );
+                }
+                continue;
+            }
+            let ct = if pointee == root {
+                claims.get(&off).map(|(_, t)| Rc::clone(t)).or_else(|| self.opaque_pointer())
+            } else {
+                self.resolve(pointee).and_then(|rec| self.types.get_type_pointer(self.ptr_size, rec, 1).ok())
+            };
+            let Some(ct) = ct.filter(|t| t.get_size() == self.ptr_size) else {
+                if self.trace {
+                    eprintln!("structflow-member: {:#x} {:?} +{off:#x}: pointee has no record", root.0 .1, root.1);
+                }
+                continue;
+            };
+            let Some(key) = ledger::claim_key(off, &ct) else { continue };
+            let free = match claims.get(&off) {
+                Some((k, _)) => k.width == self.ptr_size && matches!(strength(k), Some(0..=2)),
+                None => !claims.values().any(|(k, _)| overlaps(k, &key)),
+            };
+            // A reader that typed the member as a pointer to a record of the
+            // pointee's class read the same object before the merge renamed it.
+            let renamed = claims.get(&off).is_some_and(|(k, t)| {
+                (*k != key || pointee == root)
+                    && k.pointer
+                    && t.get_ptr_to().is_some_and(|r| {
+                        self.classes.class.get(&pointee).is_some_and(|c| c.records.contains_key(r.get_name()))
+                    })
+            });
+            if self.trace {
+                eprintln!(
+                    "structflow-member: {:#x} {:?} +{off:#x}: {} -> {} {}",
+                    root.0 .1,
+                    root.1,
+                    claims.get(&off).map_or("-".to_string(), |(k, _)| k.ty.clone()),
+                    key.ty,
+                    if pointee == root && selfs.contains(&off) {
+                        "same"
+                    } else if free {
+                        "free"
+                    } else if renamed {
+                        "renamed"
+                    } else if pointee != root && claims.get(&off).is_some_and(|(k, _)| *k == key) {
+                        "same"
+                    } else {
+                        "held"
+                    }
+                );
+            }
+            let held = claims.contains_key(&off);
+            if pointee == root {
+                if !selfs.contains(&off) && (free || renamed) {
+                    if renamed {
+                        renames.insert(off, claims[&off].0.clone());
+                    }
+                    claims.entry(off).or_insert_with(|| (key, Rc::clone(&ct)));
+                    selfs.insert(off);
+                    typed.push((off, held));
+                }
+            } else if free || renamed {
+                if let Some((was, _)) = claims.insert(off, (key, ct)) {
+                    if renamed {
+                        renames.insert(off, was);
+                    }
+                }
+                typed.push((off, held));
+            }
+        }
+        self.open.remove(&root);
+        let target = self.mint(root, &class, claims, selfs, &typed, &renames);
+        self.done.insert(root, target.clone());
+        target
+    }
+
+    /// The parameter records of `class` that would take a union laid out as
+    /// `claims`, with its plan, or `None` where the claims do not lay out. A
+    /// record's claim `renames` holds stands for the claim the union makes at
+    /// that offset.
+    fn takers_of(
+        &self,
+        class: &Class,
+        claims: &BTreeMap<int4, (FieldKey, Rc<Datatype>)>,
+        selfs: &[int4],
+        renames: &BTreeMap<int4, FieldKey>,
+    ) -> Option<(BTreeSet<String>, Vec<crate::dtype::TypeField>, int4)> {
+        let plain: BTreeMap<int4, Rc<Datatype>> = claims.iter().map(|(o, (_, t))| (*o, Rc::clone(t))).collect();
+        let (fields, size) = crate::kuna_structmerge::plan(self.types, &plain, class.size)?;
+        let ul = ledger::layout_of_fields(&fields, size, selfs);
+        let takers = class
+            .params
+            .iter()
+            .filter(|(_, rec)| takes(&ul, size, rec, renames))
+            .map(|(name, _)| name.clone())
+            .collect();
+        Some((takers, fields, size))
+    }
+
+    /// `void *` at pointer width, the stand-in type of a self member the ledger
+    /// retypes.
+    fn opaque_pointer(&self) -> Option<Rc<Datatype>> {
+        let byte = self.types.get_base(1, type_metatype::TYPE_UNKNOWN).ok()?;
+        self.types.get_type_pointer(self.ptr_size, byte, 1).ok()
+    }
+
+    /// Mint the union of a class with the members `typed` typed, and decide
+    /// which of its parameter records take it.
+    ///
+    /// A typed member at bytes no reader claimed is one more claim, and the
+    /// growth cap counts it: such members are kept only while every reader
+    /// that takes the union without them still takes it with them.
+    fn mint(
+        &mut self,
+        root: Node,
+        class: &Class,
+        claims: BTreeMap<int4, (FieldKey, Rc<Datatype>)>,
+        mut selfs: BTreeSet<int4>,
+        typed: &[(int4, bool)],
+        renames: &BTreeMap<int4, FieldKey>,
+    ) -> Option<Rc<Datatype>> {
+        let only = || (class.params.len() == 1).then(|| class.params.values().next().cloned()).flatten();
+        if class.params.is_empty() {
+            return None;
+        }
+        if class.records.len() < 2 && typed.is_empty() {
+            return only();
+        }
+        let names = || class.records.keys().cloned().collect::<Vec<_>>().join(" ");
+        let mut typed: Vec<(int4, bool)> = typed.to_vec();
+        let mut planned = self.takers_of(class, &claims, &selfs.iter().copied().collect::<Vec<_>>(), renames);
+        if typed.iter().any(|&(_, held)| !held) {
+            let mut fewer = claims.clone();
+            let mut fewer_selfs = selfs.clone();
+            for &(off, held) in &typed {
+                if !held {
+                    fewer.remove(&off);
+                    fewer_selfs.remove(&off);
+                }
+            }
+            let without = self.takers_of(class, &fewer, &fewer_selfs.iter().copied().collect::<Vec<_>>(), renames);
+            let keeps = match (&planned, &without) {
+                (Some((with, ..)), Some((wo, ..))) => wo.is_subset(with),
+                (None, _) => false,
+                (Some(_), None) => true,
+            };
+            if !keeps {
+                selfs = fewer_selfs;
+                typed.retain(|&(_, held)| held);
+                planned = without;
+            }
+        }
+        if class.records.len() < 2 && typed.is_empty() {
+            return only();
+        }
+        let selfs: Vec<int4> = selfs.into_iter().collect();
+        let Some((_, fields, size)) = planned else {
+            if self.trace {
+                eprintln!("structflow: {}: the union's claims do not lay out", names());
+            }
+            return only();
+        };
+        let minted = ledger::lookup_or_mint(
+            self.types,
+            fields,
+            size,
+            &[],
+            &selfs,
+            crate::kuna_structmerge::StructMergeMode::Off,
+        );
+        let Some((u, ul)) = minted.and_then(|u| ledger::layout_of(&u).map(|l| (u, l))) else {
+            if self.trace {
+                eprintln!("structflow: {}: the union would not mint", names());
+            }
+            return only();
+        };
+        let takers: BTreeSet<String> = class
+            .params
+            .iter()
+            .filter(|(name, rec)| name.as_str() != u.get_name() && takes(&ul, u.get_size(), rec, renames))
+            .map(|(name, _)| name.clone())
+            .collect();
+        if self.trace {
+            let members: Vec<String> = typed
+                .iter()
+                .filter_map(|(o, _)| ul.fields.iter().find(|k| k.offset == *o))
+                .map(|k| format!("{:#x}", k.offset))
+                .collect();
+            eprintln!(
+                "structflow: {} -> {} ({} claims, {} bytes; the union of {}; pointer members at [{}]): {} of {} parameter records take it",
+                names(),
+                u.get_name(),
+                ul.fields.len(),
+                u.get_size(),
+                class.layout().fields.len(),
+                members.join(" "),
+                takers.len(),
+                class.params.len()
+            );
+        }
+        self.typed += typed.len();
+        let all = class.params.keys().all(|n| n.as_str() == u.get_name() || takers.contains(n));
+        let kept = only().filter(|r| !takers.contains(r.get_name()));
+        if !takers.is_empty() {
+            self.taken.insert(root, (Rc::clone(&u), takers));
+        }
+        if all {
+            Some(u)
+        } else {
+            kept
+        }
+    }
 }
 
 /// Decide the merge from every summary filed so far: mint each class's union
@@ -542,59 +1024,47 @@ pub fn decide(arch: &mut Architecture) -> Vec<String> {
             }
         }
     }
-    let mut taken: BTreeMap<Node, (Rc<Datatype>, BTreeSet<String>)> = BTreeMap::new();
-    for (&root, class) in &classes.class {
-        if class.records.len() < 2 || class.params.is_empty() {
-            continue;
-        }
-        let claims: BTreeMap<int4, Rc<Datatype>> = class.claims.iter().map(|(o, (_, t))| (*o, Rc::clone(t))).collect();
-        let selfs: Vec<int4> = class.selfs.iter().copied().collect();
-        let names = || class.records.iter().cloned().collect::<Vec<_>>().join(" ");
-        let Some((fields, size)) = crate::kuna_structmerge::plan(types.as_ref(), &claims, class.size) else {
-            if trace {
-                eprintln!("structflow: {}: the union's claims do not lay out", names());
+    // A pointer loaded from or stored to a member of a value is the member's
+    // pointee: one object, whoever reads it.
+    let mut linked = 0usize;
+    for (&f, summary) in summaries {
+        for m in &summary.members {
+            let Ok(off) = int4::try_from(m.offset) else { continue };
+            let (base, value) = ((f, m.base), (f, m.value));
+            if off < 0
+                || !classes.add(base, record_of(summary, m.base))
+                || !classes.add(value, record_of(summary, m.value))
+            {
+                continue;
             }
-            continue;
-        };
-        let minted = ledger::lookup_or_mint(
-            types.as_ref(),
-            fields,
-            size,
-            &[],
-            &selfs,
-            crate::kuna_structmerge::StructMergeMode::Off,
-        );
-        let Some((u, ul)) = minted.and_then(|u| ledger::layout_of(&u).map(|l| (u, l))) else {
-            if trace {
-                eprintln!("structflow: {}: the union would not mint", names());
-            }
-            continue;
-        };
-        let takers: BTreeSet<String> = class
-            .params
-            .iter()
-            .filter(|(name, rec)| {
-                name.as_str() != u.get_name()
-                    && ledger::layout_of(rec).is_some_and(|own| covers(&ul, &own) && capped(&ul, u.get_size(), &own))
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
-        if trace {
-            eprintln!(
-                "structflow: {} -> {} ({} claims, {} bytes; the union of {}): {} of {} parameter records take it",
-                names(),
-                u.get_name(),
-                ul.fields.len(),
-                u.get_size(),
-                class.layout().fields.len(),
-                takers.len(),
-                class.params.len()
-            );
-        }
-        if !takers.is_empty() {
-            taken.insert(root, (u, takers));
+            classes.link(base, off, value);
+            linked += 1;
         }
     }
+    // A member some reader indexes holds an array, whatever else it is passed as.
+    for (&f, summary) in summaries {
+        for &(base, offset) in &summary.indexed {
+            let Ok(off) = int4::try_from(offset) else { continue };
+            if classes.add((f, base), record_of(summary, base)) {
+                classes.mark_indexed((f, base), off);
+            }
+        }
+    }
+    let roots: Vec<Node> = classes.class.keys().copied().collect();
+    let mut minter = Minter {
+        classes: &mut classes,
+        types: types.as_ref(),
+        ptr_size: types.get_size_of_pointer(),
+        trace,
+        done: BTreeMap::new(),
+        open: BTreeSet::new(),
+        taken: BTreeMap::new(),
+        typed: 0,
+    };
+    for root in roots {
+        minter.resolve(root);
+    }
+    let (taken, typed) = (std::mem::take(&mut minter.taken), minter.typed);
     let mut decided: BTreeMap<Key, Unions> = BTreeMap::new();
     let mut replaced: BTreeSet<String> = BTreeSet::new();
     let nodes: Vec<Node> = classes.parent.keys().copied().collect();
@@ -609,7 +1079,7 @@ pub fn decide(arch: &mut Architecture) -> Vec<String> {
     }
     if trace {
         eprintln!(
-            "structflow: {joined} edges joined, {refused} refused, {} records replaced, {} functions retyped",
+            "structflow: {joined} edges joined, {refused} refused, {linked} member edges, {typed} members typed, {} records replaced, {} functions retyped",
             replaced.len(),
             decided.len()
         );
@@ -649,13 +1119,15 @@ pub(crate) fn fits(
     let (_, _, u, had) = decided.iter().find(|(addr, size, _, _)| *size == v.get_size() && addr == v.get_addr())?;
     let layout = ledger::layout_of(u)?;
     let held = ledger::members_of(u);
-    let ok = covers(&layout, want)
-        && capped(&layout, u.get_size(), want)
+    // A member the reader measured as a pointer to the union is the union's self pointer.
+    let mine = ledger::spelled_as_self(want, u);
+    let ok = covers(&layout, &mine)
+        && capped(&layout, u.get_size(), &mine)
         && (unclaimed.is_empty() || ledger::keeps_unclaimed(&held, own, unclaimed));
     let handed = handed_on_offsets(data, vn);
     let taken = match ok {
         false => None,
-        true if keeps_handed_on(&handed, &layout, want) => Some(Rc::clone(u)),
+        true if keeps_handed_on(&handed, &layout, &mine) => Some(Rc::clone(u)),
         true => own_record(had, want, own, unclaimed),
     };
     if trace_on() {
@@ -723,8 +1195,8 @@ fn handed_on_offsets(fd: &Funcdata, vn: VarnodeId) -> BTreeSet<intb> {
     out
 }
 
-/// [`peel_field`] that also follows a non-creating `INDIRECT`, a `PTRADD` by a
-/// constant index and the inputs of a `MULTIEQUAL` that all peel to one address.
+/// [`peel_base`] down to a parameter input, also through the inputs of a
+/// `MULTIEQUAL` that all peel to one address.
 fn interior_of(fd: &Funcdata, vn: VarnodeId, depth: usize) -> Option<(VarnodeId, intb)> {
     if depth > MAX_COPIES {
         return None;

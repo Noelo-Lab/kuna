@@ -726,7 +726,7 @@ prints as the first statement of the body: `while( true ) { c = f(x); if (c
 == -1) break; if (g(c)) break; body }`. Likewise `while (a && b);` is a test of
 `a` that leaves the loop and a bottom test of `b`, which structures as
 `do { if (!a) break; } while (b);`. Under `option loopexitcond`, whose
-values `on`, `tail` (the default) and `alltail` all do this,
+values `on`, `tail`, `calltail` (the default) and `alltail` all do this,
 `printc.rs (PrintC::emit_block_while_do_c)` and
 `printc.rs (PrintC::emit_block_do_while_c)` print such loops through
 `kuna_loopexitcond.rs (PrintC::emit_exit_fold_loop)` as `while ((c = f(x)) !=
@@ -771,9 +771,45 @@ prints most of those without `x`; the fold covers the calls it keeps explicit,
 such as an ARM call whose argument arrives in the register its result
 leaves in.
 
+`kuna_loopexitcond.rs (PrintC::nested_retry_fold)` takes a retry: a
+`BlockDoWhile` whose body is only an inner `BlockDoWhile` of one leaf printing
+`x = call(...)` and its test `a`, followed by a leaf printing only the outer
+test `b`, both tests reading `x` first. It prints
+`do { x = call(...); } while (a || b);`. Both back edges go to the call's
+block, and `b`'s block is entered only from `a`'s, so `b` runs exactly when
+`a` fails and the call reruns exactly when either holds. A source
+`do { do { x = f(); } while (a); } while (b);`, or a `continue` in the outer
+body, lays out the same blocks; the fold takes only the case where both tests
+compare the one call's result with constants, the shape of
+`do x = f(); while (x == E1 || x == E2);`. A test that is a `while` loop's top
+test, an inner body of more than that statement, and a block a `goto`
+targets keep the nested loops.
+
+A `BlockInfLoop` folds the same way (`kuna_loopexitcond.rs
+(PrintC::inf_exit_fold)`, from `printc.rs (PrintC::emit_block_inf_loop_c)`)
+when its body opens with `if (t) break;`, or with `if (t) return;` whose arm
+is a leaf printing only a bare `return;` that leaves a loop the void function
+ends with (`kuna_loopexitcond.rs (PrintC::return_exit_test)`). Those leaves are
+`kuna_voidtailloop.rs (void_exits)`'s `exits`: under `voidtailreturn break`,
+every bare `return;` leaf whose innermost loop is followed by nothing that
+prints, before the loop-kind gates that pick the ones printed as `break`.
+When the test of a void function's last loop leads straight to the return,
+the structurer pulls the return block, which has no successor, into the loop
+as that arm, so the loop has no exit and prints `while( true ) { if ((!a) &&
+(!b)) break; ... }` for the source's `while (a || b) { ... }`. Leaving the
+loop is returning, so `while (!t) { rest }` does what the loop did; the arm
+prints nothing and its comments print above the loop. The test may be an
+`&&`/`||` of leaves that print only their tests (`kuna_loopexitcond.rs
+(PrintC::test_only)`) and prints negated by De Morgan: each leaf prints under
+`FALSEBRANCH`, and `PrintC.negate_condition_ops` makes `printc.rs
+(PrintC::emit_block_condition)` print `&&` as `||` and `||` as `&&`. A value
+return keeps its form: `while (!t) { ... } return v;` has the same flow graph
+as `while( true ) { if (t) return v; ... }`.
+
 `tail` also folds the exit tests that end a `do` loop's body, in a function
 the unoptimized-code verdict (`kuna_unoptimized.rs (is_unoptimized)`) calls
-unoptimized; `alltail` folds them in every function. gcc -O0 lays
+unoptimized; `calltail` does that too, and `alltail` folds them in every
+function. gcc -O0 lays
 `do { c = f(); } while (c != '\n' && c != -1);` out as the body, a test that
 leaves the loop and the bottom test, the same blocks as
 `do { c = f(); if (c == 10) break; } while (c != -1);`, and the structurer
@@ -799,6 +835,18 @@ condition is itself an `&&`/`||` of two blocks is not a leaf and stays in the
 body. An optimizing compiler leaves the same blocks from a rotated
 `while (b) { S; if (t) break; }`, and the decbench corpus measured the fold
 there as a loss, hence the verdict gate.
+
+`calltail` (the default) keeps one family of optimized loops: those whose
+last statement before the first folded test is a call, `x = f(...);` or
+`f(...);`, possibly cast (`kuna_loopexitcond.rs (PrintC::tail_follows_call)`
+reads the last op the head leaf prints before its test, or the last op of the
+body's final leaf when the first test prints only its test). That loop polls a
+call and tests its result on the way out, as `while ((r = waitpid(...)) == -1
+&& errno == EINTR);` compiles: `do { r = waitpid(...); if (r != -1) break; }
+while (errno == EINTR);`. On the decbench corpus the optimized tail folds
+that follow a call gained 5 functions and lost none, while those that follow
+anything else lost 22. The check only chooses where the `tail` fold applies,
+so the argument above covers every loop it prints.
 
 The tests print as `chainassoc` clauses under `COMMA_SEPARATE` and
 `LOOP_CONDITION` (`kuna_loopexitcond.rs (PrintC::emit_exit_tests)`). An exit
@@ -976,6 +1024,32 @@ inline-rendered warnings still qualifies for `braceelide`. `option
 warnstyle banner` restores upstream Ghidra's full
 `/* WARNING: ... */` lines, exercised by
 `tests/stages/kuna-cnorm-warnstyle.xml`.
+
+**Compact C (P9/`compact-c`, `option compactc off|comments|on`).** For a
+consumer that pays per token, `comments` leaves out the text that says how
+the code was printed rather than what it does
+(`kuna_compactc.rs`). `printc.rs (PrintC::emit_local_var_decls)` prints no
+storage comment after a declaration (`// r12d`, `// tmp`); the
+declarations themselves, and the `dedupvardecls` collapse that compares
+those comments, are unchanged. `printc.rs (PrintC::emit_comment_func_header)`
+and `printc.rs (PrintC::emit_comment_group)` skip a warning whose slug names
+a P8 structuring rewrite (`kuna_compactc.rs (RESTRUCTURE_SLUGS)`:
+`branch-flip`, `return-dupe`, `crossjump-dupe`, `exit-joined`,
+`early-return`, `switch-return`, `ite-dedupe`, `ternary`, `else-flattened`)
+under either `warnstyle`, marking it emitted, and the brace-elision probe
+does not count it. Engine warnings (`no-return`, `jump-as-call`,
+`tail-call`, `int3-pad`, `outlined`, `warn:` texts) still print. A skipped
+note is not recorded, so a record's `warnings` still lists exactly the
+warnings its code carries. `on` adds one spelling: every C bit
+reinterpretation goes through `printc.rs (PrintC::push_bitcast_open)`, which
+prints `KUNA_BITCAST(F, T, x)` in place of
+`((union { F from; T to; }){ .from = x }).to` unless a type spelling holds a
+comma. The macro means exactly the literal:
+`decompile_drive.rs (print_c_recompile_prelude)` defines it as that literal
+when the architecture's printer has `compactc on`, so a `decompile-project`
+export compiles as it did under `off`. A single-function render has no
+prelude and prints the name undefined. `off` is the default and prints
+byte-identical text. `tests/stages/kuna-compactc.xml` covers all three values.
 
 The indirect-jump fallback warning belongs to the call operation that
 replaced the jump. `decompile_drive.rs (drain_pipeline_comments)` publishes
@@ -1438,8 +1512,12 @@ pointer parameter. A byte local of another signedness also
 retains the existing spelling. No text search identifies a call: each recorded
 position must still contain its recorded expression before its cast is added. A
 position that does not (an emitter defect) leaves only that argument uncast.
-The inserted text contains no newlines. No buffered driver captures token maps;
-a result that did would have its map withdrawn rather than left misaligned.
+The inserted text contains no newlines. A result that carries a token map
+(`--tokens`) has the map follow each cast
+(`decompiler/crates/kuna-console/src/inspect.rs (FuncDetail::follow_casts)`):
+the cast becomes a `(`, type, `)` run, as the printer's own casts are, and the
+tokens behind it on its line move right; a map that then does not rebuild the
+text is withdrawn with the reason rather than left misaligned.
 Structure renaming first adjusts the recorded byte columns and renames the structures the recorded parameter and argument types spell. Streamed exports, non-C output and standalone `decompile` do not
 reconcile incomplete batches. The worker path still matches
 serial output with `--option protoorder off` on both.
@@ -2983,8 +3061,31 @@ in order and inside their lines, each slice of the code equals its text, and
 every code unit between them is a space — so joining a line's tokens with the
 gaps as spaces rebuilds that line exactly. A caller ships the tokens only when
 the check passes and otherwise reports an empty list with the reason, never a
-drifted map. The RPN stack carries each op and Varnode reference as the arena
-key's whole 64-bit form (`decompiler/crates/kuna-decomp/src/p9_emit/printlanguage.rs
+drifted map. A label is a label token carrying the address of the block it
+names, both on its own line and after `goto`, as upstream's `emitLabel` tags it
+(`printc.rs (PrintC::emit_label)`); a block with no entry address prints its
+`LAB_` name as syntax. The plain text is the same either way. The `--json`
+surfaces ship the map as a stream when asked (`--tokens`,
+`decompiler/crates/kuna-cli/src/decompile_all/tokens.rs`): the gaps between
+tokens become `whitespace` and `newline` tokens, so the texts concatenate to
+`code` byte for byte, and each mapped token takes one `kind` from its printer
+call and colour. A keyword-coloured op is a `keyword`, a constant-coloured
+`"..."` a `string`, a variable token that names global data a `global`, a
+call's `,` separator `punctuation`, and an uncoloured syntax run
+`punctuation` unless it is a run of operator characters (`++`), the part of a
+declarator after its name (`)(void *,int)`), which is `type`, or a variable
+piece (`_4_12_`), which is `field`. The stream is checked against `code` again
+as it is built, after the batch's pointer-argument casts, so a map that no
+longer matches is reported in `tokens_error` and never shipped. A `--jobs`
+worker sends each record's map to the parent in its result frame, and when the
+parent renames a worker's synthesized structures to the serial run's names the
+map follows each renamed name inside the token that holds it
+(`decompiler/crates/kuna-console/src/inspect.rs (FuncDetail::follow_renames)`).
+The printer tags most parameters, `NULL`, `true` and enum values as variables;
+the stream calls a variable token a `parameter` when it spells a name the
+prototype declares (or its `variables` row is a parameter), and a constant
+when it is `NULL` or constant-coloured. The RPN
+stack carries each op and Varnode reference as the arena key's whole 64-bit form (`decompiler/crates/kuna-decomp/src/p9_emit/printlanguage.rs
 (IrKey)`), and the comment sorter's op cursor likewise: on a 32-bit target — the
 browser build — a `usize` would drop the key's version half and every reference
 resolved from it would dangle.
@@ -3259,10 +3360,60 @@ prototype name always wins. The angr scheme's second visible artifact is P9-owne
 local declaration gains a trailing storage comment — `// rax` (register,
 lowercased), `// stack - 0x10` (frame-relative signed offset), `// rdx:rax` (a
 join value's register pieces), `// tmp` (an SSA temporary with no machine
-home). `decompiler/crates/kuna-decomp/src/p9_emit/kuna_varsources.rs` gathers
+home).
+
+A value passes through more locations than it lives in: the register a call
+returns it in, the argument registers and pushed slots that carry it to a
+callee, the scratch slots of a virtual machine. `option varhomes primary`, the
+default, names the variable's one home
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_varhomes.rs (home_comment)`,
+over the declared high and the highs declared through it):
+
+1. The storage of the Symbol the variable is bound to, at its start: an array or
+   a record is one location.
+2. Else, among the locations of the variable's own instances and the storage
+   simplification removed, the register the machine code reads the value from
+   most often, or the frame slot (`choose`). The slot wins when it holds the
+   value: something reads it back, after a call or a merge or at least twice per
+   store, and no call-preserved register is read more often. A register a call
+   clobbers is only passed through when a slot keeps the value across the call.
+   A slot that is only a call's stack argument never wins. Between registers read
+   equally often the call-preserved one wins, then the one written first. The
+   register an argument was passed in comes last for a variable that copies it.
+3. Else the same choice among the inputs of the copies and merges that define
+   it (`choose_copy`). An input that belongs to another printed variable is
+   that variable's storage, which the copy is only made from: when a register,
+   or a slot that holds the value, of the copy's own covers the whole variable,
+   the choice is among those, so a copy of a buffer's byte kept at `[ebp-5]` is
+   named `stack - 0x9`, not the buffer's slot, and a copied argument kept in
+   `esi` is named `esi`. A slot only pushed for a call does not hold the copy
+   (`tests/stages/kuna-varhomes-copy.xml`). A location the other variable
+   fills with a copy of this one (`v1 = v4; ... v4 = v1;`) keeps both, so a
+   value split in two around a loop is named for the slot both live in, not
+   for a register that holds it only before and after the loop
+   (`decompiler/crates/kuna-cli/tests/varhomes_copied_back.rs`).
+   A global the value was loaded from, or the stack pointer, is named only
+   when nothing else is left, and `tmp` when no location is.
+
+The reads are gone from the final p-code, where copy propagation has made every
+reader name the value's source, so `note_read` counts each one for the storage
+write it read (`HomeReads`) as `RulePropagateCopy`, `total_replace` and, for the
+32-bit half of a register a move also clears, `RuleSubExtComm` repoint it. Each
+instruction counts once for a location it reads. One that only names a location
+through an earlier replacement does not read it, and neither does the instruction
+that writes it. At `-O0`,
+`mov [rbp-8],rax; mov rcx,[rbp-8]; call f; mov rcx,[rbp-8]; call g` counts two
+reads of the slot, one per reload of `rcx` and one of `rax`.
+
+`option varhomes all` lists every location instead.
+`decompiler/crates/kuna-decomp/src/p9_emit/kuna_varsources.rs` gathers
 every member's machine storage and the storage retained when simplification
 removed an equivalent copy. Distinct homes print once, in sorted order, separated
-by ` | `: `// eax | ebx`. A register pair holding one split value keeps its
+by ` | `: `// eax | ebx`. The home `primary` names without a Symbol is always one
+of them. The `variables` rows of `--json` are matched to frame slots through this
+list under both values (chapter 06). The browser's `inspect` document lists each local's frame
+slots from it as `stack_homes` (`decompiler/crates/kuna-decomp/src/p6_variables/kuna_reglocals.rs (stack_homes)`),
+since its Stack view draws the slots a value only passes through too. A register pair holding one split value keeps its
 ordered `rdx:rax` spelling. A mapped object's address reference uses its Symbol
 storage rather than the constant offset operand. `tmp` is used only when no
 machine home survives. The declaration's storage diagnostics do not change
@@ -3283,7 +3434,11 @@ readers forward the value to outgoing arguments. A reload from an existing
 stack local can also be transport; the stack remains its source. A register
 that first receives a load, arithmetic result, or call result remains a source
 even if the value is later passed to a call. Copies also read by local
-computation or a store remain homes. Parameters have no separate source comments.
+computation or a store remain homes. The local-use check skips MULTIEQUAL and
+INDIRECT before visiting their inputs. For CALL and CALLIND it tests only
+the target, even when the same value fills many argument slots. The separate
+transport check still verifies each argument against its ABI storage.
+Parameters have no separate source comments.
 `option namestyle ghidra` emits no storage comments or storage-tracking work.
 DIV-5 re-pinned 185 of the 675 upstream datatest assertions
 to the angr names; `option namestyle ghidra` reproduces the pre-DIV-5 bytes.
@@ -4816,8 +4971,8 @@ empty with each function, and the function's call declarations
 (`decompiler/crates/kuna-decomp/src/p9_emit/kuna_callprototypes.rs`) take one
 `T name(KUNA_ANY_ARGS);` per name. `T` is `bool` for the carry and borrow
 tests, and otherwise the op's output, spelled as the float of its width where
-a user-defined operation's output is a float (`FLOAT_RINT`), or `void` when it
-has none. The header
+a user-defined operation's output is a float (`FLOAT_RINT`), `int` for `strcmp`
+and `memcmp`, whose sign is the answer, or `void` when it has none. The header
 writes them in a block of their own, one `extern` per name at the widest type
 any function's calls have (at one width the `undefinedN` spelling, which takes
 the integer operators a float does not, so the choice does not depend on the
@@ -4863,6 +5018,63 @@ that name in the helpers' block, which also leaves out a name the imports'
 block declares. A wide call's declaration check
 (`callwide`) does not count these lines. Code that includes a C library header
 declaring such an import's name gets two declarations that disagree.
+
+A PE calls nearly every import this way, and such a call takes the declared
+parameters but no locked result. Where the image has the Windows types
+(`wintypes`), `declared_import` therefore declares the import with its declared
+prototype (`extern HANDLE OpenProcess(DWORD,BOOL,DWORD);` rather than
+`extern undefined8 OpenProcess(KUNA_ANY_ARGS);`), and
+`kuna_structdefs.rs (referenced_call_types)` adds the types it names to the
+header. The table's wide strings (`LPCWSTR`, `BSTR`) are `wchar_t *`, which no
+header the prelude includes defines, so for such an image the recompile prelude
+also has `typedef unsigned short wchar_t;` (`print_c_recompile_prelude`).
+
+**The SDK's names for constants (`wintypes constants`).** Under the default
+value of `wintypes`, a constant in a slot the Windows metadata ties to a set of
+values prints by the SDK's name for it:
+`OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,FALSE,pid)` rather
+than `OpenProcess(0x410,0,pid)`, `GetLastError() == ERROR_ALREADY_EXISTS`,
+`RegOpenKeyExA(HKEY_CURRENT_USER,...)` rather than `(HKEY)0x80000001`
+(`decompiler/crates/kuna-decomp/src/p9_emit/kuna_winconstants.rs (name)`). The
+metadata ties a parameter, result or record member to an enum by declaring it
+as one or associating it with one, and the constants it types with a typedef
+name the values of `BOOL` parameters (`FALSE`, `TRUE`), of `HKEY` parameters,
+and of `HANDLE`, `SOCKET` and `NTSTATUS` results (`INVALID_HANDLE_VALUE`); a
+handle's zero stays `NULL`. `enums.z` (chapter 01) holds, for each declared
+function and table record, the set each slot takes, and each set's names. The
+generator keeps only names the mingw-w64 headers define, so a name the metadata
+coins (`FILE_SHARE_NONE`, `PROCESS_SYNCHRONIZE`) is never printed; one name per
+value, and none where two families of flags share bits
+(`FILE_ATTRIBUTE_READONLY` and `PIPE_ACCESS_INBOUND`), nor for a flag holding
+those bits. Of flags of one family, names of one value that the headers do not
+define as one another mean different things in different calls (`WS_GROUP` for
+a dialog's control and `WS_MINIMIZEBOX` for a window, the states
+`DrawFrameControl` reads per kind of control): that value is named by none of
+them, nor by a flag spelled as a number that holds it, nor is that set's zero
+named unless its names are aliases (`WS_OVERLAPPED`). Of aliases the name the
+others are defined as is kept (`WS_OVERLAPPEDWINDOW`, not `WS_TILEDWINDOW`).
+Members no tied call takes are left out: the metadata's `WS_ACTIVECAPTION` is a
+window's state, not a style, whose low 16 bits are the control's own
+(`BS_DEFPUSHBUTTON`), and `ChangeMenu`'s operations share bits with the menu
+flags (`MF_DEFAULT`, not `MF_REMOVE`). An `NTSTATUS` of zero is
+`STATUS_SUCCESS`, not `STATUS_WAIT_0`.
+
+A constant is named only where its slot is tied: an argument of a call to an
+import the load declared from the table, when the declaration has the table's
+parameter count; a value compared `==` or `!=` with such a call's result, read
+directly or through one cast; and a value stored to, compared with or masked
+with (`&`) a whole member of a table record, in a local record or through a
+pointer to one (`mbi.State == MEM_COMMIT`). A value is named by the member it
+equals, or, for a flags enum, by the OR of the largest members inside it when
+they are disjoint and cover every bit, highest first (`MB_ICONQUESTION |
+MB_YESNO` is `0x24`; `0x7` of the same set stays a number). A comparison
+takes an exact name only. The printer records each name it prints
+(`printc.rs (unit_constants)`), the export carries them with the call
+declarations as `#define NAME VALUE`, and the project header defines each one
+under `#ifndef`, a handle's as its cast (`((HKEY)0x80000001)`), after the types.
+`option wintypes sdk` prints the numbers. Only a load that declared an import
+from the table sets the printer's lookup, so an ELF, a Mach-O and a PE without
+such an import print as before. `tests/stages/kuna-winconstants.xml`.
 
 **A data import read through its GOT slot is declared.** With `importdata` on,
 a read through an import's GOT slot prints as the import itself
@@ -5198,6 +5410,13 @@ exactly the referenced subset, which is the order §9.7's
 here from the roots instead so a whole-binary run costs the types a function
 touches rather than the types the program interned.
 
+A Windows callback typedef (`wintypes`, `WNDPROC`) also needs the types of its
+result and parameters, which no other typedef spells in its own text. Both walks take
+them from `Datatype::kuna_sdk_typedef_needs`: what the typedef holds by value or names
+through a typedef comes before it, and a record it only points at comes after, since
+the header has already declared that record by its tag and the record may hold the
+callback (`WNDCLASSEXA::lpfnWndProc`).
+
 **Those roots are chosen to be a superset of what the printer spells.** Every
 type name in the emitted C is read off one of them — a local declaration off a
 high or its mapped symbol, the signature off the prototype, a cast off the
@@ -5494,7 +5713,11 @@ records the actual emitted name only when a mapped data object is referenced,
 including field and array accesses. Storage base, extent, and whole symbol type
 must agree with the mapping; split or uncertain mappings are not guessed. The
 per-function collection resets at each print and excludes substituted literals,
-stack objects, and function symbols. Project extraction includes these facts even
+stack objects, and function symbols. A direct reference always takes its own
+data address. For a large merged variable the printer looks up its first
+data-space member once, remembering absence too. This lookup is valid only
+during the immutable function print. Each access still records its own name,
+type and read or write role. Project extraction includes these facts even
 when synthetic address naming is disabled. Whole symbol types describe the
 object declaration, rather than the scalar type of a partial access. A volatile
 read or write through an annotation also records the symbol at its storage

@@ -16,25 +16,28 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use kuna_console::engine::ConsoleProgram;
-use kuna_console::project::{render_c, AsmPhase, FuncResult, ReadmeFacts, StreamPhase};
+use kuna_console::project::{render_c, render_function_file, AsmPhase, FuncResult, ReadmeFacts, StreamPhase};
 
 use super::{
-    create, index_line, write_atomic, Layout, StreamRun, CLOCK_GRANULARITY, INDEX_FILE,
-    README_EVERY, STATUS_FILE, TICK,
+    create, final_index, index_line, write_atomic, IndexSpan, Layout, StreamRun,
+    CLOCK_GRANULARITY, INDEX_FILE, README_EVERY, STATUS_FILE, TICK,
 };
 use crate::decompile_all::{load_program, Args, DriverDefaults};
-use crate::decompile_project::{decompile_project, ExportWatch, ProjectCompletion};
+use crate::decompile_project::{
+    clear_function_files, decompile_project, CLayout, ExportWatch, ProjectCompletion,
+};
 use crate::jobs::PoolWatch;
 
 /// The export, watched; `.streaming` is removed once every artifact is final.
 pub(super) fn export(
     args: &Args,
     output: Option<&str>,
+    c_layout: CLayout,
     layout: &Layout,
     run: &StreamRun,
 ) -> Result<ProjectCompletion, String> {
     let watch = ProgressWatch { run, layout, readme_gate: Mutex::new(()), feed: Mutex::new(Feed::default()) };
-    let completion = watch.with_clock(|| decompile_project(args, output, Some(&watch)))?;
+    let completion = watch.with_clock(|| decompile_project(args, output, c_layout, Some(&watch)))?;
     let status = run.dir.join(STATUS_FILE);
     std::fs::remove_file(&status).map_err(|e| format!("cannot remove {}: {e}", status.display()))?;
     Ok(completion)
@@ -105,6 +108,9 @@ impl ProgressWatch<'_> {
     fn open_feed(&self) -> Result<(), String> {
         let name = &self.layout.file_name;
         self.run.artifacts.store(true, Ordering::SeqCst);
+        if self.layout.per_function {
+            clear_function_files(&self.run.dir, name)?;
+        }
         for artifact in [format!("{name}.c"), format!("{name}.h"), format!("{name}.asm")] {
             let path = self.run.dir.join(artifact);
             match std::fs::remove_file(&path) {
@@ -128,7 +134,10 @@ impl ProgressWatch<'_> {
         let lines: String = results
             .iter()
             .enumerate()
-            .map(|(k, r)| index_line(*seq + k, r, None))
+            .map(|(k, r)| {
+                let span = if self.layout.per_function { IndexSpan::File(None) } else { IndexSpan::C(None) };
+                index_line(*seq + k, r, span)
+            })
             .collect();
         *seq += results.len();
         if let Err(e) = out.write_all(lines.as_bytes()) {
@@ -180,6 +189,7 @@ impl ExportWatch for ProgressWatch<'_> {
     fn decompiling(&self, prog: &ConsoleProgram, total: usize) -> Result<(), String> {
         let facts = ReadmeFacts {
             selection: self.layout.selection,
+            per_function: self.layout.per_function,
             ..ReadmeFacts::snapshot(
                 &self.layout.binary_path,
                 &self.layout.path_label,
@@ -211,21 +221,23 @@ impl ExportWatch for ProgressWatch<'_> {
         out_dir: &Path,
         file_name: &str,
         results: &[FuncResult],
-    ) -> Result<Vec<(String, usize)>, String> {
+        paths: Option<&[String]>,
+    ) -> Result<Vec<(String, String)>, String> {
         self.feed.lock().unwrap_or_else(|e| e.into_inner()).file = None;
-        let mut offset = format!("#include \"{file_name}.h\"\n\n").len() as u64;
-        let mut index = String::new();
-        for (seq, r) in results.iter().enumerate() {
-            let len = render_c(std::slice::from_ref(r)).len();
-            index.push_str(&index_line(seq, r, Some((offset, len))));
-            offset += len as u64;
-        }
+        let index = final_index(results, file_name, paths);
         write_atomic(&out_dir.join(INDEX_FILE), index.as_bytes())?;
+        let c_bytes = match paths {
+            Some(_) => results.iter().map(|r| render_function_file(file_name, r).len() as u64).sum(),
+            None => {
+                format!("#include \"{file_name}.h\"\n\n").len() as u64
+                    + results.iter().map(|r| render_c(std::slice::from_ref(r)).len() as u64).sum::<u64>()
+            }
+        };
         {
             let mut shared = self.run.lock();
-            shared.status.c_bytes = offset;
+            shared.status.c_bytes = c_bytes;
             shared.status.asm = AsmPhase::Complete;
         }
-        Ok(vec![(INDEX_FILE.to_string(), index.len())])
+        Ok(vec![(INDEX_FILE.to_string(), format!("{} bytes", index.len()))])
     }
 }

@@ -465,7 +465,7 @@ fn pe_import_thunk_and_real_function_still_decompile_with_named_prototypes() {
     let thunk_stdout = String::from_utf8_lossy(&thunk.stdout);
     assert_eq!(thunk.status.code(), Some(0), "thunk failed: {thunk_stderr}");
     assert!(
-        thunk_stdout.contains("unsigned int GetLastError(void)")
+        thunk_stdout.contains("DWORD GetLastError(void)")
             && thunk_stdout.contains("return GetLastError()"),
         "the thunk lost its import prototype or identity:\n{thunk_stdout}"
     );

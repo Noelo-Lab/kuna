@@ -117,7 +117,6 @@ impl<K: Key, V> Arena<K, V> {
         Some(unsafe { slot.value.assume_init_mut() })
     }
 
-    #[cfg(test)]
     pub(crate) fn iter(&self) -> impl Iterator<Item = (K, &V)> {
         self.slots
             .iter()

@@ -193,20 +193,19 @@ impl Funcdata {
                 let Some(operation) = self.obank().get(op_id) else {
                     continue;
                 };
-                for slot in 0..operation.num_input() {
-                    if operation.get_in(slot) != Some(id) {
-                        continue;
-                    }
-                    if matches!(operation.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND) {
-                        if slot == 0 {
+                // Marker inputs and outgoing arguments are never local uses.
+                match operation.code() {
+                    OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL => continue,
+                    OpCode::CPUI_CALL | OpCode::CPUI_CALLIND => {
+                        if operation.num_input() > 0 && operation.get_in(0) == Some(id) {
                             return true;
                         }
                         continue;
                     }
-                    if matches!(
-                        operation.code(),
-                        OpCode::CPUI_INDIRECT | OpCode::CPUI_MULTIEQUAL
-                    ) {
+                    _ => {}
+                }
+                for slot in 0..operation.num_input() {
+                    if operation.get_in(slot) != Some(id) {
                         continue;
                     }
                     let transparent = match operation.code() {
@@ -615,6 +614,26 @@ mod tests {
             assert!(!fd.kuna_was_call_transport(cloned));
             fd.clear();
             assert!(!fd.kuna_was_call_transport(carrier));
+        }
+    }
+
+    #[test]
+    fn repeated_marker_and_argument_slots_do_not_hide_a_local_use() {
+        for opcode in [OpCode::CPUI_CALL, OpCode::CPUI_CALLIND] {
+            let mut fd = function();
+            let source = input(&mut fd, 0x80, 8);
+            let carrier = copy(&mut fd, source, 0x10);
+            operation(&mut fd, OpCode::CPUI_MULTIEQUAL, &[carrier; 192]);
+            operation(&mut fd, OpCode::CPUI_INDIRECT, &[carrier, source]);
+            let mut slots = [carrier; 32];
+            slots[0] = source;
+            let call = operation(&mut fd, opcode, &slots);
+            assert!(!fd.kuna_has_local_storage_use(carrier));
+            fd.op_set_input(call, carrier, 0).unwrap();
+            assert!(fd.kuna_has_local_storage_use(carrier));
+            fd.op_set_input(call, source, 0).unwrap();
+            operation(&mut fd, OpCode::CPUI_INT_ADD, &[source, carrier]);
+            assert!(fd.kuna_has_local_storage_use(carrier));
         }
     }
 

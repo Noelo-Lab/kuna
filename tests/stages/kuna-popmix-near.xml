@@ -1,0 +1,59 @@
+<decompilertest>
+<binaryimage arch="x86:LE:32:default:windows">
+<!--
+    Near misses of the __cdecl binding of C runtime imports.
+
+    Issue: none filed. An i386 PE's undeclared C runtime imports pop nothing
+    (kuna-popmix.xml), with two exceptions this test pins. In a GCC frame
+    that keeps a declared pop its callee's code contradicts, a C runtime
+    import called through a register loaded from its slot (gcc -O0's
+    `mov eax,[__imp_localeconv]; call eax`) took its bound pop when
+    ActionDeindirect resolved it, after the direct calls' bound pops had gone
+    back to the guess, and every ESP-relative slot after the join moved by 16
+    bytes. And an export the runtime's own export table spells decorated
+    (msvcr90's ___fls_getvalue@4, ret 4), or one the image imports by ordinal
+    (a msvcp60 __thiscall member, ret 4), was bound __cdecl, so the slots
+    after the call were read 4 bytes low.
+
+    Stage / sub-stage: P4 ActionDefaultParams and ActionDeindirect
+    (`p4_calls/kuna_calleeprotostack.rs (keeps_contradicted_pop)`,
+    `p4_calls/kuna_slotdeindirect.rs (bound_pop)`), P1 analysis tier
+    (`protos/kuna_crtcdecl.rs (is_cdecl)`). A strict fix: no option.
+
+    The fixture `popmix_near_pe_i386.exe` is assembled from
+    `popmix_near_pe_i386.asm` (see the fixtures README). The script declares
+    its 0x401080 as mbrtowc, as debug information would.
+
+    Before: `char s_2 [4]; // stack - 0xc` in emit (0x401000) and
+    `char s [32]; // stack - 0x20` in fls (0x4010b0) and member (0x4010e0).
+    After: `char s_2 [6]; // stack - 0x1c` and `char s [28]; // stack - 0x1c`.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/popmix_near_pe_i386.exe</com>
+  <com>read symbols</com>
+  <com>function bounds 0x401080 as mbrtowc</com>
+  <com>load addr 0x401000</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010b0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load addr 0x4010e0</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="POPMIX NEAR #1: the declared callee keeps its arguments" min="1" max="1">mbrtowc\(&amp;v\d+,s,0x10,&amp;v\d+\);</stringmatch>
+<stringmatch name="POPMIX NEAR #2: the buffer puts prints sits where the code writes it" min="1" max="1">char s_2 \[6\]; // stack - 0x1c</stringmatch>
+<stringmatch name="POPMIX NEAR #3: no slot after the join is read 16 bytes high" min="0" max="0">stack - 0xc$</stringmatch>
+<stringmatch name="POPMIX NEAR #4: the decorated export and the member by ordinal keep their pops" min="2" max="2">char s \[28\]; // stack - 0x1c</stringmatch>
+<stringmatch name="POPMIX NEAR #5: no slot after them is read 4 bytes low" min="0" max="0">stack - 0x20$</stringmatch>
+<stringmatch name="POPMIX NEAR #6: the decorated export keeps its argument" min="1" max="1">___fls_getvalue@4\(7\);</stringmatch>
+<stringmatch name="POPMIX NEAR #7: the member by ordinal keeps its argument" min="1" max="1">msvcp60_Ordinal_100\(5\);</stringmatch>
+</decompilertest>

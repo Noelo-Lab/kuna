@@ -100,6 +100,7 @@ pub mod kuna_coldentry;
 pub mod kuna_fdeinterior;
 pub mod kuna_pdatainterior;
 pub mod kuna_pereloccode;
+pub mod kuna_guimain;
 mod macho_entry;
 pub mod patterns;
 mod pe_entry;
@@ -394,6 +395,18 @@ pub(crate) fn full_pattern_starts_in(view: &dyn crate::kuna_imageview::ImageView
 /// ABI do, the descriptor symbol's size is the descriptor's and is left out, and
 /// so is a descriptor symbol whose code word is not known.
 pub(crate) fn sized_function_bodies(file: &object::File) -> Vec<(u64, u64)> {
+    let mut out = sized_function_symbols(file);
+    let mut reach = 0;
+    for body in &mut out {
+        reach = reach.max(body.1);
+        body.1 = reach;
+    }
+    out
+}
+
+/// The `[start, end)` extent of each sized function symbol, sorted and unmerged
+/// ([`sized_function_bodies`] merges them).
+fn sized_function_symbols(file: &object::File) -> Vec<(u64, u64)> {
     let descriptors = crate::loader::elfv1::Descriptors::read(file);
     let opd = file.section_by_name(".opd").map(|s| s.index());
     let sized = || {
@@ -418,11 +431,6 @@ pub(crate) fn sized_function_bodies(file: &object::File) -> Vec<(u64, u64)> {
         "a function body starts at a descriptor"
     );
     out.sort_unstable();
-    let mut reach = 0;
-    for body in &mut out {
-        reach = reach.max(body.1);
-        body.1 = reach;
-    }
     out
 }
 
@@ -476,6 +484,32 @@ pub(crate) fn drop_inside_sized_bodies(file: &object::File, entries: &mut Vec<u6
     let bodies = sized_function_bodies(file);
     let named = elfv1_named_starts(file);
     entries.retain(|&vma| !inside_body(&bodies, vma) || named.binary_search(&vma).is_ok());
+}
+
+/// The entries of `entries` that [`drop_inside_sized_bodies`] drops, each mapped
+/// to the `[start, end)` of the innermost sized function symbol it lies in: of
+/// the symbols whose extent covers it, the one starting last.
+pub(crate) fn sized_owners(file: &object::File, entries: &[u64]) -> std::collections::HashMap<u64, (u64, u64)> {
+    let bodies = sized_function_bodies(file);
+    if entries.iter().all(|&vma| !inside_body(&bodies, vma)) {
+        return std::collections::HashMap::new();
+    }
+    let named = elfv1_named_starts(file);
+    let symbols = sized_function_symbols(file);
+    let mut out = std::collections::HashMap::new();
+    for &vma in entries {
+        if !inside_body(&bodies, vma) || named.binary_search(&vma).is_ok() {
+            continue;
+        }
+        let below = symbols.partition_point(|&(start, _)| start < vma);
+        let Some(at) = symbols[..below].iter().rposition(|&(_, end)| vma < end) else { continue };
+        let start = symbols[at].0;
+        // Sorted, so a same-start symbol that ends sooner and still covers it lies just below.
+        let end = symbols[..=at].iter().rev().take_while(|&&(other, _)| other == start)
+            .map(|&(_, end)| end).filter(|&end| vma < end).min().unwrap_or(symbols[at].1);
+        out.insert(vma, (start, end));
+    }
+    out
 }
 
 /// The function bodies the image states, sorted and merged so each entry
@@ -1723,6 +1757,12 @@ pub(crate) fn cortexm_thumb_paints(file: &object::File, widen: bool) -> Vec<Cont
         .collect()
 }
 
+/// (kuna) Whether `file` is ARM Cortex-M firmware: discovery confirms its hardware
+/// vector table, with the widened `cortexmvectors` signature (the default).
+pub fn cortexm_firmware(file: &object::File) -> bool {
+    cortexm_vector_table(file, true).is_some()
+}
+
 /// Build `got_slot_vma → relative_target_vma` from the dynamic `R_*_RELATIVE`
 /// relocations. The "RELATIVE" relocs are the ones `object` surfaces as
 /// [`object::RelocationTarget::Absolute`] (no symbol): their *target* is a fixed
@@ -2678,6 +2718,18 @@ mod tests {
         assert!(!inside_body(&bodies, 0x10), "an extent's own start");
         assert!(inside_body(&bodies, 0x11) && inside_body(&bodies, 0x2f), "strictly inside");
         assert!(!inside_body(&bodies, 0x30) && !inside_body(&bodies, 0x8), "outside");
+    }
+
+    /// `dispatch` is `[0x10270, 0x102b0)` in `interior_xref_arm_le32`: its case at
+    /// 0x10284 and the words at 0x102a0 are its own, and `_start` is no one's.
+    #[test]
+    fn a_start_inside_a_sized_symbol_names_that_symbol() {
+        let bytes = fixture("interior_xref_arm_le32");
+        let file = object::File::parse(bytes.as_slice()).expect("parse");
+        let owners = sized_owners(&file, &[0x10074, 0x10270, 0x10284, 0x102a0, 0x102b0]);
+        let mut owners: Vec<_> = owners.into_iter().collect();
+        owners.sort_unstable();
+        assert_eq!(owners, [(0x10284, (0x10270, 0x102b0)), (0x102a0, (0x10270, 0x102b0))]);
     }
 
     /// An ELFv1 symbol's size is that of the code its descriptor names: `sample` is

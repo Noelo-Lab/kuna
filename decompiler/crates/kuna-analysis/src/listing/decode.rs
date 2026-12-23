@@ -18,19 +18,32 @@ use kuna_base::space::AddrSpace;
 use kuna_base::error::KunaResult;
 use kuna_num::opcodes::OpCode;
 use kuna_num::pcoderaw::VarnodeData;
+use kuna_sleigh::loadimage::ImageBytes;
 use kuna_sleigh::translate::{AssemblyEmit, PcodeEmit, Translate};
 
+use super::classify::{Classified, FlowCapture};
 use super::model::{Mnemonic, RawOp};
 
-/// A capturing [`PcodeEmit`] that records the emitted ops (opcode + first input)
-/// for one instruction. Only `in0` is kept — enough for the classifier and a
-/// future `skipNOPS` consumer (design §2.1).
+trait CaptureOps: Default {
+    fn push_op(&mut self, opcode: OpCode, input: Option<&VarnodeData>);
+}
+
+impl CaptureOps for Vec<RawOp> {
+    fn push_op(&mut self, opcode: OpCode, input: Option<&VarnodeData>) {
+        self.push(RawOp { opcode, in0: input.cloned() });
+    }
+}
+
+impl CaptureOps for FlowCapture {
+    fn push_op(&mut self, opcode: OpCode, input: Option<&VarnodeData>) {
+        self.record(opcode, input);
+    }
+}
+
+/// Public decodes collect raw ops. Listing walks record flow as ops arrive.
 #[derive(Default)]
-struct OpCapture {
-    ops: Vec<RawOp>,
-    /// Address-like constants written by a STORE's value input. On x86 this is
-    /// the p-code provenance of `PUSH imm`; a LOAD's space/address inputs and a
-    /// STORE's space/address inputs are deliberately not eligible.
+struct OpCapture<T> {
+    ops: T,
     stored_scalar_values: Vec<u64>,
     /// Within-instruction COPY/extension provenance. SLEIGH lowers x86
     /// `PUSH imm` through a unique temporary before STORE slot 2.
@@ -38,7 +51,7 @@ struct OpCapture {
     want_stored_scalars: bool,
 }
 
-impl OpCapture {
+impl<T> OpCapture<T> {
     fn scalar_origin(&self, vn: &VarnodeData) -> Option<u64> {
         let space = vn.space.as_ref()?;
         if space.get_type() == kuna_base::space::spacetype::IPTR_CONSTANT {
@@ -73,7 +86,7 @@ impl OpCapture {
     }
 }
 
-impl PcodeEmit for OpCapture {
+impl<T: CaptureOps> PcodeEmit for OpCapture<T> {
     fn dump(
         &mut self,
         _addr: &Address,
@@ -81,7 +94,7 @@ impl PcodeEmit for OpCapture {
         outvar: Option<&VarnodeData>,
         vars: &[VarnodeData],
     ) {
-        self.ops.push(RawOp { opcode: opc, in0: vars.first().cloned() });
+        self.ops.push_op(opc, vars.first());
         if !self.want_stored_scalars {
             return;
         }
@@ -140,15 +153,14 @@ pub struct Decoded {
 /// the assembly callback while retaining the operand body as owned text.
 pub(super) struct DecodedListing {
     pub(super) len: u32,
-    pub(super) ops: Vec<RawOp>,
     pub(super) mnemonic: Mnemonic,
     pub(super) operands: String,
     pub(super) stored_scalar_values: Vec<u64>,
 }
 
-struct CapturedInstruction {
+struct CapturedInstruction<T> {
     len: u32,
-    ops: Vec<RawOp>,
+    ops: T,
     stored_scalar_values: Vec<u64>,
 }
 
@@ -181,7 +193,7 @@ pub fn decode_one(
     want_stored_scalars: bool,
 ) -> KunaResult<Decoded> {
     let mut asm = AsmCapture::default();
-    let captured = capture_instruction(
+    let captured = capture_instruction::<Vec<RawOp>>(
         translate,
         vma,
         code_space,
@@ -199,6 +211,18 @@ pub fn decode_one(
     })
 }
 
+/// The control-flow result of a full lift, without keeping the p-code.
+pub(crate) fn decode_flow(
+    translate: &dyn Translate,
+    vma: u64,
+    code_space: &Rc<AddrSpace>,
+) -> KunaResult<(u32, Classified)> {
+    let d = capture_instruction::<FlowCapture>(
+        translate, vma, code_space, false, false, &mut AsmCapture::default(), None,
+    )?;
+    Ok((d.len, d.ops.finish(vma, d.len)))
+}
+
 /// Decode for the Listing walker, interning mnemonic text in the serial store
 /// or current parallel lane as soon as the assembly callback provides it.
 ///
@@ -212,9 +236,9 @@ pub(super) fn decode_one_listing(
     want_stored_scalars: bool,
     intern: &mut impl FnMut(&str) -> Mnemonic,
     key: Option<&mut Option<Vec<u32>>>,
-) -> KunaResult<DecodedListing> {
+) -> KunaResult<(DecodedListing, Classified)> {
     let mut asm = InterningAsmCapture::new(intern);
-    let captured = capture_instruction(
+    let captured = capture_instruction::<FlowCapture>(
         translate,
         vma,
         code_space,
@@ -223,16 +247,17 @@ pub(super) fn decode_one_listing(
         &mut asm,
         key,
     )?;
-    Ok(DecodedListing {
+    let flow = captured.ops.finish(vma, captured.len);
+    let decoded = DecodedListing {
         len: captured.len,
-        ops: captured.ops,
         mnemonic: asm.mnemonic,
         operands: asm.operands,
         stored_scalar_values: captured.stored_scalar_values,
-    })
+    };
+    Ok((decoded, flow))
 }
 
-fn capture_instruction(
+fn capture_instruction<T: CaptureOps>(
     translate: &dyn Translate,
     vma: u64,
     code_space: &Rc<AddrSpace>,
@@ -240,7 +265,7 @@ fn capture_instruction(
     want_stored_scalars: bool,
     asm: &mut dyn AssemblyEmit,
     key: Option<&mut Option<Vec<u32>>>,
-) -> KunaResult<CapturedInstruction> {
+) -> KunaResult<CapturedInstruction<T>> {
     let addr = Address::new(Rc::clone(code_space), vma);
 
     let mut cap = OpCapture { want_stored_scalars, ..OpCapture::default() };
@@ -303,6 +328,21 @@ pub(super) fn decode_ops(
     let length = translate.one_instruction(&mut cap, &Address::new(Rc::clone(code_space), vma));
     *ops = cap.ops;
     Ok(length?.max(0) as u32)
+}
+
+/// Decode p-code from mapped bytes. `context` receives the decode context when
+/// the lift read only the instruction's bytes and that context, and changed none.
+pub(crate) fn decode_ops_certified(
+    translate: &dyn Translate,
+    vma: u64,
+    code_space: &Rc<AddrSpace>,
+    image: &dyn ImageBytes,
+    context: &mut Option<Vec<u32>>,
+) -> KunaResult<(u32, Vec<RawOp>)> {
+    let mut cap = OpCapture::default();
+    let addr = Address::new(Rc::clone(code_space), vma);
+    let length = translate.one_instruction_checked_reusable(&mut cap, &addr, image, context)?;
+    Ok((length.max(0) as u32, cap.ops))
 }
 
 /// AIF needs both flow and text for each new speculative decode. The combined
@@ -497,14 +537,17 @@ mod tests {
         assert_eq!(decoded.stored_scalar_values, vec![0x2000]);
 
         let mut pool = super::super::model::MnemonicPool::default();
-        let listed = decode_one_listing(&sleigh, 0x1000, &ram, true, true, &mut |text| {
+        let (listed, flow) = decode_one_listing(&sleigh, 0x1000, &ram, true, true, &mut |text| {
             pool.intern(text)
         }, None)
         .unwrap();
         assert_eq!(listed.len, decoded.len);
         assert_eq!(listed.mnemonic.as_str(), decoded.mnemonic.as_str());
         assert_eq!(listed.operands, decoded.operands);
-        assert_eq!(listed.ops.len(), decoded.ops.len());
+        let expected = super::super::classify::classify(&decoded.ops, 0x1000, decoded.len);
+        assert_eq!(flow.flow, expected.flow);
+        assert_eq!(flow.flows, expected.flows);
+        assert_eq!(flow.fall_through, expected.fall_through);
         assert_eq!(listed.stored_scalar_values, decoded.stored_scalar_values);
     }
 
@@ -535,6 +578,26 @@ mod tests {
         let (sleigh, ram, reads) = x86_with(&[0x68, 0x00, 0x20, 0x00, 0x00], true);
         assert!(decode_one(&sleigh, 0x1000, &ram, true, true).is_err());
         assert_eq!(reads.get(), 1, "a failed lift must not attempt assembly capture");
+    }
+
+    #[test]
+    fn flow_only_lifts_match_full_decode_at_cold_boundaries() {
+        let cases: &[&[u8]] = &[
+            &[0x90], &[0xc3], &[0xeb, 0x20], &[0x0f, 0x85, 2, 0, 0, 0],
+            &[0xe8, 4, 0, 0, 0], &[0x2e, 0xe9, 5, 0, 0, 0],
+        ];
+        for bytes in cases {
+            let (sleigh, ram, _) = x86_with(bytes, false);
+            let d = decode_one(&sleigh, 0x1000, &ram, false, false).unwrap();
+            let expected = super::super::classify::classify(&d.ops, 0x1000, d.len);
+            let (len, got) = decode_flow(&sleigh, 0x1000, &ram).unwrap();
+            assert_eq!(len, d.len);
+            assert_eq!(got.flow, expected.flow);
+            assert_eq!(got.flows, expected.flows);
+            assert_eq!(got.fall_through, expected.fall_through);
+        }
+        let (sleigh, ram, _) = x86_with(&[0x90], true);
+        assert!(decode_flow(&sleigh, 0x1000, &ram).is_err());
     }
 
     #[test]

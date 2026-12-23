@@ -29,6 +29,12 @@
 //!
 //! The test must be pure arithmetic on SSA values (no load, call or store), so
 //! evaluating it once more reads nothing and changes nothing.
+//!
+//! An inner loop that shares the outer loop's head (`while (n--) { while (p > low
+//! && isspace(*p)) p--; ... }`) has the same graph.  Under the default `thread`
+//! the copy is declined when the proof is the loop invariant, no path from the
+//! head to `B` leaves the loop ([`inner_cycle`]) and `B` does not repeat a run of
+//! `A`'s statements ([`repeats_step`]); `threadall` adds it there too.
 
 use std::collections::HashMap;
 
@@ -39,7 +45,7 @@ use crate::funcdata::Funcdata;
 use crate::p8_structure::kuna_latchjoin::{true_target, Plan};
 
 /// Operations the copied test may hold: value arithmetic with no side effect.
-fn pure_code(code: OpCode) -> bool {
+pub(crate) fn pure_code(code: OpCode) -> bool {
     use OpCode::*;
     matches!(
         code,
@@ -79,7 +85,7 @@ fn pure_code(code: OpCode) -> bool {
 
 /// A pure expression over SSA values, for comparing and folding tests.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Ex {
+pub(crate) enum Ex {
     Leaf(VarnodeId),
     /// A value outside SSA form: it may change between two reads, so it equals
     /// nothing, not even itself.
@@ -88,9 +94,9 @@ enum Ex {
     Op(OpCode, i32, Vec<Ex>),
 }
 
-const EX_DEPTH: u32 = 6;
+pub(crate) const EX_DEPTH: u32 = 6;
 
-fn mask(size: i32) -> u64 {
+pub(crate) fn mask(size: i32) -> u64 {
     if size >= 8 {
         u64::MAX
     } else {
@@ -99,7 +105,7 @@ fn mask(size: i32) -> u64 {
 }
 
 /// The expression `vn` computes, expanded through pure ops up to [`EX_DEPTH`].
-fn ex_of(data: &Funcdata, vn: VarnodeId, depth: u32) -> Ex {
+pub(crate) fn ex_of(data: &Funcdata, vn: VarnodeId, depth: u32) -> Ex {
     let v = data.vbank().get(vn).unwrap();
     if v.is_constant() {
         return Ex::Const(v.get_size(), v.get_offset() & mask(v.get_size()));
@@ -136,7 +142,7 @@ fn commutative(code: OpCode) -> bool {
     )
 }
 
-fn same(a: &Ex, b: &Ex) -> bool {
+pub(crate) fn same(a: &Ex, b: &Ex) -> bool {
     match (a, b) {
         (Ex::Op(ca, sa, xa), Ex::Op(cb, sb, xb)) => {
             if ca != cb || sa != sb || xa.len() != xb.len() {
@@ -153,7 +159,7 @@ fn same(a: &Ex, b: &Ex) -> bool {
 }
 
 /// `e` with its `BOOL_NEGATE`s stripped, and whether an odd number were.
-fn strip(e: &Ex) -> (&Ex, bool) {
+pub(crate) fn strip(e: &Ex) -> (&Ex, bool) {
     let mut e = e;
     let mut neg = false;
     while let Ex::Op(OpCode::CPUI_BOOL_NEGATE, _, x) = e {
@@ -164,7 +170,7 @@ fn strip(e: &Ex) -> (&Ex, bool) {
 }
 
 /// Whether `a` is true exactly when `b` is false.
-fn complements(a: &Ex, b: &Ex) -> bool {
+pub(crate) fn complements(a: &Ex, b: &Ex) -> bool {
     let (Ex::Op(ca, _, xa), Ex::Op(cb, _, xb)) = (a, b) else { return false };
     if xa.len() != 2 || xb.len() != 2 {
         return false;
@@ -264,7 +270,7 @@ fn eval(e: &Ex, binds: &[(Ex, u64)]) -> Option<u64> {
 }
 
 /// Whether the facts `(condition, holds)` imply that `goal` evaluates to `want`.
-fn implied(facts: &[(Ex, bool)], goal: &Ex, want: bool) -> bool {
+pub(crate) fn implied(facts: &[(Ex, bool)], goal: &Ex, want: bool) -> bool {
     let (g, gneg) = strip(goal);
     let want = want != gneg;
     if eval(g, &[]) == Some(want as u64) {
@@ -296,7 +302,7 @@ const MAX_WALK: usize = 64;
 
 /// The CBRANCH ending `bl` and the block it reaches when its condition is true,
 /// when `bl` branches two ways.
-fn branch_of(data: &Funcdata, bl: BlockId) -> Option<(OpId, BlockId)> {
+pub(crate) fn branch_of(data: &Funcdata, bl: BlockId) -> Option<(OpId, BlockId)> {
     let b = data.bblocks_ref().block(bl);
     if b.size_out() != 2 || b.get_out(0) == b.get_out(1) {
         return None;
@@ -310,7 +316,7 @@ fn branch_of(data: &Funcdata, bl: BlockId) -> Option<(OpId, BlockId)> {
 
 /// The fact the edge `from -> to` adds: `from`'s branch condition and whether it
 /// holds on that edge.
-fn edge_fact(data: &Funcdata, from: BlockId, to: BlockId) -> Option<(Ex, bool)> {
+pub(crate) fn edge_fact(data: &Funcdata, from: BlockId, to: BlockId) -> Option<(Ex, bool)> {
     let (op, tt) = branch_of(data, from)?;
     let cond = data.obank().get(op).unwrap().get_in(1)?;
     Some((ex_of(data, cond, EX_DEPTH), tt == to))
@@ -319,7 +325,7 @@ fn edge_fact(data: &Funcdata, from: BlockId, to: BlockId) -> Option<(Ex, bool)> 
 /// Facts that hold on entry to `bl`: each block on its dominator chain (up to and
 /// not past `stop`) that is entered by one edge from a two-way branch adds that
 /// edge's condition.
-fn chain_facts(data: &Funcdata, bl: BlockId, stop: Option<BlockId>, out: &mut Vec<(Ex, bool)>) {
+pub(crate) fn chain_facts(data: &Funcdata, bl: BlockId, stop: Option<BlockId>, out: &mut Vec<(Ex, bool)>) {
     let g = data.bblocks_ref();
     let mut cur = bl;
     for _ in 0..MAX_WALK {
@@ -528,6 +534,9 @@ fn candidate(data: &Funcdata, h: BlockId, a: BlockId, b: BlockId) -> Result<Cand
     // Proof 2: the loop invariant.
     if !proven {
         proven = invariant(data, h, a, b, cond, &chain, &leaves, want)?;
+        if proven && !data.get_arch().latch_thread_inner && inner_cycle(data, h, b) && !repeats_step(data, a, b, &chain) {
+            return Err("B closes an inner loop");
+        }
     }
     if !proven {
         return Err("unproven");
@@ -546,6 +555,67 @@ fn candidate(data: &Funcdata, h: BlockId, a: BlockId, b: BlockId) -> Result<Cand
         exit_vals.push((op, to));
     }
     Ok(Cand { h, a, b, x, cbr, chain, sigma, exit_vals })
+}
+
+/// Whether the paths from `h` to the latch `b` form a loop of their own inside
+/// `h`'s loop: no edge leaves them for a block outside the loop.
+fn inner_cycle(data: &Funcdata, h: BlockId, b: BlockId) -> bool {
+    let g = data.bblocks_ref();
+    let back = |from: Vec<BlockId>| -> std::collections::BTreeSet<BlockId> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut work = from;
+        while let Some(x) = work.pop() {
+            if !seen.insert(x) || x == h {
+                continue;
+            }
+            let xb = g.block(x);
+            work.extend((0..xb.size_in()).map(|i| xb.get_in(i)));
+        }
+        seen
+    };
+    let hb = g.block(h);
+    let body = back((0..hb.size_in()).filter(|&j| hb.is_back_edge_in(j)).map(|j| hb.get_in(j)).collect());
+    let to_b = back(vec![b]);
+    to_b.iter().all(|&x| {
+        let xb = g.block(x);
+        (0..xb.size_out()).all(|i| body.contains(&xb.get_out(i)))
+    })
+}
+
+/// Whether the statements of `b` are a copy of a run of the ones `a` runs besides
+/// its test (`chain`): the compiler copied the loop's step into both latches, as in
+/// `while (m) { if (m & bit) { ...; m &= ~bit; } bit <<= 1; }`, rather than `b`
+/// stepping a loop of its own.  Ops are compared by opcode, output size and
+/// constant inputs.
+fn repeats_step(data: &Funcdata, a: BlockId, b: BlockId, chain: &[OpId]) -> bool {
+    let stmts = |bl: BlockId| -> Vec<OpId> {
+        data.bb_ops(bl)
+            .into_iter()
+            .filter(|&o| {
+                !chain.contains(&o)
+                    && !matches!(
+                        data.obank().get(o).unwrap().code(),
+                        OpCode::CPUI_MULTIEQUAL | OpCode::CPUI_INDIRECT | OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH
+                    )
+            })
+            .collect()
+    };
+    let (sa, sb) = (stmts(a), stmts(b));
+    if sb.is_empty() || sb.len() > sa.len() {
+        return false;
+    }
+    let same = |x: OpId, y: OpId| -> bool {
+        let (px, py) = (data.obank().get(x).unwrap(), data.obank().get(y).unwrap());
+        let size = |p: &crate::op::PcodeOp| p.get_out().map(|v| data.vbank().get(v).unwrap().get_size());
+        px.code() == py.code()
+            && px.num_input() == py.num_input()
+            && size(px) == size(py)
+            && (0..px.num_input()).all(|i| {
+                let (vx, vy) = (data.vbank().get(px.get_in(i).unwrap()).unwrap(), data.vbank().get(py.get_in(i).unwrap()).unwrap());
+                vx.is_constant() == vy.is_constant() && (!vx.is_constant() || vx.get_offset() == vy.get_offset())
+            })
+    };
+    sa.windows(sb.len()).any(|w| w.iter().zip(&sb).all(|(&x, &y)| same(x, y)))
 }
 
 /// The expression of `vn` with chain ops expanded and every other input replaced
@@ -568,7 +638,7 @@ fn ex_sub(data: &Funcdata, vn: VarnodeId, chain: &[OpId], leaf: &dyn Fn(VarnodeI
 /// `v` with the INDIRECTs of calls that leave its storage unaffected (a register
 /// the callee saves, by the calling convention) looked through: the value the
 /// call passed through unchanged.
-fn through_calls(data: &Funcdata, mut v: VarnodeId) -> VarnodeId {
+pub(crate) fn through_calls(data: &Funcdata, mut v: VarnodeId) -> VarnodeId {
     use slotmap::KeyData;
     for _ in 0..16 {
         let Some(d) = data.vbank().get(v).unwrap().get_def() else { break };

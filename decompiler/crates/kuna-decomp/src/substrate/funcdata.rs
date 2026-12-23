@@ -193,6 +193,12 @@ pub struct Funcdata {
     /// (kuna) The argument registers the first heritage saw spilled to their
     /// Windows x64 home slots (`p4_calls/kuna_homespill.rs`).
     pub(crate) kuna_home_spills: Vec<(Address, int4)>,
+    /// (kuna `arraysize`) The frame offsets whose address a call held where an
+    /// argument goes and its recovered list dropped (`p6_variables/kuna_splitinit.rs`).
+    pub(crate) kuna_dropped_frame_args: Vec<i64>,
+    /// (kuna) The undeclared argument registers the first heritage saw written
+    /// for each locked call (`p4_calls/kuna_lockedcallargs.rs`).
+    pub(crate) kuna_locked_call_writes: Vec<crate::kuna_lockedcallargs::UndeclaredWrites>,
     /// (kuna) The instructions whose `INT_AND` realigns the frame, recorded at
     /// the first heritage pass (`p3_dataflow/kuna_framealign.rs`).
     pub(crate) kuna_frame_realigns: Vec<Address>,
@@ -208,6 +214,9 @@ pub struct Funcdata {
     /// (kuna `coverage`) The bytes of every instruction the flow decoded
     /// ([`crate::flow::decoded_ranges`]).
     pub(crate) kuna_flow_ranges: Vec<(u64, u64)>,
+    /// (kuna `retbranch`) Addresses of the CBRANCHes whose target is the next
+    /// instruction, recorded after the flow (`p3_dataflow/kuna_retbranch.rs`).
+    pub(crate) kuna_skip_branches: std::collections::BTreeSet<u64>,
     /// (kuna) Whether the function's code is unoptimized, decided once after
     /// the first heritage pass, or kept before it from the pass a re-rolled
     /// switch rewrote (`p3_dataflow/kuna_unoptimized.rs`).
@@ -215,6 +224,8 @@ pub struct Funcdata {
     /// (kuna `dedupitetail latch`) Loop latches joined so far, and whether this
     /// decompile runs without the join (`p8_structure/kuna_latchjoin.rs`).
     pub(crate) kuna_latch_joins: u32,
+    /// (kuna `testjoin`) How many of those joins were test joins.
+    pub(crate) kuna_test_joins: u32,
     pub(crate) kuna_latch_join_withdrawn: bool,
     /// (kuna `dedupitetail thread`) Latch tests put back so far, and whether this
     /// decompile runs without putting them back (`p8_structure/kuna_latchthread.rs`).
@@ -222,6 +233,8 @@ pub struct Funcdata {
     pub(crate) kuna_latch_thread_withdrawn: bool,
     /// The blocks the joined latches were placed in.
     pub(crate) kuna_latch_blocks: Vec<crate::context::BlockId>,
+    /// (kuna testjoin) The blocks `kuna_testjoin` joined two test copies into.
+    pub(crate) kuna_test_blocks: Vec<crate::context::BlockId>,
     /// (kuna) Whether the pass that decided `kuna_unoptimized` saw the
     /// function address its frame through a frame pointer.
     pub(crate) kuna_frame_pointer: bool,
@@ -365,6 +378,12 @@ pub struct Funcdata {
     /// (kuna `stackstoreguard`) Set when the final layout spoiled what the
     /// guard needs; the drive then analyzes the function again without it.
     stack_store_guard_spoiled: std::cell::Cell<bool>,
+    /// (kuna `stackstoreguard`) Set when an unbounded indexed STORE guards only
+    /// four elements from its base (the drive's second try). Survives `clear()`.
+    stack_store_guard_narrow: std::cell::Cell<bool>,
+    /// (kuna `stackstoreguard`) Set when an unbounded indexed STORE's whole
+    /// window guarded a slot the four-element window would not.
+    stack_store_guard_widened: std::cell::Cell<bool>,
     stack_byte_copy_ops: std::collections::BTreeSet<OpId>,
     /// (kuna `condstmts`) Block start addresses structured as complex from the
     /// first structuring on; set by the drive and kept across `clear()`.
@@ -421,10 +440,14 @@ pub struct Funcdata {
     kuna_call_transport_projections: crate::kuna_fasthash::FxHashMap<VarnodeId, int4>,
     kuna_denied_storage_writes: crate::kuna_fasthash::FxHashMap<(int4, u64, int4), Vec<(u64, int4)>>,
     kuna_meaningful_storage_writes: crate::kuna_fasthash::FxHashMap<(int4, u64, int4), Vec<(u64, int4)>>,
+    /// Machine reads counted per storage write ([`crate::kuna_varhomes`]).
+    pub(crate) kuna_home_reads: crate::kuna_varhomes::HomeReads,
     /// Container of PcodeOp objects for \b this function (C++ `obank`)
     obank: PcodeOpBank,
     /// Unstructured basic blocks (C++ `bblocks`)
     bblocks: BlockGraph,
+    /// Reachability of stores in the current unstructured graph.
+    pub(crate) store_paths: std::cell::RefCell<crate::kuna_globalstorekeep::StorePaths>,
     /// Structured block hierarchy on top of basic blocks (C++ `sblocks`)
     sblocks: BlockGraph,
     /// The HighVariable / VariableGroup / VariablePiece arena (W7, STUB(W7)).
@@ -828,6 +851,9 @@ pub struct Funcdata {
     /// (kuna `elfmain`) The C runtime's `main` declaration this function's inputs
     /// take, when it is an executable's own `main`. See [`crate::kuna_elfmaindecl`].
     kuna_elfmain: Option<std::rc::Rc<crate::kuna_elfmaindecl::Runtime>>,
+    /// (kuna `entrymainproto`) This function's locked prototype states what the
+    /// platform passes it, not what its body reads.
+    pub(crate) kuna_stated_entry: bool,
     pub(crate) kuna_go_receiver: Option<crate::kuna_gopointermethod::Receiver>,
     go_string_input: Option<Box<crate::kuna_gostringinput::GoStringInput>>,
     /// (kuna `swiftcall`) Names and types for the inputs this function's
@@ -971,17 +997,22 @@ impl Funcdata {
             kuna_flag_tests: Box::default(),
             kuna_vararg_save: false,
             kuna_home_spills: Vec::new(),
+            kuna_dropped_frame_args: Vec::new(),
+            kuna_locked_call_writes: Vec::new(),
             kuna_frame_realigns: Vec::new(),
             kuna_frame_bases_subtracted: false,
             kuna_call_entered: std::cell::Cell::new(None),
             kuna_frame_inherited: false,
             kuna_flow_ranges: Vec::new(),
+            kuna_skip_branches: std::collections::BTreeSet::new(),
             kuna_unoptimized: None,
             kuna_latch_joins: 0,
+            kuna_test_joins: 0,
             kuna_latch_join_withdrawn: false,
             kuna_latch_threads: 0,
             kuna_latch_thread_withdrawn: false,
             kuna_latch_blocks: Vec::new(),
+            kuna_test_blocks: Vec::new(),
             kuna_frame_pointer: false,
             kuna_o0returns: None,
             kuna_o0select: None,
@@ -1019,6 +1050,8 @@ impl Funcdata {
             guard_only_seen: std::cell::RefCell::new(Vec::new()),
             stack_store_guard_withdrawn: std::cell::Cell::new(false),
             stack_store_guard_spoiled: std::cell::Cell::new(false),
+            stack_store_guard_narrow: std::cell::Cell::new(false),
+            stack_store_guard_widened: std::cell::Cell::new(false),
             stack_byte_copy_ops: Default::default(),
             kuna_condstmts_seed: std::collections::BTreeSet::new(),
             kuna_condstmts_hits: std::collections::BTreeSet::new(),
@@ -1041,8 +1074,10 @@ impl Funcdata {
             kuna_call_transport_projections: Default::default(),
             kuna_denied_storage_writes: Default::default(),
             kuna_meaningful_storage_writes: Default::default(),
+            kuna_home_reads: Default::default(),
             obank: PcodeOpBank::new(),
             bblocks,
+            store_paths: Default::default(),
             sblocks,
             high_bank: crate::variable::HighVariableBank::new(),
             heritage: crate::heritage::Heritage::new(),
@@ -1142,6 +1177,7 @@ impl Funcdata {
             kuna_structflow_unions: None,
             kuna_callerargs: None,
             kuna_elfmain: None,
+            kuna_stated_entry: false,
             kuna_go_receiver: None,
             go_string_input: None,
             kuna_input_hints: None,
@@ -1340,6 +1376,12 @@ impl Funcdata {
     /// (kuna) The flow overrides this function's flow follow refused.
     pub fn kuna_rejected_flow_overrides(&self) -> &[(Address, kuna_base::types::uint4, String)] {
         &self.kuna_rejected_flow
+    }
+
+    /// (kuna) The undeclared argument registers written for each locked call
+    /// (`p4_calls/kuna_lockedcallargs.rs`).
+    pub fn kuna_locked_call_writes(&self) -> &[crate::kuna_lockedcallargs::UndeclaredWrites] {
+        &self.kuna_locked_call_writes
     }
 
     /// (kuna) Record a stated indirect-call destination the flow did not apply.
@@ -3344,6 +3386,30 @@ impl Funcdata {
         self.stack_store_guard_spoiled.get()
     }
 
+    /// (kuna `stackstoreguard`) Guard only four elements from an unbounded
+    /// indexed STORE's base for the rest of this function's analysis.
+    pub fn narrow_stack_store_guard(&self) {
+        self.stack_store_guard_narrow.set(true);
+    }
+
+    /// (kuna `stackstoreguard`) Does an unbounded indexed STORE guard only
+    /// four elements from its base?
+    pub fn stack_store_guard_narrow(&self) -> bool {
+        self.stack_store_guard_narrow.get()
+    }
+
+    /// (kuna `stackstoreguard`) Record that an unbounded window guarded a slot
+    /// past four elements.
+    pub fn note_stack_store_guard_widened(&self) {
+        self.stack_store_guard_widened.set(true);
+    }
+
+    /// (kuna `stackstoreguard`) Did an unbounded window guard a slot past four
+    /// elements? Only then can the narrow window spoil less.
+    pub fn stack_store_guard_widened(&self) -> bool {
+        self.stack_store_guard_widened.get()
+    }
+
     /// (kuna `stackalloc`) Is runtime stack allocation recovery on for this
     /// function? Off once the drive withdrew it after a decline.
     pub fn stack_alloc_on(&self) -> bool {
@@ -4482,6 +4548,7 @@ impl Funcdata {
     }
     /// Mutably borrow the basic blocks container.
     pub fn bblocks_mut(&mut self) -> &mut BlockGraph {
+        self.store_paths.get_mut().clear();
         self.affecting_ops_changed();
         &mut self.bblocks
     }
@@ -4897,7 +4964,8 @@ impl Funcdata {
     /// C++ `BlockBasic::insert` (`block.cc:2262`): set the
     /// op's parent, splice it onto the per-op intrusive basic-block list before
     /// `before`, then compute `ordbefore`/`ordafter` from neighbours and either
-    /// set an overflow-safe midpoint or recompute the whole order. An append that
+    /// set an overflow-safe midpoint, extend a run of INDIRECT guards by one
+    /// order, or recompute the whole order. An append that
     /// finds no room renumbers into the lower half of the order space, and an
     /// append that makes a block 256 ops or longer takes a gap that shrinks with
     /// the block's length, so each renumbering leaves room for as many appends as
@@ -4954,8 +5022,19 @@ impl Funcdata {
             let span = if before.is_none() { uintm::MAX / 2 } else { uintm::MAX };
             self.bb_set_order_within(bl, span);
         } else {
-            let mid = ordbefore.wadd(ordafter.wsub(ordbefore) / 2);
-            self.obank.get_mut(op).expect("bb_insert_op").set_order(mid);
+            // Heritage prepends MULTIEQUALs and places INDIRECTs before the
+            // same effect. After the first midpoint, use one slot per marker.
+            let opcode = |id| {
+                self.obank.get(id).and_then(|o| o.get_opcode()).map(|t| t.get_opcode())
+            };
+            let order = match (prev, before) {
+                (None, Some(next)) if opcode(op) == Some(OpCode::CPUI_MULTIEQUAL)
+                    && opcode(next) == Some(OpCode::CPUI_MULTIEQUAL) => ordafter.wsub(1),
+                (Some(last), Some(_)) if opcode(op) == Some(OpCode::CPUI_INDIRECT)
+                    && opcode(last) == Some(OpCode::CPUI_INDIRECT) => ordbefore.wadd(1),
+                _ => ordbefore.wadd(ordafter.wsub(ordbefore) / 2),
+            };
+            self.obank.get_mut(op).expect("bb_insert_op").set_order(order);
         }
 
         if self.obank.get(op).expect("bb_insert_op").is_branch()
@@ -5155,10 +5234,13 @@ impl Funcdata {
         *self.kuna_flag_tests = Default::default();
         self.kuna_vararg_save = false;
         self.kuna_home_spills.clear();
+        self.kuna_dropped_frame_args.clear();
+        self.kuna_locked_call_writes.clear();
         self.kuna_frame_realigns.clear();
         self.kuna_frame_bases_subtracted = false;
         self.kuna_frame_inherited = false;
         self.kuna_flow_ranges.clear();
+        self.kuna_skip_branches.clear();
         self.kuna_unoptimized = None;
         self.kuna_frame_pointer = false;
         self.kuna_o0returns = None;
@@ -5192,7 +5274,9 @@ impl Funcdata {
         self.kuna_headless = None;
         self.kuna_latch_joins = 0;
         self.kuna_latch_threads = 0;
+        self.kuna_test_joins = 0;
         self.kuna_latch_blocks.clear();
+        self.kuna_test_blocks.clear();
         self.kuna_float_bits_return = false;
         self.kuna_callret_returned.clear();
         self.frame_slots.borrow_mut().clear();
@@ -5238,6 +5322,7 @@ impl Funcdata {
         self.kuna_call_transport_projections.clear();
         self.kuna_denied_storage_writes.clear();
         self.kuna_meaningful_storage_writes.clear();
+        self.kuna_home_reads.clear();
         self.kuna_call_target_types.clear();
         // clearCallSpecs() (funcdata.cc:104): drop the call-spec list so a restart
         // (which re-follows flow and rebuilds qlst) does not keep stale ops.
@@ -5326,7 +5411,7 @@ pub type DefOp = DefOpInfo;
 
 use crate::cover::{Cover, CoverContext, CoverPoint};
 use crate::dtype::Datatype;
-use crate::variable::{CompareNameView, HighContext, VarnodeView, VarnodeViewLoc};
+use crate::variable::{CompareNameView, HighContext, VarnodeTypeView, VarnodeView, VarnodeViewLoc};
 use kuna_num::opcodes::OpCode;
 use std::rc::Rc;
 
@@ -6167,23 +6252,25 @@ impl Funcdata {
         }
     }
 
-    /// Drive the bank-level `HighVariable::merge` across the field split,
-    /// returning the deferred `vn->setHigh` writes for the caller to replay once
-    /// the read-view borrow is released (the merge never reads `vn->high`).
-    pub(crate) fn bank_merge_with_log(
+    /// Keep each absorbed member list until the bank releases its read
+    /// view, then update the back-pointers and merge groups together.
+    pub(crate) fn bank_merge_members(
         &mut self,
         high1: crate::context::HighVariableId,
         high2: crate::context::HighVariableId,
         isspeculative: bool,
         cache: &mut crate::variable::HighIntersectTest,
-        set_high_log: &mut Vec<(VarnodeId, crate::context::HighVariableId, int2)>,
-        mark_set: &std::cell::RefCell<std::collections::BTreeSet<crate::context::HighVariableId>>,
     ) -> KunaResult<()> {
         let Funcdata { high_bank, vbank, obank, .. } = self;
+        // Only the immediately preceding join can supply a shared owner.
+        let previous = cache.adjacent_members.as_mut().and_then(|a| a.owner.take());
+        let mut retained = smallvec::SmallVec::<[VarnodeId; 8]>::new();
+        if isspeculative && high1 != high2 && cache.adjacent_members.is_some() {
+            retained.extend_from_slice(high_bank.adjacent_prefix(high1, high2));
+        }
         let ctx = HighReadView::new(vbank, obank);
-        let mut set_high = |vn: VarnodeId, id: crate::context::HighVariableId, mg: int2| {
-            set_high_log.push((vn, id, mg));
-        };
+        let mut batches = smallvec::SmallVec::new();
+        let mark_set = std::cell::RefCell::new(std::collections::BTreeSet::new());
         let mut set_mark = |id: crate::context::HighVariableId| {
             mark_set.borrow_mut().insert(id);
         };
@@ -6191,17 +6278,43 @@ impl Funcdata {
             mark_set.borrow_mut().remove(&id);
         };
         let is_mark = |id: crate::context::HighVariableId| mark_set.borrow().contains(&id);
-        high_bank.merge(
+        let result = high_bank.merge_with_writes(
             high1,
             high2,
             isspeculative,
             &ctx,
-            &mut set_high,
+            &mut crate::variable::MemberWrites::Deferred(&mut batches),
             Some(cache),
             &mut set_mark,
             &mut clear_mark,
             &is_mark,
-        )
+        );
+        if result.is_ok() && batches.len() == 1 && !retained.is_empty() {
+            let (members, high, offset) = batches.pop().unwrap();
+            let owner = if let Some(owner) = previous.filter(|p| p.covers(high2, members.len())) {
+                owner.advance(high, offset);
+                owner
+            } else {
+                let owner = crate::varnode::SharedHigh::new(high);
+                for vn in members {
+                    vbank.get_mut(vn).expect("merge: stale member").share_high(&owner, offset);
+                }
+                owner
+            };
+            for vn in retained {
+                vbank.get_mut(vn).expect("merge: stale member").share_high(&owner, 0);
+            }
+            cache.adjacent_members.as_mut().unwrap().owner = Some(owner);
+        }
+        // A grouped merge can commit several pairs before an error. They
+        // are non-speculative, so repeated moves never add a class offset.
+        for (members, high, offset) in batches {
+            for vn in members {
+                let v = vbank.get_mut(vn).expect("merge: stale member");
+                v.set_high(high, v.get_merge_group() + offset);
+            }
+        }
+        result
     }
 
     /// C++ `Merge::snipReads` insert-point (`merge.cc:454-466`).  Reached by
@@ -6285,32 +6398,21 @@ impl Funcdata {
 
         // bCover: cover formed by removing all COPYs from rootVn (skip COPY
         // instances whose in0 copyShadows rootVn).
-        let mut b_cover = Cover::new();
-        {
-            let n = self.high_bank.get(high).map(|h| h.num_instances()).unwrap_or(0);
-            for i in 0..n {
-                let vn = self.high_bank.get(high).expect("build_dominant_copy: stale high").get_instance(i);
-                let mut skip = false;
-                if self.vbank.get(vn).map(|v| v.is_written()).unwrap_or(false) {
-                    if let Some(op) = self.vbank.get(vn).and_then(|v| v.get_def()) {
-                        if self.obank.get(op).map(|o| o.code()) == Some(OpCode::CPUI_COPY) {
-                            let in0 = self.obank.get(op).and_then(|o| o.get_in(0));
-                            if let Some(in0) = in0 {
-                                if self.varnode_copy_shadow(in0, root_vn) {
-                                    skip = true;
-                                }
-                            }
-                        }
-                    }
-                }
-                if skip {
-                    continue;
-                }
-                // The rebuilt member cover.
-                let vc = self.full_varnode_cover(vn);
-                b_cover.merge(&vc);
+        let n = self.high_bank.get(high).map(|h| h.num_instances()).unwrap_or(0);
+        let members = (0..n).filter_map(|i| {
+            let vn = self.high_bank.get(high).expect("build_dominant_copy: stale high").get_instance(i);
+            let source = self.vbank.get(vn)
+                .filter(|v| v.is_written())
+                .and_then(|v| v.get_def())
+                .and_then(|op| self.obank.get(op))
+                .filter(|op| op.code() == OpCode::CPUI_COPY)
+                .and_then(|op| op.get_in(0));
+            if source.is_some_and(|input| self.varnode_copy_shadow(input, root_vn)) {
+                return None;
             }
-        }
+            Some(self.full_varnode_cover(vn))
+        });
+        let b_cover = Cover::from_rebuilt(members);
 
         // For each non-dominant COPY, build the hypothetical aCover (def at domVn,
         // refs at outVn's reads); if it intersects bCover by >1 the redirect would
@@ -6386,6 +6488,37 @@ impl Funcdata {
         cover
     }
 
+    /// After redirecting a shadow COPY within a clean high, its new read
+    /// usually falls inside the member's old live range. Check all endpoints,
+    /// including implied reads, before keeping the high's union.
+    pub(crate) fn unchanged_shadow_cover(&mut self, high: crate::context::HighVariableId, vn: VarnodeId) -> bool {
+        let Some(h) = self.high_bank.get(high) else { return false };
+        if h.is_cover_dirty() || self.high_bank.high_piece_id(high).is_some() {
+            return false;
+        }
+        let Some(v) = self.vbank.get(vn) else { return false };
+        if v.get_high() != Some(high) || !v.has_cover() || !v.is_cover_dirty_flag()
+            || v.cover().is_none_or(|old| *old != self.full_varnode_cover(vn))
+        {
+            return false;
+        }
+        // Consume only the notification for this read. The old source's
+        // variable still needs its normal dirty propagation.
+        let mut skipped = false;
+        for id in self.vbank.take_cover_dirty_highs() {
+            if id == high && !skipped {
+                skipped = true;
+            } else {
+                self.high_bank.cover_dirty(id);
+            }
+        }
+        if !skipped || self.high_bank.get(high).unwrap().is_cover_dirty() {
+            return false;
+        }
+        self.vbank.get_mut(vn).unwrap().clear_cover_dirty();
+        true
+    }
+
     /// `outVn->getHigh()->remove(outVn)` across the bank field split (the high
     /// loses one member; its cover is marked dirty).
     pub(crate) fn high_remove_member(&mut self, high: crate::context::HighVariableId, vn: VarnodeId) {
@@ -6396,7 +6529,7 @@ impl Funcdata {
     }
 
     /// `high1->merge(high2, &testCache, isspeculative)` for the dominant-copy
-    /// path, replaying the deferred `vn->setHigh` writes (see `bank_merge_with_log`).
+    /// path, using the same deferred member updates as ordinary merges.
     /// The intersection cache is local here (the new dominating high has no cached
     /// edges yet), matching the C++ pass of `data.getMerge()`'s `testCache`.
     fn merge_two_highs(
@@ -6407,16 +6540,7 @@ impl Funcdata {
     ) -> KunaResult<()> {
         let opset = crate::cover::PcodeOpSet::new(Box::new(Vec::new), Box::new(|_, _| false));
         let mut cache = crate::variable::HighIntersectTest::new(opset);
-        let mut set_high_log: Vec<(VarnodeId, crate::context::HighVariableId, int2)> = Vec::new();
-        let mark_set: std::cell::RefCell<std::collections::BTreeSet<crate::context::HighVariableId>> =
-            std::cell::RefCell::new(std::collections::BTreeSet::new());
-        let res = self.bank_merge_with_log(high1, high2, isspeculative, &mut cache, &mut set_high_log, &mark_set);
-        for (vn, id, mg) in set_high_log {
-            if let Some(v) = self.vbank_mut().get_mut(vn) {
-                v.set_high(id, mg);
-            }
-        }
-        res
+        self.bank_merge_members(high1, high2, isspeculative, &mut cache)
     }
 
     /// Rebuild a Varnode's Cover, driving `Varnode::updateCover` across the arena
@@ -6534,13 +6658,10 @@ impl<'a> CoverContext for FuncdataCoverCtx<'a> {
         let is_multiequal = o.code() == OpCode::CPUI_MULTIEQUAL;
         let mut preds = Vec::new();
         if is_multiequal {
-            let n = o.num_input();
-            for j in 0..n {
-                if o.get_in(j) == Some(vn) {
-                    let pred = self.fd.bblocks.block(parent).get_in(j);
-                    preds.push(self.fd.bblocks.block(pred).get_index());
-                }
-            }
+            o.visit_input_slots(vn, |j| {
+                let pred = self.fd.bblocks.block(parent).get_in(j);
+                preds.push(self.fd.bblocks.block(pred).get_index());
+            });
         }
         (bl, point, is_multiequal, preds)
     }
@@ -7129,6 +7250,12 @@ impl<'a> HighContext for HighReadView<'a> {
             create_index: v.get_create_index(),
         }
     }
+    fn vn_type_view(&self, vn: VarnodeId) -> VarnodeTypeView {
+        self.vbank.get(vn).expect("vn_type_view: stale vn").into()
+    }
+    fn vn_merge_group(&self, vn: VarnodeId) -> int2 {
+        self.vbank.get(vn).expect("vn_merge_group: stale vn").get_merge_group()
+    }
     fn vn_flags(&self, vn: VarnodeId) -> uint4 {
         self.vbank.get(vn).expect("vn_flags: stale vn").get_flags()
     }
@@ -7217,6 +7344,64 @@ mod tests {
 
     fn unk_type() -> Rc<Datatype> {
         Rc::new(Datatype::new(4, type_metatype::TYPE_UNKNOWN))
+    }
+
+    #[test]
+    fn adjacent_members_follow_their_high_and_keep_their_class_order() {
+        use crate::cover::{Cover, PcodeOpSet};
+        use crate::variable::HighIntersectTest;
+
+        let mut fd = build_fd();
+        let mut cache = HighIntersectTest::new(PcodeOpSet::new(Box::new(Vec::new), Box::new(|_, _| true)));
+        cache.adjacent_members = Some(Default::default());
+        let ram = ram_space(&fd);
+        let mut order = Vec::new();
+        let mut root = None;
+        let mut snapshot = None;
+        for i in 0..203 {
+            let vn = fd.new_varnode(4, &Address::new(Rc::clone(&ram), 0x100 + 4 * i), Some(unk_type()));
+            let next = fd.high_bank_mut().new_high(vn);
+            fd.vbank_mut().get_mut(vn).unwrap().set_high(next, 0);
+            let keep_root = matches!(i, 95 | 153);
+            let high = match root {
+                None => next,
+                Some(prev) if keep_root => {
+                    fd.bank_merge_members(prev, next, true, &mut cache).unwrap();
+                    prev
+                }
+                Some(prev) => {
+                    fd.bank_merge_members(next, prev, true, &mut cache).unwrap();
+                    next
+                }
+            };
+            if keep_root {
+                order.push(vn);
+            } else {
+                order.insert(0, vn);
+            }
+            root = Some(high);
+            if i == 70 {
+                let v = fd.vbank_mut().get_mut(vn).unwrap();
+                v.set_cover(Cover::new());
+                snapshot = Some((v.clone(), high));
+                v.clear_cover();
+            }
+            if i == 180 {
+                cache.adjacent_members = None;
+            }
+            if let Some(state) = &cache.adjacent_members {
+                assert_eq!(state.owner.is_some(), i >= 64 && !keep_root);
+            }
+            for (group, &v) in order.iter().enumerate() {
+                let value = fd.vbank().get(v).unwrap();
+                assert_eq!(value.get_high(), Some(high));
+                assert_eq!(value.get_merge_group(), group as i16);
+            }
+        }
+        let (snapshot, original) = snapshot.unwrap();
+        assert_eq!(snapshot.get_high(), Some(original));
+        assert_eq!(snapshot.get_merge_group(), 0);
+        assert!(snapshot.cover().is_some());
     }
 
     #[test]
@@ -7438,6 +7623,74 @@ mod tests {
         assert_strict_block_order(&fd, block);
         let renumbers = fd.affecting_ops_revision() - start;
         assert!(renumbers <= 16, "{renumbers} renumbers");
+    }
+
+    #[test]
+    fn bb_leading_phis_share_the_gap_before_the_first_op() {
+        let mut fd = build_fd();
+        let (block, ops) = make_block_with_ops(&mut fd, 2);
+        let start = fd.affecting_ops_revision();
+        let mut expected = Vec::new();
+        for _ in 0..4096 {
+            let phi = fd.new_op(2, Address::new(ram_space(&fd), 0x1000));
+            fd.op_set_opcode_code(phi, OpCode::CPUI_MULTIEQUAL);
+            fd.op_insert_begin(phi, block);
+            expected.push(phi);
+        }
+        expected.reverse();
+        for &phi in &expected {
+            assert_eq!(fd.op_cover_point_pub(phi).get_uindex(), 0);
+        }
+        let copy = fd.new_op(1, Address::new(ram_space(&fd), 0x1000));
+        fd.op_set_opcode_code(copy, OpCode::CPUI_COPY);
+        fd.op_insert_begin(copy, block);
+        expected.push(copy);
+        expected.extend(ops);
+        assert_eq!(fd.bb_ops(block), expected);
+        assert_strict_block_order(&fd, block);
+        assert_eq!(fd.affecting_ops_revision(), start);
+
+        // Inserting between two adjacent markers still needs a full renumber.
+        let middle = fd.new_op(2, Address::new(ram_space(&fd), 0x1000));
+        fd.op_set_opcode_code(middle, OpCode::CPUI_MULTIEQUAL);
+        fd.bb_insert_op(middle, block, Some(expected[1]));
+        expected.insert(1, middle);
+        assert_eq!(fd.bb_ops(block), expected);
+        assert_strict_block_order(&fd, block);
+        assert_eq!(fd.affecting_ops_revision(), start + 1);
+    }
+
+    #[test]
+    fn bb_indirect_guards_share_the_gap_before_their_effect() {
+        let mut manage = build_manager();
+        manage.insert_space(Rc::new(kuna_base::space::IopSpace::new(3))).unwrap();
+        let entry = Address::new(Rc::clone(manage.get_space_by_name("ram").unwrap()), 0x1000);
+        let arch = Rc::new(ArchContext::new(manage));
+        let mut fd = Funcdata::new("func", "func", arch, entry, 0x10000000, 0x40).unwrap();
+        let (block, ops) = make_block_with_ops(&mut fd, 2);
+        let effect = ops[1];
+        let start = fd.affecting_ops_revision();
+        let mut expected = vec![ops[0]];
+        for _ in 0..4096 {
+            let guard = fd.new_op(2, Address::new(ram_space(&fd), 0x1004));
+            fd.op_set_opcode_code(guard, OpCode::CPUI_INDIRECT);
+            let iop = fd.new_varnode_iop(effect);
+            fd.op_set_input(guard, iop, 1).unwrap();
+            fd.op_insert_before(guard, effect);
+            expected.push(guard);
+        }
+        expected.push(effect);
+        let copy = fd.new_op(1, Address::new(ram_space(&fd), 0x1004));
+        fd.op_set_opcode_code(copy, OpCode::CPUI_COPY);
+        fd.op_insert_before(copy, effect);
+        expected.insert(1, copy);
+        assert_eq!(fd.bb_ops(block), expected);
+        assert_strict_block_order(&fd, block);
+        assert_eq!(fd.affecting_ops_revision(), start);
+        let at = fd.op_cover_point_pub(effect).get_uindex();
+        for &guard in &expected[2..expected.len() - 1] {
+            assert_eq!(fd.op_cover_point_pub(guard).get_uindex(), at);
+        }
     }
 
     #[test]
@@ -7765,6 +8018,38 @@ mod tests {
         assert!(!fd.vbank.get(v).unwrap().is_cover_dirty_flag());
         let cover = fd.vbank.get(v).unwrap().cover().expect("cover built");
         assert!(!cover.get_cover_block(0).empty());
+    }
+
+    #[test]
+    fn shadow_copy_can_reuse_a_contained_read_but_not_a_later_one() {
+        use crate::merge::MergeContext;
+        let mut fd = build_fd();
+        let (_, ops) = make_block_with_ops(&mut fd, 3);
+        let a = make_insert_vn(&mut fd, 0x40, unk_type());
+        let b = make_insert_vn(&mut fd, 0x48, unk_type());
+        for vn in [a, b] {
+            fd.vbank.get_mut(vn).unwrap().set_input_for_test();
+        }
+        fd.set_high_level();
+        let ha = fd.vbank.get(a).unwrap().get_high().unwrap();
+        let hb = fd.vbank.get(b).unwrap().get_high().unwrap();
+        fd.op_set_input(ops[0], b, 0).unwrap();
+        fd.op_set_input(ops[1], a, 0).unwrap();
+        fd.bank_update_cover(ha);
+        fd.bank_update_cover(hb);
+        let before = fd.high_get_cover(ha).into_owned();
+
+        fd.op_set_input(ops[0], a, 0).unwrap();
+        assert!(fd.unchanged_shadow_cover(ha, a));
+        assert!(!fd.high_is_cover_dirty(ha));
+        assert!(!fd.vbank.get(a).unwrap().is_cover_dirty_flag());
+        assert!(fd.high_is_cover_dirty(hb));
+        assert_eq!(fd.high_get_cover(ha).as_ref(), &before);
+
+        fd.op_set_input(ops[2], a, 0).unwrap();
+        assert!(!fd.unchanged_shadow_cover(ha, a));
+        fd.bank_update_cover(ha);
+        assert_ne!(fd.high_get_cover(ha).as_ref(), &before);
     }
 
     #[test]

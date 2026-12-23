@@ -28,6 +28,7 @@ pub mod kuna_calleestackargs; // (kuna `calleeargs`) the stack-argument bytes an
 pub mod kuna_calleepurge; // (kuna) an x86-32 callee's stack purge read off its RET
 pub mod kuna_stackcookie; // (kuna) the frame cookie MSVC stores on the stack is no argument
 pub mod kuna_slotargs; // (kuna) a call through an import slot takes the declared parameters its caller's writes back
+pub mod kuna_statedcall; // (kuna) a call of the program's own `main` takes its declaration where the caller passes it
 pub mod kuna_varargstale; // (kuna) a variadic call's tail slot is an argument only when written for that call
 pub mod kuna_slotdeindirect; // (kuna) a call through a register loaded from an import slot takes the import's declaration on de-indirection
 pub mod kuna_declaredpop; // (kuna) a declared pop on a call through a pointer is the solver's equation, not an early INT_ADD
@@ -109,6 +110,7 @@ pub mod kuna_lockedreturnarg; // (kuna) a stated return register stays an input 
 pub mod kuna_wholeinputarg; // (kuna) a stated parameter the caller hands on whole is passed whole
 pub mod kuna_varargsave; // (kuna) the x86-64 System V register-save prologue is va_start, not code
 pub mod kuna_homespill; // (kuna) a Windows x64 argument register spilled to its home slot is a parameter
+pub mod kuna_lockedcallargs; // (kuna) argument registers a caller fills against a locked prototype
 pub mod kuna_vfpvariadic; // (kuna) a declared ARM hard-float variadic function returns under the base standard
 pub mod kuna_varargformat;
 pub mod kuna_varargtransfer;

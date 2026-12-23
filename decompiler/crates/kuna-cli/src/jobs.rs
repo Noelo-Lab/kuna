@@ -166,6 +166,13 @@ impl SynthWorker {
     }
 }
 
+/// Whole-image searches the parent can share with a reduced-load worker.
+#[derive(Default)]
+pub(crate) struct WorkerDiscovery {
+    pub(crate) arm_frames: Option<String>,
+    pub(crate) cold_entries: Option<Vec<u64>>,
+}
+
 /// Everything a worker needs on its command line, resolved once by the parent.
 pub(crate) struct PoolConfig<'a> {
     pub(crate) jobs: usize,
@@ -177,10 +184,16 @@ pub(crate) struct PoolConfig<'a> {
     pub(crate) mode: &'static str,
     pub(crate) options: &'a [(String, String)],
     pub(crate) func_decls: Vec<String>,
+    /// (issue #1971) The `--boundaries` ranges, as `--define-function` spells
+    /// them; a worker reads them from the scratch directory.
+    pub(crate) boundaries: Vec<String>,
+    pub(crate) strict_boundaries: bool,
     pub(crate) jump_assertions: &'a [kuna_console::assertions::Directive],
     pub(crate) no_vars: bool,
     pub(crate) want_proto: bool,
     pub(crate) want_provenance: bool,
+    /// Ask each worker for each record's token map (`--tokens`).
+    pub(crate) want_tokens: bool,
     /// Ask each worker for its rendered user-defined type definitions — the
     /// `decompile-project` `.h` block, which is a whole-program artifact built
     /// after the loop from types the loop itself interns.
@@ -218,9 +231,7 @@ pub(crate) struct PoolConfig<'a> {
     /// workers of any larger pool type neither, as a serial run that is not
     /// callee-first does not.
     pub(crate) elem_objects: bool,
-    /// (kuna `armframes`) The parent's frame-recovery record, which a worker
-    /// replays instead of searching the image again.
-    pub(crate) arm_frames: Option<String>,
+    pub(crate) discovery: WorkerDiscovery,
     /// Told about the first decompile of every target as its chunk lands — the
     /// `decompile-project --progress` feed.
     pub(crate) watch: Option<&'a dyn PoolWatch>,
@@ -492,6 +503,14 @@ impl Session {
     /// snapshotted there, so workers and retries never reopen the user's file.
     fn open(cfg: &PoolConfig, inventory: &[TargetSpec]) -> Result<Session, String> {
         let scratch = ScratchDir::create()?;
+        for (values, file) in [(&cfg.func_decls, DECLARATIONS_FILE), (&cfg.boundaries, BOUNDARIES_FILE)] {
+            if listed_in_file(values) {
+                let mut lines = values.join("\n");
+                lines.push('\n');
+                std::fs::write(scratch.path().join(file), lines)
+                    .map_err(|e| format!("cannot write the worker's {file}: {e}"))?;
+            }
+        }
         if !cfg.jump_assertions.is_empty() {
             let lines: Vec<_> = cfg.jump_assertions.iter().map(|d|
                 d.raw.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -503,7 +522,13 @@ impl Session {
             let path = scratch.path().join(INVENTORY_FILE);
             std::fs::write(&path, encode_spec(inventory))
                 .map_err(|e| format!("cannot write the worker inventory {}: {e}", path.display()))?;
-            if let Some(record) = &cfg.arm_frames {
+            if let Some(entries) = &cfg.discovery.cold_entries {
+                let path = scratch.path().join(COLD_ENTRIES_FILE);
+                let bytes = serde_json::to_vec(entries).map_err(|e| format!("encoding cold entries: {e}"))?;
+                std::fs::write(&path, bytes)
+                    .map_err(|e| format!("cannot write cold entries {}: {e}", path.display()))?;
+            }
+            if let Some(record) = &cfg.discovery.arm_frames {
                 let path = scratch.path().join(ARM_FRAMES_FILE);
                 std::fs::write(&path, record)
                     .map_err(|e| format!("cannot write the worker frame record {}: {e}", path.display()))?;
@@ -1096,6 +1121,9 @@ impl Worker {
         if cfg.want_provenance {
             cmd.arg("--jobs-provenance");
         }
+        if cfg.want_tokens {
+            cmd.arg("--jobs-tokens");
+        }
         if cfg.want_types {
             cmd.arg("--jobs-types");
         }
@@ -1121,8 +1149,20 @@ impl Worker {
         if !cfg.jump_assertions.is_empty() {
             cmd.arg("--assert").arg(format!("@{}", scratch.join("jumps.assert").display()));
         }
-        for decl in &cfg.func_decls {
-            cmd.arg("--define-function").arg(decl);
+        for (flag, values, file) in [
+            ("--define-function", &cfg.func_decls, DECLARATIONS_FILE),
+            ("--boundaries", &cfg.boundaries, BOUNDARIES_FILE),
+        ] {
+            if listed_in_file(values) {
+                cmd.arg(flag).arg(format!("@{}", scratch.join(file).display()));
+            } else {
+                for value in values {
+                    cmd.arg(flag).arg(value);
+                }
+            }
+        }
+        if cfg.strict_boundaries {
+            cmd.arg("--strict-boundaries");
         }
         // The parent's resolved options, verbatim — except the one decision a
         // worker must NOT inherit.  `fast_funcdisc` is the whole-binary function
@@ -1767,6 +1807,19 @@ pub(crate) const INVENTORY_FILE: &str = "inventory.spec";
 /// The parent's `armframes` record, replayed by every worker that did not run
 /// its own discovery.
 pub(crate) const ARM_FRAMES_FILE: &str = "armframes.record";
+pub(crate) const COLD_ENTRIES_FILE: &str = "cold-entries.json";
+
+/// (issue #1971) The parent's `--define-function` declarations and
+/// `--boundaries` ranges: files, because a map of 300,000 ranges does not fit in
+/// a worker's argument vector (`E2BIG`).
+pub(crate) const DECLARATIONS_FILE: &str = "declarations.txt";
+pub(crate) const BOUNDARIES_FILE: &str = "boundaries.txt";
+
+/// Whether a worker reads `values` from a scratch file. A file line ends at `#`,
+/// so a list in which a name holds one keeps the argument form.
+fn listed_in_file(values: &[String]) -> bool {
+    !values.is_empty() && !values.iter().any(|value| value.contains('#'))
+}
 
 /// The replayed synthesized structures a [`SynthWorker::Force`] worker installs.
 pub(crate) const SYNTH_TABLE_FILE: &str = "synth.table";
@@ -2203,7 +2256,45 @@ mod tests {
             pointerargs: None,
             stdarg: true,
             warnings: Vec::new(),
-            detail: None,
+            // (`--tokens`) A token map, so the codec's detail block is exercised.
+            detail: Some(Box::new(kuna_console::inspect::FuncDetail {
+                tokens: vec![kuna_decomp::kuna_srcmap::CodeToken {
+                    line: 2,
+                    col: 4,
+                    len: 7,
+                    kind: kuna_decomp::prettyprint::TokenKind::Variable,
+                    color: kuna_decomp::prettyprint::SyntaxHighlight::GlobalColor,
+                    text: "frame_é".into(),
+                    address: Some(0x401004),
+                    callee: None,
+                    var: Some(1),
+                    decl: Some("local"),
+                    type_text: Some("struct Pair".into()),
+                }],
+                tokens_error: Some("pointer-argument casts are not in the token map".into()),
+                globals: vec![kuna_console::inspect::GlobalRef {
+                    name: "counter".into(),
+                    address: 0x404020,
+                    size: 4,
+                    type_name: "int".into(),
+                }],
+                token_globals: vec![Some(0)],
+                stack_homes: vec![("frame_é".into(), vec![-24, 8])],
+            })),
+        }
+    }
+
+    fn same_detail(a: Option<&kuna_console::inspect::FuncDetail>, b: Option<&kuna_console::inspect::FuncDetail>) -> bool {
+        match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.tokens == b.tokens
+                    && a.tokens_error == b.tokens_error
+                    && a.globals == b.globals
+                    && a.token_globals == b.token_globals
+                    && a.stack_homes == b.stack_homes
+            }
+            _ => false,
         }
     }
 
@@ -2226,6 +2317,7 @@ mod tests {
             && a.field_calls == b.field_calls
             && a.pointerargs == b.pointerargs
             && a.stdarg == b.stdarg
+            && same_detail(a.detail.as_deref(), b.detail.as_deref())
             && a.warnings == b.warnings
             && a.synth == b.synth
             && a.line_mappings == b.line_mappings
@@ -2382,7 +2474,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_seventeen_wire_layout() {
+    fn result_encoding_matches_the_version_eighteen_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2415,7 +2507,7 @@ mod tests {
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES17\x01\x5e\0\0\0".as_slice(),
+            b"KUNAJOBRES19\x01\x5f\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",
@@ -2434,6 +2526,7 @@ mod tests {
             b"\0\0\0\0", // call declarations
             b"\0\0\0\0", // registers
             b"\0\0\0\0", // callwide prototypes
+            b"\0", // token map
             b"\0", // stdarg
         ]
         .concat();
@@ -3001,10 +3094,13 @@ mod tests {
             mode: "fast",
             options: &[],
             func_decls: Vec::new(),
+            boundaries: Vec::new(),
+            strict_boundaries: false,
             jump_assertions: &[],
             no_vars: false,
             want_proto: false,
             want_provenance: false,
+            want_tokens: false,
             want_types: false,
             want_callee_hints: false,
             want_pointer_arguments: false,
@@ -3019,7 +3115,7 @@ mod tests {
             synth_base: None,
             serial_callee_first: false,
             elem_objects: false,
-            arm_frames: None,
+            discovery: WorkerDiscovery::default(),
             watch: None,
         }
     }
@@ -3166,6 +3262,16 @@ mod tests {
         let fixed = plan_chunks(&targets, Some(7), 16);
         assert!(fixed[..fixed.len() - 1].iter().all(|c| c.len() == 7));
         assert!(whales.contains(&fixed[0][0]));
+    }
+
+    /// A worker reads a long declaration list from its scratch file, unless a
+    /// name in it holds a `#`, which a file line would cut.
+    #[test]
+    fn a_list_with_a_hash_in_a_name_stays_in_argv() {
+        let list = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        assert!(!listed_in_file(&[]));
+        assert!(listed_in_file(&list(&["0x1000-0x1010=f", "0x1010+4"])));
+        assert!(!listed_in_file(&list(&["0x1000-0x1010=f", "0x1010+4=f::{closure#0}"])));
     }
 
     /// The `.h` merge only claims identity when one shard holds every

@@ -56,13 +56,13 @@ fn surface_count_is_102() {
 }
 
 #[test]
-fn settable_count_is_273() {
-    assert_eq!(kuna_num_settables(), 273);
-    assert_eq!(SETTABLE_TABLE.len(), 273);
+fn settable_count_is_292() {
+    assert_eq!(kuna_num_settables(), 292);
+    assert_eq!(SETTABLE_TABLE.len(), 292);
 }
 
 #[test]
-fn tier_counts_are_54_core_152_transform_67_analysis() {
+fn tier_counts_are_56_core_166_transform_70_analysis() {
     let mut core = 0;
     let mut transform = 0;
     let mut analysis = 0;
@@ -74,7 +74,7 @@ fn tier_counts_are_54_core_152_transform_67_analysis() {
             other => panic!("invalid tier {other:?} on {}", s.option),
         }
     }
-    assert_eq!((core, transform, analysis), (54, 152, 67));
+    assert_eq!((core, transform, analysis), (56, 166, 70));
 }
 
 #[test]
@@ -307,6 +307,9 @@ fn option_values_live_value_present_for_78() {
         // every `option` command), so no codegen live reader. Default-ON
         // (`opaque`).
         "libctypes",
+        // (kuna) The Windows API declarations and types -- a load-time gate read
+        // through the `KUNA_WINTYPES` env bridge, like `libctypes`. Default-on.
+        "wintypes",
         // (kuna) The libgcc `__divdi3` contract -- an analysis-pass gate read
         // console-side via kuna_live_value, like `libcsigs`. Default-off.
         "libgccsigs",
@@ -381,6 +384,11 @@ fn option_values_live_value_present_for_78() {
         // gate (no `live_field`); its live state is read console-side via
         // kuna_live_value, like the analysis-pass gates around it. Default-off.
         "rtti",
+        // (kuna) MSVC vftables by shape: a PE-only Listing-consumer gate read
+        // console-side like `rtti`. Default-off.
+        "vftableshape",
+        // (kuna) The static C runtime names: a PE-only analysis-tier gate. Default-on.
+        "crtnames",
         // (kuna) ELF libc-start `main` naming + prototype -- the ELF counterpart of
         // `machomain` above and the same seam: an analysis-tier gate with no
         // codegen live reader, read console-side via kuna_live_value. Default-ON.
@@ -537,6 +545,12 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `exitjoin` takes `off|keep|on`; its live
                             // value is `Architecture::exit_join`.
                             | "exitjoin"
+                            // (kuna) `repstring` takes `off|on|frame`; its live
+                            // value is read console-side via `kuna_live_value`.
+                            | "repstring"
+                            // (kuna) `stringcalls` takes `off|auto|on`; its
+                            // live value is `Architecture::string_calls`.
+                            | "stringcalls"
                             // (kuna) `guardfold` refines `returndup auto`; its
                             // live value is `Architecture::ret_shape.guard_fold`.
                             | "guardfold"
@@ -546,6 +560,9 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `errtail` refines `returndup auto`; its
                             // live value is `Architecture::ret_shape.err_tail`.
                             | "errtail"
+                            // (kuna) `retarms` refines `returndup auto`; its
+                            // live value is `Architecture::ret_shape.arms_partial`.
+                            | "retarms"
                             | "earlyreturn"
                             | "switchreturn"
                             | "loopbreak_recovery"
@@ -608,9 +625,9 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `callbacktype` is an enum field the same
                             // way; its live value is `Architecture::callbacktype`.
                             | "callbacktype"
-                            // (kuna `calleereginputs`) four-valued
-                            // (`off|on|custom|usercall`), so its live value is
-                            // read console-side from its three engine flags,
+                            // (kuna `calleereginputs`) five-valued
+                            // (`auto|off|on|custom|usercall`), so its live value
+                            // is read console-side from its four engine flags,
                             // not a single codegen `live_field`.
                             | "calleereginputs"
                             // (kuna `castwiden`) takes a MODE
@@ -635,22 +652,29 @@ fn option_values_live_value_present_for_78() {
                             // over a printer enum; its live value is
                             // `PrintCOptions::chain_assoc`.
                             | "chainassoc"
-                            // (kuna) `loopexitcond` takes a MODE (`off|on|tail|alltail`)
+                            // (kuna) `loopexitcond` takes a MODE (`off|on|tail|calltail|alltail`)
                             // over a printer enum; its live value is
                             // `PrintCOptions::loop_exit_cond`.
                             | "loopexitcond"
                             // (kuna) `voidtailreturn` takes `on|off|break` over
                             // two flags; its live value is read console-side.
                             | "voidtailreturn"
+                            // (kuna) `testjoin` takes `off|on|entry` over two
+                            // flags; its live value is read console-side.
+                            | "testjoin"
                             // (kuna) `constselectjump` takes a MODE
                             // (`off|reentry|on`) over an enum field, for the
                             // same reason.  Its live value is
                             // `Architecture::const_select_jump`.
                             | "constselectjump"
                             // (kuna) `looptest` takes a MODE
-                            // (`binary|proven|assume`) over an enum field; its
+                            // (`binary|carried|proven|assume`) over an enum field; its
                             // live value is `Architecture::loop_test`.
                             | "looptest"
+                            // (kuna) `forstep` takes a MODE (`off|mid|on`)
+                            // over an enum field; its live value is
+                            // `Architecture::for_step`.
+                            | "forstep"
                             // (kuna) `declorder` takes a MODE (`natural|name`)
                             // over an enum field, for the same reason.  Its live
                             // value is `Architecture::decl_order`.
@@ -694,6 +718,12 @@ fn option_values_live_value_present_for_78() {
                             // (kuna) `globalref` is a PrintC option too:
                             // `PrintC::options.global_ref`.
                             | "globalref"
+                            // (kuna) `compactc` is a PrintC option too:
+                            // `PrintC::options.compact_c`.
+                            | "compactc"
+                            // (kuna) `varhomes` likewise (`primary|all`):
+                            // `PrintC::options.var_homes`.
+                            | "varhomes"
                             | "mixedtailret"
                             | "calloverlap"
                             | "indexaliasguard"
@@ -766,6 +796,10 @@ fn option_values_live_value_present_for_78() {
                             // two fields; its live value is read from
                             // `Architecture::pass_through` and `pass_through_imports`.
                             | "passthrough"
+                            // (kuna) `testsink` takes `off|on|step` over two
+                            // fields; its live value is read from
+                            // `Architecture::test_sink` and `test_step`.
+                            | "testsink"
                     ) || PASS_GATES.contains(&st.option),
                     "unexpected option with no live reader: {}",
                     st.option
@@ -964,7 +998,21 @@ fn option_values_live_value_present_for_78() {
     // +1 for `heaprodatastring` (live_field = heap_rodata_string).
     // +1 for `testsink` (live_field = test_sink).
     // +1 for `stdiomacro` (live_field = stdio_macro).
-    assert_eq!(with_live, 101);
+    // +1 for `testjoin` (live_field = test_join).
+    // +1 for `headsink` (live_field = head_sink).
+    // +1 for `volatileshape` (live_field = volatile_shape).
+    // +1 for `framelesshome` (live_field = frameless_home).
+    // -1: `testsink` takes `off|on|step` and no longer declares a live_field.
+    // +1 for `threadguard` (live_field = thread_guard).
+    // -1: `repstring` became three-valued (off|on|frame), read console-side.
+    // -1: `testjoin` became three-valued (off|on|entry) with no `live_field`.
+    // +1 for `exitthread` (live_field = exit_thread).
+    // +1 for `tailelse` (live_field = tail_else).
+    // +1 for `nestedexit` (live_field = nested_exit).
+    // +1 for `flaghoist` (live_field = flag_hoist).
+    // +1 for `tailjoin` (live_field = tail_join).
+    // +1 for `retbranch` (live_field = ret_branch).
+    assert_eq!(with_live, 109);
 }
 
 #[test]
@@ -1242,7 +1290,15 @@ fn emit_catalog_json_static_form_brackets_and_commas() {
     // +1 for `armtail`; its P8 row sits after `tailform`.
     // +1 for `exitjoin`; its P8 row sits after `rettriangle`.
     // +1 for `errtail`; its P8 row sits after `guardfold`.
-    assert_eq!(json.matches("},\n").count(), 272);
+    // +1 for `headsink`; its P8 row sits after `testsink`.
+    // +1 for `volatileshape`; its P8 row sits after `testsink`.
+    // +1 for `forstep`; its P8 row sits before `testsink`.
+    // +1 for `framelesshome`; its P3 row sits after `headsink`.
+    // +1 for `retarms`; its P8 row sits after `errtail`.
+    // +1 for `exitthread`; its P8 row sits after `exitjoin`.
+    // +1 for `stringcalls`; its P3 row sits after `repstring`.
+    // +1 for `crtnames`; its P1 row sits after `fid`.
+    assert_eq!(json.matches("},\n").count(), 291);
     // +1 for `calleefilledarg`; its P4 row sits after `stackaddrargtrial`.
     // +1 for `copiedconst`; its P4 row sits after `calleefilledarg`.
 }

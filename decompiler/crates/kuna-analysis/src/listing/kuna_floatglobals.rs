@@ -494,6 +494,7 @@ fn switch_targets(
             next_table: None,
             entered: None,
             drained: false,
+            revalue: false,
             within: None,
         },
     );

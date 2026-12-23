@@ -30,6 +30,161 @@ fn build_graph(n: usize) -> (BlockGraph, BlockId, Vec<BlockId>) {
     (g, root, blocks)
 }
 
+#[test]
+fn exit_conflicts_match_all_pairs_on_branch_trees() {
+    let (graph, _, ids) = build_graph(2);
+    let mut seed = 47u32;
+    let mut next = |n| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as usize % n
+    };
+    for shape in 0..48 {
+        let mut gotos = Vec::new();
+        let mut dag = TraceDAG::new(&mut gotos);
+        dag.initialize();
+        let mut paths = vec![vec![0]];
+        for i in 1..64 {
+            let p = match shape {
+                0 => i - 1,
+                1 => 0,
+                _ => next(i),
+            };
+            let mut path = paths[p].clone();
+            path.push(i);
+            paths.push(path);
+            dag.branchlist.push(BranchPoint {
+                parent: Some(p), depth: dag.branchlist[p].depth + 1, top: Some(ids[0]),
+                paths: Vec::new(), pathout: 0,
+            });
+        }
+        let mut all = Vec::new();
+        for i in 0..80 {
+            let top = if shape < 2 { i % 64 } else { next(64) };
+            let t = dag.tracelist.len();
+            dag.tracelist.push(BlockTrace {
+                flags: 0, top, pathout: i as int4, bottom: Some(ids[0]),
+                destnode: Some(ids[1]), edgelump: 1, derivedbp: None,
+            });
+            dag.insert_active(t);
+            all.push(BadEdgeScore {
+                exitproto: ids[1], trace: t, sort_key: (0, 0, i as int4),
+                distance: -1, siblingedge: 0, terminal: 1,
+            });
+        }
+
+        for n in [2, 11, 12, 23, 64, 80] {
+            let mut group = all[..n].to_vec();
+            dag.process_exit_conflict(&mut group);
+            for (i, score) in group.iter().enumerate() {
+                let a = &paths[dag.tracelist[i].top];
+                let mut nearest = usize::MAX;
+                let mut siblings = 0;
+                for j in 0..n {
+                    if i == j {
+                        continue;
+                    }
+                    let b = &paths[dag.tracelist[j].top];
+                    let common = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+                    nearest = nearest.min(a.len() + b.len() - 2 * common);
+                    siblings += int4::from(a == b);
+                }
+                assert_eq!((score.distance, score.siblingedge), (nearest as int4, siblings));
+            }
+        }
+        if shape == 0 {
+            // The deepest unique branch wins the remaining distance tie.
+            assert_eq!(dag.select_bad_edge(&graph, &mut ExitScores::default()), 63);
+        }
+    }
+}
+
+#[test]
+fn consecutive_cuts_match_a_fresh_sort_after_every_removal() {
+    for alias in 0..3 {
+        let (mut graph, _, blocks) = build_graph(24);
+        for (i, &b) in blocks.iter().enumerate() {
+            graph.block_mut(b).set_index(i as int4);
+        }
+        if alias == 1 {
+            graph.block_mut(blocks[1]).set_index(0);
+        } else if alias == 2 {
+            graph.block_mut(blocks[10]).set_index(9);
+        }
+        let mut edges = Vec::new();
+        let mut dag = TraceDAG::new(&mut edges);
+        dag.initialize();
+        for (i, &head) in blocks[..9].iter().enumerate() {
+            let top = dag.branchlist.len();
+            let mut paths = Vec::new();
+            for pathout in 0..17 {
+                let id = dag.tracelist.len();
+                let dest = blocks[9 + (pathout + i) % 13];
+                let bottom = if (i + pathout) % 7 == 0 { blocks[23] } else { head };
+                graph.add_edge(bottom, dest);
+                dag.tracelist.push(BlockTrace {
+                    flags: 0, top, pathout: pathout as int4, bottom: Some(bottom),
+                    destnode: Some(dest), edgelump: 1, derivedbp: None,
+                });
+                paths.push(id);
+                dag.insert_active(id);
+            }
+            dag.branchlist.push(BranchPoint {
+                parent: Some(0), depth: 1, top: Some(head), paths, pathout: i as int4,
+            });
+        }
+        let mut prior = ExitScores::default();
+        // Keep forcing cuts to test the ranking, even once the real walk
+        // would advance. Only use the shortcut after a full stall.
+        let mut stalled = true;
+        for i in 0..153 {
+            let expected = dag.select_bad_edge(&graph, &mut ExitScores::default());
+            let chosen = dag.select_bad_edge(&graph, &mut prior);
+            assert_eq!(chosen, expected);
+            if i == 0 {
+                assert_eq!(prior.last.is_some(), alias == 0);
+            }
+            dag.remove_trace(chosen, &mut graph);
+            if stalled {
+                stalled = dag.activetrace.iter().all(|&t| {
+                    !dag.check_retirement(t).0 && !dag.check_open(t, &graph)
+                });
+                if prior.last.is_some() {
+                    assert_eq!(dag.stalled_after_cut(&prior, &graph), stalled);
+                }
+            }
+        }
+        if alias == 0 {
+            assert!(!stalled);
+        }
+    }
+}
+
+#[test]
+fn trace_restarts_after_a_series_of_cuts() {
+    let (mut graph, _, b) = build_graph(23);
+    for (i, &block) in b.iter().enumerate() {
+        graph.block_mut(block).set_index(i as int4);
+    }
+    // Nine branches all reach the same thirteen exits.
+    for &branch in &b[1..10] {
+        graph.add_edge(b[0], branch);
+        for &exit in &b[10..] {
+            graph.add_edge(branch, exit);
+        }
+    }
+    let mut gotos = Vec::new();
+    let mut dag = TraceDAG::new(&mut gotos);
+    dag.add_root(b[0]);
+    dag.initialize();
+    dag.push_branches(&mut graph);
+    assert_eq!(dag.activecount, 0);
+    assert_eq!(gotos.len(), 8 * 12);
+    for (i, edge) in gotos.iter().enumerate() {
+        assert_eq!(edge.get_top(), b[1 + i % 8]);
+        assert_eq!(edge.get_bottom(), b[10 + i / 8]);
+    }
+}
+
 /// Wire the spanning tree + dominators (labels back/loop/exit edges) the way the
 /// production pipeline does before structuring, and return the root.
 fn label_loops_and_doms(g: &mut BlockGraph, root: BlockId) {
@@ -236,6 +391,26 @@ fn infinite_self_loop_collapses() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn nested_exit_search_keeps_the_container_and_clears_temporary_marks() {
+    let (mut g, root, b) = build_graph(7);
+    g.set_start_block(root, b[0]);
+    for (src, dst) in [(0, 1), (1, 2), (2, 3), (3, 2), (3, 6), (2, 4), (4, 5), (5, 1), (1, 6)] {
+        g.add_edge(b[src], b[dst]);
+    }
+    label_loops_and_doms(&mut g, root);
+    let mut collapse = CollapseStructure::new(&mut g, root);
+    collapse.order_loop_bodies();
+    let loops = &collapse.loopbody;
+    assert_eq!(loops.len(), 2);
+    assert_eq!(loops[0].get_head(), Some(b[2]));
+    assert_eq!(loops[0].immed_container, Some(1));
+    // The tail can jump out of both loops. Prefer the exit into the outer body.
+    assert_eq!(loops[0].get_exit_block(), Some(b[4]));
+    assert_eq!(loops[1].get_exit_block(), Some(b[6]));
+    assert!(b.iter().all(|&bl| !collapse.graph.block(bl).is_mark()));
+}
+
+#[test]
 fn nested_loops_collapse() {
     // Outer loop head 1, inner loop head 2.
     // 0 -> 1
@@ -306,6 +481,34 @@ fn cross_edge_forces_goto_and_terminates() {
 // ---------------------------------------------------------------------------
 // LoopBody ordering / comparators
 // ---------------------------------------------------------------------------
+
+#[test]
+fn live_inner_loops_protect_only_ancestor_conditions() {
+    // Two disjoint trees. Loop 1 contains 0 and 4 through 3. Loops 2
+    // and 3 have conditions that have folded into the same component.
+    let parents = [Some(3), None, None, Some(1), Some(3), Some(2)];
+    let (mut g, root, b) = build_graph(7);
+    let mut cs = CollapseStructure::new(&mut g, root);
+    for (i, parent) in parents.into_iter().enumerate() {
+        let mut body = LoopBody::new(b[i]);
+        body.immed_container = parent;
+        body.add_tail(b[i]);
+        cs.loopbody.push(body);
+        cs.loop_conds.push((i, b[if i == 3 { 2 } else { i }]));
+    }
+    for mask in 0..64 {
+        for (i, body) in cs.loopbody.iter_mut().enumerate() {
+            body.tails[0] = if mask & (1 << i) == 0 { b[i] } else { b[6] };
+        }
+        let nodes = cs.loop_condition_nodes();
+        assert_eq!(nodes.len(), 5);
+        assert_eq!(nodes[&b[1]], mask & 0b011001 != 0);
+        assert_eq!(nodes[&b[2]], mask & 0b110001 != 0);
+        for i in [0, 4, 5] {
+            assert!(!nodes[&b[i]]);
+        }
+    }
+}
 
 #[test]
 fn loopbody_compare_ends_orders_by_head_then_tail() {
@@ -1415,4 +1618,83 @@ fn normalization_requires_an_initialized_graph() {
     data.bblocks_mut().root = None;
     ActionNormalizeBranches::boxed("normalizebranches")
         .apply(&mut data, &mut ActionContext::default());
+}
+
+#[test]
+fn collapse_filter_skips_only_impossible_schemas() {
+    use crate::block::{block_flags, edge_flags};
+
+    for edges in 0..512 {
+        let (mut graph, root, blocks) = build_graph(3);
+        for (i, &a) in blocks.iter().enumerate() {
+            for (j, &b) in blocks.iter().enumerate() {
+                if edges & (1 << (3 * i + j)) != 0 {
+                    graph.add_edge(a, b);
+                }
+            }
+        }
+        let mut c = CollapseStructure::new(&mut graph, root);
+        for &bl in &blocks {
+            let (now, later) = c.collapse_candidates(bl);
+            if !now {
+                assert!(!c.rule_block_goto(bl).unwrap());
+                assert!(!c.rule_block_cat(bl).unwrap());
+                assert!(!c.rule_block_proper_if(bl));
+                assert!(!c.rule_block_if_else(bl));
+                assert!(!c.rule_block_while_do(bl));
+                assert!(!c.rule_block_do_while(bl));
+                assert!(!c.rule_block_inf_loop(bl));
+                assert!(!c.rule_block_switch(bl).unwrap());
+            }
+            if !later {
+                assert!(!c.ifnoexit_eligible(bl));
+                assert!(!c.rule_block_if_no_exit(bl));
+                assert!(!c.rule_case_fallthru(bl).unwrap());
+            }
+            let n = c.graph.block(bl).size_out();
+            if n == 1 || n == 2 {
+                for i in 0..n {
+                    c.graph.set_out_edge_flag(bl, i, edge_flags::f_goto_edge);
+                    assert!(c.collapse_candidates(bl).0);
+                    c.graph.clear_out_edge_flag(bl, i, edge_flags::f_goto_edge);
+                }
+            }
+            c.graph.block_mut(bl).set_flag(block_flags::f_switch_out);
+            assert_eq!(c.collapse_candidates(bl), (true, true));
+            c.graph.block_mut(bl).clear_flag(block_flags::f_switch_out);
+        }
+    }
+}
+
+#[test]
+fn collapse_filter_checks_where_each_arm_joins() {
+    for left in 0..=5 {
+        for right in 0..=5 {
+            for switches in 0..4 {
+                let (mut graph, root, blocks) = build_graph(5);
+                for (arm, exit) in [(1, left), (2, right)] {
+                    graph.add_edge(blocks[0], blocks[arm]);
+                    if exit < blocks.len() {
+                        graph.add_edge(blocks[arm], blocks[exit]);
+                    }
+                    if switches & (1 << (arm - 1)) != 0 {
+                        graph.block_mut(blocks[arm]).set_flag(crate::block::block_flags::f_switch_out);
+                    }
+                }
+                let mut c = CollapseStructure::new(&mut graph, root);
+                let (now, later) = c.collapse_candidates(blocks[0]);
+                if !now {
+                    assert!(!c.rule_block_proper_if(blocks[0]));
+                    assert!(!c.rule_block_if_else(blocks[0]));
+                    assert!(!c.rule_block_while_do(blocks[0]));
+                }
+                if !later {
+                    assert!(!c.ifnoexit_eligible(blocks[0]));
+                }
+                if switches == 0 && left == 3 && right == 4 {
+                    assert!(!now && !later);
+                }
+            }
+        }
+    }
 }

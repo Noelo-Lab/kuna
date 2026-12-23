@@ -1,0 +1,53 @@
+<decompilertest>
+<!-- P8 structuring, option testjoin (default entry). gcc 11 -O2 -fno-inline,
+     x86-64; functions of decompiler/crates/kuna-analysis/tests/fixtures/testjoin.c:
+
+       const char *skip_space(const char *s) { while (*s == ' ' || *s == '\t') s++; return s; }
+       int lead_ws(const char *s) { int n = 0; while (*s == ' ' || *s == '\t') { s++; n++; } return n; }
+       int count_blanks(const char *s, int *len)
+       { int n = 0; while (*s == ' ' || *s == '\n' || *s == '\t') { s++; n++; } *len = n; return *s; }
+
+     gcc tests *s == ' ' in front of the loop and again at the bottom of its
+     body, both copies branching to the body and to the tab test. By default
+     the two copies join into one test and the loop prints as one while with an
+     || condition. Under testjoin off the entry copy jumps into the loop with a
+     goto. count_blanks's two range tests branch with opposite senses on a
+     condition computed before the copied run, so they stay apart under both
+     values. -->
+<binaryimage arch="x86:LE:64:default:gcc">
+<bytechunk space="ram" offset="0x1210" readonly="true">f30f1efa0fb6174889f880fa20750e900fb650014883c00180fa2074f380fa0974eec366662e0f1f8400000000006690f30f1efa0fb6078d50f780fa01ba0000000077170f1f40000fb647014883c70183c2018d48f780f90176ed3c2074e989160fbe07c366662e0f1f840000000000f30f1efa0fb6074531c03c20751266900fb647014883c7014183c0013c2074f03c0974ec4489c0c30f1f840000000000f30f1efa4531c0660f1f8400000000000fb6073c2074293c09742584c074314183c0010f1f4400000fb647014883c701a8df74dc3c0975f00fb6073c2075d8904883c701ebca662e0f1f840000000000</bytechunk>
+<symbol space="ram" offset="0x1240" name="count_blanks"/>
+<symbol space="ram" offset="0x12b0" name="count_words"/>
+<symbol space="ram" offset="0x1280" name="lead_ws"/>
+<symbol space="ram" offset="0x1210" name="skip_space"/>
+</binaryimage>
+<script>
+<com>parse line extern char *skip_space(char *s);</com>
+<com>parse line extern int lead_ws(char *s);</com>
+<com>parse line extern int count_blanks(char *s, int *len);</com>
+<com>lo fu skip_space</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu lead_ws</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu count_blanks</com>
+<com>decompile</com>
+<com>print C</com>
+<com>option testjoin off</com>
+<com>lo fu skip_space</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu lead_ws</com>
+<com>decompile</com>
+<com>print C</com>
+<com>lo fu count_blanks</com>
+<com>decompile</com>
+<com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="TESTJOIN #1: the two copies of the blank test join and both loops print as one while by default" min="2" max="2">^  while \(\(v2 == ' ' \|\| \(v2 == '\\t'\)\)\) \{$</stringmatch>
+<stringmatch name="TESTJOIN #2: off enters both loops past their first test with a goto" min="2" max="2">^  if \(v1 != ' '\) goto label_12[0-9a-f]+;$</stringmatch>
+<stringmatch name="TESTJOIN #3: count_blanks's range tests stay apart under both values" min="2" max="2">^  if \(2 &lt;= \(uint1\)\(v1 - 9U\)\) goto label_126b;$</stringmatch>
+<stringmatch name="TESTJOIN #4: one goto per function under off, count_blanks's alone by default" min="4" max="4">goto label_</stringmatch>
+</decompilertest>

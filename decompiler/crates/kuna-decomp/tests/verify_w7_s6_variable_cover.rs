@@ -176,7 +176,7 @@ fn intersect_op_set_skips_boundary_ops() {
         block_index: 2,
         point: op_point(u),
         order: u,
-        store: false,
+        rewalk: false,
     };
     let populate = move || vec![entry(10), entry(15), entry(20)];
     let mut op_set = PcodeOpSet::new(Box::new(populate), Box::new(affects));
@@ -202,26 +202,27 @@ fn intersect_op_set_skips_boundary_ops() {
     assert!(!seen.contains(&ffi(20)), "tail-boundary op must be skipped");
 }
 
-/// `intersect_op_set` tests a STORE in the set's block right after a block
-/// the cover and the set share: block 2 holds only an op outside the cover,
-/// block 3 an op inside it. A CALL there keeps upstream's walk, which skips it.
+/// `intersect_op_set` tests a `rewalk` op (a STORE, or a CALL of an unguarded
+/// function) in the set's block right after a block the cover and the set
+/// share: block 2 holds only an op outside the cover, block 3 an op inside it.
+/// Any other op there keeps upstream's walk, which skips it.
 #[test]
-fn intersect_op_set_tests_a_store_in_the_block_after_a_shared_one() {
+fn intersect_op_set_tests_a_rewalk_op_in_the_block_after_a_shared_one() {
     let mut cover = single_block_cover_range(2, op_point(10), op_point(20));
     cover.merge(&single_block_cover_range(3, op_point(5), op_point(30)));
-    let entry = |blk: int4, u: uintm, store: bool| PcodeOpSetEntry {
+    let entry = |blk: int4, u: uintm, rewalk: bool| PcodeOpSetEntry {
         id: OpId::from(KeyData::from_ffi(u64::from(u) + 1)),
         block_index: blk,
         point: op_point(u),
         order: u,
-        store,
+        rewalk,
     };
     let rep_addr = kuna_base::address::Address::new_invalid();
-    for store in [true, false] {
-        let populate = move || vec![entry(2, 25, store), entry(3, 15, store)];
+    for rewalk in [true, false] {
+        let populate = move || vec![entry(2, 25, rewalk), entry(3, 15, rewalk)];
         let mut op_set = PcodeOpSet::new(Box::new(populate), Box::new(|_, _| true));
         op_set.populate();
-        assert_eq!(cover.intersect_op_set(&op_set, &rep_addr), store);
+        assert_eq!(cover.intersect_op_set(&op_set, &rep_addr), rewalk);
     }
 }
 
