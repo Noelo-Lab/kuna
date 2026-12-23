@@ -255,6 +255,10 @@ encoding decodes and disassembles as before, and `FCVTZS` and `FCVTZU` lift
 to the same p-code. This is a SLEIGH correctness repair, without an inference
 option.
 
+AArch64 `addv` into a byte register clears bytes 1 to 31 of the vector register. The
+vendored spec cleared only the bytes above 16, so a population count (`cnt`; `addv`;
+`fmov w0,s0`) kept the per-byte counts above its low byte.
+
 The AArch64 X-register forms of `CASP`, `CASPA`, `CASPL` and `CASPAL`
 compare the first register against the doubleword at the base address and
 the second against the doubleword at base plus eight, in both byte orders.
