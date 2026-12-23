@@ -12046,7 +12046,13 @@ past a call that does not return into the next function. The other is the reload
 after a call from the slot the image's ABI reserves, `ld r2,24(r1)` under ELFv2
 and `ld r2,40(r1)` under ELFv1; the other ABI's offset is an ordinary stack
 word. `or r2,r2,r2`, a priority hint, and `ori r2,r2,0`, a speculation barrier,
-write nothing. One other use of r2 is followed: another value written to it, the
+write nothing. Power10 pc-relative code has no TOC pointer and its compiler
+allocates r2 like any other register, often with a prefixed load the walk does
+not decode, so a cold part under its own symbol reads an r2 nothing visible
+wrote. When the executable sections of an ELFv2 image hold a pc-relative
+prefixed instruction, a body's accesses count only past an entry pair of its
+own; a TOC function's separate cold part and the linker's stubs file nothing
+there. One other use of r2 is followed: another value written to it, the
 callee's TOC pointer, for the call or jump through a register that the straight
 run reaches (a call through an ELFv1 function descriptor, a linker stub), and
 the reload after such a call, whether or not r2 was written before it; from the

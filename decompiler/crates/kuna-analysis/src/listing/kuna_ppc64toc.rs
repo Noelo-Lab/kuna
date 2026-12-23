@@ -64,6 +64,14 @@
 //! that returns with another is not seen. Nor is a store to the save slot
 //! through anything but `r1` plus its offset while `r2` is at the base.
 //!
+//! An image that holds Power10 pc-relative code is read more strictly
+//! ([`pc_relative`]). Such code has no TOC pointer and its compiler allocates
+//! `r2` like any other register, often with a prefixed load the walk does not
+//! decode, so a cold part under its own symbol (`f.cold`) reads an `r2` nothing
+//! visible wrote. In such an image a body is believed only past an entry pair
+//! of its own, which also gives up a TOC function's own cold part and the
+//! linker's stubs.
+//!
 //! A high half (`addis rX,r2,ha`) is not an address and files nothing. It is
 //! carried in `rX` along the straight run that follows, to the accesses and
 //! the `addi` through `rX`, until `rX` is written, the run calls or stops
@@ -82,7 +90,7 @@
 //! Only the access is filed: a load of a TOC word is a [`XrefKind::Read`] of
 //! the word, and nothing is said of what the loaded pointer points at.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use kuna_base::space::{spacetype, AddrSpace};
@@ -102,6 +110,8 @@ pub(super) struct Toc {
     /// The offset from `r1` of the slot the image's ABI saves `r2` in.
     save: u64,
     value: u64,
+    /// Does the image hold pc-relative code, where `r2` is an ordinary register?
+    pc_relative: bool,
 }
 
 /// The TOC pointer of a PowerPC64 ELF image with one TOC base.
@@ -110,7 +120,7 @@ pub(super) fn detect(
     arch: &kuna_decomp::architecture::Architecture,
     translate: &dyn kuna_sleigh::translate::Translate,
 ) -> Option<Toc> {
-    use object::Object;
+    use object::{Object, ObjectSection};
     if file.architecture() != object::Architecture::PowerPc64 {
         return None;
     }
@@ -127,7 +137,27 @@ pub(super) fn detect(
         let vn = translate.get_register_data(name).ok()?;
         (vn.size == 8 && vn.space.as_ref().is_some_and(|s| Rc::ptr_eq(s, &register))).then_some(vn.offset)
     };
-    Some(Toc { r2: reg("r2")?, r1: reg("r1")?, r12: reg("r12")?, save, register, value })
+    // ELFv2 alone has pc-relative code.
+    let pc_relative = save == 24
+        && file.sections().any(|s| {
+            matches!(s.flags(), object::SectionFlags::Elf { sh_flags } if sh_flags & u64::from(object::elf::SHF_EXECINSTR) != 0)
+                && s.data().is_ok_and(|text| pc_relative(text, file.is_little_endian()))
+        });
+    Some(Toc { r2: reg("r2")?, r1: reg("r1")?, r12: reg("r12")?, save, register, value, pc_relative })
+}
+
+/// Does `text` hold a prefixed instruction whose address is relative to the
+/// program counter (`pld`, `pla`, `pstw`)? Its first word has primary opcode 1,
+/// an 8LS or MLS type, the `R` bit and zeros in the reserved fields, and its
+/// second names no base register.
+fn pc_relative(text: &[u8], little: bool) -> bool {
+    let word = |b: &[u8]| {
+        let b = [b[0], b[1], b[2], b[3]];
+        if little { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+    };
+    text.chunks_exact(4)
+        .zip(text.chunks_exact(4).skip(1))
+        .any(|(prefix, suffix)| word(prefix) & 0xfdfc_0000 == 0x0410_0000 && word(suffix) & 0x001f_0000 == 0)
 }
 
 /// What an instruction does to `r2`.
@@ -539,7 +569,9 @@ impl Pending {
     /// kind)` in order. `funcs` is the function entries. A refused body
     /// files none, nor does any body it branches or runs into, and so on
     /// from there: `r2` is not known to be the base where it arrives.
-    pub(super) fn finish(&mut self, funcs: &BTreeSet<u64>) -> Vec<(u64, u64, XrefKind)> {
+    /// In an image with pc-relative code a row also needs an entry pair of its
+    /// body before it.
+    pub(super) fn finish(&mut self, toc: &Toc, funcs: &BTreeSet<u64>) -> Vec<(u64, u64, XrefKind)> {
         if self.rows.is_empty() {
             return Vec::new();
         }
@@ -572,9 +604,14 @@ impl Pending {
                 }
             }
         }
+        let mut founded: HashMap<u32, u64> = HashMap::new();
+        for &(half, body) in &self.pairs {
+            founded.entry(body).and_modify(|first| *first = half.min(*first)).or_insert(half);
+        }
+        let holds = |row: &Row| !toc.pc_relative || founded.get(&row.body).is_some_and(|&half| half < row.formed);
         let mut out: Vec<(u64, u64, XrefKind)> = std::mem::take(&mut self.rows)
             .into_iter()
-            .filter(|row| !refused.contains(&row.body) && !joined(row.formed, row.vma))
+            .filter(|row| !refused.contains(&row.body) && holds(row) && !joined(row.formed, row.vma))
             .map(|row| (row.vma, row.to, row.kind))
             .collect();
         out.sort_unstable();

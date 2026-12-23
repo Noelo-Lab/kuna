@@ -209,3 +209,13 @@ fn a_conditional_select_of_the_toc_pointer_is_no_copy() {
         .collect();
     assert_eq!(read, one(slots + 8, "read"));
 }
+
+/// Pc-relative code keeps any value in r2, here set by a prefixed load the walk
+/// does not decode. A function whose own entry pair forms the TOC base is still
+/// read.
+#[test]
+fn pc_relative_code_has_no_toc_pointer() {
+    let image = "toc_pcrel_ppc64le.so";
+    assert_eq!(accesses(image, "hot.cold"), []);
+    assert_eq!(accesses(image, "read_near"), one(symbol(image, "near_count"), "read"));
+}

@@ -2239,8 +2239,10 @@ fn descend(
         }
     }
     // (kuna) `ppc64toc`: rendered here, since few instructions form a row.
-    for (vma, to, kind) in toc_rows.finish(&st.funcs) {
-        st.file(vma, to, kind, &assembly(translate, vma, &code_space));
+    if let Some(toc) = &toc {
+        for (vma, to, kind) in toc_rows.finish(toc, &st.funcs) {
+            st.file(vma, to, kind, &assembly(translate, vma, &code_space));
+        }
     }
     let superseded: HashSet<(u64, u64)> = st.carry.superseded(&st.funcs).into_iter().collect();
     st.unfile_data(&superseded);
