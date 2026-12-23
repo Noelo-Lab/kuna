@@ -630,9 +630,13 @@ fn a_kernel_module_export_defines_its_log_levels() {
     }
     assert!(!header.contains("KERN_INFO"), "{header}");
     if process::optional_output(Command::new("cc").arg("--version")).is_some() {
-        let out = Command::new("cc").args(["-fsyntax-only", "-w"]).arg(dir.join(format!("{fixture}.c"))).capped_output().expect("spawn cc");
-        let errors = String::from_utf8_lossy(&out.stderr);
-        assert!(!errors.contains("KERN_"), "{errors}");
+        let out = Command::new("cc")
+            .args(["-fsyntax-only", "-w"])
+            .args(common::CC_GCC15_DEMOTE)
+            .arg(dir.join(format!("{fixture}.c")))
+            .capped_output()
+            .expect("spawn cc");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
     std::fs::remove_dir_all(&dir).ok();
 }
