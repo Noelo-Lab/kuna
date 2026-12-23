@@ -343,7 +343,7 @@ fn mapping_symbols_still_select_each_mode() {
     let path = marked("blx-bl-marked", &blx_then_bl());
     assert_helpers(&path, &["--mode", "reliable"]);
     let entry = decompile(&path, 0x10000, "reliable");
-    assert!(entry.contains("arm_helper(thumb_helper())"), "{entry}");
+    assert!(entry.contains("v1 = thumb_helper();") && entry.contains("return arm_helper(v1);"), "{entry}");
     std::fs::remove_file(path).unwrap();
 }
 
@@ -585,7 +585,9 @@ fn static_thumb_functions_after_an_unsized_arm_export_keep_their_mode() {
     for extra in VALUES {
         let all = run(&["decompile-all", path.to_str().unwrap()], extra);
         assert!(body(&all, "sub_410").contains("v1 += v2 ^ 5;"), "{extra:?}: {all}");
-        assert!(body(&all, "sub_430").contains("a0 >>= 1"), "{extra:?}: {all}");
+        // gcc shifts ahead of the add, so forstep prints the shift as the `for` update.
+        let tpop = body(&all, "sub_430");
+        assert!(tpop.contains("a0 >>= 1") || tpop.contains("a0 = a0 >> 1"), "{extra:?}: {all}");
         assert!(!body(&all, "sub_430").contains("halt_"), "{extra:?}: {all}");
     }
 }

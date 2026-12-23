@@ -57,20 +57,37 @@ fn arm_thumb() -> String {
         .to_string()
 }
 
+/// Under `--isa arm` the Thumb frames recovery decodes (`sub_460`, `sub_598`)
+/// keep their mode, and no index probe leaks a `blx` target's Thumb into the
+/// A32 exports above it, so `arm_export` and `arm_export2` decompile as A32.
+/// No recovered span covers the Thumb `sub_48a`: only `--isa auto` reads it as
+/// Thumb and reaches its GOT load.
 #[test]
 fn explicit_isa_does_not_pin_uniform_recovery_spans() {
     let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/arm_interwork_stubs_o0_le32");
-    let (stdout, stderr, ok) = run_kuna(&[
-        "decompile-all", bin.to_str().unwrap(), "--json", "--isa", "arm",
-        "--mode", "reliable", "--option", "funcstart_patterns", "on",
-        "--option", "armframes", "on", "--option", "aif", "on",
-    ]);
-    assert!(ok, "{stderr}");
-    let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let function = doc["functions"].as_array().unwrap().iter()
-        .find(|function| function["address"].as_u64() == Some(0x48a)).unwrap();
-    let code = function["code"].as_str().unwrap();
-    assert!(code.contains("dat_2010") && !code.contains("halt_baddata"), "{code}");
+    let code = |isa: &str, addresses: &[u64]| -> Vec<String> {
+        let (stdout, stderr, ok) = run_kuna(&[
+            "decompile-all", bin.to_str().unwrap(), "--json", "--isa", isa,
+            "--mode", "reliable", "--option", "funcstart_patterns", "on",
+            "--option", "armframes", "on", "--option", "aif", "on",
+        ]);
+        assert!(ok, "{stderr}");
+        let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let functions = doc["functions"].as_array().unwrap();
+        addresses.iter().map(|&address| {
+            let function = functions.iter()
+                .find(|function| function["address"].as_u64() == Some(address))
+                .unwrap_or_else(|| panic!("--isa {isa} lost {address:#x}"));
+            function["code"].as_str().unwrap().to_string()
+        }).collect()
+    };
+    let clean = |code: &str| !code.contains("bad instruction data") && !code.contains("halt_")
+        && !code.contains("unmapped memory");
+    let thumb = &code("auto", &[0x48a])[0];
+    assert!(thumb.contains("dat_2010") && clean(thumb), "{thumb}");
+    for code in code("arm", &[0x414, 0x4c0, 0x460, 0x598]) {
+        assert!(clean(&code), "{code}");
+    }
 }
 
 fn arm_thumb_pe() -> String {
@@ -1224,19 +1241,29 @@ fn watchdog_stops_heritage_guard_placement() {
     assert!(elapsed < Duration::from_secs(10), "the 1 s watchdog took {elapsed:?} to stop big");
 }
 
-/// A chain of conditional updates spends its budget inside the region structurer.
+/// `stress` nests 300 loops, each leaving at its head on a test of `edi` and
+/// repeating at its latch on a test of `esi`. The structurer revisits every live
+/// loop's body each round and the nested bodies sum to quadratic size, so
+/// structuring takes ~20 s in a release build; the passes before it take <0.1 s.
 #[test]
 fn watchdog_stops_region_structuring_and_the_batch_continues() {
+    const LEVELS: i32 = 300;
+    let head = |i: i32| 2 + 12 * i;
+    let exit = |i: i32| 2 + 12 * LEVELS + 12 * (LEVELS - i);
     let mut bytes = vec![0x89, 0xf8];
-    for i in 0..1000u32 {
-        bytes.push(0xa9);
-        bytes.extend_from_slice(&(1u32 << (i % 16)).to_le_bytes());
-        bytes.extend_from_slice(&[0x74, 0x0b, 0x69, 0xc0]);
-        bytes.extend_from_slice(&(3 + 2 * (i % 61)).to_le_bytes());
-        bytes.push(0x05);
+    for i in 0..LEVELS {
+        // test edi, i + 1; je exit(i)
+        bytes.extend_from_slice(&[0xf7, 0xc7]);
         bytes.extend_from_slice(&(i + 1).to_le_bytes());
-        bytes.push(0x35);
+        bytes.extend_from_slice(&[0x0f, 0x84]);
+        bytes.extend_from_slice(&(exit(i) - head(i) - 12).to_le_bytes());
+    }
+    for i in (0..LEVELS).rev() {
+        // test esi, i + 1; jne head(i)
+        bytes.extend_from_slice(&[0xf7, 0xc6]);
         bytes.extend_from_slice(&(i + 1).to_le_bytes());
+        bytes.extend_from_slice(&[0x0f, 0x85]);
+        bytes.extend_from_slice(&(head(i) - exit(i)).to_le_bytes());
     }
     bytes.push(0xc3);
     let after = format!("0x{:x}", 0x1000 + bytes.len());
@@ -1264,7 +1291,7 @@ fn watchdog_stops_region_structuring_and_the_batch_continues() {
     let functions = doc["functions"].as_array().unwrap();
     let stress = functions.iter().find(|f| f["name"] == "stress").unwrap();
     let error = stress["error"].as_str().unwrap_or_default();
-    assert!(error.starts_with("per-function decompile budget exceeded (1 s) in "), "{stdout}");
+    assert_eq!(error, "per-function decompile budget exceeded (1 s) in region structuring", "{stdout}");
     assert!(stress["code"].is_null(), "{stdout}");
     let after = functions.iter().find(|f| f["name"] == "after").unwrap();
     assert!(after["error"].is_null(), "{stdout}");
@@ -1865,8 +1892,9 @@ fn raw_image_discovers_called_functions_beyond_its_seeds() {
     assert!(ok, "raw decompile-all failed: {stderr}");
     assert!(stdout.contains("\"count\": 3"), "{stdout}");
     assert!(stdout.contains("return 7;"), "the sweep-only body must decompile:\n{stdout}");
-    // A raw image has no call graph, so the default `protoorder` stays out of the
-    // way silently; naming the option is what makes it say it had nothing to order.
+    // A raw image's call graph is walked over the bytes it loaded, so the
+    // default `protoorder` orders it silently, and naming the option finds the
+    // same graph rather than saying it has none.
     assert!(!stderr.contains("protoorder"), "the default spoke on a raw image:\n{stderr}");
     let (named, stderr, ok) = run_kuna(&[
         "decompile-all", &binary, "--json", "--raw-image", "--target", target,
@@ -1874,7 +1902,7 @@ fn raw_image_discovers_called_functions_beyond_its_seeds() {
         "--sleighpath", &sp,
     ]);
     assert!(ok, "raw decompile-all --option protoorder types failed: {stderr}");
-    assert!(stderr.contains("--option protoorder: no call graph"), "{stderr}");
+    assert!(!stderr.contains("no call graph"), "{stderr}");
     assert_eq!(named, stdout, "naming protoorder moved a raw image's output");
 
     // `--addr` still narrows a raw run to the addresses named.
@@ -1886,6 +1914,38 @@ fn raw_image_discovers_called_functions_beyond_its_seeds() {
     assert!(stdout.contains("\"count\": 1"), "{stdout}");
     assert!(stdout.contains("return 7;"), "{stdout}");
 
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A raw image states no float convention, so `armfloatargs` passes no stated
+/// callee's `s0`. Under the callee-first order the callee's body still answers
+/// for it, as for a callee that stated nothing: the caller compares the float
+/// its helper filled and hands it to a `sqrtf`-shaped wrapper that reads `s0`
+/// on entry (crazyflie `kalmanCorePredict` calling `sqrtf`).
+#[test]
+fn raw_hard_float_image_passes_a_stated_callee_its_float_argument() {
+    const CODE: &str = concat!(
+        "10b582b0144601aa00f01af89ded010ab5eec00af1ee10fa05db00f019f884ed000a",
+        "02b010bd9fed010af8e70000000000bf00bf00bf00bf00bf00bf00bf00bf00231360",
+        "704700bf00bf00bf00bf00bf08b52ded028bb0ee408a00f009f830ee080abdec028b",
+        "08bd00bf00bf00bf00bfb1eec00a704700bf00bf00bf00bf00bf",
+    );
+    let bytes: Vec<u8> = (0..CODE.len()).step_by(2).map(|i| u8::from_str_radix(&CODE[i..i + 2], 16).unwrap()).collect();
+    let path = common::scratch_file("raw-vfp-arg", "bin");
+    std::fs::write(&path, bytes).unwrap();
+    let binary = path.to_string_lossy().into_owned();
+    let sp = specs();
+    let spec = PathBuf::from(&sp).join("Ghidra/Processors/ARM/data/languages/ARM7_le.sla");
+    assert!(spec.exists(), "required processor spec missing; build specs before running integration tests");
+    for order in ["cycles", "off"] {
+        let (stdout, stderr, ok) = run_kuna(&[
+            "decompile-all", &binary, "--raw-image", "--target", "ARM:LE:32:Cortex", "--isa", "thumb",
+            "--base", "0x10000", "--entry", "0x10000", "--option", "protoorder", order, "--sleighpath", &sp,
+        ]);
+        assert!(ok, "raw decompile-all failed: {stderr}");
+        assert!(stdout.contains("float sub_10050(float a0)"), "{order}: {stdout}");
+        assert!(stdout.contains("sub_10050(v1)") && !stdout.contains("sub_10050()"), "{order}: {stdout}");
+    }
     std::fs::remove_file(path).unwrap();
 }
 
@@ -2662,7 +2722,13 @@ fn a_redone_recursive_function_reads_no_statement_of_its_own() {
         let look = structs(&chunk("look"));
         assert_eq!(walk.len(), 1, "{value}: walk names more than one structure:\n{}", chunk("walk"));
         assert_eq!(walk, look, "{value}: walk and look name different structures:\n{got}");
-        assert!(!chunk("walk").contains(" *)"), "{value}: walk casts a pointer:\n{}", chunk("walk"));
+        let walk_text = chunk("walk");
+        let own = walk.iter().next().unwrap();
+        assert_eq!(
+            walk_text.matches(" *)").count(),
+            walk_text.matches(&format!("({own} *)")).count(),
+            "{value}: walk casts a pointer to a type other than its structure:\n{walk_text}"
+        );
     }
 }
 
@@ -2892,7 +2958,7 @@ fn a_float_register_return_and_a_read_void_result_round_trip() {
         "float nanf(void)",
         "float sub_1150(void)",
         "return nanf((char *)0x203d);",
-        "v1 = sub_1150();",
+        "v1 = (a0 < 0.0f) ? sub_1150() : ",
         "unsigned int sub_11c0(void)",
         "unsigned long sub_11d0(void)",
         "unsigned long sub_11e0(void)",
@@ -2936,11 +3002,31 @@ fn a_float_register_return_and_a_read_void_result_round_trip() {
     }
 }
 
+/// `signthunk_mingw_O0.dll` (recipe in its `.c`): mingw -O0 takes the
+/// magnitude of `sin(x)` and negates `cos(x)`, `double`s returned through
+/// thunks to imports nothing declares, with an 8-byte mask. The thunks are
+/// `void` until their callers vote, and the high half of the `double` they
+/// leave is not undefined: each function keeps its mask and its 8 bytes.
+#[test]
+fn a_double_masked_after_an_undeclared_import_keeps_its_mask() {
+    let sp = specs();
+    let bin = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/signthunk_mingw_O0.dll");
+    let (stdout, stderr, ok) = run_kuna(&["decompile-all", bin.to_str().unwrap(), "--sleighpath", &sp, "--jobs", "1"]);
+    assert!(ok, "kuna decompile-all failed: {stderr}");
+    for (name, masks) in [("absin ", ["0x7fffffffffffffff", "ABS("]), ("negcos ", ["0x8000000000000000", "-cos("])] {
+        let printed = printed_functions(&stdout, &[name]);
+        assert!(masks.iter().any(|m| printed.contains(m)), "`{name}` lost its mask:\n{stdout}");
+        assert!(!printed.contains("unsigned int ") && !printed.contains("float "), "`{name}` narrowed its double:\n{stdout}");
+    }
+}
+
 /// `floatret_wrap_{gcc,clang}_O0`: `set_tz` and `restore_cwd` return what one
 /// of two calls returns in `eax`, `gi_as_f`/`set_gi_bits` move a float's bits
 /// through the `int` global `gi` that `use_gi` computes with, and `wrapneg`,
-/// `wrapabs`, `wrapnegd` and `twice` hand back the result of a callee whose
-/// recovery computes on the bits (`xorps`, `andps`) and returns an integer.
+/// `wrapnegd` and `twice` hand back the result of a callee whose recovery
+/// computes on the bits (`xor` in a general register) and returns an integer,
+/// while `wrapabs` hands back `absf`'s `andps` with the magnitude mask, which
+/// is a `float`.
 /// Before, `set_tz` returned the rest of `rax` it never set (`unsigned long`,
 /// `return v2;`), `gi_as_f` returned `gi` converted to a float, and the wrappers
 /// returned `(float)absf(a0)` -- each a value the binary does not compute. The
@@ -2971,7 +3057,8 @@ fn a_wrapper_returns_its_callees_result_round_trip() {
     assert!(ok, "kuna decompile-all failed: {stderr}");
     for want in [
         "unsigned int wrapneg(unsigned int a0)",
-        "unsigned int wrapabs(unsigned int a0)",
+        "float absf(float a0)",
+        "float wrapabs(float a0)",
         "unsigned long wrapnegd(unsigned long a0)",
         "unsigned int twice(unsigned int a0)",
     ] {
@@ -2996,21 +3083,32 @@ fn a_wrapper_returns_its_callees_result_round_trip() {
         }
     }
     let src = format!(
-        "#include <stdio.h>\n#include <string.h>\n{BITS}{globals}{printed}\n\
+        "#include <stdio.h>\n#include <string.h>\n{BITS}\
+         #define ABS(x) _Generic((x), float: __builtin_fabsf, double: __builtin_fabs)(x)\n\
+         static float f32(unsigned int u) {{ float f; memcpy(&f, &u, 4); return f; }}\n{globals}{printed}\n\
          int main(void) {{\n{init}  printf(\"%llx %llx %llx %llx\\n\", BITS(wrapneg(0x3fc00000u)) & 0xffffffff, \
-         BITS(wrapabs(0xbfa00000u)) & 0xffffffff, BITS(wrapnegd(0x3ff8000000000000ul)), BITS(twice(0x40400000u)) & 0xffffffff);\n  return 0;\n}}\n"
+         BITS(wrapabs(f32(0xbfa00000u))) & 0xffffffff, BITS(wrapnegd(0x3ff8000000000000ul)), BITS(twice(0x40400000u)) & 0xffffffff);\n  return 0;\n}}\n"
     );
     for (cc, got) in compile_and_run_each("floatret-wrap-clang", &src) {
         assert_eq!(got, "bfc00000 3fa00000 bff8000000000000 40400000", "{cc}: the printed C computes something else:\n{printed}");
     }
 
-    // gcc -O2 tail-jumps to the callee; the wrapper takes no parameter of its own
-    // (a separate gap), so this one is checked as text: the callee's integer bits
+    // gcc -O2 tail-jumps to the callee and negates and masks with `xorps` and
+    // `andps`, so `negf`, `absf` and their wrappers are floats. `wrapnegd` hands
+    // on the bits of a `double` flipped by `xorpd` and takes no parameter of its
+    // own (a separate gap), so it is checked as text: the callee's integer bits
     // are returned as they are, not converted.
     let bin = fixture("floatret_wrap_gcc_O2");
     let (stdout, stderr, ok) = run_kuna(&["decompile-all", &bin, "--sleighpath", &sp]);
     assert!(ok, "kuna decompile-all failed: {stderr}");
-    for want in ["unsigned long wrapneg(void)", "return negf(); // tail-call", "unsigned long wrapnegd(void)", "return negd(); // tail-call"] {
+    for want in [
+        "float negf(float a0)",
+        "float wrapneg(float a0)",
+        "return negf(a0); // tail-call",
+        "float wrapabs(float a0)",
+        "unsigned long wrapnegd(void)",
+        "return negd(); // tail-call",
+    ] {
         assert!(stdout.contains(want), "missing `{want}`:\n{stdout}");
     }
     let printed = printed_functions(&stdout, &["wrapneg ", "wrapabs ", "wrapnegd ", "twice "]);
@@ -3795,7 +3893,7 @@ fn a_restart_returns_what_the_restarted_pass_recovers() {
     };
     let printed = decompile(fixture.to_str().unwrap());
     assert!(
-        printed.contains("unsigned int sub_401020(unsigned int a0)") && printed.contains("return 0xffffffff;"),
+        printed.contains("unsigned int sub_401020(DWORD a0)") && printed.contains("return 0xffffffff;"),
         "{printed}"
     );
 
@@ -3810,7 +3908,7 @@ fn a_restart_returns_what_the_restarted_pass_recovers() {
     std::fs::write(&patched, &image).unwrap();
     let printed = decompile(patched.to_str().unwrap());
     assert!(
-        printed.contains("unsigned int sub_401020(unsigned int a0)") && printed.contains("return 0xffffffff;"),
+        printed.contains("unsigned int sub_401020(DWORD a0)") && printed.contains("return 0xffffffff;"),
         "{printed}"
     );
 }
@@ -5795,6 +5893,9 @@ int main(void) {
 /// clang builds (at -O0 its double conversion prints as partial-variable
 /// assignments, at -O2 its double return is lost, in either arm), and
 /// `pctx_print` out of gcc -O2, whose jump table prints as a call in either arm.
+/// `libctypes` is pinned to `opaque`: the round trip compiles beside the real
+/// `<stdio.h>`, so the libc records `structdefs` prints must stay the one-line
+/// shells it drops.
 #[test]
 fn a_pointer_field_round_trips_through_the_printed_c() {
     const PRELUDE: &str = "#include <stdbool.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\
@@ -5887,7 +5988,7 @@ int main(void) {
         for opt in ["off", "on"] {
             let args = [
                 "decompile-all", bin.as_str(), "--functions", funcs, "--sleighpath", sp.as_str(),
-                "--option", "structdefs", "on", "--option", "fieldtype", opt,
+                "--option", "structdefs", "on", "--option", "fieldtype", opt, "--option", "libctypes", "opaque",
             ];
             let (stdout, stderr, ok) = run_kuna(&args);
             assert!(ok, "kuna decompile-all failed: {stderr}");
@@ -5895,6 +5996,7 @@ int main(void) {
                 let args = [
                     "decompile-all", bin.as_str(), "--functions", "buf_shift,ent_release,ops_run,range_walk",
                     "--sleighpath", sp.as_str(), "--option", "structdefs", "on", "--option", "fieldtype", opt,
+                    "--option", "libctypes", "opaque",
                 ];
                 let (all, stderr, ok) = run_kuna(&args);
                 assert!(ok, "kuna decompile-all failed: {stderr}");
@@ -5958,6 +6060,115 @@ int main(void) {
                     String::from_utf8_lossy(&run.stdout),
                     want,
                     "{fixture} printed with option {opt} and built by {cc} computes a different value:\n{stdout}"
+                );
+            }
+        }
+    }
+}
+
+/// `printed` with each type definition kept only where it first appears.
+fn first_definitions(printed: &str) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = String::new();
+    let mut lines = printed.lines();
+    while let Some(line) = lines.next() {
+        let mut item = format!("{line}\n");
+        if line.starts_with("struct ") && line.ends_with('{') {
+            for l in lines.by_ref() {
+                item.push_str(l);
+                item.push('\n');
+                if l == "};" {
+                    break;
+                }
+            }
+        }
+        if !(line.starts_with("typedef ") || line.starts_with("struct ")) || seen.insert(item.clone()) {
+            out.push_str(&item);
+        }
+    }
+    out
+}
+
+/// (kuna `libctypes`) The table names `struct sockaddr` but gives it no
+/// members, so a read through `ai_addr` is at its byte offset, never a member
+/// of the incomplete type. `port_of` and `scope_of` in `libctypes_layouts_x86_64`
+/// read a `sockaddr_in` and a `sockaddr_in6` through it, `scope_of` 24 bytes in,
+/// past the 16 of a `struct sockaddr`. Under the default the printed C compiles
+/// against the records kuna itself declares and libc's `getaddrinfo`; `opaque`
+/// declares no `addrinfo` either, so it compiles against `<netdb.h>`. Each build,
+/// with gcc and clang at -O0 and -O2, computes what the source does.
+#[test]
+fn a_read_through_a_libc_record_without_members_round_trips() {
+    const MAIN: &str = r#"
+int s_port_of(const char *, const char *);
+long s_scope_of(const char *);
+int printf(const char *, ...);
+int main(void) {
+  const char *h4[] = {"127.0.0.1", "10.1.2.3", "300.1.1.1"}, *p4[] = {"8080", "1", "65535"};
+  const char *h6[] = {"fe80::1%3", "::1", "fe80::ab:cd%7", "127.0.0.1"};
+  int bad = 0;
+  for (int i = 0; i < 3; i++)
+    if ((int)port_of((char *)h4[i], (char *)p4[i]) != s_port_of(h4[i], p4[i])) { printf("port %s\n", h4[i]); bad++; }
+  for (int i = 0; i < 4; i++)
+    if ((long)scope_of((char *)h6[i]) != s_scope_of(h6[i])) { printf("scope %s\n", h6[i]); bad++; }
+  return bad != 0;
+}
+"#;
+    let bin = common::fixture("libctypes_layouts_x86_64");
+    let source = repo_root().join("decompiler/crates/kuna-analysis/tests/fixtures/libctypes_layouts_x86_64.c");
+    let sp = specs();
+    let compilers: Vec<&str> = ["gcc", "clang"]
+        .into_iter()
+        .filter(|cc| process::optional_output(Command::new(cc).arg("--version")).is_some())
+        .collect();
+    assert!(!compilers.is_empty(), "the round trip requires a C compiler");
+    for arm in ["glibc", "opaque"] {
+        let args = [
+            "decompile-all", bin.as_str(), "--functions", "port_of,scope_of", "--sleighpath", sp.as_str(),
+            "--option", "structdefs", "on", "--option", "libctypes", arm,
+        ];
+        let (stdout, stderr, ok) = run_kuna(&args);
+        assert!(ok, "kuna decompile-all failed (libctypes {arm}): {stderr}");
+        assert!(!stdout.contains("field_0x"), "libctypes {arm}: a read names a member at an offset:\n{stdout}");
+        let (prelude, printed) = if arm == "glibc" {
+            assert!(
+                stdout.contains("typedef struct sockaddr sockaddr; /* opaque */")
+                    && stdout.contains("v1 = ((unsigned short *)pai->ai_addr)[1];"),
+                "libctypes glibc: the port is not read through the incomplete sockaddr:\n{stdout}"
+            );
+            ("#include <stddef.h>\ntypedef unsigned char undefined1;\n", first_definitions(&stdout))
+        } else {
+            let kept: String = stdout.lines().filter(|l| !l.ends_with("/* opaque */")).map(|l| format!("{l}\n")).collect();
+            ("#include <stddef.h>\n#include <netdb.h>\ntypedef struct addrinfo addrinfo;\n", kept)
+        };
+        for cc in &compilers {
+            for level in ["-O0", "-O2"] {
+                let printed_c = common::scratch_file(&format!("libctypes-sockaddr-{arm}-{cc}{level}"), "c");
+                let reference = printed_c.with_extension("o");
+                let exe = printed_c.with_extension("exe");
+                std::fs::write(&printed_c, format!("{prelude}{printed}\n{MAIN}")).unwrap();
+                let out = Command::new(cc)
+                    .args(["-std=gnu11", "-w", level, "-c", "-o", reference.to_str().unwrap(), source.to_str().unwrap()])
+                    .args(["-Dport_of=s_port_of", "-Dscope_of=s_scope_of", "-Dmain=fixture_main"])
+                    .capped_output()
+                    .expect("spawn the C compiler");
+                assert!(out.status.success(), "{cc} {level} rejected the fixture source:\n{}", String::from_utf8_lossy(&out.stderr));
+                let out = Command::new(cc)
+                    .args(["-std=gnu11", "-w", level, "-o", exe.to_str().unwrap(), printed_c.to_str().unwrap()])
+                    .arg(reference.to_str().unwrap())
+                    .args(common::CC_GCC15_DEMOTE)
+                    .capped_output()
+                    .expect("spawn the C compiler");
+                assert!(
+                    out.status.success(),
+                    "{cc} {level} rejected the printed C (libctypes {arm}):\n{}\n{printed}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                let run = Command::new(&exe).capped_output().expect("run the round trip");
+                assert!(
+                    run.status.success(),
+                    "{cc} {level} (libctypes {arm}): the printed C computes a different value:\n{}\n{printed}",
+                    String::from_utf8_lossy(&run.stdout)
                 );
             }
         }
@@ -6602,7 +6813,7 @@ int main(void) {
                 ("\n  unsigned long v1; // stack - 0x28", "\n  long v1; // stack - 0x28"),
                 ("\n  unsigned int v2; // stack - 0x1c", "\n  int v2; // stack - 0x1c"),
                 ("if (0 <= (int)v2)", "if (0 <= v2)"),
-                ("if ((long)strlen(a0) <= (long)v1) // branch-flip", "if ((long)strlen(a0) <= v1) // branch-flip"),
+                ("((long)strlen(a0) <= (long)v1) ? -2 :", "((long)strlen(a0) <= v1) ? -2 :"),
             ],
             WRAPS,
         ),
@@ -9287,7 +9498,7 @@ fn a_big_endian_register_pair_round_trips_through_the_printed_c() {
             .split("// Function: ")
             .skip(1)
             .filter_map(|part| part.lines().nth(1))
-            .map(|sig| format!("{sig};\n"))
+            .map(|sig| format!("{};\n", sig.split(" //").next().unwrap()))
             .collect();
         let mut checks = String::from("  for (int i = 0; i < 10; i++)\n    for (int j = 0; j < 10; j++)\n");
         checks.push_str("      bad += (unsigned long long)wide_mul(xs[i], xs[j]) != (unsigned long long)((long long)xs[i] * xs[j]);\n");
@@ -9402,7 +9613,7 @@ fn an_argument_carried_across_a_call_into_the_low_word_is_returned() {
             let carry_b = callrettype_functions(&stdout, &["carry_b"]);
             assert!(carry_b.contains("return a1;"), "the little-endian control returns r1 as it arrived:\n{carry_b}");
         }
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let low_arity = sigs.iter().find(|s| s.contains("carry_low(")).map(|s| bejoin_arity(s)).unwrap_or(0);
         let words = if big_endian { ["hi", "lo"] } else { ["lo", "hi"] };
         let low_args = words[..low_arity.min(2)].join(", ");
@@ -9466,7 +9677,7 @@ fn an_avr_register_pair_joins_high_byte_first_as_a_value() {
     let sigs: Vec<&str> = printed.split("// Function: ").skip(1).filter_map(|part| part.lines().nth(1)).collect();
     assert_eq!(sigs.len(), 2, "both functions print:\n{stdout}");
     assert!(!printed.contains("return R25R24;"), "the pair is a value, not the global register:\n{printed}");
-    let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+    let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
     let src_text = format!(
         "#include <stdbool.h>\n#include <stdio.h>\n\
          char R1;\n\
@@ -9550,7 +9761,7 @@ fn a_big_endian_function_returning_one_register_keeps_it() {
         assert_eq!(sigs.len(), funcs.len(), "{fixture}: every function prints:\n{stdout}");
         assert!(!printed.contains("<< 0x20"), "{fixture}: no value is shifted into the high word:\n{printed}");
         let (stub_decls, stub_defs) = bejoin_stubs(&printed);
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let mut checks = String::new();
         for f in funcs {
             checks.push_str(match *f {
@@ -9636,7 +9847,7 @@ fn a_low_word_a_sparc_function_returns_on_purpose_is_part_of_the_value() {
             assert_eq!(bejoin_arity(sig), arity, "{fixture}: {f} keeps its parameters: {sig}");
         }
         let (stub_decls, stub_defs) = bejoin_stubs(&printed);
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let src_text = format!(
             "#include <stdbool.h>\n#include <stdio.h>\n\
              #define CONCAT44(h, l) ((unsigned long long)(unsigned int)(h) << 32 | (unsigned int)(l))\n\
@@ -9687,7 +9898,7 @@ fn a_64_bit_comparison_keeps_its_int_result_in_the_first_register() {
             let want = if sig.contains("big(") || sig.contains("sat(") { 2 } else { 4 };
             assert_eq!(bejoin_arity(sig), want, "{fixture}: {sig} keeps the source's word count");
         }
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let src_text = format!(
             "#include <stdbool.h>\n#include <stdio.h>\n\
              typedef unsigned long long u64; typedef long long i64; typedef unsigned u32;\n\
@@ -9758,7 +9969,7 @@ fn bejoin_reads_an_ints_stale_low_half_as_the_long_long_it_matches() {
             let printed = callrettype_functions(&stdout, funcs);
             let sigs: Vec<&str> = printed.split("// Function: ").skip(1).filter_map(|part| part.lines().nth(1)).collect();
             assert_eq!(sigs.len(), funcs.len(), "{fixture}: every function prints:\n{stdout}");
-            let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+            let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
             let ltz_args = if sigs.iter().any(|s| s.contains("ltz(") && bejoin_arity(s) == 1) { "ws[i]" } else { "ws[i], ws[j]" };
             let sum_hi_long = on && !fixture.contains("mips");
             let (sum64_want, sum_hi_want, wide_want, hi_want) = if on {
@@ -9856,7 +10067,7 @@ fn a_branch_chosen_flag_or_an_int_truncation_keeps_its_int_in_the_first_register
             let want = if sig.contains("pick") { 5 } else { 2 };
             assert_eq!(bejoin_arity(sig), want, "{fixture}: {sig} keeps the source's word count");
         }
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let refs: String = ALL.iter().map(|f| format!("#define {f} ref_{f}\n")).collect();
         let unrefs: String = ALL.iter().map(|f| format!("#undef {f}\n")).collect();
         let (tabs64, pick64) = if funcs.contains(&"pick64") {
@@ -9958,7 +10169,7 @@ fn a_range_check_returning_any_literal_or_flag_keeps_its_int_in_the_first_regist
             let want = if ["st_code2", "d_code", "d64"].iter().any(|f| sig.contains(f)) { 4 } else { 2 };
             assert_eq!(bejoin_arity(sig), want, "{fixture}: {sig} keeps the source's word count");
         }
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let refs: String = names.iter().map(|f| format!("#define {f} ref_{f}\n")).collect();
         let unrefs: String = names.iter().map(|f| format!("#undef {f}\n")).collect();
         let body: String = checks
@@ -10018,7 +10229,7 @@ fn a_division_by_a_constant_keeps_its_quotient_in_the_first_register() {
             let want = if ["m3(", "mk2(", "mk3(", "mk5("].iter().any(|f| sig.contains(f)) { 2 } else { 1 };
             assert_eq!(bejoin_arity(sig), want, "{fixture}: {sig} keeps the source's word count");
         }
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let refs: String = ALL.iter().map(|f| format!("#define {f} ref_{f}\n")).collect();
         let unrefs: String = ALL.iter().map(|f| format!("#undef {f}\n")).collect();
         let unary: String = UNARY
@@ -10102,7 +10313,7 @@ fn a_shift_that_carries_into_the_first_register_keeps_the_int() {
             };
             assert_eq!(bejoin_arity(sig), want, "{fixture}: {sig} keeps the source's word count");
         }
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let refs: String = ALL.iter().map(|f| format!("#define {f} ref_{f}\n")).collect();
         let unrefs: String = ALL.iter().map(|f| format!("#undef {f}\n")).collect();
         let binary: String = NARROW
@@ -10238,7 +10449,7 @@ fn bejoin_evidence_reads_a_callee_pair_alike_in_every_run() {
                     .split("// Function: ")
                     .skip(1)
                     .filter_map(|part| part.lines().find(|l| l.contains('(')))
-                    .map(|sig| format!("{sig};\n"))
+                    .map(|sig| format!("{};\n", sig.split(" //").next().unwrap()))
                     .collect();
                 let (stub_decls, stub_defs) = bejoin_stubs(&printed);
                 let src_text = format!(
@@ -10332,7 +10543,7 @@ fn bejoin_callers_read_a_pair_alike_in_every_run() {
             .split("// Function: ")
             .skip(1)
             .filter_map(|part| part.lines().find(|l| l.contains('(')))
-            .map(|sig| format!("{sig};\n"))
+            .map(|sig| format!("{};\n", sig.split(" //").next().unwrap()))
             .collect();
         let product = if wide.contains(&"umul64") { "bad += (u64)umul64((unsigned)a, (unsigned)b) != (u64)(unsigned)a * (unsigned)b;\n" } else { "" };
         let src_text = format!(
@@ -10462,7 +10673,7 @@ fn a_value_only_a_no_return_path_reads_proves_nothing() {
     assert_eq!(sigs.len(), names.len(), "every function prints:\n{evidence}");
     let zk = callrettype_functions(&evidence, &["zk"]);
     assert!(!zk.contains("CONCAT44"), "zk's product joins in the ABI's order:\n{zk}");
-    let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+    let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
     let src_text = format!(
         "#include <stdio.h>\n\
          #define CONCAT44(h, l) ((unsigned long long)(unsigned int)(h) << 32 | (unsigned int)(l))\n\
@@ -10593,7 +10804,7 @@ fn an_int_worked_out_from_the_high_half_of_a_temporary_keeps_it() {
             let words: usize = shape.chars().map(|c| if c == 'W' { 2 } else { 1 }).sum();
             assert_eq!(bejoin_arity(sig), words, "{fixture}: {sig} keeps the source's word count");
         }
-        let decls: String = sigs.iter().map(|sig| format!("{sig};\n")).collect();
+        let decls: String = sigs.iter().map(|sig| format!("{};\n", sig.split(" //").next().unwrap())).collect();
         let refs: String = SHAPES.iter().map(|(f, _)| format!("#define {f} ref_{f}\n")).collect();
         let unrefs: String = SHAPES.iter().map(|(f, _)| format!("#undef {f}\n")).collect();
         let checks: String = checked

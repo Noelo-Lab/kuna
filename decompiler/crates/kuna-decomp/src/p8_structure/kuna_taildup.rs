@@ -89,6 +89,7 @@ use kuna_num::opcodes::OpCode;
 use crate::action::{Action, ActionBase, ActionContext, ActionGroupList, ApplyResult};
 use crate::block::{block_flags, BlockType};
 use crate::funcdata::Funcdata;
+use crate::p8_structure::kuna_volatileshape as vs;
 use crate::context::BlockId;
 
 use kuna_base::marshal::ElementId;
@@ -240,6 +241,7 @@ impl Action for ActionTailDup {
         // counting switch-case and multigoto carriers, not just BlockGoto/BlockIf
         // (`kuna_gotolabel`), so a target a switch arm still jumps to keeps its label.
         crate::p8_structure::kuna_gotolabel::release_converted_labels(data, &converted_targets);
+        crate::p8_structure::kuna_gotolabel::drop_unreached_targets(data, &converted_targets);
 
         self.base_mut().count += count;
         0
@@ -294,7 +296,9 @@ pub(crate) fn return_call_tail_chain(data: &Funcdata, bb0: BlockId) -> Option<Ve
                     continue;
                 }
                 total_ops += 1;
-                match opref.code() {
+                // (kuna `volatileshape`) a volatile access duplicates like the global
+                // read or assignment it prints as: no store, no call.
+                match if vs::is_access(data, opref) { OpCode::CPUI_COPY } else { opref.code() } {
                     // STORE is never duplicated (a duplicated write is unsafe).
                     OpCode::CPUI_STORE => return None,
                     // angr permits up to max_calls_in_regions calls in the region.

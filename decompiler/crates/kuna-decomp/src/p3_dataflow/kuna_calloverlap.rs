@@ -175,26 +175,90 @@ pub(crate) fn auto_register(
 /// Whether the output guard may give the call `fc`, whose output is not
 /// locked, the model's first float return slot as the only output slot inside
 /// this wider register range, at its low end: x86-64 `XMM0_Qa` inside an `xmm0`
-/// the caller moves whole with `movapd` after the call. Only a callee the run
-/// has stated or recovered no returned value for takes it: an import, any
-/// callee of a single-function decompile, or one `decompile-all` recovered
-/// `void`, which the read then hands to `voidret`.
+/// the caller moves whole with `movapd` after the call, or inside the `zmm0`
+/// every VEX instruction writes. A callee the run has stated or recovered no
+/// returned value for takes it: an import, any callee of a single-function
+/// decompile, or one `decompile-all` recovered `void`, which the read then
+/// hands to `voidret`. So does an ELF import whatever `decompile-all`
+/// recovered for its PLT stub ([`import_float_output`]), and a callee stated
+/// or recovered to return a float in that slot ([`stated_float_output`]). A
+/// callee stated or recovered to return anything else does not: the slot
+/// holds what the caller left there, as gcc's `-fipa-ra` keeps a double in
+/// `xmm0` across a call to `int setg(int)`. Nor does a callee whose decoded
+/// body never writes the slot (`calleepreserves`).
 pub(crate) fn auto_float_output(
     fd: &crate::funcdata::Funcdata,
     fc: &crate::fspec::FuncCallSpecs,
     addr: &kuna_base::address::Address,
     size: int4,
 ) -> bool {
-    if float_output_slot(fc.proto(), addr, size).is_none() {
+    let Some((slot, slot_size)) = float_output_slot(fc.proto(), addr, size) else {
         return false;
-    }
+    };
+    let entry = fc.get_entry_address();
+    let unstated = entry.get_space().is_none_or(|space| {
+        let key = (space.get_index(), entry.get_offset());
+        fd.kuna_callret_stated(key).is_none()
+            && matches!(fd.kuna_callee_returns(key), None | Some(crate::kuna_voidret::Returns::Void))
+    });
+    (unstated || fd.get_arch().loader_call_imports.contains(entry) || stated_float_output(fd, fc, addr, size))
+        && !crate::p4_calls::kuna_calleepreserves::callee_preserves_range(fd, fc, &slot, slot_size)
+}
+
+/// Whether the run states or recovered the callee of `fc` returning a float in
+/// the slot [`auto_float_output`] guards ([`callee_float_return`]), and the
+/// callee is no `floatbits` helper, whose float is only the bits of its
+/// float-register input: its readers keep those bits as integers. A read such
+/// a callee's result connects is not filed as a reader that refuses its float
+/// (`voidret`): the float was there before the read was, and lua's `str_pack`
+/// copying a `double` into a byte buffer does not make `luaL_checknumber` void.
+pub(crate) fn stated_float_output(
+    fd: &crate::funcdata::Funcdata,
+    fc: &crate::fspec::FuncCallSpecs,
+    addr: &kuna_base::address::Address,
+    size: int4,
+) -> bool {
     let entry = fc.get_entry_address();
     let Some(space) = entry.get_space() else {
-        return true;
+        return false;
+    };
+    float_output_slot(fc.proto(), addr, size).is_some_and(|(slot, _)| {
+        !fd.kuna_callee_float_bits((space.get_index(), entry.get_offset()))
+            && callee_float_return(fd, fc).is_some_and(|(at, _)| at == slot)
+    })
+}
+
+/// Is `fc` a tail call: does a live RETURN share its instruction?
+pub(crate) fn is_tail_call(fd: &crate::funcdata::Funcdata, fc: &crate::fspec::FuncCallSpecs) -> bool {
+    fd.obank().get(fc.get_op()).is_some_and(|call| {
+        fd.obank().iter_at(call.get_addr()).any(|(_, id)| {
+            fd.obank().get(id).is_some_and(|op| op.code() == kuna_num::opcodes::OpCode::CPUI_RETURN && !op.is_dead())
+        })
+    })
+}
+
+/// Whether the callee of `fc` is an ELF import whose PLT stub `decompile-all`
+/// already recovered or states a returned value for, in the slot
+/// [`auto_float_output`] guards. The stub is one jump through the GOT, and the
+/// value it gained is the one its callers read. Such a read connects the
+/// result but is not filed as a reader that refuses the stub's float
+/// (`voidret`): `memcpy` of a `double` into an integer moves the bits out of
+/// `xmm0`, and the read was unassigned before.
+pub(crate) fn import_float_output(
+    fd: &crate::funcdata::Funcdata,
+    fc: &crate::fspec::FuncCallSpecs,
+    addr: &kuna_base::address::Address,
+    size: int4,
+) -> bool {
+    let entry = fc.get_entry_address();
+    let Some(space) = entry.get_space() else {
+        return false;
     };
     let key = (space.get_index(), entry.get_offset());
-    fd.kuna_callret_stated(key).is_none()
-        && matches!(fd.kuna_callee_returns(key), None | Some(crate::kuna_voidret::Returns::Void))
+    float_output_slot(fc.proto(), addr, size).is_some()
+        && fd.get_arch().loader_call_imports.contains(entry)
+        && !(fd.kuna_callret_stated(key).is_none()
+            && matches!(fd.kuna_callee_returns(key), None | Some(crate::kuna_voidret::Returns::Void)))
 }
 
 /// The storage of the float the callee of `fc` returns, when its output is
@@ -218,15 +282,15 @@ pub(crate) fn callee_float_return(
     }
 }
 
-/// The width of the float the callee of the tail call `fc` returns at the low
-/// end of the model's first float return slot, when that slot is the only
-/// output slot inside this wider register range, at its low end, and the
-/// callee returns a float narrower than the slot there
-/// ([`callee_float_return`]): an x86-64 `float` in the low lane of `XMM0_Qa`.
-/// The output guard takes that width, so a caller that clears or moves `xmm0`
-/// whole elsewhere returns the float its tail call returns. A call with code
-/// after it is left alone: a later heritage pass over the 8-byte slot would
-/// rewrite the 4-byte result into the slot's value from before the call.
+/// The width of the float the callee of `fc` returns at the low end of the
+/// model's first float return slot, when that slot is the only output slot
+/// inside this wider register range, at its low end, and the callee returns a
+/// float narrower than the slot there ([`callee_float_return`]): an x86-64
+/// `float` in the low lane of `XMM0_Qa`. The output guard takes that width at a
+/// tail call, so a caller that clears or moves `xmm0` whole elsewhere returns
+/// the float its tail call returns, and at a call with code after it where the
+/// guard takes the slot ([`auto_float_output`]), so a caller that keeps `xmm0`
+/// whole reads the float, not an 8-byte value the callee never wrote.
 pub(crate) fn float_lane_output(
     fd: &crate::funcdata::Funcdata,
     fc: &crate::fspec::FuncCallSpecs,
@@ -234,14 +298,11 @@ pub(crate) fn float_lane_output(
     size: int4,
 ) -> Option<int4> {
     let (slot, slot_size) = float_output_slot(fc.proto(), addr, size)?;
-    let call = fd.obank().get(fc.get_op())?;
-    if !fd.obank().iter_at(call.get_addr()).any(|(_, id)| {
-        fd.obank().get(id).is_some_and(|op| op.code() == kuna_num::opcodes::OpCode::CPUI_RETURN && !op.is_dead())
-    }) {
+    let (at, width) = callee_float_return(fd, fc)?;
+    if at != slot || width >= slot_size {
         return None;
     }
-    let (at, width) = callee_float_return(fd, fc)?;
-    (at == slot && width < slot_size).then_some(width)
+    (is_tail_call(fd, fc) || auto_float_output(fd, fc, addr, size)).then_some(width)
 }
 
 /// The model's first float return slot of `proto`, when the output is not

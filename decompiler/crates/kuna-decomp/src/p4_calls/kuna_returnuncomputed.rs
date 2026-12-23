@@ -72,7 +72,10 @@
 //! return, and so does a value read out of global memory, the program's own data
 //! (`mov ax,[g]; mov dx,[g+2]; ret` returns the `long` at `g`). Anything the walk
 //! cannot classify is treated as computed, so an unfamiliar shape keeps today's
-//! answer.
+//! answer. The whole-function walk also counts a slot of the function's own frame
+//! that a call's INDIRECT guards before anything wrote it: the call filled it
+//! through the address the function handed it (`dwSpiRead(dev,reg,0,&buf,4);
+//! return buf;`).
 //!
 //! The global carve-out holds only for a pair joined in its ABI's order. On an
 //! ABI that returns the first register high, a pair [`crate::kuna_bejoin`] does
@@ -187,6 +190,7 @@ fn computes_everywhere(data: &Funcdata, vn: VarnodeId, placed_at: Option<&Addres
             return false;
         }
         match op.code() {
+            OpCode::CPUI_INDIRECT if filled_by_call(data, op) => continue,
             OpCode::CPUI_COPY | OpCode::CPUI_INDIRECT | OpCode::CPUI_SUBPIECE => {
                 work.extend(op.get_in(0));
             }
@@ -198,6 +202,29 @@ fn computes_everywhere(data: &Funcdata, vn: VarnodeId, placed_at: Option<&Addres
         }
     }
     true
+}
+
+/// Is `ind` a call's INDIRECT on a slot of the function's own frame that nothing
+/// wrote before it? Heritage guards a frame slot at a call only where its
+/// address may reach the callee, so the call is what fills it: `dwSpiRead32`
+/// passes `&buf` to `dwSpiRead` and returns `buf`, which the walk would
+/// otherwise end at the slot's unwritten value. A slot written before the call
+/// (a register saved there) is followed as usual, and so is one at or above the
+/// entry stack pointer, the caller's.
+fn filled_by_call(data: &Funcdata, ind: &crate::op::PcodeOp) -> bool {
+    let Some(slot) = ind.get_in(0).and_then(|vn| data.vbank().get(vn)) else { return false };
+    let space = slot.get_space();
+    if space.get_type() != spacetype::IPTR_SPACEBASE
+        || slot.get_def().is_some()
+        || crate::p4_calls::kuna_varargstale::signed(space, slot.get_offset()) >= 0
+    {
+        return false;
+    }
+    let Some(iop) = ind.get_in(1).and_then(|vn| data.vbank().get(vn)) else { return false };
+    let call = OpId::from(slotmap::KeyData::from_ffi(iop.get_offset()));
+    data.obank()
+        .get(call)
+        .is_some_and(|o| matches!(o.code(), OpCode::CPUI_CALL | OpCode::CPUI_CALLIND))
 }
 
 /// The walk, carrying the input-parameter carve-out's **placement** test.

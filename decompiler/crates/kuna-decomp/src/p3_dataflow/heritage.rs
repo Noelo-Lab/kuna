@@ -104,9 +104,9 @@ pub type VariableStack = crate::kuna_fasthash::FxHashMap<Address, Vec<crate::con
 /// A block [`Heritage::rename_recurse`] has entered and not yet left: its
 /// dom-children (`next` is the first not yet walked) and what it pops on exit.
 struct RenameFrame {
-    children: Vec<BlockId>,
+    block_index: usize,
     next: usize,
-    writelist: Vec<crate::context::VarnodeId>,
+    write_start: usize,
     guarded: Vec<Address>,
 }
 
@@ -961,6 +961,9 @@ pub struct Heritage {
     /// (kuna) This pass's user operations with memory effects
     /// ([`super::kuna_memoryguard::memory_ops`]), found at most once.
     memory_ops: Option<Vec<crate::context::OpId>>,
+    /// The copy and fill builtins `repstring frame` placed over the frame
+    /// ([`crate::kuna_repstring::frame_builtins`]), found at most once a pass.
+    frame_builtins: Option<Vec<crate::context::OpId>>,
     /// (kuna `haltloopguard`) This pass's exitless loops, found at most once.
     halt_loops: Option<Vec<BlockId>>,
     /// (kuna `varargstale`) Whether this pass's function has an exact pop at
@@ -1045,6 +1048,7 @@ impl Heritage {
             persist_pruned: Vec::new(),
             persist_skips: None,
             memory_ops: None,
+            frame_builtins: None,
             halt_loops: None,
             vararg_exact: None,
             halt_loop_marks: BTreeMap::new(),
@@ -1728,6 +1732,7 @@ impl Heritage {
                 .then_some((&*read, &full_write_ops[..], &partial_write_ops[..]));
             self.guard_calls(fd, fl, addr, size, write, live.as_ref(), sparse);
             super::kuna_memoryguard::guard_memory(fd, &mut self.memory_ops, fl, addr, size, write);
+            super::kuna_memoryguard::guard_frame_builtins(fd, &mut self.frame_builtins, fl, addr, size, write);
             self.guard_returns(fd, fl, addr, size, write);
             if (fl & varnode_flags::persist) != 0 {
                 let heads = self.halt_loops.get_or_insert_with(|| super::kuna_haltloopguard::exitless_loops(fd));
@@ -2111,17 +2116,30 @@ impl Heritage {
                             || overlap_level >= super::kuna_calloverlap::LEVEL_FULL)
                             .then(|| super::kuna_calloverlap::float_lane_output(fd, fc, &trans_addr, size))
                             .flatten();
+                        // A callee that already returns a value there
+                        // (`import_float_output`, `stated_float_output`); a tail
+                        // call's lane is filed as before.
+                        let known = (lane.is_none() || !super::kuna_calloverlap::is_tail_call(fd, fc))
+                            && overlap_level == super::kuna_calloverlap::LEVEL_AUTO
+                            && !super::kuna_calloverlap::auto_register(fd.get_arch().manage(), fc.proto(), &trans_addr, size, true)
+                            && (super::kuna_calloverlap::import_float_output(fd, fc, &trans_addr, size)
+                                || super::kuna_calloverlap::stated_float_output(fd, fc, &trans_addr, size));
                         if crate::p4_calls::kuna_registerslots::guard_output(
                             fd, fc, addr, &trans_addr, size, write,
-                        ) || ((lane.is_some()
+                        ) {
+                            // Range is handled, don't do additional guarding.
+                            effecttype = effect_type::UNAFFECTED;
+                        } else if (lane.is_some()
                             || overlap_level >= crate::p3_dataflow::kuna_calloverlap::LEVEL_FULL
                             || (overlap_level == super::kuna_calloverlap::LEVEL_AUTO
                                 && (super::kuna_calloverlap::auto_register(fd.get_arch().manage(), fc.proto(), &trans_addr, size, true)
                                     || super::kuna_calloverlap::auto_float_output(fd, fc, &trans_addr, size))))
                             && self
-                                .try_output_overlap_guard(fd, fc, addr, &trans_addr, size, lane, write))
+                                .try_output_overlap_guard(fd, fc, addr, &trans_addr, size, lane, write)
                         {
-                            // Range is handled, don't do additional guarding.
+                            if known {
+                                fd.kuna_note_known_float_read(fc.get_op());
+                            }
                             effecttype = effect_type::UNAFFECTED;
                         }
                     } else {
@@ -4436,21 +4454,23 @@ impl Heritage {
         bl: BlockId,
         varstack: &mut VariableStack,
     ) -> KunaResult<()> {
-        let mut open = vec![self.rename_block(fd, bl, varstack)?];
+        let mut writes = Vec::new();
+        let mut open = vec![self.rename_block(fd, bl, varstack, &mut writes)?];
         while let Some(top) = open.last_mut() {
-            if let Some(&child) = top.children.get(top.next) {
+            if let Some(&child) = self.domchild[top.block_index].get(top.next) {
                 top.next += 1;
-                let frame = self.rename_block(fd, child, varstack)?;
+                let frame = self.rename_block(fd, child, varstack, &mut writes)?;
                 open.push(frame);
                 continue;
             }
             let done = open.pop().expect("rename_recurse: open block");
-            for vnout in done.writelist {
-                let key = fd.vbank().get(vnout).expect("rename_recurse: pop out").get_addr().clone();
-                if let Some(stack) = varstack.get_mut(&key) {
+            for &vnout in &writes[done.write_start..] {
+                let key = fd.vbank().get(vnout).expect("rename_recurse: pop out").get_addr();
+                if let Some(stack) = varstack.get_mut(key) {
                     stack.pop();
                 }
             }
+            writes.truncate(done.write_start);
             for key in done.guarded.iter().rev() {
                 self.load_reads.pop(key);
             }
@@ -4483,18 +4503,23 @@ impl Heritage {
         fd: &mut crate::funcdata::Funcdata,
         bl: BlockId,
         varstack: &mut VariableStack,
+        writes: &mut Vec<crate::context::VarnodeId>,
     ) -> KunaResult<RenameFrame> {
         use kuna_num::opcodes::OpCode;
-        let mut writelist: Vec<crate::context::VarnodeId> = Vec::new();
+        let write_start = writes.len();
         let mut guarded: Vec<Address> = Vec::new();
 
-        let ops: Vec<crate::context::OpId> = self.block_ops(fd, bl);
+        let block_index = fd.bblocks_ref().block(bl).get_index() as usize;
         let mut halt_marks = if self.halt_loop_marks.is_empty() {
             None
         } else {
-            self.halt_loop_marks.remove(&(fd.bblocks_ref().block(bl).get_index() as usize))
+            self.halt_loop_marks.remove(&block_index)
         };
-        for op in ops {
+        // Input assembly prepends entry ops and load guards go before
+        // already reached loads. Neither changes the unvisited suffix.
+        let mut cursor = fd.bb_op_head(bl);
+        while let Some(op) = cursor {
+            cursor = fd.bb_op_next(op);
             if self.load_reads.has_guards() {
                 self.rename_load_guards(fd, op, varstack, &mut guarded)?;
             }
@@ -4528,15 +4553,7 @@ impl Heritage {
                             },
                             None => continue,
                         };
-                    let mut vnnew = match varstack.get(&key).and_then(|s| s.last().copied()) {
-                        Some(top) => top,
-                        None => {
-                            let nv = self.new_entry_input(fd, in_size, &key)?;
-                            varstack.entry(key.clone()).or_default().push(nv);
-                            nv
-                        }
-                    };
-                    let mut depth = varstack.get(&key).map_or(0, |s| s.len());
+                    let (mut vnnew, mut depth) = self.rename_top(fd, varstack, &key, in_size)?;
                     // INDIRECTs and their op really happen AT SAME TIME.
                     let same_time = {
                         let nvref = fd.vbank().get(vnnew).expect("rename_recurse: vnnew");
@@ -4557,15 +4574,13 @@ impl Heritage {
                         // no-store critical path never produces.
                         let from_op = op_from_const(fd, def);
                         if from_op == Some(op) {
-                            let stacklen = varstack.get(&key).map(|s| s.len()).unwrap_or(0);
-                            if stacklen == 1 {
+                            if depth == 1 {
                                 let nv = self.new_entry_input(fd, in_size, &key)?;
                                 varstack.entry(key.clone()).or_default().insert(0, nv);
                                 vnnew = nv;
-                                depth = 1;
                             } else {
-                                vnnew = varstack[&key][stacklen - 2];
-                                depth = stacklen - 1;
+                                depth -= 1;
+                                vnnew = varstack[&key][depth - 1];
                             }
                         }
                     }
@@ -4593,7 +4608,7 @@ impl Heritage {
             fd.vbank_mut().get_mut(vnout).expect("rename_recurse: out").clear_active_heritage();
             let okey = fd.vbank().get(vnout).expect("rename_recurse: out").get_addr().clone();
             varstack.entry(okey).or_default().push(vnout);
-            writelist.push(vnout);
+            writes.push(vnout);
         }
 
         if let Some(addrs) = halt_marks.take() {
@@ -4604,30 +4619,15 @@ impl Heritage {
         for i in 0..size_out {
             let subbl = fd.bblocks_ref().block(bl).get_out(i);
             let slot = fd.bblocks_ref().block(bl).get_out_rev_index(i);
-            // Only the block's *leading* MULTIEQUALs are visited (the C++ walk
-            // breaks at the first op that is not one), so collect that prefix
-            // instead of materializing every op of the successor: this runs
-            // once per CFG edge per heritage pass and the successors of a large
-            // function's blocks are mostly ordinary code.  Nothing in the body
-            // can change an op's opcode or its position in the block, so the
-            // prefix taken here is the prefix the live walk would see.
-            let subops: Vec<crate::context::OpId> = {
-                let mut leading = Vec::new();
-                let mut cur = fd.bb_op_head(subbl);
-                while let Some(o) = cur {
-                    if fd.obank().get(o).expect("rename_recurse: stale multiop").code()
-                        != OpCode::CPUI_MULTIEQUAL
-                    {
-                        break;
-                    }
-                    leading.push(o);
-                    cur = fd.bb_op_next(o);
+            let mut cursor = fd.bb_op_head(subbl);
+            while let Some(multiop) = cursor {
+                let o = fd.obank().get(multiop).expect("rename_recurse: stale multiop");
+                if o.code() != OpCode::CPUI_MULTIEQUAL {
+                    break;
                 }
-                leading
-            };
-            for multiop in subops {
+                cursor = fd.bb_op_next(multiop);
                 let (vnin, key, in_size) =
-                    match fd.obank().get(multiop).expect("rename_recurse: multiop").get_in(slot) {
+                    match o.get_in(slot) {
                         Some(vnin) => {
                             let vinref = fd.vbank().get(vnin).expect("rename_recurse: multi in");
                             if vinref.is_heritage_known() {
@@ -4643,16 +4643,8 @@ impl Heritage {
                         }
                         None => continue,
                     };
-                let mut vnnew = match varstack.get(&key).and_then(|s| s.last().copied()) {
-                    Some(top) => top,
-                    None => {
-                        let nv = self.new_entry_input(fd, in_size, &key)?;
-                        varstack.entry(key.clone()).or_default().push(nv);
-                        nv
-                    }
-                };
+                let (mut vnnew, depth) = self.rename_top(fd, varstack, &key, in_size)?;
                 if self.load_reads.active() {
-                    let depth = varstack.get(&key).map_or(0, |s| s.len());
                     if let Some(copy) = self.load_guard_copy(fd, &key, depth, vnnew) {
                         vnnew = copy;
                     }
@@ -4666,9 +4658,27 @@ impl Heritage {
             }
         }
 
-        let i = fd.bblocks_ref().block(bl).get_index() as usize;
-        let children: Vec<BlockId> = self.domchild[i].clone();
-        Ok(RenameFrame { children, next: 0, writelist, guarded })
+        Ok(RenameFrame { block_index, next: 0, write_start, guarded })
+    }
+
+    /// The reaching definition and its one-based depth, shared by ordinary
+    /// reads, successor phi inputs, and load guards.
+    #[allow(clippy::mutable_key_type)]
+    fn rename_top(
+        &self,
+        fd: &mut crate::funcdata::Funcdata,
+        varstack: &mut VariableStack,
+        key: &Address,
+        size: int4,
+    ) -> KunaResult<(crate::context::VarnodeId, usize)> {
+        if let Some(stack) = varstack.get(key) {
+            if let Some(&top) = stack.last() {
+                return Ok((top, stack.len()));
+            }
+        }
+        let input = self.new_entry_input(fd, size, key)?;
+        varstack.entry(key.clone()).or_default().push(input);
+        Ok((input, 1))
     }
 
     /// (kuna `loadguardreads`) Read each range guarded at the LOAD `op` as
@@ -4688,15 +4698,7 @@ impl Heritage {
         };
         for (index, pair) in ranges {
             let (key, size) = self.load_reads.range(index).clone();
-            let top = match varstack.get(&key).and_then(|s| s.last().copied()) {
-                Some(top) => top,
-                None => {
-                    let nv = self.new_entry_input(fd, size, &key)?;
-                    varstack.entry(key.clone()).or_default().push(nv);
-                    nv
-                }
-            };
-            let depth = varstack.get(&key).map_or(0, |s| s.len());
+            let (top, depth) = self.rename_top(fd, varstack, &key, size)?;
             self.load_reads.reach(top, op, index, pair, depth);
             guarded.push(key);
         }
@@ -4753,16 +4755,6 @@ impl Heritage {
             fd.op_insert_before(copyop, load);
             self.load_copy_ops.push(copyop);
         }
-    }
-
-    /// Borrow a block's ops in execution order (C++ `bl->beginOp()..endOp()`),
-    /// snapshotting into a `Vec` so the recursive walk can mutate the IR.
-    fn block_ops(
-        &self,
-        fd: &crate::funcdata::Funcdata,
-        bl: BlockId,
-    ) -> Vec<crate::context::OpId> {
-        fd.bb_ops(bl)
     }
 
     /// Perform the renaming algorithm for the current address ranges (C++
@@ -5256,6 +5248,10 @@ impl Heritage {
                     parts.cut_span(start as usize, v.get_size() as usize).map(|span| (vn, span))
                 })
                 .collect();
+            if !self.disjoint.get(idx).new_addresses() {
+                let markers: Vec<_> = cut.iter().map(|&(vn, _)| vn).collect();
+                self.decline_late_read_delay(fd, &addr, &markers);
+            }
             for (vn, (lo, hi)) in cut {
                 let at = &addr + lo as i64;
                 retired.extend(self.remove_revisited_markers(fd, &[vn], &at, (hi - lo) as int4));
@@ -5337,6 +5333,7 @@ impl Heritage {
         self.persist_sparse = self.persist_cross_product(fd);
         self.persist_memory.clear();
         self.memory_ops = None;
+        self.frame_builtins = None;
         self.halt_loops = None;
         self.halt_loop_marks.clear();
         self.halt_loop_reach.clear();
@@ -5346,8 +5343,16 @@ impl Heritage {
                 break;
             }
             let mut memrange = self.disjoint.get(idx).clone();
-            let maxw =
+            let mut maxw =
                 self.collect(fd, &mut memrange, &mut readvars, &mut writevars, &mut inputvars, &mut removevars);
+            // (kuna `latereaddelay`) Size the range by its live pieces only.
+            if !removevars.is_empty()
+                && memrange.addr.get_space().is_some_and(|spc| {
+                    super::kuna_latereaddelay::raised(spc, self.get_info(spc).deadcodedelay)
+                })
+            {
+                maxw = super::kuna_latereaddelay::live_width(fd, &readvars, &writevars, &inputvars);
+            }
             // refinement (heritage.cc:2611-2619): only when size>4 && max<size.
             let byte_copy = memrange.addr.get_space()
                 .zip(fd.get_arch().manage().get_stack_space())
@@ -5408,6 +5413,11 @@ impl Heritage {
             if skip {
                 idx += 1;
                 continue;
+            }
+            if !removevars.is_empty() && !memrange.new_addresses() {
+                self.decline_late_read_delay(fd, &memrange.addr, &removevars);
+                // (kuna) No guard runs here to replace a call's narrower INDIRECTs.
+                super::kuna_revisitcalls::keep_call_effects(fd, &memrange.addr, size, &mut removevars, &mut writevars);
             }
             if !removevars.is_empty() {
                 // removeRevisitedMarkers (heritage.cc:245): deletes stale
@@ -6466,6 +6476,9 @@ impl Heritage {
                 }
             }
             let mut needwarning = false;
+            // (kuna `latereaddelay`) A late argument read raised the dead-code
+            // delay in this pass; the restart is requested.
+            let mut late_bumped = false;
             let mut warnvn: Option<crate::context::VarnodeId> = None;
 
             let mut ids: Vec<crate::context::VarnodeId> = fd.vbank().loc_space_ids(&space);
@@ -6503,8 +6516,11 @@ impl Heritage {
                         && !fd.is_jumptable_recovery_on()
                     {
                         needwarning = true;
-                        self.bump_deadcode_delay_persisted(fd, &space);
+                        late_bumped = self.bump_deadcode_delay_persisted(fd, &space);
                         warnvn = Some(vn);
+                    }
+                    if !late_bumped && self.infolist[i].deadremoved > 0 && !fd.is_jumptable_recovery_on() {
+                        late_bumped = self.raise_late_read_delay(fd, &space, vn);
                     }
                     self.disjoint.add(key, resolved_size, memrange_flags::old_addresses);
                 } else {
@@ -6526,8 +6542,15 @@ impl Heritage {
                             continue;
                         }
                         needwarning = true;
-                        self.bump_deadcode_delay_persisted(fd, &space);
+                        late_bumped = self.bump_deadcode_delay_persisted(fd, &space);
                         warnvn = Some(vn);
+                    }
+                    if !late_bumped
+                        && self.infolist[i].deadremoved > 0
+                        && !fd.is_jumptable_recovery_on()
+                        && !fd.vbank().get(vn).is_some_and(|v| v.is_heritage_known())
+                    {
+                        late_bumped = self.raise_late_read_delay(fd, &space, vn);
                     }
                 }
             }
@@ -6605,15 +6628,64 @@ impl Heritage {
     /// can take both `&mut Funcdata` for `setRestartPending` and `&mut Override`)
     /// and moved back; the [`RestartLog`] remains function-local (cosmetic — it
     /// records restart events for diagnostics, no behavioral effect).
+    ///
+    /// Returns whether a delay was installed (and a restart requested).
     fn bump_deadcode_delay_persisted(
         &mut self,
         fd: &mut crate::funcdata::Funcdata,
         spc: &Rc<AddrSpace>,
-    ) {
+    ) -> bool {
         let mut ovr = std::mem::take(fd.get_override_mut());
         let mut log = RestartLog::new();
+        let before = ovr.has_deadcode_delay(spc);
         self.bump_deadcode_delay(fd, &mut ovr, &mut log, spc);
+        let installed = !before && ovr.has_deadcode_delay(spc);
         *fd.get_override_mut() = ovr;
+        installed
+    }
+
+    /// (kuna `latereaddelay`) Where upstream's one bump is already installed,
+    /// raise the delay for `vn`, a late register argument of a call, to this
+    /// pass and restart ([`super::kuna_latereaddelay`]). Returns
+    /// whether the delay was raised.
+    fn raise_late_read_delay(
+        &mut self,
+        fd: &mut crate::funcdata::Funcdata,
+        spc: &Rc<AddrSpace>,
+        vn: crate::context::VarnodeId,
+    ) -> bool {
+        if !fd.get_override_mut().has_deadcode_delay(spc) || fd.get_override().late_reads_declined() {
+            return false;
+        }
+        let current = self.get_info(spc).deadcodedelay;
+        let Some(delay) = super::kuna_latereaddelay::raised_delay(fd, spc, vn, current, self.pass) else {
+            return false;
+        };
+        fd.get_override_mut().insert_deadcode_delay(spc, delay);
+        fd.set_restart_pending(true);
+        fd.kuna_set_restart_now();
+        true
+    }
+
+    /// (kuna `latereaddelay`) Under a raised delay, `markers` of a revisited
+    /// range at `addr` that no new guard will replace include a call's guard:
+    /// restart with upstream's one bump, and raise no delay again.
+    fn decline_late_read_delay(
+        &mut self,
+        fd: &mut crate::funcdata::Funcdata,
+        addr: &Address,
+        markers: &[crate::context::VarnodeId],
+    ) {
+        let Some(spc) = addr.get_space().cloned() else { return };
+        if !super::kuna_latereaddelay::raised(&spc, self.get_info(&spc).deadcodedelay)
+            || !super::kuna_latereaddelay::guards_a_call(fd, markers)
+        {
+            return;
+        }
+        fd.get_override_mut().insert_deadcode_delay(&spc, spc.get_deadcode_delay() + 1);
+        fd.get_override_mut().decline_late_reads();
+        fd.set_restart_pending(true);
+        fd.kuna_set_restart_now();
     }
 }
 
@@ -7763,6 +7835,38 @@ mod tests {
         assert_eq!(action.perform(&mut good, &mut next_ctx), 0);
         assert!(next_ctx.error.is_none());
         assert_eq!(good.get_heritage_pass(), 1);
+    }
+
+    #[test]
+    fn rename_keeps_parent_writes_and_pops_each_sibling() {
+        use kuna_num::opcodes::OpCode;
+        let mut fd = build_fd();
+        let b = build_cfg(&mut fd, 4, &[(0, 1), (0, 2), (1, 3)]);
+        let addr = raddr(&fd, 0x100);
+        let mut h = Heritage::new();
+        h.build_info_list(&fd);
+        h.build_adt(&fd);
+        let mut defs = Vec::new();
+        for &bl in &b[..2] {
+            let op = fd.new_op(1, fd.get_address().clone());
+            fd.op_set_opcode_code(op, OpCode::CPUI_COPY);
+            let value = fd.new_constant(4, 1);
+            fd.op_set_input(op, value, 0).unwrap();
+            let out = fd.new_varnode_out(4, &addr, op).unwrap();
+            fd.vbank_mut().get_mut(out).unwrap().set_active_heritage();
+            fd.op_insert_end(op, bl);
+            defs.push(out);
+        }
+        for &bl in &b[2..] {
+            append_read(&mut fd, bl, &addr, 4);
+        }
+        let mut stack = VariableStack::default();
+        h.rename_recurse(&mut fd, b[0], &mut stack).unwrap();
+        assert!(stack[&addr].is_empty());
+        for (&bl, &def) in b[2..].iter().zip(&defs) {
+            let read = fd.bb_op_head(bl).unwrap();
+            assert_eq!(fd.obank().get(read).unwrap().get_in(0), Some(def));
+        }
     }
 
     #[test]

@@ -85,8 +85,8 @@ const SPELLED: &[(&[&str], &str, &str)] = &[
     (&["auto", "split"], "isdig", "  return 0x30 <= a0 && a0 <= 0x39;"),
     (&["merged"], "scaled", "  if ((unsigned long)(a0 - 1U) <= 0x1ffffffffffffffe)"),
     (&["auto", "split"], "scaled", "  if (1 <= a0 && a0 <= 0x1fffffffffffffff)"),
-    (&["merged", "auto"], "number", "  while ((unsigned char)(v1 - 0x30U) <= 9) {"),
-    (&["split"], "number", "  while (0x30 <= v1 && v1 <= 0x39) {"),
+    (&["merged", "auto"], "number", "  while (v1 = *a0, (unsigned char)(v1 - 0x30U) <= 9) {"),
+    (&["split"], "number", "  while (v1 = *a0, 0x30 <= v1 && v1 <= 0x39) {"),
     (&["merged"], "ctl", "    if ((a0 == 7) || ((2 <= (unsigned int)(a1 - 9U) && (a1 != 5))))"),
     (&["auto", "split"], "ctl", "    if ((a0 == 7) || (((a1 < 9 || 10 < a1) && (a1 != 5))))"),
 ];
@@ -125,7 +125,19 @@ fn a_split_range_test_round_trips_through_the_printed_c() {
     let funcs = FUNCS.join(",");
     let path = common::fixture("rangetest_gcc_O2_x86_64");
     for value in ["merged", "auto", "split"] {
-        let args = ["decompile-all", path.as_str(), "--functions", funcs.as_str(), "--option", "rangetest", value];
+        // forstep wide would print ctl's step-first loop as a for; the spellings pin the binary's order
+        let args = [
+            "decompile-all",
+            path.as_str(),
+            "--functions",
+            funcs.as_str(),
+            "--option",
+            "rangetest",
+            value,
+            "--option",
+            "forstep",
+            "mid",
+        ];
         let (text, err, rc) = common::run_kuna(&args);
         assert_eq!(rc, 0, "rangetest {value}: {err}");
         for &(values, name, line) in SPELLED {

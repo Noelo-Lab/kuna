@@ -151,7 +151,7 @@ const AGGRESSIVE_OVERRIDES: &[(&str, &str)] = &[
     // Shipped OFF because the decbench O2 sample moved aggregate GED by +60 (it is
     // -163 and +56 GED-perfect at O0); preset membership delivers it to the page.
     ("rettriangle", "on"),
-    ("iteexpr", "on"), // angr-style ?: recovery over computed-expression arms (readability)
+    ("iteexpr", "on"), // the shipped default; kept so the preset owns it
     // Recover the scalar loop for readability. Kept in aggressive mode because
     // this hides the compiler's vector stride and duplicated loop body.
     ("devectorize", "on"),
@@ -171,9 +171,9 @@ const AGGRESSIVE_OVERRIDES: &[(&str, &str)] = &[
     // structures; 0/675 datatest assertions move with it on.
     ("stackstruct", "on"),
     // (kuna DIV-98) Elide a void function's trailing bare `return;`, the statement
-    // the C source it came from does not have. A shipped default; kept so the
-    // preset owns it.
-    ("voidtailreturn", "on"),
+    // the C source it came from does not have, and print a `return;` inside the
+    // loop it ends with as `break;`. A shipped default; kept so the preset owns it.
+    ("voidtailreturn", "break"),
     ("importdata", "on"), // a shipped default; kept so the preset owns it
     // (kuna, DIV-99) Fold the Cortex-M `isCurrentModePrivileged()` guard the
     // vendored ARM SLEIGH wraps around every VERSION_7M MRS/MSR. A shipped
@@ -446,8 +446,9 @@ mod tests {
             );
         }
         // Every aggressive override turns its option on; `aif` takes its aligned
-        // cursor, `returndup` its shipped `auto` and `ppc32picimports` its `abi` proof.
-        let valued = [("aif", "strict"), ("returndup", "auto"), ("ppc32picimports", "abi")];
+        // cursor, `returndup` its shipped `auto`, `ppc32picimports` its `abi` proof
+        // and `voidtailreturn` its shipped `break`.
+        let valued = [("aif", "strict"), ("returndup", "auto"), ("ppc32picimports", "abi"), ("voidtailreturn", "break")];
         for pair in valued {
             assert!(agg.contains(&pair), "aggressive must set `{} {}`", pair.0, pair.1);
         }
@@ -584,12 +585,27 @@ mod tests {
               // the `__divdi3` quotient its low word or its whole return (see its
               // catalog row), so the preset must not turn it on.
               "libgccsigs",
+              // `importtestedarg` reads a value a caller only tests in an
+              // argument register as an argument of an undeclared import: GCC
+              // tests a flag in `edi` before `call g_io_error_quark@plt`, and
+              // clang -O2 invents arguments at 36 to 43 of 132 generated calls
+              // (see its catalog row), so the preset must not turn it on.
+              "importtestedarg",
               // `regionedgeorder` changes which edge the region structurer cuts,
               // and with it which tail is wrapped and which becomes a guard
               // return. On the decbench corpus the preset's ordering matched the
               // source's control flow in 9 fewer O2 and 82 fewer O0 functions
               // than the default ordering, and in none more.
               "regionedgeorder",
+              // `regionfalseclause` folds the false-edge if-then arm (Ghidra
+              // ruleBlockIf i == 0) before the short-circuit/loop/edge-order
+              // passes run; with it on, seven pinned chainassoc / loopcontinue /
+              // regionedgeorder stage assertions re-associate their nested
+              // predicates (semantically equivalent, same evaluation order, but
+              // a different parenthesization/guard-return shape). It is a
+              // deliberate opt-in pending that interaction reconciliation and a
+              // corpus sweep; the preset must not turn it on yet.
+              "regionfalseclause",
               "jnicalls",
               // `retpop` states pops that are right, but over 604 i386 crackmes
               // PEs the right offsets dropped arguments the guessed ones print
@@ -658,6 +674,11 @@ mod tests {
             // Allocation recovery selects the ordinary function-lifetime stack
             // model; arbitrary stack switching remains outside that model.
             "stackalloc",
+            // (kuna `vftableshape`) Names the vftables of a PE built without
+            // RTTI. No kept table was wrong on the measured images, but it
+            // ships opt-in without the aggressive-mode PE sweep and speed
+            // measurement a preset flip needs.
+            "vftableshape",
         ];
 
         let agg = mode_overrides("aggressive").unwrap();

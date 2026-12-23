@@ -120,6 +120,9 @@ impl<'a> A64Tables<'a> {
             named: None,
             next_table: self.extent.then_some(&next_table),
             entered: None,
+            drained: false,
+            revalue: false,
+            within: None,
         };
         let read = register_targets(
             translate, code_space, self.data_space.as_ref(), &decoded, from, &branch, self.pool, exec, &reach,

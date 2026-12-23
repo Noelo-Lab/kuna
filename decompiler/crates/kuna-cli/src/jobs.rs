@@ -102,7 +102,8 @@ const RUN_RERUN_FAILURES: usize = 16;
 /// refused allocation does, before the worker reaches its first chunk,
 /// `synth:serial` names synthesized structures by the one-worker serial path,
 /// `synth:force` renames no function and `synth:noinstall` makes a worker
-/// refuse the replayed structures.  `<addr>` is a byte address (`0x` hex or
+/// refuse the replayed structures, `reconcile:calls` has the pool reconcile only
+/// the calls and not an export's global types.  `<addr>` is a byte address (`0x` hex or
 /// decimal), or `*` for every target.
 pub(crate) const JOBS_FAULT_ENV: &str = "KUNA_JOBS_FAULT";
 
@@ -165,6 +166,13 @@ impl SynthWorker {
     }
 }
 
+/// Whole-image searches the parent can share with a reduced-load worker.
+#[derive(Default)]
+pub(crate) struct WorkerDiscovery {
+    pub(crate) arm_frames: Option<String>,
+    pub(crate) cold_entries: Option<Vec<u64>>,
+}
+
 /// Everything a worker needs on its command line, resolved once by the parent.
 pub(crate) struct PoolConfig<'a> {
     pub(crate) jobs: usize,
@@ -176,10 +184,16 @@ pub(crate) struct PoolConfig<'a> {
     pub(crate) mode: &'static str,
     pub(crate) options: &'a [(String, String)],
     pub(crate) func_decls: Vec<String>,
+    /// (issue #1971) The `--boundaries` ranges, as `--define-function` spells
+    /// them; a worker reads them from the scratch directory.
+    pub(crate) boundaries: Vec<String>,
+    pub(crate) strict_boundaries: bool,
     pub(crate) jump_assertions: &'a [kuna_console::assertions::Directive],
     pub(crate) no_vars: bool,
     pub(crate) want_proto: bool,
     pub(crate) want_provenance: bool,
+    /// Ask each worker for each record's token map (`--tokens`).
+    pub(crate) want_tokens: bool,
     /// Ask each worker for its rendered user-defined type definitions — the
     /// `decompile-project` `.h` block, which is a whole-program artifact built
     /// after the loop from types the loop itself interns.
@@ -217,9 +231,7 @@ pub(crate) struct PoolConfig<'a> {
     /// workers of any larger pool type neither, as a serial run that is not
     /// callee-first does not.
     pub(crate) elem_objects: bool,
-    /// (kuna `armframes`) The parent's frame-recovery record, which a worker
-    /// replays instead of searching the image again.
-    pub(crate) arm_frames: Option<String>,
+    pub(crate) discovery: WorkerDiscovery,
     /// Told about the first decompile of every target as its chunk lands — the
     /// `decompile-project --progress` feed.
     pub(crate) watch: Option<&'a dyn PoolWatch>,
@@ -491,6 +503,14 @@ impl Session {
     /// snapshotted there, so workers and retries never reopen the user's file.
     fn open(cfg: &PoolConfig, inventory: &[TargetSpec]) -> Result<Session, String> {
         let scratch = ScratchDir::create()?;
+        for (values, file) in [(&cfg.func_decls, DECLARATIONS_FILE), (&cfg.boundaries, BOUNDARIES_FILE)] {
+            if listed_in_file(values) {
+                let mut lines = values.join("\n");
+                lines.push('\n');
+                std::fs::write(scratch.path().join(file), lines)
+                    .map_err(|e| format!("cannot write the worker's {file}: {e}"))?;
+            }
+        }
         if !cfg.jump_assertions.is_empty() {
             let lines: Vec<_> = cfg.jump_assertions.iter().map(|d|
                 d.raw.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -502,7 +522,13 @@ impl Session {
             let path = scratch.path().join(INVENTORY_FILE);
             std::fs::write(&path, encode_spec(inventory))
                 .map_err(|e| format!("cannot write the worker inventory {}: {e}", path.display()))?;
-            if let Some(record) = &cfg.arm_frames {
+            if let Some(entries) = &cfg.discovery.cold_entries {
+                let path = scratch.path().join(COLD_ENTRIES_FILE);
+                let bytes = serde_json::to_vec(entries).map_err(|e| format!("encoding cold entries: {e}"))?;
+                std::fs::write(&path, bytes)
+                    .map_err(|e| format!("cannot write cold entries {}: {e}", path.display()))?;
+            }
+            if let Some(record) = &cfg.discovery.arm_frames {
                 let path = scratch.path().join(ARM_FRAMES_FILE);
                 std::fs::write(&path, record)
                     .map_err(|e| format!("cannot write the worker frame record {}: {e}", path.display()))?;
@@ -1095,6 +1121,9 @@ impl Worker {
         if cfg.want_provenance {
             cmd.arg("--jobs-provenance");
         }
+        if cfg.want_tokens {
+            cmd.arg("--jobs-tokens");
+        }
         if cfg.want_types {
             cmd.arg("--jobs-types");
         }
@@ -1120,8 +1149,20 @@ impl Worker {
         if !cfg.jump_assertions.is_empty() {
             cmd.arg("--assert").arg(format!("@{}", scratch.join("jumps.assert").display()));
         }
-        for decl in &cfg.func_decls {
-            cmd.arg("--define-function").arg(decl);
+        for (flag, values, file) in [
+            ("--define-function", &cfg.func_decls, DECLARATIONS_FILE),
+            ("--boundaries", &cfg.boundaries, BOUNDARIES_FILE),
+        ] {
+            if listed_in_file(values) {
+                cmd.arg(flag).arg(format!("@{}", scratch.join(file).display()));
+            } else {
+                for value in values {
+                    cmd.arg(flag).arg(value);
+                }
+            }
+        }
+        if cfg.strict_boundaries {
+            cmd.arg("--strict-boundaries");
         }
         // The parent's resolved options, verbatim — except the one decision a
         // worker must NOT inherit.  `fast_funcdisc` is the whole-binary function
@@ -1647,6 +1688,7 @@ fn lost_result(t: &TargetSpec, reason: &str) -> FuncResult {
         proto: None,
         emitted_c_name: None,
         call_declarations: Vec::new(),
+        registers: Vec::new(),
         callwide_prototypes: Vec::new(),
         variables: Vec::new(),
         types: Vec::new(),
@@ -1661,6 +1703,7 @@ fn lost_result(t: &TargetSpec, reason: &str) -> FuncResult {
         ranges: Vec::new(),
         synth: None,
         pointerargs: None,
+        stdarg: false,
         warnings: Vec::new(),
         detail: None,
     }
@@ -1764,6 +1807,19 @@ pub(crate) const INVENTORY_FILE: &str = "inventory.spec";
 /// The parent's `armframes` record, replayed by every worker that did not run
 /// its own discovery.
 pub(crate) const ARM_FRAMES_FILE: &str = "armframes.record";
+pub(crate) const COLD_ENTRIES_FILE: &str = "cold-entries.json";
+
+/// (issue #1971) The parent's `--define-function` declarations and
+/// `--boundaries` ranges: files, because a map of 300,000 ranges does not fit in
+/// a worker's argument vector (`E2BIG`).
+pub(crate) const DECLARATIONS_FILE: &str = "declarations.txt";
+pub(crate) const BOUNDARIES_FILE: &str = "boundaries.txt";
+
+/// Whether a worker reads `values` from a scratch file. A file line ends at `#`,
+/// so a list in which a name holds one keeps the argument form.
+fn listed_in_file(values: &[String]) -> bool {
+    !values.is_empty() && !values.iter().any(|value| value.contains('#'))
+}
 
 /// The replayed synthesized structures a [`SynthWorker::Force`] worker installs.
 pub(crate) const SYNTH_TABLE_FILE: &str = "synth.table";
@@ -1804,6 +1860,10 @@ pub(crate) struct Faults {
     /// `synth:noinstall`: a worker refuses the replayed structures, which is
     /// what a field type it cannot rebuild would do to it.
     synth_noinstall: bool,
+    /// `reconcile:calls`: the pool reconciles only the calls' pointer
+    /// arguments, as it did before an export's global types, so a test can
+    /// show that the pool's global pass is what it checks.
+    calls_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1815,6 +1875,11 @@ enum Fault {
 }
 
 impl Faults {
+    /// Whether the pool skips its export's global-type pass (`reconcile:calls`).
+    pub(crate) fn calls_only(&self) -> bool {
+        self.calls_only
+    }
+
     pub(crate) fn from_env() -> Faults {
         std::env::var(JOBS_FAULT_ENV).map(|raw| Faults::parse(&raw).0).unwrap_or_default()
     }
@@ -1857,6 +1922,10 @@ impl Faults {
                     }
                     "synth" if arg == "noinstall" => {
                         faults.synth_noinstall = true;
+                        return Some(());
+                    }
+                    "reconcile" if arg == "calls" => {
+                        faults.calls_only = true;
                         return Some(());
                     }
                     "panic" => Fault::Panic,
@@ -2084,6 +2153,11 @@ mod tests {
             proto: Some("void main(void);".into()),
             emitted_c_name: Some("main_linkage".into()),
             call_declarations: vec!["int external_value(int value);".into()],
+            registers: vec![kuna_decomp::kuna_unitregisters::RegisterDecl {
+                name: "mpidr_el1".into(),
+                size: 8,
+                declaration: "unsigned long mpidr_el1".into(),
+            }],
             callwide_prototypes: vec![kuna_decomp::kuna_callwide::ExportPrototype {
                 name: "proved".into(), entry: 0x401020, signed: true,
                 inputs: vec![true, false], definition: false,
@@ -2180,8 +2254,47 @@ mod tests {
             ranges: vec![(0x401200, 0x401210), (0x401220, 0x401233)],
             synth: None,
             pointerargs: None,
+            stdarg: true,
             warnings: Vec::new(),
-            detail: None,
+            // (`--tokens`) A token map, so the codec's detail block is exercised.
+            detail: Some(Box::new(kuna_console::inspect::FuncDetail {
+                tokens: vec![kuna_decomp::kuna_srcmap::CodeToken {
+                    line: 2,
+                    col: 4,
+                    len: 7,
+                    kind: kuna_decomp::prettyprint::TokenKind::Variable,
+                    color: kuna_decomp::prettyprint::SyntaxHighlight::GlobalColor,
+                    text: "frame_é".into(),
+                    address: Some(0x401004),
+                    callee: None,
+                    var: Some(1),
+                    decl: Some("local"),
+                    type_text: Some("struct Pair".into()),
+                }],
+                tokens_error: Some("pointer-argument casts are not in the token map".into()),
+                globals: vec![kuna_console::inspect::GlobalRef {
+                    name: "counter".into(),
+                    address: 0x404020,
+                    size: 4,
+                    type_name: "int".into(),
+                }],
+                token_globals: vec![Some(0)],
+                stack_homes: vec![("frame_é".into(), vec![-24, 8])],
+            })),
+        }
+    }
+
+    fn same_detail(a: Option<&kuna_console::inspect::FuncDetail>, b: Option<&kuna_console::inspect::FuncDetail>) -> bool {
+        match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.tokens == b.tokens
+                    && a.tokens_error == b.tokens_error
+                    && a.globals == b.globals
+                    && a.token_globals == b.token_globals
+                    && a.stack_homes == b.stack_homes
+            }
+            _ => false,
         }
     }
 
@@ -2195,6 +2308,7 @@ mod tests {
             && a.proto == b.proto
             && a.emitted_c_name == b.emitted_c_name
             && a.call_declarations == b.call_declarations
+            && a.registers == b.registers
             && a.callwide_prototypes == b.callwide_prototypes
             && a.aliases == b.aliases
             && a.object_location == b.object_location
@@ -2202,6 +2316,8 @@ mod tests {
             && a.ranges == b.ranges
             && a.field_calls == b.field_calls
             && a.pointerargs == b.pointerargs
+            && a.stdarg == b.stdarg
+            && same_detail(a.detail.as_deref(), b.detail.as_deref())
             && a.warnings == b.warnings
             && a.synth == b.synth
             && a.line_mappings == b.line_mappings
@@ -2254,12 +2370,43 @@ mod tests {
             entry: ("ram".into(), a.byte_address),
             parameters: vec![None, Some(kuna_decomp::kuna_pointerargs::Parameter {
                 storage: (("register".into(), 0x38), 8), spelling: "unsigned char *".into(),
+                kind: kuna_decomp::kuna_pointerargs::Kind::BytePointer,
             })],
             calls: vec![kuna_decomp::kuna_pointerargs::Call {
                 callee: ("ram".into(), 0x1000), index: 1,
                 storage: (("register".into(), 0x38), 8), actual: "unsigned long *".into(),
                 position: kuna_decomp::kuna_pointerargs::Position { line: 3, column: 7 },
                 expression: "&v1".into(),
+                site: kuna_decomp::kuna_pointerargs::Site::AddressOf,
+            }]
+            .into_iter()
+            .chain({
+                use kuna_decomp::kuna_pointerargs::{Kind, Site};
+                // One site of every other shape, so a decoder that reads one as
+                // another (an integer value as a pointer one) fails the frame check.
+                [
+                    ("v2", Site::Value(Kind::Integer)),
+                    ("v3", Site::Value(Kind::Pointer)),
+                    ("v4", Site::Value(Kind::BytePointer)),
+                    ("&v5", Site::ByteAddressOf),
+                    ("&v6", Site::AddressNoCasts),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (expression, site))| kuna_decomp::kuna_pointerargs::Call {
+                    callee: ("ram".into(), 0x1000), index: 1,
+                    storage: (("register".into(), 0x38), 8), actual: String::new(),
+                    position: kuna_decomp::kuna_pointerargs::Position { line: 4 + i, column: 7 },
+                    expression: expression.into(),
+                    site,
+                })
+            })
+            .collect(),
+            names: vec![kuna_decomp::kuna_pointerargs::Name {
+                text: "mode".into(),
+                position: kuna_decomp::kuna_pointerargs::Position { line: 4, column: 2 },
+                storage: Some(0x5000),
+                declaration: Some("unsigned short mode".into()),
             }],
         });
         let warning = |address, text: &str, line| {
@@ -2280,6 +2427,7 @@ mod tests {
             proto: None,
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),
@@ -2294,6 +2442,7 @@ mod tests {
             ranges: Vec::new(),
             synth: None,
             pointerargs: None,
+            stdarg: false,
             warnings: Vec::new(),
             detail: None,
         };
@@ -2325,7 +2474,7 @@ mod tests {
     }
 
     #[test]
-    fn result_encoding_matches_the_version_thirteen_wire_layout() {
+    fn result_encoding_matches_the_version_eighteen_wire_layout() {
         let dir = ScratchDir::create().unwrap();
         let path = dir.path().join("wire.bin").to_string_lossy().into_owned();
         let result = FuncResult {
@@ -2338,6 +2487,7 @@ mod tests {
             proto: None,
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),
@@ -2352,11 +2502,12 @@ mod tests {
             ranges: Vec::new(),
             synth: None,
             pointerargs: None,
+            stdarg: false,
             warnings: Vec::new(),
             detail: None,
         };
         let expected = [
-            b"KUNAJOBRES13\x01\x59\0\0\0".as_slice(),
+            b"KUNAJOBRES19\x01\x5f\0\0\0".as_slice(),
             b"\x10\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0",
             b"\xff\xff\xff\xff\xff\xff\xff\xff",
             b"\x01\0\0\0f\0\x01\x01\0\0\0e\0\0",
@@ -2373,7 +2524,10 @@ mod tests {
             b"\0\0", // synth and pointer arguments
             b"\0\0\0\0", // warnings
             b"\0\0\0\0", // call declarations
+            b"\0\0\0\0", // registers
             b"\0\0\0\0", // callwide prototypes
+            b"\0", // token map
+            b"\0", // stdarg
         ]
         .concat();
         ResultWriter::create(&path).unwrap().push(&result).unwrap();
@@ -2429,8 +2583,10 @@ mod tests {
             parameters: vec![Some(kuna_decomp::kuna_pointerargs::Parameter {
                 storage: (("register".into(), 0x38), 8),
                 spelling: "unsigned char *".into(),
+                kind: kuna_decomp::kuna_pointerargs::Kind::BytePointer,
             })],
             calls: Vec::new(),
+            names: Vec::new(),
         };
         for (before, warnings, records) in [
             (None, vec![at.clone(), shell.clone()], [at_bytes.as_slice(), &shell_bytes]),
@@ -2837,6 +2993,9 @@ mod tests {
         let (f, rejected) = Faults::parse("synth:serial,synth:force,synth:noinstall,synth:other");
         assert!(f.synth_serial && f.synth_force && f.refuses_synth_install());
         assert_eq!(rejected, vec!["synth:other"]);
+        let (f, rejected) = Faults::parse("reconcile:calls,reconcile:all");
+        assert!(f.calls_only() && !Faults::default().calls_only());
+        assert_eq!(rejected, vec!["reconcile:all"]);
 
         let dir = ScratchDir::create().unwrap();
         Faults::default().before_target(dir.path(), 0x1000);
@@ -2893,6 +3052,7 @@ mod tests {
             proto: None,
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),
@@ -2907,6 +3067,7 @@ mod tests {
             ranges: Vec::new(),
             synth: None,
             pointerargs: None,
+            stdarg: false,
             warnings: Vec::new(),
             detail: None,
         };
@@ -2933,10 +3094,13 @@ mod tests {
             mode: "fast",
             options: &[],
             func_decls: Vec::new(),
+            boundaries: Vec::new(),
+            strict_boundaries: false,
             jump_assertions: &[],
             no_vars: false,
             want_proto: false,
             want_provenance: false,
+            want_tokens: false,
             want_types: false,
             want_callee_hints: false,
             want_pointer_arguments: false,
@@ -2951,7 +3115,7 @@ mod tests {
             synth_base: None,
             serial_callee_first: false,
             elem_objects: false,
-            arm_frames: None,
+            discovery: WorkerDiscovery::default(),
             watch: None,
         }
     }
@@ -3098,6 +3262,16 @@ mod tests {
         let fixed = plan_chunks(&targets, Some(7), 16);
         assert!(fixed[..fixed.len() - 1].iter().all(|c| c.len() == 7));
         assert!(whales.contains(&fixed[0][0]));
+    }
+
+    /// A worker reads a long declaration list from its scratch file, unless a
+    /// name in it holds a `#`, which a file line would cut.
+    #[test]
+    fn a_list_with_a_hash_in_a_name_stays_in_argv() {
+        let list = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        assert!(!listed_in_file(&[]));
+        assert!(listed_in_file(&list(&["0x1000-0x1010=f", "0x1010+4"])));
+        assert!(!listed_in_file(&list(&["0x1000-0x1010=f", "0x1010+4=f::{closure#0}"])));
     }
 
     /// The `.h` merge only claims identity when one shard holds every

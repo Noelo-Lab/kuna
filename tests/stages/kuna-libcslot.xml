@@ -1,0 +1,131 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    A libc record keeps a frame slot it shares with another object only on
+    evidence that ties it to a call that takes it by name (`libctypes glibc`,
+    `kuna_libcslot::release_shared`).
+
+    Both passes load `libctypes_shared_x86_64` (built from the `.c` beside it,
+    gcc -O2, no `-g`). In eight of its functions `fstat` or `stat` fills a
+    `struct stat` on one branch, and the other branch puts another object in
+    the same slot: a pair of words that `memcpy`, `read` or a function of the
+    program fills and the function then reads (`from_heap`, `from_read`,
+    `from_helper`), a pair the function builds and hands on through a pointer a
+    branch picks, a struct member or a variable element (`via_join`,
+    `via_request`, `via_index`), a pair read back at a variable element with no
+    call (`local_only`), and the `int[2]` that `open_pair` fills (`make_dirs`,
+    gnulib's `make_dir_parents` and `savewd_chdir`). `member_out` and
+    `times_out` hand members of a genuine record on, to a function of the
+    program and to `utimensat`.
+
+    Pass 1 (`off`) is the control: no record is laid out, `member_out` hands
+    `show_ts` a plain local (#1). Pass 2 (`glibc`, the default) keeps the
+    record where the calls tie it: `stat` takes it by name before `show_ts` is
+    handed `st_mtim` and `utimensat` `st_atim` (#2, #3). In the eight shared
+    slots no access is tied to `fstat` (the other object's calls and writes lie
+    on no path through it, and its reads take what another call filled), so the
+    record gives the slot back and no word is read or stored through a stat
+    member (#4): the words `read` filled are read at byte offsets (#5), the
+    four built pairs store their first word at a byte offset (#6), and
+    `make_dirs` passes the descriptor `open_pair` filled at a byte offset, not
+    as `st_dev` (#7), and reads the mode `stat` filled at its offset (#8).
+
+    The same pass decompiles `lo_fill` and `lo_read`, where `fstat` takes
+    turns in a loop with a pair `fill2` or `read` fills, and a third pass
+    loads the clang build of the same source (`libctypes_shared_clang_x86_64`)
+    for `lo_vol`, `lo_seq` and `lo_memset`, which write a pair in such a loop,
+    and `s_before_vol`, which writes one before `fstat`. `fstat` only fills
+    the record, so no value it overwrites is tied to it, and a read is not
+    tied around the loop: the pairs are read at byte offsets (#9), and the
+    pair's first word is stored at one (#6, #10).
+
+    The script ends on the default (`glibc`): the gate is a process environment
+    variable, and the corpus runs in one process.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>option libctypes off</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_shared_x86_64</com>
+  <com>option returndup record</com>
+  <com>read symbols</com>
+  <com>load function from_read</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function member_out</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option libctypes glibc</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_shared_x86_64</com>
+  <com>option returndup record</com>
+  <com>read symbols</com>
+  <com>load function from_heap</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function from_read</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function from_helper</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function via_join</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function via_request</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function via_index</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function local_only</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function make_dirs</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function member_out</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function times_out</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lo_fill</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lo_read</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/libctypes_shared_clang_x86_64</com>
+  <com>option returndup record</com>
+  <com>read symbols</com>
+  <com>load function lo_vol</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lo_seq</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function lo_memset</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>load function s_before_vol</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="LIBCSLOT #1: off, member_out hands show_ts a plain local" min="1" max="1">return show_ts\(v2\);</stringmatch>
+<stringmatch name="LIBCSLOT #2: glibc, stat takes the record by name, so show_ts is handed its st_mtim member" min="1" max="1">return show_ts\(&amp;buf\.st_mtim\);</stringmatch>
+<stringmatch name="LIBCSLOT #3: glibc, utimensat is handed st_atim and st_mode is read as a member" min="1" max="1">return utimensat\(-100,a1,&amp;buf\.st_atim,0\) \+ buf\.st_mode;</stringmatch>
+<stringmatch name="LIBCSLOT #4: and no word of another object in a slot fstat fills is read or stored through a stat member anywhere in this file" min="0" max="0">buf\.st_(dev|ino|nlink)</stringmatch>
+<stringmatch name="LIBCSLOT #5: glibc, from_read reads the two words read() filled at byte offsets" min="1" max="1">\(\(uint8 \*\)&amp;buf\)\[2\] = \*\(unsigned long \*\)&amp;buf - \(\(unsigned long \*\)&amp;buf\)\[1\];</stringmatch>
+<stringmatch name="LIBCSLOT #6: glibc, via_join, via_request, via_index, local_only and clang s_before_vol store the first word of their pair at a byte offset" min="5" max="5">\*\(uint8 \*\)&amp;buf = a1;</stringmatch>
+<stringmatch name="LIBCSLOT #7: glibc, make_dirs passes the descriptor open_pair filled at a byte offset, not as st_dev" min="1" max="1">return own_dir\(\*\(unsigned int \*\)&amp;buf,a1,a2\);</stringmatch>
+<stringmatch name="LIBCSLOT #8: glibc, and reads the mode stat filled at its byte offset, since the slot is given back whole" min="1" max="1">if \(\(\(\(unsigned int \*\)&amp;buf\)\[6\] &amp; 0xf000\) == 0x4000\)</stringmatch>
+<stringmatch name="LIBCSLOT #9: glibc, lo_fill and lo_read read the pair fill2 or read filled at byte offsets" min="2" max="2">v3 (\+= \*\(unsigned long \*\)&amp;buf \*|= \(v3 \+ \*\(unsigned long \*\)&amp;buf\) -) \(\(unsigned long \*\)&amp;buf\)\[1\];</stringmatch>
+<stringmatch name="LIBCSLOT #10: glibc, clang lo_vol, lo_seq and lo_memset store the first word of their pair at a byte offset" min="3" max="3">\*\(uint8 \*\)&amp;buf = (v4|v5|0);</stringmatch>
+</decompilertest>

@@ -122,7 +122,7 @@ fn w8_fw_universalaction_allgroups_full_order_count_head_tail() {
         "all universalAction passes are ported; UNPORTED_ALLOWLIST must be empty"
     );
     assert_eq!(
-        nonblank, 325,
+        nonblank, 342,
         "full kuna schedule registration count changed"
     );
 
@@ -139,11 +139,11 @@ fn w8_fw_universalaction_allgroups_full_order_count_head_tail() {
     );
 
     let tail: Vec<&str> =
-        lines.iter().rev().take(11).map(|l| name_of(l)).collect::<Vec<_>>().into_iter().rev().collect();
+        lines.iter().rev().take(12).map(|l| name_of(l)).collect::<Vec<_>>().into_iter().rev().collect();
     assert_eq!(
         tail,
         vec![
-            "fatalchain", "retshape", "tailform", "boolret", "iteregion", "iteboolean", "nestand", "paramcopyhoist",
+            "armtail", "flaghoist", "tailjoin", "boolret", "iteregion", "iteboolean", "nestand", "condnest", "paramcopyhoist",
             "lowerswitchkeep", "prototypewarnings", "stop",
         ]
     );

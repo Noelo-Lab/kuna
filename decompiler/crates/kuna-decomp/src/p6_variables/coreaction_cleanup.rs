@@ -277,23 +277,13 @@ fn mark_output_storage_addr_tied(data: &mut Funcdata) {
     // special case: a register joining constants or stack/transient locals (boolless
     // `ACC` joining `#1`, condconst) is NOT all-persist and stays tied, so the
     // byte-identical clusters are unaffected.
-    let marker_writes: Vec<crate::context::VarnodeId> = written
+    let marker_writes: Vec<_> = written
         .iter()
-        .copied()
-        .filter(|&vn| {
-            data.vbank()
-                .get(vn)
-                .and_then(|v| v.get_def())
-                .map(|def| data.obank().get(def).map(|o| o.is_marker()).unwrap_or(false))
-                .unwrap_or(false)
-        })
+        .filter_map(|&vn| data.vbank().get(vn)?.get_def())
+        .filter(|&def| data.obank().get(def).is_some_and(|o| o.is_marker()))
         .collect();
     let all_marker_inputs_persist = !marker_writes.is_empty()
-        && marker_writes.iter().all(|&vn| {
-            let def = match data.vbank().get(vn).and_then(|v| v.get_def()) {
-                Some(d) => d,
-                None => return false,
-            };
+        && marker_writes.iter().all(|&def| {
             let (ni, is_indirect) = match data.obank().get(def) {
                 Some(o) => (o.num_input(), o.code() == OpCode::CPUI_INDIRECT),
                 None => return false,
@@ -460,7 +450,9 @@ fn mark_output_storage_addr_tied(data: &mut Funcdata) {
         // (the marker-write tie itself is the fall-through below).  This runs
         // independently of the proto's output-lock state: C++ `inScope` never ties
         // a transient processor register whether or not the output is locked.
-        let has_marker_write = !marker_writes.is_empty();
+        if marker_writes.is_empty() {
+            return;
+        }
 
         // (kuna LOSS-241 transient-register over-tie fix) Even WITH a control-flow
         // join marker, a return register is NOT a whole-function local C++ ties when
@@ -487,32 +479,27 @@ fn mark_output_storage_addr_tied(data: &mut Funcdata) {
         // ACC write reads another ACC version), so its `// acc` storage rendering is
         // preserved.  This is an IR-shape test (a same-address def-use chain among the
         // return-register SSA versions), not a name/address/value special case.
-        // `targets` is the (small) set of same-size/same-address return-register
-        // Varnodes; a `Vec::contains` membership test keeps the lookup deterministic
-        // (ADR 0002 forbids HashSet) without needing an ordered set for this size.
+        // Test the same size and address key as iter_loc_size_addr without
+        // scanning all versions of the return register for every operand.
         let has_transient_self_chain = written.iter().any(|&vn| {
-            let def = match data.vbank().get(vn).and_then(|v| v.get_def()) {
-                Some(d) => d,
-                None => return false,
-            };
-            let (is_marker, ni) = match data.obank().get(def) {
-                Some(o) => (o.is_marker(), o.num_input()),
-                None => return false,
-            };
-            // A `marker` (phi/indirect) join IS the whole-function variable, not a
-            // transient computation; only an ordinary p-code op that consumes another
-            // same-address SSA version marks an intermediate.
-            if is_marker {
+            let Some(op) = data
+                .vbank()
+                .get(vn)
+                .and_then(|v| v.get_def())
+                .and_then(|d| data.obank().get(d))
+            else {
                 return false;
-            }
-            (0..ni).any(|i| {
-                data.obank()
-                    .get(def)
-                    .and_then(|o| o.get_in(i))
-                    .map(|iv| targets.contains(&iv))
-                    .unwrap_or(false)
-            })
+            };
+            !op.is_marker()
+                && (0..op.num_input()).any(|i| {
+                    op.get_in(i).and_then(|iv| data.vbank().get(iv)).is_some_and(|v| {
+                        v.get_size() == size && v.get_addr().sort_key() == addr.sort_key()
+                    })
+                })
         });
+        if has_transient_self_chain {
+            return;
+        }
 
         // (kuna LOSS-231 loop-carried return-register over-tie fix) A return
         // register whose `marker` (phi) join is LOOP-CARRIED — its phi output
@@ -544,48 +531,7 @@ fn mark_output_storage_addr_tied(data: &mut Funcdata) {
         // preserved.  This is a def-use-cycle IR-shape test on the return-register
         // marker (the structural signature of a loop-carried register), not a
         // name/address/value or loop-flag special case.
-        let has_loop_carried_marker = marker_writes.iter().any(|&mvn| {
-            let mdef = match data.vbank().get(mvn).and_then(|v| v.get_def()) {
-                Some(d) => d,
-                None => return false,
-            };
-            // Forward def-use reachability from the marker's output: if it can
-            // reach its OWN defining op again, the marker is in a cycle (its value
-            // is carried around a loop back-edge).  Bounded by a varnode visited
-            // set (each varnode is enqueued at most once); the merged-tree function
-            // IR is small.
-            let mout = match data.obank().get(mdef).and_then(|o| o.get_out()) {
-                Some(o) => o,
-                None => return false,
-            };
-            let mut visited: Vec<crate::context::VarnodeId> = Vec::new();
-            let mut stack: Vec<crate::context::VarnodeId> = vec![mout];
-            while let Some(cur) = stack.pop() {
-                if visited.contains(&cur) {
-                    continue;
-                }
-                visited.push(cur);
-                let descs: Vec<crate::context::OpId> = match data.vbank().get(cur) {
-                    Some(v) => v.descend_iter().collect(),
-                    None => continue,
-                };
-                for d in descs {
-                    if d == mdef {
-                        // Reached the marker's own defining op via the back-edge —
-                        // the marker is loop-carried.
-                        return true;
-                    }
-                    if let Some(nxt) = data.obank().get(d).and_then(|o| o.get_out()) {
-                        if !visited.contains(&nxt) {
-                            stack.push(nxt);
-                        }
-                    }
-                }
-            }
-            false
-        });
-
-        if !has_marker_write || has_transient_self_chain || has_loop_carried_marker {
+        if crate::kuna_registerepochs::loop_carried_marker(data, &marker_writes) {
             // Leave un-tied so `baseExplicit` marks the value IMPLIED and the
             // printer collapses the return-register round-trip / chain.
             return;
@@ -1141,6 +1087,7 @@ impl Action for ActionMarkImplied {
         let mut count = 0;
         let stores = StoreBlocks::new(data);
         let memory_ops = crate::kuna_memoryguard::memory_ops(data);
+        let copies = store_copies(data);
         // C++ iterates beginLoc()..endLoc(); iter_loc() is the loc-set order.
         let seeds: Vec<crate::context::VarnodeId> = data.vbank().iter_loc().collect();
         for (i, seed) in seeds.into_iter().enumerate() {
@@ -1163,7 +1110,7 @@ impl Action for ActionMarkImplied {
                 if idx == descs.len() {
                     // All descendants traced -> classify vncur.
                     count += 1; // will be marked explicit or implied
-                    if check_implied_cover(&mut *data, vncur, &stores, &memory_ops) {
+                    if check_implied_cover(&mut *data, vncur, &stores, &memory_ops, &copies) {
                         // Merge::markImplied — the input cover-dirtying is
                         // load-bearing: Cover::rebuild walks forward through
                         // implied consumers, so an operand's Cover only grows to
@@ -1230,6 +1177,19 @@ impl StoreBlocks {
         }
         out
     }
+}
+
+/// (kuna heaprodatastring) The live builtin copies that stand for STOREs.
+fn store_copies(data: &Funcdata) -> Vec<crate::context::OpId> {
+    use crate::op::pcodeop_addlflags::kuna_storecopy;
+    data.obank()
+        .iter_code(OpCode::CPUI_CALLOTHER)
+        .filter(|&op| {
+            data.obank()
+                .get(op)
+                .is_some_and(|o| !o.is_dead() && o.get_addlflags() & kuna_storecopy != 0)
+        })
+        .collect()
 }
 
 /// The `(block_index, CoverPoint)` of `op`, the pair `Cover::contain` keys on
@@ -1492,6 +1452,7 @@ fn check_implied_cover(
     vn: crate::context::VarnodeId,
     stores: &StoreBlocks,
     memory_ops: &[crate::context::OpId],
+    copies: &[crate::context::OpId],
 ) -> bool {
     let def = match data.vbank().get(vn).and_then(|v| v.get_def()) {
         Some(d) => d,
@@ -1565,6 +1526,26 @@ fn check_implied_cover(
                             return false;
                         }
                     }
+                }
+            }
+        }
+        // (kuna heaprodatastring) a builtin copy that replaced STOREs is
+        // checked as they were: its destination pointer and length.
+        for &copy in copies {
+            let (blk, point) = op_cover_pair(data, copy);
+            let crosses = data
+                .vbank()
+                .get(vn)
+                .and_then(|v| v.cover())
+                .is_some_and(|c| c.contain(blk, point, 2));
+            let Some(cop) = data.obank().get(copy).filter(|o| crosses && !o.is_dead()) else {
+                continue;
+            };
+            let len = cop.get_in(3).and_then(|v| data.vbank().get(v)).map_or(1, |v| v.get_offset() as i128);
+            let span = AliasSpan { w1: len.max(1), w2: load_size.max(1) as i128, scale: 1 };
+            if let (Some(dp), Some(lp)) = (cop.get_in(1), load_ptr) {
+                if is_possible_alias(data, dp, lp, span, 2) {
+                    return false;
                 }
             }
         }
@@ -2309,6 +2290,37 @@ fn kuna_qualify_global_name(
     let mut out = String::new();
     for name in prefix {
         out.push_str(&name);
+        out.push_str("::");
+    }
+    out.push_str(base);
+    out
+}
+
+/// (kuna) The name a global Symbol prints under in `data`'s body: its
+/// [`kuna_qualify_global_name`] spelling, or its whole path when that shorter
+/// spelling is a keyword, a type name, or a spelling another mapped symbol
+/// could print under, so one spelling names one object across an output.
+pub(crate) fn kuna_global_print_name(data: &Funcdata, base: &str, scope_path: &[String]) -> String {
+    let func_ns_path = kuna_function_namespace_path(data.get_display_name());
+    let name_used = |nm: &str| data.get_scope_local().is_some_and(|lm| lm.local_name_used(nm));
+    let depth = crate::kuna_namespaces::resolution_depth(base, scope_path, &func_ns_path, &|nm, _| name_used(nm));
+    if depth >= scope_path.len() {
+        return kuna_qualify_global_name(base, scope_path, &func_ns_path, &name_used);
+    }
+    let shown = &scope_path[..depth];
+    let arch = data.get_arch();
+    let ambiguous = (depth == 0
+        && (crate::kuna_namespaces::keyword(base)
+            || arch.types().is_some_and(|t| t.find_by_name(base).ok().flatten().is_some())))
+        || arch.global_name_scope().is_some_and(|globals| {
+            globals.scope_paths_named(base).any(|path| path != scope_path && path.starts_with(shown))
+        });
+    if !ambiguous {
+        return kuna_qualify_global_name(base, scope_path, &func_ns_path, &name_used);
+    }
+    let mut out = String::new();
+    for scope in scope_path.iter().rev() {
+        out.push_str(scope);
         out.push_str("::");
     }
     out.push_str(base);
@@ -3085,12 +3097,7 @@ fn name_local_highs_angr(data: &mut Funcdata) {
                 // name collides with a local/parameter gets a `::` prefix; a Symbol in
                 // a namespace gets its `ns::` path.  Non-colliding globals are
                 // unchanged (`scope_path` empty and no local collision -> bare name).
-                let func_ns_path = kuna_function_namespace_path(data.get_display_name());
-                let name_used = |nm: &str| {
-                    data.get_scope_local().map(|lm| lm.local_name_used(nm)).unwrap_or(false)
-                };
-                let qualified =
-                    kuna_qualify_global_name(&sym_name, &scope_path, &func_ns_path, &name_used);
+                let qualified = kuna_global_print_name(data, &sym_name, &scope_path);
                 if let Some(h) = data.high_bank_mut().get_mut(high) {
                     h.set_kuna_name(qualified);
                     h.set_symbol_offset(sym_off);

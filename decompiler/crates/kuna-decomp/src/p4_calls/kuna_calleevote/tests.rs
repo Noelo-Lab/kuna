@@ -278,7 +278,7 @@ fn a_declined_function_keeps_the_statement_its_kept_body_used() {
     l.keep(CALLEE);
     // A later round decides something else about it, and the budget is gone.
     let second = ptr_to(record("struct_9"));
-    l.stated.insert(CALLEE, Rc::new(CallerTypes { inputs: vec![typed(&reg(), 0x38, &second)], pointers_only: false, new_headless: false, headless_only: false }));
+    l.stated.insert(CALLEE, Rc::new(CallerTypes { inputs: vec![typed(&reg(), 0x38, &second)], pointers_only: false, new_headless: false, headless_only: false, libc_only: false }));
     l.decline(CALLEE);
     let kept = l.stated.get(&CALLEE).expect("the statement its body was printed with");
     assert!(Rc::ptr_eq(&kept.at(&at(&reg(), 0x38), 8).expect("stated").ct, &first));
@@ -345,7 +345,7 @@ fn only_the_input_naming_a_superseded_record_is_forgotten() {
     let mut l = Ledger::default();
     l.stated.insert(
         CALLEE,
-        Rc::new(CallerTypes { inputs: vec![typed(&r, 0x38, &rec), typed(&r, 0x30, &text)], pointers_only: false, new_headless: false, headless_only: false }),
+        Rc::new(CallerTypes { inputs: vec![typed(&r, 0x38, &rec), typed(&r, 0x30, &text)], pointers_only: false, new_headless: false, headless_only: false, libc_only: false }),
     );
     l.forget_naming(&["struct_2".to_string()]);
     let kept = l.stated.get(&CALLEE).expect("the character pointer is still stated");
@@ -567,4 +567,128 @@ fn a_statement_without_a_pointer_vote_is_not_pointers_only() {
     assert!(!got[0].1.pointers_only);
     let got = decide_ledger(&l, 8, &all_calls(&l));
     assert!(!got[0].1.pointers_only);
+}
+
+/// Filing a function's calls replaces exactly what it filed before, as the scan
+/// of every recorded call it replaces did: the same calls per callee in the
+/// same order, the same emptied lists, after any mix of redos and forgets,
+/// including two functions at one offset in different spaces.
+#[test]
+fn filing_calls_matches_the_scan_of_every_recorded_call() {
+    fn scan(sites: &mut HashMap<(int4, uintb), Vec<CallSite>>, caller: uintb, calls: Vec<((int4, uintb), CallSite)>) {
+        for list in sites.values_mut() {
+            list.retain(|s| s.caller != caller);
+        }
+        for (callee, site) in calls {
+            sites.entry(callee).or_default().push(site);
+        }
+    }
+    fn shape(sites: &HashMap<(int4, uintb), Vec<CallSite>>) -> Vec<((int4, uintb), Vec<(uintb, uintb)>)> {
+        let mut out: Vec<_> = sites.iter().map(|(k, v)| (*k, v.iter().map(|s| (s.caller, s.at)).collect())).collect();
+        out.sort_unstable();
+        out
+    }
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    for round in 0..200 {
+        let mut l = Ledger::default();
+        let mut reference: HashMap<(int4, uintb), Vec<CallSite>> = HashMap::new();
+        for step in 0..60 {
+            let caller = 0x1000 + next(12) * 0x10;
+            let key = (next(2) as int4, caller);
+            if next(5) == 0 {
+                l.forget(key);
+                scan(&mut reference, caller, Vec::new());
+            } else {
+                let calls: Vec<((int4, uintb), CallSite)> = (0..next(5))
+                    .map(|i| {
+                        let callee = (next(2) as int4, 0x1000 + next(12) * 0x10);
+                        (callee, CallSite { caller, at: caller + 4 * i + step, args: Vec::new() })
+                    })
+                    .collect();
+                let copy = calls.iter().map(|(k, s)| (*k, CallSite { caller: s.caller, at: s.at, args: Vec::new() })).collect();
+                l.file_calls(caller, calls);
+                scan(&mut reference, caller, copy);
+            }
+            assert_eq!(shape(&l.sites), shape(&reference), "round {round} step {step}");
+        }
+    }
+}
+
+#[test]
+fn a_statement_new_only_in_libc_layouts_is_told_apart() {
+    let types = crate::dtype::TypeFactoryImpl::new();
+    types.kuna_mark_libc_layout("passwd");
+    let mut l = Ledger::default();
+    let r = reg();
+    let unknown = Rc::new(Datatype::new(8, type_metatype::TYPE_UNKNOWN));
+    l.own.insert(CALLEE, vec![typed(&r, 0x38, &unknown), typed(&r, 0x30, &unknown)]);
+    let stated = |inputs: Vec<Typed>| CallerTypes {
+        inputs,
+        pointers_only: false,
+        new_headless: false,
+        headless_only: false,
+        libc_only: false,
+    };
+    let laid = ptr_to(lone("passwd"));
+    let only = stated(vec![typed(&r, 0x38, &laid)]);
+    assert!(
+        new_only_in_libc_layouts(&l, CALLEE, &only, &types),
+        "gpasswd: a `passwd *` vote exists only because the table laid the record out"
+    );
+    let text = ptr_to(ptr_to(plain_char()));
+    let mixed = stated(vec![typed(&r, 0x38, &laid), typed(&r, 0x30, &text)]);
+    assert!(!new_only_in_libc_layouts(&l, CALLEE, &mixed, &types), "a new `char **` beside it is a statement without the layouts too");
+    let dwarf = stated(vec![typed(&r, 0x38, &ptr_to(lone("group")))]);
+    assert!(!new_only_in_libc_layouts(&l, CALLEE, &dwarf, &types), "a record the image defined is a commitment under any layout");
+    l.stated.insert(CALLEE, Rc::new(stated(vec![typed(&r, 0x30, &text)])));
+    let again = stated(vec![typed(&r, 0x38, &laid), typed(&r, 0x30, &text)]);
+    assert!(new_only_in_libc_layouts(&l, CALLEE, &again, &types), "the `char **` the last statement held repeats it");
+}
+
+/// (`libctypes`) Callers that pass a laid-out record where the callee's own
+/// decompile states a struct of the program's printed their argument cast to
+/// that struct, so the vote is dropped; at a `void *` it stands, and so does a
+/// `char **` beside it, and so does the record where no caller spells the
+/// struct.
+#[test]
+fn a_laid_out_record_does_not_replace_the_callees_own_struct() {
+    let types = crate::dtype::TypeFactoryImpl::new();
+    types.kuna_mark_libc_layout("passwd");
+    let r = reg();
+    let stated = |inputs: Vec<Typed>| CallerTypes {
+        inputs,
+        pointers_only: false,
+        new_headless: false,
+        headless_only: false,
+        libc_only: false,
+    };
+    let laid = ptr_to(lone("passwd"));
+    let text = ptr_to(ptr_to(plain_char()));
+    let mut l = ledger(&[(0x6600, Rc::clone(&laid))]);
+    l.own.insert(CALLEE, vec![typed(&r, 0x38, &ptr_to(headless("struct_2"))), typed(&r, 0x30, &ptr_to(voidt()))]);
+    let mut asked = Vec::new();
+    let mut casts = |callers: &[uintb], name: &str| {
+        asked.push((callers.to_vec(), name.to_string()));
+        name == "struct_2"
+    };
+    let mut sushell = stated(vec![typed(&r, 0x38, &laid), typed(&r, 0x30, &text)]);
+    assert!(keep_own_records(&l, CALLEE, &mut sushell, &types, &mut casts), "sulogin: main's `(struct_2 *)&pw` would go stale");
+    assert_eq!(sushell.inputs.len(), 1);
+    assert!(Rc::ptr_eq(&sushell.inputs[0].ct, &text), "the `char **` at the `void *` stands");
+    assert_eq!(asked, vec![(vec![0x6600], "struct_2".to_string())], "the callers are asked about the callee's own struct");
+    let mut open = stated(vec![typed(&r, 0x30, &laid)]);
+    assert!(!keep_own_records(&l, CALLEE, &mut open, &types, &mut |_, _| true), "a `void *` parameter takes the record");
+    let mut dwarf = stated(vec![typed(&r, 0x38, &ptr_to(lone("group")))]);
+    assert!(!keep_own_records(&l, CALLEE, &mut dwarf, &types, &mut |_, _| true), "a record the image defined is no libc layout");
+    let mut uncast = stated(vec![typed(&r, 0x38, &laid)]);
+    assert!(
+        !keep_own_records(&l, CALLEE, &mut uncast, &types, &mut |_, _| false),
+        "dpkg secure_remove: a caller that spells no cast passes the record the vote states"
+    );
 }

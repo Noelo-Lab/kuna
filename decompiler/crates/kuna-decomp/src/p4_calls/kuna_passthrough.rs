@@ -44,7 +44,9 @@
 //!   end on the last argument register, and it sits where the convention puts
 //!   those types -- or else every register the list names in `R`'s register
 //!   file is one the callee's body takes ([`extension_past_gaps`] says what a
-//!   register file is);
+//!   register file is). A list that fails this for the core registers says
+//!   nothing about them, and the callee's body answers for them as for a
+//!   callee that stated nothing ([`refuses_core_registers`]);
 //! * the callee's own body READS `R` before writing it on some path, for a value
 //!   that reaches something ([`crate::p4_calls::kuna_calleedeadarg`]'s
 //!   `proves_input`), or hands it on to a declared parameter or a callee that
@@ -148,6 +150,12 @@
 //! `call f; ret` does. The claim yields to a return value the function computes
 //! itself in another storage class ([`returns_own_value`]): `bl f;
 //! vadd.f32 s0,s16,s16; pop {r4,pc}` returns `s0`, not `f`'s leftover `r0`.
+//! A callee with no `protoorder` statement states its return through a
+//! single-function drive, which decompiles each [`returned_calls`] callee
+//! first and keeps only its return value ([`seed_returned_outputs`],
+//! [`Funcdata::kuna_stated_output`]): clang's `push %rax; ...; call f; add
+//! $8,%rsp; ret` returns `f`'s result as `decompile-all` prints it, and the
+//! call keeps the arguments its own site recovers.
 //!
 //! The callees may state different widths at the same register (under
 //! `narrowret`, on a little-endian image). The widest is taken when every
@@ -255,13 +263,23 @@ pub struct PassThroughClaim {
 /// is. A call of the function to itself asks its own body instead
 /// ([`self_takes`]). `None` for a locked or variadic call spec (its argument
 /// list is not recovered from trials), an indirect call, a call the caller set
-/// up as variadic, a callee `protoorder` stated nothing for, a stated list that
-/// is not an arity claim and names a register of `addr`'s register file the
-/// body does not take, a register the callee's body is not seen taking, a
-/// register the calling function's own prototype could not take as a
-/// parameter, and any call of a variadic function.
+/// up as variadic, a stated list that is not an arity claim and names a
+/// register of `addr`'s register file the body does not take, a register the
+/// callee's body is not seen taking, a register the calling function's own
+/// prototype could not take as a parameter, and any call of a variadic
+/// function. A callee that stated nothing, and a core register of a list
+/// refused that way ([`refuses_core_registers`]), are answered by the callee's
+/// body ([`body_width`]).
 pub fn stated_width(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -> Option<int4> {
-    if !data.get_arch().pass_through || size <= 0 || data.kuna_passthrough_variadic() {
+    if !data.get_arch().pass_through {
+        return None;
+    }
+    stated_width_any(data, fc, addr, size)
+}
+
+/// [`stated_width`] whether or not the option is on.
+fn stated_width_any(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: int4) -> Option<int4> {
+    if size <= 0 || data.kuna_passthrough_variadic() {
         return None;
     }
     if fc.is_input_locked() || fc.is_dotdotdot() {
@@ -289,6 +307,11 @@ pub fn stated_width(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: i
     };
     if stated.vararg_tail.iter().any(|a| a == addr) {
         return None;
+    }
+    if refuses_core_registers(data, fc.proto(), entry, stated) {
+        if let Some(width) = body_width(data, fc, addr, size) {
+            return Some(width);
+        }
     }
     let (stated_size, stated_type) = stated
         .inputs
@@ -335,6 +358,29 @@ pub fn stated_width(data: &Funcdata, fc: &FuncCallSpecs, addr: &Address, size: i
         None => seen,
     };
     data.get_func_proto().possible_input_param(addr, width).then_some(width)
+}
+
+/// Does [`stated_width`] refuse every general-purpose register `stated` names?
+/// It does when the list is no arity claim and names a general-purpose register
+/// the callee's body does not take: a recovery that over-reached (ChibiOS
+/// `chCondWaitTimeoutS(cp, timeout)` recovered with four parameters on
+/// Cortex-M, where four fill the register file). Such a statement says nothing
+/// about the core registers, so the callee's body answers for them as it does
+/// for a callee that stated nothing ([`body_registers`]). The other register
+/// files keep the statement's terms.
+fn refuses_core_registers(
+    data: &Funcdata,
+    proto: &crate::fspec::FuncProto,
+    entry: &Address,
+    stated: &crate::kuna_protoorder::RecoveredTypes,
+) -> bool {
+    let general = Some(crate::dtype::type_class::TYPECLASS_GENERAL);
+    !stated.arity_sound
+        && stated
+            .inputs
+            .iter()
+            .filter(|(a, s, _)| is_register(a) && register_file(proto, a, *s) == general)
+            .any(|(a, s, _)| !crate::kuna_entryreads::callee_takes(data, entry, a, *s, true))
 }
 
 /// Is `[addr, addr+size)` in a general-purpose input register of `proto`'s
@@ -388,15 +434,17 @@ pub(crate) fn general_arg_registers(model: &crate::fspec::ProtoModel) -> Vec<(Ad
 }
 
 /// The leading run of `regs` a body takes: its own decode `dead` reads the low
-/// byte for a value that reaches something, or, for a register the body does
-/// not touch before a direct call, `through` shows that call's target taking
-/// it ([`crate::p4_calls::kuna_calleedeadarg::reads_through_calls`]).
+/// byte for a value that reaches something, other than only to store it in a
+/// pair (`only_paired`: the AArch64 variadic saves, gcc's `stp x1, x2` ..
+/// `stp x5, x6` then `str x7`), or, for a register the body does not touch
+/// before a direct call, `through` shows that call's target taking it
+/// ([`crate::p4_calls::kuna_calleedeadarg::reads_through_calls`]).
 ///
 /// A run that reaches the last register is no arity claim and comes back
 /// empty, the `RegisterFileFull` decline `protoorder` applies to a stated
-/// list: gcc's x86-64 variadic prologue saves `rsi`..`r9` one store each, and
-/// clang's AArch64 one saves `x1`..`x7`, so the run of a variadic callee, and
-/// of every function that reaches one on an error path, is the whole file.
+/// list: gcc's x86-64 variadic prologue saves `rsi`..`r9` one store each, so
+/// the run of a variadic callee, and of every function that reaches one on an
+/// error path, is the whole file.
 /// With `full` the whole file is kept: the call it is asked for hands the
 /// callee a stack argument ([`stores_first_stack_arg`]), which the convention passes
 /// only past a full register file.
@@ -409,7 +457,7 @@ pub(crate) fn taken_run(
     let run: Vec<(Address, int4)> = regs
         .iter()
         .take_while(|(a, s)| {
-            dead.reads_low_byte(a, *s, false, true)
+            (dead.reads_low_byte(a, *s, false, true) && !dead.only_paired(a, *s))
                 || through.is_some_and(|t| t.proves_input(a, *s) && !dead.proves_read(a, *s))
         })
         .cloned()
@@ -427,7 +475,10 @@ fn body_run(
     entry: &Address,
     call: OpId,
 ) -> Option<(Vec<(Address, int4)>, Option<(Address, int4)>)> {
-    if entry == data.get_address() || data.kuna_protoorder_types(entry).is_some() || !proto.has_model() {
+    if entry == data.get_address() || !proto.has_model() {
+        return None;
+    }
+    if data.kuna_protoorder_types(entry).is_some_and(|stated| !refuses_core_registers(data, proto, entry, stated)) {
         return None;
     }
     let dead = data.kuna_callee_entry_dead(entry).filter(|f| f.is_complete())?;
@@ -586,11 +637,14 @@ pub(crate) fn set_up_as_variadic(data: &Funcdata, idx: int4) -> bool {
 /// lands where the callee's convention puts its first stack parameter (`push
 /// $0`, clang's `mov $0,(%rsp)` after an aligning `push %rax`) is the caller
 /// passing an argument past the argument registers. A store of a register
-/// (`mov %rbx,(%rsp)`) is not ([`holds_register`]). Before heritage a
-/// temporary is not yet linked to the op that wrote it, so a store through an
-/// address computed into one (`mov $0,0x8(%rsp)`, ARM's `str r3,[sp,#0]`) is
-/// not seen, and a `push`, whose value goes through one, counts unless it is
-/// a [`prologue_push`].
+/// (`mov %rbx,(%rsp)`) is not ([`holds_register`]), except on a target that
+/// passes stack arguments only as registers it stores
+/// ([`stores_registers_as_arguments`]), where a register the caller wrote
+/// since the last call or block start is (ARM's `ldr r4,[sp,#24]; str
+/// r4,[sp]`). Before heritage a temporary is not yet linked to the op that
+/// wrote it, so the address a store goes through is followed back within the
+/// store's own instruction ([`stack_offset`]), and a `push`, whose value goes
+/// through a temporary, counts unless it is a [`prologue_push`].
 fn stores_first_stack_arg(data: &Funcdata, op: OpId) -> bool {
     let Some(idx) = data.get_call_specs_index(op) else { return false };
     let proto = data.get_call_specs(idx).proto();
@@ -613,6 +667,7 @@ fn stores_first_stack_arg(data: &Funcdata, op: OpId) -> bool {
             && v.get_size() as u32 == sp.size
     };
     let slot = base - extrapop as i64;
+    let from_registers = data.get_arch().stack_args_from_registers;
     let mut delta: i64 = 0;
     let call_at = data.obank().get(op).map(|o| o.get_addr().clone());
     let mut cur = data.op_previous_op(op);
@@ -633,22 +688,29 @@ fn stores_first_stack_arg(data: &Funcdata, op: OpId) -> bool {
             return false;
         }
         if o.code() == OpCode::CPUI_STORE {
-            let at = o.get_in(1).and_then(|v| data.vbank().get(v)).and_then(|a| {
-                if is_sp(a) {
-                    return Some(0);
-                }
-                let d = data.obank().get(a.get_def()?)?;
-                d.get_in(0).and_then(|v| data.vbank().get(v)).filter(|v| is_sp(v))?;
-                match d.code() {
-                    OpCode::CPUI_COPY => Some(0),
-                    OpCode::CPUI_INT_ADD => {
-                        let c = d.get_in(1).and_then(|v| data.vbank().get(v)).filter(|v| v.is_constant())?;
-                        Some(kuna_base::address::sign_extend_sized(c.get_offset(), c.get_size(), 8) as i64)
+            let at = if from_registers {
+                o.get_in(1).and_then(|a| stack_offset(data, prev, a, &is_sp, 2))
+            } else {
+                o.get_in(1).and_then(|v| data.vbank().get(v)).and_then(|a| {
+                    if is_sp(a) {
+                        return Some(0);
                     }
-                    _ => None,
-                }
-            });
+                    let d = data.obank().get(a.get_def()?)?;
+                    d.get_in(0).and_then(|v| data.vbank().get(v)).filter(|v| is_sp(v))?;
+                    match d.code() {
+                        OpCode::CPUI_COPY => Some(0),
+                        OpCode::CPUI_INT_ADD => {
+                            let c = d.get_in(1).and_then(|v| data.vbank().get(v)).filter(|v| v.is_constant())?;
+                            Some(kuna_base::address::sign_extend_sized(c.get_offset(), c.get_size(), 8) as i64)
+                        }
+                        _ => None,
+                    }
+                })
+            };
             if at.is_some_and(|off| off + delta == slot) {
+                if from_registers {
+                    return written_before(data, prev, o.get_in(2)) && !takes_short_of_stack(data, idx);
+                }
                 return !holds_register(data, o.get_in(2)) && !prologue_push(data, prev, proto);
             }
         }
@@ -663,6 +725,123 @@ fn stores_first_stack_arg(data: &Funcdata, op: OpId) -> bool {
                 Some(c) if o.code() == OpCode::CPUI_INT_ADD => delta -= c,
                 Some(c) => delta += c,
                 None => return false,
+            }
+        }
+        cur = data.op_previous_op(prev);
+    }
+    false
+}
+
+/// Does the callee of call spec `idx` decline the last of its convention's
+/// argument registers: its `protoorder` statement names only registers, not
+/// that one, or its complete body decode shows it never takes it
+/// ([`crate::kuna_calleedeadarg::CalleeEntryDead::never_takes`])? A stack
+/// argument is passed only past a full register file, so a register store
+/// into the first stack-argument slot of such a call fills a local of the
+/// caller: PowerPC gcc zeroes a struct at `8(r1)` through `r10` before a call
+/// taking `r3`..`r9` (`li r10,0; stw r10,8(r1)`).
+fn takes_short_of_stack(data: &Funcdata, idx: int4) -> bool {
+    let fc = data.get_call_specs(idx);
+    let (proto, entry) = (fc.proto(), fc.get_entry_address());
+    if entry == data.get_address() || !proto.has_model() {
+        return false;
+    }
+    let regs = general_arg_registers(proto.model());
+    let Some((last, last_size)) = regs.last() else { return false };
+    if let Some(types) = data.kuna_protoorder_types(entry) {
+        return types.inputs.iter().all(|(a, s, _)| {
+            is_register(a) && !(within(a, *s, last, *last_size) || within(last, *last_size, a, *s))
+        });
+    }
+    data.kuna_callee_entry_dead(entry).is_some_and(|dead| dead.is_complete() && dead.never_takes(last, *last_size))
+}
+
+/// Does the target pass a stack argument only as a register it stores, having
+/// no push to pass one with, and keep nothing of its own in the first
+/// stack-argument slot? ARM, AArch64, PowerPC and RISC-V compilers store every
+/// stack argument from a register (`str r4,[sp]`), so there the register a
+/// store names is no save by itself. MIPS is not one: o32 code saves the global
+/// pointer it computed into that slot (`sw gp,16(sp)`) around each call.
+pub(crate) fn stores_registers_as_arguments(archid: &str) -> bool {
+    ["ARM:", "AARCH64:", "PowerPC:", "RISCV:"].iter().any(|p| archid.starts_with(p))
+}
+
+/// The offset from the stack pointer of the raw address `addr` a STORE at
+/// `store` goes through: the stack pointer itself, or a temporary its own
+/// instruction computes from it with COPYs and constant INT_ADDs, followed
+/// back at most `depth` steps (`strd r4,r4,[sp,#4]` copies the address once).
+fn stack_offset(data: &Funcdata, store: OpId, addr: VarnodeId, is_sp: &dyn Fn(&Varnode) -> bool, depth: u32) -> Option<i64> {
+    let a = data.vbank().get(addr)?;
+    if is_sp(a) {
+        return Some(0);
+    }
+    if a.get_space().get_type() != spacetype::IPTR_INTERNAL {
+        return None;
+    }
+    let at = data.obank().get(store)?.get_addr().clone();
+    let mut cur = data.op_previous_op(store);
+    while let Some(prev) = cur {
+        let o = data.obank().get(prev)?;
+        if *o.get_addr() != at {
+            return None;
+        }
+        let writes = o.get_out().and_then(|w| data.vbank().get(w)).is_some_and(|w| {
+            w.get_space().get_index() == a.get_space().get_index()
+                && w.get_offset() == a.get_offset()
+                && w.get_size() == a.get_size()
+        });
+        if writes {
+            let from = |i: int4| -> Option<i64> {
+                let v = o.get_in(i)?;
+                if data.vbank().get(v).is_some_and(|v| is_sp(v)) {
+                    return Some(0);
+                }
+                depth.checked_sub(1).and_then(|d| stack_offset(data, prev, v, is_sp, d))
+            };
+            return match o.code() {
+                OpCode::CPUI_COPY => from(0),
+                OpCode::CPUI_INT_ADD => {
+                    let c = o.get_in(1).and_then(|v| data.vbank().get(v)).filter(|v| v.is_constant())?;
+                    Some(from(0)? + kuna_base::address::sign_extend_sized(c.get_offset(), c.get_size(), 8) as i64)
+                }
+                _ => None,
+            };
+        }
+        cur = data.op_previous_op(prev);
+    }
+    None
+}
+
+/// Is `vn` a constant, or a register the ops before the raw `store`, back to
+/// the last call, branch or block start, write whole? Asked on a
+/// [`stores_registers_as_arguments`] target, where that is the caller passing
+/// a value it put in place, not saving one it was handed.
+fn written_before(data: &Funcdata, store: OpId, vn: Option<VarnodeId>) -> bool {
+    let Some(v) = vn.and_then(|v| data.vbank().get(v)) else { return false };
+    if v.is_constant() {
+        return true;
+    }
+    if !is_register(v.get_addr()) {
+        return false;
+    }
+    let (addr, size) = (v.get_addr().clone(), v.get_size());
+    let mut cur = data.op_previous_op(store);
+    let mut budget = 64;
+    while let Some(prev) = cur {
+        budget -= 1;
+        let Some(o) = data.obank().get(prev) else { return false };
+        if budget == 0
+            || matches!(
+                o.code(),
+                OpCode::CPUI_CALL | OpCode::CPUI_CALLIND | OpCode::CPUI_BRANCH | OpCode::CPUI_CBRANCH | OpCode::CPUI_BRANCHIND
+            )
+        {
+            return false;
+        }
+        if let Some(w) = o.get_out().and_then(|w| data.vbank().get(w)) {
+            let same = w.get_space().get_index() == v.get_space().get_index();
+            if same && w.get_offset() <= addr.get_offset() && addr.get_offset() + size as u64 <= w.get_offset() + w.get_size() as u64 {
+                return true;
             }
         }
         cur = data.op_previous_op(prev);
@@ -762,15 +941,29 @@ fn prologue_push(data: &Funcdata, store: OpId, proto: &crate::fspec::FuncProto) 
 /// `version_etc(FILE *,char const *,char const *,char const *,...)` would come
 /// out with fourteen parameters. A read that only stores the register does not
 /// count: clang's `push %rax` reserves an aligned stack slot, and is no
-/// `test %al,%al`. Also read by [`crate::p4_calls::kuna_calleereadarg`].
+/// `test %al,%al`.
 pub(crate) fn tests_the_vararg_count(data: &Funcdata) -> bool {
-    vararg_count_read(data, false)
+    vararg_count_read(data, false, true)
+}
+
+/// [`tests_the_vararg_count`] without the reads an op makes whose result does
+/// not depend on the register ([`reads_formally`]): `xor %eax,%eax` and `pxor
+/// %xmm0,%xmm0` zero it, and are no `test %al,%al`. What the callee-read rule
+/// asks of the calling function (`kuna_calleereadarg`). `passthrough` still
+/// counts them: its vararg-tail statement (`kuna_varargtail`) reads every
+/// argument of a call the function set up as variadic as one a caller may
+/// leave unset, so a wrapper that zeroes `eax` for its own variadic call
+/// (gnulib `dup_safer`, `return fcntl(fd, F_DUPFD, 3)`) would state its `fd`
+/// optional, and every caller would drop it.
+pub(crate) fn reads_the_vararg_count(data: &Funcdata) -> bool {
+    vararg_count_read(data, false, false)
 }
 
 /// Does the entry block read the return-only register before writing it,
-/// counting a read by a `STORE` of its value only with `stores`? An injected
-/// no-op moves nothing: a MIPS mode switch's `v0 = v0` is no such read.
-fn vararg_count_read(data: &Funcdata, stores: bool) -> bool {
+/// counting a read by a `STORE` of its value only with `stores`, and a formal
+/// read ([`reads_formally`]) only with `formal`? An injected no-op moves
+/// nothing: a MIPS mode switch's `v0 = v0` is no such read.
+fn vararg_count_read(data: &Funcdata, stores: bool, formal: bool) -> bool {
     if data.bblocks_get_size() == 0 {
         return false;
     }
@@ -786,8 +979,9 @@ fn vararg_count_read(data: &Funcdata, stores: bool) -> bool {
             cur = o.basic_neighbours().1;
             continue;
         }
+        let skip = !formal && reads_formally(data, op);
         for i in 0..o.num_input() {
-            if !stores && ((i == 2 && o.code() == OpCode::CPUI_STORE) || only_stored(data, op)) {
+            if skip || (!stores && ((i == 2 && o.code() == OpCode::CPUI_STORE) || only_stored(data, op))) {
                 continue;
             }
             let Some(v) = o.get_in(i).and_then(|v| data.vbank().get(v)) else { continue };
@@ -807,6 +1001,33 @@ fn vararg_count_read(data: &Funcdata, stores: bool) -> bool {
         cur = o.basic_neighbours().1;
     }
     false
+}
+
+/// Does `op` combine one storage with itself into a result that does not
+/// depend on its value: `xor %eax,%eax` and `pxor %xmm0,%xmm0` zeroing a
+/// register, or the flags `sub %eax,%eax` computes from it first? Its reads are
+/// formal, as the callee entry decode scores them, and are no `test %al,%al`.
+/// `and`/`or` of a register with itself keep its value and are still reads.
+fn reads_formally(data: &Funcdata, op: OpId) -> bool {
+    let Some(o) = data.obank().get(op) else { return false };
+    if o.num_input() != 2 {
+        return false;
+    }
+    let storage = |i: int4| o.get_in(i).and_then(|v| data.vbank().get(v)).map(|v| (v.get_addr().clone(), v.get_size()));
+    let (Some(a), Some(b)) = (storage(0), storage(1)) else { return false };
+    a == b
+        && matches!(
+            o.code(),
+            OpCode::CPUI_INT_XOR
+                | OpCode::CPUI_INT_SUB
+                | OpCode::CPUI_INT_LESS
+                | OpCode::CPUI_INT_SLESS
+                | OpCode::CPUI_INT_LESSEQUAL
+                | OpCode::CPUI_INT_SLESSEQUAL
+                | OpCode::CPUI_INT_EQUAL
+                | OpCode::CPUI_INT_NOTEQUAL
+                | OpCode::CPUI_INT_SBORROW
+        )
 }
 
 /// Is `op` a COPY into a temporary that only STOREs of the same instruction
@@ -1074,9 +1295,20 @@ fn claim_untouched_registers_mode(data: &mut Funcdata, pass: ClaimPass) {
             continue;
         };
         let entry = data.get_call_specs(idx).get_entry_address().clone();
+        let proto = data.get_call_specs(idx).proto();
         let stated: Vec<(Address, int4)> = match data.kuna_protoorder_types(&entry) {
+            Some(s) if refuses_core_registers(data, proto, &entry, s) => {
+                let mut list = body_registers(data, proto, &entry, op).unwrap_or_default();
+                list.extend(
+                    s.inputs
+                        .iter()
+                        .filter(|(a, sz, _)| register_file(proto, a, *sz) != Some(crate::dtype::type_class::TYPECLASS_GENERAL))
+                        .map(|(a, sz, _)| (a.clone(), *sz)),
+                );
+                list
+            }
             Some(s) => s.inputs.iter().map(|(a, sz, _)| (a.clone(), *sz)).collect(),
-            None => match body_registers(data, data.get_call_specs(idx).proto(), &entry, op) {
+            None => match body_registers(data, proto, &entry, op) {
                 Some(run) => run,
                 None => continue,
             },
@@ -1331,6 +1563,118 @@ pub(crate) fn producing_call(data: &Funcdata, ret: OpId) -> Option<OpId> {
     preceding_call(data, ret, |o| o.code() == OpCode::CPUI_CALLIND)
 }
 
+/// A callee's stated return value: its storage, width and recovered type.
+pub type ReturnedOutput = (Address, int4, std::rc::Rc<crate::dtype::Datatype>);
+
+/// The return values returned callees state, keyed by `(space index, entry
+/// offset)` like `protoorder` statements.
+pub type ReturnedOutputs = std::collections::HashMap<(int4, kuna_base::types::uintb), std::rc::Rc<ReturnedOutput>>;
+
+/// Copy the return value each callee `data` calls stated as a returned callee
+/// ([`returned_calls`]) onto `data`, for [`stated_tail_return`] alone; a callee
+/// with a `protoorder` statement answers from that.
+pub fn seed_returned_outputs(arch: &crate::architecture::Architecture, data: &mut Funcdata) {
+    if arch.kuna_returned_outputs.is_empty() {
+        return;
+    }
+    let found: Vec<_> = (0..data.num_calls())
+        .filter_map(|i| {
+            let e = data.get_call_specs(i).get_entry_address();
+            let key = (e.get_space()?.get_index(), e.get_offset());
+            (key != (data.get_address().get_space()?.get_index(), data.get_address().get_offset()))
+                .then(|| arch.kuna_returned_outputs.get(&key).map(|o| (key, std::rc::Rc::clone(o))))
+                .flatten()
+        })
+        .collect();
+    for (key, out) in found {
+        data.kuna_set_returned_output(key, out);
+    }
+}
+
+/// The direct calls whose result the RETURNs of the function may hand back as
+/// they stand: each RETURN's [`producing_call`], when no op between the two
+/// touches the register the default model returns an integer in first (x86-64
+/// `rax`: gcc's `call f; pop %rdx; ret` drops the stack argument through the
+/// pair's other half). Empty when a RETURN has no such call, unless
+/// `mixedtailret` lets a RETURN return its own value beside one. These are the
+/// callees whose recovered return [`stated_tail_return`] reads, which asks of
+/// the storage each one states again; asked of the raw p-code, before the
+/// pipeline.
+pub(crate) fn returned_calls(data: &Funcdata) -> Vec<OpId> {
+    let Some(model) = data.get_arch().default_fp() else { return Vec::new() };
+    let Some((space, base, size)) = model.output().get_entry().iter().find_map(|e| {
+        (e.get_type() == crate::dtype::type_class::TYPECLASS_GENERAL && e.get_space().get_type() == spacetype::IPTR_PROCESSOR)
+            .then(|| (e.get_space().get_index(), e.get_base(), e.get_size().max(0) as u64))
+    }) else {
+        return Vec::new();
+    };
+    let returns_in = |v: &Varnode| {
+        v.get_space().get_index() == space
+            && v.get_offset() < base + size
+            && base < v.get_offset().wrapping_add(v.get_size().max(0) as u64)
+    };
+    let rets: Vec<OpId> = data
+        .obank()
+        .iter_all()
+        .map(|(_, op)| op)
+        .filter(|&op| data.obank().get(op).is_some_and(|o| o.code() == OpCode::CPUI_RETURN && o.get_halt_type() == 0))
+        .collect();
+    let mut calls = Vec::new();
+    for r in rets {
+        let call = producing_call(data, r)
+            .filter(|&c| data.obank().get(c).is_some_and(|o| o.code() == OpCode::CPUI_CALL))
+            .filter(|&c| !touched_between(data, c, r, &returns_in) && !void_call_end(data, c));
+        match call {
+            Some(c) if !calls.contains(&c) => calls.push(c),
+            Some(_) => {}
+            None if data.get_arch().mixed_tail_ret => {}
+            None => return Vec::new(),
+        }
+    }
+    calls
+}
+
+/// Does gcc's `-O0` end of a `void` x86 function follow the direct call
+/// `call` (`e8 rel32`): a `nop`, the reloads of callee-saved registers from
+/// the frame (`mov -0x8(%rbp),%rbx`), then `leave` or `pop %rbp`, then `ret`?
+/// gcc puts that `nop` after a function's last call when it returns nothing
+/// (`call f; nop; leave; ret`); `return f();` ends `call f; leave; ret`.
+fn void_call_end(data: &Funcdata, call: OpId) -> bool {
+    let arch = data.get_arch();
+    if !(arch.x64_float_lane || arch.x86_32_slots) {
+        return false;
+    }
+    let Some(at) = data.obank().get(call).map(|o| o.get_addr().clone()) else { return false };
+    let Some(loader) = arch.loader.as_ref() else { return false };
+    let Ok(mut image) = loader.try_borrow_mut() else { return false };
+    let mut bytes = [0u8; 24];
+    if image.load_fill(&mut bytes, &at).is_err() || bytes[0] != 0xe8 || bytes[5] != 0x90 {
+        return false;
+    }
+    let mut k = 6;
+    loop {
+        // mov disp8(%rbp/%ebp),reg for rbx/ebx, esi, edi (reg 3, 6, 7) or, under REX.WR, r12..r15.
+        let (rex, modrm) = match bytes[k] {
+            0x48 | 0x4c if bytes[k + 1] == 0x8b => (Some(bytes[k]), bytes[k + 2]),
+            0x8b if arch.x86_32_slots => (None, bytes[k + 1]),
+            _ => break,
+        };
+        let reg = (modrm >> 3) & 7;
+        let saved = match rex {
+            Some(0x4c) => reg >= 4,
+            _ => matches!(reg, 3 | 6 | 7),
+        };
+        if modrm & 0xc7 != 0x45 || !saved {
+            return false;
+        }
+        k += if rex.is_some() { 4 } else { 3 };
+        if k + 4 > bytes.len() {
+            return false;
+        }
+    }
+    matches!(bytes[k], 0xc9 | 0x5d) && bytes[k + 1] == 0xc3
+}
+
 fn preceding_call(data: &Funcdata, ret: OpId, stops: impl Fn(&crate::op::PcodeOp) -> bool) -> Option<OpId> {
     let mut cur = data.op_previous_op(ret);
     let mut bl = data.obank().get(ret)?.get_parent()?;
@@ -1412,12 +1756,15 @@ fn stated_tail_return(data: &Funcdata) -> Option<(Vec<(Address, int4)>, Vec<OpId
             own.push(r);
             continue;
         };
+        if void_call_end(data, call) {
+            return None;
+        }
         let idx = (0..data.num_calls()).find(|&i| data.get_call_specs(i).get_op() == call)?;
         let fc = data.get_call_specs(idx);
         if fc.proto().is_output_locked() || !fc.is_output_active() {
             return None;
         }
-        let (addr, size, ct) = data.kuna_protoorder_types(fc.get_entry_address())?.output.clone()?;
+        let (addr, size, ct) = data.kuna_stated_output(fc.get_entry_address())?.clone();
         float |= ct.get_metatype() == crate::dtype::type_metatype::TYPE_FLOAT;
         let zero_extended = narrow_tails
             && fc.get_entry_address().get_space().is_some_and(|sp| {
@@ -1479,16 +1826,19 @@ fn narrowest_tail_width(data: &Funcdata, addr: &Address, widths: &[(int4, bool)]
 /// read or write a byte of `pieces`? An injected no-op ([`is_injected_noop`])
 /// moves nothing. A path the walk cannot follow back to `call` answers `true`.
 fn touched_after(data: &Funcdata, call: OpId, ret: OpId, pieces: &[(Address, int4)]) -> bool {
-    let hits = |v: Option<VarnodeId>| {
-        v.and_then(|v| data.vbank().get(v)).is_some_and(|v| {
-            let (voff, vend) = (v.get_offset(), v.get_offset().wrapping_add(v.get_size().max(0) as u64));
-            pieces.iter().any(|(a, s)| {
-                a.get_space().is_some_and(|sp| sp.get_index() == v.get_space().get_index())
-                    && a.get_offset() < vend
-                    && voff < a.get_offset().wrapping_add((*s).max(0) as u64)
-            })
+    touched_between(data, call, ret, &|v: &Varnode| {
+        let (voff, vend) = (v.get_offset(), v.get_offset().wrapping_add(v.get_size().max(0) as u64));
+        pieces.iter().any(|(a, s)| {
+            a.get_space().is_some_and(|sp| sp.get_index() == v.get_space().get_index())
+                && a.get_offset() < vend
+                && voff < a.get_offset().wrapping_add((*s).max(0) as u64)
         })
-    };
+    })
+}
+
+/// [`touched_after`] for the Varnodes `touches` picks.
+fn touched_between(data: &Funcdata, call: OpId, ret: OpId, touches: &dyn Fn(&Varnode) -> bool) -> bool {
+    let hits = |v: Option<VarnodeId>| v.and_then(|v| data.vbank().get(v)).is_some_and(touches);
     let Some(mut bl) = data.obank().get(ret).and_then(|o| o.get_parent()) else { return true };
     let mut cur = data.op_previous_op(ret);
     for _ in 0..RETURN_WALK_BLOCKS {
@@ -1639,7 +1989,7 @@ pub fn returns_tail_result(data: &Funcdata, vn: VarnodeId, addr: &Address, size:
 }
 
 /// The operation producing a return trial, through incidental self-copies.
-fn result_definition(data: &Funcdata, mut value: VarnodeId, allow_low_piece: bool) -> Option<OpId> {
+pub(crate) fn result_definition(data: &Funcdata, mut value: VarnodeId, allow_low_piece: bool) -> Option<OpId> {
     loop {
         let def = data.vbank().get(value)?.get_def()?;
         if !is_injected_noop(data, def) && !(allow_low_piece && is_low_piece(data, def)) {
@@ -1778,7 +2128,7 @@ pub fn tail_return_type(data: &Funcdata, op: OpId, size: int4) -> Option<std::rc
         return None;
     }
     let fc = (0..data.num_calls()).map(|i| data.get_call_specs(i)).find(|fc| fc.get_op() == op)?;
-    let (_, osize, ct) = data.kuna_protoorder_types(fc.get_entry_address())?.output.as_ref()?;
+    let (_, osize, ct) = data.kuna_stated_output(fc.get_entry_address())?;
     (*osize == size && ct.get_size() == size).then(|| std::rc::Rc::clone(ct))
 }
 
@@ -1953,6 +2303,15 @@ pub struct PendingPassThrough {
     pub body_blocked: bool,
 }
 
+impl PendingPassThrough {
+    /// This capture without the register at `addr`, or `None` when it had no
+    /// other: the alignment pad of a callee `calleereadarg` takes past it.
+    pub fn without(self, addr: &Address) -> Option<Self> {
+        let candidates: Vec<_> = self.candidates.into_iter().filter(|(a, _, _)| a != addr).collect();
+        (!candidates.is_empty()).then_some(PendingPassThrough { candidates, ..self })
+    }
+}
+
 /// Record which of `fc`'s unused register trials stand on the function's own
 /// incoming register with the callee's recovered prototype reading it, and
 /// retire the unused trials on a range this pass claimed.
@@ -1990,6 +2349,14 @@ pub fn capture(fc: &mut FuncCallSpecs, data: &Funcdata) -> Option<PendingPassThr
     }
     let body_blocked = !candidates.is_empty() && body_boundary_loaded(fc, data);
     (!candidates.is_empty()).then_some(PendingPassThrough { op, candidates, body_blocked })
+}
+
+/// Is `vn`, read by the call `fc` at `[addr, addr+size)`, the function's own
+/// value there, which the callee takes ([`stated_width`]): one this pass
+/// forwards when the option is on? Such a register is one [`capture`] records
+/// and [`extend_pending`] adds.
+pub(crate) fn forwards(data: &Funcdata, fc: &FuncCallSpecs, vn: VarnodeId, addr: &Address, size: int4) -> bool {
+    carries_own_value(data, fc.get_op(), vn, addr, size) && stated_width_any(data, fc, addr, size).is_some()
 }
 
 /// Is `vn`, read by the call `op` at `[addr, addr+size)`, the function's own

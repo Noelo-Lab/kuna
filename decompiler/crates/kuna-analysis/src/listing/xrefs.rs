@@ -172,6 +172,9 @@ pub struct XrefIndex {
     funcs: BTreeSet<u64>,
     /// Reachable instruction owners when ARM frame recovery adds gap entries.
     body_owners: Option<BTreeMap<u64, u64>>,
+    /// Without `body_owners`, the owner of each instruction an interior walk
+    /// decoded ([`Interior`]), ahead of the nearest entry below it.
+    interior: HashMap<u64, u64>,
     /// Function entries whose decoded body contains a `CALLIND`
     /// ([`XrefIndex::has_indirect_calls`]).
     indirect_callers: BTreeSet<u64>,
@@ -198,6 +201,9 @@ pub struct XrefIndex {
     stopped: BTreeSet<u64>,
     /// Lowest decoded direct call site for each focused, out-of-section target.
     stopped_direct_calls: BTreeMap<u64, u64>,
+    /// The spans a carrying ARM walk decoded in a function whose mode a `blx`
+    /// wrote, `(start, end, mode)` in address order ([`XrefIndex::publish_called_modes`]).
+    called_spans: Vec<(u64, u64, u32)>,
 }
 
 /// Every decoded instruction and its intra-function successors, so each entry's
@@ -523,7 +529,7 @@ impl XrefIndex {
             return None;
         }
         self.body_owners.as_ref().map_or_else(
-            || self.funcs.range(..=vma).next_back().copied(),
+            || self.interior.get(&vma).copied().or_else(|| self.funcs.range(..=vma).next_back().copied()),
             |owners| owners.get(&vma).copied(),
         )
     }
@@ -562,6 +568,25 @@ impl XrefIndex {
     /// Call rows through import slots and inferred indirect calls cannot set it.
     pub fn stopped_direct_call_site(&self, vma: u64) -> Option<u64> {
         self.stopped_direct_calls.get(&vma).copied()
+    }
+
+    /// Paint into `arch`'s decode context the mode each `blx` wrote at a
+    /// callee, over the instructions the carrying walk decoded there. The walk
+    /// itself paints only its rolled-back scope, so a caller that decompiles a
+    /// callee before the caller whose decode commits that mode (a headerless
+    /// image's callee-first order) publishes it first. Nothing past the decoded
+    /// instructions changes.
+    pub fn publish_called_modes(&self, arch: &Architecture) {
+        let Some(space) = arch.manage().get_default_code_space().map(Rc::clone) else {
+            return;
+        };
+        arch.with_context_db_mut(|db| {
+            for &(start, end, mode) in &self.called_spans {
+                let start = Address::new(Rc::clone(&space), start);
+                let end = Address::new(Rc::clone(&space), end);
+                let _ = db.set_variable_region(b"TMode", &start, &end, mode);
+            }
+        });
     }
 
     /// How many distinct instructions the walk decoded.
@@ -658,6 +683,11 @@ impl XrefIndex {
             funcs: &self.funcs,
         };
         let decoded = |at: u64| self.decoded.contains(&at);
+        let probe = translate.decode_context_scope();
+        if let Some(scope) = &probe {
+            let _ = scope.protect_variable(b"TMode");
+            let _ = scope.protect_variable(b"ISA_MODE");
+        }
         asked
             .into_iter()
             .filter(|u| {
@@ -808,7 +838,7 @@ pub fn build_in(
     translate: &dyn Translate,
     seeds: &[u64],
 ) -> XrefIndex {
-    descend(view, arch, translate, seeds, &[], (&[], &[]), false)
+    descend(view, arch, translate, seeds, &[], (&[], &[]), false, true)
 }
 
 /// [`build`], also keeping the successor graph
@@ -821,7 +851,31 @@ pub fn build_measured(
     translate: &dyn Translate,
     seeds: &[u64],
 ) -> XrefIndex {
-    descend(&ObjectView::new(file), arch, translate, seeds, &[], (&[], &[]), true)
+    build_measured_in(&ObjectView::new(file), arch, translate, seeds)
+}
+
+/// [`build_measured`] over any image ([`ImageView`]), as [`build_in`] is [`build`].
+pub fn build_measured_in(
+    view: &dyn ImageView,
+    arch: &Architecture,
+    translate: &dyn Translate,
+    seeds: &[u64],
+) -> XrefIndex {
+    descend(view, arch, translate, seeds, &[], (&[], &[]), true, true)
+}
+
+/// [`build_in`] (with `measured`, [`build_measured_in`]) for a whole-program
+/// driver's call graph, which orders its decompilation: a gap-walk start inside a
+/// sized function symbol is dropped, as over the Listing, instead of walked as
+/// that symbol's own code ([`Interior`]), so the order is the Listing's.
+pub fn build_call_order_in(
+    view: &dyn ImageView,
+    arch: &Architecture,
+    translate: &dyn Translate,
+    seeds: &[u64],
+    measured: bool,
+) -> XrefIndex {
+    descend(view, arch, translate, seeds, &[], (&[], &[]), measured, false)
 }
 
 /// [`build`], plus the addresses the CALLER named.
@@ -854,7 +908,7 @@ pub fn build_with_focus_in(
     seeds: &[u64],
     focus: &[u64],
 ) -> XrefIndex {
-    descend(view, arch, translate, seeds, focus, (&[], &[]), false)
+    descend(view, arch, translate, seeds, focus, (&[], &[]), false, true)
 }
 
 /// [`build_with_focus`], where a focus address may also lie in one of
@@ -874,7 +928,7 @@ pub fn build_with_unflagged_focus(
     unflagged: &[(u64, u64)],
     declared: &[u64],
 ) -> XrefIndex {
-    descend(&ObjectView::new(file), arch, translate, seeds, focus, (unflagged, declared), false)
+    descend(&ObjectView::new(file), arch, translate, seeds, focus, (unflagged, declared), false, true)
 }
 
 /// The walk behind every `build*`.
@@ -899,6 +953,21 @@ pub fn build_with_unflagged_focus(
 ///
 /// (kuna) On an ARM image a PLT stub's partial sums are not
 /// references, its slot is ([`super::kuna_pltstub`]).
+///
+/// Only ARM frame recovery publishes decode modes, one instruction span at a
+/// time, with the decoder's own mode writes masked ([`super::kuna_walkcontext`]).
+/// Every other walk paints and decodes inside a `DecodeContextScope` rolled back
+/// on return: a `globalset` there writes a mode up to the next change point, past
+/// the code that called for it, and a later walk or decompile would read that
+/// mode. On ARM that walk also carries each edge's mode with `TMode` writes
+/// masked ([`super::kuna_walkcontext::WalkContext::carrying`]), so a `blx` to a
+/// callee below its caller does not turn the rest of the caller or higher seeds
+/// into Thumb, and stops fall-through at unconditional calls to no-return
+/// functions.
+///
+/// A gap-walk start strictly inside a sized function symbol is walked as that
+/// symbol's code ([`Interior`]) with `interior_walks`, and dropped without.
+#[allow(clippy::too_many_arguments)]
 fn descend(
     view: &dyn ImageView,
     arch: &Architecture,
@@ -907,6 +976,7 @@ fn descend(
     focus: &[u64],
     (unflagged, declared): (&[(u64, u64)], &[u64]),
     measure: bool,
+    interior_walks: bool,
 ) -> XrefIndex {
     let Some(code_space) = arch.manage().get_default_code_space().map(Rc::clone) else {
         return empty();
@@ -926,6 +996,12 @@ fn descend(
     let stub_sites: HashSet<u64> =
         arch.loader_transfer_sites.iter().map(Address::get_offset).collect();
     let mapped = if sections_are_runtime { range_union(crate::kuna_imageview::mapped_ranges(view)) } else { Vec::new() };
+
+    let preserve_bodies = sections_are_runtime
+        && arch.analysis_funcstart_patterns
+        && view.architecture() == object::Architecture::Arm;
+    let prologues = preserve_bodies && arch.analysis_armframes && arch.analysis_armframes_full;
+    let _private = (!prologues).then(|| translate.decode_context_scope()).flatten();
 
     // Paint the decode-mode context (ARM `TMode` / MIPS `ISA_MODE`) before the
     // first decode, exactly as the Listing walk does — without it a Thumb
@@ -996,6 +1072,18 @@ fn descend(
         let hi = extent_entries.range(from + 1..).next().copied();
         function_tables.as_ref()?.next_after(translate, &code_space, data_space.as_ref(), &exec, lo, hi, table)
     };
+    // (kuna `switchchain`) The seeds around a dispatch bound its function,
+    // and the function's own next table, or any other address its code
+    // names, bounds a table whatever `switchextent` says.
+    let within = |from: u64, table: u64, end: u64, cases: &[u64]| {
+        let Some(lo) = extent_entries.range(..=from).next_back().copied() else { return false };
+        let hi = extent_entries.range(from + 1..).next().copied();
+        let Some(tables) = function_tables.as_ref() else { return false };
+        let data = data_space.as_ref();
+        cases.iter().all(|&to| to >= lo && hi.is_none_or(|hi| to < hi))
+            && tables.next_after(translate, &code_space, data, &exec, lo, hi, table).is_none_or(|next| next >= end)
+            && !tables.names_inside(translate, &code_space, data, &exec, lo, hi, table, end)
+    };
     let reach = kuna_switchtable::Reach {
         max_entries,
         preserved: &preserved,
@@ -1003,6 +1091,9 @@ fn descend(
         named: Some(&named),
         next_table: arch.switch_extent.then_some(&next_table),
         entered: None,
+        drained: false,
+        revalue: false,
+        within: Some(&within),
     };
     let arm = view.architecture() == object::Architecture::Arm;
     let pic_image = pool.as_ref().map(|pool| kuna_picpool::Image {
@@ -1047,10 +1138,6 @@ fn descend(
         .filter(|_| super::kuna_a32switch::applies(view, arch))
         .map(|pool| super::kuna_a32switch::A32Tables::new(arch, pool));
 
-    let preserve_bodies = sections_are_runtime
-        && arch.analysis_funcstart_patterns
-        && view.architecture() == object::Architecture::Arm;
-    let prologues = preserve_bodies && arch.analysis_armframes && arch.analysis_armframes_full;
     let mut st = State::new(&seed_set, measure || preserve_bodies);
 
     // Reused across every decode in the walk (see [`FullCapture`]).
@@ -1070,13 +1157,68 @@ fn descend(
     let mut frame_candidates = Vec::new();
     let mut frame_cache = crate::aif::ArmFrames::default();
     let mut frame_partition = None;
-    let mut walk_context = super::kuna_walkcontext::WalkContext::new(
-        prologues, translate, arch, &code_space, exec,
-    );
-    if arch.analysis_listing && arch.input_arm_isa_override {
+    let mut walk_context = if prologues {
+        super::kuna_walkcontext::WalkContext::new(true, translate, arch, &code_space, exec)
+    } else {
+        arm.then(|| {
+            // The modes the loader states: explicit-extent paints, retained
+            // recovery spans, then (unless the input states the ISA) mapping
+            // symbols and function symbols. Paints and section edges bound how
+            // far a mode a `blx` wrote reaches.
+            let mut known = super::kuna_walkcontext::KnownModes::default();
+            for (start, end, mode) in painter.mode_paints() {
+                match end {
+                    Some(end) => known.paint(start, end, mode),
+                    None => known.change(start),
+                }
+            }
+            for &(start, end, mode) in &arch.arm_inventory_modes {
+                known.paint(start, end, mode);
+            }
+            for &(start, end) in exec {
+                known.edge(start);
+                known.edge(end);
+                // The database's own paints (the entry point, the inventory's
+                // modes) bound a `blx` write as they bound it in decompilation.
+                arch.with_context_db_mut(|db| {
+                    let mut at = start;
+                    while at < end {
+                        let (_, first, last) =
+                            db.get_context_bounds(&Address::new(Rc::clone(&code_space), at));
+                        if first != 0 {
+                            known.bound(first.max(start));
+                        }
+                        at = last.saturating_add(1).max(at + 1);
+                    }
+                });
+            }
+            if let Some(file) = view.object().filter(|_| !arch.input_arm_isa_override) {
+                for (start, end, mode) in crate::loader::arm_markers::mapping_mode_runs(file) {
+                    known.paint(start, end, mode);
+                }
+                for (at, mode) in crate::loader::arm_markers::function_symbol_modes(file) {
+                    known.point(at, mode);
+                }
+            }
+            super::kuna_walkcontext::WalkContext::carrying(translate, arch, known)
+        }).flatten()
+    };
+    if prologues && arch.analysis_listing && arch.input_arm_isa_override {
         if let Some(context) = &mut walk_context {
             context.seed_inventory_modes(seed_set.iter().copied(), &arch.arm_inventory_modes);
         }
+    }
+    // The fall-throughs a carrying walk stopped at calls that never return, with
+    // the mode each carried, resumed past their pools once nothing else is left.
+    let mut halted: VecDeque<(u64, Option<u32>)> = VecDeque::new();
+    // The seeds a carrying walk takes up once nothing else is left, because
+    // nothing states their mode and no paint reaches them: a call into one, or
+    // a `blx` below one, gives it a mode first.
+    let mut unstated: VecDeque<u64> = VecDeque::new();
+    let mut resumed: Option<Option<u32>> = None;
+    let mut called_spans: Vec<(u64, u64, u32)> = Vec::new();
+    if walk_context.as_ref().is_some_and(|context| context.is_carrying()) {
+        st.reads = Some(HashSet::new());
     }
     let mut frame_context = None;
     let mut frame_modes: Option<super::kuna_framemode::FrameModes> = None;
@@ -1110,13 +1252,27 @@ fn descend(
     let mut admitted: HashSet<u64> = HashSet::new();
     let mut stopped: BTreeSet<u64> = BTreeSet::new();
     let mut stopped_direct_calls = BTreeMap::<u64, u64>::new();
+    // Gap-walk starts strictly inside a sized function symbol, walked as that
+    // symbol's own code ([`Interior`]).
+    let mut interior_roots: HashMap<u64, Interior> = HashMap::new();
+    // The image's ARM and AArch64 mapping symbols, which alone say where an
+    // interior walk may decode ([`code_markers`]), read once.
+    let mut markers: Option<Vec<(u64, u8)>> = None;
 
     loop {
+        let mut interior: Option<Interior> = None;
         // Drain known entries first, then merge recovered roots and focus addresses
         // in address order. Earlier entries claim their full instruction spans
         // before an interior candidate can become a boundary.
         let entry = match func_queue.pop_front() {
+            Some(entry) if seed_set.contains(&entry)
+                && walk_context.as_ref().is_some_and(|context| context.defers(entry)) =>
+            {
+                unstated.push_back(entry);
+                continue;
+            }
             Some(entry) => entry,
+            None if !unstated.is_empty() => unstated.pop_front().unwrap(),
             None if prologues && !prologues_done => {
                 prologues_done = true;
                 let mut listing = partition_listing(&partition, &st.funcs, &coverage);
@@ -1168,8 +1324,13 @@ fn descend(
                         walked.remove(&f);
                         admitted.insert(f);
                     }
-                    st.funcs.insert(f);
-                    focused.push(f);
+                    match interior_roots.get(&f) {
+                        Some(&root) => interior = Some(root),
+                        None => {
+                            st.funcs.insert(f);
+                            focused.push(f);
+                        }
+                    }
                     f
                 }
                 // (kuna, `aif`) Nothing reachable is left: run the speculative
@@ -1250,6 +1411,9 @@ fn descend(
                         gotbase.reset();
                         waiting.clear();
                         call_sites.clear();
+                        halted.clear();
+                        unstated.clear();
+                        called_spans.clear();
                         func_queue = seed_set.iter().copied().collect();
                         frame_candidates = reconciled.into_iter().collect();
                         frame_modes = Some(super::kuna_framemode::FrameModes::new(&frame_candidates));
@@ -1271,14 +1435,49 @@ fn descend(
                         fingerprint_contexts = gapwalk.then(Default::default);
                         recovered_spans.clear();
                         pc_thunks.clear();
+                        interior_roots.clear();
                     } else {
                         frame_reconciled = true;
                     }
                     continue;
                 }
+                // The bytes after a call that never returns, past the pool
+                // words the walk read: code no call reaches (a static function
+                // only a pointer names) or code a compiler kept after the call.
+                // Taken once every called function has its mode, and before
+                // the gap walk guesses entries inside the same bytes.
+                None if !halted.is_empty() => {
+                    let (fall, mode) = halted.pop_front().unwrap();
+                    let read = |at: u64| st.reads.as_ref().is_some_and(|reads| reads.contains(&at));
+                    let mut at = fall;
+                    if at % 4 == 2 && read(at + 2) {
+                        at += 2;
+                    }
+                    // A `vldr` or `ldrd` literal files no Read row for the
+                    // words it loads, so up to two unread words between read
+                    // words are still pool.
+                    if read(at) {
+                        loop {
+                            while read(at) {
+                                at += 4;
+                            }
+                            match (1..=2u64).find(|&words| read(at + 4 * words)) {
+                                Some(words) => at += 4 * words,
+                                None => break,
+                            }
+                        }
+                    }
+                    if st.decoded.contains(&at) || walked.contains(&at)
+                        || (sections_are_runtime && !in_range(&exec_set, at))
+                    {
+                        continue;
+                    }
+                    resumed = Some(mode);
+                    at
+                }
                 None if gapwalk && !gapwalk_done => {
                     gapwalk_done = true;
-                    let found = gap_entries(
+                    let mut found = gap_entries(
                         arch,
                         translate,
                         &code_space,
@@ -1289,6 +1488,40 @@ fn descend(
                         frame_partition.as_ref(),
                         Some(&crate::aif::kuna_aifbracket::BracketEvidence::from_view(view, exec, ptr_width)),
                     );
+                    if let Some(file) = view.object().filter(|_| !interior_walks) {
+                        crate::entry::drop_inside_sized_bodies(file, &mut found);
+                    } else if let Some(file) = view.object() {
+                        let owners = crate::entry::sized_owners(file, &found);
+                        let marks: &[(u64, u8)] = if owners.is_empty() { &[] } else { markers.get_or_insert_with(|| code_markers(file)) };
+                        if marks.is_empty() {
+                            // No mapping symbol says which bytes are code: keep the drop.
+                            found.retain(|start| !owners.contains_key(start));
+                        } else {
+                            let sections: Vec<(u64, u64)> =
+                                file.sections().map(|s| (s.address(), s.address().saturating_add(s.size()))).collect();
+                            found.retain(|&start| {
+                                let Some(&(owner, end)) = owners.get(&start) else { return true };
+                                if !st.funcs.contains(&owner) {
+                                    return false;
+                                }
+                                // Only the mapping symbol that covers the start (the
+                                // last at or below it in its section) says its bytes
+                                // are code, and how they decode.
+                                let Some(&(section, _)) = sections.iter().find(|&&(lo, hi)| lo <= start && start < hi) else {
+                                    return false;
+                                };
+                                let below = marks.partition_point(|&(at, _)| at <= start);
+                                let mode = match below.checked_sub(1).map(|i| marks[i]).filter(|&(at, _)| at >= section) {
+                                    Some((_, b'a')) => Some(0),
+                                    Some((_, b't')) => Some(1),
+                                    Some((_, b'x')) => None,
+                                    _ => return false,
+                                };
+                                interior_roots.insert(start, Interior { owner, end, mode });
+                                true
+                            });
+                        }
+                    }
                     pending_focus.extend(found.into_iter().rev());
                     continue;
                 }
@@ -1353,13 +1586,39 @@ fn descend(
         if !walked.insert(entry) {
             continue;
         }
-        let entry_mode = walk_context.as_ref().and_then(|context| context.entry(entry));
+        let resumed_mode = resumed.take();
+        // An interior walk decodes in the mode its covering mapping symbol states.
+        let entry_mode = match interior {
+            Some(root) => root.mode,
+            None => walk_context.as_ref().and_then(|context| match resumed_mode {
+                Some(mode) => context.carried(entry, mode),
+                None if prologues => context.entry(entry),
+                None => Some(context.start(arch, &code_space, entry)),
+            }),
+        };
+        // The function this walk's code belongs to: the containing symbol's for an
+        // interior start, which a switch the walk did not read enters.
+        let function = interior.map_or(entry, |root| root.owner);
+        if interior.is_some() {
+            st.carry.enter(entry);
+        }
+        // An interior walk's fall-throughs past a call, and the callees it waits
+        // to walk until it is known not to have decoded data.
+        let mut after_call: HashSet<u64> = HashSet::new();
+        let mut callees: Vec<u64> = Vec::new();
         let mut insn_queue = VecDeque::from([(entry, entry_mode)]);
         let body_range = admitted.contains(&entry)
             .then(|| unflagged[unflagged.partition_point(|&(lo, _)| lo <= entry) - 1]);
         // (kuna) `switchtable`: the dispatches this body's decoding filled the gap
         // above, to read again once it drains.
         let mut woken: Vec<(u64, _, VarnodeData)> = Vec::new();
+        // (kuna `switchflow`) The dispatches whose range check compares against
+        // a register, read one at a time once nothing else is left to decode;
+        // (kuna `guardvalue`) and those whose index's checks up the run are
+        // read then, tagged.
+        let mut deferred: VecDeque<(u64, _, VarnodeData, bool)> = VecDeque::new();
+        let drained = kuna_switchtable::Reach { drained: true, ..reach };
+        let revalued = kuna_switchtable::Reach { revalue: true, ..reach };
         // Only collected when a base exists: the admission rule needs the whole
         // body before any of it can be attributed (`kuna_picbase::scope`), and
         // buffering it costs nothing on the overwhelmingly common `None` path.
@@ -1381,40 +1640,61 @@ fn descend(
         // cases as its own.
         while let Some((vma, mode)) = insn_queue.pop_front().or_else(|| {
             let p = pool.as_ref()?;
-            for (vma, mode, branch) in std::mem::take(&mut woken) {
-                let mut read = kuna_switchtable::TableRead::default();
-                if let Some(tables) = &a32_tables {
-                    let decoded = |at: u64| st.decoded.contains(&at);
-                    read = tables.targets(translate, &code_space, exec, &decoded, vma);
-                }
-                let predicated = a32_tables.is_some() && is_predicated(translate, &code_space, vma);
-                if read.cases.is_empty() && read.stated.is_none() && read.gap.is_none() && !predicated {
-                    read = branch_cases(
-                        translate,
-                        &code_space,
-                        data_space.as_ref(),
-                        &st,
-                        vma,
-                        Some(&branch),
-                        p,
-                        exec,
-                        &reach,
-                        thumb_tables.as_ref(),
-                    );
-                }
-                if read.unbounded || (read.cases.is_empty() && read.stated.is_none()) {
-                    if let Some(gap) = read.gap {
-                        waiting.entry(gap).or_default().push((vma, mode, branch));
+            loop {
+                let (batch, reach) = if !woken.is_empty() {
+                    (std::mem::take(&mut woken), &reach)
+                } else if let Some((vma, mode, branch, revalue)) = deferred.pop_front() {
+                    (vec![(vma, mode, branch)], if revalue { &revalued } else { &drained })
+                } else {
+                    break;
+                };
+                for (vma, mode, branch) in batch {
+                    let mut read = kuna_switchtable::TableRead::default();
+                    if let Some(tables) = &a32_tables {
+                        let decoded = |at: u64| st.decoded.contains(&at);
+                        read = tables.targets(translate, &code_space, exec, &decoded, vma);
                     }
-                    continue;
+                    let predicated = a32_tables.is_some() && is_predicated(translate, &code_space, vma);
+                    if read.cases.is_empty() && read.stated.is_none() && read.gap.is_none() && !predicated {
+                        read = branch_cases(
+                            translate,
+                            &code_space,
+                            data_space.as_ref(),
+                            &st,
+                            vma,
+                            Some(&branch),
+                            p,
+                            exec,
+                            reach,
+                            thumb_tables.as_ref(),
+                        );
+                    }
+                    if read.deferred || read.revalue {
+                        deferred.push_back((vma, mode, branch, read.revalue));
+                        continue;
+                    }
+                    if read.unbounded || (read.cases.is_empty() && read.stated.is_none()) {
+                        if let Some(gap) = read.gap {
+                            waiting.entry(gap).or_default().push((vma, mode, branch));
+                        }
+                        continue;
+                    }
+                    let text = if read.cases.is_empty() { String::new() } else { assembly(translate, vma, &code_space) };
+                    st.take_switch(vma, function, &read.cases, read.stated, max_entries, &text);
+                    picpool.cases(vma, &read.cases);
+                    if got_machine.is_some() {
+                        gotbase.cases(vma, &read.cases);
+                    }
+                    insn_queue.extend(read.cases.iter().map(|&target| {
+                        let target_mode = walk_context
+                            .as_ref()
+                            .and_then(|context| context.carried(target, mode));
+                        (target, target_mode)
+                    }));
                 }
-                let text = if read.cases.is_empty() { String::new() } else { assembly(translate, vma, &code_space) };
-                st.take_switch(vma, entry, &read.cases, read.stated, max_entries, &text);
-                picpool.cases(vma, &read.cases);
-                if got_machine.is_some() {
-                    gotbase.cases(vma, &read.cases);
+                if !insn_queue.is_empty() {
+                    break;
                 }
-                insn_queue.extend(read.cases.iter().map(|&target| (target, mode)));
             }
             insn_queue.pop_front()
         }) {
@@ -1443,7 +1723,11 @@ fn descend(
             {
                 continue; // out of bounds (the `flow.rs` gate)
             }
-            let selection = super::kuna_walkcontext::InstructionMode::select(arch, translate, &code_space, vma, mode);
+            if interior.is_some_and(|root| vma < root.owner || vma >= root.end) {
+                continue; // an interior walk stays in its symbol
+            }
+            let selection = walk_context.as_ref()
+                .and_then(|context| context.select(arch, &code_space, vma, mode));
             if let Some(contexts) = &mut fingerprint_contexts {
                 contexts.record(partition.len(), arch, &Address::new(Rc::clone(&code_space), vma), selection.as_ref());
             }
@@ -1451,14 +1735,30 @@ fn descend(
             let Some(len) = cached.or_else(|| decode(translate, vma, &code_space, &mut cap)) else {
                 continue; // undecodable (or zero-length): stop this path
             };
+            // Bytes under `$d` are data. An interior walk stops there; reaching
+            // them other than past a call, it was decoding data.
+            if interior.is_some() && under_data(markers.as_deref().unwrap_or_default(), vma, u64::from(len)) {
+                if !after_call.contains(&vma) {
+                    st.bad_roots.insert(entry);
+                }
+                continue;
+            }
             let commits = if walk_context.is_some() && cached.is_none() {
                 translate.last_context_commits()
             } else { Vec::new() };
             if let Some(selection) = &selection { selection.accept(len); }
+            if let (Some(context), Some(mode)) = (walk_context.as_ref(), mode) {
+                if context.is_carrying() && context.written_at(entry) == Some(mode) {
+                    called_spans.push((vma, vma.saturating_add(u64::from(len)), mode));
+                }
+            }
             if let Some(modes) = &mut frame_modes {
                 modes.record(entry, vma, len, mode);
             }
             st.decoded.insert(vma);
+            if interior.is_some() {
+                st.interior.insert(vma, InteriorInsn { owner: function, root: entry });
+            }
             if gapwalk || prologues {
                 partition.push((vma, len));
             }
@@ -1581,7 +1881,7 @@ fn descend(
                 if !is_call && condition == Some(target) {
                     condition = None;
                     if c.fall_through.is_none() {
-                        st.skips.push((vma, target, entry, mode));
+                        st.skips.push((vma, target, function, mode));
                     }
                 } else if is_call || condskip || Some(target) != skip {
                     st.file(vma, target, kind, &text);
@@ -1601,23 +1901,45 @@ fn descend(
                 if is_call {
                     let target_mode = walk_context.as_ref()
                         .and_then(|context| context.successor(target, mode, &commits));
-                    if let Some(context) = &mut walk_context { context.called(target, target_mode); }
+                    if let Some(context) = &mut walk_context {
+                        context.called(target, target_mode);
+                        context.wrote(target, target_mode, &commits);
+                    }
                     if let Some(modes) = &mut frame_modes { modes.called(target, target_mode); }
-                    st.funcs.insert(target);
-                    func_queue.push_back(target);
+                    if interior.is_some() {
+                        callees.push(target);
+                    } else {
+                        st.funcs.insert(target);
+                        func_queue.push_back(target);
+                    }
                 } else {
                     let target_mode = walk_context.as_ref()
-                        .and_then(|context| context.successor(target, mode, &commits));
+                        .and_then(|context| context.successor(target, context.carried(target, mode), &commits));
                     if pool.is_some() {
                         st.entries.record(target, vma);
                     }
                     insn_queue.push_back((target, target_mode));
                 }
             }
-            if let Some(fall) = c.fall_through {
+            // An interior walk keeps a no-return call's fall-through: `$d` stops
+            // it at a pool and it stays in its symbol, which a resumed root would not.
+            let halts = interior.is_none()
+                && c.flow.is_call
+                && !c.flow.is_conditional
+                && walk_context.as_ref().is_some_and(|context| {
+                    context.halts(arch, &code_space, &c.flows, c.call_count)
+                });
+            if let Some(fall) = c.fall_through.filter(|_| halts) {
+                let fall_mode = walk_context.as_ref().and_then(|context| context.carried(fall, mode));
+                halted.push_back((fall, fall_mode));
+            }
+            if let Some(fall) = c.fall_through.filter(|_| !halts) {
                 // Fall-through is not a reference; it is only a walk successor.
                 let fall_mode = walk_context.as_ref()
-                    .and_then(|context| context.successor(fall, mode, &commits));
+                    .and_then(|context| context.successor(fall, context.carried(fall, mode), &commits));
+                if interior.is_some() && c.flow.is_call {
+                    after_call.insert(fall);
+                }
                 insn_queue.push_back((fall, fall_mode));
             }
 
@@ -1646,14 +1968,40 @@ fn descend(
                     let mut unbounded = false;
                     for &(base, kind) in &drefs {
                         if unpredicated && kind == XrefKind::Data && stated.is_none() && a32.gap.is_none() {
-                            cases.extend(kuna_switchtable::targets(
-                                base,
-                                vma,
-                                p,
-                                exec,
-                                None,
-                                max_entries,
-                            ));
+                            let mut run = kuna_switchtable::targets(base, vma, p, exec, None, max_entries);
+                            // A table the jump names in its operand (`jmp
+                            // *T(,%rax,8)`) has the entries the range check
+                            // above it states, read as one reached through a
+                            // register is. A mask does not bound it: the `and`
+                            // may end one case body falling into a loop's
+                            // latch, which re-dispatches every case. With no
+                            // check it runs to the first word that is not
+                            // code, and (kuna `switchextent`) ends where the
+                            // next table begins.
+                            if !run.is_empty() {
+                                let read = branch_cases(
+                                    translate,
+                                    &code_space,
+                                    data_space.as_ref(),
+                                    &st,
+                                    vma,
+                                    branch,
+                                    p,
+                                    exec,
+                                    &reach,
+                                    thumb_tables.as_ref(),
+                                );
+                                if read.table == Some(base) && read.stated.is_some() && !read.masked && !read.cases.is_empty() {
+                                    run = read.cases;
+                                } else if arch.switch_extent {
+                                    let lo = extent_entries.range(..=vma).next_back().copied().unwrap_or(vma);
+                                    let hi = extent_entries.range(vma + 1..).next().copied();
+                                    let within = |to: u64| to >= lo && hi.is_none_or(|hi| to < hi);
+                                    let end = kuna_switchtable::run_end(base, p, &run, next_table(vma, base), &named, within);
+                                    run.truncate(end);
+                                }
+                            }
+                            cases.extend(run);
                         }
                     }
                     // The base is on an instruction of its own and the entries
@@ -1677,6 +2025,9 @@ fn descend(
                                 waiting.entry(gap).or_default().push((vma, mode, branch.clone()));
                             }
                         }
+                        if let Some(branch) = branch.filter(|_| read.deferred || read.revalue) {
+                            deferred.push_back((vma, mode, branch.clone(), read.revalue));
+                        }
                         (cases, stated) = (read.cases, read.stated);
                         unbounded = read.unbounded;
                     }
@@ -1696,21 +2047,28 @@ fn descend(
                         });
                     }
                     let call_table = arch.analysis_calltable
-                        && kuna_calltable::is_call_table(&cases, stated.is_none(), |t| st.funcs.contains(&t) && t != entry);
+                        && kuna_calltable::is_call_table(&cases, stated.is_none(), |t| st.funcs.contains(&t) && t != function);
                     if call_table {
                         for t in cases.iter().copied().collect::<BTreeSet<u64>>() {
                             st.file(vma, t, XrefKind::Call, &text);
-                            if st.funcs.insert(t) {
+                            if interior.is_some() {
+                                callees.push(t);
+                            } else if st.funcs.insert(t) {
                                 func_queue.push_back(t);
                             }
                         }
                     } else if !unbounded {
-                        st.take_switch(vma, entry, &cases, stated, max_entries, &text);
+                        st.take_switch(vma, function, &cases, stated, max_entries, &text);
                         picpool.cases(vma, &cases);
                         if got_machine.is_some() {
                             gotbase.cases(vma, &cases);
                         }
-                        insn_queue.extend(cases.iter().map(|&target| (target, mode)));
+                        insn_queue.extend(cases.iter().map(|&target| {
+                            let target_mode = walk_context
+                                .as_ref()
+                                .and_then(|context| context.carried(target, mode));
+                            (target, target_mode)
+                        }));
                     }
                     let unread = !call_table && (unbounded || cases.is_empty());
                     if branch.is_some_and(|b| unread && kuna_switchtable::key_of(b, data_space.as_ref()).is_some()) {
@@ -1736,7 +2094,9 @@ fn descend(
                     }
                     for t in read.cases.into_iter().collect::<BTreeSet<u64>>() {
                         st.file(vma, t, XrefKind::Call, &text);
-                        if st.funcs.insert(t) {
+                        if interior.is_some() {
+                            callees.push(t);
+                        } else if st.funcs.insert(t) {
                             func_queue.push_back(t);
                         }
                     }
@@ -1765,6 +2125,12 @@ fn descend(
             }
         }
 
+        if !st.bad_roots.contains(&entry) {
+            for target in callees {
+                st.funcs.insert(target);
+                func_queue.push_back(target);
+            }
+        }
         for (from, to, text) in plt_stubs.iter_mut().flat_map(PltStubs::drain) {
             st.file(from, to, XrefKind::Data, &text);
         }
@@ -1852,7 +2218,9 @@ fn descend(
 
     for (from, to, entry, mode) in std::mem::take(&mut st.skips) {
         if to != entry && st.funcs.contains(&to) {
-            let _selection = super::kuna_walkcontext::InstructionMode::select(arch, translate, &code_space, from, mode);
+            let _selection = walk_context
+                .as_ref()
+                .and_then(|c| c.select(arch, &code_space, from, mode));
             let text = assembly(translate, from, &code_space);
             st.file(from, to, XrefKind::Jump, &text);
         }
@@ -1886,6 +2254,13 @@ fn descend(
     }
     index.stopped = stopped;
     index.stopped_direct_calls = stopped_direct_calls;
+    called_spans.sort_unstable();
+    for span in called_spans {
+        match index.called_spans.last_mut() {
+            Some(last) if last.1 == span.0 && last.2 == span.2 => last.1 = span.1,
+            _ => index.called_spans.push(span),
+        }
+    }
     index
 }
 
@@ -2104,6 +2479,47 @@ fn veneer_at(
     None
 }
 
+/// A gap-walk start strictly inside a sized function symbol, walked as that
+/// symbol's own code: its instructions belong to `owner`, the walk decodes none
+/// at or past `end`, and it decodes in `mode` (the mapping symbol's at or below
+/// it inside the symbol, else the symbol's own).
+#[derive(Clone, Copy)]
+struct Interior {
+    owner: u64,
+    end: u64,
+    mode: Option<u32>,
+}
+
+/// An instruction an [`Interior`] walk from `root` decoded.
+#[derive(Clone, Copy)]
+struct InteriorInsn {
+    owner: u64,
+    root: u64,
+}
+
+/// The ARM (`$a`, `$t`, `$d`) and AArch64 (`$x`, `$d`) mapping symbols, sorted.
+fn code_markers(file: &object::File) -> Vec<(u64, u8)> {
+    let mut out: Vec<(u64, u8)> = file
+        .symbols()
+        .filter_map(|sym| {
+            let kind = match sym.name_bytes().ok()? {
+                [b'$', kind @ (b'a' | b't' | b'd' | b'x')] | [b'$', kind @ (b'a' | b't' | b'd' | b'x'), b'.', ..] => *kind,
+                _ => return None,
+            };
+            Some((sym.address(), kind))
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// Does `[vma, vma + len)` reach bytes a `$d` mapping symbol in `markers` marks?
+fn under_data(markers: &[(u64, u8)], vma: u64, len: u64) -> bool {
+    let below = markers.partition_point(|&(at, _)| at <= vma);
+    below.checked_sub(1).is_some_and(|i| markers[i].1 == b'd')
+        || markers[below..].iter().take_while(|&&(at, _)| at < vma.saturating_add(len)).any(|&(_, kind)| kind == b'd')
+}
+
 /// The accumulating state of [`build`].
 struct State {
     /// Every row filed, in filing order; sorted and deduplicated once, in
@@ -2137,6 +2553,13 @@ struct State {
     /// (kuna `unreadtable`) The computed jumps no read resolved when decoded;
     /// [`State::finish`] keeps the ones no later read did.
     unread: Vec<Unread>,
+    /// Each instruction an [`Interior`] walk decoded.
+    interior: HashMap<u64, InteriorInsn>,
+    /// The interior walks that reached bytes under `$d` other than past a call.
+    bad_roots: HashSet<u64>,
+    /// The addresses `Read` rows load from, kept only for a carrying ARM walk:
+    /// the pool words it steps over after a call that never returns.
+    reads: Option<HashSet<u64>>,
 }
 
 /// (kuna `unreadtable`) A decoded computed jump on a register that no read
@@ -2191,6 +2614,9 @@ impl State {
             skips: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
+            interior: HashMap::new(),
+            bad_roots: HashSet::new(),
+            reads: None,
         }
     }
 
@@ -2227,6 +2653,11 @@ impl State {
     }
 
     fn file(&mut self, from: u64, to: u64, kind: XrefKind, instruction: &str) {
+        if kind == XrefKind::Read {
+            if let Some(reads) = &mut self.reads {
+                reads.insert(to);
+            }
+        }
         let instruction = match self.texts.get(instruction) {
             Some(text) => Arc::clone(text),
             None => {
@@ -2245,18 +2676,59 @@ impl State {
         }
     }
 
+    /// Forget the instructions in `removed`: what they decoded, the rows they
+    /// filed and what the walk keeps about them.
+    pub(super) fn withdraw(&mut self, removed: &HashSet<u64>) {
+        self.decoded.retain(|at| !removed.contains(at));
+        self.refs.retain(|r| !removed.contains(&r.from));
+        self.indirect_call_sites.retain(|at| !removed.contains(at));
+        self.carry.discard(removed);
+        self.skips.retain(|(from, _, _, _)| !removed.contains(from));
+        self.switches.retain(|table| !removed.contains(&table.dispatch));
+        self.interior.retain(|at, _| !removed.contains(at));
+        if let Some(flow) = &mut self.flow {
+            flow.insns.retain(|(at, _, _)| !removed.contains(at));
+            flow.jumps.retain(|(at, _)| !removed.contains(at));
+        }
+    }
+
+    /// Withdraw everything an interior walk that reached bytes under `$d` other
+    /// than past a call decoded: that walk was decoding data.
+    fn withdraw_interior_data(&mut self) {
+        let bad = std::mem::take(&mut self.bad_roots);
+        let removed: HashSet<u64> = self.interior.iter()
+            .filter(|&(_, insn)| bad.contains(&insn.root))
+            .map(|(&at, _)| at)
+            .collect();
+        if !removed.is_empty() {
+            self.withdraw(&removed);
+        }
+    }
+
     /// Use the same owners for incoming rows, outgoing buckets and computed calls.
     fn finish(mut self, veneers: BTreeMap<u64, Veneer>, preserve_bodies: bool) -> XrefIndex {
+        self.withdraw_interior_data();
         if let Some(flow) = self.flow.as_mut() {
             flow.seeds.sort_unstable();
             flow.seeds.dedup();
             flow.insns.sort_unstable_by_key(|&(vma, _, _)| vma);
             flow.jumps.sort_unstable();
         }
-        let body_owners = self.flow.as_ref().filter(|_| preserve_bodies)
+        let mut body_owners = self.flow.as_ref().filter(|_| preserve_bodies)
             .map(|flow| flow.body_owners(&self.funcs));
+        // An interior instruction no entry reaches is its symbol's.
+        let interior = std::mem::take(&mut self.interior);
+        let interior = match body_owners.as_mut() {
+            Some(owners) => {
+                for (vma, insn) in interior {
+                    owners.entry(vma).or_insert(insn.owner);
+                }
+                HashMap::new()
+            }
+            None => interior.into_iter().map(|(vma, insn)| (vma, insn.owner)).collect(),
+        };
         let owner = |vma| body_owners.as_ref().map_or_else(
-            || self.funcs.range(..=vma).next_back().copied(),
+            || interior.get(&vma).copied().or_else(|| self.funcs.range(..=vma).next_back().copied()),
             |owners| owners.get(&vma).copied(),
         );
         let mut refs = std::mem::take(&mut self.refs);
@@ -2300,6 +2772,7 @@ impl State {
             decoded: self.decoded,
             funcs: self.funcs,
             body_owners,
+            interior,
             indirect_callers,
             veneers,
             export_plt: BTreeMap::new(),
@@ -2310,6 +2783,7 @@ impl State {
             unread,
             stopped: BTreeSet::new(),
             stopped_direct_calls: BTreeMap::new(),
+            called_spans: Vec::new(),
         }
     }
 }
@@ -2362,6 +2836,7 @@ fn empty() -> XrefIndex {
         decoded: HashSet::new(),
         funcs: BTreeSet::new(),
         body_owners: None,
+        interior: HashMap::new(),
         indirect_callers: BTreeSet::new(),
         veneers: BTreeMap::new(),
         export_plt: BTreeMap::new(),
@@ -2372,6 +2847,7 @@ fn empty() -> XrefIndex {
         unread: Vec::new(),
         stopped: BTreeSet::new(),
         stopped_direct_calls: BTreeMap::new(),
+        called_spans: Vec::new(),
     }
 }
 
@@ -3296,6 +3772,9 @@ mod tests {
             skips: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
+            interior: HashMap::new(),
+            bad_roots: HashSet::new(),
+            reads: None,
         };
         for e in edges {
             st.file(e.from, e.to, e.kind, "");
@@ -3358,6 +3837,9 @@ mod tests {
             skips: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
+            interior: HashMap::new(),
+            bad_roots: HashSet::new(),
+            reads: None,
         };
         st.file(0x1188, 0x4008, XrefKind::Read, "");
         let index = st.finish(BTreeMap::new(), false);
@@ -3398,6 +3880,9 @@ mod tests {
             skips: Vec::new(),
             entries: kuna_switchflow::Entries::default(),
             unread: Vec::new(),
+            interior: HashMap::new(),
+            bad_roots: HashSet::new(),
+            reads: None,
         };
         let index = st.finish(BTreeMap::new(), true);
         assert_eq!(index.function_containing(0x1001), Some(0x1000));
@@ -3499,5 +3984,31 @@ mod tests {
         assert_eq!((rows[1].from, &*rows[1].instruction), (0x1102, "first"));
         assert_eq!(index.refs_from_instruction(0x1102).len(), 1);
         assert_eq!(index.refs_from_function(0x1000).len(), 2);
+    }
+
+    /// The interior walk from 0x1108 reached bytes under `$d` other than past a
+    /// call, so all it decoded is withdrawn; the walk from 0x1100 is kept.
+    #[test]
+    fn an_interior_walk_into_data_is_withdrawn() {
+        let mut st = State::new(&BTreeSet::from([0x1000]), false);
+        for (at, root) in [(0x1100, 0x1100), (0x1104, 0x1100), (0x1108, 0x1108), (0x110c, 0x1108)] {
+            st.decoded.insert(at);
+            st.interior.insert(at, InteriorInsn { owner: 0x1000, root });
+            st.file(at, 0x2000 + at, XrefKind::Data, "");
+        }
+        st.bad_roots.insert(0x1108);
+        let index = st.finish(BTreeMap::new(), false);
+        let from: Vec<u64> = index.refs_from_function(0x1000).iter().map(|r| r.from).collect();
+        assert_eq!(from, [0x1100, 0x1104]);
+        assert!(!index.decoded.contains(&0x110c) && index.decoded.contains(&0x1104));
+    }
+
+    /// `$d` covers `[0x1008, 0x1010)`: an instruction at or into it reaches data.
+    #[test]
+    fn data_is_what_a_d_mapping_symbol_covers() {
+        let markers = [(0x1000, b'a'), (0x1008, b'd'), (0x1010, b't')];
+        assert!(!under_data(&markers, 0x1000, 4) && !under_data(&markers, 0x1010, 2));
+        assert!(under_data(&markers, 0x1006, 4) && under_data(&markers, 0x100c, 2));
+        assert!(!under_data(&markers, 0xff0, 4), "below every marker");
     }
 }

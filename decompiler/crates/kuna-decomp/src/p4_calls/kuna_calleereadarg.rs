@@ -155,6 +155,32 @@ pub struct PendingReadArg {
     /// Every trial's storage with its index in prototype order, which places
     /// the arguments the list already has.
     order: Vec<(Address, int4)>,
+    /// How many entries in a row may stand between the list and a slot that
+    /// extends it ([`MAX_HOLES`] here, none for `importtestedarg`).
+    holes: usize,
+    /// The register gcc's alignment pad pushes in a callee this rule takes
+    /// past the pad ([`pads`]), which its body reads no other way and
+    /// overwrites before every call it makes.
+    pad: Option<Address>,
+}
+
+impl PendingReadArg {
+    /// A capture of call `op` whose `row` extends its list through at most
+    /// `holes` entries in a row that do not.
+    pub(crate) fn new(op: OpId, row: Vec<Option<Slot>>, order: Vec<(Address, int4)>, holes: usize) -> Self {
+        PendingReadArg { op, row, order, holes, pad: None }
+    }
+
+    /// The captured CALL op.
+    pub(crate) fn op(&self) -> OpId {
+        self.op
+    }
+
+    /// The padded register of the callee, which is no argument
+    /// (`passthrough` leaves it alone at this call).
+    pub fn pad(&self) -> Option<&Address> {
+        self.pad.as_ref()
+    }
 }
 
 /// Is `addr` in the `register` space the callee-body summary answers for?
@@ -173,8 +199,31 @@ pub(crate) fn reads_as_argument(
     last: Option<&(Address, int4)>,
     stores: bool,
 ) -> bool {
-    let Some((last_addr, last_size)) = last else { return false };
-    live.reads_low_byte(addr, size, stores, true) && !live.proves_read(last_addr, *last_size)
+    let Some(last) = last else { return false };
+    live.reads_low_byte(addr, size, stores, true) && !reads_last(live, last)
+}
+
+/// Does the callee summary `live` read `last`, the final register of the
+/// argument class, the way a variadic register save or a dead-register pad
+/// does? gcc's alignment pad stores `last` alone beneath a higher register
+/// (Thumb `push {r3, r4, r5, lr}` in front of `env_removevar(env, index)`), and
+/// is no save. An LLVM `-Oz` pad of two or more dead registers pushes them
+/// downward from the first saved one, so it also stores the register beneath
+/// `last` that way (`push {r2, r3, r4, lr}`), and still declines. Only the
+/// entry walk's own reads are weighed this way: the list `protoorder` states
+/// for a padded callee is that callee's own recovery, which takes the pushed
+/// `r3` as a parameter (cleanflight's two-argument `i2c_OLED_send_byte`
+/// recovers four), so a stated read still declines on any read of `last`.
+pub(crate) fn reads_last(live: &CalleeEntryDead, last: &(Address, int4)) -> bool {
+    live.proves_read(&last.0, last.1) && !pads(live, last)
+}
+
+/// Does the callee summary `live` store `last` beneath a higher register with
+/// the register below it not stored that way: gcc's alignment pad, not an
+/// LLVM `-Oz` one ([`reads_last`])?
+fn pads(live: &CalleeEntryDead, (a, s): &(Address, int4)) -> bool {
+    let below = a + -i64::from(*s);
+    live.stores_below_another(a, *s) && !live.stores_below_another(&below, *s)
 }
 
 /// Is the calling function declared with a fixed parameter list: a locked
@@ -205,7 +254,7 @@ pub(crate) fn may_save_varargs(own: &CalleeEntryDead, (a, s): &(Address, int4)) 
 /// Called at the end of `ActionFuncLink`, next to `passthrough`'s own record,
 /// which that option skips in a function that is variadic itself.
 pub fn record_variadic_setups(data: &mut Funcdata) {
-    let variadic = crate::p4_calls::kuna_passthrough::tests_the_vararg_count(data);
+    let variadic = crate::p4_calls::kuna_passthrough::reads_the_vararg_count(data);
     let ops: Vec<OpId> = (0..data.num_calls())
         .filter(|&i| variadic || crate::p4_calls::kuna_passthrough::set_up_as_variadic(data, i))
         .map(|i| data.get_call_specs(i).get_op())
@@ -276,6 +325,12 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
             )
     });
     let active = fc.active_input();
+    // A callee only the alignment-pad exception admits was `passthrough`'s
+    // alone, and a register `passthrough` forwards to it stays so, with that
+    // option on or off: it forwards the float registers beside it as well, and
+    // cleanflight's `biquadFilterUpdate` printed three of the five arguments it
+    // hands `biquadFilterInit` when this rule added the integer ones first.
+    let padded = live.zip(last.as_ref()).is_some_and(|(f, l)| f.proves_read(&l.0, l.1) && pads(f, l));
     let mut any = false;
     let mut fresh = false;
     let mut row: Vec<Option<Slot>> = Vec::new();
@@ -326,7 +381,9 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
             }
             _ => false,
         };
-        let reads = refused && vn.is_some() && as_argument;
+        let forwarded =
+            padded && vn.is_some_and(|v| crate::p4_calls::kuna_passthrough::forwards(data, fc, v, &addr, size));
+        let reads = refused && vn.is_some() && as_argument && !forwarded;
         any |= reads;
         fresh |= reads && !live.is_some_and(|f| reads_as_argument(f, &addr, size, last.as_ref(), stores));
         row.push(Some(Slot { index: i, addr, size, width, vn, reads }));
@@ -343,14 +400,26 @@ pub fn capture(fc: &FuncCallSpecs, data: &Funcdata) -> Option<PendingReadArg> {
     let order = (0..active.get_num_trials())
         .map(|i| (active.get_trial(i).get_address().clone(), i))
         .collect();
-    any.then_some(PendingReadArg { op, row, order })
+    // The pad itself is no argument where the callee also overwrites it
+    // before every call, though its own recovery may state it (sqlite's
+    // `sqlite3KeyInfoAlloc(db, N, X)` opens with `push {r3, r4, ..., lr}` and
+    // sets `r3` for `sqlite3DbMallocRawNN`, yet recovers four): once this rule
+    // extends a list up to it, `passthrough` would hand the pad the caller's
+    // own `r3`, and `multiSelectOrderByKeyInfo` would take two parameters it
+    // does not have. A callee that still holds `r3` at a call may hand it on
+    // there (`fwd4(e, a, b, c)` calling `inner4(e[0], a, b, c)`).
+    let pad = live
+        .zip(last.as_ref())
+        .filter(|&(f, (a, s))| padded && !f.reads_low_byte(a, *s, stores, true) && f.writes_before_leaving(a, *s))
+        .map(|(_, (a, _))| a.clone());
+    any.then(|| PendingReadArg { pad, ..PendingReadArg::new(op, row, order, MAX_HOLES) })
 }
 
 /// Which slots of the general-purpose row extend the list, given the trial indices
 /// the call's final list already uses: the entries after a leading run of used
-/// ones, up to the last the callee reads, through at most [`MAX_HOLES`] entries
+/// ones, up to the last the callee reads, through at most `max_holes` entries
 /// in a row it does not.
-pub(crate) fn extension<'a>(row: &'a [Option<Slot>], used: &HashSet<int4>) -> Vec<&'a Slot> {
+pub(crate) fn extension<'a>(row: &'a [Option<Slot>], used: &HashSet<int4>, max_holes: usize) -> Vec<&'a Slot> {
     let is_used = |e: &Option<Slot>| e.as_ref().is_some_and(|s| used.contains(&s.index));
     let k = row.iter().take_while(|e| is_used(e)).count();
     if row[k..].iter().any(is_used) {
@@ -370,7 +439,7 @@ pub(crate) fn extension<'a>(row: &'a [Option<Slot>], used: &HashSet<int4>) -> Ve
             take = run.len();
         } else {
             holes += 1;
-            if holes > MAX_HOLES {
+            if holes > max_holes {
                 break;
             }
             run.push(s);
@@ -388,7 +457,7 @@ pub fn extend_pending(data: &mut Funcdata, pending: &[PendingReadArg]) -> int4 {
 }
 
 /// [`extend_pending`] for one call.
-fn extend_one(data: &mut Funcdata, p: &PendingReadArg) -> bool {
+pub(crate) fn extend_one(data: &mut Funcdata, p: &PendingReadArg) -> bool {
     let Some(idx) = data.get_call_specs_index(p.op) else { return false };
     let current = data.get_call_specs(idx).final_input_storage().to_vec();
     let inputs: Vec<VarnodeId> = match data.obank().get(p.op) {
@@ -409,7 +478,7 @@ fn extend_one(data: &mut Funcdata, p: &PendingReadArg) -> bool {
         return false;
     }
     let used: HashSet<int4> = have.iter().map(|h| h.0).collect();
-    let added: Vec<Slot> = extension(&p.row, &used).into_iter().cloned().collect();
+    let added: Vec<Slot> = extension(&p.row, &used, p.holes).into_iter().cloned().collect();
     if added.is_empty() {
         return false;
     }

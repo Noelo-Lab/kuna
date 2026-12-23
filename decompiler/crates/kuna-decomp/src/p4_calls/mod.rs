@@ -15,6 +15,7 @@ pub mod kuna_calleedeadarg;
 pub mod kuna_hiddenretarg; // (kuna) a value left in the hidden-return register is no argument a callee cannot take
 pub mod kuna_calleereadarg; // (kuna) keep a refused argument the callee's own body reads
 pub mod kuna_calleefloatreads; // (kuna) pass a float argument register an unstated callee's body reads
+pub mod kuna_laneglue; // (kuna) a trial read out of a wider register is followed through heritage's lane joins
 pub mod kuna_quotientreturn; // (kuna) a division's quotient is no return value when the float return is computed from its remainder
 pub mod kuna_floatlane; // (kuna) an x86-64 float return is the low lane of xmm0, not the register half around it
 pub mod kuna_zerofillreturn; // (kuna) the zero a narrow write leaves in a returned q register's upper half is no part of the value
@@ -27,9 +28,11 @@ pub mod kuna_calleestackargs; // (kuna `calleeargs`) the stack-argument bytes an
 pub mod kuna_calleepurge; // (kuna) an x86-32 callee's stack purge read off its RET
 pub mod kuna_stackcookie; // (kuna) the frame cookie MSVC stores on the stack is no argument
 pub mod kuna_slotargs; // (kuna) a call through an import slot takes the declared parameters its caller's writes back
+pub mod kuna_statedcall; // (kuna) a call of the program's own `main` takes its declaration where the caller passes it
 pub mod kuna_varargstale; // (kuna) a variadic call's tail slot is an argument only when written for that call
 pub mod kuna_slotdeindirect; // (kuna) a call through a register loaded from an import slot takes the import's declaration on de-indirection
 pub mod kuna_declaredpop; // (kuna) a declared pop on a call through a pointer is the solver's equation, not an early INT_ADD
+pub mod kuna_hostpop; // (kuna) a Ghidra-sent callee pop yields to the callee's returns and the caller's stack
 pub mod kuna_calleeprotostack; // (kuna) a declared callee's prototype states its stack contract
 pub mod kuna_msvcbyval; // (kuna) an MSVC __cdecl import's by-value class argument sized at the call site
 pub(crate) mod kuna_calleenoreturn;
@@ -57,6 +60,7 @@ pub mod kuna_spillargtrial;
 pub mod kuna_stackaddrargtrial;
 pub mod kuna_calleefilledarg; // (kuna) a register the callee loads itself is no slot, and no evidence about the slots after it
 pub mod kuna_copiedconst; // (kuna) a constant an undeclared import takes in two argument registers
+pub mod kuna_importtestedarg; // (kuna) an argument an undeclared import takes that the caller also tests
 pub mod kuna_zeroidiomuse; // (kuna) a self-cancelling `xor r,r` is not a competing use of the value it eats
 pub mod kuna_varargstackargs; // (kuna) the variadic call's stack tail is its own fillinMap section
 pub mod kuna_argclobber; // (kuna) drop a trailing register argument a previous call's clobber put there
@@ -106,6 +110,7 @@ pub mod kuna_lockedreturnarg; // (kuna) a stated return register stays an input 
 pub mod kuna_wholeinputarg; // (kuna) a stated parameter the caller hands on whole is passed whole
 pub mod kuna_varargsave; // (kuna) the x86-64 System V register-save prologue is va_start, not code
 pub mod kuna_homespill; // (kuna) a Windows x64 argument register spilled to its home slot is a parameter
+pub mod kuna_lockedcallargs; // (kuna) argument registers a caller fills against a locked prototype
 pub mod kuna_vfpvariadic; // (kuna) a declared ARM hard-float variadic function returns under the base standard
 pub mod kuna_varargformat;
 pub mod kuna_varargtransfer;

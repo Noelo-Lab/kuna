@@ -5,9 +5,9 @@
 //! kept between functions: the per-function memory limit charged each function
 //! for every result before it. Each result is written to an anonymous temporary
 //! file as it lands, in the record a `--jobs` worker writes, and read back when
-//! a round or the final document asks for it. A store whose file cannot be made
-//! or written keeps the encoded record in memory instead, and a result carrying
-//! a token map, which the record does not, stays as it is.
+//! a round or the final document asks for it, token map (`--tokens`) included.
+//! A store whose file cannot be made or written keeps the encoded record in
+//! memory instead.
 
 use std::io::{Read, Seek, SeekFrom, Write};
 
@@ -24,15 +24,16 @@ pub(crate) struct ResultStore {
     slots: Vec<Option<Slot>>,
 }
 
-struct Slot {
+#[derive(Clone)]
+pub(crate) struct Slot {
     body: Body,
     lines: usize,
 }
 
+#[derive(Clone)]
 enum Body {
     File { at: u64, len: usize },
     Memory(Box<[u8]>),
-    Value(Box<FuncResult>),
 }
 
 impl ResultStore {
@@ -48,10 +49,6 @@ impl ResultStore {
     /// Keep `r` as slot `index`'s result, replacing any earlier one.
     pub(crate) fn put(&mut self, index: usize, r: FuncResult) {
         let lines = super::callee_first::redo_charge(r.code.as_deref());
-        if r.detail.is_some() {
-            self.slots[index] = Some(Slot { body: Body::Value(Box::new(r)), lines });
-            return;
-        }
         let encoded = encode_result(&r);
         drop(r);
         let body = match self.write(&encoded) {
@@ -65,9 +62,19 @@ impl ResultStore {
     pub(crate) fn get(&mut self, index: usize) -> Option<FuncResult> {
         Some(match &self.slots[index].as_ref()?.body {
             Body::Memory(bytes) => decode(bytes),
-            Body::Value(r) => (**r).clone(),
             &Body::File { at, len } => decode(&read_at(self.file.as_mut(), at, len)),
         })
+    }
+
+    /// Slot `index` as it stands, for [`Self::restore`]. The file is only ever
+    /// appended to, so a result written there is not copied.
+    pub(crate) fn snapshot(&self, index: usize) -> Option<Slot> {
+        self.slots[index].clone()
+    }
+
+    /// Put back a [`Self::snapshot`] of slot `index`.
+    pub(crate) fn restore(&mut self, index: usize, slot: Option<Slot>) {
+        self.slots[index] = slot;
     }
 
     /// What redoing slot `index` is charged (`redo_charge`): the lines its C
@@ -89,7 +96,6 @@ impl ResultStore {
             .flatten()
             .map(|slot| match slot.body {
                 Body::Memory(bytes) => decode(&bytes),
-                Body::Value(r) => *r,
                 Body::File { at, len } => decode(&read_at(self.file.as_mut(), at, len)),
             })
             .collect()
@@ -143,6 +149,7 @@ mod tests {
             proto: None,
             emitted_c_name: None,
             call_declarations: Vec::new(),
+            registers: Vec::new(),
             callwide_prototypes: Vec::new(),
             variables: Vec::new(),
             types: Vec::new(),
@@ -155,6 +162,7 @@ mod tests {
             ranges: Vec::new(),
             synth: None,
             pointerargs: None,
+            stdarg: false,
             warnings: Vec::new(),
             detail: None,
         }
@@ -168,17 +176,27 @@ mod tests {
         store.put(0, result("a", None));
         store.put(0, result("a2", Some("void a(void)")));
         let mut tokens = result("d", Some("void d(void)"));
-        tokens.detail = Some(Box::default());
+        tokens.detail = Some(Box::new(kuna_console::inspect::FuncDetail {
+            tokens_error: Some("kept with the record".into()),
+            ..Default::default()
+        }));
         store.put(3, tokens);
         assert_eq!(store.get(1).map(|r| r.name), None);
         assert_eq!(store.get(0).map(|r| r.name).as_deref(), Some("a2"));
+        let (kept, empty) = (store.snapshot(0), store.snapshot(1));
+        store.put(0, result("a3", Some("void a(int)\n{\n}")));
+        store.put(1, result("b", None));
+        assert_eq!(store.get(0).map(|r| r.name).as_deref(), Some("a3"));
+        store.restore(0, kept);
+        store.restore(1, empty);
+        assert_eq!((store.get(0).map(|r| r.name).as_deref(), store.get(1).is_none()), (Some("a2"), true));
         assert_eq!((store.lines(0), store.lines(1), store.lines(2), store.printed()), (1, 0, 3, 5));
         let all = store.into_results();
         assert_eq!(all.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["a2", "c", "d"]);
         assert_eq!(all[1].code.as_deref(), Some("int c(void)\n{\n}"));
         assert_eq!(all[1].aliases, ["alias"]);
         assert_eq!(all[1].warnings, [warning]);
-        assert!(all[2].detail.is_some());
+        assert_eq!(all[2].detail.as_ref().and_then(|d| d.tokens_error.as_deref()), Some("kept with the record"));
     }
 
     #[test]

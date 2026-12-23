@@ -131,6 +131,223 @@ fn an_export_that_calls_through_jump_stubs_compiles() {
     }
 }
 
+/// A data import the code reads through its GOT slot prints by the import's
+/// name, so an export declares it, `extern T name;`, at the type the code reads
+/// it at. `elf_gotdata_*.so` read `imported_counter`, `environ` and `stdout`
+/// through slots they leave undefined, as an arm64 program reads `stderr`.
+#[test]
+fn an_export_declares_the_data_imports_it_reads_through_their_got_slots() {
+    for fixture in ["elf_gotdata_x86_64.so", "elf_gotdata_aarch64.so"] {
+        let dir = export(fixture);
+        let c = dir.join(format!("{fixture}.c"));
+        let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+        let body = std::fs::read_to_string(&c).unwrap();
+        for name in ["imported_counter", "environ", "stdout"] {
+            assert!(body.contains(name), "{fixture} does not read {name}:\n{body}");
+            let object = |line: &str| {
+                line.starts_with("extern ") && !line.contains('(') && line.ends_with(&format!("{name};"))
+            };
+            assert!(header.lines().any(object), "{fixture}'s header does not declare the object {name}:\n{header}");
+        }
+        if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+            continue;
+        }
+        let out = Command::new("cc")
+            .args(["-std=c11", "-fsyntax-only"])
+            .args(common::CC_GCC15_DEMOTE)
+            .args(["-Werror=implicit-function-declaration", "-Werror=undef", "-DKUNA_DECLARE_HELPERS"])
+            .arg(&c)
+            .capped_output()
+            .expect("spawn cc");
+        assert!(out.status.success(), "{fixture}'s export failed cc:\n{}", String::from_utf8_lossy(&out.stderr));
+        assert_declared_width(&dir, fixture, "imported_counter", 4);
+    }
+}
+
+/// The header declares `name` at `size` bytes: a declaration `cc` accepts at
+/// any width would let a read of the wrong byte count through (`extern short`
+/// compiles `return imported_counter;` too).
+fn assert_declared_width(dir: &std::path::Path, fixture: &str, name: &str, size: usize) {
+    let probe = dir.join(format!("{name}_width.c"));
+    let text = format!(
+        "#include \"{fixture}.h\"\n_Static_assert(sizeof({name}) == {size}, \"{name} is not {size} bytes\");\n"
+    );
+    std::fs::write(&probe, text).unwrap();
+    let out = Command::new("cc")
+        .args(["-std=c11", "-fsyntax-only"])
+        .args(common::CC_GCC15_DEMOTE)
+        .arg("-I")
+        .arg(dir)
+        .arg(&probe)
+        .capped_output()
+        .expect("spawn cc");
+    assert!(out.status.success(), "{fixture}'s header declares {name} at the wrong width:\n{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// `cc -std=c11 -fsyntax-only` on the export of `fixture` in `dir`, with `flags`.
+fn compile_export(dir: &std::path::Path, fixture: &str, flags: &[&str]) -> std::process::Output {
+    Command::new("cc")
+        .args(["-std=c11", "-fsyntax-only"])
+        .args(common::CC_GCC15_DEMOTE)
+        .args(flags)
+        .arg(dir.join(format!("{fixture}.c")))
+        .capped_output()
+        .expect("spawn cc")
+}
+
+/// Lines of the header that declare `name` as an object: `extern T name;`.
+fn object_lines<'h>(header: &'h str, name: &str) -> Vec<&'h str> {
+    header
+        .lines()
+        .filter(|line| line.starts_with("extern ") && !line.contains('(') && line.ends_with(&format!("{name};")))
+        .collect()
+}
+
+/// A data import the code only takes the address of, `wait(&imported_counter)`,
+/// is declared at the type that address points to: nothing reads the object, so
+/// the declaration comes from the address alone. The whole unit compiles with
+/// `wait(int *)` declared and incompatible pointer types an error, so a
+/// declaration at another type, `extern float imported_counter;` too, fails it.
+#[test]
+fn an_export_declares_a_data_import_whose_address_is_all_it_takes() {
+    for fixture in ["elf_gotaddr_x86_64.so", "elf_gotaddr_aarch64.so"] {
+        let dir = export(fixture);
+        let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+        let body = std::fs::read_to_string(dir.join(format!("{fixture}.c"))).unwrap();
+        assert!(body.contains("(&imported_counter)"), "{fixture} does not take the address:\n{body}");
+        assert!(
+            body.lines().any(|line| line.starts_with("int wait(int *")),
+            "{fixture} does not define wait(int *):\n{body}"
+        );
+        assert!(!object_lines(&header, "imported_counter").is_empty(), "{fixture}'s header does not declare imported_counter:\n{header}");
+        if process::optional_output(Command::new("cc").arg("--version")).is_some() {
+            assert_declared_width(&dir, fixture, "imported_counter", 4);
+            let out = compile_export(
+                &dir,
+                fixture,
+                &["-Werror=incompatible-pointer-types", "-Werror=implicit-function-declaration", "-Werror=undef", "-DKUNA_DECLARE_HELPERS"],
+            );
+            assert!(out.status.success(), "{fixture}'s export failed cc:\n{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+}
+
+/// An address that points to no sized type (`free(&imported_blob)`, a `void *`
+/// parameter) is no candidate for a declaration: the header declares nothing,
+/// so the unit fails to compile on the name instead of compiling at a guess.
+/// (Two sized pointees for one import are covered below the export: the
+/// collector's `every_sized_pointee_of_one_import_is_kept_and_an_unsized_one_is_not`
+/// and the header's `two_address_only_pointees_in_one_function_are_left_undeclared`.)
+#[test]
+fn an_export_does_not_guess_the_type_of_an_import_whose_address_is_untyped() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("an_export_does_not_guess_the_type_of_an_import_whose_address_is_untyped: skipping (no `cc`)");
+        return;
+    }
+    for fixture in ["elf_gotedge_x86_64.so", "elf_gotedge_aarch64.so"] {
+        let dir = export(fixture);
+        let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+        let body = std::fs::read_to_string(dir.join(format!("{fixture}.c"))).unwrap();
+        assert!(body.contains("&imported_blob"), "{fixture} does not take imported_blob's address:\n{body}");
+        assert!(body.contains("&imported_pair"), "{fixture} does not take imported_pair's address:\n{body}");
+        assert!(object_lines(&header, "imported_blob").is_empty(), "{fixture} declares imported_blob at a guess:\n{header}");
+        let out = compile_export(
+            &dir,
+            fixture,
+            &["-Werror=incompatible-pointer-types", "-Werror=implicit-function-declaration", "-DKUNA_DECLARE_HELPERS"],
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains("imported_blob"), "{fixture} compiles with no type for imported_blob:\n{stderr}");
+    }
+}
+
+/// An import named like a macro of the recompile prelude, `NULL` here, cannot be
+/// declared, since the preprocessor would rewrite `extern void *NULL;`. The
+/// export refuses the function that reads it, with a reason that names the prelude macro,
+/// and still compiles: the header never declares the name, and the function that
+/// reads an ordinary import is exported as before.
+#[test]
+fn an_export_refuses_a_function_that_reads_a_data_import_named_like_a_prelude_macro() {
+    for fixture in ["elf_gotnull_x86_64.so", "elf_gotnull_aarch64.so"] {
+        let dir = export(fixture);
+        let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+        let body = std::fs::read_to_string(dir.join(format!("{fixture}.c"))).unwrap();
+        let refusal = body
+            .lines()
+            .find(|line| line.starts_with("// Function: get_null @") && line.contains("(error:"))
+            .unwrap_or_else(|| panic!("{fixture} does not refuse get_null:\n{body}"));
+        assert!(refusal.contains("`NULL`") && refusal.contains("macro of the recompile prelude"), "{refusal}");
+        assert!(!body.contains("return (void *)NULL"), "{fixture} still reads NULL:\n{body}");
+        assert!(!header.lines().any(|line| line.starts_with("extern") && line.contains("NULL")), "{fixture}'s header declares NULL:\n{header}");
+        assert!(body.contains("return imported_counter;"), "{fixture} lost get_counter:\n{body}");
+        assert!(!object_lines(&header, "imported_counter").is_empty(), "{fixture}'s header does not declare imported_counter:\n{header}");
+        if process::optional_output(Command::new("cc").arg("--version")).is_some() {
+            let out = compile_export(&dir, fixture, &["-Werror=implicit-function-declaration", "-Werror=undef", "-DKUNA_DECLARE_HELPERS"]);
+            assert!(out.status.success(), "{fixture}'s export failed cc:\n{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+}
+
+/// An AArch64 PLT entry is a jump stub too: `adrp x16; ldr x17, [x16]; add x16;
+/// br x17` loads the import's GOT slot and branches through it, so it forwards
+/// whatever its caller passes. `plt_import_aarch64`'s `main` calls `strfry`
+/// through one with an argument, which a `(void)` stub refuses,
+/// `plt_import_aarch64_bti_pac`'s entry opens with `bti c` and authenticates with
+/// `autia1716` before its `br x17`, and `plt_import_aarch64_lld_pauth`'s is
+/// lld's PAuth ABI entry, which ends `braa x17, x16` and has a nonzero slot
+/// offset.
+#[test]
+fn an_aarch64_plt_stub_takes_any_arguments() {
+    for fixture in ["plt_import_aarch64", "plt_import_aarch64_bti_pac", "plt_import_aarch64_lld_pauth"] {
+        an_aarch64_plt_stub_of(fixture);
+    }
+}
+
+fn an_aarch64_plt_stub_of(fixture: &str) {
+    let dir = export(fixture);
+    let c = dir.join(format!("{fixture}.c"));
+    let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+    let body = std::fs::read_to_string(&c).unwrap();
+    let open = "strfry(KUNA_ANY_ARGS)";
+    assert!(header.lines().any(|line| line.ends_with(&format!(" {open};"))), "{header}");
+    let lines: Vec<&str> = body.lines().collect();
+    assert!(
+        lines.windows(2).any(|pair| pair[0].ends_with(open) && pair[1] == "{"),
+        "{fixture} does not define {open}:\n{body}"
+    );
+    assert!(!header.contains("strfry(void)") && !body.contains("strfry(void)"), "{header}\n{body}");
+    assert!(body.contains("strfry(v1)") || body.contains("strfry(&"), "main passes strfry its buffer:\n{body}");
+    if process::optional_output(Command::new("cc").arg("--version")).is_some() {
+        let out = Command::new("cc")
+            .args(["-std=c11", "-fsyntax-only", "-DKUNA_DECLARE_HELPERS"])
+            .arg(&c)
+            .capped_output()
+            .expect("spawn cc");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let refused = |line: &str| line.contains("error") && line.contains("too many arguments");
+        assert!(!stderr.lines().any(refused), "{stderr}");
+    }
+}
+
+/// The same four instructions are no stub where no import is bound to them:
+/// `plt_shaped_aarch64`'s `plt_shaped` is `adrp x16; ldr x17, [x16, #off]; add
+/// x16, x16, #off; br x17` through a pointer in `.data`, in a static program, so
+/// the loader names it for no import. The export keeps its `(void)`: the shape
+/// alone, without the loader's import identity, opens nothing.
+#[test]
+fn an_aarch64_function_shaped_like_a_plt_entry_but_bound_to_no_import_keeps_void() {
+    let fixture = "plt_shaped_aarch64";
+    let dir = export(fixture);
+    let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+    let body = std::fs::read_to_string(dir.join(format!("{fixture}.c"))).unwrap();
+    assert!(header.lines().any(|line| line.ends_with(" plt_shaped(void);")), "{header}");
+    assert!(
+        body.lines().any(|line| line.ends_with(" plt_shaped(void)")),
+        "{fixture} does not define plt_shaped(void):\n{body}"
+    );
+    assert!(!header.contains("plt_shaped(KUNA_ANY_ARGS)") && !body.contains("plt_shaped(KUNA_ANY_ARGS)"), "{header}\n{body}");
+}
+
 /// Can `cc` at `standard` define a function as taking `(KUNA_ANY_ARGS)` and
 /// then call it with arguments? gcc before 13 cannot at `-std=c2x`: it rejects
 /// `f(...)` and reads the definition `f()` as taking nothing.
@@ -188,6 +405,199 @@ fn an_export_that_calls_imports_through_their_got_slots_compiles() {
             .args([standard, "-fsyntax-only"])
             .args(common::CC_GCC15_DEMOTE)
             .args(["-Werror=implicit-function-declaration", "-Werror=undef"])
+            .arg(&c)
+            .capped_output()
+            .expect("spawn cc");
+        assert!(
+            out.status.success(),
+            "{fixture}'s export failed cc {standard}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// `decompile-project` on `fixture` into a scratch directory, with `args` after
+/// the fixed ones and `env` set for the run.
+fn export_with(fixture: &str, args: &[&str], env: &[(&str, &str)]) -> PathBuf {
+    let dir = common::scratch_file(fixture, "kuna");
+    let specs = common::repo_root().join("specs");
+    let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .args(["decompile-project", &common::fixture(fixture), "-o", dir.to_str().unwrap()])
+        .args(["--sleighpath", specs.to_str().unwrap()])
+        .args(args)
+        .envs(env.iter().copied())
+        .output()
+        .expect("spawn kuna");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "kuna decompile-project {fixture}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    dir
+}
+
+fn ensure(ok: bool, message: impl FnOnce() -> String) -> Result<(), String> {
+    ok.then_some(()).ok_or_else(message)
+}
+
+/// What the export of `twotype_global_x86_64` in `dir` must show: `mode`, a
+/// `short` to `quarter` and an `unsigned short` to `scaled` and `set_mode`,
+/// declared once at the type most use and read by `quarter` through casts; the
+/// unit compiles; and linked with a driver that declares the three functions
+/// exactly as the unit defines them, it computes at `-O0` and `-O2` what the
+/// fixture source computes, written here and not taken from the export.
+fn check_two_type_export(dir: &std::path::Path) -> Result<(), String> {
+    let fixture = "twotype_global_x86_64";
+    let c = dir.join(format!("{fixture}.c"));
+    let header = std::fs::read_to_string(dir.join(format!("{fixture}.h"))).unwrap();
+    let body = std::fs::read_to_string(&c).unwrap();
+    ensure(header.lines().any(|line| line == "extern unsigned short mode;"), || {
+        format!("{fixture}'s header does not declare mode:\n{header}")
+    })?;
+    ensure(!header.contains("read at two types"), || format!("{fixture}'s header:\n{header}"))?;
+    let quarter = body.split("// Function: ").find(|f| f.starts_with("quarter")).unwrap_or_default();
+    ensure(quarter.contains("(*(short *)&mode)"), || format!("quarter does not read mode as a short:\n{body}"))?;
+    ensure(!quarter.replace("(*(short *)&mode)", "").contains("mode"), || format!("a read is not cast:\n{body}"))?;
+    let defined = |name: &str| -> Result<String, String> {
+        let line = header
+            .lines()
+            .find(|line| line.contains(&format!(" {name}(")) && line.ends_with(';') && !line.starts_with("extern"))
+            .ok_or_else(|| format!("{fixture}'s header has no prototype of {name}:\n{header}"))?;
+        let definition = line.trim_end_matches(';');
+        ensure(body.lines().any(|l| l == definition), || format!("{fixture} does not define {definition}:\n{body}"))?;
+        Ok(line.to_string())
+    };
+    let (quarter, scaled, set_mode) = (defined("quarter")?, defined("scaled")?, defined("set_mode")?);
+    for standard in ["-std=c11", "-std=c2x"] {
+        let out = Command::new("cc")
+            .args([standard, "-fsyntax-only"])
+            .args(common::CC_GCC15_DEMOTE)
+            .args(["-Werror=implicit-function-declaration", "-Werror=undef", "-DKUNA_DECLARE_HELPERS"])
+            .arg(&c)
+            .capped_output()
+            .expect("spawn cc");
+        ensure(out.status.success(), || {
+            format!("{fixture}'s export failed cc {standard}:\n{}", String::from_utf8_lossy(&out.stderr))
+        })?;
+    }
+    let driver = dir.join("twotype_driver.c");
+    std::fs::write(
+        &driver,
+        format!(
+            r#"
+#include <stdio.h>
+unsigned short mode;
+{quarter}
+{scaled}
+{set_mode}
+int main(void) {{
+  static const short VAL[] = {{-32768, -32767, -8, -5, -4, -1, 0, 1, 3, 4, 5, 8, 32767}};
+  int bad = 0;
+  for (unsigned i = 0; i < sizeof VAL / sizeof VAL[0]; i++) {{
+    short v = VAL[i];
+    set_mode((unsigned short)v);
+    long long q = quarter();
+    long long s = scaled();
+    if (mode != (unsigned short)v) {{ printf("set_mode(%d) left mode %u\n", v, mode); bad++; }}
+    if (q != v / 4) {{ printf("quarter after %d: %lld, want %d\n", v, q, v / 4); bad++; }}
+    if (s != (unsigned short)v / 4) {{ printf("scaled after %d: %lld, want %d\n", v, s, (unsigned short)v / 4); bad++; }}
+  }}
+  return bad != 0;
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let executable = dir.join("twotype_run.exe");
+    for opt in ["-O0", "-O2"] {
+        let object = dir.join("twotype_export.o");
+        process::required_output(
+            Command::new("cc")
+                .args([opt, "-std=gnu11", "-c", "-Dmain=exported_main", "-D_start=exported_start", "-DKUNA_DECLARE_HELPERS"])
+                .args(common::CC_GCC15_DEMOTE)
+                .arg("-I")
+                .arg(dir)
+                .arg(&c)
+                .arg("-o")
+                .arg(&object),
+        );
+        process::required_output(Command::new("cc").args([opt, "-std=gnu11"]).arg(&driver).arg(&object).arg("-o").arg(&executable));
+        let run = process::output_with_timeout(
+            &mut Command::new(&executable),
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(10),
+        )
+        .expect("run the export");
+        ensure(run.status.success(), || format!("{fixture} at {opt}:\n{}", String::from_utf8_lossy(&run.stdout)))?;
+    }
+    Ok(())
+}
+
+/// A global two functions read at two types is declared once, at the type
+/// most of them use, and a function that used the other one reads the same
+/// bytes at its own type. `twotype_global_x86_64`'s `mode` is a `short` to
+/// `quarter`, which divides it, and an `unsigned short` to `scaled` and
+/// `set_mode`: without this the header declared no `mode` at all.
+#[test]
+fn a_global_read_at_two_types_is_declared_once_and_cast_where_it_differs() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("a_global_read_at_two_types_is_declared_once_and_cast_where_it_differs: skipping (no `cc`)");
+        return;
+    }
+    let dir = export_with("twotype_global_x86_64", &[], &[]);
+    check_two_type_export(&dir).unwrap();
+}
+
+/// The same check on an export whose functions several workers decompile: the
+/// pool's finalizer must run the global pass over the workers' records, which
+/// is the only place the functions of one export are all in view.
+#[test]
+fn a_pooled_export_declares_and_casts_a_global_read_at_two_types() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("a_pooled_export_declares_and_casts_a_global_read_at_two_types: skipping (no `cc`)");
+        return;
+    }
+    let dir = export_with("twotype_global_x86_64", &["--jobs", "2"], &[]);
+    check_two_type_export(&dir).unwrap();
+}
+
+/// The seeded variant of the pooled check: with the pool told to reconcile only
+/// the calls (`KUNA_JOBS_FAULT=reconcile:calls`), the check fails, on the
+/// header that leaves `mode` undeclared. A pool that lost its global pass would
+/// be caught by the check above for the same reason.
+#[test]
+fn a_pooled_export_without_the_global_pass_fails_the_two_type_check() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("a_pooled_export_without_the_global_pass_fails_the_two_type_check: skipping (no `cc`)");
+        return;
+    }
+    let dir = export_with("twotype_global_x86_64", &["--jobs", "2"], &[("KUNA_JOBS_FAULT", "reconcile:calls")]);
+    let failure = check_two_type_export(&dir).expect_err("the check passes with no global pass in the pool");
+    assert!(failure.contains("does not declare mode"), "{failure}");
+}
+
+/// A body prints a null pointer as `NULL`, so an export's prelude declares it.
+/// `calleescratchbody_x86_64`'s `chkstk`, MSVC's stack probe, sets the limit it
+/// computes to a null pointer when the frame it is asked for is larger than the
+/// address space below the stack (`cmovc` on the unsigned underflow). The test
+/// compiles the export; it does not run the probe.
+#[test]
+fn an_export_whose_body_prints_null_compiles() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("an_export_whose_body_prints_null_compiles: skipping (no `cc`)");
+        return;
+    }
+    let fixture = "calleescratchbody_x86_64";
+    let dir = export(fixture);
+    let c = dir.join(format!("{fixture}.c"));
+    let body = std::fs::read_to_string(&c).unwrap();
+    assert!(body.contains(" = NULL;"), "{fixture} prints no NULL:\n{body}");
+    for standard in ["-std=c11", "-std=c2x"] {
+        let out = Command::new("cc")
+            .args([standard, "-fsyntax-only"])
+            .args(common::CC_GCC15_DEMOTE)
+            .args(["-Werror=implicit-function-declaration", "-Werror=undef", "-DKUNA_DECLARE_HELPERS"])
             .arg(&c)
             .capped_output()
             .expect("spawn cc");

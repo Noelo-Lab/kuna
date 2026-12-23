@@ -286,25 +286,95 @@ fn header_syntax_checks_with_cc() {
     // The export preserves the recovered prototype token-for-token, including
     // a possibly non-standard signature for `main`. Remap that reserved C
     // identifier so this test checks the header's syntax rather than asking the
-    // host compiler to validate prototype recovery.
-    let stub = dir.join("hcheck.c");
-    std::fs::write(
-        &stub,
-        format!(
-            "#define main kuna_recovered_main\n#include \"{}\"\nint stub_entry(void){{return 0;}}\n",
-            common::linux_host::c_path(&h)
-        ),
-    )
-    .unwrap();
-    let out = Command::new("cc")
-        .args(["-std=c99", "-fsyntax-only", stub.to_str().unwrap()])
-        .capped_output()
-        .expect("spawn cc");
-    assert!(
-        out.status.success(),
-        "generated .h failed cc -fsyntax-only:\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    // host compiler to validate prototype recovery. The bodies print `NULL` for
+    // a null pointer, so the header defines it, and a system header that
+    // defines it too, before or after, still compiles.
+    let stddef = "#include <stddef.h>\n";
+    for (tag, before, after) in [("", "", ""), ("-before", stddef, ""), ("-after", "", stddef)] {
+        let stub = dir.join(format!("hcheck{tag}.c"));
+        std::fs::write(
+            &stub,
+            format!(
+                "{before}#define main kuna_recovered_main\n#include \"{}\"\n{after}int stub_entry(void){{return 0;}}\nvoid *stub_null(void){{return NULL;}}\n",
+                common::linux_host::c_path(&h)
+            ),
+        )
+        .unwrap();
+        let out = Command::new("cc")
+            .args(["-std=c99", "-fsyntax-only", stub.to_str().unwrap()])
+            .capped_output()
+            .expect("spawn cc");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "generated .h failed cc -fsyntax-only{tag}:\n{stderr}");
+        assert!(!stderr.contains("NULL"), "generated .h{tag}: {stderr}");
+    }
+}
+
+/// (kuna `protoorder`) A headerless image takes the callee-first order, so
+/// the header declares a forwarding wrapper returning what its caller reads.
+///
+/// 56 bytes of AArch64: `sub_10000` calls the wrapper `sub_1001c` and adds one
+/// to its result, and the wrapper only calls `sub_10030`, which returns
+/// `a0 + 7`. Decompiled in address order, as a raw image was, the wrapper's
+/// call reached a callee nothing had recovered yet, so the header declared
+/// `void sub_1001c(unsigned long a0);` beside `return sub_1001c(0x20) + 1;`
+/// and the project did not compile.
+#[test]
+fn raw_image_project_declares_the_wrapper_result_its_caller_reads() {
+    let sp = specs();
+    let spec = PathBuf::from(&sp).join("Ghidra/Processors/AARCH64/data/languages/AARCH64.sla");
+    assert!(spec.exists(), "required processor spec missing; build specs before running integration tests");
+    #[rustfmt::skip]
+    let words: [u32; 14] = [
+        0xa9bf7bfd, 0x910003fd,             // 0x10000 stp x29,x30,[sp,#-0x10]!; mov x29,sp
+        0x52800400, 0x94000004,             // 0x10008 mov w0,#0x20; bl 0x1001c
+        0x91000400,                         // 0x10010 add x0,x0,#1
+        0xa8c17bfd, 0xd65f03c0,             // 0x10014 ldp x29,x30,[sp],#0x10; ret
+        0xa9bf7bfd, 0x910003fd,             // 0x1001c stp x29,x30,[sp,#-0x10]!; mov x29,sp
+        0x94000003,                         // 0x10024 bl 0x10030
+        0xa8c17bfd, 0xd65f03c0,             // 0x10028 ldp x29,x30,[sp],#0x10; ret
+        0x91001c00, 0xd65f03c0,             // 0x10030 add x0,x0,#7; ret
+    ];
+    let image = common::scratch_file("raw-a64-wrapper", "bin");
+    std::fs::write(&image, words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+    let file_name = image.file_name().unwrap().to_str().unwrap().to_owned();
+    let export = |tag: &str, options: &[&str]| {
+        let dir = out_dir(tag);
+        let mut args = vec![
+            "decompile-project", image.to_str().unwrap(), "--raw-image", "--target", "AARCH64:LE:64:v8A",
+            "--base", "0x10000", "--entry", "0x10000", "-o", dir.to_str().unwrap(), "--sleighpath", &sp,
+        ];
+        args.extend_from_slice(options);
+        let (_stdout, stderr, ok) = run_kuna(&args);
+        assert!(ok, "raw decompile-project {options:?} failed: {stderr}");
+        let (c, h, _asm, _readme) = artifacts(&dir, &file_name);
+        let (code, header) = (std::fs::read_to_string(&c).unwrap(), std::fs::read_to_string(&h).unwrap());
+        (dir, c, code, header)
+    };
+
+    let (dir, c, code, header) = export("raw_wrapper", &[]);
+    assert!(code.contains("return sub_1001c(0x20) + 1;"), "{code}");
+    assert!(header.contains("\nlong sub_1001c(long a0);\n"), "{header}");
+    if process::optional_output(Command::new("cc").arg("--version")).is_some() {
+        let out = Command::new("cc")
+            .args(["-std=gnu11", "-fsyntax-only"])
+            .args(common::CC_GCC15_DEMOTE)
+            .arg(c.to_str().unwrap())
+            .capped_output()
+            .expect("spawn cc");
+        assert!(
+            out.status.success(),
+            "the project does not compile against its own header:\n{}\n{header}\n{code}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+
+    // Without the order the wrapper recovers no result, as it did before.
+    let (dir, _c, _code, header) = export("raw_wrapper_off", &["--option", "protoorder", "off"]);
+    assert!(header.contains("\nvoid sub_1001c(unsigned long a0);\n"), "{header}");
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_file(image).unwrap();
 }
 
 /// (kuna) `stat` and `sigaction` are each a POSIX struct tag AND a POSIX
@@ -313,11 +383,13 @@ fn header_syntax_checks_with_cc() {
 /// parsing at the clash and every declaration after it fails too.
 ///
 /// `libctypes_stat_x86_64` imports `stat` and carries `struct stat` in its DWARF,
-/// so the clash is reachable with the named tables OFF (the DWARF import alone)
-/// and with them on (`stat *` from the prototype table as well). The `glibc` arm
-/// is here because it is the one that gives a minted shell real MEMBERS, so the
-/// header stops declaring it opaque and starts printing a struct body  -  which
-/// has to parse, and has to arrive after the aggregates it holds by value.
+/// so the clash is reachable with the named tables OFF (the DWARF import alone):
+/// the header keeps the typedef and comments the prototype out. With the tables
+/// on, `stat` is a record they name, which prints `struct stat` and needs no
+/// typedef, so the prototype is declared. The `glibc` arm is here because it is
+/// the one that gives a minted shell real MEMBERS, so the header stops declaring
+/// it opaque and starts printing a struct body  -  which has to parse, and has to
+/// arrive after the aggregates it holds by value.
 #[test]
 fn header_syntax_checks_when_a_type_shares_a_name_with_a_function() {
     if process::optional_output(Command::new("cc").arg("--version")).is_none() {
@@ -343,14 +415,25 @@ fn header_syntax_checks_when_a_type_shares_a_name_with_a_function() {
         }
         let (_c, h, _asm, _r) = artifacts(&dir, "libctypes_stat_x86_64");
         let text = std::fs::read_to_string(&h).unwrap();
-        assert!(
-            text.contains("prototype omitted: int stat("),
-            "libctypes {arm}: the `stat` prototype should be suppressed, not declared:\n{text}"
-        );
-        assert!(
-            text.contains("conflicts with a data or type declaration */") && !text.contains("#error"),
-            "libctypes {arm}: the collision is reported in a comment, not a hard error:\n{text}"
-        );
+        if arm == "off" {
+            assert!(
+                text.contains("prototype omitted: int stat("),
+                "libctypes {arm}: the `stat` prototype should be suppressed, not declared:\n{text}"
+            );
+            assert!(
+                text.contains("conflicts with a data or type declaration */") && !text.contains("#error"),
+                "libctypes {arm}: the collision is reported in a comment, not a hard error:\n{text}"
+            );
+        } else {
+            assert!(
+                text.contains("\nstruct stat;") && !text.contains("typedef struct stat stat;"),
+                "libctypes {arm}: the named `stat` record is declared by its tag alone:\n{text}"
+            );
+            assert!(
+                text.contains("\nint stat(char *a0,struct stat *a1);") && !text.contains("prototype omitted"),
+                "libctypes {arm}: the `stat` prototype is declared beside the record:\n{text}"
+            );
+        }
         let stub = dir.join("hcheck.c");
         std::fs::write(
             &stub,
@@ -369,6 +452,250 @@ fn header_syntax_checks_when_a_type_shares_a_name_with_a_function() {
             "libctypes {arm}: generated .h failed cc -fsyntax-only:\n{}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+}
+
+/// (kuna `libctypes`) `stat64`, `statvfs`, `statvfs64` and `sigaction` are each
+/// a libc record and a libc function. The records print with their keyword in
+/// the header and in every body, so a body that declares the record and calls
+/// the function compiles against the export's own header, and so does the
+/// import stub the export defines under the function's name. `ctl_len` stores
+/// and reads through `msghdr::msg_control`, a `void *` member, which compiles
+/// only with the cast to the pointer the program dereferences.
+///
+/// Each function is compiled alone with the header, as `fncheck` does over a
+/// whole export: one translation unit per function, so an error elsewhere in
+/// the `.c` cannot hide one here. `NULL` is defined on the command line because
+/// the header does not define it, and `KUNA_DECLARE_HELPERS` because `install`'s
+/// zeroing of `act` prints as `builtin_memset`, which the header declares only then.
+#[test]
+fn a_libc_record_named_like_a_function_compiles_beside_the_call() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("a_libc_record_named_like_a_function_compiles_beside_the_call: skipping (no `cc`)");
+        return;
+    }
+    let dir = project("libctypes_tags_x86_64", "tags");
+    let (c, h, _asm, _r) = artifacts(&dir, "libctypes_tags_x86_64");
+    let header = std::fs::read_to_string(&h).unwrap();
+    for record in ["stat64", "statvfs", "statvfs64", "sigaction"] {
+        assert!(
+            header.contains(&format!("\nstruct {record};")) && !header.contains(&format!("typedef struct {record} {record};")),
+            "`{record}` is declared by its tag alone:\n{header}"
+        );
+        assert!(!header.contains(&format!("prototype omitted: int {record}(")), "`{record}` keeps its prototype:\n{header}");
+    }
+    let body = std::fs::read_to_string(&c).unwrap();
+    let functions: Vec<(&str, &str)> = body
+        .split("// Function: ")
+        .skip(1)
+        .filter_map(|chunk| chunk.split_once(' ').map(|(name, _)| (name, chunk)))
+        .collect();
+    let wanted = ["file_size", "free_bytes", "free_bytes64", "install", "ctl_len", "stat64", "statvfs", "statvfs64", "sigaction"];
+    for name in wanted {
+        let Some((_, text)) = functions.iter().find(|(n, _)| *n == name) else {
+            panic!("the export has no `{name}`:\n{body}");
+        };
+        if name == "ctl_len" {
+            assert!(
+                text.contains("*(unsigned long *)m.msg_control = ") && !text.contains("*m.msg_control"),
+                "a store and a read through the `void *` member carry the pointer they use:\n{text}"
+            );
+        }
+        let stub = dir.join(format!("fn_{name}.c"));
+        std::fs::write(
+            &stub,
+            format!("#include \"{}\"\n// Function: {text}\n", common::linux_host::c_path(&h)),
+        )
+        .unwrap();
+        let out = Command::new("cc")
+            .args([
+                "-std=gnu11",
+                "-fsyntax-only",
+                "-DNULL=((void *)0)",
+                "-DKUNA_DECLARE_HELPERS",
+                "-Werror=implicit-function-declaration",
+                stub.to_str().unwrap(),
+            ])
+            .capped_output()
+            .expect("spawn cc");
+        assert!(
+            out.status.success(),
+            "`{name}` does not compile against the export's header:\n{text}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn a_frame_buffer_two_libc_records_share_compiles_at_each_call() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("a_frame_buffer_two_libc_records_share_compiles_at_each_call: skipping (no `cc`)");
+        return;
+    }
+    let dir = project("libctypes_slots_x86_64", "slots");
+    let (c, h, _asm, _r) = artifacts(&dir, "libctypes_slots_x86_64");
+    let body = std::fs::read_to_string(&c).unwrap();
+    // `journal` hands the slot to a function of the program that states its own
+    // inode struct, uncast, as `opaque` did; only its member names are checked.
+    let journal = body.split("// Function: ").find(|chunk| chunk.starts_with("journal @")).expect("journal");
+    assert!(
+        !journal.contains("buf.st_"),
+        "e2fsck: an inode in a `stat`'s slot names no `stat` member:\n{journal}"
+    );
+    for name in ["kind", "dev_size", "redirect_to", "stamp"] {
+        let Some(text) = body.split("// Function: ").find(|chunk| chunk.starts_with(&format!("{name} @"))) else {
+            panic!("the export has no `{name}`:\n{body}");
+        };
+        if name == "dev_size" {
+            assert!(
+                text.contains("my_fstat(a0,(struct stat64 *)name)"),
+                "e2fsck: a function of the program stated `struct stat64 *`, so the utsname buffer is cast to it:\n{text}"
+            );
+        }
+        if name == "stamp" {
+            assert!(
+                !text.contains("buf.st_"),
+                "install: the times `utimensat` takes in a `stat`'s slot name no `stat` member:\n{text}"
+            );
+        }
+        let stub = dir.join(format!("fn_{name}.c"));
+        std::fs::write(
+            &stub,
+            format!("#include \"{}\"\n// Function: {text}\n", common::linux_host::c_path(&h)),
+        )
+        .unwrap();
+        // gcc 14 makes this an error by default.
+        let out = Command::new("cc")
+            .args([
+                "-std=gnu11",
+                "-fsyntax-only",
+                "-Werror=incompatible-pointer-types",
+                "-DNULL=((void *)0)",
+                stub.to_str().unwrap(),
+            ])
+            .capped_output()
+            .expect("spawn cc");
+        assert!(
+            out.status.success(),
+            "`{name}` passes a pointer its callee does not take:\n{text}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// (kuna `libctypes`) `libctypes_handoff_x86_64` is stripped of debug info.
+/// `touch` builds a `timespec` pair for `set_times`, a function of the program,
+/// in the slot `fstat` fills, and `get_one` tests a byte of its stream's
+/// `_flags` before handing it to `next_char`. The pair prints at byte offsets,
+/// not as `stat` members, and `get_one` takes the `FILE *` its callee does, so
+/// both compile against the export's header (tar's `set_stat`, join's
+/// `get_line`). So do the `timeval` pair `stamp_utimes` builds for `utimes`
+/// (dpkg's `tarobject`) and the words `send_pair` hands to `write`, while
+/// `next_day`'s `tm`, which `mktime` takes, keeps its members. The words
+/// `check_longs` hands a helper reading two words print at byte offsets too,
+/// but the call passes the fieldless `struct stat` where the helper states a
+/// struct of its own, as without the layouts, so it is not compiled.
+#[test]
+fn a_libc_record_handed_to_a_function_of_the_program_compiles() {
+    if process::optional_output(Command::new("cc").arg("--version")).is_none() {
+        eprintln!("a_libc_record_handed_to_a_function_of_the_program_compiles: skipping (no `cc`)");
+        return;
+    }
+    let dir = project("libctypes_handoff_x86_64", "handoff");
+    let (c, h, _asm, _r) = artifacts(&dir, "libctypes_handoff_x86_64");
+    let body = std::fs::read_to_string(&c).unwrap();
+    let text_of = |name: &str| {
+        body.split("// Function: ")
+            .find(|chunk| chunk.starts_with(&format!("{name} @")))
+            .unwrap_or_else(|| panic!("the export has no `{name}`:\n{body}"))
+    };
+    for name in ["touch", "stamp_utimes", "send_pair", "check_longs"] {
+        let text = text_of(name);
+        assert!(
+            !text.contains("buf.st_"),
+            "tar set_stat: the pair built in the slot `stat` or `fstat` fills names no `stat` member:\n{text}"
+        );
+    }
+    assert!(text_of("next_day").contains(".tm_mday"), "mktime_z: the copied tm keeps its members:\n{}", text_of("next_day"));
+    assert!(
+        !text_of("set_times").contains("stat *"),
+        "and the helper the pair is handed to does not take the record:\n{}",
+        text_of("set_times")
+    );
+    let get_one = text_of("get_one");
+    assert!(
+        get_one.contains("get_one(FILE *a0)"),
+        "join get_line: a byte test of `_flags` leaves the stream a `FILE *`:\n{get_one}"
+    );
+    for name in ["touch", "get_one", "stamp_utimes", "send_pair", "next_day"] {
+        let stub = dir.join(format!("fn_{name}.c"));
+        std::fs::write(
+            &stub,
+            format!("#include \"{}\"\n// Function: {}\n", common::linux_host::c_path(&h), text_of(name)),
+        )
+        .unwrap();
+        // gcc 14 makes this an error by default.
+        let out = Command::new("cc")
+            .args([
+                "-std=gnu11",
+                "-fsyntax-only",
+                "-Werror=incompatible-pointer-types",
+                "-DNULL=((void *)0)",
+                stub.to_str().unwrap(),
+            ])
+            .capped_output()
+            .expect("spawn cc");
+        assert!(
+            out.status.success(),
+            "`{name}` does not compile against the export's header:\n{}\n{}",
+            text_of(name),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// `libctypes_shared_x86_64` puts another object in the frame slot `fstat` or
+/// `stat` fills on another branch: words `memcpy`, `read` or a helper fill,
+/// pairs handed on through a join, a struct member or a variable element, a
+/// pair read at a variable element, and the `int[2]` `open_pair` fills, which
+/// its own decompile states as `int *` (gnulib's `make_dir_parents`). In the
+/// `lo_*` functions the pair and `fstat`'s record take turns in a loop, and
+/// `s_before_vol` writes and reads the pair before `fstat` (both builds of
+/// the same source; clang shares those slots, gcc shares `lo_fill`'s and
+/// `lo_read`'s). None of them is tied to a call taking the record by name and
+/// reading it, so none names a `stat` member; `member_out` and `times_out`,
+/// whose record `stat` takes by name, keep theirs.
+#[test]
+fn a_libc_record_keeps_a_shared_slot_only_where_a_call_takes_it_by_name() {
+    for fixture in ["libctypes_shared_x86_64", "libctypes_shared_clang_x86_64"] {
+        let dir = project(fixture, fixture);
+        let (c, _h, _asm, _r) = artifacts(&dir, fixture);
+        let body = std::fs::read_to_string(&c).unwrap();
+        let text_of = |name: &str| {
+            body.split("// Function: ")
+                .find(|chunk| chunk.starts_with(&format!("{name} @")))
+                .unwrap_or_else(|| panic!("the {fixture} export has no `{name}`:\n{body}"))
+        };
+        let shared = ["from_heap", "from_read", "from_helper", "via_join", "via_request", "via_index", "local_only"];
+        for name in shared.into_iter().chain(["make_dirs"]) {
+            let text = text_of(name);
+            assert!(!text.contains("buf.st_"), "{fixture}: another object in the slot names no `stat` member:\n{text}");
+        }
+        // The pair's two words lie on `st_dev` and `st_ino`; a slot gcc does
+        // not share keeps the genuine `st_nlink`.
+        for name in ["lo_fill", "lo_read", "lo_vol", "lo_seq", "lo_memset", "s_before_vol"] {
+            let text = text_of(name);
+            let wrong = text.contains("buf.st_dev") || text.contains("buf.st_ino");
+            assert!(!wrong, "{fixture}: the pair in the slot `fstat` fills is no `stat`:\n{text}");
+        }
+        let dirs = text_of("make_dirs");
+        assert!(
+            dirs.contains("*(unsigned int *)&buf,"),
+            "{fixture}: the descriptor open_pair filled is no st_dev:\n{dirs}"
+        );
+        assert!(text_of("member_out").contains("show_ts(&buf.st_mtim)"), "{}", text_of("member_out"));
+        let times = text_of("times_out");
+        assert!(times.contains("&buf.st_atim") && times.contains("buf.st_mode"), "{times}");
     }
 }
 

@@ -629,10 +629,23 @@ pub trait FlowEnvironment {
         None
     }
 
+    /// The register the x86 stack probe at the direct-call `entry` takes its size in.
+    /// See [`crate::kuna_stackprobecall`].
+    fn query_call_stack_probe_size(&self, _entry: &Address) -> Option<kuna_num::pcoderaw::VarnodeData> {
+        None
+    }
+
     /// Does the function at the direct-call `entry` move its caller's stack
     /// pointer (`_chkstk`, `__SEH_prolog4`)? See
     /// [`crate::p4_calls::kuna_calleestackargs`].
     fn query_call_moves_stack(&self, _entry: &Address) -> bool {
+        false
+    }
+
+    /// In Ghidra mode, does the function at the direct-call `entry` reach a
+    /// return after pushing an address in its own code? See
+    /// [`crate::p4_calls::kuna_hostpop`].
+    fn query_call_continues(&self, _entry: &Address) -> bool {
         false
     }
 
@@ -3536,9 +3549,13 @@ truncating the fall-through here"
         if !indirect && !callee.is_invalid() {
             fc.set_callee_reg_model(self.env.query_call_register_model(&callee));
             fc.set_callee_arg_registers(self.env.query_call_arg_registers(&callee));
+            // (kuna) A return reached after a pushed continuation states no pop.
+            let continues = self.env.query_call_continues(&callee);
             fc.set_callee_purge(self.env.query_call_extra_pop(&callee));
-            fc.set_callee_return_immediate(self.env.query_call_return_immediate_pop(&callee));
-            fc.set_declared_return_immediate(self.env.query_declared_return_immediate_pop(&callee));
+            fc.set_callee_return_immediate(self.env.query_call_return_immediate_pop(&callee).filter(|_| !continues));
+            fc.set_declared_return_immediate(
+                self.env.query_declared_return_immediate_pop(&callee).filter(|_| !continues),
+            );
             let call_at = self.data.obank().get(op).map(|o| o.get_addr().clone());
             if let Some(call_at) = call_at {
                 if crate::p4_calls::kuna_calleepurge::PopEvidence::of_call(&fc).extra_pop().is_some_and(|p| p > 4) {
@@ -3552,6 +3569,7 @@ truncating the fall-through here"
                 }
             }
             fc.set_callee_moves_stack(self.env.query_call_moves_stack(&callee));
+            fc.set_callee_continues(continues);
         }
         if indirect {
             if let Some(call_at) = self.data.obank().get(op).map(|o| o.get_addr().clone()) {
@@ -3596,7 +3614,14 @@ truncating the fall-through here"
             // can route to inject- vs inline-subfunction.  `option inline <name>`
             // (no inject id) sets is_inline only; `IfcFixupApply` sets the inject
             // id (which also implies inline, fspec.cc `setInjectId`).
-            let inject_id = self.env.query_call_inject_id(&entry);
+            let mut inject_id = self.env.query_call_inject_id(&entry);
+            if inject_id >= 0
+                && self.env.query_call_stack_probe_size(&entry).is_some_and(|size| {
+                    !crate::kuna_stackprobecall::size_is_constant(&self.data, op, &size)
+                })
+            {
+                inject_id = -1;
+            }
             let mut is_inline_call = false;
             if inject_id >= 0 {
                 fc.proto_mut().set_inject_id(inject_id);

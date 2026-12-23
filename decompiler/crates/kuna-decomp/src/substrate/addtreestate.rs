@@ -502,10 +502,22 @@ impl<'a> AddTreeState<'a> {
         } else if self.base_type.get_metatype() == type_metatype::TYPE_STRUCT {
             let soffset = sign_extend(self.offset as i64, self.ptrsize * 8 - 1);
             let offsetbytes = AddrSpace::address_to_byte_int(soffset, word_size);
+            // (kuna libctypes) An unknown index into a libc record, or an address
+            // inside one of its pointers, is no member access.
+            let indexed = self.nonmult.iter().any(|&vn| !self.vn_is_constant(vn));
+            if (indexed && crate::kuna_libcfit::indexes_no_member(self.data, &self.base_type))
+                || (!indexed && crate::kuna_libcfit::splits_a_pointer(self.data, &self.base_type, offsetbytes, None))
+            {
+                self.valid = false;
+                return;
+            }
             let (matched, mut extra) = self.has_matching_sub_type(offsetbytes, self.biggest_non_mult_coeff);
             if !matched {
                 // Compare as bytes, not address units.
-                if offsetbytes < 0 || offsetbytes >= self.base_type.get_size() as int8 {
+                if offsetbytes < 0
+                    || offsetbytes >= self.base_type.get_size() as int8
+                    || crate::kuna_libcfit::incomplete(&self.base_type)
+                {
                     self.valid = false;
                     return;
                 }

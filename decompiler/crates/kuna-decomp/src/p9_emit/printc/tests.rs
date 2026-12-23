@@ -203,6 +203,34 @@ mod stack_pointer_high_leaf {
         }
     }
 
+    #[test]
+    fn merged_storage_lookup_is_scoped_to_one_print_and_prefers_direct_access() {
+        let (mut fd, register) = build_fd();
+        let data = Rc::clone(fd.get_arch().manage().get_space_by_name("ram").unwrap());
+        let space = Some(data.get_index());
+        let regs: Vec<_> = (0..12)
+            .map(|i| fd.new_varnode(8, &Address::new(Rc::clone(&register), i * 8), Some(unknown8())))
+            .collect();
+        let first = Address::new(Rc::clone(&data), 0x4000);
+        let second = Address::new(data, 0x4008);
+        let a = fd.new_varnode(8, &first, Some(unknown8()));
+        let b = fd.new_varnode(8, &second, Some(unknown8()));
+        merge_highs(&mut fd, regs[0], &regs[1..]);
+
+        let mut refs = crate::kuna_namedglobals::References::for_function();
+        for &reg in &regs {
+            assert_eq!(refs.storage_of(&fd, space, reg), None);
+        }
+        refs.finish_function();
+        merge_highs(&mut fd, regs[0], &[b, a]);
+        assert_eq!(refs.storage_of(&fd, space, regs[0]), Some(first.clone()));
+        let mut refs = crate::kuna_namedglobals::References::for_function();
+        for reg in regs {
+            assert_eq!(refs.storage_of(&fd, space, reg), Some(first.clone()));
+        }
+        assert_eq!(refs.storage_of(&fd, space, b), Some(second));
+    }
+
     fn render_leaf(fd: &Funcdata, vn: VarnodeId, op: OpId) -> String {
         let mut print = PrintC::new();
         print.set_output_stream();
@@ -1446,8 +1474,9 @@ fn option_defaults_match_reset_defaults_printc() {
     // (kuna) DIV-37: boolean-context zero comparisons render in truthy form
     // (`option truthycond off` restores the explicit comparisons).
     assert!(o.truthy_cond);
-    // (kuna `truthycond ptrchain`) pointer operands of && / || keep their comparison.
-    assert!(o.truthy_ptr_chain);
+    // (kuna `truthycond loadchain`) pointer, non-flag integer and loop-tested
+    // byte read operands of && / || keep their comparison.
+    assert_eq!(o.truthy_chain, crate::kuna_truthycond::TruthyCond::LoadChain);
     // (kuna) DIV-38: single-statement if bodies drop their braces
     // (`option braceelide off` restores the braced form).
     assert!(o.brace_elide);
@@ -3662,4 +3691,50 @@ fn an_absolute_index_finds_an_object_in_a_non_default_word_space() {
         !PrintC::index_offset_names_object(&fd, fd.get_arch().manage(), base, index, 2, 0),
         "0x8000 is past the end of a 16 KiB object"
     );
+}
+
+mod import_address_candidates {
+    use crate::dtype::{type_metatype, Datatype};
+    use crate::printc::{PrintC, RealTypeCtx};
+    use std::rc::Rc;
+
+    fn named(size: i32, m: type_metatype, nm: &str) -> Rc<Datatype> {
+        let mut t = Datatype::new_with_align(size, -1, m);
+        t.name = nm.to_string();
+        t.display_name = nm.to_string();
+        Rc::new(t)
+    }
+
+    fn declarations(print: &PrintC) -> Vec<String> {
+        print.import_data_declarations(RealTypeCtx::OFF, Default::default).unwrap()
+    }
+
+    /// One function that takes an import's address at two sized types records
+    /// both, so the header sees two declarations; a repeated type, and a type
+    /// with no size, add none.
+    #[test]
+    fn every_sized_pointee_of_one_import_is_kept_and_an_unsized_one_is_not() {
+        let int = named(4, type_metatype::TYPE_INT, "int");
+        let long = named(8, type_metatype::TYPE_INT, "long");
+        let void = named(0, type_metatype::TYPE_VOID, "void");
+        let mut print = PrintC::new();
+        print.note_import_address("imported_pair", Rc::clone(&int));
+        print.note_import_address("imported_pair", Rc::clone(&int));
+        print.note_import_address("imported_pair", void);
+        assert_eq!(declarations(&print), vec!["int imported_pair;"]);
+        print.note_import_address("imported_pair", long);
+        assert_eq!(declarations(&print), vec!["int imported_pair;", "long imported_pair;"]);
+        let mut print = PrintC::new();
+        print.note_import_address("imported_blob", named(0, type_metatype::TYPE_VOID, "void"));
+        assert!(declarations(&print).is_empty());
+    }
+
+    /// A name the prelude defines as a macro is refused, whatever its types.
+    #[test]
+    fn a_data_import_named_like_a_prelude_macro_is_refused() {
+        let mut print = PrintC::new();
+        print.note_import_address("NULL", named(4, type_metatype::TYPE_INT, "int"));
+        let refused = print.import_data_declarations(RealTypeCtx::OFF, || ["NULL".to_string()].into()).unwrap_err();
+        assert!(refused.contains("`NULL`") && refused.contains("macro of the recompile prelude"), "{refused}");
+    }
 }

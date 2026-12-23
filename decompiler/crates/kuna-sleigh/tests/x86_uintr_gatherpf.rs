@@ -160,22 +160,22 @@ fn gather_prefetches_index_with_a_zmm_register_and_load_nothing() {
     let cases: [(&[u8], &str, &str); 4] = [
         (
             &[0x62, 0xf2, 0x7d, 0x49, 0xc6, 0x0c, 0x88],
-            "VGATHERPF0DPS zmmword ptr [RAX + ZMM1*0x4]{K1}",
+            "VGATHERPF0DPS dword ptr [RAX + ZMM1*0x4]{K1}",
             "vgatherpf0dps_avx512pf",
         ),
         (
             &[0x62, 0xf2, 0x7d, 0x49, 0xc7, 0x0c, 0x88],
-            "VGATHERPF0QPS zmmword ptr [RAX + ZMM1*0x4]{K1}",
+            "VGATHERPF0QPS dword ptr [RAX + ZMM1*0x4]{K1}",
             "vgatherpf0qps_avx512pf",
         ),
         (
             &[0x62, 0xf2, 0xfd, 0x49, 0xc6, 0x14, 0x88],
-            "VGATHERPF1DPD ymmword ptr [RAX + YMM1*0x4]{K1}",
+            "VGATHERPF1DPD qword ptr [RAX + YMM1*0x4]{K1}",
             "vgatherpf1dpd_avx512pf",
         ),
         (
             &[0x62, 0xf2, 0xfd, 0x49, 0xc7, 0x14, 0x88],
-            "VGATHERPF1QPD zmmword ptr [RAX + ZMM1*0x4]{K1}",
+            "VGATHERPF1QPD qword ptr [RAX + ZMM1*0x4]{K1}",
             "vgatherpf1qpd_avx512pf",
         ),
     ];
@@ -196,9 +196,9 @@ fn gather_prefetches_index_with_a_zmm_register_and_load_nothing() {
 #[test]
 fn gather_prefetches_keep_their_vector_index_in_32_bit_mode() {
     for (bytes, text) in [
-        (&[0x62, 0xf2, 0x7d, 0x49, 0xc6, 0x0c, 0x88][..], "VGATHERPF0DPS zmmword ptr [EAX + ZMM1*0x4]{K1}"),
-        (&[0x62, 0xf2, 0x7d, 0x49, 0xc7, 0x0c, 0x88][..], "VGATHERPF0QPS zmmword ptr [EAX + ZMM1*0x4]{K1}"),
-        (&[0x62, 0xf2, 0xfd, 0x4f, 0xc7, 0x54, 0xf9, 0x08][..], "VGATHERPF1QPD zmmword ptr [ECX + ZMM7*0x8 + 0x40]{K7}"),
+        (&[0x62, 0xf2, 0x7d, 0x49, 0xc6, 0x0c, 0x88][..], "VGATHERPF0DPS dword ptr [EAX + ZMM1*0x4]{K1}"),
+        (&[0x62, 0xf2, 0x7d, 0x49, 0xc7, 0x0c, 0x88][..], "VGATHERPF0QPS dword ptr [EAX + ZMM1*0x4]{K1}"),
+        (&[0x62, 0xf2, 0xfd, 0x4f, 0xc7, 0x54, 0xf9, 0x08][..], "VGATHERPF1QPD qword ptr [ECX + ZMM7*0x8 + 0x40]{K7}"),
     ] {
         let d = decode_in(false, bytes);
         assert_eq!(d.length as usize, bytes.len(), "{bytes:02x?}");

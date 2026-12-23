@@ -5,6 +5,9 @@
 //! top-level `omitted` array, so a consumer can tell "not asked for" from an
 //! examined collection that came back empty. Nothing is omitted by default, and
 //! a document that omits nothing carries no `omitted` key.
+//!
+//! `--tokens` rides on the same selection the other way round: the token stream
+//! is the one record collection a caller must ask for.
 
 use crate::jsonfmt::Json;
 
@@ -19,6 +22,9 @@ pub(crate) struct Omit {
     /// Also withholds `stack_objects`, which `--no-vars` ties to the variables.
     pub(crate) variables: bool,
     pub(crate) types: bool,
+    /// `--tokens`: add `tokens` and `tokens_error` to every record. Not an
+    /// omission, so it never reaches the `omitted` marker.
+    pub(crate) tokens: bool,
 }
 
 impl Omit {
@@ -49,7 +55,7 @@ impl Omit {
     }
 
     pub(crate) fn is_empty(self) -> bool {
-        self == Self::default()
+        Self { tokens: false, ..self } == Self::default()
     }
 
     /// The record keys this selection withholds, in record order.
@@ -103,6 +109,7 @@ mod tests {
     #[test]
     fn nothing_omitted_means_no_marker() {
         assert!(Omit::default().json().is_none());
+        assert!(Omit { tokens: true, ..Omit::default() }.json().is_none());
         let mut omit = Omit::default();
         omit.add("line_mappings").unwrap();
         assert_eq!(omit.withheld(), ["line_mappings"]);

@@ -1,0 +1,45 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:windows">
+<!-- An explicit Windows x64 prototype governs every call to the function it
+     declares, whatever the body and the callers say (they are reported on
+     the assertion, not here). Bytes from homespill_pe_x86_64.py: caller sets
+     rcx, rdx, r8 and r9 for callee, and callee reads all four. forwarder is
+     lea rcx,[rip+ga]; jmp callee (llvm-mc -triple=x86_64): it hands its own
+     rdx, r8 and r9 to callee, so a callee declared with four parameters makes
+     them forwarder's parameters too. -->
+<bytechunk space="ram" offset="0x140001100" readonly="true">
+44884c2420448944241889542410894c24084883ec688b05f40e000083e00383
+f803756648c7442440220000008b05dd0e0000488944243848c7442430220000
+0048c7442428220000000fb68424880000008944242041b9220000004c8d05b5
+0e0000488b159e0e0000488b0d8f0e0000e88a00000048b90500000000000080
+4839c875054889c8eb0231c04883c468c3
+</bytechunk>
+<bytechunk space="ram" offset="0x140001200" readonly="true">
+4c894c24204c89442418488b01480302450fb6004c01c04c01c8c3
+</bytechunk>
+<bytechunk space="ram" offset="0x140001480" readonly="true">
+488d0d790b0000e974fdffff
+</bytechunk>
+<bytechunk space="ram" offset="0x140002000">
+0000000000000000000000000000000003000000000000007374617475732025
+642025642025640a0000000000000000000000000000f03f
+</bytechunk>
+<symbol space="ram" offset="0x140001100" name="caller"/>
+<symbol space="ram" offset="0x140001200" name="callee"/>
+<symbol space="ram" offset="0x140001480" name="forwarder"/>
+</binaryimage>
+<script>
+<com>lo fu forwarder</com><com>decompile</com><com>print C</com>
+<com>map prototype callee long long callee(long long *a0,long long *a1);</com>
+<com>lo fu callee</com><com>decompile</com><com>print C</com>
+<com>lo fu caller</com><com>decompile</com><com>print C</com>
+<com>map prototype callee long long callee(long long *a0,long long *a1,unsigned char *a2,long long a3);</com>
+<com>lo fu forwarder</com><com>decompile</com><com>print C</com>
+<com>quit</com>
+</script>
+<stringmatch name="KUNA-PROTOTYPE-CALLS-WIN64 #1: the two-parameter callee still reads the R8 and R9 it was not given" min="1" max="1">^  return \*a0 \+ \*a1 \+ \(uint8\)\*v1 \+ v2;$</stringmatch>
+<stringmatch name="KUNA-PROTOTYPE-CALLS-WIN64 #2: caller's call takes exactly the two declared arguments" min="1" max="1">callee\(dat_140002000,dat_140002008\) ==</stringmatch>
+<stringmatch name="KUNA-PROTOTYPE-CALLS-WIN64 #3: undeclared, forwarder takes no parameters and passes callee one" min="1" max="1">^  return callee\(\(int8 \*\)0x140002000\); // tail-call$</stringmatch>
+<stringmatch name="KUNA-PROTOTYPE-CALLS-WIN64 #4: declared with four, forwarder takes the three registers it hands on" min="1" max="1">^void forwarder\(unsigned long long a0,int8 \*a1,uint1 \*a2,int8 a3\)$</stringmatch>
+<stringmatch name="KUNA-PROTOTYPE-CALLS-WIN64 #5: and passes them to callee" min="1" max="1">^  callee\(\(int8 \*\)0x140002000,a1,a2,a3\); // tail-call$</stringmatch>
+</decompilertest>

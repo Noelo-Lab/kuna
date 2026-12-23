@@ -5,6 +5,7 @@
 
 pub mod varnode;
 pub mod op;
+pub(crate) mod kuna_opindex;
 pub mod block;
 pub mod funcdata;
 pub mod funcdata_block;

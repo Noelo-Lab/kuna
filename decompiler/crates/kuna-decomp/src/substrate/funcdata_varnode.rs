@@ -1228,12 +1228,23 @@ impl Funcdata {
             Some(i) => Some((i.display_name, i.sym_off, i.sym_type, i.is_name_undefined)),
             None => {
                 // Global-scope fallback: glb->getGlobalScope()->queryContainer.  A
-                // global `map addr` symbol always has a defined name.
+                // global `map addr` symbol always has a defined name.  A data symbol
+                // in a namespace is qualified as a read of it is (`pushSymbol` ->
+                // `pushSymbolScope`), so `&ns::counter` keeps its path; a function's
+                // path is the printer's (`kuna_funcptrnames`).
                 let invalid = Address::new_invalid();
                 self.get_arch()
-                    .name_for_global_varnode(&addr, 1, &invalid)
-                    .map(|(display_name, sym_off, sym_type)| {
-                        (display_name, sym_off, sym_type, false)
+                    .name_for_global_varnode_scoped(&addr, 1, &invalid)
+                    .map(|(display_name, sym_off, sym_type, scope_path)| {
+                        let code = sym_type
+                            .as_ref()
+                            .is_some_and(|t| t.get_metatype() == crate::dtype::type_metatype::TYPE_CODE);
+                        let name = if scope_path.is_empty() || code {
+                            display_name
+                        } else {
+                            crate::coreaction_cleanup::kuna_global_print_name(self, &display_name, &scope_path)
+                        };
+                        (name, sym_off, sym_type, false)
                     })
             }
         };
@@ -1530,6 +1541,7 @@ impl Funcdata {
             if i < 0 {
                 continue;
             }
+            crate::kuna_varhomes::note_read(self, op, vn, newvn);
             self.op_set_input_local(op, newvn, i)?;
         }
         Ok(())
@@ -2541,6 +2553,7 @@ impl Funcdata {
     /// `memo` when an earlier step of the same call already found no use from
     /// `invn` under paths it still cuts (kuna; spec chapter 04).
     #[allow(clippy::too_many_arguments)]
+    #[inline]
     fn ancestor_op_use_in(
         &mut self,
         memo: &mut AncestorMemo,
@@ -2572,6 +2585,7 @@ impl Funcdata {
     /// The C++ `ancestorOpUse` body for one Varnode, recursing through
     /// [`ancestor_op_use_in`](Self::ancestor_op_use_in).
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     fn ancestor_op_step(
         &mut self,
         memo: &mut AncestorMemo,
@@ -2591,7 +2605,9 @@ impl Funcdata {
             }
             let is_typelock =
                 self.vbank().get(invn).map(|v| v.is_type_lock()).unwrap_or(false);
-            if !is_typelock {
+            // (kuna) The platform's declaration of `main` says what the register
+            // holds, not that a call the body leaves it in takes it.
+            if !is_typelock || self.kuna_stated_entry {
                 return Ancestry::NONE;
             }
             // typelocked input is as good as written.
@@ -2629,11 +2645,36 @@ impl Funcdata {
                 if self.obank().get(def).map(|o| o.is_mark()).unwrap_or(false) {
                     return Ancestry::Unused { cut: memo.cut_at(def), bounded: false };
                 }
+                // Every present input would return at maxlevel zero, before
+                // touching the memo, trial or marks. An empty phi has no bound.
+                if maxlevel == 1 {
+                    let phi = self.obank().get(def).expect("ancestorOpUse: def");
+                    let bounded = (0..phi.num_input()).any(|i| phi.get_in(i).is_some());
+                    return Ancestry::Unused { cut: 0, bounded };
+                }
                 self.obank_mut().get_mut(def).expect("ancestorOpUse: def").set_mark();
                 let depth = memo.enter(def);
                 let (mut cut, mut bounded) = (0, false);
-                let ninput = self.obank().get(def).map(|o| o.num_input()).unwrap_or(0);
-                for k in 0..ninput {
+                let phi = self.obank().get(def).expect("ancestorOpUse: def");
+                let slots = if phi.num_input() >= 32 {
+                    memo.input_slots(phi, invn, offset, main_flags)
+                } else {
+                    None
+                };
+                for k in 0..phi.num_input() {
+                    if let Some(slots) = &slots {
+                        if let Some(Ancestry::Unused { cut: c, bounded: b }) =
+                            memo.recall_slot(self, slots[k as usize], maxlevel - 1)
+                        {
+                            if crate::decompile_drive::budget_probe() {
+                                bounded = true;
+                                break;
+                            }
+                            cut |= c;
+                            bounded |= b;
+                            continue;
+                        }
+                    }
                     let ink = self.obank().get(def).and_then(|o| o.get_in(k));
                     if let Some(ink) = ink {
                         match self.ancestor_op_use_in(memo, maxlevel - 1, ink, op, trial, offset, main_flags) {
@@ -2670,11 +2711,24 @@ impl Funcdata {
                         return self.ancestor_op_use_in(memo, maxlevel - 1, in0, op, trial, offset, main_flags);
                     }
                 }
+                if crate::p4_calls::kuna_laneglue::clears_bank(self, def) {
+                    return Ancestry::NONE;
+                }
                 Ancestry::of(self.only_op_use(invn, op, trial, main_flags))
             }
             OpCode::CPUI_PIECE => {
                 let in1 = self.obank().get(def).and_then(|o| o.get_in(1));
                 let in1_size = in1.and_then(|v| self.vbank().get(v)).map(|v| v.get_size()).unwrap_or(0);
+                let in0 = self.obank().get(def).and_then(|o| o.get_in(0));
+                let in0_size = in0.and_then(|v| self.vbank().get(v)).map(|v| v.get_size()).unwrap_or(0);
+                let size = trial.get_size();
+                let held = crate::p4_calls::kuna_laneglue::piece_holding(offset, size, in0_size, in1_size)
+                    .and_then(|(slot, at)| if slot == 1 { in1 } else { in0 }.map(|next| (next, at)))
+                    .filter(|&(next, _)| crate::p4_calls::kuna_laneglue::free_step(self, invn, def, next, offset, size))
+                    .filter(|_| memo.take_free());
+                if let Some((next, at)) = held {
+                    return self.ancestor_op_use_in(memo, maxlevel, next, op, trial, at, main_flags);
+                }
                 if offset == 0 {
                     if let Some(in1) = in1 {
                         return self.ancestor_op_use_in(memo, maxlevel - 1, in1, op, trial, 0, main_flags);
@@ -2737,9 +2791,12 @@ impl Funcdata {
                     .unwrap_or(false);
                 if space_internal || incidental || in0_incid || overlap_match {
                     if let Some(in0) = in0 {
+                        let free = overlap_match
+                            && crate::p4_calls::kuna_laneglue::free_step(self, invn, def, in0, offset, trial.get_size())
+                            && memo.take_free();
                         return self.ancestor_op_use_in(
                             memo,
-                            maxlevel - 1,
+                            if free { maxlevel } else { maxlevel - 1 },
                             in0,
                             op,
                             trial,
@@ -2814,7 +2871,14 @@ type AncestorKey = (VarnodeId, int4, uint4);
 struct AncestorMemo {
     /// The MULTIEQUALs marked on the current path, outermost first.
     path: Vec<OpId>,
-    unused: crate::kuna_fasthash::FxHashMap<AncestorKey, UnusedAbove>,
+    indices: crate::kuna_fasthash::FxHashMap<AncestorKey, usize>,
+    unused: Vec<UnusedAbove>,
+    /// A repeated wide phi remembers the memo slots of its inputs. Answers
+    /// in those slots can still change when a path or a depth changes.
+    slots: crate::kuna_fasthash::FxHashMap<AncestorKey, std::rc::Rc<[usize]>>,
+    saved_slots: usize,
+    /// Level-free join steps taken ([`crate::p4_calls::kuna_laneglue`]).
+    free: u32,
     #[cfg(test)]
     every_path: bool,
     #[cfg(test)]
@@ -2841,6 +2905,34 @@ impl AncestorMemo {
         (!self.path.is_empty() && self.path.len() < 64).then_some((vn, offset, flags))
     }
 
+    /// Resolve the input keys once on revisiting a wide merge. The inputs
+    /// are immutable during this trial. A missing slot takes the normal path.
+    fn input_slots(
+        &mut self,
+        phi: &crate::op::PcodeOp,
+        vn: VarnodeId,
+        offset: int4,
+        flags: uint4,
+    ) -> Option<std::rc::Rc<[usize]>> {
+        let key = self.key(vn, offset, flags)?;
+        if let Some(slots) = self.slots.get(&key) {
+            return Some(slots.clone());
+        }
+        if self.saved_slots + phi.num_input() as usize > 65_536 || !self.indices.contains_key(&key) {
+            return None;
+        }
+        let slots: std::rc::Rc<[_]> = (0..phi.num_input())
+            .map(|i| {
+                phi.get_in(i)
+                    .and_then(|v| self.indices.get(&(v, offset, flags)).copied())
+                    .unwrap_or(usize::MAX)
+            })
+            .collect();
+        self.saved_slots += slots.len();
+        self.slots.insert(key, slots.clone());
+        Some(slots)
+    }
+
     /// The path bit of the marked MULTIEQUAL `multi`.
     fn cut_at(&self, multi: OpId) -> u64 {
         self.path.iter().position(|&m| m == multi).filter(|&p| p < 64).map_or(0, |p| 1u64 << p)
@@ -2855,17 +2947,30 @@ impl AncestorMemo {
         self.path.pop();
     }
 
+    /// May the walk take one more level-free join step?
+    fn take_free(&mut self) -> bool {
+        self.free += 1;
+        self.free <= crate::p4_calls::kuna_laneglue::MAX_FREE_STEPS
+    }
+
+    #[inline]
     fn recall(&self, fd: &Funcdata, key: AncestorKey, maxlevel: int4) -> Option<Ancestry> {
-        let known = self.unused.get(&key)?;
+        self.recall_slot(fd, *self.indices.get(&key)?, maxlevel)
+    }
+
+    #[inline]
+    fn recall_slot(&self, fd: &Funcdata, slot: usize, maxlevel: int4) -> Option<Ancestry> {
+        let known = self.unused.get(slot)?;
         if known.bound.is_some_and(|b| maxlevel > b) {
             return None;
         }
         let mut cut = 0;
         for &m in &known.cut {
-            if !fd.obank().get(m).is_some_and(|o| o.is_mark()) {
+            let bit = self.cut_at(m);
+            if bit == 0 && !fd.obank().get(m).is_some_and(|o| o.is_mark()) {
                 return None;
             }
-            cut |= self.cut_at(m);
+            cut |= bit;
         }
         Some(Ancestry::Unused { cut, bounded: known.bound.is_some() })
     }
@@ -2874,7 +2979,13 @@ impl AncestorMemo {
         let Ancestry::Unused { cut, bounded } = found else { return };
         let cut = self.path.iter().take(64).enumerate().filter(|&(p, _)| cut & (1u64 << p) != 0);
         let cut = cut.map(|(_, &m)| m).collect();
-        self.unused.insert(key, UnusedAbove { bound: bounded.then_some(maxlevel), cut });
+        let result = UnusedAbove { bound: bounded.then_some(maxlevel), cut };
+        let slot = *self.indices.entry(key).or_insert(self.unused.len());
+        if slot == self.unused.len() {
+            self.unused.push(result);
+        } else {
+            self.unused[slot] = result;
+        }
     }
 }
 
@@ -3315,6 +3426,11 @@ impl AncestorRealistic {
                         return AncestorCmd::EnterNode;
                     } else if state.offset == in1_size && in0_size <= trial_size {
                         self.state_stack.push(AncestorState::new(op, 0));
+                        return AncestorCmd::EnterNode;
+                    } else if let Some((slot, offset)) =
+                        crate::p4_calls::kuna_laneglue::piece_holding(state.offset, trial_size, in0_size, in1_size)
+                    {
+                        self.state_stack.push(AncestorState { op, slot, flags: 0, offset });
                         return AncestorCmd::EnterNode;
                     }
                     let spbase = fd

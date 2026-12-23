@@ -65,7 +65,10 @@ pub mod rulecompile;
 pub mod unify;
 
 mod kuna_projectfunctionnames;
+mod kuna_undefinedwidths;
 
 mod kuna_blobdata;
+mod kuna_userentries;
 mod kuna_dataidentifiers;
+mod kuna_globaltypes;
 mod kuna_stringoverlaps;

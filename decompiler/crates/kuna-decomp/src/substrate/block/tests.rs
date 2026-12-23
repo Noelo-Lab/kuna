@@ -55,6 +55,52 @@ fn build_graph(n: usize) -> (BlockGraph, BlockId, Vec<BlockId>) {
     (g, root, blocks)
 }
 
+#[test]
+fn nested_folds_keep_parent_order_and_clear_membership_marks() {
+    let (mut g, root, v) = build_graph(6);
+    g.add_edge(v[0], v[4]);
+    g.add_edge(v[4], v[1]);
+    g.add_edge(v[1], v[5]);
+    g.add_edge(v[5], v[2]);
+    let inner = g.new_block_list(root, &[v[4], v[1]]).unwrap();
+    assert_eq!(g.block(root).get_list(), &[v[0], v[2], v[3], v[5], inner]);
+    assert_eq!(g.block(inner).get_list(), &[v[4], v[1]]);
+    let outer = g.new_block_list(root, &[inner, v[5]]).unwrap();
+    assert_eq!(g.block(root).get_list(), &[v[0], v[2], v[3], outer]);
+    assert_eq!(g.block(outer).get_list(), &[inner, v[5]]);
+    assert_eq!(g.block(v[0]).get_out(0), outer);
+    assert_eq!(g.block(v[2]).get_in(0), outer);
+    assert!(g.arena.values().all(|b| !b.is_mark()));
+    assert_edges_consistent(&g, root);
+}
+
+#[test]
+fn if_folds_preserve_the_list_in_both_component_orders() {
+    for cond in 0..8 {
+        for body in 0..8 {
+            if cond == body {
+                continue;
+            }
+            for marks_clear in [false, true] {
+                let (mut g, root, v) = build_graph(9);
+                g.add_edge(v[cond], v[8]);
+                g.add_edge(v[cond], v[body]);
+                g.add_edge(v[body], v[8]);
+                g.block_mut(v[body]).set_flag(block_flags::f_interior_gotoout);
+                let merged = g.new_block_if_in_pass(root, v[cond], v[body], marks_clear);
+                let mut expected = v.clone();
+                expected.retain(|&id| id != v[cond] && id != v[body]);
+                expected.push(merged);
+                assert_eq!(g.block(root).get_list(), expected);
+                assert_eq!(g.block(merged).get_list(), &[v[cond], v[body]]);
+                assert!(g.block(merged).get_flags() & block_flags::f_interior_gotoout != 0);
+                assert!(g.arena.values().all(|b| !b.is_mark()));
+                assert_edges_consistent(&g, root);
+            }
+        }
+    }
+}
+
 /// Verify the in/out edge mirror invariant of the whole graph: every out edge
 /// has a matching in edge at its reverse_index that points back and vice versa
 /// (the C++ `checkEdges` invariant).

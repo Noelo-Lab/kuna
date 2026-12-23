@@ -14,7 +14,7 @@ use kuna_decomp::kuna_structsynth::shard::FunctionRecord;
 use super::TargetSpec;
 
 const SPEC_MAGIC: &[u8; 12] = b"KUNAJOBSPEC3";
-pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES13";
+pub(super) const RESULT_MAGIC: &[u8; 12] = b"KUNAJOBRES19";
 
 /// Result-stream frame kinds.  The envelope is what lets a truncated tail be
 /// dropped rather than guessed.
@@ -397,6 +397,12 @@ pub(crate) fn encode_result(r: &FuncResult) -> Vec<u8> {
     put_warnings(&mut body, &r.warnings);
     put_u32(&mut body, r.call_declarations.len() as u32);
     for declaration in &r.call_declarations { put_str(&mut body, declaration); }
+    put_u32(&mut body, r.registers.len() as u32);
+    for register in &r.registers {
+        put_str(&mut body, &register.name);
+        put_u32(&mut body, register.size);
+        put_str(&mut body, &register.declaration);
+    }
     put_u32(&mut body, r.callwide_prototypes.len() as u32);
     for contract in &r.callwide_prototypes {
         put_str(&mut body, &contract.name);
@@ -406,6 +412,8 @@ pub(crate) fn encode_result(r: &FuncResult) -> Vec<u8> {
         for signed in &contract.inputs { body.push(u8::from(*signed)); }
         body.push(u8::from(contract.definition));
     }
+    put_detail(&mut body, r.detail.as_deref());
+    body.push(u8::from(r.stdarg));
     if let Some(facts) = &r.android_calls {
         serde_json::to_writer(&mut body, facts).expect("Android call facts serialize into a Vec");
     }
@@ -593,6 +601,14 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
     let mut call_declarations = r.sized(count);
     for _ in 0..count { call_declarations.push(r.string()?); }
     let count = r.u32()? as usize;
+    let mut registers = r.sized(count);
+    for _ in 0..count {
+        let name = r.string()?;
+        let size = r.u32()?;
+        let declaration = r.string()?;
+        registers.push(kuna_decomp::kuna_unitregisters::RegisterDecl { name, size, declaration });
+    }
+    let count = r.u32()? as usize;
     if count > 16_384 { return None; }
     let mut callwide_prototypes = r.sized(count);
     for _ in 0..count {
@@ -610,6 +626,8 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
             name, entry, signed, inputs: words, definition,
         });
     }
+    let detail = read_detail(&mut r)?;
+    let stdarg = match r.u8()? { 0 => false, 1 => true, _ => return None };
     let android_calls = if r.pos == body.len() {
         None
     } else {
@@ -626,6 +644,7 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
         proto,
         emitted_c_name,
         call_declarations,
+        registers,
         callwide_prototypes,
         variables,
         stack_objects,
@@ -639,8 +658,9 @@ pub(crate) fn decode_result(body: &[u8]) -> Option<FuncResult> {
         ranges,
         synth,
         pointerargs,
+        stdarg,
         warnings,
-        detail: None,
+        detail,
     })
 }
 
@@ -666,6 +686,7 @@ fn put_pointerargs(out: &mut Vec<u8>, record: Option<&kuna_decomp::kuna_pointera
                 out.push(1);
                 put_storage(out, &parameter.storage);
                 put_str(out, &parameter.spelling);
+                out.push(kind_byte(parameter.kind));
             }
         }
     }
@@ -678,6 +699,51 @@ fn put_pointerargs(out: &mut Vec<u8>, record: Option<&kuna_decomp::kuna_pointera
         put_u64(out, call.position.line as u64);
         put_u64(out, call.position.column as u64);
         put_str(out, &call.expression);
+        out.push(match call.site {
+            kuna_decomp::kuna_pointerargs::Site::AddressOf => 0,
+            kuna_decomp::kuna_pointerargs::Site::Value(kind) => 1 + kind_byte(kind),
+            kuna_decomp::kuna_pointerargs::Site::ByteAddressOf => 0x80,
+            kuna_decomp::kuna_pointerargs::Site::AddressNoCasts => 0x81,
+        });
+    }
+    put_u32(out, record.names.len() as u32);
+    for name in &record.names {
+        put_str(out, &name.text);
+        put_u64(out, name.position.line as u64);
+        put_u64(out, name.position.column as u64);
+        match name.storage {
+            Some(address) => {
+                out.push(1);
+                put_u64(out, address);
+            }
+            None => out.push(0),
+        }
+        match &name.declaration {
+            Some(declaration) => {
+                out.push(1);
+                put_str(out, declaration);
+            }
+            None => out.push(0),
+        }
+    }
+}
+
+fn kind_byte(kind: kuna_decomp::kuna_pointerargs::Kind) -> u8 {
+    use kuna_decomp::kuna_pointerargs::Kind;
+    match kind {
+        Kind::BytePointer => 0,
+        Kind::Pointer => 1,
+        Kind::Integer => 2,
+    }
+}
+
+fn byte_kind(byte: u8) -> Option<kuna_decomp::kuna_pointerargs::Kind> {
+    use kuna_decomp::kuna_pointerargs::Kind;
+    match byte {
+        0 => Some(Kind::BytePointer),
+        1 => Some(Kind::Pointer),
+        2 => Some(Kind::Integer),
+        _ => None,
     }
 }
 
@@ -717,7 +783,7 @@ fn read_storage(r: &mut Reader<'_>) -> Option<kuna_decomp::kuna_pointerargs::Sto
 }
 
 fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_pointerargs::Record>> {
-    use kuna_decomp::kuna_pointerargs::{Call, Parameter, Position, Record};
+    use kuna_decomp::kuna_pointerargs::{Call, Name, Parameter, Position, Record, Site};
     match r.u8()? { 0 => return Some(None), 1 => {}, _ => return None }
     let entry = read_entry(r)?;
     let n = r.u32()? as usize;
@@ -725,7 +791,11 @@ fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_point
     for _ in 0..n {
         parameters.push(match r.u8()? {
             0 => None,
-            1 => Some(Parameter { storage: read_storage(r)?, spelling: r.string()? }),
+            1 => Some(Parameter {
+                storage: read_storage(r)?,
+                spelling: r.string()?,
+                kind: byte_kind(r.u8()?)?,
+            }),
             _ => return None,
         });
     }
@@ -737,7 +807,153 @@ fn read_pointerargs(r: &mut Reader<'_>) -> Option<Option<kuna_decomp::kuna_point
             storage: read_storage(r)?, actual: r.string()?,
             position: Position { line: r.u64()?.try_into().ok()?, column: r.u64()?.try_into().ok()? },
             expression: r.string()?,
+            site: match r.u8()? {
+                0 => Site::AddressOf,
+                0x80 => Site::ByteAddressOf,
+                0x81 => Site::AddressNoCasts,
+                byte => Site::Value(byte_kind(byte.checked_sub(1)?)?),
+            },
         });
     }
-    Some(Some(Record { entry, parameters, calls }))
+    let n = r.u32()? as usize;
+    let mut names = r.sized(n);
+    for _ in 0..n {
+        names.push(Name {
+            text: r.string()?,
+            position: Position { line: r.u64()?.try_into().ok()?, column: r.u64()?.try_into().ok()? },
+            storage: match r.u8()? {
+                0 => None,
+                1 => Some(r.u64()?),
+                _ => return None,
+            },
+            declaration: match r.u8()? {
+                0 => None,
+                1 => Some(r.string()?),
+                _ => return None,
+            },
+        });
+    }
+    Some(Some(Record { entry, parameters, calls, names }))
+}
+
+fn put_opt_u64(out: &mut Vec<u8>, value: Option<u64>) {
+    match value {
+        Some(value) => {
+            out.push(1);
+            put_u64(out, value);
+        }
+        None => out.push(0),
+    }
+}
+
+/// The values a [`kuna_decomp::kuna_srcmap::CodeToken`]'s `decl` takes.
+const TOKEN_DECLS: [&str; 4] = ["local", "param", "return", "function"];
+
+const TOKEN_KINDS: [kuna_decomp::prettyprint::TokenKind; 9] = {
+    use kuna_decomp::prettyprint::TokenKind::*;
+    [Syntax, Variable, Op, FuncName, Type, Field, Comment, Label, Value]
+};
+
+const TOKEN_COLORS: [kuna_decomp::prettyprint::SyntaxHighlight; 11] = {
+    use kuna_decomp::prettyprint::SyntaxHighlight::*;
+    [
+        KeywordColor, CommentColor, TypeColor, FuncnameColor, VarColor, ConstColor, ParamColor,
+        GlobalColor, NoColor, ErrorColor, SpecialColor,
+    ]
+};
+
+/// (`--tokens`) A record's token map, which a worker's parent cannot rebuild
+/// without the function's IR.
+fn put_detail(out: &mut Vec<u8>, detail: Option<&kuna_console::inspect::FuncDetail>) {
+    let Some(detail) = detail else { out.push(0); return };
+    out.push(1);
+    put_opt_str(out, detail.tokens_error.as_deref());
+    put_u32(out, detail.tokens.len() as u32);
+    for t in &detail.tokens {
+        put_u64(out, t.line as u64);
+        put_u64(out, t.col as u64);
+        put_u64(out, t.len as u64);
+        out.push(TOKEN_KINDS.iter().position(|&k| k == t.kind).expect("every token kind is listed") as u8);
+        out.push(TOKEN_COLORS.iter().position(|&c| c == t.color).expect("every colour is listed") as u8);
+        put_str(out, &t.text);
+        put_opt_u64(out, t.address);
+        put_opt_u64(out, t.callee);
+        put_opt_u64(out, t.var.map(|v| v as u64));
+        out.push(t.decl.map_or(0, |d| 1 + TOKEN_DECLS.iter().position(|&n| n == d).expect("a listed decl") as u8));
+        put_opt_str(out, t.type_text.as_deref());
+    }
+    put_u32(out, detail.globals.len() as u32);
+    for g in &detail.globals {
+        put_str(out, &g.name);
+        put_u64(out, g.address);
+        put_u64(out, g.size);
+        put_str(out, &g.type_name);
+    }
+    put_u32(out, detail.token_globals.len() as u32);
+    for g in &detail.token_globals {
+        put_opt_u64(out, g.map(|g| g as u64));
+    }
+    put_u32(out, detail.stack_homes.len() as u32);
+    for (name, offsets) in &detail.stack_homes {
+        put_str(out, name);
+        put_u32(out, offsets.len() as u32);
+        offsets.iter().for_each(|&offset| put_u64(out, offset as u64));
+    }
+}
+
+fn read_opt_u64(r: &mut Reader<'_>) -> Option<Option<u64>> {
+    match r.u8()? {
+        0 => Some(None),
+        1 => Some(Some(r.u64()?)),
+        _ => None,
+    }
+}
+
+fn read_detail(r: &mut Reader<'_>) -> Option<Option<Box<kuna_console::inspect::FuncDetail>>> {
+    use kuna_console::inspect::{FuncDetail, GlobalRef};
+    use kuna_decomp::kuna_srcmap::CodeToken;
+    match r.u8()? { 0 => return Some(None), 1 => {}, _ => return None }
+    let tokens_error = r.opt_string()?;
+    let n = r.u32()? as usize;
+    let mut tokens = r.sized(n);
+    for _ in 0..n {
+        tokens.push(CodeToken {
+            line: r.u64()?.try_into().ok()?,
+            col: r.u64()?.try_into().ok()?,
+            len: r.u64()?.try_into().ok()?,
+            kind: *TOKEN_KINDS.get(r.u8()? as usize)?,
+            color: *TOKEN_COLORS.get(r.u8()? as usize)?,
+            text: r.string()?,
+            address: read_opt_u64(r)?,
+            callee: read_opt_u64(r)?,
+            var: read_opt_u64(r)?.map(usize::try_from).transpose().ok()?,
+            decl: match r.u8()? {
+                0 => None,
+                d => Some(*TOKEN_DECLS.get(d as usize - 1)?),
+            },
+            type_text: r.opt_string()?,
+        });
+    }
+    let n = r.u32()? as usize;
+    let mut globals = r.sized(n);
+    for _ in 0..n {
+        globals.push(GlobalRef { name: r.string()?, address: r.u64()?, size: r.u64()?, type_name: r.string()? });
+    }
+    let n = r.u32()? as usize;
+    let mut token_globals = r.sized(n);
+    for _ in 0..n {
+        token_globals.push(read_opt_u64(r)?.map(usize::try_from).transpose().ok()?);
+    }
+    let n = r.u32()? as usize;
+    let mut stack_homes = r.sized(n);
+    for _ in 0..n {
+        let name = r.string()?;
+        let pieces = r.u32()? as usize;
+        let mut offsets = r.sized(pieces);
+        for _ in 0..pieces {
+            offsets.push(r.u64()? as i64);
+        }
+        stack_homes.push((name, offsets));
+    }
+    Some(Some(Box::new(FuncDetail { tokens, tokens_error, globals, token_globals, stack_homes })))
 }

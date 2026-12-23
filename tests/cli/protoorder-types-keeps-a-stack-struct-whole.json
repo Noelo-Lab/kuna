@@ -1,6 +1,6 @@
 {
   "schema": "re-probe/1",
-  "probe_id": "a-4d7a04e746f6",
+  "probe_id": "a-90ad4c6d12ee",
   "kind": "cli",
   "cmd": [
     "{{KUNA}}",
@@ -30,7 +30,7 @@
     "stdout_matches": [
       "stat buf; // (?:[^|\\r\\n]+ \\| )*stack - 0xa8(?: \\| [^|\\r\\n]+)*",
       "if \\(fstat\\(a0,&buf\\)\\)",
-      "\\(\\(long \\*\\)&buf\\)\\[7\\] = \\(.*\\) \\? 0x200 : \\(\\(long \\*\\)&buf\\)\\[7\\];"
+      "buf\\.st_blksize = \\(.*\\) \\? 0x200 : buf\\.st_blksize;"
     ],
     "stdout_absent": [
       "char v\\d+ \\[56\\]; // (?:[^|\\r\\n]+ \\| )*stack - 0xa8(?: \\| [^|\\r\\n]+)*",

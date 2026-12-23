@@ -40,11 +40,14 @@ use kuna_decomp::fspec::PrototypePieces;
 
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, Phase};
 
+mod kuna_crtcdecl;
+mod kuna_crtsigs;
 pub mod kuna_libgcc;
 mod kuna_libcnames;
 pub mod kuna_libcsigs;
 pub mod kuna_libctypes;
 pub mod kuna_win32sigs;
+pub mod kuna_wintypes;
 pub mod kuna_x87intrinsics;
 
 /// Port of `ApplyDataArchiveAnalyzer`: seed built-in libc prototypes onto matching
@@ -78,6 +81,13 @@ enum Ty {
     IntPtr,
     /// `unsigned int *` (`LPDWORD`, `PDWORD`).
     UIntPtr,
+    /// (kuna `libctypes`) `unsigned short **` — `__ctype_b_loc`'s result.
+    UShortPtrPtr,
+    /// (kuna `libctypes`) `int **` — `__ctype_tolower_loc`'s result.
+    IntPtrPtr,
+    /// (kuna `libctypes`) `long *` — a `time_t *` on an ABI whose `time_t` is
+    /// pointer-width, which is the only place the libctypes tables seed it.
+    LongPtr,
     /// `wchar_t *` (`LPWSTR` / `LPCWSTR`), at the compiler spec's `wchar_size`.
     WCharPtr,
     /// `void *` (also used for `FILE *`, opaque handles).
@@ -112,6 +122,9 @@ enum Ty {
     /// returns at all and nothing wider than a register pair reaches a return
     /// slot.
     NamedPtr(&'static str),
+    /// (kuna `libctypes`) A pointer to a [`Ty::NamedPtr`] — `getaddrinfo`'s
+    /// `struct addrinfo **` result slot.
+    NamedPtrPtr(&'static str),
 }
 
 /// Shorthand for the one layout every `void *` table can be built under: these
@@ -120,6 +133,7 @@ const L: kuna_libctypes::Layout = kuna_libctypes::Layout::Opaque;
 
 /// A built-in libc signature: return type, parameter types, and the first
 /// variadic slot (`-1` if not variadic).
+#[derive(Clone, Copy)]
 struct Sig {
     ret: Ty,
     params: &'static [Ty],
@@ -250,6 +264,20 @@ fn build_ty(
             let u = types.get_base(4, type_metatype::TYPE_UINT)?;
             types.get_type_pointer(ptr, u, word_size)
         }
+        Ty::UShortPtrPtr => {
+            let u = types.get_base(2, type_metatype::TYPE_UINT)?;
+            let up = types.get_type_pointer(ptr, u, word_size)?;
+            types.get_type_pointer(ptr, up, word_size)
+        }
+        Ty::IntPtrPtr => {
+            let i = types.get_base(4, type_metatype::TYPE_INT)?;
+            let ip = types.get_type_pointer(ptr, i, word_size)?;
+            types.get_type_pointer(ptr, ip, word_size)
+        }
+        Ty::LongPtr => {
+            let l = types.get_base(ptr, type_metatype::TYPE_INT)?;
+            types.get_type_pointer(ptr, l, word_size)
+        }
         Ty::WCharPtr => {
             let w = types.get_type_char(types.get_size_of_wchar())?;
             types.get_type_pointer(ptr, w, word_size)
@@ -265,6 +293,11 @@ fn build_ty(
         Ty::NamedPtr(n) => {
             let s = kuna_libctypes::named_aggregate(n, types, word_size, layout)?;
             types.get_type_pointer(ptr, s, word_size)
+        }
+        Ty::NamedPtrPtr(n) => {
+            let s = kuna_libctypes::named_aggregate(n, types, word_size, layout)?;
+            let p = types.get_type_pointer(ptr, s, word_size)?;
+            types.get_type_pointer(ptr, p, word_size)
         }
     }
 }
@@ -317,6 +350,18 @@ pub(crate) fn effective_libctypes_layout(
     }
 }
 
+/// (kuna `libctypes`) The prototype a PE's stream import `name` was given with
+/// its runtime's `FILE *` (`kuna_libctypes::msvcrt`), or `None`.
+pub(crate) fn pe_stream_prototype(
+    file: &object::File,
+    bytes: &[u8],
+    name: &str,
+    types: &dyn TypeFactory,
+    word_size: uint4,
+) -> Option<PrototypePieces> {
+    kuna_libctypes::msvcrt::interned_stream_prototype(file, bytes, name, types, word_size)
+}
+
 /// (kuna `formatstring static`) The table names whose last fixed parameter is a
 /// `char *` and whose varargs are nevertheless NOT governed by it. `execlp`'s is
 /// `argv[0]`, not a format — every other variadic in the tables is excluded
@@ -358,6 +403,7 @@ pub(crate) fn variadic_format_prototype(
         None => LIBC
             .iter()
             .chain(kuna_libcsigs::LIBC_EXT.iter())
+            .chain(kuna_crtsigs::CRT.iter())
             .find(|(n, _)| *n == name)
             .map(|(_, sig)| sig)?,
     };
@@ -470,6 +516,7 @@ pub fn declared_libc_prototype(
     let sig = LIBC
         .iter()
         .chain(kuna_libcsigs::LIBC_EXT.iter())
+        .chain(kuna_crtsigs::CRT.iter())
         .find(|(n, _)| *n == name)
         .map(|(_, sig)| sig)?;
     build_pieces(name, sig, types, word_size, layout).ok()
@@ -679,6 +726,7 @@ impl AnalysisPass for LibProtoPass {
         seed_named_prototypes(&mut out, &present, LIBC, types, word_size, L);
         seed_resolved_prototypes(&mut out, &imports, LIBC, types, word_size, L);
         out.c_runtime_imports = crate::loader::pe_iat::c_runtime_import_names(ctx.bytes);
+        kuna_crtcdecl::bind(ctx, &imports, &mut out);
         out.c_runtime_imports.extend(
             LIBC.iter()
                 .map(|(name, _)| *name)

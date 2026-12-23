@@ -102,7 +102,7 @@ build failure. The options it enables:
   `unrolledguard` (speed-costly), `sparcstructret`,
   `globalarrayanchor` (retain mapped array bases in negatively biased element indices),
   `opaquepredicate` (fold a comparison proven constant for every input),
-  `returndup`, `iteexpr`,
+  `returndup` and `iteexpr` (shipped defaults the preset keeps),
   `devectorize` (a proven vectorized integer reduction re-rolled into its scalar
   loop; off by default only because the rewrite hides the stride and the
   duplicated body), `ctypes`, `partialaccess` (a partial access prints as a
@@ -229,6 +229,13 @@ are inert off their target). These are not, and the invariant test's
   `f ? a / b : c`) then keeps only the high word or returns nothing, where the
   default returns every word.
 
+- **`importtestedarg`** — it passes an undeclared x86-64 import the values its
+  caller loads into argument registers and tests. A compiler also tests a value
+  it does not pass where it sits: GCC tests a flag in `edi` right before
+  `call g_io_error_quark@plt` in Ubuntu's `gio`, and on generated clang -O2
+  callers the rule invents arguments at 36 to 43 of 132 calls. In the preset
+  those invented arguments would be the default output under 500 KiB.
+
 - **`jnicalls`** — the Android native-to-Java call walk. Across 13 real APK
   libraries (C++ JNI code, Flutter, Xamarin) it resolved one Java call, and its
   load-time walk added 8.4% instructions on the ARM Xamarin runtime
@@ -239,7 +246,8 @@ are inert off their target). These are not, and the invariant test's
 These therefore stay manual per-run opt-ins (`--option dwarf_lines on`,
 `--option formatstring full`,
 `--option msvcstrappend on`, `--option bejoin on`, `--option regsigned on`,
-`--option regionedgeorder on`, `--option libgccsigs on`, `--option jnicalls on`)
+`--option regionedgeorder on`, `--option libgccsigs on`, `--option importtestedarg on`,
+`--option jnicalls on`)
 even under `--mode aggressive`; a named `--option` still wins over the preset by
 last-write precedence. For `formatstring` only the `full` loop above is excluded:
 its `static` default reads the same format constants out of the image at load, so
@@ -254,6 +262,16 @@ callee's own recovered prototype says the register is not read — a callee that
 really returns a 16-byte value in `rax:rdx` and forwards the high half into the
 next call keeps its argument. Flip `--option argclobber off` to keep every
 argument the register model produced, phantom or not.
+
+`heaprodatastring` likewise now ships **default-on** (all modes). It collapses
+a heap-destination run of wide/overlapping STOREs of read-only bytes into one
+`builtin_strncpy` with a quoted literal. The promotion evidence: 675/675
+datatest assertions with no baseline drift, the `timeit` budget met after
+caching the block's STORE set (+0.87–2.69% on the heavy witness), and the
+official `optsweep` bidirectional GED over 12,838 decbench functions at
+0 improved / 0 worsened (GED-neutral; the gain is literal fidelity on
+heap-initialized strings the C corpus barely exercises). Flip
+`--option heaprodatastring off` to keep the field copies.
 
 Separately, these default-off options remain unevaluated for preset membership:
 `guardarm`, `paramcopyhoist`, `switchselector` and

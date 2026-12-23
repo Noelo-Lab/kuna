@@ -150,6 +150,24 @@ pub const BUILTIN_MEMCMP: uint4 = 0x1000000e;
 /// lowered by `stackalloc`; it is printed and typed by that option only.
 /// 0x1000000b-0x1000000e are taken by the x86 string builtins.
 pub const BUILTIN_STACK_ALLOC: uint4 = 0x1000000f;
+/// (kuna) Built-in ids for glibc's inline stdio fast paths, folded back into
+/// the call the source wrote (`stdiomacro`): `putc_unlocked(c, fp)`,
+/// `putchar_unlocked(c)`, `getc_unlocked(fp)` and `getchar_unlocked()`.
+pub const BUILTIN_PUTC_UNLOCKED: uint4 = 0x10000010;
+pub const BUILTIN_PUTCHAR_UNLOCKED: uint4 = 0x10000011;
+pub const BUILTIN_GETC_UNLOCKED: uint4 = 0x10000012;
+pub const BUILTIN_GETCHAR_UNLOCKED: uint4 = 0x10000013;
+/// (kuna) Built-in id for `va_start`, the register-save prologue a folded
+/// AAPCS64 variadic function initialises its `va_list` with (`varargsave`).
+pub const BUILTIN_VA_START: uint4 = 0x10000014;
+
+/// (kuna) Built-in ids for the calls an inlined string loop stands for (option
+/// `stringcalls`).
+pub const BUILTIN_STRCMP: uint4 = 0x10000015;
+pub const BUILTIN_STRCPY: uint4 = 0x10000016;
+pub const BUILTIN_WCSLEN: uint4 = 0x10000017;
+pub const BUILTIN_WCSCPY: uint4 = 0x10000018;
+pub const BUILTIN_STRCAT: uint4 = 0x10000019;
 
 // ---------------------------------------------------------------------------
 // UserOpBase + UserPcodeOp hierarchy (userop.hh:47-318)
@@ -1047,6 +1065,23 @@ impl UserOpManage {
                 let len_type = types.get_base_int(ptr_size);
                 UserPcodeOp::new_datatype(b"strlen", BUILTIN_STRLEN as int4, Some(len_type), &[Some(ptr_type)])
             }
+            BUILTIN_STRCMP | BUILTIN_STRCPY | BUILTIN_STRCAT | BUILTIN_WCSLEN | BUILTIN_WCSCPY => {
+                let ptr_size = types.get_size_of_pointer();
+                let word_size = types.get_default_data_space_word_size();
+                let wide = matches!(i, BUILTIN_WCSLEN | BUILTIN_WCSCPY);
+                let element = if wide { types.get_type_wchar() } else { types.get_type_char() };
+                let ptr_type = types.get_type_pointer(ptr_size, element, word_size);
+                let pair = [Some(Rc::clone(&ptr_type)), Some(Rc::clone(&ptr_type))];
+                match i {
+                    BUILTIN_STRCMP => UserPcodeOp::new_datatype(b"strcmp", i as int4, Some(types.get_base_int(4)), &pair),
+                    BUILTIN_WCSLEN => {
+                        UserPcodeOp::new_datatype(b"wcslen", i as int4, Some(types.get_base_int(ptr_size)), &pair[..1])
+                    }
+                    BUILTIN_STRCPY => UserPcodeOp::new_datatype(b"strcpy", i as int4, None, &pair),
+                    BUILTIN_STRCAT => UserPcodeOp::new_datatype(b"strcat", i as int4, None, &pair),
+                    _ => UserPcodeOp::new_datatype(b"wcscpy", i as int4, None, &pair),
+                }
+            }
             BUILTIN_MEMSET16 | BUILTIN_MEMSET32 | BUILTIN_MEMSET64 => {
                 let (name, width): (&[u8], int4) = match i {
                     BUILTIN_MEMSET16 => (b"builtin_memset16", 2),
@@ -1072,8 +1107,21 @@ impl UserOpManage {
                     &[Some(Rc::clone(&ptr_type)), Some(ptr_type), Some(count)],
                 )
             }
+            BUILTIN_PUTC_UNLOCKED | BUILTIN_PUTCHAR_UNLOCKED | BUILTIN_GETC_UNLOCKED | BUILTIN_GETCHAR_UNLOCKED => {
+                // int putc_unlocked(int c, FILE *fp) and its siblings; the stream
+                // operand keeps the type it already has.
+                let int_type = types.get_base_int(4);
+                let (name, ins): (&[u8], Vec<Option<Rc<crate::dtype::Datatype>>>) = match i {
+                    BUILTIN_PUTC_UNLOCKED => (b"putc_unlocked", vec![Some(Rc::clone(&int_type))]),
+                    BUILTIN_PUTCHAR_UNLOCKED => (b"putchar_unlocked", vec![Some(Rc::clone(&int_type))]),
+                    BUILTIN_GETC_UNLOCKED => (b"getc_unlocked", vec![]),
+                    _ => (b"getchar_unlocked", vec![]),
+                };
+                UserPcodeOp::new_datatype(name, i as int4, Some(int_type), &ins)
+            }
             BUILTIN_KERNEL_BUG => UserPcodeOp::new_unspecialized(b"BUG", BUILTIN_KERNEL_BUG as int4),
             BUILTIN_KERNEL_WARN => UserPcodeOp::new_unspecialized(b"__WARN", BUILTIN_KERNEL_WARN as int4),
+            BUILTIN_VA_START => UserPcodeOp::new_unspecialized(b"va_start", BUILTIN_VA_START as int4),
             _ => return Err(KunaError::lowlevel("Bad built-in userop id")),
         };
         self.builtinmap.insert(i, res);

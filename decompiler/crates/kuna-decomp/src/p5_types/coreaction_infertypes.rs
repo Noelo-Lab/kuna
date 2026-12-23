@@ -79,6 +79,15 @@ pub(crate) fn output_type_local(data: &Funcdata, op: OpId) -> Rc<Datatype> {
         if let Some(ty) = crate::kuna_repstring::output_type(data, op) {
             return ty;
         }
+        if let Some(ty) = crate::kuna_strloop::output_type(data, op) {
+            return ty;
+        }
+        if let Some(ty) = crate::kuna_varargsave::output_type(data, op) {
+            return ty;
+        }
+        if let Some(ty) = crate::kuna_stdiomacro::output_type(data, op) {
+            return ty;
+        }
         let in0_off = o
             .get_in(0)
             .and_then(|v| data.vbank().get(v))
@@ -182,7 +191,16 @@ fn input_type_local_with(data: &Funcdata, op: OpId, slot: int4, recovered: bool)
         if let Some(ty) = crate::kuna_roundingops::input_type(data, op, slot) {
             return ty;
         }
+        if let Some(ty) = crate::kuna_stringcalls::input_type(data, op, slot) {
+            return ty;
+        }
         if let Some(ty) = crate::kuna_repstring::input_type(data, op, slot) {
+            return ty;
+        }
+        if let Some(ty) = crate::kuna_strloop::input_type(data, op, slot) {
+            return ty;
+        }
+        if let Some(ty) = crate::kuna_stdiomacro::input_type(data, op, slot) {
             return ty;
         }
     }
@@ -384,6 +402,12 @@ fn call_output_type_local(data: &Funcdata, op: OpId, opcode: OpCode) -> Option<R
             }
         }
     }
+    // (kuna `wintypes`) `GetProcAddress(h,"Name")` returns a pointer to Name.
+    if opcode == OpCode::CPUI_CALL {
+        if let Some(ct) = crate::kuna_procaddress::output_type(data, op) {
+            return Some(ct);
+        }
+    }
     // C++ `TypeOpCall`: the prototype lives only when in(0) is an fspec reference;
     // a CALL whose in(0) is not an fspec falls through to the default.
     if opcode == OpCode::CPUI_CALL {
@@ -455,7 +479,7 @@ fn get_local_type(data: &Funcdata, vn: VarnodeId) -> (Rc<Datatype>, bool) {
         ct = Some(match ct {
             None => newct,
             Some(cur) => {
-                if 0 > newct.type_order(&cur).unwrap_or(0) {
+                if newct.kuna_preferred_to(&cur, false) {
                     newct
                 } else {
                     cur
@@ -472,8 +496,7 @@ fn get_local_type(data: &Funcdata, vn: VarnodeId) -> (Rc<Datatype>, bool) {
 /// C++ `ActionInferTypes::buildLocaltypes` (coreaction.cc:5262): seed each live
 /// Varnode's temp type from local info.  (The type-locked SymbolEntry piece path
 /// is a W4 surface — absent symbols fall through to the plain `getLocalType`.)
-fn build_localtypes(data: &mut Funcdata) {
-    let order: Vec<VarnodeId> = data.vbank().iter_loc().collect();
+fn build_localtypes(data: &mut Funcdata, order: &[VarnodeId]) {
     let mut elem_cache = crate::kuna_elemptr::Cache::default();
     crate::kuna_armfloatreturn::unlock_unspelled(data);
     let float_bits = crate::kuna_floatbits::Plan::of(data);
@@ -484,19 +507,13 @@ fn build_localtypes(data: &mut Funcdata) {
         data.kuna_elemptr_begin_pass();
     }
     let pass = crate::kuna_votememo::begin(data);
-    for vn in order {
+    for &vn in order {
         let (vn_addr, vn_size, vn_type_lock);
         {
             let v = match data.vbank().get(vn) {
                 Some(v) => v,
                 None => continue,
             };
-            if v.is_annotation() {
-                continue;
-            }
-            if !v.is_written() && v.has_no_descend() {
-                continue;
-            }
             vn_addr = v.get_addr().clone();
             vn_size = v.get_size();
             vn_type_lock = v.is_type_lock();
@@ -644,21 +661,14 @@ fn build_localtypes(data: &mut Funcdata) {
 /// C++ `ActionInferTypes::writeBack` (coreaction.cc:5297): copy each temp type to
 /// the permanent type via `updateType`, dirtying the owning high.  Returns whether
 /// any Varnode's data-type changed.
-fn write_back(data: &mut Funcdata) -> bool {
+fn write_back(data: &mut Funcdata, order: &[VarnodeId]) -> bool {
     let mut change = false;
-    let order: Vec<VarnodeId> = data.vbank().iter_loc().collect();
-    for vn in order {
+    for &vn in order {
         let ct = {
             let v = match data.vbank().get(vn) {
                 Some(v) => v,
                 None => continue,
             };
-            if v.is_annotation() {
-                continue;
-            }
-            if !v.is_written() && v.has_no_descend() {
-                continue;
-            }
             match v.get_temp_type() {
                 Some(ct) => Rc::clone(ct),
                 None => continue,
@@ -803,7 +813,7 @@ fn propagate_type_edge(data: &mut Funcdata, op: OpId, inslot: int4, outslot: int
     if crate::kuna_inputhints::took_hint_type(data, outvn, &cur) {
         return false;
     }
-    if 0 > newtype.type_order(&cur).unwrap_or(0) {
+    if newtype.kuna_preferred_to(&cur, false) {
         // (kuna `libctypes`) A libc aggregate pointer is not carried onto a Varnode
         // the function reads past that aggregate's end. See `kuna_libcfit`.
         if crate::kuna_libcfit::refuses(data, outvn, &newtype) {
@@ -1016,6 +1026,15 @@ fn propagate_type(
         | OpCode::CPUI_INT_NOTEQUAL
         | OpCode::CPUI_INT_LESS
         | OpCode::CPUI_INT_LESSEQUAL => {
+            // (kuna `framepointee`) Between a frame address and other storage a
+            // compare says only that both are addresses: hand back a bare pointer.
+            if inslot != -1
+                && outslot != -1
+                && !invn_is_spacebase
+                && crate::kuna_framepointee::compare_crosses_frame(data, &alttype, invn, outvn)
+            {
+                return spacebase_pointer(data, alttype.get_size());
+            }
             propagate_across_compare(data, alttype, invn_is_spacebase, outvn, inslot, outslot)
         }
         // TypeOpIntSless / TypeOpIntSlessEqual override `propagateType` with a
@@ -1036,7 +1055,14 @@ fn propagate_type(
             Some(alttype)
         }
         // TypeOpIntAdd: pointer add / constant-folded int (typeop.cc:1183).
-        OpCode::CPUI_INT_ADD => propagate_int_add(data, alttype, op, outvn, inslot, outslot),
+        OpCode::CPUI_INT_ADD => {
+            let newtype = propagate_int_add(data, Rc::clone(&alttype), op, outvn, inslot, outslot);
+            // (kuna `framepointee`) An address moved below a frame object is a bare pointer.
+            if newtype.is_some() && crate::kuna_framepointee::below_frame_object(data, &alttype, op, inslot, outslot) {
+                return spacebase_pointer(data, alttype.get_size());
+            }
+            newtype
+        }
         // TypeOpLoad / TypeOpStore: propagate the pointed-to type through the
         // pointer's `*T` <-> the loaded/stored `T` (typeop.cc:488, 559).
         OpCode::CPUI_LOAD => {
@@ -1096,7 +1122,12 @@ fn propagate_type(
             if inslot == -1 {
                 None // Don't propagate pointer types this direction
             } else {
-                propagate_add_in2_out(data, alttype, op, inslot)
+                let newtype = propagate_add_in2_out(data, Rc::clone(&alttype), op, inslot);
+                // (kuna `framepointee`) An address moved below a frame object is a bare pointer.
+                if newtype.is_some() && crate::kuna_framepointee::below_frame_object(data, &alttype, op, inslot, outslot) {
+                    return spacebase_pointer(data, alttype.get_size());
+                }
+                newtype
             }
         }
         OpCode::CPUI_PTRSUB => {
@@ -1680,91 +1711,71 @@ fn propagate_add_in2_out(
 /// walk (descendants then the def), visiting each Varnode at most once via the
 /// mark bit.
 fn propagate_one_type(data: &mut Funcdata, root: VarnodeId) {
-    // PropagationState: (vn, descend index, op, slot, inslot).
+    // A reader position suffices because propagation never rewires an edge.
     struct PState {
         vn: VarnodeId,
-        descend: smallvec::SmallVec<[OpId; 4]>,
         d_idx: usize,
         op: Option<OpId>,
         slot: int4,
         inslot: int4,
+        num_in: int4,
     }
 
-    // C++ PropagationState::PropagationState(Varnode *v) (coreaction.cc:5371): if
-    // the Varnode has descendants start at the first; else start at the def with
-    // inslot=-1.
-    fn make_state(data: &Funcdata, vn: VarnodeId) -> PState {
-        let descend: smallvec::SmallVec<[OpId; 4]> =
-            data.vbank().get(vn).map(|v| v.descend_iter().collect()).unwrap_or_default();
-        let mut st = PState { vn, descend, d_idx: 0, op: None, slot: 0, inslot: -1 };
-        if !st.descend.is_empty() {
-            let op = st.descend[0];
-            st.d_idx = 1;
-            st.op = Some(op);
-            let has_out = data.obank().get(op).map(|o| o.get_out().is_some()).unwrap_or(false);
-            st.slot = if has_out { -1 } else { 0 };
-            st.inslot = data.obank().get(op).map(|o| o.get_slot(vn)).unwrap_or(0);
-        } else {
-            st.op = data.vbank().get(vn).and_then(|v| v.get_def());
-            st.inslot = -1;
-            st.slot = 0;
+    impl PState {
+        fn new(data: &Funcdata, vn: VarnodeId) -> Self {
+            let mut st = Self { vn, d_idx: 0, op: None, slot: 0, inslot: 0, num_in: 0 };
+            st.next_op(data);
+            st
         }
-        st
+
+        fn next_op(&mut self, data: &Funcdata) {
+            if self.inslot == -1 {
+                self.op = None; // The defining op was last.
+                return;
+            }
+            let v = data.vbank().get(self.vn);
+            if let Some(id) = v.and_then(|v| v.descend_iter().nth(self.d_idx)) {
+                self.d_idx += 1;
+                self.op = Some(id);
+                let op = data.obank().get(id);
+                self.slot = if op.is_some_and(|o| o.get_out().is_some()) { -1 } else { 0 };
+                self.inslot = op.map_or(0, |o| o.get_slot(self.vn));
+                self.num_in = op.map_or(0, |o| o.num_input());
+            } else {
+                self.op = v.and_then(|v| v.get_def());
+                self.slot = 0;
+                self.inslot = -1;
+                self.num_in = self.op.and_then(|id| data.obank().get(id)).map_or(0, |o| o.num_input());
+            }
+        }
+
+        fn step(&mut self, data: &Funcdata) {
+            self.slot += 1;
+            if self.slot >= self.num_in {
+                self.next_op(data);
+            }
+        }
     }
 
-    // PropagationState::valid() <=> op != null.
-    fn valid(st: &PState) -> bool {
-        st.op.is_some()
-    }
-
-    // PropagationState::step() (coreaction.cc:5395) — verbatim.
-    fn step(st: &mut PState, data: &Funcdata) {
-        st.slot += 1;
-        let numin = st.op.and_then(|o| data.obank().get(o)).map(|o| o.num_input()).unwrap_or(0);
-        if st.slot < numin {
-            return;
-        }
-        if st.d_idx < st.descend.len() {
-            let op = st.descend[st.d_idx];
-            st.d_idx += 1;
-            st.op = Some(op);
-            let has_out = data.obank().get(op).map(|o| o.get_out().is_some()).unwrap_or(false);
-            st.slot = if has_out { -1 } else { 0 };
-            st.inslot = data.obank().get(op).map(|o| o.get_slot(st.vn)).unwrap_or(0);
-            return;
-        }
-        // Descendants exhausted: if we just processed the def (inslot==-1) stop;
-        // otherwise (we just processed a descendant) move to the def.
-        if st.inslot == -1 {
-            st.op = None;
-        } else {
-            st.op = data.vbank().get(st.vn).and_then(|v| v.get_def());
-        }
-        st.inslot = -1;
-        st.slot = 0;
-    }
-
-    let mut stack: Vec<PState> = Vec::new();
-    stack.push(make_state(data, root));
+    let mut stack = smallvec::SmallVec::<[PState; 4]>::new();
+    stack.push(PState::new(data, root));
     if let Some(v) = data.vbank_mut().get_mut(root) {
         v.set_mark();
     }
 
     while let Some(top) = stack.last_mut() {
-        if !valid(top) {
+        let Some(op) = top.op else {
             let vn = top.vn;
             if let Some(v) = data.vbank_mut().get_mut(vn) {
                 v.clear_mark();
             }
             stack.pop();
             continue;
-        }
-        let op = top.op.unwrap();
+        };
         let inslot = top.inslot;
         let slot = top.slot;
         if inslot >= 0 && slot >= 0 && joins_only_output(data, op, inslot) {
-            top.slot = data.obank().get(op).map_or(0, |o| o.num_input()) - 1;
-            step(stack.last_mut().unwrap(), data);
+            top.next_op(data);
             continue;
         }
         if propagate_type_edge(data, op, inslot, slot) {
@@ -1774,15 +1785,15 @@ fn propagate_one_type(data: &mut Funcdata, root: VarnodeId) {
                 data.obank().get(op).and_then(|o| o.get_in(slot))
             };
             // step before push_back.
-            step(stack.last_mut().unwrap(), data);
+            top.step(data);
             if let Some(newvn) = newvn {
-                stack.push(make_state(data, newvn));
+                stack.push(PState::new(data, newvn));
                 if let Some(v) = data.vbank_mut().get_mut(newvn) {
                     v.set_mark();
                 }
             }
         } else {
-            step(stack.last_mut().unwrap(), data);
+            top.step(data);
         }
     }
 }
@@ -1905,7 +1916,10 @@ fn propagate_ref(data: &mut Funcdata, vn: VarnodeId, addr: &Address) {
             Some(t) => t,
             None => continue,
         };
-        if 0 > lct.type_order(&cur_temp).unwrap_or(0) {
+        if lct.kuna_preferred_to(&cur_temp, false)
+            && !crate::kuna_libcfit::refuses(data, curvn, &lct)
+            && !crate::kuna_libcfit::refuses_piece(data, &ct, curoff as i64, cursize as i64)
+        {
             if let Some(v) = data.vbank_mut().get_mut(curvn) {
                 v.set_temp_type(Rc::clone(&lct));
             }
@@ -2030,7 +2044,7 @@ fn canonical_return_op(data: &Funcdata) -> Option<OpId> {
                     bestdt = Some(ct);
                 }
                 Some(best) => {
-                    if ct.type_order(best).unwrap_or(0) < 0 {
+                    if ct.kuna_preferred_to(best, false) {
                         res = Some(retop);
                         bestdt = Some(ct);
                     }
@@ -2117,37 +2131,37 @@ pub fn run_infer_types(data: &mut Funcdata) -> bool {
     data.apply_type_recommendations();
     crate::kuna_stablenames::lock_retyped(data);
     crate::kuna_charbyte::begin(data);
-    build_localtypes(data);
-    propagate_all(data);
+    crate::kuna_framepointee::memo_run(true); // (kuna `framepointee`)
+    // Inference changes types and marks, leaving the graph and the live
+    // location order unchanged through write-back, including a byte retry.
+    let order: Vec<_> = data
+        .vbank()
+        .iter_loc()
+        .filter(|&vn| {
+            data.vbank().get(vn).is_some_and(|v| {
+                !v.is_annotation() && (v.is_written() || !v.has_no_descend())
+            })
+        })
+        .collect();
+    build_localtypes(data, &order);
+    propagate_all(data, &order);
     // (kuna `charbyte`) re-seed the bytes a `char *` reached and propagate again.
     if let Some(bytes) = crate::kuna_charbyte::take_noted() {
         let upstream = crate::kuna_charbyte::snapshot(data);
-        build_localtypes(data);
+        build_localtypes(data, &order);
         crate::kuna_charbyte::seed_char(data, &bytes);
-        propagate_all(data);
+        propagate_all(data, &order);
         crate::kuna_charbyte::keep_or_restore(data, upstream);
     }
-    write_back(data)
+    crate::kuna_framepointee::memo_run(false);
+    write_back(data, &order)
 }
 
 /// The propagation half of C++ `ActionInferTypes::apply` (coreaction.cc:5640-5667):
 /// every live Varnode's temp type flows along its edges, then across returns and
 /// into the stack frame.
-fn propagate_all(data: &mut Funcdata) {
-    let order: Vec<VarnodeId> = data.vbank().iter_loc().collect();
-    for vn in order {
-        {
-            let v = match data.vbank().get(vn) {
-                Some(v) => v,
-                None => continue,
-            };
-            if v.is_annotation() {
-                continue;
-            }
-            if !v.is_written() && v.has_no_descend() {
-                continue;
-            }
-        }
+fn propagate_all(data: &mut Funcdata, order: &[VarnodeId]) {
+    for &vn in order {
         propagate_one_type(data, vn);
     }
     propagate_across_returns(data);
@@ -2252,6 +2266,42 @@ mod propagate_type_tests {
         let out = propagate_from_pointer(&f, ptr, sz).expect("deref whole struct");
         assert_eq!(out.get_metatype(), type_metatype::TYPE_STRUCT);
         assert!(Rc::ptr_eq(&out, &st));
+    }
+
+    #[test]
+    fn propagation_walks_every_reader_and_then_the_definition() {
+        use crate::p6_variables::funcdata_spacebase::spacebase_tests::{build_fd, reg_addr};
+
+        let mut fd = build_fd();
+        let entry = reg_addr(&fd, 0x1000);
+        let reg = fd.new_varnode(4, &reg_addr(&fd, 0x40), None);
+        let input = fd.set_input_varnode(reg).unwrap();
+        let mut copy = |source| {
+            let op = fd.new_op(1, entry.clone());
+            fd.op_set_opcode_code(op, OpCode::CPUI_COPY);
+            fd.op_set_input(op, source, 0).unwrap();
+            fd.new_unique_out(4, op).unwrap()
+        };
+        let root = copy(input);
+        let mut values = vec![input, root];
+        for _ in 0..9 {
+            values.push(copy(root));
+        }
+        for _ in 0..12 {
+            values.push(copy(*values.last().unwrap()));
+        }
+        let unknown = Rc::new(Datatype::new(4, type_metatype::TYPE_UNKNOWN));
+        let signed = Rc::new(Datatype::new(4, type_metatype::TYPE_INT));
+        for &vn in &values {
+            let ty = if vn == root { &signed } else { &unknown };
+            fd.vbank_mut().get_mut(vn).unwrap().set_temp_type(Rc::clone(ty));
+        }
+        propagate_one_type(&mut fd, root);
+        for vn in values {
+            let v = fd.vbank().get(vn).unwrap();
+            assert!(!v.is_mark());
+            assert!(Rc::ptr_eq(v.get_temp_type().unwrap(), &signed));
+        }
     }
 
     // ---- W10 verifier (w10-type-propagation) adversarial tests ------------

@@ -63,6 +63,9 @@ pub struct LoadOptions {
     pub symbolnamechars: NameChars,
     /// `libctypes`: the named libc aggregate types.
     pub libctypes: LibcTypesLayout,
+    /// `wintypes`: the Windows API prototypes, typedefs and records, and the
+    /// names of their constants.
+    pub wintypes: crate::kuna_wintypes::Mode,
     /// `calltargettype`: give DWARF function pointers their prototypes.
     pub calltargettype: bool,
     /// `macho-arm64e`: select the Apple-Silicon spec for an arm64e Mach-O.
@@ -106,7 +109,8 @@ impl Default for LoadOptions {
             kernelcache_boot: KernelcacheBoot::default(),
             goabi: true,
             symbolnamechars: NameChars::default(),
-            libctypes: LibcTypesLayout::Opaque,
+            libctypes: LibcTypesLayout::Glibc,
+            wintypes: crate::kuna_wintypes::Mode::Constants,
             calltargettype: true,
             macho_arm64e: true,
             sourcelang: None,
@@ -139,6 +143,7 @@ impl LoadOptions {
             goabi: env::goabi(),
             symbolnamechars: env::symbolnamechars(),
             libctypes: env::libctypes(),
+            wintypes: env::wintypes(),
             calltargettype: env::calltargettype(),
             macho_arm64e: env::macho_arm64e(),
             sourcelang: env::sourcelang(),
@@ -194,6 +199,7 @@ impl LoadOptions {
                 kuna_symbolnamechars::set_symbolnamechars_env(self.symbolnamechars)
             }
             "libctypes" => kuna_libctypes::set_libctypes_env_layout(self.libctypes),
+            "wintypes" => kuna_wintypes::set_wintypes_env(self.wintypes),
             "calltargettype" => std::env::set_var(
                 kuna_calltargettype::CALLTARGETTYPE_ENV,
                 if self.calltargettype { "on" } else { "off" },
@@ -300,6 +306,7 @@ pub const ENV_VARS: &[&str] = &[
     crate::kuna_goabi::GOABI_ENV,
     crate::kuna_symbolnamechars::SYMBOLNAMECHARS_ENV,
     crate::kuna_libctypes::LIBCTYPES_ENV,
+    crate::kuna_wintypes::WINTYPES_ENV,
     crate::kuna_calltargettype::CALLTARGETTYPE_ENV,
     crate::kuna_macho_arm64e::MACHO_ARM64E_ENV,
     crate::kuna_sourcelang::SOURCELANG_ENV,
@@ -391,11 +398,16 @@ pub mod env {
         match std::env::var(crate::kuna_libctypes::LIBCTYPES_ENV) {
             Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
                 "off" | "0" | "false" => LibcTypesLayout::Off,
-                "glibc" => LibcTypesLayout::Glibc,
-                _ => LibcTypesLayout::Opaque,
+                "opaque" | "on" | "1" | "true" => LibcTypesLayout::Opaque,
+                _ => LibcTypesLayout::Glibc,
             },
-            Err(_) => LibcTypesLayout::Opaque,
+            Err(_) => LibcTypesLayout::Glibc,
         }
+    }
+
+    pub fn wintypes() -> crate::kuna_wintypes::Mode {
+        std::env::var(crate::kuna_wintypes::WINTYPES_ENV)
+            .map_or(crate::kuna_wintypes::Mode::Constants, |v| crate::kuna_wintypes::from_env_value(&v))
     }
 
     pub fn calltargettype() -> bool {
@@ -545,6 +557,7 @@ mod tests {
             kernelcache_boot: KernelcacheBoot::Off,
             symbolnamechars: NameChars::Ident,
             libctypes: LibcTypesLayout::Glibc,
+            wintypes: crate::kuna_wintypes::Mode::Off,
             calltargettype: false,
             macho_arm64e: false,
             sourcelang: Some(SourceLang::Rust),
@@ -568,6 +581,7 @@ mod tests {
             crate::kuna_libctypes::libctypes_layout(),
             LibcTypesLayout::Glibc
         );
+        assert!(!crate::kuna_wintypes::wintypes_enabled());
         assert!(!crate::kuna_calltargettype::dwarf_function_types());
         assert!(!crate::kuna_macho_arm64e::macho_arm64e_enabled());
         assert_eq!(crate::kuna_sourcelang::forced(), Some(SourceLang::Rust));

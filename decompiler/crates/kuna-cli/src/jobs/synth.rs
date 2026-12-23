@@ -145,9 +145,8 @@ pub(super) fn name_structs_serially(
     // target order.
     let mut again: Vec<(usize, FuncResult)> = Vec::new();
     let mut leftover: Vec<(usize, bool)> = Vec::new();
-    for i in (0..run.results.len())
-        .filter(|&i| kuna_console::project::names_any_type(&run.results[i], &plan.stale))
-    {
+    let stale = kuna_console::project::TypeNames::new(&plan.stale);
+    for i in (0..run.results.len()).filter(|&i| stale.named_by(&run.results[i])) {
         if asked[i].is_empty() {
             continue;
         }
@@ -237,10 +236,22 @@ fn rename_result(
             if let Some(record) = &mut out.pointerargs {
                 record.renamed(code, &edits);
             }
+            // (`--tokens`) The token map follows the new names.
+            if let Some(detail) = &mut out.detail {
+                detail.follow_renames(code, &edits, &renamed, &text);
+            }
             Some(renamed)
         },
         None => None,
     };
+    if let Some(record) = &mut out.pointerargs {
+        for parameter in record.parameters.iter_mut().flatten() {
+            parameter.spelling = text(&parameter.spelling)?;
+        }
+        for call in &mut record.calls {
+            call.actual = text(&call.actual)?;
+        }
+    }
     out.proto = match r.proto.as_deref() {
         Some(proto) => Some(text(proto)?),
         None => None,

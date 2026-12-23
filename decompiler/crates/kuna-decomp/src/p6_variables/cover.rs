@@ -435,7 +435,7 @@ fn with_scratch<R>(runs: &[Run], f: impl FnOnce(&mut Scratch) -> R) -> (Vec<Run>
 
 /// The topological scope of a single variable object (C++ `class Cover`,
 /// `cover.hh:108-131`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Cover {
     /// The C++ `map<int4,CoverBlock> cover` as disjoint runs sorted on block
     /// index; adjacent whole blocks share one run.
@@ -568,6 +568,114 @@ impl Cover {
             Some(cb) => cb,
         };
         iter.intersect(iter2)
+    }
+
+    /// Combine freshly rebuilt ranges in order without retaining them all.
+    /// A partial result is the first member of the next batch. Grouping
+    /// later members separately could change a wrapped interval.
+    pub(crate) fn from_rebuilt(members: impl Iterator<Item = Cover>) -> Self {
+        if matches!(members.size_hint().1, Some(0..=7)) {
+            let mut result = Self::new();
+            for cover in members {
+                result.merge(&cover);
+            }
+            return result;
+        }
+
+        let mut batch = Vec::new();
+        let mut runs = 0;
+        for cover in members {
+            if batch.len() >= 256 || runs >= 16_384 {
+                let so_far = Self::from_members(batch.iter().map(Some));
+                batch.clear();
+                batch.push(so_far);
+                runs = 0;
+            }
+            runs += cover.runs.len();
+            batch.push(cover);
+        }
+        Self::from_members(batch.iter().map(Some))
+    }
+
+    /// Aggregate in member order at each run start. A full-block span
+    /// overrides all earlier members, so only the last such span still
+    /// active at this block is needed. Gaps remain compressed.
+    pub(super) fn from_members<'a>(members: impl ExactSizeIterator<Item = Option<&'a Cover>>) -> Self {
+        if members.len() < 8 {
+            let mut result = Self::new();
+            for cover in members.flatten() {
+                result.merge(cover);
+            }
+            return result;
+        }
+
+        // Use the existing dense scratch table when expanding every span
+        // costs at most a few visits per run. Keep long spans compressed.
+        let covers: Vec<_> = members.flatten().collect();
+        let count: usize = covers.iter().map(|c| c.runs.len()).sum();
+        let limit = count.saturating_mul(4);
+        let mut remaining = limit;
+        let dense = covers.iter().flat_map(|c| &c.runs).all(|r| {
+            if r.lo < 0 || r.hi as usize >= limit {
+                return false;
+            }
+            let Some(left) = remaining.checked_sub((r.hi - r.lo) as usize + 1) else {
+                return false;
+            };
+            remaining = left;
+            true
+        });
+        if dense {
+            let (runs, ()) = with_scratch(&[], |s| {
+                for c in covers {
+                    for (bl, cb) in c.iter() {
+                        s.entry(bl).merge(cb);
+                    }
+                }
+            });
+            return Self { runs };
+        }
+
+        let mut starts = Vec::with_capacity(count);
+        for (i, cover) in covers.into_iter().enumerate() {
+            starts.extend(cover.runs.iter().map(|r| (i, r)));
+        }
+        // Stable sort preserves the merge order of equal starts.
+        starts.sort_by_key(|(_, r)| r.lo);
+
+        let mut runs = Vec::new();
+        let mut full = CoverBlock::default();
+        full.set_all();
+        let mut active = std::collections::BinaryHeap::<(usize, int4)>::new();
+        let mut next = None;
+        let mut end = int4::MIN;
+        for entries in starts.chunk_by(|a, b| a.1.lo == b.1.lo) {
+            let bl = entries[0].1.lo;
+            if let Some(from) = next.filter(|&from| from <= end && from < bl) {
+                push_span(&mut runs, from, end.min(bl - 1), full);
+            }
+            while active.peek().is_some_and(|&(_, hi)| hi < bl) {
+                active.pop();
+            }
+            let last = active.peek().map(|&(i, _)| i);
+            let mut cb = if last.is_some() { full } else { CoverBlock::default() };
+            for &(i, r) in entries {
+                if last.is_none_or(|j| i > j) {
+                    cb.merge(&r.cb);
+                }
+                if r.hi > bl {
+                    active.push((i, r.hi));
+                    end = end.max(r.hi);
+                }
+            }
+            push_block(&mut runs, bl, cb);
+            next = bl.checked_add(1);
+        }
+        if let Some(from) = next.filter(|&from| from <= end) {
+            push_span(&mut runs, from, end, full);
+        }
+        runs.shrink_to_fit();
+        Self { runs }
     }
 
     /// Merge \b this with another Cover block by block (C++ `Cover::merge`,
@@ -933,16 +1041,16 @@ impl Cover {
     /// in `StackAffectingOps::affectsTest`, so we thread the resolved address).
     /// (kuna) Upstream's walk keeps the index of the block it just tested, so
     /// it skips the set's next block after every block it shares with the
-    /// cover. A second walk that reads each block's index tests every guarded
-    /// STORE; CALLs keep upstream's walk.
+    /// cover. A second walk that reads each block's index tests the entries
+    /// marked [`PcodeOpSetEntry::rewalk`].
     pub fn intersect_op_set(&self, op_set: &PcodeOpSet, rep_addr: &Address) -> bool {
         self.walk_op_set(op_set, rep_addr, false)
-            || (op_set.op_list.iter().any(|e| e.store) && self.walk_op_set(op_set, rep_addr, true))
+            || (op_set.op_list.iter().any(|e| e.rewalk) && self.walk_op_set(op_set, rep_addr, true))
     }
 
-    /// The block walk of [`Cover::intersect_op_set`]; `stores` re-reads the
-    /// set's block index after a shared block and tests only STORE entries.
-    fn walk_op_set(&self, op_set: &PcodeOpSet, rep_addr: &Address, stores: bool) -> bool {
+    /// The block walk of [`Cover::intersect_op_set`]; `rewalk` re-reads the
+    /// set's block index after a shared block and tests only `rewalk` entries.
+    fn walk_op_set(&self, op_set: &PcodeOpSet, rep_addr: &Address, rewalk: bool) -> bool {
         if op_set.op_list.is_empty() {
             return false;
         }
@@ -974,7 +1082,7 @@ impl Cover {
                 }
                 loop {
                     let entry = &op_set.op_list[op_index];
-                    if (!stores || entry.store) && cover_block.contain(Some(entry.point)) {
+                    if (!rewalk || entry.rewalk) && cover_block.contain(Some(entry.point)) {
                         // Does range contain the call?
                         if cover_block.boundary(Some(entry.point)) == 0 {
                             // Is the call on the boundary
@@ -991,7 +1099,7 @@ impl Cover {
                 if set_block >= op_set.block_start.len() {
                     break;
                 }
-                if stores {
+                if rewalk {
                     set_index = op_set.op_list[op_index].block_index;
                 }
             }
@@ -1040,9 +1148,9 @@ pub struct PcodeOpSetEntry {
     pub point: CoverPoint,
     /// `op->getSeqNum().getOrder()` — the `compareByBlock` within-block key.
     pub order: uintm,
-    /// (kuna) A guarded stack STORE the second walk of
-    /// [`Cover::intersect_op_set`] tests (under `stackstoreguard`).
-    pub store: bool,
+    /// (kuna) Tested by the second walk of [`Cover::intersect_op_set`]: every
+    /// store-guard STORE, and every CALL in a function heritage left unguarded.
+    pub rewalk: bool,
 }
 
 /// A set of PcodeOps that can be tested for Cover intersections (C++ `class
@@ -1672,6 +1780,77 @@ mod tests {
         (c, model)
     }
 
+    #[test]
+    fn rebuilt_ranges_keep_the_merge_order_across_batches() {
+        let mut r = Rng(0xb14d_78f9_b769_0282);
+        for n in [0, 1, 7, 8, 255, 256, 257, 769] {
+            let mut expected = Cover::new();
+            let members: Vec<_> = (0..n)
+                .map(|i| {
+                    let mut cover = random_cover(&mut r).0;
+                    if n == 257 && i == 253 {
+                        for bl in 0..16_384 {
+                            push_block(&mut cover.runs, 200 + 2 * bl, CoverBlock::default());
+                        }
+                    }
+                    expected.merge(&cover);
+                    cover
+                })
+                .collect();
+            let result = Cover::from_rebuilt(members.into_iter());
+            assert!(result.iter().eq(expected.iter()), "{n} members");
+        }
+    }
+
+    #[test]
+    fn internal_cover_preserves_member_order_and_empty_entries() {
+        let mut r = Rng(0x2db6_96c0_ffea_7f15);
+        for n in [0, 1, 7, 8, 9, 64] {
+            for _ in 0..32 {
+                let mut members: Vec<_> = (0..n)
+                    .map(|_| (r.below(4) != 0).then(|| random_cover(&mut r).0))
+                    .collect();
+                for shift in [0, 1_000_000] {
+                    let mut expected = Cover::new();
+                    for c in members.iter_mut().flatten() {
+                        for run in &mut c.runs {
+                            run.lo += shift;
+                            run.hi += shift;
+                        }
+                        expected.merge(c);
+                    }
+                    let got = Cover::from_members(members.iter().map(Option::as_ref));
+                    assert!(got.iter().eq(expected.iter()));
+                    assert!(got.block_runs().eq(expected.block_runs()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn whole_runs_override_earlier_boundaries_and_expire_at_their_end() {
+        let mut full = CoverBlock::default();
+        full.set_all();
+        let span = |lo, hi| Cover { runs: vec![Run { lo, hi, cb: full }] };
+        let tip = |lo| {
+            let mut cb = CoverBlock::default();
+            cb.set_begin(Some(op_point(1)));
+            cb.set_end(Some(op_point(uintm::MAX)));
+            Cover { runs: vec![Run { lo, hi: lo, cb }] }
+        };
+        let members = [
+            span(3, 30), tip(7), tip(25), span(6, 13), tip(5), tip(15), span(13, 16),
+            span(int4::MAX - 100, int4::MAX), tip(int4::MAX),
+        ];
+        let mut expected = Cover::new();
+        for c in &members {
+            expected.merge(c);
+        }
+        let got = Cover::from_members(members.iter().map(Some));
+        assert!(got.iter().eq(expected.iter()));
+        assert!(got.block_runs().eq(expected.block_runs()));
+    }
+
     /// Runs answer intersect/intersectList and merge exactly as a map of one
     /// CoverBlock per block does, and adjacent whole blocks always share a run.
     #[test]
@@ -1979,7 +2158,7 @@ mod tests {
             m
         }
 
-        pub(super) fn walk_op_set(m: &Map, set: &PcodeOpSet, addr: &Address, stores: bool) -> bool {
+        pub(super) fn walk_op_set(m: &Map, set: &PcodeOpSet, addr: &Address, rewalk: bool) -> bool {
             if set.op_list.is_empty() {
                 return false;
             }
@@ -2003,7 +2182,7 @@ mod tests {
                     let op_max = set.block_start.get(set_block).map_or(set.op_list.len(), |&s| s as usize);
                     loop {
                         let e = &set.op_list[op_index];
-                        if (!stores || e.store)
+                        if (!rewalk || e.rewalk)
                             && cover_block.contain(Some(e.point))
                             && cover_block.boundary(Some(e.point)) == 0
                             && set.affects_test(e.id, addr)
@@ -2018,7 +2197,7 @@ mod tests {
                     if set_block >= set.block_start.len() {
                         break;
                     }
-                    if stores {
+                    if rewalk {
                         set_index = set.op_list[op_index].block_index;
                     }
                 }
@@ -2184,7 +2363,7 @@ mod tests {
                         block_index: r.below(60) as int4,
                         point: op_point(u),
                         order: u,
-                        store: r.below(3) == 0,
+                        rewalk: r.below(3) == 0,
                     }
                 })
                 .collect();
@@ -2192,7 +2371,7 @@ mod tests {
             let mut set = PcodeOpSet::new(Box::new(move || listed.clone()), Box::new(|op: OpId, _: &Address| (slotmap::Key::data(&op).as_ffi() & 0xffff_ffff) % 3 != 0));
             set.populate();
             let want = model::walk_op_set(&ma, &set, &addr, false)
-                || (entries.iter().any(|e| e.store) && model::walk_op_set(&ma, &set, &addr, true));
+                || (entries.iter().any(|e| e.rewalk) && model::walk_op_set(&ma, &set, &addr, true));
             assert_eq!(a.intersect_op_set(&set, &addr), want);
         }
     }
@@ -2206,21 +2385,21 @@ mod tests {
                     block_index: 2,
                     point: op_point(50),
                     order: 50,
-                    store: false,
+                    rewalk: false,
                 },
                 PcodeOpSetEntry {
                     id: OpId::from(KeyData::from_ffi(2)),
                     block_index: 0,
                     point: op_point(20),
                     order: 20,
-                    store: false,
+                    rewalk: false,
                 },
                 PcodeOpSetEntry {
                     id: OpId::from(KeyData::from_ffi(3)),
                     block_index: 0,
                     point: op_point(10),
                     order: 10,
-                    store: false,
+                    rewalk: false,
                 },
             ]
         };
@@ -2251,7 +2430,7 @@ mod tests {
             block_index: blk,
             point: op_point(u),
             order: u,
-            store: false,
+            rewalk: false,
         };
         let mut set = PcodeOpSet::new(Box::new(Vec::new), Box::new(|_, _: &Address| false));
         assert!(!set.is_populated());

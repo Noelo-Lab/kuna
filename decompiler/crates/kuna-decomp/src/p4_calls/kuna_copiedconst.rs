@@ -86,20 +86,19 @@ pub fn applies_to(archid: &str) -> bool {
 /// active register by a copy out of this one (see the module).
 pub fn note(data: &mut Funcdata, idx: int4, i: int4, vn: VarnodeId) {
     let fc = data.get_call_specs(idx);
-    if !data.get_arch().copied_const || !data.get_arch().loader_call_imports.contains(fc.get_entry_address()) {
+    if !data.get_arch().copied_const {
         return;
     }
+    let Some(callee) = crate::p4_calls::kuna_slotdeindirect::elf_import_callee(data, fc) else { return };
     let op = fc.get_op();
-    if data.obank().get(op).map(|o| o.code()) != Some(OpCode::CPUI_CALL)
-        || crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data)
-    {
+    if crate::p3_dataflow::kuna_unoptimized::is_unoptimized(data) {
         return;
     }
     let slot = fc.active_input().get_trial(i).get_slot();
     let Some((copied, earlier)) = shared_constant(data, op, slot, vn) else { return };
     let target = fc.active_input().get_trial_for_input_varnode(earlier);
     let Some(from) = data.vbank().get(vn).map(|v| v.get_addr().clone()) else { return };
-    if target.is_checked() && target.is_active() && !sibling_copies(data, fc, &copied, &from) {
+    if target.is_checked() && target.is_active() && !sibling_copies(data, fc, &callee, &copied, &from) {
         let into = target.get_address().clone();
         data.get_call_specs_mut(idx).get_active_input().get_trial_mut(i).set_copied_const(into);
     }
@@ -296,11 +295,10 @@ fn is_low_part(data: &Funcdata, op: OpId) -> bool {
 /// Does another call to `call`'s callee take the register at `copied` by a copy out
 /// of the register at `from`, as the calls tail duplication leaves behind do? The
 /// copy may already be propagated into that call, which then reads `from` itself.
-fn sibling_copies(data: &Funcdata, call: &FuncCallSpecs, copied: &Address, from: &Address) -> bool {
-    let entry = call.get_entry_address();
+fn sibling_copies(data: &Funcdata, call: &FuncCallSpecs, callee: &Address, copied: &Address, from: &Address) -> bool {
     (0..data.num_calls()).map(|i| data.get_call_specs(i)).any(|f| {
         f.get_op() != call.get_op()
-            && f.get_entry_address() == entry
+            && crate::p4_calls::kuna_slotdeindirect::elf_import_callee(data, f).as_ref() == Some(callee)
             && sibling_input(data, f, copied).is_some_and(|vn| {
                 data.vbank().get(vn).is_some_and(|v| v.get_addr() == from)
                     || copy_source(data, vn).and_then(|src| data.vbank().get(src)).is_some_and(|src| src.get_addr() == from)

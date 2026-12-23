@@ -955,6 +955,7 @@ pub(crate) fn bind_prototype(
     crate::assertions::park_prototype(prog, &target, &mut pieces, model.as_ref());
     crate::kuna_callwide::target_declaration(prog, &target, &pieces, model, kuna_decomp::kuna_callwide::DeclarationSource::Parsed);
     prog.prototype_checks.bind(&target, crate::kuna_prototype_inputs::Source::Command(format!("map prototype {func} {decl}")));
+    prog.arch_mut().kuna_locked_call_audit = true;
     crate::kuna_qualifiedstorage::remember(&mut dcp.pending_prototypes, &mut dcp.pending_prototype_entries, &target, pieces);
     Ok(())
 }
@@ -2595,11 +2596,22 @@ decomp_command!(
             if dcp.conf.is_none() {
                 return Err(IfaceError::execution("No load image present"));
             }
-            let fd = dcp.fd.take().expect("fd checked non-None above");
+            let mut fd = dcp.fd.take().expect("fd checked non-None above");
             let (text, spent) = {
                 let prog = dcp.conf.as_mut().expect("conf checked non-None above");
+                // (kuna `pltlocal`) A PLT stub bound to its own export prints as
+                // `<name>_plt`, as decompile-all does, so its tail call to the
+                // export is not a call to itself.
+                let stub = crate::kuna_projectfunctionnames::stub_display(prog.arch(), &fd)
+                    .map(|name| (fd.get_display_name().to_string(), name));
+                if let Some((_, name)) = &stub {
+                    fd.set_display_name(name);
+                }
                 let budget = kuna_decomp::decompile_drive::RenderBudget::enter(prog.arch(), &fd);
                 let text = print_c(prog.arch_mut(), &fd);
+                if let Some((original, _)) = stub {
+                    fd.set_display_name(&original);
+                }
                 (text, budget.error())
             };
             dcp.fd = Some(fd);
@@ -2623,6 +2635,11 @@ decomp_command!(
                     prog.prototype_checks.check(prog.arch(), fd)
                 {
                     refusals.push(format!("Prototype input warning for {line}\t{reason}\n"));
+                }
+                for (source, warning) in prog.prototype_checks.check_calls(prog.arch(), fd) {
+                    if let crate::kuna_prototype_inputs::Source::Command(line) = source {
+                        refusals.push(format!("Prototype call warning for {line}\t{warning}\n"));
+                    }
                 }
             }
             (text, refusals)

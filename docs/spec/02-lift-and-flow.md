@@ -825,6 +825,13 @@ pointer moves while retaining its address and scratch allocations. The engine
 stores no instruction-result cache; ordinary translations
 resolve the bytes and painted context on every call.
 
+When computing an instruction mask, the decoder borrows each matched leaf
+and combines its fixed instruction bits at the constructor's byte offset
+before applying context changes. The mask belongs to that decode alone.
+Its final length is the decoded instruction length, and operand masks
+complement the combined bits inside each operand's span. Ordinary translation
+keeps no pattern or mask in the parser nodes.
+
 Assembly-only rendering borrows the engine's reusable mnemonic and operand
 buffers without keeping their `RefCell` borrow across translation or the emitter
 callback (`decompiler/crates/kuna-sleigh/src/sleigh.rs (Sleigh::print_assembly)`).
@@ -869,6 +876,11 @@ handles to scalar template reads instead of cloning the handle and all its
 address-space references. Exports and emitted varnodes still own the spaces
 they retain. Other walker implementations can supply owned handles through the
 same interface (`decompiler/crates/kuna-sleigh/src/kuna_handleview.rs`).
+For a template that selects space, offset and size from one operand,
+the p-code builder reads the handle once. Dynamic operands use the
+temporary space and offset and still issue the load or store. Mixed
+templates resolve each field separately. The builder applies the same
+constant mask, unique-space offset or address wrap in both paths.
 Erased walkers still use the same interfaces. Decision branches and terminal
 patterns retain their original order, and matching captures the same pattern
 leaf before any later context changes. Expression leaves evaluate directly;
@@ -1394,7 +1406,41 @@ test that `decompile_drive.rs (ArchFlowEnv::is_tail_call_table)` hands
   in `halt_missing()`, so the jump is a tail call and keeps the arguments the
   caller sets, `ext(a0 + 1); // tail-call`;
 - the destination is a function a callee-first `decompile-all` decompiled
-  earlier and filed (`kuna_gottailcall.rs (callable)`).
+  earlier and filed (`kuna_gottailcall.rs (callable)`);
+- the function is a PLT stub that `pltlocal` binds to the destination
+  (`kuna_gottailcall.rs (callable)`, `kuna_pltlocal.rs (target_of)`): an image
+  linked `-z now` has the loader fill the stub's read-only slot with the
+  destination, so the table has that one entry, and following it would print
+  the destination's whole body at the stub's own address. The stub is a tail
+  call to the destination, `export_it(a0); // tail-call`, as it already was
+  where the destination stated a prototype. The binding is evidence of the
+  destination and nothing more: the call is not filed as one that loses
+  nothing. `record` runs the argument and return check on it. A stub that a
+  callee-first run plans before its destination (GNU ld puts `.plt.sec`
+  ahead of `.text`) waits for the destination as a caller that copied it in
+  does, and is decompiled again once the destination is filed, so the redo
+  has the destination's statement. The `structsynth` sweep that ends a callee-first run
+  (`kuna-cli/src/decompile_all/callee_first.rs (converge_callee_first)`)
+  forgets every statement that names a superseded structure, so it redoes a
+  bound stub after every other function, once the destination has stated
+  again, and keeps the stub's first decompile when its budget leaves the
+  destination out. `kuna_gottailcall.rs (note_unproven)` warns,
+  `gottailcall: arguments of this tail call are unknown`, at a call that
+  nothing accounts for. A destination with a declared prototype (an
+  `--assert prototype`, a library signature, DWARF or a demangled name) is
+  accounted for by that prototype when it is a fixed list. One with none is
+  accounted for by its `protoorder` statement, with `passthrough` on. Either
+  fails on a parameter the call lacks (a stack argument is never forwarded)
+  or a return the stub does not hand back (a statement with no output counts as one
+  when the destination's last decompile returned a value, as an x0:x1 pair
+  passthrough does not state), and a variadic declared prototype
+  or a missing statement accounts for nothing. An `--assert prototype` on the
+  export's address alone leaves the stub recovered as returning nothing, so
+  the stub does not hand the return back and keeps the warning. `protoorder` never states a
+  recovery that takes and returns nothing, so the stub of an undeclared export
+  recovered as `void f(void)` keeps the warning. The C then names the destination and
+  prints the arguments it recovered, none when none were, and never the
+  destination's body.
 
 After each function of a callee-first run, `kuna_gottailcall.rs (record)`
 files it when a call to it loses nothing a copied-in body would show. A
@@ -4599,6 +4645,103 @@ Exercised by `tests/stages/kuna-x86-evex-fp16-disp8.xml`,
 `tests/stages/kuna-x86-w-ignored-gpr-32.xml` and
 `tests/stages/kuna-x86-w-ignored-gpr-compat32.xml`.
 
+The EVEX `VPBROADCASTB`, `VPBROADCASTW`, `VPBROADCASTD` and `VPBROADCASTQ` forms
+in 66.0F38 7A, 7B and 7C read a general register named by ModRM.rm, and the
+broadcast takes that register as its source operand. Only mod=3 encodes them,
+and B and W require W0. The memory spellings and W1 B and W raise #UD and do not
+decode. The 256-bit byte merge mask `YmmOpMask8` covers all 32 lanes, so a masked
+byte operation on a YMM register keeps lanes 30 and 31 when their mask bits are
+clear. Exercised by `tests/stages/kuna-x86-evex-gpr-broadcast.xml`.
+
+Outside 64-bit mode, in x86-32 and in x86-64 compatibility mode, a VEX or EVEX
+prefix cannot name registers 8 to 31. The CPU ignores VEX.B, EVEX.B and EVEX.R'
+and uses only the low three bits of a vvvv register and of an is4 register in
+imm8[7:4]. The 32-bit prefix constructors therefore leave `rexBprefix` and
+`evexRp` clear and keep three bits of vvvv, and `XmmIs4`/`YmmIs4` read imm8[6:4].
+VEX.R/X and EVEX.R/X must be 1 there, because clear bits make the bytes LES, LDS
+or BOUND. EVEX.V'=0 is #UD outside 64-bit mode, so the 32-bit EVEX prefix
+requires V'=1. An instruction that does not use vvvv still raises #UD when vvvv
+is not 1111b; kuna does not check that in any mode. Exercised by
+`tests/stages/kuna-x86-high-bits-ignored-32.xml` and
+`tests/stages/kuna-x86-high-bits-ignored-compat32.xml`.
+
+An EVEX store under an opmask changes only the elements whose mask bit is set.
+The 0x7F `VMOVDQA32/64` and `VMOVDQU8/16/32/64` stores split into register and
+memory forms like `VMOVUPS`. The register form merges or zeroes through the mask
+and clears the bits above the vector length. The memory form is modelled as a
+read-modify-write of the whole vector: it reads the old memory and writes it
+back with the selected elements replaced, so a masked-off element appears as a
+rewrite of its old value. The CPU does not access masked-off elements and does
+not fault on them, which the lift does not model. The merge is one AND/OR of the
+whole vector through a mask that widens each opmask bit to its element, a few
+multiplies and masks per qword (the `StoreMask` tables in `avx512.sinc`), so a
+64-byte byte store prints as eight mask lines and one merge rather than 64
+per-byte merges. Without a mask the memory form lifts as a plain store of the
+whole vector. The EVEX `VMOVSD` 0x11 memory form stores its source only when
+mask bit 0 is set or there is no mask, as a branch, and its register form
+writes ModRM.rm.
+`VPBLENDMB/W/D/Q` and `VBLENDMPS/PD` take masked-off lanes from their first
+source (vvvv), not from the destination. The 512-bit register forms of `VMOVUPS`
+and `VMOVUPD` 0x11 require mod=3, so they no longer resolve to the 128-bit
+constructor, which also matches L'L=10 because `VEX_L128` tests only EVEX.L.
+Exercised by `tests/stages/kuna-x86-evex-masked-store-blend.xml`.
+
+A gather, scatter or gather prefetch addresses memory through a vector of
+indices (VSIB): ModRM.rm is 100, and SIB.index names a vector register, with
+VEX.X or EVEX.X as bit 3 and EVEX.V' as bit 4. A dword index with qword elements
+uses the register half the data width (XMM for YMM data, YMM for ZMM data), and
+a qword index with dword elements the register twice the data width. The VSIB
+operand exports `zext(base) + sext(disp) + index * scale` over the whole index
+register (a displacement without a base zero-extends), the expression the
+scalar address tables use, plus the segment base under an FS or GS override. It names the registers and the scale a gather reads
+but is not a per-element address. Every gather passes it to its user-op, and the
+operand prints the element size (`dword ptr` or `qword ptr`), as objdump does. An EVEX gather merges its result into the destination under one
+opmask bit per data element, so `VGATHERQPS` merges by dword. A gather of two
+dwords into an XMM register (`VGATHERQPS` and `VPGATHERQD` with a 128-bit index)
+zeroes the destination above them. On completion an EVEX gather or scatter
+clears its opmask, and a VEX gather clears its whole mask register. A qword
+index needs no 64-bit mode, so every qword-index form decodes in x86-32 and in
+compatibility mode. A form without a SIB byte raises #UD and does not decode. A
+gather, scatter or prefetch with k0, a gather or scatter with {z}, and a gather
+that names one register twice among its destination, index and mask, also raise
+#UD but still decode.
+Exercised by
+`tests/stages/kuna-x86-vsib-index.xml`,
+`tests/stages/kuna-x86-vsib-index-32.xml` and
+`tests/stages/kuna-x86-vsib-index-compat32.xml`.
+
+A scatter (`VPSCATTERDD/DQ/QD/QQ`, `VSCATTERDPS/DPD/QPS/QPD`) lifts as a loop
+over its elements. The loop stores each element its opmask selects, in element
+order, at `((base + disp + index * scale) & wrap) + segment base` for that
+element's index. The `vsibIdxX/Y/Z`, `vsibScale`, `vsibBase` and `vsibWrap`
+tables in `ia.sinc` supply the terms. A dword index is sign-extended, and a sum
+wraps to the address size before an FS or GS base is added, so a 32-bit address
+zero-extends. An 8-bit displacement uses the N that its VSIB operand set, because
+reading `evexDisp8N` a second time can change N. Elements whose addresses are
+equal or overlap are stored lowest first, so memory ends as the CPU leaves it.
+The lift writes only the selected elements, never the whole vector. It assumes
+that no element faults. On a fault the CPU has completed the elements below the
+faulting one and cleared their mask bits, which p-code does not express, so the
+lift clears the whole opmask on completion. Exercised by
+`tests/stages/kuna-x86-evex-scatter-store.xml`.
+
+A compress (`VPCOMPRESSB/W/D/Q`, `VCOMPRESSPS/PD`) packs the elements its opmask
+selects, in element order, into the low elements of its destination. The
+register form keeps the destination's elements above the packed ones, or zeroes
+them under {z}, and clears the bits above the vector length. It lifts as a loop
+over the source elements (the `XmmCompressNN`, `YmmCompressNN` and
+`ZmmCompressNN` tables in `avx512.sinc`), so it prints as a `while` loop. The
+memory form is a loop that stores each selected element to the next element of
+memory and writes nothing else. It takes its address from the `m128addr`,
+`m256addr` and `m512addr` tables in `ia.sinc`, which print like `m128`, `m256`
+and `m512` and export the operand's address. The 512-bit `VPCOMPRESSD/Q`
+register forms require mod=3 and name ZMM registers. A compress with {z} and no
+opmask, or with {z} and a memory destination, raises #UD but still decodes. The
+VEX.128 `VCVTPS2PH` writes its four halves to the low qword. A register
+destination is zeroed above it, and a memory destination receives the qword.
+The EVEX 256-bit register form writes all eight halves of its XMM destination.
+Exercised by `tests/stages/kuna-x86-evex-compress-cvtps2ph.xml`.
+
 The x86 VMX lifts report the instruction's outcome the way the hardware does
 (Intel SDM 31.2, "Conventions"): each of `VMLAUNCH`, `VMRESUME`, `VMXOFF`,
 `VMXON`, `VMPTRLD`, `VMCLEAR`, `VMWRITE`, `INVEPT` and `INVVPID` is a user-op
@@ -5005,3 +5148,19 @@ deletes a real call and the stack-overflow fault its page touches can raise.
 Through an arm64e `__auth_ptr` slot (`adrp x16; ldr x16,[x16,#off]; blraaz x16`,
 named by `authptrcall`) the same walk matches, since the slot carries the
 import's function symbol. `off` keeps the call.
+
+## x86 stack probes of a run-time size
+
+The x86 `_chkstk` and `_alloca_probe_16` lower ESP by EAX, and the compiler
+specification's `alloca_probe` call-fixup says so. Where a prologue calls one after
+`mov eax,0x2004`, the fixup gives the frame its size. `_alloca` calls the same
+function with a computed size. ESP is then unknown to the end of the function, and
+every argument pushed after it prints as a store through a pointer. For a probe
+`crtnames` (chapter [01](01-program-prep.md)) named, or a jump thunk to one, the
+flow follower therefore asks
+`decompiler/crates/kuna-decomp/src/p2_lift/kuna_stackprobecall.rs (size_is_constant)`
+whether the straight-line code before the call sets EAX to a constant: at most 32
+p-code operations back, stopping at a call, a branch or a partial write. If it does
+not, the call keeps the prototype `void (unsigned int size)` with the size in EAX
+and pops its return address alone, so the frame keeps its offsets and the size is
+printed. A probe a symbol names takes the fixup at every call.

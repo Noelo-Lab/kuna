@@ -27,7 +27,11 @@
 //! first.  An arm entered from several places qualifies only when its entries
 //! are one `if` or one short-circuit chain; otherwise its own return would need
 //! a `goto`.  A one-block `if` (`v = a; if (c) v = b; return v;`) qualifies
-//! when `b` does not read `a` (not the update `if (c) v += k;`).
+//! when `b` does not read `a` (not the update `if (c) v += k;`).  With
+//! `retarms`, a return whose in-edges all end such arms but for the two of one
+//! one-block `if` splits the arms and keeps that `if` on the shared return:
+//! `if (a) return x; if (b) return y; v = p; if (!v) v = q; return v;` for the
+//! source's `return p || q;` behind two early returns.
 //!
 //! Functions [`crate::p3_dataflow::kuna_unoptimized`] flags, and functions
 //! that address their frame through a frame pointer, keep the binary's form;
@@ -42,6 +46,7 @@ use crate::context::{BlockId, HighVariableId, OpId, VarnodeId};
 use crate::funcdata::Funcdata;
 use crate::p8_structure::kuna_looptest::LoopTestMode;
 use crate::p8_structure::kuna_tailform::{self as tf, RetKey};
+use crate::p8_structure::kuna_volatileshape as vs;
 
 /// Bound on the guards folded in one function.
 const MAX_EDITS: usize = 64;
@@ -56,18 +61,34 @@ pub struct RetShapePolicy {
     /// (`guardfold`) Also fold a guard whose limit test first computes its
     /// operand ([`pure_lead`]).
     pub guard_fold: bool,
+    /// (`errtail`) Split a cross-jumped error tail per guard
+    /// ([`crate::p8_structure::kuna_errtail`]).
+    pub err_tail: bool,
+    /// (`armtail`) Wrap the statements after a nested block's last constant
+    /// guard ([`crate::p8_structure::kuna_armtail`]).
+    pub arm_tail: bool,
+    /// (`retarms`) Split a merged return whose in-edges all end an arm but
+    /// for one one-block `if`, which keeps the merge ([`partial_keep`]).
+    pub arms_partial: bool,
 }
 
 impl RetShapePolicy {
     pub fn off() -> Self {
-        RetShapePolicy { on: false, loop_test: LoopTestMode::Binary, guard_fold: false }
+        RetShapePolicy {
+            on: false,
+            loop_test: LoopTestMode::Binary,
+            guard_fold: false,
+            err_tail: false,
+            arm_tail: false,
+            arms_partial: false,
+        }
     }
 }
 
 /// The shapes apply in a function the detector does not call unoptimized and
 /// that does not address its frame through a frame pointer (small `-O0`
 /// functions the detector misses keep one).
-fn applies(fd: &Funcdata) -> bool {
+pub(crate) fn applies(fd: &Funcdata) -> bool {
     fd.get_arch().ret_shape.on
         && !crate::p3_dataflow::kuna_unoptimized::is_unoptimized(fd)
         && !crate::p3_dataflow::kuna_unoptimized::frame_pointer(fd)
@@ -160,7 +181,7 @@ fn quiet(data: &Funcdata, c: BlockId) -> bool {
 /// The statement lists that no enclosing list flattens: the function's top
 /// list and every `Ls`/`Graph` whose parent is not one, outside condition
 /// positions.
-fn containers(data: &Funcdata) -> Vec<BlockId> {
+pub(crate) fn containers(data: &Funcdata) -> Vec<BlockId> {
     let mut out = Vec::new();
     let Some(top) = tf::top_container(data) else { return out };
     let g = data.sblocks_ref();
@@ -316,7 +337,7 @@ fn limit_test(data: &Funcdata, v: Option<VarnodeId>) -> bool {
                 return (0..2).any(|i| def.get_in(i).and_then(|x| data.vbank().get(x)).is_some_and(|x| x.is_constant()))
             }
             OpCode::CPUI_BOOL_AND | OpCode::CPUI_BOOL_OR | OpCode::CPUI_BOOL_XOR => return false,
-            _ => return !def.is_call(),
+            _ => return !vs::is_call(data, def),
         }
     }
     false
@@ -411,7 +432,7 @@ const MAX_TAIL_OPS: usize = 16;
 /// merge (a cast or an extension) but do nothing else; a block that only runs
 /// into the return (the join a stripped stack-protector check leaves) is
 /// spliced into it first.
-pub(crate) fn arm_returns(fd: &mut Funcdata, max_inedges: int4) -> Vec<BlockId> {
+pub(crate) fn arm_returns(fd: &mut Funcdata, max_inedges: int4) -> Vec<(BlockId, Vec<BlockId>)> {
     let mut out = Vec::new();
     if !applies(fd) {
         return out;
@@ -434,10 +455,18 @@ pub(crate) fn arm_returns(fd: &mut Funcdata, max_inedges: int4) -> Vec<BlockId> 
         if n < 2 || n > max_inedges || !value_tail(fd, b) || !value_tail(fd, join) || !merged_value(fd, b, join) {
             continue;
         }
-        let preds: Vec<BlockId> = (0..n).map(|i| g.block(join).get_in(i)).collect();
+        let mut preds: Vec<BlockId> = (0..n).map(|i| g.block(join).get_in(i)).collect();
+        let mut keep: Vec<BlockId> = Vec::new();
         if preds.iter().any(|&p| g.block(p).size_out() != 1) && !fresh_triangle(fd, b, join) {
-            continue;
+            match partial_keep(fd, &preds) {
+                Some(k) if fd.get_arch().ret_shape.arms_partial => {
+                    preds.retain(|p| !k.contains(p));
+                    keep = k;
+                }
+                _ => continue,
+            }
         }
+        let g = fd.bblocks_ref();
         let open: Vec<BlockId> = preds
             .iter()
             .copied()
@@ -449,15 +478,61 @@ pub(crate) fn arm_returns(fd: &mut Funcdata, max_inedges: int4) -> Vec<BlockId> 
                 continue;
             }
         }
+        if arm_writes_volatile(fd, &preds) {
+            continue;
+        }
         if join != b && fd.splice_block_basic(join).is_err() {
             continue;
         }
         if fd.get_arch().returndup_triangle && crate::p8_structure::kuna_rettriangle::is_triangle_join(fd, join) {
             continue;
         }
-        out.push(join);
+        out.push((join, keep));
     }
     out
+}
+
+/// (`retarms`) The two in-edges of a merged return that stay on it when every
+/// other one ends an arm entered from one place: a two-way block and the one
+/// block it branches to, both running into the return.
+fn partial_keep(fd: &Funcdata, preds: &[BlockId]) -> Option<Vec<BlockId>> {
+    let g = fd.bblocks_ref();
+    let arm = |p: BlockId| g.block(p).size_out() == 1 && (g.block(p).size_in() == 1 || if_join(fd, p));
+    let [t] = preds.iter().copied().filter(|&p| !arm(p)).collect::<Vec<_>>()[..] else { return None };
+    if g.block(t).size_out() != 2 || g.block(t).is_switch_out() {
+        return None;
+    }
+    let a = preds.iter().copied().find(|&a| {
+        a != t && g.block(a).size_in() == 1 && g.block(a).size_out() == 1 && g.block(a).get_in(0) == t
+    })?;
+    (preds.len() > 2).then(|| vec![t, a])
+}
+
+/// (kuna `volatileshape`) An arm into the return writes volatile memory: a
+/// block that runs only into `preds` (blocks of one out-edge, walking back to
+/// the nearest branch) holds a volatile write.  The arms then leave that memory
+/// different, which a written global shows as a merge at the join that keeps
+/// [`value_tail`] from splitting it; a volatile global has no such merge.
+fn arm_writes_volatile(fd: &Funcdata, preds: &[BlockId]) -> bool {
+    if !fd.get_arch().volatile_shape {
+        return false;
+    }
+    let g = fd.bblocks_ref();
+    let mut seen: Vec<BlockId> = Vec::new();
+    let mut work: Vec<BlockId> = preds.iter().copied().filter(|&p| g.block(p).size_out() == 1).collect();
+    while let Some(b) = work.pop() {
+        if seen.contains(&b) || seen.len() >= 64 {
+            continue;
+        }
+        seen.push(b);
+        for i in 0..g.block(b).size_in() {
+            let q = g.block(b).get_in(i);
+            if g.block(q).size_out() == 1 {
+                work.push(q);
+            }
+        }
+    }
+    vs::any_write(fd, &seen)
 }
 
 /// The two in-edges of `join` are a one-block `if` (a two-way block and the
@@ -607,6 +682,18 @@ fn merged_value(fd: &Funcdata, b: BlockId, join: BlockId) -> bool {
 }
 
 /// The `guardfold on|off` option.
+pub struct OptionRetArms;
+
+impl OptionRetArms {
+    pub const NAME: &'static str = "retarms";
+
+    pub fn apply(&self, p1: &str) -> kuna_base::error::KunaResult<(bool, String)> {
+        let val = crate::options::on_or_off(p1)?;
+        let prop = if val { "on" } else { "off" };
+        Ok((val, format!("Returning in each arm beside a merged one-block if turned {prop}")))
+    }
+}
+
 pub struct OptionGuardFold;
 
 impl OptionGuardFold {

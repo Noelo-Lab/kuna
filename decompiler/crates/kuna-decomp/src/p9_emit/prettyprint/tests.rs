@@ -592,6 +592,83 @@ mod markup {
         assert!(e.take_provenance().associations.is_empty());
     }
 
+    /// The packed bytes of one `<funcname>` named `f` carrying `opref`,
+    /// optionally inside a `<statement opref>`.
+    fn func_name_bytes(enc: &mut dyn Encoder, opref: u64, statement: bool) {
+        if statement {
+            enc.open_element(&ids::ELEM_STATEMENT);
+            enc.write_unsigned_integer(&ids::ATTRIB_OPREF, opref);
+        }
+        enc.open_element(&ids::ELEM_FUNCNAME);
+        enc.write_unsigned_integer(&ids::ATTRIB_COLOR, SyntaxHighlight::FuncnameColor.value());
+        enc.write_unsigned_integer(&ids::ATTRIB_OPREF, opref);
+        enc.write_string(&ids::ATTRIB_CONTENT, b"f");
+        enc.close_element(&ids::ELEM_FUNCNAME);
+        if statement {
+            enc.close_element(&ids::ELEM_STATEMENT);
+        }
+    }
+
+    #[test]
+    fn call_name_outside_a_statement_gets_its_own_statement() {
+        // A call printed inside a condition sits in the condition's block, where
+        // Ghidra cannot resolve it; the token gets a statement for its call.
+        let call = MarkupRef::op(Some(5));
+        let mut e = EmitMarkup::new();
+        e.begin_block(0);
+        e.tag_func_name("f", SyntaxHighlight::FuncnameColor, &call);
+        e.end_block(0);
+        let mut want = Vec::new();
+        {
+            let mut enc = PackedEncode::new(&mut want);
+            enc.open_element(&crate::block::ELEM_BLOCK);
+            enc.write_signed_integer(&ids::ATTRIB_BLOCKREF, 0);
+            func_name_bytes(&mut enc, 5, true);
+            enc.close_element(&crate::block::ELEM_BLOCK);
+        }
+        assert_eq!(e.take_output(), want);
+        // Provenance is unchanged: the added statement records nothing.
+        assert_eq!(e.take_provenance().associations.len(), 1);
+
+        // A call inside a statement, and the prototype's own name, keep their parent.
+        for proto in [false, true] {
+            let mut e = EmitMarkup::new();
+            let id = if proto { e.begin_func_proto() } else { e.begin_statement(&MarkupRef::op(Some(9))) };
+            e.tag_func_name("f", SyntaxHighlight::FuncnameColor, &call);
+            if proto { e.end_func_proto(id) } else { e.end_statement(id) }
+            let mut want = Vec::new();
+            {
+                let mut enc = PackedEncode::new(&mut want);
+                if proto {
+                    enc.open_element(&ids::ELEM_FUNCPROTO);
+                } else {
+                    enc.open_element(&ids::ELEM_STATEMENT);
+                    enc.write_unsigned_integer(&ids::ATTRIB_OPREF, 9);
+                }
+                func_name_bytes(&mut enc, 5, false);
+                enc.close_element(if proto { &ids::ELEM_FUNCPROTO } else { &ids::ELEM_STATEMENT });
+            }
+            assert_eq!(e.take_output(), want, "proto={proto}");
+        }
+
+        // A name with no op (a builtin) has no call to resolve.
+        let mut e = EmitMarkup::new();
+        e.begin_block(0);
+        e.tag_func_name("f", SyntaxHighlight::NoColor, &MarkupRef::none());
+        e.end_block(0);
+        let mut want = Vec::new();
+        {
+            let mut enc = PackedEncode::new(&mut want);
+            enc.open_element(&crate::block::ELEM_BLOCK);
+            enc.write_signed_integer(&ids::ATTRIB_BLOCKREF, 0);
+            enc.open_element(&ids::ELEM_FUNCNAME);
+            enc.write_string(&ids::ATTRIB_CONTENT, b"f");
+            enc.close_element(&ids::ELEM_FUNCNAME);
+            enc.close_element(&crate::block::ELEM_BLOCK);
+        }
+        assert_eq!(e.take_output(), want);
+    }
+
     #[test]
     fn begin_end_block_bracket_with_start_then_end_markers() {
         // A begin/end pair appends an ELEMENT_START then a later ELEMENT_END

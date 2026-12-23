@@ -89,25 +89,40 @@ pub fn plain_scope(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
         && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        && !matches!(
+        && !cpp_keyword(name)
+}
+
+/// Whether `name` is a C or C++ keyword, which printed C never uses as a name.
+pub fn keyword(name: &str) -> bool {
+    cpp_keyword(name)
+        || matches!(
             name,
-            "alignas" | "alignof" | "and" | "and_eq" | "asm" | "auto" | "bitand"
-                | "bitor" | "bool" | "break" | "case" | "catch" | "char" | "char8_t"
-                | "char16_t" | "char32_t" | "class" | "compl" | "concept" | "const"
-                | "consteval" | "constexpr" | "constinit" | "const_cast" | "continue"
-                | "co_await" | "co_return" | "co_yield" | "decltype" | "default"
-                | "delete" | "do" | "double" | "dynamic_cast" | "else" | "enum"
-                | "explicit" | "export" | "extern" | "false" | "float" | "for"
-                | "friend" | "goto" | "if" | "inline" | "int" | "long" | "mutable"
-                | "namespace" | "new" | "noexcept" | "not" | "not_eq" | "nullptr"
-                | "operator" | "or" | "or_eq" | "private" | "protected" | "public"
-                | "register" | "reinterpret_cast" | "requires" | "return" | "short"
-                | "signed" | "sizeof" | "static" | "static_assert" | "static_cast"
-                | "struct" | "switch" | "template" | "this" | "thread_local"
-                | "throw" | "true" | "try" | "typedef" | "typeid" | "typename"
-                | "union" | "unsigned" | "using" | "virtual" | "void" | "volatile"
-                | "wchar_t" | "while" | "xor" | "xor_eq"
+            "restrict" | "_Alignas" | "_Alignof" | "_Atomic" | "_Bool" | "_Complex"
+                | "_Generic" | "_Imaginary" | "_Noreturn" | "_Static_assert"
+                | "_Thread_local" | "typeof"
         )
+}
+
+fn cpp_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "alignas" | "alignof" | "and" | "and_eq" | "asm" | "auto" | "bitand"
+            | "bitor" | "bool" | "break" | "case" | "catch" | "char" | "char8_t"
+            | "char16_t" | "char32_t" | "class" | "compl" | "concept" | "const"
+            | "consteval" | "constexpr" | "constinit" | "const_cast" | "continue"
+            | "co_await" | "co_return" | "co_yield" | "decltype" | "default"
+            | "delete" | "do" | "double" | "dynamic_cast" | "else" | "enum"
+            | "explicit" | "export" | "extern" | "false" | "float" | "for"
+            | "friend" | "goto" | "if" | "inline" | "int" | "long" | "mutable"
+            | "namespace" | "new" | "noexcept" | "not" | "not_eq" | "nullptr"
+            | "operator" | "or" | "or_eq" | "private" | "protected" | "public"
+            | "register" | "reinterpret_cast" | "requires" | "return" | "short"
+            | "signed" | "sizeof" | "static" | "static_assert" | "static_cast"
+            | "struct" | "switch" | "template" | "this" | "thread_local"
+            | "throw" | "true" | "try" | "typedef" | "typeid" | "typename"
+            | "union" | "unsigned" | "using" | "virtual" | "void" | "volatile"
+            | "wchar_t" | "while" | "xor" | "xor_eq"
+    )
 }
 
 #[cfg(test)]

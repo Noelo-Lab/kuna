@@ -1,0 +1,90 @@
+<decompilertest>
+<binaryimage arch="x86:LE:64:default:gcc">
+<!--
+    kuna `repstring frame`: a `rep stos` or `rep movs` whose destination is
+    the function's own frame printed as the instruction's element loop, since
+    `repstring` declined a frame destination (the builtin is placed after
+    heritage, so the frame slots it writes had no definition at it).
+
+    Stage / sub-stage: P3 "simplification-quiescence".  The P0 assertion
+    `option repstring frame|on` decides whether a copy or fill of a constant
+    count into the frame becomes `builtin_memset`, `builtin_memset64` or
+    `builtin_memcpy`.
+
+    repframe_x86_64 is built from decompiler/crates/kuna-analysis/tests/
+    fixtures/repframe.c by gcc 11.4 -O2 (recipe in the source): zero_set
+    zeroes a local array and sets one slot, refill fills an array whose
+    slots 1 and 5 were written before and reads both after, copy_read copies
+    a record into a local and reads two slots after, local_copy copies one
+    local array into another, bytes fills 19 bytes in the middle of a char
+    buffer, and in_loop fills an array inside a loop with a count gcc keeps
+    in r11 across a call, which a call may change, so it stays a loop.
+
+    refill also pins the heritage half: gcc's read of slot 5 after the fill
+    linked to the value stored before it (`a0 + 1`), in both passes, because
+    the provisional window of an indexed store reaches only four elements.
+    The window of a rep store with a constant count is now the whole range.
+
+    Pass 1 runs with no option line, so it pins the shipped default.  Pass 2
+    (`option repstring on`) is the previous behaviour: every frame copy and
+    fill is a loop.
+-->
+<bytechunk space="ram" offset="0x100000" readonly="true">
+c3
+</bytechunk>
+<symbol space="ram" offset="0x100000" name="harness_stub"/>
+</binaryimage>
+<script>
+  <com>clear architecture</com>
+  <com>load file decompiler/crates/kuna-analysis/tests/fixtures/repframe_x86_64</com>
+  <com>read symbols</com>
+  <com>lo fu zero_set</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu refill</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu copy_read</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu local_copy</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu in_loop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option repstring on</com>
+  <com>lo fu zero_set</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu refill</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu copy_read</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu local_copy</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu bytes</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu in_loop</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option repstring frame</com>
+</script>
+<stringmatch name="repframe #1: by default a zeroed local array is a memset of its 0x40 bytes" min="1" max="1">^  builtin_memset\(v\d+,0,0x40\);</stringmatch>
+<stringmatch name="repframe #2: and the slot set after it is an element of the same array" min="2" max="2">^  v\d+\[3\] = a0;</stringmatch>
+<stringmatch name="repframe #3: a fill of a word whose bytes differ is a 64-bit fill of 8 elements" min="1" max="1">^  builtin_memset64\(v\d+,7,8\);</stringmatch>
+<stringmatch name="repframe #4: slots read after the fill read the array, not the values stored before it, in both passes" min="2" max="2">^  return v\d+\[1\] \* 3 \+ v\d+\[5\] \+ </stringmatch>
+<stringmatch name="repframe #5: a record copied into a local is a memcpy" min="1" max="1">^  builtin_memcpy\(v\d+,a0,0x40\);</stringmatch>
+<stringmatch name="repframe #6: and the slots read after it are elements of the copy, in both passes" min="2" max="2">^  return sum8\(v\d+\) \+ v\d+\[1\];</stringmatch>
+<stringmatch name="repframe #7: a copy between two local arrays" min="1" max="1">^  builtin_memcpy\(v\d+,v\d+,0x40\);</stringmatch>
+<stringmatch name="repframe #8: a byte fill in the middle of a buffer" min="1" max="1">^  builtin_memset\(&amp;v\d+\[5\],0x41,0x13\);</stringmatch>
+<stringmatch name="repframe #9: five frame builtins by default, none with repstring on" min="5" max="5">builtin_mem</stringmatch>
+<stringmatch name="repframe #10: a count a call may change keeps its loop in both passes; with repstring on the five frame copies and fills are loops too" min="7" max="7">^ +while \(v\d+\) \{</stringmatch>
+</decompilertest>

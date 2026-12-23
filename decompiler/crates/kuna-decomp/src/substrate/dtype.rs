@@ -461,6 +461,10 @@ pub mod flags {
     pub const warning_issued: uint4 = 0x20000;
     /// Data-type contains bitfields
     pub const has_bitfields: uint4 = 0x40000;
+    /// (kuna `wintypes`) A structure whose members the Windows API table laid out
+    pub const sdk_record: uint4 = 0x80000;
+    /// (kuna `wintypes`) A typedef the Windows SDK names
+    pub const sdk_typedef: uint4 = 0x100000;
 }
 
 // =============================================================================
@@ -532,6 +536,22 @@ impl TypeField {
         // (compare the pointers directly).
         Datatype::compare_dependency_ptr(&self.field_type, &op2.field_type)
     }
+}
+
+/// (kuna) The compiler convention a target's C bitfields follow, which sets
+/// how a declared record with bitfields is laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitfieldConvention {
+    /// GCC and Clang on System V style targets.
+    Sysv,
+    /// GCC and Clang on ARM's AAPCS: as [`Self::Sysv`], and an unnamed or
+    /// zero-width bitfield also raises the record's alignment to its type's.
+    Aapcs,
+    /// MSVC (cspec `<use_MS_convention>`, or a Windows compiler id).
+    Msvc,
+    /// 32-bit ARM's old APCS (an `:apcs` compiler id, or an Apple image), where
+    /// a bitfield's type does not align it.
+    Apcs,
 }
 
 /// A field within a structure that is not aligned/sized on byte boundaries
@@ -949,12 +969,36 @@ impl Datatype {
             && self.qualifiers == 0
     }
 
+    /// (kuna `wintypes`) Is this a structure the Windows API table laid out?
+    pub fn kuna_is_sdk_record(&self) -> bool {
+        (self.flags & flags::sdk_record) != 0
+    }
+
+    /// (kuna `wintypes`) Is this a structure or a typedef of the Windows API table?
+    pub fn kuna_is_windows_object(&self) -> bool {
+        (self.flags & (flags::sdk_record | flags::sdk_typedef)) != 0
+    }
+
     /// Produce a data-type id by hashing the type name (C++ `Datatype::hashName`,
     /// type.cc:693-705).  IDs produced this way have their two top header bits set
     /// (`0xC000000000000000`) to distinguish them from other IDs.  Transcribed
     /// byte-for-byte, with `uint8` (u64) wrapping arithmetic and the `nm[i]` byte
     /// taken as an unsigned `u8` (C++ `(uint8)nm[i]` on a `char`; the type names
     /// hashed here are ASCII so the sign of `char` is moot, but we mask to a byte).
+    /// (kuna `libctypes`) The id of [`TypeFactory::kuna_record_shell`]'s shell
+    /// for the record `name`: above the ids the name's own types take, so a
+    /// lookup by name never finds the shell, and apart for each name.
+    pub fn kuna_record_shell_id(name: &str) -> uint8 {
+        uint8::MAX - (Self::hash_name(name) & 0xffff_ffff)
+    }
+
+    /// Is this the fieldless shell [`TypeFactory::kuna_record_shell`] made?
+    pub fn kuna_is_record_shell(&self) -> bool {
+        self.get_metatype() == type_metatype::TYPE_STRUCT
+            && self.num_depend() == 0
+            && self.id == Self::kuna_record_shell_id(&self.name)
+    }
+
     pub fn hash_name(nm: &str) -> uint8 {
         let mut res: uint8 = 123;
         for b in nm.bytes() {
@@ -1199,6 +1243,75 @@ impl Datatype {
             return Ok(0);
         }
         self.compare(op, 10)
+    }
+
+    /// (kuna `wintypes`) Is this the type to keep of the two: the more specific
+    /// one, or of two that compare equal the one spelled with a Windows typedef
+    /// (`DWORD` over `unsigned int`)? `formal` orders them as
+    /// [`Datatype::type_order_formal`] does.
+    pub fn kuna_preferred_to(&self, op: &Datatype, formal: bool) -> bool {
+        let order = if formal { self.type_order_formal(op) } else { self.type_order(op) };
+        match order.unwrap_or(0) {
+            0 => self.kuna_spells_sdk_name() && !op.kuna_spells_sdk_name(),
+            order => order < 0,
+        }
+    }
+
+    /// (kuna `wintypes`) The data-types this Windows typedef mentions: what it
+    /// stands for and, for a callback, the types of its result and parameters.
+    /// The first list is what C must have seen before the typedef. The second is
+    /// the records it only points at, which a header has declared by tag and
+    /// may hold the callback themselves. `None` for any other type.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn kuna_sdk_typedef_needs(&self) -> Option<(Vec<Rc<Datatype>>, Vec<Rc<Datatype>>)> {
+        if (self.flags & flags::sdk_typedef) == 0 {
+            return None;
+        }
+        let base = self.typedef_imm.as_ref()?;
+        let mut mentioned = Vec::new();
+        match base.get_ptr_to().as_ref().and_then(|code| code.get_code_prototype()) {
+            Some(proto) => {
+                mentioned.extend(proto.get_output_type().map(Rc::clone));
+                let params = (0..proto.num_params()).filter_map(|i| proto.get_param(i));
+                mentioned.extend(params.filter_map(|p| p.get_type().map(Rc::clone)));
+            }
+            None => mentioned.push(Rc::clone(base)),
+        }
+        let only_pointed_at = |t: &mut Rc<Datatype>| {
+            let mut through_pointer = false;
+            while t.typedef_imm.is_none() {
+                let inner = match &t.kind {
+                    DatatypeKind::Pointer { ptrto, .. } => Rc::clone(ptrto),
+                    DatatypeKind::Array { arrayof, .. } => Rc::clone(arrayof),
+                    DatatypeKind::Struct { .. } | DatatypeKind::Union { .. } => return through_pointer,
+                    _ => return false,
+                };
+                through_pointer |= matches!(t.kind, DatatypeKind::Pointer { .. });
+                *t = inner;
+            }
+            false
+        };
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        for mut t in mentioned {
+            let list = if only_pointed_at(&mut t) { &mut after } else { &mut before };
+            list.push(t);
+        }
+        Some((before, after))
+    }
+
+    /// Is this a Windows typedef, or a pointer to or an array of one?
+    fn kuna_spells_sdk_name(&self) -> bool {
+        let mut cur = self;
+        loop {
+            if (cur.flags & flags::sdk_typedef) != 0 {
+                return true;
+            }
+            cur = match &cur.kind {
+                DatatypeKind::Pointer { ptrto, .. } => ptrto,
+                DatatypeKind::Array { arrayof, .. } => arrayof,
+                _ => return false,
+            };
+        }
     }
 
     // -- Variable-length identity (type.cc:127-135) -------------------------
@@ -4203,6 +4316,10 @@ pub trait TypeFactory {
     fn is_big_endian(&self) -> bool {
         false
     }
+    /// (kuna) The convention C bitfields follow on the target.
+    fn bitfield_convention(&self) -> BitfieldConvention {
+        BitfieldConvention::Sysv
+    }
     /// Rename an interned data-type (C++ `setName`).
     fn set_name(&self, _ct: &Rc<Datatype>, _n: &str) -> KunaResult<Rc<Datatype>> {
         Err(KunaError::lowlevel("TypeFactory::setName not supported by this factory"))
@@ -4338,6 +4455,49 @@ pub trait TypeFactory {
     }
     fn kuna_lang_facet(&self, _name: &str) -> Option<crate::kuna_langfacet::LangFacet> {
         None
+    }
+    /// (kuna `libctypes`) Record that the struct named `name` is spelled with its
+    /// `struct` keyword in C (`struct stat64 *`), never by the bare name a
+    /// `typedef` would give it: the name is also a libc function's (`stat64`),
+    /// and C keeps typedef names and functions in one namespace.
+    fn kuna_mark_tag_spelled(&self, _name: &str) {}
+    /// (kuna `libctypes`) The names [`TypeFactory::kuna_mark_tag_spelled`]
+    /// recorded, or `None` when there are none.
+    fn kuna_tag_spelled(&self) -> Option<Rc<BTreeSet<String>>> {
+        None
+    }
+    /// (kuna `libctypes`) Record that `libctypes glibc` gave the record named
+    /// `name` its members from its own table: no DWARF entry and no program
+    /// declaration defined it first.
+    fn kuna_mark_libc_layout(&self, _name: &str) {}
+    /// (kuna `libctypes`) Did [`TypeFactory::kuna_mark_libc_layout`] record `name`?
+    fn kuna_libc_layout(&self, _name: &str) -> bool {
+        false
+    }
+    /// (kuna `libctypes`) A fieldless shell of `record`'s name, width and
+    /// alignment, kept apart from `record`: what the tables declared under a
+    /// name before they laid it out, for a frame slot the record gives up
+    /// (`kuna_libcslot`). `None` when the factory makes none.
+    fn kuna_record_shell(&self, _record: &Datatype) -> Option<Rc<Datatype>> {
+        None
+    }
+
+    /// (kuna `wintypes`) [`TypeFactory::get_typedef`] of a name the Windows SDK
+    /// gives `ct`, flagged [`flags::sdk_typedef`].
+    fn kuna_sdk_typedef(&self, ct: &Rc<Datatype>, name: &str) -> KunaResult<Rc<Datatype>> {
+        self.get_typedef(ct, name, 0, 0)
+    }
+    /// (kuna `wintypes`) [`TypeFactory::set_fields_union_raw`] for a union the
+    /// Windows SDK declares, flagged [`flags::sdk_record`].
+    fn kuna_sdk_union(&self, ct: &Rc<Datatype>, fd: Vec<TypeField>, size: int4, align: int4) -> KunaResult<Rc<Datatype>> {
+        self.set_fields_union_raw(ct, fd, size, align)
+    }
+    /// (kuna `wintypes`) Record that the API `function` only writes through its
+    /// parameter `index`.
+    fn kuna_mark_filled_parameter(&self, _function: &str, _index: usize) {}
+    /// (kuna `wintypes`) Did [`TypeFactory::kuna_mark_filled_parameter`] record it?
+    fn kuna_fills_parameter(&self, _function: &str, _index: usize) -> bool {
+        false
     }
 
     /// (kuna `cfstrings`) Make the named pointer `ptr` the type every later
@@ -5121,6 +5281,8 @@ pub struct TypeFactoryImpl {
     /// Whether the default data space is big-endian (drives `calcTruncate`'s
     /// `truncate_bigendian` flag; C++ reads `glb->getDefaultDataSpace()`).
     truncate_big_endian: Cell<bool>,
+    /// (kuna) The convention C bitfields follow on the target.
+    bitfield_convention: Cell<BitfieldConvention>,
     /// The interning state (C++ `tree`/`nametree`/`typecache*`/`charcache`).
     store: RefCell<FactoryStore>,
     /// The default prototype model (C++ `glb->defaultfp`), shared from the owning
@@ -5159,6 +5321,12 @@ pub struct TypeFactoryImpl {
     /// NOT a safe basis for a per-site type lock. See
     /// [`TypeFactory::kuna_mark_ambiguous_go_type`].
     go_ambiguous_types: RefCell<BTreeSet<String>>,
+    /// (kuna `libctypes`) See [`TypeFactory::kuna_mark_tag_spelled`].
+    tag_spelled: RefCell<Rc<BTreeSet<String>>>,
+    /// (kuna `libctypes`) See [`TypeFactory::kuna_mark_libc_layout`].
+    libc_layouts: RefCell<BTreeSet<String>>,
+    /// (kuna `wintypes`) See [`TypeFactory::kuna_mark_filled_parameter`].
+    filled_parameters: RefCell<BTreeSet<(String, usize)>>,
     /// (kuna `structsynth`) See [`TypeFactory::kuna_struct_generation`].
     struct_generation: Cell<u64>,
     /// (kuna `structsynth`) See [`TypeFactory::kuna_ledger_index`].
@@ -5194,6 +5362,7 @@ impl TypeFactoryImpl {
             align_map: RefCell::new(Vec::new()),
             max_basetype_size: Cell::new(0),
             truncate_big_endian: Cell::new(false),
+            bitfield_convention: Cell::new(BitfieldConvention::Sysv),
             store: RefCell::new(FactoryStore::new()),
             defaultfp: RefCell::new(None),
             proto_models: RefCell::new(BTreeMap::new()),
@@ -5204,6 +5373,9 @@ impl TypeFactoryImpl {
             lang_facets: RefCell::new(BTreeMap::new()),
             named_pointers: RefCell::new(BTreeMap::new()),
             go_ambiguous_types: RefCell::new(BTreeSet::new()),
+            tag_spelled: RefCell::new(Rc::new(BTreeSet::new())),
+            libc_layouts: RefCell::new(BTreeSet::new()),
+            filled_parameters: RefCell::new(BTreeSet::new()),
             struct_generation: Cell::new(0),
             ledger_index: RefCell::new(None),
         }
@@ -5256,6 +5428,11 @@ impl TypeFactoryImpl {
     /// `truncate_bigendian` flag during `calcTruncate`).
     pub fn set_truncate_big_endian(&self, big: bool) {
         self.truncate_big_endian.set(big);
+    }
+
+    /// (kuna) Set the convention C bitfields follow on the target.
+    pub fn set_bitfield_convention(&self, convention: BitfieldConvention) {
+        self.bitfield_convention.set(convention);
     }
 
     /// Provide default alignments for data-types (C++
@@ -5709,6 +5886,7 @@ impl TypeFactoryImpl {
                 | flags::variable_length
                 | flags::type_incomplete
                 | flags::has_bitfields
+                | flags::sdk_record
                 | flags::warning_issued);
         let newrc = Rc::new(newct);
         self.publish_completed_record(ct, &newrc)?;
@@ -5731,7 +5909,7 @@ impl TypeFactoryImpl {
         let mut newct = (**ct).clone();
         newct.set_union_fields(fd, new_size, new_align);
         newct.flags &= !flags::type_incomplete;
-        newct.flags |= extra_flags & (flags::variable_length | flags::type_incomplete);
+        newct.flags |= extra_flags & (flags::variable_length | flags::type_incomplete | flags::sdk_record);
         let newrc = Rc::new(newct);
         self.publish_completed_record(ct, &newrc)?;
         Ok(newrc)
@@ -5781,6 +5959,7 @@ impl TypeFactoryImpl {
         name: &str,
         id: uint8,
         format: uint4,
+        extra_flags: uint4,
     ) -> KunaResult<Rc<Datatype>> {
         let id = if id == 0 { Datatype::hash_name(name) } else { id };
         if let Some(res) = self.find_by_id_local(name, id) {
@@ -5798,6 +5977,7 @@ impl TypeFactoryImpl {
         res.display_name = name.to_string();
         res.id = id; // and new id
         res.flags &= !flags::coretype; // Not a core type
+        res.flags |= extra_flags;
         res.typedef_imm = Some(Rc::clone(ct));
         res.qualified_base = None;
         res.qualifiers = 0;
@@ -6296,7 +6476,7 @@ impl TypeFactoryImpl {
         if name.is_empty() {
             return Ok(ct);
         }
-        self.get_typedef_impl(&ct, &name, id, format)
+        self.get_typedef_impl(&ct, &name, id, format, 0)
     }
 
     /// Decode a `<type metatype="struct|union">`'s fields, with the incomplete
@@ -6489,6 +6669,12 @@ impl TypeFactoryImpl {
     ) {
         if !mark.insert(Rc::as_ptr(ct)) {
             return; // Already inserted before
+        }
+        if let Some((before, after)) = ct.kuna_sdk_typedef_needs() {
+            before.iter().for_each(|dep| Self::order_recurse(deporder, mark, dep));
+            deporder.push(Rc::clone(ct));
+            after.iter().for_each(|dep| Self::order_recurse(deporder, mark, dep));
+            return;
         }
         if let Some(td) = ct.get_typedef() {
             let td = Rc::clone(td);
@@ -6704,11 +6890,56 @@ impl TypeFactoryImpl {
         self.make_type_code_proto_with_model(proto, model)
     }
 
+    /// (kuna) [`Self::get_type_code_proto_model`] for one function's own
+    /// declaration. Code types are shared by signature, and a shared one keeps
+    /// the parameter names of the function that made it first, so a function
+    /// whose names differ (`Sleep(dwMilliseconds)` after
+    /// `SetLastError(dwErrCode)`) gets a code type of its own, outside the
+    /// factory. `model` defaults to the default prototype model.
+    pub fn get_type_code_proto_own(
+        &self,
+        proto: &crate::fspec::PrototypePieces,
+        model: Option<Rc<crate::fspec::ProtoModel>>,
+    ) -> KunaResult<Rc<Datatype>> {
+        let model = match model {
+            Some(m) => m,
+            None => self
+                .defaultfp
+                .borrow()
+                .clone()
+                .ok_or_else(|| KunaError::lowlevel("getTypeCode(PrototypePieces): no default prototype model"))?,
+        };
+        let own = self.build_type_code_proto(proto, model)?;
+        let shared = self.find_add(own.clone())?;
+        let names = |ty: &Datatype| {
+            ty.get_code_prototype().map(|fp| {
+                (0..fp.num_params()).map(|i| fp.get_param(i).map(|p| p.get_name().to_string())).collect::<Vec<_>>()
+            })
+        };
+        if names(&shared) == names(&own) {
+            return Ok(shared);
+        }
+        let mut own = own;
+        own.align_size = shared.align_size;
+        own.alignment = shared.alignment;
+        Ok(Rc::new(own))
+    }
+
     fn make_type_code_proto_with_model(
         &self,
         proto: &crate::fspec::PrototypePieces,
         model: Rc<crate::fspec::ProtoModel>,
     ) -> KunaResult<Rc<Datatype>> {
+        let tc = self.build_type_code_proto(proto, model)?;
+        self.find_add(tc)
+    }
+
+    /// The code type [`Self::make_type_code_proto_with_model`] adds.
+    fn build_type_code_proto(
+        &self,
+        proto: &crate::fspec::PrototypePieces,
+        model: Rc<crate::fspec::ProtoModel>,
+    ) -> KunaResult<Datatype> {
         let manager_rc = self.manager.borrow().clone().ok_or_else(|| {
             KunaError::lowlevel(
                 "getTypeCode(PrototypePieces): no address-space manager (set_proto_context \
@@ -6730,7 +6961,7 @@ impl TypeFactoryImpl {
 
         // markComplete(): clear type_incomplete.
         tc.flags &= !flags::type_incomplete;
-        self.find_add(tc)
+        Ok(tc)
     }
 
     /// Create a named "code" data-type (C++ `TypeFactory::getTypeCode(nm)`,
@@ -7680,6 +7911,9 @@ impl TypeFactory for TypeFactoryImpl {
     fn is_big_endian(&self) -> bool {
         self.is_big_endian_impl()
     }
+    fn bitfield_convention(&self) -> BitfieldConvention {
+        self.bitfield_convention.get()
+    }
     fn set_name(&self, ct: &Rc<Datatype>, n: &str) -> KunaResult<Rc<Datatype>> {
         self.set_name_impl(ct, n)
     }
@@ -7721,6 +7955,9 @@ impl TypeFactory for TypeFactoryImpl {
     ) -> KunaResult<Rc<Datatype>> {
         self.set_fields_union(ct, fd, size, align, 0)
     }
+    fn kuna_sdk_union(&self, ct: &Rc<Datatype>, fd: Vec<TypeField>, size: int4, align: int4) -> KunaResult<Rc<Datatype>> {
+        self.set_fields_union(ct, fd, size, align, flags::sdk_record)
+    }
     fn set_enum_values(
         &self,
         ct: &Rc<Datatype>,
@@ -7735,7 +7972,7 @@ impl TypeFactory for TypeFactoryImpl {
         id: uint8,
         format: uint4,
     ) -> KunaResult<Rc<Datatype>> {
-        self.get_typedef_impl(ct, name, id, format)
+        self.get_typedef_impl(ct, name, id, format, 0)
     }
     fn destroy_type(&self, ct: &Rc<Datatype>) -> KunaResult<()> {
         self.destroy_type_impl(ct)
@@ -7767,6 +8004,47 @@ impl TypeFactory for TypeFactoryImpl {
     }
     fn kuna_is_ambiguous_go_type(&self, name: &str) -> bool {
         self.go_ambiguous_types.borrow().contains(name)
+    }
+    fn kuna_mark_tag_spelled(&self, name: &str) {
+        let mut names = self.tag_spelled.borrow_mut();
+        if !names.contains(name) {
+            Rc::make_mut(&mut names).insert(name.to_string());
+        }
+    }
+    fn kuna_tag_spelled(&self) -> Option<Rc<BTreeSet<String>>> {
+        let names = self.tag_spelled.borrow();
+        (!names.is_empty()).then(|| Rc::clone(&names))
+    }
+    fn kuna_mark_libc_layout(&self, name: &str) {
+        self.libc_layouts.borrow_mut().insert(name.to_string());
+    }
+    fn kuna_libc_layout(&self, name: &str) -> bool {
+        self.libc_layouts.borrow().contains(name)
+    }
+    fn kuna_sdk_typedef(&self, ct: &Rc<Datatype>, name: &str) -> KunaResult<Rc<Datatype>> {
+        self.get_typedef_impl(ct, name, 0, 0, flags::sdk_typedef)
+    }
+    fn kuna_mark_filled_parameter(&self, function: &str, index: usize) {
+        self.filled_parameters.borrow_mut().insert((function.to_string(), index));
+    }
+    fn kuna_fills_parameter(&self, function: &str, index: usize) -> bool {
+        self.filled_parameters.borrow().contains(&(function.to_string(), index))
+    }
+    fn kuna_record_shell(&self, record: &Datatype) -> Option<Rc<Datatype>> {
+        let name = record.get_name();
+        let id = Datatype::kuna_record_shell_id(name);
+        if let Some(held) = self.find_by_id_local(name, id) {
+            return Some(held);
+        }
+        let mut tmp = Datatype::new_with_align(0, -1, type_metatype::TYPE_STRUCT);
+        tmp.flags |= flags::type_incomplete;
+        tmp.kind = DatatypeKind::Struct { field: Vec::new(), bitfield: Vec::new() };
+        tmp.name = name.to_string();
+        tmp.display_name = record.get_display_name().to_string();
+        tmp.id = id;
+        let shell = self.find_add(tmp).ok()?;
+        let (size, align) = (record.get_size(), record.get_alignment());
+        self.set_fields_struct(&shell, Vec::new(), Vec::new(), size, align, flags::type_incomplete).ok()
     }
     fn kuna_lang_facet(&self, name: &str) -> Option<crate::kuna_langfacet::LangFacet> {
         self.lang_facets.borrow().get(name).cloned()

@@ -186,7 +186,10 @@ shortcut is to disassemble locally and use the wire only for bytes/symbols. **Re
    language id (`SleighLanguage.encodeTranslator`); and `flushNative`'s cache semantics
    (Java flushes after every function) are designed around Java being the source of
    truth for all program facts. A local-SLEIGH kuna would need out-of-band language
-   resolution the protocol simply does not carry.
+   resolution the protocol simply does not carry. (kuna still needs the id for its
+   target passes, which test the engine's `archid`: registerProgram finds the sent
+   pspec and cspec among the repo's own spec files and names the language from
+   them; see `kuna-ghidra/src/langid.rs` and the spec chapter 00 "language id".)
 
 Consequence for kuna: `Architecture.translate` is today a **concrete `Sleigh`** field
 (`kuna-decomp/src/infra/architecture.rs:836`). Phase 2 introduces a `Translate` seam on
@@ -271,6 +274,22 @@ relocated the lazy model to the seams the kuna pipeline actually reads
   `__security_check_cookie`, the x86 EH/SEH prolog helpers). kuna resolves the
   name against the cspec call-fixups and injects the getCallFixup payload at
   each call, so those helpers vanish from the C as they do in stock Ghidra.
+- **Callee pops** arrive as the `extrapop` of a function's `<prototype>`: Java
+  sends the purge its analysis read off the function's `ret n` plus the model's
+  stack shift. kuna keeps it on the function's global entry, and every call to
+  the function takes it, locked signature or not, as `FuncProto::decode` does.
+  On x86-32 Windows, where `__stdcall` and `__thiscall` leave the model's
+  extrapop unknown, it places the stack after a call kuna cannot settle itself:
+  an inner call no longer takes the arguments an outer call pushed before it,
+  and a callee declared with fewer parameters than its `ret n` pops no longer
+  moves the caller's own parameters a slot. It is a fallback
+  (`kuna_hostpop`). Ghidra reads a purge off the first `ret` it reaches, pads a
+  by-value argument of a library signature, and sends `__cdecl`'s 4 for a
+  purge it never measured. So the pop kuna proves from the callee's own returns
+  wins, a caller whose paths meet or whose fixed frame re-reserves the popped
+  bytes overrules the host, and a callee kuna's walk finds moving the stack or
+  returning through a pushed continuation (Delphi's try/finally) keeps the pop
+  its parameter list implies instead.
 - **Tracked registers**: the pspec `<tracked_set>` decodes as the static default,
   and `ContextGhidra` is wired for real — decompileAt issues getTrackedRegisters
   at the entry (cached until flushNative) and merges the host's values OVER the
@@ -311,6 +330,14 @@ Printing correct C is not enough. The `decompileAt` response is a packed `<doc>`
   hover, highlight, and rename-target resolution all ride on these ids — kuna's
   `EmitMarkup` `MarkupRef` fields (op time / varnode create-index) must match what
   `Funcdata::encode` emits into the `<ast>`.
+- **A call's name sits in a `<statement>`**: Java finds the function a `<funcname>`
+  token names only when the token's parent is a `ClangStatement`
+  (`DecompilerUtils.getFunction`), and navigation, the signature hover, the function
+  colour and the rename, edit-signature and find-references actions all go through it. Upstream prints every
+  call as a statement of its own; kuna can print one inside an `if`/`while`/`switch`
+  condition, so `EmitMarkup::tag_func_name` gives such a token a statement carrying
+  the call's op (`docs/spec/09-emission.md`, Position maps). `ghidra_sim`'s structure
+  check asserts it for every call token.
 - **DB symbol-id echo**: `<mapsym>` symbols must carry the *real Ghidra database symbol
   ids* they were delivered with; ids in the internal `0x4000000000000000` range are
   never round-tripped (`HighSymbol.java:39,386-387`). Rename/retype is a DB write keyed

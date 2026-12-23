@@ -140,7 +140,12 @@ pub fn referenced_call_types(fd: &Funcdata) -> Vec<Rc<Datatype>> {
     let mut order = Vec::new();
     let mut seen = HashSet::new();
     for index in 0..fd.num_calls() {
-        let proto = fd.get_call_specs(index).proto();
+        let call = fd.get_call_specs(index);
+        if let Some(pieces) = crate::kuna_callprototypes::declared_import(fd, call) {
+            pieces.outtype.iter().chain(&pieces.intypes).for_each(|ty| visit(ty, &mut seen, &mut order));
+            continue;
+        }
+        let proto = call.proto();
         if !proto.has_store() || !proto.is_input_locked() || !proto.is_output_locked() {
             continue;
         }
@@ -162,6 +167,12 @@ pub fn referenced_call_types(fd: &Funcdata) -> Vec<Rc<Datatype>> {
 /// terminates with each data-type visited once.
 fn visit(ct: &Rc<Datatype>, seen: &mut HashSet<*const Datatype>, order: &mut Vec<Rc<Datatype>>) {
     if !seen.insert(Rc::as_ptr(ct)) {
+        return;
+    }
+    if let Some((before, after)) = ct.kuna_sdk_typedef_needs() {
+        before.iter().for_each(|t| visit(t, seen, order));
+        order.push(Rc::clone(ct));
+        after.iter().for_each(|t| visit(t, seen, order));
         return;
     }
     if let Some(base) = ct.get_typedef() {
@@ -226,7 +237,9 @@ pub fn definition_text(ct: &Rc<Datatype>, rt: SpellCtx) -> String {
     match &ct.kind {
         DatatypeKind::Struct { .. } | DatatypeKind::Union { .. } => {
             let kw = if matches!(&ct.kind, DatatypeKind::Union { .. }) { "union" } else { "struct" };
-            if ct.is_incomplete() {
+            if ct.is_incomplete() && rt.spells_tag(ct) {
+                format!("{kw} {name}; /* opaque */\n")
+            } else if ct.is_incomplete() {
                 format!("typedef {kw} {name} {name}; /* opaque */\n")
             } else {
                 compose_type_body(ct, &name, rt)

@@ -6,7 +6,7 @@ use kuna_base::address::Address;
 use kuna_num::opcodes::OpCode;
 
 use crate::architecture::Architecture;
-use crate::context::VarnodeId;
+use crate::context::{HighVariableId, VarnodeId};
 use crate::dtype::{type_metatype, Datatype, TypeFactory};
 use crate::funcdata::Funcdata;
 
@@ -21,9 +21,21 @@ struct Accesses {
 pub struct References {
     objects: BTreeMap<(u64, String), Rc<Datatype>>,
     accesses: BTreeMap<(u64, String), Accesses>,
+    sites: BTreeMap<u64, (u64, Option<Rc<Datatype>>)>,
+    storage: Option<BTreeMap<HighVariableId, Option<Address>>>,
 }
 
 impl References {
+    /// Membership is fixed during one immutable function print. Outside that
+    /// scope, callers may use the same printer with different functions.
+    pub(super) fn for_function() -> Self {
+        Self { storage: Some(BTreeMap::new()), ..Self::default() }
+    }
+
+    pub(super) fn finish_function(&mut self) {
+        self.storage = None;
+    }
+
     /// A whole-width read or write of a mapped scalar at `address`, `value`
     /// being the varnode read or written there, compiles against the type the
     /// printer gave that varnode, and a declaration at the symbol's own type
@@ -32,6 +44,7 @@ impl References {
     /// output of a `LOAD` through `&name`, which, when explicit, is assigned to
     /// a variable of its own; the global's storage or a register merged into
     /// it is read as the name wherever it is used, however it was defined.
+    /// Returns the type the access is recorded at, `None` when it records none.
     #[allow(clippy::too_many_arguments)]
     pub fn record_access(
         &mut self,
@@ -42,17 +55,13 @@ impl References {
         write: bool,
         loaded: bool,
         name: &str,
-    ) {
+    ) -> Option<Rc<Datatype>> {
         self.record(fd, arch, address, name);
-        let Some(vn) = fd.vbank().get(value) else {
-            return;
-        };
+        let vn = fd.vbank().get(value)?;
         let key = (address.get_offset(), name.to_string());
-        let Some(ty) = self.objects.get(&key) else {
-            return;
-        };
+        let ty = self.objects.get(&key)?;
         if is_composite(ty) || vn.get_size() != ty.get_size() {
-            return;
+            return None;
         }
         let size = vn.get_size();
         let assigned = loaded
@@ -78,34 +87,65 @@ impl References {
                 }
             }
         };
-        if let Some(t) = read {
-            push_new(if write { &mut entry.writes } else { &mut entry.exact }, t);
+        if let Some(t) = &read {
+            push_new(if write { &mut entry.writes } else { &mut entry.exact }, Rc::clone(t));
+        }
+        read
+    }
+
+    /// The program-data storage a varnode printed by a global's name is: its
+    /// own, or that of the instance merged into its variable that is.
+    pub(super) fn storage_of(&mut self, fd: &Funcdata, data: Option<i32>, value: VarnodeId) -> Option<Address> {
+        let vn = fd.vbank().get(value)?;
+        let in_data = |v: &crate::varnode::Varnode| v.get_addr().get_space().map(|s| s.get_index()) == data;
+        if in_data(vn) {
+            return Some(vn.get_addr().clone());
+        }
+        let id = vn.get_high()?;
+        let high = fd.high_bank().get(id)?;
+        let find = || {
+            (0..high.num_instances())
+                .filter_map(|i| fd.vbank().get(high.get_instance(i)))
+                .find(|v| in_data(v))
+                .map(|v| v.get_addr().clone())
+        };
+        // A short scan costs less than maintaining a map entry. Cache misses
+        // as well as hits for large variables, including register-only locals.
+        match &mut self.storage {
+            Some(cache) if high.num_instances() >= 8 => cache.entry(id).or_insert_with(find).clone(),
+            _ => find(),
         }
     }
 
     /// A varnode printed by a global's name: one in program data is that
     /// storage, and a register copy merged into the global's variable reads
-    /// the storage of the instance that is.
-    pub fn record_named(&mut self, fd: &Funcdata, arch: &Architecture, value: VarnodeId, write: bool, name: &str) {
-        let Some(vn) = fd.vbank().get(value) else {
-            return;
-        };
+    /// the storage of the instance that is. Returns that storage and the type
+    /// the access is recorded at, which is what a header declares against.
+    pub fn record_named(
+        &mut self,
+        fd: &Funcdata,
+        arch: &Architecture,
+        value: VarnodeId,
+        write: bool,
+        name: &str,
+    ) -> Option<(u64, Option<Rc<Datatype>>)> {
         let data = arch.manage().get_default_data_space().map(|s| s.get_index());
-        let in_data = |v: &crate::varnode::Varnode| v.get_addr().get_space().map(|s| s.get_index()) == data;
-        let storage = if in_data(vn) {
-            Some(vn.get_addr().clone())
-        } else {
-            let high = vn.get_high().and_then(|h| fd.high_bank().get(h));
-            high.and_then(|h| {
-                (0..h.num_instances())
-                    .filter_map(|i| fd.vbank().get(h.get_instance(i)))
-                    .find(|v| in_data(v))
-                    .map(|v| v.get_addr().clone())
-            })
-        };
-        if let Some(address) = storage {
-            self.record_access(fd, arch, &address, value, write, false, name);
-        }
+        let address = self.storage_of(fd, data, value)?;
+        let read = self.record_access(fd, arch, &address, value, write, false, name);
+        Some((address.get_offset(), read))
+    }
+
+    /// Remember, for the token printed for `key` (the printer's key for its
+    /// varnode), the storage it was resolved to and the type its access was
+    /// recorded at, for the access sites a render records.
+    pub fn note_site(&mut self, key: u64, site: (u64, Option<Rc<Datatype>>)) {
+        self.sites.insert(key, site);
+    }
+
+    /// The storage the token printed for `key` was resolved to, and the type
+    /// its access was recorded at.
+    pub fn site(&self, key: u64) -> Option<&(u64, Option<Rc<Datatype>>)> {
+        self.sites.get(&key)
     }
 
     /// The types to declare an object at, empty for its own type. A read
@@ -161,12 +201,14 @@ impl References {
         if base != container.entry_addr.get_offset() || extent != ty.get_size() {
             return;
         }
-        let Some((mapped_name, _, _)) =
-            context.name_for_global_varnode(address, 1, &Address::new_invalid())
+        // A namespaced symbol's printed spelling is not a C declarator, and
+        // its bare name may be another object's.
+        let Some((mapped_name, _, _, scopes)) =
+            context.name_for_global_varnode_scoped(address, 1, &Address::new_invalid())
         else {
             return;
         };
-        if name != mapped_name {
+        if name != mapped_name || !scopes.is_empty() {
             return;
         }
         self.objects.entry((base, name.to_string())).or_insert(ty);

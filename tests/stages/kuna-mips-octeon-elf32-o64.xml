@@ -7,6 +7,8 @@
 <script>
   <com>clear architecture</com>
   <com>load file tests/fixtures/octeon-elf32/o64.elf</com>
+  <!-- iteexpr (default on) would print this test's computed-arm if/else as a select; the test pins the if/else after each load -->
+  <com>option iteexpr off</com>
   <com>read symbols</com>
   <com>load function crc16</com>
   <com>decompile</com>
@@ -16,6 +18,7 @@
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file tests/fixtures/octeon-elf32/noabi.elf</com>
+  <com>option iteexpr off</com>
   <com>read symbols</com>
   <com>load function crc16</com>
   <com>decompile</com>
@@ -25,12 +28,14 @@
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file tests/fixtures/octeon-elf32/bare.elf</com>
+  <com>option iteexpr off</com>
   <com>read symbols</com>
   <com>load function describe</com>
   <com>decompile</com>
   <com>print C</com>
   <com>clear architecture</com>
   <com>load file tests/fixtures/octeon-elf32/cop2.elf</com>
+  <com>option iteexpr off</com>
   <com>read symbols</com>
   <com>load function load</com>
   <com>decompile</com>

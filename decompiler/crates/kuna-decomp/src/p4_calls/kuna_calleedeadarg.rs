@@ -84,7 +84,9 @@
 //!   `CALL`/`CALLIND`/`CALLOTHER`, at an unresolved `BRANCHIND`, at a `LOAD`/
 //!   `STORE` naming the register space (an indexed register file), or at an
 //!   undecodable instruction — and the register must already be WRITTEN when it
-//!   does. Past that point the walk is not reading the code that runs, so only
+//!   does (a `CALLOTHER` with no output that a direct `CALL` handed a stack
+//!   argument follows in its own instruction, Thumb `bl`'s mode switch, ends
+//!   nothing). Past that point the walk is not reading the code that runs, so only
 //!   bytes already written stay provable. That is what lets a body which
 //!   overwrites `x0` and then calls `printf` still prove `x0` dead, while a body
 //!   whose first act is a call proves nothing.
@@ -193,6 +195,13 @@ pub struct CalleeEntryDead {
     /// (SysV's `xor %eax,%eax`) is a store alone evidence. Read by
     /// [`Self::reads_low_byte`].
     stored_read_bytes: ByteSet,
+    /// The register bytes some read only copies into a temporary that an
+    /// instruction storing several values stores on the stack: AArch64 `stp
+    /// x1, x2, [sp, #40]`, which SLEIGH lifts as two copies and two stores
+    /// ([`copied_to_stack`]). Such a read stays in [`Self::live_read_bytes`],
+    /// since a pair before a call can be a spill the walk never sees reloaded.
+    /// Read by [`Self::only_paired`].
+    paired_read_bytes: ByteSet,
     /// The register bytes an instruction that stores several registers stores
     /// together with a register above them in the register file: gcc's
     /// Cortex-M `push {r3, lr}` keeping the stack 8-byte aligned. A variadic
@@ -386,6 +395,24 @@ impl CalleeEntryDead {
             || (stores && self.stored_read_bytes.contains(&(self.reg_idx, low)))
     }
 
+    /// Does every read of the LOW byte of `[addr, addr+size)` only store it on
+    /// the stack in a pair ([`Self::paired_read_bytes`]), with no read
+    /// consuming it? gcc's
+    /// AArch64 variadic save is `stp x1, x2` .. `stp x5, x6`, then `str x7`.
+    pub fn only_paired(&self, addr: &Address, size: int4) -> bool {
+        let Some(sp) = addr.get_space() else { return false };
+        if size <= 0 || self.reg_idx < 0 || sp.get_index() != self.reg_idx {
+            return false;
+        }
+        let low = if addr.is_big_endian() {
+            addr.get_offset().wrapping_add(size as u64 - 1)
+        } else {
+            addr.get_offset()
+        };
+        let key = (self.reg_idx, low);
+        self.paired_read_bytes.contains(&key) && !self.consumed_read_bytes.contains(&key)
+    }
+
     /// Does some path read the LOW byte of `[addr, addr+size)` before writing
     /// it, by an op that consumes the value rather than keeps it
     /// ([`Self::consumed_read_bytes`]), on a walk that finished or on the paths
@@ -577,6 +604,34 @@ impl CalleeEntryDead {
             && self.takes_none(idx, off, end)
     }
 
+    /// Does every path write `[addr, addr+size)` before it leaves for other
+    /// code (a call, a tail call, an indirect jump or a system call), so no
+    /// callee can be handed the caller's value in the register? A RETURN may
+    /// leave it unwritten. Read by [`crate::p4_calls::kuna_calleereadarg`].
+    pub fn writes_before_leaving(&self, addr: &Address, size: int4) -> bool {
+        let Some(sp) = addr.get_space() else { return false };
+        let (idx, off) = (self.reg_idx, addr.get_offset());
+        let end = off.wrapping_add(size.max(0) as u64);
+        size > 0
+            && end > off
+            && !self.cuts.is_empty()
+            && sp.get_index() == idx
+            && self.writes_before_cuts(idx, off, end)
+    }
+
+    /// [`Self::writes_before_leaving`] over register bytes `[off, end)`,
+    /// including the paths past a conditional return in [`Self::skipped`].
+    fn writes_before_cuts(&self, idx: int4, off: u64, end: u64) -> bool {
+        let written = |c: &ByteSet| (off..end).all(|b| c.contains(&(idx, b)));
+        self.complete
+            && !self.lost
+            && !(off..end).any(|b| self.cond_written.contains(&(idx, b)))
+            && self.opaque_cuts.iter().all(written)
+            && self.named_cuts.iter().all(|(_, c)| written(c))
+            && self.trap_cuts.iter().all(written)
+            && self.skipped.as_deref().map_or(true, |s| s.writes_before_cuts(idx, off, end))
+    }
+
     /// [`Self::never_takes`], except that a path may end at a direct call with
     /// a byte of `[addr, addr+size)` unwritten: the targets of those calls are
     /// returned, and the range is taken only where one of their bodies takes
@@ -698,6 +753,7 @@ impl CalleeEntryDead {
             &mut self.prefix_read_bytes,
             &mut self.consumed_read_bytes,
             &mut self.stored_read_bytes,
+            &mut self.paired_read_bytes,
             &mut self.stored_below_bytes,
             &mut self.stored_top_bytes,
             &mut self.cond_written,
@@ -786,6 +842,7 @@ impl CalleeEntryDead {
             skipped: None,
             trap_cuts: Vec::new(),
             stored_read_bytes: ByteSet::new(),
+            paired_read_bytes: ByteSet::new(),
             stored_below_bytes: ByteSet::new(),
             stored_top_bytes: ByteSet::new(),
             undecodable: false,
@@ -820,6 +877,15 @@ impl CalleeEntryDead {
             self.consumed_read_bytes.remove(&(self.reg_idx, b));
             self.stored_read_bytes.insert((self.reg_idx, b));
         }
+        self
+    }
+
+    /// Turn the read of byte `b` into one that only stores it in a pair
+    /// (`stp x1, x2, [sp, #40]`).
+    #[cfg(test)]
+    pub(crate) fn with_paired_byte(mut self, b: u64) -> Self {
+        self.consumed_read_bytes.remove(&(self.reg_idx, b));
+        self.paired_read_bytes.insert((self.reg_idx, b));
         self
     }
 
@@ -1189,10 +1255,16 @@ fn first_stack_arg(arch: &crate::architecture::Architecture, reg_idx: int4) -> O
             (a.get_offset()..a.get_offset() + (*size).max(0) as u64).map(move |b| (idx, b))
         })
         .collect();
-    (args.len() > 0).then(|| FirstStackArg { sp: (sp.offset, sp.size), offset, args })
+    let from_registers = crate::p4_calls::kuna_passthrough::stores_registers_as_arguments(&arch.archid);
+    (args.len() > 0).then(|| FirstStackArg { sp: (sp.offset, sp.size), offset, args, from_registers })
 }
 
 /// The entry-liveness probe of `entry`, from the run's cache or taken now.
+///
+/// An import's address slot is the callee of a resolved `call [slot]`, but
+/// it holds an address, not code: its probe proves nothing, as for a body
+/// that does not decode. Decoded, the bytes of an x64 IAT entry (the RVA of
+/// the import's name) read `rcx` or `rdx` (`30 59` is `xor [rcx],bl`).
 pub(crate) fn probe_cached(
     arch: &mut crate::architecture::Architecture,
     entry: &Address,
@@ -1200,6 +1272,10 @@ pub(crate) fn probe_cached(
 ) -> Option<Rc<CalleeEntryDead>> {
     let sp = entry.get_space()?;
     let key = (sp.get_index(), entry.get_offset());
+    if !arch.kuna_callee_dead_cache.contains_key(&key) && arch.kuna_is_import_slot(entry) {
+        let none = CalleeEntryDead { reg_idx, complete: false, undecodable: true, ..CalleeEntryDead::default() };
+        arch.kuna_callee_dead_cache.insert(key, Rc::new(none));
+    }
     if !arch.kuna_callee_dead_cache.contains_key(&key) {
         let follow = crate::kuna_armfloatargs::applies(arch);
         let traps = crate::kuna_syscallregs::userop_ids(
@@ -1568,6 +1644,7 @@ fn probe_walk<T: kuna_sleigh::translate::Translate + ?Sized>(
         res.live_read_bytes.clear();
         res.unpadded_read_bytes.clear();
         res.stored_read_bytes.clear();
+        res.paired_read_bytes.clear();
         res.stored_below_bytes.clear();
         res.stored_top_bytes.clear();
         res.cuts.clear();
@@ -1829,6 +1906,10 @@ fn step_instruction(
     } else {
         None
     };
+    // An instruction that stores two or more values: AArch64 `stp x1, x2,
+    // [sp, #16]` copies each register into a temporary it stores.
+    let stores_several = emit.ops.iter().filter(|o| o.opc == OpCode::CPUI_STORE).count() >= 2;
+    let stack = first.filter(|_| stores_several).map(|f| stack_temps(emit, f.sp, res.reg_idx));
     let push = push_copies(emit, res.reg_idx);
     if let Some((sp, _)) = &push {
         if pushed.sp.is_some_and(|s| s != *sp) {
@@ -1863,6 +1944,7 @@ fn step_instruction(
                     res.reads_live.push((idx, off, sz));
                 }
                 let stored = op.opc == OpCode::CPUI_STORE && i == 2;
+                let paired = !pushing && stack.as_ref().is_some_and(|t| copied_to_stack(emit, k, t));
                 if stored && multi_store {
                     let below = stored_top.is_some_and(|top| off + v.size as u64 <= top);
                     let into = if below { &mut res.stored_below_bytes } else { &mut res.stored_top_bytes };
@@ -1876,6 +1958,9 @@ fn step_instruction(
                             into.insert((idx, b));
                             if consumed {
                                 res.consumed_read_bytes.insert((idx, b));
+                            }
+                            if paired {
+                                res.paired_read_bytes.insert((idx, b));
                             }
                             if !stored {
                                 let unpadded = if pushing { &mut this_push } else { &mut res.unpadded_read_bytes };
@@ -1920,6 +2005,17 @@ fn step_instruction(
                 res.lost |= !targets.is_empty();
                 return Some(Vec::new());
             }
+            // The mode switch an interworking call makes before it (Thumb's
+            // `bl`/`blx` run `setISAMode`, which the cspec fixes up to
+            // nothing): a user op with no output and no trap, followed by a
+            // direct CALL in its own instruction, is passed for that CALL
+            // when the CALL is handed a stack argument, the one call the
+            // walk records beyond its target.
+            OpCode::CPUI_CALLOTHER
+                if op.out.is_none()
+                    && !op.ins.first().is_some_and(|v| traps.contains(&(v.offset as uint4)))
+                    && emit.ops[k + 1..].iter().any(|o| o.opc == OpCode::CPUI_CALL)
+                    && first.is_some_and(|f| f.from_registers && stored.passes_stack_argument(f)) => {}
             OpCode::CPUI_CALLIND | OpCode::CPUI_CALLOTHER | OpCode::CPUI_BRANCHIND => {
                 pushed.flush(res);
                 if op.opc == OpCode::CPUI_CALLOTHER
@@ -2060,6 +2156,56 @@ fn push_copies(emit: &EntryEmit, reg_idx: int4) -> Option<((u64, u32), Vec<usize
     found
 }
 
+
+/// The stack pointer `sp`, and every temporary an instruction computes as it
+/// plus or minus a constant, each as `(space index, offset, size)`.
+fn stack_temps(emit: &EntryEmit, sp: (u64, u32), reg_idx: int4) -> Vec<(int4, u64, u32)> {
+    let unique = |v: &VarnodeData| v.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_INTERNAL);
+    let constant = |v: &VarnodeData| v.space.as_ref().is_some_and(|s| s.get_type() == spacetype::IPTR_CONSTANT);
+    let mut temps: Vec<(int4, u64, u32)> = vec![(reg_idx, sp.0, sp.1)];
+    for op in &emit.ops {
+        let Some(out) = op.out.as_ref().filter(|o| unique(o)) else { continue };
+        let from = |v: &VarnodeData| temps.contains(&slot(v));
+        let derived = match (op.opc, op.ins.as_slice()) {
+            (OpCode::CPUI_COPY, [a]) => from(a),
+            (OpCode::CPUI_INT_ADD, [a, b]) => (from(a) && constant(b)) || (constant(a) && from(b)),
+            (OpCode::CPUI_INT_SUB, [a, b]) => from(a) && constant(b),
+            _ => false,
+        };
+        let key = slot(out);
+        temps.retain(|t| *t != key);
+        if derived {
+            temps.push(key);
+        }
+    }
+    temps
+}
+
+/// `v` as `(space index, offset, size)`.
+fn slot(v: &VarnodeData) -> (int4, u64, u32) {
+    (v.space.as_ref().map_or(-1, |s| s.get_index()), v.offset, v.size)
+}
+
+/// Is op `k` of the instruction a `COPY` into a temporary the instruction only
+/// stores ([`copied_to_store`]), each time at an address it computes from the
+/// stack pointer (`stack`, from [`stack_temps`])? AArch64 `stp x1, x2, [sp,
+/// #0x178]` of gcc's variadic save is, and `stp w2, w3, [x0, #4]` filling a
+/// record the callee was handed is not.
+fn copied_to_stack(emit: &EntryEmit, k: usize, stack: &[(int4, u64, u32)]) -> bool {
+    if !copied_to_store(emit, k) {
+        return false;
+    }
+    let Some(out) = emit.ops[k].out.as_ref() else { return false };
+    let same = |v: &VarnodeData| {
+        v.offset == out.offset
+            && v.size == out.size
+            && matches!((v.space.as_ref(), out.space.as_ref()), (Some(x), Some(y)) if x.get_index() == y.get_index())
+    };
+    emit.ops[k + 1..]
+        .iter()
+        .filter(|o| o.opc == OpCode::CPUI_STORE && o.ins.get(2).is_some_and(&same))
+        .all(|o| o.ins.get(1).is_some_and(|a| stack.contains(&slot(a))))
+}
 
 /// Is op `k` of the instruction a `COPY` into a temporary that the
 /// instruction then only stores (`mov [rsp+0x28],rsi` lifts to `$U = COPY RSI;

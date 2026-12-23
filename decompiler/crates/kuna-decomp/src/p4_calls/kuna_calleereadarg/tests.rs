@@ -92,7 +92,7 @@ fn empty(reg: &Rc<AddrSpace>, i: int4) -> Option<Slot> {
 
 fn picked(row: &[Option<Slot>], used: &[int4]) -> Vec<int4> {
     let used: HashSet<int4> = used.iter().copied().collect();
-    extension(row, &used).iter().map(|s| s.index).collect()
+    extension(row, &used, MAX_HOLES).iter().map(|s| s.index).collect()
 }
 
 /// `ext(x)` after an empty list: the first register the callee reads.
@@ -224,6 +224,25 @@ fn a_last_register_pushed_beneath_another_is_no_variadic_save() {
     assert!(!may_save_varargs(&pad, &last));
     let named = body(&[0x88], true);
     assert!(!may_save_varargs(&named, &last));
+}
+
+/// The callee's entry by the same test: nuttx `env_removevar(env, index)`
+/// opens with gcc's `push {r3, r4, r5, lr}` pad and reads `r1` as an index, so
+/// `r1` is its argument. A `push {r2, r3}` of its own stores the last register
+/// highest, the save `va_arg` reads, and still declines.
+#[test]
+fn a_callee_that_pushes_the_last_register_beneath_another_still_takes_what_it_reads() {
+    let reg = reg_space();
+    let last = loc(&reg, 0x88);
+    let (a, s) = loc(&reg, 0x10);
+    let pad = body(&[0x10, 0x88], true).with_stored_below_byte(0x88);
+    assert!(!reads_last(&pad, &last));
+    assert!(reads_as_argument(&pad, &a, s, Some(&last), false));
+    let save = body(&[0x10, 0x88], true).with_stored_top_byte(0x88);
+    assert!(reads_last(&save, &last));
+    assert!(!reads_as_argument(&save, &a, s, Some(&last), false));
+    let oz = body(&[0x10, 0x80, 0x88], true).with_stored_below_byte(0x80).with_stored_below_byte(0x88);
+    assert!(reads_last(&oz, &last));
 }
 
 /// clang -Oz reserves stack by pushing dead registers (`sub sp, #12; push {r3,

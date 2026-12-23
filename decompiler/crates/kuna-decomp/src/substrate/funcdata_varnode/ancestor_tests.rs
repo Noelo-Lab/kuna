@@ -190,6 +190,73 @@ fn random_graph(rng: &mut Rng) -> (Ir, Vec<OpId>, VarnodeId, OpId) {
 }
 
 #[test]
+fn last_phi_level_distinguishes_empty_bounded_and_cut_paths() {
+    use super::{AncestorMemo, Ancestry};
+
+    let mut ir = Ir::new();
+    let phi = ir.op(OpCode::CPUI_MULTIEQUAL, 241);
+    let root = ir.out(phi, 0x10_000, 4);
+    let call = ir.call(root);
+    let mut trial = ParamTrial::new(ram(&ir.fd, 0x8), 4, 1);
+    let mut memo = AncestorMemo::default();
+    let step = |ir: &mut Ir, memo: &mut AncestorMemo, trial: &mut ParamTrial| {
+        ir.fd.ancestor_op_use_in(memo, 1, root, call, trial, 0, 0)
+    };
+    assert!(matches!(step(&mut ir, &mut memo, &mut trial), Ancestry::Unused { cut: 0, bounded: false }));
+    let leaf = ir.rem_leaf(0x20_000, false);
+    ir.fd.op_set_input(phi, leaf, 240).unwrap();
+    assert!(matches!(step(&mut ir, &mut memo, &mut trial), Ancestry::Unused { cut: 0, bounded: true }));
+    assert!(!trial.is_rem_formed());
+    assert!(!ir.fd.obank().get(phi).unwrap().is_mark());
+    ir.fd.obank_mut().get_mut(phi).unwrap().set_mark();
+    memo.enter(phi);
+    assert!(matches!(step(&mut ir, &mut memo, &mut trial), Ancestry::Unused { cut: 1, bounded: false }));
+    assert!(ir.fd.obank().get(phi).unwrap().is_mark());
+}
+
+#[test]
+fn wide_inputs_recheck_depth_and_marks_after_a_memo_entry_changes() {
+    use super::{AncestorMemo, Ancestry};
+
+    let mut ir = Ir::new();
+    let a = ir.leaf(0x20_000, 4, true);
+    let b = ir.leaf(0x21_000, 4, true);
+    let phi = ir.op(OpCode::CPUI_MULTIEQUAL, 128);
+    let root = ir.out(phi, 0x30_000, 4);
+    let mut inputs = vec![a; 128];
+    inputs[15] = b;
+    ir.set(phi, &inputs);
+    ir.fd.obank_mut().get_mut(phi).unwrap().set_mark();
+    let phi_op = ir.fd.obank().get(phi).unwrap();
+    let mut memo = AncestorMemo::default();
+    memo.enter(phi);
+    memo.remember((a, 0, 0), 1, Ancestry::NONE);
+    assert!(memo.input_slots(phi_op, root, 0, 0).is_none());
+    memo.remember((root, 0, 0), 1, Ancestry::Unused { cut: 0, bounded: true });
+    let slots = memo.input_slots(phi_op, root, 0, 0).unwrap();
+    assert_eq!(slots[0], slots[127]);
+    assert!(memo.recall_slot(&ir.fd, slots[15], 1).is_none());
+    assert!(memo.input_slots(phi_op, root, 1, 0).is_none());
+    assert!(memo.input_slots(phi_op, root, 0, 1).is_none());
+    for i in 1..=2048 {
+        memo.remember((b, i, 0), 1, Ancestry::NONE);
+    }
+    assert!(matches!(memo.recall_slot(&ir.fd, slots[0], 5), Some(Ancestry::Unused { cut: 0, bounded: false })));
+    memo.remember((a, 0, 0), 2, Ancestry::Unused { cut: 1, bounded: true });
+    assert!(memo.recall_slot(&ir.fd, slots[0], 3).is_none());
+    assert!(matches!(memo.recall_slot(&ir.fd, slots[0], 2), Some(Ancestry::Unused { cut: 1, bounded: true })));
+    memo.leave();
+    ir.fd.obank_mut().get_mut(phi).unwrap().clear_mark();
+    assert!(memo.recall_slot(&ir.fd, slots[0], 1).is_none());
+    let call = ir.call(root);
+    for depth in 1..=5 {
+        let (used, rem, _) = ir.score(false, depth, root, call);
+        let (expected, flag, _) = ir.score(true, depth, root, call);
+        assert_eq!((used, rem), (expected, flag));
+    }
+}
+
+#[test]
 fn the_memo_answers_as_the_walk_over_every_path_does() {
     let mut differ = Vec::new();
     let (mut saved, mut used, mut rem) = (0, 0, 0);

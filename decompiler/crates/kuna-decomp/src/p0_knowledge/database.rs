@@ -3135,6 +3135,35 @@ impl Database {
             .min_by_key(|&(_, scope)| scope)
     }
 
+    /// The entry address of the FunctionSymbol `sid`, `None` for another symbol.
+    pub fn function_entry_address(&self, sid: SymbolId) -> Option<Address> {
+        let symbol = &self.symbols[sid];
+        matches!(symbol.kind, SymbolKind::Function { .. })
+            .then(|| symbol.mapentry.first())?
+            .map(|&entry| self.entry(symbol.scope, entry).get_addr().clone())
+    }
+
+    /// (kuna `outline report`) How many function map points were ever added: a
+    /// cheap stamp that changes whenever a function entry is added.
+    pub fn function_map_points(&self) -> usize {
+        self.function_scopes.len()
+    }
+
+    /// (kuna `outline report`) The entry offset of every function in `space`,
+    /// across scopes, ascending.
+    pub fn function_entry_offsets(&self, space: &Rc<AddrSpace>) -> Vec<uintb> {
+        let index = space.get_index() as usize;
+        let mut out: Vec<uintb> = self
+            .function_scopes
+            .keys()
+            .filter(|&&(sp, _)| sp == index)
+            .map(|&(_, off)| off)
+            .filter(|&off| self.find_function_across_scopes(&Address::new(space.clone(), off)).is_some())
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
     /// The fully-qualified display name (`namespace::path::base`) of the
     /// FunctionSymbol at `addr`, resolved across scopes, or `None` if no function
     /// starts there.  For a global function the namespace path is empty, so this
@@ -4948,10 +4977,9 @@ impl Database {
                 sym.encode(encoder)?;
                 for eref in &sym.mapentry {
                     let entry = self.entry(scope, *eref);
-                    if !entry.is_piece() && entry.get_addr().is_join() {
-                        let wrapped = super::kuna_wrappedstackmap::is_wrapped_address(entry.get_addr());
+                    if !entry.is_piece() && super::kuna_wrappedstackmap::is_wrapped_address(entry.get_addr()) {
                         if let Some((addr, _)) = wrapped_storage.get(&sym.symbol_id).filter(|(_, size)|
-                            wrapped && *size == entry.get_size()) {
+                            *size == entry.get_size()) {
                             let mut wire_entry = entry.clone();
                             wire_entry.addr = addr.clone();
                             wire_entry.encode(encoder)?;

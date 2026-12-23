@@ -1,5 +1,5 @@
 <decompilertest>
-<!-- P9 emission, option truthycond (default ptrchain). gcc 11 -O0 -fno-pic
+<!-- P9 emission, option truthycond (default valuechain). gcc 11 -O0 -fno-pic
      -fno-stack-protector -fcf-protection=none, x86-64:
 
        struct node { struct node *next; int v; };
@@ -14,7 +14,7 @@
 
      By default a pointer variable that is an operand of && or || keeps its
      comparison: mixed's p, negated's !p and is_abs's returned chain. The
-     integer n, the call, the field s->next, the stand-alone if (p) and the
+     int n, the call, the field s->next, the stand-alone if (p) and the
      chain that is count's loop test stay truthy. Under truthycond on every one
      of them is truthy. -->
 <binaryimage arch="x86:LE:64:default:gcc">

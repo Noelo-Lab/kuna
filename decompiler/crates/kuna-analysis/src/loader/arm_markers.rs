@@ -48,7 +48,9 @@
 //!   and renames it; kuna's `read_loader_symbols` installs the `FUNC` at the odd
 //!   address. This pass additionally emits a [`SymFact`] (`SymKind::Function`) at
 //!   the normalized (even) entry — the address the `TMode=1` paint and the engine's
-//!   decode use — so `load function <name>` and a CALL resolve there. The commit
+//!   decode use — so `load function <name>` and a CALL resolve there. Each re-homed
+//!   name is the loader's own name for the odd address (version stripped,
+//!   demangled, sanitized), so a Thumb entry is named as an A32 one is. The commit
 //!   boundary's symbol arm is idempotent (it skips an already-installed function), so
 //!   the odd- and even-address installs coexist without a double-symbol collision.
 //! - **MIPS `$gp` / MIPS16 `ISA_MODE` are out of scope.** MIPS `$gp` is not a
@@ -60,9 +62,10 @@
 //!   with the identical mechanism (var `"ISA_MODE"`) given a MIPS16 fixture.
 //!   Both are deferred — see `docs/history/analysis-port-plan.md` (`arch-markers` risks).
 
-use object::read::{Object, ObjectSymbol};
+use object::read::{Object, ObjectSection, ObjectSymbol};
 use object::SymbolKind;
 
+use crate::loadimage_object::ObjectLoadImage;
 use crate::pass::{AnalysisCtx, AnalysisOutput, AnalysisPass, ContextPaint, Phase, SymFact, SymKind};
 
 /// The SLEIGH processor-context variable steering ARM/Thumb instruction decode.
@@ -101,6 +104,9 @@ fn is_arm_marker(name: &str) -> bool {
 ///    documented no-op (no `createUndefinedData` at this tier).
 /// 2. **STT_FUNC with `st_value & 1`** (the Thumb odd-address convention): emit
 ///    `TMode=1` at the normalized even address `value & !1`.
+///
+/// The names re-homed to those even entries come from the loader's symbols
+/// ([`rehomed_thumb_functions`]), not from this scan.
 pub(crate) fn scan_arm_markers(file: &object::File) -> AnalysisOutput {
     let mut out = AnalysisOutput::default();
     // canAnalyze gate: ARM only. Mirrors ArmSymbolAnalyzer.canAnalyze:172-177
@@ -137,31 +143,114 @@ pub(crate) fn scan_arm_markers(file: &object::File) -> AnalysisOutput {
         // Thumb function symbol at `entry|1`. ARM_ElfExtension.java:197-204 (the
         // STT_FUNC fallback) + creatingFunction:117-141 mask the LSB and set
         // TMode=1 at the even entry, AND *move* the FUNC symbol from `entry|1` to
-        // `entry` (moveFunction/setElfSymbolAddress).
+        // `entry` (moveFunction/setElfSymbolAddress); the move is
+        // [`rehomed_thumb_functions`].
         if sym.kind() == SymbolKind::Text && (addr & 1) != 0 {
             let even = addr & !1;
             out.context_paints.push(ContextPaint { addr: even, end: None, var: TMODE, value: 1 });
-            // Thumb-FUNC re-home: emit the FunctionSymbol at the EVEN entry so
-            // `load function <name>` / a CALL resolves at the address the `TMode`
-            // paint uses (the engine decodes at the even address). Ghidra moves the
-            // symbol; kuna's `read_loader_symbols` installs it at the ODD address,
-            // so this additive SymFact makes the even entry known too. The commit
-            // boundary's symbol arm is idempotent (it skips an already-installed
-            // function), so the odd-address install and this even-address one
-            // coexist without a double-symbol collision. Named symbols only — an
-            // unnamed `.symtab` entry has no name to re-home (a NUL name is skipped
-            // by the `is_empty` guard, exactly as Ghidra leaves an unnamed FUNC).
-            if !name.is_empty() {
-                out.symbols.push(SymFact {
-                    addr: even,
-                    name: name.to_string(),
-                    kind: SymKind::Function,
-                });
-            }
         }
     }
 
     out
+}
+
+/// Thumb-FUNC re-home: a Function [`SymFact`] at the EVEN entry for every name
+/// the loader installs at an odd `STT_FUNC` value, its reported name first and
+/// then its aliases, so `load function <name>` and a CALL resolve at the
+/// address the `TMode` paint uses. The names are the loader's own
+/// ([`ObjectLoadImage::func_symbols`]): `@VERSION` stripped, demangled and
+/// sanitized exactly as an A32 function's name is. Empty for any image
+/// [`scan_arm_markers`] ignores.
+fn rehomed_thumb_functions(file: &object::File, image: &ObjectLoadImage) -> Vec<SymFact> {
+    if file.architecture() != object::Architecture::Arm || !matches!(file.format(), object::BinaryFormat::Elf) {
+        return Vec::new();
+    }
+    let thumb: std::collections::BTreeSet<u64> = file
+        .symbols()
+        .chain(file.dynamic_symbols())
+        .filter(|sym| sym.kind() == SymbolKind::Text && sym.address() & 1 != 0)
+        .map(|sym| sym.address())
+        .collect();
+    image
+        .func_symbols()
+        .into_iter()
+        .chain(image.func_symbol_aliases())
+        .filter(|(addr, name)| thumb.contains(addr) && !name.is_empty())
+        .map(|(addr, name)| SymFact { addr: addr & !1, name, kind: SymKind::Function })
+        .collect()
+}
+
+/// The `[start, end, TMode)` runs the `$a`/`$t` mapping symbols state: each
+/// runs to the next `$a`/`$t` symbol at a higher address in its section, or to
+/// the section's end. A `$d` pool inside a run keeps the run's mode, as the
+/// point paints of [`scan_arm_markers`] give it. Empty for a relocatable
+/// object (its section addresses are not where the code runs) and for any
+/// non-ARM or non-ELF object.
+pub(crate) fn mapping_mode_runs(file: &object::File) -> Vec<(u64, u64, u32)> {
+    if file.architecture() != object::Architecture::Arm
+        || !matches!(file.format(), object::BinaryFormat::Elf)
+        || file.kind() == object::ObjectKind::Relocatable
+    {
+        return Vec::new();
+    }
+    let mut marks: Vec<(u64, u32, object::SectionIndex)> = file
+        .symbols()
+        .filter_map(|sym| {
+            let name = sym.name().ok()?;
+            let mode = if is_thumb_marker(name) {
+                1
+            } else if is_arm_marker(name) {
+                0
+            } else {
+                return None;
+            };
+            Some((sym.address(), mode, sym.section_index()?))
+        })
+        .collect();
+    marks.sort_by_key(|&(addr, ..)| addr);
+    let mut runs = Vec::with_capacity(marks.len());
+    for (i, &(addr, mode, index)) in marks.iter().enumerate() {
+        let Ok(section) = file.section_by_index(index) else { continue };
+        let section_end = section.address().saturating_add(section.size());
+        let end = marks[i + 1..]
+            .iter()
+            .find(|&&(next, ..)| next > addr)
+            .filter(|&&(_, _, next_index)| next_index == index)
+            .map_or(section_end, |&(next, ..)| next.min(section_end));
+        if addr < end && marks.get(i + 1).is_none_or(|&(next, ..)| next > addr) {
+            runs.push((addr, end, mode));
+        }
+    }
+    runs
+}
+
+/// The mode each defined ARM function symbol states at its address: Thumb for
+/// an odd `STT_FUNC` value and A32 for an even one (AAELF32 "Symbol Values").
+/// An odd symbol beats an even one at the same address, and the A32 half is
+/// left out of an image whose build attributes rule out A32. Empty under the
+/// same conditions as [`mapping_mode_runs`].
+pub(crate) fn function_symbol_modes(file: &object::File) -> Vec<(u64, u32)> {
+    if file.architecture() != object::Architecture::Arm
+        || !matches!(file.format(), object::BinaryFormat::Elf)
+        || file.kind() == object::ObjectKind::Relocatable
+    {
+        return Vec::new();
+    }
+    let a32 = !super::kuna_armfloatabi::thumb_only(file);
+    let mut modes = std::collections::BTreeMap::new();
+    for sym in file.symbols().chain(file.dynamic_symbols()) {
+        let in_code = sym.section_index().and_then(|index| file.section_by_index(index).ok())
+            .is_some_and(|section| section.kind() == object::SectionKind::Text);
+        if sym.kind() != object::SymbolKind::Text || !sym.is_definition() || sym.address() == 0 || !in_code {
+            continue;
+        }
+        if sym.address() & 1 != 0 {
+            modes.insert(sym.address() & !1, 1);
+        } else if a32 {
+            modes.entry(sym.address()).or_insert(0);
+        }
+    }
+    modes.into_iter().collect()
 }
 
 impl AnalysisPass for ArmMarkerPass {
@@ -174,7 +263,11 @@ impl AnalysisPass for ArmMarkerPass {
     }
 
     fn run(&self, ctx: &AnalysisCtx) -> AnalysisOutput {
-        scan_arm_markers(ctx.file)
+        let mut out = scan_arm_markers(ctx.file);
+        if let Some(image) = ctx.image {
+            out.symbols = rehomed_thumb_functions(ctx.file, image);
+        }
+        out
     }
 }
 
@@ -195,6 +288,64 @@ mod tests {
             .filter(|p| p.addr == addr && p.var == TMODE)
             .map(|p| p.value)
             .collect()
+    }
+
+    /// A relocatable ARM object with one A32 and three Thumb function symbols,
+    /// one of them a GNU-ld `.symver` name that aliases a local.
+    fn thumb_names_object() -> Vec<u8> {
+        let mut obj = object::write::Object::new(
+            object::BinaryFormat::Elf,
+            object::Architecture::Arm,
+            object::Endianness::Little,
+        );
+        let text = obj.add_section(vec![], b".text".to_vec(), object::SectionKind::Text);
+        obj.append_section_data(text, &[0; 16], 4);
+        for (name, value, scope) in [
+            (&b"_ZN3arm4bodyEv"[..], 0x0, object::SymbolScope::Linkage),
+            (b"_ZN5basic4tickEi", 0x5, object::SymbolScope::Linkage),
+            (b"_ZN3lib9scale_oldEii", 0x9, object::SymbolScope::Compilation),
+            (b"_ZN3lib5shiftEii@V1", 0x9, object::SymbolScope::Linkage),
+        ] {
+            obj.add_symbol(object::write::Symbol {
+                name: name.to_vec(),
+                value,
+                size: 2,
+                kind: SymbolKind::Text,
+                scope,
+                weak: false,
+                section: object::write::SymbolSection::Section(text),
+                flags: object::SymbolFlags::None,
+            });
+        }
+        obj.write().expect("write synthetic ELF")
+    }
+
+    /// Each Thumb entry is re-homed under the loader's names for its odd
+    /// address: demangled, `@VERSION` stripped, reported name before alias.
+    #[test]
+    fn rehomed_thumb_functions_carry_the_loader_names() {
+        let bytes = thumb_names_object();
+        let image = ObjectLoadImage::from_bytes_silent("thumb_names.o", &bytes).expect("load");
+        let raw = crate::loadimage_object::parse_object(&bytes).expect("parse");
+        let view = crate::loader::kuna_relocrebase::rebased_view(&raw, &bytes);
+        let (file, _) = crate::loader::kuna_relocrebase::select(raw, &bytes, &view);
+        let odd = |name: &str| {
+            image.func_symbols().into_iter().find(|(_, n)| n == name).map(|(addr, _)| addr).expect(name)
+        };
+        let (tick, old) = (odd("basic::tick"), odd("lib::scale_old"));
+        assert_eq!((tick & 1, old & 1), (1, 1), "the loader keeps the Thumb bit");
+        let mut names: Vec<_> =
+            rehomed_thumb_functions(&file, &image).into_iter().map(|s| (s.addr, s.name)).collect();
+        // Stable: at one address the reported name stays ahead of its alias.
+        names.sort_by_key(|&(addr, _)| addr);
+        assert_eq!(
+            names,
+            [
+                (tick & !1, "basic::tick".to_string()),
+                (old & !1, "lib::scale_old".to_string()),
+                (old & !1, "lib::shift".to_string()),
+            ]
+        );
     }
 
     #[test]
@@ -248,22 +399,6 @@ mod tests {
         assert!(
             out.context_paints.iter().all(|p| p.addr & 1 == 0),
             "function addresses must be normalized to even (LSB masked)"
-        );
-
-        // Thumb-FUNC re-home: each LSB-set STT_FUNC also surfaces as a Function
-        // SymFact at the NORMALIZED even entry (thumb_add@0x1 -> 0x0, _start@0x15 ->
-        // 0x14), so `load function <name>` resolves at the even decode address.
-        let homed = |a: u64, n: &str| {
-            out.symbols.iter().any(|s| {
-                s.addr == a && s.name == n && s.kind == SymKind::Function
-            })
-        };
-        assert!(homed(0x0, "thumb_add"), "thumb_add re-homed to even 0x0");
-        assert!(homed(0x14, "_start"), "_start re-homed to even 0x14");
-        // Every re-homed function symbol is at an even address.
-        assert!(
-            out.symbols.iter().all(|s| s.addr & 1 == 0),
-            "re-homed function symbols must be at even addresses"
         );
     }
 

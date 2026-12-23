@@ -550,8 +550,11 @@ impl Action for ActionDefaultParams {
                     // locked pieces (ghidra-mode `<prototype model=…>`); `None`
                     // on the standalone path, keeping the default-model seed.
                     let pieces = arch.callee_proto_pieces(&entry);
+                    // (kuna) An ELF code import's GOT slot is the import, as
+                    // its PLT stub is, and takes the whole declaration.
+                    let input_only = own_slot && !arch.loader_call_imports.contains(&entry);
                     (
-                        if own_slot { pieces.map(crate::p4_calls::kuna_slotargs::input_only) } else { pieces },
+                        if input_only { pieces.map(crate::p4_calls::kuna_slotargs::input_only) } else { pieces },
                         arch.callee_proto_model(&entry),
                         arch.bound_proto_model(&entry),
                     )
@@ -583,8 +586,12 @@ impl Action for ActionDefaultParams {
                     // (Phase 3); a storage assignment that fails falls back to
                     // the default-model recovery for this call site.
                     callee_pieces.and_then(|pieces| {
-                        let fp = crate::p4_calls::kuna_slotdeindirect::seed(data, i, &pieces, callee_model)?;
+                        let seed = |pieces: &_, model| crate::p4_calls::kuna_slotdeindirect::seed(data, i, pieces, model);
+                        let mut fp = seed(&pieces, callee_model.clone())?;
                         let op = data.get_call_specs(i).get_op();
+                        if has_funcdata && arch.is_stated_entry(data.get_call_specs(i).get_entry_address()) {
+                            fp = crate::p4_calls::kuna_statedcall::at_call(data, i, &pieces, fp, |p| seed(p, callee_model))?;
+                        }
                         (!own_slot || crate::p4_calls::kuna_slotargs::backed(data, op, &fp)).then(|| Rc::new(fp))
                     })
                 };
@@ -640,7 +647,7 @@ impl Action for ActionDefaultParams {
                 // own extrapop, which `option extrapop <n> <name>` may have set.
                 if has_funcdata {
                     if let Some(expop) = arch.query_function_extra_pop(data.get_call_specs(i).get_entry_address()) {
-                        data.get_call_specs_mut(i).proto_mut().set_extra_pop(expop);
+                        arch.apply_function_extra_pop(data.get_call_specs_mut(i).proto_mut(), expop);
                     }
                 }
             } else if arch.callee_proto_model(data.get_call_specs(i).get_entry_address()).is_some() {
@@ -742,6 +749,8 @@ impl Action for ActionExtraPopSetup {
         let sb_addr = Address::new(point_space, point.offset);
         let sb_size = point.size as int4;
 
+        // (kuna) See [`crate::p4_calls::kuna_hostpop`].
+        crate::p4_calls::kuna_hostpop::settle_all(data);
         let exact = crate::p4_calls::kuna_calleepurge::every_pop_settled(data);
         let proven = crate::p4_calls::kuna_calleepurge::every_pop_proven(data);
         let defer = crate::p4_calls::kuna_declaredpop::allowed(data, proven);
@@ -758,8 +767,11 @@ impl Action for ActionExtraPopSetup {
             if extrapop == 0 {
                 continue;
             }
-            // (kuna) See [`crate::p4_calls::kuna_declaredpop`].
-            if crate::p4_calls::kuna_declaredpop::deferred(data, i, defer) {
+            // (kuna) See [`crate::p4_calls::kuna_declaredpop`] and
+            // [`crate::p4_calls::kuna_hostpop`].
+            if crate::p4_calls::kuna_declaredpop::deferred(data, i, defer)
+                || crate::p4_calls::kuna_hostpop::unconfirmed(data.get_call_specs(i))
+            {
                 extrapop = EXTRAPOP_UNKNOWN;
             }
             let fc_op = data.get_call_specs(i).get_op();
@@ -1383,6 +1395,9 @@ impl Action for ActionActiveParam {
         // (kuna `tailmerge`) A merged tail call's trials, before one verdict
         // over the join drops an argument only some paths pass.
         crate::p8_structure::kuna_tailmerge::keep_apart_dropped_trials(data);
+        // (kuna `wintypes`) A call through a `GetProcAddress` result takes the
+        // API's declaration before its trials close.
+        self.base.count += crate::kuna_procaddress::declare_early(data);
         // aliascheck.gather(&data, getStackSpace(), true): deferred local-alias
         // checker for the spacebase-parameter branch.
         let mut aliascheck = data.build_alias_checker_deferred();
@@ -1414,6 +1429,9 @@ impl Action for ActionActiveParam {
         // (kuna) `calleereadarg`: call sites whose callee reads a register the
         // caller's scoring refused.
         let mut pending_read = Vec::new();
+        // (kuna) `importtestedarg`: calls to an undeclared import whose caller
+        // also tests a register it passes.
+        let mut pending_import = Vec::new();
 
         // INDEX-BASED (CORRECTION-7 #3): keep the call specs ON `data.qlst` so
         // each sub-function's input-trial ancestor walk can look up the *other*
@@ -1529,6 +1547,9 @@ impl Action for ActionActiveParam {
                 if let Some(p) = fixup.read_arg {
                     pending_read.push(p);
                 }
+                if let Some(p) = fixup.import_arg {
+                    pending_import.push(p);
+                }
                 fc.clear_active_input();
                 data.restore_call_specs_at(idx, fc);
                 if let (Some(ac), Some(before)) = (aliascheck.as_mut(), before) {
@@ -1552,6 +1573,9 @@ impl Action for ActionActiveParam {
         // (kuna) `calleereadarg`: after every rule that settles a list from the
         // trials, so it only ever adds the registers the callee reads.
         crate::p4_calls::kuna_calleereadarg::extend_pending(data, &pending_read);
+        // (kuna) `importtestedarg`: then an undeclared import's tested arguments,
+        // which no callee body speaks for.
+        crate::p4_calls::kuna_importtestedarg::extend_pending(data, &pending_import);
         // (kuna) `passthrough`: last of all, so it only ever adds to a final list.
         crate::p4_calls::kuna_passthrough::extend_pending(data, &pending_pass);
         // (kuna) The MSVC frame cookie and the frame slots above it leave every
@@ -1883,6 +1907,7 @@ impl Action for ActionReturnRecovery {
                 };
                 if crate::p4_calls::kuna_passthrough::returns_tail_result(data, vn, &taddr, tsize)
                     || crate::p4_calls::kuna_cachereturn::returns_cached(data, &return_ops, slot, &taddr, tsize)
+                    || crate::p4_calls::kuna_statedcall::returns_result(data, &return_ops, slot, &taddr, tsize)
                 {
                     active.get_trial_mut(i).mark_active();
                     self.base.count += 1;
@@ -1935,6 +1960,7 @@ impl Action for ActionReturnRecovery {
         if active.is_fully_checked() {
             crate::p4_calls::kuna_zerocallregs::drop_epilogue_zeros(data, &mut active, &return_ops);
             crate::p4_calls::kuna_passthrough::keep_tail_return_whole(data, &mut active);
+            crate::kuna_retcallhalf::drop_stray_second(data, &mut active, &return_ops);
             crate::p4_calls::kuna_zerofillreturn::drop_zero_fill(data, &mut active, &return_ops);
             crate::kuna_armfloatreturn::narrow_returns(data, &mut active);
             crate::p4_calls::kuna_floatlane::narrow_returns(data, &mut active, &return_ops);
@@ -2122,6 +2148,7 @@ impl Action for ActionInputPrototype {
                 }
             }
             crate::kuna_homespill::mark(data, &mut active);
+            crate::kuna_varargsave::mark_named(data, &mut active);
             crate::kuna_armfloatargs::mark_own_reads(&mut active, data);
             let manager = data.get_arch().manage.clone();
             let _ = data.get_func_proto_mut().resolve_model(&active);

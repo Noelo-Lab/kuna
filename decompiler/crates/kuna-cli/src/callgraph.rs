@@ -6,6 +6,7 @@ pub(crate) use plan::callee_first_plan;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use kuna_analysis::kuna_imageview::{ImageView, ObjectView};
 use kuna_analysis::listing::xrefs::{SwitchTable, Xref, XrefIndex, XrefKind};
 use kuna_analysis::loader::macho_fat::SlicePref;
 use kuna_console::engine::ConsoleProgram;
@@ -70,18 +71,28 @@ impl CallGraph {
         pref: SlicePref,
         measured: bool,
     ) -> Result<CallGraph, String> {
+        // A headerless image has no object file: walk the bytes the program
+        // loaded at its base, which is where its inventory's entries are.
+        // Its callee-first order (`protoorder`) decompiles a callee before the
+        // caller whose `blx` commits the callee's mode, so the walk publishes
+        // that mode over the callee's decoded instructions first.
+        if let Some(image) = prog.headerless_image() {
+            let graph = CallGraph::walk(prog, &prog.view_of(&image), measured);
+            graph.index.publish_called_modes(prog.arch());
+            return Ok(graph);
+        }
         let bytes = image_bytes(binary, pref)?;
         let file = kuna_analysis::loadimage_object::parse_object(&bytes)
             .map_err(|e| format!("could not parse {binary}: {e}"))?;
-        Ok(CallGraph::walk(prog, &file, measured))
+        Ok(CallGraph::walk(prog, &ObjectView::new(&file), measured))
     }
 
     /// [`Self::build`] off an already-parsed image, for a caller that holds one.
     pub(crate) fn build_from(prog: &ConsoleProgram, file: &object::File) -> CallGraph {
-        CallGraph::walk(prog, file, false)
+        CallGraph::walk(prog, &ObjectView::new(file), false)
     }
 
-    fn walk(prog: &ConsoleProgram, file: &object::File, measured: bool) -> CallGraph {
+    fn walk(prog: &ConsoleProgram, view: &dyn ImageView, measured: bool) -> CallGraph {
         let mut entries: Vec<(u64, u64)> = prog
             .function_entries_canonical()
             .iter()
@@ -90,12 +101,9 @@ impl CallGraph {
         entries.sort_unstable();
         entries.dedup_by_key(|(addr, _)| *addr);
         let seeds: Vec<u64> = entries.iter().map(|(addr, _)| *addr).collect();
-        let walk = if measured {
-            kuna_analysis::listing::xrefs::build_measured
-        } else {
-            kuna_analysis::listing::xrefs::build
-        };
-        let index = walk(file, prog.arch(), prog.arch().translate(), &seeds);
+        let index = kuna_analysis::listing::xrefs::build_call_order_in(
+            view, prog.arch(), prog.arch().translate(), &seeds, measured,
+        );
         // PE names both the IAT slot and its veneer in the canonical inventory;
         // ELF traditionally names only the PLT veneer. Keep the graph vocabulary
         // symmetric by admitting every decoded forwarding slot as a zero-extent
@@ -657,7 +665,7 @@ mod tests {
             let bytes = std::fs::read(&path).unwrap();
             let file = object::File::parse(&*bytes).unwrap();
             for measured in [false, true] {
-                let mut graph = CallGraph::walk(&prog, &file, measured);
+                let mut graph = CallGraph::walk(&prog, &ObjectView::new(&file), measured);
                 assert!(graph.is_entry(0x1600));
                 assert_eq!(graph.direct_callers(0x1100), Some(vec![0x1500]));
                 assert_eq!(graph.owner_of(0x1754), Some(0x1500));
@@ -717,7 +725,7 @@ mod tests {
             let bytes = std::fs::read(&path).unwrap();
             let file = object::File::parse(&*bytes).unwrap();
             for measured in [false, true] {
-                let mut graph = CallGraph::walk(&prog, &file, measured);
+                let mut graph = CallGraph::walk(&prog, &ObjectView::new(&file), measured);
                 assert!(graph.is_entry(0x1600));
                 assert_eq!(graph.direct_callers(0x1100), Some(vec![0x1500]));
                 assert_eq!(graph.owner_of(0x1754), Some(0x1500));

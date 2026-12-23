@@ -307,6 +307,25 @@ impl LoopBody {
         looporder: &[LoopBody],
         cond: Option<BlockId>,
     ) {
+        self.exitblock = self.choose_exit(body, graph, looporder, cond, None);
+    }
+
+    /// (kuna `nestedexit`) The head of the loop immediately containing this one.
+    pub(crate) fn container_head(&self, looporder: &[LoopBody]) -> Option<BlockId> {
+        looporder[self.immed_container?].head
+    }
+
+    /// Read the enclosing loop in place. Commit the exit after the borrow ends.
+    /// (kuna `nestedexit`) An exit to `avoid` is taken only when the enclosing
+    /// loop offers no other.
+    pub(crate) fn choose_exit(
+        &self,
+        body: &[BlockId],
+        graph: &mut BlockGraph,
+        looporder: &[LoopBody],
+        cond: Option<BlockId>,
+        avoid: Option<BlockId>,
+    ) -> Option<BlockId> {
         let mut trialexit: Vec<BlockId> = Vec::new();
 
         if let Some(c) = cond {
@@ -317,8 +336,7 @@ impl LoopBody {
                 let curbl = graph.block(c).get_out(i);
                 if !graph.block(curbl).is_mark() {
                     if self.immed_container.is_none() {
-                        self.exitblock = Some(curbl);
-                        return;
+                        return Some(curbl);
                     }
                     trialexit.push(curbl);
                 }
@@ -335,8 +353,7 @@ impl LoopBody {
                 let curbl = graph.block(tail).get_out(i);
                 if !graph.block(curbl).is_mark() {
                     if self.immed_container.is_none() {
-                        self.exitblock = Some(curbl);
-                        return;
+                        return Some(curbl);
                     }
                     trialexit.push(curbl);
                 }
@@ -356,33 +373,26 @@ impl LoopBody {
                 let curbl = graph.block(bl).get_out(j);
                 if !graph.block(curbl).is_mark() {
                     if self.immed_container.is_none() {
-                        self.exitblock = Some(curbl);
-                        return;
+                        return Some(curbl);
                     }
                     trialexit.push(curbl);
                 }
             }
         }
 
-        self.exitblock = None; // Default exit is null, if no block meeting condition can be found
+        let container_idx = self.immed_container?;
         if trialexit.is_empty() {
-            return;
+            return None;
         }
-
-        // If there is a containing loop, force exitblock to be in the containing loop
-        if let Some(container_idx) = self.immed_container {
-            let mut extension: Vec<BlockId> = Vec::new();
-            // C++ aliases *immed_container; here it is a record in looporder.
-            self.extend_to_container(&looporder[container_idx], &mut extension, graph);
-            for i in 0..trialexit.len() {
-                let bl = trialexit[i];
-                if graph.block(bl).is_mark() {
-                    self.exitblock = Some(bl);
-                    break;
-                }
-            }
-            LoopBody::clear_marks(&extension, graph);
-        }
+        let mut extension = Vec::new();
+        self.extend_to_container(&looporder[container_idx], &mut extension, graph);
+        let exit = trialexit
+            .iter()
+            .copied()
+            .find(|&bl| graph.block(bl).is_mark() && Some(bl) != avoid)
+            .or_else(|| trialexit.iter().copied().find(|&bl| graph.block(bl).is_mark()));
+        LoopBody::clear_marks(&extension, graph);
+        exit
     }
 
     /// Find preferred \b tail (C++ `LoopBody::orderTails`, `blockaction.cc:245`).
@@ -744,8 +754,6 @@ struct BranchPoint {
     paths: Vec<usize>,
     /// Depth of BranchPoints from the root (C++ `int4 depth`)
     depth: int4,
-    /// Possible mark (C++ `bool ismark`)
-    ismark: bool,
 }
 
 /// A trace of a single path out of a BranchPoint (C++ `TraceDAG::BlockTrace`).
@@ -791,6 +799,8 @@ impl BlockTrace {
 struct BadEdgeScore {
     /// Putative exit block for the BlockTrace (C++ `FlowBlock *exitproto`)
     exitproto: BlockId,
+    /// Stable C++ sort key (exit index, branch index, outgoing slot).
+    sort_key: (int4, int4, int4),
     /// The active BlockTrace being considered (index into tracelist)
     trace: usize,
     /// Minimum distance crossed by \b this and any other BlockTrace sharing the
@@ -801,6 +811,46 @@ struct BadEdgeScore {
     /// Number of active BlockTraces with same BranchPoint and exit as \b this
     /// (C++ `int4 siblingedge`)
     siblingedge: int4,
+}
+
+/// Best trace left in one group of equal destinations. Prefer the first
+/// trace in the sorted list when two traces compare equal.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct RankedExit {
+    rank: (std::cmp::Reverse<int4>, int4, int4, int4),
+    chosen: std::cmp::Reverse<usize>,
+    start: usize,
+    end: usize,
+}
+
+/// After a stall, each heap entry owns a disjoint range of scores.
+#[derive(Default)]
+struct ExitScores {
+    scores: Vec<BadEdgeScore>,
+    other: std::collections::BinaryHeap<RankedExit>,
+    last: Option<RankedExit>,
+}
+
+/// Two closest traces arriving at a branch point from different directions.
+/// Keeping the runner-up lets a child exclude its own subtree.
+#[derive(Clone, Copy)]
+struct BranchDistances {
+    via: usize,
+    best: int4,
+    other: int4,
+    count: int4,
+}
+
+impl BranchDistances {
+    fn offer(&mut self, via: usize, distance: int4) {
+        if distance < self.best {
+            self.other = self.best;
+            self.best = distance;
+            self.via = via;
+        } else if distance < self.other {
+            self.other = distance;
+        }
+    }
 }
 
 /// \brief Algorithm for selecting unstructured edges based on Directed Acyclic
@@ -894,31 +944,24 @@ impl<'a> TraceDAG<'a> {
         }
     }
 
-    /// Mark a path from `bp` up to the root BranchPoint (C++ `BranchPoint::markPath`,
-    /// `blockaction.cc:509`).
-    fn mark_path(&mut self, bp: usize) {
-        let mut cur = Some(bp);
-        while let Some(c) = cur {
-            self.branchlist[c].ismark = !self.branchlist[c].ismark;
-            cur = self.branchlist[c].parent;
+    /// Tree distance (C++ `BranchPoint::distance`, `blockaction.cc:524`).
+    /// Align the depths and stop at the first shared ancestor. Most
+    /// conflicts meet well below the root.
+    fn distance(&self, mut a: usize, mut b: usize) -> int4 {
+        let depth = |id: usize| self.branchlist[id].depth;
+        let parent = |id: usize| self.branchlist[id].parent.expect("non-root branch");
+        let (da, db) = (depth(a), depth(b));
+        for _ in db..da {
+            a = parent(a);
         }
-    }
-
-    /// Calculate distance between two BranchPoints (C++ `BranchPoint::distance`,
-    /// `blockaction.cc:524`).  Assumes `bp` has had its path up to the root marked.
-    fn distance(&self, bp: usize, op2: usize) -> int4 {
-        // find the common ancestor
-        let mut cur = Some(op2);
-        let depth = self.branchlist[bp].depth;
-        let op2_depth = self.branchlist[op2].depth;
-        while let Some(c) = cur {
-            if self.branchlist[c].ismark {
-                // Found the common ancestor
-                return (depth - self.branchlist[c].depth) + (op2_depth - self.branchlist[c].depth);
-            }
-            cur = self.branchlist[c].parent;
+        for _ in da..db {
+            b = parent(b);
         }
-        depth + op2_depth + 1
+        while a != b {
+            a = parent(a);
+            b = parent(b);
+        }
+        (da - depth(a)) + (db - depth(a))
     }
 
     /// Create a child BranchPoint from a parent BlockTrace (C++
@@ -933,7 +976,6 @@ impl<'a> TraceDAG<'a> {
             parent: Some(parent),
             depth,
             pathout,
-            ismark: false,
             top,
             paths: Vec::new(),
         };
@@ -945,43 +987,25 @@ impl<'a> TraceDAG<'a> {
 
     // --- BadEdgeScore comparators (C++ BadEdgeScore) -----------------------
 
-    /// Compare BadEdgeScore for unstructured suitability (C++
-    /// `BadEdgeScore::compareFinal`, `blockaction.cc:617`).  Returns `true` if
-    /// \b this is LESS likely to be the bad edge than `op2`.
-    fn compare_final(&self, this: &BadEdgeScore, op2: &BadEdgeScore) -> bool {
-        if this.siblingedge != op2.siblingedge {
-            return op2.siblingedge < this.siblingedge; // bigger sibling edge -> less likely
+    /// C++ `BadEdgeScore::compareFinal`, `blockaction.cc:617`. A smaller
+    /// sibling count wins, then terminal, distance and branch depth.
+    fn rank_exit(&self, scores: &[BadEdgeScore], start: usize, end: usize) -> RankedExit {
+        use std::cmp::Reverse;
+        let rank = |i: usize| {
+            let s = &scores[i];
+            let depth = self.branchlist[self.tracelist[s.trace].top].depth;
+            (Reverse(s.siblingedge), s.terminal, s.distance, depth)
+        };
+        let mut chosen = start;
+        let mut best = rank(start);
+        for i in start + 1..end {
+            let next = rank(i);
+            if next > best {
+                chosen = i;
+                best = next;
+            }
         }
-        if this.terminal != op2.terminal {
-            return this.terminal < op2.terminal;
-        }
-        if this.distance != op2.distance {
-            return this.distance < op2.distance; // Less distance -> less likely
-        }
-        // Less depth means less likely to be bad
-        let this_depth = self.branchlist[self.tracelist[this.trace].top].depth;
-        let op2_depth = self.branchlist[self.tracelist[op2.trace].top].depth;
-        this_depth < op2_depth
-    }
-
-    /// Comparator for grouping BlockTraces with the same exit block and parent
-    /// BranchPoint (C++ `BadEdgeScore::operator<`, `blockaction.cc:635`).
-    fn bad_edge_less(&self, this: &BadEdgeScore, op2: &BadEdgeScore, graph: &BlockGraph) -> std::cmp::Ordering {
-        let thisind = graph.block(this.exitproto).get_index();
-        let op2ind = graph.block(op2.exitproto).get_index();
-        if thisind != op2ind {
-            return thisind.cmp(&op2ind); // Sort on exit block being traced to
-        }
-        let tmpbl = self.branchlist[self.tracelist[this.trace].top].top;
-        let thisind = tmpbl.map(|b| graph.block(b).get_index()).unwrap_or(-1);
-        let tmpbl = self.branchlist[self.tracelist[op2.trace].top].top;
-        let op2ind = tmpbl.map(|b| graph.block(b).get_index()).unwrap_or(-1);
-        if thisind != op2ind {
-            return thisind.cmp(&op2ind); // sort on branch point being traced from
-        }
-        let thisind = self.tracelist[this.trace].pathout;
-        let op2ind = self.tracelist[op2.trace].pathout; // Then on the branch being taken
-        thisind.cmp(&op2ind)
+        RankedExit { rank: best, chosen: Reverse(chosen), start, end }
     }
 
     // --- TraceDAG members --------------------------------------------------
@@ -1025,46 +1049,64 @@ impl<'a> TraceDAG<'a> {
         // The C++ deletes the trace record; our arena keeps it (no longer referenced).
     }
 
-    /// Process a set of conflicting BlockTrace objects that go to the same exit
-    /// point (C++ `TraceDAG::processExitConflict`, `blockaction.cc:694`).
-    /// `scores` is the working list; `start`/`end` are indices into it.
-    fn process_exit_conflict(&mut self, scores: &mut [BadEdgeScore], start: usize, end: usize) {
-        let mut start = start;
-        while start != end {
-            let mut iter = start + 1;
-            let startbp = self.tracelist[scores[start].trace].top;
-            if iter != end {
-                self.mark_path(startbp); // Mark path to root, find common ancestors easily
-                loop {
-                    if startbp == self.tracelist[scores[iter].trace].top {
-                        // Edge coming from same BranchPoint
-                        scores[start].siblingedge += 1;
-                        scores[iter].siblingedge += 1;
+    /// Count siblings and find the closest other trace with this exit.
+    fn process_exit_conflict(&self, scores: &mut [BadEdgeScore]) {
+        let branch = |s: &BadEdgeScore| self.tracelist[s.trace].top;
+        // For small groups, avoid allocating or visiting unrelated branches.
+        if scores.len() < 12 || scores.len().saturating_mul(scores.len()) < self.branchlist.len() {
+            for i in 0..scores.len() {
+                let (left, right) = scores.split_at_mut(i + 1);
+                let s = &mut left[i];
+                for t in right {
+                    let (a, b) = (branch(s), branch(t));
+                    if a == b {
+                        s.siblingedge += 1;
+                        t.siblingedge += 1;
                     }
-                    let dist = self.distance(startbp, self.tracelist[scores[iter].trace].top);
-                    // Distance is symmetric; update minimum for both traces
-                    if scores[start].distance == -1 || scores[start].distance > dist {
-                        scores[start].distance = dist;
+                    let dist = self.distance(a, b);
+                    if s.distance == -1 || s.distance > dist {
+                        s.distance = dist;
                     }
-                    if scores[iter].distance == -1 || scores[iter].distance > dist {
-                        scores[iter].distance = dist;
-                    }
-                    iter += 1;
-                    if iter == end {
-                        break;
+                    if t.distance == -1 || t.distance > dist {
+                        t.distance = dist;
                     }
                 }
-                self.mark_path(startbp); // Unmark the path
             }
-            start += 1;
+            return;
+        }
+
+        // Parents precede children in branchlist. First propagate distances
+        // from below, then fill in the best route through each parent.
+        let empty = BranchDistances { via: usize::MAX, best: int4::MAX, other: int4::MAX, count: 0 };
+        let mut near = vec![empty; self.branchlist.len()];
+        for s in scores.iter() {
+            let b = branch(s);
+            near[b].count += 1;
+            near[b].best = 0;
+        }
+        for (i, bp) in self.branchlist.iter().enumerate().rev() {
+            if let Some(p) = bp.parent {
+                let distance = near[i].best.saturating_add(1);
+                near[p].offer(i, distance);
+            }
+        }
+        for (i, bp) in self.branchlist.iter().enumerate() {
+            if let Some(p) = bp.parent {
+                let parent = near[p];
+                let distance = if parent.via == i { parent.other } else { parent.best };
+                near[i].offer(p, distance.saturating_add(1));
+            }
+        }
+        for s in scores {
+            let b = near[branch(s)];
+            s.siblingedge = b.count - 1;
+            s.distance = if b.count > 1 { 0 } else { b.other };
         }
     }
 
-    /// Select the most likely unstructured edge from active BlockTraces (C++
-    /// `TraceDAG::selectBadEdge`, `blockaction.cc:730`).  Returns the tracelist
-    /// index of the chosen BlockTrace.
-    fn select_bad_edge(&mut self, graph: &BlockGraph) -> usize {
-        let mut badedgelist: Vec<BadEdgeScore> = Vec::new();
+    fn score_exits(&self, graph: &BlockGraph, scores: &mut Vec<BadEdgeScore>) {
+        scores.clear();
+        scores.reserve(self.activetrace.len());
         for &aiter in &self.activetrace {
             if self.tracelist[aiter].is_terminal() {
                 continue;
@@ -1075,50 +1117,89 @@ impl<'a> TraceDAG<'a> {
             }
             let destnode = self.tracelist[aiter].destnode.expect("selectBadEdge: destnode");
             let terminal = if graph.block(destnode).size_out() == 0 { 1 } else { 0 };
-            badedgelist.push(BadEdgeScore {
+            scores.push(BadEdgeScore {
                 trace: aiter,
                 exitproto: destnode,
+                sort_key: (
+                    graph.block(destnode).get_index(),
+                    top_top.map_or(-1, |bl| graph.block(bl).get_index()),
+                    self.tracelist[aiter].pathout,
+                ),
                 distance: -1,
                 siblingedge: 0,
                 terminal,
             });
         }
-        badedgelist.sort_by(|a, b| self.bad_edge_less(a, b, graph));
+        scores.sort_by_key(|score| score.sort_key);
 
-        // Find traces to the same exitblock and process conflicts
-        let mut startidx = 0usize;
-        let mut curbl = badedgelist[0].exitproto;
-        let mut samenodecount = 1;
-        let mut iter = 1usize;
-        while iter != badedgelist.len() {
-            if curbl == badedgelist[iter].exitproto {
-                samenodecount += 1; // Count another trace to the same exit
-                iter += 1;
-            } else {
-                // A new exit node
-                if samenodecount > 1 {
-                    self.process_exit_conflict(&mut badedgelist, startidx, iter);
-                }
-                curbl = badedgelist[iter].exitproto;
-                startidx = iter;
-                samenodecount = 1;
-                iter += 1;
+        // Equal block indices can belong to distinct exit blocks.
+        for group in scores.chunk_by_mut(|a, b| a.exitproto == b.exitproto) {
+            if group.len() > 1 {
+                self.process_exit_conflict(group);
             }
         }
-        if samenodecount > 1 {
-            // Process possible final group of traces exiting to same block
-            self.process_exit_conflict(&mut badedgelist, startidx, iter);
-        }
+    }
 
-        let mut maxidx = 0usize;
-        let mut iter = 1usize;
-        while iter != badedgelist.len() {
-            if self.compare_final(&badedgelist[maxidx], &badedgelist[iter]) {
-                maxidx = iter;
+    // A cut can renumber paths of one branch. Relative order is preserved
+    // among siblings, but equal block indices could interleave two branches
+    // or split the traces for one destination into several groups.
+    fn stable_after_cut(&self, scores: &[BadEdgeScore]) -> bool {
+        scores.windows(2).all(|pair| {
+            let (a, b) = (&pair[0], &pair[1]);
+            a.sort_key.0 != b.sort_key.0
+                || (a.exitproto == b.exitproto
+                    && (a.sort_key.1 != b.sort_key.1 || self.tracelist[a.trace].top == self.tracelist[b.trace].top))
+        })
+    }
+
+    // A cut leaves the branch tree intact. Filter the affected group
+    // in place, preserving relative order within it and the positions
+    // of every other group. Only this exit needs new distances.
+    fn rescore_exit(&self, cut: &mut ExitScores, last: RankedExit) {
+        let mut end = last.start;
+        for i in last.start..last.end {
+            if i != last.chosen.0 && !self.tracelist[cut.scores[i].trace].is_terminal() {
+                cut.scores.swap(i, end);
+                end += 1;
             }
-            iter += 1;
         }
-        badedgelist[maxidx].trace
+        if end == last.start {
+            return;
+        }
+        let group = &mut cut.scores[last.start..end];
+        for score in group.iter_mut() {
+            score.siblingedge = 0;
+            score.distance = -1;
+        }
+        if group.len() > 1 {
+            self.process_exit_conflict(group);
+        }
+        cut.other.push(self.rank_exit(&cut.scores, last.start, end));
+    }
+
+    /// Select the most likely unstructured edge (C++ `TraceDAG::selectBadEdge`,
+    /// `blockaction.cc:730`). Keep one candidate per exit across consecutive cuts.
+    fn select_bad_edge(&self, graph: &BlockGraph, prior: &mut ExitScores) -> usize {
+        if let Some(last) = prior.last.take() {
+            self.rescore_exit(prior, last);
+        } else {
+            let scores = &mut prior.scores;
+            self.score_exits(graph, scores);
+            if scores.len() < 8 || !self.stable_after_cut(scores) {
+                return scores[self.rank_exit(scores, 0, scores.len()).chosen.0].trace;
+            }
+            prior.other.clear();
+            let mut start = 0;
+            for group in scores.chunk_by(|a, b| a.exitproto == b.exitproto) {
+                let end = start + group.len();
+                prior.other.push(self.rank_exit(scores, start, end));
+                start = end;
+            }
+        }
+        let last = prior.other.pop().expect("remaining exit");
+        let trace = prior.scores[last.chosen.0].trace;
+        prior.last = Some(last);
+        trace
     }
 
     /// Move a BlockTrace into the \e active category (C++ `TraceDAG::insertActive`,
@@ -1298,7 +1379,6 @@ impl<'a> TraceDAG<'a> {
             parent: None,
             depth: 0,
             pathout: -1,
-            ismark: false,
             top: None,
             paths: Vec::new(),
         };
@@ -1325,11 +1405,31 @@ impl<'a> TraceDAG<'a> {
         }
     }
 
+    // All traces stalled. A cut changes retirement for its siblings
+    // and the visit count for its destination. If either can now make
+    // progress, the ordinary scan chooses which goes first.
+    fn stalled_after_cut(&self, cut: &ExitScores, graph: &BlockGraph) -> bool {
+        let Some(last) = cut.last.as_ref() else { return false };
+        let chosen = last.chosen.0;
+        let removed = &cut.scores[chosen];
+        let branch = &self.branchlist[self.tracelist[removed.trace].top];
+        if let Some(&first) = branch.paths.first() {
+            if self.tracelist[first].is_active() && self.check_retirement(first).0 {
+                return false;
+            }
+        }
+        let before = &cut.scores[last.start..chosen];
+        let after = &cut.scores[chosen + 1..last.end];
+        !before.iter().chain(after).any(|s| self.check_open(s.trace, graph))
+    }
+
     /// Push the trace through, removing edges as necessary (C++
     /// `TraceDAG::pushBranches`, `blockaction.cc:983`).
     fn push_branches(&mut self, graph: &mut BlockGraph) {
         self.current_activeiter = 0; // activetrace.begin()
         self.missedactivecount = 0;
+        // Keep the ranking only while a single group of exits changes.
+        let mut prior = ExitScores::default();
         while self.activecount > 0 {
             if self.current_activeiter >= self.activetrace.len() {
                 self.current_activeiter = 0; // activetrace.begin()
@@ -1337,18 +1437,31 @@ impl<'a> TraceDAG<'a> {
             let curtrace = self.activetrace[self.current_activeiter];
             if self.missedactivecount >= self.activecount {
                 // Could not push any trace further
-                let badtrace = self.select_bad_edge(graph);
+                let badtrace = self.select_bad_edge(graph, &mut prior);
                 self.remove_trace(badtrace, graph);
                 self.current_activeiter = 0;
-                self.missedactivecount = 0;
+                self.missedactivecount = if self.stalled_after_cut(&prior, graph) {
+                    self.activecount
+                } else {
+                    0
+                };
             } else {
                 let (can_retire, exitblock) = self.check_retirement(curtrace);
                 if can_retire {
+                    prior.last = None;
                     let bp = self.tracelist[curtrace].top;
                     self.current_activeiter = self.retire_branch(bp, exitblock);
                     self.missedactivecount = 0;
                 } else if self.check_open(curtrace, graph) {
+                    // Opening a dead end at the cut destination takes
+                    // one more candidate out of the same group.
+                    let exit = self.tracelist[curtrace].destnode;
                     self.current_activeiter = self.open_branch(curtrace, graph);
+                    if !self.tracelist[curtrace].is_terminal()
+                        || prior.last.as_ref().is_some_and(|last| exit != Some(prior.scores[last.chosen.0].exitproto))
+                    {
+                        prior.last = None;
+                    }
                     self.missedactivecount = 0;
                 } else {
                     self.missedactivecount += 1;
@@ -1420,6 +1533,8 @@ pub struct CollapseStructure<'a> {
     graph_id: BlockId,
     /// Number of data-flow changes made during structuring (C++ `dataflow_changecount`)
     dataflow_changecount: int4,
+    /// After the first if fold, no schema in this pass leaves scratch marks.
+    component_marks_clear: bool,
     /// bblocks `BlockBasic` ids whose underlying CBRANCH op needs its
     /// `boolean_flip`/`fallthru_true` flipped (the data-flow half of
     /// `BlockBasic::negateCondition`).  In C++ this flip happens in-place on the
@@ -1486,6 +1601,11 @@ pub struct CollapseStructure<'a> {
     loop_conds: Vec<(usize, BlockId)>,
     /// (kuna, `option loopcondhoist`) the rule made a choice upstream would not.
     rule_changed: bool,
+    /// (kuna `nestedexit`) take a nested loop's other exit over its enclosing
+    /// loop's head.
+    nested_exit: bool,
+    /// (kuna `nestedexit`) some nested loop had that choice.
+    nested_exit_seen: bool,
 }
 
 impl<'a> CollapseStructure<'a> {
@@ -1502,6 +1622,7 @@ impl<'a> CollapseStructure<'a> {
             graph,
             graph_id,
             dataflow_changecount: 0,
+            component_marks_clear: false,
             pending_flips: Vec::new(),
             complex_blocks: std::collections::BTreeSet::new(),
             switch_blocks: std::collections::BTreeMap::new(),
@@ -1515,6 +1636,8 @@ impl<'a> CollapseStructure<'a> {
             loop_cond: None,
             loop_conds: Vec::new(),
             rule_changed: false,
+            nested_exit: false,
+            nested_exit_seen: false,
         }
     }
 
@@ -1585,24 +1708,34 @@ impl<'a> CollapseStructure<'a> {
     /// (kuna, `option loopcondhoist`) The current nodes of the loop conditions, each
     /// with whether its loop still holds a live loop.
     fn loop_condition_nodes(&self) -> std::collections::BTreeMap<BlockId, bool> {
-        let mut out = std::collections::BTreeMap::new();
-        for &(idx, c) in self.loop_conds.iter() {
-            let Some(top) = self.top_component(c) else {
+        // A live loop protects the conditions of all its proper ancestors.
+        // Stop at a marked parent: its ancestors are already marked too.
+        let mut has_live_inner = vec![false; self.loopbody.len()];
+        for (idx, body) in self.loopbody.iter().enumerate() {
+            let Some(mut parent) = body.immed_container else { continue };
+            if has_live_inner[parent] || !self.loop_live(idx) {
                 continue;
-            };
-            let inner = (0..self.loopbody.len()).any(|j| {
-                let mut up = self.loopbody[j].immed_container;
-                while let Some(u) = up {
-                    if u == idx {
-                        return self.loop_live(j);
-                    }
-                    up = self.loopbody[u].immed_container;
-                }
-                false
-            });
-            *out.entry(top).or_insert(false) |= inner;
+            }
+            while !has_live_inner[parent] {
+                has_live_inner[parent] = true;
+                let Some(next) = self.loopbody[parent].immed_container else { break };
+                parent = next;
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        for &(idx, c) in &self.loop_conds {
+            if let Some(top) = self.top_component(c) {
+                *out.entry(top).or_insert(false) |= has_live_inner[idx];
+            }
         }
         out
+    }
+
+    /// (kuna `nestedexit`) Take a nested loop's other exit over its enclosing
+    /// loop's head.  Builder method.
+    pub fn with_nested_exit(mut self, nested_exit: bool) -> Self {
+        self.nested_exit = nested_exit;
+        self
     }
 
     /// (kuna) Install the `guardarm` verdict.  Builder method; hand-built
@@ -1894,17 +2027,14 @@ impl<'a> CollapseStructure<'a> {
             for idx in 0..self.loopbody.len() {
                 let mut body: Vec<BlockId> = Vec::new();
                 self.loopbody[idx].find_base(&mut body, self.graph);
-                {
-                    let looporder_indices = looporder.clone();
-                    LoopBody::label_containments(
-                        &body,
-                        &looporder_indices,
-                        &mut self.loopbody,
-                        idx,
-                        self.graph,
-                        &lookup,
-                    );
-                }
+                LoopBody::label_containments(
+                    &body,
+                    &looporder,
+                    &mut self.loopbody,
+                    idx,
+                    self.graph,
+                    &lookup,
+                );
                 LoopBody::clear_marks(&body, self.graph);
             }
             // loopbody.sort(): by depth (deepest first), stable.
@@ -1912,22 +2042,29 @@ impl<'a> CollapseStructure<'a> {
             for idx in 0..self.loopbody.len() {
                 let mut body: Vec<BlockId> = Vec::new();
                 self.loopbody[idx].find_base(&mut body, self.graph);
-                // findExit needs immed_container resolved against the full loopbody.
-                let looporder_snapshot = self.loopbody.clone();
                 let cond = self.loop_condition(idx);
+                let current = &self.loopbody[idx];
+                let mut exit = current.choose_exit(&body, self.graph, &self.loopbody, None, None);
                 if let Some(c) = cond {
                     self.loop_conds.push((idx, c));
-                    let mut upstream = self.loopbody[idx].clone();
-                    upstream.find_exit(&body, self.graph, &looporder_snapshot, None);
-                    self.loopbody[idx].find_exit(&body, self.graph, &looporder_snapshot, cond);
-                    self.rule_changed |= upstream.exitblock != self.loopbody[idx].exitblock;
-                } else {
-                    self.loopbody[idx].find_exit(&body, self.graph, &looporder_snapshot, None);
+                    let preferred = current.choose_exit(&body, self.graph, &self.loopbody, cond, None);
+                    self.rule_changed |= exit != preferred;
+                    exit = preferred;
                 }
-                self.loopbody[idx].order_tails(self.graph);
-                let lb = self.loopbody[idx].clone();
-                lb.extend(&mut body, self.graph);
-                self.loopbody[idx].label_exit_edges(&body, self.graph);
+                // (kuna `nestedexit`)
+                if let Some(other) =
+                    crate::p8_structure::kuna_nestedexit::other_exit(current, &body, self.graph, &self.loopbody, cond, exit)
+                {
+                    self.nested_exit_seen = true;
+                    if self.nested_exit {
+                        exit = Some(other);
+                    }
+                }
+                let current = &mut self.loopbody[idx];
+                current.exitblock = exit;
+                current.order_tails(self.graph);
+                current.extend(&mut body, self.graph);
+                current.label_exit_edges(&body, self.graph);
                 LoopBody::clear_marks(&body, self.graph);
             }
         }
@@ -2477,7 +2614,8 @@ impl<'a> CollapseStructure<'a> {
             }
 
             let graph_id = self.graph_id;
-            self.graph.new_block_if(graph_id, bl, clauseblock);
+            self.graph.new_block_if_in_pass(graph_id, bl, clauseblock, self.component_marks_clear);
+            self.component_marks_clear = true;
             return true;
         }
         false
@@ -2741,7 +2879,8 @@ impl<'a> CollapseStructure<'a> {
                 }
             }
             let graph_id = self.graph_id;
-            self.graph.new_block_if(graph_id, bl, clauseblock);
+            self.graph.new_block_if_in_pass(graph_id, bl, clauseblock, self.component_marks_clear);
+            self.component_marks_clear = true;
             return true;
         }
         false
@@ -2952,18 +3091,6 @@ impl<'a> CollapseStructure<'a> {
             }
         } else if let Some(e) = exitblock {
             // From here we have a determined exitblock
-            for i in 0..self.graph.block(e).size_in() {
-                // No in gotos to exitblock
-                if self.graph.block(e).is_goto_in(i) {
-                    return Ok(false);
-                }
-            }
-            for i in 0..self.graph.block(e).size_out() {
-                // No out gotos from exitblock
-                if self.graph.block(e).is_goto_out(i) {
-                    return Ok(false);
-                }
-            }
             for i in 0..sizeout {
                 let curbl = self.graph.block(bl).get_out(i);
                 if curbl == e {
@@ -2988,6 +3115,20 @@ impl<'a> CollapseStructure<'a> {
                 }
                 if self.graph.block(curbl).is_switch_out() {
                     return Ok(false); // Nested switch must be resolved first
+                }
+            }
+            // The common exit can have many predecessors. Check it only
+            // once the case bodies agree on the exit.
+            for i in 0..self.graph.block(e).size_in() {
+                // No in gotos to exitblock
+                if self.graph.block(e).is_goto_in(i) {
+                    return Ok(false);
+                }
+            }
+            for i in 0..self.graph.block(e).size_out() {
+                // No out gotos from exitblock
+                if self.graph.block(e).is_goto_out(i) {
+                    return Ok(false);
                 }
             }
         }
@@ -3080,18 +3221,67 @@ impl<'a> CollapseStructure<'a> {
         Ok(true)
     }
 
+    /// Reject impossible schemas before the ordered rule cascade. A
+    /// single-entry arm can loop, join the opposite arm, or join its
+    /// successor. Terminal arms belong to the deferred scan.
+    fn collapse_candidates(&self, bl: BlockId) -> (bool, bool) {
+        let b = self.graph.block(bl);
+        if b.is_switch_out() {
+            return (true, true);
+        }
+        match b.size_out() {
+            1 => {
+                let out = b.get_out(0);
+                if b.is_goto_out(0) || out == bl {
+                    return (true, false);
+                }
+                let next = self.graph.block(out);
+                let start = next.size_in() == 1
+                    && !next.is_switch_out()
+                    && b.is_decision_out(0)
+                    && (b.size_in() != 1 || self.graph.block(b.get_in(0)).size_out() != 1);
+                (start, false)
+            }
+            2 => {
+                let mut immediate = false;
+                let mut deferred = false;
+                let mut join = None;
+                for i in 0..2 {
+                    let out = b.get_out(i);
+                    if out == bl || b.is_goto_out(i) {
+                        return (true, false);
+                    }
+                    let arm = self.graph.block(out);
+                    if arm.size_in() != 1 {
+                        continue;
+                    }
+                    deferred |= arm.size_out() == 0;
+                    if arm.size_out() == 1 && !arm.is_switch_out() {
+                        let exit = arm.get_out(0);
+                        immediate |= exit == bl || exit == b.get_out(1 - i) || join == Some(exit);
+                        join = Some(exit);
+                    }
+                }
+                (immediate, deferred)
+            }
+            _ => (false, false),
+        }
+    }
+
     /// The main collapsing loop (C++ `CollapseStructure::collapseInternal`,
     /// `blockaction.cc:1768`).  Collapse everything until no additional rules
     /// apply; if handed a particular `targetbl`, try simplifying from it first.
     /// Returns the count of \e isolated FlowBlocks.
     fn collapse_internal(&mut self, mut targetbl: Option<BlockId>) -> KunaResult<int4> {
+        self.component_marks_clear = false;
         let mut isolated_count;
-        let mut fullchange;
+        let mut deferred = smallvec::SmallVec::<[BlockId; 8]>::new();
 
-        loop {
+        'collapse: loop {
             let mut change;
             loop {
                 change = false;
+                deferred.clear();
                 let mut index = 0;
                 isolated_count = 0;
                 while index < self.size() {
@@ -3109,6 +3299,14 @@ impl<'a> CollapseStructure<'a> {
                         // A completely collapsed block
                         isolated_count += 1;
                         continue; // This does not constitute a change
+                    }
+                    let (immediate, later) = self.collapse_candidates(bl);
+                    // Only a complete scan without changes supplies the deferred order.
+                    if !change && (later || self.dbg_ifne) {
+                        deferred.push(bl);
+                    }
+                    if !immediate {
+                        continue;
                     }
                     // Try each rule on the block, in C++ schema-precedence order
                     if self.rule_block_goto(bl)? {
@@ -3150,8 +3348,6 @@ impl<'a> CollapseStructure<'a> {
                 }
             }
             // Applying IfNoExit too early can cause other (preferable) rules to miss.
-            fullchange = false;
-            let mut index = 0;
             if self.dbg_ifne {
                 let order: Vec<String> =
                     (0..self.size()).map(|i| self.dbg_node(self.block_at(i))).collect();
@@ -3167,46 +3363,39 @@ impl<'a> CollapseStructure<'a> {
             // one out-edge and the loop prints as `while (true)`.  The other blocks
             // get a pass first, and a condition block whose loop still holds an
             // unstructured loop waits for `select_goto`.
+            if deferred.is_empty() {
+                break;
+            }
             let conds = if self.loop_conds.is_empty() {
                 std::collections::BTreeMap::new()
             } else {
                 self.loop_condition_nodes()
             };
-            let mut skipped = false;
             if !conds.is_empty() {
-                while index < self.size() {
-                    let bl = self.block_at(index);
+                let mut skipped = false;
+                for &bl in &deferred {
                     if conds.contains_key(&bl) {
                         skipped |= self.ifnoexit_eligible(bl);
                     } else if self.rule_block_if_no_exit(bl) {
-                        fullchange = true;
                         self.rule_changed |= skipped;
-                        break;
+                        continue 'collapse;
                     }
-                    index += 1;
                 }
-                index = 0;
-                skipped = false;
             }
-            while !fullchange && index < self.size() {
-                let bl = self.block_at(index);
+            let mut skipped = false;
+            for &bl in &deferred {
                 if conds.get(&bl) == Some(&true) {
                     skipped |= self.ifnoexit_eligible(bl);
                 } else if self.rule_block_if_no_exit(bl) {
-                    fullchange = true;
                     self.rule_changed |= skipped;
-                    break;
+                    continue 'collapse;
                 }
                 if self.rule_case_fallthru(bl)? {
-                    fullchange = true;
-                    break;
+                    continue 'collapse;
                 }
-                index += 1;
             }
-            if !fullchange {
-                self.rule_changed |= skipped;
-                break;
-            }
+            self.rule_changed |= skipped;
+            break;
         }
         Ok(isolated_count)
     }
@@ -3887,9 +4076,9 @@ impl Action for ActionBranchFlip {
 /// `ActionBlockStructure`).  Drives [`CollapseStructure`].
 pub struct ActionBlockStructure {
     base: ActionBase,
-    /// Per `o0jumps` gate state (off, on): the region structurer failed on this
+    /// Per `o0jumps` gate level (off, latches, heads): the region structurer failed on this
     /// apply's graph, so a re-structuring of the same graph skips it.
-    region_failed: [bool; 2],
+    region_failed: [bool; 3],
     /// The structure in place dropped a test from the complex set (`condfold`).
     relaxed: bool,
 }
@@ -3897,7 +4086,7 @@ pub struct ActionBlockStructure {
 impl ActionBlockStructure {
     /// Construct in group `g`.
     pub fn boxed(g: impl Into<String>) -> Box<dyn Action> {
-        Box::new(ActionBlockStructure { base: ActionBase::new(0, "blockstructure", g), region_failed: [false; 2], relaxed: false })
+        Box::new(ActionBlockStructure { base: ActionBase::new(0, "blockstructure", g), region_failed: [false; 3], relaxed: false })
     }
 }
 
@@ -3918,17 +4107,20 @@ fn copy_maps(data: &Funcdata) -> Vec<Option<BlockId>> {
 }
 
 /// Run `CollapseStructure` once over the seeded `sblocks`, returning its result,
-/// change count, the deferred condition flips and whether the loop-condition
-/// rule changed a choice.  (kuna `stackalloc`) Each proved native stack
-/// lifetime is pinned as its own region and structured first; failing to do
-/// so is the outer error, which fails the function.
+/// change count, the deferred condition flips, whether the loop-condition
+/// rule changed a choice and whether a nested loop could leave other than
+/// through its enclosing loop's head (`nestedexit`, taken when
+/// `nested_exit`).  (kuna `stackalloc`) Each proved native stack lifetime is
+/// pinned as its own region and structured first; failing to do so is the
+/// outer error, which fails the function.
 fn collapse_once(
     data: &mut Funcdata,
     loop_cond: Option<crate::p8_structure::kuna_loopcond::Rule>,
     inputs: CollapseInputs,
     guard_arm: bool,
     apply_index: u32,
-) -> KunaResult<(KunaResult<()>, int4, Vec<BlockId>, bool)> {
+    nested_exit: bool,
+) -> KunaResult<(KunaResult<()>, int4, Vec<BlockId>, bool, bool)> {
     let (exitleaf_facts, complex_blocks, condfold_sets, switch_blocks, switch_case_edges) = inputs;
     let sroot = data.sblocks_root();
     if data.get_arch().loop_continue {
@@ -3937,6 +4129,7 @@ fn collapse_once(
     let mut cc = 0;
     let mut flips = Vec::new();
     let mut rule_changed = false;
+    let mut nested_seen = false;
     for region in seed_stack_scope_regions(data)? {
         let inner_complex = region.complex_blocks(&complex_blocks);
         let inner_condfold = region.condition_sets(&condfold_sets);
@@ -3949,18 +4142,21 @@ fn collapse_once(
             .with_exitleaf_facts(inner_facts, apply_index)
             .with_guard_arm(guard_arm)
             .with_loop_cond(loop_cond)
+            .with_nested_exit(nested_exit)
             .with_complex_blocks(inner_complex)
             .with_condfold_sets(inner_condfold);
         let result = inner.collapse_all();
         cc += inner.get_change_count() + 1;
         flips.extend(inner.take_pending_flips());
         rule_changed |= inner.rule_changed;
+        nested_seen |= inner.nested_exit_seen;
         result?;
     }
     let mut collapse = CollapseStructure::new(data.sblocks_mut(), sroot)
         .with_exitleaf_facts(exitleaf_facts, apply_index)
         .with_guard_arm(guard_arm)
         .with_loop_cond(loop_cond)
+        .with_nested_exit(nested_exit)
         .with_complex_blocks(complex_blocks)
         .with_condfold_sets(condfold_sets)
         .with_switch_blocks(switch_blocks)
@@ -3972,7 +4168,7 @@ fn collapse_once(
     } else {
         flips.extend(collapse.take_pending_flips());
     }
-    Ok((res, cc, flips, rule_changed || collapse.rule_changed))
+    Ok((res, cc, flips, rule_changed || collapse.rule_changed, nested_seen || collapse.nested_exit_seen))
 }
 
 impl Action for ActionBlockStructure {
@@ -3986,34 +4182,42 @@ impl Action for ActionBlockStructure {
         if !grouplist.contains(self.get_group()) {
             return None;
         }
-        Some(Box::new(ActionBlockStructure { base: self.base.clone(), region_failed: [false; 2], relaxed: false }))
+        Some(Box::new(ActionBlockStructure { base: self.base.clone(), region_failed: [false; 3], relaxed: false }))
     }
     fn apply(&mut self, data: &mut Funcdata, ctx: &mut ActionContext) -> ApplyResult {
         // (kuna `loopcontinue auto`) when keeping the recorded jump statements'
-        // tests apart left gotos, structure once more without that and keep
-        // the form with fewer.
+        // tests apart left gotos, structure again one gate level lower (tests
+        // into a loop head fold, then all tests fold) and keep the form with
+        // the fewest gotos, the highest level on a tie.
         use crate::p8_structure::kuna_o0jumps as o0j;
         crate::kuna_body::begin_structure(data);
         let saved = data.kuna_o0jumps.is_some().then(|| o0j::orientation(data));
-        self.region_failed = [false; 2];
-        o0j::set_gate(true);
+        self.region_failed = [false; 3];
+        let top = if data.get_arch().loop_continue_heads { o0j::HEADS } else { o0j::LATCHES };
+        o0j::set_gate(top);
         let res = self.structure_granted(data, ctx);
         if let Some(saved) = saved {
-            let gated = if o0j::refused() && !ctx.deadline_expired() { o0j::gotos(data) } else { 0 };
-            if gated > 0 {
+            let mut best = if o0j::refused() && !ctx.deadline_expired() { o0j::gotos(data) } else { 0 };
+            let (mut best_level, mut level) = (top, top);
+            while best > 0 && level > o0j::OFF && o0j::refused() && !ctx.deadline_expired() {
+                level -= 1;
                 data.sblocks_clear();
                 o0j::restore_orientation(data, &saved);
-                o0j::set_gate(false);
+                o0j::set_gate(level);
                 self.structure_granted(data, ctx);
-                if o0j::gotos(data) >= gated {
-                    data.sblocks_clear();
-                    o0j::restore_orientation(data, &saved);
-                    o0j::set_gate(true);
-                    self.structure_granted(data, ctx);
+                let left = o0j::gotos(data);
+                if left < best {
+                    (best, best_level) = (left, level);
                 }
             }
+            if best_level != level {
+                data.sblocks_clear();
+                o0j::restore_orientation(data, &saved);
+                o0j::set_gate(best_level);
+                self.structure_granted(data, ctx);
+            }
         }
-        o0j::set_gate(true);
+        o0j::set_gate(o0j::HEADS);
         res
     }
 }
@@ -4117,7 +4321,7 @@ impl ActionBlockStructure {
         // unchanged `CollapseStructure` path.  OFF (default) skips this entirely and
         // output is byte-identical.
         let loop_cond = crate::p8_structure::kuna_loopcond::rule_for(data);
-        let gate = crate::p8_structure::kuna_o0jumps::gate_on() as usize;
+        let gate = crate::p8_structure::kuna_o0jumps::gate_level() as usize;
         if data.get_arch().region_structure && self.region_failed[gate] {
             if ctx.deadline_expired() {
                 return 0;
@@ -4257,7 +4461,8 @@ impl ActionBlockStructure {
         }
         // (kuna, `option loopcondhoist`) A structuring by the loop conditions that
         // prints more gotos than the upstream exit choice is not kept.
-        let retry = loop_cond.map(|_| {
+        let nested = data.get_arch().nested_exit;
+        let retry = (loop_cond.is_some() || nested).then(|| {
             (exitleaf_facts.clone(), complex_blocks.clone(), condfold_sets.clone(), switch_blocks.clone(), switch_case_edges.clone())
         });
         let once = collapse_once(
@@ -4266,22 +4471,24 @@ impl ActionBlockStructure {
             (exitleaf_facts, complex_blocks, condfold_sets, switch_blocks, switch_case_edges),
             guard_arm,
             apply_index,
+            false,
         );
-        let (mut collapse_res, mut cc, mut flips, changed) = match once {
+        let (mut collapse_res, mut cc, mut flips, changed, mut nested_seen) = match once {
             Ok(once) => once,
             Err(error) => {
                 ctx.error = Some(error);
                 return -1;
             }
         };
-        if let Some(inputs) = retry {
+        let mut kept_cond = loop_cond;
+        if let (Some(_), Some(inputs)) = (loop_cond, retry.clone()) {
             let with = crate::p8_structure::kuna_loopcond::printed_gotos(data.sblocks_ref(), data.sblocks_root());
             if collapse_res.is_ok() && with > 0 && changed {
                 let first = std::mem::take(data.sblocks_mut());
                 let seeded = copy_maps(data);
                 data.reseed_sblocks_copy();
                 let same_seed = first.root == data.sblocks_ref().root && seeded == copy_maps(data);
-                let plain = match collapse_once(data, None, inputs.clone(), guard_arm, apply_index) {
+                let plain = match collapse_once(data, None, inputs.clone(), guard_arm, apply_index, false) {
                     Ok(plain) => plain,
                     Err(error) => {
                         ctx.error = Some(error);
@@ -4290,13 +4497,47 @@ impl ActionBlockStructure {
                 };
                 let without = crate::p8_structure::kuna_loopcond::printed_gotos(data.sblocks_ref(), data.sblocks_root());
                 if plain.0.is_ok() && without < with {
-                    (collapse_res, cc, flips, _) = plain;
+                    (collapse_res, cc, flips, _, nested_seen) = plain;
+                    kept_cond = None;
                 } else if same_seed {
                     *data.sblocks_mut() = first;
                 } else {
                     data.reseed_sblocks_copy();
-                    match collapse_once(data, loop_cond, inputs, guard_arm, apply_index) {
-                        Ok(again) => (collapse_res, cc, flips, _) = again,
+                    match collapse_once(data, loop_cond, inputs, guard_arm, apply_index, false) {
+                        Ok(again) => (collapse_res, cc, flips, _, nested_seen) = again,
+                        Err(error) => {
+                            ctx.error = Some(error);
+                            return -1;
+                        }
+                    }
+                }
+            }
+        }
+        // (kuna `nestedexit`) A nested loop that left through its enclosing
+        // loop's head leaves through its other exit when that prints fewer gotos.
+        if let (true, true, true, Some(inputs)) = (nested, nested_seen, collapse_res.is_ok(), retry) {
+            let with = crate::p8_structure::kuna_loopcond::printed_gotos(data.sblocks_ref(), data.sblocks_root());
+            if with > 0 {
+                let first = std::mem::take(data.sblocks_mut());
+                let seeded = copy_maps(data);
+                data.reseed_sblocks_copy();
+                let same_seed = first.root == data.sblocks_ref().root && seeded == copy_maps(data);
+                let trial = match collapse_once(data, kept_cond, inputs.clone(), guard_arm, apply_index, true) {
+                    Ok(trial) => trial,
+                    Err(error) => {
+                        ctx.error = Some(error);
+                        return -1;
+                    }
+                };
+                let without = crate::p8_structure::kuna_loopcond::printed_gotos(data.sblocks_ref(), data.sblocks_root());
+                if trial.0.is_ok() && without < with {
+                    (collapse_res, cc, flips, _, _) = trial;
+                } else if same_seed {
+                    *data.sblocks_mut() = first;
+                } else {
+                    data.reseed_sblocks_copy();
+                    match collapse_once(data, kept_cond, inputs, guard_arm, apply_index, false) {
+                        Ok(again) => (collapse_res, cc, flips, _, _) = again,
                         Err(error) => {
                             ctx.error = Some(error);
                             return -1;
@@ -4313,8 +4554,8 @@ impl ActionBlockStructure {
             crate::p8_structure::kuna_foldentry::mark_every_jump(data.sblocks_mut(), sroot);
             let (switch_blocks, switch_case_edges) = crate::p8_structure::region_structurer::compute_switch_maps(data);
             let inputs = (Default::default(), Default::default(), Default::default(), switch_blocks, switch_case_edges);
-            match collapse_once(data, None, inputs, false, apply_index) {
-                Ok(again) => (collapse_res, cc, flips, _) = again,
+            match collapse_once(data, None, inputs, false, apply_index, false) {
+                Ok(again) => (collapse_res, cc, flips, _, _) = again,
                 Err(error) => {
                     ctx.error = Some(error);
                     return -1;

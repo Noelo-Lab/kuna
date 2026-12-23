@@ -1,0 +1,67 @@
+<decompilertest>
+<binaryimage arch="AARCH64:BE:64:v8A:default">
+<!--
+    heaprodatastring on a big-endian target: the immediate that carries the
+    tail of a copied literal must land in address order.
+
+    Source (clang 21 -O2 -fno-pic, target aarch64_be-linux-gnu):
+
+        void t33(void *d)                                       // @0x210260
+        { __builtin_memcpy(d, "abcdefghijklmnopqrstuvwxyz", 20); ((char *)d)[20] = 0; }
+        void t34(void *d)                                       // @0x210284
+        { __builtin_memcpy(d, "abcdefghijklmnopqrstuvwxyz", 18); ((char *)d)[18] = 0; }
+        void t36(void *d)                                       // @0x2102c4
+        { __builtin_memcpy(d, "abcdefghijklmnopqrstuvwxyz", 12); ((char *)d)[12] = 0; }
+
+    Each copies a prefix of the literal with a 16- or 8-byte load from
+    .rodata at 0x200158 and writes the rest from an immediate: t33 stores
+    w8 = 0x71727374 at offset 16, which big-endian memory holds as "qrst".
+    Reading the immediate's bytes least significant first spelled the tail
+    backwards ("abcdefghijklmnoptsrq"); the recovered literal must be the
+    bytes the copy writes (asserts 1 to 4). With heaprodatastring off the
+    immediate store stays (assert 5).
+-->
+<bytechunk space="ram" offset="0x200158" readonly="true">
+6162636465666768696a6b6c6d6e6f70
+7172737475767778797a00
+</bytechunk>
+<bytechunk space="ram" offset="0x210260" readonly="true">
+1f2003d5a9f7f710886e8e522001c03d
+482eae721f500039081000b90000803d
+c0035fd61f2003d589f6f710482e8e52
+2001c03d082000791f4800390000803d
+c0035fd61f2003d588f5f7101f600039
+0001c03d080940f90000803d080800f9
+c0035fd61f2003d589f4f710886d8d52
+290140f9482dad721f300039080800b9
+090000f9c0035fd6
+</bytechunk>
+<symbol space="ram" offset="0x210260" name="t33"/>
+<symbol space="ram" offset="0x210284" name="t34"/>
+<symbol space="ram" offset="0x2102c4" name="t36"/>
+</binaryimage>
+<script>
+  <com>parse line extern void t33(void *d);</com>
+  <com>parse line extern void t34(void *d);</com>
+  <com>parse line extern void t36(void *d);</com>
+  <com>lo fu t33</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu t34</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>lo fu t36</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>option heaprodatastring off</com>
+  <com>lo fu t33</com>
+  <com>decompile</com>
+  <com>print C</com>
+  <com>quit</com>
+</script>
+<stringmatch name="heaprodatastring BE #1: an immediate tail stored big-endian reads in address order" min="1" max="1">builtin_strncpy\([^;]*"abcdefghijklmnopqrst",0x15\)</stringmatch>
+<stringmatch name="heaprodatastring BE #2: a halfword immediate tail reads in address order" min="1" max="1">builtin_strncpy\([^;]*"abcdefghijklmnopqr",0x13\)</stringmatch>
+<stringmatch name="heaprodatastring BE #3: an immediate after an 8-byte load reads in address order" min="1" max="1">builtin_strncpy\([^;]*"abcdefghijkl",0xd\)</stringmatch>
+<stringmatch name="heaprodatastring BE #4: no tail is spelled backwards" min="0" max="0">tsrq|nopr|ghlk</stringmatch>
+<stringmatch name="heaprodatastring BE #5: off keeps the immediate store" min="1" max="1">= 0x71727374;</stringmatch>
+</decompilertest>

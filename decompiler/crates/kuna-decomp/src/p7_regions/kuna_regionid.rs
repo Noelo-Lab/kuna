@@ -43,6 +43,7 @@ use kuna_base::error::{KunaError, KunaResult};
 use kuna_base::types::{int4, int8, uintb};
 
 use crate::funcdata::Funcdata;
+use crate::kuna_fasthash::FxHashSet;
 use crate::kuna_regiongraph::{
     kuna_dfs_back_edges, kuna_dfs_postorder_deterministic, kuna_immediate_dominators,
     kuna_quasi_topo_sort, kuna_slice_visits, kuna_subgraph_between_nodes, KunaIncrementalDominators,
@@ -810,15 +811,56 @@ impl KunaRegionIdentifier {
         Ok(())
     }
 
+    /// A path from the head to its first latch through a different live
+    /// header proves that the slice will contain that header. The edges
+    /// into the head are cut. A latch itself can also be a header.
+    fn nested_on_latch_path(
+        &self,
+        g: &KunaRegionGraph,
+        head: KunaNodeId,
+        latching: &KunaNodeSet,
+    ) -> KunaResult<bool> {
+        if self.loop_headers.len() < 2 || latching.is_empty() {
+            return Ok(false);
+        }
+        let addr = self.pool.get(head).get_addr();
+        let other: FxHashSet<_> = self.loop_headers.iter().copied()
+            .filter(|&n| self.pool.get(n).get_addr() != addr)
+            .collect();
+        // Probe short paths before paying for the reverse reachability
+        // walk. Bound the detour into paths that leave the loop entirely.
+        const MAX_STATES: usize = 1024;
+        let mut seen = FxHashSet::default();
+        let mut stack = vec![(head, false)];
+        while let Some((node, nested)) = stack.pop() {
+            for &succ in g.get_succs(node)? {
+                if seen.len() >= MAX_STATES {
+                    return kuna_slice_visits(g, &self.pool, head, latching, |n| other.contains(&n));
+                }
+                if succ == head {
+                    continue;
+                }
+                let crossed = nested || other.contains(&succ);
+                if latching.contains(&self.pool.key(succ)) {
+                    if crossed {
+                        return Ok(true);
+                    }
+                } else if seen.insert((succ, crossed)) {
+                    stack.push((succ, crossed));
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// RI `_find_initial_loop_nodes` (l.290) (C++ `findInitialLoopNodes`).
     ///
     /// The back edges are the ones `find_loop_headers` found on the same
     /// graph. (kuna) Answers `false`, leaving `res` alone, once the slice from
     /// `head` to its latching nodes holds another live loop header: the
     /// switch-case expansion below only adds nodes, so `make_cyclic_region`
-    /// would refuse the loop for that header anyway. The slice's forward walk
-    /// is tried first, since it can see such a header without building the
-    /// slice ([`kuna_slice_visits`]).
+    /// would refuse the loop for that header anyway. Look for a path through
+    /// such a header before materializing the slice.
     fn find_initial_loop_nodes(
         &self,
         g: &KunaRegionGraph,
@@ -831,8 +873,7 @@ impl KunaRegionIdentifier {
                 latching.insert(self.pool.key(src));
             }
         }
-        let nested = |n| self.holds_other_header(head, std::iter::once(n));
-        if kuna_slice_visits(g, &self.pool, head, &latching, nested)? {
+        if self.nested_on_latch_path(g, head, &latching)? {
             return Ok(false);
         }
         let mut loop_sub = KunaRegionGraph::new();
@@ -2529,6 +2570,60 @@ mod tests {
             .collect();
         out.sort();
         out
+    }
+
+    #[test]
+    fn nested_latch_search_agrees_with_slicing() {
+        for bits in 0..(1u32 << 12) {
+            let mut ri = KunaRegionIdentifier::new();
+            let nodes = [1, 2, 3, 3].map(|addr| ri.add_synthetic_block(addr));
+            for (i, &node) in nodes.iter().enumerate() {
+                ri.node_order.insert(node, (i as int4, 0));
+            }
+            let mut bit = 0;
+            for &from in &nodes {
+                for &to in &nodes {
+                    if from != to {
+                        if bits & (1 << bit) != 0 {
+                            ri.add_synthetic_edge(from, to);
+                        }
+                        bit += 1;
+                    }
+                }
+            }
+            ri.add_synthetic_edge(nodes[1], nodes[1]);
+            ri.start_node = Some(nodes[0]);
+            let graph = std::mem::take(&mut ri.work_graph);
+            let mut headers = Vec::new();
+            ri.find_loop_headers(&graph, &mut headers).unwrap();
+            for &head in &headers {
+                let frontier = ri.back_edges.iter()
+                    .filter_map(|&(a, b)| (b == head).then(|| ri.pool.key(a)))
+                    .collect();
+                let mut slice = KunaRegionGraph::new();
+                ri.slice_graph(&graph, head, &frontier, true, &mut slice).unwrap();
+                for &other in &headers {
+                    ri.loop_headers = vec![head, other];
+                    let found = ri.nested_on_latch_path(&graph, head, &frontier).unwrap();
+                    let nested = ri.pool.get(head).get_addr() != ri.pool.get(other).get_addr()
+                        && slice.contains_node(other);
+                    assert_eq!(found, nested, "edges={bits:#x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn long_latch_path_falls_back_to_slice_reachability() {
+        let mut ri = KunaRegionIdentifier::new();
+        let path: Vec<_> = (0..1500).map(|i| ri.add_synthetic_block(i)).collect();
+        for pair in path.windows(2) {
+            ri.add_synthetic_edge(pair[0], pair[1]);
+        }
+        ri.add_synthetic_edge(path[1499], path[0]);
+        ri.loop_headers = vec![path[0], path[1200]];
+        let frontier = [ri.pool.key(path[1499])].into_iter().collect();
+        assert!(ri.nested_on_latch_path(&ri.work_graph, path[0], &frontier).unwrap());
     }
 
     #[test]

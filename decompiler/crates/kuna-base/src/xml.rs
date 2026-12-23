@@ -1788,9 +1788,9 @@ mod tests {
         // constant in EAX selects and takes the ABI registers as its arguments
         // (option off = two `(*(code *)swi(0x80))()` indirect calls with every
         // argument dead-coded away)
-        // and kuna-entrymainproto / the PE CRT startup's argc/argv/envp call site
-        // types the entry function it calls (wiring-only on the XML path -- the
-        // analyzer tier is real-object only)
+        // and kuna-entrymainproto / a PE's main, wmain and WinMain take the declaration
+        // the C runtime calls them with, and a register main leaves alone is not an
+        // argument of its first call
         // and kuna-switchselector / a lowered-switch cascade whose selector the
         // install cannot re-read is declined, so the compiler's if/else-if chain
         // over the real parameter survives (option off = `switch(0)`, every case
@@ -2443,7 +2443,115 @@ mod tests {
         // and kuna-varargstale / a variadic call's tail slot is an argument only when written for it
         // and ghangr-go-string-args / a validated Go string argument is one string parameter (option gostringargs)
         // and kuna-macho-rust-names / a Mach-O image's `__R` v0 Rust names demangle
-        assert_eq!(count, 1065, "corpus file count drifted");
+        // and kuna-x86-evex-gpr-broadcast / an EVEX broadcast reads its general register
+        // and kuna-sehthiscall / a callee that calls an import pops what the import's declaration states
+        // and kuna-c-pragma-pack / a record a _Pragma("pack(N)") lays out, and a zero-length array member
+        // and kuna-x86-high-bits-ignored-32/-compat32 / VEX/EVEX register bits 8-31 are ignored outside 64-bit mode
+        // and kuna-framepointee-alias64, -alloca32, -elements64, -mix32 / a frame buffer's element type stays off pointers it is only compared with or below (option framepointee)
+        // and kuna-c-bitfield-layout / a struct with bitfields is laid out as GCC and Clang lay it out
+        // and kuna-x86-evex-masked-store-blend / EVEX stores and blends follow their opmask
+        // and kuna-x86-vsib-index/-32/-compat32 / gathers and scatters index with a vector register in every mode
+        // and kuna-x86-evex-compress-cvtps2ph / a compress packs its selected elements, VCVTPS2PH writes every half
+        // and kuna-passthrough-overstated-arm / a callee's overstated list leaves its core registers to its body
+        // and kuna-passthroughretcall / a wrapper returns the result of a callee it passes a stack argument
+        // and kuna-passthroughstrstack-arm / ARM stack arguments stored from registers count
+        // and kuna-returnfilledslot-arm / a frame slot a call fills is a computed return
+        // and kuna-passthroughstrstack-ppc / a PowerPC local's store is no stack argument of a short callee
+        // and kuna-x86-evex-scatter-store / a scatter stores each selected element at its own address
+        // and gh2180-data-symbol-demangle / data objects print under their demangled names
+        // and kuna-libmprotos / an x86 or AArch64 call to a <math.h> import or difftime passes its declared arguments
+        // and kuna-switchcount / a `cmp $4; jae` jump table is read as four cases
+        // and kuna-regionite-falseclause / a false-edge if-then prints one guard with option regionfalseclause off and on
+        // and kuna-gscookie / the x86 /GS cookie check takes only the cookie
+        // and kuna-loopcontinue-head / -O0 continues into a while test stay apart with loopcontinue auto
+        // and kuna-valuechain / a size or count in && / || keeps its zero comparison (truthycond valuechain)
+        // and kuna-loopexittail / the exit tests that end an unoptimized do loop print as its condition (option loopexitcond tail)
+        // and kuna-looptest-wrapend / a wrapped end index &p[(ulong)(n - 1) + 1] lets the loop guard go
+        // and kuna-looptest-locator / a __ctype_b_loc() call before a loop lets the loop guard go
+        // and kuna-latchthread / a latch test the compiler jumped past is put back
+        // and kuna-boolrettree-thumb / an optimized tail of guards returning 0/1 returns one && expression
+        // and kuna-tailform-claimed / a tail holding a dropped loop guard is rewritten like any other
+        // and kuna-looptest-split / a loop guard folded into a short-circuit condition drops
+        // and kuna-exitjoin / a loop's exits keep one return block, so the loop prints its test
+        // and kuna-iteexpr-samevar / computed-arm if/else assigning one variable in two registers prints as ?:
+        // and kuna-stdiomacro / glibc's inlined putc_unlocked and getc_unlocked fast paths print as the call
+        // and kuna-errtail / a cross-jumped error tail splits back into one per guard (option errtail)
+        // and kuna-armtail / a nested block's last constant guard wraps the statements after it (option armtail)
+        // and kuna-calleereadarg-zeroing / a zeroing idiom in the entry block is no vector-register count
+        // and kuna-calleereadarg-calleepad-thumb / gcc's alignment pad in a callee's entry is no register save
+        // and kuna-thumb-function-names / a re-homed Thumb function symbol keeps its demangled name
+        // and kuna-varargsave-a64 / an AArch64 va_start folds its register save area only where every store and read is proven
+        // and kuna-importslot / an import's address slot is never decoded as code
+        // and gh1883-laneglue-x64 / a float cvtdq2ps leaves in xmm0's low lane is the return
+        // and kuna-signmask / a float negated or masked by a read-only sign mask returns a float
+        // and structmerge-flow / the merge through calls leaves single-function decompiles and the shape rule alone
+        // and kuna-heaprodatastring / heap-destination wide/overlapping rodata STORE copies collapse
+        // and kuna-heaprodatastring-be / a big-endian immediate tail of a heap rodata copy reads in address order
+        // and kuna-heaprodatastring-escape / no byte a call may change, and a read before the copy stays before it
+        // and kuna-revisitcalls / a revisit keeps a call's narrower creations, joined after the call
+        // and kuna-voidtailloop / a loop exit to a void function's end prints as break (voidtailreturn break)
+        // and kuna-looptest-init / a rotated loop's skip-path value prints as an initial assignment
+        // and kuna-loadchain / a byte read from memory in a loop test keeps its zero comparison (truthycond loadchain)
+        // and kuna-busywait / a do loop of one call read only by its test prints as a busy wait (option loopexitcond)
+        // and kuna-libcslot / a libc record keeps a shared slot only where a call takes it by name
+        // and kuna-testjoin / a test gcc copied in front of a loop joins its copy with option testjoin on and off
+        // and kuna-looptest-count / a guard-pinned end prints as a scaled or recast count
+        // and structmerge-flow-members / a member is followed only after a whole-program batch
+        // and kuna-headsink / a loop's pipelined first load runs at the loop top (option headsink)
+        // and kuna-looplead / the test opening a void function's last while( true ) prints as its condition (loopexitcond)
+        // and kuna-gotimportcalls / a call through an import's GOT slot is a call to that import
+        // and kuna-countedstoreguard / a counted loop's bit store into a zeroed stack array reaches the copy after it
+        // and kuna-formatstring-register / a format pointer copied from a callee-saved register is resolved at load
+        // and kuna-looptest-bodyvar / a bound the body reloads, tested by the guard by name, prints at the top
+        // and kuna-prototype-calls-win64 / a declared Windows x64 callee governs its calls; a forwarder takes what it hands on
+        // and gh2193-postloop-stackstore / a register stored into an array stays on the binary's side of a loop or call that may write it
+        // and kuna-thumb-versioned-names / a re-homed Thumb function keeps the loader's version-stripped name
+        // and kuna-outline-report / each inlined copy of a helper names its out-of-line twin (outline report)
+        // and kuna-forstep / a top-tested loop's step prints as the for update (option forstep)
+        // and kuna-compactc / option compactc leaves out storage comments and structuring notes and shortens union puns
+        // and kuna-framelesshome / a frameless -O0 function homes its parameter (option framelesshome)
+        // and kuna-teststep / a latch test of a count before its step tests the stepped value (testsink step)
+        // and kuna-nesteddo / a retry of one call in two nested do loops prints as one do-while joined by || (option loopexitcond)
+        // and kuna-threadguard / a loop guard's skip edge threaded past the post-loop test goes back through it
+        // and kuna-repframe / a rep fill or copy into the function's own frame is a builtin (repstring frame)
+        // and kuna-condstmts-nest / a call ahead of a later && test starts a nested if (condstmts nest)
+        // and kuna-vftableshape / a /GR- PE names the vftables its constructors store (option vftableshape)
+        // and kuna-testjoin-entry / a loop entered at its bottom test gets one entry (testjoin entry)
+        // and kuna-retarms / a merged return splits per arm beside a one-block if (option retarms)
+        // and kuna-latchthread-inner / an inner loop sharing its outer loop's head stays an inner loop
+        // and kuna-exitthread / a loop exit sent past the code after the loop goes back through it
+        // and kuna-tailelse / a function-tail if/else whose arms gcc gave their own returns (option tailelse)
+        // and kuna-loopcalltail / an optimized do loop's exit test right after a call prints in its condition (option loopexitcond calltail)
+        // and kuna-nestedexit / a nested loop leaves through its other exit when its first is the enclosing loop's head
+        // and kuna-flaghoist / a flag cleared on each failed test prints one clear before one && test (option flaghoist)
+        // and kuna-deadtail / a return tail copied to its gotos is not printed again after a return
+        // and kuna-tailjoin / a function tail gcc copied into a returning if arm prints once (option tailjoin)
+        // and kuna-retbranch / an unoptimized branch whose two edges reach one exit keeps its if (option retbranch)
+        // and kuna-guardwin / a slot past four elements read after an unbounded indexed frame store reads the array
+        // and kuna-statedwrite / a slot inside the bytes a call states it writes past the gap is the buffer's
+        // and kuna-wintypes / Windows library calls carry the SDK's parameters, typedef names and structures (option wintypes)
+        // and kuna-varhomes / a local's comment names the one location it lives in (option varhomes)
+        // and kuna-stringcalls / the string routines MSVC inlines print as calls (option stringcalls)
+        // and kuna-divnarrow / a division at the width of its operands, not of the divide instruction
+        // and kuna-splitinit, -regs / a string buffer and the zero fill behind its text are one array (option arraysize)
+        // and kuna-splitinit-apart / a text and a zeroed array behind it that is passed, stored or read in place stay two
+        // and kuna-winconstants / a Windows API call's constants print as the SDK's names (option wintypes constants)
+        // and kuna-crtnames / a PE's static C runtime functions are named (option crtnames)
+        // and kuna-sehentry / a frame size loaded back past a call of unknown pop resolves the stack pointer
+        // and kuna-cexitreturns / a call to _cexit returns to its caller
+        // and kuna-crtbehave / a PE's string and memory routines are named by what they do (option crtnames)
+        // and kuna-procaddress / GetProcAddress of an API's name returns a pointer to the API (option wintypes)
+        // and kuna-popmix / an undeclared C runtime import pops nothing, and a pointer difference is no stack address
+        // and kuna-popmix-gcc / a C runtime import's bound pop does not move a declared pop's error
+        // and kuna-popmix-near / a register call keeps the guess beside such a pop, a decorated or ordinal export is not __cdecl
+        // and kuna-arrayextent-long / a table of 270 pointers walked to its null entry is one array (option arrayextent)
+        // and kuna-arraysize-fill / a fill or copy longer than the local at its start makes the local that long (option arraysize)
+        // and kuna-arraysize-fill-x64 / an index past a clear joins the buffer, an object with a clear of its own stays apart
+        // and kuna-varhomes-copy / a copy's comment names where the copy is kept, not the variable it copies
+        // and kuna-sdkrecord / a Windows record keeps its slot through the merge's copies and a call taking it twice
+        // and kuna-fileptr / a PE's msvcrt.dll stream slots are FILE * with that runtime's members (option libctypes)
+        // and kuna-guimain / WinMain and DllMain named from the arguments an old MSVC startup passes them
+        assert_eq!(count, 1184, "corpus file count drifted");
     }
 
     /// ~20 representative SLEIGH spec files across varied processors

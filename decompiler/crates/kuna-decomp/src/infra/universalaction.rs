@@ -434,6 +434,8 @@ pub fn universal_sched(
         rrow!("divchain", "analysis", crate::ruleaction_7::RuleDivChain),
         rrow!("signnearmult", "analysis", crate::ruleaction_7::RuleSignNearMult),
         rrow!("modopt", "analysis", crate::ruleaction_7::RuleModOpt),
+        // (kuna) after modopt, so a constant remainder is recognized first.
+        rrow!("divnarrow", "analysis", crate::kuna_divnarrow::RuleDivNarrow::new("analysis")),
         rrow!("signmod2nopt", "analysis", crate::ruleaction_7::RuleSignMod2nOpt),
         rrow!("signmod2nopt2", "analysis", crate::ruleaction_7::RuleSignMod2nOpt2),
         rrow!("signmod2opt", "analysis", crate::ruleaction_7::RuleSignMod2Opt),
@@ -525,6 +527,7 @@ pub fn universal_sched(
         rrow!("stringstore", "constsequence", crate::constseq::RuleStringStore::new("constsequence")),
         rrow!("memsetcopy", "constsequence", crate::kuna_memsetsequence::RuleMemsetCopy::with_group(false, "constsequence")),
         rrow!("rodatastringcopy", "constsequence", crate::kuna_rodatastring::RuleRodataStringCopy::with_group(false, "constsequence")),
+        rrow!("heaprodatastring", "constsequence", crate::kuna_heaprodatastring::RuleHeapRodataString::new(false)),
         rrow!("fatstr", "constsequence", crate::kuna_fatstr::RuleFatStr::with_group(false, "constsequence")),
         rrow!("bitfield_store", "bitfields", crate::bitfield::RuleBitFieldStore),
         rrow!("bitfield_out", "bitfields", crate::bitfield::RuleBitFieldOut),
@@ -643,6 +646,7 @@ pub fn universal_sched(
             act!(ActionUnreachable::boxed("unreachable")),
             act!(ActionNodeJoin::boxed("nodejoin")),
             act!(crate::p8_structure::kuna_latchjoin::ActionLatchJoin::boxed("nodejoin")),
+            act!(crate::p8_structure::kuna_testjoin::ActionTestJoin::boxed("nodejoin")),
             act!(Box::new(crate::condexe::ActionConditionalExe::new("conditionalexe"))),
             act!(ActionConditionalConst::boxed("analysis")),
         ],
@@ -722,6 +726,28 @@ pub fn universal_sched(
             // `rep movs`, `rep stos` and `repz cmpsb`, collapsed into a copy,
             // fill or compare builtin by removing the edge into the body.
             act!(Box::new(crate::kuna_repstring::ActionRepString::new("returnsplit"))),
+            // (kuna) stringcalls (option `stringcalls`): the byte loop MSVC
+            // expands strlen, strcmp and strcpy to, collapsed into the call by
+            // giving it its final values and removing its back edge.
+            act!(Box::new(crate::kuna_strloop::ActionStrLoop::new("returnsplit"))),
+            // (kuna) stringcalls: the word and byte halves of an inlined copy
+            // are one call, and a copy of a whole string is strcpy or strcat.
+            act!(Box::new(crate::kuna_strmerge::ActionStrMerge::new("returnsplit"))),
+            // (kuna) stdiomacro (option `stdiomacro`): glibc's inlined
+            // putc_unlocked/getc_unlocked diamond becomes the call by turning
+            // the `__overflow`/`__uflow` call into the builtin and removing the
+            // edge into the fast arm.
+            act!(Box::new(crate::kuna_stdiomacro::ActionStdioMacro::new(false, "returnsplit"))),
+            // (kuna) threadguard: send a rotated loop's guard skip edge back
+            // through the post-loop test gcc threaded it past.
+            act!(crate::p8_structure::kuna_threadguard::ActionThreadGuard::boxed("returnsplit")),
+            // (kuna) exitjoin (option `exitjoin`): join the identical return
+            // blocks a loop's exits reach, once, before the return duplicators.
+            act!(crate::p8_structure::kuna_exitjoin::ActionExitJoin::boxed("returnsplit")),
+            // (kuna) exitthread (option `exitthread`): send a loop exit gcc
+            // jump-threaded past the code after the loop, or into its own copy
+            // of that code, back through it.
+            act!(crate::p8_structure::kuna_exitthread::ActionExitThread::boxed("returnsplit")),
             act!(ActionReturnSplit::boxed("returnsplit")),
             // (kuna) angr SAILR gotoless `ReturnDuplicatorHigh` (option `returndup`,
             // default-OFF).  Runs right after ActionReturnSplit (the goto-driven
@@ -737,6 +763,9 @@ pub fn universal_sched(
             // (kuna) `returndup calls`: split a cross-jumped `call f; return`
             // block per predecessor.
             act!(crate::p8_structure::kuna_returndupcalls::ActionReturnDupCalls::boxed("returnsplit")),
+            // (kuna) `errtail`: split the error tail gcc cross-jumped between
+            // a chain of guard clauses, one copy per guard.
+            act!(crate::p8_structure::kuna_errtail::ActionErrTail::boxed("returnsplit")),
             // (kuna) `tailmerge on`: split a merged tail call back per path when
             // its paths pass different arguments.
             act!(crate::p8_structure::kuna_tailmerge::ActionTailMergeSplit::boxed("returnsplit")),
@@ -826,6 +855,9 @@ pub fn universal_sched(
             act!(ActionNormalizeBranches::boxed("normalizebranches")),
             act!(crate::kuna_armfloatargs::ActionArmFloatArgs::boxed("merge")),
             act!(crate::p9_emit::kuna_returnselector::ActionReturnSelector::boxed("merge")),
+            // (kuna) testsink step: a latch test of a carried value tests its
+            // stepped value instead, before merging decides the test's flag.
+            act!(crate::p8_structure::kuna_teststep::ActionTestStep::boxed("blockrecovery")),
             act!(ActionAssignHigh::boxed("merge")),
             act!(ActionMergeRequired::boxed("merge")),
             act!(ActionMarkExplicit::boxed("merge")),
@@ -840,6 +872,14 @@ pub fn universal_sched(
             act!(ActionHideShadow::boxed("merge")),
             act!(ActionCopyMarker::boxed("merge")),
             act!(crate::kuna_typevote::ActionTypeVote::boxed("typerecovery")),
+            // (kuna) testsink: run a loop latch's statements ahead of the exit test
+            // in front of them, so the latch block empties and the late
+            // do-nothing pass below removes it.
+            // (kuna) headsink: run the statement a loop's latch and its entry
+            // both end with once, at the loop top, ahead of testsink so the
+            // latch's remaining statements can still move.
+            act!(crate::p8_structure::kuna_headsink::ActionHeadSink::boxed("blockrecovery")),
+            act!(crate::p8_structure::kuna_testsink::ActionTestSink::boxed("blockrecovery")),
             act!(ActionLateDoNothing::boxed("blockrecovery")),
             act!(ActionBlockStructure::boxed("blockrecovery")),
             act!(ActionPreferComplement::boxed("blockrecovery", false)),
@@ -892,6 +932,15 @@ pub fn universal_sched(
             act!(crate::p8_structure::kuna_fatalchain::ActionFatalChain::boxed("blockrecovery")),
             act!(crate::p8_structure::kuna_retshape::ActionRetShape::boxed("blockrecovery")),
             act!(crate::p8_structure::kuna_tailform::ActionTailForm::boxed("blockrecovery")),
+            // (kuna `armtail`) a nested block's last constant guard
+            // `if (c) return K; S; return K;` prints `if (!c) { S } return K;`.
+            act!(crate::p8_structure::kuna_armtail::ActionArmTail::boxed("blockrecovery")),
+            // (kuna `flaghoist`) `if (a) v = K; else if (b) v = K; else { S; v = K2; }`
+            // prints `v = K; if (!a && !b) { S; v = K2; }` (print-tree edit only).
+            act!(crate::p8_structure::kuna_flaghoist::ActionFlagHoist::boxed("blockrecovery")),
+            // (kuna `tailjoin`) `if (c) { A; S; return; } S;` prints `if (c) { A; } S;`
+            // (print-only: the arm's copy of `S` is skipped).
+            act!(crate::p8_structure::kuna_tailjoin::ActionTailJoin::boxed("blockrecovery")),
             act!(crate::p8_structure::kuna_boolret::ActionBoolRet::boxed("blockrecovery")),
             // (kuna) angr ITERegionConverter (option `iteregion`, default-OFF — a
             // runtime choice).  After the tree is final + goto targets labelled,
@@ -908,6 +957,8 @@ pub fn universal_sched(
             act!(crate::p8_structure::kuna_iteboolean::ActionIteBoolean::boxed("blockrecovery")),
             // (kuna `condfold auto`) `if (a) { if (b) S }` prints `if (a && b) S`.
             act!(crate::p8_structure::kuna_nestand::ActionNestAnd::boxed("blockrecovery")),
+            // (kuna `condstmts nest`) `if (a && (f(), b)) S` prints `if (a) { f(); if (b) S }`.
+            act!(crate::p8_structure::kuna_condnest::ActionCondNest::boxed("blockrecovery")),
             // (kuna) paramcopyhoist (option `paramcopyhoist`, default-OFF - a runtime
             // choice).  Re-anchors an unmodified incoming parameter's trim COPY in the
             // entry block so its copy-shadow prints with the other parameter spills.

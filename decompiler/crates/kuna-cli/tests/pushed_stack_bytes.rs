@@ -285,11 +285,11 @@ fn short_copies_keep_their_bytes_in_each_storage_mode() {
     for mode in ["default", "views", "alias"] {
         for (name, code) in decompile(mode) {
             if matches!(name.as_str(), "LargeStackByteCopy" | "DynamicStackByteCopy") {
-                assert!(code.contains("while ("), "unproved loop expanded: {code}");
+                assert!(code.contains("while (") || code.contains("for ("), "unproved loop expanded: {code}");
                 continue;
             }
             assert!(
-                !code.contains("while ("),
+                !code.contains("while (") && !code.contains("for ("),
                 "short copy stayed indirect: {code}"
             );
             assert!(

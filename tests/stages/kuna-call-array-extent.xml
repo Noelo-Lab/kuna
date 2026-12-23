@@ -111,7 +111,7 @@
 <stringmatch name="CALL-ARRAY-EXTENT #7: caller-defined scalar blocks frame-wide coalescing" min="1" max="1">uint4 separate_word\(uint4 seed\)
 \{
   uint4 v1 \[2\]; // stack - 0x10
-  uint4 v2; // i0 \| o0 \| stack - 0x8
+  uint4 v2; // stack - 0x8
 
   v2 = seed;</stringmatch>
 <stringmatch name="CALL-ARRAY-EXTENT #8: caller-defined scalar remains separate" min="1" max="1">touch_word\(v1\);
@@ -123,12 +123,12 @@
 <stringmatch name="CALL-ARRAY-EXTENT #12: loop-carried pointer declines" min="2" max="2">uint4 v[0-9]+ \[13\];</stringmatch>
 <stringmatch name="CALL-ARRAY-EXTENT #13: lower initialized scalar remains separate" min="2" max="2">uint4 lower_scalar_output\(uint4 seed\)
 \{
-  uint4 v1; // i0 \| o0 \| stack - 0x34</stringmatch>
+  uint4 v1; // stack - 0x34$</stringmatch>
 <stringmatch name="CALL-ARRAY-EXTENT #14: lower scalar does not block output repair" min="1" max="1">fill_words\(v2,seed\);
   return v1 \+ v2\[2\];</stringmatch>
 <stringmatch name="CALL-ARRAY-EXTENT #15: initialized scalar after parent declines" min="2" max="2">uint4 v2; // stack - 0x30
   int4 v3; // l1
-  uint4 v4; // i0 \| o0 \| stack - 0x2c</stringmatch>
+  uint4 v4; // stack - 0x2c$</stringmatch>
 <stringmatch name="CALL-ARRAY-EXTENT #16: conflicting duplicate pointees decline" min="2" max="2">mixed_words\(v1,\(uint8 \*\)v1\);
   return v2;</stringmatch>
 </decompilertest>

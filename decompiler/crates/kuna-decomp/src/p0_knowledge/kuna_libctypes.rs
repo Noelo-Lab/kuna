@@ -56,7 +56,8 @@ pub const LIBCTYPES_ENV: &str = "KUNA_LIBCTYPES";
 ///
 /// The two enabled values differ only in what is inside the shell, never in
 /// which slots are named: `opaque` interns a sized, fieldless, incomplete
-/// struct, so `f->_IO_read_ptr` renders as `f->field_0x8`; `glibc` fills the
+/// struct, so `f->_IO_read_ptr` renders as a word at its offset,
+/// `((unsigned char **)f)[1]`; `glibc` fills the
 /// nine aggregates whose layout is PUBLIC in the installed headers with their
 /// real x86-64 fields, so the same access renders under its own name and the
 /// loaded value carries the field's type.
@@ -73,8 +74,8 @@ pub enum LibcTypesLayout {
 }
 
 /// The layout this process asks for, from [`LIBCTYPES_ENV`]. Unset ⇒
-/// [`LibcTypesLayout::Opaque`] (the shipped default); an unrecognised token is
-/// read as `Opaque` rather than refused, because this is a bridge, not the
+/// [`LibcTypesLayout::Glibc`] (the shipped default); an unrecognised token is
+/// read as the default rather than refused, because this is a bridge, not the
 /// validator — `Architecture::set_kuna_option` rejects a bad value at the
 /// `option` line, where the operator can see it.
 pub fn libctypes_layout() -> LibcTypesLayout {
@@ -89,14 +90,52 @@ pub fn libctypes_enabled() -> bool {
 }
 
 /// Every aggregate the table may name, under the spelling it is interned and
-/// printed with, plus `_IO_FILE`: glibc's own tag for `FILE`, which an image's
-/// debug info defines and the table adopts. Kept in step with the widths in
+/// printed with, plus `_IO_FILE` and `_iobuf`: glibc's and the Microsoft
+/// runtimes' own tags for `FILE`, which an image's debug info defines and the
+/// table adopts. Kept in step with the widths in
 /// `kuna_analysis`'s `NAMED_AGGREGATES` by a test there.
 pub const AGGREGATE_NAMES: &[&str] = &[
+    "DIR", "FILE", "_IO_FILE", "_iobuf", "addrinfo", "dirent", "fd_set", "group", "hostent", "iovec",
+    "itimerval", "lconv", "mbstate_t", "msghdr", "obstack", "option", "passwd", "pollfd",
+    "pthread_mutex_t", "re_pattern_buffer", "rlimit", "rusage", "servent", "sigaction",
+    "sigset_t", "sockaddr", "spwd", "stat", "stat64", "statfs", "statvfs", "statvfs64",
+    "termios", "timespec", "timeval", "tm", "utimbuf", "utmp", "utmpx", "utsname",
+];
+
+/// The [`AGGREGATE_NAMES`] the tables carried before `glibc` laid records out.
+/// A record the image's DWARF or the program defines under one of the others
+/// (`addrinfo`, `utsname`, ...) is the program's own type, and `kuna_libcfit`
+/// does not measure a pointer to it against the record's width.
+pub const NAMED_BEFORE_LAYOUTS: &[&str] = &[
     "DIR", "FILE", "_IO_FILE", "dirent", "group", "lconv", "mbstate_t", "obstack",
     "option", "passwd", "pthread_mutex_t", "re_pattern_buffer", "sigaction", "sigset_t",
     "sockaddr", "spwd", "stat", "statfs", "termios", "timespec", "timeval", "tm", "utmp",
     "utmpx",
+];
+
+/// The prototype parameters that point at a record of a name in
+/// [`NAMED_BEFORE_LAYOUTS`] but came with the layouts, `void *` before:
+/// (function, parameter index). `select` took its `timeval *` as `void *`
+/// until `fd_set` had a layout, so no slot held a `timeval` for it, and
+/// `kuna_libcslot` asks about such a record like one under a new name. Kept in
+/// step with `kuna_analysis`'s tables by a test there.
+pub const OLDER_RECORDS_GAINED_WITH_LAYOUTS: &[(&str, usize)] =
+    &[("ppoll", 2), ("pselect", 4), ("select", 4), ("strptime", 2)];
+
+/// The parameters that take a pair of records but stay `void *` in the
+/// prototypes, since naming one element would shrink the caller's array to it:
+/// (function, parameter index, record). `kuna_libcslot` reads one as a claim
+/// on the frame slot it is handed, so a `struct stat` sharing the slot with
+/// the `timespec` pair `utimensat` takes is given back (coreutils `install`'s
+/// `install_file_in_file`). Kept in step with `kuna_analysis`'s tables by a
+/// test there.
+pub const RECORD_PAIR_PARAMS: &[(&str, usize, &str)] = &[
+    ("futimens", 1, "timespec"),
+    ("futimes", 1, "timeval"),
+    ("futimesat", 2, "timeval"),
+    ("lutimes", 1, "timeval"),
+    ("utimensat", 2, "timespec"),
+    ("utimes", 1, "timeval"),
 ];
 
 /// Export a `set_kuna_option("libctypes", val)` choice to [`LIBCTYPES_ENV`] so a
@@ -118,25 +157,32 @@ pub fn set_libctypes_env_layout(layout: LibcTypesLayout) {
 mod tests {
     use super::*;
 
-    /// The gate defaults on (unset env), only the off-tokens disable it, and
-    /// `glibc` is the one token that asks for the field layouts. Serialized by
-    /// being a single test (env is process-global).
+    #[test]
+    fn the_names_before_layouts_are_aggregate_names() {
+        for name in NAMED_BEFORE_LAYOUTS {
+            assert!(AGGREGATE_NAMES.contains(name), "{name}");
+        }
+    }
+
+    /// The gate defaults to `glibc` (unset env), only the off-tokens disable
+    /// it, and the on-words ask for the fieldless shells. Serialized by being a
+    /// single test (env is process-global).
     #[test]
     fn libctypes_env_gate() {
         std::env::remove_var(LIBCTYPES_ENV);
         assert!(libctypes_enabled(), "unset => default-on");
-        assert_eq!(libctypes_layout(), LibcTypesLayout::Opaque, "unset => opaque");
+        assert_eq!(libctypes_layout(), LibcTypesLayout::Glibc, "unset => glibc");
         for off in ["off", "0", "false", "OFF", " off "] {
             std::env::set_var(LIBCTYPES_ENV, off);
             assert!(!libctypes_enabled(), "`{off}` should disable");
             assert_eq!(libctypes_layout(), LibcTypesLayout::Off);
         }
-        for on in ["opaque", "on", "1", "true", "OPAQUE", " opaque ", ""] {
+        for on in ["opaque", "on", "1", "true", "OPAQUE", " opaque "] {
             std::env::set_var(LIBCTYPES_ENV, on);
             assert!(libctypes_enabled(), "`{on}` should enable");
             assert_eq!(libctypes_layout(), LibcTypesLayout::Opaque, "`{on}` is not a layout");
         }
-        for g in ["glibc", "GLIBC", " glibc "] {
+        for g in ["glibc", "GLIBC", " glibc ", "", "future"] {
             std::env::set_var(LIBCTYPES_ENV, g);
             assert!(libctypes_enabled(), "`{g}` should enable");
             assert_eq!(libctypes_layout(), LibcTypesLayout::Glibc, "`{g}` asks for layouts");

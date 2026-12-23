@@ -253,8 +253,18 @@ impl FlowEnvironment for ArchFlowEnv {
     fn query_call_return_pop(&self, entry: &Address) -> Option<u32> {
         crate::p4_calls::kuna_calleestackargs::callee_return_pop(self.arch(), entry)
     }
+    fn query_call_stack_probe_size(&self, entry: &Address) -> Option<kuna_num::pcoderaw::VarnodeData> {
+        let arch = self.arch();
+        if !arch.kuna_stack_probes.contains(&entry.get_offset()) {
+            return None;
+        }
+        arch.translate().probe_register("EAX").map(|eax| kuna_sleigh::translate::varnode_data_from_storage(&eax))
+    }
     fn query_call_moves_stack(&self, entry: &Address) -> bool {
         crate::p4_calls::kuna_calleestackargs::callee_moves_stack(self.arch(), entry)
+    }
+    fn query_call_continues(&self, entry: &Address) -> bool {
+        self.arch().remote_scope.is_some() && crate::p4_calls::kuna_calleepurge::pushes_continuation(self.arch(), entry)
     }
     fn query_call_no_return(&self, entry: &Address) -> bool {
         crate::p4_calls::kuna_calleenoreturn::is_no_return(self.arch(), entry)
@@ -1335,6 +1345,7 @@ fn generate_flow_once(
     let target_snapshot = flow.target_index_snapshot();
     let mut data = flow.data;
     data.kuna_flow_ranges = crate::flow::decoded_ranges(&data, &target_snapshot);
+    crate::p3_dataflow::kuna_retbranch::record(&mut data, &target_snapshot);
     data.switch_over_jump_tables(|fd, addr| {
         crate::flow::target_in(fd, &target_snapshot, addr)
     })?;
@@ -1681,6 +1692,7 @@ pub(crate) fn seed_after_reflow(arch: &mut Architecture, fd: &mut Funcdata) {
     crate::p4_calls::kuna_narrowret::seed(arch, fd);
     crate::p4_calls::kuna_voidret::seed(arch, fd);
     crate::p4_calls::kuna_calleevote::seed(arch, fd);
+    crate::kuna_structflow::seed(arch, fd);
     crate::p4_calls::kuna_callerargs::seed(arch, fd);
     crate::kuna_elemptr::seed(arch, fd);
     // The call-guard seam's view of the callee's writes; shares rustabi's
@@ -1701,6 +1713,8 @@ fn drain_pipeline_comments(arch: &mut Architecture, fd: &mut Funcdata) {
         return;
     }
     let func_addr = fd.get_address().clone();
+    crate::p8_structure::kuna_outlinetwin::report(arch, fd);
+    crate::kuna_gottailcall::note_unproven(arch, fd);
     // (kuna `tailmerge`) A merged tail call's other sites no longer hold a call.
     if !fd.kuna_tailmerge_dropped.is_empty() {
         let dropped = &fd.kuna_tailmerge_dropped;
@@ -1939,9 +1953,16 @@ const MAX_TAIL_CALLEE_INSTRUCTIONS: u32 = 512;
 /// the direct callee just before each tail call whose callee states its first
 /// parameter in a register `root` never touches, whose result the tail call
 /// may pass on, so the tail call passes through the callee's arguments and
-/// result the way a callee-first `decompile-all` sees them.  At most
-/// [`MAX_TAIL_CONTRACTS`] callees of at most [`MAX_TAIL_CALLEE_INSTRUCTIONS`]
-/// instructions are tried, tail callees first.  Inert under `protoorder off`.
+/// result the way a callee-first `decompile-all` sees them.  Last come the
+/// direct callees whose result every RETURN hands back as it stands, after a
+/// call rather than a jump (`call f; add $8,%rsp; ret`), which `passthrough`
+/// returns the way it returns a tail call's; of such a callee only the return
+/// value is stated, for `passthrough` alone (inert under `passthrough off`),
+/// and its arguments stay the call site's own.  Not on a raw Thumb image, where
+/// a caller that reads the value decides the wrapper's return instead
+/// ([`with_caller_return_types`]).  At most [`MAX_TAIL_CONTRACTS`] callees of
+/// at most [`MAX_TAIL_CALLEE_INSTRUCTIONS`] instructions are tried, tail
+/// callees first.  Inert under `protoorder off`.
 fn bootstrap_tail_callees(arch: &mut Architecture, root: &Funcdata) {
     if !arch.protoorder.is_on() || root.num_calls() == 0 {
         return;
@@ -1959,6 +1980,7 @@ fn bootstrap_tail_callees(arch: &mut Architecture, root: &Funcdata) {
         .collect();
     let entry_of = |op: OpId| root.get_call_specs_index(op).map(|i| root.get_call_specs(i).get_entry_address().clone());
     let tails = eligible_callees(arch, tail_calls.iter().filter_map(|&op| entry_of(op)).collect(), root.get_address());
+    let mut tried = tails.clone();
     let used = state_contracts(arch, tails, MAX_TAIL_CONTRACTS);
     let fed = |arch: &Architecture, op: OpId| {
         entry_of(op)
@@ -1974,14 +1996,43 @@ fn bootstrap_tail_callees(arch: &mut Architecture, root: &Funcdata) {
         .filter_map(entry_of)
         .collect();
     let feeders = eligible_callees(arch, feeders, root.get_address());
-    state_contracts(arch, feeders, MAX_TAIL_CONTRACTS.saturating_sub(used));
+    tried.extend(feeders.iter().cloned());
+    let used = used + state_contracts(arch, feeders, MAX_TAIL_CONTRACTS.saturating_sub(used));
+    if !arch.pass_through || !arch.kuna_raw_thumb_call_returns.is_empty() {
+        return;
+    }
+    let returned: Vec<Address> = crate::p4_calls::kuna_passthrough::returned_calls(root)
+        .into_iter()
+        .filter(|op| !tail_calls.contains(op))
+        .filter_map(entry_of)
+        .filter(|entry| !tried.contains(entry))
+        .collect();
+    let returned = eligible_callees(arch, returned, root.get_address());
+    for (key, types) in recover_contracts(arch, returned, MAX_TAIL_CONTRACTS.saturating_sub(used)).0 {
+        if let Some(output) = types.output.clone() {
+            arch.kuna_returned_outputs.insert(key, Rc::new(output));
+        }
+    }
 }
 
 /// State the recovered prototypes of at most `budget` of `entries`, each
 /// against the statements made before this call; returns how many were tried.
 fn state_contracts(arch: &mut Architecture, entries: Vec<Address>, budget: usize) -> usize {
+    let (stated, tried) = recover_contracts(arch, entries, budget);
+    arch.kuna_protoorder_types.extend(stated);
+    tried
+}
+
+/// Recover the prototypes of at most `budget` of `entries`, each against the
+/// statements made before this call, without stating them; also returns how
+/// many were tried.
+fn recover_contracts(
+    arch: &mut Architecture,
+    entries: Vec<Address>,
+    budget: usize,
+) -> (Vec<((int4, kuna_base::types::uintb), Rc<crate::kuna_protoorder::RecoveredTypes>)>, usize) {
     if entries.is_empty() || budget == 0 {
-        return 0;
+        return (Vec::new(), 0);
     }
     let prior = std::mem::take(&mut arch.kuna_protoorder_types);
     let mut stated = Vec::new();
@@ -1998,8 +2049,7 @@ fn state_contracts(arch: &mut Architecture, entries: Vec<Address>, budget: usize
         }
     }
     arch.kuna_protoorder_types = prior;
-    arch.kuna_protoorder_types.extend(stated);
-    tried
+    (stated, tried)
 }
 
 /// Make the possible producers of a raw Thumb wrapper's observed return
@@ -2467,10 +2517,12 @@ fn decompile_func_full_with_objects_inner(
     let input_hints = arch.loader_input_hints.get(&funcaddr).cloned();
     let mut attempt = |prefollowed: Option<Funcdata>,
                        unguarded: bool,
+                       narrow: bool,
                        withdrawn: Option<&Option<String>>,
                        condstmts_seed: &std::collections::BTreeSet<Address>,
                        elfmain: Option<&crate::kuna_elfmaindecl::Runtime>,
                        latch_join: bool,
+                       latch_thread: bool,
                        chain_any: bool|
      -> KunaResult<Funcdata> {
         // Kept for the parked-prototype lookup below (the flow build consumes the
@@ -2493,11 +2545,15 @@ fn decompile_func_full_with_objects_inner(
         if unguarded {
             fd.withdraw_stack_store_guard();
         }
+        if narrow {
+            fd.narrow_stack_store_guard();
+        }
         if withdrawn.is_some() {
             fd.withdraw_stack_alloc();
         }
         fd.set_condstmts_seed(condstmts_seed.clone());
         fd.kuna_latch_join_withdrawn = !latch_join;
+        fd.kuna_latch_thread_withdrawn = !latch_thread;
         fd.set_chainfold_withdrawn(!chain_any);
         // The prototype the function is decompiled *against*. Two sources, in
         // precedence order:
@@ -2559,6 +2615,7 @@ fn decompile_func_full_with_objects_inner(
                 .or_else(|| crate::kuna_armfloatreturn::declared_helper_model(fd.get_arch(), &pieces.name))
                 .or_else(|| crate::kuna_typedcallabi::undeclared_model(fd.get_arch(), pieces));
             fd.apply_locked_prototype_with_model(pieces, declared_model)?;
+            fd.kuna_stated_entry = pending_proto.is_none() && arch.is_stated_entry(&entry_addr);
         } else if let Some(rt) = elfmain {
             // (kuna `elfmain`) Lock the `int` return alone; the inputs stay
             // unlocked and take the runtime's names and types only as far as
@@ -2681,6 +2738,8 @@ fn decompile_func_full_with_objects_inner(
         }
         // (kuna `protoorder types`) The parameter types callees decompiled earlier stated.
         crate::p4_calls::kuna_protoorder::seed_protoorder_types(arch, &mut fd);
+        // (kuna `passthrough`) And the return values returned callees stated.
+        crate::p4_calls::kuna_passthrough::seed_returned_outputs(arch, &mut fd);
         // (kuna `callrettype`) And the return types they stated.
         crate::p4_calls::kuna_callrettype::seed(arch, &mut fd);
         crate::p4_calls::kuna_narrowret::seed(arch, &mut fd);
@@ -2688,6 +2747,8 @@ fn decompile_func_full_with_objects_inner(
         crate::p4_calls::kuna_voidret::seed(arch, &mut fd);
         // (kuna `calleevote`) What every caller of this function passes.
         crate::p4_calls::kuna_calleevote::seed(arch, &mut fd);
+        // (kuna `structmerge flow`) The record unions its parameters take.
+        crate::kuna_structflow::seed(arch, &mut fd);
         // (kuna `narrowargs callers`) The parameters every caller passes narrow.
         crate::p4_calls::kuna_callerargs::seed(arch, &mut fd);
         // (kuna `elemptr`) The globals another function of the batch disagrees about.
@@ -2724,6 +2785,9 @@ fn decompile_func_full_with_objects_inner(
     // with fewer gotos wins, the second on a tie.
     let mut chain_any = true;
     let mut relaxed: Option<(KunaResult<Funcdata>, int4)> = None;
+    // (kuna `stackstoreguard`) Once the whole-window analysis spoiled, the
+    // function's later reanalyses start from the four-element one.
+    let mut wide_spoiled = false;
     let result = loop {
         // (kuna `elfmain`) A `main` whose finished declaration is not exactly what the
         // runtime seed typed and named is decompiled again without the seed.
@@ -2732,10 +2796,18 @@ fn decompile_func_full_with_objects_inner(
             // (kuna `dedupitetail latch`) A function whose joined loop latch prints
             // gotos is decompiled again without the join; the copy with fewer gotos wins.
             let mut joined: Option<(KunaResult<Funcdata>, int4)> = None;
+            // (kuna `dedupitetail thread`) A function where a latch test was put
+            // back is decompiled again without it; the first copy is kept only when
+            // it prints fewer loops and no more gotos.
+            let mut threaded: Option<(KunaResult<Funcdata>, (usize, int4))> = None;
+            let mut thread_judged = false;
             let result = loop {
                 let latch_join = joined.is_none();
+                let latch_thread = latch_join && threaded.is_none() && !thread_judged;
                 // (kuna `stackstoreguard`) A function whose final layout spoiled what the
-                // guard needs is analyzed again from scratch without it. (kuna
+                // guard needs is analyzed again from scratch with an unbounded store's
+                // window cut to four elements, when the whole window reached past them,
+                // and otherwise (or when that spoils too) without the guard. (kuna
                 // `stackalloc`) So is one whose allocation recovery changed the analysis
                 // but declined, keeping only the reason. (kuna `condstmts`) A function
                 // whose final structure folded a block over the cap is analyzed again
@@ -2743,10 +2815,11 @@ fn decompile_func_full_with_objects_inner(
                 // a reattempt yields is checked again for all three.
                 let mut seed = std::collections::BTreeSet::new();
                 let mut unguarded = false;
+                let mut narrow = wide_spoiled;
                 let mut withdrawn: Option<Option<String>> = None;
                 let mut reattempts = 0;
                 let mut result =
-                    attempt(prefollowed.take(), false, None, &seed, elfmain, latch_join, chain_any);
+                    attempt(prefollowed.take(), false, narrow, None, &seed, elfmain, latch_join, latch_thread, chain_any);
                 loop {
                     let Ok(fd) = &result else { break };
                     // A failed guard or withdrawal reattempt replaces the analysis (a
@@ -2755,7 +2828,12 @@ fn decompile_func_full_with_objects_inner(
                     let next_seed = || crate::p8_structure::kuna_condstmts::next_seed(fd);
                     let replace_on_error =
                         if reattempts == 0 && !unguarded && fd.stack_store_guard_spoiled() {
-                            unguarded = true;
+                            if !narrow && fd.stack_store_guard_widened() {
+                                narrow = true;
+                                wide_spoiled = true;
+                            } else {
+                                unguarded = true;
+                            }
                             true
                         } else if withdrawn.is_none() && fd.stack_alloc_spoiled().is_some() {
                             withdrawn = fd.stack_alloc_spoiled().map(|note| note.map(str::to_owned));
@@ -2771,9 +2849,24 @@ fn decompile_func_full_with_objects_inner(
                         } else {
                             break;
                         };
-                    match attempt(None, unguarded, withdrawn.as_ref(), &seed, elfmain, latch_join, chain_any) {
+                    match attempt(None, unguarded, narrow, withdrawn.as_ref(), &seed, elfmain, latch_join, latch_thread, chain_any) {
                         Err(_) if !replace_on_error => break,
                         next => result = next,
+                    }
+                }
+                if latch_thread {
+                    if let Some(shape) = result.as_ref().ok().and_then(crate::p8_structure::kuna_latchthread::threaded_shape) {
+                        threaded = Some((result, shape));
+                        continue;
+                    }
+                } else if let Some((first, shape)) = threaded.take() {
+                    thread_judged = true;
+                    let keep = match &result {
+                        Ok(plain) => crate::p8_structure::kuna_latchthread::keep_threaded(shape, plain),
+                        Err(_) => true,
+                    };
+                    if keep {
+                        result = first;
                     }
                 }
                 match joined.take() {
@@ -3184,15 +3277,31 @@ pub fn print_c_prototype(arch: &mut Architecture, fd: &Funcdata) -> String {
 /// a record out the Microsoft way, which keeps the 16-byte alignment, so it
 /// takes the struct).  `bool` is covered
 /// by `#include <stdbool.h>`; `char`/`void` are real C and emit nothing.
+/// `<stdarg.h>` is no part of it: a recovered function may be named `va_start`,
+/// which that header turns into a macro, so the project header includes it only
+/// for an export whose printer emitted a folded AArch64 `va_start`, which names the
+/// `va_list` it is printed on (`FuncResult::stdarg`, `varargsave`, `build_header`).
+/// `NULL`, which the bodies print for a null pointer, is defined unless a
+/// header already did: `<stddef.h>` itself would clash with a recovered
+/// `typedef struct max_align_t max_align_t;`, and its `size_t` and `offsetof`
+/// may be the names of recovered functions.
+/// An image with the Windows API table's types (`wintypes`) also gets the
+/// 2-byte `wchar_t` its wide-string typedefs name.
 /// `KUNA_ANY_ARGS` is the parameter list of a helper the header declares
 /// ([`crate::kuna_unitcalls`]): `...` where `()` means no parameters (C23,
 /// and the c2x modes of gcc 13 and clang 16 on), and empty before.
+/// Under `compactc on` it also defines `KUNA_BITCAST`, which the bodies print
+/// for a bit reinterpretation ([`crate::kuna_compactc`]).
 pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     use crate::dtype::type_metatype::*;
     let mut out = String::new();
     out.push_str("/* kuna recompile prelude (generated): core scalar typedefs */\n");
     out.push_str("#include <stdbool.h>\n");
+    out.push_str("#ifndef NULL\n#define NULL ((void *)0)\n#endif\n");
     out.push_str("#if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L && (__STDC_VERSION__ >= 202311L || (defined(__clang__) && __clang_major__ >= 16) || (defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 13))\n#define KUNA_ANY_ARGS ...\n#else\n#define KUNA_ANY_ARGS\n#endif\n");
+    if arch.print().options.compact_c.bitcast_macro() {
+        out.push_str(crate::kuna_compactc::BITCAST_DEFINE);
+    }
     // A recovered aggregate can hold target pointers, and a host that compiles
     // this header for a different data model sizes them differently and moves
     // every field after such a member -- which also moves what `p[1]` means in
@@ -3252,6 +3361,11 @@ pub fn print_c_recompile_prelude(arch: &Architecture) -> String {
     lines.dedup();
     for l in &lines {
         out.push_str(l);
+    }
+    // (kuna `wintypes`) The table's wide strings (`LPCWSTR`, `BSTR`) are
+    // `wchar_t *`, which no header included here defines: Windows's 2 bytes.
+    if arch.image_sdk_types {
+        out.push_str("#ifndef __cplusplus\ntypedef unsigned short wchar_t;\n#endif\n");
     }
 
     // The fixed Ghidra/kuna `undefined` family (the anonymous-unknown
@@ -3505,6 +3619,7 @@ impl CodeProvenance {
         variables: &mut [VarInfo],
     ) -> Vec<BTreeSet<u64>> {
         let storage = kuna_varrefs::StorageIndex::new(fd, variables);
+        let mut names = kuna_varrefs::NamedHighs::new(fd);
         let local_refs = crate::kuna_localrefs::LocalReferences::of(arch, fd);
         let mut declarations = None;
         variables
@@ -3515,7 +3630,7 @@ impl CodeProvenance {
                         .get_or_insert_with(|| crate::kuna_reglocals::DeclarationHighs::of(arch.print(), fd))
                         .varrefs(fd, &variable.name)
                 } else {
-                    self.variable_varrefs(fd, variable, &storage)
+                    self.variable_varrefs(fd, variable, &storage, &mut names)
                 };
                 let evidence = self.evidence_for_refs(&refs);
                 variable.line_numbers = evidence.line_numbers;
@@ -3551,13 +3666,17 @@ impl CodeProvenance {
     /// set the rendered markup actually used.
     fn variable_varrefs(
         &self, fd: &Funcdata, variable: &VarInfo, storage: &kuna_varrefs::StorageIndex,
+        names: &mut kuna_varrefs::NamedHighs<'_>,
     ) -> BTreeSet<u64> {
+        let has_lines = |refs: &BTreeSet<u64>| {
+            refs.iter().any(|id| self.variable_uses.get(id).is_some_and(|e| !e.line_numbers.is_empty()))
+        };
         let storage_refs = storage.varrefs(fd, variable);
-        if !self.evidence_for_refs(&storage_refs).line_numbers.is_empty() {
+        if has_lines(&storage_refs) {
             return storage_refs;
         }
-        let named_refs = named_high_varrefs(fd, variable);
-        if !self.evidence_for_refs(&named_refs).line_numbers.is_empty() {
+        let named_refs = names.varrefs(variable);
+        if has_lines(&named_refs) {
             return named_refs;
         }
         // (kuna `paramrefdecl`) An ADDRESS-TAKEN parameter has no Varnode at its
@@ -3753,29 +3872,6 @@ fn stack_storage_contains(
         return false;
     };
     piece_end <= aggregate_end
-}
-
-fn named_high_varrefs(fd: &Funcdata, variable: &VarInfo) -> BTreeSet<u64> {
-    let named: Vec<HighVariableId> = fd
-        .high_bank()
-        .iter()
-        .filter_map(|(high_id, high)| {
-            (high.kuna_name() == Some(variable.name.as_str())).then_some(high_id)
-        })
-        .collect();
-    let selected: Vec<HighVariableId> = if named.len() <= 1 {
-        named
-    } else {
-        named
-            .into_iter()
-            .filter(|high_id| high_matches_stack_variable(fd, *high_id, variable))
-            .collect()
-    };
-    let mut varrefs = BTreeSet::new();
-    for high_id in selected {
-        extend_high_varrefs(fd, high_id, &mut varrefs);
-    }
-    varrefs
 }
 
 fn resolve_markup_provenance(
@@ -4160,6 +4256,7 @@ pub(crate) fn uncharge(arch: &mut Architecture, spent: std::time::Duration) {
 /// [`PROBE_STRIDE`]th call reads it, and once one has seen the budget spent
 /// every call answers `true` at once until the drive ends. It names no site;
 /// the loop that drives the walk does.
+#[inline(always)]
 pub(crate) fn budget_probe() -> bool {
     if FN_SPENT.with(std::cell::Cell::get) {
         return true;
@@ -4169,7 +4266,12 @@ pub(crate) fn budget_probe() -> bool {
         c.set(n);
         n
     });
-    if n % PROBE_STRIDE != 0 || !deadline_passed() {
+    n % PROBE_STRIDE == 0 && check_probe_budget()
+}
+
+#[cold]
+fn check_probe_budget() -> bool {
+    if !deadline_passed() {
         return false;
     }
     FN_SPENT.with(|s| s.set(true));

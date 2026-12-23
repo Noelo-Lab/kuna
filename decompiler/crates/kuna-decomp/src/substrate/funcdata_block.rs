@@ -1004,7 +1004,8 @@ impl Funcdata {
                 continue;
             }
             let vn = instobj.get_out();
-            if instobj.is_call() {
+            // (kuna `volatileshape`) a volatile read is a calculation, not a call.
+            if crate::p8_structure::kuna_volatileshape::is_call(self, instobj) {
                 statement += 1;
             } else if vn.is_none() {
                 if instobj.is_flow_break() {
@@ -2954,6 +2955,28 @@ impl Funcdata {
         self.node_split_cloning(b, inedge, false).map(|_| ())
     }
 
+    /// (kuna `retbranch`) Give out edge `slot` of `a` its own copy of the exit
+    /// block it reaches, which must have no out edges and hold no call,
+    /// INDIRECT or free input (checked by the caller). Unlike [`Self::node_split`]
+    /// the exit block may have a redundant in edge: this is how one of the two
+    /// edges of a branch to the same exit is separated from the other.
+    pub fn node_split_out_edge(&mut self, a: BlockId, slot: int4) -> KunaResult<BlockId> {
+        let b = self.bblocks_ref().block(a).get_out(slot);
+        if self.bblocks_ref().block(b).size_out() != 0 {
+            return Err(KunaError::lowlevel("Cannot split an exit with out flow"));
+        }
+        let inedge = self.bblocks_ref().block(a).get_out_rev_index(slot);
+        let graph = self.bblocks_root_pub();
+        let bprime = self.bblocks_mut().new_block_basic(graph);
+        self.bblocks_mut().block_mut(bprime).set_flag(block_flags::f_duplicate_block);
+        self.copy_basic_range(b, bprime);
+        self.bblocks_mut().switch_out_edge(a, slot, bprime);
+        let mut cloner = CloneBlockOps::new();
+        cloner.clone_block(self, b, bprime, inedge)?;
+        self.structure_reset();
+        Ok(bprime)
+    }
+
     /// (kuna `returndup calls`) [`Self::node_split`] for a block holding calls:
     /// each cloned call gets its own call spec.  Returns the new block.
     pub fn node_split_calls(&mut self, b: BlockId, inedge: int4) -> KunaResult<BlockId> {
@@ -3443,9 +3466,14 @@ impl Funcdata {
         }
 
         // (kuna `retshape`) a shared return of a value the arms merge.
-        for b in crate::p8_structure::kuna_retshape::arm_returns(self, max_inedges) {
+        let mut partial: Vec<(BlockId, Vec<BlockId>)> = Vec::new();
+        for (b, keep) in crate::p8_structure::kuna_retshape::arm_returns(self, max_inedges) {
+            // A constant return already splits on every in-edge.
             if !parents.contains(&b) {
                 parents.push(b);
+                if !keep.is_empty() {
+                    partial.push((b, keep));
+                }
             }
         }
 
@@ -3462,10 +3490,18 @@ impl Funcdata {
             return 0;
         }
 
+        // (kuna `exitjoin`) the edges a loop's exits share stay on the original,
+        // and (`retarms`) the one-block `if` a partial arm split keeps.
+        let mut kept = self.exitjoin_kept(&parents);
+        for (p, k) in parents.iter().zip(kept.iter_mut()) {
+            if let Some((_, keep)) = partial.iter().find(|(b, _)| b == p) {
+                k.extend(keep.iter().copied());
+            }
+        }
         // For each candidate, split every in-edge but the first (leave edge 0 on the
         // original block — never split ALL edges).  Split the highest index each pass
         // so removing an edge does not shift the lower indices.
-        for parent in parents {
+        for (parent, keep) in parents.into_iter().zip(kept) {
             loop {
                 if count >= max_splits {
                     return count;
@@ -3474,7 +3510,11 @@ impl Funcdata {
                 if size_in <= 1 {
                     break; // one predecessor left on the original — done with this block
                 }
-                match self.node_split(parent, size_in - 1) {
+                let b = self.bblocks_ref().block(parent);
+                let Some(edge) = (0..size_in).rev().find(|&i| !keep.contains(&b.get_in(i))) else {
+                    break; // only the loop's edges are left
+                };
+                match self.node_split(parent, edge) {
                     Ok(()) => count += 1,
                     // Redundant in edges (or any other split rejection) — stop this
                     // block; leave it merged rather than risk a partial/incorrect split.
@@ -3483,6 +3523,20 @@ impl Funcdata {
             }
         }
         count
+    }
+
+    /// (kuna `exitjoin`) Per shared return block, the predecessors whose edges a
+    /// return duplicator leaves on it: the edges of one loop's exits and guards
+    /// ([`crate::p8_structure::kuna_exitjoin::kept_preds`]).  Empty sets when the
+    /// option is off.
+    fn exitjoin_kept(&self, parents: &[BlockId]) -> Vec<Vec<BlockId>> {
+        use crate::p8_structure::kuna_exitjoin::{kept_preds, ExitJoin, Loops};
+        let loops = if self.get_arch().exit_join == ExitJoin::Off || parents.is_empty() {
+            None
+        } else {
+            Loops::new(self)
+        };
+        parents.iter().map(|&p| loops.as_ref().map_or_else(Vec::new, |l| kept_preds(self, l, p))).collect()
     }
 
     /// (kuna, angr `earlyreturn`) The in-edge indices of shared RETURN block `b` whose
@@ -3585,6 +3639,11 @@ impl Funcdata {
                 continue;
             }
             let mut edges = self.earlyreturn_const_edges(parent);
+            // (kuna `exitjoin`) the edges a loop's exits share stay on the original.
+            if let Some(keep) = self.exitjoin_kept(&[parent]).pop() {
+                let b = self.bblocks_ref().block(parent);
+                edges.retain(|&i| !keep.contains(&b.get_in(i)));
+            }
             if edges.is_empty() {
                 continue;
             }

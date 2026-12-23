@@ -55,3 +55,148 @@ fn discontiguous_callers_keep_their_calls_in_both_query_directions() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+/// Code past a switch table the walk cannot read stays with its sized symbol.
+///
+/// `i386_pie_nl` keeps its `.symtab`. The switch in `xstrtoimax` (`[0x4470,
+/// 0x4f27)`) goes through a table the walk does not read, and the gap walk accepts
+/// `0x4c89`, a case past it that opens with a prologue shape. Taken as an entry, it
+/// would own the `__assert_fail` call at `0x4f1d` that `xstrtoimax` makes.
+#[test]
+fn a_gap_walk_start_inside_a_sized_symbol_does_not_take_its_calls() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../kuna-analysis/tests/fixtures/i386_pie_nl");
+    let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .args([
+            "xrefs",
+            path.to_str().unwrap(),
+            "--to",
+            "__assert_fail",
+            "--kind",
+            "call",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let call = doc["xrefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|call| call["from_address"] == 0x4f1d)
+        .unwrap_or_else(|| panic!("the call at 0x4f1d is decoded: {doc}"));
+    assert_eq!(call["from_function"]["name"], "xstrtoimax", "{doc}");
+}
+
+/// A gap-walk start inside a sized symbol is that symbol's own code, decoded.
+///
+/// In `interior_xref_arm_le32`, `dispatch` (`[0x10270, 0x102b0)`) jumps through
+/// `add pc, pc, r3` to a case at `0x10284` that the walk cannot reach. The gap
+/// walk accepts the case, which forms `message` at `0x10290` and calls `sink` at
+/// `0x10294`; both rows belong to `dispatch`, and no `sub_` function is made.
+/// The `$d` words at `0x102a0` decode as the same case calling `decoy`, and they
+/// stay data. The answer is the same whether or not reachable bodies decide the
+/// owners (`funcstart_patterns`).
+#[test]
+fn a_gap_walk_start_inside_a_sized_symbol_is_walked_as_its_code() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../kuna-analysis/tests/fixtures/interior_xref_arm_le32");
+    for patterns in ["on", "off"] {
+        let query = |direction: &str, target: &str| -> Value {
+            let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+                .args([
+                    "xrefs",
+                    path.to_str().unwrap(),
+                    direction,
+                    target,
+                    "--json",
+                    "--option",
+                    "funcstart_patterns",
+                    patterns,
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            serde_json::from_slice(&output.stdout).unwrap()
+        };
+        for (target, from) in [("0x102b4", 0x10290), ("sink", 0x10294)] {
+            let doc = query("--to", target);
+            let rows = doc["xrefs"].as_array().unwrap();
+            assert_eq!(rows.len(), 1, "{patterns} {target}: {doc}");
+            assert_eq!(rows[0]["from_address"], from, "{patterns} {target}: {doc}");
+            assert_eq!(rows[0]["from_function"]["name"], "dispatch", "{patterns} {target}: {doc}");
+            assert_eq!(rows[0]["from_function"]["address"], 0x10270, "{patterns} {target}: {doc}");
+        }
+        let doc = query("--to", "decoy");
+        assert_eq!(doc["xrefs"].as_array().unwrap().len(), 0, "{patterns}: {doc}");
+        let doc = query("--from", "dispatch");
+        let calls: Vec<_> = doc["xrefs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["kind"] == "call")
+            .map(|row| (row["from_address"].clone(), row["to_function"]["name"].clone()))
+            .collect();
+        assert_eq!(calls, [(Value::from(0x10294), Value::from("sink"))], "{patterns}: {doc}");
+    }
+}
+
+/// The rows `kuna xrefs FIXTURE ARGS... --json` answers, as (from, function name).
+fn interior_rows(fixture: &str, args: &[&str]) -> Vec<(u64, Value)> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../kuna-analysis/tests/fixtures").join(fixture);
+    let output = Command::new(env!("CARGO_BIN_EXE_kuna"))
+        .args(["xrefs", path.to_str().unwrap()])
+        .args(args)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+    doc["xrefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["from_address"].as_u64().unwrap(), row["from_function"]["name"].clone()))
+        .collect()
+}
+
+/// GCC's Thumb-2 table of offsets, addressed with `adr`: `dispatch`'s case past
+/// it is walked as `dispatch`'s code, and the table's words, which decode as the
+/// same case calling `decoy`, stay data under their `$d`. With the mapping
+/// symbols stripped, as `strip -x` does, nothing says which bytes are code, so
+/// the gap-walk starts inside `dispatch` are not walked at all.
+#[test]
+fn an_interior_walk_needs_a_mapping_symbol_to_say_its_start_is_code() {
+    let dispatch = Value::from("dispatch");
+    for patterns in ["on", "off"] {
+        let rows = |fixture: &str, args: &[&str]| {
+            let args = [args, &["--option", "funcstart_patterns", patterns]].concat();
+            interior_rows(fixture, &args)
+        };
+        assert_eq!(rows("interior_adrtable_thumb", &["--to", "sink"]), [(0x101cc, dispatch.clone())], "{patterns}");
+        for fixture in ["interior_adrtable_thumb", "interior_adrtable_thumb_nomap"] {
+            assert_eq!(rows(fixture, &["--to", "decoy"]), [], "{patterns} {fixture}");
+        }
+        assert_eq!(rows("interior_adrtable_thumb_nomap", &["--to", "sink"]), [], "{patterns}");
+    }
+}
+
+/// An i386 image has no mapping symbols: no gap-walk start inside `disp` is
+/// walked, neither its cases nor the bytes past its table that decode as a case
+/// calling `decoy`.
+#[test]
+fn an_image_without_mapping_symbols_keeps_interior_starts_unwalked() {
+    let disp = Value::from("disp");
+    let rows = interior_rows("interior_table_i386", &["--to", "sink", "--kind", "call"]);
+    assert!(rows.iter().all(|(_, name)| *name != disp), "{rows:?}");
+    assert_eq!(interior_rows("interior_table_i386", &["--to", "decoy"]), []);
+}
