@@ -6910,8 +6910,13 @@ each plain-text C render on that thread (`decompile_drive::print_c`) keeps a
 A constant leaf carries the value the printer printed: its size, the integer
 or the float's encoding, and whether the printer read it as a pointer. A name
 that holds only part of an enumeration constant (one of several names, or a
-name under `~` or `>>`) carries none. Markup and line-broken renders are never
-kept.
+name under `~` or `>>`) carries none. An object named for its address, as an
+array, a function or the operand of `&` is, carries that address as a pointer,
+and any other named object no value: the varnode behind it is its offset in its
+space. A field leaf carries the field's byte offset, which its token does not:
+the token has the field's `ident`. Where a condition spells `x != 0` as `x`
+(`truthycond`), the operand's node names the comparison's op. Markup and
+line-broken renders are never kept.
 
 **The types a header defines.** `kuna_typerecords::records(arch)` follows the
 `decompile-project` header's own walk (`PrintC::doc_type_definitions`) and

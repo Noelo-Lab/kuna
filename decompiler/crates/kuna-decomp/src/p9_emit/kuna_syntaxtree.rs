@@ -101,6 +101,10 @@ pub struct Node {
     pub kind: NodeKind,
     /// The op the printer pushed it for, an index into [`Document::ops`].
     pub op: Option<u32>,
+    /// The comparison `x != 0` that the printer spells by this node alone, as
+    /// it does in a condition: an index into [`Document::ops`]. `None` where
+    /// the node stands for its own value.
+    pub tested: Option<u32>,
 }
 
 /// What a [`Node`] is.
@@ -128,7 +132,8 @@ pub enum NodeKind {
         highlight: SyntaxHighlight,
         /// The varnode it prints, when the printer named one.
         value: Option<Value>,
-        /// A field leaf's byte offset in its structure.
+        /// A field leaf's byte offset in its structure, when the printer
+        /// stated one.
         field_offset: Option<i32>,
     },
 }
@@ -273,6 +278,7 @@ struct RawNode {
     parent: Option<u32>,
     kind: RawKind,
     op: Option<IrKey>,
+    tested: Option<IrKey>,
 }
 
 #[derive(Debug)]
@@ -299,16 +305,23 @@ enum RawEvent {
 #[derive(Debug)]
 struct Render {
     entry: u64,
+    /// The byte offsets of the fields that the leaves about to be pushed name:
+    /// each leaf's text and op, and the offset. A push first prints the
+    /// operands still waiting, which state their own, so the last stated is
+    /// the first pushed.
+    members: Vec<(String, IrKey, i32)>,
     nodes: Vec<RawNode>,
     events: Vec<RawEvent>,
     /// The node of each entry on the printer's stack, bottom first.
     stack: Vec<u32>,
     /// The node whose token is being written, while the printer writes one.
     owner: Option<u32>,
-    /// The constant a leaf about to be pushed prints, which the printer
-    /// formatted itself: the leaf's text and op, and the value, or none when
-    /// the leaf prints no value of its own.
-    constant: Option<(String, IrKey, Option<Value>)>,
+    /// The constants of the leaves about to be pushed, which the printer
+    /// formatted itself: each leaf's text and op, and the value, or none when
+    /// the leaf prints no value of its own. A push first prints the operands
+    /// still waiting, which state their own, so the last stated is the first
+    /// pushed.
+    constants: Vec<(String, IrKey, Option<Value>)>,
     declared: Vec<Declared>,
 }
 
@@ -347,11 +360,12 @@ pub(crate) fn begin(entry: u64, plain_c: bool) {
     RENDER.with(|render| {
         *render.borrow_mut() = keep.then(|| Render {
             entry,
+            members: Vec::new(),
             nodes: Vec::new(),
             events: Vec::new(),
             stack: Vec::new(),
             owner: None,
-            constant: None,
+            constants: Vec::new(),
             declared: Vec::new(),
         });
     });
@@ -377,7 +391,7 @@ fn with_render<T>(f: impl FnOnce(&mut Render) -> T) -> Option<T> {
 pub(crate) fn operator(tok: &'static OpToken, op: Option<IrKey>) -> Option<u32> {
     with_render(|r| {
         let id = r.nodes.len() as u32;
-        r.nodes.push(RawNode { parent: r.stack.last().copied(), kind: RawKind::Operator(tok), op });
+        r.nodes.push(RawNode { parent: r.stack.last().copied(), kind: RawKind::Operator(tok), op, tested: None });
         id
     })
 }
@@ -407,7 +421,7 @@ pub(crate) fn cleared() {
 pub(crate) fn constant(text: &str, op: IrKey, value: u64, size: i32, float: bool) {
     with_render(|r| {
         let value = Value { size: u32::try_from(size).unwrap_or(0), constant: Some(value), pointer: false, float };
-        r.constant = Some((text.to_owned(), op, Some(value)));
+        r.constants.push((text.to_owned(), op, Some(value)));
     });
 }
 
@@ -415,7 +429,19 @@ pub(crate) fn constant(text: &str, op: IrKey, value: u64, size: i32, float: bool
 /// its own, though it names a constant's varnode: one of the names an
 /// enumeration constant is spelled with.
 pub(crate) fn opaque(text: &str, op: IrKey) {
-    with_render(|r| r.constant = Some((text.to_owned(), op, None)));
+    with_render(|r| r.constants.push((text.to_owned(), op, None)));
+}
+
+/// The leaf the printer pushes next with `text` for `op` names an object whose
+/// varnode is the object's offset in its space, not its value. The leaf prints
+/// the object's address, of `size` bytes, where `address` holds one, and
+/// otherwise the object.
+pub(crate) fn object(text: &str, op: IrKey, address: Option<u64>, size: i32) {
+    with_render(|r| {
+        let size = u32::try_from(size).unwrap_or(0);
+        let value = address.map(|address| Value { size, constant: Some(address), pointer: true, float: false });
+        r.constants.push((text.to_owned(), op, value));
+    });
 }
 
 /// The constant the printer pushed last is a pointer's value: the printer
@@ -433,15 +459,17 @@ pub(crate) fn leaf(atom: &Atom) -> Option<u32> {
     with_render(|r| {
         let id = r.nodes.len() as u32;
         let constant = r
-            .constant
-            .take_if(|(text, op, _)| *text == atom.name && Some(*op) == atom.op)
+            .constants
+            .pop_if(|(text, op, _)| *text == atom.name && Some(*op) == atom.op)
             .map(|(_, _, value)| value);
         let vn = match atom.data {
             AtomData::Vn(vn) => Some(vn),
             _ => None,
         };
-        let field_offset =
-            matches!(atom.tag, TagType::FieldToken | TagType::BitFieldToken).then_some(atom.offset);
+        let field_offset = r
+            .members
+            .pop_if(|(text, op, _)| *text == atom.name && Some(*op) == atom.op)
+            .map(|(_, _, offset)| offset);
         r.nodes.push(RawNode {
             parent: r.stack.last().copied(),
             kind: RawKind::Leaf {
@@ -453,9 +481,34 @@ pub(crate) fn leaf(atom: &Atom) -> Option<u32> {
                 field_offset,
             },
             op: atom.op,
+            tested: None,
         });
         id
     })
+}
+
+/// The field leaf the printer pushes next with `text` for `op` names the field
+/// at byte `offset` of its structure. The token itself carries the field's
+/// `ident`, which is an ordinal in a union and in a structure kuna made.
+pub(crate) fn member(text: &str, op: IrKey, offset: i32) {
+    with_render(|r| r.members.push((text.to_owned(), op, offset)));
+}
+
+/// The node the printer pushes next: the root of the operand it is about to
+/// push.
+pub(crate) fn next() -> Option<u32> {
+    with_render(|r| r.nodes.len() as u32)
+}
+
+/// The printer spelled the comparison `op` of the operand rooted at `root`
+/// with zero, an `x != 0`, as the operand alone. Where the operand is itself
+/// such a comparison, its own stays the node's: each is true when the other is.
+pub(crate) fn tested(root: Option<u32>, op: IrKey) {
+    with_render(|r| {
+        if let Some(node) = root.and_then(|root| r.nodes.get_mut(root as usize)) {
+            node.tested.get_or_insert(op);
+        }
+    });
 }
 
 /// The render declared the variable `declared`.
@@ -602,7 +655,9 @@ fn finish_with(fd: Option<&Funcdata>, text: &str) {
                     field_offset,
                 },
             };
-            Node { parent: node.parent, kind, op: op_id.and_then(|op| ops.index(op)) }
+            let op = op_id.and_then(|op| ops.index(op));
+            let tested = node.tested.and_then(|op| ops.index(op_of(op)));
+            Node { parent: node.parent, kind, op, tested }
         })
         .collect();
     let events = render

@@ -39,6 +39,8 @@ pub struct TypeRecord {
     /// A structure's or union's fields, in layout order. Bit-fields are not
     /// among them.
     pub fields: Vec<FieldRecord>,
+    /// How many bit-fields a structure has.
+    pub bit_fields: usize,
     /// An enumeration's named values, in value order.
     pub values: Vec<ValueRecord>,
 }
@@ -155,6 +157,10 @@ pub(crate) fn records_of(order: &[Rc<Datatype>], rt: RealTypeCtx) -> Vec<TypeRec
             alignment: ct.get_alignment(),
             definition,
             fields: fields_of(ct, &rt),
+            bit_fields: match &ct.kind {
+                DatatypeKind::Struct { bitfield, .. } => bitfield.len(),
+                _ => 0,
+            },
             values: values_of(ct),
         });
     }

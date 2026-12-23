@@ -2779,8 +2779,8 @@ use kuna_num::opcodes::OpCode;
 /// `Member` (`.field`); an array element becomes a `Subscript` (`[index]`).
 enum PartialEntry {
     /// `object_member` token: `.field` with the field's name + `ident`
-    /// (printc.cc:2046-2052).
-    Member(String, int4),
+    /// (printc.cc:2046-2052), and its byte offset (kuna `syntaxtree`).
+    Member(String, int4, int4),
     /// `subscript` token: `[index]` for an array element (printc.cc:2062-2070).
     Subscript(int4),
     /// Artificial `object_member` with no backing field (C++ `entry.field == 0`,
@@ -7936,7 +7936,11 @@ impl PrintC {
                     if chain_operand && tok.print1 == "!=" {
                         self.context.set_mod(modifiers::CHAIN_OPERAND);
                     }
+                    let operand = crate::kuna_syntaxtree::next(); // (kuna `syntaxtree`)
                     self.push_vn_ir(fd, arch, other, op);
+                    if tok.print1 == "!=" {
+                        crate::kuna_syntaxtree::tested(operand, op_key(op)); // (kuna `syntaxtree`)
+                    }
                     self.context.pop_mod();
                     return;
                 }
@@ -9530,12 +9534,13 @@ impl PrintC {
                                                 }
                                             }
                                             let fname = f.name.clone();
-                                            let fident = f.ident;
+                                            let (fident, foffset) = (f.ident, f.offset);
                                             self.push_op(
                                                 &tokens::OBJECT_MEMBER,
                                                 Some(op_key(op)),
                                             );
                                             self.push_vn_ir(fd, arch, vn, op);
+                                            crate::kuna_syntaxtree::member(&fname, op_key(op), foffset); // (kuna `syntaxtree`)
                                             self.push_atom(&Atom::field(
                                                 fname,
                                                 TagType::FieldToken,
@@ -10644,7 +10649,7 @@ impl PrintC {
             Some(t) => t,
             None => return false,
         };
-        let mut field: Option<(String, int4)> = None; // (name, ident)
+        let mut field: Option<(String, int4, int4)> = None; // (name, ident, offset)
         if parent.needs_resolution()
             && parent.get_metatype() != crate::dtype::type_metatype::TYPE_PTR
         {
@@ -10656,13 +10661,13 @@ impl PrintC {
                         // STRUCT with fieldNum == 0: beginField().
                         crate::dtype::type_metatype::TYPE_STRUCT if field_num == 0 => {
                             if let Some(f) = parent.get_field(0) {
-                                field = Some((f.name.clone(), f.ident));
+                                field = Some((f.name.clone(), f.ident, f.offset));
                             }
                         }
                         // UNION: getField(fieldNum).
                         crate::dtype::type_metatype::TYPE_UNION => {
                             if let Some(f) = parent.get_field(field_num) {
-                                field = Some((f.name.clone(), f.ident));
+                                field = Some((f.name.clone(), f.ident, f.offset));
                             }
                         }
                         _ => {}
@@ -10674,13 +10679,14 @@ impl PrintC {
             Some(d) => d,
             None => return false,
         };
-        let (fieldname, fieldid) = match field {
+        let (fieldname, fieldid, fieldoffset) = match field {
             Some(f) => f,
             // C++: the no-proceed path pushes the def op; the caller does it here.
             None => return false,
         };
         self.push_op(&tokens::OBJECT_MEMBER, Some(op_key(op)));
         self.op_push_ir(fd, arch, def_op, Some(op));
+        crate::kuna_syntaxtree::member(&fieldname, op_key(op), fieldoffset); // (kuna `syntaxtree`)
         let field_atom = Atom::field(
             fieldname,
             TagType::FieldToken,
@@ -11413,6 +11419,7 @@ impl PrintC {
         }
         base(self);
         for (owner, field) in &expr.member_path {
+            crate::kuna_syntaxtree::member(&field.name, op_key(op), field.offset); // (kuna `syntaxtree`)
             let atom = Atom::field(field.name.clone(), TagType::FieldToken,
                 crate::printlanguage::SyntaxHighlight::no_color, 0, field.ident, op_key(op));
             self.push_atom_with_owner(&atom, Some(owner));
@@ -11955,7 +11962,7 @@ impl PrintC {
                     Ok(Some((idx, newoff))) => {
                         if let Some(f) = cur.get_field(idx) {
                             off = newoff;
-                            stack.push(PartialEntry::Member(f.name.clone(), f.ident));
+                            stack.push(PartialEntry::Member(f.name.clone(), f.ident, f.offset));
                             ct = Some(std::rc::Rc::clone(&f.field_type));
                             succeeded = true;
                         }
@@ -12015,7 +12022,7 @@ impl PrintC {
                             // !succeeded artificial-field fallthrough below.
                         } else {
                             off = newoff;
-                            stack.push(PartialEntry::Member(fname, fident));
+                            stack.push(PartialEntry::Member(fname, fident, foff));
                             ct = Some(ftype);
                             succeeded = true;
                         }
@@ -12199,7 +12206,7 @@ impl PrintC {
         // SUBSCRIPT then OBJECT_MEMBER, yielding `(v1.arr)[i]` not `(v1[i]).arr`.
         for entry in stack.iter().rev() {
             match entry {
-                PartialEntry::Member(_, _) | PartialEntry::Unnamed(_, _) => {
+                PartialEntry::Member(..) | PartialEntry::Unnamed(_, _) => {
                     // C++ both the field and the artificial-name entry use
                     // `entry.token = &object_member` (printc.cc:2049 / 2109).
                     self.push_op(&tokens::OBJECT_MEMBER, Some(op_key(op)));
@@ -12223,7 +12230,8 @@ impl PrintC {
         // (`push_integer(entry.offset,...)`, printc.cc:2133).
         for entry in stack {
             match entry {
-                PartialEntry::Member(fname, fident) => {
+                PartialEntry::Member(fname, fident, foffset) => {
+                    crate::kuna_syntaxtree::member(fname, op_key(op), *foffset); // (kuna `syntaxtree`)
                     self.push_atom(&Atom::field(
                         fname.clone(),
                         TagType::FieldToken,
@@ -13574,7 +13582,7 @@ impl PrintC {
             {
                 return;
             }
-            let (fieldname, fieldtype, fieldid) =
+            let (fieldname, fieldtype, fieldid, fieldoffset) =
                 if metameta == crate::dtype::type_metatype::TYPE_UNION {
                     // TYPE_UNION arm (printc.cc:1000-1014).  A non-zero offset is the
                     // C++ "PTRSUB accesses union with non-zero offset" throw.
@@ -13602,7 +13610,7 @@ impl PrintC {
                     };
                     // fld = ((TypeUnion*)ct)->getField(resUnion->getFieldNum());
                     match ct.get_field(field_num) {
-                        Some(f) => (f.name.clone(), Some(f.field_type.clone()), f.ident),
+                        Some(f) => (f.name.clone(), Some(f.field_type.clone()), f.ident, f.offset),
                         None => {
                             self.op_func_ir(fd, arch, op);
                             return;
@@ -13616,7 +13624,7 @@ impl PrintC {
                         Some((idx, _newoff)) => {
                             let f = ct.get_field(idx);
                             match f {
-                                Some(f) => (f.name.clone(), Some(f.field_type.clone()), f.ident),
+                                Some(f) => (f.name.clone(), Some(f.field_type.clone()), f.ident, f.offset),
                                 None => return,
                             }
                         }
@@ -13634,7 +13642,7 @@ impl PrintC {
                                 return;
                             }
                             // Default field name `field_0x<hex>`.
-                            (format!("field_0x{suboff_bytes:x}"), None, suboff_bytes as int4)
+                            (format!("field_0x{suboff_bytes:x}"), None, suboff_bytes as int4, suboff_bytes as int4)
                         }
                     }
                 };
@@ -13647,7 +13655,7 @@ impl PrintC {
                 }
             }
             let field_atom = Atom::field(
-                fieldname,
+                fieldname.clone(),
                 TagType::FieldToken,
                 crate::printlanguage::SyntaxHighlight::no_color,
                 // The Atom's ct marker is markup-only (the no-markup emitter
@@ -13675,6 +13683,7 @@ impl PrintC {
                     }
                     self.push_member_base_ir(fd, arch, in0, op, m, &ptype);
                 }
+                crate::kuna_syntaxtree::member(&fieldname, op_key(op), fieldoffset); // (kuna `syntaxtree`)
                 self.push_atom(&field_atom);
             } else {
                 if arrayvalue {
@@ -13695,6 +13704,7 @@ impl PrintC {
                     }
                     self.push_member_base_ir(fd, arch, in0, op, m, &ptype);
                 }
+                crate::kuna_syntaxtree::member(&fieldname, op_key(op), fieldoffset); // (kuna `syntaxtree`)
                 self.push_atom(&field_atom);
                 if arrayvalue {
                     self.push_constant_ir(0, 4, op);
@@ -13903,6 +13913,29 @@ impl PrintC {
             } else if arrayvalue {
                 // EMIT  name  with a trailing subscript (printc.cc:1099)
                 self.push_op(&tokens::SUBSCRIPT, Some(op_key(op)));
+            }
+
+            // (kuna `syntaxtree`) The name's varnode is the object's offset in
+            // its space. The name is the object's address under the `&` above,
+            // and for an array or a function, and otherwise the object itself.
+            if crate::kuna_syntaxtree::active() {
+                let decays = sym_type.as_ref().is_some_and(|t| {
+                    matches!(
+                        t.get_metatype(),
+                        crate::dtype::type_metatype::TYPE_ARRAY | crate::dtype::type_metatype::TYPE_CODE
+                    )
+                });
+                let stack = fd.get_arch().manage().get_stack_space();
+                let address = (decays || (!valueon && sym_off <= 0))
+                    .then(|| spacebase_unnamed_address(arch, fd, op, &ct, in1const, ptr_size))
+                    .flatten()
+                    .filter(|at| {
+                        at.get_space().is_some_and(|space| {
+                            stack.as_ref().is_none_or(|stack| stack.get_index() != space.get_index())
+                        })
+                    })
+                    .map(|at| at.get_offset().wrapping_sub(sym_off.max(0) as u64));
+                crate::kuna_syntaxtree::object(&name, op_key(op), address, ptr_size);
             }
 
             // int4 off = high->getSymbolOffset();  (printc.cc:1108)

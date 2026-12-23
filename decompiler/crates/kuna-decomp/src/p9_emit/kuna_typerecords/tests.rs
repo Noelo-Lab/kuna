@@ -1,5 +1,5 @@
 use super::*;
-use crate::dtype::{flags, TypeField};
+use crate::dtype::{flags, TypeBitField, TypeField};
 use crate::printc::render_type_definitions;
 
 fn named(size: i32, m: type_metatype, nm: &str) -> Rc<Datatype> {
@@ -117,4 +117,14 @@ fn a_type_the_header_leaves_out_has_no_record() {
     let names: Vec<_> = records.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, vec!["solid", "flags_t"]);
     assert_eq!(records[1].values, vec![ValueRecord { name: "HI".into(), value: 0x80 }]);
+}
+
+#[test]
+fn a_structures_bit_fields_are_counted_and_are_no_fields() {
+    let i4 = named(4, type_metatype::TYPE_INT, "int4");
+    let mut bits = (*struct_of("bits", 4, &[])).clone();
+    bits.kind =
+        DatatypeKind::Struct { field: vec![], bitfield: vec![TypeBitField::new(0, 3, false, "lo", i4)] };
+    let records = records_of(&[Rc::new(bits)], RealTypeCtx::OFF);
+    assert_eq!((records[0].bit_fields, records[0].fields.len()), (1, 0));
 }

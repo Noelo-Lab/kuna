@@ -110,6 +110,33 @@ fn the_stack_nesting_is_the_expression_tree() {
     );
 }
 
+/// A field leaf states the offset given for it, and none where the printer
+/// gave none: the token's own number is the field's `ident`.
+#[test]
+fn a_field_states_the_offset_the_printer_gave_for_it() {
+    let doc = kept(0x28, |print| {
+        statement(print, |print| {
+            for stated in [Some(16), None] {
+                print.push_op(&tokens::OBJECT_MEMBER, Some(7));
+                print.push_atom(&var("v"));
+                if let Some(offset) = stated {
+                    member("last", 7, offset);
+                }
+                print.push_atom(&Atom::field("last".to_string(), TagType::FieldToken, Pl::no_color, 0, 3, 7));
+            }
+        });
+    });
+    let offsets: Vec<_> = doc
+        .nodes
+        .iter()
+        .filter_map(|node| match node.kind {
+            NodeKind::Leaf { tag: TagType::FieldToken, field_offset, .. } => Some(field_offset),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(offsets, vec![Some(16), None]);
+}
+
 #[test]
 fn a_parenthesized_operand_belongs_to_its_operator() {
     let doc = kept(0x20, |print| {
