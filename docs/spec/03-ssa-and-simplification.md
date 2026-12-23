@@ -4608,8 +4608,10 @@ in three cases: the dividend is a constant (`SIZE_MAX / n`, whose
 than 8 bytes), the divisor is a constant still extended from more bytes than the
 read takes (`n / 4` with a 32-bit `n` in a 64-bit divide), or the quotient has
 more than one reader. For a division, remainder, signed division or signed
-remainder of 16 or 8 bytes the rule shows that each operand is a constant, zero
-extension or sign extension that fits half the width, divides at that half and
+remainder of 8 to 16 bytes (a reader of a few bytes can have cut the 16-byte one,
+to 12 say) the rule shows that each operand is a constant, zero
+extension or sign extension that fits the lower half (4 bytes of 8, else 8),
+divides at that half and
 extends the result: `zext(a) / zext(b) => zext(a / b)`, `sext(a) s/ sext(b) =>
 sext(a s/ b)`, and the same for the remainders. `SUB164(ZEXT416(n) /
 ZEXT816(4),0)` prints as `n / 4`. A constant counts through the operations that

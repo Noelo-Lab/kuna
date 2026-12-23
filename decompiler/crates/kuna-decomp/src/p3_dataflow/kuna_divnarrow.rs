@@ -308,10 +308,11 @@ impl Rule for RuleDivNarrow {
         };
         let code = division.code();
         let width = size(data, out);
-        if !matches!(width, 8 | 16) || size(data, dividend) != width || size(data, divisor) != width {
+        // A reader of a few bytes can have cut the 16-byte division, to 12 say.
+        if !matches!(width, 8..=16) || size(data, dividend) != width || size(data, divisor) != width {
             return 0;
         }
-        let half = width / 2;
+        let half = if width == 8 { 4 } else { 8 };
         let signed = matches!(code, CPUI_INT_SDIV | CPUI_INT_SREM);
         let Some(a) = operand(data, dividend).filter(|&a| fits(data, a, half, signed)) else { return 0 };
         let Some(b) = operand(data, divisor).filter(|&b| fits(data, b, half, signed)) else { return 0 };
