@@ -2,11 +2,16 @@ use super::*;
 
 /// `code` at 0x1600, whose GOT entry at -32732(gp) holds page 0.
 fn complete(code: &[u32], entry: u64) -> bool {
+    complete_among(code, entry, &[])
+}
+
+/// The same in an image whose functions start at `functions`.
+fn complete_among(code: &[u32], entry: u64, functions: &[u64]) -> bool {
     let bytes: Vec<u8> = code.iter().flat_map(|w| w.to_be_bytes()).collect();
     let end = 0x1600 + bytes.len() as u64;
     let pool = PoolImage::from_ranges(vec![(0x1600, end, &bytes)], 4, false).unwrap();
     let pages = ZeroPages { code: &pool, little_endian: false, slots: vec![-32732] };
-    pages.complete(end - 4, 4, || entry)
+    pages.complete(end - 4, 4, || entry, |at| functions.contains(&at))
 }
 
 const LW_T9_PAGE: u32 = 0x8f99_8024; // lw t9,-32732(gp)
@@ -38,4 +43,15 @@ fn any_other_base_is_a_displacement() {
     assert!(!complete(&[LW_T9_PAGE, ADDIU_T9], 0x1604), "a page loaded before the function");
     assert!(!complete(&[LW_T9_PAGE, 0x2402_1600], 0x1600), "li v0,0x1600");
     assert!(!complete(&[LW_T9_PAGE, 0x2739_0160], 0x1600), "below the floor of the constant scan");
+}
+
+#[test]
+fn a_function_entry_is_an_address_where_the_function_loads_page_zero() {
+    // lw t9,-32732(gp); sw t9,24(sp); lw t9,-32728(gp); lw t9,24(sp); addiu t9,t9,0x1600
+    let spilled = [LW_T9_PAGE, 0xafb9_0018, 0x8f99_8028, 0x8fb9_0018, ADDIU_T9];
+    assert!(complete_among(&spilled, 0x1600, &[0x1600]));
+    assert!(!complete_among(&spilled, 0x1600, &[0x1604]), "no function starts there");
+    assert!(!complete_among(&spilled, 0x1604, &[0x1600]), "no page loaded in this function");
+    // lw t9,0(a0); lw v0,0x1600(t9)
+    assert!(!complete_among(&[LW_T9_PAGE, 0x8c99_0000, 0x8f22_1600], 0x1600, &[0x1600]), "a load reads no function");
 }

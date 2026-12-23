@@ -21,6 +21,11 @@
 //! to an index. The base of that load is not checked. n32 and n64 leaf functions
 //! compute `$gp` in any register, and no other displacement comes near -0x7ff0.
 //! A page from a secondary GOT (one GOT holds 64 KiB) is not found.
+//!
+//! The address-order scan loses a page that is spilled and reloaded, or loaded
+//! on another path past a different write of the register. An immediate added
+//! to a register (`addiu`, no load) that is the entry of a function is
+//! therefore an address wherever the function has loaded page 0 at all.
 
 use super::kuna_poolref::PoolImage;
 
@@ -43,35 +48,46 @@ impl<'a> ZeroPages<'a> {
     }
 
     /// Does the instruction at `vma`, or the one in its delay slot, add a low
-    /// half to page 0? `entry` is the start of its function.
-    pub(super) fn complete(&self, vma: u64, len: u32, entry: impl FnOnce() -> u64) -> bool {
+    /// half to page 0? `entry` is the start of its function, `is_entry` whether
+    /// an address is the start of one.
+    pub(super) fn complete(&self, vma: u64, len: u32, entry: impl FnOnce() -> u64, is_entry: impl Fn(u64) -> bool) -> bool {
         let site = (0..u64::from(len) / 4).map(|i| vma + 4 * i).find_map(|at| {
             let w = self.word(at)?;
             // Only an immediate above the constant scan's floor files a row.
             let low = w & 0xffff;
-            (takes_base(w >> 26) && (0x1000..0x8000).contains(&low)).then_some((at, field(w, 21)))
+            (takes_base(w >> 26) && (0x1000..0x8000).contains(&low)).then_some((at, w))
         });
-        site.is_some_and(|(at, base)| self.loads_page(at, base, entry()))
+        site.is_some_and(|(at, w)| {
+            // addiu, daddiu
+            let function = matches!(w >> 26, 0x09 | 0x19) && field(w, 21) != 0 && is_entry(u64::from(w & 0xffff));
+            self.loads_page(at, field(w, 21), entry(), function)
+        })
     }
 
-    /// Is `base` written, back from `at`, by a load of page 0?
-    fn loads_page(&self, at: u64, base: u32, entry: u64) -> bool {
+    /// Is `base` written, back from `at`, by a load of page 0? With `any`, is
+    /// any register?
+    fn loads_page(&self, at: u64, base: u32, entry: u64, any: bool) -> bool {
         let mut sought = (1u32 << base) & !1;
         let mut at = at;
         for _ in 0..MAX_BACK {
-            if sought == 0 || at < entry.saturating_add(4) {
+            if (sought == 0 && !any) || at < entry.saturating_add(4) {
                 return false;
             }
             at -= 4;
             let Some(w) = self.word(at) else { return false };
+            // lw, ld, lwu
+            let page = matches!(w >> 26, 0x23 | 0x37 | 0x27) && self.slots.contains(&(w as u16 as i16));
+            if any && page {
+                return true;
+            }
             let Some(out) = written(w).filter(|&r| sought & (1 << r) != 0) else { continue };
             sought &= !(1 << out);
-            match (w >> 26, w & 0x7ff) {
-                // lw, ld, lwu
-                (0x23 | 0x37 | 0x27, _) if self.slots.contains(&(w as u16 as i16)) => return true,
-                // addu, or, daddu: an index added to the page, or a move.
-                (0, 0x21 | 0x25 | 0x2d) => sought |= ((1 << field(w, 21)) | (1 << field(w, 16))) & !1,
-                _ => {}
+            if page {
+                return true;
+            }
+            // addu, or, daddu: an index added to the page, or a move.
+            if matches!((w >> 26, w & 0x7ff), (0, 0x21 | 0x25 | 0x2d)) {
+                sought |= ((1 << field(w, 21)) | (1 << field(w, 16))) & !1;
             }
         }
         false
