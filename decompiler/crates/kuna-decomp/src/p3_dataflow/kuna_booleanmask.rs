@@ -114,7 +114,14 @@ impl Rule for RuleBoolSignShift {
             return 0;
         }
         let tophalf: uintb = (1u64 << ((width as uintb).wrapping_mul(8) - sa)).wrapping_sub(1);
-        if (vn_nzmask(data, boolvn) & !tophalf) != 0 {
+        let bits = vn_nzmask(data, boolvn);
+        if (bits & !tophalf) != 0 {
+            return 0;
+        }
+        // Only a field of one bit is its own sign. A wider one is unchanged where its top
+        // bit is known clear.
+        let single = tophalf == 1;
+        if !single && bits & !(tophalf >> 1) != 0 {
             return 0;
         }
 
@@ -124,7 +131,11 @@ impl Rule for RuleBoolSignShift {
 
         // Rewrite `(b << sa) s>> sa`  =>  `0 - b`  (INT_2COMP gives 0 or all-ones).
         // STUB(W6): glb->inst[CPUI_INT_2COMP] property flags (see module docs).
-        data.op_set_opcode(op, TypeOp::new(OpCode::CPUI_INT_2COMP, 0, "INT_2COMP"));
+        if single {
+            data.op_set_opcode(op, TypeOp::new(OpCode::CPUI_INT_2COMP, 0, "INT_2COMP"));
+        } else {
+            data.op_set_opcode_code(op, OpCode::CPUI_COPY);
+        }
         data.op_set_input(op, boolvn, 0)
             .expect("RuleBoolSignShift: opSetInput on a live op (internal invariant)");
         // Drop the shift-amount constant.
