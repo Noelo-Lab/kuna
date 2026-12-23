@@ -23,7 +23,8 @@ fn main() {
     std::fs::write(&dest, out).unwrap_or_else(|e| panic!("cannot write {}: {e}", dest.display()));
 }
 
-/// Read `phases.toml` and every `phases.d/*.toml` (the directory's README aside).
+/// Read `phases.toml` and every `phases.d/*.toml`, passing over the directory's README and
+/// the dot files editors and file managers leave.
 fn read_registry(dir: &std::path::Path) -> Result<Registry, String> {
     let read = |p: &std::path::Path| {
         std::fs::read_to_string(p).map_err(|e| format!("cannot read {}: {e}", p.display()))
@@ -36,7 +37,7 @@ fn read_registry(dir: &std::path::Path) -> Result<Registry, String> {
     for entry in entries {
         let path = entry.map_err(|e| format!("{}: {e}", rows_dir.display()))?.path();
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        if name == "README.md" {
+        if name == "README.md" || name.starts_with('.') {
             continue;
         }
         if !name.ends_with(".toml") {

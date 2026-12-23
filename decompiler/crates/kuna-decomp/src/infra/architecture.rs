@@ -3482,8 +3482,8 @@ impl Architecture {
         self.float_globals = true; // (kuna) option floatglobals default-on
         self.call_target_type = true; // (kuna) option calltargettype default-on; acts only with `ctypes` on, and `option calltargettype off` keeps the upstream `code *` spellings
         self.ptrdepthcap = false; // (kuna) DIV-108: default-OFF in the catalog because it changes INFERRED types and the datatest corpus pins the upstream spellings; ON in the `aggressive` preset, which `auto` selects under 500 KiB, so the cap is the default rendering for every real binary
-        self.ptr_ptr = true; // (kuna) option ptrptr default-on: see the phases.toml row
-        self.frame_pointee = true; // (kuna) option framepointee default-on: see the phases.toml row
+        self.ptr_ptr = true; // (kuna) option ptrptr default-on: see its phases.d/ row
+        self.frame_pointee = true; // (kuna) option framepointee default-on: see its phases.d/ row
         self.bool_byte = true; // (kuna) option boolbyte default-on: measured 0/675 datatest assertions moved, stages PARITY OK, decbench type_match improved with none worse, speed within budget; docs/features/boolbyte/record.json carries the evidence
         self.arm_constant_shift = crate::p9_emit::kuna_armconstantshift::ConstShiftMode::Off;
         self.arm_shift_guard = crate::p9_emit::kuna_armshiftguard::ShiftGuardMode::Wide; // (kuna) option armshiftguard default `wide`: only the counts of a lowered double-word shift keep the guard; `needed` adds every count not proven below 32, `always` every guard
@@ -3498,7 +3498,7 @@ impl Architecture {
         self.cache_return = true; // (kuna) option cachereturn default-on: a lazy accessor's cache-cell return, Swift images only; 0/675 datatests
         self.mixed_tail_ret = false; // (kuna) option mixedtailret default-off: a void guard that leaves the value it tested in the return register beside a tail call compiles to the same bytes; see its phases.d/ row
         self.kuna_calleeargs = true;
-        self.kuna_retpop = false; // (kuna) option retpop default-off: the right pops it states move outgoing argument slots into a stored stack pointer's alias range (GCC SjLj) or into another call's 8-byte slots, which drops arguments the guessed pops keep; see the phases.toml row
+        self.kuna_retpop = false; // (kuna) option retpop default-off: the right pops it states move outgoing argument slots into a stored stack pointer's alias range (GCC SjLj) or into another call's 8-byte slots, which drops arguments the guessed pops keep; see its phases.d/ row
         self.arg_clobber = true; // (kuna) option argclobber default-on: the drop now needs the callee's own RECOVERED prototype to say the register is free (`protoorder` parks it), so it is inert wherever no callee was decompiled first; 0/675 datatest assertions, PARITY OK on stages, no scored type_match change, measured in docs/features/argclobber/record.json
         self.char_byte = true; // (kuna) option charbyte default-on: a byte read through a `char *` whose only unsigned vote is the zero-extension is seeded `char`; 0/675 datatests, PARITY OK on stages, measured in docs/features/charbyte/record.json
         self.cast_arith = true; // (kuna) option castarith default-on: a pointer plus whole elements prints as ((T *)p)[k] instead of *(T *)((long)p + K); 0/675 datatest assertions moved, 16 stage assertions moved to the new form, 444-slice typesweep identical, speed within budget; docs/features/castarith/record.json
