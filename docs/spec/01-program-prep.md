@@ -12398,6 +12398,18 @@ when every use the instruction makes of it is one of these:
   an executable section, `DT_TEXTREL`) was not built position-independent and
   keeps its rows too.
 
+One displacement of a position-independent image is an address. MIPS code
+loads the 64 KiB page of a local address from the GOT and adds the low half
+(`lw t9,%got(f)(gp); addiu t9,t9,%lo(f)`), and the page of an address below
+0x8000 is 0, so there the low half is the whole address of `f`. The rows of a
+base register loaded from a GOT entry that holds page 0, itself or added to an
+index, are kept
+(`decompiler/crates/kuna-analysis/src/listing/kuna_mipspage.rs (ZeroPages::complete)`):
+the load is looked for back from the instruction in address order, no further
+than the function's entry. The entries are the local ones of the primary GOT
+(`loader/kuna_mipsgot.rs`). An address on any other page, whose low half names
+nothing, files no row.
+
 The flag ops beside the sum (`INT_CARRY`, `INT_SCARRY`, `INT_SBORROW` and the
 unsigned comparison that is a subtraction's borrow) and arithmetic on the
 constant alone (A32's carry out of a rotated immediate) are part of the same
